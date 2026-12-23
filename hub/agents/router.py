@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -15,6 +16,8 @@ from hub.auth.deps import _deny as deps_deny
 from hub.db.conn import Database
 from hub.delivery.presence import SETTABLE
 from hub.teams import identities
+
+log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v1/agents", tags=["agents"])
 
@@ -231,18 +234,34 @@ async def set_my_wake(
 ) -> dict[str, Any]:
     """Register or change how I am woken (resume target after SessionStart, a tmux pane, ...)."""
     try:
-        return {
-            "wake": await service.set_wake(
-                db,
-                ctx.agent_id,
-                body.wake,
-                tier=ctx.tier,
-                admin="admin" in ctx.scopes,
-                policy=request.app.state.wake_policy,
-            )
-        }
+        wake = await service.set_wake(
+            db,
+            ctx.agent_id,
+            body.wake,
+            tier=ctx.tier,
+            admin="admin" in ctx.scopes,
+            policy=request.app.state.wake_policy,
+        )
     except AgentError as e:
         raise _http(e) from e
+    if wake:
+        await _ring_waiting(request, db, ctx.agent_id)
+    return {"wake": wake}
+
+
+async def _ring_waiting(request: Request, db: Database, agent_id: str) -> None:
+    """TEAM-WAKE-FROM-START: what arrived before the wake existed rings now: the host's pane-checked doorbell for a team member,
+    and the agent's own wake (held while it was just seen). Never fails the registration."""
+    try:
+        if request.app.state.settings.wake_ladder:
+            from hub.delivery import ladder
+
+            await ladder.ring_now(db, agent_id)
+        dispatcher = getattr(request.app.state, "wake", None)
+        if dispatcher is not None:
+            await dispatcher.wake_unread(agent_id)
+    except Exception:  # noqa: BLE001
+        log.exception("ringing what waited failed", extra={"agent_id": agent_id})
 
 
 @router.put("/{agent_id}/wake")

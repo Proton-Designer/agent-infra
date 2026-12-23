@@ -16,12 +16,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from hub_teams import charter, launcher
+from hub_teams import charter, identity, launcher
 from hub_teams.api import AgentExists, ApiError, HubApi
 from hub_teams.registry import Registry
 from hub_teams.secrets import SecretStore
 from hub_teams.spec import SpecError, TeamSpec, parse_spec, scopes_for, spec_dict_from_hub
 
+KICKOFF_RING_TRIES, KICKOFF_RING_EVERY_S = 30, 1.5
 STEPS = ("validate", "identities", "charter", "grounding", "launch", "kickoff", "supervisor")
 
 
@@ -281,9 +282,34 @@ class Provisioner:
             },
         )
         marker.write_text(json.dumps({"state": "sent", "id": kid}))
-        return f"kickoff sent to {spec.lead.agent_id}" + (
-            " (resend after an interrupted run)" if old else ""
+        return (
+            f"kickoff sent to {spec.lead.agent_id}"
+            + (" (resend after an interrupted run)" if old else "")
+            + self._ring_lead(spec)
         )
+
+    def _ring_lead(self, spec: TeamSpec) -> str:
+        """TEAM-WAKE-FROM-START: a fresh session has had no turn, so nothing of its own will start one: the lead's first turn is
+        started here by the fixed doorbell line, only into an empty input box. Not landing never fails the run (the hub rings again)."""
+        from hub_teams.supervisor import ring_pane  # (at module level: an import cycle)
+
+        t = getattr(self.launcher, "t", None)
+        if t is None:
+            return ""
+
+        def box() -> str:
+            styled = t.pane_styled(spec.tmux_session, spec.lead.window, 40)
+            if styled:
+                return identity.without_dim(styled)
+            return t.pane(spec.tmux_session, spec.lead.window, 40)
+
+        result = ""
+        for _ in range(KICKOFF_RING_TRIES):
+            result = ring_pane(t, spec, spec.lead, box)
+            if result == "rung":
+                return "; its first turn was started"
+            self.launcher._sleep_for(KICKOFF_RING_EVERY_S)
+        return f"; its pane was not ready ({result}), the hub will ring it"
 
     def _supervisor(self, box: dict[str, Any]) -> str:
         spec: TeamSpec = box["spec"]

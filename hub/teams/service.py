@@ -1275,6 +1275,14 @@ async def report_member_state(
         "ignored": ignored,
         "live": await team_identity.live_map(db, sorted(active)),
     }
+    if ok:  # TEAM-WAKE-FROM-START: who has no doorbell of its own; the host registers one for it
+        marks = ",".join("?" * len(ok))
+        bare = await db.fetchall(
+            f"SELECT id FROM agents WHERE id IN ({marks}) AND kind='claude_code' AND wake IS NULL AND revoked_at IS NULL",
+            tuple(sorted(ok)),
+        )
+        if bare:
+            out["no_wake"] = [r["id"] for r in bare]
     if state.settings.wake_ladder:  # TASK-234 rung 3: whom this host should ring now
         from hub.delivery import ladder
 

@@ -31,11 +31,12 @@ class FakeRunner:
         self.calls: list[tuple[list[str], dict, str | None, bool]] = []
         self.results = list(results or [])
         self.panes = panes
+        self.screen = "❯ \n  ⏵⏵ bypass permissions on\n".encode()  # an idle, empty input box
 
     async def run(self, cmd, *, timeout_s, capture=False, scan=None):
         self.calls.append((cmd.argv, cmd.env, cmd.cwd, capture))
         if capture:
-            return RunResult(0, stdout=self.panes)
+            return RunResult(0, stdout=self.screen if "capture-pane" in cmd.argv else self.panes)
         return self.results.pop(0) if self.results else RunResult(0)
 
 
@@ -140,8 +141,11 @@ async def test_tmux_checks_the_pane_exists_then_sends_literal_text_and_enter(hom
     assert res["ok"] is True
     argvs = [c[0] for c in runner.calls]
     assert argvs[0][1] == "list-panes" and argvs[0][2] == "-a"
-    assert argvs[1][1:] == ["send-keys", "-t", "%12", "-l", TMUX_TEXT]
-    assert argvs[2][1:] == ["send-keys", "-t", "%12", "Enter"]
+    assert (
+        argvs[1][1] == "capture-pane"
+    )  # the screen is looked at before any key (TEAM-WAKE-FROM-START G)
+    assert argvs[2][1:] == ["send-keys", "-t", "%12", "-l", TMUX_TEXT]
+    assert argvs[3][1:] == ["send-keys", "-t", "%12", "Enter"]
     # a pane that does not exist gets nothing sent to it
     runner2 = FakeRunner(panes=b"%1 a:0.0\n")  # the recorded pane %12 is gone
     res = await HubNode(settings(home), lambda: "t", runner2).execute(tmux_req(W2))
@@ -633,3 +637,20 @@ def test_debug_output_file_must_be_absolute():
 
     with _pt.raises(ConfigError):
         from_env({"HUB_NODE_MACHINE": "mini", "HUB_NODE_DEBUG_OUTPUT_FILE": "rel.txt"})
+
+
+@pytest.mark.parametrize(
+    "pane",
+    [
+        "Do you want to proceed?\n❯ 1. Yes\n  2. No\n  Esc to cancel\n",
+        "⏺ Login expired · Please run /login\n❯ \n  ⏵⏵ bypass permissions on\n",
+        "⎿ This session belongs to another account\n❯ 1. Continue\n  2. Exit\n  Enter to confirm\n",
+        "❯ half a mess\n  ⏵⏵ bypass permissions on\n",
+    ],
+)
+async def test_tmux_sends_no_key_into_a_dialog_a_login_screen_or_typed_text(home, pane):
+    runner = FakeRunner()
+    runner.screen = pane.encode()
+    res = await HubNode(settings(home), lambda: "t", runner).execute(tmux_req())
+    assert res["ok"] is False and res["error"].startswith("pane_")
+    assert not [c for c in runner.calls if "send-keys" in c[0]]

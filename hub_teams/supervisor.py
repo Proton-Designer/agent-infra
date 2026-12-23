@@ -30,6 +30,7 @@ from hub_teams import (
     identity,
     launcher,
     policies,
+    screen,
     selfwatch,
 )
 from hub_teams.api import ApiError, HubApi
@@ -68,6 +69,9 @@ IDENTITY_MAX_PER_H = (
     2  # then stop trying and say so: a bad token must not restart a member for ever
 )
 DIALOG_ALERT_S = 120.0  # a member waiting at a dialog this long is said out loud
+LOGIN_RELAUNCH_S = 30.0  # a login-expired screen seen this long: relaunched (same session)
+LOGIN_AGAIN_S = 1800.0
+HEAL_EVERY_S = 600.0
 SHELL_DEAD_S = (
     300.0  # a window with a bare shell is replaced only after this long with an EMPTY command line
 )
@@ -127,6 +131,23 @@ def dialog_line(who: str, window: str, kind: str, tool: str, leads: bool) -> str
     return f"{who} has been waiting at a dialog for 2 minutes in tmux window {window}. It needs a keypress there."
 
 
+def screen_line(who: str, window: str, line: str) -> str:
+    return f'Needs you: {who} cannot hear anything, its tmux window {window} shows: "{line}"'
+
+
+def ring_pane(t: Any, spec: TeamSpec, m: Member, box: Callable[[], str]) -> str:
+    """Type the doorbell line into an EMPTY input box, looked at twice. Only the box decides (and busy/dialog on the second
+    look): a banner or an animation elsewhere on the screen (Claude Code's startup screen) is not someone typing."""
+    why = screen.blocker(box())
+    if why:
+        return f"skipped:{why}"
+    time.sleep(DOORBELL_SETTLE_S)
+    if screen.blocker(box()):
+        return "skipped:pane_changed"
+    t.type(spec.tmux_session, m.window, DOORBELL_TEXT)
+    return "rung"
+
+
 class TeamSupervisor:
     def __init__(
         self,
@@ -169,6 +190,7 @@ class TeamSupervisor:
             log=lambda s: self.log("teardown", msg=s),
         )
         self._last_report: dict[str, float] = {}
+        self._healed: dict[tuple[str, str], float] = {}  # (team, member) -> last wake repair
         self._ring_results: dict[
             str, dict[str, str]
         ] = {}  # DELIVERY-LOOP C: team -> {member: rung | skipped:<why> | no_pane}, reported next
@@ -432,6 +454,53 @@ class TeamSupervisor:
         told[m.agent_id] = True
         self.log("identity_lost_alert", team=spec.slug, member=m.agent_id)
 
+    def relaunch_logged_out(
+        self, spec: TeamSpec, m: Member, mem: dict[str, Any], now: float
+    ) -> None:
+        """A member at a login-expired screen is relaunched with the SAME session (launch.sh resumes it), which picks up the
+        current login. Never an adopted member's window, and at most once in LOGIN_AGAIN_S: a login nobody has is not looped on."""
+        last = mem.setdefault("login_relaunch", {})
+        if (
+            spec.observed(m)
+            or mem.get("paused")
+            or m.agent_id in mem.get("stopped_members", [])
+            or now - float(last.get(m.agent_id, 0)) < LOGIN_AGAIN_S
+        ):
+            return
+        sid = identity.read_record(self.launcher_dir(spec, m)).get("session_id") or m.session_id
+        last[m.agent_id] = now
+        self.reg.save_memory(spec.slug, mem)
+        if self.launcher.start_member(spec, replace(m, session_id=str(sid))):
+            self.launcher.settle_member(spec, m)
+            self.log("login_relaunch", team=spec.slug, member=m.agent_id)
+
+    @staticmethod
+    def launcher_dir(spec: TeamSpec, m: Member) -> Path:
+        return launcher.member_dir(spec, m)
+
+    def heal_wakes(self, spec: TeamSpec, wanted: list[Any], now: float) -> None:
+        """TEAM-WAKE-FROM-START: the hub named members with no wake registered: register each running one from here (its own
+        hook, its own token; nothing typed, nothing restarted). Tried again after HEAL_EVERY_S while the hub still names it."""
+        for m in spec.members:
+            key = (spec.slug, m.agent_id)
+            if m.agent_id not in wanted or now - self._healed.get(key, 0) < HEAL_EVERY_S:
+                continue
+            alive = (
+                self._adopted_alive(spec, m)
+                if spec.observed(m)
+                else self.launcher.member_alive(spec, m)
+            )
+            if not alive:
+                continue
+            self._healed[key] = now
+            sid = identity.read_record(self.launcher_dir(spec, m)).get("session_id") or m.session_id
+            ok = self.launcher.register_wake(spec, m, str(sid or ""))
+            self.log(
+                "wake_registered" if ok else "wake_register_failed",
+                team=spec.slug,
+                member=m.agent_id,
+            )
+
     def check_dialogs(self, spec: TeamSpec, now: float) -> None:
         """A member never sits at a dialog unnoticed: after 2 minutes its lead (Ayman for the lead) gets one message. Nothing is typed."""
         mem = self.reg.memory(spec.slug)
@@ -441,20 +510,27 @@ class TeamSupervisor:
                 spec.tmux_session
             )
             pane = self._pane(spec, m) if up else ""
-            waiting = up and dialogs.showing_dialog(pane)
+            screen, line = dialogs.blocked_screen(pane) if up else ("", "")
+            waiting = up and (dialogs.showing_dialog(pane) or bool(screen))
             held = self._for("dialog", spec, m, waiting, now)
             if not waiting:
                 told.pop(m.agent_id, None)
                 continue
+            if screen == "login" and held >= LOGIN_RELAUNCH_S:
+                self.relaunch_logged_out(spec, m, mem, now)
             if held < DIALOG_ALERT_S or told.get(m.agent_id):
                 continue
             leads = m.agent_id == spec.lead.agent_id
             to = "ayman" if leads else spec.lead.agent_id
             kind, tool = dialogs.dialog_kind(pane)
+            if screen:
+                kind = f"{screen}_screen"
             try:
                 self.api.send_dm(
                     to,
-                    dialog_line(
+                    screen_line(m.agent_id, f"{spec.tmux_session}:{m.window}", line)
+                    if screen
+                    else dialog_line(
                         f"{m.agent_id} ({m.role_title})",
                         f"{spec.tmux_session}:{m.window}",
                         kind,
@@ -583,26 +659,12 @@ class TeamSupervisor:
             )
 
     def _ring_one(self, spec: TeamSpec, m: Member) -> str:
-        first = self._box(spec, m)
-        why = self._ring_blocker(first)
-        if why:
-            return f"skipped:{why}"
-        time.sleep(DOORBELL_SETTLE_S)
-        if self._box(spec, m) != first:  # something is happening in there
-            return "skipped:pane_changed"
-        self.t.type(spec.tmux_session, m.window, DOORBELL_TEXT)
-        return "rung"
+        return ring_pane(self.t, spec, m, lambda: self._box(spec, m))
 
     @staticmethod
     def _ring_blocker(pane: str) -> str:
         """Why typing into this pane is not safe now, "" when it is."""
-        if policies.pane_compacting(pane):
-            return "compacting"
-        if policies.pane_busy(pane):
-            return "busy"
-        if dialogs.showing_dialog(pane):
-            return "dialog"
-        return "" if dialogs.empty_prompt(pane) else "input_not_empty"
+        return screen.blocker(pane)
 
     def _tell(self, spec: TeamSpec, m: Member, text: str) -> None:
         self.t.type(spec.tmux_session, m.window, text.replace("{agent}", m.agent_id))
@@ -1785,6 +1847,8 @@ class TeamSupervisor:
             )
             self._compact_at[spec.slug] = limits
             self.launcher.compact_at.update(limits)
+            if isinstance(out.get("no_wake"), list) and status == "running":
+                self.heal_wakes(spec, out["no_wake"], now)
         ring = out.get("doorbells") if isinstance(out, dict) else None
         if isinstance(
             ring, list

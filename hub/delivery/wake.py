@@ -123,6 +123,7 @@ SUPPRESSED = (
 )
 MAX_SEQS = 100  # message numbers a waiting wake remembers
 BUSY_RECHECK_S = 15.0  # how often a wake held for a working session looks whether it is idle now
+PANE_RETRY_S = (30.0, 60.0, 120.0, 300.0)  # a tmux wake hub-node did not type: tried again
 SKIP_LOG_S = 600.0  # one "why no wake" row per agent and reason in this long, not one per message
 SKIPPED = (  # (error code, what the log says); a DM to an agent with a wake leaves one of these or a wake attempt
     ("listening", "not sent: it has a live connection that receives the message"),
@@ -566,6 +567,7 @@ class WakeDispatcher:
         self._skip_logged: dict[tuple[str, str], float] = {}
         self._last_fired: dict[str, float] = {}
         self._awaiting: dict[str, _Await] = {}
+        self._pane_retry: dict[str, tuple[int, float]] = {}  # agent -> (refusals, next look)
         self._last_seq = 0
         self._ops_pings: deque[float] = deque()
         self._ops_logged_until = 0.0
@@ -978,6 +980,11 @@ class WakeDispatcher:
     async def tick(self) -> None:
         """Fire coalesced wakes that are due; expire node requests that never got an answer."""
         now = self._now()
+        for agent_id, (tries, due) in list(self._pane_retry.items()):
+            if due <= now:
+                self._pane_retry[agent_id] = (tries, float("inf"))  # one try per refusal
+                if not await self.wake_unread(agent_id):
+                    self._pane_retry.pop(agent_id, None)  # read, or nothing to ring
         for agent_id in [a for a, st in self._pending.items() if st.count and st.due <= now]:
             await self._fire_due(agent_id)
         for row in await self.db.fetchall("SELECT agent_id FROM wake_held WHERE due <= ?", (now,)):
@@ -1715,6 +1722,17 @@ class WakeDispatcher:
             )
         if error == CODEX_AUTH_REJECTED:
             await self._codex_refused(wid)
+        elif error and error.startswith("pane_") and error != "pane_not_found":
+            await self._pane_not_ready(wid)
+
+    async def _pane_not_ready(self, wid: str) -> None:
+        """TEAM-WAKE-FROM-START: hub-node did not type (a dialog, a half-written line, a turn in progress): looked at again, not lost."""
+        row = await self.db.fetchone("SELECT agent_id FROM wake_log WHERE id=?", (wid,))
+        if row is None:
+            return
+        tries, _ = self._pane_retry.get(row["agent_id"], (0, 0.0))
+        if tries < len(PANE_RETRY_S):
+            self._pane_retry[row["agent_id"]] = (tries + 1, self._now() + PANE_RETRY_S[tries])
 
     async def _codex_refused(self, wid: str) -> None:
         """W2-3: a Codex app-server turned the node's token away: only Ayman can fix that. Fixed words and the agent id,

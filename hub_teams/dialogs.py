@@ -94,6 +94,29 @@ def answer_once(
     return kind
 
 
+# TEAM-WAKE-FROM-START: screens on which a member looks alive (an empty prompt) and cannot hear. Only Claude Code's own result
+# lines (they start with its ⎿ / ⏺ glyph) just above the input box count: the same words quoted in prose do not.
+BLOCKED_SCREENS = (
+    (
+        "login",
+        re.compile(
+            r"^[⎿⏺]\s*(API Error.*|Login (has )?expired.*|Not logged in.*|Invalid API key.*)?(Please run /login|run /login to|reached its time limit)"
+        ),
+    ),
+    ("login", re.compile(r"^[⎿⏺]\s*(Login expired|Login reached its time limit|Not logged in)\b")),
+    ("account", re.compile(r"^[⎿⏺]?\s*.*session belongs to (another|a different) account", re.I)),
+)
+
+
+def blocked_screen(pane: str) -> tuple[str, str]:
+    """(kind, the screen's own line) when the pane ends on a screen that needs a login or another account; else ("", "")."""
+    for line in reversed(_lines(pane)[-10:]):
+        for kind, pattern in BLOCKED_SCREENS:
+            if pattern.search(line):
+                return kind, line[:160]
+    return "", ""
+
+
 def showing_dialog(pane: str) -> bool:
     """Something is waiting for a keypress: a dialog's key hint ends the pane, with no input box mode line."""
     tail = _lines(pane)[-3:]

@@ -3,6 +3,7 @@
 
     hub_hook.py session-start | pre-compact | prompt-submit | tool | tool-failed | model-switch | permission | permission-ask | stop | doorbell | session-end | wait
     hub_hook.py rules-gate | rules-start | rules-prompt   (RULES.md: deny from the cached rules; the last two are for provisioned team members)
+    hub_hook.py member-wake   (provisioned team members, SessionStart: register the tmux wake)
     hub_hook.py member-prompt | member-stop | member-doorbell   (provisioned team members: the peek of waiting messages, the idle doorbell)
 
 Hook JSON arrives on stdin (docs: code.claude.com/docs/en/hooks). Rules this script keeps:
@@ -1143,6 +1144,22 @@ def cmd_rules_start(data: dict[str, Any]) -> int:
     text = rules_brief(sid, _rules_token(sid), cwd=cwd, agent_id=me) if sid else ""
     if text:
         emit_context(text.strip())
+    return 0
+
+
+def cmd_member_wake(data: dict[str, Any]) -> int:
+    """TEAM-WAKE-FROM-START: SessionStart (startup, resume, clear, compact) of a provisioned team member, which loads no user
+    plugin: write the node's session record and register a tmux wake for its own pane (HUB_OWN_WAKE=0 opts out). The team
+    supervisor runs the same command to heal a running member that has none. Prints nothing."""
+    sid = safe_session_id(data.get("session_id"))
+    token = _rules_token(sid) if sid else None
+    if sid and token and not non_interactive() and not node_resume():
+        own_wake(token, sid, str(data.get("cwd") or ""), env("AGENT_TEAM_AGENT"))
+        if data.get("source") in ("startup", "resume", "clear"):  # a real start waiting at its
+            try:  # prompt shows online before its first turn (not a compaction, not the supervisor's repair)
+                set_status(token, "idle", None)
+            except HubError as e:
+                log(f"member-wake: presence not set ({e.status})")
     return 0
 
 
@@ -3002,6 +3019,7 @@ COMMANDS = {
     "member-evidence": cmd_member_evidence,
     "rules-gate": cmd_rules_gate,
     "rules-start": cmd_rules_start,
+    "member-wake": cmd_member_wake,
     "rules-prompt": cmd_rules_prompt,
     "member-prompt": cmd_member_prompt,
     "member-stop": cmd_member_stop,

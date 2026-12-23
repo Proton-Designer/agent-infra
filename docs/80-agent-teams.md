@@ -191,3 +191,21 @@ creation by voice: "give the KG team a directive: …, done when …, by Friday"
 Review: 150 and 151 are high risk (migrations, permissions, process launching) → code review + verification by another
 engineer + the lead reads the diff. 152 is a combined review/verify by another engineer + lead visual check (screenshots at
 desktop and 390 px, light and dark).
+
+## The wake contract of a provisioned member (TEAM-WAKE-FROM-START)
+
+A member loads no user settings, so no user plugin: everything that wakes it comes from the team's own files.
+
+1. **At every SessionStart** (startup, resume, clear, compact) its settings run `hub_hook.py member-wake`: it writes the node's
+   session record (session id, pane) and registers a `tmux` wake for its own pane. `HUB_OWN_WAKE=0` opts out.
+2. **Healing:** the state report answers `no_wake` for members without one; the supervisor runs the same command for each running
+   member (nothing typed, nothing restarted). The System panel's "Agents that can be woken" names who is still missing.
+3. **What already waited** rings when the wake registers (the host's doorbell plus the agent's own wake).
+4. **Kickoff:** the provision run types the doorbell line into the new lead's empty input box.
+5. **One guard for every typed line** (`hub_teams/screen.py`), used by the supervisor, the kickoff and hub-node: no typing while
+   compacting, busy, at a dialog, at a login or other-account screen, or over typed text. Only the input box is compared.
+6. **A ring is proven by a read.** Unread after a typed ring: rung again after 5 minutes, at most 3 times, then `undeliverable
+   (no_read)` on Home and System. A member at a login-expired screen is relaunched with the same session; any blocking screen
+   left for 2 minutes is sent to its lead (Ayman for the lead) as "Needs you" with the line on screen.
+
+Live proof: `uv run python scripts/team_wake_e2e.py` (also weekly, in `weekly-drills.sh`); two real sessions, about two minutes.
