@@ -77,6 +77,10 @@ class Rig:
             f'[ -f "{tmp}/bad_sha" ] && [ "$(git -C "{self.deploy}" rev-parse HEAD)" = "$(cat "{tmp}/bad_sha")" ] \\\n'
             f'  && grep -qF "{self.deploy}" "{self.agents}/com.agent-infra.hub.plist" && exit 22\nexit 0\n'  # unhealthy only while the plist runs the bad deploy
         )
+        # when a process started (stale-code check): long after any deploy unless a test says otherwise
+        (self.bin / "ps").write_text(
+            f'#!/bin/sh\ncat "{tmp}/started" 2>/dev/null || echo "Fri Jan  1 00:00:00 2100"\n'
+        )
         for f in self.bin.iterdir():
             f.chmod(0o755)
 
@@ -88,6 +92,7 @@ class Rig:
             **os.environ, "PATH": f"{self.bin}:/usr/bin:/bin:/opt/homebrew/bin", "HOME": str(self.tmp / "home"),
             "AGENT_INFRA_DATA": str(self.data), "AGENT_INFRA_AGENTS": str(self.agents), "AGENT_INFRA_LOGS": str(self.tmp / "logs"),
             "LAUNCHD_PORT_PROBE": str(self.bin / "probe"), "PGREP": str(self.bin / "pgrep"), "CURL": str(self.bin / "curl"),
+            "PS": str(self.bin / "ps"), "LAUNCHCTL": str(self.bin / "launchctl"), "LAUNCHD_SETTLE_S": "0",
             "LAUNCHD_POLL_S": "0", "LAUNCHD_GONE_S": "2", "LAUNCHD_FREE_PORTS_S": "2", "LAUNCHD_HEALTHY_S": "2", "LAUNCHD_VERIFY_S": "0",
             "LIBRARIAN_DIR": str(self.tmp / "librarian"), **env,
         }  # fmt: skip
@@ -323,3 +328,57 @@ def test_a_deploy_with_no_range_still_derives_the_cards_from_git(rig):
     )  # a range: refs (which derives itself), no extra call
     after = (rig.tmp / "uvlog").read_text()
     assert after.count("-m hub pipeline-derive") == 2 and after.count("-m hub pipeline-refs") == 1
+
+
+# ---------------------------------------------------------------- DEPLOY-RESTARTS-ALL
+def _job(rig, unit: str, keep: bool, loaded: bool = True) -> None:
+    """A job already repointed at the deploy dir by an earlier deploy (it no longer names the dev tree)."""
+    alive = "<key>KeepAlive</key><true/>" if keep else ""
+    (rig.agents / f"com.agent-infra.{unit}.plist").write_text(
+        '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>'
+        f"<key>k</key><string>{rig.deploy}/scripts/x.sh</string>{alive}</dict></plist>"
+    )
+    if loaded:
+        (rig.state / "loaded" / f"com.agent-infra.{unit}").touch()
+
+
+def _boots(rig, unit: str) -> int:
+    return sum(
+        1
+        for x in rig.log.read_text().splitlines()
+        if x.startswith("launchctl bootstrap") and x.endswith(f"com.agent-infra.{unit}.plist")
+    )
+
+
+def test_every_deploy_restarts_every_long_running_job_of_the_deploy_dir(rig):
+    assert rig.run("deploy", rig.a).returncode == 0
+    for unit in ("hub-node", "team-supervisor", "something-new"):
+        _job(rig, unit, keep=True)
+    _job(rig, "selftest", keep=False)  # scheduled: each run reads the new code by itself
+    _job(rig, "idle-one", keep=True, loaded=False)
+    rig.log.write_text("")
+    r = rig.run("deploy", rig.b)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert [_boots(rig, u) for u in ("hub-node", "team-supervisor", "something-new")] == [1, 1, 1]
+    assert _boots(rig, "selftest") == 0 and _boots(rig, "idle-one") == 0
+    assert "idle-one: not loaded: left alone" in r.stdout
+    assert [_boots(rig, u) for u in SERVICES] == [1, 1, 1]  # not restarted twice
+
+
+def test_a_job_that_does_not_stay_up_fails_the_deploy_by_name(rig):
+    assert rig.run("deploy", rig.a).returncode == 0
+    _job(rig, "hub-node", keep=True)
+    (rig.state / "not_running").touch()
+    r = rig.run("deploy", rig.b, LAUNCHD_VERIFY_S="0")
+    assert r.returncode == 1 and "hub-node: restarted but NOT healthy" in r.stdout
+
+
+def test_status_flags_a_job_that_started_before_the_deploy(rig):
+    assert rig.run("deploy", rig.a).returncode == 0
+    _job(rig, "hub-node", keep=True)
+    fresh = rig.run("status")
+    assert "stale code: none" in fresh.stdout, fresh.stdout + fresh.stderr
+    (rig.tmp / "started").write_text("Tue Dec  2 15:59:00 2025\n")
+    old = rig.run("status")
+    assert old.returncode != 0
+    assert "stale code: hub-node (pid 123) started before the deploy" in old.stdout
