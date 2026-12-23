@@ -38,7 +38,7 @@ class Rig:
         self.bin.mkdir()
         self.log = tmp / "log"
         self.posted = tmp / "posted.txt"
-        for name in ("redteam_due", "dod", "drill_backup", "tsx", "demo"):
+        for name in ("redteam_due", "dod", "drill_backup", "tsx", "demo", "stale"):
             self.tool(name)
         (self.bin / "post").write_text(
             f'#!/bin/sh\necho "post token=${{HUB_TOKEN_SELFTEST:+set}}" >> "{self.log}"\ncp "$1" "{self.posted}"\n[ -f "{tmp}/post_fails" ] && exit 1\nexit 0\n'
@@ -64,7 +64,7 @@ class Rig:
     ) -> subprocess.CompletedProcess[str]:  # runs under a lax umask: 0600 must come from the script
         e = {
             **os.environ, "DOD": str(self.bin / "dod"), "DRILL_BACKUP": str(self.bin / "drill_backup"),
-            "TSX": str(self.bin / "tsx"), "TASKCHECK": str(self.bin / "demo"), "POST": str(self.bin / "post"),
+            "STALE": str(self.bin / "stale"), "TSX": str(self.bin / "tsx"), "TASKCHECK": str(self.bin / "demo"), "POST": str(self.bin / "post"),
             "REDTEAM_DUE": str(self.bin / "redteam_due"),
             "SECURITY": str(self.bin / "security"), "CAFFEINATE": "", "COST": "", **env,
         }  # fmt: skip
@@ -93,7 +93,7 @@ def test_all_pass_runs_the_four_cheap_items_posts_once_and_exits_0(rig):
     r = rig.run()
     assert r.returncode == 0, r.stdout + r.stderr
     assert rig.posted.read_text().split("\n")[:-1] == [
-        "redteam-due PASS", "dod-check PASS", "backup-drill PASS", "funnel-exposure PASS", "task-roundtrip PASS",
+        "redteam-due PASS", "dod-check PASS", "backup-drill PASS", "funnel-exposure PASS", "stale-code PASS", "task-roundtrip PASS",
     ]  # fmt: skip
     calls = rig.calls()
     assert [c.split()[0] for c in calls] == [
@@ -101,6 +101,7 @@ def test_all_pass_runs_the_four_cheap_items_posts_once_and_exits_0(rig):
         "dod",
         "drill_backup",
         "tsx",
+        "stale",
         "demo",
         "post",
     ]  # exactly one post
@@ -160,6 +161,7 @@ def test_a_failing_item_is_reported_but_the_rest_still_run_and_the_exit_is_1(rig
         "dod",
         "drill_backup",
         "tsx",
+        "stale",
         "demo",
         "post",
     ]  # no short-circuit
@@ -202,7 +204,7 @@ def test_tool_output_never_reaches_the_summary_or_the_console(rig):
     assert LEAK not in r.stdout + r.stderr + rig.posted.read_text()
     assert (
         r.stdout.strip()
-        == "selftest: redteam-due PASS dod-check FAIL backup-drill PASS funnel-exposure PASS task-roundtrip PASS"
+        == "selftest: redteam-due PASS dod-check FAIL backup-drill PASS funnel-exposure PASS stale-code PASS task-roundtrip PASS"
     )
 
 

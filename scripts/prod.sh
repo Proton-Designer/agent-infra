@@ -7,6 +7,7 @@
 #   scripts/prod.sh deploy [SHA] [--dry-run] [--allow-unmerged]   TASK-176: prod runs from its OWN checkout ($DATA/deploy), never the dev tree. Checks out SHA
 #                                         (default: main) there, uv sync --frozen --no-dev, backup, re-renders the plists, restarts hub, brain-mcp, brain-indexer one at
 #                                         a time with a health check each (rolls back to the previous sha if one fails), then repoints team-supervisor/librarian/hub-node/selftest
+#                                         and restarts every other KeepAlive job that runs from the deploy dir (scripts/stale-code.sh list)
 #   scripts/prod.sh status                the deployed sha + launchd state + every /healthz + Neo4j + RAM vs budget + Funnel exposure check
 #   scripts/prod.sh restart [service]     restart one service (hub|brain-mcp|brain-indexer|neo4j) or all of hub/brain-mcp/brain-indexer
 #   scripts/prod.sh logs [service]        tail the logs (default: all)
@@ -122,6 +123,7 @@ case "$cmd" in
     done
     if launchctl print "gui/$UID_/com.agent-infra.neo4j" >/dev/null 2>&1; then echo "launchd  neo4j: loaded (com.agent-infra.neo4j)"; else echo "launchd  neo4j: not under com.agent-infra.neo4j (run integrations/launchd/install-neo4j-agent.sh)"; fi
     ops health || rc=$?
+    AGENT_INFRA_DEPLOY="$DEPLOY" scripts/stale-code.sh || rc=$?
     ops ram || true
     # public exposure (ADR 0010): fails the status if anything but 127.0.0.1:8720 is funnelled
     scripts/tailscale-expose.sh check || rc=$?
@@ -214,6 +216,7 @@ case "$cmd" in
       done
       lib="${LIBRARIAN_DIR:-$HOME/.agent-infra/librarian}/.mcp.json"
       [ -f "$lib" ] && mentions_main "$lib" && echo "   config          : $lib (brain_write): $MAIN -> $DEPLOY (a running librarian session reads it at its next start)"
+      echo "   restarted too   : $(AGENT_INFRA_DEPLOY="$DEPLOY" "$REPO/scripts/stale-code.sh" list | grep -v -x -e hub -e brain-mcp -e brain-indexer | tr '\n' ' ')(long-running jobs that run from the deploy dir)"
       echo "   NOT touched     : ~/.zshenv HUB_REPO (dev shells and hub_channel in dev sessions), Neo4j, the data dir"
       exit 0
     fi
@@ -241,6 +244,22 @@ case "$cmd" in
         "$1/scripts/prod.sh" restart "$s" || { echo "$s" >"$DATA/deploy.failed"; return 1; }
       done
     }
+    # DEPLOY-RESTARTS-ALL: every long-running job that runs code from the deploy dir is restarted (hub, brain-* above, one by one;
+    # the rest here). Healthy = it has a pid and keeps the same one for LAUNCHD_SETTLE_S (a crash loop changes or loses it).
+    pid_of() { "${LAUNCHCTL:-launchctl}" print "gui/$UID_/com.agent-infra.$1" 2>/dev/null | sed -n 's/^[[:space:]]*pid = \([0-9][0-9]*\).*/\1/p' | head -1 || true; }
+    restart_long() {
+      local u pl pid fail=0
+      for u in $(AGENT_INFRA_DEPLOY="$DEPLOY" "$REPO/scripts/stale-code.sh" list); do
+        valid_service "$u" && continue
+        pl="$AGENTS/com.agent-infra.$u.plist"
+        "${LAUNCHCTL:-launchctl}" print "gui/$UID_/com.agent-infra.$u" >/dev/null 2>&1 || { say "$u: not loaded: left alone"; continue; }
+        if ! launchd_reload "com.agent-infra.$u" "$pl"; then say "$u: NOT restarted (see above)"; fail=1; continue; fi
+        pid="$(pid_of "$u")"; sleep "${LAUNCHD_SETTLE_S:-5}"
+        if [ -n "$pid" ] && [ "$(pid_of "$u")" = "$pid" ]; then say "$u: restarted (pid $pid)"
+        else say "$u: restarted but NOT healthy (no steady process): see $LOGS/$u.err.log"; fail=1; fi
+      done
+      return "$fail"
+    }
     drop_deploy_dir() {  # no deploy existed before this one: a failed first deploy must not leave the bad sha behind as "deployed"
       git -C "$REPO" worktree remove --force "$DEPLOY" >/dev/null 2>&1 || true
     }
@@ -248,6 +267,7 @@ case "$cmd" in
       say "ROLLBACK: $(cat "$DATA/deploy.failed" 2>/dev/null || echo '?') failed its check on ${want:0:7}"
       if [ -n "$prev" ]; then
         if switch_to "$prev" && render_from "$DEPLOY" && restart_all "$DEPLOY"; then
+          restart_long || true
           say "rolled back to ${prev:0:7}; all services healthy (migrations are forward-only: the pre-deploy backup is in $DATA/backups/hub)"
           # PIPELINE-DERIVE: cards completed on what was just taken back go to review again (older code has no such command)
           "$DEPLOY/scripts/prod.sh" hub pipeline-derive 2>&1 | tee -a "$dlog" || true
@@ -275,13 +295,16 @@ case "$cmd" in
       pl="$AGENTS/com.agent-infra.$u.plist"
       if [ -f "$pl" ] && mentions_main "$pl"; then
         repoint_main "$pl" >"$pl.new" && plutil -lint "$pl.new" >/dev/null && mv -f "$pl.new" "$pl" || { rm -f "$pl.new"; say "$u: plist NOT repointed (still the dev tree)"; rc=1; continue; }
-        if launchd_reload "com.agent-infra.$u" "$pl"; then say "$u: repointed to $DEPLOY and reloaded"; else say "$u: repointed but NOT reloaded (see above)"; rc=1; fi
+        # a long-running one is (re)started below, once; a scheduled one is reloaded here so launchd reads its new plist
+        if "$REPO/scripts/stale-code.sh" list | grep -qx "$u"; then say "$u: repointed to $DEPLOY"
+        elif launchd_reload "com.agent-infra.$u" "$pl"; then say "$u: repointed to $DEPLOY and reloaded"; else say "$u: repointed but NOT reloaded (see above)"; rc=1; fi
       fi
     done
     lib="${LIBRARIAN_DIR:-$HOME/.agent-infra/librarian}/.mcp.json"
     if [ -f "$lib" ] && mentions_main "$lib"; then
       repoint_main "$lib" >"$lib.new" && mv -f "$lib.new" "$lib" && say "librarian brain_write config repointed ($lib)"
     fi
+    restart_long || rc=1
     say "deployed ${want:0:7}"
     # RULES.md pipeline_hygiene: the cards named by what just went live are complete. Never fails a deploy that is already live.
     if [ -n "$prev" ] && [ "$prev" != "$want" ] && git -C "$REPO" merge-base --is-ancestor "$prev" "$want"; then
@@ -326,7 +349,7 @@ case "$cmd" in
     ops hub "$@"
     ;;
   *)
-    sed -n "2,18p" "$0" | sed 's/^# \{0,1\}//'
+    sed -n "2,19p" "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac
