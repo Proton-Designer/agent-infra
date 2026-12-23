@@ -14,6 +14,7 @@ import re
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 from hub_teams.dialogs import MODE_FOOTERS
@@ -145,6 +146,32 @@ def running_elsewhere(procs: list[Proc], sid: str) -> int | None:
 def has_identity(command: str, mcp_json: Path) -> bool:
     """The member's own mcp.json (the hub server with the member's token from the environment) is on the command line."""
     return f"--mcp-config {mcp_json}" in command or f"--mcp-config={mcp_json}" in command
+
+
+def login_live(transcript: Path | None, since: float) -> bool | None:
+    """Is a login error on screen LIVE? A resumed Claude Code replays old lines above a healthy prompt, so the screen alone cannot
+    say: the session's LAST reply in its transcript must be an authentication failure written after `since` (its newest start).
+    None = cannot tell (no transcript, no start time)."""
+    if transcript is None or not since:
+        return None
+    try:
+        with transcript.open("rb") as f:
+            f.seek(max(0, transcript.stat().st_size - 256_000))
+            tail = f.read().decode(errors="replace").splitlines()
+    except OSError:
+        return None
+    for line in reversed(tail):
+        try:
+            o = json.loads(line)
+            if o.get("type") != "assistant" or o.get("isSidechain"):
+                continue
+            if o.get("error") != "authentication_failed":
+                return False
+            at = datetime.fromisoformat(str(o["timestamp"]).replace("Z", "+00:00"))
+        except (ValueError, KeyError, AttributeError):
+            continue
+        return at.timestamp() > since
+    return False
 
 
 def read_record(member_dir: Path) -> dict:

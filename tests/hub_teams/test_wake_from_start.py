@@ -3,9 +3,12 @@
 
 from __future__ import annotations
 
+import json
+from datetime import UTC, datetime
+
 import pytest
 
-from hub_teams import dialogs, launcher, screen, supervisor
+from hub_teams import dialogs, identity, launcher, screen, supervisor
 from tests.hub_teams.test_adopted import E1, E2, LEAD
 from tests.hub_teams.test_identity import PROMPT, WIN, IdRig
 
@@ -95,3 +98,79 @@ def test_only_members_the_hub_names_are_healed_and_not_again_at_once(tmp_path):
     rig.sup.heal_wakes(spec, [E1], 1000.0 + supervisor.HEAL_EVERY_S)
     assert done == [E1, E1]
     assert not [t for t in rig.host.typed if t[1] == WIN[E1]]  # nothing is typed to heal
+
+
+BOX = "\n───\n❯ \n───\n  ⏵⏵ bypass permissions on\n"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "∷ Login reached its time limit · Please run /login",
+        "⎿ API Error: 401 authentication_error · Please run /login",
+    ],
+)
+def test_the_real_login_screen_blocks(line):
+    assert screen.blocker("❯ Check your hub inbox\n" + line + BOX) == "login_screen"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "⏺ Login expired on eng1 earlier; fine now.",
+        "⏺ They said the session belongs to another account",
+        "∷ Login reached its time limit · Please run /login\n❯ /login\n⎿ Login successful",
+        "∷ Login reached its time limit · Please run /login\n⏺ Back, carrying on.",
+    ],
+)
+def test_prose_and_a_login_already_redone_do_not_block(body):
+    assert screen.blocker(body + BOX) == ""
+
+
+# captured from the live panes on 2026-12-22 (librarian; the ulm lead), after the Mini's account was switched
+CAPTURED = [
+    "❯ You are the Brain librarian. Read CLAUDE.md in this folder and follow its startup checklist.\n\n"
+    "∷ Login reached its time limit · Please run /login\n\n"
+    "∷ Auto now compacts near 400k tokens · /autocompact 1m to opt out\n",
+    "  ⎿  1 skill available\n\n⏺ Login reached its time limit · Please run /login\n\n"
+    "⏺ Remote Control disconnected — OAuth token unavailable — run /login to\n  restore Remote Control\n",
+]
+
+
+@pytest.mark.parametrize("body", CAPTURED)
+def test_captured_logged_out_panes_block(body):
+    assert screen.blocker(body + BOX) == "login_screen"
+    again = body + "❯ /login\n  ⎿  Login successful\n"
+    assert screen.blocker(again + BOX) == ""  # the same screen once logged in again
+
+
+@pytest.mark.parametrize(
+    "when,live", [("2026-12-22T09:00:00Z", False), ("2026-12-22T11:00:00Z", True)]
+)
+def test_a_replayed_login_error_is_not_a_live_one(tmp_path, monkeypatch, when, live):
+    """A resumed session shows the old error again above a healthy prompt: the transcript's time against the newest start decides."""
+    monkeypatch.setattr(supervisor, "DOORBELL_SETTLE_S", 0.0)
+    rig = IdRig(tmp_path)
+    rig.host.claude(E1)
+    spec, _ = rig.reg.load("agent-hub")  # type: ignore[misc]
+    tr = tmp_path / "t.jsonl"
+    tr.write_text(
+        json.dumps({"type": "assistant", "error": "authentication_failed", "timestamp": when})
+        + "\n"
+    )
+    started = datetime(2026, 12, 22, 10, tzinfo=UTC).timestamp()
+    assert identity.login_live(tr, started) is live
+    monkeypatch.setattr(rig.sup, "_transcript", lambda _sid: tr)
+    monkeypatch.setattr(identity, "read_record", lambda _d: {"session_id": "s", "at": started})
+    rig.host.typed.clear()
+    rig.host.panes[WIN[E1]] = CAPTURED[0] + BOX
+    rig.sup._doorbells["agent-hub"] = {E1}
+    rig.sup.ring_doorbells(spec, "running", {})
+    assert (
+        bool(rig.host.typed) is not live
+    )  # replayed: rung (which is also the probe turn); live: not typed into
+
+
+def test_with_no_transcript_nobody_can_tell(tmp_path):
+    assert identity.login_live(None, 1.0) is None
+    assert identity.login_live(tmp_path / "gone.jsonl", 1.0) is None

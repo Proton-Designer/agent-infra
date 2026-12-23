@@ -332,7 +332,7 @@ async def _rearm(db: Database, at: datetime) -> None:
         if bell is not None and bell["rings"] >= MAX_RINGS:
             async with db.write() as c:
                 await c.execute(
-                    "UPDATE ladder_items SET undeliverable='no_read' WHERE agent_id=? AND done_at IS NULL",
+                    "UPDATE ladder_items SET undeliverable='no_read' WHERE agent_id=? AND done_at IS NULL AND rung >= 3",
                     (agent_id,),
                 )
             continue

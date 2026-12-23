@@ -55,6 +55,25 @@ async def test_a_typed_ring_nobody_read_is_rung_again_then_called_undeliverable(
     ]
 
 
+async def test_giving_up_marks_only_what_was_rung_for_not_a_new_message(hub):
+    base = await ready(hub)
+    room = await dm(hub, E2, E1)
+    _, old = await add_message(hub, E2, room=room)
+    await ladder.sweep(hub.db, base)
+    await climb(hub, base)
+    async with hub.db.write() as c:
+        await c.execute(
+            "INSERT OR REPLACE INTO ladder_doorbells(agent_id, requested_at, sent_at, last_result, rings) VALUES (?,?,?,'rung',?)",
+            (E1, "2020-01-01", "2020-01-01", ladder.MAX_RINGS),
+        )
+    _, new = await add_message(hub, E2, room=room)
+    await ladder.sweep(hub.db, base + timedelta(seconds=2000))
+    rows = await hub.db.fetchall(
+        "SELECT seq, undeliverable FROM ladder_items WHERE agent_id=?", (E1,)
+    )
+    assert {r["seq"]: r["undeliverable"] for r in rows} == {old: "no_read", new: None}
+
+
 async def test_what_waited_before_the_wake_rings_as_soon_as_it_registers(hub):
     base = await ready(hub)
     room = await dm(hub, E2, E1)

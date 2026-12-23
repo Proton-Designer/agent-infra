@@ -94,26 +94,36 @@ def answer_once(
     return kind
 
 
-# TEAM-WAKE-FROM-START: screens on which a member looks alive (an empty prompt) and cannot hear. Only Claude Code's own result
-# lines (they start with its ⎿ / ⏺ glyph) just above the input box count: the same words quoted in prose do not.
+# TEAM-WAKE-FROM-START: screens on which a member looks alive (an empty prompt) and cannot hear. Only a whole result line of Claude
+# Code's own (glyph ⎿ ⏺ or ∷), with nothing said or typed after it, counts: quoted prose and a login already redone do not.
 BLOCKED_SCREENS = (
     (
         "login",
-        re.compile(
-            r"^[⎿⏺]\s*(API Error.*|Login (has )?expired.*|Not logged in.*|Invalid API key.*)?(Please run /login|run /login to|reached its time limit)"
+        re.compile(  # any leading glyph; the line must be the error itself and end in the instruction
+            r"^[^\w\s❯\"'`]+\s*(Login |Not logged in|Invalid API key|API Error|Please run /login).*?/login\.?$"
         ),
     ),
-    ("login", re.compile(r"^[⎿⏺]\s*(Login expired|Login reached its time limit|Not logged in)\b")),
-    ("account", re.compile(r"^[⎿⏺]?\s*.*session belongs to (another|a different) account", re.I)),
+    (
+        "account",
+        re.compile(
+            r"^([⎿⏺∷]\s*)?(Error: )?(This )?[Ss]ession belongs to (another|a different) account\.?$"
+        ),
+    ),
 )
 
 
 def blocked_screen(pane: str) -> tuple[str, str]:
-    """(kind, the screen's own line) when the pane ends on a screen that needs a login or another account; else ("", "")."""
-    for line in reversed(_lines(pane)[-10:]):
+    """(kind, the screen's own line) when the pane's LAST thing above the input box needs a login or another account; else
+    ("", ""). A later prompt or reply (❯ ⏺) means the screen is over."""
+    lines = _lines(pane)
+    box = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].startswith("❯")), len(lines))
+    for line in reversed(lines[:box][-10:]):
         for kind, pattern in BLOCKED_SCREENS:
             if pattern.search(line):
                 return kind, line[:160]
+        # a later prompt or reply means it is over; Claude Code's own "… run /login to restore" notice under it does not
+        if line.startswith("❯") or (line.startswith("⏺") and "run /login" not in line):
+            break
     return "", ""
 
 

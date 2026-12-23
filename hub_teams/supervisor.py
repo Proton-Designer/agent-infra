@@ -135,14 +135,16 @@ def screen_line(who: str, window: str, line: str) -> str:
     return f'Needs you: {who} cannot hear anything, its tmux window {window} shows: "{line}"'
 
 
-def ring_pane(t: Any, spec: TeamSpec, m: Member, box: Callable[[], str]) -> str:
+def ring_pane(
+    t: Any, spec: TeamSpec, m: Member, box: Callable[[], str], replayed_login: bool = False
+) -> str:
     """Type the doorbell line into an EMPTY input box, looked at twice. Only the box decides (and busy/dialog on the second
     look): a banner or an animation elsewhere on the screen (Claude Code's startup screen) is not someone typing."""
-    why = screen.blocker(box())
+    why = screen.blocker(box(), replayed_login)
     if why:
         return f"skipped:{why}"
     time.sleep(DOORBELL_SETTLE_S)
-    if screen.blocker(box()):
+    if screen.blocker(box(), replayed_login):
         return "skipped:pane_changed"
     t.type(spec.tmux_session, m.window, DOORBELL_TEXT)
     return "rung"
@@ -474,6 +476,13 @@ class TeamSupervisor:
             self.launcher.settle_member(spec, m)
             self.log("login_relaunch", team=spec.slug, member=m.agent_id)
 
+    def _login_live(self, spec: TeamSpec, m: Member) -> bool | None:
+        rec = identity.read_record(self.launcher_dir(spec, m))
+        sid = str(rec.get("session_id") or m.session_id or "")
+        return identity.login_live(
+            self._transcript(sid) if sid else None, float(rec.get("at") or 0)
+        )
+
     @staticmethod
     def launcher_dir(spec: TeamSpec, m: Member) -> Path:
         return launcher.member_dir(spec, m)
@@ -511,13 +520,17 @@ class TeamSupervisor:
             )
             pane = self._pane(spec, m) if up else ""
             screen, line = dialogs.blocked_screen(pane) if up else ("", "")
+            live = self._login_live(spec, m) if screen == "login" else None
+            if screen == "login" and live is False:
+                screen = line = ""  # replayed history above a healthy prompt
             waiting = up and (dialogs.showing_dialog(pane) or bool(screen))
             held = self._for("dialog", spec, m, waiting, now)
             if not waiting:
                 told.pop(m.agent_id, None)
                 continue
-            if screen == "login" and held >= LOGIN_RELAUNCH_S:
-                self.relaunch_logged_out(spec, m, mem, now)
+            if screen == "login" and live and held >= LOGIN_RELAUNCH_S:  # proven, never a guess
+                if not policies.pane_busy(pane):  # never a member at work
+                    self.relaunch_logged_out(spec, m, mem, now)
             if held < DIALOG_ALERT_S or told.get(m.agent_id):
                 continue
             leads = m.agent_id == spec.lead.agent_id
@@ -659,7 +672,9 @@ class TeamSupervisor:
             )
 
     def _ring_one(self, spec: TeamSpec, m: Member) -> str:
-        return ring_pane(self.t, spec, m, lambda: self._box(spec, m))
+        return ring_pane(
+            self.t, spec, m, lambda: self._box(spec, m), self._login_live(spec, m) is False
+        )
 
     @staticmethod
     def _ring_blocker(pane: str) -> str:

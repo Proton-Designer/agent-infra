@@ -1720,6 +1720,10 @@ class WakeDispatcher:
             await c.execute(
                 "UPDATE wake_log SET ok = ?, error = ? WHERE id = ?", (int(ok), error, wid)
             )
+        if ok and self._pane_retry:  # it was typed: the next refusal starts its own count
+            row = await self.db.fetchone("SELECT agent_id FROM wake_log WHERE id=?", (wid,))
+            if row is not None:
+                self._pane_retry.pop(row["agent_id"], None)
         if error == CODEX_AUTH_REJECTED:
             await self._codex_refused(wid)
         elif error and error.startswith("pane_") and error != "pane_not_found":
@@ -1731,8 +1735,9 @@ class WakeDispatcher:
         if row is None:
             return
         tries, _ = self._pane_retry.get(row["agent_id"], (0, 0.0))
-        if tries < len(PANE_RETRY_S):
-            self._pane_retry[row["agent_id"]] = (tries + 1, self._now() + PANE_RETRY_S[tries])
+        # never given up while something is unread: the last wait repeats (a dialog may be answered hours later)
+        wait = PANE_RETRY_S[min(tries, len(PANE_RETRY_S) - 1)]
+        self._pane_retry[row["agent_id"]] = (tries + 1, self._now() + wait)
 
     async def _codex_refused(self, wid: str) -> None:
         """W2-3: a Codex app-server turned the node's token away: only Ayman can fix that. Fixed words and the agent id,
