@@ -245,3 +245,33 @@ def test_a_recent_failed_prompt_is_sent_once_after_the_relaunch_an_old_one_is_on
     rig.sup.resubmit(spec, m, mem, at + age + 10)
     assert [t[2] for t in rig.host.typed] == (["ship the report"] if sent else [])
     assert bool(said) is not sent
+
+
+def test_a_retyped_prompt_that_fails_again_is_not_typed_again_only_said(tmp_path, monkeypatch):
+    monkeypatch.setattr(supervisor, "DOORBELL_SETTLE_S", 0.0)
+    rig = IdRig(tmp_path)
+    rig.host.claude(E1)
+    spec, _ = rig.reg.load("agent-hub")  # type: ignore[misc]
+    m = next(x for x in spec.members if x.agent_id == E1)
+    at = datetime(2026, 12, 22, 11, tzinfo=UTC).timestamp()
+    tr = tmp_path / "t.jsonl"
+    said: list[str] = []
+    monkeypatch.setattr(rig.sup, "_transcript", lambda _sid: tr)
+    monkeypatch.setattr(rig.sup, "_login_live", lambda _s, _m: False)
+    monkeypatch.setattr(
+        rig.sup.api, "send_dm", lambda to, text, data=None: said.append(text), raising=False
+    )
+    mem: dict = {}
+    rig.host.typed.clear()
+    rig.host.panes[WIN[E1]] = PROMPT
+    for n, uid in enumerate(("u1", "u2", "u3")):  # each failure is a NEW turn with the same words
+        tr.write_text(_turns("2026-12-22T11:00:00Z").replace('"u1"', f'"{uid}"'))
+        rig.sup._remember_failed(spec, m, mem, "s", at + 60 + n * 1800)
+        rig.sup.resubmit(spec, m, mem, at + 65 + n * 1800)
+    assert [t[2] for t in rig.host.typed] == ["ship the report"]
+    assert len(said) == 1 and "failed again" in said[0]
+    tr.write_text(
+        _turns("2026-12-22T11:00:00Z").replace("ship the report", supervisor.DOORBELL_TEXT)
+    )
+    rig.sup._remember_failed(spec, m, mem, "s", at + 60)
+    assert not mem.get("resubmit") and len(said) == 1

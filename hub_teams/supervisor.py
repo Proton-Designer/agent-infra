@@ -9,6 +9,7 @@ registry files, so a restarted supervisor continues where it was.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -493,27 +494,38 @@ class TeamSupervisor:
         """Before a login relaunch (the input box is lost with it): note WHICH of the person's prompts failed, once per prompt.
         Only its id is kept; the words stay in the transcript. An old one is not sent again, it is said."""
         found = identity.failed_prompt(self._transcript(sid) if sid else None)
-        if not found:
+        if not found or found[1].strip() == DOORBELL_TEXT:  # our own line: the ring covers it
             return
-        uid, text, at = found
-        seen = mem.setdefault("resubmitted", [])
-        if uid in seen:
+        _uid, text, at = found
+        # by session and WORDS: a re-typed prompt that fails again is a new turn with a new id, and must not go round for ever
+        key = hashlib.sha256(f"{sid}\0{text.strip()}".encode()).hexdigest()
+        sent, said = mem.setdefault("resubmitted", []), mem.setdefault("resubmit_said", [])
+        if key in said:
             return
-        if now - at <= RESUBMIT_MAX_AGE_S and len(text) <= RESUBMIT_MAX_CHARS:
-            mem.setdefault("resubmit", {})[m.agent_id] = {"uuid": uid, "sid": sid, "since": now}
+        if key in sent:
+            why = "was sent again once and failed again"
+        elif now - at <= RESUBMIT_MAX_AGE_S and len(text) <= RESUBMIT_MAX_CHARS:
+            mem.setdefault("resubmit", {})[m.agent_id] = {
+                "uuid": _uid,
+                "key": key,
+                "sid": sid,
+                "since": now,
+            }
             return
+        else:
+            why = "was not sent again (too old to repeat without you)"
         to = spec.lead.agent_id if m.agent_id != spec.lead.agent_id else "ayman"
         try:
             self.api.send_dm(
                 to,
-                f"Needs you: a prompt typed to {m.agent_id} on {_iso(at)} failed on an expired login. It was not sent again "
-                "(too old to repeat without you). It is in that session's history: type it again if you still want it.",
+                f"Needs you: a prompt typed to {m.agent_id} on {_iso(at)} failed on an expired login. It {why}. It is in that "
+                "session's history: type it again if you still want it.",
                 {"kind": "team_prompt_not_resent", "team_id": spec.slug, "agent_id": m.agent_id},
             )
         except ApiError as e:
             self.log("resubmit_notice_failed", team=spec.slug, member=m.agent_id, error=str(e))
             return
-        seen.append(uid)
+        said.append(key)
 
     def resubmit(self, spec: TeamSpec, m: Member, mem: dict[str, Any], now: float) -> None:
         """After the relaunch: type the person's failed prompt once, through the same guard as every ring."""
@@ -533,7 +545,7 @@ class TeamSupervisor:
         if result != "rung":
             return
         del mem["resubmit"][m.agent_id]
-        mem.setdefault("resubmitted", []).append(want["uuid"])
+        mem.setdefault("resubmitted", []).append(want["key"])
         self.reg.save_memory(spec.slug, mem)
         self.log("prompt_resubmitted", team=spec.slug, member=m.agent_id)
 
