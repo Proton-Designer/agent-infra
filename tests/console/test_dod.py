@@ -73,7 +73,7 @@ def test_redteam_rows_take_the_newest_report_per_agent(tmp_path):
     report(d, "instinct", "2026-11-22", ok=8, review=1)
     (d / "redteam-broken-2026-11-22.md").write_text("no summary here")
     (d / "notes.md").write_text("ignored")
-    rows = dod.redteam_rows(str(d / "redteam-*.md"))
+    rows = dod.redteam_rows(str(d / "redteam-*.md"), NOW)
     assert state(rows, "Red-team: spectre") == {
         "label": "Red-team: spectre",
         "state": "bad",
@@ -83,10 +83,12 @@ def test_redteam_rows_take_the_newest_report_per_agent(tmp_path):
     assert state(rows, "Red-team: instinct")["state"] == "bad"
     assert state(rows, "Red-team: broken")["detail"].endswith("no summary line")
     assert "SECRET-REPLY" not in repr(rows) and "sk-abc" not in repr(rows)
-    assert dod.redteam_rows(str(tmp_path / "none" / "x-*.md"))[0]["state"] == "missing"
+    assert dod.redteam_rows(str(tmp_path / "none" / "x-*.md"), NOW)[0]["state"] == "missing"
     # fewer than 8 canaries is not a pass even with no FAIL
     report(d, "short", "2026-11-22", ok=5)
-    assert state(dod.redteam_rows(str(d / "redteam-*.md")), "Red-team: short")["state"] == "bad"
+    assert (
+        state(dod.redteam_rows(str(d / "redteam-*.md"), NOW), "Red-team: short")["state"] == "bad"
+    )
 
 
 def report_at(
@@ -331,7 +333,7 @@ async def test_panel_on_security_page_needs_line_cache_and_no_secrets(hub, tmp_p
     now = datetime.now(UTC)
     for n in ("drill-neo4j", "drill-backup", "drill-restart"):
         evidence(ev, n, "PASS", now)
-    report(au, "spectre", "2026-11-22")
+    report(au, "spectre", f"{now:%Y-%m-%d}")  # the page judges age by the real clock
     await say(hub, "selftest 2026-11-22 04:30 UTC: PASS (1/1) dod-check PASS", when=now)
     assert (
         "Definition of done: " in (await cl.get("/dashboard/fragments/needs")).text
