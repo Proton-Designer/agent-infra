@@ -7,9 +7,10 @@ from __future__ import annotations
 from hub_teams import dialogs, policies
 
 
-def blocker(pane: str, replayed_login: bool = False) -> str:
+def blocker(pane: str, login_live: bool | None = None) -> str:
     """Why typing into this pane is not safe (or useless) now, "" when it is fine. `pane`: the screen with faint text removed.
-    `replayed_login`: the transcript says the login error on screen is old history (identity.login_live), not the state now."""
+    `login_live`: what the transcript says (identity.login_live): True = logged out, False = a login error on screen is replayed
+    history, None = cannot tell, the screen decides."""
     if policies.pane_compacting(pane):
         return "compacting"
     if policies.pane_busy(pane):
@@ -17,6 +18,8 @@ def blocker(pane: str, replayed_login: bool = False) -> str:
     if dialogs.showing_dialog(pane):
         return "dialog"
     kind = dialogs.blocked_screen(pane)[0]
-    if kind and not (kind == "login" and replayed_login):
+    if login_live:  # proven by the transcript, whatever has been printed under the error since
+        return "login_screen"
+    if kind and not (kind == "login" and login_live is False):
         return f"{kind}_screen"
     return "" if dialogs.empty_prompt(pane) else "input_not_empty"

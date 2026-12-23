@@ -72,6 +72,11 @@ DIALOG_ALERT_S = 120.0  # a member waiting at a dialog this long is said out lou
 LOGIN_RELAUNCH_S = 30.0  # a login-expired screen seen this long: relaunched (same session)
 LOGIN_AGAIN_S = 1800.0
 HEAL_EVERY_S = 600.0
+RESUBMIT_MAX_AGE_S = (
+    3600.0  # an older failed prompt is shown to its person, never sent again on their behalf
+)
+RESUBMIT_GIVE_UP_S = 600.0
+RESUBMIT_MAX_CHARS = 8000
 SHELL_DEAD_S = (
     300.0  # a window with a bare shell is replaced only after this long with an EMPTY command line
 )
@@ -136,17 +141,22 @@ def screen_line(who: str, window: str, line: str) -> str:
 
 
 def ring_pane(
-    t: Any, spec: TeamSpec, m: Member, box: Callable[[], str], replayed_login: bool = False
+    t: Any,
+    spec: TeamSpec,
+    m: Member,
+    box: Callable[[], str],
+    login_live: bool | None = None,
+    text: str = "",
 ) -> str:
     """Type the doorbell line into an EMPTY input box, looked at twice. Only the box decides (and busy/dialog on the second
     look): a banner or an animation elsewhere on the screen (Claude Code's startup screen) is not someone typing."""
-    why = screen.blocker(box(), replayed_login)
+    why = screen.blocker(box(), login_live)
     if why:
         return f"skipped:{why}"
     time.sleep(DOORBELL_SETTLE_S)
-    if screen.blocker(box(), replayed_login):
+    if screen.blocker(box(), login_live):
         return "skipped:pane_changed"
-    t.type(spec.tmux_session, m.window, DOORBELL_TEXT)
+    t.type(spec.tmux_session, m.window, text or DOORBELL_TEXT)
     return "rung"
 
 
@@ -471,10 +481,61 @@ class TeamSupervisor:
             return
         sid = identity.read_record(self.launcher_dir(spec, m)).get("session_id") or m.session_id
         last[m.agent_id] = now
+        self._remember_failed(spec, m, mem, str(sid or ""), now)
         self.reg.save_memory(spec.slug, mem)
         if self.launcher.start_member(spec, replace(m, session_id=str(sid))):
             self.launcher.settle_member(spec, m)
             self.log("login_relaunch", team=spec.slug, member=m.agent_id)
+
+    def _remember_failed(
+        self, spec: TeamSpec, m: Member, mem: dict[str, Any], sid: str, now: float
+    ) -> None:
+        """Before a login relaunch (the input box is lost with it): note WHICH of the person's prompts failed, once per prompt.
+        Only its id is kept; the words stay in the transcript. An old one is not sent again, it is said."""
+        found = identity.failed_prompt(self._transcript(sid) if sid else None)
+        if not found:
+            return
+        uid, text, at = found
+        seen = mem.setdefault("resubmitted", [])
+        if uid in seen:
+            return
+        if now - at <= RESUBMIT_MAX_AGE_S and len(text) <= RESUBMIT_MAX_CHARS:
+            mem.setdefault("resubmit", {})[m.agent_id] = {"uuid": uid, "sid": sid, "since": now}
+            return
+        to = spec.lead.agent_id if m.agent_id != spec.lead.agent_id else "ayman"
+        try:
+            self.api.send_dm(
+                to,
+                f"Needs you: a prompt typed to {m.agent_id} on {_iso(at)} failed on an expired login. It was not sent again "
+                "(too old to repeat without you). It is in that session's history: type it again if you still want it.",
+                {"kind": "team_prompt_not_resent", "team_id": spec.slug, "agent_id": m.agent_id},
+            )
+        except ApiError as e:
+            self.log("resubmit_notice_failed", team=spec.slug, member=m.agent_id, error=str(e))
+            return
+        seen.append(uid)
+
+    def resubmit(self, spec: TeamSpec, m: Member, mem: dict[str, Any], now: float) -> None:
+        """After the relaunch: type the person's failed prompt once, through the same guard as every ring."""
+        want = mem.get("resubmit", {}).get(m.agent_id)
+        if not want:
+            return
+        found = identity.failed_prompt(self._transcript(want["sid"]))
+        if not found or found[0] != want["uuid"] or now - want["since"] > RESUBMIT_GIVE_UP_S:
+            del mem["resubmit"][m.agent_id]  # answered or replaced meanwhile, or never ready
+            self.reg.save_memory(spec.slug, mem)
+            return
+        if not self.launcher.member_alive(spec, m):
+            return
+        text = "".join(c for c in found[1] if c == "\n" or c.isprintable())
+        live = self._login_live(spec, m)
+        result = ring_pane(self.t, spec, m, lambda: self._box(spec, m), live, text)
+        if result != "rung":
+            return
+        del mem["resubmit"][m.agent_id]
+        mem.setdefault("resubmitted", []).append(want["uuid"])
+        self.reg.save_memory(spec.slug, mem)
+        self.log("prompt_resubmitted", team=spec.slug, member=m.agent_id)
 
     def _login_live(self, spec: TeamSpec, m: Member) -> bool | None:
         rec = identity.read_record(self.launcher_dir(spec, m))
@@ -519,10 +580,16 @@ class TeamSupervisor:
                 spec.tmux_session
             )
             pane = self._pane(spec, m) if up else ""
+            if up:
+                self.resubmit(spec, m, mem, now)
             screen, line = dialogs.blocked_screen(pane) if up else ("", "")
-            live = self._login_live(spec, m) if screen == "login" else None
+            live = self._login_live(spec, m) if up else None
             if screen == "login" and live is False:
                 screen = line = ""  # replayed history above a healthy prompt
+            elif (
+                live and not screen
+            ):  # the error has notices under it, or scrolled: the transcript still says so
+                screen, line = "login", "Login expired · Please run /login (from its transcript)"
             waiting = up and (dialogs.showing_dialog(pane) or bool(screen))
             held = self._for("dialog", spec, m, waiting, now)
             if not waiting:
@@ -672,9 +739,7 @@ class TeamSupervisor:
             )
 
     def _ring_one(self, spec: TeamSpec, m: Member) -> str:
-        return ring_pane(
-            self.t, spec, m, lambda: self._box(spec, m), self._login_live(spec, m) is False
-        )
+        return ring_pane(self.t, spec, m, lambda: self._box(spec, m), self._login_live(spec, m))
 
     @staticmethod
     def _ring_blocker(pane: str) -> str:

@@ -120,7 +120,6 @@ def test_the_real_login_screen_blocks(line):
         "⏺ Login expired on eng1 earlier; fine now.",
         "⏺ They said the session belongs to another account",
         "∷ Login reached its time limit · Please run /login\n❯ /login\n⎿ Login successful",
-        "∷ Login reached its time limit · Please run /login\n⏺ Back, carrying on.",
     ],
 )
 def test_prose_and_a_login_already_redone_do_not_block(body):
@@ -174,3 +173,75 @@ def test_a_replayed_login_error_is_not_a_live_one(tmp_path, monkeypatch, when, l
 def test_with_no_transcript_nobody_can_tell(tmp_path):
     assert identity.login_live(None, 1.0) is None
     assert identity.login_live(tmp_path / "gone.jsonl", 1.0) is None
+
+
+# the ulm lead's pane, 2026-12-23 (the request above the error replaced): Claude Code's notices follow the error with its glyph
+ULM = (
+    "❯ (the owner's request)\n  ⎿  1 skill available\n"
+    "⏺ Login reached its time limit · Please run /login\n"
+    "⏺ Remote Control disconnected — OAuth token unavailable — run /login to\n  restore Remote Control\n"
+    '⏺ Stopped watching Artifact: "A report" (connection lost)\n'
+    "  new task? /clear to save 162.7k to… · ✔ Update installed · /restart to apply\n"
+    "─────────── ulm-lead-1 ─\n❯ \n───────────\n  ⏵⏵ bypass permissions on · 3 shells · ↓ to manage\n"
+)
+
+
+def test_notices_under_the_error_do_not_hide_it():
+    assert screen.blocker(ULM) == "login_screen"
+    assert screen.blocker(ULM, login_live=False) == ""  # the transcript says it was answered since
+
+
+def test_a_proven_logout_blocks_even_when_the_screen_no_longer_shows_it():
+    assert screen.blocker("⏺ Stopped watching" + BOX, login_live=True) == "login_screen"
+
+
+def _turns(prompt_at: str, origin: str = "human", extra: list | None = None) -> str:
+    user = {
+        "type": "user",
+        "uuid": "u1",
+        "origin": {"kind": origin},
+        "timestamp": prompt_at,
+        "message": {"content": [{"type": "text", "text": "ship the report"}]},
+    }
+    fail = {"type": "assistant", "error": "authentication_failed", "timestamp": prompt_at}
+    return "".join(json.dumps(x) + "\n" for x in [user, *(extra or []), fail])
+
+
+def test_only_the_persons_own_untouched_failed_prompt_is_taken(tmp_path):
+    tr = tmp_path / "t.jsonl"
+    at = "2026-12-22T11:00:00Z"
+    tr.write_text(_turns(at))
+    assert identity.failed_prompt(tr)[:2] == ("u1", "ship the report")  # type: ignore[index]
+    tr.write_text(_turns(at, origin="hook"))
+    assert identity.failed_prompt(tr) is None
+    worked = {"type": "assistant", "message": {"content": []}}
+    tr.write_text(_turns(at, extra=[worked]))
+    assert identity.failed_prompt(tr) is None  # it had already done something
+
+
+@pytest.mark.parametrize("age,sent", [(60, True), (2 * 86400, False)])
+def test_a_recent_failed_prompt_is_sent_once_after_the_relaunch_an_old_one_is_only_said(
+    tmp_path, monkeypatch, age, sent
+):
+    monkeypatch.setattr(supervisor, "DOORBELL_SETTLE_S", 0.0)
+    rig = IdRig(tmp_path)
+    rig.host.claude(E1)
+    spec, _ = rig.reg.load("agent-hub")  # type: ignore[misc]
+    m = next(x for x in spec.members if x.agent_id == E1)
+    at = datetime(2026, 12, 22, 11, tzinfo=UTC).timestamp()
+    tr = tmp_path / "t.jsonl"
+    tr.write_text(_turns("2026-12-22T11:00:00Z"))
+    said: list[str] = []
+    monkeypatch.setattr(rig.sup, "_transcript", lambda _sid: tr)
+    monkeypatch.setattr(rig.sup, "_login_live", lambda _s, _m: False)  # relaunched: logged in again
+    monkeypatch.setattr(
+        rig.sup.api, "send_dm", lambda to, text, data=None: said.append(text), raising=False
+    )
+    mem: dict = {}
+    rig.sup._remember_failed(spec, m, mem, "s", at + age)
+    rig.host.typed.clear()
+    rig.host.panes[WIN[E1]] = PROMPT
+    rig.sup.resubmit(spec, m, mem, at + age + 5)
+    rig.sup.resubmit(spec, m, mem, at + age + 10)
+    assert [t[2] for t in rig.host.typed] == (["ship the report"] if sent else [])
+    assert bool(said) is not sent

@@ -114,16 +114,17 @@ BLOCKED_SCREENS = (
 
 def blocked_screen(pane: str) -> tuple[str, str]:
     """(kind, the screen's own line) when the pane's LAST thing above the input box needs a login or another account; else
-    ("", ""). A later prompt or reply (❯ ⏺) means the screen is over."""
+    ("", ""). Only a later prompt (❯) ends it: what the screen cannot tell is decided by the transcript (identity.login_live)."""
     lines = _lines(pane)
     box = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].startswith("❯")), len(lines))
     for line in reversed(lines[:box][-10:]):
         for kind, pattern in BLOCKED_SCREENS:
             if pattern.search(line):
                 return kind, line[:160]
-        # a later prompt or reply means it is over; Claude Code's own "… run /login to restore" notice under it does not
-        if line.startswith("❯") or (line.startswith("⏺") and "run /login" not in line):
-            break
+        if line.startswith(
+            "❯"
+        ):  # something was asked after it: over. NOT at a ⏺ line: Claude Code prints its own
+            break  # notices under the error with the same glyph (the transcript decides for a team member)
     return "", ""
 
 

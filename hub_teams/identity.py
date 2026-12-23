@@ -174,6 +174,44 @@ def login_live(transcript: Path | None, since: float) -> bool | None:
     return False
 
 
+def failed_prompt(transcript: Path | None) -> tuple[str, str, float] | None:
+    """(uuid, text, when) of the PERSON'S OWN prompt that died on an expired login with nothing done: the transcript ends with a
+    human-typed user turn followed only by the authentication failure. Anything else (a hub or system turn, a turn that had
+    already used tools, a later reply) is None: it is never re-sent, and no text is ever made up."""
+    if transcript is None:
+        return None
+    try:
+        with transcript.open("rb") as f:
+            f.seek(max(0, transcript.stat().st_size - 1_000_000))
+            tail = f.read().decode(errors="replace").splitlines()
+    except OSError:
+        return None
+    failed = False
+    for line in reversed(tail):
+        try:
+            o = json.loads(line)
+            kind = o.get("type")
+            if kind not in ("user", "assistant") or o.get("isSidechain") or o.get("isMeta"):
+                continue
+            if kind == "assistant":
+                if o.get("error") != "authentication_failed":
+                    return None
+                failed = True
+                continue
+            content = o["message"]["content"]
+            if not failed or (o.get("origin") or {}).get("kind") != "human":
+                return None
+            if isinstance(content, list):
+                if any(b.get("type") != "text" for b in content):
+                    return None  # an image or a tool result cannot be typed again
+                content = "\n".join(b["text"] for b in content)
+            at = datetime.fromisoformat(str(o["timestamp"]).replace("Z", "+00:00"))
+            return (str(o["uuid"]), str(content), at.timestamp()) if content.strip() else None
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return None
+
+
 def read_record(member_dir: Path) -> dict:
     try:
         d = json.loads((member_dir / "session.json").read_text())
