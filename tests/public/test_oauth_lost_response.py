@@ -99,6 +99,14 @@ async def test_a_replay_after_the_successor_was_used_revokes_and_alerts_once(rig
     assert sum("disconnected from the hub" in n["title"] + n["summary"] for n in needs) == 1
 
 
+async def test_a_used_access_token_alone_makes_the_reuse_a_replay(rig):
+    first = await rig.tokens()
+    second = (await refresh(rig, first["refresh_token"])).json()
+    assert await status(rig, second["access_token"]) == 200  # the answer did arrive
+    assert (await refresh(rig, first["refresh_token"])).status_code == 400
+    assert await status(rig, second["access_token"]) == 401
+
+
 async def test_a_dead_chain_replayed_cannot_end_the_connection_made_since(rig):
     first = await rig.tokens()
     second = (await refresh(rig, first["refresh_token"])).json()
@@ -117,3 +125,14 @@ async def test_code_reuse_stays_strict_even_when_nothing_from_it_was_used(rig):
     assert await status(rig, first["access_token"]) == 401
     assert (await refresh(rig, first["refresh_token"])).status_code == 400
     assert len(await lines(rig, system_posts.OWNER_ROOM)) == 1
+
+
+async def test_the_agents_page_reads_the_audit_log_once_not_per_refresh_row(rig):
+    await rig.tokens()
+    plan = [
+        r["detail"]
+        for r in await rig.hub.db.fetchall("EXPLAIN QUERY PLAN " + console_agents.CUT_OFF_SQL)
+    ]
+    assert not any("CORRELATED" in step for step in plan), plan
+    assert "MATERIALIZE replays" in plan, plan
+    assert sum(step.startswith("SCAN audit_log") for step in plan) == 1, plan

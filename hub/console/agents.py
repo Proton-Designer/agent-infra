@@ -33,6 +33,15 @@ ROOMS_MAX = 60
 FULL_TASK = 500
 QUALIFIER_RE = re.compile(r"^(.*\S)\s*\(([^()]*)\)$")
 DRAWER_ROWS = 10
+# Agents whose whole sign-in chain was revoked for a reused token. The audit rows are read ONCE (MATERIALIZED): looked up per
+# refresh row this took seconds on the live database (a test holds the query plan).
+CUT_OFF_SQL = (
+    "WITH dead AS (SELECT agent_id FROM oauth_refresh GROUP BY agent_id HAVING COUNT(*)=COUNT(revoked_at)),"
+    " replays AS MATERIALIZED (SELECT target, json_extract(detail,'$.family') AS family FROM audit_log"
+    " WHERE action='oauth.replay')"
+    " SELECT DISTINCT r.agent_id FROM oauth_refresh r JOIN replays p ON p.target=r.agent_id AND p.family=r.family"
+    " WHERE r.agent_id IN (SELECT agent_id FROM dead)"
+)
 DEVICE_ORDER = ("Mac Mini", "MacBook", "Cloud", "Other")
 STATES = ("idle", "busy", "blocked", "away", "offline")
 CTX_KINDS = frozenset(
@@ -273,12 +282,7 @@ async def agent_cards(
         )
     }
     cut_off = {  # a cloud connector whose whole sign-in chain the hub revoked for a reused token
-        r["agent_id"]
-        for r in await db.fetchall(
-            "SELECT r.agent_id FROM oauth_refresh r GROUP BY r.agent_id HAVING COUNT(*) = COUNT(r.revoked_at)"
-            " AND MAX(EXISTS(SELECT 1 FROM audit_log a WHERE a.action='oauth.replay' AND a.target=r.agent_id"
-            " AND json_extract(a.detail,'$.family')=r.family))"
-        )
+        r["agent_id"] for r in await db.fetchall(CUT_OFF_SQL)
     }
     five_hour = await quota.current(db, now)  # TASK-237: empty unless quota-aware delivery is on
     held = await quota.holding(db)
