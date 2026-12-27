@@ -296,9 +296,10 @@ def restarted(rig):
 
 async def test_a_held_wake_survives_a_hub_restart(rig):
     await rig.agent("bob")
-    room = await rig.dm("sender", "bob")
+    room = await chatter(rig, "bob")
     await seen(rig, "bob")
     await rig.say("sender", room)
+    assert rig.posts == []  # held, or there is nothing for the restart to bring back
     rig.clock.advance(80)
     await restarted(rig).tick()
     assert len(rig.posts) == 1
