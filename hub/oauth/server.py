@@ -390,11 +390,13 @@ def oauth_routes(
                     db, code=f.get("code", ""), client_id=f.get("client_id", ""),
                     redirect_uri=f.get("redirect_uri", ""), verifier=f.get("code_verifier", ""),
                     resource=f.get("resource"), origin=origin,
+                    notifier=getattr(gate.hub_app.state, "notifier", None),
                 )  # fmt: skip
             elif grant == "refresh_token":
                 out = await service.refresh(
                     db, token=f.get("refresh_token", ""), client_id=f.get("client_id", ""),
                     resource=f.get("resource"), origin=origin,
+                    notifier=getattr(gate.hub_app.state, "notifier", None),
                 )  # fmt: skip
             else:
                 return err(400, "unsupported_grant_type")

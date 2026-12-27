@@ -24,6 +24,7 @@ from hub.dashboard.router import _task_title
 from hub.db.conn import Database
 from hub.delivery import hook_presence, quota
 from hub.oauth import identity as oauth_identity
+from hub.oauth import service as oauth
 
 SNIPPET = 160
 TASK_TEXT = 80
@@ -32,6 +33,15 @@ ROOMS_MAX = 60
 FULL_TASK = 500
 QUALIFIER_RE = re.compile(r"^(.*\S)\s*\(([^()]*)\)$")
 DRAWER_ROWS = 10
+# Agents whose whole sign-in chain was revoked for a reused token. The audit rows are read ONCE (MATERIALIZED): looked up per
+# refresh row this took seconds on the live database (a test holds the query plan).
+CUT_OFF_SQL = (
+    "WITH dead AS (SELECT agent_id FROM oauth_refresh GROUP BY agent_id HAVING COUNT(*)=COUNT(revoked_at)),"
+    " replays AS MATERIALIZED (SELECT target, json_extract(detail,'$.family') AS family FROM audit_log"
+    " WHERE action='oauth.replay')"
+    " SELECT DISTINCT r.agent_id FROM oauth_refresh r JOIN replays p ON p.target=r.agent_id AND p.family=r.family"
+    " WHERE r.agent_id IN (SELECT agent_id FROM dead)"
+)
 DEVICE_ORDER = ("Mac Mini", "MacBook", "Cloud", "Other")
 STATES = ("idle", "busy", "blocked", "away", "offline")
 CTX_KINDS = frozenset(
@@ -113,11 +123,17 @@ def flags_of(
     blocked: bool = False,
     evidence: dict[str, Any] | None = None,
     holding: int = 0,
+    disconnected: str = "",
 ) -> list[dict[str, str]]:
     """What is NOT normal about an agent, worst first (TASK-212b): shown on the card's status line, not only in Details."""
     out = []
     if expired:
         out.append(("expired", "bad", "The identity has expired: it can no longer connect"))
+    elif (
+        disconnected
+    ):  # OAUTH-REFRESH-LOST-RESPONSE: its sign-in is dead until Ayman connects it again
+        tip = "Its sign-in was revoked: connect it again from that app"
+        out.append((f"Disconnected: reconnect in {disconnected}", "bad", tip))
     elif not token:
         out.append(("no token", "bad", "No live token (revoked or expired): it cannot connect"))
     if identity_lost:
@@ -265,6 +281,9 @@ async def agent_cards(
             (now.isoformat(timespec="milliseconds").replace("+00:00", "Z"),),
         )
     }
+    cut_off = {  # a cloud connector whose whole sign-in chain the hub revoked for a reused token
+        r["agent_id"] for r in await db.fetchall(CUT_OFF_SQL)
+    }
     five_hour = await quota.current(db, now)  # TASK-237: empty unless quota-aware delivery is on
     held = await quota.holding(db)
     devices: dict[str, dict[str, Any]] = {
@@ -344,7 +363,10 @@ async def agent_cards(
             "machine": a.get("machine") or "",
             "five_hour": round(five_hour[aid]) if aid in five_hour else None,
         }  # fmt: skip
+        if aid in cut_off:  # never shown as here: it cannot reach the hub
+            card["status"], card["reach"] = "offline", None
         card["flags"] = flags_of(
+            disconnected=oauth.vendor(a["kind"])[0] if aid in cut_off else "",
             expired=(card["pp"] or {}).get("state") == "expired",
             token=tk is not None or aid in renewable,
             identity_lost=aid in lost and aid in teams,

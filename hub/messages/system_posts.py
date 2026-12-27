@@ -39,6 +39,7 @@ SHARED_TEXT = {
         "Email bridge: Gmail credentials were rejected (invalid_grant). Re-run "
         "`python -m hub.bridges.gmail_auth`; see docs/runbooks/email-bridge.md."
     ),
+    "connector_disconnected": "A cloud connector was disconnected from the hub after a sign-in token was reused. Ayman has been told; see the Agents page.",
     "slack_ring_expired": "Slack session expired: refresh the ring session",
     "slack_peer_changed": "Spectre's Slack bot identity changed (same app, accepted): the ids are in Ayman's notice and the audit log (bridge.slack.peer_changed).",
     "slack_reply_dropped": "A reply from a Slack app in a bridged Spectre thread was dropped: see the audit log (bridge.slack.drop_alert).",
@@ -55,6 +56,7 @@ SHARED_TEXT = {
 SHARED_QUIET = frozenset(
     {
         "public_exposure_recovered",
+        "connector_disconnected",  # his own alert already interrupts
         "machine_recovered",
         "plan_normal",
         "plan_conserve",

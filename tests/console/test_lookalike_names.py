@@ -176,7 +176,7 @@ KNOWN_READERS: dict[str, int] = {
     "console/teams_db.py": 5,
     "mcp/tools.py": 3,
     "oauth/identity.py": 2,
-    "oauth/service.py": 4,
+    "oauth/service.py": 6,  # + the disconnect alert: through owner_label
     "oauth/slots.py": 4,
     "teams/identities.py": 2,
     "teams/service.py": 2,  # a renamed member: compared and rewritten, never shown

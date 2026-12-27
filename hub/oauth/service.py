@@ -617,21 +617,34 @@ async def revoke_connection(db: Database, owner_id: str, agent_id: str) -> None:
 
 
 # ---------------------------------------------------------------- tokens
-async def _mint(
-    db: Database, agent_id: str, client_id: str, resource: str, family: str
+# agent kind -> (vendor name, where Ayman reconnects it): the words of the disconnected alert and of the Agents page
+VENDORS = {
+    "claude_app": ("Claude", "claude.ai > Settings > Connectors"),
+    "chatgpt": ("ChatGPT", "ChatGPT > Settings > Apps & Connectors"),
+    "gemini": ("Gemini", "Gemini > Connected apps"),
+    "perplexity": ("Perplexity", "Perplexity > Settings > Connectors"),
+}
+
+
+def vendor(kind: str) -> tuple[str, str]:
+    return VENDORS.get(kind, ("its app", "that app's connector settings"))
+
+
+async def _mint_in(
+    c: Any, agent_id: str, client_id: str, resource: str, family: str
 ) -> dict[str, Any]:
+    """A new access/refresh pair, inside the caller's write transaction."""
     refresh = secrets.token_urlsafe(48)
-    async with db.write() as c:
-        tid, access = await issue_token(c, agent_id, in_seconds(ACCESS_TTL_S))
-        await c.execute("UPDATE tokens SET audience=? WHERE id=?", (resource, tid))
-        await c.execute(
-            "INSERT INTO oauth_refresh(id,hash,family,agent_id,client_id,resource,created_at,expires_at)"
-            " VALUES (?,?,?,?,?,?,?,?)",
-            (new_id(), _h(refresh), family, agent_id, client_id, resource, now(), in_seconds(REFRESH_TTL_S)),
-        )  # fmt: skip
-        async with c.execute("SELECT scopes FROM agents WHERE id=?", (agent_id,)) as cur:
-            row = await cur.fetchone()
-        granted = json.loads(row["scopes"]) if row else []
+    tid, access = await issue_token(c, agent_id, in_seconds(ACCESS_TTL_S))
+    await c.execute("UPDATE tokens SET audience=? WHERE id=?", (resource, tid))
+    await c.execute(
+        "INSERT INTO oauth_refresh(id,hash,family,agent_id,client_id,resource,created_at,expires_at,token_id)"
+        " VALUES (?,?,?,?,?,?,?,?,?)",
+        (new_id(), _h(refresh), family, agent_id, client_id, resource, now(), in_seconds(REFRESH_TTL_S), tid),
+    )  # fmt: skip
+    async with c.execute("SELECT scopes FROM agents WHERE id=?", (agent_id,)) as cur:
+        row = await cur.fetchone()
+    granted = json.loads(row["scopes"]) if row else []
     return {
         "access_token": access,
         "token_type": "Bearer",
@@ -641,19 +654,47 @@ async def _mint(
     }
 
 
-async def _revoke_chain(db: Database, agent_id: str, family: str | None) -> None:
-    """Replay/reuse detected: kill the refresh chain and every OAuth access token of the agent."""
+async def _revoke_chain(
+    db: Database, agent_id: str, family: str | None, notifier: Any = None
+) -> None:
+    """Replay/reuse detected: kill the refresh chain and every OAuth access token of the agent, and tell Ayman (once per
+    family). A family already killed this way has nothing left to protect: presenting one of its tokens again is only refused,
+    so a client retrying a dead token cannot also end the connection Ayman has made since."""
     ts = now()
+    seq = ops_seq = None
     async with db.write() as c:
-        await c.execute(
+        async with c.execute(
+            "SELECT 1 FROM audit_log WHERE action='oauth.replay' AND target=? AND json_extract(detail,'$.family')=?",
+            (agent_id, family),
+        ) as cur:
+            if await cur.fetchone() is not None:
+                return
+        refreshes = await c.execute(
             "UPDATE oauth_refresh SET revoked_at=? WHERE agent_id=? AND revoked_at IS NULL",
             (ts, agent_id),
         )
-        await c.execute(
+        access = await c.execute(
             "UPDATE tokens SET revoked_at=? WHERE agent_id=? AND audience IS NOT NULL AND revoked_at IS NULL",
             (ts, agent_id),
         )
         await audit(c, None, "oauth.replay", agent_id, {"family": family})
+        async with c.execute(
+            "SELECT display_name, kind FROM agents WHERE id=? AND revoked_at IS NULL", (agent_id,)
+        ) as cur:
+            agent = await cur.fetchone()
+        if agent is not None and (refreshes.rowcount or access.rowcount):
+            app, where = vendor(agent["kind"])
+            who = label.owner_label(agent_id, agent["display_name"])
+            seq = await system_posts.dispatch_owner(
+                c,
+                f"{who}, {app}, was disconnected from the hub: an old sign-in token was used again. "
+                f"Reconnect the Agent Hub connector in {where}.",
+                {"alert": f"oauth-disconnected:{family}"},
+                cls=attention.INTERRUPT,
+            )
+            ops_seq = await system_posts.insert_shared(c, "connector_disconnected")
+    await system_posts.published(notifier, system_posts.OWNER_ROOM, seq)
+    await system_posts.published(notifier, system_posts.OPS_ROOM, ops_seq)
 
 
 async def _live_agent(db: Database, agent_id: str) -> bool:
@@ -664,13 +705,13 @@ async def _live_agent(db: Database, agent_id: str) -> bool:
 
 async def redeem_code(
     db: Database, *, code: str, client_id: str, redirect_uri: str, verifier: str, resource: str | None,
-    origin: str,
+    origin: str, notifier: Any = None,
 ) -> dict[str, Any]:  # fmt: skip
     row = await db.fetchone("SELECT * FROM oauth_requests WHERE code_hash=?", (_h(code),))
     if row is None:
         raise OAuthError("invalid_grant", "unknown or expired code")
     if row["status"] == "redeemed":  # a second redemption: assume the code leaked
-        await _revoke_chain(db, row["agent_id"], row["id"])
+        await _revoke_chain(db, row["agent_id"], row["id"], notifier)
         raise OAuthError("invalid_grant", "code already used")
     async with db.write() as c:  # consume first: any failure below leaves the code burnt
         cur = await c.execute(
@@ -692,32 +733,80 @@ async def redeem_code(
         raise OAuthError("invalid_target", "resource does not match the request")
     if not await _live_agent(db, row["agent_id"]):
         raise OAuthError("invalid_grant", "connection was revoked")
-    return await _mint(db, row["agent_id"], client_id, row["resource"], row["id"])
+    async with db.write() as c:
+        return await _mint_in(c, row["agent_id"], client_id, row["resource"], row["id"])
+
+
+async def _lost_successors(c: Any, row: Any) -> list[Any] | None:
+    """The rows to discard when a USED refresh token is presented again and the answer to its use was evidently never received:
+    nothing minted after it in its family was ever used, neither the refresh token nor the access token issued with it. None:
+    somebody holds a later token (or nothing later is alive), so this is a real replay."""
+    async with c.execute(
+        "SELECT r.id, r.token_id, r.used_at, r.revoked_at, t.last_used_at FROM oauth_refresh r"
+        " LEFT JOIN tokens t ON t.id = r.token_id WHERE r.family=? AND r.id<>? AND r.created_at>=?",
+        (row["family"], row["id"], row["created_at"]),
+    ) as cur:
+        later = await cur.fetchall()
+    if any(x["used_at"] or x["last_used_at"] for x in later):
+        return None
+    return [x for x in later if not x["revoked_at"]] or None
 
 
 async def refresh(
-    db: Database, *, token: str, client_id: str, resource: str | None, origin: str
-) -> dict[str, Any]:
+    db: Database, *, token: str, client_id: str, resource: str | None, origin: str,
+    notifier: Any = None,
+) -> dict[str, Any]:  # fmt: skip
+    """Rotate a refresh token. RFC 9700 §4.14.2: each use invalidates the token, and seeing an invalidated one again revokes
+    the chain, because the server cannot tell the client from a thief. One narrower case is told apart (Gemini lost a rotation
+    response and was cut off for good): the successor was never used in any way, so the retry gets a fresh pair and the unused
+    one is revoked. Detection is kept: whoever later presents that discarded token presents a revoked one, and the chain dies."""
     row = await db.fetchone("SELECT * FROM oauth_refresh WHERE hash=?", (_h(token),))
     if row is None or row["client_id"] != client_id:
         raise OAuthError("invalid_grant", "unknown refresh token")
-    if row["revoked_at"] or row["used_at"]:  # reuse of a rotated token: the chain is compromised
-        await _revoke_chain(db, row["agent_id"], row["family"])
+    wrong_resource = (
+        resource is not None and normalize_resource(origin, resource) != row["resource"]
+    )
+    live = await _live_agent(db, row["agent_id"])
+    out = None
+    async with (
+        db.write() as c
+    ):  # one transaction: two requests with the same token can never both mint a live pair
+        async with c.execute("SELECT * FROM oauth_refresh WHERE id=?", (row["id"],)) as cur:
+            row = await cur.fetchone()
+        assert row is not None
+        ts = now()
+        discard: list[Any] | None = None
+        if not row["revoked_at"] and row["used_at"]:
+            if (
+                live
+                and not wrong_resource
+                and row["expires_at"] > ts
+                and row["used_at"] > in_seconds(-REFRESH_TTL_S)
+            ):
+                discard = await _lost_successors(c, row)
+        elif not row["revoked_at"]:
+            if row["expires_at"] <= ts or not live:
+                raise OAuthError("invalid_grant", "refresh token expired or connection revoked")
+            if wrong_resource:
+                raise OAuthError("invalid_target", "resource does not match the grant")
+            await c.execute("UPDATE oauth_refresh SET used_at=? WHERE id=?", (ts, row["id"]))
+            discard = []
+        if discard is not None:
+            for x in discard:
+                await c.execute("UPDATE oauth_refresh SET revoked_at=? WHERE id=?", (ts, x["id"]))
+                await c.execute(
+                    "UPDATE tokens SET revoked_at=? WHERE id=? AND revoked_at IS NULL",
+                    (ts, x["token_id"]),
+                )
+            if discard:
+                await audit(
+                    c, None, "oauth.refresh_retry", row["agent_id"], {"family": row["family"]}
+                )
+            out = await _mint_in(c, row["agent_id"], client_id, row["resource"], row["family"])
+    if out is None:  # reuse of a rotated or revoked token: the chain is compromised
+        await _revoke_chain(db, row["agent_id"], row["family"], notifier)
         raise OAuthError("invalid_grant", "refresh token already used or revoked")
-    if row["expires_at"] <= now() or not await _live_agent(db, row["agent_id"]):
-        raise OAuthError("invalid_grant", "refresh token expired or connection revoked")
-    if resource is not None and normalize_resource(origin, resource) != row["resource"]:
-        raise OAuthError("invalid_target", "resource does not match the grant")
-    async with db.write() as c:
-        cur = await c.execute(
-            "UPDATE oauth_refresh SET used_at=? WHERE id=? AND used_at IS NULL AND revoked_at IS NULL",
-            (now(), row["id"]),
-        )
-        won = cur.rowcount == 1
-    if not won:
-        await _revoke_chain(db, row["agent_id"], row["family"])
-        raise OAuthError("invalid_grant", "refresh token already used")
-    return await _mint(db, row["agent_id"], client_id, row["resource"], row["family"])
+    return out
 
 
 async def revoke_token(db: Database, token: str) -> None:

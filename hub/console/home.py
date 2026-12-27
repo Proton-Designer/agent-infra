@@ -274,7 +274,7 @@ async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
     for r in await db.fetchall(
         "SELECT id, body, created_at, json_extract(data,'$.alert') AS alert, json_extract(data,'$.kind') AS data_kind FROM messages"
         " WHERE room_id IN ('room-ops','dm:ayman:system') AND kind='system'"
-        " AND COALESCE(json_extract(data,'$.alert'),'') NOT IN ('daily_digest','owner_ask','permission_wait','ladder_stuck','quota_hold','plan_normal','plan_conserve','plan_exhausted')"
+        " AND COALESCE(json_extract(data,'$.alert'),'') NOT IN ('daily_digest','owner_ask','permission_wait','ladder_stuck','quota_hold','plan_normal','plan_conserve','plan_exhausted','connector_disconnected')"
         " AND created_at > ? ORDER BY seq DESC LIMIT 80",
         (since,),
     ):
