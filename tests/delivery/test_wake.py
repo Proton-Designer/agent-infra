@@ -181,6 +181,8 @@ async def test_sender_revoked_expired_and_no_wake_types_are_never_woken(rig):
 async def test_a_listening_agent_is_not_woken(rig, how):
     await rig.agent("bob")
     room = await rig.dm("sender", "bob")
+    if how == "heartbeat":  # a DM to an ntfy agent rings at once: only room chatter waits for it
+        room = await chatter(rig, "bob")
     n = rig.hub.app.state.notifier
     sub = None
     waiter = None
@@ -217,6 +219,12 @@ async def test_a_listening_agent_is_not_woken(rig, how):
 
 
 # ---------------------------------------------------------------- WAKE-LIBRARIAN: wake it, or say why not
+async def chatter(rig, agent):
+    """A room `agent` hears everything in: what is said there is not addressed to it."""
+    await rig.set_notify("room-general", agent, "all")
+    return "room-general"
+
+
 async def seen(rig, agent, seconds_ago=30):
     beat = (rig.clock() - timedelta(seconds=seconds_ago)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
     async with rig.hub.db.write() as c:
@@ -225,9 +233,9 @@ async def seen(rig, agent, seconds_ago=30):
         )
 
 
-async def test_a_dm_to_an_agent_seen_seconds_ago_wakes_it_later_if_still_unread(rig):
-    await rig.agent("bob")  # the incident: restarted 59 s before the DM, nothing listening
-    room = await rig.dm("sender", "bob")
+async def test_a_post_to_an_agent_seen_seconds_ago_wakes_it_later_if_still_unread(rig):
+    await rig.agent("bob")  # the incident: restarted 59 s before the message, nothing listening
+    room = await chatter(rig, "bob")
     await seen(rig, "bob")
     await rig.say("sender", room)
     await rig.say("sender", room)
@@ -246,7 +254,7 @@ async def test_a_dm_to_an_agent_seen_seconds_ago_wakes_it_later_if_still_unread(
 
 async def test_a_message_read_in_the_meantime_brings_no_wake(rig):
     await rig.agent("bob")
-    room = await rig.dm("sender", "bob")
+    room = await chatter(rig, "bob")
     await seen(rig, "bob")
     seq = await rig.say("sender", room)
     async with rig.hub.db.write() as c:
@@ -288,9 +296,10 @@ def restarted(rig):
 
 async def test_a_held_wake_survives_a_hub_restart(rig):
     await rig.agent("bob")
-    room = await rig.dm("sender", "bob")
+    room = await chatter(rig, "bob")
     await seen(rig, "bob")
     await rig.say("sender", room)
+    assert rig.posts == []  # held, or there is nothing for the restart to bring back
     rig.clock.advance(80)
     await restarted(rig).tick()
     assert len(rig.posts) == 1
@@ -300,7 +309,7 @@ async def test_a_held_wake_survives_a_hub_restart(rig):
 
 async def test_a_held_wake_waiting_out_the_min_interval_survives_a_restart(rig):
     await rig.agent("bob", {**NTFY, "min_interval_s": 600})
-    room = await rig.dm("sender", "bob")
+    room = await chatter(rig, "bob")
     await rig.say("sender", room)  # rings now: the next one is not before ten minutes
     await seen(rig, "bob", 1)
     await rig.say("sender", room)  # held: seen a second ago
@@ -310,13 +319,13 @@ async def test_a_held_wake_waiting_out_the_min_interval_survives_a_restart(rig):
     fresh = restarted(rig)
     rig.clock.advance(600)
     await fresh.tick()
-    assert len(rig.posts) == 2 and (await rig.log())[-1]["reason"] == "2 new direct messages"
+    assert len(rig.posts) == 2 and (await rig.log())[-1]["reason"] == "2 new messages in #general"
 
 
 async def test_a_held_wake_that_reaches_quiet_hours_survives_a_restart(rig):
     quiet = {"start": "12:01", "end": "13:00", "tz": "UTC"}
     await rig.agent("bob", {**NTFY, "quiet_hours": quiet})
-    room = await rig.dm("sender", "bob")
+    room = await chatter(rig, "bob")
     await seen(rig, "bob", 1)
     await rig.say("sender", room)
     rig.clock.advance(100)

@@ -95,6 +95,9 @@ UNSUPPORTED_TYPES = frozenset({"sms", "slack"})
 EMAIL_TYPES = frozenset({"email"})
 GITHUB_TYPES = frozenset({"github_comment"})
 WEBHOOK_TYPES = frozenset({"webhook"})
+# these never read live between calls, so a recent heartbeat does not hold back what is addressed to them (a DM, an @mention);
+# Ayman keeps the hold: he is a person looking at his console, not a cloud agent
+NEVER_LIVE_TYPES = HTTP_TYPES | EMAIL_TYPES | GITHUB_TYPES
 WEBHOOK_MIN_INTERVAL_S = 30  # floor between POSTs per agent; later wakes fold into the next one
 WEBHOOK_BODY = {
     "message": "You have new mail on the Agent Hub. Read your hub inbox."
@@ -660,7 +663,10 @@ class WakeDispatcher:
                 continue  # push is enough: it is listening
             if attention.ON and m["agent_id"] == OWNER_ID and not await self._owner_may(seq, row):
                 continue  # TASK-244: it waits in its room and the digest
-            if (m["heartbeat_at"] or "") > grace:
+            direct = m["agent_id"] != OWNER_ID and (dm or m["agent_id"] in mentions)
+            if (m["heartbeat_at"] or "") > grace and not (
+                direct and wake["type"] in NEVER_LIVE_TYPES
+            ):
                 # alive is not listening (a session that just started, or one with no channel): not dropped, looked at again
                 await self._later(m["agent_id"], label, row["sender_id"], row["rid"], seq)
                 continue
@@ -951,7 +957,8 @@ class WakeDispatcher:
         if self.notifier.is_listening(agent_id) or a["connected"]:
             return False  # it is listening: its own channel or doorbell sees the quiet end
         rows = await self.db.fetchall(
-            "SELECT m.seq, m.sender_id, r.id AS rid, r.name AS rname, r.kind AS rkind FROM members mem"
+            "SELECT m.seq, m.sender_id, r.id AS rid, r.name AS rname, r.kind AS rkind,"
+            f" {addressed.mention_sql(':me')} AS mentioned FROM members mem"
             " JOIN rooms r ON r.id=mem.room_id JOIN messages m ON m.room_id=mem.room_id AND m.seq > mem.last_read_seq"
             " WHERE mem.agent_id=:me AND m.sender_id != :me AND mem.notify != 'none'"
             f" AND (m.expires_at IS NULL OR m.expires_at > :now) AND (mem.notify='all' OR {addressed.addressed_sql(':me')})"
@@ -960,7 +967,10 @@ class WakeDispatcher:
         )
         if not rows:
             return False
-        if (a["heartbeat_at"] or "") > grace:  # alive is not listening: look again
+        direct = agent_id != OWNER_ID and any(r["rkind"] == "dm" or r["mentioned"] for r in rows)
+        if (a["heartbeat_at"] or "") > grace and not (
+            direct and wake["type"] in NEVER_LIVE_TYPES
+        ):  # alive is not listening: look again
             for r in rows:
                 await self._later(
                     agent_id, room_label(r["rname"], r["rkind"]), r["sender_id"], r["rid"], r["seq"]
