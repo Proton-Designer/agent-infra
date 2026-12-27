@@ -24,10 +24,13 @@ fi
 mkdir -p "$HOME/.hammerspoon" "$HOME/.config/agent-infra" "$HOME/.local/bin"
 chmod 700 "$HOME/.config/agent-infra"
 INIT="$HOME/.hammerspoon/init.lua"
-if [[ -e "$INIT" ]] && ! grep -q "agent-infra" "$INIT"; then
-  cp "$INIT" "$INIT.bak.$(date +%s)"
+# An init.lua that already loads the curtain may carry other modules: keep it.
+if [[ -e "$INIT" ]] && grep -q 'require("curtain")' "$INIT"; then
+  echo "Kept $INIT (it already loads the curtain)."
+else
+  [[ -e "$INIT" ]] && cp "$INIT" "$INIT.bak.$(date +%s)"
+  sed "s#__REPO__#${REPO_DIR}#" "$REPO_DIR/mac-control/curtain/hammerspoon-init.lua" > "$INIT"
 fi
-sed "s#__REPO__#${REPO_DIR}#" "$REPO_DIR/mac-control/curtain/hammerspoon-init.lua" > "$INIT"
 chmod +x "$REPO_DIR/mac-control/curtain/curtain" "$REPO_DIR/mac-control/curtain/set-passphrase.sh"
 ln -sfn "$REPO_DIR/mac-control/curtain/curtain" "$HOME/.local/bin/curtain"
 

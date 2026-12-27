@@ -4,6 +4,8 @@
 -- Lift it:  type the secret passphrase blind on the Mini's keyboard (or over Screen Sharing), or
 --           run `curtain off` (locally, or over SSH/Tailscale from the phone or MacBook).
 -- Arms:     at boot/login, and after IDLE_ARM_SECONDS without physical input.
+-- Secure:   while any app holds Secure Input the event tap sees no keystrokes, so the passphrase
+--           cannot work: the curtain does not come down, and one that is up lifts itself.
 -- Pause:    Option(Alt)+X on the Mini's keyboard, while the curtain is DOWN, stops the idle
 --           auto-arm (screen stays on, no curtain); press it again to resume. `curtain pause|resume`
 --           does the same from a shell. It never lifts a curtain that is up (the passphrase does).
@@ -21,6 +23,7 @@ local CMD_PATH = STATE_DIR .. "/curtain-cmd"              -- `curtain on|off` wr
 local STATE_PATH = STATE_DIR .. "/curtain-state.json"     -- read by `curtain status`
 local IDLE_ARM_SECONDS = 300
 local BOOT_ARM_WINDOW_SECONDS = 600
+local SECURE_POLL_SECONDS = 3
 
 local log = hs.logger.new("curtain", "info")
 local types = hs.eventtap.event.types
@@ -34,10 +37,34 @@ local canvases = {}
 local lastActivity = os.time()   -- last physical / Screen Sharing input (see onEvent)
 local buffer = ""
 local secret = nil
-local tap, idleTimer, watchdog, cmdWatcher, screenWatcher
+local tap, idleTimer, watchdog, cmdWatcher, screenWatcher, secureTimer
+local secureInput = false    -- some app holds Secure Input
+local secureHolder = nil     -- {pid, app} macOS reports: for a background holder, the frontmost app
 local lastChange = { at = os.time(), reason = "load" }
 
 -- ---------------------------------------------------------------- helpers
+
+-- Secure Input: macOS hides keystrokes from event taps while any app holds it.
+local function readHolder()
+  local out = hs.execute("/usr/sbin/ioreg -l -d 1 -w 0") or ""
+  local pid = tonumber(out:match('kCGSSessionSecureInputPID"=(%d+)'))
+  if not pid then return nil end
+  local app = hs.application.applicationForPID(pid)
+  return { pid = pid, app = app and app:name() or "unknown" }
+end
+
+-- The check is cheap; who holds it (ioreg) is only asked while it is on.
+local function checkSecureInput()
+  local was, wasPid = secureInput, secureHolder and secureHolder.pid
+  secureInput = hs.eventtap.isSecureInputEnabled() == true
+  secureHolder = secureInput and readHolder() or nil
+  return secureInput, was ~= secureInput or wasPid ~= (secureHolder and secureHolder.pid)
+end
+
+local function holderText()
+  if not secureHolder then return "unknown app" end
+  return secureHolder.app .. ", pid " .. secureHolder.pid
+end
 
 local function writeState()
   local f = io.open(STATE_PATH, "w")
@@ -50,6 +77,9 @@ local function writeState()
     passphrase_set = secret ~= nil,
     tap_enabled = tap ~= nil and tap:isEnabled() or false,
     idle_seconds = os.time() - lastActivity,
+    secure_input = secureInput,
+    secure_input_pid = secureHolder and secureHolder.pid or nil,
+    secure_input_app = secureHolder and secureHolder.app or nil,
   }))
   f:close()
 end
@@ -105,6 +135,11 @@ function M.on(reason)
     writeState()
     return "refused: no passphrase set"
   end
+  if checkSecureInput() then
+    log.w("refusing to arm: Secure Input is on (" .. holderText() .. "); the passphrase could not be typed")
+    writeState()
+    return "refused: secure input held by " .. holderText()
+  end
   M.active = true
   buffer = ""
   lastChange = { at = os.time(), reason = reason or "manual" }
@@ -151,11 +186,30 @@ function M.togglePause(reason)
   return M.pause(reason)
 end
 
+-- While Secure Input is on, typing cannot be blocked or read: never leave the person behind a
+-- cover they cannot lift. The idle countdown starts when it goes off (their typing is unseen too).
+function M.pollSecureInput()
+  local on, changed = checkSecureInput()
+  if on then
+    lastActivity = os.time()
+    if M.active then
+      log.w("Secure Input turned on (" .. holderText() .. "): lifting")
+      M.off("secure_input")   -- writes the state
+      return
+    end
+  end
+  if changed then writeState() end
+end
+
 function M.status()
+  checkSecureInput()
   writeState()
   return hs.json.encode({ active = M.active, paused = M.paused, reason = lastChange.reason,
                           passphrase_set = loadSecret() ~= nil,
-                          tap_enabled = tap ~= nil and tap:isEnabled() or false })
+                          tap_enabled = tap ~= nil and tap:isEnabled() or false,
+                          secure_input = secureInput,
+                          secure_input_pid = secureHolder and secureHolder.pid or nil,
+                          secure_input_app = secureHolder and secureHolder.app or nil })
 end
 
 -- ---------------------------------------------------------------- input gate
@@ -270,6 +324,8 @@ function M.start()
     end
   end)
 
+  secureTimer = hs.timer.doEvery(SECURE_POLL_SECONDS, M.pollSecureInput)
+
   -- Auto-arm after IDLE_ARM_SECONDS without physical (or Screen Sharing) input.
   idleTimer = hs.timer.doEvery(15, function()
     if not M.active and not M.paused and (os.time() - lastActivity) >= IDLE_ARM_SECONDS then
@@ -298,6 +354,8 @@ function M.start()
   screenWatcher = hs.screen.watcher.new(function()
     if M.active then drawCanvases() end
   end):start()
+
+  M.pollSecureInput()
 
   -- Arm right away if we're starting shortly after boot (auto-login).
   local ok, boot = pcall(hs.execute, "sysctl -n kern.boottime | sed -E 's/.*sec = ([0-9]+).*/\\1/'")

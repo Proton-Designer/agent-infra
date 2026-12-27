@@ -8,7 +8,12 @@ case "${1:-status}" in
   on|off|pause|resume|debug)
     printf '%s\n' "$1" > "$DIR/curtain-cmd"
     sleep 1
-    cat "$DIR/curtain-state.json"; echo ;;
+    cat "$DIR/curtain-state.json"; echo
+    if [[ "$1" == on ]] && grep -q '"secure_input":true' "$DIR/curtain-state.json"; then
+      echo "curtain: NOT on. An app holds Secure Input, so the passphrase could not be typed at the Mini." >&2
+      echo "curtain: leave any password field (macOS reports secure_input_app above; it can be just the front app), then retry." >&2
+      exit 1
+    fi ;;
   status)
     cat "$DIR/curtain-state.json" 2>/dev/null || echo '{"error":"Hammerspoon not running?"}'; echo ;;
   *) echo "usage: curtain on|off|pause|resume|status" >&2; exit 2 ;;

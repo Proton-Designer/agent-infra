@@ -30,6 +30,7 @@ dev = [
     "pytest-asyncio",
     "testcontainers[neo4j]",
     "pytest-xdist>=3.8.0",
+    "lupa>=2.9",
 ]
 
 [tool.uv]
