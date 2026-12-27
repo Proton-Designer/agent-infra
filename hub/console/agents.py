@@ -24,6 +24,7 @@ from hub.dashboard.router import _task_title
 from hub.db.conn import Database
 from hub.delivery import hook_presence, quota
 from hub.oauth import identity as oauth_identity
+from hub.oauth import service as oauth
 
 SNIPPET = 160
 TASK_TEXT = 80
@@ -113,11 +114,17 @@ def flags_of(
     blocked: bool = False,
     evidence: dict[str, Any] | None = None,
     holding: int = 0,
+    disconnected: str = "",
 ) -> list[dict[str, str]]:
     """What is NOT normal about an agent, worst first (TASK-212b): shown on the card's status line, not only in Details."""
     out = []
     if expired:
         out.append(("expired", "bad", "The identity has expired: it can no longer connect"))
+    elif (
+        disconnected
+    ):  # OAUTH-REFRESH-LOST-RESPONSE: its sign-in is dead until Ayman connects it again
+        tip = "Its sign-in was revoked: connect it again from that app"
+        out.append((f"Disconnected: reconnect in {disconnected}", "bad", tip))
     elif not token:
         out.append(("no token", "bad", "No live token (revoked or expired): it cannot connect"))
     if identity_lost:
@@ -265,6 +272,12 @@ async def agent_cards(
             (now.isoformat(timespec="milliseconds").replace("+00:00", "Z"),),
         )
     }
+    cut_off = {  # a cloud connector with a sign-in chain and no part of it left unrevoked
+        r["agent_id"]
+        for r in await db.fetchall(
+            "SELECT agent_id FROM oauth_refresh GROUP BY agent_id HAVING COUNT(*) = COUNT(revoked_at)"
+        )
+    }
     five_hour = await quota.current(db, now)  # TASK-237: empty unless quota-aware delivery is on
     held = await quota.holding(db)
     devices: dict[str, dict[str, Any]] = {
@@ -344,7 +357,10 @@ async def agent_cards(
             "machine": a.get("machine") or "",
             "five_hour": round(five_hour[aid]) if aid in five_hour else None,
         }  # fmt: skip
+        if aid in cut_off:  # never shown as here: it cannot reach the hub
+            card["status"], card["reach"] = "offline", None
         card["flags"] = flags_of(
+            disconnected=oauth.vendor(a["kind"])[0] if aid in cut_off else "",
             expired=(card["pp"] or {}).get("state") == "expired",
             token=tk is not None or aid in renewable,
             identity_lost=aid in lost and aid in teams,

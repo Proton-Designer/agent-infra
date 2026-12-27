@@ -68,7 +68,9 @@ the canonical resource. `iss` is returned on authorization responses (RFC 9207).
 PRIVATE dashboard (Connections panel: matches the code, picks scopes `hub:read/send/tasks`, `brain:read`, per-domain
 `brain:read:<domain>`, and the connector kind), which creates (or re-uses) one `public`-tier agent per client (ADR 0009);
 the waiting page then receives the code. Access tokens last 1 h, bound to the public resource; refresh tokens last 30 days
-and ROTATE (reuse of a rotated token, or replay of a code, revokes the chain and the agent's OAuth tokens). Revoke from the
+and ROTATE (reuse of a rotated token, or replay of a code, revokes the chain and the agent's OAuth tokens;
+YOU get one alert and the Agents page says "Disconnected: reconnect in <app>"). One exception: a retry with the last
+rotated token, when nothing issued after it was ever used, is a lost response and only gets a fresh pair. Revoke from the
 dashboard (agent + all tokens + refresh) or by RFC 7009. Hashes only at rest; ≤20 pending requests; per-IP limits.
 Proposal for later: a WebAuthn passkey on the public consent page if approving from off-tailnet is needed.
 Known limits: the approval relies on the owner comparing the code and the client host; scopes granted are not narrowed

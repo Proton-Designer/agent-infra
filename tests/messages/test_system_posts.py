@@ -42,6 +42,7 @@ def test_the_shared_room_path_takes_a_key_not_text():
         "public_exposure_failed",
         "public_exposure_recovered",
         "email_bridge_auth",
+        "connector_disconnected",
         "slack_ring_expired",
         "slack_peer_changed",
         "slack_reply_dropped",
