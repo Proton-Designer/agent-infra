@@ -38,7 +38,7 @@ async def card(rig):
     )
     return next(
         c
-        for d in groups
+        for d in groups["devices"]
         for k in ("agents", "sessions", "services")
         for c in d[k]
         if c["id"] == agent

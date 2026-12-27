@@ -684,10 +684,10 @@ async def _revoke_chain(
             agent = await cur.fetchone()
         if agent is not None and (refreshes.rowcount or access.rowcount):
             app, where = vendor(agent["kind"])
-            name = label.plain(agent["display_name"] or "") or agent_id
+            who = label.owner_label(agent_id, agent["display_name"])
             seq = await system_posts.dispatch_owner(
                 c,
-                f"{name} ({app}, {agent_id}) was disconnected from the hub: an old sign-in token was used again. "
+                f"{who}, {app}, was disconnected from the hub: an old sign-in token was used again. "
                 f"Reconnect the Agent Hub connector in {where}.",
                 {"alert": f"oauth-disconnected:{family}"},
                 cls=attention.INTERRUPT,

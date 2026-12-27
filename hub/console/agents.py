@@ -272,10 +272,12 @@ async def agent_cards(
             (now.isoformat(timespec="milliseconds").replace("+00:00", "Z"),),
         )
     }
-    cut_off = {  # a cloud connector with a sign-in chain and no part of it left unrevoked
+    cut_off = {  # a cloud connector whose whole sign-in chain the hub revoked for a reused token
         r["agent_id"]
         for r in await db.fetchall(
-            "SELECT agent_id FROM oauth_refresh GROUP BY agent_id HAVING COUNT(*) = COUNT(revoked_at)"
+            "SELECT r.agent_id FROM oauth_refresh r GROUP BY r.agent_id HAVING COUNT(*) = COUNT(r.revoked_at)"
+            " AND MAX(EXISTS(SELECT 1 FROM audit_log a WHERE a.action='oauth.replay' AND a.target=r.agent_id"
+            " AND json_extract(a.detail,'$.family')=r.family))"
         )
     }
     five_hour = await quota.current(db, now)  # TASK-237: empty unless quota-aware delivery is on
