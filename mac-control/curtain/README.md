@@ -18,6 +18,14 @@ Built on Hammerspoon 1.1.1: Developer ID Chris Jones (VQCYSNZB89), notarized, pi
 - At login, if Hammerspoon starts within 10 minutes of boot.
 - After 5 minutes without physical or Screen Sharing input. Cua's input doesn't count as activity.
 
+## Secure Input: it never locks you out
+An app with a focused password field (or Terminal's "Secure Keyboard Entry") holds **Secure Input**, and macOS then hides keystrokes from the curtain, so the passphrase cannot work. Therefore:
+- The curtain does not come down while Secure Input is on: not on idle, at boot, or with `curtain on` (which says so and exits 1).
+- A curtain that is up lifts itself within about 3 seconds of Secure Input turning on (`"reason":"secure_input"`), and comes down again 5 minutes after it goes off.
+- `curtain status` shows `secure_input`, and while it is on `secure_input_app` and `secure_input_pid`. These are what macOS reports, and are only a lead: when a background process holds Secure Input, macOS names the frontmost app instead (checked 2026-12-26).
+
+**The Mini is uncovered for as long as an app holds it.** If the screen stays on, check `curtain status` and close that password field or quit that app.
+
 ## Pausing it (screen stays on)
 - **Option (Alt) + X** on the Mini's keyboard, while the curtain is down: the idle auto-arm stops, so the screen stays on and the curtain doesn't come down. A short on-screen note confirms it. Press Option+X again to resume; the 5-minute idle countdown restarts from then.
 - `curtain pause` / `curtain resume` do the same from a shell or over SSH; `curtain status` shows `"paused"`.
@@ -27,13 +35,14 @@ Built on Hammerspoon 1.1.1: Developer ID Chris Jones (VQCYSNZB89), notarized, pi
 ## Setup
 ```bash
 bash mac-control/curtain/install.sh        # Hammerspoon + config + `curtain` CLI
+# (an init.lua that already loads the curtain is kept; restart Hammerspoon to load a new curtain.lua)
 # Privacy & Security → Accessibility → Hammerspoon ON
 bash mac-control/curtain/set-passphrase.sh # you type it; Claude never sees it
 ```
 
 ## Limits (it's a deterrent, not a lock)
 - Holding the power button forces a reboot. With FileVault on, the Mini then waits at the FileVault screen and agents are down until you unlock it. With auto-login, the curtain comes back up at login.
-- **Secure Input:** while an app has Secure Keyboard Entry on (a focused password field, Terminal's "Secure Keyboard Entry"), macOS hides keystrokes from event taps. During that time typing is **not** blocked, and the passphrase can't be detected. Check with `ioreg -l -w 0 | grep -c kCGSSessionSecureInputPID`.
+- **Secure Input:** typing cannot be blocked while an app holds it, so the curtain stays up to about 3 seconds and then lifts (see above). Anyone at the desk can use the Mini until it is released. By hand: `ioreg -l -d 1 -w 0 | grep -o 'kCGSSessionSecureInputPID"=[0-9]*'`.
 - Screen Sharing: a remote viewer can lift the curtain by typing the passphrase in the Screen Sharing window, and Option+X works too (its input comes from Apple's Remote Management processes and only after logging in with the Mac password). The viewer sees the black cover until it lifts. Over SSH, `curtain off` still works.
 - If Hammerspoon crashes or quits, the curtain is gone. Hammerspoon is set to launch at login; check with `curtain status`.
 - Emergency: `ssh <mini> killall Hammerspoon` removes it immediately.
