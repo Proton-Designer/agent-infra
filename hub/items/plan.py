@@ -9,14 +9,16 @@
 None = nothing is pushed: the item is on the hub screen, that is all.
 
 A push waits for the end of the quiet hours unless it is critical; one that would be useless by then is not made. Every text is
-one line the hub writes from fields. Outside words in it (title, place, gate) are cut and cleaned, and it goes to Ayman only."""
+one line the hub writes from fields. Outside words in it (title, place, gate) are cut and cleaned, and it goes to Ayman only.
+Each notice also has a `bare` form without any outside word (ADR 0008: a push passes through somebody else's server)."""
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 from hub.invisible import is_invisible
@@ -31,6 +33,15 @@ GAP_SLOT = 30
 TOO_LATE_FOR_60 = timedelta(minutes=15)
 DIGEST_HOURS = (8, 18)
 TITLE_MAX, PLACE_MAX, GATE_MAX = 60, 40, 12
+KIND_WORDS = {
+    "calendar": "event",
+    "recording": "call recording",
+    "forwarded": "forwarded mail",
+    "system": "hub notice",
+}  # the others are their own word
+# all that a bare text takes from outside: a gate that looks like one, and a status that is one of these words
+_GATE = re.compile(r"[A-Z]{0,2}[0-9]{1,3}[A-Z]?")
+_STATUS = frozenset({"on time", "delayed", "boarding", "diverted", "confirmed", "tentative"})
 
 
 @dataclass(frozen=True)
@@ -42,6 +53,9 @@ class Notice:
     critical: bool
     send_at: datetime
     expires_at: datetime  # when it stops being useful: never sent after this
+    # the same with nothing but the hub's own words, the kind of thing, times and a gate. Left empty (the text holds words of a
+    # mail or an agent): the push then says only that there is news about a thing of this kind
+    bare: str = ""
 
 
 def reminders(
@@ -81,7 +95,14 @@ def reminders(
         until = start - timedelta(minutes=slots[i + 1]) if i + 1 < len(slots) else start
         out.append(
             Notice(
-                "reminder", str(minutes), _line("", item, tz), "now", critical, max(due, now), until
+                "reminder",
+                str(minutes),
+                _line("", item, tz),
+                "now",
+                critical,
+                max(due, now),
+                until,
+                bare=_bare("", item, tz),
             )
         )
     return [n for n in map(_out_of_quiet, out) if n]
@@ -94,8 +115,9 @@ def news(item: Item, result: Result, now: datetime, tz: str, *, owed: bool) -> N
         return None
     if result.created:
         if item.detail.get("unparsed"):
+            text = "Travel mail, tap to read"
             return _out_of_quiet(
-                Notice("travel", "", "Travel mail, tap to read", "now", False, now, now + KEEP)
+                Notice("travel", "", text, "now", False, now, now + KEEP, bare=text)
             )
         return None
     if not result.changed or item.kind not in ("calendar", "flight"):
@@ -115,16 +137,17 @@ def news(item: Item, result: Result, now: datetime, tz: str, *, owed: bool) -> N
     start = item.start_at if item.start_at is not None and item.start_at > now else None
     end = min(start or max(starts, default=now + KEEP), now + KEEP)
     hurry = critical or is_flight or end - now <= SETTLE
-    text = _line("Cancelled: " if off else _what(item, result), item, tz, dated=True)
+    lead, bare = ("Cancelled: ",) * 2 if off else (_what(item, result), _what(item, result, True))
     return _out_of_quiet(
         Notice(
             "cancelled" if off else "change",
             "",
-            text,
+            _line(lead, item, tz, dated=True),
             "now",
             critical,
             now if hurry else now + SETTLE,
             end,
+            bare=_bare(bare, item, tz, dated=True),
         )
     )
 
@@ -161,19 +184,30 @@ def clean(text: str, limit: int) -> str:
     return out if len(out) <= limit else out[: limit - 1].rstrip() + "…"
 
 
-def _what(item: Item, result: Result) -> str:
+def kind_word(kind: str, detail: dict[str, Any]) -> str:
+    return "flight" if detail.get("flight") else KIND_WORDS.get(kind, kind)
+
+
+def _what(item: Item, result: Result, bare: bool = False) -> str:
     if result.revived:
         return "Back on: "
     if "gate" in result.changed:
-        return f"Gate {clean(str(item.detail.get('gate', '')), GATE_MAX)}: "
+        gate = clean(str(item.detail.get("gate", "")), GATE_MAX)
+        return "New gate: " if bare and not _GATE.fullmatch(gate) else f"Gate {gate}: "
     if "status" in result.changed:
-        return f"{clean(str(item.detail.get('status', '')), GATE_MAX).capitalize()}: "
+        status = clean(str(item.detail.get("status", "")), GATE_MAX).capitalize()
+        return "New status: " if bare and status.lower() not in _STATUS else f"{status}: "
     if "time" not in result.changed:
         return "New place: "
     return "Moved: " if result.was_start != item.start_at else "Changed: "
 
 
-def _line(lead: str, item: Item, tz: str, dated: bool = False) -> str:
+def _bare(lead: str, item: Item, tz: str, dated: bool = False) -> str:
+    at = _at(item, tz, dated)
+    return f"{lead}{f'{at} ' if at else ''}{kind_word(item.kind, item.detail)}"
+
+
+def _at(item: Item, tz: str, dated: bool) -> str:
     at = ""
     if item.start_at is not None:
         local = item.start_at.astimezone(ZoneInfo(tz))
@@ -182,6 +216,11 @@ def _line(lead: str, item: Item, tz: str, dated: bool = False) -> str:
             at = f"{at} {int(f'{local:%I}')}:{local:%M %p}".strip()
         else:
             at += ", all day"
+    return at
+
+
+def _line(lead: str, item: Item, tz: str, dated: bool = False) -> str:
+    at = _at(item, tz, dated)
     flight = clean(str(item.detail.get("flight") or ""), GATE_MAX)
     name = clean(item.title or "", TITLE_MAX) or (f"flight {flight}" if flight else "an event")
     if flight and flight not in name:

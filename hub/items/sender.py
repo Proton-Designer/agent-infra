@@ -15,6 +15,11 @@ crash in the middle of a push AND more than 12 h off, a notice still worth sendi
 the phone, same id). A row is committed as `sending` before the push and as sent/scheduled after it. One found in
 `sending` later (a crash, or an answer that never came) is looked up at the push service first and only sent again when it is not
 there; the row's push_id is fixed by item, purpose, revision and slot, so a second copy would also replace the first.
+
+Without `Config.titles` a push holds no word from outside (ADR 0008: hosted ntfy reads it): the hub's own words, the kind of
+thing, times and a gate. A notice of another part of the hub says so with `Notice.bare`; without it only the kind is said. The
+hub's own screen may show `text` of a digest row and the item's title.
+
 Critical reminders are handed over up to 24 h ahead, so they go out with the Mini off. Known limit: so does the reminder of a
 call that is cancelled while the Mini is off.
 
@@ -33,6 +38,7 @@ import asyncio
 import hashlib
 import json
 import logging
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -70,6 +76,7 @@ REPEAT_AFTER = timedelta(minutes=10)
 MAX_PER_REVISION = 2  # pushes about one state of a thing, besides its reminders
 OWN_SLOTS = ("reminder", "alarm", "digest")  # purposes that limit falls outside of
 DIGEST_LINES = 10
+MAX_BYTES = 4000  # over 4096 the push service delivers a file to download instead of the text
 DEAF = timedelta(minutes=10)  # a collector without a success for this long
 QUIET_ID = "hub-quiet"
 QUIET_TEXT = "The Mini has gone quiet. Reminders may be out of date."
@@ -100,6 +107,9 @@ class Push(Protocol):
 class Config:
     mode: str = "off"
     tz: str = "America/Chicago"
+    # titles, places and the text of other parts of the hub in a push. The text is made when a notice is queued: switched off
+    # again, what is queued already (24 h at most) keeps its words
+    titles: bool = False
 
 
 def push_id(item_id: str, purpose: str, revision: int, slot: str) -> str:
@@ -169,6 +179,11 @@ class Sender:
                 notice = replace(notice, cls="digest", send_at=at)
         if notice.send_at >= notice.expires_at:
             return
+        text = notice.text
+        if notice.cls == "now":
+            if not self.cfg.titles:
+                text = notice.bare or f"News on the hub: {plan.kind_word(item.kind, item.detail)}"
+            text = text.encode()[:MAX_BYTES].decode(errors="ignore")
         await c.execute(
             # the same notice again is no error; anything else the table refuses is (OR IGNORE would lose it silently)
             "INSERT INTO item_outbox(id, item_id, purpose, revision, slot, push_id, text, class, critical,"
@@ -180,7 +195,7 @@ class Sender:
                 item.revision,
                 notice.slot,
                 push_id(item_id, notice.purpose, item.revision, notice.slot),
-                notice.text,
+                text,
                 notice.cls,
                 int(notice.critical),
                 iso(notice.send_at),
@@ -270,12 +285,24 @@ class Sender:
                 "UPDATE collectors SET alarm=1, alarm_at=? WHERE name=?", (iso(now), r["name"])
             )
             item_id = await _hub_item(c, store.collector_alias(r["name"]), now)
-            text = f"No news from {r['name']} for 10 min. Items may be out of date; it may need a new sign-in."
+            text = (
+                "No news from {} for 10 min. Items may be out of date; it may need a new sign-in."
+            )
+            source = r["name"].partition(":")[0]  # without a calendar's label
             waits = attention.quiet_until(now) or now
             await self.put(
                 c,
                 item_id,
-                Notice("alarm", iso(now), text, "now", False, waits, waits + plan.KEEP),
+                Notice(
+                    "alarm",
+                    iso(now),
+                    text.format(r["name"]),
+                    "now",
+                    False,
+                    waits,
+                    waits + plan.KEEP,
+                    bare=text.format(source),
+                ),
                 now,
             )
 
@@ -303,16 +330,17 @@ class Sender:
                     again,
                     now if again else plan.next_digest(now, self.cfg.tz),
                     expires,
+                    bare=r["text"],  # as it was pushed the first time
                 ),
                 now,
             )
 
     async def _digest(self, c: aiosqlite.Connection, now: datetime) -> None:
-        """8:00 and 18:00: everything that waits for the digest becomes ONE push."""
+        """8:00 and 18:00: everything that waits for the digest becomes ONE push. Without titles it only counts, by kind."""
         rows = await _all(
             c,
-            "SELECT id, text FROM item_outbox WHERE state='waiting' AND class='digest' AND send_at <= ?"
-            " AND expires_at > ? ORDER BY send_at, id",
+            "SELECT o.id, o.text, i.kind, i.detail FROM item_outbox o JOIN items i ON i.id=o.item_id"
+            " WHERE o.state='waiting' AND o.class='digest' AND o.send_at <= ? AND o.expires_at > ? ORDER BY o.send_at, o.id",
             (iso(now), iso(now)),
         )
         if not rows:
@@ -320,6 +348,8 @@ class Sender:
         lines = [r["text"] for r in rows[:DIGEST_LINES]]
         if len(rows) > DIGEST_LINES:
             lines.append(f"and {len(rows) - DIGEST_LINES} more on the hub")
+        kinds = Counter(plan.kind_word(r["kind"], json.loads(r["detail"])) for r in rows)
+        counts = ", ".join(f"{n} {kind}{'s' if n > 1 else ''}" for kind, n in kinds.items())
         item_id = await _hub_item(c, ("system", "digest"), now)
         waits = attention.quiet_until(now) or now
         await self.put(
@@ -333,6 +363,7 @@ class Sender:
                 False,
                 waits,
                 waits + plan.KEEP,
+                bare=f"Digest: {counts}, on the hub",
             ),
             now,
         )
@@ -617,7 +648,8 @@ class NtfyPush:
     ) -> None:
         self.target, self.policy = dict(target), policy
         self._http, self._secret, self._resolve = http, secret_reader, resolver
-        logging.getLogger("httpx").addFilter(_NoTopic(_https_url(target["url"]).rstrip("/")))
+        url = str(httpx.URL(_https_url(target["url"]))).rstrip("/")  # as httpx writes it
+        logging.getLogger("httpx").addFilter(_NoTopic(url))
 
     async def send(self, push_id: str, text: str, at: datetime | None, critical: bool) -> None:
         headers = {"Title": "Agent Hub", "Priority": "high" if critical else "default"}

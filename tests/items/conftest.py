@@ -139,10 +139,14 @@ class World:
     mini: bool = True
     calendar_ok: bool = True
     mail_ok: bool = True
+    titles: bool = True
     answers: bool = True  # he presses "got it" on a critical notice when he sees it
 
     def __post_init__(self) -> None:
-        self.sender = Sender(self.db, self.push, Config(mode=self.mode, tz=TZ))
+        self.sender = self._sender()
+
+    def _sender(self) -> Sender:
+        return Sender(self.db, self.push, Config(mode=self.mode, tz=TZ, titles=self.titles))
 
     async def watch(self, *names: str) -> None:
         async with self.db.write() as c:
@@ -195,7 +199,7 @@ class World:
             await self.sender.tick(self.now)
             await self._answer()
         except Crash:
-            self.sender = Sender(self.db, self.push, Config(mode=self.mode, tz=TZ))  # restarted
+            self.sender = self._sender()  # restarted
 
     async def _answer(self) -> None:
         if self.answers:

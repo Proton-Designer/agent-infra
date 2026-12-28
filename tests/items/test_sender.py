@@ -331,14 +331,15 @@ async def test_ntfy_errors_are_short_codes():
         ntfy(httpx.Response(200), target={"url": "http://ntfy.example.test/topic-1"})
 
 
-async def test_the_topic_is_never_logged(caplog):
-    push, _ = ntfy(httpx.Response(500))
+@pytest.mark.parametrize("url", [URL, "https://NTFY.example.test:443/topic-2/"])
+async def test_the_topic_is_never_logged(caplog, url):
+    push, _ = ntfy(httpx.Response(500), target={"url": url})
     # the logger itself too: another test may have run a main() that sets it to WARNING, and then nothing would be seen
     with caplog.at_level(logging.DEBUG), caplog.at_level(logging.DEBUG, logger="httpx"):
         with pytest.raises(PushError):
             await push.send("i1", "x", None, False)
         logging.getLogger("httpx").info("HTTP Request: GET https://other.example.test/")
-    assert "topic-1" not in caplog.text and "other.example.test" in caplog.text
+    assert "topic-" not in caplog.text and "other.example.test" in caplog.text
 
 
 def test_push_id_is_fixed_by_the_four_and_fits_a_url():
