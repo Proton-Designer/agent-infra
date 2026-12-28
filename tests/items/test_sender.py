@@ -333,7 +333,8 @@ async def test_ntfy_errors_are_short_codes():
 
 async def test_the_topic_is_never_logged(caplog):
     push, _ = ntfy(httpx.Response(500))
-    with caplog.at_level(logging.DEBUG):
+    # the logger itself too: another test may have run a main() that sets it to WARNING, and then nothing would be seen
+    with caplog.at_level(logging.DEBUG), caplog.at_level(logging.DEBUG, logger="httpx"):
         with pytest.raises(PushError):
             await push.send("i1", "x", None, False)
         logging.getLogger("httpx").info("HTTP Request: GET https://other.example.test/")
