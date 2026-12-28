@@ -1,0 +1,189 @@
+"""What is said to Ayman about an item, and when. Pure: an item and a time in, notices out; hub/items/sender.py queues them.
+
+  critical call     60 and 15 min before, and any change at once
+  ordinary call     nothing, Google reminds him. One notice 30 min before when Google will not: its calendar sends no alert, or
+                    it was added less than 30 min before it starts
+  change            time or place moved, or called off, while the old or the new start is within 24 h: one notice
+  flight            the first sighting is silent; a new gate, time or status is said at once
+  all-day event     never a reminder
+None = nothing is pushed: the item is on the hub screen, that is all.
+
+A push waits for the end of the quiet hours unless it is critical; one that would be useless by then is not made. Every text is
+one line the hub writes from fields. Outside words in it (title, place, gate) are cut and cleaned, and it goes to Ayman only."""
+
+from __future__ import annotations
+
+import unicodedata
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
+from typing import Literal
+from zoneinfo import ZoneInfo
+
+from hub.invisible import is_invisible
+from hub.items.store import CANCELLED, OWNER_ACTED, Item, Result
+from hub.messages import attention
+
+NEAR = timedelta(hours=24)  # how far ahead anything is planned or a change matters
+SETTLE = timedelta(seconds=90)  # an ordinary change may be followed by its correction
+KEEP = timedelta(hours=24)  # how long a notice with no time of its own is worth sending
+CRITICAL_SLOTS = (60, 15)  # minutes before the start
+GAP_SLOT = 30
+TOO_LATE_FOR_60 = timedelta(minutes=15)
+DIGEST_HOURS = (8, 18)
+TITLE_MAX, PLACE_MAX, GATE_MAX = 60, 40, 12
+
+
+@dataclass(frozen=True)
+class Notice:
+    purpose: str  # reminder | change | cancelled | travel | (hub/items/sender.py) alarm, digest
+    slot: str
+    text: str
+    cls: Literal["now", "digest"]
+    critical: bool
+    send_at: datetime
+    expires_at: datetime  # when it stops being useful: never sent after this
+
+
+def reminders(
+    item: Item, now: datetime, tz: str, *, told_at: datetime | None, watching_since: datetime | None
+) -> list[Notice]:
+    """`told_at`: when a change of this revision was or will be told; a slot already past by then would only repeat it.
+    `watching_since`: when the hub first knew the whole calendar (None = not yet); what it found then is not newly added."""
+    start = item.start_at
+    if (
+        item.kind != "calendar"
+        or item.all_day
+        or start is None
+        or not now < start <= now + NEAR
+        or item.state in ("candidate", CANCELLED)
+        or item.outcome == OWNER_ACTED
+    ):
+        return []
+    critical = item.severity == "critical"
+    if critical:
+        slots = CRITICAL_SLOTS
+    elif item.detail.get("google_alert") is False or (
+        watching_since is not None
+        and item.created_at > watching_since
+        and start - item.created_at < timedelta(minutes=GAP_SLOT)
+    ):
+        slots = (GAP_SLOT,)
+    else:
+        return []
+    out = []
+    for i, minutes in enumerate(slots):
+        due = start - timedelta(minutes=minutes)
+        if minutes == 60 and start - now < TOO_LATE_FOR_60:
+            continue
+        if told_at is not None and told_at >= due:
+            continue
+        # once the next slot is due, this one has nothing left to say
+        until = start - timedelta(minutes=slots[i + 1]) if i + 1 < len(slots) else start
+        out.append(
+            Notice(
+                "reminder", str(minutes), _line("", item, tz), "now", critical, max(due, now), until
+            )
+        )
+    return [n for n in map(_out_of_quiet, out) if n]
+
+
+def news(item: Item, result: Result, now: datetime, tz: str, *, owed: bool) -> Notice | None:
+    """What a new sighting is worth. `owed`: a notice of the revision before was replaced before it went out, so he has not
+    heard of that one either."""
+    if item.outcome == OWNER_ACTED:
+        return None
+    if result.created:
+        if item.detail.get("unparsed"):
+            return _out_of_quiet(
+                Notice("travel", "", "Travel mail, tap to read", "now", False, now, now + KEEP)
+            )
+        return None
+    if not result.changed or item.kind not in ("calendar", "flight"):
+        return None
+    starts = [t for t in (result.was_start, item.start_at) if t is not None and t > now]
+    near = any(t <= now + NEAR for t in starts)
+    is_flight = item.kind == "flight" or "gate" in result.changed
+    if not (near or owed or (is_flight and (starts or item.start_at is None))):
+        return None
+    if not starts and item.start_at is not None:
+        return None  # it is over
+    off = item.state == CANCELLED
+    # a flight moved weeks ahead does not ring at 3 AM; one with no known time might be today
+    critical = item.severity == "critical" or (is_flight and (near or not starts))
+    # useful until it starts (the new time, or the old one if that is all that is left)
+    start = item.start_at if item.start_at is not None and item.start_at > now else None
+    end = min(start or max(starts, default=now + KEEP), now + KEEP)
+    hurry = critical or is_flight or end - now <= SETTLE
+    text = _line("Cancelled: " if off else _what(item, result), item, tz, dated=True)
+    return _out_of_quiet(
+        Notice(
+            "cancelled" if off else "change",
+            "",
+            text,
+            "now",
+            critical,
+            now if hurry else now + SETTLE,
+            end,
+        )
+    )
+
+
+def next_digest(now: datetime, tz: str) -> datetime:
+    local = now.astimezone(ZoneInfo(tz))
+    for days in (0, 1):
+        for hour in DIGEST_HOURS:
+            day = local.date() + timedelta(days=days)
+            at = datetime(day.year, day.month, day.day, hour, tzinfo=ZoneInfo(tz)).astimezone(UTC)
+            if at > now:
+                return at
+    raise AssertionError("tomorrow has an 8:00")
+
+
+def _out_of_quiet(n: Notice) -> Notice | None:
+    if n.critical:
+        return n
+    until = attention.quiet_until(n.send_at)
+    if until is None:
+        return n
+    return replace(n, send_at=until) if until < n.expires_at else None
+
+
+# ---- text ------------------------------------------------------------------------------------
+def clean(text: str, limit: int) -> str:
+    """Outside text on one line: nothing that hides, reorders or breaks the line."""
+    out = "".join(
+        " " if unicodedata.category(ch) == "Cc" else ch
+        for ch in text
+        if not is_invisible(ch) and unicodedata.category(ch) != "Cs"
+    )
+    out = " ".join(out.split())
+    return out if len(out) <= limit else out[: limit - 1].rstrip() + "…"
+
+
+def _what(item: Item, result: Result) -> str:
+    if result.revived:
+        return "Back on: "
+    if "gate" in result.changed:
+        return f"Gate {clean(str(item.detail.get('gate', '')), GATE_MAX)}: "
+    if "status" in result.changed:
+        return f"{clean(str(item.detail.get('status', '')), GATE_MAX).capitalize()}: "
+    if "time" not in result.changed:
+        return "New place: "
+    return "Moved: " if result.was_start != item.start_at else "Changed: "
+
+
+def _line(lead: str, item: Item, tz: str, dated: bool = False) -> str:
+    at = ""
+    if item.start_at is not None:
+        local = item.start_at.astimezone(ZoneInfo(tz))
+        at = f"{local:%a %b} {local.day}" if dated or item.all_day else ""
+        if not item.all_day:
+            at = f"{at} {int(f'{local:%I}')}:{local:%M %p}".strip()
+        else:
+            at += ", all day"
+    flight = clean(str(item.detail.get("flight") or ""), GATE_MAX)
+    name = clean(item.title or "", TITLE_MAX) or (f"flight {flight}" if flight else "an event")
+    if flight and flight not in name:
+        name = f"flight {flight}, {name}"
+    place = clean(item.place or "", PLACE_MAX)
+    return f"{lead}{f'{at} ' if at else ''}{name}{f' ({place})' if place else ''}"
