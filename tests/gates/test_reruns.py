@@ -162,3 +162,49 @@ async def test_the_disk_hygiene_verdict_replayed_gets_no_warning(hub, repo, tmp_
     after = await evidence.fill(hub.db, REVIEWER, TASK, note)
     assert await evidence.rerun(hub.db, REVIEWER, TASK, after) == "", after
     assert "own note, ran: uv run python scripts/disk_sweep.py => 0" in after
+
+
+# REVIEW-RERUN-CHECK: `ran:` lines as reviewers typed them (audit/*/review-*.md), each beside a command that does prove it
+REAL = [
+    ("ran: .venv/bin/python -m pytest -q tests/public tests/console tests/messages/test_system_posts.py => 0",
+     "cd /w && agent-job test -- .venv/bin/python -m pytest -q tests/public tests/console tests/messages/test_system_posts.py > ../o.out 2>&1"),
+    ("ran: .venv/bin/ruff check hub tests => 0", ".venv/bin/ruff check hub tests"),
+    ("ran: .venv/bin/ruff format --check hub tests => 0",
+     ".venv/bin/ruff check hub tests && .venv/bin/ruff format --check hub tests"),
+    ("ran: .venv/bin/pyright --pythonpath .venv/bin/python => 0",
+     "agent-job test -- .venv/bin/pyright --pythonpath .venv/bin/python > ../p.out 2>&1"),
+    ("ran: .venv/bin/python -m pytest -q -p no:cacheprovider tests/delivery tests/messages/test_attention.py => 0 (451 passed)",
+     "agent-job test -- sh -c '.venv/bin/python -m pytest -q -p no:cacheprovider tests/delivery tests/messages/test_attention.py && .venv/bin/pyright hub'"),
+    ("ran: .venv/bin/pyright hub => 0",
+     "agent-job test -- sh -c '.venv/bin/python -m pytest -q tests/delivery && .venv/bin/pyright hub' > o 2>&1"),
+    ("ran: bash -n mac-control/curtain/install.sh => 0", "bash -n mac-control/curtain/install.sh"),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(("line", "command"), REAL)
+def test_a_real_review_line_matches_the_run_that_proves_it(line, command):
+    [(named, _)] = [(m[1], m[2]) for m in evidence._RAN.finditer(line)]
+    assert evidence.ran(command, named), named
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "agent-job test -- sh -c 'pytest -q tests/x; echo pytest $?'",  # the status is the echo's
+        "agent-job test -- sh -c 'pytest -q tests/x || true'",
+        "agent-job test -- sh -c 'pytest -q tests/x | tail -3'",
+        "agent-job test -- sh -c 'pytest -q tests/x' ; echo done",  # the shell's own status is lost
+        "agent-job test -- sh -c 'echo pytest -q tests/x'",
+        "agent-job test -- sh -c 'true || pytest -q tests/x'",
+        "agent-job test -- sh -c 'pytest -q tests/other'",
+    ],
+)
+def test_a_shell_that_hides_or_never_ran_the_check_proves_nothing(command):
+    assert not evidence.ran(command, "pytest -q tests/x")
+
+
+def test_the_checks_of_one_shell_are_listed_from_the_ledger():
+    got = evidence._checks_in(
+        "agent-job test -- sh -c '.venv/bin/python -m pytest -q a && .venv/bin/ruff check hub'"
+    )
+    assert got == ["pytest -q a", "ruff check hub"]

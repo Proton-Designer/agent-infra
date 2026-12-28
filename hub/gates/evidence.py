@@ -134,6 +134,15 @@ def _runs(program: str, extra: list[str]) -> bool:
     return not quiet.intersection(extra)
 
 
+SHELLS = ("sh", "bash", "zsh")
+
+
+def _script(part: list[str]) -> str:
+    """The script of `sh -c <script>` (inside our wrappers), "" for anything else."""
+    w = _unwrap(part)
+    return w[2] if len(w) > 2 and w[0] in SHELLS and w[1] in ("-c", "-lc") else ""
+
+
 def ran(command: str, wanted: str) -> bool:
     """Did the command run `wanted` AND is its exit status the command's: nothing after it can swallow a failure (`| tail`,
     `; echo`, `|| true`, `&`), nothing before can have skipped it (`||`). A cut command proves nothing."""
@@ -159,8 +168,11 @@ def ran(command: str, wanted: str) -> bool:
         ops.pop()
     keeps = {"&&", "|"} if "pipefail" in words else {"&&"}
     return any(
-        _unwrap(part)[: len(want)] == want
-        and _runs(want[0], _unwrap(part)[len(want) :])
+        (
+            (_unwrap(part)[: len(want)] == want and _runs(want[0], _unwrap(part)[len(want) :]))
+            # one shell for several checks: the same rules again inside it, and the shell's own status is judged below
+            or ((script := _script(part)) != "" and ran(script, wanted))
+        )
         and "||" not in ops[:i]
         and all(op in keeps for op in ops[i:])
         for i, part in enumerate(parts)
@@ -296,6 +308,11 @@ def _checks_in(command: str) -> list[str]:
             parts[-1].append(t)
     out = []
     for part in parts:
+        if script := _script(
+            part
+        ):  # the checks of one shell, each still only if its status survived
+            out += [line for line in _checks_in(script) if ran(command, line)]
+            continue
         words = _unwrap(part)
         for i, w in enumerate(words):  # a redirection is not part of what ran
             if w and set(w) <= set("<>&"):
