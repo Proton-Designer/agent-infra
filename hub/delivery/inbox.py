@@ -15,7 +15,7 @@ from hub.auth.deps import AuthContext, get_db, require_scope
 from hub.db.conn import Database
 from hub.db.util import now
 from hub.delivery import admission, notices, quota
-from hub.delivery.addressed import addressed_sql
+from hub.delivery.addressed import addressed_sql, cc_sql, hears_all_sql
 from hub.delivery.notify import Notifier, get_notifier
 from hub.messages import reactions
 from hub.messages import stats as comms_stats
@@ -99,7 +99,7 @@ async def fetch_inbox(
         sql += f" AND {quota.NOT_HELD_SQL}"
     params: dict[str, Any] = {"me": agent_id, "since": since, "now": now()}
     if addressed:  # TASK-223 scoped wait: only what is for ME: a DM, an @mention, Ayman's own words, a reply on a task of mine
-        sql += f" AND m.seq > mem.wait_seq AND (m.sender_id='ayman' OR {addressed_sql(':me')})"
+        sql += f" AND m.seq > mem.wait_seq AND (m.sender_id='ayman' OR {addressed_sql(':me')}) AND NOT {cc_sql(':me')}"
     if addressed or mentions_only:  # these two ring a turn (channel push, doorbells, scoped wait)
         sql += f" AND {notices.rings_sql(':me')}"
     if room:
@@ -108,7 +108,7 @@ async def fetch_inbox(
     if mentions_only:
         # a DM, an @mention, or (TASK-172) ANY message in a room where I hear everything (members.notify='all': team rooms, the
         # librarian room), whoever sent it. Shared channels (#general, #ops, ...) stay 'mentions', so they only push @mentions.
-        sql += f" AND (mem.notify = 'all' OR {addressed_sql(':me')})"
+        sql += f" AND ({hears_all_sql(':me')} OR {addressed_sql(':me')})"
     filtered = admission.active(agent_id) and not show_all
     if filtered:  # TASK-230: muted messages are not selected at all, so they can never fill a page
         sql += f" AND {admission.ADMIT_SQL}"

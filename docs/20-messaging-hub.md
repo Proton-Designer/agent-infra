@@ -140,6 +140,18 @@ Seeded rooms (TASK-186: `#announcements` and `#work-queue` are archived, `#selft
 - **Cursor**: each member keeps `last_read_seq` per room; `read_inbox` returns messages with `seq > cursor` across rooms; `mark_read(up_to_seq)` advances it. Delivery is at-least-once; agents dedupe by `id`.
 - **Wake**: after a message commits, the dispatcher looks at each recipient. If the recipient has a live connection, push is enough. If not, and `notify` says this message matters (DM, mention, task assigned, a reply in a thread the agent started, replied in or is assigned, or `notify=all`; one definition, `hub/delivery/addressed.py`, shared by the dispatcher, doorbell, ladder, inbox, hook counts and briefing), fire the agent's wake (section 8), subject to rate limits.
 
+### Who a room message rings (ROOM-ADDRESSING)
+
+- `mentions`: who must act or answer. They are woken and pushed.
+- `mentions: ["everyone"]` (or `"@everyone"`): every member but the sender and `notify=none`. Ayman, the team's lead (a room of no team: its creator), at most 3 per sender per room per hour; not in DMs.
+- `cc`: room members who get it for their information (status, thanks, recorded). It is in their inbox (not in `mentions_only`), shown as `cc:`, and never wakes or pushes them. A mention wins over cc.
+- Untagged posts follow hub_state `room_addressing_mode`: `off` (a member with `notify=all` is rung, as before), `shadow` (the default: the same, and each ring `on` would skip is an `audit_log` row `room.would_skip`), `on` (only mentions, @everyone, a reply in a thread the member is in, and DMs ring; stored `notify` values are not changed, and Ayman keeps hearing his rooms). Everything stays readable with `read_inbox` and `get_history`.
+
+```bash
+sqlite3 "$HOME/Library/Application Support/agent-infra/hub/hub.db" "INSERT INTO hub_state(key,value,updated_at) VALUES('room_addressing_mode','on',strftime('%Y-%m-%dT%H:%M:%fZ','now')) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at"   # or 'off' / 'shadow'
+sqlite3 -readonly "$HOME/Library/Application Support/agent-infra/hub/hub.db" "SELECT target, json_extract(detail,'$.via'), COUNT(*) FROM audit_log WHERE action='room.would_skip' GROUP BY 1,2"
+```
+
 ### Addresses nobody reads (SEND-ONLY-FORWARD)
 
 An agent can have a reader (`agents.inbox_to`, one hop; console Agents drawer or `hub agent inbox <id> --to <other>`).

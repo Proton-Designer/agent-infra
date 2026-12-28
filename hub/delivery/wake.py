@@ -617,7 +617,7 @@ class WakeDispatcher:
     async def on_message(self, seq: int) -> None:
         """Decide wakes for one committed message."""
         row = await self.db.fetchone(
-            "SELECT m.sender_id, m.mentions, m.kind, m.data, m.thread_root, r.kind AS rkind, r.name AS rname, r.id AS rid"
+            "SELECT m.sender_id, m.mentions, m.cc, m.kind, m.data, m.thread_root, r.kind AS rkind, r.name AS rname, r.id AS rid"
             " FROM messages m JOIN rooms r ON r.id = m.room_id WHERE m.seq = ?",
             (seq,),
         )
@@ -627,6 +627,11 @@ class WakeDispatcher:
             mentions = set(json.loads(row["mentions"]) if row["mentions"] else [])
         except ValueError:
             mentions = set()
+        cc = set(
+            json.loads(row["cc"] or "[]")
+        )  # ROOM-ADDRESSING: for their information, never rung
+        addressing = await addressed.addressing_mode(self.db)
+        would_skip: list[tuple[str, str]] = []  # (agent, wake|push): rings `on` would not have made
         members = await self.db.fetchall(
             "SELECT mem.agent_id, mem.notify, a.wake, a.machine, a.revoked_at, a.expires_at,"
             " p.connected, p.heartbeat_at FROM members mem JOIN agents a ON a.id = mem.agent_id"
@@ -652,6 +657,8 @@ class WakeDispatcher:
         for m in members:
             if m["revoked_at"] or (m["expires_at"] and m["expires_at"] <= now_iso):
                 continue
+            if m["agent_id"] in cc:
+                continue
             why = dm and bool(m["wake"])  # a DM to an agent with a wake is never dropped silently
             if m["agent_id"] in held:
                 if why:
@@ -661,16 +668,22 @@ class WakeDispatcher:
                 if why:
                     await self._skip(m["agent_id"], "notify_off")
                 continue
-            matters = (
-                row["rkind"] == "dm"
+            direct_to = (
+                dm
                 or m["agent_id"] in mentions
-                or m["notify"] == "all"
                 or (  # THREAD-RING: only a reply can be for someone through its thread
                     row["thread_root"] is not None
                     and await addressed.thread_reply_for(self.db, seq, m["agent_id"])
                 )
             )
-            if not matters:
+            # ROOM-ADDRESSING: hearing the whole room rings only while the mode is not `on` (Ayman keeps it)
+            by_room = not direct_to and m["notify"] == "all"
+            if by_room and m["agent_id"] != OWNER_ID:
+                if addressing == "shadow" and (path := self._ring_path(m)):
+                    would_skip.append((m["agent_id"], path))
+                if addressing == "on":
+                    continue
+            if not (direct_to or by_room):
                 continue
             # rule quiet_hours_no_wakes, asked before anything else: also an agent that is listening now may not be later
             if await rules.hold_wake(self.db, m["agent_id"]):
@@ -723,7 +736,24 @@ class WakeDispatcher:
                 seq,
                 room=bool(bundle),
             )
+        if would_skip:
+            async with self.db.write() as c:
+                for agent_id, path in would_skip:
+                    await audit(
+                        c, row["sender_id"], "room.would_skip", agent_id,
+                        {"seq": seq, "room": row["rid"], "via": path},
+                    )  # fmt: skip
         await self._owner_watch(seq, row, label)
+
+    def _ring_path(self, m: Any) -> str | None:
+        """How this member would be rung at all: "push" (it is listening), "wake" (it has one), or None."""
+        if self.notifier.is_listening(m["agent_id"]) or m["connected"]:
+            return "push"
+        try:
+            kind = json.loads(m["wake"]).get("type") if m["wake"] else None
+        except (ValueError, AttributeError):
+            return None
+        return "wake" if kind in WAKE_TYPES and kind not in NOOP_TYPES else None
 
     async def _owner_watch(self, seq: int, row: Any, label: str) -> None:
         """Things Ayman wants on his phone even if he is not in the room: any post in #ops (system
@@ -1063,7 +1093,7 @@ class WakeDispatcher:
             f" {addressed.mention_sql(':me')} AS mentioned FROM members mem"
             " JOIN rooms r ON r.id=mem.room_id JOIN messages m ON m.room_id=mem.room_id AND m.seq > mem.last_read_seq"
             " WHERE mem.agent_id=:me AND m.sender_id != :me AND mem.notify != 'none'"
-            f" AND (m.expires_at IS NULL OR m.expires_at > :now) AND (mem.notify='all' OR {addressed.addressed_sql(':me')})"
+            f" AND (m.expires_at IS NULL OR m.expires_at > :now) AND ({addressed.hears_all_sql(':me')} OR {addressed.addressed_sql(':me')})"
             f" AND {quota.NOT_HELD_SQL} AND {notices.rings_sql(':me')} ORDER BY m.seq DESC LIMIT 100",
             {"me": agent_id, "now": utc_now()},
         )

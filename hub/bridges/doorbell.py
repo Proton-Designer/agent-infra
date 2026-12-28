@@ -130,7 +130,10 @@ class DoorbellCore:
         if not (
             row["rkind"] == "dm"
             or self.agent_id in mentions
-            or mem["notify"] == "all"
+            or (
+                mem["notify"] == "all"  # ROOM-ADDRESSING: not while `on`
+                and (row["rkind"] == "dm" or await addressed.addressing_mode(self.db) != "on")
+            )
             or carried
             or await addressed.thread_reply_for(self.db, seq, self.agent_id)  # THREAD-RING
         ):
