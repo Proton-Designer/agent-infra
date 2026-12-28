@@ -194,3 +194,12 @@ async def test_after_the_unread_alarm_the_doorbell_alert_stays_silent(gh):  # no
         await gh.d.tick()
     assert await _ops(gh, "doorbell_lapsed") == []
     assert "duet" in gh.d._lapsed  # still tracked as lapsed, only not said twice
+
+
+async def test_a_sender_cannot_hide_a_message_by_calling_it_a_probe(rig):  # noqa: F811
+    _, seq = await dm(rig)
+    async with rig.hub.db.write() as c:
+        await c.execute("UPDATE messages SET data=? WHERE seq=?", ('{"alert":"reach_probe"}', seq))
+    rig.clock.advance(1000)
+    await sweep(rig)
+    assert len(await told(rig)) == 1

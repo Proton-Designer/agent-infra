@@ -94,16 +94,19 @@ async def _agents(db: Database) -> dict[str, Any]:
     test or probe identities, not one whose mail goes to another agent (`inbox_to`: the target is judged instead)."""
     from hub.console.home import is_test
 
-    forwarded = any(r["name"] == "inbox_to" for r in await db.fetchall("PRAGMA table_info(agents)"))
+    columns = {r["name"] for r in await db.fetchall("PRAGMA table_info(agents)")}
     rows = await db.fetchall(
         "SELECT id, lifecycle, wake, "
-        + ("inbox_to" if forwarded else "NULL AS inbox_to")
+        + ("inbox_to" if "inbox_to" in columns else "NULL AS inbox_to")
+        + (", send_only" if "send_only" in columns else ", 0 AS send_only")
         + " FROM agents WHERE revoked_at IS NULL AND kind NOT IN ('human','system')"
         " AND (expires_at IS NULL OR expires_at > ?)",
         (utc_now(),),
     )
     return {
-        r["id"]: r for r in rows if r["id"] != OWNER and not r["inbox_to"] and not is_test(r["id"])
+        r["id"]: r
+        for r in rows
+        if r["id"] != OWNER and not r["inbox_to"] and not r["send_only"] and not is_test(r["id"])
     }
 
 
@@ -115,7 +118,7 @@ async def _unread(db: Database, agent_id: str, since: str) -> list[Any]:
         " WHERE mem.agent_id=:me AND m.sender_id != :me AND mem.notify != 'none' AND m.created_at > :since"
         " AND (m.expires_at IS NULL OR m.expires_at > :now)"
         f" AND (r.kind='dm' OR {addressed.mention_sql(':me')})"
-        " AND COALESCE(json_extract(m.data,'$.alert'),'') != :probe"
+        " AND NOT (m.sender_id='system' AND COALESCE(json_extract(m.data,'$.alert'),'') = :probe)"
         f" AND {notices.rings_sql(':me')} ORDER BY m.seq",
         {"me": agent_id, "since": since, "now": utc_now(), "probe": PROBE},
     )
