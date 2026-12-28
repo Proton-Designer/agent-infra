@@ -1,5 +1,5 @@
 {# the greeting: part of the Home page itself and of the refresh fragment #}
 <header id="hm-brief" class="hm-brief">
-<div class="hm-date">{{ h.date_label }} · {{ h.time_label }}</div>
+<div class="hm-date">{{ h.date_label }} · {{ h.now|t12 }}</div>
 <h1>{{ h.greeting }}, Ayman</h1>
 </header>

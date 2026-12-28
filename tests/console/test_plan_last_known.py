@@ -81,12 +81,14 @@ async def test_only_a_plan_never_read_is_unknown(on: Hub):  # noqa: F811
     assert draw([m]).count("unknown: no fresh reading") == 2
 
 
-ZONE = "Pacific/Kiritimati"  # UTC+14: nowhere near the hub's own zone
+ZONE = "Pacific/Kiritimati"  # UTC+14: the device is nowhere near Central
 
 
 def viewed(exe, base, token, seen: datetime) -> None:
-    local = seen.astimezone(ZoneInfo(ZONE))
-    clock = f"{local.hour % 12 or 12}:{local:%M} {local:%p}"
+    local = seen.astimezone(
+        ZoneInfo("America/Chicago")
+    )  # CONSOLE-TIME-CT: whatever the device says
+    clock = f"{local.hour % 12 or 12}:{local:%M} {local:%p} CT"
     said = "document.querySelector('[data-qa=plan-last] time').textContent"
     with browser(exe) as p:
         p.origin = base
@@ -107,7 +109,7 @@ def viewed(exe, base, token, seen: datetime) -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_time_of_the_last_reading_is_the_viewers_in_a_browser(live):
+async def test_the_time_of_the_last_reading_is_central_in_a_browser(live):
     exe = find_browser()
     if not exe:
         pytest.skip("no Chromium-family browser installed")

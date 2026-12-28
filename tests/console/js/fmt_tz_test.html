@@ -1,0 +1,20 @@
+<!doctype html>
+<html data-tz="America/Chicago">
+<meta charset="utf-8">
+<pre id="out">PENDING</pre>
+<script src="../../../hub/dashboard/static/fmt.js"></script>
+<script>
+// CONSOLE-TIME-CT: run with the browser's own zone forced away from Central (test_time12.py)
+var fails = [], n = 0, F = window.Fmt;
+function eq(what, got, want) { n++; if (got !== want) fails.push(what + ": got " + JSON.stringify(got) + ", want " + JSON.stringify(want)); }
+eq("the device really is elsewhere", Intl.DateTimeFormat().resolvedOptions().timeZone, "America/New_York");
+eq("winter", F.time("2026-12-28T18:35:47.892Z"), "12:35 PM CT");
+eq("summer (CDT, UTC-5)", F.time("2026-07-15T18:35:00Z"), "1:35 PM CT");
+eq("tooltip", F.full("2026-12-28T18:35:47Z"), "Dec 28, 2026, 12:35 PM CT");
+eq("day in Central, not on the device", F.dayKey("2026-12-29T05:30:00Z"), "2026-12-28");  // 00:30 in New York
+eq("weekday", F.weekday("2026-12-29T05:30:00Z"), "Mon");
+var now = new Date();
+eq("today", F.date(now), "Today");
+eq("yesterday", F.daysAgo(new Date(now.getTime() - 864e5)), 1);
+document.getElementById("out").textContent = JSON.stringify({ n: n, fails: fails });
+</script>
