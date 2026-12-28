@@ -402,7 +402,8 @@ async def _create(c: aiosqlite.Connection, seen: Seen, aliases: list[Alias], now
             iso(seen.end_at) if seen.end_at else None,
             int(seen.all_day),
             seen.place,
-            _json({**seen.detail, "as_of": dict.fromkeys(sorted(said), at)}),
+            # a candidate's fields have no date: whatever a source says of them later is newer
+            _json({**seen.detail, "as_of": dict.fromkeys(sorted(said) if aliases else (), at)}),
             int(seen.outside),
             iso(now),
             iso(now),
@@ -628,7 +629,7 @@ async def _merge(c: aiosqlite.Connection, keep: str, gone: str, now: datetime) -
         detail["gone"] = gone_events
     # the later word on the status stands; of two at one moment, "cancelled"
     words = [
-        (d["as_of"]["status"], d["status"] == CANCELLED, d["status"])
+        (d["as_of"].get("status", ""), d["status"] == CANCELLED, d["status"])
         for d in (da, db_)
         if d.get("status") is not None
     ]

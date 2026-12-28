@@ -107,6 +107,16 @@ async def test_an_agents_report_never_moves_or_raises_the_real_item(world):
     assert [t for t, _ in world.told()] == [local(10, 10), local(13), local(13, 45)]
 
 
+async def test_what_an_agent_guessed_is_overwritten_by_any_source(world):
+    """Also by a mail that is older than the agent's report."""
+    claim = Seen(kind="report", aliases=(), seen_at=world.now, start_at=local(20))
+    candidate = (await world.see(claim)).item_id
+    async with world.db.write() as c:
+        await store.attach(c, candidate or "", flight(world.now).aliases, world.now)
+    await world.see(flight(local(9), start=local(19)))
+    assert (await only(world))["start_at"] == store.iso(local(19))
+
+
 # ---- versions
 async def test_a_mail_about_a_call_does_not_hide_the_move_it_announces(world):
     """ "Updated invitation" is sent a few seconds after the event changed, and says nothing the hub reads but the uid."""
