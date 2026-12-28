@@ -294,7 +294,7 @@ async def test_the_mcp_tool_and_rest_take_now_and_pass_the_cap_back(env):
             )
     async with env.session("talker") as s:
         tool = next(t for t in (await s.list_tools()).tools if t.name == "send")
-        said = tool.inputSchema["properties"]["now"]["description"]
+        said = tool.input_schema["properties"]["now"]["description"]
         assert "must act before the next few minutes" in said
         got = [
             parse(await s.call_tool("send", {"room": "#general", "text": f"m{i}", "now": True}))
