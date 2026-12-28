@@ -24,7 +24,7 @@ from hub.config import get_settings
 from hub.db.conn import Database
 from hub.db.migrate import migrate, seed
 from hub.gates import service as gates
-from hub.messages import roles
+from hub.messages import forward, roles
 from hub.oauth import slots
 from hub.rooms.errors import HubError
 
@@ -554,6 +554,25 @@ def agent_rename(agent_id: str, shown: str, db: str | None = DbOption) -> None:
     typer.echo(
         f"renamed: {_run(db, fn)}"
     )  # an AgentError is "error: ..." and exit 1, like every agent command
+
+
+@agent_app.command("inbox")
+def agent_inbox(
+    agent_id: str,
+    to: str | None = typer.Option(None, "--to", help="this agent reads what is sent here"),
+    send_only: bool = typer.Option(False, "--send-only", help="nobody reads it: tell the sender"),
+    db: str | None = DbOption,
+) -> None:
+    """Who reads what is sent to an agent. With neither option: it reads its own again."""
+
+    async def fn(d: Database) -> str:
+        try:
+            await forward.set_inbox(d, "system-cli", agent_id, to, send_only)
+        except forward.ForwardError as e:
+            raise service.AgentError(422, "invalid_inbox", str(e)) from None
+        return f"{agent_id}: inbox_to={to or '-'} send_only={send_only}"
+
+    typer.echo(_run(db, fn))
 
 
 @agent_app.command("wake")

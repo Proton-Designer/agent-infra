@@ -1639,7 +1639,11 @@ class WakeDispatcher:
                 self._lapsed[agent_id] = ring
                 if (await unread.outages(self.db)).get(agent_id, {}).get("alerted"):
                     continue  # UNREAD-ALARM already told Ayman of this silence
-                row = await self.db.fetchone("SELECT wake FROM agents WHERE id=?", (agent_id,))
+                row = await self.db.fetchone(
+                    "SELECT wake, inbox_to FROM agents WHERE id=?", (agent_id,)
+                )
+                if row and row["inbox_to"]:
+                    continue  # SEND-ONLY-FORWARD: another agent reads for it, and is watched itself
                 try:
                     cfg = json.loads(row["wake"]) if row and row["wake"] else {}
                     name = str(cfg.get("target", {}).get("name") or agent_id)

@@ -23,6 +23,7 @@ from hub.console.text import reveal
 from hub.dashboard.router import _task_title
 from hub.db.conn import Database
 from hub.delivery import hook_presence, quota, unread
+from hub.messages import forward
 from hub.oauth import identity as oauth_identity
 from hub.oauth import service as oauth
 
@@ -293,6 +294,7 @@ async def agent_cards(
     held = await quota.holding(db)
     silent = await unread.outages(db)
     probed = await unread.probes(db)
+    notes = await forward.notes(db)
     devices: dict[str, dict[str, Any]] = {
         d: {"name": d, "agents": [], "sessions": [], "services": [], "node": None}
         for d in DEVICE_ORDER
@@ -370,7 +372,7 @@ async def agent_cards(
             "machine": a.get("machine") or "",
             "five_hour": round(five_hour[aid]) if aid in five_hour else None,
         }  # fmt: skip
-        if aid in probed:
+        if aid in probed and probed[aid]["seq"] is not None:  # shadow asked nothing: say nothing
             card["probe"] = {
                 "at": hook_presence.local_hhmm(probed[aid]["at"]),
                 "ok": probed[aid]["ok"],
@@ -395,6 +397,7 @@ async def agent_cards(
             if silent.get(aid, {}).get("n")
             else None,
         )
+        card["note"] = notes.get(aid, "")
         dev = devices[device_of(a)]
         if card["plumbing"]:
             dev["services"].append(card)
@@ -405,6 +408,11 @@ async def agent_cards(
         for c in d["services"]:
             if c["id"].startswith("node-"):
                 d["node"] = {"id": c["id"], "status": c["status"], "seen": c["seen"]}
+        for k in (
+            "agents",
+            "sessions",
+        ):  # SEND-ONLY-FORWARD: who reads comes first, so a search does too
+            d[k].sort(key=lambda c: bool(c["note"]))
         d["online_sessions"] = sum(1 for c in d["sessions"] if c["status"] != "offline")
         everyone = (
             d["agents"] + d["sessions"]

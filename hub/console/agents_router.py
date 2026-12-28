@@ -24,7 +24,7 @@ from hub.console.rules import pill_rows
 from hub.console.teams_router import source
 from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, render
-from hub.messages import roles
+from hub.messages import forward, roles
 from hub.rooms.errors import HubError
 
 router = APIRouter(
@@ -57,7 +57,13 @@ async def _drawer(request: Request, agent_id: str, **extra: object) -> HTMLRespo
     if held is not None:  # suggestions for "Give role": the roles that exist and it does not hold
         known = await get_db(request).fetchall("SELECT name FROM roles ORDER BY name")
         extra["role_options"] = [r["name"] for r in known if r["name"] not in held]
-    return render(request, "console/_agent_drawer.html", d=d, held_roles=held, **extra)
+    reads = await forward.settings(get_db(request), agent_id)
+    live = await get_db(request).fetchall(
+        "SELECT id FROM agents WHERE revoked_at IS NULL AND inbox_to IS NULL AND send_only=0 AND id != ? ORDER BY id",
+        (agent_id,),
+    )
+    extra["reader_options"] = [r["id"] for r in live]
+    return render(request, "console/_agent_drawer.html", d=d, held_roles=held, reads=reads, **extra)
 
 
 @router.get("/agents", response_class=HTMLResponse)
@@ -191,6 +197,25 @@ async def change_role(
             e.detail if isinstance(e.detail, str) else (e.detail or {}).get("message", "refused")
         )
     return await _drawer(request, agent_id, role_error=error)
+
+
+@router.post("/agents/{agent_id}/inbox", response_class=HTMLResponse)
+async def change_inbox(
+    agent_id: str,
+    request: Request,
+    inbox_to: str = Form(default="", max_length=64),
+    send_only: str = Form(default="", max_length=3),
+    ctx: AuthContext = Depends(auth.owner),
+) -> HTMLResponse:
+    """SEND-ONLY-FORWARD: Ayman says who reads for an address that only sends (owner session and CSRF)."""
+    auth.check_csrf(request)
+    agent_id = _id(agent_id)
+    error = None
+    try:
+        await forward.set_inbox(get_db(request), ctx.agent_id, agent_id, inbox_to, bool(send_only))
+    except forward.ForwardError as e:
+        error = str(e)
+    return await _drawer(request, agent_id, inbox_error=error)
 
 
 @router.post("/agents/{agent_id}/rename", response_class=HTMLResponse)

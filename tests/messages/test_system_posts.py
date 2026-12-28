@@ -20,6 +20,7 @@ SECRET = "title-of-private-work"
 KNOWN_INSERTS = {
     "messages/system_posts.py": 1,  # owner DM, or fixed SHARED_TEXT
     "messages/service.py": 1,  # an agent's or Ayman's own send, with room permissions
+    "messages/forward.py": 1,  # the sender's own words, into the sender's DM with the reader, under the contact policy
     "delivery/tasks.py": 1,  # task_update in the task's own room
     "delivery/reaper.py": 1,  # hand-over notices into the room / DM concerned
     "delivery/librarian.py": 1,  # system DM to the librarian: a count

@@ -19,7 +19,7 @@ from hub.limits import Limits
 from hub.limits import manager as limits_cfg
 from hub.limits.manager import HOP_LIMIT
 from hub.messages import attachments as atts
-from hub.messages import attention, reactions, reserved, system_posts
+from hub.messages import attention, forward, reactions, reserved, system_posts
 from hub.messages.envelope import ENVELOPE_SELECT, to_envelope
 from hub.rooms import perms
 from hub.rooms import service as rooms
@@ -585,6 +585,8 @@ async def _insert(
                 ),
             )
         await audit(c, ctx.agent_id, "message.send", room["id"], {"id": msg_id, "seq": seq})
+        # SEND-ONLY-FORWARD: after the attachments and the audit of the original, in the same transaction
+        extra = await forward.apply(c, ctx, room, seq, mentions)
         # LAST: nothing that can fail comes after the row that says "this was sent"
         if client_msg_id:
             await c.execute(
@@ -594,7 +596,7 @@ async def _insert(
                 "INSERT INTO client_msgs(sender_id, client_msg_id, message_id, seq, hop, room_id, created_at) VALUES (?,?,?,?,?,?,?)",
                 (ctx.agent_id, client_msg_id, msg_id, seq, hop, room["id"], ts),
             )
-    return {"id": msg_id, "seq": seq, "hop": hop, "room_id": room["id"], "created_at": ts}
+    return {"id": msg_id, "seq": seq, "hop": hop, "room_id": room["id"], "created_at": ts, **extra}
 
 
 async def _sent_committed(
@@ -661,6 +663,13 @@ async def notify_committed(app_state: Any, db: Database, sent: dict[str, Any], s
         await notifier.publish(
             sent["room_id"], sent["seq"], [r["agent_id"] for r in rows if r["agent_id"] not in held]
         )
+        for copy in sent.get("_forwarded", []):  # SEND-ONLY-FORWARD: the reader is rung as usual
+            waits = await quota.held(db, copy["seq"])
+            await notifier.publish(
+                copy["room_id"], copy["seq"], [a for a in [copy["to"]] if a not in waits]
+            )
+        if line := sent.get("_unreachable", {}).get("seq"):
+            await notifier.publish(sent["_unreachable"]["room_id"], line, [sender])
     except Exception:  # the message is already durable; never turn it into a client error
         log.exception("notify failed after commit", extra={"seq": sent["seq"]})
 

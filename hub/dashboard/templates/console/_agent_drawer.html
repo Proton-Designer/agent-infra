@@ -29,6 +29,10 @@
 {% if rename_error %}<p class="err" role="alert">{{ rename_error }}</p>{% endif %}
 <form class="ad-give" hx-post="/dashboard/agents/{{ d.id|urlencode }}/rename" hx-target="closest [data-agent-host]" hx-swap="innerHTML"><input name="display_name" required maxlength="60" value="{{ d.head.name or "" }}" aria-label="Shown name" autocomplete="off"><button type="submit">Rename</button></form>
 <p class="muted ad-note">Only the label changes: the id, token and grants stay.</p></section>{% endif %}
+{% if reads is not none and not d.protected %}<section class="dc" data-qa="drawer-inbox"><h4>Messages sent here</h4>
+{% if inbox_error %}<p class="err" role="alert">{{ inbox_error }}</p>{% endif %}
+<form class="ad-give" hx-post="/dashboard/agents/{{ d.id|urlencode }}/inbox" hx-target="closest [data-agent-host]" hx-swap="innerHTML"><input name="inbox_to" maxlength="64" value="{{ reads.inbox_to }}" placeholder="reads them itself" aria-label="Forward to" list="ad-reader-options" autocomplete="off"><datalist id="ad-reader-options">{% for a in reader_options or [] %}<option value="{{ a }}">{% endfor %}</datalist><label><input type="checkbox" name="send_only" value="1"{% if reads.send_only %} checked{% endif %}> only sends</label><button type="submit">Save</button></form>
+<p class="muted ad-note">Forward to another agent, or mark it as only sending so the sender is told nobody reads it.</p></section>{% endif %}
 {% if held_roles is not none and not d.protected %}<section class="dc" data-qa="drawer-roles"><h4>Roles</h4>
 {% if role_error %}<p class="err" role="alert">{{ role_error }}</p>{% endif %}
 <div class="ad-chips">{% for r in held_roles %}<form class="ad-chip" hx-post="/dashboard/agents/{{ d.id|urlencode }}/roles" hx-target="closest [data-agent-host]" hx-swap="innerHTML"><input type="hidden" name="role" value="{{ r }}"><input type="hidden" name="remove" value="1"><span>{{ r }}@</span><button type="submit" aria-label="Remove the role {{ r }}" title="Remove the role {{ r }}">&times;</button></form>{% else %}<span class="muted">No roles.</span>{% endfor %}</div>

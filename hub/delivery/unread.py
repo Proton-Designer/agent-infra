@@ -5,7 +5,7 @@ A. A DM or @mention left unread for HUB_UNREAD_ALARM_S by a live agent raises ON
    judged until that ends; a message from Ayman himself does not wait. The doorbell-lapsed and wake-ladder alerts stay silent
    for an agent with an open outage, and an outage they already reported is recorded here without a second alert.
 B. Once a day (HUB_REACH_CHECK_AT, local) every permanent agent with a wake is sent a probe; read within an hour = reachable.
-   Mode `shadow` records only. A failure is raised through A.
+   Mode `shadow` records who would be asked and sends nothing. A failure is raised through A.
 
 State is in hub_state (no tables): one row for the open outages, one for the probes. hub_state `unread_alarm_mode` /
 `reach_check_mode` (off|shadow|on) override the env settings without a restart. Nothing here reads a message body."""
@@ -95,12 +95,9 @@ async def _agents(db: Database) -> dict[str, Any]:
     test or probe identities, not one whose mail goes to another agent (`inbox_to`: the target is judged instead)."""
     from hub.console.home import is_test
 
-    columns = {r["name"] for r in await db.fetchall("PRAGMA table_info(agents)")}
     rows = await db.fetchall(
-        "SELECT id, lifecycle, wake, "
-        + ("inbox_to" if "inbox_to" in columns else "NULL AS inbox_to")
-        + (", send_only" if "send_only" in columns else ", 0 AS send_only")
-        + " FROM agents WHERE revoked_at IS NULL AND kind NOT IN ('human','system')"
+        "SELECT id, lifecycle, wake, inbox_to, send_only"
+        " FROM agents WHERE revoked_at IS NULL AND kind NOT IN ('human','system')"
         " AND (expires_at IS NULL OR expires_at > ?)",
         (utc_now(),),
     )
@@ -119,7 +116,7 @@ async def _unread(db: Database, agent_id: str, since: str) -> list[Any]:
         " WHERE mem.agent_id=:me AND m.sender_id != :me AND mem.notify != 'none' AND m.created_at > :since"
         " AND (m.expires_at IS NULL OR m.expires_at > :now)"
         f" AND (r.kind='dm' OR {addressed.mention_sql(':me')})"
-        " AND NOT (m.sender_id='system' AND COALESCE(json_extract(m.data,'$.alert'),'') = :probe)"
+        " AND NOT (m.sender_id='system' AND COALESCE(json_extract(m.data,'$.alert'),'') IN (:probe, 'unreachable'))"
         f" AND {notices.rings_sql(':me')} ORDER BY m.seq",
         {"me": agent_id, "since": since, "now": utc_now(), "probe": PROBE},
     )
@@ -313,6 +310,9 @@ async def reach(db: Database, notifier: Any, cfg: Config, now: datetime | None =
                 or await _held(db, agent, now, cfg.tz)
             ):
                 continue
+            if mode == "shadow":
+                data["agents"][agent_id] = {"at": _iso(now), "room": None, "seq": None, "ok": None}
+                continue
             async with db.write() as c:
                 room, seq = await system_posts.insert_agent(
                     c, agent_id, PROBE_TEXT, {"alert": PROBE}, at=_iso(now)
@@ -322,7 +322,7 @@ async def reach(db: Database, notifier: Any, cfg: Config, now: datetime | None =
             if notifier is not None:
                 await notifier.publish(room, seq, [])
     for agent_id, p in (data.get("agents") or {}).items():
-        if p["ok"] is not None:
+        if p["ok"] is not None or p["seq"] is None:  # judged, or only recorded (shadow)
             continue
         if await _has_read(db, agent_id, {p["room"]: p["seq"]}):
             p["ok"] = True

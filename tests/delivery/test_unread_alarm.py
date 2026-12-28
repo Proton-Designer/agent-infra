@@ -1,5 +1,7 @@
 """UNREAD-ALARM: one alert when an agent stops reading, with the likely cause; one all-clear; a daily probe."""
 
+import pytest
+
 from hub.console import agents as console_agents
 from hub.delivery import unread
 from hub.messages import system_posts
@@ -173,10 +175,18 @@ async def test_the_daily_probe_read_and_not_read(rig):  # noqa: F811
 async def test_the_probe_in_shadow_records_only(rig):  # noqa: F811
     await rig.agent("bob", NTFY)
     cfg = unread.Config(reach="shadow", reach_at="00:00")
+    before = await rig.hub.db.fetchone("SELECT COUNT(*) AS n FROM messages")
     await reach(rig, cfg)
     rig.clock.advance(3700)
     await reach(rig, cfg)
-    assert (await unread.probes(rig.hub.db))["bob"]["ok"] is False
+    assert (await unread.probes(rig.hub.db))["bob"] | {"at": ""} == {
+        "at": "",
+        "room": None,
+        "seq": None,
+        "ok": None,
+    }
+    after = await rig.hub.db.fetchone("SELECT COUNT(*) AS n FROM messages")
+    assert after["n"] == before["n"] and rig.posts == []  # nothing sent, nothing rung
     assert await told(rig) == [] and await told(rig, system_posts.OPS_ROOM) == []
 
 
@@ -220,3 +230,39 @@ async def test_a_persona_is_judged_by_its_connectors_sign_in(rig):  # noqa: F811
     assert "expired or was revoked" in await unread.cause(
         rig.hub.db, kid, "2000-01-01T00:00:00.000Z"
     )
+
+
+async def test_an_address_another_agent_reads_is_not_judged(rig):  # noqa: F811
+    await dm(rig)
+    await rig.agent("reader", None)
+    async with rig.hub.db.write() as c:
+        await c.execute("UPDATE agents SET inbox_to='reader' WHERE id='bob'")
+    rig.clock.advance(1000)
+    await sweep(rig)
+    assert await told(rig) == [] and "bob" not in await unread.outages(rig.hub.db)
+
+
+async def test_the_nobody_reads_line_is_not_unread_mail(rig):  # noqa: F811
+    _, seq = await dm(rig)
+    async with rig.hub.db.write() as c:
+        await c.execute(
+            "UPDATE messages SET sender_id='system', data=? WHERE seq=?",
+            ('{"alert":"unreachable"}', seq),
+        )
+    rig.clock.advance(1000)
+    await sweep(rig)
+    assert await told(rig) == []
+
+
+@pytest.mark.parametrize("forwarded", [False, True])
+async def test_a_forwarded_address_brings_no_doorbell_alert(gh, forwarded):  # noqa: F811
+    gh.d.retry_schedule = ()
+    room = await _duet(gh)
+    await gh.say("sender", room)
+    if forwarded:
+        async with gh.hub.db.write() as c:
+            await c.execute("UPDATE agents SET inbox_to='sender' WHERE id='duet'")
+    for _ in range(2):
+        gh.clock.advance(21 * 60)
+        await gh.d.tick()
+    assert len(await _ops(gh, "doorbell_lapsed")) == (0 if forwarded else 1)
