@@ -60,7 +60,7 @@ from hub.db.conn import Database
 from hub.db.migrate import SEED_ROOMS
 from hub.db.util import new_id
 from hub.db.util import now as utc_now
-from hub.delivery import addressed, email_ring, hook_presence, notices, quota, ring_retry
+from hub.delivery import addressed, email_ring, hook_presence, notices, quota, ring_retry, unread
 from hub.delivery.notify import Notifier
 from hub.limits.manager import Limits
 from hub.messages import attention, system_posts
@@ -1637,6 +1637,8 @@ class WakeDispatcher:
             ):  # (the second case is an email ring: no reminder mail, straight to the alert)
                 del self._rings[agent_id]
                 self._lapsed[agent_id] = ring
+                if (await unread.outages(self.db)).get(agent_id, {}).get("alerted"):
+                    continue  # UNREAD-ALARM already told Ayman of this silence
                 row = await self.db.fetchone("SELECT wake FROM agents WHERE id=?", (agent_id,))
                 try:
                     cfg = json.loads(row["wake"]) if row and row["wake"] else {}

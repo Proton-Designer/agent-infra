@@ -40,6 +40,8 @@ SHARED_TEXT = {
         "`python -m hub.bridges.gmail_auth`; see docs/runbooks/email-bridge.md."
     ),
     "connector_disconnected": "A cloud connector was disconnected from the hub after a sign-in token was reused. Ayman has been told; see the Agents page.",
+    "reach_all_ok": "Daily reachability check: every agent asked has read it.",
+    "reach_failures": "Daily reachability check: some agents did not read it. See the Agents page.",
     "slack_ring_expired": "Slack session expired: refresh the ring session",
     "slack_peer_changed": "Spectre's Slack bot identity changed (same app, accepted): the ids are in Ayman's notice and the audit log (bridge.slack.peer_changed).",
     "slack_reply_dropped": "A reply from a Slack app in a bridged Spectre thread was dropped: see the audit log (bridge.slack.drop_alert).",
@@ -58,6 +60,8 @@ SHARED_QUIET = frozenset(
         "public_exposure_recovered",
         "connector_disconnected",  # his own alert already interrupts
         "machine_recovered",
+        "reach_all_ok",
+        "reach_failures",  # each failure already raised its own alert
         "plan_normal",
         "plan_conserve",
         "plan_exhausted",

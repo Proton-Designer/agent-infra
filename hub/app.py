@@ -41,7 +41,7 @@ from hub.dashboard.router import HERE as DASHBOARD_DIR
 from hub.dashboard.router import router as dashboard_router
 from hub.db.conn import Database
 from hub.db.migrate import migrate, seed
-from hub.delivery import digest, hook_presence, ladder, plan, quota, ring_retry
+from hub.delivery import digest, hook_presence, ladder, plan, quota, ring_retry, unread
 from hub.delivery.brain_notices import router as brain_notices_router
 from hub.delivery.channel_state import router as channel_state_router
 from hub.delivery.digest_api import router as digest_router
@@ -196,6 +196,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             rungs = asyncio.create_task(ladder.loop(db))
         else:
             await ladder.forget(db)  # nothing from an earlier run rings or shows later
+        watch = asyncio.create_task(  # UNREAD-ALARM: hub_state can switch it on without a restart, so it always runs
+            unread.loop(
+                db,
+                app.state.notifier,
+                unread.Config(
+                    settings.unread_alarm_s,
+                    settings.unread_alarm,
+                    settings.reach_check,
+                    settings.reach_check_at,
+                ),
+            )
+        )
         quota.configure(settings.quota_lite_pct, settings.quota_hold_pct)
         quota_task: asyncio.Task[None] | None = None
         if settings.quota_aware:  # TASK-237: release what was held when its window resets
@@ -275,6 +287,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 morning.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await morning
+            watch.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await watch
             if rungs is not None:
                 rungs.cancel()
                 with contextlib.suppress(asyncio.CancelledError):

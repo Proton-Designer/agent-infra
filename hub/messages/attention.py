@@ -146,7 +146,7 @@ async def collect(
     """Raise, once each, what no code path posts by itself: a permission prompt left waiting (232), a message unread at the
     end of the wake ladder (234), requests held for a usage window (237), and the hub-down alarm that rang him while the hub
     could not (238: `alerts` is the file heartbeat.sh writes; it already rang, so it is only recorded and counted)."""
-    from hub.delivery import hook_presence, ladder, quota
+    from hub.delivery import hook_presence, ladder, quota, unread
     from hub.messages import system_posts
 
     now = now or datetime.now(UTC)
@@ -162,7 +162,10 @@ async def collect(
                 data={"alert": "permission_wait", "agent": agent},
             )
         )
+    silent = await unread.outages(db)  # already told by the unread alarm: one alert per outage
     for s in await ladder.stuck(db):
+        if silent.get(s["agent_id"], {}).get("alerted"):
+            continue
         found.append(
             dict(
                 subject=f"stuck:{s['agent_id']}:{s['sender_id']}:{s['since']}",

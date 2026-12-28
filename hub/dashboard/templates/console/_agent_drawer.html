@@ -18,6 +18,7 @@
 </dl></section>
 {% if c %}<section class="dc"><h4>Status</h4><dl class="ap-dl">
 <dt>State</dt><dd>{% if c.reach and c.status == "offline" %}offline, {{ c.reach }}{% else %}{{ c.reach or c.status }}{% endif %}</dd>
+{% if c.probe %}<dt>Reachability</dt><dd>checked {{ c.probe.at }}: {% if c.probe.ok is none %}waiting{% elif c.probe.ok %}ok{% else %}did not read it{% endif %}</dd>{% endif %}
 {% if c.flags %}<dt>Attention</dt><dd>{% for f in c.flags %}<div><span class="badge ac-flag {{ f.level }}">{{ f.label }}</span> <span class="muted">{{ f.tip }}</span></div>{% endfor %}</dd>{% endif %}
 <dt>Seen</dt><dd>{{ c.seen }}{{ "" if c.seen == "never" else " ago" }}</dd>
 {% if c.ctx %}<dt>Context</dt><dd>{% if c.ctx.pct is none %}{{ c.ctx.tip|replace("Context: ", "") }}{% else %}{{ c.ctx.label }} <span class="muted">from {{ "the agent itself" if c.ctx.source == "self" else "the team supervisor" }} · {{ c.ctx.age_s ~ " s" if c.ctx.age_s < 60 else (c.ctx.age_s // 60) ~ " min" }} ago</span>{% endif %}</dd>{% endif %}

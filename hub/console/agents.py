@@ -22,7 +22,7 @@ from hub.console.service import ago
 from hub.console.text import reveal
 from hub.dashboard.router import _task_title
 from hub.db.conn import Database
-from hub.delivery import hook_presence, quota
+from hub.delivery import hook_presence, quota, unread
 from hub.oauth import identity as oauth_identity
 from hub.oauth import service as oauth
 
@@ -124,6 +124,7 @@ def flags_of(
     evidence: dict[str, Any] | None = None,
     holding: int = 0,
     disconnected: str = "",
+    not_reading: tuple[int, int] | None = None,  # UNREAD-ALARM: (unread, minutes)
 ) -> list[dict[str, str]]:
     """What is NOT normal about an agent, worst first (TASK-212b): shown on the card's status line, not only in Details."""
     out = []
@@ -149,6 +150,10 @@ def flags_of(
         )
     elif evidence and evidence["stale"]:
         out.append(("no recent signal", "warn", "Its last report is too old to be believed"))
+    if not_reading:
+        n, mins = not_reading
+        tip = "Messages sent to it are waiting unread"
+        out.append((f"Not reading: {n} unread for {mins} min", "bad", tip))
     if holding:  # TASK-237
         out.append(
             (f"holding {holding}", "warn", "New requests wait until its 5-hour window resets")
@@ -286,6 +291,8 @@ async def agent_cards(
     }
     five_hour = await quota.current(db, now)  # TASK-237: empty unless quota-aware delivery is on
     held = await quota.holding(db)
+    silent = await unread.outages(db)
+    probed = await unread.probes(db)
     devices: dict[str, dict[str, Any]] = {
         d: {"name": d, "agents": [], "sessions": [], "services": [], "node": None}
         for d in DEVICE_ORDER
@@ -363,6 +370,11 @@ async def agent_cards(
             "machine": a.get("machine") or "",
             "five_hour": round(five_hour[aid]) if aid in five_hour else None,
         }  # fmt: skip
+        if aid in probed:
+            card["probe"] = {
+                "at": hook_presence.local_hhmm(probed[aid]["at"]),
+                "ok": probed[aid]["ok"],
+            }
         if aid in cut_off:  # never shown as here: it cannot reach the hub
             card["status"], card["reach"] = "offline", None
         card["flags"] = flags_of(
@@ -376,6 +388,12 @@ async def agent_cards(
             blocked=aid in blocked and aid in teams,
             evidence=a["presence"].get("evidence"),
             holding=held.get(aid, 0),
+            not_reading=(
+                silent[aid]["n"],
+                int((_age_s(silent[aid]["since"], now) or 0) // 60),
+            )
+            if silent.get(aid, {}).get("n")
+            else None,
         )
         dev = devices[device_of(a)]
         if card["plumbing"]:
