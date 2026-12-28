@@ -170,8 +170,9 @@ class Sender:
         if notice.send_at >= notice.expires_at:
             return
         await c.execute(
-            "INSERT OR IGNORE INTO item_outbox(id, item_id, purpose, revision, slot, push_id, text, class, critical,"
-            " send_at, expires_at, state, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            # the same notice again is no error; anything else the table refuses is (OR IGNORE would lose it silently)
+            "INSERT INTO item_outbox(id, item_id, purpose, revision, slot, push_id, text, class, critical,"
+            " send_at, expires_at, state, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
             (
                 new_id(),
                 item_id,
@@ -237,7 +238,9 @@ class Sender:
         """Rows follow the mode. Turned off: held back, and withdrawn from the push service. Turned on: what is still ahead."""
         if mode == "on":
             await c.execute(
-                "UPDATE item_outbox SET state='waiting', updated_at=? WHERE state='shadow' AND (send_at > ?"
+                # one the push service may still hold (it could not be withdrawn) is looked up before it is sent again
+                "UPDATE item_outbox SET state=CASE WHEN at_service=1 THEN 'sending' ELSE 'waiting' END, updated_at=?"
+                " WHERE state='shadow' AND (send_at > ?"
                 # and the alarm of a collector that is still failing
                 " OR (purpose='alarm' AND slot IN (SELECT alarm_at FROM collectors WHERE alarm=1)))",
                 (iso(now), iso(now)),
@@ -251,6 +254,11 @@ class Sender:
 
     async def _alarms(self, c: aiosqlite.Connection, now: datetime) -> None:
         assert self._up_since is not None  # set at the top of tick
+        await c.execute(  # of a collector that works again or was switched off meanwhile
+            "UPDATE item_outbox SET state='canceled', last_error='recovered', updated_at=? WHERE purpose='alarm'"
+            " AND state='waiting' AND slot NOT IN (SELECT alarm_at FROM collectors WHERE alarm=1)",
+            (iso(now),),
+        )
         for r in await _all(
             c, "SELECT * FROM collectors WHERE on_since IS NOT NULL AND alarm=0 ORDER BY name"
         ):
@@ -394,14 +402,16 @@ class Sender:
             await store.mark_told(c)
 
     async def _failed(self, row_id: str, error: Exception, now: datetime) -> None:
-        """Stays `sending` (nobody knows) until it is looked up; after MAX_ATTEMPTS it is given up, visibly."""
+        """Stays `sending` (nobody knows) until it is looked up; after MAX_ATTEMPTS it is given up, visibly. Tries before its
+        time do not count towards that: a reminder is handed over a day ahead, and an outage of a night must not cost it."""
         code = str(error) if isinstance(error, PushError) else type(error).__name__
         log.warning("push failed: %s", code)
         async with self.db.write() as c:
             await c.execute(
-                "UPDATE item_outbox SET state=CASE WHEN state='sending' AND attempts >= ? THEN 'failed' ELSE state END,"
+                "UPDATE item_outbox SET state=CASE WHEN attempts >= ? AND send_at <= ? THEN 'failed' ELSE state END,"
+                " attempts=CASE WHEN send_at > ? THEN MIN(attempts, ?) ELSE attempts END,"
                 " last_error=?, updated_at=? WHERE id=? AND state='sending'",
-                (MAX_ATTEMPTS, code[:80], iso(now), row_id),
+                (MAX_ATTEMPTS, iso(now), iso(now), len(BACKOFF_S), code[:80], iso(now), row_id),
             )
 
     async def _look_up(self, now: datetime) -> None:
@@ -428,7 +438,7 @@ class Sender:
             async with self.db.write() as c:
                 await c.execute(
                     # looked up just now, so it may go at once: the wait was before the look
-                    "UPDATE item_outbox SET state='waiting', last_error=NULL WHERE id=? AND state='sending'",
+                    "UPDATE item_outbox SET state='waiting', at_service=0, last_error=NULL WHERE id=? AND state='sending'",
                     (r["id"],),
                 )
 
@@ -551,10 +561,10 @@ async def _stopped(c: aiosqlite.Connection) -> bool:
 
 
 async def _watching_since(c: aiosqlite.Connection) -> datetime | None:
-    """When the calendars had all been read once: an event first seen after that is a new one."""
+    """When the calendars had all been read once (None = one has not yet): an event first seen after that is a new one."""
     row = await _one(
         c,
-        "SELECT MAX(on_since) AS at FROM collectors WHERE last_ok IS NOT NULL AND on_since IS NOT NULL"
+        "SELECT CASE WHEN COUNT(last_ok)=COUNT(*) THEN MAX(on_since) END AS at FROM collectors WHERE on_since IS NOT NULL"
         " AND (name='calendar' OR name LIKE 'calendar:%')",
     )
     return when(row["at"]) if row else None
