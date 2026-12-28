@@ -57,6 +57,7 @@ class SendBody(BaseModel):
     mentions: list[str] = Field(default_factory=list)  # "everyone" = the whole room (lead/owner)
     cc: list[str] = Field(default_factory=list)  # for their information: never rung
     requires_ack: bool = False
+    now: bool = False  # ring at once: only when the recipient must act within minutes (4 per hour)
     attachments: list[str] = Field(
         default_factory=list, max_length=5
     )  # ids from an upload (TASK-165)
@@ -73,6 +74,7 @@ def _kw(b: SendBody, request: Request) -> dict[str, Any]:
         "mentions": b.mentions,
         "cc": b.cc,
         "requires_ack": b.requires_ack,
+        "ring_now": b.now,
         "attachments": b.attachments,
         "client_msg_id": b.client_msg_id,
         "limits": get_limits(request.app.state),
@@ -101,6 +103,7 @@ async def send_dm(request: Request, ctx: Ctx, agent_id: str, b: SendBody):
         kw.pop("limits")
         if kw.pop("cc"):  # ROOM-ADDRESSING: a role address is a DM to one holder
             raise HubError(422, "cc goes with a room: a DM already reaches its one reader")
+        kw.pop("ring_now")  # a DM rings at once anyway
         return await roles.send(db, request.app.state, ctx, agent_id, b.body, **kw)
     sent = await service.send_dm(db, ctx, agent_id, b.body, **_kw(b, request))
     await service.notify_committed(request.app.state, db, sent, ctx.agent_id)

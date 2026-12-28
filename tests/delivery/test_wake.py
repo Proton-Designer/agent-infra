@@ -1003,7 +1003,7 @@ async def test_room_names_chosen_by_agents_never_reach_a_wake_text(rig):
     # a hub-seeded system room is still named
     gen = await rig.hub.db.fetchone("SELECT id FROM rooms WHERE name='#ops'")
     await rig.set_notify(gen["id"], "rt", "all")
-    rig.clock.advance(11)
+    rig.clock.advance(121)  # past the window the first room ring opened (ROOM-RING-BUNDLE)
     await rig.say("sender", gen["id"])
     assert body(rig.posts[-1]) == "1 new message in #ops"
 
