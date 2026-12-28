@@ -26,14 +26,17 @@
              own: form.querySelector(".r-opt-custom") };
   }
   function shown(list) { return Array.prototype.filter.call(list.querySelectorAll(".r-opt"), function (o) { return !o.hidden; }); }
-  function open(p, yes) { p.list.hidden = !yes || !shown(p.list).length; p.search.setAttribute("aria-expanded", p.list.hidden ? "false" : "true"); }
+  function open(p, yes) {
+    p.list.hidden = !yes || !shown(p.list).length; p.search.setAttribute("aria-expanded", p.list.hidden ? "false" : "true");
+    if (!p.list.hidden) p.list.scrollIntoView({ block: "nearest" });
+  }
   function hint(p) {
     var line = el("p", "muted r-hint", HINT); line.setAttribute("data-qa", "rule-value");
     p.value.replaceChildren(line);
   }
   function forget(p) { p.key.value = ""; p.custom.value = ""; p.submit.disabled = true; }
   function draw(p) {
-    var typed = p.search.value.trim(), want = typed.toLowerCase();
+    var typed = p.key.value ? "" : p.search.value.trim(), want = typed.toLowerCase();  // a picked rule: list them all again
     Array.prototype.forEach.call(p.list.querySelectorAll(".r-opt[data-key]"), function (o) {
       o.hidden = o.getAttribute("data-find").toLowerCase().indexOf(want) < 0;
     });
@@ -119,7 +122,7 @@
   document.addEventListener("toggle", function (e) {
     var box = e.target;
     if (!box.open || !box.matches || !box.matches(".r-add")) return;
-    var first = box.querySelector(".r-searchbox:not([hidden]) input, .r-fallback:not([hidden]) input");
+    var first = box.querySelector(".r-searchbox:not([hidden]) input, .r-fallback:not([hidden]) input, [name=custom_name][type=text]");
     if (first) first.focus();
   }, true);
 })();
