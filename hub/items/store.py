@@ -28,7 +28,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Collection, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
@@ -340,7 +340,16 @@ async def upsert(c: aiosqlite.Connection, seen: Seen, now: datetime) -> Result:
             return Result(item_id)
         gone = [a[1] for a in aliases if a[0] == "calendar_event"]
         return await _call_off(c, item, gone, now) or Result(item_id)
-    return await _apply(c, item, seen, aliases, stale, now)
+    result = await _apply(c, item, seen, aliases, stale, now)
+    if not item.detail.get("reported"):
+        return result
+    # an agent spoke of it before the hub read it (hub/owners): for the hub's own rules this is the first sighting
+    await c.execute(
+        "UPDATE items SET kind=CASE WHEN kind='report' THEN ? ELSE kind END, area=COALESCE(area, ?),"
+        " detail=json_remove(detail, '$.reported') WHERE id=?",
+        (seen.kind, seen.area, item_id),
+    )
+    return replace(result, created=not result.changed)
 
 
 async def _create(c: aiosqlite.Connection, seen: Seen, aliases: list[Alias], now: datetime) -> str:
