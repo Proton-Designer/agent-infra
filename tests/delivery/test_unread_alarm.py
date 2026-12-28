@@ -4,6 +4,7 @@ import pytest
 
 from hub.console import agents as console_agents
 from hub.delivery import unread
+from hub.delivery.inbox import record_displayed
 from hub.messages import system_posts
 from tests.delivery.test_wake import NTFY, rig  # noqa: F401
 from tests.delivery.test_wake_github import _duet, _ops, gh  # noqa: F401
@@ -267,3 +268,41 @@ async def test_a_forwarded_address_brings_no_doorbell_alert(gh, forwarded):  # n
         gh.clock.advance(21 * 60)
         await gh.d.tick()
     assert len(await _ops(gh, "doorbell_lapsed")) == (0 if forwarded else 1)
+
+
+async def shown(rig, seq, agent="bob"):  # noqa: F811
+    """What the session's hooks report: this message appeared in its transcript (a channel push that arrived)."""
+    row = await rig.hub.db.fetchone("SELECT id FROM messages WHERE seq=?", (seq,))
+    await record_displayed(rig.hub.db, agent, [row["id"]])
+
+
+async def test_a_pushed_message_the_session_displayed_is_not_unread(rig):  # noqa: F811
+    _, seq = await dm(rig)
+    await shown(rig, seq)
+    rig.clock.advance(1000)
+    await sweep(rig)
+    assert await told(rig) == [] and "bob" not in await unread.outages(rig.hub.db)
+
+
+async def test_a_push_that_never_arrived_still_counts_and_a_later_display_clears_it(rig):  # noqa: F811
+    room, first = await dm(rig)
+    second = await rig.say("sender", room)
+    rig.clock.advance(1000)
+    await shown(rig, second)  # the later one arrived, the first did not
+    await sweep(rig)
+    [alert] = await told(rig)
+    assert "has not read 1 message(s)" in alert
+    await sweep(rig)
+    assert len(await told(rig)) == 1  # no all-clear while the first is still waiting
+    await shown(rig, first)
+    await sweep(rig)
+    assert "read its messages again" in (await told(rig))[-1]
+
+
+async def test_a_displayed_probe_is_reachable(rig):  # noqa: F811
+    await rig.agent("bob", NTFY)
+    await reach(rig)
+    await shown(rig, (await unread.probes(rig.hub.db))["bob"]["seq"])
+    rig.clock.advance(3700)
+    await reach(rig)
+    assert (await unread.probes(rig.hub.db))["bob"]["ok"] is True
