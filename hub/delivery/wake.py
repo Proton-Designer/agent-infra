@@ -24,6 +24,10 @@ Who may configure what: see `WakePolicy.authorize`.
                    #ops with the reason. Lapse detection: if the agent has not read after a ring for 20 minutes (no cursor advance, no
                    heartbeat), ONE #ops alert says its doorbell may have lapsed; it resets when the agent reads. ADMIN-configured only,
                    also for public-tier agents (this is the only wake type a public-tier agent may have besides `none`).
+                   DUET-LABEL-RING: the target may add `first_ring_label: {pr: N, label: "x"}` (same repo) and `label_mode: "on"|"off"`
+                   (absent = off). While on, a new message's ring removes and adds that label instead of commenting; retries and
+                   reminders stay comments on `pr`, and a label call that fails posts the comment for that ring at once. A label
+                   ring counts toward the floor and the hourly cap like a comment; the label and its events carry nothing else.
   webhook          (MUSE-HUB) ONE JSON POST to an https URL, `target = {url, token_item}`: how an agent that builds its own MCP client
                    (Meta Muse) is rung with no polling. Body is the fixed text {"message": "You have new mail on the Agent Hub. Read
                    your hub inbox."} (no content, no ids); header `Authorization: Bearer <secret>`, the secret a Keychain item on
@@ -49,7 +53,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, time, timedelta
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
@@ -111,6 +115,7 @@ LAPSE_AFTER_S = 20 * 60  # no read this long after a ring -> one #ops alert
 _REPO = re.compile(r"^[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}$")
 _NAME = re.compile(r"^[A-Za-z0-9 ._-]{1,40}$")
 _AGENT = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+_GH_LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,49}$")
 
 DEFAULT_INTERVAL_S = 60
 MIN_INTERVAL_S = 10
@@ -239,13 +244,34 @@ def validate_wake(wake: Any) -> dict[str, Any]:
     return out
 
 
+def _pr_number(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and 0 < value < 10**7
+
+
 def _validate_github_target(t: dict[str, Any]) -> dict[str, Any]:
-    if not {"repo", "pr"} <= set(t) <= {"repo", "pr", "name"}:
-        raise ValueError("wake.target for github_comment needs repo and pr (optional name)")
+    if not {"repo", "pr"} <= set(t) <= {"repo", "pr", "name", "first_ring_label", "label_mode"}:
+        raise ValueError(
+            "wake.target for github_comment needs repo and pr (optional name, first_ring_label, label_mode)"
+        )
     if not isinstance(t["repo"], str) or not _REPO.fullmatch(t["repo"]):
         raise ValueError("target.repo must look like owner/name")
-    if isinstance(t["pr"], bool) or not isinstance(t["pr"], int) or not 0 < t["pr"] < 10**7:
+    if not _pr_number(t["pr"]):
         raise ValueError("target.pr must be a pull request number")
+    if "first_ring_label" in t:
+        first = t["first_ring_label"]
+        if not (
+            isinstance(first, dict)
+            and set(first) == {"pr", "label"}
+            and _pr_number(first["pr"])
+            and isinstance(first["label"], str)
+            and _GH_LABEL.fullmatch(first["label"])
+        ):
+            raise ValueError("target.first_ring_label is {pr: number, label: short plain name}")
+    if "label_mode" in t:
+        if t["label_mode"] not in ("off", "on"):
+            raise ValueError('target.label_mode is "off" or "on"')
+        if t["label_mode"] == "on" and "first_ring_label" not in t:
+            raise ValueError('target.label_mode "on" needs target.first_ring_label')
     if "name" in t and (not isinstance(t["name"], str) or not _NAME.fullmatch(t["name"])):
         raise ValueError("target.name must be a short plain label")
     return dict(t)
@@ -1174,6 +1200,49 @@ class WakeDispatcher:
         where = ", ".join(labels[:4]) + (f" +{len(labels) - 4} more" if len(labels) > 4 else "")
         return f"hub: {count} new {noun} for {name} - from {who} in {where}. Read your hub inbox."
 
+    async def _github_token(self) -> str | None:
+        """`gh auth token` first (Ayman's gh login on the Mini), then the Keychain item agent-hub-github."""
+        return await asyncio.to_thread(self._gh_token) or await asyncio.to_thread(
+            self._secret, GITHUB_TOKEN_ITEM
+        )
+
+    @staticmethod
+    def _github_headers(token: str) -> dict[str, str]:
+        return {
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "agent-hub-doorbell",
+        }
+
+    async def _ring_label(self, target: dict[str, Any]) -> tuple[bool, str | None]:
+        """DUET-LABEL-RING: remove the label (404 = it was not there), then add it: the add is the event that wakes."""
+        try:
+            repo = str(target["repo"])
+            first = target["first_ring_label"]
+            pr, label = int(first["pr"]), str(first["label"])
+            if not (_REPO.fullmatch(repo) and pr > 0 and _GH_LABEL.fullmatch(label)):
+                raise ValueError
+        except (KeyError, ValueError, TypeError):
+            return False, "bad_target"
+        token = await self._github_token()
+        if not token:
+            return False, "no_token"
+        client = self._http or httpx.AsyncClient(timeout=HTTP_TIMEOUT_S, follow_redirects=False)
+        url = f"https://api.github.com/repos/{repo}/issues/{pr}/labels"
+        headers = self._github_headers(token)
+        try:
+            r = await client.delete(f"{url}/{quote(label, safe='')}", headers=headers)
+            if r.status_code >= 300 and r.status_code != 404:
+                return False, f"http_{r.status_code}"
+            r = await client.post(url, json={"labels": [label]}, headers=headers)
+            return (True, None) if r.status_code < 300 else (False, f"http_{r.status_code}")
+        except httpx.HTTPError:
+            return False, "http_error"
+        finally:
+            if self._http is None:
+                await client.aclose()
+
     async def _post_comment(self, target: dict[str, Any], text: str) -> tuple[bool, str | None]:
         """One content-free PR comment (gh token, then Keychain). Returns (ok, error)."""
         ok, error = False, None
@@ -1184,10 +1253,7 @@ class WakeDispatcher:
         except (KeyError, ValueError, TypeError):
             ok, error = False, "bad_target"
         else:
-            # `gh auth token` first (Ayman's gh login on the Mini), then the Keychain item agent-hub-github
-            token = await asyncio.to_thread(self._gh_token) or await asyncio.to_thread(
-                self._secret, GITHUB_TOKEN_ITEM
-            )
+            token = await self._github_token()
             if not token:
                 ok, error = False, "no_token"
             else:
@@ -1198,12 +1264,7 @@ class WakeDispatcher:
                     r = await client.post(
                         f"https://api.github.com/repos/{repo}/issues/{pr}/comments",
                         json={"body": text},
-                        headers={
-                            "Authorization": f"Bearer {token}",
-                            "Accept": "application/vnd.github+json",
-                            "X-GitHub-Api-Version": "2022-11-28",
-                            "User-Agent": "agent-hub-doorbell",
-                        },
+                        headers=self._github_headers(token),
                     )
                     ok = r.status_code < 300
                     error = None if ok else f"http_{r.status_code}"
@@ -1224,6 +1285,15 @@ class WakeDispatcher:
         wid: str,
     ) -> None:
         name = str(target.get("name") or agent_id)
+        if target.get("label_mode") == "on":
+            ok, error = await self._ring_label(target)
+            if ok:
+                await self._log(agent_id, "github_comment", "label", ok=True, error=None, wid=wid)
+                await self._note_ring(agent_id, st)
+                return
+            # the comment below is this ring; the failed try is logged and does not count toward the cap
+            log.warning("label ring failed", extra={"agent_id": agent_id, "error": error})
+            await self._log(agent_id, SUPPRESSED, "label ring failed", ok=False, error=error)
         text = self.github_text(name, count, rooms, st.senders if st else None)
         ok, error = await self._post_comment(target, text)
         await self._log(agent_id, "github_comment", text, ok=ok, error=error, wid=wid)
