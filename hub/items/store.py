@@ -232,7 +232,7 @@ async def settle_delivered(c: aiosqlite.Connection, now: datetime) -> None:
 
 
 async def mark_told(c: aiosqlite.Connection) -> None:
-    told = "(SELECT MAX(o.revision) FROM item_outbox o WHERE o.item_id=items.id AND o.state='sent' AND o.class='now')"
+    told = "(SELECT MAX(o.revision) FROM item_outbox o WHERE o.item_id=items.id AND o.state='sent')"
     await c.execute(f"UPDATE items SET told_revision={told} WHERE told_revision < {told}")  # noqa: S608
 
 

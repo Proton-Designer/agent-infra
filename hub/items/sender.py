@@ -10,7 +10,9 @@ Mode `off | shadow | on` (hub_state `items_sender_mode` overrides the setting, a
 planned. shadow: rows are written with state `shadow` and nothing leaves. on: it sends. Leaving `on` withdraws what the push
 service holds; the rows wait as `shadow`, and those still ahead count again when it is switched back on.
 
-No push twice, none lost. A row is committed as `sending` before the push and as sent/scheduled after it. One found in
+No push twice, none lost: that holds while the push service can be asked. Its cache ends 12 h after a delivery, so after a
+crash in the middle of a push AND more than 12 h off, a notice still worth sending goes out again (it replaces the first on
+the phone, same id). A row is committed as `sending` before the push and as sent/scheduled after it. One found in
 `sending` later (a crash, or an answer that never came) is looked up at the push service first and only sent again when it is not
 there; the row's push_id is fixed by item, purpose, revision and slot, so a second copy would also replace the first.
 Critical reminders are handed over up to 24 h ahead, so they go out with the Mini off. Known limit: so does the reminder of a
@@ -61,8 +63,9 @@ MODES = ("off", "shadow", "on")
 MODE_KEY, STOP_KEY, QUIET_KEY = "items_sender_mode", "items_sender_stopped", "items_quiet_push"
 BUTTONS = ("got_it", "duplicate", "wrong")
 MIN_AHEAD = timedelta(seconds=10)  # the push service schedules nothing nearer than this
-BACKOFF_S = (30, 60, 120, 240, 480, 960, 1800)  # the last one repeats
-MAX_ATTEMPTS = 10
+# the last one repeats: no longer, or a reminder would still be waiting when the push service is back
+BACKOFF_S = (30, 60, 120, 240, 300)
+MAX_ATTEMPTS = 40  # about three hours
 REPEAT_AFTER = timedelta(minutes=10)
 MAX_PER_REVISION = 2  # pushes about one state of a thing, besides its reminders
 OWN_SLOTS = ("reminder", "alarm", "digest")  # purposes that limit falls outside of
@@ -156,7 +159,8 @@ class Sender:
             n = await _one(
                 c,
                 "SELECT COUNT(*) AS n FROM item_outbox WHERE item_id=? AND revision=? AND class='now'"
-                " AND state NOT IN ('canceled','expired','failed') AND purpose NOT IN ('reminder','alarm','digest') AND NOT (purpose=? AND slot=?)",
+                " AND state NOT IN ('canceled','expired','failed')"
+                " AND purpose NOT IN ('reminder','alarm','digest') AND NOT (purpose=? AND slot=?)",
                 (item_id, item.revision, notice.purpose, notice.slot),
             )
             assert n is not None  # an aggregate always returns a row
@@ -206,9 +210,8 @@ class Sender:
     # ---- the clock -----------------------------------------------------------------------------
     async def tick(self, now: datetime) -> None:
         if self._last_tick is None or now - self._last_tick > DEAF / 2:
-            self._up_since = (
-                now  # started, or the machine slept: nobody can have succeeded meanwhile
-            )
+            # started, or the machine slept: nobody can have succeeded meanwhile
+            self._up_since = now
         self._last_tick = now
         mode = await self.mode()
         async with self.db.write() as c:
@@ -234,7 +237,9 @@ class Sender:
         """Rows follow the mode. Turned off: held back, and withdrawn from the push service. Turned on: what is still ahead."""
         if mode == "on":
             await c.execute(
-                "UPDATE item_outbox SET state='waiting', updated_at=? WHERE state='shadow' AND send_at > ?",
+                "UPDATE item_outbox SET state='waiting', updated_at=? WHERE state='shadow' AND (send_at > ?"
+                # and the alarm of a collector that is still failing
+                " OR (purpose='alarm' AND slot IN (SELECT alarm_at FROM collectors WHERE alarm=1)))",
                 (iso(now), iso(now)),
             )
         else:
@@ -442,7 +447,10 @@ class Sender:
                 if r["expires_at"] > iso(now):
                     continue
             async with self.db.write() as c:
-                await c.execute("UPDATE item_outbox SET at_service=0 WHERE id=?", (r["id"],))
+                await c.execute(
+                    "UPDATE item_outbox SET at_service=0 WHERE id=? AND state IN ('canceled','shadow')",
+                    (r["id"],),
+                )
 
     # ---- the dead man's push -------------------------------------------------------------------
     async def _quiet_push(self, mode: str, now: datetime) -> None:
@@ -573,9 +581,20 @@ def _due_again(r: aiosqlite.Row, now: datetime) -> bool:
 
 
 # ---- the push service ------------------------------------------------------------------------
+class _NoTopic(logging.Filter):
+    """httpx logs the address of every request, and whoever knows the topic can read it and write to it."""
+
+    def __init__(self, url: str) -> None:
+        super().__init__()
+        self.url = url
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return self.url not in record.getMessage()
+
+
 class NtfyPush:
     """`target` has the shape of an ntfy wake: {"url": the topic, "token_item"?: the Keychain item of its access token}. The topic
-    is a secret too, so it is never logged. Host and item are checked against the hub's allowlists at every call."""
+    is a secret too, so it is never logged. Host and item are checked against the hub's allowlists at every call; an address that is no https URL raises here."""
 
     def __init__(
         self,
@@ -588,6 +607,7 @@ class NtfyPush:
     ) -> None:
         self.target, self.policy = dict(target), policy
         self._http, self._secret, self._resolve = http, secret_reader, resolver
+        logging.getLogger("httpx").addFilter(_NoTopic(_https_url(target["url"]).rstrip("/")))
 
     async def send(self, push_id: str, text: str, at: datetime | None, critical: bool) -> None:
         headers = {"Title": "Agent Hub", "Priority": "high" if critical else "default"}
