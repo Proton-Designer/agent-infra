@@ -54,7 +54,8 @@ class SendBody(BaseModel):
     data: dict[str, Any] | None = None
     kind: Literal["text", "status", "handoff"] = "text"
     thread_root: str | None = None
-    mentions: list[str] = Field(default_factory=list)
+    mentions: list[str] = Field(default_factory=list)  # "everyone" = the whole room (lead/owner)
+    cc: list[str] = Field(default_factory=list)  # for their information: never rung
     requires_ack: bool = False
     attachments: list[str] = Field(
         default_factory=list, max_length=5
@@ -70,6 +71,7 @@ def _kw(b: SendBody, request: Request) -> dict[str, Any]:
         "kind": b.kind,
         "thread_root": b.thread_root,
         "mentions": b.mentions,
+        "cc": b.cc,
         "requires_ack": b.requires_ack,
         "attachments": b.attachments,
         "client_msg_id": b.client_msg_id,
@@ -97,6 +99,8 @@ async def send_dm(request: Request, ctx: Ctx, agent_id: str, b: SendBody):
     if roles.is_address(agent_id):  # TASK-242
         kw = _kw(b, request)
         kw.pop("limits")
+        if kw.pop("cc"):  # ROOM-ADDRESSING: a role address is a DM to one holder
+            raise HubError(422, "cc goes with a room: a DM already reaches its one reader")
         return await roles.send(db, request.app.state, ctx, agent_id, b.body, **kw)
     sent = await service.send_dm(db, ctx, agent_id, b.body, **_kw(b, request))
     await service.notify_committed(request.app.state, db, sent, ctx.agent_id)
@@ -163,8 +167,10 @@ async def history(
     before: int | None = Query(default=None, ge=1),
     limit: int = Query(default=50, ge=1, le=100),
     q: str | None = Query(default=None, max_length=200),
+    thread: str | None = Query(default=None, max_length=64),
+    task: str | None = Query(default=None, max_length=64),
 ):
-    return await service.history(request.app.state.db, ctx, room, before, limit, q)
+    return await service.history(request.app.state.db, ctx, room, before, limit, q, thread, task)
 
 
 async def _upload(request: Request, ctx: AuthContext, room: dict) -> dict[str, Any]:

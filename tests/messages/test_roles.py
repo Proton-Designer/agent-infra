@@ -413,3 +413,11 @@ async def test_a_waiting_message_goes_out_only_with_what_its_sender_may_still_do
     await roles.grant(on.db, AYMAN, "reviewer", "r-ext")
     assert await roles.sweep(on.db, on.app.state) == 0 and await inbox(on, other) == []
     assert (await routed(on, r["id"]))["state"] == ("dead" if change == "scopes" else "queued")
+
+
+async def test_a_role_send_takes_no_cc_and_an_empty_one_is_fine(on):
+    """ROOM-ADDRESSING: REST passes every field along; roles.send has no cc."""
+    t = await team(on, "rev1")
+    assert (await send(on, t["boss"])).status_code == 201
+    r = await send(on, t["boss"], cc=["rev1"])
+    assert r.status_code == 422 and "cc" in r.text, r.text

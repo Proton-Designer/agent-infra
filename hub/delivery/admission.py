@@ -14,7 +14,7 @@ import os
 from typing import Any
 
 from hub.db.conn import Database
-from hub.delivery.addressed import mention_sql, thread_sql
+from hub.delivery.addressed import cc_sql, mention_sql, thread_sql
 from hub.messages.reserved import directive_sql
 
 ON = os.environ.get("HUB_ADMISSION", "") in ("1", "true", "on")
@@ -36,7 +36,7 @@ LEDGER_SQL = (
     "EXISTS (SELECT 1 FROM task_ledger l JOIN tasks lt ON lt.message_id=l.task_id"
     " WHERE l.message_id=m.id AND lt.assignee_id=:me)"
 )
-ADMIT_SQL = f"({FULL_SQL} OR {LEDGER_SQL} OR (mem.notify='all' AND m.kind!='system' AND m.sender_id!='system'))"
+ADMIT_SQL = f"({FULL_SQL} OR {LEDGER_SQL} OR {cc_sql(':me')} OR (mem.notify='all' AND m.kind!='system' AND m.sender_id!='system'))"
 
 
 def active(agent_id: str) -> bool:
