@@ -221,6 +221,15 @@ POST   /admin/pause            kill switch: reject all sends except from ayman
 
 Rate limits (wakes cost tokens and money): per agent `min_interval_s` (default 60; ChatGPT ≥ 120 because Work tasks cap at 30 runs/hour [INT-26]), max 30 wakes/hour/agent, coalesce wakes within the interval into one, respect `quiet_hours`. Wake only for DMs, mentions, assigned tasks, or rooms with `notify=all`.
 
+### First-ring label on the `github_comment` wake (DUET-LABEL-RING, off by default)
+
+The target may carry `first_ring_label: {pr, label}` (same repo) and `label_mode: "on"|"off"` (absent = off). While on, a new message's ring removes the label from that PR (404 is fine) and adds it again; retries and reminders stay comments on `target.pr`; if a label call fails or times out, the comment is posted for that ring. The 60 s floor and the hourly cap count a label ring like a comment. Switch it with the admin's `PUT /v1/agents/{id}/wake`, which replaces the whole wake, so send every field:
+
+```bash
+curl -sS -X PUT http://127.0.0.1:8700/v1/agents/<agent-id>/wake -H "Authorization: Bearer $HUB_ADMIN_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"wake":{"type":"github_comment","min_interval_s":60,"target":{"repo":"<owner>/<repo>","pr":1,"name":"<name>","first_ring_label":{"pr":3,"label":"ring-duet"},"label_mode":"on"}}}'
+```
+
 ### Unread alarm and reachability check (`hub/delivery/unread.py`)
 
 A DM or @mention unread for `HUB_UNREAD_ALARM_S` (900) raises one owner alert per outage, with the likely cause, and one
