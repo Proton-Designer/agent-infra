@@ -1,5 +1,5 @@
 {# PLAN-METER. Numbers and times only; bars are SVG attributes (the CSP allows no inline style). PLAN-LAST-KNOWN: an old reading
-   is drawn muted (no amber), its times are <time> so fmt.js says them in the viewer's zone. #}
+   is drawn muted (no amber), its times are <time> so fmt.js keeps them current. #}
 {% for m in plan %}<section class="pm{{ ' pm-stale' if m.stale }}" data-qa="plan-meter" aria-label="Claude plan usage{% if m.account != 'main' %}: {{ m.account }}{% endif %}">
 <div class="pm-head"><h2 class="pm-label">PLAN{% if m.account != "main" %} · {{ m.account }}{% endif %}</h2><span class="pm-chip pm-{{ 'last' if m.stale else m.state|lower }}" data-qa="plan-state">{{ m.chip }}</span>{% if not m.stale %}<span class="pm-fresh">{{ m.updated }}</span>{% endif %}</div>
 <div class="pm-rows">

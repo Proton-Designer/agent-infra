@@ -15,9 +15,8 @@
     return ((p[0] || "?").charAt(0) + (p.length > 1 ? p[p.length - 1].charAt(0) : (p[0] || "").charAt(1))).toUpperCase().slice(0, 2);
   }
   function hue(id) { var h = 0, s = String(id || ""); for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 360; return h; }
-  function pad(n) { return n < 10 ? "0" + n : "" + n; }
-  function clock(d) { return window.Fmt ? window.Fmt.time(d) : ""; }  // 12-hour local ("1:29 PM"), fmt.js
-  function dayKey(d) { return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()); }
+  function clock(d) { return window.Fmt ? window.Fmt.time(d) : ""; }  // 12-hour in the hub's zone ("1:29 PM CT"), fmt.js
+  function dayKey(d) { return window.Fmt ? window.Fmt.dayKey(d) : d.toISOString().slice(0, 10); }
   function dayLabel(d) {
     return window.Fmt ? window.Fmt.date(d) : dayKey(d);  // "Today" / "Yesterday" / "Nov 24"
   }

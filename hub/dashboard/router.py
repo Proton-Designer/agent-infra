@@ -47,7 +47,8 @@ HERE = Path(__file__).parent
 templates = Jinja2Templates(directory=str(HERE / "templates"))  # autoescape on for .html
 templates.env.filters.update(
     {"t12": timefmt.t12, "d12": timefmt.d12, "w12": timefmt.w12, "ctime": timefmt.ctime}
-)  # TASK-172: 12-hour local times
+)  # TASK-172: 12-hour times, CONSOLE-TIME-CT: in one zone
+templates.env.globals["console_tz"] = timefmt.zone_name
 templates.env.globals["asset"] = asset
 router = APIRouter(prefix="/dashboard", tags=["dashboard"], include_in_schema=False)
 

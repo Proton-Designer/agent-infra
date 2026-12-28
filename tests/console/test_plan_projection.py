@@ -26,13 +26,13 @@ def test_the_start_of_a_week_is_too_early(hours):
 
 
 def test_twelve_hours_in_is_enough():
-    assert at(6.5, 5)["text"].startswith("On pace for ~70% by Wed 12:00 AM")
+    assert at(6.5, 5)["text"].startswith("On pace for ~70% by Wed 12:00 AM UTC")
 
 
 def test_mid_week_under_pace():
     # 3.5 of 7 days gone, 30% used: 60% at the reset, 70% left over 3.5 days
     assert at(3.5, 30) == {
-        "text": "On pace for ~60% by Sun 12:00 AM · room for ~20% a day",
+        "text": "On pace for ~60% by Sun 12:00 AM UTC · room for ~20% a day",
         "hot": False,
     }
 
@@ -47,9 +47,13 @@ def test_over_pace_says_when_it_runs_out():
     # 2 of 7 days gone, 50% used: 25% a day, so the other 50% is gone 2 days from now: Friday
     got = at(5, 50)
     assert got == {
-        "text": "On pace for >100% by Mon 12:00 PM · room for ~10% a day · would run out ~Fri",
+        "text": "On pace for >100% by Mon 12:00 PM UTC · room for ~10% a day · would run out ~Fri",
         "hot": True,
     }
+
+
+def test_the_projection_says_ct_in_central():
+    assert " by Sat 6:00 PM CT" in at(3.5, 30, "America/Chicago")["text"]
 
 
 def test_the_day_is_the_viewers():

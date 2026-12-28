@@ -1,21 +1,29 @@
-/* The one time formatter for the console (TASK-172): 12-hour local time ("1:29 PM") and short dates ("Nov 24", "Yesterday").
+/* The one time formatter for the console (TASK-172): 12-hour time ("1:29 PM CT") and short dates ("Nov 24", "Yesterday").
    Server-rendered text uses the Jinja filters t12/d12/w12 (hub/console/timefmt.py); everything the browser draws, and every ISO
-   <time datetime> or title tooltip the server left, goes through here, in the viewer's own time zone. */
+   <time datetime> or title tooltip the server left, goes through here, in the hub's zone (<html data-tz>), never the viewer's own. */
 (function () {
   "use strict";
   var doc = document, ISO = /^\d{4}-\d\d-\d\d[T ]\d\d:\d\d/;
-  var TIME = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", hour12: true });
-  var MD = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
-  var MDY = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" });
-  function clean(s) { return s.replace(/[  ]/g, " "); }  // ICU may use a narrow no-break space before AM/PM
-  function dkey(d) { return d.getFullYear() * 10000 + d.getMonth() * 100 + d.getDate(); }
+  var TZ = doc.documentElement.getAttribute("data-tz") || "America/Chicago", CENTRAL = TZ === "America/Chicago" || TZ === "US/Central";
+  function fmt(o) { o.timeZone = TZ; return new Intl.DateTimeFormat("en-US", o); }
+  var TIME = fmt({ hour: "numeric", minute: "2-digit", hour12: true, timeZoneName: "short" });
+  var MD = fmt({ month: "short", day: "numeric" }), MDY = fmt({ month: "short", day: "numeric", year: "numeric" });
+  var YMD = fmt({ year: "numeric", month: "numeric", day: "numeric" }), WD = fmt({ weekday: "short" });
+  function clean(s) { return s.replace(/[\u202f\u00a0]/g, " "); }  // ICU may use a narrow no-break space before AM/PM
+  function ymd(d) { var o = {}; YMD.formatToParts(d).forEach(function (p) { o[p.type] = +p.value; }); return o; }
+  function dayNo(d) { var p = ymd(d); return Date.UTC(p.year, p.month - 1, p.day) / 864e5; }  // calendar day in TZ
   function parse(v) { if (v instanceof Date) return v; var d = new Date(v); return isNaN(d.getTime()) ? null : d; }
   var F = {};
-  F.time = function (v) { var d = parse(v); return d ? clean(TIME.format(d)) : ""; };
+  F.time = function (v) {  // CST and CDT both read "CT"
+    var d = parse(v); if (!d) return ""; var s = clean(TIME.format(d)); return CENTRAL ? s.replace(/ C[SD]T$/, " CT") : s;
+  };
+  F.daysAgo = function (v) { var d = parse(v); return d ? dayNo(new Date()) - dayNo(d) : NaN; };
+  F.dayKey = function (v) { var d = parse(v); if (!d) return ""; var p = ymd(d); return p.year + "-" + p.month + "-" + p.day; };
+  F.weekday = function (v) { var d = parse(v); return d ? WD.format(d) : ""; };
   F.date = function (v) {  // "Today" / "Yesterday" / "Nov 24" (+ year when not this year)
-    var d = parse(v); if (!d) return ""; var now = new Date(), y = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
-    if (dkey(d) === dkey(now)) return "Today"; if (dkey(d) === dkey(y)) return "Yesterday";
-    return clean((d.getFullYear() === now.getFullYear() ? MD : MDY).format(d));
+    var d = parse(v); if (!d) return ""; var ago = F.daysAgo(d);
+    if (ago === 0) return "Today"; if (ago === 1) return "Yesterday";
+    return clean((ymd(d).year === ymd(new Date()).year ? MD : MDY).format(d));
   };
   F.when = function (v) {  // "1:29 PM" today, "Yesterday 1:29 PM", "Nov 24, 1:29 PM"
     var d = parse(v); if (!d) return ""; var day = F.date(d);

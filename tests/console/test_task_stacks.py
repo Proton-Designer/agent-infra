@@ -4,10 +4,11 @@ list's team column, the drawer for a team's task."""
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
 
 import pytest
 
-from hub.console import loose
+from hub.console import loose, timefmt
 from tests.console.test_console import fake_probe, login
 from tests.console.test_loose_tasks import frag
 from tests.console.test_teams_db import make_team
@@ -145,7 +146,9 @@ async def test_blocked_cards_never_stack_or_fold_and_say_who_they_wait_on(hub):
 def pin_the_page_clock(monkeypatch, wall: str) -> datetime:
     """The page's "now" becomes today at this local wall time."""
     h, m, s = (int(x) for x in wall.split(":"))
-    at = datetime.now().replace(hour=h, minute=m, second=s, microsecond=0).astimezone()
+    at = datetime.now(ZoneInfo(timefmt.zone_name())).replace(
+        hour=h, minute=m, second=s, microsecond=0
+    )
 
     class Pinned(datetime):
         @classmethod

@@ -10,14 +10,13 @@
   function $$(s, r) { return Array.prototype.slice.call((r || doc).querySelectorAll(s)); }
 
   // ---------------------------------------------------------------- readable times: 4:02 PM / Yesterday / Mon / Nov 24
-  var DAY = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
   function nice(iso) {
-    var d = new Date(iso); if (isNaN(d.getTime())) return null;
-    var now = new Date(), start = new Date(now.getFullYear(), now.getMonth(), now.getDate()), days = Math.floor((start - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 864e5);
-    if (days <= 0) return Fmt ? Fmt.time(d) : d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    var d = new Date(iso); if (!Fmt || isNaN(d.getTime())) return null;  // no formatter: the server's text stays
+    var days = Fmt.daysAgo(d);
+    if (days <= 0) return Fmt.time(d);
     if (days === 1) return "Yesterday";
-    if (days < 7) return DAY[d.getDay()];
-    return Fmt ? Fmt.date(d) : d.toLocaleDateString();
+    if (days < 7) return Fmt.weekday(d);
+    return Fmt.date(d);
   }
   function times() { $$(".ctime", list).forEach(function (t) { var s = nice(t.getAttribute("data-dt")); if (s) t.textContent = s; }); }
   times();

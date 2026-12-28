@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo
 from hub.agents import services
 from hub.agents.label import owner_label
 from hub.auth.deps import AuthContext
-from hub.console import plan_meter
+from hub.console import plan_meter, timefmt
 from hub.console import service as svc
 from hub.console.text import reveal
 from hub.db.audit import audit
@@ -68,10 +68,7 @@ def _parse(ts: str | None) -> datetime | None:
 
 
 def _zone(app_state: Any) -> ZoneInfo:
-    try:
-        return ZoneInfo(str(getattr(app_state.settings, "wake_timezone", "UTC") or "UTC"))
-    except Exception:
-        return ZoneInfo("UTC")
+    return ZoneInfo(timefmt.zone_of(app_state.settings))
 
 
 def _text(s: str | None, n: int = SUMMARY_MAX) -> str:
@@ -468,7 +465,7 @@ async def build(
     }  # fmt: skip
     return {
         "greeting": greeting(local), "tiles": tiles(card["rows"], teams, online, system), "system": system, "done_today": done_today,
-        "now": _iso(now), "date_label": f"{local:%A} {local.day} {local:%B}", "time_label": f"{local.hour % 12 or 12}:{local:%M} {local:%p}",
+        "now": _iso(now), "date_label": f"{local:%A} {local.day} {local:%B}", "time_label": timefmt.clock(local),
         "briefing": briefing(items, done_today, pass_n, online, health),
         "needs": needs, "teams": teams,
         "earlier": await _earlier(db, now, zone, done_today),
