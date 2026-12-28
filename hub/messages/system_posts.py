@@ -95,17 +95,21 @@ async def _insert(
     return cur.lastrowid
 
 
-async def insert_shared(c: aiosqlite.Connection, alert: str, *, at: str | None = None) -> int:
-    """A fixed line in #ops, inside the caller's transaction. An unknown key raises: there is no free text here."""
+async def insert_shared(
+    c: aiosqlite.Connection, alert: str, *, at: str | None = None, told_owner: str | None = None
+) -> int:
+    """A fixed line in #ops, inside the caller's transaction. An unknown key raises: there is no free text here.
+    `told_owner` = the subject of the owner notice the caller raised for the same event: this line then never pushes him."""
     seq = await _insert(c, OPS_ROOM, SHARED_TEXT[alert], {"alert": alert}, at)
     if (
         attention.ON
     ):  # TASK-244: something broken (the public exposure, a bridge) interrupts; a recovery does not
-        cls = attention.REPORT if alert in SHARED_QUIET else attention.INTERRUPT
+        cls = attention.REPORT if alert in SHARED_QUIET or told_owner else attention.INTERRUPT
         source = (
             attention.HUB if cls == attention.INTERRUPT else None
         )  # its own reserve: never behind agents
-        await attention.record(c, seq, cls, f"ops:{alert}", None, at or now(), source=source)
+        subject = told_owner or f"ops:{alert}"
+        await attention.record(c, seq, cls, subject, None, at or now(), source=source)
     return seq
 
 

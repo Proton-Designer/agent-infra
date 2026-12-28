@@ -40,7 +40,8 @@ DEDUPE_S = 3600
 # `source` of the hub's own alarms (public exposure, a broken bridge, hub down): their own reserve. They ring always (deduped),
 # in quiet hours too, and never use up or wait for the daily budget. No agent id can contain "@".
 HUB = "@hub"
-_BUDGETED = "IFNULL(source, '') != '@hub'"
+# only an interrupt of the hub's own is outside the day's budget: anything else it raises is counted like the rest
+_BUDGETED = "(IFNULL(source, '') != '@hub' OR cls != 'interrupt')"
 RELEASE_LABEL = "held overnight"
 
 ON = False
@@ -244,6 +245,19 @@ async def pushes_today(db: Database, now: datetime | None = None) -> int:
     return int(row["n"]) if row else 0
 
 
+def _same_event(subject: str) -> tuple[str, list[str | int]]:
+    """SQL over `subject_key`, and its arguments, for every item that is about the same event. A task that waits on him is raised
+    twice: `needs-you:<task>` by the blocker and `input:<agent>:<task>` by the task's own state line."""
+    head, _, task = subject.rpartition(":")
+    if head == "needs-you":
+        return "(subject_key=? OR (substr(subject_key,1,6)='input:' AND substr(subject_key,-?)=?))", [
+            subject, len(task) + 1, f":{task}",
+        ]  # fmt: skip
+    if head.startswith("input:"):
+        return "subject_key IN (?,?)", [subject, f"needs-you:{task}"]
+    return "subject_key=?", [subject]
+
+
 async def judge(db: Database, seq: int, now: datetime | None = None) -> bool:
     """Push now for the item of message `seq`? Decided once; asked again it is always no."""
     now = now or datetime.now(UTC)
@@ -267,24 +281,30 @@ async def judge(db: Database, seq: int, now: datetime | None = None) -> bool:
         if not (cls == INTERRUPT or (cls in (DECISION, QUESTION) and (deadline or item["ring"]))):
             await decided("digest")
             return False
+        same, args = _same_event(item["subject_key"])
         async with c.execute(
-            "SELECT seq FROM attention_items WHERE subject_key=? AND seq != ? AND state IN ('pushed','queued')"
-            " AND judged_at > ? ORDER BY seq LIMIT 1",
-            (item["subject_key"], seq, _iso(now - timedelta(seconds=DEDUPE_S))),
+            f"SELECT seq, subject_key FROM attention_items WHERE {same} AND seq != ?"  # noqa: S608 (fixed text)
+            " AND state IN ('pushed','queued') AND judged_at > ? ORDER BY seq LIMIT 1",
+            (*args, seq, _iso(now - timedelta(seconds=DEDUPE_S))),
         ) as cur:
             first = await cur.fetchone()
         if first is not None:
             await decided("repeat")
-            await _count_repeat(c, first["seq"])
+            # "again" is said of the same notice coming back, not of the other wording of one event
+            if first["subject_key"] == item["subject_key"]:
+                await _count_repeat(c, first["seq"])
             return False
-        if item["source"] == HUB:
+        if item["source"] == HUB and cls == INTERRUPT:  # a real outage: rings in quiet hours too
             await decided("pushed", pushed_at=stamp)
             return True
         until = quiet_until(now)
         if until is not None and not (cls == QUESTION and deadline and _t(deadline) <= until):
             await decided("queued", due_at=_iso(until))
             return False
-        if item["source"]:  # one agent cannot spend the day: its share, then the digest
+        if item["source"] not in (
+            None,
+            HUB,
+        ):  # one agent cannot spend the day: its share, then the digest
             async with c.execute(
                 "SELECT COUNT(DISTINCT pushed_at) AS n FROM attention_items WHERE source=? AND pushed_at >= ?",
                 (item["source"], _day_start(now)),
@@ -338,7 +358,7 @@ async def put_off(db: Database, seqs: list[int], now: datetime) -> bool:
         tuple(seqs),
     )
     for r in rows:
-        if r["source"] == HUB or (
+        if (r["source"] == HUB and r["cls"] == INTERRUPT) or (
             r["cls"] == QUESTION and r["deadline"] and quiet_until(_t(r["deadline"])) == until
         ):
             return False
