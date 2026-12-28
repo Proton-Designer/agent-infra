@@ -5,6 +5,8 @@ usage pause); start/stop/archive runs are refused or harmless. A recording fake 
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -334,3 +336,45 @@ def test_an_adopted_member_gets_the_agent_tool_disallowed_only_when_the_team_say
         sh = launcher.render_launch_sh(s, m, "http://127.0.0.1:8700")
         assert ("--disallowedTools Agent Workflow \\\n  --mcp-config" in sh) is forbidden, sh
         assert ("--disallowedTools" in sh) is forbidden and "--settings" not in sh
+
+
+def test_an_adopted_member_takes_the_plugin_channel_only_when_the_managed_file_allows_it(tmp_path):
+    """CHANNELS-FOR-TEAM: the generated script, run for real with a claude that only says what it was given."""
+    d = spec_dict_from_hub(payload(tmp_path))
+    d["run_id"] = "R"
+    s = parse_spec(d, (tmp_path.parent,))
+    m = s.members[0]
+    fake = tmp_path / "claude"
+    fake.write_text('#!/bin/sh\necho "push=${HUB_CHANNEL_PUSH:-} repo=${HUB_REPO:-} args=$*"\n')
+    fake.chmod(0o755)
+    sh = launcher.render_launch_sh(
+        s, m, "http://127.0.0.1:8700", claude=str(fake), token_cmd="echo tok"
+    )
+    Path(s.home_dir).mkdir(parents=True, exist_ok=True)
+    allowed = tmp_path / "managed.json"
+    allowed.write_text(
+        json.dumps(
+            {
+                "channelsEnabled": True,
+                "allowedChannelPlugins": [{"marketplace": "agent-infra", "plugin": "agent-hub"}],
+            }
+        )
+    )
+
+    def run(managed: Path, **env: str) -> str:
+        full = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "MANAGED_SETTINGS": str(managed)}
+        got = subprocess.run(
+            ["bash", "-c", sh], env={**full, **env}, capture_output=True, text=True, timeout=30
+        )
+        assert got.returncode == 0, got.stderr
+        return got.stdout
+
+    on = run(allowed)
+    # not the string the member's own server is started with: Claude Code would drop the plugin's copy
+    assert "push=1" in on and f"repo={launcher.repo_root()}/. " in on
+    assert "--channels plugin:agent-hub@agent-infra" in on and "--mcp-config" in on
+    for off in (run(tmp_path / "none.json"), run(allowed, TEAM_PLUGIN_CHANNEL="0")):
+        assert "--channels" not in off and "push= " in off and "--mcp-config" in off
+    assert "--channels" not in launcher.render_launch_sh(
+        s, m, "http://127.0.0.1:8700", dev_channel=True
+    )

@@ -16,7 +16,7 @@ from hub_channel.link import HubLink
 from hub_channel.push import Pusher
 from hub_channel.registration import detect, report_forever
 from hub_channel.server import MAX_LINE, ChannelServer
-from hub_channel.standdown import other_server
+from hub_channel.standdown import other_server, tools_elsewhere
 from hub_channel.token import resolve_token
 
 
@@ -56,7 +56,10 @@ async def amain() -> None:
     stood_down = (
         other_server()
     )  # the plugin's copy beside the session's own hub server does nothing at all
-    server = ChannelServer(link, settings, write, stood_down)
+    tools_from = (
+        "" if stood_down else tools_elsewhere()
+    )  # CHANNELS-FOR-TEAM: push beside their tools
+    server = ChannelServer(link, settings, write, stood_down, tools_from)
     if stood_down:
         logging.getLogger("hub_channel").info("standing down: the session has its own hub server")
         await server.serve(reader)
@@ -69,9 +72,8 @@ async def amain() -> None:
         else None
     )
     report_task = asyncio.create_task(report_forever(link, reg)) if reg.wanted else None
-    ctx_task = asyncio.create_task(
-        ContextReporter(link, settings).run()
-    )  # TASK-194: my own context use, from my own transcript
+    # TASK-194: my own context use, from my own transcript; beside another hub server that one reports it
+    ctx_task = None if tools_from else asyncio.create_task(ContextReporter(link, settings).run())
     try:
         await server.serve(reader)
     finally:
@@ -79,9 +81,10 @@ async def amain() -> None:
             report_task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await report_task
-        ctx_task.cancel()
-        with contextlib.suppress(asyncio.CancelledError, Exception):
-            await ctx_task
+        if ctx_task:
+            ctx_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await ctx_task
         if pusher_task:
             pusher_task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
