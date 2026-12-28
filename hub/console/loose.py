@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from hub.console import timefmt
 from hub.console.service import ago, trunc
@@ -289,7 +290,9 @@ async def loose_tasks(
     done = [c for c in cards if c["stage"] == "complete"]
     cutoff = _stamp(datetime.now(UTC) - timedelta(seconds=STALE_S))
     today = _stamp(  # since midnight in the console's zone, as stored (UTC)
-        timefmt.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        datetime.now(ZoneInfo(timefmt.zone_name())).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
     )
     on_board = open_rows if stage != "complete" else []
     on_board = on_board + (done[:DONE_SHOWN] if stage in ("", "complete") else [])
