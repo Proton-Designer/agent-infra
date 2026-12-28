@@ -178,8 +178,8 @@ class World:
 
     async def _mail(self) -> None:
         for due in [m for m in self.mail if m[0] <= self.now]:
-            self.mail.remove(due)
             await self.see(due[1])
+            self.mail.remove(due)  # only once it is stored: a crash does not lose a mail
         async with self.db.write() as c:
             await store.collector_ok(c, "mail", self.now)
 

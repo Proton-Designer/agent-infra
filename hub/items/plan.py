@@ -102,7 +102,8 @@ def news(item: Item, result: Result, now: datetime, tz: str, *, owed: bool) -> N
         return None
     starts = [t for t in (result.was_start, item.start_at) if t is not None and t > now]
     near = any(t <= now + NEAR for t in starts)
-    is_flight = item.kind == "flight" or "gate" in result.changed
+    # one that is in the calendar too is a calendar item, and still a flight
+    is_flight = item.kind == "flight" or "gate" in result.changed or bool(item.detail.get("flight"))
     if not (near or owed or (is_flight and (starts or item.start_at is None))):
         return None
     if not starts and item.start_at is not None:

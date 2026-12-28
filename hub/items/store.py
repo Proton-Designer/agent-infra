@@ -14,7 +14,8 @@ and after a full listing: `suspects` -> ask the source for each one directly -> 
   suspects(c, listing) -> [outside_id]      what a FULL listing no longer has
   cancel_missing(c, listing, gone, now)     those of them the source confirmed gone
   attach(c, item_id, aliases, now) -> id    an id learned later (a candidate becomes a real item); may merge
-  move(c, item_id, state, by, now)          one allowed state change (MOVES); anything else raises BadMove
+  move(c, item_id, state, by, now)          one allowed state change (MOVES); anything else raises BadMove. Only the hub calls a
+                                            thing off, and only Ayman "acted": both silence reminders
   close(c, item_id, outcome, by, now)       done. Reminders of a call stay: an agent must not be able to silence them
   owner_acted(c, item_id, now)              Ayman did it himself: closed, and nothing more is said about it
   purge(c, now)                             retention
@@ -28,7 +29,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Collection, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
@@ -36,7 +37,7 @@ import aiosqlite
 
 from hub.db.util import new_id
 
-HUB = "hub"
+HUB, OWNER = "hub", "ayman"
 OWNER_ACTED = "owner_acted"
 SOURCES = frozenset(
     {"calendar_event", "ical", "gmail", "message_id", "flight", "meeting", "system"}
@@ -55,6 +56,7 @@ MOVES: dict[str, frozenset[str]] = {
 # details whose change matters; every other key in `detail` is only kept
 MATERIAL_DETAIL = ("gate", "status")
 CANCELLED = "cancelled"  # detail["status"] of a thing its source calls off
+_MATERIAL = ("start_at", "end_at", "all_day", "place", *MATERIAL_DETAIL)
 _KIND_RANK = {"calendar": 2, "flight": 1}  # which kind wins when two sources describe one thing
 CANDIDATE_H, KEEP_DAYS, TOMBSTONE_DAYS = 24, 30, 365
 
@@ -69,8 +71,9 @@ class BadMove(ValueError):
 class Seen:
     """What a source says about one thing. None = this source does not know (never overwrites); "" = known to be empty.
 
-    `seen_at` is when the source made this version (a calendar event's `updated`, a mail's date): an older version never
-    overwrites a newer one. `severity` comes from the collector's own rules. No aliases = a candidate."""
+    `seen_at` is when the source made this version (a calendar event's `updated`, a mail's date): what an older version says of a
+    field never overwrites what a newer one said of it. A field it leaves out stays as open to change as before.
+    `severity` comes from the collector's own rules. No aliases = a candidate: an agent's word, always ordinary."""
 
     kind: str
     aliases: tuple[Alias, ...]
@@ -176,6 +179,25 @@ def flight_alias(number: str, local_date: str) -> Alias:
     return "flight", f"{number.upper().replace(' ', '')}|{local_date}"
 
 
+def _text(text: str) -> str:
+    """Half a surrogate pair (a broken mail header, a crafted title) cannot be stored: one would fail its whole batch for ever."""
+    return text.encode("utf-8", "replace").decode()
+
+
+def _json(what: dict[str, Any]) -> str:
+    return _text(json.dumps(what, ensure_ascii=False))
+
+
+def _storable(seen: Seen) -> Seen:
+    """As it will read when it comes back from the database, or the same sighting would look like a change each time."""
+    return replace(
+        seen,
+        title=None if seen.title is None else _text(seen.title),
+        place=None if seen.place is None else _text(seen.place),
+        detail=json.loads(_json(seen.detail)),
+    )
+
+
 def _hash(alias: Alias) -> str:
     return hashlib.sha256(f"{alias[0]}|{alias[1]}".encode()).hexdigest()
 
@@ -216,7 +238,7 @@ async def note(
 ) -> None:
     await c.execute(
         "INSERT INTO item_changes(item_id, at, actor, what) VALUES (?,?,?,?)",
-        (item_id, iso(now), by, json.dumps(what, ensure_ascii=False)),
+        (item_id, iso(now), by, _json(what)),
     )
 
 
@@ -257,6 +279,8 @@ async def move(
     item = await _need(c, item_id)
     if state not in MOVES.get(item.state, ()):
         raise BadMove(f"{item.state} -> {state}")
+    if (state == CANCELLED and by != HUB) or (more.get("outcome") == OWNER_ACTED and by != OWNER):
+        raise BadMove(f"{by} may not silence an item")
     if state == "open":  # a fresh start: nobody owns it, nothing has come of it
         more = {"outcome": None, "owner_id": None, "accept_by": None, "finish_by": None, **more}
     more["closed_at"] = iso(now) if state in ("closed", CANCELLED) else None
@@ -275,13 +299,13 @@ async def owner_acted(c: aiosqlite.Connection, item_id: str, now: datetime) -> N
     if item.state in ("closed", CANCELLED):
         await _set(c, item_id, now, outcome=OWNER_ACTED)
     else:
-        await close(c, item_id, OWNER_ACTED, "ayman", now)
+        await close(c, item_id, OWNER_ACTED, OWNER, now)
     await cancel_queued(c, item_id, now, OWNER_ACTED)
 
 
 # ---- upsert ----------------------------------------------------------------------------------
 def _checked(aliases: Iterable[Alias]) -> list[Alias]:
-    out = list(dict.fromkeys(aliases))
+    out = list(dict.fromkeys((source, _text(outside_id)) for source, outside_id in aliases))
     for source, outside_id in out:
         if source not in SOURCES or not outside_id:
             raise ValueError(f"bad alias source {source!r}")
@@ -303,6 +327,21 @@ async def _items_of(c: aiosqlite.Connection, aliases: list[Alias]) -> list[str]:
     return sorted(found, key=lambda i: (found[i], i))
 
 
+async def _same_thing(c: aiosqlite.Connection, item_id: str, aliases: list[Alias]) -> bool:
+    """All dates of a weekly call share one meeting link. An item known by that link alone is another thing when it is another
+    event of the same calendar, or another date of the same series."""
+    theirs = {
+        (r["source"], r["outside_id"])
+        for r in await _all(
+            c, "SELECT source, outside_id FROM item_aliases WHERE item_id=?", (item_id,)
+        )
+    }
+    if any(a in theirs and a[0] != "meeting" for a in aliases):
+        return True
+    series = {(s, i.rpartition("|")[0]) for s, i in theirs if s in ("calendar_event", "ical")}
+    return not any((s, i.rpartition("|")[0]) in series for s, i in aliases)
+
+
 async def _tombstoned(c: aiosqlite.Connection, aliases: list[Alias]) -> bool:
     for alias in aliases:
         if await _one(c, "SELECT 1 FROM item_tombstones WHERE key_hash=?", (_hash(alias),)):
@@ -322,8 +361,8 @@ async def _attach(c: aiosqlite.Connection, item_id: str, aliases: list[Alias]) -
 async def upsert(c: aiosqlite.Connection, seen: Seen, now: datetime) -> Result:
     if seen.kind not in KINDS:
         raise ValueError(f"unknown kind {seen.kind!r}")
-    aliases = _checked(seen.aliases)
-    ids = await _items_of(c, aliases)
+    seen, aliases = _storable(seen), _checked(seen.aliases)
+    ids = [i for i in await _items_of(c, aliases) if await _same_thing(c, i, aliases)]
     off = seen.detail.get("status") == CANCELLED
     if not ids:
         if off or await _tombstoned(c, aliases):
@@ -334,17 +373,21 @@ async def upsert(c: aiosqlite.Connection, seen: Seen, now: datetime) -> Result:
         await _merge(c, item_id, other, now)
     await _attach(c, item_id, aliases)
     item = await _need(c, item_id)
-    stale = iso(seen.seen_at) < item.detail.get("as_of", "")
     if off:
-        if stale:
+        as_of = item.detail.get("as_of", {})
+        if iso(seen.seen_at) < max((as_of[k] for k in _MATERIAL if k in as_of), default=""):
             return Result(item_id)
         gone = [a[1] for a in aliases if a[0] == "calendar_event"]
-        return await _call_off(c, item, gone, now) or Result(item_id)
-    return await _apply(c, item, seen, aliases, stale, now)
+        return await _call_off(c, item, gone, now, at=iso(seen.seen_at)) or Result(item_id)
+    return await _apply(c, item, seen, aliases, now)
 
 
 async def _create(c: aiosqlite.Connection, seen: Seen, aliases: list[Alias], now: datetime) -> str:
-    item_id = new_id()
+    item_id, at = new_id(), iso(seen.seen_at)
+    said = {k for k in ("start_at", "end_at", "place", "title") if getattr(seen, k) is not None}
+    said |= {k for k, v in seen.detail.items() if v is not None} | (
+        {"all_day"} if seen.start_at else set()
+    )
     await c.execute(
         "INSERT INTO items(id, kind, area, severity, state, title, start_at, end_at, all_day, place, detail, outside,"
         " created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -352,14 +395,14 @@ async def _create(c: aiosqlite.Connection, seen: Seen, aliases: list[Alias], now
             item_id,
             seen.kind,
             seen.area,
-            seen.severity,
+            seen.severity if aliases else "ordinary",
             "open" if aliases else "candidate",
             seen.title,
             iso(seen.start_at) if seen.start_at else None,
             iso(seen.end_at) if seen.end_at else None,
             int(seen.all_day),
             seen.place,
-            json.dumps({**seen.detail, "as_of": iso(seen.seen_at)}, ensure_ascii=False),
+            _json({**seen.detail, "as_of": dict.fromkeys(sorted(said), at)}),
             int(seen.outside),
             iso(now),
             iso(now),
@@ -375,17 +418,23 @@ async def _apply(
     item: Item,
     seen: Seen,
     aliases: list[Alias],
-    stale: bool,
     now: datetime,
 ) -> Result:
     """One live sighting of a known item. A blank is filled in silently; a value that differs from a known one is a change."""
     cols: dict[str, Any] = {}
     history: dict[str, list[Any]] = {}
     changed: set[str] = set()
+    detail = dict(item.detail)
+    at, as_of = iso(seen.seen_at), dict(detail.get("as_of", {}))
+    # what was said before the thing was called off does not bring it back
+    called_off = as_of.get("status", "") if detail.get("status") == CANCELLED else ""
 
     def differs(name: str, old: Any, new: Any, what: str | None) -> bool:
         """Is `new` to be written? Notes the change if it is a material one."""
-        if new is None or new == old or (stale and old is not None):
+        if new is None or at < max(as_of.get(name, ""), called_off if old is not None else ""):
+            return False
+        as_of[name] = at
+        if new == old:
             return False
         if old is not None and what:
             changed.add(what)
@@ -406,23 +455,23 @@ async def _apply(
         cols["place"] = seen.place
     if differs("title", item.title, seen.title, None):
         cols["title"] = seen.title
-    detail = dict(item.detail)
     for key, new in seen.detail.items():
         if differs(key, detail.get(key), new, key if key in MATERIAL_DETAIL else None):
             detail[key] = new
 
-    # back after it was gone: the calendar has it again, or its source says so in as many words
+    # back after it was gone: a calendar has it (again, or it was moved to that one), or its source says so in as many words
     here = {a[1] for a in aliases if a[0] == "calendar_event"}
-    gone = [g for g in detail.pop("gone", []) if g not in here]
-    back = item.state == CANCELLED and len(gone) < len(item.detail.get("gone", []))
+    was_gone = detail.pop("gone", [])
+    gone = [g for g in was_gone if g not in here]
+    back = item.state == CANCELLED and here and was_gone and detail.get("status") != CANCELLED
     if gone:
         detail["gone"] = gone
     if back:
         changed.add("status")
-    if changed or not stale:
-        detail["as_of"] = max(iso(seen.seen_at), detail.get("as_of", ""))
+    if as_of:
+        detail["as_of"] = as_of
     if detail != item.detail:
-        cols["detail"] = json.dumps(detail, ensure_ascii=False)
+        cols["detail"] = _json(detail)
     if seen.severity == "critical" and item.severity != "critical":
         cols["severity"] = (
             "critical"  # one source's rule is enough; another source not knowing it never lowers it
@@ -454,31 +503,42 @@ async def _new_revision(
 
 # ---- gone from its source --------------------------------------------------------------------
 async def _call_off(
-    c: aiosqlite.Connection, item: Item, gone_events: list[str], now: datetime
+    c: aiosqlite.Connection,
+    item: Item,
+    gone_events: list[str],
+    now: datetime,
+    *,
+    at: str = "",
 ) -> Result | None:
-    """The source says it is off. An event that is still on another calendar is not: only that copy is gone."""
+    """The source says it is off (`at`: when it said so). An event that is still on another calendar is not: only that copy is
+    gone."""
     if item.state == CANCELLED:
         return None
     detail = dict(item.detail)
     if gone_events:
         gone = sorted({*detail.get("gone", []), *gone_events})
         detail["gone"] = gone
-        copies = await _all(
-            c,
-            "SELECT outside_id FROM item_aliases WHERE item_id=? AND source='calendar_event'",
-            (item.id,),
-        )
-        if any(r["outside_id"] not in gone for r in copies):
+        if await _on_a_calendar(c, item.id, gone):
             if detail != item.detail:
-                await _set(c, item.id, now, detail=json.dumps(detail, ensure_ascii=False))
+                await _set(c, item.id, now, detail=_json(detail))
             return None
     else:
         detail["status"] = CANCELLED
-    await _set(c, item.id, now, detail=json.dumps(detail, ensure_ascii=False))
+        detail["as_of"] = {**detail.get("as_of", {}), "status": at}
+    await _set(c, item.id, now, detail=_json(detail))
     await _new_revision(c, item, ["status"], {}, now)
     # an outcome Ayman gave it (he acted) stays: he is not told about it again
     await move(c, item.id, CANCELLED, HUB, now)
     return Result(item.id, changed=frozenset({"status"}), was_start=item.start_at)
+
+
+async def _on_a_calendar(c: aiosqlite.Connection, item_id: str, gone: Collection[str]) -> bool:
+    copies = await _all(
+        c,
+        "SELECT outside_id FROM item_aliases WHERE item_id=? AND source='calendar_event'",
+        (item_id,),
+    )
+    return any(r["outside_id"] not in gone for r in copies)
 
 
 async def suspects(c: aiosqlite.Connection, listing: FullListing) -> list[str]:
@@ -520,10 +580,13 @@ async def cancel_missing(
 async def attach(
     c: aiosqlite.Connection, item_id: str, aliases: Iterable[Alias], now: datetime
 ) -> str:
-    """Returns the id of the item that is left (an older one, if an alias was already known)."""
+    """Returns the id of the item that is left: the older one, if an alias was already known, but never a candidate, whose time
+    and place are an agent's word."""
     ids = _checked(aliases)
-    found = {i: (await _need(c, i)).created_at for i in {item_id, *await _items_of(c, ids)}}
-    keep, *others = sorted(found, key=lambda i: (found[i], i))
+    found = [await _need(c, i) for i in {item_id, *await _items_of(c, ids)}]
+    keep, *others = (
+        i.id for i in sorted(found, key=lambda i: (i.state == "candidate", i.created_at, i.id))
+    )
     for other in others:
         await _merge(c, keep, other, now)
     await _attach(c, keep, ids)
@@ -559,20 +622,26 @@ async def _merge(c: aiosqlite.Connection, keep: str, gone: str, now: datetime) -
     if a["start_at"] is None:
         cols["all_day"] = b["all_day"]
     da, db_ = json.loads(a["detail"]), json.loads(b["detail"])
-    detail = {**db_, **da}
-    if da.get("gone") or db_.get("gone"):
-        detail["gone"] = sorted({*da.get("gone", []), *db_.get("gone", [])})
-    detail["as_of"] = max(da.get("as_of", ""), db_.get("as_of", ""))
-    cols["detail"] = json.dumps(detail, ensure_ascii=False)
+    detail = {**db_, **da, "as_of": {**db_.get("as_of", {}), **da.get("as_of", {})}}
+    gone_events = sorted({*da.get("gone", []), *db_.get("gone", [])})
+    if gone_events:
+        detail["gone"] = gone_events
+    # the later word on the status stands; of two at one moment, "cancelled"
+    words = [
+        (d["as_of"]["status"], d["status"] == CANCELLED, d["status"])
+        for d in (da, db_)
+        if d.get("status") is not None
+    ]
+    if words:
+        detail["as_of"]["status"], _, detail["status"] = max(words)
+    cols["detail"] = _json(detail)
     if b["severity"] == "critical":
         cols["severity"] = "critical"
     if _KIND_RANK.get(b["kind"], 0) > _KIND_RANK.get(a["kind"], 0):
         cols["kind"] = b["kind"]
     cols["outside"] = max(a["outside"], b["outside"])
-    if a["owner_id"] is None and b["owner_id"] is not None and a["state"] in ("candidate", "open"):
+    if a["owner_id"] is None and b["owner_id"] is not None and a["state"] == "open":
         cols |= {k: b[k] for k in ("owner_id", "accept_by", "finish_by", "state")}
-    elif a["state"] == "candidate":
-        cols |= {k: b[k] for k in ("state", "outcome", "closed_at")}
     cols["turn"] = max(a["turn"], b["turn"])
     if a["start_at"] == b["start_at"] and b["told_revision"] >= b["revision"]:
         cols["told_revision"] = a["revision"]
@@ -588,28 +657,45 @@ async def _merge(c: aiosqlite.Connection, keep: str, gone: str, now: datetime) -
     await c.execute("DELETE FROM items WHERE id=?", (gone,))
     if OWNER_ACTED in (a["outcome"], b["outcome"]):
         await owner_acted(c, keep, now)  # he dealt with one of the two: that was this
-    elif a["state"] == CANCELLED and b["state"] in ("open", "assigned", "owned"):
-        await move(c, keep, "open", HUB, now)  # the other copy is alive
+    elif (a["state"] == CANCELLED) != (b["state"] == CANCELLED):
+        # is it on? What its source says of the status decides; without that, whether a calendar still has it
+        on = detail.get("status") != CANCELLED and (
+            any(off for _, off, _ in words) or await _on_a_calendar(c, keep, gone_events)
+        )
+        wrong = ("cancelled",) if on else ("reminder", "change")  # queued for the other answer
+        for r in await _all(c, "SELECT push_id, purpose FROM item_outbox WHERE item_id=?", (keep,)):
+            if r["purpose"] in wrong:
+                await cancel_queued(c, keep, now, "merged", push_id=r["push_id"])
+        if on == ((await _need(c, keep)).state == CANCELLED):
+            await move(c, keep, "open" if on else CANCELLED, HUB, now)
 
 
 async def _merge_outbox(
     c: aiosqlite.Connection, a: aiosqlite.Row, b: aiosqlite.Row, now: datetime
 ) -> None:
     """A notice of the newer item stands for the same notice of the older one when both mean the same time: what was already
-    said is not said again. Every other one is kept under a slot of its own, and withdrawn if it had not gone out."""
+    said is not said again. Every other one (one of an earlier revision too, it was about another time) is kept under a slot of
+    its own, and withdrawn if it had not gone out."""
     same_time = a["start_at"] == b["start_at"]
     for row in await _all(c, "SELECT * FROM item_outbox WHERE item_id=?", (b["id"],)):
-        revision = a["revision"] if row["revision"] == b["revision"] else row["revision"]
+        current = row["revision"] == b["revision"]
+        revision = a["revision"] if current else row["revision"]
         twin = await _one(
             c,
             "SELECT push_id, state FROM item_outbox WHERE item_id=? AND purpose=? AND revision=? AND slot=?",
             (a["id"], row["purpose"], revision, row["slot"]),
         )
-        if same_time and twin is None:
+        if current and same_time and twin is None:
             slot = row["slot"]
         else:
             slot = f"{row['slot']}~{b['id']}"
-            if same_time and twin and row["state"] == "sent" and twin["state"] != "sent":
+            if (
+                current
+                and same_time
+                and twin
+                and row["state"] == "sent"
+                and twin["state"] != "sent"
+            ):
                 await cancel_queued(c, a["id"], now, "merged", push_id=twin["push_id"])
             await cancel_queued(c, b["id"], now, "merged", push_id=row["push_id"])
         await c.execute(
@@ -620,8 +706,9 @@ async def _merge_outbox(
 
 # ---- retention -------------------------------------------------------------------------------
 async def purge(c: aiosqlite.Connection, now: datetime) -> int:
-    """Candidates nobody could match after 24 h, and what has been over for 30 days. A thing whose time has passed is over: a
-    day later it is closed, unless somebody owns it (nothing else ever closes a call). Returns how many items were removed."""
+    """Candidates nobody could match after 24 h, and what has been over for 30 days (a call closed long before it happens is not
+    over). A thing whose time has passed is over: a day later it is closed, unless somebody owns it (nothing else ever closes a
+    call). Returns how many items were removed."""
     past = iso(now - timedelta(days=1))
     for r in await _all(
         c,
@@ -633,8 +720,9 @@ async def purge(c: aiosqlite.Connection, now: datetime) -> int:
     rows = await _all(
         c,
         "SELECT id FROM items WHERE (state='candidate' AND created_at < ?)"
-        " OR (state IN ('closed','cancelled') AND closed_at < ?)",
-        (iso(now - timedelta(hours=CANDIDATE_H)), old),
+        " OR (state IN ('closed','cancelled') AND closed_at < ? AND COALESCE(end_at, start_at, '') < ?"
+        " AND kind != 'system')",
+        (iso(now - timedelta(hours=CANDIDATE_H)), old, old),
     )
     for r in rows:
         for a in await _all(
@@ -645,11 +733,15 @@ async def purge(c: aiosqlite.Connection, now: datetime) -> int:
                 (_hash((a["source"], a["outside_id"])), iso(now)[:10]),
             )
         await c.execute("DELETE FROM items WHERE id=?", (r["id"],))  # its children go with it
-    # the hub's own items (digest, collector alarms) never close: only their old notices go
+    # the hub's own items (digest, collector alarms) stay, closed or not: only their old notices and history go
     await c.execute(
         "DELETE FROM item_outbox WHERE updated_at < ? AND at_service=0"
         " AND state IN ('sent','canceled','expired','shadow','failed')"
         " AND item_id IN (SELECT id FROM items WHERE kind='system')",
+        (old,),
+    )
+    await c.execute(
+        "DELETE FROM item_changes WHERE at < ? AND item_id IN (SELECT id FROM items WHERE kind='system')",
         (old,),
     )
     await c.execute(
