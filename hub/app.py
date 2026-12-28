@@ -205,6 +205,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     settings.unread_alarm,
                     settings.reach_check,
                     settings.reach_check_at,
+                    settings.wake_timezone,
                 ),
             )
         )

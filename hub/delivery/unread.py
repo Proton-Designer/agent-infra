@@ -46,6 +46,7 @@ class Config:
     alarm: str = "on"
     reach: str = "shadow"
     reach_at: str = "14:00"  # local host time
+    tz: str = "UTC"  # for quiet_hours without their own zone (HUB_WAKE_TIMEZONE)
 
 
 def _iso(d: datetime) -> str:
@@ -134,7 +135,7 @@ async def _has_read(db: Database, agent_id: str, seen: dict[str, int]) -> bool:
     return True
 
 
-async def _held(db: Database, agent: Any, now: datetime) -> bool:
+async def _held(db: Database, agent: Any, now: datetime, tz: str) -> bool:
     """Quiet or paused on purpose: nobody is expected to read, and nothing is said until it ends."""
     from hub.delivery.wake import quiet_state
     from hub.limits.manager import Limits
@@ -152,7 +153,7 @@ async def _held(db: Database, agent: Any, now: datetime) -> bool:
         hours = json.loads(agent["wake"] or "{}").get("quiet_hours")
     except (ValueError, AttributeError):
         return False
-    return quiet_state(hours, now, "UTC")[0]
+    return quiet_state(hours, now, tz)[0]
 
 
 async def cause(db: Database, agent: Any, oldest: str) -> str:
@@ -160,12 +161,17 @@ async def cause(db: Database, agent: Any, oldest: str) -> str:
     from hub.console.agents import CUT_OFF_SQL
 
     agent_id = agent["id"]
-    if any(r["agent_id"] == agent_id for r in await db.fetchall(CUT_OFF_SQL)):
+    # a chat persona has no sign-in of its own: it speaks through its connector's
+    door = await db.fetchone(
+        "SELECT door_id FROM personas WHERE agent_id=? AND revoked_at IS NULL", (agent_id,)
+    )
+    signs_in = door["door_id"] if door else agent_id
+    if any(r["agent_id"] == signs_in for r in await db.fetchall(CUT_OFF_SQL)):
         return "its sign-in was revoked (disconnected): connect it again from its app"
     if not await db.fetchone(
         "SELECT 1 FROM tokens WHERE agent_id=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)"
         " UNION SELECT 1 FROM oauth_refresh WHERE agent_id=? AND revoked_at IS NULL AND used_at IS NULL AND expires_at > ?",
-        (agent_id, utc_now(), agent_id, utc_now()),
+        (signs_in, utc_now(), signs_in, utc_now()),
     ):
         return "its sign-in has expired or was revoked"
     try:
@@ -268,7 +274,7 @@ async def sweep(db: Database, notifier: Any, cfg: Config, now: datetime | None =
             state["seen"].update({r["rid"]: r["seq"] for r in rows})
             continue
         owners = [r for r in rows if r["sender_id"] == OWNER and r["created_at"] <= due]
-        if rows[0]["created_at"] > due or (not owners and await _held(db, agent, now)):
+        if rows[0]["created_at"] > due or (not owners and await _held(db, agent, now, cfg.tz)):
             continue
         said = await _said_elsewhere(db, agent_id, rows[0]["created_at"])
         if mode == "on" and not said:
@@ -301,7 +307,11 @@ async def reach(db: Database, notifier: Any, cfg: Config, now: datetime | None =
                 wake = json.loads(agent["wake"] or "{}").get("type")
             except (ValueError, AttributeError):
                 wake = None
-            if agent["lifecycle"] != "permanent" or wake in NO_RING or await _held(db, agent, now):
+            if (
+                agent["lifecycle"] != "permanent"
+                or wake in NO_RING
+                or await _held(db, agent, now, cfg.tz)
+            ):
                 continue
             async with db.write() as c:
                 room, seq = await system_posts.insert_agent(

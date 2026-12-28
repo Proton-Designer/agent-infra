@@ -203,3 +203,20 @@ async def test_a_sender_cannot_hide_a_message_by_calling_it_a_probe(rig):  # noq
     rig.clock.advance(1000)
     await sweep(rig)
     assert len(await told(rig)) == 1
+
+
+async def test_a_persona_is_judged_by_its_connectors_sign_in(rig):  # noqa: F811
+    await rig.agent("door", None)
+    await rig.agent("kid", None)
+    async with rig.hub.db.write() as c:
+        await c.execute(
+            "INSERT INTO personas(agent_id, door_id, created_by, created_at) VALUES ('kid','door','ayman','x')"
+        )
+        await c.execute("DELETE FROM tokens WHERE agent_id='kid'")
+    kid = {"id": "kid", "wake": None}
+    assert "expired" not in await unread.cause(rig.hub.db, kid, "2000-01-01T00:00:00.000Z")
+    async with rig.hub.db.write() as c:
+        await c.execute("UPDATE tokens SET revoked_at='x' WHERE agent_id='door'")
+    assert "expired or was revoked" in await unread.cause(
+        rig.hub.db, kid, "2000-01-01T00:00:00.000Z"
+    )
