@@ -149,6 +149,7 @@ async def test_the_card_says_not_reading(rig):  # noqa: F811
     await sweep(rig)
     cards = await console_agents.agent_cards(rig.hub.db, rig.clock())
     card = console_agents._card_of(cards, "bob")
+    assert card is not None
     assert any(f["label"] == "Not reading: 1 unread for 16 min" for f in card["flags"])
 
 
