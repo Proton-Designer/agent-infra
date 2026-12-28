@@ -99,6 +99,8 @@ async def send_dm(request: Request, ctx: Ctx, agent_id: str, b: SendBody):
     if roles.is_address(agent_id):  # TASK-242
         kw = _kw(b, request)
         kw.pop("limits")
+        if kw.pop("cc"):  # ROOM-ADDRESSING: a role address is a DM to one holder
+            raise HubError(422, "cc goes with a room: a DM already reaches its one reader")
         return await roles.send(db, request.app.state, ctx, agent_id, b.body, **kw)
     sent = await service.send_dm(db, ctx, agent_id, b.body, **_kw(b, request))
     await service.notify_committed(request.app.state, db, sent, ctx.agent_id)
