@@ -23,6 +23,7 @@ from hub.console.text import reveal
 from hub.dashboard.router import _task_title
 from hub.db.conn import Database
 from hub.delivery import hook_presence, quota
+from hub.messages import forward
 from hub.oauth import identity as oauth_identity
 from hub.oauth import service as oauth
 
@@ -286,6 +287,7 @@ async def agent_cards(
     }
     five_hour = await quota.current(db, now)  # TASK-237: empty unless quota-aware delivery is on
     held = await quota.holding(db)
+    notes = await forward.notes(db)
     devices: dict[str, dict[str, Any]] = {
         d: {"name": d, "agents": [], "sessions": [], "services": [], "node": None}
         for d in DEVICE_ORDER
@@ -377,6 +379,7 @@ async def agent_cards(
             evidence=a["presence"].get("evidence"),
             holding=held.get(aid, 0),
         )
+        card["note"] = notes.get(aid, "")
         dev = devices[device_of(a)]
         if card["plumbing"]:
             dev["services"].append(card)
@@ -387,6 +390,11 @@ async def agent_cards(
         for c in d["services"]:
             if c["id"].startswith("node-"):
                 d["node"] = {"id": c["id"], "status": c["status"], "seen": c["seen"]}
+        for k in (
+            "agents",
+            "sessions",
+        ):  # SEND-ONLY-FORWARD: who reads comes first, so a search does too
+            d[k].sort(key=lambda c: bool(c["note"]))
         d["online_sessions"] = sum(1 for c in d["sessions"] if c["status"] != "offline")
         everyone = (
             d["agents"] + d["sessions"]

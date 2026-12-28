@@ -79,6 +79,7 @@ def _kw(b: SendBody, request: Request) -> dict[str, Any]:
 
 async def _with_delivery(db, ctx, sent: dict, b) -> dict:
     got = await queue.for_send(db, ctx.tier, sent, ctx.agent_id, getattr(b, "mentions", None))
+    sent = {k: v for k, v in sent.items() if not k.startswith("_")}
     return {**sent, "delivery": got} if got else sent
 
 

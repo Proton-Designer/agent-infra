@@ -252,7 +252,14 @@ async def for_send(
     db: Database, tier: str, sent: dict[str, Any], sender: str, mentions: list[str] | None
 ) -> dict[str, Any] | None:
     """The `delivery` block of a send result: the one recipient of a DM, else the mentioned (or all) members of the room. None for a
-    sender that may not see presence, and on any failure: a send that happened is never turned into an error."""
+    sender that may not see presence, and on any failure: a send that happened is never turned into an error.
+    SEND-ONLY-FORWARD: "forwarded" and "unreachable" are said to every sender: it is about their own message."""
+    copies = sent.get("_forwarded", [])
+    if un := sent.get("_unreachable"):
+        return {"state": "unreachable", "reason": un["reason"], "check_after_s": 600}
+    direct = next((c for c in copies if sent["room_id"].startswith("dm:")), None)
+    if direct is not None:
+        return {"state": "forwarded", "forwarded_to": direct["to"], "check_after_s": 60}
     if tier not in PRESENCE_TIERS:
         return None
     try:
@@ -275,7 +282,7 @@ async def for_send(
             "check_after_s": min(i["check_after_s"] for i in items),
             "recipients": items,
             "recipients_total": len(wanted),
-        }
+        } | ({"forwarded": [{"for": c["for"], "to": c["to"]} for c in copies]} if copies else {})
     except Exception:  # noqa: BLE001
         log.exception("delivery state failed", extra={"seq": sent.get("seq")})
         return None

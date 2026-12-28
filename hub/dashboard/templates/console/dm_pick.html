@@ -6,7 +6,7 @@
 <div class="rl-top"><h2><a href="/dashboard/channels">Chat</a> / New DM</h2></div>
 <input type="search" id="rl-filter" class="rl-filter" placeholder="Who? Type a name, alias or kind…" autocomplete="off" autofocus aria-label="Filter agents">
 <ul class="rl-list">{% for a in agents %}
-<li class="rl-row" data-q="{{ a.q }}"><a class="rl-link" href="/dashboard/dm/{{ a.id }}"><span class="avatar rl-av dm" aria-hidden="true">{{ a.avatar }}</span><span class="rl-t"><b>{{ a.name }}</b><span class="rl-chip">{{ a.chip }}</span>{% if a.name != a.id %}<small>{{ a.id }}</small>{% endif %}</span></a></li>
+<li class="rl-row" data-q="{{ a.q }}"><a class="rl-link" href="/dashboard/dm/{{ a.id }}"><span class="avatar rl-av dm" aria-hidden="true">{{ a.avatar }}</span><span class="rl-t"><b>{{ a.name }}</b><span class="rl-chip">{{ a.chip }}</span>{% if a.name != a.id %}<small>{{ a.id }}</small>{% endif %}{% if a.note %}<small class="rl-note">{{ a.note }}</small>{% endif %}</span></a></li>
 {% else %}<li class="empty">No agents to message yet.</li>{% endfor %}</ul>
 <p class="empty rl-none" hidden>Nothing matches that.</p>
 </section>

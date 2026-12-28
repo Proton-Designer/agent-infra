@@ -20,6 +20,7 @@ from hub.console.service import ago
 from hub.console.text import reveal
 from hub.db.conn import Database
 from hub.db.util import now as now_iso
+from hub.messages import forward
 
 QUIET_DAYS = 7  # the default of the retention setting (hub.console.retention.Cfg.archive_days)
 SEARCH_MEMBERS_MAX = 8
@@ -364,6 +365,7 @@ async def set_state(db: Database, actor: str, room_id: str, state: str) -> bool:
 async def agent_picker(db: Database, owner_id: str) -> list[dict[str, Any]]:
     """Live agents the owner can start a DM with, for the New DM page: readable names, kind chip, whether a DM exists."""
     aliases = await alias_mod.aliases_of(db)
+    notes = await forward.notes(db)
     rows = await db.fetchall(
         "SELECT a.id AS agent_id, a.kind, a.display_name, a.revoked_at, a.expires_at FROM agents a"
         " WHERE a.revoked_at IS NULL AND a.kind NOT IN ('system','human') AND a.id != ?"
@@ -378,6 +380,7 @@ async def agent_picker(db: Database, owner_id: str) -> list[dict[str, Any]]:
         ):  # background services are programs: nothing to message
             continue
         out.append({"id": w.id, "name": w.name, "chip": w.chip, "aliases": w.aliases, "avatar": initials(w.plain),
-                    "q": " ".join([w.name, w.id, *w.aliases, w.chip]).lower()})  # fmt: skip
-    out.sort(key=lambda x: x["name"].lower())
+                    "note": notes.get(w.id, ""), "q": " ".join([w.name, w.id, *w.aliases, w.chip]).lower()})  # fmt: skip
+    # SEND-ONLY-FORWARD: who reads comes first ("Jarvis" finds the orchestrator before the voice that only sends)
+    out.sort(key=lambda x: (bool(x["note"]), x["name"].lower()))
     return out
