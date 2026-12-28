@@ -122,7 +122,9 @@ def renice(pids: list[int], value: int = 19) -> list[int]:
     done = []
     for pid in pids:
         try:
-            os.setpriority(os.PRIO_PROCESS, pid, value)
+            # already this low or lower (e.g. under nice): leave it, it counts
+            if os.getpriority(os.PRIO_PROCESS, pid) < value:
+                os.setpriority(os.PRIO_PROCESS, pid, value)
             done.append(pid)
         except (ProcessLookupError, PermissionError, OSError):
             continue
