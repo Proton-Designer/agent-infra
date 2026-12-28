@@ -378,3 +378,51 @@ def test_an_adopted_member_takes_the_plugin_channel_only_when_the_managed_file_a
     assert "--channels" not in launcher.render_launch_sh(
         s, m, "http://127.0.0.1:8700", dev_channel=True
     )
+
+
+@pytest.mark.parametrize("setting", [None, True, False])
+def test_the_agent_hub_lead_and_opted_in_members_start_with_remote_control(tmp_path, setting):
+    """LEAD-REMOTE-CONTROL: the generated script, run for real with a claude that only prints its arguments, one per line."""
+    raw = payload(tmp_path)
+    assert raw["team"]["id"] == "agent-hub"
+    for x in raw["members"]:
+        x["remote_control"] = setting
+    d = spec_dict_from_hub(raw)
+    d["run_id"] = "R"
+    s = parse_spec(d, (tmp_path.parent,))
+    assert parse_spec(spec_to_dict(s), (tmp_path.parent,)).members == s.members
+    fake = tmp_path / "claude"
+    fake.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+    fake.chmod(0o755)
+    Path(s.home_dir).mkdir(parents=True, exist_ok=True)
+
+    def run(m, **env: str) -> list[str]:
+        sh = launcher.render_launch_sh(
+            s, m, "http://127.0.0.1:8700", claude=str(fake), token_cmd="echo tok"
+        )
+        full = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "TEAM_PLUGIN_CHANNEL": "0"}
+        got = subprocess.run(
+            ["bash", "-c", sh], env={**full, **env}, capture_output=True, text=True, timeout=30
+        )
+        assert got.returncode == 0, got.stderr
+        return got.stdout.splitlines()
+
+    for m in s.members:
+        on = m.is_lead if setting is None else setting
+        args = run(m)
+        assert ("--remote-control" in args) is on, args
+        if on:
+            assert args[args.index("--remote-control") + 1] == f"agent-hub {m.agent_id}"
+        assert "--remote-control" in run(m, TEAM_REMOTE_CONTROL="1")
+        assert "--remote-control" not in run(m, TEAM_REMOTE_CONTROL="0")
+
+
+def test_another_teams_lead_does_not_start_with_remote_control_unless_asked(tmp_path):
+    raw = payload(tmp_path)
+    raw["team"]["id"] = "other-team"
+    d = spec_dict_from_hub(raw)
+    d["run_id"] = "R"
+    s = parse_spec(d, (tmp_path.parent,))
+    for m in s.members:
+        sh = launcher.render_launch_sh(s, m, "http://127.0.0.1:8700")
+        assert "${TEAM_REMOTE_CONTROL:-0}" in sh
