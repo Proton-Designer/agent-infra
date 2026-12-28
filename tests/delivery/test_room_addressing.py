@@ -133,12 +133,12 @@ async def test_cc_must_be_in_the_room_and_a_dm_takes_neither(rig):  # noqa: F811
     await rig.agent("outsider", None, tier="local")
     with pytest.raises(HubError) as e:
         await post(rig, "boss", cc=["outsider"])
-    assert e.value.status == 422
+    assert e.value.status_code == 422
     dm = await rig.dm("boss", "ann")
     for kw in ({"cc": ["ann"]}, {"mentions": ["everyone"]}):
         with pytest.raises(HubError) as e:
             await send(rig, "boss", dm, **kw)
-        assert e.value.status == 422
+        assert e.value.status_code == 422
 
 
 @pytest.mark.parametrize("word", ["everyone", "@everyone"])
@@ -159,7 +159,7 @@ async def test_everyone_is_the_leads_or_the_owners(rig):  # noqa: F811
     await room(rig, "ann")
     with pytest.raises(HubError) as e:
         await post(rig, "ann", mentions=["everyone"])
-    assert e.value.status == 403 and "cc" in str(e.value.detail)
+    assert e.value.status_code == 403 and "cc" in str(e.value.detail)
 
 
 async def test_everyone_is_limited_per_hour(rig):  # noqa: F811
@@ -168,7 +168,7 @@ async def test_everyone_is_limited_per_hour(rig):  # noqa: F811
         await post(rig, "boss", mentions=["everyone"])
     with pytest.raises(HubError) as e:
         await post(rig, "boss", mentions=["everyone"])
-    assert e.value.status == 429 and "cc" in str(e.value.detail)
+    assert e.value.status_code == 429 and "cc" in str(e.value.detail)
 
 
 async def test_history_by_thread_and_by_task(rig):  # noqa: F811
@@ -185,4 +185,4 @@ async def test_history_by_thread_and_by_task(rig):  # noqa: F811
     await rig.agent("outsider", None, tier="local")
     with pytest.raises(HubError) as e:
         await messages.history(rig.hub.db, who("outsider"), None, thread=card["id"])
-    assert e.value.status == 404
+    assert e.value.status_code == 404
