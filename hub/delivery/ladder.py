@@ -23,7 +23,7 @@ from typing import Any
 
 from hub.agents.service import ON_DEMAND_KINDS
 from hub.db.conn import Database
-from hub.delivery import admission, channel_state
+from hub.delivery import admission, channel_state, ring_retry
 from hub.limits.manager import Limits
 from hub.messages import reserved
 from hub.rules import service as rules
@@ -179,11 +179,25 @@ async def _fast_track(db: Database, at: datetime) -> None:
     for r in rows:
         if not await known_idle_no_channel(db, r["agent_id"], at):
             continue
-        async with db.write() as c:
-            await c.execute(
-                "UPDATE ladder_items SET rung=2, fired='1,2', due_at=? WHERE agent_id=? AND done_at IS NULL AND rung=1 AND due_at > ?",
-                (_iso(at), r["agent_id"], _iso(at)),
-            )
+        window = await ring_retry.window(db, r["agent_id"])
+        items = await db.fetchall(
+            "SELECT seq, created_at FROM ladder_items WHERE agent_id=? AND done_at IS NULL AND rung=1 AND due_at > ?",
+            (r["agent_id"], _iso(at)),
+        )
+        for item in items:
+            due = at
+            if (
+                window
+                and at.timestamp() < window[1]
+                and _parse(item["created_at"]).timestamp() > window[0]
+                and not await ring_retry.rings_at_once(db, item["seq"], r["agent_id"])
+            ):  # ROOM-RING-BUNDLE: collected by the wake dispatcher: the doorbell waits for the window's end too
+                due = datetime.fromtimestamp(window[1], UTC)
+            async with db.write() as c:
+                await c.execute(
+                    "UPDATE ladder_items SET rung=2, fired='1,2', due_at=? WHERE seq=? AND agent_id=? AND done_at IS NULL AND rung=1",
+                    (_iso(due), item["seq"], r["agent_id"]),
+                )
 
 
 async def _doorbell_free_at(db: Any, agent_id: str, at: datetime) -> str | None:

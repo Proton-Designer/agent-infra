@@ -1,8 +1,12 @@
-"""The retry schedule shared by the wake dispatcher (email, webhook, github_comment) and the Slack ring (RING-RETRY-BACKOFF)."""
+"""The retry schedule shared by the wake dispatcher (email, webhook, github_comment) and the Slack ring (RING-RETRY-BACKOFF), and
+the leading-edge room bundling shared by the wake dispatcher and the wake ladder (ROOM-RING-BUNDLE)."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
+from typing import Any
+
+from hub.messages import reserved
 
 DEFAULT_SCHEDULE_S: tuple[float, ...] = (180.0, 600.0, 1200.0)
 MAX_STEPS = 10
@@ -53,3 +57,63 @@ def parse_schedule_or_default(text: str | None, legacy_after_s: float | None) ->
         return parse_schedule(text, legacy_after_s)
     except ValueError:
         return DEFAULT_SCHEDULE_S
+
+
+BUNDLE_KEY = "ring_bundle_s"  # hub_state; `ring_bundle_s:<agent id>` overrides it for one agent; 0 = ring at once
+DEFAULT_BUNDLE_S = 120.0
+MAX_BUNDLE_S = 3600.0
+OWNER = "ayman"
+
+
+async def bundle_s(db: Any, agent_id: str) -> float:
+    """How long after a room ring further room messages for this agent are collected: its own setting, else the hub's, else 120 s. A value that is
+    not a number from 0 to 3600 is ignored. The owner's own wake is never bundled."""
+    if agent_id == OWNER:
+        return 0.0
+    for key in (f"{BUNDLE_KEY}:{agent_id}", BUNDLE_KEY):
+        row = await db.fetchone("SELECT value FROM hub_state WHERE key=?", (key,))
+        if row is None:
+            continue
+        try:
+            value = float(row["value"])
+        except ValueError:
+            continue
+        if 0 <= value <= MAX_BUNDLE_S:
+            return value
+    return DEFAULT_BUNDLE_S
+
+
+WINDOW_KEY = "ring_bundle_window"  # hub_state `<key>:<agent id>` = "start,end" (epoch seconds) of its open window
+
+
+async def window(db: Any, agent_id: str) -> tuple[float, float] | None:
+    """The window the agent's last room ring opened (it may be over)."""
+    row = await db.fetchone(
+        "SELECT value FROM hub_state WHERE key=?", (f"{WINDOW_KEY}:{agent_id}",)
+    )
+    if row is None:
+        return None
+    try:
+        start, end = (float(x) for x in row["value"].split(","))
+    except ValueError:
+        return None
+    return start, end
+
+
+async def rings_at_once(db: Any, seq: int, agent_id: str) -> bool:
+    """A message that is never collected: a DM, the owner's own, requires_ack, @everyone, or a directive the hub delivers."""
+    row = await db.fetchone(
+        "SELECT m.*, r.kind AS rkind FROM messages m JOIN rooms r ON r.id=m.room_id WHERE m.seq=?",
+        (seq,),
+    )
+    if row is None:
+        return True
+    if row["rkind"] == "dm" or row["sender_id"] == OWNER or row["requires_ack"]:
+        return True
+    if "everyone" in row.keys() and row["everyone"]:  # noqa: SIM118 (a Row: `in` looks at values)
+        return True
+    directive = await db.fetchone(
+        f"SELECT 1 FROM messages m WHERE m.seq=:seq AND {reserved.directive_sql(':me')}",  # noqa: S608 (fixed text)
+        {"seq": seq, "me": agent_id},
+    )
+    return directive is not None

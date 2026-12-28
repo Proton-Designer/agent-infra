@@ -1,0 +1,225 @@
+# ruff: noqa: F811
+"""ROOM-RING-BUNDLE: the first room message rings at once; what follows inside the window (default 120 s, per agent overridable)
+makes one trailing ring if still unread. What is urgent is never collected."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+
+import pytest
+
+from hub.delivery import ladder, ring_retry
+from tests.delivery.conftest import add_message, hub  # noqa: F401
+from tests.delivery.test_ladder import E1, LEAD, dm, ready
+from tests.delivery.test_wake import NTFY, body, restarted, rig, seen  # noqa: F401
+
+ROOM = "room-general"
+
+
+async def member(rig, name: str, **wake) -> None:
+    await rig.agent(name, {**NTFY, **wake})
+    await rig.set_notify(ROOM, name, "mentions")
+
+
+async def mention(rig, *names: str, sender: str = "sender") -> int:
+    return await rig.say(sender, ROOM, mentions=list(names))
+
+
+async def pass_(rig, seconds: float) -> None:
+    rig.clock.advance(seconds)
+    await rig.d.tick()
+
+
+async def state(rig, key: str, value: str) -> None:
+    async with rig.hub.db.write() as c:
+        await c.execute(
+            "INSERT OR REPLACE INTO hub_state(key, value, updated_at) VALUES (?,?,'t')",
+            (key, value),
+        )
+
+
+async def test_a_lone_mention_rings_at_once_and_a_burst_adds_one_trailing_ring(rig):
+    await member(rig, "bob")
+    await mention(rig, "bob")
+    assert [body(p) for p in rig.posts] == ["1 new message in #general"]
+    for _ in range(2):
+        await pass_(rig, 45)
+        await mention(rig, "bob")
+    await pass_(rig, 20)  # 110 s: still inside the window
+    assert len(rig.posts) == 1
+    await pass_(rig, 11)
+    assert [body(p) for p in rig.posts][1:] == ["2 new messages in #general"]
+    await pass_(rig, 300)
+    assert len(rig.posts) == 2
+
+
+async def test_the_trailing_ring_opens_the_next_window(rig):
+    await member(rig, "bob")
+    await mention(rig, "bob")
+    await pass_(rig, 30)
+    await mention(rig, "bob")
+    await pass_(rig, 91)  # the trailing ring of the first window
+    await pass_(rig, 30)
+    await mention(rig, "bob")
+    assert len(rig.posts) == 2
+    await pass_(rig, 91)
+    assert len(rig.posts) == 3
+
+
+async def test_collected_messages_read_before_the_window_ends_ring_nobody(rig):
+    await member(rig, "bob")
+    await mention(rig, "bob")
+    rig.clock.advance(30)
+    seq = await mention(rig, "bob")
+    async with rig.hub.db.write() as c:  # it read them during its run
+        await c.execute(
+            "UPDATE members SET last_read_seq=? WHERE room_id=? AND agent_id='bob'", (seq, ROOM)
+        )
+    await pass_(rig, 100)
+    assert len(rig.posts) == 1
+    await mention(rig, "bob")  # the window is over: at once again
+    assert len(rig.posts) == 2
+
+
+async def test_a_dm_inside_the_window_rings_at_once_and_takes_the_collected_along(rig):
+    await member(rig, "bob", min_interval_s=10)
+    await mention(rig, "bob")
+    rig.clock.advance(20)
+    await mention(rig, "bob")
+    rig.clock.advance(20)
+    await rig.say("sender", await rig.dm("sender", "bob"))
+    assert [body(p) for p in rig.posts][1:] == ["2 new messages (2 rooms, 1 direct)"]
+    await pass_(rig, 300)
+    assert len(rig.posts) == 2
+
+
+@pytest.mark.parametrize("urgent", ["owner", "requires_ack"])
+async def test_the_owner_and_requires_ack_are_not_collected(rig, urgent):
+    await member(rig, "bob", min_interval_s=10)
+    await mention(rig, "bob")
+    rig.clock.advance(20)
+    if urgent == "owner":
+        await mention(rig, "bob", sender="ayman")
+    else:
+        _, seq = await add_message(rig.hub, "sender", room=ROOM, mentions=["bob"])
+        async with rig.hub.db.write() as c:
+            await c.execute("UPDATE messages SET requires_ack=1 WHERE seq=?", (seq,))
+        await rig.d.on_message(seq)
+    assert len(rig.posts) == 2
+
+
+async def test_window_0_is_the_old_behaviour(rig):
+    await member(rig, "bob", min_interval_s=10)
+    await state(rig, "ring_bundle_s", "0")
+    await mention(rig, "bob")
+    rig.clock.advance(20)
+    await mention(rig, "bob")
+    assert len(rig.posts) == 2
+
+
+async def test_a_collected_wake_and_its_window_survive_a_restart(rig):
+    await member(rig, "bob")
+    await mention(rig, "bob")
+    rig.clock.advance(30)
+    fresh = restarted(rig)
+    await fresh.on_message((await add_message(rig.hub, "sender", room=ROOM, mentions=["bob"]))[1])
+    assert len(rig.posts) == 1  # the window outlived the first dispatcher
+    rig.clock.advance(60)
+    again = restarted(rig)
+    await again.tick()
+    assert len(rig.posts) == 1
+    rig.clock.advance(31)
+    await again.tick()
+    await again.tick()
+    assert len(rig.posts) == 2
+
+
+async def test_one_agents_window_changes_without_touching_the_others(rig):
+    await member(rig, "bob")
+    await member(rig, "carol")
+    await state(rig, "ring_bundle_s:bob", "300")
+    await mention(rig, "bob", "carol")
+    assert len(rig.posts) == 2
+    rig.clock.advance(70)
+    await mention(rig, "bob", "carol")
+    await pass_(rig, 51)
+    assert len(rig.posts) == 3  # carol's trailing ring, on the default
+    await pass_(rig, 120)
+    assert len(rig.posts) == 3
+    await pass_(rig, 60)
+    assert len(rig.posts) == 4
+
+
+async def test_the_setting_order_is_agent_then_hub_then_120_and_nonsense_is_ignored(rig):
+    db = rig.hub.db
+    assert await ring_retry.bundle_s(db, "bob") == 120
+    await state(rig, "ring_bundle_s", "30")
+    assert await ring_retry.bundle_s(db, "bob") == 30
+    for bad in ("soon", "-1", "999999", "nan"):
+        await state(rig, "ring_bundle_s:bob", bad)
+        assert await ring_retry.bundle_s(db, "bob") == 30, bad
+    await state(rig, "ring_bundle_s:bob", "0")
+    assert await ring_retry.bundle_s(db, "bob") == 0
+    assert await ring_retry.bundle_s(db, "ayman") == 0  # his own wake never waits
+
+
+async def test_a_recently_seen_agent_waits_the_longer_of_the_hold_and_the_window(rig):
+    await member(rig, "bob")
+    await rig.set_notify(ROOM, "bob", "all")
+    await rig.say("sender", ROOM)
+    rig.clock.advance(20)
+    await seen(rig, "bob")
+    await rig.say("sender", ROOM)
+    await pass_(rig, 80)  # past the 75 s hold, inside the window
+    assert len(rig.posts) == 1
+    await pass_(rig, 21)
+    assert len(rig.posts) == 2
+
+
+async def test_a_short_window_still_keeps_the_floor_between_wakes(rig):
+    await member(rig, "bob", min_interval_s=600)
+    await state(rig, "ring_bundle_s", "10")
+    await mention(rig, "bob")
+    rig.clock.advance(5)
+    await mention(rig, "bob")
+    await pass_(rig, 300)
+    assert len(rig.posts) == 1
+    await pass_(rig, 301)
+    assert len(rig.posts) == 2
+
+
+@pytest.mark.parametrize("kind", ["first", "collected", "direct"])
+async def test_the_ladders_doorbell_waits_the_window_only_for_a_collected_message(hub, kind):
+    base = await ready(hub)
+    async with hub.db.write() as c:
+        for a in (E1, LEAD):
+            await c.execute(
+                "INSERT OR IGNORE INTO members(room_id, agent_id, joined_at) VALUES ('room-general',?,'t')",
+                (a,),
+            )
+        start = base.timestamp() - (60 if kind != "first" else -60)  # the dispatcher's window
+        await c.execute(
+            "INSERT OR REPLACE INTO hub_state(key, value, updated_at) VALUES (?,?,'t')",
+            (f"{ring_retry.WINDOW_KEY}:{E1}", f"{start},{base.timestamp() + 120}"),
+        )
+    room = await dm(hub, LEAD, E1) if kind == "direct" else "room-general"
+    await add_message(hub, LEAD, room=room, mentions=[E1])
+
+    async def rung(after: float) -> bool:
+        at = base + timedelta(seconds=after)
+        async with hub.db.write() as c:  # the host has just seen it idle, and it has no channel
+            await c.execute(
+                "UPDATE team_member_state SET reported_at=? WHERE agent_id=?",
+                (at.strftime("%Y-%m-%dT%H:%M:%S.000Z"), E1),
+            )
+        await ladder.sweep(hub.db, at)
+        return bool(await hub.db.fetchall("SELECT 1 FROM ladder_doorbells WHERE agent_id=?", (E1,)))
+
+    assert await rung(1) is (kind != "collected")
+    assert await rung(122) is True
+
+
+async def test_a_migrated_hub_has_the_owners_windows(hub):
+    """Ayman, 2026-12-28: duet-persona and malachi 300 s, everyone else the default."""
+    for agent, seconds in (("duet-persona", 300), ("malachi", 300), ("bob", 120)):
+        assert await ring_retry.bundle_s(hub.db, agent) == seconds
