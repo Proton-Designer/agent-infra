@@ -164,7 +164,7 @@ def around(body: str, quote: str) -> str | None:
     for size in range(1, len(all_) + 1):
         for i in range(len(all_) - size + 1):
             part = " ".join(all_[i : i + size])
-            if contains(part, quote):
+            if contains(_SPOKEN.sub(" … ", part), quote):
                 return part
     return None
 
