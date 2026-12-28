@@ -7,7 +7,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from hub.console import channels, pins, rooms_view
+from hub.console import channels, pins, rooms_view, timefmt
 from hub.db.conn import Database
 from hub.delivery import receipts
 
@@ -16,7 +16,11 @@ PINNED_SHOWN = 9  # tiles drawn; with more, the first 8 and a "+N" tile
 
 def _local_day(ts: str) -> Any:
     try:
-        return datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone().date()
+        return (
+            datetime.fromisoformat(ts.replace("Z", "+00:00"))
+            .astimezone(timefmt.now().tzinfo)
+            .date()
+        )
     except ValueError:
         return None
 
@@ -42,7 +46,7 @@ async def chat_view(db: Database, owner_id: str, open_id: str = "") -> dict[str,
         key=lambda r: r["last_ts"],
         reverse=True,
     )
-    today = datetime.now().astimezone().date()
+    today = timefmt.now().date()
     groups = [
         ("Today", [r for r in recents if _local_day(r["last_ts"]) == today]),
         ("Earlier", [r for r in recents if _local_day(r["last_ts"]) != today]),

@@ -5,11 +5,14 @@ from __future__ import annotations
 import os
 import re
 import time
+from datetime import UTC, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
-from hub.console import timefmt
+from hub.config import Settings
+from hub.console import home, plan_meter, timefmt
 from tests.console.browser_page import find_browser, run_page
 from tests.console.test_console import fake_probe, login
 from tests.delivery.conftest import add_message
@@ -84,6 +87,27 @@ def test_the_zone_is_central_whatever_the_host_says(monkeypatch, host):
         assert timefmt.t12("2026-12-28T18:35:47Z") == "6:35 PM UTC"
         monkeypatch.setenv("HUB_WAKE_TIMEZONE", "Nowhere/Nothing")
         assert timefmt.t12("2026-12-28T18:35:47Z") == "12:35 PM CT"
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
+async def test_with_the_zone_unset_every_side_says_central(hub, monkeypatch):
+    """One source: the settings default. Server filters, Home, the plan meter and the zone handed to fmt.js agree."""
+    monkeypatch.delenv("HUB_WAKE_TIMEZONE", raising=False)
+    monkeypatch.setenv("TZ", "UTC")
+    time.tzset()
+    try:
+        assert Settings().wake_timezone == "America/Chicago" == timefmt.zone_name()
+        assert home._zone(hub.app.state) == ZoneInfo("America/Chicago")
+        now = datetime(2026, 12, 28, 18, 35, tzinfo=UTC)
+        assert plan_meter._when("2026-12-28T18:35:47Z", home._zone(hub.app.state), now) == (
+            "12:35 PM CT"
+        )
+        hub.app.state.console_probe = fake_probe()
+        await hub.make("w1")
+        c = await login(hub)
+        assert 'data-tz="America/Chicago"' in (await c.get("/dashboard/activity")).text
     finally:
         monkeypatch.undo()
         time.tzset()

@@ -15,7 +15,9 @@ class Settings(BaseSettings):
     db_path: str = "data/hub.db"
     log_level: str = "INFO"
     wake_enabled: bool = True  # the wake dispatcher (docs/20 §8); caps always apply
-    wake_timezone: str = "UTC"  # default zone for quiet_hours without a `tz`
+    wake_timezone: str = (
+        "America/Chicago"  # quiet_hours without a `tz`, and every console clock (CONSOLE-TIME-CT)
+    )
     # TASK-229: "07:30" sends Ayman the standup digest once a day at that local (host) time; empty = off
     digest_at: Annotated[str, Field(pattern=r"^(|([01]\d|2[0-3]):[0-5]\d)$")] = ""
     # UNREAD-ALARM: tell Ayman when a DM or @mention stays unread this long (0 = off), and probe reachability once a day.

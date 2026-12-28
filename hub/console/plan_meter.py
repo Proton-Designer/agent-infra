@@ -9,6 +9,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from hub.console import service as svc
+from hub.console import timefmt
 from hub.console.text import reveal
 from hub.db.conn import Database
 from hub.delivery import plan
@@ -21,7 +22,7 @@ CHIP = {"NORMAL": "Normal", "CONSERVE": "Conserve", "EXHAUSTED": "Exhausted", "U
 
 def _when(ts: str, zone: ZoneInfo, now: datetime) -> str:
     at = datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone(zone)
-    clock = f"{at.hour % 12 or 12}:{at:%M} {at:%p}"
+    clock = timefmt.clock(at)
     return clock if at.date() == now.astimezone(zone).date() else f"{at:%a} {clock}"
 
 

@@ -1,5 +1,6 @@
 """Times in the console are 12-hour times in ONE zone, labelled ("1:29 PM CT"), with short dates ("Nov 24", "Yesterday") (TASK-172,
-CONSOLE-TIME-CT). The zone is HUB_WAKE_TIMEZONE, else America/Chicago: never the host's or the viewer's own.
+CONSOLE-TIME-CT). The zone is the hub's wake_timezone setting (HUB_WAKE_TIMEZONE, default America/Chicago): never the host's or the
+viewer's own.
 
 One formatter per side: this module for server-rendered text (Jinja filters t12 / d12 / w12, registered in
 hub/dashboard/router.py) and hub/dashboard/static/fmt.js for anything the browser draws, which reads the zone from <html data-tz>."""
@@ -8,18 +9,22 @@ from __future__ import annotations
 
 import os
 from datetime import date, datetime, timedelta
+from functools import lru_cache
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from hub.config import Settings
 
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
 
-DEFAULT_ZONE = "America/Chicago"
+DEFAULT_ZONE = str(Settings.model_fields["wake_timezone"].default)
 CENTRAL = ("America/Chicago", "US/Central")
 
 
-def zone_name() -> str:
-    name = os.environ.get("HUB_WAKE_TIMEZONE") or DEFAULT_ZONE
+def zone_of(settings: Any) -> str:
+    """The console's zone for these settings; an unknown name falls back to the default, never to UTC."""
+    name = str(getattr(settings, "wake_timezone", "") or DEFAULT_ZONE)
     try:
         ZoneInfo(name)
     except (ZoneInfoNotFoundError, ValueError):
@@ -27,8 +32,18 @@ def zone_name() -> str:
     return name
 
 
+@lru_cache(maxsize=8)
+def _from_settings(env: str | None) -> str:  # keyed by the variable: .env is read once
+    return zone_of(Settings())
+
+
+def zone_name() -> str:
+    return _from_settings(os.environ.get("HUB_WAKE_TIMEZONE"))
+
+
 def label(d: datetime) -> str:
-    return "CT" if zone_name() in CENTRAL else d.tzname() or ""  # CST and CDT both read "CT"
+    key = getattr(d.tzinfo, "key", "")
+    return "CT" if key in CENTRAL else d.tzname() or ""  # CST and CDT both read "CT"
 
 
 def now() -> datetime:
