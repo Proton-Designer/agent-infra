@@ -108,10 +108,18 @@ async def _agents(db: Database) -> dict[str, Any]:
     }
 
 
+async def _shown(db: Database, agent_id: str) -> set[str]:
+    """Ids of messages the agent's own session reported it displayed (its hooks read them in the transcript). A channel push does
+    not move the read cursor, so without this every channel agent looks deaf. A push that failed or was dropped is never there."""
+    row = await db.fetchone("SELECT value FROM hub_state WHERE key=?", (f"displayed:{agent_id}",))
+    return set(json.loads(row["value"])) if row else set()
+
+
 async def _unread(db: Database, agent_id: str, since: str) -> list[Any]:
-    """DMs and @mentions this agent has not read, oldest first. The reachability probe is judged by its own, longer, limit."""
-    return await db.fetchall(
-        "SELECT m.seq, m.sender_id, m.created_at, r.id AS rid FROM members mem JOIN rooms r ON r.id=mem.room_id"
+    """DMs and @mentions this agent has neither read nor displayed, oldest first. The reachability probe is judged by its own,
+    longer, limit."""
+    rows = await db.fetchall(
+        "SELECT m.id, m.seq, m.sender_id, m.created_at, r.id AS rid FROM members mem JOIN rooms r ON r.id=mem.room_id"
         " JOIN messages m ON m.room_id=mem.room_id AND m.seq > mem.last_read_seq"
         " WHERE mem.agent_id=:me AND m.sender_id != :me AND mem.notify != 'none' AND m.created_at > :since"
         " AND (m.expires_at IS NULL OR m.expires_at > :now)"
@@ -120,14 +128,25 @@ async def _unread(db: Database, agent_id: str, since: str) -> list[Any]:
         f" AND {notices.rings_sql(':me')} ORDER BY m.seq",
         {"me": agent_id, "since": since, "now": utc_now(), "probe": PROBE},
     )
+    shown = await _shown(db, agent_id)
+    return [r for r in rows if r["id"] not in shown]
 
 
 async def _has_read(db: Database, agent_id: str, seen: dict[str, int]) -> bool:
+    """Every room's cursor has reached what was waiting, or what is left there up to that point was displayed."""
+    waiting = None
     for room, seq in seen.items():
         m = await db.fetchone(
             "SELECT last_read_seq FROM members WHERE room_id=? AND agent_id=?", (room, agent_id)
         )
-        if m is not None and m["last_read_seq"] < seq:
+        if m is None or m["last_read_seq"] >= seq:
+            continue
+        last = await db.fetchone("SELECT id FROM messages WHERE seq=?", (seq,))
+        if last is None or last["id"] not in await _shown(db, agent_id):
+            return False
+        if waiting is None:
+            waiting = await _unread(db, agent_id, "")
+        if any(r["rid"] == room and r["seq"] <= seq for r in waiting):
             return False
     return True
 
