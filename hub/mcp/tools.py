@@ -460,6 +460,12 @@ async def send(
     ] = None,
     reply_to: Annotated[str | None, Field(description="message id to reply to")] = None,
     requires_ack: bool = False,
+    now: Annotated[
+        bool,
+        Field(
+            description="ring at once instead of batching: only when the recipient must act before the next few minutes (4 per hour)"
+        ),
+    ] = False,
     attachments: Annotated[
         list[str] | None,
         Field(
@@ -496,6 +502,8 @@ async def send(
     if room is None and roles.is_address(to_agent):  # TASK-242: one holder of the role takes it
         kw.pop("limits")
         return await roles.send(state.db, state, who, str(to_agent), text, **kw)
+    if now:  # not for a role address (a DM rings at once anyway): the branch above has returned
+        kw["now"] = True
     if room is not None:
         sent = await messages.send_message(state.db, who, room, text, **kw)
     else:
@@ -503,6 +511,8 @@ async def send(
         sent = await messages.send_dm(state.db, who, to_agent, text, **kw)
     await messages.notify_committed(state, state.db, sent, who.agent_id)
     out = {"id": sent["id"], "seq": sent["seq"], "hop": sent["hop"]}
+    if sent.get("now_capped"):  # sent, but bundled like any other: the hourly allowance is used
+        out["now_capped"] = True
     if sent.get("duplicate"):  # TASK-228: the first send already said where it is
         return {**out, "duplicate": True}
     got = await queue.for_send(state.db, who.tier, sent, who.agent_id, mentions)

@@ -30,6 +30,9 @@ MAX_DATA_BYTES = 64 * 1024
 MAX_MENTIONS = 20
 EVERYONE = ("everyone", "@everyone")
 EVERYONE_PER_HOUR = 3
+NOW_PER_HOUR = (
+    4  # ROOM-RING-BUNDLE: sends with `now` per sender; past it the message is bundled as usual
+)
 _MENTION = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 API_KINDS = ("text", "status", "handoff")  # task kinds arrive via the task tools, system via hub
 log = logging.getLogger("hub.messages")
@@ -290,6 +293,7 @@ async def send_message(
     cc: list[str]
     | None = None,  # ROOM-ADDRESSING: members who get it for their information and are never rung
     requires_ack: bool = False,
+    now: bool = False,  # ROOM-RING-BUNDLE: a room message that rings at once instead of joining a bundle
     attachments: list[str] | None = None,  # ids of pending uploads (TASK-165)
     task: bool = False,  # also create the tasks row (state=submitted) in the same transaction
     limits: Limits,  # required: no silent unlimited path
@@ -515,6 +519,7 @@ async def _insert(
     owner_attention: tuple[str, str] | None = None,
     cc: list[str] | None = None,
     everyone: bool = False,
+    now: bool = False,
 ) -> dict[str, Any]:
     explicit = mentions  # SEND-ONLY-FORWARD copies go for names the sender typed, not for @everyone
     async with db.write() as c:
@@ -560,6 +565,18 @@ async def _insert(
                 members = [r["agent_id"] for r in await cur.fetchall()]
             mentions = list(dict.fromkeys([*mentions, *members]))
         cc = [a for a in cc or [] if a not in mentions]  # a mention wins
+        ring_now, capped = (
+            now and room["kind"] != "dm",
+            False,
+        )  # a DM rings at once anyway: it uses no allowance
+        if ring_now:  # counted in the transaction, so two sends cannot both be the fourth
+            async with c.execute(
+                "SELECT COUNT(*) FROM messages WHERE sender_id=? AND ring_now=1 AND created_at>?",
+                (ctx.agent_id, in_seconds(-3600)),
+            ) as cur:
+                spent = await cur.fetchone()
+            capped = bool(spent) and spent[0] >= NOW_PER_HOUR
+            ring_now = not capped
         root = None
         if thread_root is not None:
             async with c.execute(
@@ -592,8 +609,8 @@ async def _insert(
             raise _PairLimit(chain)
         cur = await c.execute(
             "INSERT INTO messages(id, room_id, sender_id, kind, body, data, thread_root, mentions, "
-            "requires_ack, hop, created_at, expires_at, chain_id, caused_by, cc, everyone)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "requires_ack, hop, created_at, expires_at, chain_id, caused_by, cc, everyone, ring_now)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 msg_id,
                 room["id"],
@@ -611,6 +628,7 @@ async def _insert(
                 thread_root or answers,
                 json.dumps(cc) if cc else None,
                 int(everyone),
+                int(ring_now),
             ),
         )
         seq = cur.lastrowid
@@ -659,6 +677,8 @@ async def _insert(
                 "INSERT INTO client_msgs(sender_id, client_msg_id, message_id, seq, hop, room_id, created_at) VALUES (?,?,?,?,?,?,?)",
                 (ctx.agent_id, client_msg_id, msg_id, seq, hop, room["id"], ts),
             )
+    if capped:
+        extra = {**extra, "now_capped": True}
     return {"id": msg_id, "seq": seq, "hop": hop, "room_id": room["id"], "created_at": ts, **extra}
 
 

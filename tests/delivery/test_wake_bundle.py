@@ -4,11 +4,15 @@ makes one trailing ring if still unread. What is urgent is never collected."""
 
 from __future__ import annotations
 
+import json
 from datetime import timedelta
 
 import pytest
 
+from hub.auth.deps import AuthContext
 from hub.delivery import ladder, ring_retry
+from hub.limits import get_limits
+from hub.messages import service
 from tests.delivery.conftest import add_message, hub  # noqa: F401
 from tests.delivery.test_ladder import E1, LEAD, dm, ready
 from tests.delivery.test_wake import NTFY, body, restarted, rig, seen  # noqa: F401
@@ -223,3 +227,91 @@ async def test_a_migrated_hub_has_the_owners_windows(hub):
     """Ayman, 2026-12-28: duet-persona and malachi 300 s, everyone else the default."""
     for agent, seconds in (("duet-persona", 300), ("malachi", 300), ("bob", 120)):
         assert await ring_retry.bundle_s(hub.db, agent) == seconds
+
+
+def as_agent(agent: str) -> AuthContext:
+    return AuthContext(
+        agent_id=agent, kind="sdk_worker", tier="local", lifecycle="permanent", parent_id=None,
+        scopes=frozenset({"hub:read", "hub:send"}), token_id="t",
+    )  # fmt: skip
+
+
+async def send_now(rig, sender: str, **kw) -> dict:
+    ctx = as_agent(sender)
+    async with rig.hub.db.write() as c:
+        await c.execute(
+            "INSERT OR IGNORE INTO members(room_id, agent_id, joined_at) VALUES (?,?,'t')",
+            (ROOM, sender),
+        )
+    sent = await service.send_message(
+        rig.hub.db, ctx, ROOM, "act on this", limits=get_limits(rig.hub.app.state), **kw
+    )
+    await rig.d.on_message(sent["seq"])
+    return sent
+
+
+async def test_now_skips_the_window_four_times_an_hour_and_then_says_it_was_capped(rig):
+    await member(rig, "bob", min_interval_s=10)
+    await mention(rig, "bob")  # opens the window
+    for n in range(4):
+        rig.clock.advance(11)
+        sent = await send_now(rig, "sender", mentions=["bob"], now=True)
+        assert "now_capped" not in sent and len(rig.posts) == 2 + n
+    rig.clock.advance(11)
+    fifth = await send_now(rig, "sender", mentions=["bob"], now=True)
+    assert fifth["now_capped"] is True and len(rig.posts) == 5  # stored, and collected
+    await pass_(rig, 120)
+    assert len(rig.posts) == 6
+    await rig.hub.make("other")  # the allowance is the sender's
+    assert "now_capped" not in await send_now(rig, "other", mentions=["bob"], now=True)
+
+
+async def test_without_now_a_sent_message_is_batched_and_a_dm_uses_no_allowance(rig):
+    await member(rig, "bob", min_interval_s=10)
+    await mention(rig, "bob")
+    rig.clock.advance(11)
+    await send_now(rig, "sender", mentions=["bob"])
+    assert len(rig.posts) == 1
+    ctx = as_agent("sender")
+    for _ in range(6):
+        sent = await service.send_dm(
+            rig.hub.db, ctx, "bob", "x", now=True, limits=get_limits(rig.hub.app.state)
+        )
+        assert "now_capped" not in sent
+    assert not await rig.hub.db.fetchall("SELECT 1 FROM messages WHERE ring_now=1")
+
+
+async def test_the_mcp_tool_and_rest_take_now_and_pass_the_cap_back(hub):
+    token = await hub.make("talker")
+    await hub.make("bob")
+    for a in ("talker", "bob"):
+        async with hub.db.write() as c:
+            await c.execute(
+                "INSERT OR IGNORE INTO members(room_id, agent_id, joined_at) VALUES ('room-general',?,'t')",
+                (a,),
+            )
+    async with hub.mcp(token) as s:
+        tool = next(t for t in (await s.list_tools()).tools if t.name == "send")
+        assert (
+            "must act before the next few minutes"
+            in tool.inputSchema["properties"]["now"]["description"]
+        )
+        got = [
+            json.loads(
+                (await s.call_tool("send", {"room": "#general", "text": f"m{i}", "now": True}))
+                .content[0]
+                .text
+            )
+            for i in range(5)
+        ]
+    assert ["now_capped" in g for g in got] == [False] * 4 + [True]
+    r = await hub.client.post(
+        "/v1/rooms/room-general/messages",
+        json={"body": "again", "now": True},
+        headers=hub.auth(token),
+    )
+    assert r.status_code == 201 and r.json()["now_capped"] is True
+    r = await hub.client.post(
+        "/v1/dm/reviewer@/messages", json={"body": "x", "now": True}, headers=hub.auth(token)
+    )
+    assert r.status_code < 500, r.text

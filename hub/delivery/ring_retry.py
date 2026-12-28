@@ -101,7 +101,7 @@ async def window(db: Any, agent_id: str) -> tuple[float, float] | None:
 
 
 async def rings_at_once(db: Any, seq: int, agent_id: str) -> bool:
-    """A message that is never collected: a DM, the owner's own, requires_ack, @everyone, or a directive the hub delivers."""
+    """A message that is never collected: a DM, the owner's own, requires_ack, @everyone, sent with `now`, or a directive."""
     row = await db.fetchone(
         "SELECT m.*, r.kind AS rkind FROM messages m JOIN rooms r ON r.id=m.room_id WHERE m.seq=?",
         (seq,),
@@ -110,7 +110,7 @@ async def rings_at_once(db: Any, seq: int, agent_id: str) -> bool:
         return True
     if row["rkind"] == "dm" or row["sender_id"] == OWNER or row["requires_ack"]:
         return True
-    if "everyone" in row.keys() and row["everyone"]:  # noqa: SIM118 (a Row: `in` looks at values)
+    if row["everyone"] or row["ring_now"]:
         return True
     directive = await db.fetchone(
         f"SELECT 1 FROM messages m WHERE m.seq=:seq AND {reserved.directive_sql(':me')}",  # noqa: S608 (fixed text)
