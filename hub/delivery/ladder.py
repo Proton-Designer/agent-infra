@@ -24,6 +24,7 @@ from typing import Any
 from hub.agents.service import ON_DEMAND_KINDS
 from hub.db.conn import Database
 from hub.delivery import admission, channel_state, ring_retry
+from hub.delivery.addressed import cc_sql
 from hub.limits.manager import Limits
 from hub.messages import reserved
 from hub.rules import service as rules
@@ -67,7 +68,8 @@ _LINKING = (
 )
 # "For me" is the same rule that decides what is delivered whole (TASK-230 admission, directives included), read per recipient:
 # what admission would send as a header only, or not at all, never climbs.
-_FOR_ME = admission.FULL_SQL.replace(":me", "mem.agent_id")
+# ROOM-ADDRESSING: whatever else makes it mine (Ayman's post, a reply to me), a copy for my information never climbs
+_FOR_ME = f"({admission.FULL_SQL} AND NOT {cc_sql(':me')})".replace(":me", "mem.agent_id")
 
 
 async def _enrol(db: Database, c: Any, at: datetime) -> None:

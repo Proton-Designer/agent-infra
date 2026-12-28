@@ -154,7 +154,10 @@ async def peek_counts(
     (nothing would ever mark that read)."""
     admitted = f" AND {admission.ADMIT_SQL}" if admission.active(agent_id) else ""
     unshown = "m.id NOT IN (SELECT value FROM json_each(:shown))"
-    mine = f"(m.sender_id='ayman' OR {addressed_sql(':me')}) AND {notices.rings_sql(':me')} AND {unshown}"
+    mine = (  # ROOM-ADDRESSING: a copy for my information is never "for me", whoever sent it
+        f"(m.sender_id='ayman' OR {addressed_sql(':me')}) AND NOT {cc_sql(':me')}"
+        f" AND {notices.rings_sql(':me')} AND {unshown}"
+    )
     r = await db.fetchone(
         "SELECT COUNT(*) AS unread,"
         f" COALESCE(SUM({mine}), 0) AS for_me, COALESCE(MAX(CASE WHEN {mine} THEN m.seq END), 0) AS top,"

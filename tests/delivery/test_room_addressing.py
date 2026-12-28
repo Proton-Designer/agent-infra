@@ -1,3 +1,4 @@
+# ruff: noqa: F811
 """ROOM-ADDRESSING: untagged room posts and the off/shadow/on switch, cc, @everyone, and context by thread or task."""
 
 import json
@@ -6,10 +7,14 @@ import pytest
 
 from hub.auth import scopes as sc
 from hub.auth.deps import AuthContext
-from hub.delivery.inbox import fetch_inbox
+from hub.bridges.doorbell import DoorbellCore
+from hub.delivery import ladder
+from hub.delivery.inbox import fetch_inbox, peek_counts
 from hub.limits import Limits
 from hub.messages import service as messages
 from hub.rooms.errors import HubError
+from tests.delivery.conftest import add_message, hub  # noqa: F401
+from tests.delivery.test_ladder import E2, LEAD, items, ready
 from tests.delivery.test_wake import rig  # noqa: F401  (rig is a fixture)
 
 HOOK = {"type": "github_comment", "target": {"repo": "o/r", "pr": 1}, "min_interval_s": 60}
@@ -186,3 +191,37 @@ async def test_history_by_thread_and_by_task(rig):  # noqa: F811
     with pytest.raises(HubError) as e:
         await messages.history(rig.hub.db, who("outsider"), None, thread=card["id"])
     assert e.value.status_code == 404
+
+
+async def copy_to(hub, seq: int, agent: str) -> None:
+    async with hub.db.write() as c:
+        await c.execute("UPDATE messages SET cc=? WHERE seq=?", (json.dumps([agent]), seq))
+
+
+async def test_a_copy_never_climbs_the_ladder_even_from_the_owner_or_in_my_thread(hub):
+    base = await ready(hub)
+    crew = (await hub.db.fetchone("SELECT room_id FROM teams WHERE id='kg2'"))["room_id"]
+    root_id, _ = await add_message(hub, E2, room=crew)
+    await ladder.sweep(hub.db, base)
+    _, owners = await add_message(hub, "ayman", room=crew)
+    _, reply = await add_message(hub, LEAD, room=crew)
+    async with hub.db.write() as c:
+        await c.execute(
+            "UPDATE messages SET caused_by=?, thread_root=? WHERE seq=?", (root_id, root_id, reply)
+        )
+    for seq in (owners, reply):
+        await copy_to(hub, seq, E2)
+    await ladder.sweep(hub.db, base)
+    assert not [k for k in await items(hub) if k[0] == E2]
+    assert (await peek_counts(hub.db, E2))["for_me"] == 0
+
+
+@pytest.mark.parametrize("value", ["off", "shadow", "on"])
+async def test_the_bridge_doorbell_does_not_ring_a_copy(rig, value):  # noqa: F811
+    await room(rig, "ann")
+    await mode(rig, value)
+    bell = DoorbellCore(rig.hub.db, rig.limits)
+    bell.agent_id = "ann"
+    plain, copied = await post(rig, "boss"), await post(rig, "boss", cc=["ann"])
+    assert (await bell._triage(plain["seq"]) is not None) is (value != "on")
+    assert await bell._triage(copied["seq"]) is None
