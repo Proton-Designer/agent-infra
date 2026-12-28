@@ -483,7 +483,7 @@ async def stuck(db: Database, at: datetime | None = None) -> list[dict[str, Any]
     rows = await db.fetchall(
         "SELECT agent_id, sender_id, COUNT(*) AS n, MIN(created_at) AS since, MAX(seq) AS top, MAX(undeliverable) AS reason"
         f" FROM ladder_items WHERE done_at IS NULL AND (rung >= {LAST_RUNG} OR undeliverable IS NOT NULL) AND NOT ({_OVER}) AND NOT {_PUSHED}"
-        " AND EXISTS (SELECT 1 FROM agents a WHERE a.id=ladder_items.agent_id AND a.scopes LIKE '%\"hub:send\"%')"
+        " AND EXISTS (SELECT 1 FROM agents a WHERE a.id=ladder_items.agent_id AND a.scopes LIKE '%\"hub:send\"%' AND a.inbox_to IS NULL)"
         " GROUP BY agent_id, sender_id ORDER BY since",
         (_iso((at or datetime.now(UTC)) - timedelta(seconds=LIVE_S)),),
     )

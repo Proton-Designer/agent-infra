@@ -1,7 +1,7 @@
 """Hub settings, read from HUB_* environment variables (see .env.example)."""
 
 import ipaddress
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -18,6 +18,12 @@ class Settings(BaseSettings):
     wake_timezone: str = "UTC"  # default zone for quiet_hours without a `tz`
     # TASK-229: "07:30" sends Ayman the standup digest once a day at that local (host) time; empty = off
     digest_at: Annotated[str, Field(pattern=r"^(|([01]\d|2[0-3]):[0-5]\d)$")] = ""
+    # UNREAD-ALARM: tell Ayman when a DM or @mention stays unread this long (0 = off), and probe reachability once a day.
+    # hub_state `unread_alarm_mode` / `reach_check_mode` (off|shadow|on) override these without a restart
+    unread_alarm: Literal["off", "shadow", "on"] = "on"
+    unread_alarm_s: int = Field(default=900, ge=0)
+    reach_check: Literal["off", "shadow", "on"] = "shadow"
+    reach_check_at: Annotated[str, Field(pattern=r"^(|([01]\d|2[0-3]):[0-5]\d)$")] = "14:00"
     # TASK-232: presence from the Claude Code plugin's hook beacons, and a card for a long permission wait
     hook_presence: bool = False
     # TASK-228 (HUB_PEEK_HOOK): the plugin's hooks announce waiting messages. The plugin learns it from /v1/inbox/peek.

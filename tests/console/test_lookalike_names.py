@@ -167,6 +167,7 @@ KNOWN_READERS: dict[str, int] = {
     "agents/personas.py": 9,  # doors and listing: through owner_label; create and rename write it (name_clash checked)
     "agents/personas_api.py": 2,  # the rename body only
     "console/home.py": 2,
+    "delivery/unread.py": 2,  # alert names: through owner_label
     "console/picker.py": 1,
     "console/register.py": 4,
     "console/rooms_view.py": 3,
