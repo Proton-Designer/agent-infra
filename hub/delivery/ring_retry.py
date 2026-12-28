@@ -83,19 +83,25 @@ async def bundle_s(db: Any, agent_id: str) -> float:
     return DEFAULT_BUNDLE_S
 
 
-WINDOW_KEY = "ring_bundle_window"  # hub_state `<key>:<agent id>` = "start,end" (epoch seconds) of its open window
+WINDOW_KEY = "ring_bundle_window"  # hub_state `<key>:<agent id>` = "start,end,wake_log id" of its open window
+PENDING = "pending"  # wake_log error of a wake handed to a node whose answer is not in yet
 
 
 async def window(db: Any, agent_id: str) -> tuple[float, float] | None:
-    """The window the agent's last room ring opened (it may be over)."""
+    """The window the agent's last room ring opened (it may be over). None when that ring did not go out: a send that failed,
+    also later (a node that refused or never answered), collects nothing."""
     row = await db.fetchone(
         "SELECT value FROM hub_state WHERE key=?", (f"{WINDOW_KEY}:{agent_id}",)
     )
     if row is None:
         return None
     try:
-        start, end = (float(x) for x in row["value"].split(","))
+        first, last, wid = row["value"].split(",")
+        start, end = float(first), float(last)
     except ValueError:
+        return None
+    sent = await db.fetchone("SELECT ok, error FROM wake_log WHERE id=?", (wid,))
+    if sent is None or not (sent["ok"] or sent["error"] == PENDING):
         return None
     return start, end
 

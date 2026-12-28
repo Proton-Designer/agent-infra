@@ -150,16 +150,20 @@ def simulate(rings: list[Ring], keep=None, window: float = 0) -> int:
 
 
 def events_for(con: sqlite3.Connection, agent: str, since: str) -> list[Event]:
-    rows = con.execute(
+    sql = (
         "SELECT m.seq, m.created_at, m.sender_id, m.body, m.requires_ack, r.kind AS rkind,"
         f" {addressed.mention_sql(':me')} AS mentioned, {addressed.thread_sql(':me')} AS threaded,"
         " (SELECT MIN(e.at) FROM receipt_events e WHERE e.room_id=m.room_id AND e.agent_id=:me AND e.kind='read'"
         " AND e.seq >= m.seq) AS read_at"
         " FROM members mem JOIN rooms r ON r.id=mem.room_id JOIN messages m ON m.room_id=mem.room_id"
         " WHERE mem.agent_id=:me AND m.sender_id != :me AND mem.notify != 'none' AND m.created_at >= :since"
-        f" AND (mem.notify='all' OR {addressed.addressed_sql(':me')}) AND {notices.rings_sql(':me')} ORDER BY m.seq",  # noqa: S608
-        {"me": agent, "since": since},
-    ).fetchall()
+        f" AND (mem.notify='all' OR {addressed.addressed_sql(':me')}) AND {notices.rings_sql(':me')} ORDER BY m.seq"  # noqa: S608
+    )
+    if not any(c["name"] == "cc" for c in con.execute("PRAGMA table_info(messages)")):
+        sql = sql.replace(
+            addressed.cc_sql(":me"), "0"
+        )  # a database from before `cc` (069): nobody was ever copied
+    rows = con.execute(sql, {"me": agent, "since": since}).fetchall()
     return [
         Event(
             r["seq"],

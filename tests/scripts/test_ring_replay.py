@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import UTC, datetime, timedelta
 
+from hub.db.conn import Database
+from hub.db.migrate import migrate
 from scripts import ring_replay as rr
 
 T0 = datetime(2026, 12, 27, 12, tzinfo=UTC)
@@ -65,3 +68,19 @@ def test_the_fyi_estimate_strips_the_address_and_the_strict_form_asks_nothing():
     assert asks.fyi_loose and not asks.fyi
     assert not work.fyi_loose
     assert not ev(4, dm=True, mentioned=True, body="thanks").fyi_loose
+
+
+async def test_it_reads_a_database_from_before_the_cc_column(tmp_path):
+    """The live database is replayed before the migration that adds `cc` is deployed."""
+    path = tmp_path / "hub.db"
+    db = await Database.open(str(path))
+    await migrate(db)
+    async with db.write() as c:
+        await c.execute("ALTER TABLE messages DROP COLUMN cc")
+    await db.close()
+    con = sqlite3.connect(path)
+    con.row_factory = sqlite3.Row
+    try:
+        assert rr.events_for(con, "system", "2026-01-01") == []
+    finally:
+        con.close()

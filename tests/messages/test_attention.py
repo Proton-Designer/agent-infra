@@ -511,7 +511,13 @@ def test_every_ring_of_the_owner_goes_through_the_dispatcher():
     on_message, owner_watch, release = calls
     # the room loop: ONE gate, ahead of both ways it can ring him in that pass (kept for later, or now)
     gate = src.index('m["agent_id"] == OWNER_ID and not await self._owner_may(seq, row)')
-    assert src.index("for m in members:") < gate < later[0] < at("await self._collect(")[0] < on_message
+    assert (
+        src.index("for m in members:")
+        < gate
+        < later[0]
+        < at("await self._collect(")[0]
+        < on_message
+    )
     assert "for m in members" not in src[gate:on_message]
     # the other kept wakes: wake_unread (agents a "No wakes" rule held, never him) and _fire_due (already pending)
     assert src.index("async def wake_unread(") < later[1] < src.index("async def tick(")

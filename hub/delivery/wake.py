@@ -121,7 +121,7 @@ DEFAULT_INTERVAL_S = 60
 MIN_INTERVAL_S = 10
 MAX_INTERVAL_S = 86_400
 MAX_PER_HOUR = 30
-WAKE_PENDING = "pending"  # wake_log.error of a dispatched node wake until its result arrives (ops.services mirrors it; tested)
+WAKE_PENDING = ring_retry.PENDING  # wake_log.error of a dispatched node wake until its result arrives (ops.services mirrors it; tested)
 LIVE_GRACE_S = 75.0  # a heartbeat this recent counts as listening (between long-poll windows)
 RESULT_TIMEOUT_S = 60.0
 HTTP_TIMEOUT_S = 10.0
@@ -911,8 +911,9 @@ class WakeDispatcher:
             due = max(due, last + self._interval(wake))
         await self._hold(agent_id, st, due)
 
-    async def _open_window(self, agent_id: str) -> None:
-        """A wake with a room message is going out: collect what follows. An open window is not extended."""
+    async def _open_window(self, agent_id: str, wid: str) -> None:
+        """A wake with a room message is going out as wake_log row `wid`: collect what follows, if it does go out
+        (ring_retry.window looks). An open window is not extended."""
         span = await ring_retry.bundle_s(self.db, agent_id)
         current = await ring_retry.window(self.db, agent_id)
         now = self._now()
@@ -922,7 +923,7 @@ class WakeDispatcher:
             await c.execute(
                 "INSERT INTO hub_state(key, value, updated_at) VALUES (?,?,?)"
                 " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
-                (f"{ring_retry.WINDOW_KEY}:{agent_id}", f"{now},{now + span}", utc_now()),
+                (f"{ring_retry.WINDOW_KEY}:{agent_id}", f"{now},{now + span},{wid}", utc_now()),
             )
 
     async def _skip(self, agent_id: str, code: str) -> None:
@@ -1197,8 +1198,6 @@ class WakeDispatcher:
             await self._skip(agent_id, "busy")
             return
         self._last_fired[agent_id] = self._now()
-        if st.room:
-            await self._open_window(agent_id)
         await self._send(agent_id, wake, a["machine"], count, rooms, st)
 
     async def _in_quiet_hours(self, agent_id: str, wake: dict[str, Any], st: _Pending) -> bool:
@@ -1252,6 +1251,8 @@ class WakeDispatcher:
         wtype = wake["type"]
         text = summary_text(count, rooms)
         wid = new_id()
+        if st is not None and st.room:
+            await self._open_window(agent_id, wid)
         if wtype in GITHUB_TYPES:
             await self._github_wake(agent_id, wake["target"], count, rooms, st, wid)
             return

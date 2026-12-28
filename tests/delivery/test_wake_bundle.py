@@ -205,7 +205,11 @@ async def test_the_ladders_doorbell_waits_the_window_only_for_a_collected_messag
         start = base.timestamp() - (60 if kind != "first" else -60)  # the dispatcher's window
         await c.execute(
             "INSERT OR REPLACE INTO hub_state(key, value, updated_at) VALUES (?,?,'t')",
-            (f"{ring_retry.WINDOW_KEY}:{E1}", f"{start},{base.timestamp() + 120}"),
+            (f"{ring_retry.WINDOW_KEY}:{E1}", f"{start},{base.timestamp() + 120},w1"),
+        )
+        await c.execute(
+            "INSERT INTO wake_log(id, agent_id, type, reason, at, ok) VALUES ('w1',?,'tmux','x','t',1)",
+            (E1,),
         )
     room = await dm(hub, LEAD, E1) if kind == "direct" else "room-general"
     await add_message(hub, LEAD, room=room, mentions=[E1])
@@ -313,3 +317,36 @@ async def test_the_mcp_tool_and_rest_take_now_and_pass_the_cap_back(env):
             "/v1/dm/reviewer@/messages", json={"body": "x", "now": True}, headers=auth
         )
         assert r.status_code < 500, r.text
+
+
+async def test_a_wake_that_failed_to_send_collects_nothing(rig):
+    await member(rig, "bob", min_interval_s=10)
+    answers = iter([500])
+
+    def handler(req):
+        rig.posts.append(req)
+        return httpx.Response(next(answers, 200))
+
+    rig.d._http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    await mention(rig, "bob")  # refused: no window to wait for
+    rig.clock.advance(11)
+    await mention(rig, "bob")
+    assert len(rig.posts) == 2
+    assert [r["ok"] for r in await rig.log("bob")] == [0, 1]
+    rig.clock.advance(11)
+    await mention(rig, "bob")  # the ring that did go out opens one
+    assert len(rig.posts) == 2
+
+
+@pytest.mark.parametrize(
+    "ok,error,open_",
+    [(1, None, True), (0, "pending", True), (0, "pane_busy", False), (0, "no_result", False)],
+)
+async def test_the_window_follows_the_wake_that_opened_it(rig, ok, error, open_):
+    await state(rig, f"{ring_retry.WINDOW_KEY}:bob", "10.0,130.0,w1")
+    async with rig.hub.db.write() as c:
+        await c.execute(
+            "INSERT INTO wake_log(id, agent_id, type, reason, at, ok, error) VALUES ('w1','bob','tmux','x','t',?,?)",
+            (ok, error),
+        )
+    assert (await ring_retry.window(rig.hub.db, "bob") is not None) is open_
