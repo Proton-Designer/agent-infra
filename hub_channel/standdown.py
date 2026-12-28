@@ -157,6 +157,22 @@ def other_server(
     return ""
 
 
+def tools_elsewhere(
+    env: Mapping[str, str] | None = None, pid: int | None = None, parents: Parents = _ps
+) -> str:
+    """CHANNELS-FOR-TEAM: the session's own hub server covers every tool but does not push, and we were asked to push: our tools
+    stand down and only the channel stays (one set of tools, one pusher). "" otherwise, also when `other_server` covers both."""
+    env = os.environ if env is None else env
+    if env.get("HUB_CHANNEL_PUSH", "") not in ON or other_server(env, pid, parents):
+        return ""
+    return other_server({**env, "HUB_CHANNEL_PUSH": ""}, pid, parents)
+
+
+PUSH_ONLY = (
+    "This session already has the Agent Hub tools from {where} (the same hub and identity): use that server for every hub call. "
+    "The plugin's copy offers no tools; it only delivers incoming messages."
+)
+
 STOOD_DOWN = (
     "This session already has the Agent Hub tools from {where} (the same hub and identity): use that server. "
     "The plugin's copy offers no tools."

@@ -22,7 +22,7 @@ from typing import Any
 from hub_channel import compact
 from hub_channel.config import Settings
 from hub_channel.link import HubLink, HubUnavailable
-from hub_channel.standdown import STOOD_DOWN
+from hub_channel.standdown import PUSH_ONLY, STOOD_DOWN
 
 log = logging.getLogger("hub_channel.server")
 
@@ -93,10 +93,16 @@ Write = Callable[[dict[str, Any]], Awaitable[None]]
 
 class ChannelServer:
     def __init__(
-        self, link: HubLink, settings: Settings, write: Write, stood_down: str = ""
+        self,
+        link: HubLink,
+        settings: Settings,
+        write: Write,
+        stood_down: str = "",
+        tools_from: str = "",
     ) -> None:
         self.link, self.settings, self._write = link, settings, write
         self.stood_down = stood_down  # where the session already has these tools (standdown.py): then we offer none
+        self.tools_from = tools_from  # CHANNELS-FOR-TEAM: the same, but the channel is still ours
         self.initialized = asyncio.Event()
         self.protocol_version = SUPPORTED_VERSIONS[0]
         self._tasks: set[asyncio.Task[None]] = set()
@@ -196,7 +202,11 @@ class ChannelServer:
         self._push_compact = self.settings.push and compact.active(
             self.settings.comms_format, getattr(self.link, "instructions", None)
         )
-        instructions = BASE_INSTRUCTIONS
+        instructions = (
+            PUSH_ONLY.format(where=self.tools_from) if self.tools_from else BASE_INSTRUCTIONS
+        )
+        if self.tools_from:
+            caps["tools"] = {}
         if self.settings.push:
             caps["experimental"] = {"claude/channel": {}}
             channel = compact.CHANNEL_INSTRUCTIONS if self._push_compact else CHANNEL_INSTRUCTIONS
@@ -213,7 +223,7 @@ class ChannelServer:
         }
 
     async def _tools_list(self) -> dict[str, Any]:
-        if self.stood_down:
+        if self.stood_down or self.tools_from:
             return {"tools": []}
         try:
             tools = await self.link.list_tools(wait_s=self.settings.token_wait_s)
@@ -256,6 +266,8 @@ class ChannelServer:
             raise _InvalidParams("tools/call needs a name and an arguments object")
         if self.stood_down:
             return text_result(STOOD_DOWN.format(where=self.stood_down), is_error=True)
+        if self.tools_from:
+            return text_result(PUSH_ONLY.format(where=self.tools_from), is_error=True)
         if name == "upload_attachment":
             return await self._upload(args)
         key = self._send_key(args) if name == "send" else None

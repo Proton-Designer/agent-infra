@@ -356,6 +356,21 @@ def autocompact_export(spec: TeamSpec, m: Member, want: int, rule_at: int = 0) -
     return f"export CLAUDE_AUTOCOMPACT_PCT_OVERRIDE={min(want, 90)}\n"
 
 
+def plugin_channel_block(hub_repo: Path) -> str:
+    """Shell that sets CHAN to the plugin channel flag, unless TEAM_PLUGIN_CHANNEL=0 or the managed settings file does not allow it
+    (then nothing changes: the doorbell and hooks stay). The member's own `hub` server keeps the tools; the plugin's copy only
+    pushes (hub_channel/standdown.py tools_elsewhere)."""
+    # "/." on purpose: Claude Code drops a plugin server whose command and arguments equal one from --mcp-config, and the member's own
+    # `hub` entry runs `uv run --directory <repo> ...`. Same directory, another string, so both start (seen live, 2.1.358).
+    repo = shlex.quote(f"{hub_repo}/.")
+    check = shlex.quote(str(hub_repo / "scripts" / "managed_channel_ok.py"))
+    return f"""CHAN=()
+if [ "${{TEAM_PLUGIN_CHANNEL:-1}}" = 1 ] && python3 -B {check} >/dev/null 2>&1; then
+  CHAN=(--channels plugin:agent-hub@agent-infra); export HUB_CHANNEL_PUSH=1 HUB_REPO={repo}
+fi
+"""
+
+
 def render_launch_sh(
     spec: TeamSpec,
     m: Member,
@@ -366,8 +381,10 @@ def render_launch_sh(
     dev_channel: bool = False,
     autocompact_pct: int = 0,
     rule_at: int = 0,
+    hub_repo: Path | None = None,
 ) -> str:
     md = member_dir(spec, m)
+    channel = ""
     effort = f"--effort {shlex.quote(m.effort)} " if m.effort else ""
     q = shlex.quote
     get_token = token_command(spec, m, token_cmd)
@@ -388,6 +405,10 @@ def render_launch_sh(
         ):  # the one restriction an adopted member takes (its profile is otherwise its own)
             flags += " --disallowedTools " + " ".join(q(t) for t in SUBAGENT_DENY)
         run = f'exec nice -n {TEAM_NICE} {q(claude)} "${{SESS[@]}}" {flags} \\\n  {mcp}'
+        # CHANNELS-FOR-TEAM: hub messages arrive in the chat through the plugin's channel, not typed into the pane
+        if not dev_channel and "--channels" not in flags:
+            channel = plugin_channel_block(hub_repo or repo_root())
+            run += ' ${CHAN[@]+"${CHAN[@]}"}'
     else:
         run = (
             f'exec nice -n {TEAM_NICE} {q(claude)} --model {q(m.model)} {effort}"${{SESS[@]}}" --permission-mode {q(spec.policies.permission_mode)} \\\n'
@@ -407,7 +428,7 @@ unset {PARENT_VARS}
 export PATH={q(str(spec.team_dir / "bin"))}:"$PATH"
 SID="${{TEAM_SESSION_ID:-{m.session_id}}}"
 if ls "${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}"/projects/*/"$SID".jsonl >/dev/null 2>&1; then SESS=(--resume "$SID"); else {fresh}; fi
-{run}
+{channel}{run}
 """
 
 
@@ -434,7 +455,16 @@ def write_member_files(
     sh = md / "launch.sh"
     sh.write_text(
         render_launch_sh(
-            spec, m, hub_url, claude, token_cmd, resume_only, dev_channel, autocompact_pct, rule_at
+            spec,
+            m,
+            hub_url,
+            claude,
+            token_cmd,
+            resume_only,
+            dev_channel,
+            autocompact_pct,
+            rule_at,
+            hub_repo,
         )
     )
     _exe(sh)
