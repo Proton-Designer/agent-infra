@@ -140,6 +140,14 @@ Seeded rooms (TASK-186: `#announcements` and `#work-queue` are archived, `#selft
 - **Cursor**: each member keeps `last_read_seq` per room; `read_inbox` returns messages with `seq > cursor` across rooms; `mark_read(up_to_seq)` advances it. Delivery is at-least-once; agents dedupe by `id`.
 - **Wake**: after a message commits, the dispatcher looks at each recipient. If the recipient has a live connection, push is enough. If not, and `notify` says this message matters (DM, mention, task assigned, a reply in a thread the agent started, replied in or is assigned, or `notify=all`; one definition, `hub/delivery/addressed.py`, shared by the dispatcher, doorbell, ladder, inbox, hook counts and briefing), fire the agent's wake (section 8), subject to rate limits.
 
+### Addresses nobody reads (SEND-ONLY-FORWARD)
+
+An agent can have a reader (`agents.inbox_to`, one hop; console Agents drawer or `hub agent inbox <id> --to <other>`).
+A DM or @mention to it is delivered as normal and copied to the DM between the SENDER and the reader (same verified sender,
+so the same trust), labelled "forwarded"; the send result says `forwarded` + `forwarded_to`. The contact policy applies to
+the copy. A DM to an address with no reader that nobody will read (marked `--send-only`, or: over a day old, no wake, never
+read anything, not connected) returns `unreachable` with the reason, and the hub says so once a day per sender in that DM.
+
 ### Role addressing (HUB_ROLES=1)
 
 `send(to_agent="reviewer@", ...)`, `post_task(to_agent="reviewer@", ...)`, `POST /v1/dm/reviewer@/messages` and a directive's

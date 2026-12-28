@@ -448,7 +448,7 @@ async def _deliver(db: Database, state: Any, rid: str) -> dict[str, Any] | None:
                 {"role": row["role"], "reason": why, "id": sent["id"]},
             )
     await messages.notify_committed(state, db, sent, ctx.agent_id)
-    return {**sent, "agent": agent}
+    return {**{k: v for k, v in sent.items() if not k.startswith("_")}, "agent": agent}
 
 
 async def sweep(db: Database, state: Any) -> int:
