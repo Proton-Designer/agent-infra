@@ -74,7 +74,7 @@ def _kw(b: SendBody, request: Request) -> dict[str, Any]:
         "mentions": b.mentions,
         "cc": b.cc,
         "requires_ack": b.requires_ack,
-        "now": b.now,
+        "ring_now": b.now,
         "attachments": b.attachments,
         "client_msg_id": b.client_msg_id,
         "limits": get_limits(request.app.state),
@@ -101,7 +101,9 @@ async def send_dm(request: Request, ctx: Ctx, agent_id: str, b: SendBody):
     if roles.is_address(agent_id):  # TASK-242
         kw = _kw(b, request)
         kw.pop("limits")
-        kw.pop("now")  # a DM rings at once anyway
+        if kw.pop("cc"):  # ROOM-ADDRESSING: a role address is a DM to one holder
+            raise HubError(422, "cc goes with a room: a DM already reaches its one reader")
+        kw.pop("ring_now")  # a DM rings at once anyway
         return await roles.send(db, request.app.state, ctx, agent_id, b.body, **kw)
     sent = await service.send_dm(db, ctx, agent_id, b.body, **_kw(b, request))
     await service.notify_committed(request.app.state, db, sent, ctx.agent_id)

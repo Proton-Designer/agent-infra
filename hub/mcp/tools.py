@@ -503,7 +503,7 @@ async def send(
         kw.pop("limits")
         return await roles.send(state.db, state, who, str(to_agent), text, **kw)
     if now:  # not for a role address (a DM rings at once anyway): the branch above has returned
-        kw["now"] = True
+        kw["ring_now"] = True
     if room is not None:
         sent = await messages.send_message(state.db, who, room, text, **kw)
     else:

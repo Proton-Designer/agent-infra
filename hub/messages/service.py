@@ -293,7 +293,7 @@ async def send_message(
     cc: list[str]
     | None = None,  # ROOM-ADDRESSING: members who get it for their information and are never rung
     requires_ack: bool = False,
-    now: bool = False,  # ROOM-RING-BUNDLE: a room message that rings at once instead of joining a bundle
+    ring_now: bool = False,  # ROOM-RING-BUNDLE (`now` to callers): rings at once instead of joining a bundle
     attachments: list[str] | None = None,  # ids of pending uploads (TASK-165)
     task: bool = False,  # also create the tasks row (state=submitted) in the same transaction
     limits: Limits,  # required: no silent unlimited path
@@ -370,6 +370,7 @@ async def send_message(
         return await _insert(
             db, ctx, room, msg_id, ts, expires, sender_kind, body, data_json, kind,
             thread_root, mentions, requires_ack, task, att_ids, client_msg_id, owner_attention, cc, everyone,
+            ring_now,
         )  # fmt: skip
     except _PairLimit as e:
         await _pair_alert(db, ctx, room, e.chain, e.tasks)
@@ -519,7 +520,7 @@ async def _insert(
     owner_attention: tuple[str, str] | None = None,
     cc: list[str] | None = None,
     everyone: bool = False,
-    now: bool = False,
+    ring_now: bool = False,
 ) -> dict[str, Any]:
     explicit = mentions  # SEND-ONLY-FORWARD copies go for names the sender typed, not for @everyone
     async with db.write() as c:
@@ -565,10 +566,8 @@ async def _insert(
                 members = [r["agent_id"] for r in await cur.fetchall()]
             mentions = list(dict.fromkeys([*mentions, *members]))
         cc = [a for a in cc or [] if a not in mentions]  # a mention wins
-        ring_now, capped = (
-            now and room["kind"] != "dm",
-            False,
-        )  # a DM rings at once anyway: it uses no allowance
+        # a DM rings at once anyway: it uses no allowance
+        ring_now, capped = ring_now and room["kind"] != "dm", False
         if ring_now:  # counted in the transaction, so two sends cannot both be the fourth
             async with c.execute(
                 "SELECT COUNT(*) FROM messages WHERE sender_id=? AND ring_now=1 AND created_at>?",
