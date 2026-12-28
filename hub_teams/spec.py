@@ -126,6 +126,9 @@ class Member:
     managed: bool = (
         False  # adopted teams: added from the console, so the host starts, stops and revokes it
     )
+    remote_control: bool | None = (
+        None  # start with Claude Code Remote Control; None = remote_control_on's default
+    )
 
     @property
     def is_lead(self) -> bool:
@@ -325,6 +328,7 @@ def parse_spec(
                 bool(m.get("existing")) and not managed,
                 m.get("no_subagents") if isinstance(m.get("no_subagents"), bool) else None,
                 managed,
+                m.get("remote_control") if isinstance(m.get("remote_control"), bool) else None,
             )
         )
     taken = [m.window for m in members if not m.managed]
@@ -452,6 +456,7 @@ def spec_dict_from_hub(
                 "existing": bool(m.get("agent_ready")),
                 "managed": bool(m.get("managed")),
                 "no_subagents": m.get("no_subagents"),
+                "remote_control": m.get("remote_control"),
             }
         )
     pol = payload.get("policies") or team.get("policies")
@@ -500,6 +505,7 @@ def spec_to_dict(spec: TeamSpec) -> dict[str, Any]:
                 "existing": m.existing,
                 "managed": m.managed,
                 "no_subagents": m.no_subagents,
+                "remote_control": m.remote_control,
             }
             for m in spec.members
         ],
