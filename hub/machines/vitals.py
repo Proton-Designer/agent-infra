@@ -99,12 +99,12 @@ async def sweep_services(db: Any, state: Any, at: datetime | None = None) -> Non
         label = names.get(host, host)
         if due:  # told first, remembered after: a failed notice is retried next tick, a sent one never repeats
             await _tell(db, notifier, host, "service_down",
-                        f"On {label}, {', '.join(due)} {'has' if len(due) == 1 else 'have'} not been running for over 5 minutes.")  # fmt: skip
+                        f"On {label}, {', '.join(due)} {'has' if len(due) == 1 else 'have'} not been running for over 5 minutes.", due)  # fmt: skip
             for name in due:
                 await _set(db, f"{SERVICE_KEY}{host}:{name}", f"told:{at.timestamp()}")
         if back:
             await _tell(db, notifier, host, "service_recovered",
-                        f"On {label}, {', '.join(back)} {'is' if len(back) == 1 else 'are'} running again.")  # fmt: skip
+                        f"On {label}, {', '.join(back)} {'is' if len(back) == 1 else 'are'} running again.", back)  # fmt: skip
         for name in [*back, *gone]:
             await _delete(db, f"{SERVICE_KEY}{host}:{name}")
 
@@ -137,13 +137,17 @@ async def _remember(db: Any, host: str, value: str) -> None:
         )
 
 
-async def _tell(db: Any, notifier: Any, host: str, alert: str, text: str) -> None:
+async def _tell(
+    db: Any, notifier: Any, host: str, alert: str, text: str, what: list[str] | None = None
+) -> None:
+    # one event, one subject: down and recovered share it; services by name, so another one going down is another event
+    subject = ":".join([alert.split("_")[0], host, *([",".join(what)] if what else [])])
     await system_posts.notify_owner(
         db, notifier, text, {"alert": alert, "host": host},
         cls=attention.INTERRUPT if alert in ("machine_silent", "service_down") else attention.REPORT,
-        subject=f"{alert.split('_')[0]}:{host}", source=attention.HUB,
+        subject=subject, source=attention.HUB,
     )  # fmt: skip
     seq = None
     async with db.write() as c:
-        seq = await system_posts.insert_shared(c, alert)
+        seq = await system_posts.insert_shared(c, alert, told_owner=subject)
     await system_posts.published(notifier, system_posts.OPS_ROOM, seq)
