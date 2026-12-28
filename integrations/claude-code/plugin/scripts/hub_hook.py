@@ -272,7 +272,7 @@ def safe_session_id(sid: Any) -> str | None:
     return sid if isinstance(sid, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,100}", sid) else None
 
 
-def read_private(p: Path) -> str | None:
+def read_private(p: Path, limit: int = 65536) -> str | None:
     """Contents of a file we wrote: refuses a symlink, a non-regular file, loose permissions or
     another owner (O_NOFOLLOW + fstat). None if absent."""
     try:
@@ -288,7 +288,7 @@ def read_private(p: Path) -> str | None:
             log(f"refusing loose or foreign file {p.name}")
             return ""
         with os.fdopen(fd, "r", closefd=False) as f:
-            return f.read(65536).strip()
+            return f.read(limit).strip()
     finally:
         os.close(fd)
 
@@ -1255,6 +1255,8 @@ EVIDENCE_OFF_S = 3600
 EVIDENCE_SPOOL_MAX = 200
 EVIDENCE_BATCH = 50
 EVIDENCE_CMD_MAX = 1000
+# the evidence files are read whole: cut at read_private's 64 KiB, the last line of a full spool stopped every report for good
+EVIDENCE_FILE_MAX = 4 * 2**20
 _CLAIM_LEAD = r"(?:^|[.!;:\n]\s*|\b(?:I|we)(?:'ve|\s+have)?\s+|\band\s+)"
 CLAIM_PATTERNS = {
     "tests pass": r"\btests?\b[^.;\n]{0,40}\b(?:pass(?:es|ed)?|are green|all green)\b",
@@ -1329,6 +1331,19 @@ def _row(
     }
 
 
+def _json_lines(text: str) -> list[dict[str, Any]]:
+    """One object per line. A damaged line is dropped: it must not stop the lines around it, now or at the next call."""
+    out = []
+    for line in text.splitlines():
+        try:
+            got = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(got, dict):
+            out.append(got)
+    return out
+
+
 def job_rows(sid: str) -> list[dict[str, Any]]:
     """What agent-job left behind for this session: the true exit of a run that PostToolUse cannot see (in the background).
     Dated at its start: a file edited while it ran is edited after it."""
@@ -1340,8 +1355,7 @@ def job_rows(sid: str) -> list[dict[str, Any]]:
     text = taken.read_text()
     taken.unlink()
     out = []
-    for line in text.splitlines()[-EVIDENCE_BATCH:]:
-        j = json.loads(line)
+    for j in _json_lines(text)[-EVIDENCE_BATCH:]:
         command = evidence_command(str(j["cmd"]))
         out.append(_row(sid, "cmd", command, int(j["exit"]), str(j["cwd"]), float(j["started"])))
     return out
@@ -1397,7 +1411,7 @@ def await_background(sid: str, data: dict[str, Any], row: dict[str, Any]) -> Non
         return
     path = state_dir() / f"bg-{sid}.json"
     try:
-        kept = json.loads(read_private(path) or "{}")
+        kept = json.loads(read_private(path, EVIDENCE_FILE_MAX) or "{}")
         if kept.get("path") != transcript:
             kept = {"path": transcript, "offset": os.path.getsize(transcript), "runs": {}}
         kept["runs"][use] = {"task": background_task(data), "row": row}
@@ -1414,7 +1428,7 @@ def finished_background(sid: str, transcript: str = "") -> list[dict[str, Any]]:
     path = state_dir() / f"bg-{sid}.json"
     out: list[dict[str, Any]] = []
     try:
-        if not (raw := read_private(path)):
+        if not (raw := read_private(path, EVIDENCE_FILE_MAX)):
             return []
         kept = json.loads(raw)
         runs, read = kept["runs"], 0
@@ -1478,7 +1492,7 @@ def record_evidence(data: dict[str, Any], failed: bool) -> None:
             :16
         ]  # whose row, without keeping the token
         spool = state_dir() / "evidence-spool.jsonl"
-        kept = [json.loads(x) for x in (read_private(spool) or "").splitlines() if x]
+        kept = _json_lines(read_private(spool, EVIDENCE_FILE_MAX) or "")
         mine = [e["row"] for e in kept if e.get("who") == who]
         rows = [*mine, *new][-EVIDENCE_BATCH:]
         left = [e for e in kept if e.get("who") != who]

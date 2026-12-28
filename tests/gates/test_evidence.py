@@ -403,3 +403,27 @@ def test_a_moved_transcript_is_read_where_it_is_now(tmp_path, monkeypatch):
     h.record_evidence({**data, "transcript_path": str(tmp_path / "moved.jsonl")}, False)
     assert [(r["cmd"], r["exit"]) for r in sent][1:] == [(CHECKS, 2)]
     assert (state / "hook.log").read_text().count("transcript moved") == 1
+
+
+def test_a_full_spool_and_a_damaged_line_do_not_stop_the_reports(tmp_path, monkeypatch):
+    """REVIEW-RERUN-CHECK: the spool outgrew read_private's 64 KiB, its last line came back cut, and nothing was sent again."""
+    h = hook()
+    state = tmp_path / "state"
+    state.mkdir(mode=0o700)
+    monkeypatch.setenv("HUB_SESSION_DIR", str(state))
+    monkeypatch.setenv("HUB_TOKEN", "tok-abc")
+    monkeypatch.setenv("AGENT_TEAM_AGENT", E1)
+    other = json.dumps({"who": "someone-else", "row": {"cmd": "x" * 900}})
+    h.write_private(state / "evidence-spool.jsonl", (other + "\n") * 100 + "{cut\n")
+    assert (state / "evidence-spool.jsonl").stat().st_size > 65536
+    sent: list[dict] = []
+    monkeypatch.setattr(
+        h, "call", lambda m, p, t, body=None, timeout=4.0: sent.extend(body["rows"])
+    )
+    data = {
+        "hook_event_name": "PostToolUse", "tool_name": "Bash", "session_id": "s-1", "cwd": str(tmp_path),
+        "tool_input": {"command": "pytest -q"},
+    }  # fmt: skip
+    h.record_evidence(data, False)
+    assert [r["cmd"] for r in sent] == ["pytest -q"]
+    assert len((state / "evidence-spool.jsonl").read_text().splitlines()) == 100
