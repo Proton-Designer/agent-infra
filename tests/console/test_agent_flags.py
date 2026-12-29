@@ -103,7 +103,8 @@ async def test_a_connector_that_can_renew_its_token_is_not_flagged(hub) -> None:
     assert "ac-flag" not in card_of((await client.get("/dashboard/agents")).text, "cloud-1")
     async with hub.db.write() as c:
         await c.execute("UPDATE oauth_refresh SET revoked_at='2026-01-02T00:00:00.000Z'")
-    assert ">no token</span>" in card_of((await client.get("/dashboard/agents")).text, "cloud-1")
+    card = card_of((await client.get("/dashboard/agents")).text, "cloud-1")
+    assert ">Disconnected: reconnect in ChatGPT</span>" in card
 
 
 def test_the_side_panel_header_matches_the_panel_padding() -> None:

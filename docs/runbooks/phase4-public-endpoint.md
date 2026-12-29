@@ -90,7 +90,8 @@ agent can hold several (hub and Brain address, a second device or account, a rec
 - A token of a sign-in that is already over is refused with a plain 400 and changes nothing.
 - One exception to "replay": a retry with the last rotated token, when nothing issued after it was ever used, is a lost response
   and only gets a fresh pair.
-- **You are told once, when the agent's LAST sign-in ends**: why, which personas went with it, and where to reconnect. While another
+- **You are told once, when the agent's LAST sign-in ends**: why, which personas went with it, and where to reconnect. The agent's
+  card, and that of each persona behind it, says "Disconnected: reconnect in <app>" until there is a new sign-in. While another
   sign-in lives nothing is sent, except for a replay: that one is a line without a push, because it may mean a copied token.
 - Sign-ins that ran out more than two days before the hub noticed (its first check on an old database, or after it was off) are one
   line for all of them, without a push. Revoking an agent yourself is not reported back to you. A sign-in that is about to run out

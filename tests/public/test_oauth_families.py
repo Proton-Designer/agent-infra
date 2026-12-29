@@ -8,8 +8,9 @@ import pytest
 
 from hub.agents import personas
 from hub.app import create_app
-from hub.auth.tokens import in_seconds
+from hub.auth.tokens import in_seconds, issue_token
 from hub.config import Settings
+from hub.console import agents as console_agents
 from hub.messages import attention, system_posts
 from hub.oauth import families, service, slots
 from tests.public.test_oauth import CB, CLIENT, INIT, MCP_HDR, ORIGIN, rig
@@ -445,6 +446,55 @@ async def test_an_expired_token_is_never_renewed_even_beside_a_live_one(rig):
             (in_seconds(DAY),),
         )
     assert (await refresh(rig, t["refresh_token"])).status_code == 400
+
+
+# ---------------------------------------------------------------- the agent card
+async def shown(rig, agent):
+    groups = await console_agents.agent_cards(
+        rig.hub.db, console_agents.datetime.now(console_agents.UTC)
+    )
+    [c] = [
+        c
+        for d in groups["devices"]
+        for k in ("agents", "sessions", "services")
+        for c in d[k]
+        if c["id"] == agent
+    ]
+    return c["status"], [f["label"] for f in c["flags"]]
+
+
+@pytest.mark.parametrize("ending", ["replay", "disconnected", "expired", "superseded"])
+async def test_the_cards_say_disconnected_until_it_is_connected_again(rig, monkeypatch, ending):
+    """The connector's card and that of every chat persona that speaks through it, whatever ended the last sign-in."""
+    monkeypatch.setattr(personas, "ON", True)
+    t = await sign_in(rig)
+    agent = await agent_of(rig)
+    await personas.create(rig.hub.db, "ayman", "alfred", agent)
+    for a in (agent, "alfred"):
+        assert not any("Disconnected" in x for x in (await shown(rig, a))[1])
+    if ending == "replay":
+        await replay(rig, t)
+    elif ending == "disconnected":
+        await rig.client.post("/oauth/revoke", data={"token": t["refresh_token"]})
+    elif ending == "superseded":
+        await bind_slot(rig, "duet", agent)
+        await slots.finish_move(rig.hub.db, "ayman", "duet")
+    else:
+        await later(rig, 31 * DAY)
+    for a in (agent, "alfred"):
+        status_, flags = await shown(rig, a)
+        assert flags[0] == "Disconnected: reconnect in Claude" and status_ == "offline", a
+    await sign_in(rig, f"{ORIGIN}/a/duet/mcp" if ending == "superseded" else f"{ORIGIN}/mcp")
+    for a in (agent, "alfred"):
+        assert not any("Disconnected" in x for x in (await shown(rig, a))[1]), a
+
+
+async def test_an_agent_that_has_a_token_of_its_own_is_not_called_disconnected(rig):
+    t = await sign_in(rig)
+    await rig.client.post("/oauth/revoke", data={"token": t["refresh_token"]})
+    async with rig.hub.db.write() as c:
+        await issue_token(c, await agent_of(rig), in_seconds(DAY))
+    assert not any("Disconnected" in x for x in (await shown(rig, await agent_of(rig)))[1])
 
 
 # ---------------------------------------------------------------- a registered client and its secret
