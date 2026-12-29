@@ -12,11 +12,11 @@ from hub.collectors import config, gmail
 from hub.collectors.google import GoogleError
 from hub.collectors.loop import PURGE_EVERY
 from hub.rooms.errors import HubError
-from hub.sources import drive, queue, service
+from hub.sources import drive, hand, queue, service
 from hub.sources.base import Pointer
 from hub.sources.registry import keychain_item
 from tests.collectors.conftest import AIRLINE, FRIEND, STRANGER, event, local, mail
-from tests.sources.conftest import AGENT, HIM, MIN, SEC, Town, choose_account, make_town
+from tests.sources.conftest import AGENT, HIM, MIN, SEC, TZ, Town, choose_account, make_town
 
 H = timedelta(hours=1)
 MAIL, BUSINESS = "gmail-personal", "gmail-business"
@@ -66,6 +66,11 @@ async def test_every_new_mail_is_queued_but_those_that_leave_no_trace(connected:
     # one reading: no mail is asked for twice
     assert g.calls.count("message") - reads == 6 and g.opened == []
     assert await connected.counted() == 1  # the parts work as before
+    # the reset code and the hub's own mail: a number, nothing else
+    assert await hand.private_on(connected.db, connected.now, TZ) == 2
+    await connected.disconnect(MAIL)
+    await service.forget(connected.db, HIM, MAIL)
+    assert await hand.private_on(connected.db, connected.now, TZ) == 0
 
 
 async def test_the_board_gets_the_same_with_and_without_the_queue(connected: Town):
@@ -296,6 +301,24 @@ async def test_finished_pointers_go_after_the_days_he_chose(connected: Town):
     assert await connected.queued(MAIL) == []
 
 
+async def test_an_event_still_ahead_is_not_sorted_again_when_old_pointers_go(connected: Town):
+    start = connected.now + 20 * PURGE_EVERY
+    connected.events.append(event("e", start, updated=connected.now.isoformat()))
+    connected.now += 7 * H  # the pass that looks 30 days ahead
+    await connected.turn()
+    async with connected.db.write() as c:
+        await queue.take(c, connected.now + H, MIN, H, 10, "b")
+        await queue.done(c, "b")
+    before = await connected.queued("calendar")
+    assert len(before) == 1
+    await connected.set("board_keep_days", "1")
+    for _ in range(3):
+        connected.now += 2 * PURGE_EVERY
+        await connected.turn()
+    assert await connected.queued("calendar") == before
+    assert [r["state"] for r in await connected.queue("calendar")] == ["done"]
+
+
 # ---- Drive -----------------------------------------------------------------------------------
 async def test_drive_starts_at_now_and_queues_one_entry_a_burst(town: Town):
     town.now = local(10, 5)
@@ -318,6 +341,18 @@ async def test_drive_starts_at_now_and_queues_one_entry_a_burst(town: Town):
     d.edit("f1", at=start + 20 * MIN)
     await town.later(20 * MIN)
     assert len(await town.queue("drive")) == 2
+
+
+async def test_a_change_after_the_file_was_sorted_is_news_of_its_own(connected: Town):
+    d, at = connected.drive, connected.now
+    d.edit("f1", at=at)
+    await connected.turn()
+    async with connected.db.write() as c:
+        assert await queue.take(c, connected.now + H, MIN, H, 10, "b")
+        await queue.done(c, "b")
+    d.edit("f1", at=at + MIN)
+    await connected.later(2 * MIN)
+    assert [r["state"] for r in await connected.queue("drive")] == ["done", "waiting"]
 
 
 def _iso(at: Any) -> str:

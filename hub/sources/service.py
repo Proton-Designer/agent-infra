@@ -155,6 +155,7 @@ async def forget(db: Database, ctx: AuthContext, source_id: str) -> int:
         for sql in (
             "DELETE FROM sort_queue WHERE source_id=?",
             "DELETE FROM source_chats WHERE source_id=?",
+            "DELETE FROM source_private WHERE source_id=?",
         ):
             n += (await c.execute(sql, (e.id,))).rowcount
         for hook in FORGET:

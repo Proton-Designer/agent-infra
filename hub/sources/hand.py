@@ -11,6 +11,7 @@ import json
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import aiosqlite
 
@@ -80,3 +81,31 @@ async def put(
     if await config.sorter_mode(db, cfg) == "off":
         return False
     return await queue.put(c, Pointer(hand.source_id, outside_id, thread_id, at), now)
+
+
+async def count_private(
+    db: Database, c: aiosqlite.Connection, hand: Hand, cfg: Config, at: datetime
+) -> None:
+    """A mail nobody hands to the sorter: one more on that day, so that it does not vanish without a word."""
+    if not hand.source_id or iso(at) < hand.since:
+        return
+    if await config.sorter_mode(db, cfg) == "off":
+        return
+    await c.execute(
+        "INSERT INTO source_private(source_id, day, n) VALUES (?,?,1)"
+        " ON CONFLICT(source_id, day) DO UPDATE SET n=n+1",
+        (hand.source_id, day_of(at, cfg.tz)),
+    )
+
+
+def day_of(at: datetime, tz: str) -> str:
+    return f"{at.astimezone(ZoneInfo(tz)):%Y-%m-%d}"
+
+
+async def private_on(db: Database, now: datetime, tz: str) -> int:
+    """How many of today's mails were left unread as private: a number for the Skipped list."""
+    row = await db.fetchone(
+        "SELECT COALESCE(SUM(n), 0) AS n FROM source_private WHERE day=?", (day_of(now, tz),)
+    )
+    assert row is not None  # an aggregate
+    return row["n"]

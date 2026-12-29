@@ -8,7 +8,8 @@ First switch-on: the cursor is now, no old mail is looked at. Cursor too old for
 pass is listed again; a mail met twice is one item by its aliases, and is counted once.
 
 What the sorter is to see (hub/sources): every new mail's id goes to the sort queue in the transaction that stores the batch,
-except of security mails, the hub's own and what `rules.ignored` says, which leave no trace. With `items=False` the mailbox
+except of security mails and the hub's own, of which only the number of the day is kept, and of what `rules.ignored` says,
+which leaves no trace. With `items=False` the mailbox
 is read for the queue only: nothing is put on the board.
 
 Every batch moves the cursor in the transaction that stores its mails, so what stops a pass (a crash, a rate limit) costs
@@ -59,6 +60,8 @@ PAST_CALL = timedelta(hours=24)  # how long after a call its recording may come
 NO_VERSION = datetime(1970, 1, 1, tzinfo=UTC)  # older than anything: fills blanks, changes nothing
 PEOPLE_KEY, PEOPLE_ALIAS = "collect_people", ("system", "people")
 TITLE_MAX = 200
+
+PRIVATE = ""  # in place of the id of a mail that is not for the sorter: it is counted, nothing else
 
 
 @dataclass(frozen=True)
@@ -133,6 +136,9 @@ async def run_once(
                     await _keep(c, sender, t, now, cfg)
                 await _count(c, sender, people, now, cfg)
             for message_id, thread_id, at in found:
+                if message_id == PRIVATE:
+                    await handing.count_private(db, c, hand, cfg, at)
+                    continue
                 await handing.put(db, c, hand, cfg, message_id, thread_id, at, now)
             await c.execute(
                 "UPDATE collectors SET cursor=? WHERE name=? AND on_since IS NOT NULL",
@@ -225,9 +231,10 @@ async def _read(
     if rules.ignored(rules.labels(m)):
         return False, None
     verdict = rules.judge(m, lists, cfg.hub_mail)
+    came = datetime.fromtimestamp(m.internal_date_ms / 1000, UTC)
     if verdict.what in ("security", "own"):
-        return False, None
-    pointer = (m.id, m.thread_id or m.id, datetime.fromtimestamp(m.internal_date_ms / 1000, UTC))
+        return False, (PRIVATE, PRIVATE, came)
+    pointer = (m.id, m.thread_id or m.id, came)
     if not items:
         return False, pointer
     if verdict.what not in rules.ITEM:

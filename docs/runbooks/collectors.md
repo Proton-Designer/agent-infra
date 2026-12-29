@@ -4,7 +4,7 @@ Code: `hub/collectors/`. The hub asks Google every 30 s for new mail and every 6
 
 ## What it keeps
 - An item: ids, title, times, place, gate, flight, status. Links are cut out of the place.
-- Never: a mail's body or who sent it. Of password, code and sign-in mails, newsletters and the hub's own mails: nothing, not even that they came. Of other people's mails: only how many, one line in the digest.
+- Never: a mail's body or who sent it. Of password, code and sign-in mails, newsletters and the hub's own mails: nothing, not even that they came. (While the Board's sorter is on: how many password, code, sign-in and hub mails came that day, as one number.) Of other people's mails: only how many, one line in the digest.
 - By default only header fields are asked for. Two exceptions: the calendar part of an invitation that becomes an item (its id and start), and, only with `open_matched_mail` on, the body of travel mails (flight, gate, date, time and status are kept, the text is not). With it off, a travel mail whose subject does not say it all is "Travel mail, tap to read".
 
 ## Sign in once (needs Ayman; two sign-ins, one per scope)

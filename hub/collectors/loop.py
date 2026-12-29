@@ -42,6 +42,7 @@ TICK_S = 30
 JITTER = timedelta(seconds=5)  # a turn that comes a little early still counts
 SLOWER = (60, 120, 240, 300)  # seconds, one rate limit after the other
 PURGE_EVERY = timedelta(days=1)
+KEEP_EVENTS = timedelta(days=45)  # longer than the calendar looks ahead
 EVERY = {"gmail": 30, "calendar": 60, "drive": 60}  # seconds
 
 
@@ -210,7 +211,7 @@ class Collectors:
         await run(self.db, self.sender, google, now, self.cfg, **more)
 
     async def _purge(self, now: datetime) -> None:
-        """Once a day: finished pointers older than what he chose to keep."""
+        """Once a day: finished pointers (ids and times, no words) older than what he chose to keep."""
         if self._purged is not None and now - self._purged < PURGE_EVERY:
             return
         self._purged = now
@@ -219,7 +220,7 @@ class Collectors:
         if await self.db.fetchone(old, (iso(before),)) is None:
             return
         async with self.db.write() as c:
-            await queue.purge(c, before)
+            await queue.purge(c, before, now - KEEP_EVENTS)
 
 
 async def loop(

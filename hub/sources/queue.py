@@ -115,10 +115,16 @@ async def oldest_waiting(c: aiosqlite.Connection) -> datetime | None:
     return when(row["at"]) if row else None
 
 
-async def purge(c: aiosqlite.Connection, before: datetime) -> int:
-    """Finished pointers queued before `before`."""
+async def purge(
+    c: aiosqlite.Connection, before: datetime, calendar_before: datetime | None = None
+) -> int:
+    """Finished pointers queued before `before`; those of a calendar before `calendar_before`, if that is earlier: it is listed
+    anew every minute, so an id forgotten while its event is still ahead would be sorted again."""
+    await c.execute("DELETE FROM source_private WHERE day < ?", (iso(before)[:10],))
     cur = await c.execute(
-        "DELETE FROM sort_queue WHERE state IN ('done','dropped') AND queued_at < ?", (iso(before),)
+        "DELETE FROM sort_queue WHERE state IN ('done','dropped') AND queued_at < CASE WHEN source_id IN"
+        " (SELECT id FROM sources WHERE kind='calendar') THEN ? ELSE ? END",
+        (iso(min(before, calendar_before or before)), iso(before)),
     )
     return cur.rowcount
 
@@ -127,7 +133,7 @@ async def burst(c: aiosqlite.Connection, p: Pointer, now: datetime, quiet: timed
     """`put` for a thing that changes many times in a row (a file): a change within `quiet` of the last one is part of it.
     True: a new entry."""
     async with c.execute(
-        "SELECT outside_id, arrived_at FROM sort_queue WHERE source_id=? AND thread_id=?"
+        "SELECT outside_id, arrived_at, state FROM sort_queue WHERE source_id=? AND thread_id=?"
         " ORDER BY arrived_at DESC LIMIT 1",
         (p.source_id, p.thread_id),
     ) as cur:
@@ -138,7 +144,8 @@ async def burst(c: aiosqlite.Connection, p: Pointer, now: datetime, quiet: timed
     assert at is not None  # NOT NULL
     if p.arrived_at <= at:  # seen already
         return False
-    if p.arrived_at - at >= quiet:
+    # the entry before is being sorted, or was: what came after it is news of its own
+    if p.arrived_at - at >= quiet or last["state"] != "waiting":
         return await put(c, p, now)
     await c.execute(
         "UPDATE sort_queue SET arrived_at=? WHERE source_id=? AND outside_id=?",
