@@ -40,6 +40,17 @@ async def from_outside(c: Any, sender_tier: str, data_json: str | None) -> bool:
     return await trust._from_outside(c, row) is not None  # noqa: SLF001
 
 
+async def skipped(
+    c: Any, room_id: str, sender_id: str, sender_tier: str, data_json: str | None, body: str
+) -> list[str]:
+    """Members an external sender named in text that was not read, so that the send can say so. Not for a bridge: its words
+    are somebody else's. Members only: an outsider learns nothing about who is not in the room."""
+    data = json.loads(data_json) if data_json else {}
+    if sender_tier != "external" or "bridge" in data:
+        return []
+    return (await resolve(c, room_id, sender_id, body))[0]
+
+
 def _prose(body: str) -> str:
     """`body` without its code, its quoted lines and its links."""
     out: list[str] = []

@@ -602,18 +602,23 @@ async def _insert(
         from_text: list[str] = []
         outside: list[str] = []
         over: list[str] = []
-        if (
-            room["kind"] != "dm"
-            and not hubs_words
-            and "@" in body
-            and not await text_mentions.from_outside(c, ctx.tier, data_json)
-        ):
-            here, outside = await text_mentions.resolve(c, room["id"], ctx.agent_id, body)
-            new = [a for a in here if a not in mentions and a not in (cc or [])]  # cc stays cc
-            free = max(0, MAX_MENTIONS - len(mentions))
-            from_text, over = new[:free], new[free:]
-            mentions = [*mentions, *from_text]
-            explicit = [*explicit, *from_text]  # typed by the sender: a send-only address is copied
+        unread: list[str] = []  # named by an external sender, whose text is not read
+        if room["kind"] != "dm" and not hubs_words and "@" in body:
+            if await text_mentions.from_outside(c, ctx.tier, data_json):
+                named = await text_mentions.skipped(
+                    c, room["id"], ctx.agent_id, ctx.tier, data_json, body
+                )
+                unread = [a for a in named if a not in mentions and a not in (cc or [])]
+            else:
+                here, outside = await text_mentions.resolve(c, room["id"], ctx.agent_id, body)
+                new = [a for a in here if a not in mentions and a not in (cc or [])]  # cc stays cc
+                free = max(0, MAX_MENTIONS - len(mentions))
+                from_text, over = new[:free], new[free:]
+                mentions = [*mentions, *from_text]
+                explicit = [
+                    *explicit,
+                    *from_text,
+                ]  # typed by the sender: a send-only address is copied
         cc = [a for a in cc or [] if a not in mentions]  # a mention wins
         # a DM rings at once anyway: it uses no allowance
         ring_now, capped = ring_now and room["kind"] != "dm", False
@@ -734,6 +739,12 @@ async def _insert(
     ):
         if who:
             extra = {**extra, key: who}
+    if unread:
+        names = ", ".join(unread[:MAX_MENTIONS])
+        extra = {
+            **extra,
+            "mention_hint": f"Not mentioned: {names}. Names in an external sender's text are not read; put them in `mentions`.",
+        }
     return {"id": msg_id, "seq": seq, "hop": hop, "room_id": room["id"], "created_at": ts, **extra}
 
 
