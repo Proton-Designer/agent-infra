@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI
 from starlette.middleware.gzip import GZipMiddleware
 
+from hub import board
 from hub.agents import passport, personas
 from hub.agents.brain_hook import from_settings as brain_hook
 from hub.agents.personas_api import router as personas_router
@@ -56,6 +57,7 @@ from hub.delivery.reaper import run_forever as reaper_loop
 from hub.delivery.stream import router as stream_router
 from hub.delivery.tasks import router as tasks_router
 from hub.delivery.wake import WakeDispatcher, WakePolicy
+from hub.facts.api import router as facts_router
 from hub.gates import service as gates
 from hub.gates.api import evidence_router
 from hub.gates.api import router as gates_router
@@ -69,6 +71,7 @@ from hub.messages import attention, roles, system_posts
 from hub.messages.api import router as messages_router
 from hub.oauth import identity as oauth_identity
 from hub.os.router import router as os_router
+from hub.owners.api import router as owners_router
 from hub.public.app import create_public_app, public_origin
 from hub.public.exposure import start_exposure_watch
 from hub.public.server import start as public_start
@@ -84,6 +87,7 @@ from hub.teams.cards import router as cards_router
 from hub.teams.ledger import router as ledger_router
 from hub.teams.permission_asks import router as permission_asks_router
 from hub.teams.sweep import sweep_loop as teams_sweep_loop
+from hub.trust.api import router as trust_router
 
 log = logging.getLogger("hub")
 
@@ -209,6 +213,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 ),
             )
         )
+        parts = board.build(settings, db, app.state.notifier, policy)
+        app.state.board, app.state.facts, app.state.owners = parts, parts.facts, parts.owners
         quota.configure(settings.quota_lite_pct, settings.quota_hold_pct)
         quota_task: asyncio.Task[None] | None = None
         if settings.quota_aware:  # TASK-237: release what was held when its window resets
@@ -243,6 +249,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         truth_task = (
             asyncio.create_task(truth.loop(db, app.state)) if settings.pipeline_truth else None
         )
+        if settings.reaper_interval_s > 0:  # tests turn the background loops off with it
+            parts.start()
         log.info("hub starting", extra={"host": settings.host, "port": settings.port})
         public_server = None
         try:
@@ -262,6 +270,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 wake_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await wake_task
+            await parts.stop()
             episodes.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await episodes
@@ -351,6 +360,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(rules_router)
     app.include_router(cards_router)  # W2-15: 404 unless BRAIN_CASE_CARDS=1
     app.include_router(digest_router)
+    app.include_router(facts_router)  # BRAIN + BOARD: each 404 while its part is off
+    app.include_router(owners_router)
+    app.include_router(trust_router)
     app.include_router(brain_notices_router)
     app.include_router(hook_presence.router)
     app.include_router(quota.router)

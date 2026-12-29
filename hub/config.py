@@ -171,7 +171,27 @@ class Settings(BaseSettings):
         None  # HUB_RING_RETRY_AFTER_S: the old single retry, a 1-step schedule
     )
 
+    # BRAIN + BOARD (hub/board.py). Each part off | shadow | on; the hub_state keys facts_mode, items_sender_mode, owners_mode,
+    # collect_gmail_mode, collect_calendar_mode and trust_mode override without a restart
+    facts: Literal["off", "shadow", "on"] = "off"  # what he says about himself and his ventures
+    items_sender: Literal["off", "shadow", "on"] = (
+        "off"  # notices about items; `on` also needs HUB_ATTENTION
+    )
+    items_push_titles: bool = (
+        False  # event titles and places in a push (hosted ntfy.sh reads it): Ayman's decision
+    )
+    owners: Literal["off", "shadow", "on"] = "off"  # items that need judgement go to one agent
+    collect_gmail: Literal["off", "shadow", "on"] = "off"
+    collect_calendar: Literal["off", "shadow", "on"] = "off"
+    collect_open_mail: bool = False  # may the body of a travel mail be read? Ayman's decision
+    collect_calendars: Annotated[list[str], NoDecode] = ["primary"]
+    collect_gmail_item: str = (
+        "agent-hub-collect-gmail"  # Keychain items (docs/runbooks/collectors.md)
+    )
+    collect_calendar_item: str = "agent-hub-collect-calendar"
+
     @field_validator(
+        "collect_calendars",
         "mcp_allowed_hosts",
         "wake_http_hosts",
         "wake_secret_items",
