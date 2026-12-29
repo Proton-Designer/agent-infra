@@ -843,7 +843,7 @@ class DbTeams(td.TeamsSource):
             elif action == "edit":
                 seen = form.get("version", "")
                 if not seen.isdigit():
-                    raise td.TeamsError("Reopen the directive and make your edit again.")
+                    raise td.TeamsError("Reopen the project and make your edit again.")
                 now = await dirs.get_directive(self.db, self.ctx, did)
                 sets: dict[str, Any] = {}
                 for key in ("title", "definition_of_done", "details"):

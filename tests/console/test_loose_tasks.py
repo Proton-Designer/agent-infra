@@ -67,7 +67,7 @@ async def test_old_board_urls_redirect_to_directives_and_the_old_post_routes_are
         ).status_code in (404, 405), path
     page = (await c.get("/dashboard/work")).text
     assert "Task board" not in page and "/dashboard/work/board" not in page and 'id="loose"' in page
-    assert "New Directive" in page and "New goal" not in page
+    assert "New project" in page and "New goal" not in page
 
 
 async def test_tasks_include_team_tasks_fold_done_and_hide_test_tasks_by_default(hub):

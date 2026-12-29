@@ -9,6 +9,6 @@
 {% if t.details %}<section><h4>Details</h4><p class="pre">{{ t.details }}</p></section>{% endif %}
 {% if t.note %}<section><h4>Latest note</h4><p class="pre">{{ t.note }}</p></section>{% endif %}
 {% if t.ledger %}<section data-ledger><h4>Ledger{% if t.ledger.open %} <span class="t-chip warn">{{ t.ledger.open }} open</span>{% endif %}</h4><dl class="tp-tl">{% for l in t.ledger.lines %}<dt>{{ l.type }}</dt><dd>{{ l.text }} <span class="muted small">{{ l.author }}, {{ l.at|d12 }}</span></dd>{% endfor %}</dl>{% if t.ledger.superseded or t.ledger.more %}<p class="muted small">{{ t.ledger.superseded }} superseded{% if t.ledger.more %}, {{ t.ledger.more }} more not shown{% endif %}</p>{% endif %}</section>{% endif %}
-{% if t.directive %}<section><h4>Directive</h4><p><a href="#" data-drawer="/dashboard/work/directives/{{ t.directive.id }}" data-tp-close>{{ t.directive.title }}</a></p></section>{% endif %}
+{% if t.directive %}<section><h4>Project</h4><p><a href="#" data-drawer="/dashboard/work/directives/{{ t.directive.id }}" data-tp-close>{{ t.directive.title }}</a></p></section>{% endif %}
 {% if t.due_at %}<section><h4>Due</h4><p>{{ t.due_at|d12 }}</p></section>{% endif %}
 {% if t.timeline %}<section><h4>Timeline</h4><dl class="tp-tl">{% for e in t.timeline %}<dt>{{ e.label }}</dt><dd title="{{ e.at|w12 }}">{{ e.rel }}</dd>{% endfor %}</dl></section>{% endif %}</div>

@@ -303,7 +303,7 @@ async def needs_you(db: Database, app_state: Any, owner_id: str) -> list[dict[st
                 "kind": "directive",
                 # one card per directive AND problem: dismissing one never hides the next
                 "key": f"directive:{d['directive_id']}:{hashlib.sha256(d['why'].encode()).hexdigest()[:8]}",
-                "text": f"Directive “{reveal(d['title'])}”: {d['why']}",
+                "text": f"Project “{reveal(d['title'])}”: {d['why']}",
                 "ref": None,
                 "href": "/dashboard/work",
             }

@@ -1,11 +1,11 @@
 <form class="t-wiz" id="dform" hx-post="/dashboard/work/directives" hx-swap="none" data-need>
-<header class="dr-head"><h3>New Directive</h3><button type="button" class="t-x" data-close aria-label="Close">×</button></header>
+<header class="dr-head"><h3>New project</h3><button type="button" class="t-x" data-close aria-label="Close">×</button></header>
 <div class="dr-body">
 <div class="seg wide" role="group" aria-label="Assign to" data-qa="seg" data-qa-id="assign"><label><input type="radio" name="scope" value="people"{% if not preset %} checked{% endif %}><span>Agents</span></label><label><input type="radio" name="scope" value="team"{% if preset %} checked{% endif %}><span>Agent teams</span></label></div>
 <label>Title <input name="title" maxlength="200" required autofocus autocomplete="off"></label>
 <label>Definition of done <textarea name="done" rows="3" maxlength="4000" placeholder="How will we know this is finished?" required></textarea></label>
 <div class="two"><label>Deadline (optional) <input type="date" name="due"></label><label><input type="checkbox" name="past_ok" value="yes"> Keep it even if the date is already past</label></div>
-<label>Details <textarea name="details" rows="4" maxlength="8000" placeholder="Background, links, how to start. Shown to the assignee when they open the directive."></textarea></label>
+<label>Details <textarea name="details" rows="4" maxlength="8000" placeholder="Background, links, how to start. Shown to the assignee when they open the project."></textarea></label>
 <details data-qa="directive-fields"><summary>Done when, may touch, what to return (agents are asked for these)</summary>
 <label>Done when <input name="done_when" maxlength="1000" placeholder="A command that must pass, or a condition anyone can check"></label>
 <label>May touch <input name="may_touch" maxlength="1000" placeholder="Paths or areas, for example hub/teams, tests/teams"></label>
@@ -16,15 +16,15 @@
 <input type="search" class="pk-q" data-pk-search placeholder="Search agents" aria-label="Search agents" autocomplete="off">
 {% macro row(m, level) %}<li class="pk-node" data-text="{{ (m.name ~ ' ' ~ m.id ~ ' ' ~ m.role)|lower }}">
 <div class="pk-line">{% if m.children %}<button type="button" class="pk-more" aria-expanded="false">+{{ m.under }} agent{{ "s" if m.under != 1 }}</button>{% endif %}
-<label class="pk-row"><input type="checkbox" name="assignees" value="{{ m.id }}" data-kind="people"><span class="pk-dot{% if m.online %} on{% endif %}" role="img" aria-label="{{ "online" if m.online else "offline" }}"></span><span class="pk-who"><span class="pk-name">{{ m.name }}</span>{% if m.role and m.role != m.name %}<span class="pk-role">{{ m.role }}</span>{% endif %}</span>{% if m.pull_only %}<span class="pk-tag" title="A cloud chat: it sees the directive when it next checks the hub">pull only</span>{% endif %}<span class="pk-queue">{{ m.queue }} in queue</span></label></div>
+<label class="pk-row"><input type="checkbox" name="assignees" value="{{ m.id }}" data-kind="people"><span class="pk-dot{% if m.online %} on{% endif %}" role="img" aria-label="{{ "online" if m.online else "offline" }}"></span><span class="pk-who"><span class="pk-name">{{ m.name }}</span>{% if m.role and m.role != m.name %}<span class="pk-role">{{ m.role }}</span>{% endif %}</span>{% if m.pull_only %}<span class="pk-tag" title="A cloud chat: it sees the project when it next checks the hub">pull only</span>{% endif %}<span class="pk-queue">{{ m.queue }} in queue</span></label></div>
 {% if m.children %}<ul class="pk-kids" hidden>{% for c in m.children %}{{ row(c, level + 1) }}{% endfor %}</ul>{% endif %}</li>{% endmacro %}
 <div class="pk-list">{% for g in assignable.groups %}<section class="pk-group" data-text="{{ g.name|lower }}"><h5>{{ g.name }}</h5><ul>{% for m in g.members %}{{ row(m, 0) }}{% endfor %}</ul></section>{% endfor %}
 {% if assignable.loose %}<section class="pk-group" data-text=""><h5>Not in a team</h5><ul>{% for m in assignable.loose %}{{ row(m, 0) }}{% endfor %}</ul></section>{% endif %}
-{% if not assignable.groups and not assignable.loose %}<p class="muted small">No agent can take a directive right now.</p>{% endif %}<p class="muted small pk-none" hidden>No agent matches.</p></div></fieldset>
+{% if not assignable.groups and not assignable.loose %}<p class="muted small">No agent can take a project right now.</p>{% endif %}<p class="muted small pk-none" hidden>No agent matches.</p></div></fieldset>
 <fieldset data-assign="team" class="pk"{% if not preset %} hidden{% endif %}><legend>Assign to a team (its lead gets it)</legend>
 <div class="pk-picked"><span class="pk-count muted small" aria-live="polite"></span><span class="pk-chips"></span></div>
 <input type="search" class="pk-q" data-pk-search placeholder="Search agent teams" aria-label="Search agent teams" autocomplete="off">
 <div class="pk-list"><ul>{% for t in assignable.team_rows %}<li class="pk-node" data-text="{{ (t.name ~ ' ' ~ t.id ~ ' ' ~ t.lead)|lower }}"><div class="pk-line"><label class="pk-row"><input type="radio" name="assignees" value="{{ t.id }}" data-kind="team"{% if preset == t.id %} checked{% endif %}><span class="pk-dot{% if t.online %} on{% endif %}" role="img" aria-label="{{ "lead online" if t.online else "lead offline" }}"></span><span class="pk-who"><span class="pk-name">{{ t.name }}</span><span class="pk-role">{% if t.lead %}Lead: {{ t.lead }} · {% endif %}{{ t.size }} agent{{ "s" if t.size != 1 }}</span></span><span class="pk-queue">{{ t.queue }} in queue</span></label></div></li>{% endfor %}</ul>
 <p class="muted small pk-none" hidden>No agent team matches.</p></div></fieldset>
 <p class="err" id="dform-err" role="alert" hidden></p></div>
-<footer class="dr-foot"><span class="need muted" id="need"></span><button type="button" class="t-btn" data-close>Cancel</button><button class="t-btn primary" data-create disabled>Create Directive</button></footer></form>
+<footer class="dr-foot"><span class="need muted" id="need"></span><button type="button" class="t-btn" data-close>Cancel</button><button class="t-btn primary" data-create disabled>Create project</button></footer></form>

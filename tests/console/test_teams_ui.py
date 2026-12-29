@@ -30,7 +30,7 @@ async def test_without_the_teams_service_the_classic_pages_stay_and_nothing_is_i
     assert "+ New team" not in agents and "Knowledge Graph" not in agents
     work = (await c.get("/dashboard/work")).text
     assert (
-        "New Directive" in work and "New goal" not in work
+        "New project" in work and "New goal" not in work
     )  # the old goals board is retired (TASK-162)
     assert (await c.get("/dashboard/work/board")).status_code == 303
     assert (await c.get("/dashboard/fragments/teams-grid")).text.count("Knowledge Graph") == 0
@@ -222,8 +222,8 @@ async def test_directives_page_filters_rows_overdue_and_new_directive_validation
     page = (await c.get("/dashboard/work")).text
     assert (
         "WORK" in page
-        and "Directives" in page
-        and "New Directive" in page
+        and "Projects" in page
+        and "New project" in page
         and 'id="drows"' in page
         and "t-skel" in page
     )
@@ -299,7 +299,7 @@ async def test_team_page_stats_pipeline_blocked_review_and_moves(hub):
     page = (await c.get("/dashboard/work/teams/kg2")).text
     assert (
         "Knowledge Graph 2.0" in page
-        and "New team Directive" in page
+        and "New team project" in page
         and "Edit team" in page
         and "blockdlg" in page
     )

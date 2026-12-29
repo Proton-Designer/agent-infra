@@ -215,7 +215,7 @@
       timer = setTimeout(function () { var k = Object.keys(pend); pend = {}; timer = null; k.forEach(function (kind) { if (MAP[kind]) refresh(MAP[kind]); }); }, 150);
     } });
   }
-  doc.body.addEventListener("htmx:afterSwap", function (e) { var t = e.target; if (t && t.id === "drows") { var c = $("[data-count]", t), n = $("#dcount"); if (n && c) n.textContent = c.getAttribute("data-count") + " Directives"; } if (t && t.id === "agent-groups") applyEveryone(); });
+  doc.body.addEventListener("htmx:afterSwap", function (e) { var t = e.target; if (t && t.id === "drows") { var c = $("[data-count]", t), n = $("#dcount"); if (n && c) n.textContent = c.getAttribute("data-count") + " Projects"; } if (t && t.id === "agent-groups") applyEveryone(); });
 
   // ---------------------------------------------------------------- team files: upload one file, refresh the list
   doc.addEventListener("change", function (e) {
@@ -605,7 +605,7 @@
     f.addEventListener("htmx:beforeSwap", function (e) {
       e.detail.shouldSwap = false; var xhr = e.detail.xhr, opt = $("#opt-row");
       if (xhr.status >= 400) { if (opt) opt.remove(); err.hidden = false; err.textContent = errText(xhr.responseText); return; }
-      closeDrawer(); toast("Directive created"); refresh("#drows,#health,#tdirs,#stats");
+      closeDrawer(); toast("Project created"); refresh("#drows,#health,#tdirs,#stats");
     });
     check();
   }
