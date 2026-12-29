@@ -3,7 +3,7 @@
 `build` makes the parts from the settings; `Board.start` runs their loops. Every part has its own mode (`off | shadow | on`, off by
 default, hub_state overrides without a restart), so the loops always run and do nothing while their part is off:
 
-  every 20 s   trust sweep, facts sweep (what he says on the hub), his replies
+  every 20 s   trust sweep, facts sweep (what time has changed, what he says on the hub), his replies
   every 30 s   collectors (Gmail, calendar), then the sender; owners
   8:00, 18:00  what the facts part has to say joins the board's one digest: the sender asks for it right before it looks
   03:30        cleanup

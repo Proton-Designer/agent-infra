@@ -52,7 +52,7 @@ In any message of his own on the hub, on a line of its own, with the number a di
 `GET /v1/facts`, `GET /v1/items/mine`, the page (it says why he hears nothing, if so), and `hub_state` `facts_shadow` for the counts in shadow. Logs: `hub.board`, `hub.items`, `hub.collectors`, `hub.facts`, `hub.trust`, `hub.mcp` (the tools and the card): ids and counts, never words. What owners do is in the item's history, not in a log.
 
 ## Known limits
-- What time changes (a trip that ended, a change that begins today) is applied every 20 s, never by a read. So for up to 20 s the Now card may still name what just ended, and a fact that just began is not shown yet.
+- What time changes (a trip that ended, a change that begins today) is applied every 20 s, never by a read. So for up to 20 s the Now card may still name what just ended, and a fact that just began is not shown yet (what it replaces still is). The same holds for the first 20 s after a start or after facts are switched on, for everything that changed meanwhile.
 - A call cancelled while the Mini is off still rings its reminders: they are at the push service already, and the hub cannot take them back. The "Mini has gone quiet" push comes about 25 to 45 minutes after the hub stops.
 - Only critical reminders are handed over ahead. Others do not come while the Mini is off.
 - The quiet push uses 72 of ntfy.sh's messages a day. The free limit is believed to be 250: check it before the sender goes on.
