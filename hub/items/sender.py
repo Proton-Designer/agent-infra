@@ -66,6 +66,7 @@ REPEAT_AFTER = timedelta(minutes=10)
 MAX_PER_REVISION = 2  # pushes about one state of a thing, besides its reminders
 OWN_SLOTS = ("reminder", "alarm", "digest")  # purposes that limit falls outside of
 DIGEST_LINES = 10
+MAX_FULL = 8000  # characters of the line in his DM
 MAX_BYTES = 4000  # over 4096 the push service delivers a file to download instead of the text
 DEAF = timedelta(minutes=10)  # a collector without a success for this long
 QUIET_ID = "hub-quiet"
@@ -203,8 +204,8 @@ class Sender:
             text = text.encode()[:MAX_BYTES].decode(errors="ignore")
         await c.execute(
             # the same notice again is no error; anything else the table refuses is (OR IGNORE would lose it silently)
-            "INSERT INTO item_outbox(id, item_id, purpose, revision, slot, push_id, text, class, critical,"
-            " send_at, expires_at, state, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
+            "INSERT INTO item_outbox(id, item_id, purpose, revision, slot, push_id, text, full, class, critical,"
+            " send_at, expires_at, state, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
             (
                 new_id(),
                 item_id,
@@ -213,6 +214,7 @@ class Sender:
                 notice.slot,
                 push_id(item_id, notice.purpose, item.revision, notice.slot),
                 text,
+                notice.text[:MAX_FULL],
                 notice.cls,
                 int(notice.critical),
                 iso(notice.send_at),
@@ -346,7 +348,7 @@ class Sender:
                 Notice(
                     r["purpose"],
                     "repeat" if again else "digest",
-                    r["text"],
+                    r["full"],
                     "now" if again else "digest",
                     again,
                     now if again else plan.next_digest(now, self.cfg.tz),
@@ -361,13 +363,13 @@ class Sender:
         Without titles it only counts, by kind."""
         rows = await _all(
             c,
-            "SELECT o.id, o.text, i.kind, i.detail FROM item_outbox o JOIN items i ON i.id=o.item_id"
+            "SELECT o.id, o.full, i.kind, i.detail FROM item_outbox o JOIN items i ON i.id=o.item_id"
             " WHERE o.state IN ('waiting','held') AND o.class='digest' AND o.send_at <= ? AND o.expires_at > ? ORDER BY o.send_at, o.id",
             (iso(now), iso(now)),
         )
         if not rows:
             return
-        lines = [r["text"] for r in rows[:DIGEST_LINES]]
+        lines = [r["full"] for r in rows[:DIGEST_LINES]]
         if len(rows) > DIGEST_LINES:
             lines.append(f"and {len(rows) - DIGEST_LINES} more on the hub")
         kinds = Counter(plan.kind_word(r["kind"], json.loads(r["detail"])) for r in rows)
@@ -380,7 +382,7 @@ class Sender:
             Notice(
                 "digest",
                 iso(now),
-                "Digest: " + " | ".join(lines),
+                "Digest:\n" + "\n".join(lines),
                 "now",
                 False,
                 waits,
@@ -462,7 +464,7 @@ class Sender:
         reserve = r["critical"] or r["purpose"] == "digest"
         seq = await system_posts.dispatch_owner(
             c,
-            r["text"],
+            r["full"],  # the DM stays on the hub, only he reads it
             {"alert": "item", "item_id": r["item_id"], "purpose": r["purpose"]},
             cls=attention.INTERRUPT,
             subject=f"item:{r['push_id']}",
@@ -486,7 +488,7 @@ class Sender:
         at = plan.next_digest(now, self.cfg.tz)
         async with self.db.write() as c:
             await c.execute(
-                "UPDATE item_outbox SET state='held', class='digest', text='held back: ' || text, send_at=?, expires_at=?,"
+                "UPDATE item_outbox SET state='held', class='digest', text='held back: ' || text, full='held back: ' || full, send_at=?, expires_at=?,"
                 " updated_at=? WHERE id=? AND state='sending'",
                 (iso(at), iso(at + plan.KEEP), iso(now), row_id),
             )

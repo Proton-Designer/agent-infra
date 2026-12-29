@@ -410,12 +410,18 @@ class Owners:
                 waits_for = await self._his_word(
                     c, row, act, f"{item_id}|{target}", target, ctx.agent_id, now
                 )
+            if (
+                waits_for is not None
+            ):  # his answer may take a day; a turn of 30 min must not end meanwhile
+                await self._until(c, row, now + timedelta(hours=trust.TAP_HOURS))
             if waits_for is None:
                 await c.execute(
                     "INSERT INTO item_actions(item_id, act, target, turn, agent_id, claimed_at) VALUES (?,?,?,?,?,?)",
                     (row["item_id"], act, target, row["turn"], ctx.agent_id, iso(now)),
                 )
                 await store.note(c, row["item_id"], ctx.agent_id, {"claimed": act}, now)
+                if act in SENSITIVE:  # it no longer waits for him
+                    await self._until(c, row, now + FINISH_IN)
         await self.publish(posts)
         if waits_for is None:
             return {"granted": True, "needs_owner": False}
@@ -456,6 +462,50 @@ class Owners:
             bare = f"an agent asks for your yes or no, {act}"
             await self._tell_him(c, item, "tap", text, bare, not asked, now, tap)
         return tap
+
+    async def _until(self, c: aiosqlite.Connection, row: aiosqlite.Row, at: datetime) -> None:
+        await c.execute(
+            "UPDATE item_turns SET finish_by=? WHERE item_id=? AND turn=?",
+            (iso(at), row["item_id"], row["turn"]),
+        )
+        await c.execute(
+            "UPDATE items SET finish_by=? WHERE id=? AND state='owned'", (iso(at), row["item_id"])
+        )
+
+    async def _answered(self, c: aiosqlite.Connection, now: datetime) -> list[Post]:
+        """He answered a question of a live turn: its agent is told once, and has its 30 minutes again."""
+        posts: list[Post] = []
+        for r in await _all(
+            c,
+            "SELECT t.*, o.id AS tap FROM item_turns t JOIN item_changes ch ON ch.item_id=t.item_id"
+            " JOIN owner_taps o ON o.id=json_extract(ch.what,'$.tap') AND o.asked_by=t.agent_id"
+            " WHERE t.ended_at IS NULL AND t.accepted_at IS NOT NULL AND o.answered_at IS NOT NULL AND o.used_at IS NULL"
+            " AND NOT EXISTS (SELECT 1 FROM item_changes d WHERE d.item_id=t.item_id AND json_extract(d.what,'$.tap_told')=o.id)",
+        ):
+            await store.note(c, r["item_id"], HUB, {"tap_told": r["tap"]}, now)
+            await self._until(c, r, now + FINISH_IN)
+            item_id, _, turn = r["asked_as"].rpartition(":")
+            text = f"Item {item_id}, turn {turn}: Ayman answered your question. Claim the act again to see what he said."
+            data = {"alert": "item_answer", "item_id": item_id, "turn": int(turn)}
+            posts.append(await system_posts.insert_agent(c, r["agent_id"], text, data, at=iso(now)))
+        return posts
+
+    async def _first_look(
+        self, c: aiosqlite.Connection, now: datetime, down: set[str]
+    ) -> list[Post]:
+        """What the hub read by itself and an agent should look at: a mail on the board, a recording. Only with a list to take
+        an owner from (without one he has his line already), and nothing older than a day: no flood when owners are switched on."""
+        posts: list[Post] = []
+        for r in await _all(
+            c,
+            "SELECT i.id FROM items i WHERE i.state='open' AND i.kind IN ('mail','forwarded','recording') AND i.created_at > ?"
+            " AND NOT EXISTS (SELECT 1 FROM item_turns t WHERE t.item_id=i.id)",
+            (iso(now - timedelta(days=1)),),
+        ):
+            item = await store.get(c, r["id"])
+            if item is not None and await self._list(c, item):
+                posts += await self.assign(c, item.id, {"mail"}, now, down)
+        return posts
 
     async def _not_claimed(
         self, c: aiosqlite.Connection, item_id: str, act: str, target: str
@@ -639,12 +689,16 @@ class Owners:
     async def tick(self, now: datetime, down: set[str]) -> None:
         mode = await self.mode()
         async with self.db.write() as c:
+            if mode == "shadow":
+                await self._first_look(c, now, down)
             if mode != "on":
                 await self._follow_items(c)
                 await self._stand_down(c, now)
                 return
             posts = await self._settle(c, now)
             await self._seen_again(c, now)
+            posts += await self._answered(c, now)
+            posts += await self._first_look(c, now, down)
             # reported while owners were not on, or taken back when they were switched off
             for r in await _all(
                 c,

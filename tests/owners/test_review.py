@@ -50,7 +50,7 @@ async def test_without_titles_a_push_holds_only_the_hubs_own_words(desk):
     desk.w.sender = desk.w._sender()
     desk.restart()
     await trusted(desk)
-    first = await desk.item("g1", severity="critical")
+    first = await desk.item("g1", kind="recording", severity="critical")
     who, turn, token = await desk.accept(first)
     await desk.owners.claim_action(who, first, turn, token, "money", f"pay {WORD}", desk.now)
     await desk.owners.finish(who, first, turn, token, f"said {WORD}", desk.now)
@@ -364,7 +364,7 @@ async def test_a_number_in_what_he_pasted_is_not_his_answer(desk):
 async def test_critical_in_the_night_still_gets_through_after_a_question(desk):
     await trusted(desk)
     desk.now = local(3)
-    item = await desk.item(severity="critical")
+    item = await desk.item(kind="recording", severity="critical")
     who, turn, token = await desk.accept(item)
     for what in ("one", "two", "three"):
         await desk.owners.claim_action(who, item, turn, token, "money", what, desk.now)

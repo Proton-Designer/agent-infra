@@ -88,12 +88,12 @@ async def test_the_ninth_ordinary_push_of_a_day_is_held_for_the_digest_and_criti
     await world.run(local(19))
     assert [x for _, x in world.told()[8:9]] == ["urgent"]
     ((at, text),) = world.told()[9:]
-    assert at == local(18) and text == "Digest: " + " | ".join(sorted(held))
+    assert at == local(18) and text == "Digest:\n" + "\n".join(sorted(held))
     lines = await world.lines()
     assert len(lines) == 12 and sum(at is None for at, _ in lines) == 2  # each is in his DM once
     await put(world, await mail_item(world, "g11"), said("tomorrow", world.now))
     await world.run(local(9, day=11))
-    assert [x for _, x in world.told()[10:]] == ["Digest: held back: tomorrow"]
+    assert [x for _, x in world.told()[10:]] == ["Digest:\nheld back: tomorrow"]
 
 
 async def test_a_held_line_is_dropped_when_its_thing_changes_and_by_stop(world):
@@ -301,7 +301,7 @@ async def test_mail_from_a_named_person_and_a_forwarded_one_are_digest_lines(wor
     await world.see(mail(world.now, "g2", "forwarded", title=""))
     await world.run(local(19))
     assert world.told() == [
-        (local(18), "Digest: Mail from someone on your lists: Quarterly plan | Forwarded mail")
+        (local(18), "Digest:\nMail from someone on your lists: Quarterly plan\nForwarded mail")
     ]
 
 
@@ -351,7 +351,7 @@ async def test_a_thing_nobody_touched_for_14_days_is_closed_with_one_line(world)
         await store.collector_off(c, "calendar")
     await world.run(local(19, day=24))
     assert world.told()[before:] == [
-        (local(18, day=24), "Digest: Closed, no action in 14 days: ga")
+        (local(18, day=24), "Digest:\nClosed, no action in 14 days: ga")
     ]
 
 

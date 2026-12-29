@@ -112,7 +112,7 @@ async def test_a_third_push_about_one_revision_goes_to_the_digest(world):
         await put(world, item_id, said(n, world.now, slot=n))
         await put(world, item_id, said(n, world.now, slot=n))  # the same one twice is one
     await world.run(local(19))
-    assert world.told() == [(local(10), "one"), (local(10), "two"), (local(18), "Digest: three")]
+    assert world.told() == [(local(10), "one"), (local(10), "two"), (local(18), "Digest:\nthree")]
 
 
 async def test_the_digest_is_one_push(world):
@@ -125,7 +125,7 @@ async def test_the_digest_is_one_push(world):
     await world.run(local(20))
     ((at, text),) = world.told()
     assert at == local(18)
-    assert text.startswith("Digest: thing 0 | thing 1 |") and text.endswith("and 2 more on the hub")
+    assert text.startswith("Digest:\nthing 0\nthing 1\n") and text.endswith("and 2 more on the hub")
 
 
 async def test_a_candidate_is_never_pushed(world):

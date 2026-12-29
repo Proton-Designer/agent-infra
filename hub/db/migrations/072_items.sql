@@ -41,7 +41,8 @@ CREATE TABLE item_outbox (
   revision INTEGER NOT NULL,
   slot TEXT NOT NULL DEFAULT '',       -- '60', '15', ...; never NULL, or UNIQUE would not hold
   push_id TEXT NOT NULL UNIQUE,        -- made from the four above: the same notice always has the same id
-  text TEXT NOT NULL,
+  text TEXT NOT NULL,                  -- what is pushed (it leaves the Mini)
+  full TEXT NOT NULL,                  -- the whole line, for his own system DM on the hub
   class TEXT NOT NULL CHECK (class IN ('now','digest','silent')),
   critical INTEGER NOT NULL DEFAULT 0,
   send_at TEXT NOT NULL,

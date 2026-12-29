@@ -107,7 +107,7 @@ async def test_off_is_the_default_and_no_outside_word_leaves(db):
         "No news from calendar for 10 min. Items may be out of date; it may need a new sign-in.",
     )
     assert [x for x in leads if x not in texts] == []
-    (digest,) = [x for x in texts if x.startswith("Digest: ")]
+    (digest,) = [x for x in texts if x.startswith(("Digest: ", "Digest:\n"))]
     assert digest.endswith(", on the hub") and "2 mails" in digest  # it is there, and its result
     # the hub's own screen still has the words
     rows = await w.rows("SELECT text FROM item_outbox WHERE class='digest'")
@@ -122,7 +122,7 @@ async def test_on_the_titles_are_there(db):
         f"No news from calendar:{MARK} for 10 min. Items may be out of date; it may need a new sign-in.",
     ):
         assert x in texts
-    assert any(x.startswith("Digest: ") and f"{MARK} 3" in x for x in texts)
+    assert any(x.startswith("Digest:\n") and f"{MARK} 3" in x for x in texts)
 
 
 @pytest.mark.parametrize("titles", [True, False])
@@ -139,4 +139,4 @@ async def test_a_push_is_never_longer_than_the_service_takes(db, titles):
             await w.sender.put(c, got.item_id or "", said, now)
     await w.run(local(18, 5))
     ((_, text),) = w.told()
-    assert text.startswith("Digest: ") and len(text.encode()) <= 4096
+    assert text.startswith(("Digest: ", "Digest:\n")) and len(text.encode()) <= 4096

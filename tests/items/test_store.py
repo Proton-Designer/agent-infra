@@ -66,6 +66,7 @@ async def queue(db, item_id: str, state: str, slot: str = "60", revision: int = 
         "slot": slot,
         "push_id": f"{item_id}{revision}{slot}{kw.get('purpose', '')}",
         "text": "x",
+        "full": "x",
         "class": "now",
         "critical": 1,
         "send_at": store.iso(NOW + 4 * H),

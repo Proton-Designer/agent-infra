@@ -603,3 +603,23 @@ async def test_the_agent_is_rung_after_the_commit(desk):
     await desk.item()
     rows = await desk.w.db.fetchall("SELECT room_id, seq FROM messages WHERE room_id LIKE 'dm:%'")
     assert desk.rung == [(r["room_id"], r["seq"]) for r in rows]
+
+
+# ---- what the hub hands out by itself, and turns that wait for him
+async def test_what_the_hub_read_itself_gets_an_owner_and_old_things_do_not(desk):
+    old = await desk.item("old", assign=False)
+    desk.now += timedelta(days=1, minutes=1)
+    new = await desk.item("new", assign=False)
+    call = await desk.item("call", kind="recording", assign=False)
+    event = await desk.item(kind="calendar", aliases=(("ical", "u|1"),), assign=False)
+    await desk.tick()
+    states = [(await desk.board(i))["state"] for i in (old, new, call, event)]
+    assert states == ["open", "assigned", "assigned", "open"]
+
+
+async def test_without_a_list_nothing_is_handed_out_or_closed(desk):
+    async with desk.w.db.write() as c:
+        await c.execute("DELETE FROM item_routes")
+    item = await desk.item(assign=False)
+    await desk.tick()
+    assert (await desk.board(item))["state"] == "open"

@@ -184,7 +184,7 @@ async def test_unanswered_gate_change_one_repeat_then_the_digest(world):
     assert world.told() == [
         (local(11), text),
         (local(11, 10), text),
-        (local(18), f"Digest: {text}"),
+        (local(18), f"Digest:\n{text}"),
     ]
 
 
