@@ -298,10 +298,12 @@ async def _keep(
     if t.verdict.what == "recording":
         call = await _call_of(c, t)
         if call:
+            # an agent may have reported this very mail before: who has looked at it since then need not look again
+            known = [i.created_at for a in t.aliases if (i := await ids.item_of(c, a))]
             kept = await store.get(c, await store.attach(c, call, t.aliases, now))
             if kept is not None and not kept.detail.get(store.RECORDING):
                 # the call has something to review now (hub/owners): once, however many mails there are about it
-                heard = {store.RECORDING: store.iso(now)}
+                heard = {store.RECORDING: store.iso(min(known, default=now))}
                 await store.upsert(c, replace(_seen(t, "recording", heard), title=None), now)
             return
     result = await store.upsert(c, _seen(t, t.verdict.what), now)

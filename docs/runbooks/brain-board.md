@@ -16,7 +16,7 @@ Everything is off by default. Off, the hub behaves as before: no loop does anyth
 
 Each is `off`, `shadow` (does the work, writes it down, tells nobody) or `on`.
 
-**The agents' tools need the setting, not only the key.** `remember` and `read_facts` are offered when `HUB_FACTS` is not off at the start; `my_items`, `accept_item`, `claim_act`, `finish_item`, `refuse_item` and `report_item` when `HUB_OWNERS` is not off, on the hub's own machines only. So set both to `shadow` and restart once; from then on the key alone moves them between shadow and on.
+**The agents' tools and the Now card need the setting, not only the key.** `remember` and `read_facts` are offered when `HUB_FACTS` is not off at the start; `my_items`, `accept_item`, `claim_act`, `finish_item`, `refuse_item` and `report_item` when `HUB_OWNERS` is not off, on the hub's own machines only. So set both to `shadow` and restart once; from then on the key alone moves them between shadow and on.
 
 ## Order
 1. **Backup, then deploy.** Migrations 071 to 074 only add tables.
@@ -32,7 +32,7 @@ Each is `off`, `shadow` (does the work, writes it down, tells nobody) or `on`.
 ## What only Ayman decides
 | Choice | Default | Where |
 |---|---|---|
-| Titles and places in pushes (hosted ntfy.sh can read them) | off: "Calendar: event moved, 3:00 PM" | page, or `HUB_ITEMS_PUSH_TITLES` |
+| Titles and places in pushes (hosted ntfy.sh can read them) | off: "Moved: Wed Feb 10 3:00 PM event" | page, or `HUB_ITEMS_PUSH_TITLES` |
 | The body of travel mails may be read, in memory only | off: "Travel mail, tap to read" | page, or `HUB_COLLECT_OPEN_MAIL` |
 | Who may pass on his words as his | nobody: he is asked | page |
 | Critical senders, named people, critical words | empty | page |
@@ -44,10 +44,10 @@ In any message of his own on the hub, on a line of its own, with the number a di
 ## For an agent
 - The Now card comes as `now_card` with `whoami` and `briefing`, and otherwise once a day and again when it changed.
 - `remember` with his exact words; the hub checks them. From an agent he has not named, he is asked.
-- An offered item arrives as a line from `system`. `accept_item` within 5 minutes, `claim_act` before anything leaves the hub, `finish_item` within 30. An item goes to at most two agents, then to him.
+- An offered item arrives as a line from `system`. `accept_item` within 5 minutes, `claim_act` before anything leaves the hub, `finish_item` within 30. An item goes to at most two agents, then to him; the recording of a call counts anew.
 
 ## How to see that it works
-`GET /v1/facts`, `GET /v1/items/mine`, the page (it says why he hears nothing, if so), and `hub_state` `facts_shadow` for the counts in shadow. Logs: `hub.board`, `hub.items`, `hub.collectors`, `hub.facts`, `hub.owners`: ids and counts, never words.
+`GET /v1/facts`, `GET /v1/items/mine`, the page (it says why he hears nothing, if so), and `hub_state` `facts_shadow` for the counts in shadow. Logs: `hub.board`, `hub.items`, `hub.collectors`, `hub.facts`, `hub.trust`, `hub.mcp` (the tools and the card): ids and counts, never words. What owners do is in the item's history, not in a log.
 
 ## Known limits
 - A call cancelled while the Mini is off still rings its reminders: they are at the push service already, and the hub cannot take them back. The "Mini has gone quiet" push comes about 25 to 45 minutes after the hub stops.

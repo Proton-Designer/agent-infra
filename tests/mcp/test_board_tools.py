@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
@@ -111,6 +112,17 @@ async def test_the_card_comes_once_a_day_and_again_when_it_changed_and_always_at
             assert (await call(s, "read_inbox"))[1][NOW_CARD] == "NOW: away"
 
 
+async def test_sessions_of_one_agent_that_start_at_once_all_get_the_card(tmp_path):
+    async with hub(tmp_path, facts="on") as env:
+        await make_card(env)
+
+        async def start() -> bool:
+            async with env.session("alpha") as s:
+                return NOW_CARD in (await call(s, "whoami"))[1]
+
+        assert all(await asyncio.gather(*(start() for _ in range(8))))
+
+
 async def test_in_shadow_no_answer_carries_a_card(tmp_path):
     async with hub(tmp_path, facts="shadow") as env:
         await make_card(env)
@@ -187,6 +199,10 @@ async def test_an_item_from_the_offer_to_the_result(tmp_path, monkeypatch):
             assert not bad and out == {"item_id": item_id, "known": True}
             bad, _ = await call(b, "refuse_item", **turn)
             assert bad  # nobody's turn any more
+        rows = await db.fetchall(
+            "SELECT target, detail FROM audit_log WHERE action LIKE 'mcp.%_act'"
+        )
+        assert {r["target"] for r in rows} == {item_id} and "robin" not in str([*map(dict, rows)])
 
 
 @pytest.mark.parametrize("name", board_tools.FACTS + board_tools.ITEMS)

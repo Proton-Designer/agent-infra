@@ -48,10 +48,8 @@ async def with_card(state: Any, agent_id: str, name: str, result: Any) -> Any:
         return result
     try:
         now = datetime.now(UTC)
-        key = f"{agent_id}|{name if name in STARTS else ''}|{now:%Y-%m-%d}"
-        if name in STARTS:  # a new session of the same agent on the same day needs it too
-            async with state.db.write() as c:
-                await c.execute("DELETE FROM fact_card_sent WHERE session_key=?", (key,))
+        # a new session of the same agent on the same day needs it too, also two that start at once: no key, always sent
+        key = None if name in STARTS else f"{agent_id}|{now:%Y-%m-%d}"
         text = await attach.for_session(
             state.db, key, await service.mode(state.db, cfg), now, cfg.tz
         )

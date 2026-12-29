@@ -188,8 +188,9 @@ class Owners:
         """The next agent, with its turn written down; those passed over are written down too. None = nobody is left."""
         rows = await _all(
             c,
-            "SELECT turn, agent_id, result FROM item_turns WHERE item_id=? AND purpose != 'shadow'",
-            (item.id,),
+            # who dealt with the invitation of a call may be asked again for its recording
+            "SELECT turn, agent_id, result FROM item_turns WHERE item_id=? AND purpose != 'shadow' AND given_at >= ?",
+            (item.id, item.detail.get(store.RECORDING, "")),
         )
         had = {r["agent_id"] for r in rows if r["result"] not in ("skipped_down", "skipped_cannot")}
         passed = {(r["agent_id"], r["result"]) for r in rows}
@@ -501,11 +502,13 @@ class Owners:
         """What the hub read by itself and an agent should look at: a mail on the board, a recording. Only with a list to take
         an owner from (without one he has his line already), and nothing older than a day: no flood when owners are switched on."""
         posts: list[Post] = []
+        mode = await self.mode()
         for r in await _all(
             c,
             # `heard`: a call is on the board long before there is a recording of it
             "SELECT i.id, COALESCE(json_extract(i.detail,'$.recording'), i.created_at) AS heard FROM items i"
-            " WHERE i.state='open' AND (i.kind IN ('mail','forwarded','recording') OR json_extract(i.detail,'$.recording')"
+            " WHERE (i.state='open' OR (i.state='closed' AND i.kind='calendar' AND COALESCE(i.outcome,'') != 'owner_acted'))"
+            " AND (i.kind IN ('mail','forwarded','recording') OR json_extract(i.detail,'$.recording')"
             " IS NOT NULL) AND heard > ?"
             # one only written down in shadow has had no look yet
             " AND NOT EXISTS (SELECT 1 FROM item_turns t WHERE t.item_id=i.id AND t.purpose != 'shadow'"
@@ -514,6 +517,10 @@ class Owners:
         ):
             item = await store.get(c, r["id"])
             if item is not None and await self._list(c, item):
+                if item.state == "closed":  # by an agent, before there was a recording
+                    if mode != "on":
+                        continue
+                    await store.move(c, item.id, "open", HUB, now)
                 posts += await self.assign(c, item.id, {"mail"}, now, down)
         return posts
 
@@ -605,7 +612,8 @@ class Owners:
     async def mine(self, ctx: AuthContext) -> list[dict[str, Any]]:
         """The caller's live turns. Words and ids from outside only for an agent of the hub's own machines, marked as such."""
         rows = await self.db.fetchall(
-            "SELECT t.asked_as, t.accept_by, t.accepted_at, t.finish_by, i.id, i.kind, i.start_at, i.end_at, i.title"
+            "SELECT t.asked_as, t.accept_by, t.accepted_at, t.finish_by, i.id, i.start_at, i.end_at, i.title,"
+            " CASE WHEN json_extract(i.detail,'$.recording') IS NULL THEN i.kind ELSE 'recording' END AS kind"
             " FROM item_turns t JOIN items i ON i.id=t.item_id AND i.turn=t.turn AND i.owner_id=t.agent_id"
             " AND i.state IN ('assigned','owned') WHERE t.agent_id=? AND t.ended_at IS NULL ORDER BY t.given_at",
             (ctx.agent_id,),

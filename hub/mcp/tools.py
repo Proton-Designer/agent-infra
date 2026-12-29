@@ -149,6 +149,7 @@ async def _audit(
         or kw.get("message_id")
         or kw.get("attachment_id")
         or kw.get("agent_id")
+        or kw.get("item_id")
     )
     detail = ({"error": err} if err else {}) | ({"via": who.door_id} if who.door_id else {})
     async with state.db.write() as c:

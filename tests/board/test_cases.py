@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+from hub.collectors.google import GoogleError
 from hub.items import store
 from hub.messages import attention, system_posts
 from tests.board.conftest import MIN, OWNER, WORD, H, event, local, mail, move, routes
@@ -483,6 +484,61 @@ async def test_a_call_without_a_recording_is_nobodys_job_and_without_a_list_nor_
     assert await h.turns() == [] and len(await h.items()) == 2
 
 
+async def test_the_agent_that_dealt_with_the_invitation_is_asked_again_for_the_recording(h):
+    """The mail came before the event was on the board, so an agent had closed the call long before it took place."""
+    h.google.deliver(
+        mail("Invitation: Harbor Cafe weekly @ Wed Feb 10", FRIEND, ics=ics("yc123456789@calendar.example"))
+    )  # fmt: skip
+    await routes(h, "alpha")
+    await h.run(local(10, 2))
+    uid = "yc123456789@calendar.example"
+    h.events.append(event("e", local(15), "Harbor Cafe weekly", iCalUID=uid))
+    await h.run(local(10, 10))
+    assert [(i["kind"], i["state"]) for i in await h.items()] == [("calendar", "closed")]
+    await h.nap(local(16))
+    h.google.deliver(mail("Recording of Harbor Cafe weekly is ready", "Meet <rec@meet.example>"))
+    await h.run(local(16, 15))
+    done = [(t["agent_id"], t["result"]) for t in await h.turns()]
+    assert done == [("alpha", "finished")] * 2
+    assert [(i["kind"], i["state"]) for i in await h.items()] == [("calendar", "closed")]
+
+
+async def test_a_call_he_dealt_with_himself_stays_closed_when_its_recording_comes(h):
+    await routes(h, "alpha")
+    h.events.append(event("e", local(15), "Harbor Cafe weekly"))
+    await h.nap(local(16))
+    (item,) = await h.items()
+    await h.board.owners.owner_acted(item["id"], h.now)
+    h.google.deliver(mail("Recording of Harbor Cafe weekly is ready", "Meet <rec@meet.example>"))
+    await h.run(local(16, 15))
+    assert await h.turns() == [] and (await h.items())[0]["outcome"] == store.OWNER_ACTED
+
+
+async def test_a_recording_an_agent_had_reported_and_another_reviewed_is_not_reviewed_twice(h):
+    await routes(h, "alpha", "bravo", "charlie")
+    h.events.append(event("e", local(15), "Harbor Cafe weekly"))
+    await h.nap(local(16))
+    h.google.fail["history"] = GoogleError("transient", "http_500")  # the collector is behind
+    raw = mail("Recording of Harbor Cafe weekly is ready", "Meet <rec@meet.example>")
+    seen = [["gmail", h.google.deliver(raw)]]
+    r = await h.call("charlie", "POST", "/v1/items/report", ids=seen, kind="recording")
+    assert r.status_code == 200
+    await h.run(local(16, 5))
+    assert [(t["agent_id"], t["result"]) for t in await h.turns()] == [("alpha", "finished")]
+    h.google.fail.clear()
+    await h.run(local(16, 20))
+    assert len(await h.items()) == 1 and len(await h.turns()) == 1
+
+
+async def test_an_agent_sees_that_its_item_is_a_recording(h):
+    h.agents["alpha"].up = False
+    await routes(h, "alpha", area="calls")
+    await _call_with_recording(h)
+    await h.run(local(16, 1))
+    (mine,) = (await h.call("alpha", "GET", "/v1/items/mine")).json()["items"]
+    assert mine["kind"] == "recording"
+
+
 # ---- the number to answer by
 async def test_a_digest_line_has_the_number_he_answers_by(h):
     h.google.deliver(mail("Contract", FRIEND))
@@ -491,6 +547,6 @@ async def test_a_digest_line_has_the_number_he_answers_by(h):
     number = item["id"][-6:]
     (digest,) = [text for text in await h.dm() if text.startswith("Digest:")]
     assert f"Contract #{number}" in digest
-    await h.say(f"{number} done")
+    await h.say(OWNER, f"{number} done")
     await h.run(local(18, 7))
     assert (await h.items())[0]["state"] == "closed"
