@@ -9,10 +9,11 @@ from datetime import datetime, timedelta
 
 import pytest
 
+from hub.db.conn import Database
 from hub.limits import Limits, manager
 from hub.messages import breaks
 from hub.messages import service as messages
-from hub.teams import binding, coverage, truth
+from hub.teams import binding, coverage, pipeline, truth
 from tests.mcp.conftest import Env, with_env
 from tests.teams.test_teams_mcp import OWNER, call, setup
 
@@ -396,6 +397,58 @@ async def test_an_agent_cannot_mark_its_own_message_as_a_card_event(env: Env):
         env, LEAD, "send", to_agent=ENG, text="x", data={"card_event": True, "kind": "task_review"}
     )
     assert err and "NOT SENT" in str(out), out
+
+
+@with_env
+async def test_a_card_cycled_to_and_fro_does_not_talk_without_end(env: Env):
+    await ready(env)
+    db = env.app.state.db
+    task = await card(env)
+    await move(env, ENG, task, "in_progress")
+    assert (await talk(env, 10))[0] == 4  # a break is running
+    for _ in range(30):
+        await move(env, ENG, task, "review", reviewer=LEAD)
+        out, err = await call(
+            env, LEAD, "update_task", message_id=task, verdict="CHANGES", note="again"
+        )
+        assert not err, out  # the card still moves
+    sent = await db.fetchall(
+        "SELECT sender_id, card_event FROM messages WHERE json_extract(data,'$.task_id')=? AND json_extract(data,'$.kind')"
+        " IN ('task_review','task_verdict')",
+        (task,),
+    )
+    free = [r["sender_id"] for r in sent if r["card_event"]]
+    assert sorted(free) == [ENG] * 6 + [LEAD] * 6, free
+    assert len(sent) < 30, len(sent)  # past the free ones they count, and the loop is held
+    # the count is of stored messages: another hub process on the same file sees it
+    file = (await db.fetchone("SELECT file FROM pragma_database_list WHERE name='main'"))["file"]
+    again = await Database.open(file)
+    try:
+        data = {"task_id": task}
+        assert await pipeline._card_dms_lately(again, ENG, LEAD, data) >= pipeline.CARD_DMS_PER_HOUR  # noqa: SLF001
+    finally:
+        await again.close()
+
+
+@with_env
+async def test_rework_with_new_commits_is_never_held(env: Env):
+    await ready(env)
+    db = env.app.state.db
+    task = await card(env)
+    await move(env, ENG, task, "in_progress")
+    for i in range(12):  # twice the free card DMs each way
+        await asyncio.sleep(0.01)
+        await coverage.committed_by(db, ENG, f"{i:040x}")
+        await move(env, ENG, task, "review", reviewer=LEAD)
+        out, err = await call(
+            env, LEAD, "update_task", message_id=task, verdict="CHANGES", note="again"
+        )
+        assert not err, out
+    sent = await db.fetchall(
+        "SELECT 1 FROM messages WHERE json_extract(data,'$.task_id')=? AND json_extract(data,'$.kind') IN ('task_review','task_verdict')",
+        (task,),
+    )
+    assert len(sent) == 24, len(sent)
 
 
 @with_env
