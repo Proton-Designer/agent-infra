@@ -160,6 +160,26 @@ def test_second_deploy_moves_the_same_dir_and_status_prints_the_deployed_sha(rig
     assert f"deployed {rig.b[:7]}" in out and "0 commit(s) ahead" in out
 
 
+def test_a_deploy_installs_the_pane_scripts_where_the_skill_is(rig):
+    """TYPE-ONCE: agents run the skill folder's copies, so they ship with the code."""
+    (rig.src / "hub_teams").mkdir()
+    (rig.src / "hub_teams" / "typeonce.py").write_text("")
+    git(rig.src, "add", "-A")
+    git(rig.src, "commit", "-q", "-m", "C")
+    c = git(rig.src, "rev-parse", "HEAD")
+    assert rig.run("deploy", rig.a).returncode == 0
+    skill = rig.tmp / "home" / ".claude" / "skills" / "overnight-session" / "scripts"
+    assert not skill.exists()  # a machine without the skill gets nothing
+    skill.mkdir(parents=True)
+    (skill / "send-to-agent.sh").write_text("raw")
+    r = rig.run("deploy", c)
+    assert r.returncode == 0, r.stdout + r.stderr
+    new = (rig.deploy / "scripts" / "overnight" / "send-to-agent.sh").read_bytes()
+    assert (skill / "send-to-agent.sh").read_bytes() == new and (
+        skill / "send-to-agent.sh.bak"
+    ).read_text() == "raw"
+
+
 def test_a_deploy_tells_the_hub_which_commits_went_live_naming_the_source_repo(rig):
     (rig.data / "hub").mkdir(parents=True)
     rig.data.chmod(0o700)

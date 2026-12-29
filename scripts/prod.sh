@@ -217,6 +217,7 @@ case "$cmd" in
       lib="${LIBRARIAN_DIR:-$HOME/.agent-infra/librarian}/.mcp.json"
       [ -f "$lib" ] && mentions_main "$lib" && echo "   config          : $lib (brain_write): $MAIN -> $DEPLOY (a running librarian session reads it at its next start)"
       echo "   restarted too   : $(AGENT_INFRA_DEPLOY="$DEPLOY" "$REPO/scripts/stale-code.sh" list | grep -v -x -e hub -e brain-mcp -e brain-indexer | tr '\n' ' ')(long-running jobs that run from the deploy dir)"
+      echo "   skill scripts   : $HOME/.claude/skills/overnight-session/scripts (the pane scripts, where that skill is installed; old copies kept as .bak)"
       echo "   NOT touched     : ~/.zshenv HUB_REPO (dev shells and hub_channel in dev sessions), Neo4j, the data dir"
       exit 0
     fi
@@ -306,6 +307,13 @@ case "$cmd" in
     fi
     restart_long || rc=1
     say "deployed ${want:0:7}"
+    # TYPE-ONCE ship step: agents run the overnight-session skill's copies of the pane scripts, so they ship with the code.
+    # Only where that skill is installed; never fails a deploy that is already live.
+    skill="$HOME/.claude/skills/overnight-session/scripts"
+    if [ -d "$skill" ] && [ -f "$DEPLOY/scripts/overnight/install-skill-scripts.sh" ]; then
+      TYPEONCE="$DEPLOY/hub_teams/typeonce.py" bash "$DEPLOY/scripts/overnight/install-skill-scripts.sh" "$skill" 2>&1 | tee -a "$dlog" \
+        || say "skill pane scripts NOT installed (see $dlog)"
+    fi
     # RULES.md pipeline_hygiene: the cards named by what just went live are complete. Never fails a deploy that is already live.
     if [ -n "$prev" ] && [ "$prev" != "$want" ] && git -C "$REPO" merge-base --is-ancestor "$prev" "$want"; then
       "$DEPLOY/scripts/prod.sh" hub pipeline-refs deployed --repo "$MAIN" --range "$prev..$want" 2>&1 | tee -a "$dlog" \

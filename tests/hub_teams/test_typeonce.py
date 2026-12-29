@@ -258,3 +258,31 @@ def test_nothing_else_types_into_a_pane():
             if n:
                 found[str(p.relative_to(root))] = n
     assert {k: v for k, v in found.items() if allowed.get(k, -1) not in (None, v)} == {}
+
+
+def test_the_install_step_replaces_every_installed_copy_that_types(tmp_path):
+    """eng1's review: agents run the skill folder's copies, so shipping includes installing these."""
+    overnight = Path(__file__).resolve().parents[2] / "scripts" / "overnight"
+    once = tmp_path / "typeonce.py"
+    once.write_text("")
+    names = [
+        "send-to-agent.sh",
+        "self-slash.sh",
+        "compact-agent.sh",
+        "start-team.sh",
+        "watchdog.sh",
+    ]
+    for name in names:
+        (tmp_path / name).write_text('tmux send-keys -t x -l "$msg"\n')
+    run = ["bash", str(overnight / "install-skill-scripts.sh"), str(tmp_path)]
+    env = {**os.environ, "TYPEONCE": str(tmp_path / "missing")}
+    assert subprocess.run(run, env=env, capture_output=True).returncode == 3
+    assert "send-keys" in (tmp_path / names[0]).read_text()  # nothing replaced before the deploy
+    env["TYPEONCE"] = str(once)
+    subprocess.run(run, env=env, capture_output=True, check=True)
+    for name in names:
+        assert (tmp_path / name).read_bytes() == (overnight / name).read_bytes()
+        assert "send-keys" in (tmp_path / f"{name}.bak").read_text()
+        assert os.access(tmp_path / name, os.X_OK)
+    typing = [n for n in names if "typeonce" not in (tmp_path / n).read_text()]
+    assert typing == []
