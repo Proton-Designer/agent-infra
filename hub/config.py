@@ -200,8 +200,14 @@ class Settings(BaseSettings):
     )
     collect_calendar_item: str = "agent-hub-collect-calendar"
 
+    # The sorter of the Board (hub/sorter). hub_state sorter_mode overrides without a restart, sorter_account picks the account
+    sorter: Literal["off", "shadow", "on"] = "off"  # shadow = the trial: records, makes nothing
+    sorter_accounts: Annotated[list[str], NoDecode] = []  # Claude config folders he may choose from
+    sorter_claude: str = "claude"  # the CLI
+
     @field_validator(
         "collect_calendars",
+        "sorter_accounts",
         "mcp_allowed_hosts",
         "wake_http_hosts",
         "wake_secret_items",
