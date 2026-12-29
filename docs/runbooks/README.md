@@ -4,6 +4,7 @@
 |---|---|
 | [enable-v2.md](enable-v2.md) | Switching on Brain v2 and Comms v2: every flag, order, how to check, how to roll back |
 | [production.md](production.md) | Mini under launchd: install, day to day, backups, secrets, Neo4j agent, hub-node install, daily self-test |
+| [hub-key-isolation.md](hub-key-isolation.md) | Plan: the hub, its database and its keys under their own macOS user; the check that proves it |
 | [drills.md](drills.md) | Resilience drills (Neo4j wipe/rebuild, reboot survival, backup restore), evidence files, dod-check rows |
 | [demos.md](demos.md) | demo-phase3, demo-resume, oauth-smoke, outside-test: what each proves and what to do on FAIL |
 | [macbook.md](macbook.md) | MacBook client setup and the "test it from outside" checklist |
@@ -16,6 +17,8 @@
 | [phase4-public-endpoint.md](phase4-public-endpoint.md) | The public MCP endpoint (Funnel, OAuth) |
 | [hybrid-search.md](hybrid-search.md) | Embeddings and hybrid brain search |
 | [google-docs.md](google-docs.md) | Google Docs as brain notes |
+| [brain-board.md](brain-board.md) | Facts, board, reminders, owners and taps: switches, order, what Ayman decides, limits |
+| [collectors.md](collectors.md) | The hub reads Gmail and the calendar itself: sign-in, switches, limits |
 | [email-bridge.md](email-bridge.md) | Email bridge for Spectre / Instinct |
 | [slack-bridge.md](slack-bridge.md) | Slack two-way bridge for Spectre |
 | [slack-doorbell.md](slack-doorbell.md) | Slack doorbell for Spectre |
