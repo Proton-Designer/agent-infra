@@ -38,6 +38,7 @@ import hashlib
 import json
 import logging
 from collections import Counter
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any, Literal
@@ -95,6 +96,8 @@ def push_id(item_id: str, purpose: str, revision: int, slot: str) -> str:
 class Sender:
     def __init__(self, db: Database, push: Push, cfg: Config, *, notifier: Any = None) -> None:
         self.db, self.push, self.cfg, self.notifier = db, push, cfg, notifier
+        # another part's lines for the digest, asked for right before each look at it: a line that came later was a second push
+        self.before_digest: Callable[[datetime], Awaitable[None]] | None = None
         self._lock = asyncio.Lock()  # one drain at a time
         self._up_since: datetime | None = None
         self._last_tick: datetime | None = None
@@ -249,6 +252,11 @@ class Sender:
             self._up_since = now
         self._last_tick = now
         mode = await self.mode()
+        if mode == "on" and self.before_digest is not None:
+            try:
+                await self.before_digest(now)
+            except Exception:  # a fault over there must not stop the reminders
+                log.exception("lines for the digest failed")
         async with self.db.write() as c:
             await store.settle_delivered(c, now)
             lines = await self._rang_by_itself(c, now)
@@ -364,7 +372,9 @@ class Sender:
         rows = await _all(
             c,
             "SELECT o.id, o.full, i.kind, i.detail FROM item_outbox o JOIN items i ON i.id=o.item_id"
-            " WHERE o.state IN ('waiting','held') AND o.class='digest' AND o.send_at <= ? AND o.expires_at > ? ORDER BY o.send_at, o.id",
+            " WHERE o.state IN ('waiting','held') AND o.class='digest' AND o.send_at <= ? AND o.expires_at > ?"
+            # what asks him something comes first: a question that is cut off here would count as asked
+            " ORDER BY o.purpose != 'facts', o.send_at, o.id",
             (iso(now), iso(now)),
         )
         if not rows:
@@ -653,6 +663,10 @@ class Sender:
         )
         assert left is not None  # an aggregate always returns a row
         return left["n"]
+
+    async def stopped(self) -> bool:
+        row = await self.db.fetchone("SELECT value FROM hub_state WHERE key=?", (STOP_KEY,))
+        return bool(row and row["value"])
 
     async def resume(self, now: datetime) -> None:
         """New notices again, and those held since. What `stop` cancelled stays cancelled."""

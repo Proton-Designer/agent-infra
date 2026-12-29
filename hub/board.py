@@ -5,7 +5,7 @@ default, hub_state overrides without a restart), so the loops always run and do 
 
   every 20 s   trust sweep, facts sweep (what he says on the hub), his replies
   every 30 s   collectors (Gmail, calendar), then the sender; owners
-  8:00, 18:00  what the facts part has to say joins the board's one digest
+  8:00, 18:00  what the facts part has to say joins the board's one digest: the sender asks for it right before it looks
   03:30        cleanup
 
 His replies. In any message of his own on the hub, on a line of its own, with the number a digest or notice gave:
@@ -15,7 +15,6 @@ Taps (money, permissions, accounts ...) are never answered this way: only in the
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 import re
 from collections.abc import Awaitable, Callable
@@ -70,6 +69,9 @@ class Board:
     notifier: Any = None
     _tasks: list[asyncio.Task[None]] = field(default_factory=list)
 
+    def __post_init__(self) -> None:
+        self.sender.before_digest = self.say_facts
+
     @property
     def tz(self) -> ZoneInfo:
         return ZoneInfo(self.facts.tz)
@@ -86,13 +88,14 @@ class Board:
     async def stop(self) -> None:
         for t in self._tasks:
             t.cancel()
-        for t in self._tasks:
-            with contextlib.suppress(asyncio.CancelledError):
-                await t
+        # one that had died raises here: the others and the database still have to be closed
+        for died in await asyncio.gather(*self._tasks, return_exceptions=True):
+            if isinstance(died, Exception):
+                log.error("board: a loop had died: %s", type(died).__name__)
         self._tasks = []
 
     async def turn(self, now: datetime) -> None:
-        for step in (self.replies, self.say_facts, self.owners_turn, self.clean):
+        for step in (self.replies, self.owners_turn, self.clean):
             try:
                 await step(now)
             except Exception:  # one part that fails must not stop the others
@@ -103,8 +106,11 @@ class Board:
 
     # ---- the facts part of the digest ------------------------------------------------------------
     async def say_facts(self, now: datetime) -> None:
-        """Its lines go into the board's own queue for the digest of this hour: one push, not two."""
+        """Its lines go into the board's own queue for the digest of this hour: one push, not two. After "stop alerts" nothing is
+        put there: it would count as asked and told, and he would never see it."""
         if await service.mode(self.db, self.facts) != "on" or await self.sender.mode() != "on":
+            return
+        if await self.sender.stopped():
             return
         slot = digest.due(await self._when(DIGEST_KEY), now, self.tz)
         if slot is None:
@@ -178,11 +184,20 @@ class Board:
                     said = await self.reply(" ".join(line.split()), now)
                 except HubError as e:
                     said = str(e.detail if isinstance(e.detail, str) else e.detail.get("message"))
+                except Exception:
+                    log.exception("board: an answer in message %s failed", m["id"])
+                    said = "Something went wrong with your answer. Please send it again."
                 if said:
                     await self._say(said, m["id"], now)
+            await self._read_to(
+                m["seq"], now
+            )  # one by one: a fault later on does not answer these again
         if kept is None or int(kept["value"]) != newest["seq"]:
-            async with self.db.write() as c:
-                await service.put_state(c, REPLIES_KEY, str(newest["seq"]), now)
+            await self._read_to(newest["seq"], now)
+
+    async def _read_to(self, seq: int, now: datetime) -> None:
+        async with self.db.write() as c:
+            await service.put_state(c, REPLIES_KEY, str(seq), now)
 
     async def reply(self, line: str, now: datetime) -> str | None:
         """What was done, in one sentence, or None when the line is not an answer to the hub."""
@@ -205,6 +220,7 @@ class Board:
             return None
         number, said = m[1].upper(), m[2].strip()
         if facts_on and await self._has("fact_questions", number, "AND closed_at IS NULL"):
+            said = said.rstrip(".! ")  # "yes." is a yes
             out = await service.answer(self.db, HIM, number, said, now, self.facts.tz)
             return f"{out.result.capitalize()}: {out.why}."
         item = await self.owners.match_owner_reply(f"#{number}")

@@ -410,10 +410,8 @@ class Owners:
                 waits_for = await self._his_word(
                     c, row, act, f"{item_id}|{target}", target, ctx.agent_id, now
                 )
-            if (
-                waits_for is not None
-            ):  # his answer may take a day; a turn of 30 min must not end meanwhile
-                await self._until(c, row, now + timedelta(hours=trust.TAP_HOURS))
+            if waits_for is not None:
+                await self._until(c, row, now)
             if waits_for is None:
                 await c.execute(
                     "INSERT INTO item_actions(item_id, act, target, turn, agent_id, claimed_at) VALUES (?,?,?,?,?,?)",
@@ -421,7 +419,7 @@ class Owners:
                 )
                 await store.note(c, row["item_id"], ctx.agent_id, {"claimed": act}, now)
                 if act in SENSITIVE:  # it no longer waits for him
-                    await self._until(c, row, now + FINISH_IN)
+                    await self._until(c, row, now)
         await self.publish(posts)
         if waits_for is None:
             return {"granted": True, "needs_owner": False}
@@ -463,7 +461,17 @@ class Owners:
             await self._tell_him(c, item, "tap", text, bare, not asked, now, tap)
         return tap
 
-    async def _until(self, c: aiosqlite.Connection, row: aiosqlite.Row, at: datetime) -> None:
+    async def _until(self, c: aiosqlite.Connection, row: aiosqlite.Row, now: datetime) -> None:
+        """30 minutes from now, or longer while a question of this turn waits for him: until that lapses, a day after it was
+        first put. Asking again does not move that, or an agent could keep the item for ever."""
+        waits = await _one(
+            c,
+            "SELECT MAX(o.expires_at) AS at FROM owner_taps o JOIN item_changes ch ON json_extract(ch.what,'$.tap')=o.id"
+            " WHERE ch.item_id=? AND o.asked_by=? AND o.answered_at IS NULL",
+            (row["item_id"], row["agent_id"]),
+        )
+        until = store.when(waits["at"]) if waits else None
+        at = max(now + FINISH_IN, until or now)
         await c.execute(
             "UPDATE item_turns SET finish_by=? WHERE item_id=? AND turn=?",
             (iso(at), row["item_id"], row["turn"]),
@@ -483,7 +491,7 @@ class Owners:
             " AND NOT EXISTS (SELECT 1 FROM item_changes d WHERE d.item_id=t.item_id AND json_extract(d.what,'$.tap_told')=o.id)",
         ):
             await store.note(c, r["item_id"], HUB, {"tap_told": r["tap"]}, now)
-            await self._until(c, r, now + FINISH_IN)
+            await self._until(c, r, now)
             item_id, _, turn = r["asked_as"].rpartition(":")
             text = f"Item {item_id}, turn {turn}: Ayman answered your question. Claim the act again to see what he said."
             data = {"alert": "item_answer", "item_id": item_id, "turn": int(turn)}
