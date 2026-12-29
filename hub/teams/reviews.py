@@ -158,7 +158,7 @@ async def verdict(
     ts = now()
     new = "working" if value == "CHANGES" else "review"
     said = f"{value}: {note}"[:SAID_MAX]
-    posted, told, moved = None, None, False
+    posted, told, moved, to, his = None, None, False, "", ""
     async with db.write() as c:
         # the state as it is now: the card may have been finished while the verdict was being checked
         async with c.execute(
@@ -203,7 +203,12 @@ async def verdict(
         )
         if finished:
             await late.keep_in(c, ctx.agent_id, task_id, before, said)
-            if value == "CHANGES":
+            if value == "CHANGES" and cm.is_owner(ctx):
+                his = late.his_words(task_id, before, judged, own)
+                to = await late.reader(c, task_id, ctx.agent_id)
+                if to and await late.told(c, task_id, ctx.agent_id, to, his):
+                    to = ""
+            elif value == "CHANGES":
                 told = await late.changes(c, task_id, before, ctx.agent_id, judged, own)
         else:
             if moved:
@@ -211,6 +216,13 @@ async def verdict(
                 await audit(c, ctx.agent_id, "task.stage", task_id, detail)
             posted = await dtasks._record_update(c, task_id, ctx.agent_id, new, said, None)  # noqa: SLF001
     if posted is None:
+        if to and not await pipeline._dm(db, state, ctx, to, his, {"kind": "late_changes", "card": task_id}):  # noqa: SLF001  # fmt: skip
+            async with (
+                db.write() as c
+            ):  # it could not go as his message: not lost, the hub quotes him
+                told = await late.changes(c, task_id, before, ctx.agent_id, judged, own)
+        elif to:
+            told = (to, "", 0)
         return await _late(state, task_id, value, before, judged, stale, tip, told, warning)
     await dtasks._announce(db, state.notifier, ctx.agent_id, posted)  # noqa: SLF001
     if r["assignee_id"]:
@@ -249,7 +261,8 @@ async def _late(
     """The answer to a verdict on a finished card."""
     parts = [warning, f"the card is already {before}: the verdict is recorded, the card is not moved"]  # fmt: skip
     if told:
-        await system_posts.published(getattr(state, "notifier", None), told[1], told[2], told[0])
+        if told[1]:
+            await system_posts.published(getattr(state, "notifier", None), *told[1:], told[0])
         parts.append(f"{told[0]} was told what you ask for")
     elif value == "CHANGES":
         parts.append(late.HOW.format(card=task_id))
