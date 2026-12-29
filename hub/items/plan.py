@@ -116,7 +116,7 @@ def from_stranger(kind: str, detail: dict[str, Any]) -> bool:
     """Nothing but the word of somebody he does not know is behind the item."""
     if kind == "flight":
         return not detail.get("vouched")
-    return kind == "calendar" and bool(detail.get("stranger"))
+    return kind == "calendar" and bool(detail.get("stranger")) and not detail.get("his")
 
 
 def news(item: Item, result: Result, now: datetime, tz: str, *, owed: bool) -> Notice | None:

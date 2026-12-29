@@ -7,7 +7,16 @@ from datetime import timedelta
 import pytest
 
 from hub.items import store
-from tests.collectors.conftest import AIRLINE, FRIEND, STRANGER, event, local, mail, move
+from tests.collectors.conftest import (
+    AIRLINE,
+    FRIEND,
+    STRANGER,
+    event,
+    local,
+    mail,
+    make_world,
+    move,
+)
 
 MIN = timedelta(minutes=1)
 TITLES = "items_push_titles"
@@ -112,3 +121,65 @@ async def test_his_own_lines_come_first_in_the_digest_whatever_strangers_send(wo
     )
     assert line is not None and len(line["body"].splitlines()) == 1 + 1 + 13  # every one of them
     assert len(items) == 16
+
+
+async def test_another_address_of_a_listed_ones_domain_is_a_stranger(world):
+    """A list may hold one address at a domain many people share: only that one may change its flight."""
+    await world.set("collect_named_people", ["alice@shared.example"])
+    world.google.deliver(mail("Flight AB1234 on Feb 11: gate C40", "Alice <alice@shared.example>"))
+    await world.run(NIGHT - MIN)
+    world.google.deliver(
+        mail("Flight AB1234 on Feb 11 has been cancelled", "Bob <bob@shared.example>")
+    )
+    await world.run(NIGHT + 5 * MIN)
+    assert world.told() == []
+    world.google.deliver(
+        mail("Flight AB1234 on Feb 11: new gate C42", "Alice <alice@shared.example>")
+    )
+    await world.run(NIGHT + 7 * MIN)
+    assert world.told() == ["Gate C42: flight"]
+
+
+async def test_a_sender_taken_off_his_list_rings_no_more_at_night(world):
+    await world.set("collect_named_people", ["harborair.example"])
+    world.google.deliver(mail("Flight AB1234 on Feb 11: gate C40"))
+    await world.run(NIGHT - MIN)
+    await world.set("collect_named_people", [])
+    world.google.deliver(mail("Flight AB1234 on Feb 11 has been cancelled"))
+    await world.run(NIGHT + 5 * MIN)
+    assert world.told() == []
+
+
+async def test_an_airline_he_puts_on_a_list_later_rings_at_night_when_it_cancels(world):
+    world.google.deliver(mail("Flight AB1234 on Feb 11 is delayed"))
+    await world.run(NIGHT - MIN)
+    assert world.told() == ["Delayed: flight"]  # by day, as a stranger's
+    await world.set("collect_named_people", ["harborair.example"])
+    world.google.deliver(mail("Flight AB1234 on Feb 11 has been cancelled"))
+    await world.run(NIGHT + 2 * MIN)
+    assert world.told()[1:] == ["Cancelled: flight"]
+
+
+async def test_his_own_meeting_stays_his_when_a_second_calendar_has_it_as_an_invitation(db):
+    mine = event("mine", local(16), "Dentist")
+    copy = event(
+        "copy",
+        local(16),
+        "Dentist",
+        iCalUID=mine["iCalUID"],
+        updated="2027-01-02T00:00:00.000Z",
+        organizer={"email": "me@example.test"},
+        attendees=[{"email": "work@example.test", "self": True, "responseStatus": "needsAction"}],
+    )
+    w = make_world(db, local(10), calendars=("primary", "work@example.test"))
+    w.google.calendars = {"primary": [mine], "work@example.test": [copy]}
+    await w.run(local(10, 3))
+    for i in (1, 2):  # the strangers' two of the day are used up
+        w.google.deliver(mail(f"Flight ZZ{i}00 on Feb 10 has been cancelled", STRANGER))
+    await w.run(local(10, 6))
+    before = len(w.told())
+    assert before == 2
+    for e in (mine, copy):
+        later(e, local(18), local(10, 6))
+    await w.run(local(10, 12))
+    assert w.told()[before:] == ["Moved: Wed Feb 10 6:00 PM event"]

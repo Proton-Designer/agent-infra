@@ -357,7 +357,12 @@ async def _flight(
     item = await ids.item_of(c, alias)
     known = item.detail if item else {}
     if item and not t.verdict.known:
-        if known.get("origin", t.origin) != t.origin or await ids.on_calendar(c, item.id):
+        # `origin` is a domain, and a list may hold one address of it, or no longer hold it
+        if (
+            known.get("vouched")
+            or known.get("origin", t.origin) != t.origin
+            or await ids.on_calendar(c, item.id)
+        ):
             return False
     # a mail names the time at the airport. The calendar knows that zone; without it, his own
     tz = trip.tz or known.get("tz") or cfg.tz
@@ -412,7 +417,9 @@ async def _flight(
             if changed and not known.get(key)
         }
         moved = start if trip.time_changed and not (item and item.start_at) else None
-        if before or moved:
+        # he put the sender on a list after its first mails: said before a cancellation, too
+        listed = item is not None and t.verdict.known and not known.get("vouched")
+        if before or moved or listed:
             await store.upsert(
                 c,
                 replace(
