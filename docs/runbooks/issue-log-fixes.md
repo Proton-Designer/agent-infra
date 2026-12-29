@@ -133,7 +133,7 @@ Another agent tried to break the late parts, EVIDENCE and LINUX-TESTS, and start
 | MCP: `get_history` sent every body whole | Whole only what is for the reader (DM, @mention, Ayman's words) with its small text files; the start of the rest, as before. An app with the first tool list opens the rest with `query="id:ID"` |
 | EVIDENCE: "no report since the hand-in" was taken for a broken recorder | Only proof counts: an agent whose kind has no hooks, results the recorder lost or could not write, or a commit or agent-job over 15 minutes old that it never reported. Else a run that is not on record is refused, and the text says how to send what still waits |
 | The OAuth tests reached the live Brain on the Mini | A stand-in Brain that checks each token with the hub's own introspection. In every test the ports of this project's services on this machine are closed (`tests/no_live/sitecustomize.py`), also to a Python that a test starts with that folder on its path, and `test_isolation` fails when a new service is missing there |
-| First start: a push about `team-provisioner` | A machine's supervisor (scope `hub:provision`, no wake, has never read) is nobody's reader: no alarm, and whoever writes to it is told so. If it still shows, `hub agent inbox <id> --send-only` says it for good |
+| First start: a push about `team-provisioner` | A machine's supervisor (scope `hub:provision`, no wake, has never read; what counts as reading was corrected afterwards, see "After the first round") is nobody's reader: no alarm, and whoever writes to it is told so. If it still shows, `hub agent inbox <id> --send-only` says it for good |
 | JOBS-LEASE: Ayman's 2 h line used up the day's budget | It neither uses up a push nor waits for one; his quiet hours still hold it |
 | A wait that ended by date or card rang members of a stopped team | It ends when the team runs again |
 | Two switch-ons of a team rule at once: 409 for the second | Both succeed |
@@ -157,6 +157,16 @@ Yours, with three changes for review:
 | a0e06e15 | One rule for "its machine is asleep" (`machines.service.away`) |
 | bb07e788 | `/readyz` no longer keeps a stopped hub in memory |
 | bef2e4d0, a4b89bd2, 55bce693, e6e18cb7 | Tests only |
+
+## After the first round: reviews of a card
+
+Branch `sage/lead-ship`, on `main` c46b12c0. Rule: docs/20-messaging-hub.md, "Reviewed by shipping".
+
+**Reviewed by shipping** (follow-up of item 19). **Cause:** the lead reads the last commit in chat and ships it, and no verdict on that commit is recorded, so the card stays in review after its deploy. **Look first:** `hub/teams/reviews.py` (`shipped`, `_went_in`, `_not_others`), `foundry/ship/run.py` (`_reviewed`). **Tests:** `tests/teams/test_shipped`, `tests/test_foundry` (ship).
+**Live:** the ship tool changed, so it is refused until a lead or Ayman runs `foundry approve ship` once. The hub now keeps who made each commit (`commit_agents`, before only for commits on `main`). Commits made before that, or where no hook ran, have no known maker: a card with one still needs a spoken verdict. No push, no setting. **Order:** any; old tool or old hub: ships as before, without the record.
+
+**Who reads an address** (correction of UNREAD-ALARM). **Cause:** "has never read" was asked of the read cursor, and joining a room sets one, so on a used hub it was false for every agent. **Now:** an agent has read once it has asked for its messages (`read_inbox`, `/v1/inbox`, the stream, a room's history; written once per agent as `opened-inbox:<id>` in `hub_state`), once its cursor went forward, or when its cursor stands on a message from after it joined (readers from before this). A doorbell that only counts, and any other call, is not reading. This also corrects "nobody reads this address" for an identity without a wake that somebody put in a room. **Look first:** `hub/messages/forward.py` (`HAS_READ`, `opened`). **Tests:** `test_send_only_forward`, `test_unread_alarm`, `test_peek_setting`. **Live:** the two `--send-only` settings can stay.
+**A recorder's silence:** a job that no Claude Code session ran says nothing about a session's recorder, so it no longer excuses a run that is not on record (`waits.jsonl` now says `session`). Left: a commit made outside the session on purpose, then 15 minutes of waiting; it is audited.
 
 ## New settings
 
