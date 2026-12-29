@@ -123,7 +123,7 @@ def test_s3_every_auth_provider_endpoint_switch_is_blanked_in_subscription_mode(
     assert name not in api or name == "ANTHROPIC_API_KEY"  # api_key mode does not touch the others
 
 
-def test_s1_the_ledger_must_be_writable_at_startup(tmp_path):
+def test_s1_the_ledger_must_be_writable_at_startup(tmp_path, ordinary_permissions):
     ok = tmp_path / "state" / "runs.json"
     RunLedger(ok, 5).verify_writable()
     assert json.loads(ok.read_text()) == {"runs": []} and stat.S_IMODE(ok.stat().st_mode) == 0o600
@@ -138,7 +138,7 @@ def test_s1_the_ledger_must_be_writable_at_startup(tmp_path):
         ro.chmod(0o700)
 
 
-def test_s1_a_later_save_failure_is_logged_once_not_silent(tmp_path, caplog):
+def test_s1_a_later_save_failure_is_logged_once_not_silent(tmp_path, caplog, ordinary_permissions):
     import logging
 
     caplog.set_level(logging.ERROR)
@@ -156,7 +156,7 @@ def test_s1_a_later_save_failure_is_logged_once_not_silent(tmp_path, caplog):
 
 
 async def test_s1_the_worker_exits_2_at_startup_when_the_ledger_cannot_be_written(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, ordinary_permissions
 ):
     from workers.mini_worker import __main__ as m
 

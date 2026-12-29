@@ -39,9 +39,12 @@ class Rig:
     def env(self, **kw: str) -> dict[str, str]:
         e = {
             **os.environ, "HOME": str(self.home), "LAUNCHCTL": str(self.bin / "launchctl"),
-            "RESOLVER_SHELL": "sh -c", "RESOLVE_DIRS": str(self.local),  # no real /opt/homebrew etc. can leak in
+            "RESOLVE_DIRS": str(self.local),  # no real /opt/homebrew etc. can leak in
             "PATH": f"{self.bin}:/usr/bin:/bin", **kw,
         }  # fmt: skip
+        # nor the system's own folders into the login shell: Linux has a real tmux in /usr/bin
+        ours = [d for d in e["PATH"].split(":") if d not in ("/usr/bin", "/bin")]
+        e.setdefault("RESOLVER_SHELL", f"/usr/bin/env PATH={':'.join(ours)} /bin/sh -c")
         for k in ("CLAUDE_BIN", "TMUX_BIN", "UV_BIN"):
             e.pop(k, None) if k not in kw else None
         return e

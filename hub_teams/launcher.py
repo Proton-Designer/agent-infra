@@ -55,7 +55,7 @@ def list_processes() -> list[tuple[int, str]]:
     """(pid, command line) of every process on this machine."""
     try:
         out = subprocess.run(
-            ["ps", "-axo", "pid=,command="], capture_output=True, text=True, timeout=20
+            ["ps", "-axww", "-o", "pid=,command="], capture_output=True, text=True, timeout=20
         ).stdout
     except (OSError, subprocess.TimeoutExpired):
         return []

@@ -419,7 +419,7 @@ def sweep(
         else:
             done = command(trim)
             say("trimmed the colima disk" if done.returncode == 0 else f"fstrim failed: {done.stderr.strip()[:200]}")  # fmt: skip
-    listing = ["ps", "-axo", "uid=,pid=,etime=,args="]
+    listing = ["ps", "-axww", "-o", "uid=,pid=,etime=,args="]
     for pid in old_fakes(command(listing).stdout, uid):
         if run_for_real:
             if pid not in old_fakes(command(listing).stdout, uid):  # still that process

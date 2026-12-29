@@ -319,7 +319,7 @@ class Collector:
             pass
         if power := parse_power(self.run(["/usr/bin/pmset", "-g", "batt"])):
             out["power"] = power
-        if rows := parse_ps(self.run(["/bin/ps", "-axo", "pid=,rss=,args="])):
+        if rows := parse_ps(self.run(["/bin/ps", "-axww", "-o", "pid=,rss=,args="])):
             out["top"] = top_processes(rows, footprint_of, exe_of)
         down = services_down(self.host, parse_launchctl_list(self.run(["/bin/launchctl", "list"])))
         if down is not None:

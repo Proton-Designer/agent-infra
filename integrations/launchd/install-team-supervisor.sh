@@ -35,7 +35,7 @@ LPATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 mkdir -p "$HOME/Library/Logs/agent-infra" "$(dirname "$DEST")"
 sed -e "s#__REPO__#$REPO#g" -e "s#__HOME__#$HOME#g" -e "s#__MACHINE__#$MACHINE#g" -e "s#__HUB_URL__#$HUB_URL#g" \
     -e "s#__PATH__#$LPATH#g" -e "s#__UV__#$UV#g" "$REPO/integrations/launchd/$LABEL.plist" >"$DEST"
-plutil -lint "$DEST" >/dev/null
+plist_lint "$DEST" >/dev/null
 echo "rendered $DEST"
 
 if ! "$SECURITY" find-generic-password -a team-provisioner -s agent-hub-team >/dev/null 2>&1; then

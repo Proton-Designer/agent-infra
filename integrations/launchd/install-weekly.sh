@@ -31,7 +31,7 @@ TXT
       dest="$AGENTS_DIR/$label.plist"
       sed -e "s|__REPO__|$REPO|g" -e "s|__HOME__|$HOME|g" "$REPO/integrations/launchd/$label.plist" > "$dest"
       chmod 644 "$dest"
-      [ "${SKIP_LINT:-0}" = 1 ] || plutil -lint "$dest" >/dev/null
+      [ "${SKIP_LINT:-0}" = 1 ] || plist_lint "$dest" >/dev/null
       launchd_reload "$label" "$dest" --scheduled || exit 1
       echo "installed $label"
     done

@@ -71,6 +71,6 @@ sed -e "s|__REPO__|$REPO|g" -e "s|__HOME__|$HOME|g" -e "s|__MACHINE__|$MACHINE|g
     -e "s|__HUB_URL__|$HUB_URL|g" -e "s|__PATH__|$LPATH|g" \
     "$REPO/integrations/launchd/$LABEL.plist" > "$DEST"
 chmod 644 "$DEST"
-plutil -lint "$DEST" >/dev/null
+plist_lint "$DEST" >/dev/null
 launchd_reload "$LABEL" "$DEST" || exit 1
 echo "installed $LABEL for machine '$MACHINE' (logs: ~/Library/Logs/agent-infra/librarian.log). First start: tmux attach -t librarian, accept the folder-trust prompt, detach with Ctrl-b d."

@@ -61,7 +61,7 @@ VAR="${NEO4J_VAR:-$("$BREW" --prefix 2>/dev/null || true)/var/neo4j}"
 mkdir -p "$AGENTS_DIR" "$HOME/Library/Logs/agent-infra"
 NEW="$(mktemp "${TMPDIR:-/tmp}/neo4j-agent.XXXXXX")"; trap 'rm -f "$NEW"' EXIT
 sed -e "s|__NEO4J_BIN__|$(esc "$BIN")|g" -e "s|__NEO4J_VAR__|$(esc "$VAR")|g" -e "s|__HOME__|$(esc "$HOME")|g" "$REPO/integrations/launchd/$LABEL.plist" > "$NEW"
-plutil -lint "$NEW" >/dev/null 2>&1 || [ "${SKIP_LINT:-0}" = 1 ] || { echo "install-neo4j-agent: rendered plist is invalid" >&2; exit 1; }
+plist_lint "$NEW" >/dev/null 2>&1 || [ "${SKIP_LINT:-0}" = 1 ] || { echo "install-neo4j-agent: rendered plist is invalid" >&2; exit 1; }
 brew_left=0; for l in "${BREW_LABELS[@]}"; do { loaded "$l" || [ -f "$AGENTS_DIR/$l.plist" ]; } && brew_left=1; done
 if [ "$brew_left" = 0 ] && loaded "$LABEL" && [ -f "$DEST" ] && cmp -s "$NEW" "$DEST" && bolt_up; then
   bind_check || exit 1

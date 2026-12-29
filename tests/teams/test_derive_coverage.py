@@ -25,9 +25,12 @@ THROWAWAY = coverage.THROWAWAY  # the real list
 
 
 @pytest.fixture(autouse=True)
-def tmp_path_is_a_real_folder(monkeypatch):
-    """These tests report repositories made under the system's temporary folder, which the hub never keeps."""
-    monkeypatch.setattr(coverage, "THROWAWAY", ("/tmp/", "/private/tmp/"))
+def tmp_path_is_a_real_folder(monkeypatch, tmp_path):
+    """These tests report repositories made under the system's temporary folder, which the hub never keeps: on macOS that is
+    /private/var/folders, on Linux /tmp itself. Every other temporary folder stays one."""
+    here = f"{tmp_path.resolve()}/"
+    kept = tuple(t for t in ("/tmp/", "/private/tmp/") if not here.startswith(t))
+    monkeypatch.setattr(coverage, "THROWAWAY", kept)
 
 
 def install(repo: Path) -> None:
