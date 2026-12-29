@@ -96,6 +96,8 @@ async def test_an_agents_report_never_moves_or_raises_the_real_item(world):
     await world.run(local(10, 10))
     async with world.db.write() as c:
         real = await store.attach(c, candidate, [store.calendar_alias(CAL, "e")], world.now)
+        kept = await store.get(c, real)
+        assert kept and kept.start_at == local(15)  # at once, not when the calendar is read again
     second = (await world.see(claim)).item_id
     async with world.db.write() as c:
         await store.attach(c, second or "", [store.calendar_alias(CAL, "o")], world.now)
@@ -135,6 +137,13 @@ async def test_a_mail_about_a_call_does_not_hide_the_move_it_announces(world):
     await world.see(note)
     await world.run(local(18))
     assert [t for t, _ in world.told()] == [local(12), local(16), local(16, 45)]
+
+
+async def test_an_old_mail_does_not_bring_back_what_was_called_off_since(world):
+    await world.see(flight(local(8), "C40", start=local(18)))
+    await world.see(flight(local(9, 30), status="cancelled"))
+    late = await world.see(flight(local(9), start=local(19)))
+    assert late.changed == frozenset() and (await only(world))["state"] == "cancelled"
 
 
 # ---- moved between calendars

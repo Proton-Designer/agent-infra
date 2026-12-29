@@ -29,6 +29,61 @@ async def test_push_service_unreachable_overnight_the_reminder_still_comes(world
     assert [t for t, _ in world.told()] == [local(8, day=11), local(8, 45, day=11)]
 
 
+async def test_push_service_back_just_after_the_reminder_was_due_it_comes_late_not_never(world):
+    world.push.down = True
+    world.events.append(Ev("e", local(9, day=11), critical=True))
+    await world.run(local(8, 5, day=11))
+    world.push.down = False
+    await world.run(local(10, day=11))
+    first, second = (t for t, _ in world.told())
+    assert local(8, 5, day=11) <= first <= local(8, 15, day=11)
+    assert second == local(8, 45, day=11)
+
+
+async def test_a_change_while_its_push_is_under_way_is_withdrawn_by_the_same_pass(world):
+    """Not by the next one: the Mini may be off by then."""
+    world.events.append(Ev("e", local(15), critical=True))
+    real = world.push.send
+
+    async def slow(push_id, text, at, critical):
+        await real(push_id, text, at, critical)
+        if push_id != QUIET_ID:
+            async with world.db.write() as c:
+                async with c.execute("SELECT id FROM items WHERE kind='calendar'") as cur:
+                    (row,) = await cur.fetchall()
+                await store.owner_acted(c, row["id"], world.now)
+
+    world.push.send = slow
+    await world.step()
+    assert len(world.push.sends) == 1 and set(world.push.held) == {QUIET_ID}
+
+
+async def test_what_arrived_while_the_mini_was_off_counts_as_said(world):
+    """The first thing the hub does when it is back is to store a move: the reminder that went out stays `sent`."""
+    world.events.append(Ev("e", local(15), critical=True))
+    await world.run(local(13, 50))
+    world.push.advance(local(14, 5))
+    world.now = local(14, 5)
+    world.events[0].start = local(17)
+    await world._calendar()
+    old = {r["slot"]: r["state"] for r in await world.rows() if r["revision"] == 1}
+    assert old == {"60": "sent", "15": "canceled"}
+
+
+async def test_back_after_hours_a_collector_gets_its_ten_minutes(world):
+    await world.run(local(11))
+    world.now = local(16)
+    await world.sender.tick(world.now)  # before any collector has had a turn
+    assert "alarm" not in [r["purpose"] for r in await world.rows()]
+    world.now = local(16, 4)
+    await world.sender.tick(world.now)
+    world.now = local(16, 8)
+    await world.sender.tick(world.now)
+    world.now = local(16, 11)
+    await world.sender.tick(world.now)
+    assert [r["purpose"] for r in await world.rows()] == ["alarm", "alarm"]
+
+
 async def test_off_and_on_while_the_push_service_is_away_no_push_twice(world):
     """It still holds the reminder nobody could withdraw, and sends it; the hub must not send it again."""
     world.events.append(Ev("e", local(15), critical=True))
@@ -54,6 +109,8 @@ async def test_a_calendar_added_later_brings_no_news_with_its_first_pass(world):
     await world.run(local(12))
     async with world.db.write() as c:
         await store.collector_on(c, "calendar:two", world.now)
+    world.now += MIN
+    async with world.db.write() as c:
         got = await store.upsert(c, Ev("n", local(12, 20)).seen(), world.now)
         await world.sender.plan(c, got, world.now)
         await store.collector_ok(c, "calendar:two", world.now)

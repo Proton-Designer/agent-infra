@@ -439,10 +439,10 @@ class Sender:
         log.warning("push failed: %s", code)
         async with self.db.write() as c:
             await c.execute(
-                "UPDATE item_outbox SET state=CASE WHEN attempts >= ? AND send_at <= ? THEN 'failed' ELSE state END,"
+                "UPDATE item_outbox SET state=CASE WHEN attempts >= ? THEN 'failed' ELSE state END,"
                 " attempts=CASE WHEN send_at > ? THEN MIN(attempts, ?) ELSE attempts END,"
                 " last_error=?, updated_at=? WHERE id=? AND state='sending'",
-                (MAX_ATTEMPTS, iso(now), iso(now), len(BACKOFF_S), code[:80], iso(now), row_id),
+                (MAX_ATTEMPTS, iso(now), len(BACKOFF_S), code[:80], iso(now), row_id),
             )
 
     async def _look_up(self, now: datetime) -> None:
