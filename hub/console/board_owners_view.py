@@ -25,7 +25,7 @@ GONE = "gone"
 
 
 async def tabs(board: Board, now: datetime, tab: str) -> dict[str, Any]:
-    """What `_board_tabs.html` needs. `tab`: projects | owners | settings."""
+    """What `_board_tabs.html` needs. `tab`: owners | settings."""
     status = await board.sender.status(now)
     return {"tab": tab, "alerts_on": "stopped by ayman" not in status["why"]}
 
