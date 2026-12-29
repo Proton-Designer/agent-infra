@@ -988,12 +988,18 @@ def _strings(row: Any, cols: str) -> list[str]:
 
 
 async def forget(
-    db: Database, ctx: AuthContext, phrase: str, now: datetime, tz: str = "UTC"
+    db: Database,
+    ctx: AuthContext,
+    phrase: str,
+    now: datetime,
+    tz: str = "UTC",
+    would: list[int] | None = None,
 ) -> dict[str, int]:
-    """Gone from every table, and only a hash stays, so that an old chat imported later cannot bring it back."""
+    """Gone from every table, and only a hash stays, so that an old chat imported later cannot bring it back.
+    With a list in `would` nothing is deleted: it gets the rowids of the facts that would go, for the question before it."""
     _only_owner(ctx)
     phrase = " ".join(phrase.split())
-    async with db.write() as c:
+    async with db.write() as c, attempt(c, keep=would is None):
         subject = await _subject(c, phrase)
         if subject and subject["id"] == OWNER:
             raise HubError(422, "that is you: name what to forget")
@@ -1008,6 +1014,8 @@ async def forget(
                 if (subject and r["subject_id"] == subject["id"]) or any(
                     words.names(t, name) for t in texts for name in names
                 ):
+                    if would is not None and table == "facts":
+                        would.append(r["row_no"])
                     n += (await c.execute(f"DELETE FROM {table} WHERE rowid=?", (r["row_no"],))).rowcount  # fmt: skip
             counts[table.removeprefix("fact_")] = n
         if subject:
