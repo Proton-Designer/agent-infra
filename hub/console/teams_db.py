@@ -470,9 +470,23 @@ class DbTeams(td.TeamsSource):
             return []
         tn = await self._team_names()
         rows = [self._directive_view(d, tn) for d in r["directives"]]
+        waits = await self._waiting_on_owner()
+        for d in rows:  # WORK-PROJECTS: what a project card says at a glance
+            open_ = d["status"] == "active"
+            d["waiting_you"] = open_ and d["id"] in waits
+            d["needs_owner"] = open_ and not d["assignees"] and not d["team_id"]
         if q:
             rows = [d for d in rows if q.lower() in d["title"].lower()]
         return rows
+
+    async def _waiting_on_owner(self) -> set[str]:
+        """Projects with an unanswered question, or a task blocked on Ayman."""
+        rows = await self.db.fetchall(
+            "SELECT goal_id AS id FROM goal_questions WHERE answered_at IS NULL"
+            " UNION SELECT t.goal_id FROM task_blockers b JOIN tasks t ON t.message_id=b.task_id"
+            " WHERE b.resolved_at IS NULL AND b.on_kind='owner' AND t.goal_id IS NOT NULL"
+        )
+        return {r["id"] for r in rows}
 
     async def directive(self, did: str) -> dict[str, Any] | None:
         try:

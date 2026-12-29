@@ -598,6 +598,10 @@ async def directives_page(request: Request) -> Response:
         teams=await src.teams(),
         rows=await src.directives(status="active", team="", agent="", q=""),
         assignable=await src.assignable(),
+        # WORK-PROJECTS: the form is its own module's; the button shows once its route is there
+        new_task=any(
+            getattr(r, "path", "") == "/dashboard/work/tasks/new" for r in request.app.routes
+        ),
         **await chrome(request, got, "work"),
     )
 

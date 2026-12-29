@@ -334,3 +334,10 @@ details[data-remember] .fold-hint::before { content:"Show"; } details[data-remem
 .dmanage button[aria-expanded="true"] { border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-soft); }
 .dpanel { margin-top:10px; } .dpanel[hidden] { display:none; } .dpanel form { display:flex; flex-direction:column; gap:10px; }
 .dpanel textarea, .dpanel input:not([type=checkbox]):not([type=hidden]), .dpanel button { box-sizing:border-box; max-width:100%; }
+
+/* WORK-PROJECTS: projects in two columns, one on a narrow screen */
+#drows { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; align-items:start; }
+#drows > .t-empty, #drows > .t-count { grid-column:1 / -1; }
+#drows .t-card.drow { margin-bottom:0; min-width:0; }
+.t-card.team.t-newteam { font:inherit; color:var(--fg2, var(--fg)); cursor:pointer; min-height:96px; display:flex; align-items:center; justify-content:center; border-style:dashed; }
+@media (max-width:900px) { #drows { grid-template-columns:minmax(0,1fr); } }
