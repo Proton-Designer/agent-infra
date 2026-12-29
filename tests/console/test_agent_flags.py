@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
 from hub.console.agents import flags_of
+from hub.mcp import tool_lists
 from tests.console.test_agents import agents_page, card_of, seed
 
 NOW_OK = {
@@ -99,6 +102,12 @@ async def test_a_connector_that_can_renew_its_token_is_not_flagged(hub) -> None:
             "INSERT INTO oauth_refresh(id, hash, family, agent_id, client_id, resource, created_at, expires_at)"
             " VALUES ('r1','h1','f','cloud-1','cl','res','2026-01-01T00:00:00.000Z','2099-01-01T00:00:00.000Z')"
         )
+    who: Any = SimpleNamespace(
+        agent_id="cloud-1"
+    )  # it has asked for the tools, so its list is no reason for a flag either
+    await tool_lists.answered(
+        hub.app.state, who, await hub.app.state.mcp.offer("chatgpt", "public")
+    )
     client = await agents_page(hub)
     assert "ac-flag" not in card_of((await client.get("/dashboard/agents")).text, "cloud-1")
     async with hub.db.write() as c:
