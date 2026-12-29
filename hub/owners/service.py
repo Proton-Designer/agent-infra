@@ -507,7 +507,8 @@ class Owners:
         for r in await _all(
             c,
             "SELECT i.id FROM items i WHERE i.state='open' AND i.kind IN ('mail','forwarded','recording') AND i.created_at > ?"
-            " AND NOT EXISTS (SELECT 1 FROM item_turns t WHERE t.item_id=i.id)",
+            # one only written down in shadow has had no look yet
+            " AND NOT EXISTS (SELECT 1 FROM item_turns t WHERE t.item_id=i.id AND t.purpose != 'shadow')",
             (iso(now - timedelta(days=1)),),
         ):
             item = await store.get(c, r["id"])

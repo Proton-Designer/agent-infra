@@ -256,3 +256,23 @@ async def test_two_nights_with_the_clock_going_back_two_nightly_runs_four_digest
             local(18, day=6, month=11), local(8, day=7, month=11), local(18, day=7, month=11),
             local(8, day=8, month=11), local(18, day=8, month=11),
         ]  # fmt: skip
+
+
+async def test_the_loops_start_and_stop(open_at):
+    async with open_at(local(10), mode="off") as h:
+        h.board.start()
+        await asyncio.sleep(0.2)
+        assert not [t for t in h.board._tasks if t.done()]
+        await h.board.stop()
+
+
+async def test_a_mail_met_in_shadow_is_looked_at_once_owners_are_on(h):
+    """What was only written down in shadow is no turn: switched on the same day, an agent gets it as after `off`."""
+    await routes(h, "alpha")
+    await h.state("owners_mode", "shadow")
+    h.google.deliver(mail("Contract", FRIEND))
+    await h.run(local(10, 5))
+    assert [t["purpose"] for t in await h.turns()] == ["shadow"] and await h.to_agents() == []
+    await h.state("owners_mode", "on")
+    await h.run(local(10, 15))
+    assert [(t["purpose"], t["result"]) for t in await h.turns()][1:] == [("work", "finished")]

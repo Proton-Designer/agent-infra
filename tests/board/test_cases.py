@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 from hub.items import store
+from hub.messages import attention, system_posts
 from tests.board.conftest import MIN, OWNER, WORD, H, event, local, mail, move, routes
 from tests.collectors.conftest import FRIEND, STRANGER
 from tests.collectors.test_cases import ics
@@ -417,3 +418,31 @@ async def test_a_busy_day_rings_once_per_notice(h):
     await h.nap(local(18, 10))
     assert [text.split()[0] for _, text in h.told()] == ["Gate", "3:00", "3:00", "Digest:"]
     assert h.rings == []
+
+
+async def test_the_other_door_does_ring_and_only_once(h):
+    """An alarm of another part of the hub goes through the wake dispatcher. This also shows that `rings` above can count."""
+    text, data = "a bridge is down", {"alert": "bridge"}
+    await system_posts.notify_owner(h.db, None, text, data, cls=attention.INTERRUPT)
+    await h.nap(local(18, 10))
+    assert len(h.rings) == 1 and h.told() == []
+
+
+async def test_a_day_of_many_ordinary_notices_stays_within_the_budget_of_both_doors(h):
+    h.google.popup = False  # so that each of 12 calls needs a reminder of the hub's
+    for i in range(12):
+        h.events.append(event(f"e{i}", local(10, 45) + i * 30 * MIN))
+    for i in range(3):
+        await system_posts.notify_owner(
+            h.db,
+            None,
+            f"alarm {i}",
+            {"alert": f"a{i}"},
+            cls=attention.INTERRUPT,
+            at=store.iso(h.now),
+        )
+        await h.run(h.now + 2 * MIN)
+    await h.nap(local(18, 10))
+    digests = [text for _, text in h.told() if text.startswith("Digest:")]
+    assert len(h.rings) == 3 and len(h.told()) - len(digests) == 8 - 3
+    assert len(digests) == 1 and digests[0].count("held back: ") == 7
