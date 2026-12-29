@@ -35,7 +35,7 @@ from hub.goals import service as goals
 from hub.limits import get_limits
 from hub.limits import manager as limits_manager
 from hub.mcp import compact, core_tools, tool_lists
-from hub.mcp.auth import agent_of, app_of, request_of
+from hub.mcp.auth import agent_of, app_of, request_of, still_in
 from hub.mcp.output import MAX_OUTPUT_CHARS, UNTRUSTED_NOTE, cap_envelopes
 from hub.messages import attachments as files
 from hub.messages import forward, reactions, roles
@@ -825,6 +825,7 @@ async def wait_for_message(
         if remaining <= 0:
             return {"note": MSG_NOTE, "messages": [], "retry": True}
         await state.notifier.wait(who.agent_id, mark, remaining, room=room, addressed=scoped)
+        await still_in(ctx, state.db)
 
 
 @tool(
