@@ -23,6 +23,7 @@ from hub.db.conn import Database
 from hub.delivery import addressed, notices, received
 from hub.delivery.wake import quiet_state
 from hub.limits import Limits
+from hub.messages import forward
 from hub.rules import service as rules
 
 log = logging.getLogger("hub.bridge.doorbell")
@@ -190,6 +191,9 @@ class DoorbellCore:
 
     async def _pump(self, notifier: Any) -> None:
         """Feed every new message seq (never history) to on_message, and flush once a second."""
+        # the agent behind a bridge is reached here and answers from there: it never asks the hub for its messages itself
+        with contextlib.suppress(Exception):
+            await forward.opened(self.db, self.agent_id)
         top = await self.db.fetchone("SELECT COALESCE(MAX(seq), 0) AS s FROM messages")
         self._last_seq = top["s"] if top else 0
         tap, rows = notifier.tap(maxsize=5000), alive.Rows()
