@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from hub.agents import door
 from hub.agents.alias import ALIAS, PROTECTED, AliasError
 from hub.auth.audit import audit
 from hub.db.conn import Database
@@ -13,8 +14,23 @@ from hub.db.util import now
 from hub.rooms.service import dm_room_id
 
 HISTORY = "audit_log"
-# words somebody wrote: never rewritten, even when a whole value is the id
-PROSE = frozenset({"body", "title", "text", "note", "detail", "cmd", "topic", "display_name"})
+# Which columns hold agent ids is named here, never guessed from the values: an id can be a word the hub stores for something else
+# ("lead" is also every team's lead role). tests/mcp/test_door_unnamed.py fails when the schema gets a column that is not classified.
+ID_NAMES = frozenset(
+    "agent_id sender_id owner_id author_id assignee_id asker_id uploader_id door_id lead_agent_id parent_agent_id reviewer_id"
+    " parent_id verdict_by created_by updated_by resolved_by answered_by asked_by decided_by added_by uploaded_by console_state_by"
+    " said_by superseded_by reporter sender actor inbox_to room_id".split()
+)
+ID_COLUMNS = frozenset(
+    {
+        ("agents", "id"),
+        ("agents", "owner"),
+        ("rooms", "id"),
+        ("task_blockers", "on_id"),
+        ("attention_items", "source"),
+    }
+)
+JSON_LISTS = (("messages", "mentions"), ("messages", "cc"), ("goals", "authors"))
 
 
 async def _columns(c: Any) -> list[tuple[str, str]]:
@@ -28,7 +44,11 @@ async def _columns(c: Any) -> list[tuple[str, str]]:
         if table == HISTORY:
             continue
         async with c.execute("SELECT name FROM pragma_table_info(?)", (table,)) as cur:
-            out += [(table, r["name"]) for r in await cur.fetchall() if r["name"] not in PROSE]
+            out += [
+                (table, r["name"])
+                for r in await cur.fetchall()
+                if r["name"] in ID_NAMES or (table, r["name"]) in ID_COLUMNS
+            ]
     return out
 
 
@@ -45,9 +65,23 @@ async def rename(db: Database, actor: str | None, old: str, new: str) -> dict[st
         raise AliasError(422, "invalid", "not an agent id that may be used here")
     async with db.write() as c:
         await c.execute("PRAGMA defer_foreign_keys=ON")  # until the commit
-        async with c.execute("SELECT 1 FROM agents WHERE id=?", (old,)) as cur:
-            if await cur.fetchone() is None:
-                raise AliasError(404, "unknown", f"no agent {old}")
+        async with c.execute(
+            "SELECT kind, trust_tier, parent_id FROM agents WHERE id=?", (old,)
+        ) as cur:
+            row = await cur.fetchone()
+        if row is None:
+            raise AliasError(404, "unknown", f"no agent {old}")
+        # an agent on a machine also has its id in files and in the Keychain, which no write here reaches
+        if (
+            row["kind"] not in door.KINDS
+            or row["trust_tier"] not in ("public", "external")
+            or row["parent_id"]
+        ):
+            raise AliasError(
+                422,
+                "not_a_connector",
+                f"{old} is no chat connector: only a connector's id can be changed",
+            )
         async with c.execute(
             "SELECT 1 FROM agents WHERE id=? UNION ALL SELECT 1 FROM agent_aliases WHERE alias=?", (new, new)
         ) as cur:  # fmt: skip
@@ -66,9 +100,9 @@ async def rename(db: Database, actor: str | None, old: str, new: str) -> dict[st
         for was, is_now in moved_rooms.items():
             moved += await _move(c, columns, was, is_now)
         # ids inside a longer value
-        for col in ("mentions", "cc"):
+        for table, col in JSON_LISTS:
             await c.execute(
-                f"UPDATE messages SET {col}=replace({col}, ?, ?) WHERE instr({col}, ?) > 0",  # noqa: S608 (fixed names)
+                f"UPDATE {table} SET {col}=replace({col}, ?, ?) WHERE instr({col}, ?) > 0",  # noqa: S608 (fixed names)
                 (f'"{old}"', f'"{new}"', f'"{old}"'),
             )
         await c.execute(

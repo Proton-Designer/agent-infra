@@ -3,14 +3,16 @@ door can be given a neutral id and the old one still reaches it."""
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import re
 from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
 
 from hub.agents import alias, personas
-from hub.agents.rename import rename
+from hub.agents.rename import ID_COLUMNS, ID_NAMES, rename
 from hub.agents.service import AgentError
 from hub.oauth import slots
 from tests.mcp.conftest import Env, open_env
@@ -135,3 +137,63 @@ async def test_a_rename_that_cannot_be_done_changes_nothing(tmp_path):
             with pytest.raises(alias.AliasError):
                 await rename(db, "cli", old, new)
         assert await db.fetchone("SELECT 1 FROM agents WHERE id=?", (OLD,))
+
+
+async def test_only_a_connector_can_be_given_another_id(tmp_path):
+    async with env_with(tmp_path) as env:
+        db = env.app.state.db
+        await env.agent("lead")  # a real id on the live hub, and a word the hub stores
+        for local in ("lead", "peer", "sage"):  # agents on a machine, and a persona
+            with pytest.raises(alias.AliasError) as e:
+                await rename(db, "cli", local, "boss")
+            assert e.value.code == "not_a_connector"
+
+
+async def test_a_door_whose_id_is_also_a_stored_word_keeps_the_word(tmp_path):
+    async with env_with(tmp_path, "member") as env:
+        db = env.app.state.db
+        async with env.session("peer") as peer:
+            await ok(peer, "send", to_agent="member", text="hi")
+        roles = "SELECT COUNT(*) AS n FROM members WHERE role='member'"
+        before = (await db.fetchone(roles))["n"]
+        assert before
+        await rename(db, "cli", "member", NEW)
+        assert (await db.fetchone(roles))["n"] == before
+
+
+async def test_every_column_that_looks_like_it_names_an_agent_is_classified(tmp_path):
+    looks = re.compile(
+        r"agent|sender|owner|author|assignee|asker|uploader|door|parent|_by$|_to$|holder|reviewer|lead|actor|reporter|who"
+    )
+    not_ids = {  # reviewed: a name, a kind, a flag, a count or a message id
+        ("agents", "agent_card"), ("agents", "agent_type"), ("messages", "caused_by"), ("goals", "authors"),
+        ("facts", "valid_to"), ("fact_history", "valid_to"),
+        # "by" a date: deadlines
+        ("facts", "check_by"), ("items", "accept_by"), ("items", "finish_by"), ("item_turns", "accept_by"), ("item_turns", "finish_by"),
+    }  # fmt: skip
+    async with env_with(tmp_path) as env:
+        db = env.app.state.db
+        unknown = []
+        for t in await db.fetchall(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE '%fts%'"
+        ):
+            for c in await db.fetchall("SELECT name FROM pragma_table_info(?)", (t["name"],)):
+                pair = (t["name"], c["name"])
+                known = (
+                    c["name"] in ID_NAMES
+                    or pair in ID_COLUMNS
+                    or pair in not_ids
+                    or t["name"] == "audit_log"
+                )
+                if looks.search(c["name"]) and not known:
+                    unknown.append(pair)
+        assert not unknown, "say in hub/agents/rename.py (or here) whether these hold agent ids"
+
+
+async def test_the_refusal_ends_when_every_suggestion_is_taken_too(tmp_path):
+    async with env_with(tmp_path, "shared-door") as env:
+        db = env.app.state.db
+        await alias.set_alias(db, None, "chats", "peer")
+        with pytest.raises(slots.SlotError, match="contains no agent's name"):
+            async with asyncio.timeout(5):
+                await slots.create(db, "ayman", "my chats", "claude_app")

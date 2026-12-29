@@ -62,10 +62,10 @@ async def refusal(c: Any, candidate: str) -> str | None:
     name = await clash(c, candidate)
     if name is None:
         return None
-    n = 2
-    while await clash(c, f"chats-{n}") is not None:
-        n += 1
-    return (
-        f"the id {candidate} contains the name of {name}: a chat on this connector would take itself for that one. "
-        f"Choose a neutral name, for example chats-{n}"
-    )
+    told = f"the id {candidate} contains the name of {name}: a chat on this connector would take itself for that one. "
+    for n in range(
+        2, 10
+    ):  # bounded: an agent called "chats" is in every one of them, and this runs inside a write
+        if await clash(c, f"chats-{n}") is None:
+            return f"{told}Choose a neutral name, for example chats-{n}"
+    return f"{told}Choose a name that contains no agent's name"
