@@ -112,7 +112,7 @@ async def remember(
 @tool(
     "What is true about Ayman now, each fact with its source and date. With `subject` only that one, with history=true also what was "
     "true before.",
-    read_only=True,
+    # not read_only: before it reads, it may write what time has changed (hub/facts/service.py `settle`)
     public=False,
 )
 async def read_facts(
