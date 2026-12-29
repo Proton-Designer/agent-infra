@@ -167,7 +167,8 @@ Directive = {
 }
 ```
 Existing `/v1/goals` (hub:goals) keeps working unchanged on the same rows; `due_at` and `target_date` stay in sync (target_date =
-the day of due_at where Ayman is). A `due_at` that is only a date (`2027-01-15`) means the end of that day where Ayman is. `status` filter for lists: `active` (active+paused, not archived) · `completed` (done) · `archived`
+the day of due_at where Ayman is). A `due_at` that is only a date (`2027-01-15`) means the end of that day where Ayman is, on a
+directive and on a task alike; a time keeps its zone (one without a zone is UTC). It is stored and given back in UTC. `status` filter for lists: `active` (active+paused, not archived) · `completed` (done) · `archived`
 (archived_at set or dropped) · `all`.
 
 | method path | body → result |

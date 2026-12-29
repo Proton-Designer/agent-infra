@@ -109,7 +109,7 @@ def _task_json(r: Any, *, lite: bool = False) -> dict[str, Any]:
     out = {
         "id": r["message_id"], "team_id": r["team_id"], "title": r["title"] or (r["body"] or "").split("\n", 1)[0][:200],
         "stage": stage, "state": r["state"], "outcome": r["state"] if stage == "complete" else None,
-        "assignee_id": r["assignee_id"], "priority": r["priority"], "due_at": r["due_at"], "directive_id": r["goal_id"],
+        "assignee_id": r["assignee_id"], "priority": r["priority"], "due_at": cm.due_kept(r["due_at"]), "directive_id": r["goal_id"],
         "created_by": r["sender_id"], "created_at": r["created_at"], "updated_at": r["updated_at"],
         "age_s": max(0, int((datetime.now(UTC) - created).total_seconds())),
         "blocker": {"on_kind": r["on_kind"], "on_id": r["on_id"], "reason": r["reason"], "since": r["b_at"],
@@ -288,11 +288,7 @@ async def add_task(
         raise HubError(422, "details are at most 15000 characters")
     if priority is not None and priority not in cm.PRIORITIES:
         raise HubError(422, f"priority one of {cm.PRIORITIES}")
-    if due_at is not None:
-        try:
-            datetime.fromisoformat(due_at.replace("Z", "+00:00"))
-        except ValueError:
-            raise HubError(422, "due_at must be ISO-8601") from None
+    due_at = cm.due(due_at)
     if assignee is not None and not await cm.member_of(db, team["id"], assignee):
         raise HubError(422, "assignee must be an active team member")
     if directive_id is not None:
@@ -1046,7 +1042,7 @@ async def block_task(
             task_id,
             ctx.agent_id,
             "input_required",
-            f"blocked on {on_id}{f' until {u_kind} {u_id}' if u_kind else ''}: {reason.strip()}",
+            f"blocked on {on_id}{blockers.until_words(u_kind, u_id)}: {reason.strip()}",
             None,
             extra={"not_him": True} if u_kind else None,  # it ends by itself: nobody waits for him
         )

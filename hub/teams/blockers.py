@@ -67,6 +67,13 @@ def date(value: Any, at: datetime | None = None) -> str:
     return _iso(d)
 
 
+def until_words(kind: str | None, ref: str | None) -> str:
+    """What ends a wait, for a note on the card: he reads those too."""
+    if not kind:
+        return ""
+    return f" until {timefmt.at12(ref)}" if kind == "date" else f" until {kind} {ref}"
+
+
 async def no_ring(c: Any, waits: str, for_: str) -> None:
     """Refuse that the card `waits` waits for the card `for_`, inside the caller's transaction."""
     async with c.execute(_RING, (for_, waits)) as cur:

@@ -158,11 +158,14 @@ def ymd(v: Any) -> str:
 
 
 def day_given(v: str, *, end: bool = False) -> datetime | None:
-    """The instant a bare 'YYYY-MM-DD' stands for: the start (or the last second) of that day in the zone it will be shown in. Read as
-    midnight UTC it would be shown as the day before. None for anything that is not a bare date."""
+    """The instant a date without a time stands for (2027-01-15, also written 20270115 or 2027-W02-5): the start, or the last second, of
+    that day in the zone it will be shown in. Read as midnight UTC it would be shown as the day before. None for anything else."""
     try:
-        d = date.fromisoformat(v) if len(v) == 10 else None
+        d = date.fromisoformat(v)
     except ValueError:
         return None
     at = time(23, 59, 59) if end else time()
-    return datetime.combine(d, at, ZoneInfo(zone_name())).astimezone(UTC) if d else None
+    try:
+        return datetime.combine(d, at, ZoneInfo(zone_name())).astimezone(UTC)
+    except OverflowError:  # the last day of the year 9999
+        return None

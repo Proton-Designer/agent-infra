@@ -8,14 +8,13 @@ from __future__ import annotations
 
 import re
 from collections.abc import AsyncIterator
-from datetime import UTC, date, datetime, time
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from hub.agents.label import owner_label, short_labels
 from hub.auth.deps import AuthContext
-from hub.console import picker
+from hub.console import picker, timefmt
 from hub.console import teams_data as td
 from hub.db.conn import Database
 from hub.machines import service as machines
@@ -789,18 +788,14 @@ class DbTeams(td.TeamsSource):
         """End of that day where Ayman is, in UTC. A day already over needs an explicit yes."""
         if not day:
             return None
-        zone = ZoneInfo(
-            getattr(getattr(self.state, "settings", None), "wake_timezone", None) or "UTC"
-        )
-        try:
-            end = datetime.combine(date.fromisoformat(day), time(23, 59, 59), zone)
-        except ValueError:
-            raise td.TeamsError("the due date must be a date") from None
-        if end < datetime.now(zone) and not past_ok:
+        end = timefmt.day_given(day, end=True)
+        if end is None:
+            raise td.TeamsError("the due date must be a date")
+        if end < _now() and not past_ok:
             raise td.TeamsError(
                 "That date is in the past. Pick a later one, or tick the box to keep it."
             )
-        return end.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        return cm.due(day)
 
     async def upload_directive_file(self, name: str, data: bytes) -> dict[str, Any]:
         try:

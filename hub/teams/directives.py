@@ -30,18 +30,6 @@ def _need_write(ctx: AuthContext) -> None:
         raise HubError(403, "missing scope hub:directives")
 
 
-def _parse_due(v: str | None) -> str | None:
-    if v is None:
-        return None
-    try:
-        d = timefmt.day_given(v, end=True) or datetime.fromisoformat(v.replace("Z", "+00:00"))
-    except ValueError:
-        raise HubError(422, "due_at must be ISO-8601") from None
-    if d.tzinfo is None:
-        d = d.replace(tzinfo=UTC)
-    return d.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-
-
 def _where_filter(f: str) -> str:
     return {
         "active": "g.archived_at IS NULL AND g.status IN ('active','paused')",
@@ -72,7 +60,7 @@ async def _progress(db: Database, gid: str) -> dict[str, int]:
 
 
 async def _json(db: Database, r: Any) -> dict[str, Any]:
-    due = r["due_at"]
+    due = cm.due_kept(r["due_at"])
     overdue = 0
     if due and r["status"] in ("active", "paused") and not r["archived_at"]:
         d = datetime.fromisoformat(due.replace("Z", "+00:00"))
@@ -290,7 +278,7 @@ async def create_directive(
         raise HubError(422, "definition_of_done must be 1-2000 characters")
     if details is not None and len(details) > 8000:
         raise HubError(422, "details are at most 8000 characters")
-    due = _parse_due(due_at)
+    due = cm.due(due_at)
     routed: list[tuple[str, str | None, str]] = []
     team_id, targets = await _resolve_assign(db, ctx, assign, routed)
     await _check_targets(db, ctx, team_id, targets)
@@ -361,7 +349,7 @@ async def update_directive(
                 raise HubError(422, "details are at most 8000 characters")
             sets[k] = v
         elif k == "due_at":
-            due = _parse_due(v)
+            due = cm.due(v)
             sets["due_at"], sets["target_date"] = due, timefmt.ymd(due) if due else None
         elif k == "status":
             if v not in STATUSES:
