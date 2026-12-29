@@ -31,6 +31,9 @@ _ASKED = (
 _WAITS = f"t.state IN ('input_required','review') AND EXISTS ({_WAIT})"
 _HELD_WORK = f"t.state IN ('working','input_required') AND t.assignee_id IS NOT NULL AND NOT EXISTS ({_WAIT})"
 
+# over `t`: open, outside the backlog, and nobody's
+UNHELD = "t.assignee_id IS NULL AND t.state IN ('working','input_required','review')"
+
 # over `t`: it asks for input now
 CARD_ASKS = f"(t.state='input_required' OR ({_WAITS}))"
 # over `t` (the card) and `x` (the message: addressee, assignee, tip)
@@ -42,7 +45,7 @@ ASKS: dict[str, str] = {
     " AND (v.verdict='CHANGES' AND v.sha='' OR v.sha!='' AND instr(x.tip, substr(v.sha, 1, 12))=1))",
     "forgotten_card": f"{_HELD_WORK} AND (x.assignee IS NULL OR t.assignee_id=x.assignee)",
     "stale_active_cards": _HELD_WORK,
-    "unheld_cards": "t.assignee_id IS NULL AND t.state IN ('review','input_required')",
+    "unheld_cards": UNHELD,
     "backlog_list": "t.state='submitted'",
     "blocked_cards": _WAITS,
     "blocker_passed": _WAITS,

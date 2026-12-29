@@ -316,12 +316,11 @@ async def _tell_stale_active(db: Database, state: Any, at: datetime) -> list[str
 
 
 async def _tell_unheld(db: Database, state: Any, at: datetime) -> list[str]:
-    """Blocked cards and cards in review whose holder is gone (revoked, expired, removed: dtasks.release): one DM a day per lead, ids only.
-    Its other cards are in the backlog, on the weekly list. Cards the hub made itself never had a holder."""
+    """Open cards that nobody holds, outside the backlog (their holder was revoked, expired or removed: dtasks.release): one DM a day per lead,
+    ids only. No other check looks at a card without a holder; those in the backlog are on the weekly list. Cards the hub made itself never had a holder."""
     rows = await db.fetchall(
         "SELECT t.message_id AS id, m.lead_agent_id AS lead FROM tasks t JOIN teams m ON m.id=t.team_id JOIN messages p ON p.id=t.message_id"
-        " WHERE t.assignee_id IS NULL AND (t.state='review' OR (t.state='input_required' AND EXISTS (SELECT 1 FROM task_blockers b"
-        " WHERE b.task_id=t.message_id AND b.resolved_at IS NULL))) AND m.status='running' AND m.lead_agent_id IS NOT NULL"
+        f" WHERE {reminders.UNHELD} AND m.status='running' AND m.lead_agent_id IS NOT NULL"
         " AND p.sender_id != 'system' ORDER BY t.updated_at"
     )
     by_lead: dict[str, list[str]] = {}
@@ -330,7 +329,7 @@ async def _tell_unheld(db: Database, state: Any, at: datetime) -> list[str]:
     told = []
     for lead, ids in by_lead.items():
         more = f" and {len(ids) - 10} more" if len(ids) > 10 else ""
-        text = f"Cards blocked or in review whose holder is gone: {', '.join(ids[:10])}{more}. Reassign, park or cancel each."
+        text = f"Cards in progress, blocked or in review that nobody holds: {', '.join(ids[:10])}{more}. Reassign, park or cancel each."
         data = {"kind": "unheld_cards", "cards": ids[:20]}
         if await _tell(db, state, at, UNHELD_KEY + lead, lead, text, data, every_s=86400):
             told += ids

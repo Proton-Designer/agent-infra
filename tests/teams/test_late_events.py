@@ -399,3 +399,22 @@ async def test_nothing_is_sent_about_a_card_finished_between_the_look_and_the_me
     monkeypatch.setattr(forgotten, "scan_moved_tips", lambda *_: gives({**review, "tip": "a" * 40}))
     before = await count(hub)
     assert await forgotten.sweep(hub.db, None) == [] and await count(hub) == before
+
+
+async def test_an_approve_of_the_commit_that_shipped_completes_the_card_after_the_deploy(
+    hub, repo, tmp_path, monkeypatch
+):
+    """Approved at one commit, shipped with one more, approved again only then: the second verdict is not late, the card waited for it."""
+    team, where = await setup(hub, repo), deployed(repo, tmp_path, monkeypatch)
+    task = await card(hub, team, "Fix", "in_progress")
+    first = await work(team, repo, "engineer-1-fix", "one", task)
+    assert (await stage(team, task, "review", reviewer=E2)).status_code == 200
+    assert (await say(team, task, "e2", "APPROVE", f"ran it at {first}")).status_code == 200
+    second = await work(team, repo, "engineer-1-fix", "two", task)
+    merge(repo, "engineer-1-fix", "Merge the fix")
+    deploy(repo, where)
+    await truth.sweep(hub.db, hub.app.state)
+    assert await state_of(hub, task) == "review"  # nobody approved what shipped
+    assert (await say(team, task, "e2", "APPROVE", f"ran it at {second}")).status_code == 200
+    await truth.sweep(hub.db, hub.app.state)
+    assert await state_of(hub, task) == "completed"

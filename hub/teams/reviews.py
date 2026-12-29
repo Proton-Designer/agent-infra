@@ -2,7 +2,7 @@
 
 move_task(review, reviewer=...) asks; `hub-card verdict` (or update_task's `verdict`) answers. Only the named reviewer or the
 owner answers, never the assignee. A verdict is about one commit (card_reviews row card+sha; the row with sha '' is the card's
-current state): APPROVE of a commit that is no longer the card's tip approves nothing newer. CHANGES sends the card back to In progress (also when the work is already on main: it stays open). A card with a
+current state): APPROVE of a commit that is no longer the card's tip approves nothing newer. CHANGES sends the card back to In progress (also when the work is already on main: it stays open), or to the backlog when nobody holds it any more, and its lead is told. A card with a
 reviewer is completed by git only after APPROVE (hub/rules/hygiene.py).
 
 A verdict on a card that is finished by then is recorded and moves nothing; CHANGES is told to the team's lead (hub.teams.late). Nobody
@@ -162,7 +162,7 @@ async def verdict(
     async with db.write() as c:
         # the state as it is now: the card may have been finished while the verdict was being checked
         async with c.execute(
-            "SELECT t.state, EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL) AS waits"
+            "SELECT t.state, t.assignee_id, EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL) AS waits"
             " FROM tasks t WHERE t.message_id=?",
             (task_id,),
         ) as cur:
@@ -170,6 +170,10 @@ async def verdict(
         assert card is not None  # it was just read, and a card is never deleted
         before = card["state"]
         finished = before in FINISHED
+        holder = card["assignee_id"]  # who has it now: gone since it was handed in = nobody
+        if new == "working" and not holder and not finished:
+            new = "submitted"
+            said = f"{said}\n(nobody holds this card any more: back to the backlog)"
         if not finished:
             if card["waits"] and before in ("review", "working"):
                 raise HubError(
@@ -225,21 +229,24 @@ async def verdict(
             told = (to, "", 0)
         return await _late(state, task_id, value, before, judged, stale, tip, told, warning)
     await dtasks._announce(db, state.notifier, ctx.agent_id, posted)  # noqa: SLF001
-    if r["assignee_id"]:
+    lead = team["lead_agent_id"]
+    if to := holder or (lead if value == "CHANGES" and lead != ctx.agent_id else None):
         await pipeline._dm(  # noqa: SLF001
-            db, state, ctx, r["assignee_id"], f"{said}\n(task {task_id})",
+            db, state, ctx, to, f"{said}\n(task {task_id})",
             {"kind": "task_verdict", "task_id": task_id, "verdict": value, "team_id": team["id"]},
         )  # fmt: skip
-    if new == "working":
+    if value == "CHANGES":
         await cm.emit(
             state, db, "task.stage",
-            {"task_id": task_id, "team_id": team["id"], "stage": "in_progress", "from_stage": "review",
-             "assignee_id": r["assignee_id"]},
+            {"task_id": task_id, "team_id": team["id"], "stage": pipeline.stage_of(new, False), "from_stage": "review",
+             "assignee_id": holder},
             team["id"],
         )  # fmt: skip
     out = {"message_id": task_id, "verdict": value, "state": new, "sha": judged}
     if stale:
         warning = f"{warning} {_older(tip, judged)}".strip()
+    if new == "submitted":
+        warning = f"{warning} Nobody holds this card any more: it is in the backlog, and needs somebody to make the changes.".strip()
     return {**out, "warning": warning} if warning else out
 
 
