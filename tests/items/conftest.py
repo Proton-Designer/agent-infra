@@ -234,6 +234,18 @@ class World:
             if push_id != QUIET_ID and (since is None or at >= since)
         ]
 
+    async def digest(self, *lines: str) -> str:
+        """The digest of exactly these lines, each with the number of the item it is about."""
+        out = ["Digest:"]
+        for line in lines:
+            row = await self.db.fetchone(
+                "SELECT i.id FROM item_outbox o JOIN items i ON i.id=o.item_id WHERE o.full=? AND i.kind != 'system'",
+                (line,),
+            )
+            assert row is not None, line
+            out.append(f"{line} #{row['id'][-6:]}")
+        return "\n".join(out)
+
     async def lines(self) -> list[tuple[datetime | None, str]]:
         """His system DM: when each line rang (None = it did not), and its text."""
         rows = await self.db.fetchall(
