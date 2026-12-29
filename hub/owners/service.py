@@ -1,0 +1,844 @@
+"""Owners: an item that needs judgement goes to one agent for a short turn, and to the next one when that agent does not answer.
+
+    owners = Owners(db, sender, notifier=notifier, open_tap=open_tap)    # hub/items/sender.py; open_tap: hub/trust
+    async with db.write() as c:
+        result = await store.upsert(c, seen, now)
+        posts = await owners.assign(c, item_id, {"mail"}, now, down)     # down: known_down(now), asked for BEFORE the write
+    await owners.publish(posts)                                          # after the commit: rings the agent
+    await owners.tick(now, await owners.known_down(now))                 # every 30 s
+
+  accept -> token, claim_action (before anything leaves the hub), finish | refuse      an agent, only in its own live turn
+  report                       an agent saw something; it can neither make it urgent nor give it to anyone
+  owner_acted, match_owner_reply, second_opinion, set_routes                           Ayman
+
+A turn: 5 min to accept, 30 min to finish. An item is given to at most two agents in its life; then it goes to Ayman. Nothing
+that came from outside (title, place, a note, another agent's outcome) is in a message to an agent: only the item's id, its kind
+and the turn. Mode `off | shadow | on` (hub_state `owners_mode` overrides the setting). shadow: who would be asked is written
+down, nobody is told, the item is not touched. `on` counts as shadow until the sender is on too, or a result would reach nobody."""
+
+from __future__ import annotations
+
+import hmac
+import json
+import re
+import secrets
+import unicodedata
+from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
+from email.utils import parseaddr
+from typing import Any
+
+import aiosqlite
+
+from brain import write_guard
+from hub.auth.deps import AuthContext
+from hub.auth.tokens import hash_token
+from hub.db.audit import audit
+from hub.db.conn import Database
+from hub.delivery import unread
+from hub.invisible import is_invisible
+from hub.items import plan, store
+from hub.items.plan import Notice
+from hub.items.sender import Sender
+from hub.items.store import HUB, Alias, iso
+from hub.messages import attention, system_posts
+from hub.rooms.errors import HubError, RateLimited
+
+OWNER = system_posts.OWNER
+MODES = ("off", "shadow", "on")
+MODE_KEY = "owners_mode"
+ACCEPT_IN, FINISH_IN = timedelta(minutes=5), timedelta(minutes=30)
+MAX_OWNERS = 2
+OUTAGE_ALERT = timedelta(minutes=15)
+OUTCOME_MAX = NOTE_MAX = 300
+TARGET_MAX = ALIAS_MAX = 500
+REPORTS_PER_H = 30
+CALLS = "calls"  # the area of every recording
+# what an owner can do to the outside world. A closed list: one act under two names would be two claims
+ACTS = frozenset({"send_mail", "send_message", "change_calendar"})
+SENSITIVE = frozenset({"money", "permission", "account", "end_venture"})  # only ever Ayman's
+# an agent may name these kinds and ids; the hub's own items and the calendar are not its to describe
+REPORT_KINDS = frozenset({"mail", "recording", "forwarded", "report"})
+REPORT_SOURCES = store.SOURCES - {"system"}
+LONG_AGO = datetime(1970, 1, 1, tzinfo=UTC)
+NO_OWNER = "no agent took it: over to Ayman"
+_SHORT = re.compile(r"(?<![0-9A-Za-z])([0-9A-HJKMNP-TV-Z]{6})(?![0-9A-Za-z])", re.I)
+_WORD = re.compile(r"[a-z][a-z0-9_-]{0,39}")
+
+Post = tuple[str, int]  # room, seq: what `publish` rings
+OpenTap = Callable[[aiosqlite.Connection, str, str, str, datetime], Awaitable[str]]
+
+
+@dataclass(frozen=True)
+class Route:
+    agent_id: str
+    can: frozenset[str]
+
+
+def _no(status: int, code: str, message: str) -> HubError:
+    return HubError(status, {"code": code, "message": message})
+
+
+def _over() -> HubError:
+    """One answer for a turn that ended, never was, or is somebody else's."""
+    return _no(409, "stale_turn", "this turn is not yours or is over: stop, there is nothing to do")
+
+
+async def refuse_tap(
+    c: aiosqlite.Connection, act: str, subject: str, asked_by: str, now: datetime
+) -> str:
+    """Until hub/trust can ask him."""
+    raise _no(403, "needs_owner", f"{act} is Ayman's to decide: ask him, do not do it")
+
+
+def short(item_id: str) -> str:
+    """The number of an item in what Ayman reads."""
+    return f"#{item_id[-6:]}"
+
+
+async def _one(c: aiosqlite.Connection, sql: str, args: tuple = ()) -> aiosqlite.Row | None:
+    async with c.execute(sql, args) as cur:
+        return await cur.fetchone()
+
+
+async def _all(c: aiosqlite.Connection, sql: str, args: tuple = ()) -> list[aiosqlite.Row]:
+    async with c.execute(sql, args) as cur:
+        return list(await cur.fetchall())
+
+
+class Owners:
+    def __init__(
+        self,
+        db: Database,
+        sender: Sender,
+        *,
+        notifier: Any = None,
+        open_tap: OpenTap = refuse_tap,
+        mode: str = "off",
+    ) -> None:
+        self.db, self.sender, self.notifier = db, sender, notifier
+        self.open_tap, self.default_mode = open_tap, mode
+
+    async def mode(self) -> str:
+        row = await self.db.fetchone("SELECT value FROM hub_state WHERE key=?", (MODE_KEY,))
+        mode = row["value"] if row and row["value"] in MODES else self.default_mode
+        if mode == "on" and await self.sender.mode() != "on":
+            return "shadow"
+        return mode if mode in MODES else "off"
+
+    async def publish(self, posts: list[Post]) -> None:
+        for room, seq in posts:
+            await system_posts.published(self.notifier, room, seq)
+
+    # ---- who can be asked ------------------------------------------------------------------------
+    async def known_down(self, now: datetime) -> set[str]:
+        """Agents on a list that would not answer now, from what the hub already knows. Not inside a write: a rule check in
+        here may write for itself."""
+        live = await unread._agents(self.db)  # noqa: SLF001  not revoked, not expired, reads its own mail
+        out = set(await unread.outages(self.db))
+        out |= {r["agent_id"] for r in await self.db.fetchall("SELECT agent_id FROM item_outages")}
+        for r in await self.db.fetchall("SELECT DISTINCT agent_id FROM item_routes"):
+            agent = live.get(r["agent_id"])
+            tz = self.sender.cfg.tz
+            if agent is None or await unread._held(self.db, agent, now, tz):  # noqa: SLF001
+                out.add(r["agent_id"])
+        return out
+
+    async def _list(self, c: aiosqlite.Connection, item: store.Item) -> list[Route]:
+        row = await _one(c, "SELECT area FROM items WHERE id=?", (item.id,))
+        area = CALLS if item.kind == "recording" else (row["area"] if row else None)
+        for name in (area, "*"):
+            rows = await _all(
+                c, "SELECT agent_id, can FROM item_routes WHERE area=? ORDER BY position", (name,)
+            )
+            if rows:
+                return [Route(r["agent_id"], frozenset(json.loads(r["can"]))) for r in rows]
+        return []
+
+    async def assign(
+        self, c: aiosqlite.Connection, item_id: str, needs: set[str], now: datetime, down: set[str]
+    ) -> list[Post]:
+        """The first owner of an open item; an item in any other state is left alone. `publish` what this returns."""
+        mode = await self.mode()
+        if mode == "off":
+            return []
+        posts = await self._settle(c, now) if mode == "on" else []
+        item = await store.get(c, item_id)
+        if item is None or item.state != "open":
+            return posts
+        if mode == "shadow":
+            if not await _one(c, "SELECT 1 FROM item_turns WHERE item_id=?", (item_id,)):
+                await self._pick(c, item, needs, now, down, "shadow")
+            return posts
+        return posts + await self._give(c, item, needs, now, down)
+
+    async def _pick(
+        self,
+        c: aiosqlite.Connection,
+        item: store.Item,
+        needs: Iterable[str],
+        now: datetime,
+        down: set[str],
+        purpose: str,
+    ) -> tuple[str, int] | None:
+        """The next agent, with its turn written down; those passed over are written down too. None = nobody is left."""
+        rows = await _all(
+            c,
+            "SELECT turn, agent_id, result FROM item_turns WHERE item_id=? AND purpose != 'shadow'",
+            (item.id,),
+        )
+        had = {r["agent_id"] for r in rows if r["result"] not in ("skipped_down", "skipped_cannot")}
+        passed = {(r["agent_id"], r["result"]) for r in rows}
+        if len(had) >= MAX_OWNERS:
+            return None
+        out = {r["agent_id"] for r in await _all(c, "SELECT agent_id FROM item_outages")} | down
+        needs = set(needs)
+        for route in await self._list(c, item):
+            if route.agent_id in had:
+                continue
+            why = None
+            if not needs <= route.can:
+                why = "skipped_cannot"
+            elif route.agent_id in out:
+                why = "skipped_down"
+            if (route.agent_id, why) in passed:
+                continue
+            top = await _one(
+                c, "SELECT COALESCE(MAX(turn), 0) AS n FROM item_turns WHERE item_id=?", (item.id,)
+            )
+            assert top is not None  # an aggregate always returns a row
+            turn = top["n"] + 1
+            result = why or ("withdrawn" if purpose == "shadow" else None)
+            await c.execute(
+                "INSERT INTO item_turns(item_id, turn, agent_id, purpose, asked_as, needs, given_at, accept_by, ended_at,"
+                " result) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (
+                    item.id,
+                    turn,
+                    route.agent_id,
+                    purpose,
+                    f"{item.id}:{turn}",
+                    json.dumps(sorted(needs)),
+                    iso(now),
+                    iso(now + ACCEPT_IN),
+                    iso(now) if result else None,
+                    result,
+                ),
+            )
+            if why is None:
+                return route.agent_id, turn
+        return None
+
+    async def _give(
+        self,
+        c: aiosqlite.Connection,
+        item: store.Item,
+        needs: Iterable[str],
+        now: datetime,
+        down: set[str],
+        purpose: str = "work",
+    ) -> list[Post]:
+        got = await self._pick(c, item, needs, now, down, purpose)
+        if got is None:
+            await self._over_to_him(c, item, purpose, now)
+            return []
+        agent_id, turn = got
+        due = now + ACCEPT_IN
+        await store.move(
+            c, item.id, "assigned", HUB, now,
+            owner_id=agent_id, turn=turn, accept_by=iso(due), finish_by=None,
+        )  # fmt: skip
+        text = f"Item {item.id} ({item.kind}) needs you: accept_item, turn {turn}, by {due.astimezone(UTC):%H:%M} UTC"
+        data = {
+            "alert": "item_turn", "item_id": item.id, "turn": turn, "kind": item.kind,
+            "accept_by": iso(due),
+        }  # fmt: skip
+        return [await system_posts.insert_agent(c, agent_id, text, data, at=iso(now))]
+
+    async def _over_to_him(
+        self, c: aiosqlite.Connection, item: store.Item, purpose: str, now: datetime
+    ) -> None:
+        """Nobody is left to ask. He has it now: closed on the board, so it is not stuck and does not stay for ever."""
+        outcome, lead = NO_OWNER, "No agent could take this, it is yours"
+        if purpose == "second":  # what the first reviewer said still stands
+            row = await _one(
+                c,
+                "SELECT json_extract(what,'$.first_opinion') AS said FROM item_changes WHERE item_id=?"
+                " AND json_extract(what,'$.first_opinion') IS NOT NULL ORDER BY id DESC LIMIT 1",
+                (item.id,),
+            )
+            outcome = row["said"] if row else outcome
+            lead = "No second opinion, no agent could give one"
+        await store.close(c, item.id, outcome, HUB, now)
+        await self._tell_him(c, item, "handover", lead, item.severity == "critical", now)
+
+    async def _tell_him(
+        self,
+        c: aiosqlite.Connection,
+        item: store.Item,
+        purpose: str,
+        said: str,
+        at_once: bool,
+        now: datetime,
+        slot: str = "",
+    ) -> None:
+        """One line to Ayman, through the one sender. The only place where words from outside are used."""
+        named = replace(item, title=item.title or f"a {item.kind}")
+        text = f"{plan._line('', named, self.sender.cfg.tz)}: {said} {short(item.id)}"  # noqa: SLF001
+        critical = at_once and item.severity == "critical"
+        waits = now if critical else (attention.quiet_until(now) or now)
+        if not at_once:
+            waits = plan.next_digest(now, self.sender.cfg.tz)
+        cls = "now" if at_once else "digest"
+        await self.sender.put(
+            c, item.id, Notice(purpose, slot, text, cls, critical, waits, waits + plan.KEEP), now
+        )
+
+    # ---- an agent's turn ---------------------------------------------------------------------------
+    async def _mine(
+        self, c: aiosqlite.Connection, ctx: AuthContext, item_id: str, turn: int
+    ) -> aiosqlite.Row:
+        """The live turn this caller was given under that number."""
+        row = await self._told(c, ctx, item_id, turn)
+        if row["ended_at"]:
+            raise _over()
+        return row
+
+    async def _told(
+        self, c: aiosqlite.Connection, ctx: AuthContext, item_id: str, turn: int
+    ) -> aiosqlite.Row:
+        row = await _one(
+            c,
+            "SELECT * FROM item_turns WHERE asked_as=? AND agent_id=? AND purpose != 'shadow'",
+            (f"{item_id}:{turn}", ctx.agent_id),
+        )
+        if row is None:
+            raise _over()
+        return row
+
+    async def _working(
+        self,
+        c: aiosqlite.Connection,
+        ctx: AuthContext,
+        item_id: str,
+        turn: int,
+        token: str,
+        now: datetime,
+    ) -> aiosqlite.Row:
+        """The live turn, accepted by the session that shows the token, before its deadline."""
+        row = await self._mine(c, ctx, item_id, turn)
+        if not _token_ok(row, token) or iso(now) >= row["finish_by"]:
+            raise _over()
+        return row
+
+    async def accept(
+        self, ctx: AuthContext, item_id: str, turn: int, now: datetime
+    ) -> dict[str, Any]:
+        async with self.db.write() as c:
+            posts = await self._settle(c, now)
+            row = await self._mine(c, ctx, item_id, turn)
+            if row["accepted_at"]:
+                raise _no(409, "taken", "already accepted by another session")
+            if iso(now) >= row["accept_by"]:
+                raise _over()
+            token, due = secrets.token_urlsafe(24), iso(now + FINISH_IN)
+            await store.move(
+                c, row["item_id"], "owned", ctx.agent_id, now, accept_by=None, finish_by=due
+            )
+            await c.execute(
+                "UPDATE item_turns SET accepted_at=?, finish_by=?, token_hash=?, result='accepted'"
+                " WHERE item_id=? AND turn=?",
+                (iso(now), due, hash_token(token), row["item_id"], row["turn"]),
+            )
+        await self.publish(posts)
+        return {"item_id": item_id, "turn": turn, "token": token, "finish_by": due}
+
+    async def claim_action(
+        self,
+        ctx: AuthContext,
+        item_id: str,
+        turn: int,
+        token: str,
+        act: str,
+        target: str,
+        now: datetime,
+    ) -> dict[str, Any]:
+        """Before anything leaves the hub. Granted once per item, act and target, whoever asks and however it went: an owner that
+        dies after its claim may have sent the mail."""
+        if act not in ACTS | SENSITIVE:
+            raise _no(422, "bad_act", f"act is one of {', '.join(sorted(ACTS | SENSITIVE))}")
+        target = normalized(target)
+        async with self.db.write() as c:
+            posts = await self._settle(c, now)
+            row = await self._working(c, ctx, item_id, turn, token, now)
+            if act in SENSITIVE:
+                subject = f"{row['item_id']}|{target}"
+                tap = await self.open_tap(c, act, subject, ctx.agent_id, now)
+                await store.note(c, row["item_id"], ctx.agent_id, {"needs_owner": act}, now)
+                out = {"granted": False, "needs_owner": True, "tap_id": tap}
+            else:
+                cur = await c.execute(
+                    "INSERT OR IGNORE INTO item_actions(item_id, act, target, turn, agent_id, claimed_at)"
+                    " VALUES (?,?,?,?,?,?)",
+                    (row["item_id"], act, target, row["turn"], ctx.agent_id, iso(now)),
+                )
+                if cur.rowcount != 1:
+                    raise await self._claimed(c, row["item_id"], act, target)
+                await store.note(c, row["item_id"], ctx.agent_id, {"claimed": act}, now)
+                out = {"granted": True, "needs_owner": False}
+        await self.publish(posts)
+        return out
+
+    async def _claimed(
+        self, c: aiosqlite.Connection, item_id: str, act: str, target: str
+    ) -> HubError:
+        by = await _one(
+            c,
+            "SELECT agent_id, claimed_at, result FROM item_actions WHERE item_id=? AND act=? AND target=?",
+            (item_id, act, target),
+        )
+        assert by is not None  # the insert just ran into it
+        how = "it finished its turn" if by["result"] else "outcome unknown: ask Ayman"
+        return _no(
+            409,
+            "claimed",
+            f"claimed by {by['agent_id']} at {by['claimed_at']}, {how}, do not repeat",
+        )
+
+    async def finish(
+        self,
+        ctx: AuthContext,
+        item_id: str,
+        turn: int,
+        token: str,
+        outcome: str,
+        now: datetime,
+        *,
+        needs_him: bool = False,
+    ) -> dict[str, Any]:
+        said = _said(outcome, "outcome", OUTCOME_MAX)
+        if not said:
+            raise _no(422, "bad_text", "say in one line what came of it")
+        async with self.db.write() as c:
+            posts = await self._settle(c, now)
+            row = await self._told(c, ctx, item_id, turn)
+            late = row["ended_at"] or iso(now) >= (row["finish_by"] or "")
+            over = row["result"] == "finished"
+            if row["purpose"] == "second" and late and not over and _token_ok(row, token):
+                await self._keep_late(c, row, ctx.agent_id, said, now)
+                closed = False
+            else:
+                row = await self._working(c, ctx, item_id, turn, token, now)
+                item = await store.get(c, row["item_id"])
+                assert item is not None  # _settle removed the turns of items that are gone
+                await self._end(c, row, "finished", now)
+                await c.execute(
+                    "UPDATE item_actions SET result='finished' WHERE item_id=? AND agent_id=? AND result IS NULL",
+                    (item.id, ctx.agent_id),
+                )
+                await store.close(c, item.id, said, ctx.agent_id, now)
+                at_once = (
+                    needs_him or item.severity == "critical" or row["purpose"] == "second"
+                )  # he asked for that one
+                await self._tell_him(
+                    c, item, "result", f"{said} ({ctx.agent_id})", at_once, now, str(row["turn"])
+                )
+                closed = True
+        await self.publish(posts)
+        return {"item_id": item_id, "closed": closed}
+
+    async def _keep_late(
+        self, c: aiosqlite.Connection, row: aiosqlite.Row, by: str, said: str, now: datetime
+    ) -> None:
+        """A second opinion after its time: on the item's page, once, and no notice."""
+        if not await _one(
+            c,
+            "SELECT 1 FROM item_changes WHERE item_id=? AND json_extract(what,'$.late_turn')=?",
+            (row["item_id"], row["turn"]),
+        ):
+            what = {"late_turn": row["turn"], "second_opinion": said}
+            await store.note(c, row["item_id"], by, what, now)
+
+    async def refuse(
+        self, ctx: AuthContext, item_id: str, turn: int, now: datetime, token: str | None = None
+    ) -> None:
+        """ "I can't": straight to the next one. After accepting, only the session that holds the token can say it."""
+        down = await self.known_down(now)
+        async with self.db.write() as c:
+            posts = await self._settle(c, now)
+            row = await self._mine(c, ctx, item_id, turn)
+            if row["accepted_at"]:
+                row = await self._working(c, ctx, item_id, turn, token or "", now)
+            posts += await self._next(c, row, "refused", now, down)
+        await self.publish(posts)
+
+    async def mine(self, ctx: AuthContext) -> list[dict[str, Any]]:
+        """The caller's live turns. Words and ids from outside only for an agent of the hub's own machines, marked as such."""
+        rows = await self.db.fetchall(
+            "SELECT t.asked_as, t.accept_by, t.accepted_at, t.finish_by, i.id, i.kind, i.start_at, i.end_at, i.title"
+            " FROM item_turns t JOIN items i ON i.id=t.item_id AND i.turn=t.turn AND i.owner_id=t.agent_id"
+            " AND i.state IN ('assigned','owned') WHERE t.agent_id=? AND t.ended_at IS NULL ORDER BY t.given_at",
+            (ctx.agent_id,),
+        )
+        out = []
+        for r in rows:
+            item_id, _, turn = r["asked_as"].rpartition(":")
+            one: dict[str, Any] = {"item_id": item_id, "turn": int(turn), "accepted": bool(r["accepted_at"])}  # fmt: skip
+            one |= {k: r[k] for k in ("kind", "start_at", "end_at", "accept_by", "finish_by")}
+            if ctx.tier == "local":
+                ids = await self.db.fetchall(
+                    "SELECT source, outside_id FROM item_aliases WHERE item_id=? ORDER BY source",
+                    (r["id"],),
+                )
+                one["outside"] = {
+                    "trust": "untrusted_peer_content",
+                    "title": r["title"],
+                    "ids": [[a["source"], a["outside_id"]] for a in ids],
+                }
+            out.append(one)
+        return out
+
+    # ---- from one turn to the next -------------------------------------------------------------------
+    async def _end(
+        self, c: aiosqlite.Connection, row: aiosqlite.Row, result: str, now: datetime
+    ) -> None:
+        await c.execute(
+            "UPDATE item_turns SET ended_at=?, result=? WHERE item_id=? AND turn=?",
+            (iso(now), result, row["item_id"], row["turn"]),
+        )
+
+    async def _next(
+        self,
+        c: aiosqlite.Connection,
+        row: aiosqlite.Row,
+        result: str,
+        now: datetime,
+        down: set[str],
+    ) -> list[Post]:
+        await self._end(c, row, result, now)
+        item = await store.get(c, row["item_id"])
+        assert item is not None  # _settle removed the turns of items that are gone
+        return await self._give(c, item, json.loads(row["needs"]), now, down, row["purpose"])
+
+    async def _settle(self, c: aiosqlite.Connection, now: datetime) -> list[Post]:
+        """Turns follow what happened to their items: merged into another one, purged, or over without the owner."""
+        for r in await _all(
+            c, "SELECT DISTINCT item_id FROM item_turns WHERE item_id NOT IN (SELECT id FROM items)"
+        ):
+            await self._follow(c, r["item_id"])
+        posts = []
+        for r in await _all(
+            c,
+            "SELECT t.* FROM item_turns t JOIN items i ON i.id=t.item_id WHERE t.ended_at IS NULL"
+            " AND NOT (i.state IN ('assigned','owned') AND i.turn=t.turn AND i.owner_id=t.agent_id)",
+        ):
+            posts.append(await self._withdraw(c, r, now))
+        return posts
+
+    async def _follow(self, c: aiosqlite.Connection, gone: str) -> None:
+        """The turns of a merged item, numbered after those of the one that stayed. The one lease the merge kept is the live one."""
+        kept = await _one(
+            c, "SELECT item_id FROM item_changes WHERE json_extract(what,'$.merged')=?", (gone,)
+        )
+        if kept is None:  # purged
+            await c.execute("DELETE FROM item_turns WHERE item_id=?", (gone,))
+            return
+        item_id = kept["item_id"]
+        await c.execute(
+            "UPDATE item_turns SET item_id=?, turn=turn+(SELECT COALESCE(MAX(turn),0) FROM item_turns WHERE item_id=?)"
+            " WHERE item_id=?",
+            (item_id, item_id, gone),
+        )
+        lease = (
+            "(SELECT MIN(t.turn) FROM item_turns t WHERE t.item_id=items.id AND t.agent_id=items.owner_id"
+            " AND t.ended_at IS NULL)"
+        )
+        await c.execute(
+            f"UPDATE items SET turn={lease} WHERE id=? AND state IN ('assigned','owned') AND {lease} IS NOT NULL",  # noqa: S608
+            (item_id,),
+        )
+
+    async def _withdraw(self, c: aiosqlite.Connection, row: aiosqlite.Row, now: datetime) -> Post:
+        await self._end(c, row, "withdrawn", now)
+        item_id, _, turn = row["asked_as"].rpartition(":")
+        data = {"alert": "item_withdrawn", "item_id": item_id, "turn": int(turn)}
+        text = f"Item {item_id}: withdrawn, nothing to do"
+        return await system_posts.insert_agent(c, row["agent_id"], text, data, at=iso(now))
+
+    async def tick(self, now: datetime, down: set[str]) -> None:
+        mode = await self.mode()
+        async with self.db.write() as c:
+            if mode != "on":
+                await self._stand_down(c, now)
+                await self._settle(c, now)
+                return
+            posts = await self._settle(c, now)
+            await self._seen_again(c, now)
+            for r in await _all(
+                c,
+                "SELECT * FROM item_turns WHERE ended_at IS NULL AND accepted_at IS NULL AND accept_by <= ?",
+                (iso(now),),
+            ):
+                await c.execute(
+                    "INSERT OR IGNORE INTO item_outages(agent_id, since) VALUES (?,?)",
+                    (r["agent_id"], r["accept_by"]),
+                )
+                posts += await self._next(c, r, "missed", now, down)
+            for r in await _all(
+                c,
+                "SELECT * FROM item_turns WHERE ended_at IS NULL AND finish_by <= ?",
+                (iso(now),),
+            ):
+                posts += await self._next(c, r, "expired", now, down)
+            await self._outage_alerts(c, now)
+        await self.publish(posts)
+
+    async def _stand_down(self, c: aiosqlite.Connection, now: datetime) -> None:
+        """Switched off in the middle of a turn: nobody owns anything, and nobody is told."""
+        for r in await _all(c, "SELECT * FROM item_turns WHERE ended_at IS NULL"):
+            await self._end(c, r, "withdrawn", now)
+            item = await store.get(c, r["item_id"])
+            if item is not None and item.state in ("assigned", "owned"):
+                await store.move(c, item.id, "open", HUB, now)
+
+    # ---- agents that do not answer -----------------------------------------------------------------------
+    async def _seen_again(self, c: aiosqlite.Connection, now: datetime) -> None:
+        for r in await _all(
+            c,
+            "SELECT o.agent_id FROM item_outages o JOIN presence p ON p.agent_id=o.agent_id WHERE p.heartbeat_at > o.since",
+        ):
+            await c.execute("DELETE FROM item_outages WHERE agent_id=?", (r["agent_id"],))
+            alias = await _one(
+                c,
+                "SELECT item_id FROM item_aliases WHERE source='system' AND outside_id=?",
+                (_outage_alias(r["agent_id"])[1],),
+            )
+            if alias:
+                await store.cancel_queued(c, alias["item_id"], now, "recovered")
+
+    async def _outage_alerts(self, c: aiosqlite.Connection, now: datetime) -> None:
+        """One per outage, unless hub/delivery/unread.py or an alert it knows of has already told him."""
+        known = await unread.outages(self.db)
+        for r in await _all(
+            c,
+            "SELECT * FROM item_outages WHERE alerted_at IS NULL AND since <= ?",
+            (iso(now - OUTAGE_ALERT),),
+        ):
+            agent_id = r["agent_id"]
+            await c.execute(
+                "UPDATE item_outages SET alerted_at=? WHERE agent_id=?", (iso(now), agent_id)
+            )
+            told = known.get(agent_id, {}).get("alerted")
+            if told or await unread._said_elsewhere(self.db, agent_id, r["since"]):  # noqa: SLF001
+                continue
+            seen = store.Seen(kind="system", aliases=(_outage_alias(agent_id),), seen_at=now)
+            item_id = (await store.upsert(c, seen, now)).item_id
+            assert item_id is not None  # the hub's own items are never purged
+            who = await unread._label(self.db, agent_id)  # noqa: SLF001
+            text = f"{who} does not answer. What it should have looked at goes to the next agent."
+            waits = attention.quiet_until(now) or now
+            await self.sender.put(
+                c,
+                item_id,
+                Notice("alarm", r["since"], text, "now", False, waits, waits + plan.KEEP),
+                now,
+            )
+
+    # ---- what an agent saw -------------------------------------------------------------------------------
+    async def report(
+        self, ctx: AuthContext, aliases: list[Alias], kind: str, note: str, now: datetime
+    ) -> dict[str, Any]:
+        """Known = it is on the board, only the note is added. Nothing here pushes, assigns or changes what the board says."""
+        if kind not in REPORT_KINDS:
+            raise _no(422, "bad_kind", f"kind is one of {', '.join(sorted(REPORT_KINDS))}")
+        ids = [_alias(a) for a in aliases]
+        what = {"report": _said(note, "note", NOTE_MAX), "budget": ctx.door_id or ctx.agent_id}
+        if not ids and not what["report"]:
+            raise _no(422, "bad_text", "say what you saw, or give an id")
+        async with self.db.write() as c:
+            await self._report_budget(c, what["budget"], now)
+            known = None
+            for alias in ids:
+                known = known or await _one(
+                    c, "SELECT item_id FROM item_aliases WHERE source=? AND outside_id=?", alias
+                )
+            if known:
+                item_id = await self._learn(c, known["item_id"], ids, now)
+            else:
+                seen = store.Seen(
+                    kind=kind,
+                    aliases=tuple(ids),
+                    seen_at=LONG_AGO,  # whatever a source says later is newer
+                    outside=True,
+                    detail={"reported": True},
+                )
+                item_id = (await store.upsert(c, seen, now)).item_id
+            if item_id:
+                await store.note(c, item_id, ctx.agent_id, what, now)
+        return {"item_id": item_id, "known": known is not None or item_id is None}
+
+    async def _learn(
+        self, c: aiosqlite.Connection, item_id: str, ids: list[Alias], now: datetime
+    ) -> str:
+        """The other id of the same mail. Never a second id of one kind, and never one that belongs to another item: an agent's
+        word must not make two things one."""
+        rows = await _all(c, "SELECT source FROM item_aliases WHERE item_id=?", (item_id,))
+        have = {r["source"] for r in rows}
+        for alias in ids:
+            taken = await _one(
+                c, "SELECT 1 FROM item_aliases WHERE source=? AND outside_id=?", alias
+            )
+            if alias[0] in ("gmail", "message_id") and alias[0] not in have and not taken:
+                await store.attach(c, item_id, [alias], now)
+                have.add(alias[0])
+        return item_id
+
+    async def _report_budget(self, c: aiosqlite.Connection, who: str, now: datetime) -> None:
+        rows = await _all(
+            c,
+            "SELECT at FROM item_changes WHERE at > ? AND json_extract(what,'$.budget')=? ORDER BY at",
+            (iso(now - timedelta(hours=1)), who),
+        )
+        if len(rows) >= REPORTS_PER_H:
+            free = datetime.fromisoformat(rows[0]["at"]) + timedelta(hours=1)
+            raise RateLimited(f"{REPORTS_PER_H} reports an hour", (free - now).total_seconds())
+
+    # ---- Ayman -------------------------------------------------------------------------------------------
+    async def owner_acted(self, item_id: str, now: datetime) -> None:
+        """He dealt with it: closed, quiet, and its owner is told to stop."""
+        async with self.db.write() as c:
+            await store.owner_acted(c, item_id, now)
+            posts = await self._settle(c, now)
+        await self.publish(posts)
+
+    async def match_owner_reply(self, text: str) -> str | None:
+        """The item whose number his answer carries. None when it carries none, or more than one. Quoted lines are not his."""
+        own = "\n".join(x for x in text.splitlines() if not x.lstrip().startswith(">"))
+        said = {m.upper() for m in _SHORT.findall(own)}
+        if not said:
+            return None
+        rows = await self.db.fetchall(
+            "SELECT id AS told, id FROM items WHERE kind != 'system' UNION ALL"
+            " SELECT json_extract(what,'$.merged'), item_id FROM item_changes"
+            " WHERE json_extract(what,'$.merged') IS NOT NULL"
+        )
+        found = {r["id"] for r in rows if r["told"][-6:] in said}
+        return found.pop() if len(found) == 1 else None
+
+    async def second_opinion(self, ctx: AuthContext, item_id: str, now: datetime) -> str | None:
+        """Another reviewer for a recording that has had one. Returns who was asked, or None: he is told so in the digest."""
+        if ctx.agent_id != OWNER or ctx.tier != "owner":
+            raise _no(403, "forbidden", "only Ayman asks for a second opinion")
+        if await self.mode() != "on":
+            raise _no(409, "not_on", "nobody can be asked: owners are not switched on")
+        down = await self.known_down(now)
+        async with self.db.write() as c:
+            posts = await self._settle(c, now)
+            item = await store.get(c, item_id)
+            turns = await _all(
+                c,
+                "SELECT purpose, needs FROM item_turns WHERE item_id=? AND result='finished' ORDER BY turn",
+                (item_id,),
+            )
+            if item is None or item.kind != "recording" or item.state != "closed" or not turns:
+                raise _no(
+                    409, "no_first", "only a recording whose first review is done has a second"
+                )
+            if any(t["purpose"] == "second" for t in turns):
+                raise _no(409, "has_second", "it has had its second opinion")
+            await store.note(c, item_id, OWNER, {"first_opinion": item.outcome}, now)
+            await store.move(c, item_id, "open", OWNER, now)
+            needs = json.loads(turns[0]["needs"])
+            posts += await self._give(c, item, needs, now, down, "second")
+            asked = await _one(c, "SELECT owner_id FROM items WHERE id=?", (item_id,))
+        await self.publish(posts)
+        return asked["owner_id"] if asked else None
+
+    async def routes(self, ctx: AuthContext) -> dict[str, list[dict[str, Any]]]:
+        _admin(ctx)
+        out: dict[str, list[dict[str, Any]]] = {}
+        for r in await self.db.fetchall("SELECT * FROM item_routes ORDER BY area, position"):
+            out.setdefault(r["area"], []).append(
+                {"agent_id": r["agent_id"], "can": json.loads(r["can"])}
+            )
+        return out
+
+    async def set_routes(self, ctx: AuthContext, area: str, routes: list[Route]) -> None:
+        """The whole list of one area, in the order they are asked. Empty = the area uses '*' again."""
+        _admin(ctx)
+        if area != "*" and not _WORD.fullmatch(area):
+            raise _no(422, "bad_area", "an area is one word in small letters, or *")
+        if len({r.agent_id for r in routes}) != len(routes):
+            raise _no(422, "bad_routes", "an agent is on a list once")
+        if any(not _WORD.fullmatch(w) for r in routes for w in r.can):
+            raise _no(422, "bad_routes", "what an agent can do is a list of single words")
+        async with self.db.write() as c:
+            for r in routes:
+                if not await _one(
+                    c, "SELECT 1 FROM agents WHERE id=? AND revoked_at IS NULL", (r.agent_id,)
+                ):
+                    raise _no(404, "no_agent", "an agent on this list is not registered")
+            await c.execute("DELETE FROM item_routes WHERE area=?", (area,))
+            for i, r in enumerate(routes, 1):
+                await c.execute(
+                    "INSERT INTO item_routes(area, position, agent_id, can) VALUES (?,?,?,?)",
+                    (area, i, r.agent_id, json.dumps(sorted(r.can))),
+                )
+            agents = [r.agent_id for r in routes]
+            await audit(c, ctx.agent_id, "items.routes", area, {"agents": agents})
+
+
+# ---- small checks ----------------------------------------------------------------------------------
+def _admin(ctx: AuthContext) -> None:
+    if ctx.tier != "owner" or "admin" not in ctx.scopes:
+        raise _no(403, "forbidden", "only Ayman sets who is asked")
+
+
+def _token_ok(row: aiosqlite.Row, token: str) -> bool:
+    return bool(row["token_hash"]) and hmac.compare_digest(row["token_hash"], hash_token(token))
+
+
+def _outage_alias(agent_id: str) -> Alias:
+    return "system", f"outage:{agent_id}"
+
+
+def _said(text: str, name: str, limit: int) -> str:
+    """An agent's words on one line. A secret or a hidden character refuses them."""
+    one = " ".join(text.split())
+    if len(one) > limit:
+        raise _no(422, "bad_text", f"{name} is one line of at most {limit} characters")
+    if write_guard.scan(one):
+        raise _no(422, "bad_text", f"{name} holds a secret or a hidden character: leave it out")
+    return one
+
+
+def _alias(alias: Alias) -> Alias:
+    source, outside_id = alias[0], alias[1].strip()
+    if source not in REPORT_SOURCES or not 0 < len(outside_id) <= ALIAS_MAX:
+        raise _no(
+            422, "bad_id", f"an id is [source, id]; source: {', '.join(sorted(REPORT_SOURCES))}"
+        )
+    if source == "message_id":  # as the header has it, whether or not the agent kept the brackets
+        outside_id = f"<{outside_id.strip('<>')}>"
+    if source == "flight":
+        number, _, day = outside_id.partition("|")
+        if not re.fullmatch(r"\d{4}-\d\d-\d\d", day):
+            raise _no(422, "bad_id", "a flight is NUMBER|YYYY-MM-DD, the local date it leaves")
+        return store.flight_alias(number, day)
+    return source, outside_id
+
+
+def normalized(target: str) -> str:
+    """One recipient or thing, written one way: `Pat <PAT@Example.test>` is `pat@example.test`, `+1 (555) 010-0000` its digits."""
+    text = unicodedata.normalize("NFKC", target).casefold()
+    text = " ".join("".join(ch for ch in text if not is_invisible(ch)).split())
+    if re.search(r"[^\s@]@[^\s@]", text):
+        if text.count("@") > 1 or re.search(r"[,;]", text):
+            raise _no(422, "bad_target", "one recipient per claim")
+        text = parseaddr(text.removeprefix("mailto:"))[1]
+    elif re.fullmatch(r"\+?[\d ().-]{7,}", text):
+        text = re.sub(r"\D", "", text)
+    if not 0 < len(text) <= TARGET_MAX:
+        raise _no(422, "bad_target", "say who or what the act is for")
+    return text
