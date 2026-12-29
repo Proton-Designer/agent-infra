@@ -9,7 +9,7 @@ import logging
 from typing import Any
 
 from hub.rules import hygiene
-from hub.teams import cardtruth, delivery, discipline, forgotten, pipeline, provision
+from hub.teams import blocked_clock, cardtruth, delivery, discipline, forgotten, pipeline, provision
 
 log = logging.getLogger("hub.teams")
 
@@ -27,6 +27,9 @@ async def sweep_once(state: Any) -> None:
     await forgotten.sweep(
         state.db, state
     )  # HUB-WAIT-METRICS + CARD-TRUTH B7: a forgotten card in progress, a review with no verdict for a day: to the lead
+    await blocked_clock.sweep(
+        state.db, state
+    )  # a blocked card nobody looks at: whoever has the turn, then its lead (counting only until switched on)
     await cardtruth.backfill_titles(
         state.db
     )  # first: a card with a title in its message is never junk

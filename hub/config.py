@@ -109,6 +109,9 @@ class Settings(BaseSettings):
     pipeline_truth: bool = False
     # PIPELINE-DERIVE: the hub moves cards itself from git (needs pipeline_truth)
     pipeline_derive: bool = False
+    # CARD-CLOCK: whoever a blocked card waits for is asked after a day, its lead after three; `shadow` only counts whom it would ask.
+    # hub_state `blocked_clock_mode` overrides without a restart
+    blocked_clock: Literal["off", "shadow", "on"] = "shadow"
     pipeline_repos: str = (
         ""  # extra repositories to watch, comma-separated paths (team folders are watched anyway)
     )
