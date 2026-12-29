@@ -104,6 +104,7 @@ code.claude.com/docs/en/{plugins-reference, hooks, channels, channels-reference,
 
 ## A second Claude account on the same machine
 `scripts/setup-account.sh --terminal` gives the second account its own folder (`~/.claude-b`) with the same skills, status line and
-plugins, the Agent Hub's included, and points Apple's Terminal at it. Ghostty, tmux and every running agent keep `~/.claude`. Then
-open Terminal, run `claude` and sign in with the other account. Usage is counted per account (label `claude-b`). To undo it, delete the
-marked block in `~/.zshrc`. A tmux session opened from Terminal still uses the first account; set `CLAUDE_CONFIG_DIR` for it by hand.
+plugins, the Agent Hub's included. From then on `claude` typed in Apple's Terminal uses it; Ghostty, tmux and every running agent keep
+`~/.claude`, also a tmux session opened from Terminal (the account is given to that one command and never exported). Then open a new
+Terminal window, run `claude` and sign in with the other account. Usage is counted per account (label `claude-b`). To undo it, delete the
+marked block in `~/.zshrc`. To run something else on the second account, set `CLAUDE_CONFIG_DIR=~/.claude-b` for it by hand.
