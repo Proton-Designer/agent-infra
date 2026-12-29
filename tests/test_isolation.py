@@ -78,3 +78,9 @@ def test_a_python_that_a_test_starts_is_closed_the_same_way():
         text=True,
     )
     assert "a live service: closed to tests" in r.stderr
+
+
+def test_no_test_sees_the_real_agent_job_queue(tmp_path):
+    from hub_teams import jobs
+
+    assert jobs.state_dir().is_relative_to(tmp_path)

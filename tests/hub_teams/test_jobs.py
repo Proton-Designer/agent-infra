@@ -169,14 +169,17 @@ def test_stopping_a_job_stops_what_it_started_and_the_exit_code_is_the_commands(
 def test_heavy_jobs_hold_while_memory_pressure_is_high_and_a_deploy_does_not(env):
     env.pressure.write_text("2")
     p = job(env, "test", "held", secs=0)
+    said: list[str] = []  # read as it comes: on a busy machine the job may look at the level late
+    reader = threading.Thread(target=lambda: said.extend(iter(p.stderr.readline, "")), daemon=True)
+    reader.start()
+    assert wait(lambda: "holding: memory pressure is warn" in "".join(said))
     assert not wait(lambda: lines(env), timeout=1.5)
     assert job(env, "deploy", "urgent", secs=0).wait(15) == 0
     env.pressure.write_text("4")
-    time.sleep(0.7)
+    assert wait(lambda: "critical" in "".join(said))
+    assert lines(env) == ["start-urgent", "end-urgent"]  # still held
     env.pressure.write_text("1")
     assert p.wait(15) == 0
-    err = p.stderr.read()
-    assert "holding: memory pressure is warn" in err and "critical" in err
     assert lines(env) == ["start-urgent", "end-urgent", "start-held", "end-held"]
 
 
