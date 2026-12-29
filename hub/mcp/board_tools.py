@@ -14,10 +14,12 @@ from typing import Annotated, Any, Literal
 from mcp.server.mcpserver import Context
 from pydantic import AwareDatetime, Field
 
+from hub.auth.deps import AuthContext
 from hub.facts import api as facts_api
 from hub.facts import attach, service
 from hub.facts.rules import Category
 from hub.mcp.tools import hub_ctx, need, tool
+from hub.mcp.voice import VOICE_KIND
 from hub.owners.service import NOTE_MAX, OUTCOME_MAX, TARGET_MAX, Owners
 from hub.rooms.errors import HubError
 
@@ -42,14 +44,18 @@ def offered(name: str, reduced: bool) -> bool:
 
 
 # ---- the Now card ------------------------------------------------------------------------------------
-async def with_card(state: Any, agent_id: str, name: str, result: Any) -> Any:
+async def with_card(state: Any, who: AuthContext, name: str, result: Any) -> Any:
+    """Only for one that may read: a token for sending alone learns nothing from an answer. A voice agent's answers are cut to
+    their few fields (hub/mcp/voice.py), so it never sees one and none is counted as had."""
     cfg = getattr(state, "facts", None)
     if not _on["facts"] or cfg is None or not isinstance(result, dict):
+        return result
+    if "hub:read" not in who.scopes or who.kind == VOICE_KIND:
         return result
     try:
         now = datetime.now(UTC)
         # a new session of the same agent on the same day needs it too, also two that start at once: no key, always sent
-        key = None if name in STARTS else f"{agent_id}|{now:%Y-%m-%d}"
+        key = None if name in STARTS else f"{who.agent_id}|{now:%Y-%m-%d}"
         text = await attach.for_session(
             state.db, key, await service.mode(state.db, cfg), now, cfg.tz
         )

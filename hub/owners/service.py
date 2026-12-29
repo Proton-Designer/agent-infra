@@ -303,7 +303,9 @@ class Owners:
         hub's own words, for a push without titles (ADR 0008)."""
         named = replace(item, title=item.title or f"a {item.kind}")
         text = f"{plan._line('', named, self.sender.cfg.tz)}: {said} {short(item.id)}"  # noqa: SLF001
-        critical = at_once and item.severity == "critical"
+        # what a recording says can wait for the morning: its call is over, and anybody can send a mail that looks like one
+        heard = item.kind == "calendar" and store.has_recording(item)
+        critical = at_once and item.severity == "critical" and not heard
         waits = now if critical else (attention.quiet_until(now) or now)
         if not at_once:
             waits = plan.next_digest(now, self.sender.cfg.tz)
@@ -706,6 +708,8 @@ class Owners:
 
     async def tick(self, now: datetime, down: set[str]) -> None:
         mode = await self.mode()
+        if mode == "off" and await self.db.fetchone("SELECT 1 FROM item_turns LIMIT 1") is None:
+            return  # nobody was ever asked: nothing to take back
         async with self.db.write() as c:
             if mode == "shadow":
                 await self._first_look(c, now, down)

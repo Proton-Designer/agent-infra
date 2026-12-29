@@ -382,6 +382,6 @@ async def routes(h: House, *who: str, area: str = "*") -> None:
 async def h(open_at) -> AsyncIterator[House]:
     """10:00 on a winter Wednesday, everything on, one quiet first turn behind it."""
     async with open_at(local(10), items_push_titles=True) as house:
-        await house.state("collect_named_people", ["bluekite.example"])
+        await house.state("collect_named_people", ["bluekite.example", "harborair.example"])
         await house.run(local(10, 1))
         yield house

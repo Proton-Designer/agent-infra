@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from hub.agents.service import create_permanent
 from hub.app import create_app
 from hub.config import Settings
 from hub.facts import card
@@ -121,6 +122,44 @@ async def test_sessions_of_one_agent_that_start_at_once_all_get_the_card(tmp_pat
                 return NOW_CARD in (await call(s, "whoami"))[1]
 
         assert all(await asyncio.gather(*(start() for _ in range(8))))
+
+
+async def test_one_that_may_only_send_learns_nothing_from_an_answer(tmp_path):
+    """The review of 29 Dec: 403 on read_facts, and the card in the answer to `send`."""
+    async with hub(tmp_path, facts="on", owners="on") as env:
+        await make_card(env)
+        made = await create_permanent(
+            env.app.state.db, None, id="mute", kind="claude_code", tier="local", scopes=["hub:send"]
+        )
+        env.tokens["mute"] = made.token
+        async with env.session("mute") as s:
+            for tool, args in (("send", {"to_agent": "alpha", "text": "hi"}), ("whoami", {})):
+                bad, out = await call(s, tool, **args)
+                assert not bad and NOW_CARD not in out
+            for tool in ("read_facts", "my_items"):
+                bad, out = await call(s, tool)
+                assert bad and "403" in out
+            bad, out = await call(
+                s, "remember", subject="Blue Kite", attribute="status", value="paused", quote="Blue Kite is paused",
+            )  # fmt: skip
+            # whether it is known already is an answer, too
+            assert not bad and out == {
+                "result": "noted", "why": "thank you", "fact_id": None, "question_id": None,
+            }  # fmt: skip
+        assert await env.app.state.db.fetchall("SELECT 1 FROM fact_card_sent") == []
+        async with env.session("alpha") as s:
+            assert NOW_CARD in (await call(s, "read_inbox"))[1]
+
+
+async def test_a_voice_agent_never_sees_the_card_and_none_counts_as_had(tmp_path):
+    async with hub(tmp_path, facts="on") as env:
+        await make_card(env)
+        await env.agent("speaker", kind="voice", tier="external")
+        async with env.session("speaker") as s:
+            for tool in ("read_inbox", "wait_for_message"):
+                bad, out = await call(s, tool)
+                assert not bad and NOW_CARD not in out
+        assert await env.app.state.db.fetchall("SELECT 1 FROM fact_card_sent") == []
 
 
 async def test_in_shadow_no_answer_carries_a_card(tmp_path):

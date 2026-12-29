@@ -83,6 +83,7 @@ QUIET_TEXT = "The Mini has gone quiet. Reminders may be out of date."
 # every move is a message to the push service: 72 a day (every 10 min would be 144). The free ntfy.sh is known to take 250 a day; its
 # table (publish/#limitations) could not be read again on 2026-12-28
 QUIET_AHEAD, QUIET_EVERY = timedelta(minutes=45), timedelta(minutes=20)
+_EVER_USED = "SELECT 1 FROM item_outbox UNION ALL SELECT 1 FROM hub_state WHERE key=? LIMIT 1"
 NO_CHANNEL = "nowhere to push to: ayman has no ntfy wake"
 NO_ATTENTION = "HUB_ATTENTION is off: behaves as shadow"
 
@@ -290,6 +291,8 @@ class Sender:
             self._up_since = now
         self._last_tick = now
         mode = await self.mode()
+        if mode == "off" and await self.db.fetchone(_EVER_USED, (QUIET_KEY,)) is None:
+            return  # nothing to hold back or withdraw: a hub without this part writes nothing
         if mode == "on" and self.before_digest is not None:
             try:
                 await self.before_digest(now)

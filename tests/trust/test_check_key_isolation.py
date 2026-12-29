@@ -31,8 +31,9 @@ def data() -> Iterator[Path]:
         (root / name).write_text("SECRET-WORDS")
         (root / name).chmod(0o600)
     yield root
-    for d, _, _ in os.walk(top):
-        os.chmod(d, 0o700)
+    for d, inside, _ in os.walk(top):  # a closed folder is opened before the walk goes into it
+        for name in inside:
+            os.chmod(Path(d) / name, 0o700)
     shutil.rmtree(top)
 
 

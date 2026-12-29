@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import re
+import sys
 from collections import Counter
+from pathlib import Path
 
 import aiosqlite
 
@@ -80,6 +82,24 @@ async def test_off_means_off(open_at):
                 assert (await h.call(who, method, path)).status_code == 404, path
             for path in ("/v1/items/report", "/v1/facts", "/v1/facts/forget", "/v1/items/x/accept"):
                 assert (await h.call(who, "POST", path, turn=1)).status_code in (404, 422), path
+
+
+async def test_off_takes_no_write_turn_on_the_database(open_at, monkeypatch):
+    """The review of 29 Dec: a loop that wrote every 30 s with every part off."""
+    async with open_at(local(10), mode="off") as h:
+        await h.run(h.now + MIN)
+        wrote = []
+        real = Database.write
+
+        def write(self):
+            frame = sys._getframe(1)
+            wrote.append(f"{Path(frame.f_code.co_filename).name}:{frame.f_code.co_name}")
+            return real(self)
+
+        monkeypatch.setattr(Database, "write", write)
+        await h.run(h.now + 5 * MIN)
+        await h.nap(local(9, day=11))
+        assert wrote == []
 
 
 async def test_shadow_means_silent(open_at):

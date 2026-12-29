@@ -165,10 +165,10 @@ class Board:
     async def replies(self, now: datetime) -> None:
         """Reads only messages the hub stamped as his. A number that fits nothing is left alone, without a word."""
         if await service.mode(self.db, self.facts) != "on" and await self.sender.mode() != "on":
-            async with (
-                self.db.write() as c
-            ):  # what he writes meanwhile is no answer to anything later
-                await c.execute("DELETE FROM hub_state WHERE key=?", (REPLIES_KEY,))
+            # what he writes meanwhile is no answer to anything later
+            if await self.db.fetchone("SELECT 1 FROM hub_state WHERE key=?", (REPLIES_KEY,)):
+                async with self.db.write() as c:
+                    await c.execute("DELETE FROM hub_state WHERE key=?", (REPLIES_KEY,))
             return
         newest = await self.db.fetchone("SELECT COALESCE(MAX(seq),0) AS seq FROM messages")
         kept = await self.db.fetchone("SELECT value FROM hub_state WHERE key=?", (REPLIES_KEY,))

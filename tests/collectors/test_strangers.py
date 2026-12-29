@@ -183,3 +183,25 @@ async def test_his_own_meeting_stays_his_when_a_second_calendar_has_it_as_an_inv
         later(e, local(18), local(10, 6))
     await w.run(local(10, 12))
     assert w.told()[before:] == ["Moved: Wed Feb 10 6:00 PM event"]
+
+
+async def test_a_call_he_accepted_stays_his_when_its_organizer_moves_it_and_google_asks_him_again(
+    world,
+):
+    him = {"email": "me@example.test", "self": True, "responseStatus": "accepted"}
+    calls = [
+        event(
+            f"c{i}",
+            local(15, i),
+            organizer={"email": "sam@newcomer.example"},
+            attendees=[dict(him)],
+        )
+        for i in range(3)
+    ]
+    world.events += calls
+    await world.run(local(10, 3))
+    for i, e in enumerate(calls):
+        e["attendees"][0]["responseStatus"] = "needsAction"
+        later(e, local(17, i), local(10, 3))
+    await world.run(local(10, 10))
+    assert len(world.told()) == 3  # not two for all strangers together

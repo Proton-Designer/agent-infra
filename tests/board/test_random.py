@@ -259,7 +259,7 @@ async def test_200_random_days(tmp_path, blank, chunk):
             at_once(m)
             async with open_house(folder, m, START, blank=blank) as h:
                 await h.state("collect_critical_words", ["board"])
-                await h.state("collect_named_people", ["bluekite.example"])
+                await h.state("collect_named_people", ["bluekite.example", "harborair.example"])
                 await h.call(OWNER, "POST", "/v1/facts/subjects", name="Blue Kite", kind="venture")
                 await routes(h, "alpha", "bravo")
                 a, b = h.agents["alpha"], h.agents["bravo"]

@@ -89,8 +89,8 @@ async def remembered(
     db: Database, ctx: AuthContext, said: service.Remember, now: datetime, cfg: service.Config
 ) -> dict[str, Any]:
     out = await service.remember(db, ctx, said, now, cfg)
-    if ctx.tier not in service.INSIDE and out.result != "refused":
-        # "confirmed" or "claim" would tell a tier that cannot read facts what is recorded
+    if (ctx.tier not in service.INSIDE or "hub:read" not in ctx.scopes) and out.result != "refused":
+        # "confirmed" or "claim" would tell one that cannot read facts what is recorded
         return asdict(service.Outcome("noted", "thank you"))
     return asdict(out)
 

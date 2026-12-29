@@ -52,11 +52,11 @@ PRIVILEGED_TIERS = ("owner", "local")
 MSG_NOTE = UNTRUSTED_NOTE
 
 
-async def now_card(state: Any, agent_id: str, name: str, result: Any) -> Any:
+async def now_card(state: Any, who: AuthContext, name: str, result: Any) -> Any:
     """Brain + Board: what is true about Ayman now, with an agent's first answer. `result` as it is while facts are off."""
     from hub.mcp import board_tools  # it registers its tools here
 
-    return await board_tools.with_card(state, agent_id, name, result)
+    return await board_tools.with_card(state, who, name, result)
 
 
 @dataclass(frozen=True)
@@ -104,7 +104,7 @@ def tool(description: str, *, read_only: bool = False, public: bool = True):
                 await _audit(state, who, name, kw, False, "internal error")
                 raise ToolError("500: internal error") from None
             await _audit(state, who, name, kw, True, None, result)
-            result = await now_card(state, who.agent_id, name, result)
+            result = await now_card(state, who, name, result)
             if (
                 name in MEASURED
                 and isinstance(result, dict)
