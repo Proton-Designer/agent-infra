@@ -181,6 +181,8 @@ Yours, with three changes for review:
 | CARDS | `schema_migrations` has 75; Done column says "last 7 days" |
 | EVIDENCE | `GET /v1/gates` (admin): `recorders` with version 0.2.19, `lost` 0; supervisor log `bin_refreshed` |
 
+Tested here on a28dd028 (only this page changed since): Linux, ordinary user, 4 workers: 7,495 passed, 32 skipped, 1 expected failure; serial 41 passed, 33 skipped (no browser). ruff, format and pyright clean. Plain `main` 14d4389b on the same machine: 71 failed.
+
 Not proven here: the macOS tests, the browser tests, bash 3.2 and a copy of the live database.
 
 ## Seen on the way, yours to decide

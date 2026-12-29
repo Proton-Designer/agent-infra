@@ -89,8 +89,11 @@ async def test_a_long_message_is_read_whole_by_what_its_line_says(rig, on, kind,
     assert whole.split("\n", 1)[1].startswith("| first line\n| " + "w" * 9000)
     assert whole.endswith('\n= {"plan":"' + "p" * 5000 + '"}')
     assert " body:" not in whole and " data:" not in whole
-    # reading on in the room gives bodies whole as well
-    assert "w" * 9000 in (await chat("get_history", room=room))["messages"][-1]
+    # the room's history costs its reader the start of what is not for it, and says the same way to the rest
+    page = await chat("get_history", room=room)
+    assert " body:9011 " in page["messages"][-1] and len(page["messages"][-1]) < 400
+    say = next(x for x in page["legend"].split(". ") if x.startswith("body:"))
+    assert "w" * 9000 in (await chat.follow(say, room=room, id=mid))["messages"][0]
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -227,3 +230,17 @@ async def test_a_directive_leaves_the_briefing_of_a_chat_once_the_chat_has_it(ri
         got = await (chat("read_inbox") if how == "read_inbox" else chat("wait_for_message", timeout_s=0))  # fmt: skip
     assert "Definition of done" in str(got["messages"])
     assert await listed() == []
+
+
+async def test_a_page_of_room_history_costs_little_and_what_is_for_the_reader_is_whole(rig, on, monkeypatch):  # fmt: skip
+    monkeypatch.setattr(compact, "FORMAT", "compact")
+    chat, me = await old(rig)
+    hdr = await local(rig)
+    room = await in_room(rig, me, hdr)
+    for n in range(20):
+        body = {"body": f"note {n} " + "x" * 2500} | ({"mentions": [me]} if n == 7 else {})
+        assert (await rig.private.post(f"/v1/rooms/{room}/messages", json=body, headers=hdr)).status_code == 201  # fmt: skip
+    got = await chat("get_history", room=room)
+    lines = got["messages"]
+    assert len(lines) == 20 and "x" * 2500 in lines[7]
+    assert all(len(x) < 300 for i, x in enumerate(lines) if i != 7)

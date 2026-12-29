@@ -26,6 +26,12 @@ from hub.teams import waitmetrics
 log = logging.getLogger("hub.recorder")
 KEY = "recorder:"
 GRACE_S = 3600
+SURE_S = 900  # longer than one command in the foreground may take (10 minutes)
+HOOKED = (
+    "claude_code",
+    "subagent",
+    "sdk_worker",
+)  # the kinds whose sessions can carry the plugin's hooks
 FAILING_S = 600
 CLOCKS_S = 120  # rows of a hook that sends no report of its own carry its machine's clock
 QUIET_S = 86400  # none of it for this long: the next one is a new case
@@ -116,15 +122,25 @@ async def last_word(db: Database, agent_id: str) -> str:
 
 
 async def silence(db: Database, agent_id: str, since: str) -> str:
-    """Why the ledger may not know what this agent ran since `since`; "" when its recorder has worked since then."""
+    """What PROVES that the ledger can lack something this agent ran since `since`, or "". No report is no proof: a recorder speaks
+    only when a command has run. Proof is an agent whose kind has no hooks at all, results the recorder itself lost or could not
+    write, or a command that is known from elsewhere (a commit, an agent-job) and that it never reported."""
+    at = datetime.now(UTC)
     last = await last_word(db, agent_id)
     if not last:
-        return "this agent has no recorder (a cloud agent, or a session without the hub's hooks)"
-    if last < since:
-        return f"its recorder has been silent since {last[:16].replace('T', ' ')} UTC"
+        row = await db.fetchone("SELECT kind FROM agents WHERE id=?", (agent_id,))
+        if row is None or row["kind"] not in HOOKED:
+            return "this agent has no recorder (only Claude Code sessions have the hub's hooks)"
     held = (await _all(db)).get(agent_id, {})
-    if held.get("lost") and _ago(datetime.now(UTC), held.get("lost_at", "")) < QUIET_S:
+    if held.get("lost") and _ago(at, held.get("lost_at", "")) < QUIET_S:
         return f"its recorder lost {held['lost']} result(s)"
+    if held.get("trouble") and held.get("trouble_at", "") >= max(since, last):
+        return f"its recorder fails ({held['trouble']})"
+    ran_at = (await _ran_something(db, since)).get(agent_id, "")
+    # not one of just now: a commit made in the same breath as the verdict must not switch the check off
+    if ran_at and _ago(at, ran_at) > SURE_S and _ago(at, last) > _ago(at, ran_at) + CLOCKS_S:
+        said = f"has been silent since {last[:16].replace('T', ' ')} UTC" if last else "never spoke"
+        return f"its recorder {said}, and it ran something after that"
     return ""
 
 

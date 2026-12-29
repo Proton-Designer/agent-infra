@@ -722,3 +722,54 @@ async def test_the_real_clear_runs_with_the_minute_sweep(hub, repo, monkeypatch)
     await setup(hub, repo)
     await sweep.sweep_once(hub.app.state)
     assert calls == [None] and truth.ON
+
+
+@pytest.mark.parametrize("how", ["revoked", "expired", "removed"])
+@pytest.mark.parametrize("who", ["e2", "lead"])
+async def test_changes_asked_on_a_card_that_nobody_holds_any_more_reach_somebody(
+    hub, repo, how, who
+):
+    """Handed in, then its holder is gone, then the verdict: it stood in progress with nobody, where no check looks."""
+    t = await setup(hub, repo)
+    k = await card(hub, t, "Handed in", "in_progress")
+    assert (
+        await move(t, "e1", k, "review", reviewer=E2 if who == "e2" else LEAD)
+    ).status_code == 200
+    if how == "revoked":
+        await agents.revoke(hub.db, "ayman", E1)
+    elif how == "expired":
+        await put(hub, "UPDATE agents SET expires_at=? WHERE id=?", in_seconds(-5), E1)
+        await reaper.reap_once(hub.db, hub.app.state.notifier)
+    else:
+        assert (await t.call("owner", "DELETE", f"/v1/teams/kg2/members/{E1}")).status_code < 300
+    r = await t.call(who, "POST", f"/v1/tasks/{k}/verdict", json={"verdict": "CHANGES", "note": "one case is missing"})  # fmt: skip
+    assert r.status_code == 200 and "Nobody holds this card" in r.json()["warning"], r.text
+    assert await stage_of(t, k) == "backlog"
+    said = [d["body"] for d in await dms(hub, "task_verdict") if k in d["body"]]
+    assert len(said) == (1 if who == "e2" else 0)  # the lead, unless it gave the verdict itself
+    assert all("one case is missing" in x and "nobody holds" in x for x in said)
+    assert (await t.call("lead", "POST", f"/v1/tasks/{k}/reassign", json={"assignee": E2})).status_code == 200  # fmt: skip
+    assert (await move(t, "e2", k, "in_progress")).status_code == 200
+
+
+async def test_a_card_in_progress_with_nobody_is_told_of_whatever_brought_it_there(hub, repo):
+    t = await setup(hub, repo)
+    k = await card(hub, t, "Lost", "in_progress")
+    await put(hub, "UPDATE tasks SET assignee_id=NULL WHERE message_id=?", k)
+    await forgotten.sweep(hub.db, None, datetime.now(UTC))
+    assert len([d for d in await dms(hub, "unheld_cards") if k in d["body"]]) == 1
+
+
+async def test_a_wait_ends_quietly_only_in_a_team_that_runs(hub, repo):
+    t = await setup(hub, repo)
+    a, k = await card(hub, t, "First", "in_progress"), await card(hub, t, "Second", "in_progress")
+    await wait(t, k, "card", a)
+    assert (await move(t, "e1", a, "complete", note="done")).status_code == 200
+    await put(hub, "UPDATE teams SET status='stopped' WHERE id='kg2'")
+    before = await hub.db.fetchone("SELECT COUNT(*) AS n FROM messages")
+    await sweep.sweep_once(hub.app.state)
+    assert (await row(hub, k))["resolved_at"] is None
+    assert (await hub.db.fetchone("SELECT COUNT(*) AS n FROM messages"))["n"] == before["n"]
+    await put(hub, "UPDATE teams SET status='running' WHERE id='kg2'")
+    await sweep.sweep_once(hub.app.state)
+    assert await stage_of(t, k) == "in_progress"

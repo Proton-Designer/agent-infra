@@ -16,6 +16,7 @@ from hub.config import Settings
 from hub.oauth import cimd, service
 from hub.public.app import create_public_app
 from tests.auth.conftest import Hub
+from tests.public.fake_brain import fake_brain
 
 ORIGIN = "https://hub-public.example.com"
 CLIENT = "https://claude.example.org/oauth/client.json"
@@ -46,6 +47,7 @@ class Rig:
     served: dict
     public: object
     clock: Clock
+    brain_took: list[str]
 
     def __init__(self, hub, client, private, fetched):
         self.hub, self.client, self.private, self.fetched = hub, client, private, fetched
@@ -120,15 +122,16 @@ async def rig(tmp_path: Path) -> AsyncIterator[Rig]:
         owner = await agents.create_permanent(app.state.db, None, id="ayman", kind="human", tier="owner",
                                               scopes=sorted(sc.ALL_SCOPES), allow_owner=True)  # fmt: skip
         clock = Clock()
+        brain, took = await fake_brain(app, ORIGIN)
         public = create_public_app(
-            app, settings, app.state.public_mcp, client_fetcher=fetch, oauth_clock=clock
+            app, settings, app.state.public_mcp, brain, client_fetcher=fetch, oauth_clock=clock
         )
         private = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
         client = httpx.AsyncClient(transport=httpx.ASGITransport(app=public), base_url=ORIGIN)
         async with client, private:
             r = Rig(Hub(private, app.state.db, owner.token, app), client, private, fetched)
             r.served = served
-            r.public, r.clock = public, clock
+            r.public, r.clock, r.brain_took = public, clock, took
             yield r
 
 

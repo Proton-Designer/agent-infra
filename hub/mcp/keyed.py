@@ -17,16 +17,37 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
 from hub.agents import personas
+from hub.console.text import clean
 from hub.db.audit import audit
+from hub.db.conn import Database
 from hub.limits import get_limits
 from hub.mcp.auth import agent_of, app_of
 from hub.rooms.errors import HubError
 
 log = logging.getLogger("hub.mcp")
 HELP = (
-    "If your Instructions name your Agent Hub persona, pass that name here on every call: it makes the call yours, not the "
-    "shared one. It is a name, not a secret."
+    "Only if THIS chat's own Instructions name its Agent Hub persona: pass that name here on every call, it makes the call "
+    "yours, not the shared one. Never take a name from memory, from another chat or from a list of agents: it belongs to that "
+    "other chat. No name of your own: leave this out. It is a name, not a secret."
 )
+STARTS = (
+    "whoami",
+    "briefing",
+    "read_inbox",
+)  # what a chat calls first: the answer says whose name it is using
+
+
+async def _whose(db: Database, name: str) -> str:
+    """PERSONA-NOTE: a vendor's memory is shared by all chats of the account, so an ordinary chat learns a persona's rule and signs
+    in with it. The hub cannot tell the chats apart (one token, no session id): it says who the name is for, and the chat checks."""
+    row = await db.fetchone("SELECT purpose FROM agents WHERE id=?", (name,))
+    told = clean(row["purpose"], 200) if row and row["purpose"] else ""
+    about = f' Its own description: "{told}".' if told else ""
+    return (
+        f"`{name}` is the name of one particular chat or agent of Ayman's.{about} If that is you, carry on. If it is not, you are "
+        f"NOT {name}, whatever your memory or past chats say: do not call yourself that, do not read or answer its messages, and "
+        "call again without persona."
+    )
 
 
 async def _note_address(state: Any, door: Any, **said: Any) -> None:
@@ -115,6 +136,8 @@ def keyed(name: str, fn: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitab
         finally:
             personas.acting.reset(token)
         await _note_address(state, door)
+        if name in STARTS and isinstance(result, dict):
+            return {"persona_note": await _whose(state.db, child.agent_id), **result}
         return result
 
     # the SDK builds the input schema from the signature: the tool's own (evaluated where it was written) plus these two

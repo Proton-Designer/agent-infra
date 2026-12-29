@@ -318,6 +318,8 @@ async def clear(db: Database, state: Any, ask_id: str | None = None) -> list[str
     for b in rows:
         try:
             ended, gone, keep = await _look(db, b)
+            if ended and b["team_status"] != "running":
+                continue  # as for a turn (_heir): nobody of a team that does not run is told, and it is still so when it runs again
             if ended:
                 await _end(db, state, b, ended)
                 done.append(b["task_id"])
