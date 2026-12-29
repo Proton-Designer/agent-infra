@@ -25,6 +25,9 @@ LEFT_OUT: set[str] = set()  # the macos tests this run did not run, by test id
 
 
 # ------------------------------------------------------------------------------------------------ the macos marker
+@pytest.hookimpl(
+    trylast=True
+)  # after -m and -k: only what this run was asked for counts as left out
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     if sys.platform == "darwin":
         return

@@ -61,6 +61,11 @@ def test_a_macos_test_is_not_run_elsewhere_and_is_named(tmp_path, workers):
     assert "2 passed, 2 skipped" in r.stdout and "not in tests/" not in r.stdout
 
 
+def test_a_macos_test_this_run_was_not_asked_for_is_not_named(tmp_path):
+    r = run(tmp_path, "-k", "plain")
+    assert r.returncode == 0 and "1 passed" in r.stdout and "macOS only" not in r.stdout
+
+
 def test_on_macos_it_runs_and_nothing_is_said(tmp_path):
     r = run(tmp_path, platform="darwin", strict=True)
     assert r.returncode == 0 and "3 passed" in r.stdout and "macOS only" not in r.stdout
