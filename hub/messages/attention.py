@@ -212,12 +212,17 @@ async def collect(
             )
     raised = 0
     for item in found:
-        if await db.fetchone(
-            "SELECT 1 FROM attention_items WHERE subject_key=?", (item["subject"][:200],)
-        ):
+
+        async def new(_c: Any, subject: str = item["subject"][:200]) -> bool:
+            return not await db.fetchone(
+                "SELECT 1 FROM attention_items WHERE subject_key=?", (subject,)
+            )
+
+        if not await new(None):
             continue
-        await system_posts.notify_owner(db, notifier, item.pop("text"), item.pop("data"), **item)
-        raised += 1
+        text, data = item.pop("text"), item.pop("data")
+        if await system_posts.notify_owner(db, notifier, text, data, **item, first=new):
+            raised += 1
     return raised
 
 
@@ -466,16 +471,16 @@ async def put_off(db: Database, seqs: list[int], now: datetime) -> bool:
     if until is None or not seqs:
         return until is not None
     marks = ",".join("?" * len(seqs))
-    rows = await db.fetchall(
-        f"SELECT seq, cls, deadline, source FROM attention_items WHERE state='pushed' AND seq IN ({marks})",  # noqa: S608
-        tuple(seqs),
-    )
-    for r in rows:
-        if (r["source"] == HUB and r["cls"] == INTERRUPT) or (
-            r["cls"] == QUESTION and r["deadline"] and quiet_until(_t(r["deadline"])) == until
-        ):
-            return False
     async with db.write() as c:
+        rows = await db.fetchall(
+            f"SELECT seq, cls, deadline, source FROM attention_items WHERE state='pushed' AND seq IN ({marks})",  # noqa: S608
+            tuple(seqs),
+        )
+        for r in rows:
+            if (r["source"] == HUB and r["cls"] == INTERRUPT) or (
+                r["cls"] == QUESTION and r["deadline"] and quiet_until(_t(r["deadline"])) == until
+            ):
+                return False
         for r in rows:
             await c.execute(
                 "UPDATE attention_items SET state='queued', pushed_at=NULL, judged_at=?, due_at=? WHERE seq=?",

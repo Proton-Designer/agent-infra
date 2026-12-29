@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -143,7 +144,13 @@ def alarm_source(host: str) -> str | None:
     return attention.HUB if host in ALWAYS_ON else None
 
 
-async def _tell_owner(db: Database, notifier: Any, host: str, text: str) -> None:
+async def _tell_owner(
+    db: Database,
+    notifier: Any,
+    host: str,
+    text: str,
+    first: Callable[[Any], Awaitable[bool]] | None = None,
+) -> None:
     await system_posts.notify_owner(
         db,
         notifier,
@@ -152,6 +159,7 @@ async def _tell_owner(db: Database, notifier: Any, host: str, text: str) -> None
         cls=attention.INTERRUPT,
         subject=f"overload:{host}",
         source=alarm_source(host),
+        first=first,
     )
 
 
@@ -166,26 +174,31 @@ async def report(
     if len(stored) > MAX_METRICS:
         raise HubError(422, "metrics too large")
     ts = now()
-    tell = ""
     clean_m = json.loads(stored)
-    if clean_m.get("alert"):
-        # the owner hears of it when it starts; while it lasts it is a line in the daily digest (vitals.still_on)
-        row = await db.fetchone("SELECT metrics FROM machines WHERE host=?", (host,))
-        prev = cm.loads(row["metrics"], {}) if row else {}
-        began = prev.get("alert_told") if prev.get("alert") else None
-        if not began:
-            tell = clean_m["alert"]
-        clean_m["alert_told"] = began or ts
-        stored = json.dumps(clean_m, separators=(",", ":"))
-    if tell:
-        # told first, remembered after: a notice that failed is tried again with the next report
-        await _tell_owner(db, notifier, host, tell)
-    async with db.write() as c:
+
+    async def store(c: Any) -> bool:
+        """True = an alarm began with this report. The owner hears of it when it starts; while it lasts it is a line in the daily
+        digest (vitals.still_on)."""
+        began = None
+        if clean_m.get("alert"):
+            row = await db.fetchone("SELECT metrics FROM machines WHERE host=?", (host,))
+            prev = cm.loads(row["metrics"], {}) if row else {}
+            began = prev.get("alert_told") if prev.get("alert") else None
+            clean_m["alert_told"] = began or ts
         await c.execute(
             "INSERT INTO machines(host, last_report_at, metrics) VALUES (?,?,?)"
             " ON CONFLICT(host) DO UPDATE SET last_report_at=excluded.last_report_at, metrics=excluded.metrics",
-            (host, ts, stored),
+            (host, ts, json.dumps(clean_m, separators=(",", ":"))),
         )
+        return bool(clean_m.get("alert")) and not began
+
+    if clean_m.get("alert"):
+        # told and remembered in one transaction: a notice that failed is tried again with the next report, and of two reports at
+        # the same moment only the first finds no alarm on record
+        await _tell_owner(db, notifier, host, clean_m["alert"], store)
+    else:
+        async with db.write() as c:
+            await store(c)
     return {"ok": True, "host": host, "at": ts}
 
 

@@ -161,11 +161,11 @@ async def sweep(db: Database, state: Any, at: datetime | None = None) -> list[st
                 f"{agent}: {h['lost']} result(s) of commands it ran are missing from the ledger (its hook saw {h['seen']}). "
                 "A test run that is not on record there may still have happened."
             )
-            told += await _tell(db, state, agent, "lost", text, {"lost_told": True}, now)
+            told += await _tell(db, state, agent, "lost", text, {"lost_told": True}, now, h)
         since, last = h.get("trouble_since", ""), h.get("trouble_at", "")
         if last and not h.get("trouble_told") and _ago(at, since) - _ago(at, last) >= FAILING_S:
             text = f"{agent}: the hook that records what it runs keeps failing ({h['trouble']}). Its test runs may be missing from the ledger."
-            told += await _tell(db, state, agent, "failing", text, {"trouble_told": True}, now)
+            told += await _tell(db, state, agent, "failing", text, {"trouble_told": True}, now, h)
     for agent, ran_at in (await _ran_something(db, _iso(at - timedelta(days=1)))).items():
         if _ago(at, ran_at) < GRACE_S or not (last := await last_word(db, agent)):
             continue
@@ -177,7 +177,8 @@ async def sweep(db: Database, state: Any, at: datetime | None = None) -> list[st
             f"{agent}: it ran a command {int(_ago(at, ran_at) // 60)} minutes ago, and its recorder has said nothing since "
             f"{last[:16].replace('T', ' ')} UTC. Its test runs are not on record: reload the plugin or restart its session."
         )
-        told += await _tell(db, state, agent, "silent", text, {"silent_told": last}, now)
+        mark = {"silent_told": last}
+        told += await _tell(db, state, agent, "silent", text, mark, now, held.get(agent, {}))
     old = (KEY, KEY[:-1] + ";", _iso(at - timedelta(days=KEEP_DAYS)))
     if await db.fetchone(
         "SELECT 1 FROM hub_state WHERE key >= ? AND key < ? AND updated_at < ?", old
@@ -189,10 +190,21 @@ async def sweep(db: Database, state: Any, at: datetime | None = None) -> list[st
     return told
 
 
+JUDGED = ("lost", "lost_told", "trouble_since", "trouble_told", "silent_told")
+
+
 async def _tell(
-    db: Database, state: Any, agent: str, case: str, text: str, mark: dict[str, Any], now: str
+    db: Database,
+    state: Any,
+    agent: str,
+    case: str,
+    text: str,
+    mark: dict[str, Any],
+    now: str,
+    judged: dict[str, Any],
 ) -> list[str]:
-    """One DM to the lead of the agent's team, and the mark that it was said, in one transaction."""
+    """One DM to the lead of the agent's team, and the mark that it was said, in one transaction, which also asks whether what was
+    `judged` still stands: said by another pass, or more was lost since, and nothing is said now (the next pass looks again)."""
     lead = await db.fetchone(
         "SELECT t.lead_agent_id AS id FROM team_members m JOIN teams t ON t.id=m.team_id WHERE m.agent_id=?"
         " AND m.removed_at IS NULL AND t.status IN ('running','paused') AND t.lead_agent_id IS NOT NULL LIMIT 1",
@@ -205,7 +217,10 @@ async def _tell(
     async with db.write() as c:
         async with c.execute("SELECT value FROM hub_state WHERE key=?", (KEY + agent,)) as cur:
             row = await cur.fetchone()
-        await _save(c, agent, {**(json.loads(row["value"]) if row else {}), **mark}, now)
+        held = json.loads(row["value"]) if row else {}
+        if any(held.get(k) != judged.get(k) for k in JUDGED):
+            return []
+        await _save(c, agent, {**held, **mark}, now)
         if lead:
             data = {"kind": "recorder", "agent": agent, "case": case}
             room, seq = await system_posts.insert_agent(c, lead["id"], text, data)

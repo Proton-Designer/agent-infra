@@ -247,9 +247,20 @@ async def release(
     done = 0
     for agent, rows in due.items():
         batch = rows[:NOTICE_IDS]  # the rest go on the next pass
-        named = [r for r in batch if not r["over"]]  # not one whose card was finished meanwhile
         room, seq = "", None
         async with db.write() as c:
+            # taken first: what another pass released a moment ago is not told again
+            batch = [
+                r
+                for r in batch
+                if (
+                    await c.execute(
+                        "UPDATE quota_holds SET released_at=? WHERE agent_id=? AND seq=? AND released_at IS NULL",
+                        (ts, agent, r["seq"]),
+                    )
+                ).rowcount
+            ]
+            named = [r for r in batch if not r["over"]]  # not one whose card was finished meanwhile
             if named:
                 room, seq = await system_posts.insert_agent(
                     c,
@@ -264,8 +275,8 @@ async def release(
                 )
             for r in batch:
                 await c.execute(
-                    "UPDATE quota_holds SET released_at=?, notice_seq=? WHERE agent_id=? AND seq=? AND released_at IS NULL",
-                    (ts, seq, agent, r["seq"]),
+                    "UPDATE quota_holds SET notice_seq=? WHERE agent_id=? AND seq=?",
+                    (seq, agent, r["seq"]),
                 )
         done += len(batch)
         if notifier is not None and seq is not None:

@@ -165,18 +165,19 @@ class Presence:
 
     async def sweep_stale(self) -> list[str]:
         """Flip agents with no stream and no recent heartbeat to offline. Returns their ids."""
-        cut = stale_cutoff()
-        rows = await self.db.fetchall(
-            "SELECT agent_id FROM presence WHERE connected=0 AND status != 'offline'"
-            " AND (heartbeat_at IS NULL OR heartbeat_at <= ?)",
-            (cut,),
+        stale = (
+            "connected=0 AND status != 'offline' AND (heartbeat_at IS NULL OR heartbeat_at <= ?)"
         )
-        ids = [r["agent_id"] for r in rows]
-        if ids:
+        cut, ids = stale_cutoff(), []
+        # asked on every pass: no write turn when nobody is stale
+        if await self.db.fetchone(f"SELECT 1 FROM presence WHERE {stale}", (cut,)):  # noqa: S608 (fixed text)
             async with self.db.write() as c:
-                await c.executemany(
-                    "UPDATE presence SET status='offline' WHERE agent_id=?", [(i,) for i in ids]
-                )
+                # judged where it is written: one that connected a moment ago is not switched off
+                async with c.execute(
+                    f"UPDATE presence SET status='offline' WHERE {stale} RETURNING agent_id",  # noqa: S608
+                    (cut,),
+                ) as cur:
+                    ids = [r["agent_id"] for r in await cur.fetchall()]
             for i in ids:
                 await self.notifier.emit(
                     "presence",

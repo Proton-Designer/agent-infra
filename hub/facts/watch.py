@@ -52,6 +52,11 @@ async def sweep(db: Database, now: datetime, cfg: service.Config | None = None) 
     if newest["seq"] <= int(kept["value"]):
         return done
     async with db.write() as c:
+        # his words are read once: only from where the cursor still stands
+        async with c.execute("SELECT value FROM hub_state WHERE key=?", (CURSOR_KEY,)) as cur:
+            stands = await cur.fetchone()
+        if stands is None or stands["value"] != kept["value"]:
+            return done
         async with c.execute(
             "SELECT m.seq, m.id, m.body, m.created_at FROM messages m JOIN agents a ON a.id=m.sender_id"
             " WHERE m.seq > ? AND m.sender_id=? AND a.kind='human' AND m.kind IN ('text','task')"

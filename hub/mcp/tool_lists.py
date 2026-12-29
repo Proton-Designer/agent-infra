@@ -70,12 +70,15 @@ async def noted(db: Database, connector: str) -> Note | None:
     return Note(row["updated_at"], frozenset(had["names"]), had["hash"])
 
 
-async def _put(c: Any, key: str, value: str) -> None:
-    await c.execute(
+async def _put(c: Any, key: str, value: str, only_new: bool = False) -> bool:
+    """`only_new`: a value that is there already is left alone. False = nothing was written."""
+    cur = await c.execute(
         "INSERT INTO hub_state(key, value, updated_at, updated_by) VALUES (?,?,?,'tool-lists')"
-        " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
-        (key, value, now()),
+        " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at"
+        " WHERE NOT ? OR hub_state.value != excluded.value",
+        (key, value, now(), int(only_new)),
     )
+    return cur.rowcount == 1
 
 
 async def answered(state: Any, who: AuthContext, given: Offer) -> None:
@@ -120,7 +123,8 @@ async def news(state: Any, who: AuthContext) -> dict[str, str]:
         if told and told["value"] == mark:
             return {}
         async with state.db.write() as c:
-            await _put(c, TOLD + who.agent_id, mark)
+            if not await _put(c, TOLD + who.agent_id, mark, only_new=True):
+                return {}  # said by another call of this agent, a moment ago
     except Exception:  # never costs an agent its answer
         log.exception("could not say which tools are new", extra={"agent_id": who.agent_id})
         return {}

@@ -123,16 +123,16 @@ def _landed(shas: list[str], fresh: set[str], reached: set[str]) -> bool:
     return bool(shas) and all(len(f) == 1 for f in full) and any(f[0] in fresh for f in full)
 
 
-async def _mark_merged(db: Database, card_id: str, note: str) -> bool:
-    """A card already in review whose work reached main: say so on it, once."""
-    said = await db.fetchone(
-        "SELECT 1 FROM messages WHERE kind='task_update' AND sender_id='system' AND json_extract(data, '$.task')=?"
-        " AND json_extract(data, '$.note')=?",
-        (card_id, note),
-    )
-    if said:
+async def _mark_merged(db: Database, card_id: str, note: str, any_note: bool = False) -> bool:
+    """A card already in review whose work reached main: say so on it, once per `note` (`any_note`: once, whatever commit)."""
+    top = await db.fetchone("SELECT COALESCE(MAX(seq), 0) AS seq FROM messages")
+    assert top is not None  # an aggregate always returns a row
+    if any_note and await _said_merged(db, card_id) or await _said_merged(db, card_id, note):
         return False
     async with db.write() as c:
+        # and since that look (only the new messages: the whole table is too much to read with the write open)
+        if await _said_merged(db, card_id, "merged %" if any_note else note, after=top["seq"]):
+            return False
         async with c.execute("SELECT state FROM tasks WHERE message_id=?", (card_id,)) as cur:
             if (await cur.fetchone())["state"] != "review":
                 return False  # finished or sent back since it was read
@@ -140,12 +140,12 @@ async def _mark_merged(db: Database, card_id: str, note: str) -> bool:
     return True
 
 
-async def _said_merged(db: Database, card_id: str) -> bool:
+async def _said_merged(db: Database, card_id: str, note: str = "merged %", after: int = 0) -> bool:
     return (
         await db.fetchone(
-            "SELECT 1 FROM messages WHERE kind='task_update' AND sender_id='system' AND json_extract(data, '$.task')=?"
-            " AND json_extract(data, '$.note') LIKE 'merged %'",
-            (card_id,),
+            "SELECT 1 FROM messages WHERE seq > ? AND kind='task_update' AND sender_id='system'"
+            " AND json_extract(data, '$.task')=? AND json_extract(data, '$.note') LIKE ?",
+            (after, card_id, note),
         )
         is not None
     )
@@ -266,11 +266,7 @@ async def apply_refs(
                 continue
         if card["state"] == done:
             # a repeating sweep (remark=False) says "merged" once per card, not again for every new head of main
-            if (
-                event == "merged"
-                and (remark or not await _said_merged(db, card["id"]))
-                and await _mark_merged(db, card["id"], note)
-            ):
+            if event == "merged" and await _mark_merged(db, card["id"], note, any_note=not remark):
                 out.marked.append(card["id"])
             continue
         async with db.write() as c:

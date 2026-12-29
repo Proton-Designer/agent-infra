@@ -46,6 +46,10 @@ WHERE a.revoked_at IS NULL AND a.id NOT IN ('ayman', 'system')
 """
 
 
+def _dead_args(**more: str) -> dict[str, str]:
+    return {"now": now(), "idle_cut": in_seconds(-SESSION_IDLE_REAP_S), **more}
+
+
 async def _post(
     c: aiosqlite.Connection,
     room_id: str,
@@ -93,12 +97,17 @@ async def _ensure_dm(c: aiosqlite.Connection, a: str, b: str) -> str:
 
 async def _expire_one(
     db: Database, agent_id: str, parent_id: str | None, dead: set[str]
-) -> list[dict[str, Any]]:
-    """Returns post-commit work: [{'kind': 'message'|'left', ...}]. Atomic per agent."""
+) -> list[dict[str, Any]] | None:
+    """Returns post-commit work: [{'kind': 'message'|'left', ...}], or None: it is alive after all (it called or connected since
+    the pass looked). Atomic per agent."""
     after: list[dict[str, Any]] = []
     ts = now()
     heir = parent_id if parent_id and parent_id not in dead else "ayman"
     async with db.write() as c:
+        if not await db.fetchone(
+            f"SELECT 1 FROM ({_DEAD_SQL}) WHERE id=:id", _dead_args(id=agent_id)
+        ):  # noqa: S608 (fixed text)
+            return None
         await c.execute(
             "UPDATE agents SET revoked_at=? WHERE id=? AND revoked_at IS NULL", (ts, agent_id)
         )
@@ -163,9 +172,7 @@ async def reap_once(
     db: Database, notifier: Notifier, presence: Presence | None = None
 ) -> list[str]:
     """One pass. Returns the ids of agents expired. Safe to call repeatedly."""
-    rows = await db.fetchall(
-        _DEAD_SQL, {"now": now(), "idle_cut": in_seconds(-SESSION_IDLE_REAP_S)}
-    )
+    rows = await db.fetchall(_DEAD_SQL, _dead_args())
     dead = {r["id"] for r in rows}
     reaped: list[str] = []
     for r in rows:
@@ -173,6 +180,8 @@ async def reap_once(
             after = await _expire_one(db, r["id"], r["parent_id"], dead)
         except Exception:
             log.exception("reap failed", extra={"agent_id": r["id"]})
+            continue
+        if after is None:
             continue
         reaped.append(r["id"])
         for item in after:

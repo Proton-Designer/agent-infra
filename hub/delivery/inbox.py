@@ -42,12 +42,19 @@ async def record_displayed(
     if not ids:
         return
     name = f"{key}:{agent_id}"
-    row = await db.fetchone("SELECT value FROM hub_state WHERE key=?", (name,))
-    kept: list[str] = json.loads(row["value"]) if row else []
-    if not (new := [i for i in ids if i not in kept]):
+
+    async def more() -> str | None:
+        row = await db.fetchone("SELECT value FROM hub_state WHERE key=?", (name,))
+        kept: list[str] = json.loads(row["value"]) if row else []
+        new = [i for i in ids if i not in kept]
+        return json.dumps((kept + new)[-DISPLAYED_MAX:]) if new else None
+
+    if await more() is None:  # the usual case: no write turn
         return
-    value = json.dumps((kept + new)[-DISPLAYED_MAX:])
     async with db.write() as c:
+        # added to the list as it is now: two reports at the same moment both stay
+        if (value := await more()) is None:
+            return
         await c.execute(
             "INSERT INTO hub_state(key, value, updated_at) VALUES (?,?,?)"
             " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",

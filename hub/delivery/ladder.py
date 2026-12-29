@@ -322,9 +322,9 @@ async def ring_now(db: Database, agent_id: str, at: datetime | None = None) -> b
         return False
     async with db.write() as c:
         await _enrol(db, c, at)
-    if not await _unread(db, agent_id) or await _doorbell_free_at(db, agent_id, at):
-        return False
-    async with db.write() as c:
+        # decided and asked for in one turn: a doorbell handed out a moment ago is not asked for again
+        if not await _unread(db, agent_id) or await _doorbell_free_at(db, agent_id, at):
+            return False
         await c.execute(
             "INSERT INTO ladder_doorbells(agent_id, requested_at, sent_at) VALUES (?,?,NULL)"
             " ON CONFLICT(agent_id) DO UPDATE SET requested_at=excluded.requested_at, sent_at=NULL, rings=0",
@@ -375,8 +375,9 @@ async def _rearm(db: Database, at: datetime) -> None:
         async with db.write() as c:
             await c.execute(
                 "INSERT INTO ladder_doorbells(agent_id, requested_at, sent_at) VALUES (?,?,NULL)"
-                " ON CONFLICT(agent_id) DO UPDATE SET requested_at=excluded.requested_at, sent_at=NULL",
-                (agent_id, _iso(at)),
+                " ON CONFLICT(agent_id) DO UPDATE SET requested_at=excluded.requested_at, sent_at=NULL"
+                " WHERE ladder_doorbells.sent_at IS ?",  # not one that was handed out since it was read
+                (agent_id, _iso(at), bell["sent_at"] if bell is not None else None),
             )
 
 
@@ -457,12 +458,12 @@ async def record_rings(
             or not RING_RESULT.fullmatch(result)
         ):
             continue
-        row = await db.fetchone(
-            "SELECT attempts FROM ladder_doorbells WHERE agent_id=?", (agent_id,)
-        )
-        if row is None:
-            continue  # nothing was asked for (a stale report)
         async with db.write() as c:
+            row = await db.fetchone(
+                "SELECT attempts FROM ladder_doorbells WHERE agent_id=?", (agent_id,)
+            )
+            if row is None:
+                continue  # nothing was asked for (a stale report)
             if result == "rung":
                 await c.execute(
                     "UPDATE ladder_doorbells SET attempts=0, retry_at=NULL, last_result='rung', rings=rings+1, sent_at=COALESCE(sent_at, ?)"

@@ -648,11 +648,11 @@ async def _free_name(db: Database, name: str, but: str = "") -> None:
 async def create_ruleset(db: Database, actor: str, body: Mapping[str, Any]) -> dict[str, Any]:
     name = _text(body.get("name"), "name", 60, required=True)
     description = _text(body.get("description"), "description", 300)
-    await _free_name(db, name)
     slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:40] or "mode"
-    taken = await db.fetchone("SELECT 1 FROM rulesets WHERE id=?", (slug,))
-    rid = f"{slug}-{new_id()[-6:].lower()}" if taken else slug
     async with db.write() as c:
+        await _free_name(db, name)
+        taken = await db.fetchone("SELECT 1 FROM rulesets WHERE id=?", (slug,))
+        rid = f"{slug}-{new_id()[-6:].lower()}" if taken else slug
         ts = now()
         await c.execute(
             "INSERT INTO rulesets(id, name, description, created_at, updated_at) VALUES (?,?,?,?,?)",
@@ -667,15 +667,15 @@ async def create_ruleset(db: Database, actor: str, body: Mapping[str, Any]) -> d
 async def update_ruleset(
     db: Database, actor: str, ref: str, body: Mapping[str, Any]
 ) -> dict[str, Any]:
-    row = await _ruleset_row(db, ref)
-    before = {"name": row["name"], "description": row["description"]}
-    after = dict(before)
-    if "name" in body:
-        after["name"] = _text(body["name"], "name", 60, required=True)
-        await _free_name(db, after["name"], row["id"])
-    if "description" in body:
-        after["description"] = _text(body["description"], "description", 300)
-    async with db.write() as c:
+    async with db.write() as c:  # what is not in `body` stays as it is now, not as it was
+        row = await _ruleset_row(db, ref)
+        before = {"name": row["name"], "description": row["description"]}
+        after = dict(before)
+        if "name" in body:
+            after["name"] = _text(body["name"], "name", 60, required=True)
+            await _free_name(db, after["name"], row["id"])
+        if "description" in body:
+            after["description"] = _text(body["description"], "description", 300)
         await c.execute(
             "UPDATE rulesets SET name=?, description=?, updated_at=? WHERE id=?",
             (after["name"], after["description"], now(), row["id"]),

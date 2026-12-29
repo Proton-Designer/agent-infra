@@ -72,7 +72,7 @@ async def check(
         db, notifier, "admissions", agent_id, "it says it " + ", ".join(said),
         session=session, task_id=task_id,
     )  # fmt: skip
-    if verdict.mode != "off" and await _first_today(db, agent_id, task_id):
+    if verdict.mode != "off" and await _first_today(db, agent_id, task_id, verdict.event):
         where = f"task {task_id}" if task_id else "its last message"
         await system_posts.notify_owner(
             db,
@@ -86,13 +86,14 @@ async def check(
     return verdict
 
 
-async def _first_today(db: Database, agent_id: str, task_id: str | None) -> bool:
-    """One line to the owner per task (final messages: per agent) a day, however often it is said or posted."""
+async def _first_today(db: Database, agent_id: str, task_id: str | None, event: str) -> bool:
+    """One line to the owner per task (final messages: per agent) a day, however often it is said or posted: `event` is the day's
+    first row. (Not "there is one row": of two at the same moment each would see both, and nobody would be told.)"""
     r = await db.fetchone(
-        "SELECT COUNT(*) AS n FROM gate_events WHERE gate='admissions' AND agent_id=? AND task_id IS ? AND at >= ?",
+        "SELECT id FROM gate_events WHERE gate='admissions' AND agent_id=? AND task_id IS ? AND at >= ? ORDER BY rowid LIMIT 1",
         (agent_id, task_id, now()[:10]),
     )
-    return r is not None and r["n"] == 1
+    return r is not None and r["id"] == event
 
 
 async def on_note(db: Database, notifier: Any, agent_id: str, task_id: str, note: str) -> None:

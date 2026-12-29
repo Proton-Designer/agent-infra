@@ -45,11 +45,13 @@ async def gap(db: Any, state: Any, at: datetime | None = None) -> None:
     when to when (no push: it is over), and the supervisors get the same time to report as after a start."""
     global _started
     at = at or datetime.now(UTC)
-    row = await db.fetchone("SELECT value FROM hub_state WHERE key=?", (SWEPT_KEY,))
-    last = datetime.fromisoformat(row["value"]) if row else at
-    back = _started if last < _started <= at else at  # a start: it was back before this first look
     seq = None
     async with db.write() as c:
+        row = await db.fetchone("SELECT value FROM hub_state WHERE key=?", (SWEPT_KEY,))
+        last = datetime.fromisoformat(row["value"]) if row else at
+        back = (
+            _started if last < _started <= at else at
+        )  # a start: it was back before this first look
         if back - last > timedelta(seconds=GAP_S):
             seq = await system_posts.insert_shared(c, "hub_away", span=(last, back))
             _started = back

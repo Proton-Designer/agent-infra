@@ -208,19 +208,23 @@ async def watch(db: Database, notifier: Any, now: datetime | None = None) -> lis
         state = (await usage(db, account, now))["state"]
         if state == UNKNOWN:
             continue
-        was = await db.fetchone(
-            "SELECT state, changed_at FROM plan_state WHERE account=?", (account,)
-        )
-        if was is not None and was["state"] == state:
-            continue
-        if (
-            was is not None
-            and RANK[state] < RANK[was["state"]]
-            and now - _t(was["changed_at"]) < timedelta(seconds=CALM_S)
-        ):
+
+        async def news(account: str = account, state: str = state) -> tuple[bool, Any]:
+            was = await db.fetchone(
+                "SELECT state, changed_at FROM plan_state WHERE account=?", (account,)
+            )
+            if was is None:
+                return True, None
+            calm = now - _t(was["changed_at"]) >= timedelta(seconds=CALM_S)
+            return was["state"] != state and (RANK[state] >= RANK[was["state"]] or calm), was
+
+        if not (await news())[0]:  # the usual case: no write turn
             continue
         seq = None
         async with db.write() as c:
+            is_new, was = await news()  # as it is now: said once, by whoever writes it down
+            if not is_new:
+                continue
             await c.execute(
                 "INSERT INTO plan_state(account, state, changed_at) VALUES (?,?,?)"
                 " ON CONFLICT(account) DO UPDATE SET state=excluded.state, changed_at=excluded.changed_at",

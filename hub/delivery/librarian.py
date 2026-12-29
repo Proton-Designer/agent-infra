@@ -130,6 +130,14 @@ async def check_librarian(
     text = f"review pass due ({changed} notes changed since {_ts(since)})"
     ts = _ts(now)
     async with db.write() as c:
+        # the pass is taken first: only while the state is still the one this was worked out from
+        taken = await c.execute(
+            "UPDATE librarian_state SET last_pass_at = ?, brain_updates_seq = ?, last_changes = ?"
+            " WHERE id = 1 AND last_pass_at = ? AND brain_updates_seq = ?",
+            (ts, top_seq, changed, state["last_pass_at"], state["brain_updates_seq"]),
+        )
+        if taken.rowcount != 1:
+            return None
         await c.execute(
             "INSERT OR IGNORE INTO rooms(id, name, kind, created_by, created_at, post_policy, invite_policy)"
             " VALUES (?, NULL, 'dm', 'system', ?, 'all', 'admins')",
@@ -153,10 +161,6 @@ async def check_librarian(
             ),
         )
         seq = cur.lastrowid
-        await c.execute(
-            "UPDATE librarian_state SET last_pass_at = ?, brain_updates_seq = ?, last_changes = ? WHERE id = 1",
-            (ts, top_seq, changed),
-        )
         await c.execute(  # not to 0: more may have come in meanwhile
             "UPDATE hub_state SET value=max(0, CAST(value AS INTEGER)-?) WHERE key=?",
             (reported, CHANGES_KEY),

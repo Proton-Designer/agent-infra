@@ -497,10 +497,12 @@ async def sweep(db: Database, state: Any) -> int:
 async def _dead(db: Database, state: Any, row: Any, why: str, *, tell: bool) -> None:
     room = seq = None
     async with db.write() as c:
-        await c.execute(
+        cur = await c.execute(
             "UPDATE role_messages SET state='dead', decided_at=?, reason=?, request=NULL WHERE id=? AND state='queued'",
             (now(), why[:200], row["id"]),
         )
+        if cur.rowcount != 1:
+            return  # it was sent (or ended) meanwhile: "NOT sent" would be wrong
         async with c.execute(
             "SELECT 1 FROM agents WHERE id=? AND kind='human'", (row["sender_id"],)
         ) as cur:

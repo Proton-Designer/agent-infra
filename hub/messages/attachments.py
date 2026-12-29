@@ -352,9 +352,11 @@ async def save_upload(
             "is_image": int(img is not None),
         }
         async with db.write() as c:
-            await c.execute(
+            put = await c.execute(
+                # counted again where it is stored: files sent up side by side do not pass the limit together
                 "INSERT INTO attachments(id, room_id, uploader_id, name, mime, size, sha256, is_image, created_at)"
-                " VALUES (?,?,?,?,?,?,?,?,?)",
+                " SELECT ?,?,?,?,?,?,?,?,? WHERE"
+                " (SELECT COUNT(*) FROM attachments WHERE uploader_id=? AND message_id IS NULL) < ?",
                 (
                     aid,
                     room["id"],
@@ -365,8 +367,12 @@ async def save_upload(
                     sha.hexdigest(),
                     row["is_image"],
                     now(),
+                    ctx.agent_id,
+                    MAX_PENDING,
                 ),
             )
+            if put.rowcount != 1:
+                raise HubError(409, f"at most {MAX_PENDING} unsent attachments at a time")
             await audit(
                 c,
                 ctx.agent_id,
@@ -488,10 +494,17 @@ async def sweep_pending(db: Database, settings: Any) -> int:
         "SELECT id, room_id FROM attachments WHERE message_id IS NULL AND created_at < ?",
         (in_seconds(-PENDING_TTL_S),),
     )
+    gone = 0
     for r in rows:
+        async with db.write() as c:
+            # the row first: a file that was sent since it was read keeps both
+            cur = await c.execute(
+                "DELETE FROM attachments WHERE id=? AND message_id IS NULL", (r["id"],)
+            )
+        if cur.rowcount != 1:
+            continue
         f = attachments_root(settings) / r["room_id"].replace(":", "_") / r["id"]
         f.unlink(missing_ok=True)  # noqa: ASYNC240
         preview_path(f).unlink(missing_ok=True)  # noqa: ASYNC240
-        async with db.write() as c:
-            await c.execute("DELETE FROM attachments WHERE id=? AND message_id IS NULL", (r["id"],))
-    return len(rows)
+        gone += 1
+    return gone
