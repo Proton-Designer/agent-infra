@@ -298,7 +298,11 @@ async def _keep(
     if t.verdict.what == "recording":
         call = await _call_of(c, t)
         if call:
-            await store.attach(c, call, t.aliases, now)
+            kept = await store.get(c, await store.attach(c, call, t.aliases, now))
+            if kept is not None and not kept.detail.get(store.RECORDING):
+                # the call has something to review now (hub/owners): once, however many mails there are about it
+                heard = {store.RECORDING: store.iso(now)}
+                await store.upsert(c, replace(_seen(t, "recording", heard), title=None), now)
             return
     result = await store.upsert(c, _seen(t, t.verdict.what), now)
     await sender.plan(c, result, now)

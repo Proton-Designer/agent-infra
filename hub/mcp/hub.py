@@ -17,7 +17,15 @@ from starlette.routing import Route
 
 from hub.agents import personas
 from hub.delivery import admission, handoffs
-from hub.mcp import compact, keyed, skills, teams_tools, tools, voice  # noqa: F401 (teams_tools registers its tools)
+from hub.mcp import (  # noqa: F401 (teams_tools registers its tools)
+    board_tools,
+    compact,
+    keyed,
+    skills,
+    teams_tools,
+    tools,
+    voice,
+)
 from hub.mcp.auth import authenticate
 from hub.mcp.gemini_schema import clean_tool as gemini_clean
 from hub.mcp.output import UNTRUSTED_NOTE
@@ -68,6 +76,10 @@ def offered(reduced: bool) -> dict[str, Any]:
     """The tools one tool set registers: by tier, and by what is switched on."""
     out: dict[str, Any] = {}
     for name, spec in tools.REGISTRY.items():
+        if name in board_tools.FACTS + board_tools.ITEMS:  # Brain + Board: off by default
+            if board_tools.offered(name, reduced):
+                out[name] = spec
+            continue
         if reduced and not spec.public:
             continue
         if name in ("follow_room", "unfollow_room") and not admission.ON:

@@ -89,6 +89,17 @@ class Config:
     titles: bool = False
 
 
+def number(item_id: str) -> str:
+    """The number of an item in what Ayman reads, and what he answers it by (hub/board.py)."""
+    return f"#{item_id[-6:]}"
+
+
+def _numbered(r: aiosqlite.Row) -> str:
+    """A line of the digest with the number of its item, unless its words have it already or it is the hub's own."""
+    known = r["kind"] == "system" or number(r["item_id"]) in r["full"]
+    return r["full"] if known else f"{r['full']} {number(r['item_id'])}"
+
+
 def push_id(item_id: str, purpose: str, revision: int, slot: str) -> str:
     key = f"{item_id}|{purpose}|{revision}|{slot}"
     return "i" + hashlib.sha256(key.encode()).hexdigest()[:40]
@@ -381,7 +392,7 @@ class Sender:
         Without titles it only counts, by kind."""
         rows = await _all(
             c,
-            "SELECT o.id, o.full, i.kind, i.detail FROM item_outbox o JOIN items i ON i.id=o.item_id"
+            "SELECT o.id, o.full, i.id AS item_id, i.kind, i.detail FROM item_outbox o JOIN items i ON i.id=o.item_id"
             " WHERE o.state IN ('waiting','held') AND o.class='digest' AND o.send_at <= ? AND o.expires_at > ?"
             # what asks him something comes first: a question that is cut off here would count as asked
             " ORDER BY o.purpose != 'facts', o.send_at, o.id",
@@ -389,7 +400,7 @@ class Sender:
         )
         if not rows:
             return
-        lines = [r["full"] for r in rows[:DIGEST_LINES]]
+        lines = [_numbered(r) for r in rows[:DIGEST_LINES]]
         if len(rows) > DIGEST_LINES:
             lines.append(f"and {len(rows) - DIGEST_LINES} more on the hub")
         kinds = Counter(plan.kind_word(r["kind"], json.loads(r["detail"])) for r in rows)

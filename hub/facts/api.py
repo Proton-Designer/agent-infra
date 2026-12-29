@@ -82,7 +82,13 @@ def _now() -> datetime:
 
 @router.post("")
 async def remember(body: RememberBody, ctx: Sender, db: Db, cfg: Cfg) -> dict[str, Any]:
-    out = await service.remember(db, ctx, service.Remember(**dict(body)), _now(), cfg)
+    return await remembered(db, ctx, service.Remember(**dict(body)), _now(), cfg)
+
+
+async def remembered(
+    db: Database, ctx: AuthContext, said: service.Remember, now: datetime, cfg: service.Config
+) -> dict[str, Any]:
+    out = await service.remember(db, ctx, said, now, cfg)
     if ctx.tier not in service.INSIDE and out.result != "refused":
         # "confirmed" or "claim" would tell a tier that cannot read facts what is recorded
         return asdict(service.Outcome("noted", "thank you"))
@@ -91,6 +97,10 @@ async def remember(body: RememberBody, ctx: Sender, db: Db, cfg: Cfg) -> dict[st
 
 @router.get("")
 async def current(ctx: AnyReader, db: Db, cfg: Cfg) -> dict[str, Any]:
+    return await listed(db, ctx, cfg)
+
+
+async def listed(db: Database, ctx: AuthContext, cfg: service.Config) -> dict[str, Any]:
     """Everything that is current; a public or external agent gets what the Now card shows and nothing else."""
     now = await _settled(db, cfg)
     if ctx.tier not in service.INSIDE:
@@ -100,8 +110,15 @@ async def current(ctx: AnyReader, db: Db, cfg: Cfg) -> dict[str, Any]:
 
 @router.get("/subject/{name}")
 async def subject(
-    name: str, ctx: Reader, db: Db, cfg: Cfg, history: bool = False
+    name: str, ctx: AnyReader, db: Db, cfg: Cfg, history: bool = False
 ) -> dict[str, Any]:
+    return await about(db, ctx, name, history, cfg)
+
+
+async def about(
+    db: Database, ctx: AuthContext, name: str, history: bool, cfg: service.Config
+) -> dict[str, Any]:
+    _reader(ctx)
     now = await _settled(db, cfg)
     found = await service.subject_view(db, name, now, history)
     if found is None:

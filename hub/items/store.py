@@ -57,12 +57,18 @@ MOVES: dict[str, frozenset[str]] = {
 # details whose change matters; every other key in `detail` is only kept
 MATERIAL_DETAIL = ("gate", "status")
 CANCELLED = "cancelled"  # detail["status"] of a thing its source calls off
+RECORDING = "recording"  # detail: when the hub got a recording of this call
 _MATERIAL = ("start_at", "end_at", "all_day", "place", *MATERIAL_DETAIL)
 _KIND_RANK = {"calendar": 2, "flight": 1}  # which kind wins when two sources describe one thing
 CANDIDATE_H, KEEP_DAYS, TOMBSTONE_DAYS = 24, 30, 365
 IDLE_DAYS, IDLE = 14, "no action in 14 days"
 
 Alias = tuple[str, str]
+
+
+def has_recording(item: Item) -> bool:
+    """A call's recording, by itself or on the item of its call."""
+    return item.kind == "recording" or bool(item.detail.get(RECORDING))
 
 
 class BadMove(ValueError):

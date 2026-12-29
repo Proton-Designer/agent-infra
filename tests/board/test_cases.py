@@ -446,3 +446,51 @@ async def test_a_day_of_many_ordinary_notices_stays_within_the_budget_of_both_do
     digests = [text for _, text in h.told() if text.startswith("Digest:")]
     assert len(h.rings) == 3 and len(h.told()) - len(digests) == 8 - 3
     assert len(digests) == 1 and digests[0].count("held back: ") == 7
+
+
+# ---- a recording on the item of its call
+async def _call_with_recording(h) -> None:
+    h.events.append(event("e", local(15), "Harbor Cafe weekly"))
+    await h.nap(local(16))
+    h.google.deliver(mail("Recording of Harbor Cafe weekly is ready", "Meet <rec@meet.example>"))
+
+
+async def test_the_recording_of_a_call_on_the_board_goes_to_one_reviewer_and_a_second_when_he_asks(
+    h,
+):
+    await routes(h, "alpha", "bravo", area="calls")
+    await _call_with_recording(h)
+    await h.run(local(16, 15))
+    (item,) = await h.items()
+    assert (item["kind"], item["state"]) == ("calendar", "closed")
+    assert [(t["agent_id"], t["result"]) for t in await h.turns()] == [("alpha", "finished")]
+    assert any("(recording) needs you" in line for line in await h.to_agents())
+    # the transcript of the same call is no second job
+    h.google.deliver(mail("Transcript of Harbor Cafe weekly", "Meet <rec@meet.example>"))
+    await h.run(local(16, 25))
+    assert len(await h.turns()) == 1 and len(await h.items()) == 1
+    r = await h.call(OWNER, "POST", f"/v1/items/{item['id']}/second-opinion")
+    assert r.status_code == 200 and r.json()["asked"] == "bravo"
+    await h.run(local(16, 35))
+    assert [t["agent_id"] for t in await h.turns()] == ["alpha", "bravo"]
+
+
+async def test_a_call_without_a_recording_is_nobodys_job_and_without_a_list_nor_is_a_recording(h):
+    h.events.append(event("x", local(15), "Blue Kite call"))
+    await routes(h, "alpha", area="mail")
+    await _call_with_recording(h)
+    await h.run(local(16, 15))
+    assert await h.turns() == [] and len(await h.items()) == 2
+
+
+# ---- the number to answer by
+async def test_a_digest_line_has_the_number_he_answers_by(h):
+    h.google.deliver(mail("Contract", FRIEND))
+    await h.nap(local(18, 5))
+    (item,) = await h.items()
+    number = item["id"][-6:]
+    (digest,) = [text for text in await h.dm() if text.startswith("Digest:")]
+    assert f"Contract #{number}" in digest
+    await h.say(f"{number} done")
+    await h.run(local(18, 7))
+    assert (await h.items())[0]["state"] == "closed"

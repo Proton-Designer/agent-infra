@@ -45,6 +45,7 @@ from hub.invisible import is_invisible
 from hub.items import plan, store
 from hub.items.plan import Notice
 from hub.items.sender import Sender
+from hub.items.sender import number as short
 from hub.items.store import HUB, Alias, iso
 from hub.messages import attention, system_posts
 from hub.rooms.errors import HubError, RateLimited
@@ -98,11 +99,6 @@ def _over() -> HubError:
     return _no(409, "stale_turn", "this turn is not yours or is over: stop, there is nothing to do")
 
 
-def short(item_id: str) -> str:
-    """The number of an item in what Ayman reads."""
-    return f"#{item_id[-6:]}"
-
-
 async def _one(c: aiosqlite.Connection, sql: str, args: tuple = ()) -> aiosqlite.Row | None:
     async with c.execute(sql, args) as cur:
         return await cur.fetchone()
@@ -154,7 +150,7 @@ class Owners:
 
     async def _list(self, c: aiosqlite.Connection, item: store.Item) -> list[Route]:
         row = await _one(c, "SELECT area FROM items WHERE id=?", (item.id,))
-        area = CALLS if item.kind == "recording" else (row["area"] if row else None)
+        area = CALLS if store.has_recording(item) else (row["area"] if row else None)
         for name in (area, "*"):
             rows = await _all(
                 c, "SELECT agent_id, can FROM item_routes WHERE area=? ORDER BY position", (name,)
@@ -261,9 +257,10 @@ class Owners:
             c, item.id, "assigned", HUB, now,
             owner_id=agent_id, turn=turn, accept_by=iso(due), finish_by=None,
         )  # fmt: skip
-        text = f"Item {item.id} ({item.kind}) needs you: accept_item, turn {turn}, by {due.astimezone(UTC):%H:%M} UTC"
+        what = "recording" if store.has_recording(item) else item.kind
+        text = f"Item {item.id} ({what}) needs you: accept_item, turn {turn}, by {due.astimezone(UTC):%H:%M} UTC"
         data = {
-            "alert": "item_turn", "item_id": item.id, "turn": turn, "kind": item.kind,
+            "alert": "item_turn", "item_id": item.id, "turn": turn, "kind": what,
             "accept_by": iso(due),
         }  # fmt: skip
         return [await system_posts.insert_agent(c, agent_id, text, data, at=iso(now))]
@@ -506,9 +503,13 @@ class Owners:
         posts: list[Post] = []
         for r in await _all(
             c,
-            "SELECT i.id FROM items i WHERE i.state='open' AND i.kind IN ('mail','forwarded','recording') AND i.created_at > ?"
+            # `heard`: a call is on the board long before there is a recording of it
+            "SELECT i.id, COALESCE(json_extract(i.detail,'$.recording'), i.created_at) AS heard FROM items i"
+            " WHERE i.state='open' AND (i.kind IN ('mail','forwarded','recording') OR json_extract(i.detail,'$.recording')"
+            " IS NOT NULL) AND heard > ?"
             # one only written down in shadow has had no look yet
-            " AND NOT EXISTS (SELECT 1 FROM item_turns t WHERE t.item_id=i.id AND t.purpose != 'shadow')",
+            " AND NOT EXISTS (SELECT 1 FROM item_turns t WHERE t.item_id=i.id AND t.purpose != 'shadow'"
+            " AND (i.kind != 'calendar' OR t.given_at >= heard))",
             (iso(now - timedelta(days=1)),),
         ):
             item = await store.get(c, r["id"])
@@ -917,7 +918,7 @@ class Owners:
                 "SELECT purpose, needs FROM item_turns WHERE item_id=? AND result='finished' ORDER BY turn",
                 (item_id,),
             )
-            if item is None or item.kind != "recording" or item.state != "closed" or not turns:
+            if item is None or not store.has_recording(item) or item.state != "closed" or not turns:
                 raise _no(
                     409, "no_first", "only a recording whose first review is done has a second"
                 )

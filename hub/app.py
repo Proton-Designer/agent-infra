@@ -66,7 +66,7 @@ from hub.goals.api import router as goals_router
 from hub.limits.api import router as limits_router
 from hub.logging import configure_logging
 from hub.machines.api import router as machines_router
-from hub.mcp import McpHub
+from hub.mcp import McpHub, board_tools
 from hub.mcp import skills as mcp_skills
 from hub.messages import attention, roles, system_posts
 from hub.messages.api import router as messages_router
@@ -400,6 +400,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     mcp_skills.configure(
         settings.mcp_skills
     )  # likewise: the skills extension is part of a tool set
+    board_tools.configure(facts=settings.facts != "off", items=settings.owners != "off")
     app.state.mcp = McpHub(settings.mcp_allowed_hosts)
     app.state.mcp.mount(app)  # /mcp (Streamable HTTP); session managers start in the lifespan
     if settings.public_enabled:  # TASK-022: separate loopback port, reduced tools only
