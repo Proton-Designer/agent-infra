@@ -877,13 +877,17 @@ def _say_no_origin(origin: str) -> None:
 
 @slot_app.command("create")
 def slot_create(
-    name: str,
+    name: str = typer.Argument("", help="the new cloud agent's name (not with --agent)"),
     kind: str = typer.Option("claude_app", help=" | ".join(slots.KINDS)),
+    agent: str = typer.Option("", help="an agent that is already here: it gets the address"),
     db: str | None = DbOption,
 ) -> None:
-    """Add a cloud agent: its own connector address, and its own identity at its first sign-in. Exit 2 if refused."""
+    """Add a cloud agent: its own connector address, and its own identity at its first sign-in. With --agent the address is for one
+    that is already here, beside the way it speaks today; only the console retires the old way. Exit 2 if refused."""
 
     async def fn(d: Database) -> dict[str, Any]:
+        if agent:
+            return await slots.create_for(d, "system-cli", agent)
         return await slots.create(d, "system-cli", name, kind)
 
     try:
@@ -914,7 +918,8 @@ def slot_list(db: str | None = DbOption) -> None:
             who = "not signed in yet"
         else:
             who = s["agent_id"] if s["active"] else f"{s['agent_id']} (revoked)"
-        typer.echo(f"{s['slug']:31} {s['kind']:12} {who:24} {s['url']}")
+        move = f"  [move not finished: {s['words']}]" if s["moving"] else ""
+        typer.echo(f"{s['slug']:31} {s['kind']:12} {who:24} {s['url']}{move}")
     _say_no_origin(origin)
 
 

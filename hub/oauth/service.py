@@ -62,17 +62,17 @@ AUTO_KINDS = (
 CLAUDE_CLIENT_ID = "https://claude.ai/oauth/mcp-oauth-client-metadata"
 
 
-def _slot_of(resource: str) -> str:
-    """The cloud-agent slot a stored resource URL names ('' = the classic /mcp and /brain/mcp)."""
-    m = re.search(r"/a/([a-z][a-z0-9-]{1,30})/(?:brain/)?mcp$", resource or "")
-    return m.group(1) if m else ""
+_slot_of = slots.slug_of
 
 
 def auto_kind(client_id: str, allow: list[str] | tuple[str, ...]) -> str | None:
     """The connector kind when `client_id` is on the allow-list (exact URL, https) and its host maps to a known app; else None."""
-    if client_id not in allow:
-        return None
-    u = urlsplit(client_id)
+    return _app_kind(client_id) if client_id in allow else None
+
+
+def _app_kind(url: str) -> str | None:
+    """The app whose host this https URL has, when it is one the hub knows."""
+    u = urlsplit(url)
     host = (u.hostname or "").lower()
     if u.scheme != "https" or not host:
         return None
@@ -328,9 +328,11 @@ async def approve(
     """Owner approves a pending request: the connector becomes (or stays) a public-tier agent."""
     if kind not in CLIENT_KINDS:
         raise OAuthError("invalid_request", "unknown connector kind")
-    granted = checked_grant(scopes)
     await expire(db)
     row = await db.fetchone("SELECT * FROM oauth_requests WHERE id=? AND status='pending'", (rid,))
+    slot = await slots.get(db, _slot_of(row["resource"])) if row else None
+    # an address that belongs to an agent already: approving says who may speak as it, not what it may do
+    granted = None if slot and slot["agent_id"] else checked_grant(scopes)
     if row is None:
         raise OAuthError("invalid_request", "no such pending request")
     if row["changed"] and not confirm_changed:
@@ -396,20 +398,29 @@ async def _approve_row(
             "SELECT 1 FROM oauth_requests WHERE id=? AND status='pending'", (row["id"],)
         ):
             raise OAuthError("invalid_request", "no such pending request")
-        return await _approve_in(
-            c, db, actor, row, granted or await _auto_scopes(db, row), kind, action
-        )
+        return await _approve_in(c, db, actor, row, granted, kind, action)
 
 
 async def _approve_in(
-    c: Any, db: Database, actor: str | None, row: Any, granted: list[str], kind: str, action: str
+    c: Any,
+    db: Database,
+    actor: str | None,
+    row: Any,
+    wanted: list[str] | None,
+    kind: str,
+    action: str,
 ) -> str:
+    auto = action == "oauth.auto_approve"
     slot_slug = _slot_of(row["resource"])
     slot = await slots.get(db, slot_slug) if slot_slug else None
     if (
         slot_slug and slot is None
     ):  # the owner removed nothing, but never mint an identity for an address that is not a slot
         raise OAuthError("invalid_target", "unknown resource")
+    if auto and slots.needs_owner(slot, kind):
+        raise OAuthError(
+            "access_denied", "this sign-in on an agent's own address is Ayman's to approve"
+        )
     grant = await db.fetchone(
         "SELECT g.agent_id FROM oauth_grants g JOIN agents a ON a.id = g.agent_id"
         " WHERE g.client_id=? AND g.slot=? AND a.revoked_at IS NULL",
@@ -417,6 +428,14 @@ async def _approve_in(
     )
     client = await cached_client(db, row["client_id"])
     uris = json.dumps(client["redirect_uris"] if client else [row["redirect_uri"]])
+    # an agent that has an address keeps what it may do, whichever app signs in there (an app may register itself anew each time)
+    keep = slot is not None and bool(slot["agent_id"])
+    if slot is not None and keep:
+        held = await db.fetchone("SELECT scopes FROM agents WHERE id=?", (slot["agent_id"],))
+        # but deen: a persona has its connector's scopes, and only at an address of its own do those for the Brain open anything
+        granted = brain_defaults.without_deen(json.loads(held["scopes"]) if held else [], slot["agent_id"])  # fmt: skip
+    else:
+        granted = wanted or await _auto_scopes(db, row)
     if (
         slot is not None and not grant
     ):  # TASK-139: the slot's identity is reused by every client that signs in on it
@@ -431,14 +450,15 @@ async def _approve_in(
     else:
         agent_id = await _create_agent(c, db, actor, row, granted, kind, uris)
     # TASK-121: the Brain defaults (content + the configured domains, personal/deen only for HUB_BRAIN_DEEN_AGENTS) on every approval
-    granted = brain_defaults.approve_scopes(granted, agent_id, auto=action == "oauth.auto_approve")
+    if not keep:
+        granted = brain_defaults.approve_scopes(granted, agent_id, auto=auto)
     await c.execute("UPDATE agents SET scopes=? WHERE id=?", (json.dumps(granted), agent_id))
     await c.execute(
         "UPDATE oauth_requests SET status='approved', scopes_granted=?, agent_id=?, decided_at=? WHERE id=?",
         (json.dumps(granted), agent_id, now(), row["id"]),
     )
     detail: dict[str, Any] = {"agent_id": agent_id, "scopes": granted}
-    if action == "oauth.auto_approve":
+    if auto:
         detail |= {"client_id": row["client_id"], "kind": kind, "changed": bool(row["changed"])}
     await audit(c, actor, action, row["id"], detail)
     return agent_id
@@ -590,6 +610,15 @@ async def pending(db: Database) -> list[dict[str, Any]]:
     out = []
     for r in rows:
         client = await cached_client(db, r["client_id"])
+        slot = await slots.get(db, _slot_of(r["resource"]))
+        agent = (
+            await db.fetchone(
+                "SELECT id, display_name, scopes FROM agents WHERE id=?", (slot["agent_id"],)
+            )
+            if slot and slot["agent_id"]
+            else None
+        )
+        app = _app_kind(r["client_id"]) or _app_kind(r["redirect_uri"])
         out.append(
             {
                 **dict(r),
@@ -602,6 +631,13 @@ async def pending(db: Database) -> list[dict[str, Any]]:
                 "new_uris": client["redirect_uris"] if client else [r["redirect_uri"]],
                 "old_uris": json.loads(r["old_uris"]) if r["old_uris"] else [],
                 "changed": bool(r["changed"]),
+                # an address that is an agent's already: whose, what it keeps, and whether another vendor's app is asking
+                "speaks_as": label.owner_label(agent["id"], agent["display_name"]) if agent else "",
+                "keeps": brain_defaults.without_deen(json.loads(agent["scopes"]), agent["id"])
+                if agent
+                else [],  # fmt: skip
+                "wrong_app": bool(slot and app and app != slot["kind"]),
+                "slot_kind": slot["kind"] if slot else "",
             }
         )
     return out
@@ -612,6 +648,11 @@ async def connections(db: Database) -> list[dict[str, Any]]:
         "SELECT g.client_id, g.slot, g.client_name, g.agent_id, g.created_at, a.scopes, a.revoked_at"
         " FROM oauth_grants g JOIN agents a ON a.id = g.agent_id ORDER BY g.created_at DESC"
     )
+    behind: dict[str, list[str]] = {}
+    for b in await db.fetchall(
+        "SELECT id, parent_id FROM agents WHERE parent_id IS NOT NULL AND revoked_at IS NULL ORDER BY id"
+    ):
+        behind.setdefault(b["parent_id"], []).append(b["id"])
     sign_ins: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
     for f in await families.open_sign_ins(db):
         key = (f["agent_id"], f["client_id"], _slot_of(f["resource"]))
@@ -627,6 +668,7 @@ async def connections(db: Database) -> list[dict[str, Any]]:
             "scopes": json.loads(r["scopes"]),
             "active": r["revoked_at"] is None,
             "registered": r["client_id"] in registered,
+            "ends": behind.get(r["agent_id"], []),  # revoked together with it
             "sign_ins": sign_ins.get((r["agent_id"], r["client_id"], r["slot"]), []),
         }
         for r in rows
@@ -634,6 +676,8 @@ async def connections(db: Database) -> list[dict[str, Any]]:
 
 
 async def revoke_connection(db: Database, owner_id: str, agent_id: str) -> None:
+    """Ends the agent itself, at once, on every way in it has, and the personas behind it. Never refused, also not in the middle of
+    a move: it is how the owner cuts one off. What it ends is said in the question before it (`connections`, `ends`)."""
     if not await db.fetchone("SELECT 1 FROM oauth_grants WHERE agent_id=?", (agent_id,)):
         raise OAuthError("invalid_request", "not an OAuth connection")
     await agents.revoke(db, owner_id, agent_id)  # the agent, its tokens (and so every refresh)
@@ -648,8 +692,7 @@ async def _mint_in(
 ) -> dict[str, Any]:
     """A new access/refresh pair, inside the caller's write transaction."""
     refresh = secrets.token_urlsafe(48)
-    tid, access = await issue_token(c, agent_id, in_seconds(ACCESS_TTL_S))
-    await c.execute("UPDATE tokens SET audience=? WHERE id=?", (resource, tid))
+    tid, access = await issue_token(c, agent_id, in_seconds(ACCESS_TTL_S), resource)
     await c.execute(
         "INSERT INTO oauth_refresh(id,hash,family,agent_id,client_id,resource,created_at,expires_at,token_id)"
         " VALUES (?,?,?,?,?,?,?,?,?)",

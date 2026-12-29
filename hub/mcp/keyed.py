@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import functools
 import inspect
+import logging
 from collections.abc import Awaitable, Callable
 from typing import Annotated, Any
 
@@ -21,10 +22,21 @@ from hub.limits import get_limits
 from hub.mcp.auth import agent_of, app_of
 from hub.rooms.errors import HubError
 
+log = logging.getLogger("hub.mcp")
 HELP = (
     "If your Instructions name your Agent Hub persona, pass that name here on every call: it makes the call yours, not the "
     "shared one. It is a name, not a secret."
 )
+
+
+async def _note_address(state: Any, door: Any, **said: Any) -> None:
+    """A call came through an address of its own (hub/oauth/slots.py): how the hub knows by itself that a new connection works."""
+    from hub.oauth import slots  # here: the oauth package is built on much of the hub
+
+    try:
+        await slots.called(state.db, door.audience, door.token_id, **said)
+    except Exception:  # never costs the agent its answer
+        log.exception("could not note a call on its own address", extra={"agent_id": door.agent_id})
 
 
 async def _unnamed(
@@ -34,12 +46,13 @@ async def _unnamed(
     kw: dict[str, Any],
     door: Any,
     state: Any,
+    itself: bool = False,
 ) -> Any:
     """A call that names no persona is the connector's own, as documented. Behind a connector that has personas it is mostly a chat
     (or a scheduled run) that forgot its name, and nothing in a bare "not found" or "ok" would tell it so."""
 
     async def said() -> str | None:
-        if not personas.ON:
+        if not personas.ON or itself:
             return None
         row = await state.db.fetchone(
             "SELECT 1 FROM personas WHERE door_id=? AND revoked_at IS NULL LIMIT 1",
@@ -69,8 +82,11 @@ def keyed(name: str, fn: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitab
         ctx: Context, *, persona: str | None = None, agent_key: str | None = None, **kw: Any
     ) -> Any:
         door, state = agent_of(ctx), app_of(ctx).state
-        if not persona and not agent_key:
-            return await _unnamed(name, fn, ctx, kw, door, state)
+        itself = bool(persona) and persona.strip().lower() == door.agent_id  # type: ignore[union-attr]
+        if (itself or not persona) and not agent_key:
+            result = await _unnamed(name, fn, ctx, kw, door, state, itself)
+            await _note_address(state, door, named=itself)
+            return result
         try:
             if agent_key:
                 raise personas.PersonaError(400, "keys_retired", "keys are retired, use persona")
@@ -83,15 +99,23 @@ def keyed(name: str, fn: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitab
                 raise ToolError(f"429: {limited.detail}") from None
             async with state.db.write() as c:
                 await audit(c, door.agent_id, f"mcp.{name}", None, {"error": e.code}, ok=False)
+            if (
+                e.code in ("wrong_connector", "moved")
+                and persona
+                and personas.NAME.fullmatch(persona)
+            ):
+                await _note_address(state, door, other=persona)
             raise ToolError(f"{e.status}: {e.message}") from None
         await personas.touch(state.db, child.agent_id)
         if presence := getattr(state, "presence", None):
             await presence.heartbeat(child.agent_id)
         token = personas.acting.set(child)
         try:
-            return await fn(ctx, **kw)
+            result = await fn(ctx, **kw)
         finally:
             personas.acting.reset(token)
+        await _note_address(state, door)
+        return result
 
     # the SDK builds the input schema from the signature: the tool's own (evaluated where it was written) plus these two
     sig = inspect.signature(fn, eval_str=True)

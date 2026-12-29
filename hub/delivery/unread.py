@@ -174,17 +174,18 @@ async def cause(db: Database, agent: Any, oldest: str) -> str:
     from hub.console.agents import CUT_OFF_SQL
 
     agent_id = agent["id"]
-    # a chat persona has no sign-in of its own: it speaks through its connector's
+    # a chat persona speaks through its connector's sign-in, and through one of its own while it is being moved to its own address
     door = await db.fetchone(
         "SELECT door_id FROM personas WHERE agent_id=? AND revoked_at IS NULL", (agent_id,)
     )
     signs_in = door["door_id"] if door else agent_id
-    if any(r["agent_id"] == signs_in for r in await db.fetchall(CUT_OFF_SQL)):
+    if any(r["agent_id"] == agent_id for r in await db.fetchall(CUT_OFF_SQL)):
         return "it has no sign-in left (disconnected): connect it again from its app"
     if not await db.fetchone(
-        "SELECT 1 FROM tokens WHERE agent_id=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)"
-        " UNION SELECT 1 FROM oauth_refresh WHERE agent_id=? AND revoked_at IS NULL AND used_at IS NULL AND expires_at > ?",
-        (signs_in, utc_now(), signs_in, utc_now()),
+        "SELECT 1 FROM tokens WHERE agent_id IN (:a,:b) AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > :now)"
+        " UNION SELECT 1 FROM oauth_refresh WHERE agent_id IN (:a,:b) AND revoked_at IS NULL AND used_at IS NULL"
+        " AND expires_at > :now",
+        {"a": signs_in, "b": agent_id, "now": utc_now()},
     ):
         return "its sign-in has expired or was revoked"
     try:

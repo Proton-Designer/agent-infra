@@ -41,6 +41,7 @@ REASONS = {
     "expired": f"it was not used for {IDLE_DAYS} days, so its sign-in ran out",
     "disconnected": "the app signed out",
     "superseded": "its old address was closed with Finish move, and it has no sign-in on the new one",
+    "closed": "you closed the address of its own again",
     "revoked": "you revoked it",
 }
 REPLAYS = ("replay", "code_replay")
@@ -58,15 +59,19 @@ async def is_open(c: Any, family: str) -> bool:
 
 
 async def _works(c: Any, agent_id: str) -> bool:
-    """Has this agent a sign-in left?"""
+    """Has this agent a sign-in left? One that is still a persona also speaks through its connector's (it is being moved to an
+    address of its own, and the old way works until the owner retires it)."""
     async with c.execute(
-        f"SELECT 1 FROM oauth_refresh WHERE agent_id=? AND {LIVE}", (agent_id, now())
+        "SELECT 1 FROM oauth_refresh WHERE (agent_id=? OR agent_id IN"
+        f" (SELECT door_id FROM personas WHERE agent_id=? AND revoked_at IS NULL)) AND {LIVE}",
+        (agent_id, agent_id, now()),
     ) as cur:
         return await cur.fetchone() is not None
 
 
 async def _agent(c: Any, agent_id: str) -> tuple[str, str, str, str] | None:
-    """(label, app, where to reconnect, the personas that speak through it) of an agent that is not revoked."""
+    """(label, app, where to reconnect, the personas that speak through it) of an agent that is not revoked. One of them with a
+    sign-in at its own address is not cut off with it."""
     async with c.execute(
         "SELECT display_name, kind FROM agents WHERE id=? AND revoked_at IS NULL", (agent_id,)
     ) as cur:
@@ -74,8 +79,9 @@ async def _agent(c: Any, agent_id: str) -> tuple[str, str, str, str] | None:
     if agent is None:
         return None
     async with c.execute(
-        "SELECT agent_id FROM personas WHERE door_id=? AND revoked_at IS NULL ORDER BY agent_id",
-        (agent_id,),
+        "SELECT agent_id FROM personas WHERE door_id=? AND revoked_at IS NULL AND agent_id NOT IN"
+        f" (SELECT agent_id FROM oauth_refresh WHERE {LIVE}) ORDER BY agent_id",
+        (agent_id, now()),
     ) as cur:
         personas = ", ".join(r["agent_id"] for r in await cur.fetchall())
     return (label.owner_label(agent_id, agent["display_name"]), *vendor(agent["kind"]), personas)
@@ -156,13 +162,14 @@ async def end(
 
 
 async def end_all(
-    c: Any, agent_id: str, reason: str, *, actor: str | None = None, plain_only: bool = False
+    c: Any, agent_id: str, reason: str, *, actor: str | None = None, slot: str | None = None
 ) -> Posts:
-    """End every family of an agent (`plain_only`: only those on the shared /mcp and /brain/mcp addresses)."""
+    """End every family of an agent (`slot`: only those on that address of its own; "" = on the shared /mcp and /brain/mcp)."""
     posts: Posts = []
-    for family in await _unclosed(
-        c, agent_id, " AND resource NOT LIKE '%/a/%'" if plain_only else ""
-    ):
+    where = (
+        "" if slot is None else f" AND resource LIKE '%/a/{slot}/%'" if slot else " AND resource NOT LIKE '%/a/%'"
+    )  # fmt: skip
+    for family in await _unclosed(c, agent_id, where):
         posts += await end(c, family, reason, actor=actor)
     return posts
 
@@ -201,7 +208,11 @@ async def _ran_out_long_ago(c: Any, families: list[str]) -> Posts:
     owners = sorted({a for f in families if (a := await _close(c, f, "expired", None))})
     names = []
     for agent_id in owners:
-        if await _unclosed(c, agent_id) or (agent := await _agent(c, agent_id)) is None:
+        if (
+            await _unclosed(c, agent_id)
+            or await _works(c, agent_id)
+            or (agent := await _agent(c, agent_id)) is None
+        ):
             continue  # it works, or it ran out just now and is told by itself
         who, app, _, personas = agent
         names.append(f"{who}, {app}" + (f", with {personas}" if personas else ""))
@@ -267,8 +278,12 @@ async def last_calls(db: Database) -> dict[str, str]:
     also counts a refresh or a tool listing, which an app does without ever calling. An empty inbox check leaves no row there.
     One range read (the log has no index by agent): for a page that is really drawn, not for the 5 s poll."""
     rows = await db.fetchall(
-        "SELECT COALESCE(p.door_id, l.agent_id) AS agent, MAX(l.at) AS at FROM audit_log l"
-        " LEFT JOIN personas p ON p.agent_id = l.agent_id WHERE l.at >= ? AND l.action GLOB 'mcp.*' GROUP BY 1",
+        "SELECT l.agent_id AS agent, p.door_id, MAX(l.at) AS at FROM audit_log l"
+        " LEFT JOIN personas p ON p.agent_id = l.agent_id WHERE l.at >= ? AND l.action GLOB 'mcp.*' GROUP BY 1, 2",
         (in_seconds(-IDLE_DAYS * 86400),),
     )
-    return {r["agent"]: r["at"] for r in rows}
+    out: dict[str, str] = {}
+    for r in rows:  # a persona's also as its own: it may have an address of its own already
+        for agent in {r["agent"], r["door_id"]} - {None}:
+            out[agent] = max(r["at"], out.get(agent, ""))
+    return out

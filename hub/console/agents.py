@@ -38,12 +38,15 @@ DRAWER_ROWS = 10
 # sign-ins themselves, never from the audit log (a test holds the query plan). An agent that also has a token of its own is not cut off.
 _LATER = "expires_at > strftime('%Y-%m-%dT%H:%M:%fZ','now')"
 CUT_OFF_SQL = (
-    "WITH dead AS (SELECT agent_id FROM oauth_refresh GROUP BY agent_id"
-    f" HAVING MAX(used_at IS NULL AND revoked_at IS NULL AND {_LATER})=0"
+    "WITH chains AS MATERIALIZED (SELECT agent_id,"
+    f" MAX(used_at IS NULL AND revoked_at IS NULL AND {_LATER}) AS live FROM oauth_refresh GROUP BY agent_id),"
+    " dead AS (SELECT agent_id FROM chains WHERE live=0"
     " EXCEPT SELECT agent_id FROM tokens WHERE audience IS NULL AND revoked_at IS NULL"
     f" AND (expires_at IS NULL OR {_LATER}))"
-    " SELECT agent_id FROM dead UNION"
+    # a persona that is being moved to an address of its own has two ways in: cut off only when both are gone
+    " SELECT agent_id FROM dead WHERE agent_id NOT IN (SELECT agent_id FROM personas WHERE revoked_at IS NULL) UNION"
     " SELECT agent_id FROM personas WHERE revoked_at IS NULL AND door_id IN (SELECT agent_id FROM dead)"
+    " AND agent_id NOT IN (SELECT agent_id FROM chains WHERE live=1)"
 )
 DEVICE_ORDER = ("Mac Mini", "MacBook", "Cloud", "Other")
 STATES = ("idle", "busy", "blocked", "away", "offline")

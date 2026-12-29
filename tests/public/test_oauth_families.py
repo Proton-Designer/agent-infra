@@ -13,6 +13,7 @@ from hub.config import Settings
 from hub.console import agents as console_agents
 from hub.messages import attention, system_posts
 from hub.oauth import families, service, slots
+from tests.public.test_cloud_slots import whoami
 from tests.public.test_oauth import CB, CLIENT, INIT, MCP_HDR, ORIGIN, rig
 
 __all__ = ["rig"]
@@ -203,6 +204,7 @@ async def test_after_finish_move_the_old_connector_cannot_cut_the_new_address(ri
     plain = await sign_in(rig)
     await bind_slot(rig, "duet", await agent_of(rig))
     own = await sign_in(rig, f"{ORIGIN}/a/duet/mcp")
+    await whoami(rig, "/a/duet/mcp", own)
     await slots.finish_move(rig.hub.db, "ayman", "duet")
     assert await status(rig, plain) == 401
     for _ in range(2):
@@ -210,12 +212,12 @@ async def test_after_finish_move_the_old_connector_cannot_cut_the_new_address(ri
     assert await status(rig, own, "/a/duet/mcp") == 200 and await told(rig) == []
 
 
-async def test_finish_move_before_the_new_address_was_used_says_so(rig):
-    await sign_in(rig)
+async def test_finish_move_before_the_new_address_was_used_is_refused(rig):
+    plain = await sign_in(rig)
     await bind_slot(rig, "duet", await agent_of(rig))
-    await slots.finish_move(rig.hub.db, "ayman", "duet")
-    [line] = await told(rig)
-    assert "Finish move" in line
+    with pytest.raises(slots.SlotError, match="not yet"):
+        await slots.finish_move(rig.hub.db, "ayman", "duet")
+    assert await status(rig, plain) == 200 and await told(rig) == []
 
 
 # ---------------------------------------------------------------- the app signs out (RFC 7009)
@@ -477,8 +479,9 @@ async def test_the_cards_say_disconnected_until_it_is_connected_again(rig, monke
     elif ending == "disconnected":
         await rig.client.post("/oauth/revoke", data={"token": t["refresh_token"]})
     elif ending == "superseded":
-        await bind_slot(rig, "duet", agent)
-        await slots.finish_move(rig.hub.db, "ayman", "duet")
+        await bind_slot(rig, "duet", agent)  # as Finish move did before it asked for proof
+        async with rig.hub.db.write() as c:
+            await families.end_all(c, agent, "superseded", slot="")
     else:
         await later(rig, 31 * DAY)
     for a in (agent, "alfred"):
