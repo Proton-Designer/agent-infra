@@ -17,7 +17,7 @@ from hub.console import channels, chat, machines, service
 from hub.console.compress import Compressed
 from hub.console.rules import pill_rows
 from hub.dashboard import auth
-from hub.dashboard.router import _owner_or_redirect, render
+from hub.dashboard.router import _owner_or_redirect, live_row, render
 from hub.limits import get_limits
 from hub.messages import service as messages
 from hub.rooms import service as rooms
@@ -224,6 +224,7 @@ async def post_as_owner(
     room = await channels.room_detail(db, room_id, ctx.agent_id)
     if room is None:
         raise HTTPException(404, detail={"code": "not_found", "message": "no such room"})
+    row: dict | None = None
     wanted = [m.strip().lstrip("@") for m in mentions.replace(" ", ",").split(",") if m.strip()]
     stray = [m for m in wanted if m not in {x["agent_id"] for x in room["members"]}]
     result: dict | None
@@ -248,12 +249,15 @@ async def post_as_owner(
                 {"message": sent["id"], "ip": client_ip(request), "mentions": wanted},
             )
         result = {"ok": True, "text": "sent"}
+        row = await live_row(
+            db, sent["seq"]
+        )  # CHAT-LIVE-RECONNECT: your own message never depends on the stream
     except HubError as e:
         detail = (
             e.detail if isinstance(e.detail, str) else (e.detail or {}).get("message", "refused")
         )
         result = {"ok": False, "text": f"not sent: {detail} ({e.status_code})"}
-    return render(request, "console/_post.html", room=room, result=result)
+    return render(request, "console/_post.html", room=room, result=result, sent_row=row)
 
 
 # ---------------------------------------------------------------- Agent OS additions (TASK-104): start a DM, command palette data

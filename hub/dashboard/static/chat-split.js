@@ -133,10 +133,31 @@
       today.insertBefore(row, today.firstChild);
     }
   }
-  if (window.EventSource) {
-    var es = new EventSource("/dashboard/stream");
-    es.addEventListener("message", function (e) { var m; try { m = JSON.parse(e.data); } catch (x) { return; } onMessage(m); });
-    es.addEventListener("lagging", function () { es.close(); });
+  // after the stream was down: the previews, times and unread marks of the rows shown here, from a fresh copy of the list
+  function catchUp() {
+    if (!window.Live) return;
+    window.Live.page("/dashboard/channels").then(function (page) {
+      if (!page) return;
+      $$(".crow[data-id], .tile[data-id]", list).forEach(function (old) {
+        var fresh = page.querySelector((old.classList.contains("tile") ? ".tile" : ".crow") + '[data-id="' + old.getAttribute("data-id") + '"]'); if (!fresh) return;
+        [".cprev", ".ctime", ".tsub"].forEach(function (s) {
+          var a = $(s, old), b = fresh.querySelector(s); if (!a || !b) return;
+          a.textContent = b.textContent; if (b.hasAttribute("data-dt")) a.setAttribute("data-dt", b.getAttribute("data-dt"));
+        });
+        var cp = $(".cp", pane), open = cp && cp.getAttribute("data-room") === old.getAttribute("data-id");
+        var had = $(".unread, .ub", old), now = fresh.querySelector(".unread, .ub");
+        if (had) had.remove();
+        old.classList.toggle("has-unread", !open && fresh.classList.contains("has-unread"));
+        if (now && !open) (old.classList.contains("tile") ? $(".cav", old) : $(".crl", old)).appendChild(doc.importNode(now, true));
+      });
+      times();
+    });
+  }
+  if (window.Live) {
+    window.Live.stream("/dashboard/stream", {
+      message: function (e) { var m; try { m = JSON.parse(e.data); } catch (x) { return; } onMessage(m); },
+      onBack: catchUp
+    });
   }
   // the desktop landing really shows the open chat: only now tell the hub it was read (the phone landing shows the list)
   if (root.getAttribute("data-landing") === "1" && cp0 && window.matchMedia && window.matchMedia("(min-width: 801px)").matches) {

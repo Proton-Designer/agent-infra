@@ -344,6 +344,23 @@ async def receipts_json(
     return JSONResponse(got, headers=SECURITY_HEADERS)
 
 
+async def live_row(db: Database, seq: int) -> dict[str, Any] | None:
+    """One message as the live feed draws it: what the stream sends, and what the answer to the owner's own post carries."""
+    row = await db.fetchone(ENVELOPE_SELECT + " WHERE m.seq = ?", (seq,))
+    if row is None:
+        return None
+    short = _short(row)
+    short["reactions"] = []
+    if short.get(
+        "thread_root"
+    ):  # a live reply quotes what it answers (TASK-114), same as a page load
+        root = await db.fetchone(ENVELOPE_SELECT + " WHERE m.id = ?", (short["thread_root"],))
+        if root is not None:
+            rs = _short(root)
+            short["reply_to"] = {"from": rs["from"], "snippet": rs["content"][:90]}
+    return short
+
+
 @router.get("/stream")
 async def stream(request: Request, ctx: AuthContext = Depends(auth.owner)) -> EventSourceResponse:
     """Live feed: every committed message in every room, as JSON (rendered with textContent)."""
@@ -401,22 +418,7 @@ async def stream(request: Request, ctx: AuthContext = Depends(auth.owner)) -> Ev
                             ),
                         }
                         continue
-                    row = await db.fetchone(ENVELOPE_SELECT + " WHERE m.seq = ?", (data["seq"],))
-                    if row is not None:
-                        short = _short(row)
-                        short["reactions"] = []
-                        if short.get(
-                            "thread_root"
-                        ):  # a live reply quotes what it answers (TASK-114), same as a page load
-                            root = await db.fetchone(
-                                ENVELOPE_SELECT + " WHERE m.id = ?", (short["thread_root"],)
-                            )
-                            if root is not None:
-                                rs = _short(root)
-                                short["reply_to"] = {
-                                    "from": rs["from"],
-                                    "snippet": rs["content"][:90],
-                                }
+                    if (short := await live_row(db, data["seq"])) is not None:
                         yield {"event": "message", "data": json.dumps(short)}
         finally:
             for t in getters.values():
