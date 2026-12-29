@@ -363,6 +363,90 @@ async def test_the_running_hub_finds_an_idle_sign_in_by_itself(rig, tmp_path):
     assert len(rows) == 1
 
 
+# ---------------------------------------------------------------- what must not go unnoticed, and what must not flood
+async def quiet_lines(rig, like="%"):
+    """What he was sent that does not push (class report)."""
+    return [
+        r["body"]
+        for r in await rig.hub.db.fetchall(
+            "SELECT m.body FROM messages m JOIN attention_items a ON a.seq=m.seq WHERE m.room_id=? AND a.cls='report'"
+            " AND a.subject_key LIKE ? ORDER BY m.seq",
+            (system_posts.OWNER_ROOM, like),
+        )
+    ]
+
+
+@pytest.mark.parametrize("ending", ["replay", "code"])
+async def test_a_replay_is_told_without_a_push_while_another_sign_in_lives(
+    rig, monkeypatch, ending
+):
+    """A copied token must not go unnoticed because the agent happens to have a second sign-in."""
+    monkeypatch.setattr(attention, "ON", True)
+    await sign_in(rig)
+    rid, secret, _ = await rig.start()
+    await rig.approve(rid)
+    code = await rig.code(rid, secret)
+    t = (await rig.exchange(code)).json()
+    if ending == "replay":
+        await replay(rig, t)
+    else:
+        await rig.exchange(code)
+    await refresh(rig, t["refresh_token"])  # again: nothing more is said
+    [line] = await quiet_lines(rig, "oauth-replay:%")
+    assert "still works" in line and "used" in line and await told(rig) == []
+
+
+async def test_an_ordinary_ending_is_silent_while_another_sign_in_lives(rig, monkeypatch):
+    monkeypatch.setattr(attention, "ON", True)
+    await sign_in(rig)
+    t = await sign_in(rig)
+    await rig.client.post("/oauth/revoke", data={"token": t["refresh_token"]})
+    assert await quiet_lines(rig, "oauth-%") == [] and await told(rig) == []
+
+
+async def test_the_first_check_on_an_old_database_is_one_line_without_a_push(rig, monkeypatch):
+    """Connectors that ran out weeks before the hub began to look are not news: no alarm for each, and one of them never repeats."""
+    monkeypatch.setattr(attention, "ON", True)
+    monkeypatch.setattr(personas, "ON", True)
+    for n, kind in enumerate(APPS):
+        cid, _ = await register(rig)
+        await sign_in(rig, client=cid, kind=kind)
+        if n == 0:
+            await personas.create(rig.hub.db, "ayman", "alfred", await agent_of(rig, cid))
+    await later(rig, 40 * DAY)
+    still = await sign_in(rig)
+    for _ in range(3):
+        await families.sweep(rig.hub.db)
+    rows = await rig.hub.db.fetchall("SELECT cls FROM attention_items WHERE subject_key LIKE 'oauth-%'")  # fmt: skip
+    assert [r["cls"] for r in rows] == ["report"]
+    [line] = await quiet_lines(rig, "oauth-ran-out%")
+    assert all(app in line for app in ("ChatGPT", "Gemini", "Perplexity")) and "alfred" in line
+    assert await rig.hub.db.fetchone("SELECT 1 FROM messages WHERE room_id=?", (system_posts.OPS_ROOM,)) is None  # fmt: skip
+    assert (await refresh(rig, still["refresh_token"])).status_code == 200
+
+
+async def test_a_long_gone_sign_in_of_an_agent_that_works_is_closed_in_silence(rig, monkeypatch):
+    monkeypatch.setattr(attention, "ON", True)
+    await sign_in(rig)
+    await later(rig, 40 * DAY)
+    await sign_in(rig)
+    await families.sweep(rig.hub.db)
+    assert await quiet_lines(rig, "oauth-%") == [] and await told(rig) == []
+
+
+async def test_an_expired_token_is_never_renewed_even_beside_a_live_one(rig):
+    """A family should hold one live token. Were there ever two, the expired one is still refused."""
+    t = await sign_in(rig)
+    async with rig.hub.db.write() as c:
+        await c.execute("UPDATE oauth_refresh SET expires_at=?", (in_seconds(-5),))
+        await c.execute(
+            "INSERT INTO oauth_refresh(id,hash,family,agent_id,client_id,resource,created_at,expires_at)"
+            " SELECT 'x','x',family,agent_id,client_id,resource,created_at,? FROM oauth_refresh",
+            (in_seconds(DAY),),
+        )
+    assert (await refresh(rig, t["refresh_token"])).status_code == 400
+
+
 # ---------------------------------------------------------------- a registered client and its secret
 async def test_a_pruned_client_cannot_refresh_without_its_secret(rig):
     cid, secret = await register(rig, "client_secret_post")

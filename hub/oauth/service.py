@@ -775,6 +775,10 @@ async def refresh(
                     row["agent_id"],
                     {"family": family, "gap_s": _since(row["used_at"])},
                 )
+        elif (
+            row["expires_at"] <= ts
+        ):  # a family holds one live token; were there two, never this one
+            raise OAuthError("invalid_grant", "refresh token expired")
         elif wrong_resource:
             raise OAuthError("invalid_target", "resource does not match the grant")
         else:

@@ -22,6 +22,9 @@ log = logging.getLogger("hub.oauth")
 IDLE_DAYS = 30  # a refresh token nobody uses for this long is over
 WARN_DAYS = 5  # Ayman hears of it this long before
 SWEEP_S = 3600.0
+LATE_S = (
+    2 * 86400.0
+)  # found only this long after it ran out (the hub did not look before, or was off): no alarm any more
 LIVE = "used_at IS NULL AND revoked_at IS NULL AND expires_at > ?"
 Posts = list[tuple[str, int | None]]  # (room, message seq) to publish after the commit
 
@@ -50,6 +53,14 @@ def vendor(kind: str) -> tuple[str, str]:
 async def is_open(c: Any, family: str) -> bool:
     async with c.execute(
         f"SELECT 1 FROM oauth_refresh WHERE family=? AND {LIVE}", (family, now())
+    ) as cur:
+        return await cur.fetchone() is not None
+
+
+async def _works(c: Any, agent_id: str) -> bool:
+    """Has this agent a sign-in left?"""
+    async with c.execute(
+        f"SELECT 1 FROM oauth_refresh WHERE agent_id=? AND {LIVE}", (agent_id, now())
     ) as cur:
         return await cur.fetchone() is not None
 
@@ -103,15 +114,24 @@ async def _unclosed(c: Any, agent_id: str, extra: str = "") -> list[str]:
 
 
 async def connection_ended(c: Any, agent_id: str, family: str, reason: str) -> Posts:
-    """A family of this agent just ended, for whatever reason. Ayman is told only when it was the agent's last one: with another
-    sign-in left the agent still works. A revoked agent has nothing to reconnect; whoever revoked it knows, or was told then."""
-    async with c.execute(
-        f"SELECT 1 FROM oauth_refresh WHERE agent_id=? AND {LIVE}", (agent_id, now())
-    ) as cur:
-        if await cur.fetchone() is not None:
-            return []
+    """A family of this agent just ended, for whatever reason. Ayman is alarmed only when it was the agent's last one: with another
+    sign-in left the agent still works. A replay may mean a copied token, so then he gets a line all the same, without a push. A
+    revoked agent has nothing to reconnect; whoever revoked it knows, or was told then."""
+    works = await _works(c, agent_id)
+    if works and reason not in REPLAYS:
+        return []
     if (agent := await _agent(c, agent_id)) is None:
         return []
+    if works:
+        seq = await system_posts.dispatch_owner(
+            c,
+            f"{agent[0]}, {agent[1]}: one of its sign-ins was closed, because {REASONS[reason]}. It still works through another one. "
+            "Usually the app only repeated itself. If it happens again, somebody else may have a copy: revoke the connector on the "
+            "Security page, under Connections, and connect it again.",
+            {"alert": f"oauth-replay:{family}"},
+            cls=attention.REPORT,
+        )
+        return [(system_posts.OWNER_ROOM, seq)]
     for other in await _unclosed(c, agent_id):  # ran out too, not yet swept: one message, not two
         await _close(c, other, "expired", None)
     who, app, where, personas = agent
@@ -176,17 +196,39 @@ async def _warn(c: Any, agent_id: str, until: str) -> Posts:
     return [(system_posts.OWNER_ROOM, seq)]
 
 
+async def _ran_out_long_ago(c: Any, families: list[str]) -> Posts:
+    """The first check on a database with old sign-ins, or after the hub was off for days: one line for all, and no push."""
+    owners = sorted({a for f in families if (a := await _close(c, f, "expired", None))})
+    names = []
+    for agent_id in owners:
+        if await _unclosed(c, agent_id) or (agent := await _agent(c, agent_id)) is None:
+            continue  # it works, or it ran out just now and is told by itself
+        who, app, _, personas = agent
+        names.append(f"{who} ({app}{', with ' + personas if personas else ''})")
+    if not names:
+        return []
+    seq = await system_posts.dispatch_owner(
+        c,
+        f"No sign-in left, because they were not used for {IDLE_DAYS} days: {'; '.join(names)}. "
+        "Reconnect the Agent Hub connector in the apps you still want to use.",
+        {"alert": f"oauth-ran-out:{now()[:10]}"},
+        cls=attention.REPORT,
+    )
+    return [(system_posts.OWNER_ROOM, seq)]
+
+
 async def sweep(db: Database, notifier: Any = None) -> None:
     """End what ran out (nobody presents a token of an idle connector, so nothing else would notice), and warn of what will."""
     posts: Posts = []
     async with db.write() as c:
         async with c.execute(
-            "SELECT DISTINCT family FROM oauth_refresh o WHERE revoked_at IS NULL AND used_at IS NULL AND expires_at <= ?"
-            f" AND NOT EXISTS (SELECT 1 FROM oauth_refresh r WHERE r.family=o.family AND {LIVE})",
-            (now(), now()),
+            "SELECT family, MAX(expires_at) AS until FROM oauth_refresh WHERE revoked_at IS NULL AND used_at IS NULL"
+            " GROUP BY family HAVING MAX(expires_at) <= ?",
+            (now(),),
         ) as cur:
-            over = [r["family"] for r in await cur.fetchall()]
-        for family in over:
+            over = [(r["family"], r["until"] <= in_seconds(-LATE_S)) for r in await cur.fetchall()]
+        posts += await _ran_out_long_ago(c, [f for f, late in over if late])
+        for family in [f for f, late in over if not late]:
             posts += await end(c, family, "expired")
         async with c.execute(
             f"SELECT agent_id, MAX(expires_at) AS until FROM oauth_refresh WHERE {LIVE}"
