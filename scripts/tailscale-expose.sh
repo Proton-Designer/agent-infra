@@ -122,7 +122,8 @@ case "$cmd" in
     PORTS="$(python3 "$CHECK" ports "$TMP/serve.json")" || die "cannot read the current serve config (ports): nothing was changed"
     # a bare `apply` is declarative and would CLOSE the ssh forward: never cut the very session that runs it
     if [ "$SSH" = 0 ] && [[ "$PORTS" == *ssh=on* ]] && [ "$FORCE" = 0 ]; then
-      case "${SSH_CONNECTION%% *}" in
+      from="${SSH_CONNECTION:-}"   # not set outside an ssh session: bash 5 stops at the unset name here, the Mini's 3.2 did not
+      case "${from%% *}" in
         127.0.0.1|::1) die "refusing to remove the ssh forward: this session came IN through it (SSH_CONNECTION=loopback). Use 'apply --ssh --vnc' (production), or --force if you really mean to cut it. Nothing was changed." ;;
       esac
     fi
