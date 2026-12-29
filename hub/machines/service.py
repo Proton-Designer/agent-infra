@@ -107,6 +107,14 @@ def clean(m: Any) -> dict[str, Any]:
             and (name := _str(h.get("name"), 80))
             and (pct := _int(h.get("pct"), 0, 100000)) is not None
         ]
+    q = m.get("queue")  # JOBS-LEASE: the oldest job waiting in this machine's agent-job queue
+    if isinstance(q, dict) and (waited := _int(q.get("waited_s"), 0, 10**8)) is not None:
+        out["queue"] = {
+            "who": _str(q.get("who"), 70) or "?",
+            "lane": _str(q.get("lane"), 10) or "?",
+            "waited_s": waited,
+            "why": _str(q.get("why"), 120) or "",
+        }
     svc = m.get("services")
     if isinstance(svc, dict) and isinstance(svc.get("down"), list):
         out[
@@ -142,6 +150,60 @@ async def _tell_owner(db: Database, notifier: Any, host: str, text: str) -> None
     )
 
 
+LEAD_AFTER_S = 1800  # JOBS-LEASE: the waiting agent's team lead hears of it
+OWNER_AFTER_S = 7200  # ...and Ayman only this late, once
+
+
+async def _queue_wait(
+    db: Database, notifier: Any, host: str, m: dict[str, Any], prev: dict[str, Any]
+) -> None:
+    """Tell of a long queue wait. Once per episode each (an episode: reports in a row that carry a wait, with one over LEAD_AFTER_S), however
+    many jobs take their turn at being the oldest. `m` is about to be stored and carries who has been told."""
+    wait = m.get("queue")
+    if not wait:
+        return
+    if (
+        wait["waited_s"] < LEAD_AFTER_S
+    ):  # the queue moved on to a younger wait: still the same episode
+        if prev.get("queue_told"):
+            m["queue_told"] = prev["queue_told"]
+        return
+    told = dict(prev.get("queue_told") or {})
+    text = (
+        f"{wait['who']} has waited {wait['waited_s'] // 60} min for the {wait['lane']} lane on {host}"
+        f"{' (' + wait['why'] + ')' if wait['why'] else ''}."
+    )
+    lead = await db.fetchone(
+        "SELECT t.lead_agent_id AS a FROM team_members m JOIN teams t ON t.id=m.team_id"
+        " WHERE m.agent_id=? AND m.removed_at IS NULL AND t.lead_agent_id IS NOT NULL LIMIT 1",
+        (wait["who"],),
+    )
+    if lead and lead["a"] not in told.get("leads", []):
+        async with db.write() as c:
+            room, seq = await system_posts.insert_agent(
+                c,
+                lead["a"],
+                text + " `agent-job status` shows who holds it.",
+                {"alert": "queue_wait", "host": host},
+            )
+        told["leads"] = [*told.get("leads", []), lead["a"]]
+        if notifier is not None:
+            await notifier.publish(room, seq, [lead["a"]])
+    if wait["waited_s"] >= OWNER_AFTER_S and not told.get("owner"):
+        top = ", ".join(f"{t['name']} {t['bytes'] / 2**30:.1f} GB" for t in m.get("top", [])[:3])
+        await system_posts.notify_owner(
+            db,
+            notifier,
+            text + (f" Most memory: {top}." if top else ""),
+            {"alert": "queue_wait", "host": host},
+            cls=attention.INTERRUPT,
+            subject=f"queue-wait:{host}",
+            source=attention.HUB,
+        )
+        told["owner"] = True
+    m["queue_told"] = told
+
+
 async def report(
     db: Database, ctx: AuthContext, host: str, metrics: Any, notifier: Any = None
 ) -> dict[str, Any]:
@@ -155,11 +217,11 @@ async def report(
     ts = now()
     tell = ""
     clean_m = json.loads(stored)
+    row = await db.fetchone("SELECT metrics FROM machines WHERE host=?", (host,))
+    prev = cm.loads(row["metrics"], {}) if row else {}
     if clean_m.get(
         "alert"
     ):  # the owner hears of it when it starts and then once an hour while it lasts
-        row = await db.fetchone("SELECT metrics FROM machines WHERE host=?", (host,))
-        prev = cm.loads(row["metrics"], {}) if row else {}
         last = prev.get("alert_told") if prev.get("alert") else None
         age = (
             datetime.fromisoformat(ts).timestamp() - datetime.fromisoformat(last).timestamp()
@@ -170,7 +232,8 @@ async def report(
             tell, clean_m["alert_told"] = clean_m["alert"], ts
         else:
             clean_m["alert_told"] = last
-        stored = json.dumps(clean_m, separators=(",", ":"))
+    await _queue_wait(db, notifier, host, clean_m, prev)
+    stored = json.dumps(clean_m, separators=(",", ":"))
     async with db.write() as c:
         await c.execute(
             "INSERT INTO machines(host, last_report_at, metrics) VALUES (?,?,?)"
