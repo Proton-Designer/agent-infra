@@ -42,6 +42,13 @@ E_REFUSED = "smtp_recipient_refused"
 E_SMTP = "smtp_error"
 E_NETWORK = "network_error"
 E_TIMEOUT = "timeout"
+E_REJECTED = (
+    "smtp_rejected"  # the server took the login and refused the mail for good (a 5xx answer)
+)
+E_PAUSED = "paused"
+PASSING = frozenset(
+    {E_SMTP, E_NETWORK, E_TIMEOUT, E_PAUSED}
+)  # tried again later; the rest need a person
 
 
 def subject(name: str, at: datetime, number: int) -> str:
@@ -116,6 +123,8 @@ def classify(exc: BaseException) -> str:
         return E_REFUSED
     if isinstance(exc, TimeoutError):
         return E_TIMEOUT
+    if isinstance(exc, smtplib.SMTPResponseException) and exc.smtp_code >= 500:
+        return E_REJECTED
     if isinstance(exc, smtplib.SMTPException):
         return E_SMTP
     return E_NETWORK  # OSError, ssl.SSLError, anything else on the wire

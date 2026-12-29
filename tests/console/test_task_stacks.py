@@ -178,7 +178,9 @@ async def test_done_shows_the_latest_three_and_the_counts_never_a_stale_fold(
             )
     col = column_of(await frag(c), "complete")
     assert col.count("<article ") == 3 and "lfold" not in col and "lstack" not in col
-    assert "4 done today · 5 in all" in col and "card old" not in col
+    # the fifth finished over a week ago: off the counts (cardtruth.DONE_DAYS) until older ones are asked for
+    assert "4 done today · 4 in all, last 7 days" in col and "card old" not in col
+    assert "4 done today · 5 in all" in column_of(await frag(c, "?older=1"), "complete")
 
 
 async def test_a_card_reads_title_first_with_its_code_owner_and_verdict(hub):

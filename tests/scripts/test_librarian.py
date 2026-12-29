@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.launchd_lib import plist_is_valid
 from tests.scripts import fake_launchctl
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -276,7 +277,7 @@ def test_install_puts_the_instructions_outside_the_repo_and_loads_the_watchdog(t
         and "__" not in rig.plist.read_text()
         and "ahk_" not in rig.plist.read_text()
     )
-    assert subprocess.run(["plutil", "-lint", str(rig.plist)], capture_output=True).returncode == 0
+    assert plist_is_valid(rig.plist)
     assert "bootstrap" in rig.lclog.read_text()
     again = rig.install("mini")  # idempotent
     assert again.returncode == 0 and rig.plist.exists()

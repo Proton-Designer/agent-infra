@@ -17,6 +17,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
+from hub import alive
 from hub.db.conn import Database
 from hub.db.util import now
 from hub.messages import system_posts
@@ -115,6 +116,7 @@ class ExposureWatch:
             with contextlib.suppress(Exception):
                 if not await self.tick():
                     log.error("public exposure check FAILED")
+                alive.beat()  # it looked; what it found has its own alarm
             await asyncio.sleep(interval_s)
 
 
@@ -124,4 +126,5 @@ def start_exposure_watch(app: Any) -> asyncio.Task[None] | None:
         return None
     watch = ExposureWatch(app.state.db, notifier=app.state.notifier)
     app.state.exposure_watch = watch
-    return asyncio.create_task(watch.run(float(s.exposure_check_interval_s)))
+    every = float(s.exposure_check_interval_s)
+    return alive.start("public exposure check", 1.5 * every + 600, watch.run(every))

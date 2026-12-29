@@ -12,10 +12,14 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import re
+from collections.abc import Awaitable, Callable
+from datetime import datetime
 from typing import Any
 
 import aiosqlite
 
+from hub.console import timefmt
 from hub.db.conn import Database
 from hub.db.util import new_id, now
 from hub.delivery.reaper import _ensure_dm
@@ -39,34 +43,28 @@ SHARED_TEXT = {
         "Email bridge: Gmail credentials were rejected (invalid_grant). Re-run "
         "`python -m hub.bridges.gmail_auth`; see docs/runbooks/email-bridge.md."
     ),
-    "connector_disconnected": "A cloud connector was disconnected from the hub after a sign-in token was reused. Ayman has been told; see the Agents page.",
+    "connector_disconnected": "A cloud connector was disconnected from the hub: it has no sign-in left. Ayman has been told; see the Agents page.",
     "reach_all_ok": "Daily reachability check: every agent asked has read it.",
     "reach_failures": "Daily reachability check: some agents did not read it. See the Agents page.",
     "slack_ring_expired": "Slack session expired: refresh the ring session",
     "slack_peer_changed": "Spectre's Slack bot identity changed (same app, accepted): the ids are in Ayman's notice and the audit log (bridge.slack.peer_changed).",
     "slack_reply_dropped": "A reply from a Slack app in a bridged Spectre thread was dropped: see the audit log (bridge.slack.drop_alert).",
-    "machine_silent": "A machine has sent no health report for over an hour (off, asleep or unreachable). Ayman has been told; see the Machines page.",
+    "machine_silent": "A machine that should always be on has sent no health report for over five minutes. Ayman has been told; see the Machines page.",
     "service_down": "A core service on a machine has been down for over five minutes. Ayman has been told; see the Machines page.",
     "service_recovered": "A core service that had been down is running again.",
     "machine_recovered": "A machine that had gone quiet is reporting again.",
+    "hub_away": "The hub was away for a while (off, asleep or held up): nothing was watched or sent in that time.",
     # PLAN-METER: said once per change of state
     "plan_normal": "Plan usage is back to NORMAL.",
     "plan_conserve": "Plan usage: CONSERVE (at or ahead of the weekly pace, or the 5-hour window is nearly full). Check plan_usage before big work.",
     "plan_exhausted": "Plan usage: EXHAUSTED (the week or the 5-hour window is almost used up).",
 }
-# the fixed lines that do not interrupt; any new one does until it is listed here
-SHARED_QUIET = frozenset(
-    {
-        "public_exposure_recovered",
-        "connector_disconnected",  # his own alert already interrupts
-        "machine_recovered",
-        "reach_all_ok",
-        "reach_failures",  # each failure already raised its own alert
-        "plan_normal",
-        "plan_conserve",
-        "plan_exhausted",
-    }
+# the only fixed lines that may ring him: something of the hub's is broken and nobody else tells him. A line that is not listed here,
+# a new one included, is read in the room and in the digest.
+SHARED_OUTAGE = frozenset(
+    {"public_exposure_failed", "email_bridge_auth", "slack_ring_expired", "slack_reply_dropped"}
 )
+_HOST = re.compile(r"[a-z][a-z0-9-]{0,39}")
 
 
 async def _insert(
@@ -96,20 +94,36 @@ async def _insert(
 
 
 async def insert_shared(
-    c: aiosqlite.Connection, alert: str, *, at: str | None = None, told_owner: str | None = None
+    c: aiosqlite.Connection,
+    alert: str,
+    *,
+    at: str | None = None,
+    told_owner: str | None = None,
+    host: str | None = None,
+    span: tuple[datetime, datetime] | None = None,
 ) -> int:
-    """A fixed line in #ops, inside the caller's transaction. An unknown key raises: there is no free text here.
+    """A fixed line in #ops, inside the caller's transaction. An unknown key raises: there is no free text here. The two things that
+    may be added are typed: the id of a machine (`host`) and a time from and to (`span`).
     `told_owner` = the subject of the owner notice the caller raised for the same event: this line then never pushes him."""
-    seq = await _insert(c, OPS_ROOM, SHARED_TEXT[alert], {"alert": alert}, at)
-    if (
-        attention.ON
-    ):  # TASK-244: something broken (the public exposure, a bridge) interrupts; a recovery does not
-        cls = attention.REPORT if alert in SHARED_QUIET or told_owner else attention.INTERRUPT
-        source = (
-            attention.HUB if cls == attention.INTERRUPT else None
-        )  # its own reserve: never behind agents
-        subject = told_owner or f"ops:{alert}"
-        await attention.record(c, seq, cls, subject, None, at or now(), source=source)
+    text, data = SHARED_TEXT[alert], {"alert": alert}
+    if host is not None:
+        if not _HOST.fullmatch(host):
+            raise ValueError("not a machine id")
+        text, data["host"] = f"{text} Machine: {host}.", host
+    if span is not None:
+        text = f"{text} From {timefmt.w12(span[0])} to {timefmt.w12(span[1])}."
+    seq = await _insert(c, OPS_ROOM, text, data, at)
+    if attention.ON:
+        rings = alert in SHARED_OUTAGE and not told_owner
+        await attention.record(
+            c,
+            seq,
+            attention.INTERRUPT if rings else attention.REPORT,
+            told_owner or f"ops:{alert}",
+            None,
+            at or now(),
+            source=attention.HUB if rings else None,  # its own reserve: never behind agents
+        )
     return seq
 
 
@@ -164,12 +178,13 @@ async def insert_agent(
     return room, await _insert(c, room, text, data, at)
 
 
-async def published(notifier: Any, room: str, seq: int | None) -> None:
-    """After commit: tell the delivery layer. The row is already there, so a failure here is not one."""
+async def published(notifier: Any, room: str, seq: int | None, to: str | None = None) -> None:
+    """After commit: tell the delivery layer (`to`: the agent an `insert_agent` line is for, so its open long-poll returns). The row is
+    already there, so a failure here is not one."""
     if notifier is None or seq is None:
         return
     with contextlib.suppress(Exception):
-        await notifier.publish(room, seq, [OWNER] if room == OWNER_ROOM else [])
+        await notifier.publish(room, seq, [OWNER] if room == OWNER_ROOM else [to] if to else [])
 
 
 async def notify_owner(
@@ -185,8 +200,17 @@ async def notify_owner(
     pushed_at: str | None = None,
     source: str | None = None,
     at: str | None = None,
+    first: Callable[[aiosqlite.Connection], Awaitable[bool]] | None = None,
 ) -> int | None:
+    """`first` runs in the notice's own transaction, before it: whether it is still to be told, and the mark that it was. False =
+    it is not (whatever `first` wrote stays). So two callers at the same moment tell once, and one that fails leaves no mark."""
+    if agent := attention.unread_agent(subject or ""):  # its machine may be the whole reason
+        from hub.machines import service as machines
+
+        text += await machines.away_line(db, agent)
     async with db.write() as c:
+        if first is not None and not await first(c):
+            return None
         seq = await dispatch_owner(
             c,
             text,

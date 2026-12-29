@@ -17,7 +17,7 @@ import aiosqlite
 
 from hub.db.conn import Database
 from hub.db.util import new_id, now
-from hub.delivery import addressed
+from hub.delivery import addressed, received
 from hub.messages import system_posts
 from hub.rooms.errors import HubError
 from hub.rules import schedule
@@ -349,7 +349,7 @@ async def hold_wake(db: Database, agent_id: str) -> bool:
             " JOIN messages m ON m.room_id=mem.room_id AND m.seq > mem.last_read_seq"
             " WHERE mem.agent_id=? AND m.sender_id='ayman' AND m.created_at > ? AND (mem.notify='all' OR "
             + addressed.addressed_sql("mem.agent_id")
-            + ") LIMIT 1",
+            + f") AND NOT {received.read_sql('mem.agent_id')} LIMIT 1",
             (agent_id, since),
         )
         if owner is not None:
@@ -648,11 +648,11 @@ async def _free_name(db: Database, name: str, but: str = "") -> None:
 async def create_ruleset(db: Database, actor: str, body: Mapping[str, Any]) -> dict[str, Any]:
     name = _text(body.get("name"), "name", 60, required=True)
     description = _text(body.get("description"), "description", 300)
-    await _free_name(db, name)
     slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:40] or "mode"
-    taken = await db.fetchone("SELECT 1 FROM rulesets WHERE id=?", (slug,))
-    rid = f"{slug}-{new_id()[-6:].lower()}" if taken else slug
     async with db.write() as c:
+        await _free_name(db, name)
+        taken = await db.fetchone("SELECT 1 FROM rulesets WHERE id=?", (slug,))
+        rid = f"{slug}-{new_id()[-6:].lower()}" if taken else slug
         ts = now()
         await c.execute(
             "INSERT INTO rulesets(id, name, description, created_at, updated_at) VALUES (?,?,?,?,?)",
@@ -667,15 +667,15 @@ async def create_ruleset(db: Database, actor: str, body: Mapping[str, Any]) -> d
 async def update_ruleset(
     db: Database, actor: str, ref: str, body: Mapping[str, Any]
 ) -> dict[str, Any]:
-    row = await _ruleset_row(db, ref)
-    before = {"name": row["name"], "description": row["description"]}
-    after = dict(before)
-    if "name" in body:
-        after["name"] = _text(body["name"], "name", 60, required=True)
-        await _free_name(db, after["name"], row["id"])
-    if "description" in body:
-        after["description"] = _text(body["description"], "description", 300)
-    async with db.write() as c:
+    async with db.write() as c:  # what is not in `body` stays as it is now, not as it was
+        row = await _ruleset_row(db, ref)
+        before = {"name": row["name"], "description": row["description"]}
+        after = dict(before)
+        if "name" in body:
+            after["name"] = _text(body["name"], "name", 60, required=True)
+            await _free_name(db, after["name"], row["id"])
+        if "description" in body:
+            after["description"] = _text(body["description"], "description", 300)
         await c.execute(
             "UPDATE rulesets SET name=?, description=?, updated_at=? WHERE id=?",
             (after["name"], after["description"], now(), row["id"]),
@@ -820,7 +820,13 @@ async def sync_team_policy(
             "value": True,
             "locked": True,
         }
-        await add_rule(db, actor, DEFAULT_ID, body, notifier)
+        try:
+            await add_rule(db, actor, DEFAULT_ID, body, notifier)
+        except HubError as e:
+            if e.status_code != 409:
+                raise
+            # another switch-on at the same moment made it: this one finds it there
+            await sync_team_policy(db, actor, team_id, on, notifier)
     elif on and row is not None:
         await update_rule(db, actor, row["id"], {"value": True, "locked": True}, notifier)
     elif row is not None:

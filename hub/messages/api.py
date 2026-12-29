@@ -81,9 +81,13 @@ def _kw(b: SendBody, request: Request) -> dict[str, Any]:
     }
 
 
-async def _with_delivery(db, ctx, sent: dict, b) -> dict:
+async def _with_delivery(request: Request, ctx, sent: dict, b) -> dict:
+    db = request.app.state.db
     got = await queue.for_send(db, ctx.tier, sent, ctx.agent_id, getattr(b, "mentions", None))
+    left_out = await attachments.who_cannot_open(db, request.app.state, sent, ctx.agent_id)
     sent = {k: v for k, v in sent.items() if not k.startswith("_")}
+    if left_out:
+        sent["cannot_open"] = left_out
     return {**sent, "delivery": got} if got else sent
 
 
@@ -92,7 +96,7 @@ async def send(request: Request, ctx: Ctx, room: str, b: SendBody):
     db = request.app.state.db
     sent = await service.send_message(db, ctx, room, b.body, **_kw(b, request))
     await service.notify_committed(request.app.state, db, sent, ctx.agent_id)
-    return await _with_delivery(db, ctx, sent, b)
+    return await _with_delivery(request, ctx, sent, b)
 
 
 @router.post("/dm/{agent_id}/messages", status_code=201)
@@ -107,7 +111,7 @@ async def send_dm(request: Request, ctx: Ctx, agent_id: str, b: SendBody):
         return await roles.send(db, request.app.state, ctx, agent_id, b.body, **kw)
     sent = await service.send_dm(db, ctx, agent_id, b.body, **_kw(b, request))
     await service.notify_committed(request.app.state, db, sent, ctx.agent_id)
-    return await _with_delivery(db, ctx, sent, b)
+    return await _with_delivery(request, ctx, sent, b)
 
 
 @router.get("/messages/{message_id}/status")

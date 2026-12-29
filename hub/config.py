@@ -109,6 +109,9 @@ class Settings(BaseSettings):
     pipeline_truth: bool = False
     # PIPELINE-DERIVE: the hub moves cards itself from git (needs pipeline_truth)
     pipeline_derive: bool = False
+    # CARD-CLOCK: whoever a blocked card waits for is asked after a day, its lead after three; `shadow` only counts whom it would ask.
+    # hub_state `blocked_clock_mode` overrides without a restart
+    blocked_clock: Literal["off", "shadow", "on"] = "shadow"
     pipeline_repos: str = (
         ""  # extra repositories to watch, comma-separated paths (team folders are watched anyway)
     )
@@ -170,6 +173,13 @@ class Settings(BaseSettings):
     ring_retry_after_s: float | None = (
         None  # HUB_RING_RETRY_AFTER_S: the old single retry, a 1-step schedule
     )
+
+    # The off-site alarm (hub/delivery/deadman.py): a message at the push service that rings his phone when the hub stops moving it,
+    # at night too: his choice. Uses his ntfy wake
+    deadman: Literal["off", "on"] = "off"
+
+    # once a day: live projects against the notes of the Brain; at most one line a week in the daily digest (hub/brain/gaps.py)
+    brain_gaps: Literal["off", "on"] = "off"
 
     # BRAIN + BOARD (hub/board.py). Each part off | shadow | on; the hub_state keys facts_mode, items_sender_mode, owners_mode,
     # collect_gmail_mode, collect_calendar_mode and trust_mode override without a restart

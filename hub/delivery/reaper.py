@@ -1,6 +1,6 @@
 """Reaper (docs/20 §4): expire agents, kill children with their parent, tidy up after them.
 
-Runs every 60 s. For each dead agent: revoke it and its tokens, release tasks it was working,
+Runs every 60 s. For each dead agent: revoke it and its tokens, release the tasks it holds,
 forward its unread DMs to its parent (or `ayman`), remove it from rooms with a `system`
 message, mark it offline. Messages it sent stay.
 """
@@ -16,10 +16,12 @@ from typing import Any
 
 import aiosqlite
 
+from hub import alive
 from hub.auth.audit import audit
 from hub.auth.tokens import in_seconds
 from hub.db.conn import Database
 from hub.db.util import new_id, now
+from hub.delivery import tasks as dtasks
 from hub.delivery.notify import Notifier
 from hub.delivery.presence import PRESENCE_TIERS, Presence, offline_event
 
@@ -42,6 +44,10 @@ WITH RECURSIVE dead(id) AS (
 SELECT a.id, a.parent_id FROM agents a JOIN dead ON dead.id = a.id
 WHERE a.revoked_at IS NULL AND a.id NOT IN ('ayman', 'system')
 """
+
+
+def _dead_args(**more: str) -> dict[str, str]:
+    return {"now": now(), "idle_cut": in_seconds(-SESSION_IDLE_REAP_S), **more}
 
 
 async def _post(
@@ -91,12 +97,17 @@ async def _ensure_dm(c: aiosqlite.Connection, a: str, b: str) -> str:
 
 async def _expire_one(
     db: Database, agent_id: str, parent_id: str | None, dead: set[str]
-) -> list[dict[str, Any]]:
-    """Returns post-commit work: [{'kind': 'message'|'left', ...}]. Atomic per agent."""
+) -> list[dict[str, Any]] | None:
+    """Returns post-commit work: [{'kind': 'message'|'left', ...}], or None: it is alive after all (it called or connected since
+    the pass looked). Atomic per agent."""
     after: list[dict[str, Any]] = []
     ts = now()
     heir = parent_id if parent_id and parent_id not in dead else "ayman"
     async with db.write() as c:
+        if not await db.fetchone(
+            f"SELECT 1 FROM ({_DEAD_SQL}) WHERE id=:id", _dead_args(id=agent_id)
+        ):  # noqa: S608 (fixed text)
+            return None
         await c.execute(
             "UPDATE agents SET revoked_at=? WHERE id=? AND revoked_at IS NULL", (ts, agent_id)
         )
@@ -143,11 +154,7 @@ async def _expire_one(
                 )
                 after.append({"kind": "message", "room_id": room, "seq": seq})
                 forwarded += 1
-        await c.execute(
-            "UPDATE tasks SET state='submitted', assignee_id=NULL, claimed_at=NULL, updated_at=?"
-            " WHERE assignee_id=? AND state IN ('working','input_required')",
-            (ts, agent_id),
-        )
+        await dtasks.release(c, agent_id, ts)
         await c.execute("DELETE FROM members WHERE agent_id=?", (agent_id,))
         for r in rooms:  # TASK-186: no "left (expired)" post any more (it stays in the audit log; presence shows on the Agents page)
             if r["kind"] != "dm":
@@ -165,9 +172,7 @@ async def reap_once(
     db: Database, notifier: Notifier, presence: Presence | None = None
 ) -> list[str]:
     """One pass. Returns the ids of agents expired. Safe to call repeatedly."""
-    rows = await db.fetchall(
-        _DEAD_SQL, {"now": now(), "idle_cut": in_seconds(-SESSION_IDLE_REAP_S)}
-    )
+    rows = await db.fetchall(_DEAD_SQL, _dead_args())
     dead = {r["id"] for r in rows}
     reaped: list[str] = []
     for r in rows:
@@ -175,6 +180,8 @@ async def reap_once(
             after = await _expire_one(db, r["id"], r["parent_id"], dead)
         except Exception:
             log.exception("reap failed", extra={"agent_id": r["id"]})
+            continue
+        if after is None:
             continue
         reaped.append(r["id"])
         for item in after:
@@ -189,6 +196,13 @@ async def reap_once(
                     "member_left", {"room_id": item["room_id"], "agent_id": item["agent_id"]}, ids
                 )
         await notifier.emit("presence", offline_event(r["id"]), None, PRESENCE_TIERS)
+    # cards still held by an agent that was revoked before its cards were released with it
+    for r in await db.fetchall(
+        "SELECT DISTINCT t.assignee_id AS id FROM tasks t JOIN agents a ON a.id=t.assignee_id WHERE a.revoked_at IS NOT NULL"
+        " AND t.state IN ('submitted','working','input_required','review')"
+    ):
+        async with db.write() as c:
+            await dtasks.release(c, r["id"], now())
     if presence is not None:
         await presence.sweep_stale()
     async with db.write() as c:  # TASK-183: receipts older than 30 days are not shown any more
@@ -215,5 +229,6 @@ async def run_forever(
                     log.info("reaped agents", extra={"agents": reaped})
                     if on_revoked is not None:  # their tokens were revoked: brain-mcp must forget
                         await on_revoked()
+                alive.beat()
             except Exception:
                 log.exception("reaper pass failed")

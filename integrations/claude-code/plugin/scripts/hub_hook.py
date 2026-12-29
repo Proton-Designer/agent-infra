@@ -20,10 +20,14 @@ Hook JSON arrives on stdin (docs: code.claude.com/docs/en/hooks). Rules this scr
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import hashlib
+import http.client
 import json
 import os
 import re
+import shlex
 import socket
 import stat
 import subprocess
@@ -33,10 +37,11 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
+VERSION = "0.2.19"  # as in .claude-plugin/plugin.json (a test holds them equal): a team member runs a copy without the manifest
 MAX_REWAKES = 8  # Claude Code overrides a Stop hook that blocks more than this many times in a row
 DOORBELL_MAX_S = 1800.0
 PROMPT_MAX = 80
@@ -103,11 +108,22 @@ def log(msg: str) -> None:
 
 
 def write_private(path: Path, text: str) -> None:
-    tmp = path.with_name(path.name + ".tmp")
+    # a name of its own: two hooks of one session that write the same file at once must not write into each other's
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # born 0600
-    with os.fdopen(fd, "w") as f:
-        f.write(text)
-    os.replace(tmp, path)
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except OSError:  # a full disk: every later call would leave one more
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def lately(at: float, seconds: float) -> bool:
+    """Was `at` less than `seconds` ago? A moment still to come is none: the clock was ahead when it was written down, and
+    waiting for it could take a year."""
+    return 0 <= time.time() - at < seconds
 
 
 def read_input() -> dict[str, Any]:
@@ -169,7 +185,7 @@ def call(
             return json.loads(raw) if raw else None
     except urllib.error.HTTPError as e:
         raise HubError(e.code, e.reason if isinstance(e.reason, str) else "") from None
-    except (urllib.error.URLError, TimeoutError, OSError) as e:
+    except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as e:
         raise HubError(0, type(e).__name__) from None
 
 
@@ -197,9 +213,9 @@ def fixed_lock_path(agent_id: str) -> Path:
 
 def _lock_holder(agent_id: str) -> int | None:
     """The pid that holds the fixed identity, if that process is still the same live process (pid AND start time match)."""
-    raw = read_private(fixed_lock_path(agent_id))
     try:
-        rec = json.loads(raw) if raw else None
+        raw = read_private(fixed_lock_path(agent_id))
+        rec = json.loads(raw) if raw else {}
         pid, started = int(rec["pid"]), str(rec["started"])
     except (TypeError, KeyError, ValueError):
         return None
@@ -272,9 +288,13 @@ def safe_session_id(sid: Any) -> str | None:
     return sid if isinstance(sid, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,100}", sid) else None
 
 
+class TooLarge(ValueError):
+    """A file is larger than its reader allows. Half of it would look like all of it, so the caller decides what holds instead."""
+
+
 def read_private(p: Path, limit: int = 65536) -> str | None:
     """Contents of a file we wrote: refuses a symlink, a non-regular file, loose permissions or
-    another owner (O_NOFOLLOW + fstat). None if absent."""
+    another owner (O_NOFOLLOW + fstat). None if absent. Never a part of it: larger than `limit` raises TooLarge."""
     try:
         fd = os.open(p, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
     except FileNotFoundError:
@@ -287,8 +307,11 @@ def read_private(p: Path, limit: int = 65536) -> str | None:
         if not stat.S_ISREG(st.st_mode) or st.st_mode & 0o077 or st.st_uid != os.getuid():
             log(f"refusing loose or foreign file {p.name}")
             return ""
+        if st.st_size > limit:
+            log(f"too large to read: {p.name}, {st.st_size} bytes")
+            raise TooLarge(p.name)
         with os.fdopen(fd, "r", closefd=False) as f:
-            return f.read(limit).strip()
+            return f.read().strip()
     finally:
         os.close(fd)
 
@@ -299,7 +322,15 @@ def given_token() -> str:
     if token := env("HUB_TOKEN").strip():
         return token
     path = env("HUB_TOKEN_FILE").strip()
-    return (read_private(Path(path).expanduser()) or "") if path else ""
+    return (read_token(Path(path).expanduser()) or "") if path else ""
+
+
+def read_token(p: Path) -> str | None:
+    """A token file; one that is far too large holds no token (said in hook.log)."""
+    try:
+        return read_private(p)
+    except TooLarge:
+        return ""
 
 
 def own_identity() -> bool:
@@ -313,7 +344,7 @@ def session_token(session_id: str | None) -> str | None:
     for p in ([token_path(session_id)] if session_id else []) + [pid_token_path()]:
         if p == pid_token_path() and not pid_is_ours():
             continue  # a recycled pid: the record belongs to a dead process
-        tok = read_private(p)
+        tok = read_token(p)
         if tok is None:
             continue
         return tok or None
@@ -343,8 +374,8 @@ def pid_is_ours() -> bool:
 
 
 def record() -> dict[str, Any] | None:
-    raw = read_private(pid_record_path())
     try:
+        raw = read_private(pid_record_path())
         return json.loads(raw) if raw else None
     except ValueError:
         return None
@@ -366,8 +397,11 @@ def set_status(token: str, status: str, task: str | None, timeout: float = 4.0) 
 
 
 def unread_summary(token: str, timeout: float = 4.0) -> tuple[int, list[str], int | None]:
-    """(count, hub-stamped sender ids, next_since) of unread DMs/mentions. Bodies never read out."""
-    res = call("GET", "/v1/inbox?wait=0&mentions_only=true&limit=100", token, None, timeout)
+    """(count, hub-stamped sender ids, next_since) of what is for me and unread: the same count as the peek (`nudge`; a hub that does
+    not know it answers with its push filter, as before). Bodies never read out."""
+    res = call(
+        "GET", "/v1/inbox?wait=0&mentions_only=true&nudge=true&limit=100", token, None, timeout
+    )
     msgs = (res or {}).get("messages", [])
     senders: list[str] = []
     for m in msgs:
@@ -472,7 +506,7 @@ def node_resume() -> bool:
 
 def _resume_start(sid: str, who: dict[str, str]) -> tuple[str, str]:
     token = (
-        read_private(token_path(sid)) or None
+        read_token(token_path(sid)) or None
     )  # the identity this session already has; no spawn, ever
     if not token:
         log(
@@ -480,8 +514,8 @@ def _resume_start(sid: str, who: dict[str, str]) -> tuple[str, str]:
         )
         return "", ""
     agent_id = ""
-    raw = read_private(session_record_path(sid))
     try:
+        raw = read_private(session_record_path(sid))
         agent_id = str((json.loads(raw) if raw else {}).get("agent_id") or "")
     except ValueError:
         pass
@@ -519,6 +553,10 @@ def hub_repo_problem() -> str:
 # --------------------------------------------------------------------------------------------
 RULES_TEXT_MAX = 6000
 LOCKED_KEEP_S = 14 * 86400.0
+RULES_ANSWER_MAX = 2**20  # the hub's answer
+RULES_MAX = 500  # rules kept of it
+# a rules file holds that answer up to twice (in force, and shown to this context): one that cannot be read back is never written
+RULES_FILE_MAX = 4 * 2**20
 RULES_TTL_S = (
     120.0  # the gate asks the hub again after this long; until then it decides from the cache alone
 )
@@ -532,19 +570,48 @@ def rules_path(sid: str) -> Path:
     return state_dir() / f"{sid}.rules.json"
 
 
-def rules_cache(sid: str) -> dict[str, Any]:
+def _rules_read(path: Path) -> dict[str, Any]:
+    """{} = no usable copy here. The gate then holds the next one (`unanswered_rules`), it does not open."""
     try:
-        got = json.loads(read_private(rules_path(sid)) or "{}")
-    except (OSError, ValueError):
+        got = json.loads(read_private(path, RULES_FILE_MAX) or "{}")
+    except (OSError, ValueError, RecursionError) as e:
+        log(f"rules: {path.name} unusable ({type(e).__name__})")
         return {}
     return got if isinstance(got, dict) else {}
 
 
-def rules_save(sid: str, cache: dict[str, Any]) -> None:
+def _rules_write(path: Path, held: dict[str, Any]) -> None:
+    """A copy too large to be read back is not written: the last good one stays."""
+    text = json.dumps(held, ensure_ascii=False)
+    if len(text.encode(errors="replace")) > RULES_FILE_MAX:
+        log(f"rules: {path.name} would be too large, the last copy stays")
+        return
     try:
-        write_private(rules_path(sid), json.dumps(cache, ensure_ascii=False))
-    except OSError as e:
+        write_private(path, text)
+    except (OSError, ValueError) as e:
         log(f"rules: {type(e).__name__}")
+
+
+def _rules_copy(path: Path) -> dict[str, Any]:
+    """A copy of the hub's rules. One of another shape is no copy: the gate must not trip over it, for then the tool runs."""
+    got = _rules_read(path)
+    rules, at = got.get("rules", []), got.get("at", 0)
+    if (
+        not isinstance(rules, list)
+        or not all(isinstance(r, dict) and isinstance(r.get("key"), str) for r in rules)
+        or not isinstance(at, (int, float))
+    ):
+        log(f"rules: {path.name} is no rules file")
+        return {}
+    return got
+
+
+def rules_cache(sid: str) -> dict[str, Any]:
+    return _rules_copy(rules_path(sid))
+
+
+def rules_save(sid: str, cache: dict[str, Any]) -> None:
+    _rules_write(rules_path(sid), cache)
 
 
 def repo_name(cwd: str) -> str:
@@ -562,10 +629,9 @@ def locked_known() -> dict[str, dict[str, Any]]:
     Default ruleset, scope all or platform, no condition), as last told. A team's, role's or agent's locked rule is never in it: it
     reaches only a session that is known to be that agent, from the agent's own last copy."""
     try:
-        got = json.loads(read_private(_locked_path()) or "{}")
         return {
             k: e
-            for k, e in got.items()
+            for k, e in _rules_read(_locked_path()).items()
             if e.get("scope") in ("all", "platform")
             and time.time() - float(e["at"]) < LOCKED_KEEP_S
         }
@@ -580,7 +646,7 @@ def locked_remember(rules: list[dict[str, Any]], text: str) -> None:
     lines = [ln.removeprefix("- ") for ln in text.split("\n")[1:]]
     said = lines if len(lines) == len(rules) else [""] * len(rules)
     seen = {}
-    for r, say in zip(rules, said, strict=True):
+    for r, say in zip(rules, said):  # noqa: B905  (as long as each other; Python 3.9 knows no `strict`)
         held = r.get("everyone")
         if isinstance(held, dict) and held.get("scope_kind") in ("all", "platform"):
             seen[r["key"]] = {
@@ -591,11 +657,8 @@ def locked_remember(rules: list[dict[str, Any]], text: str) -> None:
                 "tools": r.get("enforcement") == "tools",
                 "scope": held["scope_kind"],
             }
-    try:
-        if seen or _locked_path().exists():
-            write_private(_locked_path(), json.dumps(seen, ensure_ascii=False))
-    except OSError as e:
-        log(f"rules: {type(e).__name__}")
+    if seen or _locked_path().exists():
+        _rules_write(_locked_path(), seen)
 
 
 def _agent_rules_path(agent_id: str) -> Path | None:
@@ -605,11 +668,7 @@ def _agent_rules_path(agent_id: str) -> Path | None:
 def agent_rules(agent_id: str) -> dict[str, Any]:
     """The last answer the hub gave this identity, whichever session asked."""
     path = _agent_rules_path(agent_id)
-    try:
-        got = json.loads((read_private(path) if path else "") or "{}")
-    except (OSError, ValueError):
-        return {}
-    return got if isinstance(got, dict) else {}
+    return _rules_copy(path) if path else {}
 
 
 def rules_refresh(sid: str, token: str | None, timeout: float, cwd: str = "") -> dict[str, Any]:
@@ -630,8 +689,13 @@ def rules_refresh(sid: str, token: str | None, timeout: float, cwd: str = "") ->
         if cache.get("etag"):
             req.add_header("If-None-Match", str(cache["etag"]))
         with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 (scheme checked above)
-            body = json.loads(r.read(200_000))
+            raw = r.read(RULES_ANSWER_MAX + 1)
             etag = r.headers.get("ETag") or ""
+        if len(raw) > RULES_ANSWER_MAX:
+            raise TooLarge("the hub's rules")  # the copy we have stays
+        body = json.loads(raw)
+        if len(body["rules"]) > RULES_MAX:
+            log(f"rules: only the first {RULES_MAX} of {len(body['rules'])} are kept")
         rules = [
             {
                 "key": str(x["key"])[:80],
@@ -640,7 +704,7 @@ def rules_refresh(sid: str, token: str | None, timeout: float, cwd: str = "") ->
                 "locked": x.get("locked") is True,
                 "everyone": x.get("everyone"),
             }
-            for x in body["rules"][:100]
+            for x in body["rules"][:RULES_MAX]
         ]
         cache.update(
             hash=str(body["hash"])[:80],
@@ -661,11 +725,10 @@ def rules_refresh(sid: str, token: str | None, timeout: float, cwd: str = "") ->
     rules_save(sid, cache)
     path = _agent_rules_path(str(cache.get("agent") or ""))
     if path and cache.get("fresh") and "rules" in cache:
-        keep = {k: cache[k] for k in ("hash", "etag", "rules", "text", "repo") if k in cache}
-        try:
-            write_private(path, json.dumps(keep, ensure_ascii=False))
-        except OSError as e:
-            log(f"rules: {type(e).__name__}")
+        _rules_write(
+            path,
+            {k: cache[k] for k in ("hash", "etag", "rules", "text", "repo") if k in cache},
+        )
     return cache
 
 
@@ -674,6 +737,9 @@ def rules_prune(days: float = 14.0) -> None:
     try:
         for p in state_dir().glob("*.rules.json"):
             if time.time() - p.stat().st_mtime > days * 86400:
+                p.unlink(missing_ok=True)
+        for p in state_dir().glob("*.tmp"):  # left by a hook that was killed while it wrote
+            if time.time() - p.stat().st_mtime > 86400:
                 p.unlink(missing_ok=True)
     except OSError as e:
         log(f"rules: {type(e).__name__}")
@@ -1081,10 +1147,12 @@ def _rules_token(sid: str) -> str | None:
     return (env("HUB_TOKEN") if env("AGENT_TEAM_AGENT") else "") or session_token(sid)
 
 
-def unanswered_rules(cache: dict[str, Any]) -> list[dict[str, Any]]:
+def unanswered_rules(cache: dict[str, Any], sid: str) -> list[dict[str, Any]]:
     """What the gate holds for a session the hub never answered (new with the hub down, a pruned or unreadable cache): the machine's
     locked rules that cover anyone, and, when it is known which agent this is, that agent's own last copy."""
     me = str(cache.get("agent") or env("AGENT_TEAM_AGENT") or env("HUB_FIXED_AGENT"))
+    if not me and (rec := record() or {}).get("session_id") == sid and pid_is_ours():
+        me = str(rec.get("agent_id") or "")  # its own cache, which names it, is what cannot be read
     everyone = [k for k, e in locked_known().items() if e.get("tools") and e.get("value") is True]
     return [{"key": k, "value": True, "enforcement": "tools"} for k in everyone] + list(
         agent_rules(me).get("rules") or []
@@ -1097,11 +1165,11 @@ def cmd_rules_gate(data: dict[str, Any]) -> int:
         return 0
     cache = rules_cache(sid)
     token = None
-    if time.time() - float(cache.get("at") or 0) > RULES_TTL_S:
+    if not lately(cache.get("at") or 0, RULES_TTL_S):
         token = _rules_token(sid)
         cache = rules_refresh(sid, token, 0.5)
     if "rules" not in cache:
-        cache = {"rules": unanswered_rules(cache)}
+        cache = {"rules": unanswered_rules(cache, sid)}
     verdict = gate_verdict(
         cache, str(data.get("tool_name") or ""), data.get("tool_input"), str(data.get("cwd") or ".")
     )
@@ -1248,15 +1316,27 @@ def admission_line(data: dict[str, Any], token: str) -> str:
     return ""
 
 
-# EVIDENCE-GATES P2: what this session ran and changed goes to the hub's ledger. Nothing is ever printed (no tokens); a hub
-# without the ledger is asked again in an hour; a hub that is away costs a second at most and the row is kept for the next time.
+# EVIDENCE-GATES P2: what this session ran and changed goes to the hub's ledger. Nothing is ever printed (no tokens). Each result
+# is written down on this machine first and leaves it only when the hub has said yes (`Outbox`). The session never waits for more
+# than a few seconds and is never stopped by it; whatever is lost all the same is logged, counted and told to the hub.
 EDIT_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
-EVIDENCE_OFF_S = 3600
-EVIDENCE_SPOOL_MAX = 200
-EVIDENCE_BATCH = 50
+EVIDENCE_BATCH = 50  # rows the hub takes in one call
+EVIDENCE_SEND_S = (
+    2.5  # for all calls of one hook run (its limit is 5 s); what is left goes with the next one
+)
+EVIDENCE_ALL_S = 2.5  # past it no further part is begun: the waits for locks, git and the hub add up, and at 5 s the hook is killed
 EVIDENCE_CMD_MAX = 1000
-# the evidence files are read whole: cut at read_private's 64 KiB, the last line of a full spool stopped every report for good
-EVIDENCE_FILE_MAX = 4 * 2**20
+EVIDENCE_KEEP_S = 14 * 86400.0  # as long as the hub keeps a row
+EVIDENCE_FILE_MAX = (
+    4 * 2**20
+)  # about 5000 rows of one agent: past it the oldest go (logged, counted)
+EVIDENCE_REFUSED_MAX = 100
+EVIDENCE_PAUSE_S = 300.0  # the hub has no ledger, or does not take this token
+EVIDENCE_DOWN_S = 10.0  # no answer
+OLD_SPOOL_MAX = (
+    48 * 1024
+)  # versions up to 0.2.16 read the shared file only to 64 KiB, and then stop reporting
+SESSIONS_MAX = 50
 _CLAIM_LEAD = r"(?:^|[.!;:\n]\s*|\b(?:I|we)(?:'ve|\s+have)?\s+|\band\s+)"
 CLAIM_PATTERNS = {
     "tests pass": r"\btests?\b[^.;\n]{0,40}\b(?:pass(?:es|ed)?|are green|all green)\b",
@@ -1293,11 +1373,11 @@ def evidence_row(data: dict[str, Any], failed: bool) -> dict[str, Any] | None:
     command = ""
     if tool == "Bash":
         kind = "cmd"
-        command = evidence_command(str(given.get("command") or ""))
+        command = evidence_command(_addopts() + str(given.get("command") or ""))
         # in the background (asked for, or moved there while it ran): not finished, so unknown
         if not (given.get("run_in_background") or background_task(data)):
             found = re.search(r"[Ee]xit (?:code|status) (\d+)", str(data.get("error") or ""))
-            code = (int(found[1]) if found else 1) if failed else 0
+            code = ((int(found[1]) if found else 0) or 1) if failed else 0  # it failed: never 0
     elif tool in EDIT_TOOLS and not failed:
         kind = "edit"
         path = str(given.get("file_path") or given.get("notebook_path") or "")
@@ -1308,56 +1388,532 @@ def evidence_row(data: dict[str, Any], failed: bool) -> dict[str, Any] | None:
     return _row(sid, kind, command, code, cwd, time.time())
 
 
+def _addopts() -> str:
+    """pytest options this session's environment adds to every run: a narrowed run must be seen as one."""
+    given = env("PYTEST_ADDOPTS").strip()
+    return f"export PYTEST_ADDOPTS={shlex.quote(given)} ; " if given else ""
+
+
+_HEREDOC = re.compile(r"<<(-?)[ \t]*(?:'([^'\n]+)'|\"([^\"\n]+)\"|\\?([^\s;&|<>()'\"`\\]+))")
+_FEEDS_A_SHELL = re.compile(r"(?<![\w.-])(?:ssh|(?:ba|z|da|k)?sh)(?![\w.-])")
+_SHELL_MARK = re.compile(r"[\\'\"`#()<\n]|\$[('(]")
+
+
+def what_runs(command: str) -> str:
+    """`command` without what no shell runs: comments, and the text of a heredoc (often a whole file, with whatever is in it) unless
+    it is fed to a shell. Anything not understood stays as it is."""
+    out: list[str] = []
+    inside: list[str] = []  # the open quotes and brackets around this place
+    ends: list[re.Pattern[str]] = []  # of the heredocs whose text begins at the next line
+    i = tried = 0
+    while m := _SHELL_MARK.search(command, i):
+        out.append(command[i : m.start()])
+        i, at, c = m.end(), m.start(), m[0]
+        here = inside[-1] if inside else ""
+        if c == "\\":
+            c, i = command[at : at + 2], at + 2
+            c = (
+                " " if c == "\\\n" else c
+            )  # the line goes on; in a comment the same sign means nothing
+        elif here == '"':
+            if c == "$(":
+                inside.append("((" if command.startswith("(", i) else "(")
+            elif c == '"':
+                inside.pop()
+            elif c == "$'":
+                c, i = "$", at + 1
+        elif c in ("'", "$'"):
+            shut = re.compile(r"[^']*'" if c == "'" else r"(?:[^'\\]|\\.)*'", re.S).match(
+                command, i
+            )
+            i = shut.end() if shut else len(command)
+            c = command[at:i]
+        elif c == '"':
+            inside.append(c)
+        elif c in ("(", "$("):
+            inside.append("((" if here == "((" or command.startswith("(", i) else "(")
+        elif c == ")":
+            if inside:
+                inside.pop()
+        elif here == "((":
+            pass
+        elif c == "#" and (not at or command[at - 1] in " \t\n;&|()"):
+            stop = command.find("\n", at)
+            c, i = "", len(command) if stop < 0 else stop
+        elif c == "<" and command.startswith("<<<", at):
+            c, i = "<<<", at + 3
+        elif c == "<" and tried < 50 and (doc := _HEREDOC.match(command, at)):
+            tried += 1  # each one looks through the rest
+            tabs, word = "\\t*" if doc[1] else "", re.escape(doc[2] or doc[3] or doc[4])
+            shut = re.compile("^" + tabs + word + "$", re.M)
+            line = command[command.rfind("\n", 0, at) + 1 : command.find("\n", at)]
+            if not _FEEDS_A_SHELL.search(line) and shut.search(command, doc.end()):
+                ends.append(shut)
+                c, i = "< heredoc", doc.end()
+        elif c == "\n":
+            for end in ends:
+                if found := end.search(command, i):
+                    i = found.end() + 1
+            ends = []
+        out.append(c)
+    return "".join([*out, command[i:]])
+
+
 def evidence_command(command: str) -> str:
-    """The command as the ledger keeps it: line breaks stay separators, credentials masked, a cut one marked."""
-    command = re.sub(r"\n\s*", " ; ", command.replace("\\\n", " ").strip())
-    return shown_command(command, EVIDENCE_CMD_MAX)
+    """The command as the ledger keeps it: what runs, line breaks stay separators, credentials masked, a cut one marked."""
+    command = re.sub(r"\n\s*", " ; ", what_runs(command).strip())
+    return masked_command(
+        command, EVIDENCE_CMD_MAX
+    )  # quotes as they are: the hub reads it as a shell does
+
+
+def _tree(cwd: str) -> dict[str, Any]:
+    """Where a command ran: the working tree, its commit, and whether files in it differ from that."""
+    both = _git_out(cwd, "rev-parse", "--show-toplevel", "HEAD").split("\n") if cwd else [""]
+    repo, head = both if len(both) == 2 else ("", "")
+    if cwd and not repo:  # no commit yet, or no repository
+        repo = _git_out(cwd, "rev-parse", "--show-toplevel")
+    return {
+        "repo": repo,
+        "head": head,
+        "dirty": bool(repo and _git_out(cwd, "status", "--porcelain", "--untracked-files=no")),
+    }
 
 
 def _row(
-    sid: str, kind: str, command: str, code: int | None, cwd: str, when: float
+    sid: str,
+    kind: str,
+    command: str,
+    code: int | None,
+    cwd: str,
+    when: float,
+    tree: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    repo = _git_out(cwd, "rev-parse", "--show-toplevel") if cwd else ""
     at = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(when)) + f".{int((when % 1) * 1000):03d}Z"
     return {
         "session": sid,
         "kind": kind,
         "cmd": command,
         "exit": code,
-        "repo": repo,
-        "head": _git_out(cwd, "rev-parse", "HEAD") if repo else "",
-        "dirty": bool(repo and _git_out(cwd, "status", "--porcelain", "--untracked-files=no")),
+        **(tree or _tree(cwd)),
         "at": at,
     }
 
 
-def _json_lines(text: str) -> list[dict[str, Any]]:
-    """One object per line. A damaged line is dropped: it must not stop the lines around it, now or at the next call."""
-    out = []
-    for line in text.splitlines():
+def _json_lines(text: str) -> tuple[list[dict[str, Any]], list[str]]:
+    """(the objects, the lines that are none), one per line. A damaged line never stops the lines around it."""
+    out, odd = [], []
+    for line in text.split("\n"):
+        if not line.strip():
+            continue
         try:
             got = json.loads(line)
         except ValueError:
-            continue
+            got = None
         if isinstance(got, dict):
             out.append(got)
-    return out
+        else:
+            odd.append(line)
+    return out, odd
 
 
-def job_rows(sid: str) -> list[dict[str, Any]]:
+def flock_within(fd: int, seconds: float) -> None:
+    """Take the lock or raise TimeoutError: a hook never hangs on another one."""
+    end = time.monotonic() + seconds
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= end:
+                raise TimeoutError("lock") from None
+            time.sleep(0.01)
+
+
+def moved_out(path: Path) -> Iterator[str]:
+    """The text of a file others append to, moved out of their way first. It is removed only when the caller asks for the next
+    one, so after the text was filed: a caller that is killed or fails leaves it, and the next one starts with it."""
+    left = path.with_name(path.name + ".taken")
+    for _ in range(2):  # what an earlier one left, then the file itself
+        if not left.exists():
+            try:
+                os.rename(path, left)
+            except FileNotFoundError:
+                return
+        with open(left, encoding="utf-8", errors="replace") as f:
+            flock_within(f.fileno(), 1.0)  # a writer that opened it before it moved is done now
+            text = f.read()
+        yield text
+        left.unlink(missing_ok=True)
+
+
+def _straight(token: str, rows: list[dict[str, Any]], report: dict[str, Any]) -> None:
+    """To the hub without the box."""
+    body = {"rows": rows, "recorder": {"version": VERSION, "now": time.time(), **report}}
+    try:
+        call("POST", "/v1/evidence", token, body, 1.0)
+    except (HubError, ValueError) as e:
+        if rows:
+            log(f"evidence: {len(rows)} result(s) lost: not written down, not sent ({e})")
+
+
+class Outbox:
+    """What one agent ran, on this machine, until the hub has it. Rows are only added at the end and leave only after the hub's yes
+    (or refused for good: set aside; or too old for the ledger: counted). A second file counts what the hooks SAW beside what the
+    hub took, so a recorder that loses results shows (hub/gates/recorder.py compares them).
+
+    One box per agent, not per token or session: a new token or a `/clear` finds what the one before left."""
+
+    def __init__(self, token: str) -> None:
+        self.token = token
+        self.mark = hashlib.sha256(token.encode()).hexdigest()[:16]  # whose, without the token
+        self.dir = state_dir() / "evidence"
+        self.dir.mkdir(mode=0o700, exist_ok=True)
+        me = ""
+        if env("AGENT_TEAM_AGENT") and env("HUB_TOKEN").strip() == token.strip():
+            me = env("AGENT_TEAM_AGENT")  # the launcher sets both
+        elif token == given_token() and (rec := record() or {}).get("own"):
+            me = str(rec.get("agent_id") or "")  # the hub named it at the session's start
+        hub = hashlib.sha256(hub_url().encode()).hexdigest()[:6]  # another hub is another ledger
+        self.key = f"agent-{me}.{hub}" if AGENT_ID_RE.match(me) else f"token-{self.mark}"
+        self.rows = self.dir / f"{self.key}.jsonl"
+        self.state_file = self.dir / f"{self.key}.state.json"
+
+    @contextlib.contextmanager
+    def lock(self, what: str = "rows", seconds: float = 1.0, key: str = "") -> Iterator[None]:
+        fd = os.open(
+            self.dir / f"{key or self.key}.{what}.lock",
+            os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0),
+            0o600,
+        )
+        try:
+            flock_within(fd, seconds)
+            yield
+        finally:
+            os.close(fd)
+
+    def state(self) -> dict[str, Any]:
+        """{seen, accepted, pause, down, sessions, shared}. Unusable: anew, for a file nobody can read must not stop every report."""
+        try:
+            got = json.loads(read_private(self.state_file) or "{}")
+            return {
+                **{k: int(got.get(k) or 0) for k in ("seen", "accepted")},
+                **{k: float(got.get(k) or 0) for k in ("pause", "down")},
+                "sessions": {str(s): float(t) for s, t in (got.get("sessions") or {}).items()},
+                "shared": got.get("shared"),
+            }
+        except (ValueError, TypeError, AttributeError, OverflowError, RecursionError) as e:
+            log(f"evidence: counters unusable ({type(e).__name__}), counting anew")
+            self.state_file.unlink(missing_ok=True)
+            return self.state()
+
+    def _save(self, st: dict[str, Any]) -> None:
+        write_private(self.state_file, json.dumps(st))
+
+    def _append(self, path: Path, lines: list[str]) -> None:
+        fd = os.open(
+            path, os.O_RDWR | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0), 0o600
+        )
+        with os.fdopen(fd, "rb+") as f:
+            size = f.seek(0, os.SEEK_END)
+            if size:
+                f.seek(size - 1)
+            cut = size and f.read(1) != b"\n"  # a writer that was killed: its line stays its own
+            f.write(("\n" * bool(cut) + "".join(line + "\n" for line in lines)).encode())
+
+    def _set_aside(self, lines: list[str], why: str) -> None:
+        """For good, counted (seen, never accepted) and logged. The last ones can be looked at."""
+        path = self.dir / f"{self.key}.refused.jsonl"
+        try:
+            before = (read_private(path, EVIDENCE_FILE_MAX) or "").split("\n")
+        except ValueError:
+            before = []
+        lines = [
+            masked_command(x, 4000) for x in lines
+        ]  # agent-job writes a command as it was given
+        kept = [x for x in [*before, *lines] if x][-EVIDENCE_REFUSED_MAX:]
+        write_private(path, "".join(x + "\n" for x in kept))
+        log(f"evidence: {len(lines)} result(s) set aside: {why}")
+
+    def file(self, rows: list[dict[str, Any]], odd: list[str], seen: int = -1) -> None:
+        """Write down `rows`; `seen` results stand behind them (one each, unless said)."""
+        if not rows and not odd and seen < 1:
+            return
+        with self.lock():
+            self._append(self.rows, [json.dumps(r) for r in rows])
+            st = self.state()
+            st["seen"] += seen if seen >= 0 else len(rows) + len(odd)
+            if odd:
+                self._set_aside(odd, "not readable")
+            if self.rows.stat().st_size > EVIDENCE_FILE_MAX:
+                lines = self.rows.read_bytes().split(b"\n")[:-1]
+                rest = lines[len(lines) // 4 :]
+                write_private(self.rows, b"".join(x + b"\n" for x in rest).decode(errors="replace"))
+                log(f"evidence: the outbox is full, its {len(lines) - len(rest)} oldest dropped")
+            self._save(st)
+
+    def sessions(self, sid: str) -> list[str]:
+        """This agent's sessions of late, this one included (remembered): a job started before a `/clear` ends under the old id."""
+        now, known = time.time(), self.state()["sessions"]
+        if not lately(known.get(sid, 0), 86400):
+            with self.lock():
+                st = self.state()
+                held = {**{s: min(t, now) for s, t in st["sessions"].items()}, sid: now}
+                late = sorted((t, s) for s, t in held.items() if now - t < EVIDENCE_KEEP_S)
+                st["sessions"] = known = {s: t for t, s in late[-SESSIONS_MAX:]}
+                self._save(st)
+        return [s for s in known if safe_session_id(s)]
+
+    def adopt(self) -> None:
+        """Rows that lie elsewhere: in the one file all agents shared (versions before this one, which may still run beside it),
+        and under this agent's token. The shared file is sorted when it holds rows of ours, or is about to grow past what the
+        oldest versions can read."""
+        shared = state_dir() / "evidence-spool.jsonl"
+        try:
+            st = shared.stat()
+        except FileNotFoundError:
+            st = None
+        here = [st.st_mtime_ns, st.st_size] if st else []
+        left = shared.with_name(shared.name + ".taken")  # by a hook that was killed
+        if (st and st.st_size and self.state()["shared"] != here) or left.exists():
+            with self.lock("shared", key="all"):
+                text = shared.read_text(errors="replace") if shared.exists() else ""
+                if self.mark in text or len(text) > OLD_SPOOL_MAX or left.exists():
+                    for part in moved_out(shared):
+                        self._sort(part)
+            with self.lock():
+                self._save({**self.state(), "shared": here})
+        mine = self.dir / f"token-{self.mark}.jsonl"
+        if mine != self.rows and mine.exists():
+            with self.lock(key=mine.stem):
+                for part in moved_out(mine):
+                    self.file(*_json_lines(part))
+
+    def _sort(self, text: str) -> None:
+        by: dict[str, list[dict[str, Any]]] = {}
+        got, odd = _json_lines(text)
+        for e in got:
+            who, row = e.get("who"), e.get("row")
+            if isinstance(row, dict) and isinstance(who, str) and re.fullmatch("[a-z0-9-]+", who):
+                by.setdefault(who, []).append(row)
+            else:
+                odd.append(json.dumps(e))
+        others = {who: rows for who, rows in by.items() if who != self.mark}
+        if (
+            len(text) <= OLD_SPOOL_MAX
+        ):  # theirs stay where a session on an old version looks for them
+            back = [
+                json.dumps({"who": who, "row": r}) for who, rows in others.items() for r in rows
+            ]
+            if back:
+                self._append(state_dir() / "evidence-spool.jsonl", back)
+        else:
+            for who, rows in others.items():
+                with self.lock(key=f"token-{who}"):
+                    self._append(self.dir / f"token-{who}.jsonl", [json.dumps(r) for r in rows])
+        self.file(by.get(self.mark, []), odd)
+
+    def _head(self, n: int) -> tuple[list[dict[str, Any]], bytes, list[str], dict[str, Any]]:
+        """(rows to send, the lines they and the damaged ones among them take, those damaged ones, the report beside them)"""
+        try:
+            data = self.rows.read_bytes()
+        except FileNotFoundError:
+            return [], b"", [], {}
+        lines = data.split(b"\n")[:-1]
+        rows, end, odd = [], 0, []
+        for line in lines:
+            if len(rows) == n:
+                break
+            end += len(line) + 1
+            got, bad = _json_lines(line.decode(errors="replace"))
+            rows += got
+            odd += bad
+        oldest = str(rows[0].get("at") or "") if rows else ""
+        return rows, data[:end], odd, self.report(len(lines), oldest)
+
+    def report(self, waiting: int, oldest: str = "", trouble: str = "") -> dict[str, Any]:
+        """The recorder's own state. `seen` can only be more than what was accepted and what waits by what was lost."""
+        st = self.state()
+        return {
+            "version": VERSION,
+            "seen": max(st["seen"], st["accepted"] + waiting),
+            "accepted": st["accepted"],
+            "waiting": waiting,
+            "oldest": oldest,
+            "trouble": trouble,
+            "now": time.time(),
+        }
+
+    def _done(
+        self, taken: bytes, accepted: int, report: dict[str, Any], aside: list[str], why: str
+    ) -> None:
+        """`taken` leaves the box. (Not at its front any more: the full box was cut meanwhile. Then it goes once more: the hub
+        keeps a row once.)"""
+        with self.lock():
+            st = self.state()
+            # more taken than seen (counters lost, or a hook killed between two writes): counting goes on from what is known
+            seen = max(st["seen"], report["seen"])
+            self._save(
+                {**st, "accepted": st["accepted"] + accepted, "seen": seen, "pause": 0, "down": 0}
+            )
+            if aside:
+                self._set_aside(aside, why)
+            data = self.rows.read_bytes()
+            if data == taken:
+                self.rows.unlink()
+            elif data.startswith(taken):
+                write_private(self.rows, data[len(taken) :].decode(errors="replace"))
+
+    def _hold(self, key: str, until: float) -> None:
+        with self.lock():
+            self._save({**self.state(), key: until})
+
+    def send(self, soon: bool = False, end: float = 0) -> None:
+        """Give the hub what waits, oldest first, in batches. No answer: it stays. A hub without the ledger, a token it does not
+        take: it stays, and is tried again in a few minutes. Refused as it is: the rows go one by one, so only the one at fault is
+        set aside. `soon`: another call follows (a tool is about to run), so a hub that was just away is not waited for."""
+        if not self.rows.exists():
+            return
+        st, now = self.state(), time.time()
+        if 0 < st["pause"] - now <= EVIDENCE_PAUSE_S or (
+            soon and 0 < st["down"] - now <= EVIDENCE_DOWN_S
+        ):  # (further away than ever set: by a clock that was ahead)
+            return
+        mine = False
+        try:
+            with self.lock("send", 0.3):
+                mine = True
+                self._send_all(end or time.monotonic() + EVIDENCE_SEND_S)
+        except TimeoutError:
+            if mine:
+                raise
+            # another hook of this agent is sending: it takes what was added meanwhile
+
+    def _send_all(self, end: float) -> None:
+        n = EVIDENCE_BATCH
+        while (left := end - time.monotonic()) > 0:
+            with self.lock():
+                rows, taken, odd, report = self._head(n)
+            if not taken:
+                return
+            if not rows:
+                self._done(taken, 0, report, odd, "not readable")
+                continue
+            body = {"rows": rows, "recorder": report}
+            try:
+                got = call("POST", "/v1/evidence", self.token, body, min(1.0, left))
+            except HubError as e:
+                if e.status in (400, 413, 422):
+                    if len(rows) > 1:
+                        n = 1
+                        continue
+                    lines = [*odd, *(json.dumps(r) for r in rows)]
+                    self._done(taken, 0, report, lines, f"the hub refused it ({e.status})")
+                    continue
+                if 0 < e.status < 500 and e.status not in (408, 429):
+                    self._hold("pause", time.time() + EVIDENCE_PAUSE_S)
+                    log(f"evidence: the hub answers {e.status}, results are kept and sent later")
+                else:
+                    self._hold("down", time.time() + EVIDENCE_DOWN_S)
+                return
+            if not isinstance(got, dict) or "kept" not in got:
+                log("evidence: not the hub's answer, results are kept")
+                return
+            skipped = got.get("skipped")
+            known = skipped if isinstance(skipped, list) else []
+            bad = [json.dumps(r) for i, r in enumerate(rows) if i in known]
+            self._done(
+                taken,
+                len(rows) - len(bad),
+                report,
+                odd + bad,
+                "unreadable, or older than the ledger keeps",
+            )
+            n = min(EVIDENCE_BATCH, n * 2)
+
+    def tell(self, rows: list[dict[str, Any]], trouble: str) -> None:
+        """The recorder itself failed: say so at the hub, with the rows that could not be written down (none without news)."""
+        said = self.dir / f"{self.key}.trouble"
+        try:
+            if not rows and lately(said.stat().st_mtime, EVIDENCE_PAUSE_S):
+                return
+        except OSError:
+            pass
+        with contextlib.suppress(OSError):
+            said.touch()
+        report: dict[str, Any] = {"trouble": trouble}
+        with contextlib.suppress(OSError, ValueError):
+            report = self.report(self.rows.read_bytes().count(b"\n"), "", trouble)
+        _straight(self.token, rows, report)
+
+    def prune(self) -> None:
+        """Once a day: what nobody will ever send (a retired agent, a token that is gone, a session that never came back)."""
+        mark = self.dir / "pruned"
+        now = time.time()
+        with contextlib.suppress(OSError):
+            if lately(mark.stat().st_mtime, 86400):
+                return
+        mark.touch(mode=0o600)
+
+        def older(p: Path, seconds: float) -> bool:
+            try:
+                return now - p.stat().st_mtime > seconds
+            except OSError:  # another hook's, gone since the folder was listed
+                return False
+
+        dead = [
+            p
+            for folder, names in ((state_dir(), ("jobs-*", "bg-*.json")), (self.dir, ("*.*",)))
+            for name in names
+            for p in folder.glob(name)
+            if not p.name.endswith(".lock") and older(p, EVIDENCE_KEEP_S)
+        ]
+        dead += [  # a lock is as old as its box: it goes after the box is gone
+            p
+            for p in self.dir.glob("*.lock")
+            if older(p, 2 * EVIDENCE_KEEP_S)
+            and not list(self.dir.glob(p.name.rsplit(".", 2)[0] + ".*json*"))
+        ]
+        for p in dead:
+            if ".jsonl" in p.name and ".refused." not in p.name and p.stat().st_size:
+                n = p.read_bytes().count(b"\n")
+                log(f"evidence: {n} result(s) in {p.name} never sent in 14 days, dropped")
+            p.unlink(missing_ok=True)
+
+
+JOBS_S = 1.0  # then the rest waits for the next call: git can be slow, and a hook that takes 5 s is killed
+
+
+def job_rows(
+    sid: str, file: Callable[[list[dict[str, Any]], list[str]], None] = lambda rows, odd: None
+) -> list[dict[str, Any]]:
     """What agent-job left behind for this session: the true exit of a run that PostToolUse cannot see (in the background).
-    Dated at its start: a file edited while it ran is edited after it."""
-    path = state_dir() / f"jobs-{sid}.jsonl"
-    if not path.exists():
-        return []
-    taken = path.with_name(path.name + ".taken")
-    os.replace(path, taken)
-    text = taken.read_text()
-    taken.unlink()
-    out = []
-    for j in _json_lines(text)[-EVIDENCE_BATCH:]:
-        command = evidence_command(str(j["cmd"]))
-        out.append(_row(sid, "cmd", command, int(j["exit"]), str(j["cwd"]), float(j["started"])))
+    Dated at its start: a file edited while it ran is edited after it. `file` has them before their file goes. At least one is
+    taken each time, so many of them, or a slow tree, end some calls later and hold none up."""
+    out: list[dict[str, Any]] = []
+    path, trees = state_dir() / f"jobs-{sid}.jsonl", {}
+    end = time.monotonic() + JOBS_S
+    for text in moved_out(path):
+        got, odd = _json_lines(text)
+        rows: list[dict[str, Any]] = []
+        rest: list[dict[str, Any]] = []
+        for i, j in enumerate(got):
+            if i and time.monotonic() > end and str(j.get("cwd")) not in trees:
+                rest = got[i:]
+                break
+            try:
+                cwd, command = str(j["cwd"]), evidence_command(str(j["cmd"]))
+                code, started = int(j["exit"]), float(j["started"])
+                trees[cwd] = tree = trees.get(cwd) or _tree(cwd)
+                rows.append(_row(sid, "cmd", command, code, cwd, started, tree))
+            except (KeyError, TypeError, ValueError, OverflowError):
+                odd.append(json.dumps(j))
+        file(rows, odd)
+        out += rows
+        if rest:
+            lines = "".join(json.dumps(j) + "\n" for j in rest)
+            write_private(path.with_name(path.name + ".taken"), lines)
+            break
     return out
 
 
@@ -1422,9 +1978,14 @@ def await_background(sid: str, data: dict[str, Any], row: dict[str, Any]) -> Non
         path.unlink(missing_ok=True)
 
 
-def finished_background(sid: str, transcript: str = "") -> list[dict[str, Any]]:
+def finished_background(
+    sid: str,
+    transcript: str = "",
+    file: Callable[[list[dict[str, Any]], list[str]], None] = lambda rows, odd: None,
+) -> list[dict[str, Any]]:
     """The rows of background commands whose completion notice has arrived, now with their exit code, dated at their start.
-    Matched by the tool call's id (and the task's): one that was stopped, or never ended, stays without a result."""
+    Matched by the tool call's id (and the task's): one that was stopped, or never ended, stays without a result. `file` has
+    them before they are forgotten here."""
     path = state_dir() / f"bg-{sid}.json"
     out: list[dict[str, Any]] = []
     try:
@@ -1459,6 +2020,7 @@ def finished_background(sid: str, transcript: str = "") -> list[dict[str, Any]]:
                 row = runs.pop(use)["row"]
                 if code is not None:
                     out.append({**row, "exit": code})
+        file(out, [])
         if runs:
             write_private(path, json.dumps({**kept, "offset": kept["offset"] + read}))
         else:
@@ -1471,49 +2033,84 @@ def finished_background(sid: str, transcript: str = "") -> list[dict[str, Any]]:
     return out
 
 
+_EVIDENCE_ERRORS = (
+    OSError,
+    ValueError,
+    KeyError,
+    TypeError,
+    AttributeError,
+    subprocess.SubprocessError,
+)
+
+
+def _gather(box: Outbox, sid: str, transcript: str) -> None:
+    """What ended without a hook of its own: agent-job's results and background commands, of this agent's sessions."""
+    for s in box.sessions(sid):
+        jobs = state_dir() / f"jobs-{s}.jsonl"
+        waits = state_dir() / f"bg-{s}.json"
+        if jobs.exists() or jobs.with_name(jobs.name + ".taken").exists() or waits.exists():
+            with box.lock("gather"):  # two hooks at once would each take half
+                job_rows(s, box.file)
+                finished_background(s, transcript if s == sid else "", box.file)
+
+
 def record_evidence(data: dict[str, Any], failed: bool) -> None:
     if env("HUB_EVIDENCE_HOOK") == "0":  # as HUB_PEEK_HOOK: switched off on this machine
         return
     try:
         sid = safe_session_id(data.get("session_id"))
         token = _rules_token(sid) if sid else None
-        off = state_dir() / "evidence.off"
-        if not token or (off.exists() and time.time() - off.stat().st_mtime < EVIDENCE_OFF_S):
+        if not sid or not token:
             return
-        new = job_rows(sid or "")
-        new += finished_background(sid or "", str(data.get("transcript_path") or ""))
-        if data.get("hook_event_name") != "PreToolUse" and (row := evidence_row(data, failed)):
-            new.append(row)
-            if row["kind"] == "cmd" and row["exit"] is None:
-                await_background(sid or "", data, row)
-        if not new:
-            return
-        who = hashlib.sha256(token.encode()).hexdigest()[
-            :16
-        ]  # whose row, without keeping the token
-        spool = state_dir() / "evidence-spool.jsonl"
-        kept = _json_lines(read_private(spool, EVIDENCE_FILE_MAX) or "")
-        mine = [e["row"] for e in kept if e.get("who") == who]
-        rows = [*mine, *new][-EVIDENCE_BATCH:]
-        left = [e for e in kept if e.get("who") != who]
-        try:
-            call("POST", "/v1/evidence", token, {"rows": rows}, 1.0)
-        except HubError as e:
-            if e.status in (404, 405):
-                write_private(off, "")
-            elif e.status == 0 or e.status >= 500:
-                left += [{"who": who, "row": r} for r in rows]
-        if kept or left:
-            write_private(spool, "".join(json.dumps(e) + "\n" for e in left[-EVIDENCE_SPOOL_MAX:]))
-    except (
-        OSError,
-        ValueError,
-        KeyError,
-        TypeError,
-        AttributeError,
-        subprocess.SubprocessError,
-    ) as e:
+    except _EVIDENCE_ERRORS as e:
         log(f"evidence: {type(e).__name__}")
+        return
+    # before a tool nothing ran yet: only what ended meanwhile
+    before = data.get("hook_event_name") == "PreToolUse"
+    try:
+        box = Outbox(token)
+    except (
+        _EVIDENCE_ERRORS
+    ) as e:  # nothing can be written down here: straight to the hub, or it is lost
+        log(f"evidence: {type(e).__name__}")
+        with contextlib.suppress(*_EVIDENCE_ERRORS):
+            row = None if before else evidence_row(data, failed)
+            _straight(token, [row] if row else [], {"trouble": f"folder: {type(e).__name__}"})
+        return
+    unwritten: list[dict[str, Any]] = []
+    trouble: list[str] = []
+    end = time.monotonic() + EVIDENCE_ALL_S
+
+    def step(what: str, do: Callable[[], Any]) -> Any:
+        """Each on its own: one that fails costs none of the others, and is said here and at the hub."""
+        until = end + 1 if what == "send" else end  # it comes last: slow parts must not keep it out
+        if what not in ("row", "write", "background") and time.monotonic() >= until:
+            return None  # what waits is on this machine: the next call does it
+        try:
+            return do()
+        except _EVIDENCE_ERRORS as e:
+            log(f"evidence {what}: {type(e).__name__}")
+            if what == "write" or not isinstance(e, TimeoutError):  # busy: the next call does it
+                trouble.append(f"{what}: {type(e).__name__}")
+
+    row = None if before else step("row", lambda: evidence_row(data, failed))
+    if row or (not before and data.get("tool_name") == "Bash" and not data.get("is_interrupt")):
+        unwritten = [row] if row else []
+        # counted also when no row could be made of it
+        step("write", lambda: (box.file(list(unwritten), [], 1), unwritten.clear()))
+    step("gather", lambda: _gather(box, sid, str(data.get("transcript_path") or "")))
+    if row and row["kind"] == "cmd" and row["exit"] is None:
+
+        def remember() -> None:
+            with box.lock("gather", 2.0):
+                await_background(sid, data, row)
+
+        step("background", remember)
+    step("adopt", box.adopt)
+    step("send", lambda: box.send(soon=before, end=end + 1.5))
+    step("prune", box.prune)
+    if trouble:
+        box.tell(unwritten, "; ".join(trouble)[:200])
 
 
 def claim_line(data: dict[str, Any], token: str) -> str:
@@ -1984,7 +2581,12 @@ SECRET_SHAPES = tuple(
         (r"(://)[^/\s@\"']+(@)", r"\1[redacted]\2"),  # https://user:password@host
         (r"""(?i)((?:x-api-key|api-key|authorization|cookie)\s*:\s*)[^"']+""", r"\1[redacted]"),
         (rf"((?:^|\s)(?:-u|--user)(?:\s+|=)){_VALUE}", r"\1[redacted]"),
-        (r"(\bmysql\w*\b.*?\s-p)(?=[^\s-])\S+", r"\1[redacted]"),
+        (r"(\bmysql\w*\b.{0,300}?\s-p)(?=[^\s-])\S+", r"\1[redacted]"),
+        (r"(\bsshpass\s+-p\s*)\S+", r"\1[redacted]"),
+        (
+            r"((?:echo|printf)\s+)[^|;&]{1,400}(\|[^|;&]*--(?:password-stdin|with-token)\b)",
+            r"\1[redacted] \2",
+        ),
         (
             rf"(?i)((?:password|passwd|token|secret|api[_-]?key)[\w-]*(?:=|\s+))(?!\[){_VALUE}",
             r"\1[redacted]",
@@ -1997,14 +2599,18 @@ def _failed_path() -> Path:
     return state_dir() / f"pid-{claude_pid()}.failed"
 
 
-def shown_command(command: str, limit: int = FAILED_MAX) -> str:
+def masked_command(command: str, limit: int) -> str:
     """One line of a command with what looks like a credential masked; a long path is not one."""
     line = " ".join(command.split())
     for pattern, keep in SECRET_SHAPES:
         line = pattern.sub(keep, line)
     line = SECRET_RE.sub(lambda m: m[0] if m[0].count("/") > 1 else "[redacted]", line)
-    line = line.replace('"', "'")
     return line if len(line) <= limit else line[: limit - 1] + "\u2026"  # said to be cut
+
+
+def shown_command(command: str, limit: int = FAILED_MAX) -> str:
+    """The same for a line that quotes it."""
+    return masked_command(command, limit).replace('"', "'")
 
 
 def note_command(data: dict[str, Any], failed: bool) -> None:
@@ -2019,7 +2625,7 @@ def note_command(data: dict[str, Any], failed: bool) -> None:
             write_private(_failed_path(), line)
         elif not failed and line and read_private(_failed_path()) == line:
             _failed_path().unlink()
-    except OSError as e:
+    except (OSError, TooLarge) as e:
         log(f"failed command: {type(e).__name__}")
 
 
@@ -2346,22 +2952,6 @@ def ledger_line(token: str) -> str:
     return f"ledger has {where}; resolve or carry them (ledger_read)"
 
 
-def needs_me(token: str, shown: list[str], found: list[Any]) -> int:
-    """How many to ring for, when the waiter found `found`: the hub's own count, the one the Stop and prompt hooks say
-    (/v1/inbox/peek). The long-poll also returns posts in rooms this agent hears everything in, addressed to others: 0
-    unless something among the new ones needs it, and never more than were found (the hub's count includes older unread
-    ones). A hub that cannot say: every one found, as before."""
-    try:
-        query = f"?shown={','.join(shown)}" if shown else ""
-        got = call("GET", "/v1/inbox/peek" + query, token, None, 2.0) or {}
-        n, top = int(got["for_me"]), got.get("top")
-        oldest = min((int(m["seq"]) for m in found if m.get("seq")), default=0)
-        return 0 if n <= 0 or (top is not None and int(top) < oldest) else min(n, len(found))
-    except (HubError, ValueError, TypeError, KeyError, AttributeError) as e:
-        log(f"waiter peek: {type(e).__name__}")
-        return len(found)
-
-
 def cmd_stop(data: dict[str, Any]) -> int:
     token = session_token(safe_session_id(data.get("session_id")))
     if not token:
@@ -2444,11 +3034,12 @@ def wait_for_messages(
     since: int | None = None,
     since_cb: Callable[[int], None] | None = None,
     hold: Callable[[list[Any]], bool] | None = None,
-    count: Callable[[list[Any]], int] | None = None,
+    fresh: Callable[[list[Any]], list[Any]] | None = None,
 ) -> int | None:
     """Long-poll until something is unread (returns the count) or `max_s` passes (None). Each
     poll also heartbeats so an idle-but-listening session stays online. Raises HubError(401) if
-    the token is gone."""
+    the token is gone. `nudge`: the hub returns exactly what the peek counts as for me, and what it is pushing right now
+    only once that had its moment, so nothing is passed over here."""
     deadline = time.monotonic() + max_s
     errors = 0
     cursor = since
@@ -2460,7 +3051,7 @@ def wait_for_messages(
             call("POST", "/v1/agents/me/heartbeat", token, {}, timeout=5.0)
             res = call(
                 "GET",
-                f"/v1/inbox?wait={int(min(50, max(1, remaining)))}&mentions_only=true&limit=100"
+                f"/v1/inbox?wait={int(min(50, max(1, remaining)))}&mentions_only=true&nudge=true&limit=100"
                 + (f"&since={cursor}" if cursor is not None else ""),
                 token,
                 None,
@@ -2476,8 +3067,10 @@ def wait_for_messages(
             nxt = (res or {}).get("next_since")
             if isinstance(nxt, int):
                 cursor = nxt
-            if n and count is not None:
-                n = count(found)  # 0: nothing here needs a ring, wait past them
+            if n and fresh is not None:
+                n = len(
+                    fresh(found)
+                )  # none left: all displayed or announced already, wait past them
             if n:
                 if cursor is not None and since_cb is not None:
                     since_cb(cursor)
@@ -2629,7 +3222,7 @@ def ring_when_messages(
     watch_parent(lock, poll_s)
     spoken: list[int] = []
 
-    def unannounced(found: list[Any]) -> int:
+    def unannounced(found: list[Any]) -> list[Any]:
         if data.get("transcript_path"):
             time.sleep(
                 _settle_s()
@@ -2638,10 +3231,8 @@ def ring_when_messages(
         out = [
             m for m in found if m.get("id") not in shown and int(m.get("seq") or said + 1) > said
         ]
-        if not out or not (n := needs_me(token, list(shown), out)):
-            return 0
         spoken.extend(int(m.get("seq") or 0) for m in out)
-        return n
+        return out
 
     try:
         raw = read_private(since)
@@ -2686,7 +3277,7 @@ def cmd_wait(argv: list[str]) -> int:
         )
         return 1
     try:
-        n = wait_for_messages(token, max_s, count=lambda found: needs_me(token, [], found))
+        n = wait_for_messages(token, max_s)
     except HubError as e:
         print(f"hub-wait: hub refused the token ({e.status})", file=sys.stderr)
         return 1
@@ -2839,7 +3430,7 @@ def report_usage(event: str, data: dict[str, Any]) -> None:
     try:
         mark = state_dir() / f"pid-{claude_pid()}.usage"
         last, _, at = (read_private(mark) or "").partition(" ")
-        if time.time() - float(at or 0) < (BEACON_OFF_S if last == "off" else USAGE_EVERY_S):
+        if lately(float(at or 0), BEACON_OFF_S if last == "off" else USAGE_EVERY_S):
             return
         reading = usage_reading(sid)
         if (
@@ -2871,7 +3462,7 @@ def beacon(event: str, data: dict[str, Any]) -> None:
         mark = state_dir() / f"pid-{claude_pid()}.beacon"
         latest = state_dir() / f"pid-{claude_pid()}.beacon-latest"
         last, _, at = (read_private(mark) or "").partition(" ")
-        age = time.time() - float(at or 0)
+        age = abs(time.time() - float(at or 0))  # (a clock that was ahead)
         mine = f"{time.time()} {os.getpid()}"
         write_private(latest, mine)
         if not always and (

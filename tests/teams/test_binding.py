@@ -7,10 +7,14 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+
+import pytest
 
 from hub.teams import truth
 from hub_teams import launcher
@@ -265,3 +269,106 @@ async def test_the_host_is_told_to_install_hooks_only_when_the_flag_is_on(tmp_pa
         member: Any = None
         assert rig._open_window(spec, member) is False  # noqa: SLF001 (stops at trust)
     assert done == [tmp_path]
+
+
+# ---- the commit spool: an entry leaves only after the hub's answer ----------------------------------------------------------------
+@pytest.fixture
+def spool(tmp_path, monkeypatch):
+    monkeypatch.setenv("HUB_PIPELINE_STATE", str(tmp_path))
+    answers: dict[str, int] = {}
+    posted: list[str] = []
+
+    def post(body, _tok, _timeout):
+        posted.append(body["sha"])
+        return answers.get(body["sha"], answers.get("", 200)), {}
+
+    monkeypatch.setattr(hub_card, "post", post)
+
+    def shas(name="pipeline-spool.jsonl") -> list[str]:
+        path = tmp_path / name
+        lines = path.read_text().splitlines() if path.exists() else []
+        return [json.loads(x)["body"]["sha"] for x in lines]
+
+    def note() -> str:
+        path = tmp_path / "pipeline-unchecked.log"
+        return path.read_text() if path.exists() else ""
+
+    return SimpleNamespace(answers=answers, posted=posted, shas=shas, note=note, dir=tmp_path)
+
+
+@pytest.mark.parametrize("status", [0, 401, 403, 404, 429, 500])
+def test_a_commit_the_hub_did_not_take_waits(spool, status):
+    hub_card._spool(hub_card.key("t"), {"sha": "a"}, status)
+    assert spool.shas() == ["a"]
+    spool.answers[""] = status
+    hub_card.replay("t")
+    assert spool.shas() == ["a"]
+    spool.answers.clear()
+    hub_card.replay("t")
+    assert spool.shas() == []
+
+
+def test_a_commit_refused_for_good_is_set_aside_and_holds_up_nothing(spool):
+    for sha in ("a", "b"):
+        hub_card._spool(hub_card.key("t"), {"sha": sha}, 0)
+    hub_card._spool("someone else", {"sha": "theirs"}, 0)
+    spool.answers["a"] = 422
+    hub_card.replay("t")
+    assert spool.posted == ["a", "b"] and spool.shas() == ["theirs"]
+    assert spool.shas("pipeline-refused.jsonl") == ["a"] and "refused by the hub" in spool.note()
+
+
+def test_a_long_outage_and_an_old_entry(spool):
+    for i in range(300):
+        hub_card._spool(hub_card.key("t"), {"sha": str(i)}, 0)
+    assert len(spool.shas()) == 300
+    old = {"who": "gone", "body": {"sha": "old"}, "at": 1.0}
+    first = {"who": "gone", "body": {"sha": "no time"}}  # an older version's
+    path = spool.dir / "pipeline-spool.jsonl"
+    path.write_text("".join(json.dumps(e) + "\n" for e in (old, first)) + "{cut\n")
+    hub_card._spool(hub_card.key("t"), {"sha": "new"}, 0)
+    assert spool.shas() == ["no time", "new"]
+    assert "1 commit(s) never reached the hub" in spool.note() and "damaged" in spool.note()
+
+
+def test_commits_made_at_the_same_moment_are_all_kept(spool):
+    code = "import sys; from hub_teams.assets import hub_card as h; h._spool('w', {'sha': sys.argv[1]}, 0)"
+    kids = [subprocess.Popen([sys.executable, "-c", code, str(i)], cwd=ROOT) for i in range(8)]
+    assert [k.wait(60) for k in kids] == [0] * 8
+    assert sorted(spool.shas()) == [str(i) for i in range(8)], spool.note()
+
+
+def test_a_broken_answer_leaves_the_commit_in_the_spool(monkeypatch):
+    """An answer that is no HTTP, or stops half way, is no answer: the commit was lost without a word."""
+    for answer in (b"nonsense\r\n\r\n", b"HTTP/1.1 200 OK\r\nContent-Length: 99\r\n\r\n{"):
+
+        class Odd(BaseHTTPRequestHandler):
+            def do_POST(self, answer=answer):  # noqa: N802
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.wfile.write(answer)
+
+            def log_message(self, *a):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Odd)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        monkeypatch.setenv("HUB_URL", f"http://127.0.0.1:{server.server_port}")
+        assert hub_card.post({"sha": "a"}, "t", 5) == (0, {})
+        server.shutdown()
+
+
+def test_what_is_written_down_is_said_once_and_does_not_grow_for_ever(spool):
+    path = spool.dir / "pipeline-spool.jsonl"
+    hub_card._spool(hub_card.key("t"), {"sha": "a"}, 0)
+    with path.open("a") as f:
+        f.write("{cut\n")
+    spool.answers["a"] = 503
+    for _ in range(5):
+        hub_card.replay("t")
+    assert "damaged" not in spool.note()  # it still lies there
+    hub_card._spool(hub_card.key("t"), {"sha": "b"}, 0)
+    assert spool.note().count("damaged") == 1 and spool.shas() == ["a", "b"]
+    for i in range(3000):
+        hub_card._note(f"{i} " + "x" * 200)
+    assert sum(p.stat().st_size for p in spool.dir.glob("pipeline-unchecked.log*")) < 600_000
+    assert "2999 " in spool.note()

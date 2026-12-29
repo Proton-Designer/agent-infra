@@ -564,7 +564,8 @@ def test_live_runs_the_dry_run_plan_only(tmp_path):
     assert any(a[-1] == "--dry-run" for a in calls) and not any("--yes" in a for a in calls)
 
 
-def test_cli_usage_error_exit_2_and_json_shape(tmp_path, capsys):
+def test_cli_usage_error_exit_2_and_json_shape(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("PYTHONPATH", str(ROOT / "tests" / "no_live"))  # it starts `ops health`
     assert dod.main(["--no-such-flag"]) == 2
     o = green_rig(tmp_path)
     rc = dod.main(["--json", "--db", str(o.db), "--agents-dir", str(o.agents_dir), "--evidence-dir", str(o.evidence_dir),

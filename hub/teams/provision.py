@@ -500,16 +500,18 @@ async def sweep_silent(db: Database, state: Any, *, now_dt: datetime | None = No
         .isoformat(timespec="milliseconds")
         .replace("+00:00", "Z")
     )
-    rows = await db.fetchall(
+    silent = (
         "SELECT run_id, team_id, action FROM provision_runs p WHERE step='_run' AND state='running'"
         " AND NOT EXISTS (SELECT 1 FROM provision_runs q WHERE q.run_id=p.run_id AND q.step='_run' AND q.state IN ('succeeded','failed'))"
-        " AND (SELECT MAX(at) FROM provision_runs z WHERE z.run_id=p.run_id) < ?",
-        (cutoff,),
+        " AND (SELECT MAX(at) FROM provision_runs z WHERE z.run_id=p.run_id) < ?"
     )
+    rows = await db.fetchall(silent, (cutoff,))
     out = []
     for r in rows:
         ts = now()
         async with db.write() as c:
+            if not await db.fetchone(f"{silent} AND p.run_id=?", (cutoff, r["run_id"])):
+                continue  # it reported a step, or ended, since it was read
             await c.execute("INSERT INTO provision_runs(id, team_id, run_id, action, step, state, detail, at) VALUES (?,?,?,?,?,?,?,?)", (new_id(), r["team_id"], r["run_id"], r["action"], "_run", "failed", "engine went silent", ts))  # fmt: skip
             await c.execute(
                 "UPDATE teams SET status='failed', updated_at=? WHERE id=?", (ts, r["team_id"])

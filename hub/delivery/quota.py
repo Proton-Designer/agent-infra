@@ -21,9 +21,10 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from hub import alive
 from hub.auth.deps import AuthContext, current_agent, get_db
 from hub.db.conn import Database
-from hub.delivery import addressed, plan
+from hub.delivery import addressed, plan, reminders
 from hub.messages import system_posts
 
 log = logging.getLogger("hub.quota")
@@ -224,7 +225,7 @@ def _notice(rows: list[Any]) -> str:
     named = "; ".join(f"{r['message_id']} from {r['sender_id']}" for r in rows)
     return (
         f"{len(rows)} message(s) were held while your 5-hour usage window was nearly full and are released now: {named}. "
-        "Read each with get_message(id)."
+        'Read each with get_message(id) or get_history(room, query="id:ID").'
     )
 
 
@@ -236,8 +237,8 @@ async def release(
     ts = _iso(now)
     under = {a for a, pct in (await current(db, now)).items() if pct < HOLD_PCT}
     waiting = await db.fetchall(
-        "SELECT agent_id, seq, message_id, sender_id, release_at FROM quota_holds WHERE released_at IS NULL"
-        " ORDER BY agent_id, seq"
+        f"SELECT qh.agent_id, qh.seq, qh.message_id, qh.sender_id, qh.release_at, COALESCE({reminders.NOTHING_LEFT}, 0) AS over"  # noqa: S608
+        " FROM quota_holds qh LEFT JOIN messages m ON m.seq=qh.seq WHERE qh.released_at IS NULL ORDER BY qh.agent_id, qh.seq"
     )
     due: dict[str, list[Any]] = {}
     for r in waiting:
@@ -246,21 +247,39 @@ async def release(
     done = 0
     for agent, rows in due.items():
         batch = rows[:NOTICE_IDS]  # the rest go on the next pass
+        room, seq = "", None
         async with db.write() as c:
-            room, seq = await system_posts.insert_agent(
-                c,
-                agent,
-                _notice(batch),
-                {"kind": "quota_release", "held": [r["message_id"] for r in batch], "to": agent},
-                at=ts,
-            )
+            # taken first: what another pass released a moment ago is not told again
+            batch = [
+                r
+                for r in batch
+                if (
+                    await c.execute(
+                        "UPDATE quota_holds SET released_at=? WHERE agent_id=? AND seq=? AND released_at IS NULL",
+                        (ts, agent, r["seq"]),
+                    )
+                ).rowcount
+            ]
+            named = [r for r in batch if not r["over"]]  # not one whose card was finished meanwhile
+            if named:
+                room, seq = await system_posts.insert_agent(
+                    c,
+                    agent,
+                    _notice(named),
+                    {
+                        "kind": "quota_release",
+                        "held": [r["message_id"] for r in named],
+                        "to": agent,
+                    },
+                    at=ts,
+                )
             for r in batch:
                 await c.execute(
-                    "UPDATE quota_holds SET released_at=?, notice_seq=? WHERE agent_id=? AND seq=? AND released_at IS NULL",
-                    (ts, seq, agent, r["seq"]),
+                    "UPDATE quota_holds SET notice_seq=? WHERE agent_id=? AND seq=?",
+                    (seq, agent, r["seq"]),
                 )
         done += len(batch)
-        if notifier is not None:
+        if notifier is not None and seq is not None:
             try:
                 await notifier.publish(room, seq, [agent])
             except Exception:  # noqa: BLE001  the rows are durable
@@ -287,6 +306,7 @@ async def loop(db: Database, notifier: Any) -> None:
         try:
             await release(db, notifier)
             await plan.watch(db, notifier)
+            alive.beat()
         except Exception:  # noqa: BLE001  the next pass tries again
             log.exception("quota release failed")
         await asyncio.sleep(LOOP_S)

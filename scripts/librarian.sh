@@ -34,6 +34,8 @@ case "$DIR" in /*) ;; *) die "LIBRARIAN_DIR must be an absolute path" 2 ;; esac
 [[ "$DIR" =~ ^/[A-Za-z0-9._/@+-]+$ ]] || die "LIBRARIAN_DIR has characters that are not allowed" 2
 # shellcheck source=../integrations/launchd/resolve-bin.sh
 . "$REPO/integrations/launchd/resolve-bin.sh"
+# shellcheck source=../integrations/launchd/lib.sh
+. "$REPO/integrations/launchd/lib.sh"
 
 # NOT named TMUX: tmux itself reads $TMUX (its socket path) from the environment, so assigning it made every tmux call fail when this
 # script ran from inside a tmux pane (status/stop reported "NOT running" for a running session)
@@ -98,7 +100,7 @@ stamp_stale() { # 0 = stale, 1 = fine, 2 = no stamp
   local st now boundary; [ -f "$STAMP" ] || return 2
   st="$(cat "$STAMP" 2>/dev/null)"; [[ "$st" =~ ^[0-9]+$ ]] || return 0
   now="$(now_s)"
-  boundary="$(date -j -r "$now" -v"${FRESH_HOUR#0}"H -v0M -v0S +%s)"; [ "$boundary" -le "$now" ] || boundary=$((boundary - 86400))
+  boundary="$(epoch_today_at "$now" "${FRESH_HOUR#0}")"; [ "$boundary" -le "$now" ] || boundary=$((boundary - 86400))
   { [ "$st" -lt "$boundary" ] || [ $((now - st)) -ge 86400 ]; } && return 0
   return 1
 }

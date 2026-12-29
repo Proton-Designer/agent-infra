@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import subprocess
 import sys
@@ -210,7 +211,8 @@ async def test_the_cli_moves_cards_named_by_a_git_range(hub, tmp_path):
     # what a deploy or a worktree passes is not the team's folder itself: the repository behind it counts
     other = tmp_path / "deploy checkout"
     git("worktree", "add", "-q", "--detach", str(other))
-    p = subprocess.run(
+    p = await asyncio.to_thread(  # as in run_cli
+        subprocess.run,
         [sys.executable, "-m", "hub", "pipeline-refs", "deployed", "--repo", str(other), "--range",
          f"{old}..{new}", "--db", path],
         cwd=ROOT, capture_output=True, text=True, timeout=60, check=False,
@@ -359,8 +361,10 @@ class Repo:
 
 async def run_cli(hub: Any, repo: Repo, event: str, old: str, new: str) -> str:
     path = (await hub.db.fetchone("PRAGMA database_list"))["file"]
-    p = subprocess.run(
-        [sys.executable, "-m", "hub", "pipeline-refs", event, "--repo", str(repo.path), "--range",
+    # in a thread, as live: the hub runs on beside the command. A blocked event loop can stop one of its writes half way, and then the
+    # command finds the database locked until it gives up
+    p = await asyncio.to_thread(
+        subprocess.run, [sys.executable, "-m", "hub", "pipeline-refs", event, "--repo", str(repo.path), "--range",
          f"{old}..{new}", "--db", path],
         cwd=ROOT, capture_output=True, text=True, timeout=60, check=False,
     )  # fmt: skip

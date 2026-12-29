@@ -475,7 +475,7 @@ async def get_pipeline(
     team: str,
     assignee: str | None = None,
     stages: str | None = None,
-    include_complete: str = "recent",
+    include_complete: str = "recent",  # finished cards of the last 7 days; "all": every one of them
     ctx: AuthContext = Depends(current_agent),
     db: Database = Depends(get_db),
 ) -> dict[str, Any]:
@@ -634,7 +634,7 @@ async def move_task(
     reviewer = body.get("reviewer")
     return await pipeline.move_task(
         db, _st(request), ctx, task_id, str(body.get("stage", "")), body.get("note"),
-        reviewer=str(reviewer) if reviewer else None,
+        reviewer=str(reviewer) if reviewer else None, until=body.get("until"),
     )  # fmt: skip
 
 
@@ -686,6 +686,7 @@ async def block_task(
         str(body.get("on_kind", "")),
         str(body.get("on_id", "")),
         str(body.get("reason", "")),
+        body.get("until"),
     )
 
 

@@ -9,16 +9,19 @@ import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from hub import alive
+from hub.brain import gaps
 from hub.console.home import is_test
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import now
-from hub.delivery import channel_state
+from hub.delivery import channel_state, unread
 from hub.gates import service as gates
+from hub.machines import vitals
 from hub.messages import attention, system_posts
 from hub.messages import stats as comms_stats
 from hub.rooms.errors import HubError
-from hub.teams import cardtruth, ledger, truth, waitmetrics
+from hub.teams import blocked_clock, cardtruth, ledger, truth, waitmetrics
 
 log = logging.getLogger("hub.digest")
 MAX_CHARS = 6000
@@ -59,7 +62,8 @@ async def collect(db: Database, since: str) -> list[dict[str, Any]]:
     )
     doing = await _counts(
         db,
-        "SELECT assignee_id a, COUNT(*) n FROM tasks WHERE state IN ('working','review') GROUP BY 1",
+        "SELECT assignee_id a, COUNT(*) n FROM tasks t WHERE state='working' OR (state='review' AND NOT EXISTS (SELECT 1 FROM task_blockers b"
+        " WHERE b.task_id=t.message_id AND b.resolved_at IS NULL)) GROUP BY 1",
     )
     asking = await _counts(
         db, "SELECT assignee_id a, COUNT(*) n FROM tasks WHERE state='input_required' GROUP BY 1"
@@ -67,7 +71,7 @@ async def collect(db: Database, since: str) -> list[dict[str, Any]]:
     blocked: dict[str, list[str]] = {}
     for r in await db.fetchall(
         "SELECT t.assignee_id a, b.on_kind, b.on_id FROM task_blockers b JOIN tasks t ON t.message_id=b.task_id"
-        " WHERE b.resolved_at IS NULL AND t.state NOT IN ('completed','failed','canceled') ORDER BY b.on_kind, b.on_id"
+        " WHERE b.resolved_at IS NULL AND t.state NOT IN ('submitted','completed','failed','canceled') ORDER BY b.on_kind, b.on_id"
     ):
         blocked.setdefault(r["a"], []).append("Ayman" if r["on_kind"] == "owner" else r["on_id"])
     to_ack: dict[str, int] = {}
@@ -195,6 +199,22 @@ def render(rows: list[dict[str, Any]], since: str, cap: int = MAX_CHARS, latency
     return "\n".join([*lines, *tail, f"\n(since {since[:13].replace('T', ' ')}:00Z)"])
 
 
+async def went_on(db: Database, since: str) -> str:
+    """Cards that waited on Ayman and wait no longer by somebody else's word, not his: allowed (a block is a note, not a lock), but he hears
+    of it, whichever way it was done: taken up again, parked or canceled."""
+    rows = await db.fetchall(
+        "SELECT target, json_extract(detail,'$.to') AS way FROM audit_log WHERE at >= ? AND agent_id NOT IN ('ayman','system')"
+        " AND ((action='task.unblock' AND json_extract(detail,'$.on')='owner')"
+        "  OR (action IN ('task.update','task.stage') AND json_extract(detail,'$.unblocked')='owner')) ORDER BY at, id",
+        (since,),
+    )
+    if not rows:
+        return ""
+    last = {r["target"]: {"submitted": " parked", "canceled": " canceled", "failed": " failed"}.get(r["way"], "") for r in rows}  # fmt: skip
+    ids = ", ".join(k + how for k, how in sorted(last.items())[:5]) + (", ..." if len(last) > 5 else "")  # fmt: skip
+    return f"went on without you: {len(last)} cards that waited on you ({ids})"
+
+
 def latency_line(by_kind: dict[str, dict[str, Any]]) -> str:
     parts = [f"{k} {v['p50_s']:g}/{v['p95_s']:g}" for k, v in by_kind.items() if v["read"]]
     return "read after, seconds p50/p95: " + ", ".join(parts) if parts else ""
@@ -224,11 +244,18 @@ async def build(
     text = render(rows, start, latency=latency)
     if attention.ON and not agent and not team and (held := await attention.held_today(db, at)):
         text += f"\n{held} more held (over today's push limits)."  # TASK-244
+    if not agent and not team and (alarms := await vitals.still_on(db, at)):
+        text += f"\n{alarms}"  # told once when it began; here until it ends
     if gates.ON and not agent and not team:  # EVIDENCE-GATES: what the checks caught
         if line := gates.digest_line(await gates.counts(db, start)):
             text += f"\n{line}"
+    if not agent and not team and (deaf := await unread.digest_line(db, at)):  # UNREAD-ALARM
+        text += f"\n{deaf}"
     if not agent and not team and (line := await truth.digest_line(db, start)):  # PIPELINE-TRUTH
         text += f"\n{line}"
+    if not agent and not team:
+        for line in (await went_on(db, start), await blocked_clock.digest_line(db, start)):
+            text += f"\n{line}" if line else ""
     if (
         not agent and not team and (held := await cardtruth.line(db, at))
     ):  # CARD-TRUTH B5: one line for the stopped teams
@@ -242,6 +269,10 @@ async def build(
     ):  # HUB-WAIT-METRICS: yesterday, per team: working vs waiting, features live
         for wait_line in await waitmetrics.digest_lines(db, now=at):
             text += f"\n{wait_line}"
+    if not agent and not team:  # BRAIN-GAPS: at most once a week
+        when = at or datetime.now(UTC)
+        if line := await gaps.digest_line(db, when):
+            text += f"\n{line}"
     return {"since": start, "agents": rows, "text": text}
 
 
@@ -274,6 +305,7 @@ async def daily_loop(db: Database, state: Any, at: str, every_s: float = 60.0) -
     while True:
         try:
             await post_daily(db, state, at, datetime.now().astimezone())
+            alive.beat()
         except Exception:
             log.exception("daily digest failed")
         await asyncio.sleep(every_s)

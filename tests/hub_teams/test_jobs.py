@@ -3,12 +3,14 @@ hold, signals; the never-block rule reaches every delivery channel; the long-for
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
 import signal
 import subprocess
 import sys
+import threading
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -167,14 +169,17 @@ def test_stopping_a_job_stops_what_it_started_and_the_exit_code_is_the_commands(
 def test_heavy_jobs_hold_while_memory_pressure_is_high_and_a_deploy_does_not(env):
     env.pressure.write_text("2")
     p = job(env, "test", "held", secs=0)
+    said: list[str] = []  # read as it comes: on a busy machine the job may look at the level late
+    reader = threading.Thread(target=lambda: said.extend(iter(p.stderr.readline, "")), daemon=True)
+    reader.start()
+    assert wait(lambda: "holding: memory pressure is warn" in "".join(said))
     assert not wait(lambda: lines(env), timeout=1.5)
     assert job(env, "deploy", "urgent", secs=0).wait(15) == 0
     env.pressure.write_text("4")
-    time.sleep(0.7)
+    assert wait(lambda: "critical" in "".join(said))
+    assert lines(env) == ["start-urgent", "end-urgent"]  # still held
     env.pressure.write_text("1")
     assert p.wait(15) == 0
-    err = p.stderr.read()
-    assert "holding: memory pressure is warn" in err and "critical" in err
     assert lines(env) == ["start-urgent", "end-urgent", "start-held", "end-held"]
 
 
@@ -397,7 +402,7 @@ def test_a_heavy_job_is_told_its_share_of_the_core_budget_and_a_deploy_is_not(en
     env.env["AGENT_JOBS_TEST_SLOTS"] = "1"
     assert env.start("build", "--", "/bin/sh", "-c", code).wait(15) == 0
     assert out.read_text().split() == [
-        "5",
+        str(max(1, max(1, (os.cpu_count() or 12) - 2) // 2)),  # half of this machine's own budget
         "none",
         "3",
         "7",
@@ -579,3 +584,79 @@ def test_a_finished_job_leaves_one_line_of_who_queued_when_and_started_when(env)
     assert (e["who"], e["lane"], e["rc"]) == ("agent-hub-eng9", "test", 0)
     assert before - 1 <= e["queued"] <= e["started"] <= e["ended"] <= time.time() + 1
     assert set(e) == {"who", "lane", "queued", "started", "ended", "rc"}  # nothing of the command
+
+
+# ---- the result it leaves for the hub's ledger (the reader is the session's hook, hub_hook.py `job_rows`) -------------------------------
+@pytest.fixture
+def ledger(tmp_path, monkeypatch):
+    folder = tmp_path / "sessions"
+    monkeypatch.setenv("HUB_SESSION_DIR", str(folder))
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s-1")
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    return folder / "jobs-s-1.jsonl"
+
+
+def test_a_result_is_never_written_behind_the_readers_back(ledger):
+    """The hook renames the file, waits for a writer that holds it, reads it and removes it. All of it while jobs end."""
+    from tests.gates.test_fields_and_admissions import hook
+
+    h, got, stop = hook(), [], []
+
+    def read() -> None:
+        while not stop or ledger.exists():
+            got.extend(r["cmd"] for r in h.job_rows("s-1"))
+
+    ledger.parent.mkdir(mode=0o700)
+    reader = threading.Thread(target=read)
+    reader.start()
+    writers = [
+        threading.Thread(
+            target=lambda k=k: [jobs._leave_result([f"t{k}-{i}"], 0, 1.7e9) for i in range(40)]
+        )
+        for k in range(4)
+    ]
+    for w in writers:
+        w.start()
+    for w in writers:
+        w.join()
+    stop.append(1)
+    reader.join()
+    assert sorted(got) == sorted(f"t{k}-{i}" for k in range(4) for i in range(40))
+
+
+def test_a_half_written_line_stays_a_line_of_its_own(ledger):
+    jobs._leave_result(["one"], 0, 1.0)
+    with ledger.open("a") as f:
+        f.write('{"cmd": "kil')
+    jobs._leave_result(["two"], 0, 1.0)
+    lines = ledger.read_text().splitlines()
+    assert [json.loads(lines[i])["cmd"] for i in (0, 2)] == ["one", "two"] and len(lines) == 3
+
+
+def test_a_result_that_cannot_be_left_is_said(ledger, capsys):
+    ledger.parent.write_text("a file where the folder should be")
+    jobs._leave_result(["make", "check"], 2, 1.0)
+    assert "the result (exit 2) could not be left" in capsys.readouterr().err
+
+
+def test_what_narrows_a_run_and_a_cut_are_part_of_the_recorded_command(ledger, monkeypatch):
+    from hub.gates import evidence
+
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-k one")
+    jobs._leave_result(["pytest", "-q"], 0, 1.0)
+    monkeypatch.delenv("PYTEST_ADDOPTS")
+    jobs._leave_result(["pytest", "-q", "x" * 5000], 0, 1.0)
+    narrowed, cut = [json.loads(x)["cmd"] for x in ledger.read_text().splitlines()]
+    assert narrowed == "PYTEST_ADDOPTS='-k one' pytest -q"
+    assert not evidence.ran(narrowed, "pytest -q") and not evidence.ran(cut, "pytest -q")
+
+
+def test_a_reader_that_hangs_does_not_hold_up_a_finished_job(tmp_path, monkeypatch):
+    """The hook reads the file under its lock. One that is stopped, not dead, keeps it: the job is over all the same."""
+    monkeypatch.setattr(jobs, "LEAVE_S", 0.2)
+    path = tmp_path / "jobs-s.jsonl"
+    path.write_text("")
+    with path.open("rb") as f:
+        fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+        jobs._add_line(path, "{}")
+    assert path.read_text() == "{}\n"

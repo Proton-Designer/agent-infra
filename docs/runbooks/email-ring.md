@@ -8,7 +8,7 @@ From the hub's own Gmail account (never a personal one), to one address of an al
 - Admin-configured only. The wake is `{"type":"email","min_interval_s":60,"target":{"name":"alfred","to":"<address>"}}`; `to` must be on
   `HUB_EMAIL_RING_TO` (exact, lowercased), and the sender may not equal it. Missing env = the wake cannot be set and does not fire.
 - One mail per burst; floor 30 s per agent (the wake's `min_interval_s` can raise it, default 60); 30 mails per agent per rolling 24 h
-  (`HUB_EMAIL_RING_DAILY_CAP`); nothing while the global pause is on; never for a message the agent sent itself. Loops are bounded by the hop breaker, the floor, burst coalescing and the cap.
+  (`HUB_EMAIL_RING_DAILY_CAP`; a mail still on its way counts too, its place is taken before it goes); nothing while the global pause is on; never for a message the agent sent itself. Loops are bounded by the hop breaker, the floor, burst coalescing and the cap.
 - 20 min with no read after a ring = ONE alert and no second mail (a second mail would start a second run). A read resets it.
 - After a refused Gmail login (`smtp_auth`) nothing more is sent, one alert only, until the Keychain password differs from the one that failed
   or `scripts/prod.sh hub agent email-ring-clear` runs (this protects the hub Gmail from a lockout).

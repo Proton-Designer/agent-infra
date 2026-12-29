@@ -71,7 +71,10 @@ def covers(server: Any, env: Mapping[str, str]) -> bool:
 
 def _ps(pid: int) -> tuple[int, str]:
     out = subprocess.run(
-        ["ps", "-o", "ppid=,command=", "-p", str(pid)], capture_output=True, text=True, timeout=3
+        ["ps", "-ww", "-o", "ppid=,command=", "-p", str(pid)],
+        capture_output=True,
+        text=True,
+        timeout=3,
     ).stdout.strip()
     parent, _, command = out.partition(" ")
     return (int(parent), command.strip()) if parent.isdigit() else (0, "")

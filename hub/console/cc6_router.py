@@ -127,9 +127,7 @@ async def _security_ctx(request: Request, f: dict[str, str] | None = None) -> di
         "dod": await dod.dod_view(db, st),
         "toggles": await security.toggles_view(db, st),
         "oauth_enabled": st.settings.public_oauth_enabled,
-        "oauth": await _oauth_view(db, allow=st.settings.oauth_auto_approve)
-        if st.settings.public_oauth_enabled
-        else None,
+        "oauth": oauth,
     }
 
 

@@ -11,17 +11,21 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from hub import alive
 from hub.db.conn import Database
-from hub.delivery import addressed, notices
+from hub.delivery import addressed, notices, received
 from hub.delivery.wake import quiet_state
 from hub.limits import Limits
 from hub.rules import service as rules
+
+log = logging.getLogger("hub.bridge.doorbell")
 
 
 @dataclass
@@ -62,8 +66,8 @@ class DoorbellCore:
             return
         rows = await self.db.fetchall(
             "SELECT m.seq FROM members mem JOIN messages m ON m.room_id=mem.room_id AND m.seq > mem.last_read_seq"
-            " WHERE mem.agent_id=? AND m.sender_id != mem.agent_id ORDER BY m.seq DESC LIMIT 20",
-            (agent_id,),
+            f" WHERE mem.agent_id=:me AND m.sender_id != :me AND NOT {received.received_sql()} ORDER BY m.seq DESC LIMIT 20",
+            {"me": agent_id},
         )
         for r in rows:
             if row := await self._triage(r["seq"]):
@@ -176,11 +180,19 @@ class DoorbellCore:
             return "quiet"
         return None
 
+    async def _decide(self, seq: int) -> None:
+        """`on_message` for the loop (alive.Rows catches and counts what fails): an error says which message it was."""
+        try:
+            await self.on_message(seq)
+        except Exception:
+            log.exception("bridge doorbell: message not handled", extra={"seq": seq})
+            raise
+
     async def _pump(self, notifier: Any) -> None:
         """Feed every new message seq (never history) to on_message, and flush once a second."""
         top = await self.db.fetchone("SELECT COALESCE(MAX(seq), 0) AS s FROM messages")
         self._last_seq = top["s"] if top else 0
-        tap = notifier.tap(maxsize=5000)
+        tap, rows = notifier.tap(maxsize=5000), alive.Rows()
         try:
             while True:
                 try:
@@ -188,12 +200,13 @@ class DoorbellCore:
                     seq = int(data["seq"])
                     if seq > self._last_seq:
                         self._last_seq = seq
-                        with contextlib.suppress(Exception):
-                            await self.on_message(seq)
+                        await rows.each(self._decide(seq))
                 except TimeoutError:
                     pass
                 with contextlib.suppress(Exception):
                     await self.flush()
+                    if rows.well:
+                        alive.beat()
         finally:
             notifier.untap(tap)
 

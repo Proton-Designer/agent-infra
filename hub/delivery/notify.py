@@ -36,7 +36,8 @@ class Subscription:
 class Notifier:
     def __init__(self) -> None:
         self._latest: dict[str, int] = {}
-        self._waiters: dict[str, set[asyncio.Event]] = defaultdict(set)
+        # agent -> its open waits: event -> (the room it is limited to, or None; only what is addressed to the agent)
+        self._waiters: dict[str, dict[asyncio.Event, tuple[str | None, bool]]] = defaultdict(dict)
         self._subs: dict[str, set[Subscription]] = defaultdict(set)
         self._taps: set[Subscription] = set()
         self._pokes: set[str] = set()
@@ -47,6 +48,16 @@ class Notifier:
     def is_listening(self, agent_id: str) -> bool:
         """A push stream or a long-poll is open for this agent right now."""
         return bool(self._subs.get(agent_id) or self._waiters.get(agent_id))
+
+    def hands_over(self, agent_id: str, room: tuple[str, str | None], direct: bool) -> bool:
+        """Something open right now would give the agent a message of this room (its id and name): a push stream, or a wait that
+        is not limited to another room, nor to what is addressed to the agent when this is not (`direct`)."""
+        if self._subs.get(agent_id):
+            return True
+        return any(
+            (only is None or only in room) and (direct or not addressed)
+            for only, addressed in self._waiters.get(agent_id, {}).values()
+        )
 
     def latest(self, agent_id: str) -> int:
         """Highest seq published to this agent since process start (0 if none)."""
@@ -120,14 +131,23 @@ class Notifier:
     def untap(self, sub: Subscription) -> None:
         self._taps.discard(sub)
 
-    async def wait(self, agent_id: str, after_seq: int, timeout: float) -> bool:  # noqa: ASYNC109
-        """True as soon as something newer than `after_seq` was published to the agent."""
+    async def wait(
+        self,
+        agent_id: str,
+        after_seq: int,
+        timeout: float,  # noqa: ASYNC109
+        *,
+        room: str | None = None,
+        addressed: bool = False,
+    ) -> bool:
+        """True as soon as something newer than `after_seq` was published to the agent. `room` (id or name) and `addressed` say
+        what the caller will hand over, so that a wait on one room is not taken for listening to everything (`hands_over`)."""
         if self.latest(agent_id) > after_seq:
             return True
         if timeout <= 0:
             return False
         ev = asyncio.Event()
-        self._waiters[agent_id].add(ev)
+        self._waiters[agent_id][ev] = (room, addressed)
         try:
             # Re-check after registering: a publish between the check and the add is not lost.
             if self.latest(agent_id) > after_seq:
@@ -136,7 +156,7 @@ class Notifier:
                 await asyncio.wait_for(ev.wait(), timeout)
             return self.latest(agent_id) > after_seq
         finally:
-            self._waiters[agent_id].discard(ev)
+            self._waiters[agent_id].pop(ev, None)
             if not self._waiters[agent_id]:
                 del self._waiters[agent_id]
 

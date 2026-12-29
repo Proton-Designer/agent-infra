@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
+from hub.console import timefmt
 from hub.console.text import reveal
 from hub.db.conn import Database
 from hub.machines import service
@@ -55,6 +56,8 @@ def _pill(m: dict[str, Any], x: dict[str, Any], at: datetime) -> str:
     if m["state"] == "client":  # connected through its agents; nothing reports its memory
         how = "supervisor not reporting" if m["last_report_at"] else "client only"
         return f"Connected · {how} · {_agents(m)}"
+    if m["state"] == "offline" and not m["always_on"]:  # expected: a laptop sleeps
+        return f"Asleep or away since {timefmt.w12(m['last_seen_at'])}"
     return (
         f"Offline · last seen {_ago(m['last_seen_at'], at)}"
         if m["state"] == "offline"
@@ -97,12 +100,15 @@ def view(m: dict[str, Any], at: datetime) -> dict[str, Any]:
         "name": reveal(m["name"]),
         "state": m["state"],
         "online": online,
+        "sleeps": m["state"] == "offline" and not m["always_on"],
         "has_memory": bool(mem),
         "note": (
             "Client only: no supervisor reports memory or CPU from this machine."
             if m["state"] == "client" and not m["last_report_at"]
             else "Its supervisor is not reporting."
             if m["state"] == "client"
+            else "This machine may sleep: nothing is wrong. Its agents read their messages when it is back."
+            if m["state"] == "offline" and not m["always_on"]
             else "Nothing is reporting from this machine."
         ),
         "used": gb(used),

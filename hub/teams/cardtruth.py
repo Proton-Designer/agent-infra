@@ -1,14 +1,18 @@
 """CARD-TRUTH B (Ayman 2026-12-04: root causes, not symptoms): which cards are not part of the active board and why.
 
-HELD. A team that has been stopped for HELD_AFTER_S (7 days; archived ones too) is not working: its open cards (backlog, in progress,
-blocked, review) are HELD, nothing is marked in the database: it is derived from the team's status, so they leave the aggregate boards
-(`list_tasks` across teams), nobody is nagged about them (the forgotten/review sweeps only look at running and paused teams), and Ayman
+HELD. A team that has been stopped for HELD_AFTER_S (7 days) or is archived is not working: its open cards (backlog, in progress,
+blocked, review) are HELD (an archived team's at once), nothing is marked in the database: it is derived from the team's status, so they leave the aggregate boards
+(`list_tasks` across teams, Needs you, Home), nobody is nagged about them (the forgotten/review sweeps only look at running and paused teams), and Ayman
 gets ONE line (`line`, in the daily briefing) naming each stopped team and its held cards. The day the team runs again they are
 simply back. The team's own pipeline view still lists them, flagged `held`.
 
 JUNK. A card with no team, or whose team no longer exists, that has been open and untouched for JUNK_S (7 days) is nobody's: it is
 archived (state canceled, noted, never deleted). New titleless ones cannot be made (hub.messages.service), a team card needs a team
-(pipeline.add_task), and tasks posted without a team get their title written at creation."""
+(pipeline.add_task), and tasks posted without a team get their title written at creation.
+
+DONE. A finished card (completed, failed, canceled) leaves the boards, their counts, the lists of the API and the agents' tools
+DONE_DAYS after it last changed. A filter on reading, nothing is deleted: every list shows the older ones on request, and a card that is
+reopened is an open card again."""
 
 from __future__ import annotations
 
@@ -24,6 +28,7 @@ HELD_AFTER_S = 7 * 86400
 JUNK_S = 7 * 86400
 OPEN = "('submitted','working','input_required','review')"
 HELD_STATUSES = ("stopped", "archived")
+DONE_DAYS = 7
 
 
 def _iso(at: datetime) -> str:
@@ -59,11 +64,17 @@ async def is_held(db: Database, team_id: str, at: datetime | None = None) -> boo
     return row is not None
 
 
-HELD_SQL = "t.team_id NOT IN (SELECT id FROM teams WHERE status IN ('stopped','archived') AND COALESCE(status_at, updated_at) < ?)"  # for a query on tasks t that lists OPEN cards across teams: bind _iso(at - HELD_AFTER_S)
+# for a query on tasks t that lists OPEN cards across teams: bind held_cut(). An archived team's are off the board at once
+HELD_SQL = "t.team_id NOT IN (SELECT id FROM teams WHERE status='archived' OR (status='stopped' AND COALESCE(status_at, updated_at) < ?))"
 
 
 def held_cut(at: datetime | None = None) -> str:
     return _iso((at or datetime.now(UTC)) - timedelta(seconds=HELD_AFTER_S))
+
+
+def done_cut(at: datetime | None = None) -> str:
+    """Finished cards last changed before this are off the boards and lists."""
+    return _iso((at or datetime.now(UTC)) - timedelta(days=DONE_DAYS))
 
 
 async def line(db: Database, at: datetime | None = None) -> str:

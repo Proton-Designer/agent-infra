@@ -19,6 +19,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from hub import alive
 from hub.auth.audit import audit
 from hub.console import rooms_view
 from hub.db.conn import Database
@@ -211,16 +212,13 @@ async def delete_rooms(
     skipped: list[dict[str, str]] = []
     total = 0
     for rid in dict.fromkeys(ids):
-        why = await protection(db, rid)
-        if why:
-            skipped.append({"id": rid, "why": why})
-            continue
-        files = [
-            r["id"] for r in await db.fetchall("SELECT id FROM attachments WHERE room_id=?", (rid,))
-        ]
         n: dict[str, int] = {}
         try:
             async with db.write() as c:
+                # asked where it is deleted: a room that became a team's a moment ago stays
+                if why := await protection(db, rid):
+                    skipped.append({"id": rid, "why": why})
+                    continue
 
                 async def cnt(sql: str, rid: str = rid) -> int:
                     async with c.execute(sql, (rid,)) as cur:
@@ -231,7 +229,7 @@ async def delete_rooms(
                 n["reactions"] = await cnt(
                     "SELECT COUNT(*) FROM message_reactions WHERE message_id IN (SELECT id FROM messages WHERE room_id=?)"
                 )
-                n["attachments"] = len(files)
+                n["attachments"] = await cnt("SELECT COUNT(*) FROM attachments WHERE room_id=?")
                 n["receipts"] = await cnt("SELECT COUNT(*) FROM receipt_events WHERE room_id=?")
                 n["members"] = await cnt("SELECT COUNT(*) FROM members WHERE room_id=?")
                 await c.execute(
@@ -271,6 +269,7 @@ async def retention_loop(
             out = await run(app_state.db, "system", owner_id, attachments_root(app_state.settings))
             if any(out.values()):
                 log.info("chat retention", extra=out)
+            alive.beat()
         except asyncio.CancelledError:
             raise
         except Exception:

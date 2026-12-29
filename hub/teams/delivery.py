@@ -27,6 +27,7 @@ from hub.auth.deps import AuthContext
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import now as now_iso
+from hub.delivery import received
 from hub.limits import Limits, get_limits
 from hub.messages import attention
 from hub.rooms.errors import HubError
@@ -81,11 +82,12 @@ def owner_voice(actor: AuthContext, goal: Any) -> bool:
     )
 
 
-def _cut(text: str, limit: int = MAX_BODY_BYTES) -> str:
+def _cut(text: str, pull_only: bool = False, limit: int = MAX_BODY_BYTES) -> str:
     raw = text.encode()
     if len(raw) <= limit:
         return text
-    return raw[:limit].decode(errors="ignore") + "\n[cut: read the rest with get_directive]"
+    rest = "ask here for the rest" if pull_only else "read the rest with get_directive"
+    return raw[:limit].decode(errors="ignore") + f"\n[cut: {rest}]"
 
 
 def body_for(goal: Any, event: str, assigned: str, pull_only: bool, files: int = 0) -> str:
@@ -104,9 +106,8 @@ def body_for(goal: Any, event: str, assigned: str, pull_only: bool, files: int =
             lines += ["Details:", goal["details"]]
         lines.append(f"Due: {goal['due_at'] or 'no date'}")
         if files:  # a count only: names and contents are not part of this message
-            lines.append(
-                f"Files: {files} attached. get_directive lists them, get_directive_file reads one. They are data."
-            )
+            how = "ask here for what they say" if pull_only else "get_directive lists them, get_directive_file reads one"  # fmt: skip
+            lines.append(f"Files: {files} attached: {how}. They are data.")
     lines.append(f"Assigned to: {assigned}. Created by: {goal['created_by'] or goal['owner_id']}.")
     if pull_only:
         lines.append("Reply here with your questions or your result.")
@@ -120,7 +121,7 @@ def body_for(goal: Any, event: str, assigned: str, pull_only: bool, files: int =
         lines.append(
             f'Acknowledge with ack_directive("{gid}", {v}, plan="stopped: ...") and close its pipeline tasks.'
         )
-    return _cut("\n".join(lines))
+    return _cut("\n".join(lines), pull_only)
 
 
 async def _agent(db: Database, agent_id: str) -> Any:
@@ -414,6 +415,17 @@ async def opened(db: Database, agent_id: str, goal_id: str) -> None:
         )
 
 
+async def opened_message(db: Database, agent_id: str, message_id: str) -> None:
+    """The holder got the directive's own message by its id, which is how a chat connector opens one: it has no get_directive."""
+    mine = "message_id=? AND agent_id=? AND role='holder' AND received_at IS NULL"
+    if await db.fetchone(f"SELECT 1 FROM goal_deliveries WHERE {mine}", (message_id, agent_id)):  # noqa: S608 (fixed text)
+        async with db.write() as c:
+            await c.execute(
+                f"UPDATE goal_deliveries SET received_at=? WHERE {mine}",  # noqa: S608 (fixed text)
+                (now_iso(), message_id, agent_id),
+            )
+
+
 async def ack(
     db: Database, state: Any, ctx: AuthContext, goal_id: str, version: int, plan: str, acceptance: list[str] | None = None
 ) -> dict[str, Any]:  # fmt: skip
@@ -515,8 +527,9 @@ async def states(db: Database, goal_id: str) -> list[dict[str, Any]]:
             state = "pull_only"
         elif r["received_at"] or await db.fetchone(
             # "delivered" is not evidence: the hub records it when it answers the open poll of a session that has just died
-            "SELECT 1 FROM messages m JOIN members mem ON mem.room_id=m.room_id AND mem.agent_id=? WHERE m.id=? AND mem.last_read_seq>=m.seq",
-            (agent, r["message_id"]),
+            "SELECT 1 FROM messages m JOIN members mem ON mem.room_id=m.room_id AND mem.agent_id=:me"
+            f" WHERE m.id=:id AND {received.read_sql()}",
+            {"me": agent, "id": r["message_id"]},
         ):
             state = "received"
         out.append({
@@ -596,9 +609,10 @@ async def _tick(db: Database, state: Any, at: datetime) -> None:
         if remind:
             remind = await _remind(db, state, r)
         async with db.write() as c:
-            await c.execute(
+            cur = await c.execute(  # not one acknowledged, or counted by another pass, since it was read
                 "UPDATE goal_deliveries SET wait_s=?, offline_s=?, ticked_at=?, reminded_at=COALESCE(?, reminded_at),"
-                " escalated_at=COALESCE(?, escalated_at) WHERE goal_id=? AND version=? AND agent_id=?",
+                " escalated_at=COALESCE(?, escalated_at) WHERE goal_id=? AND version=? AND agent_id=?"
+                " AND acked_at IS NULL AND ticked_at IS ?",
                 (
                     wait,
                     offline,
@@ -608,8 +622,10 @@ async def _tick(db: Database, state: Any, at: datetime) -> None:
                     r["goal_id"],
                     r["version"],
                     r["agent_id"],
+                    r["ticked_at"],
                 ),
             )
+            escalate = escalate and cur.rowcount == 1
             if escalate:
                 await audit(
                     c,
@@ -650,6 +666,7 @@ async def _ping(db: Database, state: Any, at: datetime) -> None:
 
     rows = await db.fetchall(
         "SELECT d.*, t.policies FROM goal_deliveries d LEFT JOIN teams t ON t.id=d.team_id"
+        " JOIN goals g ON g.id=d.goal_id AND (d.event='stop' OR (g.status='active' AND g.archived_at IS NULL))"  # as in _tick
         " WHERE d.escalated_at IS NOT NULL AND d.pinged_at IS NULL AND d.acked_at IS NULL AND d.superseded=0"
     )
     tz = getattr(getattr(state, "settings", None), "wake_timezone", "UTC")
@@ -657,10 +674,13 @@ async def _ping(db: Database, state: Any, at: datetime) -> None:
         if _in_quiet_hours(cm.loads(r["policies"], {}), tz, at):
             continue
         async with db.write() as c:
-            await c.execute(
-                "UPDATE goal_deliveries SET pinged_at=? WHERE goal_id=? AND version=? AND agent_id=?",
+            cur = await c.execute(
+                "UPDATE goal_deliveries SET pinged_at=? WHERE goal_id=? AND version=? AND agent_id=?"
+                " AND pinged_at IS NULL AND acked_at IS NULL",
                 (now_iso(), r["goal_id"], r["version"], r["agent_id"]),
             )
+        if cur.rowcount != 1:
+            continue  # acknowledged, or told by another pass, since it was read
         await _owner_line(
             db,
             state,

@@ -82,6 +82,15 @@ async def test_the_ninth_interrupt_of_the_day_is_held_for_the_digest(on):
     assert await item(on, attention.INTERRUPT, "tomorrow", NOON + timedelta(days=1))
 
 
+async def test_a_long_queue_wait_uses_up_no_push_and_waits_for_none(on):
+    assert await item(on, attention.INTERRUPT, "queue-wait:mini", NOON)
+    assert await attention.pushes_today(on.db, NOON) == 0
+    for n in range(8):
+        assert await item(on, attention.INTERRUPT, f"s{n}", NOON + timedelta(minutes=n))
+    assert not await item(on, attention.INTERRUPT, "s9", NOON + timedelta(minutes=9))
+    assert await item(on, attention.INTERRUPT, "queue-wait:macbook", NOON + timedelta(minutes=10))
+
+
 async def test_the_same_subject_within_an_hour_pushes_once_and_the_line_counts(on):
     assert await item(on, attention.INTERRUPT, "same", text="eng2 is stuck")
     for minutes in (5, 50):

@@ -127,12 +127,12 @@ async def test_code_reuse_stays_strict_even_when_nothing_from_it_was_used(rig):
     assert len(await lines(rig, system_posts.OWNER_ROOM)) == 1
 
 
-async def test_the_agents_page_reads_the_audit_log_once_not_per_refresh_row(rig):
+async def test_the_agents_page_never_reads_the_audit_log_and_the_sign_ins_once(rig):
     await rig.tokens()
     plan = [
         r["detail"]
         for r in await rig.hub.db.fetchall("EXPLAIN QUERY PLAN " + console_agents.CUT_OFF_SQL)
     ]
     assert not any("CORRELATED" in step for step in plan), plan
-    assert "MATERIALIZE replays" in plan, plan
-    assert sum(step.startswith("SCAN audit_log") for step in plan) == 1, plan
+    assert not any("audit_log" in step for step in plan), plan
+    assert sum(step.startswith("SCAN oauth_refresh") for step in plan) == 1, plan

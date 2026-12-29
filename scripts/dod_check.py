@@ -973,7 +973,7 @@ def check_identity(db_path: Path, now: datetime, window_min: float = 5.0) -> lis
 
 
 def check_ram(run: Runner, limit_mb: float = RAM_LIMIT_MB) -> list[Check]:
-    rc, text = run(["ps", "-axo", "rss=,command="], 10)
+    rc, text = run(["ps", "-axww", "-o", "rss=,command="], 10)
     if rc != 0:
         return [Check("ram", "stack RSS", "FAIL", "ps failed: cannot measure")]
     groups = sum_rss(text)

@@ -76,24 +76,27 @@ async def locked_for(db: Database, ip: str) -> int:
     return max(0, wait)
 
 
-async def _record(db: Database, ip: str, ok: bool) -> None:
-    async with db.write() as c:
-        await c.execute(
-            "INSERT INTO os_attempts(id, at, ip, ok) VALUES (?,?,?,?)",
-            (new_id(), now(), ip, int(ok)),
-        )
-        await c.execute("DELETE FROM os_attempts WHERE at < ?", (_since(86400),))
-
-
 async def check(db: Database, ip: str, pin: str) -> str:
-    """'ok' | 'bad' | 'locked' | 'unset'. Every try is recorded; a locked source is not even compared."""
+    """'ok' | 'bad' | 'locked' | 'unset'. Every try is recorded; a locked source is not even compared. The try is counted as a failed
+    one BEFORE the PIN is compared (that takes a moment, on purpose), in the turn that asks whether one is allowed: many guesses at
+    the same moment cannot all get in under the lock."""
     if await locked_for(db, ip):
         return "locked"
     row = await db.fetchone("SELECT salt, hash FROM os_pin WHERE id=1")
     if row is None:
         return "unset"
+    async with db.write() as c:
+        if await locked_for(db, ip):
+            return "locked"
+        attempt = new_id()
+        await c.execute(
+            "INSERT INTO os_attempts(id, at, ip, ok) VALUES (?,?,?,0)", (attempt, now(), ip)
+        )
+        await c.execute("DELETE FROM os_attempts WHERE at < ?", (_since(86400),))
     good = bool(PIN_RE.fullmatch(pin)) and hmac.compare_digest(
         _hash(pin, bytes.fromhex(row["salt"])), row["hash"]
     )
-    await _record(db, ip, good)
+    if good:
+        async with db.write() as c:
+            await c.execute("UPDATE os_attempts SET ok=1 WHERE id=?", (attempt,))
     return "ok" if good else "bad"

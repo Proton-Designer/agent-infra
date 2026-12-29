@@ -93,18 +93,27 @@ async def save_file(
     name = clean_name(name)
     mime = sniff(name, data)
     sha = hashlib.sha256(data).hexdigest()
-    dup = await db.fetchone(
-        "SELECT * FROM team_files WHERE team_id=? AND sha256=?", (team["id"], sha)
-    )
-    if dup:
+
+    async def there() -> Any:
+        """The same file, if the team has it already; else there must be room for one more."""
+        dup = await db.fetchone(
+            "SELECT * FROM team_files WHERE team_id=? AND sha256=?", (team["id"], sha)
+        )
+        if dup:
+            return dup
+        used = await db.fetchone(
+            "SELECT COALESCE(SUM(size),0) s, COUNT(*) n FROM team_files WHERE team_id=?",
+            (team["id"],),
+        )
+        assert used is not None  # an aggregate always returns a row
+        if used["s"] + len(data) > MAX_TEAM:
+            raise HubError(409, "team file quota (50 MB) exceeded")
+        if used["n"] >= MAX_FILES:
+            raise HubError(409, f"at most {MAX_FILES} files per team")
+        return None
+
+    if dup := await there():
         return _json(dup), False
-    used = await db.fetchone(
-        "SELECT COALESCE(SUM(size),0) s, COUNT(*) n FROM team_files WHERE team_id=?", (team["id"],)
-    )
-    if used["s"] + len(data) > MAX_TEAM:
-        raise HubError(409, "team file quota (50 MB) exceeded")
-    if used["n"] >= MAX_FILES:
-        raise HubError(409, f"at most {MAX_FILES} files per team")
     fid = new_id()
     root = files_root(state.settings) / team["id"]
     root.mkdir(parents=True, exist_ok=True)
@@ -112,6 +121,9 @@ async def save_file(
     path.write_bytes(data)
     try:
         async with db.write() as c:
+            if dup := await there():  # sent twice at the same moment: the first one's stays
+                path.unlink(missing_ok=True)
+                return _json(dup), False
             await c.execute("INSERT INTO team_files(id, team_id, name, size, sha256, mime, path, uploaded_by, created_at) VALUES (?,?,?,?,?,?,?,?,?)", (fid, team["id"], name, len(data), sha, mime, str(path), ctx.agent_id, now()))  # fmt: skip
             await audit(
                 c,

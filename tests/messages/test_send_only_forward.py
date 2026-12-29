@@ -173,3 +173,56 @@ async def test_the_migration_points_jarvis_mini_at_its_worker_only_when_both_exi
     assert (await forward.settings(db, "jarvis-mini"))["inbox_to"] == ""  # type: ignore[index]
     await add("jarvis-orch")
     assert (await forward.settings(db, "jarvis-mini"))["inbox_to"] == "jarvis-orch"  # type: ignore[index]
+
+
+async def _say(c, who, body="x", **kw):
+    r = await c.post("/v1/rooms/room-general/messages", json={"body": body, **kw}, headers=as_(who))
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+@pytest.mark.parametrize("part", ["started it", "replied in it"])
+async def test_a_reply_in_its_thread_is_copied_to_its_reader(env, part):
+    c, db, bell = env
+    await forward.set_inbox(db, "ayman", "carol", "dave", False)
+    root = await _say(c, "carol" if part == "started it" else "bob", "a question")
+    if part == "replied in it":
+        await _say(c, "carol", "me too", thread_root=root["id"])
+    await _say(c, "alice", "the answer", thread_root=root["id"])
+    [copy] = await rows(db, "alice", "dave")
+    assert copy["body"].endswith("the answer")
+    assert ("dm:alice:dave", copy["seq"], ["dave"]) in bell.rung
+
+
+async def test_a_thread_reply_is_copied_once_and_not_to_a_reader_who_has_it(env):
+    c, db, _ = env
+    await forward.set_inbox(db, "ayman", "carol", "dave", False)
+    root = await _say(c, "carol", "a question")
+    await _say(c, "alice", "@carol the answer", thread_root=root["id"], mentions=["carol"])
+    assert len(await rows(db, "alice", "dave")) == 1  # named and in its thread: one copy
+    await _say(c, "dave", "I take this one", thread_root=root["id"])  # the reader joins the thread
+    await _say(c, "alice", "thanks", thread_root=root["id"])
+    assert len(await rows(db, "alice", "dave")) == 1
+    assert await rows(db, "dave", "dave") == []
+
+
+async def test_a_reply_in_somebody_elses_thread_is_not_copied(env):
+    c, db, _ = env
+    await forward.set_inbox(db, "ayman", "carol", "dave", False)
+    root = await _say(c, "bob", "a question")
+    await _say(c, "alice", "the answer", thread_root=root["id"])
+    assert await rows(db, "alice", "dave") == []
+
+
+SUPERVISOR = '["hub:read","hub:send","hub:teams","hub:directives","hub:provision"]'
+
+
+async def test_a_machines_supervisor_that_calls_the_hub_all_day_is_still_nobody(env):
+    c, db, _ = env
+    async with db.write() as w:
+        await w.execute("UPDATE agents SET scopes=? WHERE id='carol'", (SUPERVISOR,))
+        await w.execute(
+            "INSERT INTO presence(agent_id, status, connected, heartbeat_at) VALUES ('carol','idle',1,strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+        )
+    sent = await dm(c, "alice", "carol")
+    assert sent["delivery"]["state"] == "unreachable" and "supervisor" in sent["delivery"]["reason"]

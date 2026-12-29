@@ -84,10 +84,21 @@ def approve_scopes(
 
 
 async def apply(
-    db: Database, actor: str | None, agent_id: str, new: list[str], action: str
+    db: Database,
+    actor: str | None,
+    agent_id: str,
+    new: list[str],
+    action: str,
+    was: str | None = None,
 ) -> None:
+    """`was`: the stored scopes `new` was worked out from; changed since (Ayman took one away), and nothing is written."""
     async with db.write() as c:
-        await c.execute("UPDATE agents SET scopes=? WHERE id=?", (json.dumps(new), agent_id))
+        cur = await c.execute(
+            "UPDATE agents SET scopes=? WHERE id=? AND (? IS NULL OR scopes=?)",
+            (json.dumps(new), agent_id, was, was),
+        )
+        if cur.rowcount != 1:
+            return
         await audit(c, actor, action, agent_id, {"scopes": new})
 
 
@@ -113,7 +124,7 @@ async def sync(
             "removed": sorted(set(have) - set(want)),
         }
         if want != have and not dry_run:
-            await apply(db, actor, r["id"], want, "agent.sync_brain_scopes")
+            await apply(db, actor, r["id"], want, "agent.sync_brain_scopes", was=r["scopes"])
         if contacts and r["kind"] in st.open_contact_kinds and r["contact_policy"] != "open":
             if not dry_run:
                 async with db.write() as c:

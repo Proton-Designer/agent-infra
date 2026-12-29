@@ -53,9 +53,9 @@ In any message of his own on the hub, on a line of its own, with the number a di
 
 ## Known limits
 - What time changes (a trip that ended, a change that begins today) is applied every 20 s, never by a read. So for up to 20 s the Now card may still name what just ended, and a fact that just began is not shown yet (what it replaces still is). The same holds for up to 20 s after facts are switched on.
-- A call cancelled while the Mini is off still rings its reminders: they are at the push service already, and the hub cannot take them back. The "Mini has gone quiet" push comes about 25 to 45 minutes after the hub stops.
+- A call cancelled while the Mini is off still rings its reminders: they are at the push service already, and the hub cannot take them back. The "Mini has gone quiet" push comes about 25 to 45 minutes after the hub stops; a lost Google sign-in alone never causes it ("No news from mail" does). With `HUB_DEADMAN=on` the off-site alarm of the whole hub takes its place ([off-site-alarm.md](off-site-alarm.md)).
 - Only critical reminders are handed over ahead. Others do not come while the Mini is off.
-- The quiet push uses 72 of ntfy.sh's messages a day. The free limit is believed to be 250: check it before the sender goes on.
+- The quiet push uses 72 of ntfy.sh's messages a day (with `HUB_DEADMAN=on` none; that alarm uses 96). The free limit is believed to be 250: check it before the sender goes on.
 - An agent that rewords outside text completely is not marked. Taps and the list of speakers still stop it.
 - An agent with a shell on the Mini can edit `hub.db` directly. Only hub-key-isolation.md closes that.
 - A recording is matched to a call by the meeting's id, or by the call's whole title in the subject. Otherwise it is an item of its own.

@@ -24,8 +24,8 @@ from hub.dashboard.router import _task_title
 from hub.db.conn import Database
 from hub.delivery import hook_presence, quota, unread
 from hub.messages import forward
+from hub.oauth import families
 from hub.oauth import identity as oauth_identity
-from hub.oauth import service as oauth
 
 SNIPPET = 160
 TASK_TEXT = 80
@@ -34,14 +34,16 @@ ROOMS_MAX = 60
 FULL_TASK = 500
 QUALIFIER_RE = re.compile(r"^(.*\S)\s*\(([^()]*)\)$")
 DRAWER_ROWS = 10
-# Agents whose whole sign-in chain was revoked for a reused token. The audit rows are read ONCE (MATERIALIZED): looked up per
-# refresh row this took seconds on the live database (a test holds the query plan).
+# Cloud agents with no sign-in left, whatever ended the last one, and the chat personas that speak through them. Read from the
+# sign-ins themselves, never from the audit log (a test holds the query plan). An agent that also has a token of its own is not cut off.
+_LATER = "expires_at > strftime('%Y-%m-%dT%H:%M:%fZ','now')"
 CUT_OFF_SQL = (
-    "WITH dead AS (SELECT agent_id FROM oauth_refresh GROUP BY agent_id HAVING COUNT(*)=COUNT(revoked_at)),"
-    " replays AS MATERIALIZED (SELECT target, json_extract(detail,'$.family') AS family FROM audit_log"
-    " WHERE action='oauth.replay')"
-    " SELECT DISTINCT r.agent_id FROM oauth_refresh r JOIN replays p ON p.target=r.agent_id AND p.family=r.family"
-    " WHERE r.agent_id IN (SELECT agent_id FROM dead)"
+    "WITH dead AS (SELECT agent_id FROM oauth_refresh GROUP BY agent_id"
+    f" HAVING MAX(used_at IS NULL AND revoked_at IS NULL AND {_LATER})=0"
+    " EXCEPT SELECT agent_id FROM tokens WHERE audience IS NULL AND revoked_at IS NULL"
+    f" AND (expires_at IS NULL OR {_LATER}))"
+    " SELECT agent_id FROM dead UNION"
+    " SELECT agent_id FROM personas WHERE revoked_at IS NULL AND door_id IN (SELECT agent_id FROM dead)"
 )
 DEVICE_ORDER = ("Mac Mini", "MacBook", "Cloud", "Other")
 STATES = ("idle", "busy", "blocked", "away", "offline")
@@ -134,7 +136,7 @@ def flags_of(
     elif (
         disconnected
     ):  # OAUTH-REFRESH-LOST-RESPONSE: its sign-in is dead until Ayman connects it again
-        tip = "Its sign-in was revoked: connect it again from that app"
+        tip = "It has no sign-in left: connect it again from that app"
         out.append((f"Disconnected: reconnect in {disconnected}", "bad", tip))
     elif not token:
         out.append(("no token", "bad", "No live token (revoked or expired): it cannot connect"))
@@ -287,7 +289,7 @@ async def agent_cards(
             (now.isoformat(timespec="milliseconds").replace("+00:00", "Z"),),
         )
     }
-    cut_off = {  # a cloud connector whose whole sign-in chain the hub revoked for a reused token
+    cut_off = {  # a cloud connector with no sign-in left, and its personas
         r["agent_id"] for r in await db.fetchall(CUT_OFF_SQL)
     }
     five_hour = await quota.current(db, now)  # TASK-237: empty unless quota-aware delivery is on
@@ -380,7 +382,7 @@ async def agent_cards(
         if aid in cut_off:  # never shown as here: it cannot reach the hub
             card["status"], card["reach"] = "offline", None
         card["flags"] = flags_of(
-            disconnected=oauth.vendor(a["kind"])[0] if aid in cut_off else "",
+            disconnected=families.vendor(a["kind"])[0] if aid in cut_off else "",
             expired=(card["pp"] or {}).get("state") == "expired",
             token=tk is not None or aid in renewable,
             identity_lost=aid in lost and aid in teams,

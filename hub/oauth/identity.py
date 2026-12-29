@@ -106,10 +106,15 @@ async def split_shared(db: Database) -> list[dict[str, str]]:
         plain_clients[g["agent_id"]] = plain_clients.get(g["agent_id"], 0) + 1
     for g in shared:
         old, ts = g["agent_id"], now()
-        new, name, create = await _target(db, g)
-        if create:
-            await service._new_agent(db, None, new, g["kind"], [], name)
         async with db.write() as c:
+            if not await db.fetchone(
+                "SELECT 1 FROM oauth_grants WHERE client_id = ? AND slot = '' AND agent_id = ?",
+                (g["client_id"], old),
+            ):
+                continue  # moved by another sign-in or refresh at the same moment: a second move would tear grant and tokens apart
+            new, name, create = await _target(db, g)
+            if create:
+                await service._new_agent(c, db, None, new, g["kind"], [], name)
             # the split never widens: the new identity gets at most what the old one holds NOW (the owner may have narrowed it)
             held, policy = await _held(c, old)
             if create:

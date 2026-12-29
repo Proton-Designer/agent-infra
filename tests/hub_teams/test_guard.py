@@ -324,6 +324,7 @@ def _wait_gone(pid: int, wait: float = 6.0) -> bool:
     return False
 
 
+@pytest.mark.macos  # the proof is `ps -E` (another process's environment): Linux `ps` has no such flag, so no member is known there
 def test_a_real_orphan_left_by_a_members_shell_is_killed_and_the_others_survive_and_no_token_is_kept(
     tmp_path, monkeypatch
 ):

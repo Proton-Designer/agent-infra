@@ -17,7 +17,7 @@ from hub.db.util import now
 from hub.rooms.errors import HubError
 from hub.rules import hygiene
 from hub.teams import common as cm
-from hub.teams import coverage, derive, pipeline, truth
+from hub.teams import coverage, derive, late, pipeline, truth
 
 BASES = ("main", "master", "HEAD")
 BRANCH = re.compile(r"[A-Za-z0-9._/+-]{1,120}")
@@ -28,7 +28,7 @@ SHA = re.compile(r"[0-9a-f]{40}")
 OPEN_STATES = ("submitted", "working", "input_required", "review")
 _CARD = (
     "SELECT t.message_id AS id, t.state, t.team_id, t.assignee_id, COALESCE(t.title, '') AS title,"
-    " (SELECT 1 FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL) AS blocked"
+    " (SELECT b.created_at FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL) AS blocked"
     " FROM tasks t JOIN team_members tm ON tm.team_id=t.team_id AND tm.agent_id=? AND tm.removed_at IS NULL"
     f" WHERE t.state IN ({','.join(repr(s) for s in OPEN_STATES)})"
 )
@@ -58,10 +58,30 @@ async def _card(db: Database, agent_id: str, task_id: str, reopen: bool = True) 
     return found
 
 
+async def _over(db: Database, agent_id: str, task_id: str) -> str:
+    """The id again when it is a finished card of a team of this member."""
+    r = await db.fetchone(
+        f"{_CARD[: _CARD.index(' WHERE t.state')]} WHERE t.message_id=? AND t.state NOT IN ({','.join(repr(s) for s in OPEN_STATES)})",
+        (agent_id, task_id),
+    )
+    return task_id if r else ""
+
+
+async def _too_late(db: Database, agent_id: str, task_id: str, branch: str, sha: str) -> None:
+    """A commit reported for a finished card that it does not reopen: written on the card."""
+    if task_id:
+        said = f"commit {sha[:12]} on {branch} was reported after it was finished"
+        await late.keep(db, agent_id, task_id, said)
+
+
 async def _bound(db: Database, repo: str, branch: str) -> Any:
     return await db.fetchone(
         "SELECT task_id, tip FROM card_branches WHERE repo=? AND branch=?", (repo, branch)
     )
+
+
+def _as_seen(row: Any) -> tuple[str | None, str | None]:
+    return (row["task_id"], row["tip"]) if row else (None, None)
 
 
 async def _keep(
@@ -75,11 +95,15 @@ async def _keep(
     *,
     worked: bool = False,
     carry: bool = False,
-) -> None:
-    """`worked`: the commit hook reports `sha`. Only such a tip is the card's work (PIPELINE-DERIVE). A branch moved to another
+    seen: tuple[str | None, str | None] | None = None,
+) -> bool:
+    """`seen` = (task, tip) of the branch as the caller read it ((None, None): no such branch), when what is kept depends on it:
+    False, and nothing is written, when another commit was reported since. `worked`: the commit hook reports `sha`. Only such a tip is the card's work (PIPELINE-DERIVE). A branch moved to another
     card takes the first card's work with it only with `carry` (work not on trunk yet: a wrong binding being put right)."""
     ts = now()
     async with db.write() as c:
+        if seen is not None and _as_seen(await _bound(db, repo, branch)) != seen:
+            return False
         await c.execute(
             "INSERT INTO card_branches(repo, branch, task_id, agent_id, tip, updated_at, worked_tip) VALUES (?,?,?,?,?,?,?)"
             " ON CONFLICT(repo, branch) DO UPDATE SET task_id=excluded.task_id, agent_id=excluded.agent_id, tip=excluded.tip,"
@@ -98,6 +122,7 @@ async def _keep(
                 "INSERT INTO card_commits(sha, patch_id, task_id, at) VALUES (?,?,?,?) ON CONFLICT(sha) DO NOTHING",
                 (sha, patch if SHA.fullmatch(patch) else "", task_id, ts),
             )
+    return True
 
 
 async def _stale(db: Database, repo: str, branch: str, sha: str, tip: str) -> bool:
@@ -117,9 +142,16 @@ async def _on_trunk(repo: str, sha: str) -> bool:
     return await truth.git(repo, "merge-base", "--is-ancestor", sha, truth.trunk(repo)) is not None
 
 
-async def _start(db: Database, state: Any, ctx: AuthContext, card: Any, branch: str) -> None:
-    """A card in the backlog whose work just began is In progress. Someone else's card is left where it is."""
-    if card["state"] != "submitted" or card["blocked"]:
+async def _start(
+    db: Database, state: Any, ctx: AuthContext, card: Any, branch: str, *, committed: bool = False
+) -> None:
+    """A card in the backlog whose work just began is In progress; a parked one only by a commit newer than its parking. Someone else's
+    card is left where it is."""
+    if card["state"] != "submitted":
+        return
+    if card["blocked"] and not (
+        committed and await derive.worked_since(db, card["id"], card["blocked"])
+    ):
         return
     if card["assignee_id"] not in (None, ctx.agent_id):
         return
@@ -162,35 +194,51 @@ async def commit(
     # CARD-TRUTH: a branch belongs to a card only by an id somebody WROTE: the commit message (subject or `card:` line), the branch's
     # name, or an earlier `hub-card bind/new`. Never "the member's one open card": that bound eng1-hub-wait to a card the work was not for.
     named = [*(cards or [])[:5], *CARD_ID.findall(branch)[:2]]
+    over = (
+        ""  # a finished card the commit is for, which it does not reopen: the report is kept there
+    )
     for task_id in named:
         if card := await _card(db, me, task_id):
             break
+        over = over or await _over(db, me, task_id)
     had = await _bound(db, repo, branch)
+    seen = _as_seen(had)
+
+    async def again() -> dict[str, Any]:
+        """Another commit on this branch was reported between the look and the write (two hooks at the same moment): judged anew, or
+        the older of the two could end up as the tip."""
+        return await commit(db, state, ctx, repo, branch, sha, cards=cards, none=none, patch_id=patch_id)  # fmt: skip
+
     if had and had["tip"] != sha and await _stale(db, repo, branch, sha, had["tip"]):
         return quiet  # a spooled commit replayed after a newer one: the tip does not go back
     if card is None and had and had["task_id"]:
         card = await _card(db, me, had["task_id"], reopen=False)
     if card is None and had and had["task_id"]:
         # bound to a card that is finished (or another's): never rebound silently, never unbound; the person says which card
+        await _too_late(db, me, over or await _over(db, me, had["task_id"]), branch, sha)
         return {
             "task_id": None,
             "line": f'branch {branch} is bound to a finished card ({had["task_id"]}): name the card in the commit message (`card: <id>`) or run `hub-card new "title"`',
         }
     if card is None:
-        await _keep(db, me, repo, branch, sha, None, "", worked=True)
+        await _too_late(db, me, over, branch, sha)
+        if not await _keep(db, me, repo, branch, sha, None, "", worked=True, seen=seen):
+            return await again()
         if had and had["task_id"] is None:
             return quiet  # told already
         return {
             "task_id": None,
             "line": f'no card for branch {branch}: run `hub-card new "title"` (creates + binds) or `hub-card bind <id>`',
         }
-    await _keep(db, me, repo, branch, sha, card["id"], patch_id, worked=True)
+    if not await _keep(db, me, repo, branch, sha, card["id"], patch_id, worked=True, seen=seen):
+        return await again()
     if not had or had["task_id"] != card["id"]:
         async with db.write() as c:
             await audit(c, me, "task.bind", card["id"], {"branch": branch})
-    await _start(db, state, ctx, card, branch)
+    await _start(db, state, ctx, card, branch, committed=True)
     if card["state"] == "completed":
         await derive.run(db, state, card["id"])
+        await _too_late(db, me, card["id"], branch, sha)  # unless that reopened it
     return {"task_id": card["id"], "line": ""}
 
 

@@ -25,11 +25,12 @@ from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from typing import Any
 
+from hub import alive
 from hub.auth.deps import AuthContext
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import new_id, now
-from hub.delivery import addressed, admission, hook_presence, queue, quota
+from hub.delivery import addressed, admission, hook_presence, queue, quota, received
 from hub.limits import Limits, get_limits
 from hub.messages import reserved, system_posts
 from hub.messages import service as messages
@@ -147,6 +148,7 @@ async def _unread(db: Database, agent_id: str) -> int:
     row = await db.fetchone(
         "SELECT COUNT(*) AS n FROM messages m JOIN members mem ON mem.room_id=m.room_id AND mem.agent_id=:me"
         " JOIN rooms r ON r.id=m.room_id WHERE m.seq > mem.last_read_seq AND m.sender_id != :me"
+        f" AND NOT {received.received_sql()}"
         f" AND (m.expires_at IS NULL OR m.expires_at > :now) AND {admission.FULL_SQL} AND NOT {addressed.cc_sql(':me')}",
         {"me": agent_id, "now": now()},
     )
@@ -495,10 +497,12 @@ async def sweep(db: Database, state: Any) -> int:
 async def _dead(db: Database, state: Any, row: Any, why: str, *, tell: bool) -> None:
     room = seq = None
     async with db.write() as c:
-        await c.execute(
+        cur = await c.execute(
             "UPDATE role_messages SET state='dead', decided_at=?, reason=?, request=NULL WHERE id=? AND state='queued'",
             (now(), why[:200], row["id"]),
         )
+        if cur.rowcount != 1:
+            return  # it was sent (or ended) meanwhile: "NOT sent" would be wrong
         async with c.execute(
             "SELECT 1 FROM agents WHERE id=? AND kind='human'", (row["sender_id"],)
         ) as cur:
@@ -540,6 +544,7 @@ async def loop(db: Database, state: Any) -> None:
     while True:
         try:
             await sweep(db, state)
+            alive.beat()
         except Exception:  # noqa: BLE001  the next pass tries again
             log.exception("role sweep failed")
         await asyncio.sleep(SWEEP_S)

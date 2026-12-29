@@ -7,7 +7,7 @@ external tier, scopes `hub:read` + `hub:send`, contact policy `contacts_only`, n
 New mail makes the hub POST once to the configured https URL with the fixed JSON body
 `{"message": "You have new mail on the Agent Hub. Read your hub inbox."}` and `Authorization: Bearer <secret>`.
 No content and no ids. At most one POST per 30 s per agent; later wakes fold into the next one. A failed POST is logged in `wake_log` and
-told to Ayman once an hour; if Muse has not read 20 min after a ring there is one reminder POST, then one lapse alert (reset by a read).
+told to Ayman at most once an hour (network, 5xx, 429: also tried again; see docs/20 §8); if Muse has not read 20 min after a ring there is one reminder POST, then one lapse alert (reset by a read).
 Admin-configured only. The URL host must be on `HUB_WAKE_HTTP_HOSTS`; the secret is a Keychain item (account `mini`) on `HUB_WAKE_SECRET_ITEMS`
 (never in env files or logs). Hosts that resolve to private addresses are refused; redirects are not followed.
 

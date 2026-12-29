@@ -22,7 +22,7 @@ from hub.machines import service as machines
 from hub.messages import attachments as atts
 from hub.rooms.errors import HubError
 from hub.teams import common as cm
-from hub.teams import derive, directive_files, ledger, reports
+from hub.teams import derive, directive_files, late, ledger, reports
 from hub.teams import directives as dirs
 from hub.teams import files as tfiles
 from hub.teams import pipeline as pipe
@@ -529,6 +529,7 @@ class DbTeams(td.TeamsSource):
             {"id": g["id"], "title": g["title"]} if g else None,
         )
         view["ledger"] = await ledger.shown(self.db, task_id)  # TASK-243
+        view["late"] = late.marks(t)
         return view
 
     async def tasks(self, tid: str) -> list[dict[str, Any]]:
@@ -542,6 +543,7 @@ class DbTeams(td.TeamsSource):
         )
         git = await derive.snapshot(self.db)
         checked, differs = set(git.get("checked", [])), git.get("mismatch", {})
+        above = await derive.parents(self.db) if derive.ON else set()
         for st in cm.STAGES:
             for t in r["stages"].get(st, []):
                 out.append(
@@ -556,8 +558,10 @@ class DbTeams(td.TeamsSource):
                         "directive_id": t.get("directive_id"),
                         "open_lines": open_lines.get(t["id"], {}).get("open", 0),
                         "blocker": t.get("blocker"),
+                        "parked": t.get("parked"),
+                        "late": late.marks(t),
                         "priority": t.get("priority", "normal"),
-                        "moves": list(td.MOVES[st]),
+                        "moves": list(pipe.moves(t, parent=t["id"] in above)),
                         "git": {
                             "ago": td.ago(_hours_since(git["at"])),
                             "differs": differs.get(t["id"]),
@@ -730,7 +734,9 @@ class DbTeams(td.TeamsSource):
                     self.db, self.state, self.ctx, task_id, on_kind, on_id, reason.strip()[:500]
                 )
             else:
-                t = await pipe.move_task(self.db, self.state, self.ctx, task_id, stage)
+                # his drag to the backlog parks it: the reason is his to give, not asked for
+                note = (reason.strip() or "parked from the board") if stage == "backlog" else None
+                t = await pipe.move_task(self.db, self.state, self.ctx, task_id, stage, note)
         except HubError as e:
             raise _wrap(e) from None
         return {"id": t["id"], "stage": t["stage"]}

@@ -18,6 +18,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
+from hub import alive
 from hub.collectors import calendar, config, gmail
 from hub.collectors.config import Config
 from hub.collectors.google import Google, GoogleError, Which
@@ -67,6 +68,7 @@ class Collectors:
                 log.error("collector %s failed: %s", job.name, type(e).__name__)
         try:
             await self.sender.tick(now)
+            alive.beat()  # a source that fails has its own notice ("No news from mail")
         except Exception as e:  # noqa: BLE001
             log.error("sender tick failed: %s", type(e).__name__)
 

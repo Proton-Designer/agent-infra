@@ -10,6 +10,7 @@ import stat
 from pathlib import Path
 from typing import Any
 
+from hub import alive
 from hub.bridges.email_bridge import EmailBridge, EmailSettings
 from hub.bridges.gmail import GoogleGmail
 from hub.bridges.slack_bridge import start_slack_bridge
@@ -51,7 +52,7 @@ def _start_email(app: Any) -> asyncio.Task[None] | None:
         return None
     bridge = EmailBridge(app.state.db, GoogleGmail(token), s, get_limits(app.state), app.state)
     app.state.email_bridge = bridge
-    return asyncio.create_task(bridge.run(app.state.notifier))
+    return alive.start("e-mail bridge", 600, bridge.run(app.state.notifier))
 
 
 async def _supervise(tasks: list[asyncio.Task[None]]) -> None:

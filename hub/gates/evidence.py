@@ -10,18 +10,19 @@ import hashlib
 import json
 import os
 import re
-import shlex
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from hub.db.audit import audit
 from hub.db.conn import Database
+from hub.gates import recorder, shell
 from hub.gates import service as gates
+from hub.gates.shell import CUT, ran
 from hub.rooms.errors import HubError
 
 KEEP_DAYS = 14
 ROWS_MAX = 50
 CMD_MAX = 1000
-CUT = "\u2026"  # ends a command too long to keep whole: it then proves nothing
 TESTS = re.compile(
     r"(?:^|[\s/])(?:pytest|make (?:check|test)|npm (?:run )?test|go test|cargo test)\b"
 )
@@ -40,25 +41,58 @@ def _iso(at: datetime) -> str:
     return at.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
-async def add(db: Database, agent_id: str, rows: list[dict[str, Any]]) -> int:
-    """Keep what the agent's hooks report about itself. Replaying a row changes nothing."""
+SKEW_S = 30  # a clock this far off is corrected; less is the time a report travels
+
+
+def _skew(report: dict[str, Any] | None, now: datetime) -> timedelta:
+    """How far the reporting machine's clock is behind the hub's: its runs are compared with moments the hub wrote down."""
+    there = (report or {}).get("now")
+    if not isinstance(there, (int, float)) or isinstance(there, bool):
+        return timedelta(0)
+    off = now.timestamp() - there
+    return timedelta(seconds=off) if SKEW_S < abs(off) < 86400 else timedelta(0)
+
+
+def _text(value: Any, most: int) -> str:
+    return str(value or "").encode(errors="replace").decode()[:most]
+
+
+async def add(
+    db: Database,
+    agent_id: str,
+    rows: list[dict[str, Any]],
+    report: dict[str, Any] | None = None,
+    skipped: list[int] | None = None,
+) -> int:
+    """Keep what the agent's hooks report about itself. Replaying a row changes nothing. `report`: the recorder's own state, kept
+    with it. `skipped` gets the places of the rows that cannot be kept (the sender sets them aside, and the rest is not held up)."""
     now = datetime.now(UTC)
+    off, oldest = _skew(report, now), _iso(now - timedelta(days=KEEP_DAYS))
     kept = []
-    for r in rows[:ROWS_MAX]:
+    for i, r in enumerate(rows[:ROWS_MAX]):
         at, kind = str(r.get("at") or ""), str(r.get("kind") or "")
-        if kind not in ("cmd", "edit") or not _AT.fullmatch(at):
+        try:
+            if kind not in ("cmd", "edit") or not _AT.fullmatch(at):
+                raise ValueError
+            stamp = datetime.fromisoformat(at)
+            when = _iso(stamp + off) if off else at
+        except (ValueError, OverflowError):
+            when = ""
+        if when < oldest:
+            if skipped is not None:
+                skipped.append(i)
             continue
         code = r.get("exit")
         row = [
             agent_id,
-            str(r.get("session") or "")[:100],
+            _text(r.get("session"), 100),
             kind,
-            _capped(" ".join(str(r.get("cmd") or "").split())),
-            code if type(code) is int else None,
-            str(r.get("repo") or "")[:300],
-            str(r.get("head") or "")[:40],
+            _capped(" ".join(_text(r.get("cmd"), 100_000).split())),
+            code if type(code) is int and abs(code) < 2**31 else None,
+            _text(r.get("repo"), 300),
+            _text(r.get("head"), 40),
             int(bool(r.get("dirty"))),
-            min(at, _iso(now)),  # a clock ahead of the hub's proves nothing about later
+            min(when, _iso(now)),  # a clock ahead of the hub's proves nothing about later
         ]
         key = hashlib.sha256(json.dumps([*row[:-1], at]).encode()).hexdigest()[:32]
         kept.append((key, *row))
@@ -68,9 +102,9 @@ async def add(db: Database, agent_id: str, rows: list[dict[str, Any]]) -> int:
             " VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING",
             kept,
         )
-        await c.execute(
-            "DELETE FROM evidence WHERE at < ?", (_iso(now - timedelta(days=KEEP_DAYS)),)
-        )
+        await c.execute("DELETE FROM evidence WHERE at < ?", (oldest,))
+        if report is not None:
+            await recorder.put(c, agent_id, report, now)
     return len(kept)
 
 
@@ -78,117 +112,21 @@ def _capped(line: str) -> str:
     return line if len(line) <= CMD_MAX else line[: CMD_MAX - 1] + CUT
 
 
-def _plain(command: str) -> str:
-    return " ".join(command.replace("`", "").split())
-
-
-def _tokens(command: str) -> list[str]:
-    """Shell words, operators apart, quotes honoured; [] when it cannot be read."""
-    lex = shlex.shlex(_plain(command), posix=True, punctuation_chars=True)
-    lex.whitespace_split = True
-    lex.commenters = ""
-    try:
-        return list(lex)
-    except ValueError:
-        return []
-
-
-def _unwrap(words: list[str]) -> list[str]:
-    """The command inside the wrappers our own rules ask for: agent-job, uv run, env, nice, timeout, `python -m`."""
-    w = list(words)
-    while w:
-        head = w[0].rsplit("/", 1)[-1]
-        if re.fullmatch(r"\w+=.*", w[0]) or head in ("time", "heavy.sh", "env"):
-            w = w[1:]
-        elif head == "agent-job" and len(w) > 2:
-            w = w[2:]  # the lane
-            if w[:1] == ["--what"]:
-                w = w[2:]
-            if w[:1] == ["--"]:
-                w = w[1:]
-        elif head == "uv" and w[1:2] == ["run"]:
-            w = w[2:]
-            while w and w[0].startswith("-"):
-                w = w[1:]
-        elif w[0] == "-u" or (head in ("nice",) and w[1:2] == ["-n"]):
-            w = w[2:] if w[0] == "-u" else w[3:]
-        elif head == "nice" or (head == "timeout" and len(w) > 2):
-            w = w[1:] if head == "nice" else w[2:]
-        elif head == "perl" and w[1:2] == ["-e"] and "exec @ARGV" in " ".join(w[2:3]):
-            w = w[3:]
-        elif head.startswith("python") and w[1:2] == ["-m"] and len(w) > 2:
-            w = w[2:]
-        else:
-            return [head, *w[1:]]
-    return w
-
-
-# arguments after the named command that make it list or print instead of run
-_NO_RUN = {"--collect-only", "--co", "--dry-run", "--help", "--version"}
-_MAKE_NO_RUN = {"-n", "--just-print", "--recon", "-q", "--question", "-t", "--touch"}
-_OPS = ("&&", "||", ";", "|", "&", "|&", ";;")
-
-
-def _runs(program: str, extra: list[str]) -> bool:
-    quiet = _NO_RUN | (_MAKE_NO_RUN if program == "make" else set())
-    return not quiet.intersection(extra)
-
-
-SHELLS = ("sh", "bash", "zsh")
-
-
-def _script(part: list[str]) -> str:
-    """The script of `sh -c <script>` (inside our wrappers), "" for anything else."""
-    w = _unwrap(part)
-    return w[2] if len(w) > 2 and w[0] in SHELLS and w[1] in ("-c", "-lc") else ""
-
-
-def ran(command: str, wanted: str) -> bool:
-    """Did the command run `wanted` AND is its exit status the command's: nothing after it can swallow a failure (`| tail`,
-    `; echo`, `|| true`, `&`), nothing before can have skipped it (`||`). A cut command proves nothing."""
-    if command.endswith(CUT):
-        return False
-    words, want = _tokens(command), _tokens(wanted)
-    if not want:
-        return False
-    if any(t in _OPS for t in want):  # several steps named: the command must end with exactly them
-        n = len(words) - len(want)
-        return n >= 0 and words[n:] == want and (n == 0 or words[n - 1] == "&&")
-    want = _unwrap(want)
-    parts: list[list[str]] = [[]]
-    ops: list[str] = []
-    for t in words:
-        if t in _OPS:
-            ops.append(t)
-            parts.append([])
-        else:
-            parts[-1].append(t)
-    while parts and not parts[-1] and ops and ops[-1] == ";":  # a trailing ";" runs nothing
-        parts.pop()
-        ops.pop()
-    keeps = {"&&", "|"} if "pipefail" in words else {"&&"}
-    return any(
-        (
-            (_unwrap(part)[: len(want)] == want and _runs(want[0], _unwrap(part)[len(want) :]))
-            # one shell for several checks: the same rules again inside it, and the shell's own status is judged below
-            or ((script := _script(part)) != "" and ran(script, wanted))
-        )
-        and "||" not in ops[:i]
-        and all(op in keeps for op in ops[i:])
-        for i, part in enumerate(parts)
-    )
-
-
 def done_when(text: str) -> str:
     m = re.search(r"^[ \t]*[-*]?[ \t]*done_when[ \t]*:[ \t]*(.+)$", text, re.M | re.I)
-    return _plain(m[1]) if m else ""
+    return shell.plain(m[1]) if m else ""
+
+
+_SHA7 = "[0-9a-f]" * 7
 
 
 async def proof(db: Database, task_id: str, mover: str = "") -> str:
     """ "" when `mover` may move the card to Done on the evidence, else what is missing (the gate's own words, never message text)."""
     if await db.fetchone(
         "SELECT 1 FROM messages WHERE kind='task_update' AND sender_id='system' AND json_extract(data,'$.task')=?"
-        " AND (json_extract(data,'$.note') LIKE 'merged %' OR json_extract(data,'$.note') LIKE 'deployed %')",
+        # exactly what the git sweep writes, "merged <sha>": no other note of the hub, whatever it quotes, is a proof
+        f" AND (json_extract(data,'$.note') GLOB 'merged {_SHA7}*' OR json_extract(data,'$.note') GLOB 'deployed {_SHA7}*')"
+        " AND json_extract(data,'$.note') NOT GLOB '* * *'",
         (task_id,),
     ):
         return ""
@@ -218,7 +156,9 @@ async def proof(db: Database, task_id: str, mover: str = "") -> str:
     )
     last = next((r for r in rows if ran(r["cmd"], wanted)), None)
     if last is None:
-        return "no evidence: not merged or deployed, and its done_when command has not been run (in the foreground)"
+        lacking = "no evidence: not merged or deployed, and its done_when command has not been run (in the foreground)"
+        silent = await recorder.silence(db, t["assignee_id"] or "", t["claimed_at"] or "")
+        return f"{lacking}, as far as is recorded: {silent}" if silent else lacking
     if last["exit_code"] != 0:
         return "no evidence: the last run of its done_when command did not exit 0"
     if await db.fetchone(
@@ -285,43 +225,30 @@ LINES_MAX = 6
 LINE_MAX = 200
 
 
-async def _since_hand_in(db: Database, reviewer_id: str, task_id: str) -> list[Any]:
-    """The reviewer's own commands since the work was handed in for review, oldest first."""
+async def _handed_in(db: Database, task_id: str) -> str:
     r = await db.fetchone(
         "SELECT MAX(at) AS at FROM (SELECT requested_at AS at FROM card_reviews WHERE task_id=:t AND sha='' UNION ALL"
-        " SELECT at FROM audit_log WHERE action='task.stage' AND target=:t AND json_extract(detail,'$.to')='review')",
+        " SELECT at FROM audit_log WHERE action IN ('task.stage','task.update') AND target=:t AND json_extract(detail,'$.to')='review')",
         {"t": task_id},
     )
+    return (r["at"] if r else None) or ""
+
+
+async def _since_hand_in(db: Database, reviewer_id: str, task_id: str) -> list[Any]:
+    """The reviewer's own commands since the work was handed in for review, oldest first."""
     return await db.fetchall(
         "SELECT cmd, exit_code, head FROM evidence WHERE agent_id=? AND kind='cmd' AND at >= ? ORDER BY at",
-        (reviewer_id, (r["at"] if r else None) or ""),
+        (reviewer_id, await _handed_in(db, task_id)),
     )
 
 
 def _checks_in(command: str) -> list[str]:
     """The check commands inside a recorded one whose exit status is the recorded one, in words `ran` accepts."""
-    parts: list[list[str]] = [[]]
-    for t in _tokens(command):
-        if t in _OPS:
-            parts.append([])
-        else:
-            parts[-1].append(t)
-    out = []
-    for part in parts:
-        if script := _script(
-            part
-        ):  # the checks of one shell, each still only if its status survived
-            out += [line for line in _checks_in(script) if ran(command, line)]
-            continue
-        words = _unwrap(part)
-        for i, w in enumerate(words):  # a redirection is not part of what ran
-            if w and set(w) <= set("<>&"):
-                words = words[: i - 1 if i and words[i - 1].isdigit() else i]
-                break
-        line = shlex.join(words)
-        if len(line) <= LINE_MAX and _CHECK.match(line) and ran(command, line):
-            out.append(line)
-    return out
+    return [
+        line
+        for line in shell.lines_in(command)
+        if len(line) <= LINE_MAX and _CHECK.match(line) and ran(command, line)
+    ]
 
 
 async def _card_commits(db: Database, task_id: str) -> tuple[set[str], dict[str, str]]:
@@ -349,12 +276,7 @@ async def _card_commits(db: Database, task_id: str) -> tuple[set[str], dict[str,
 def _of_the_card(row: Any, commits: set[str], trees: dict[str, str]) -> bool:
     """Does something tie this run to the card? A command that changes folder: each folder is a worktree at a commit of the card.
     Else the commit the run was made at is one."""
-    words = _tokens(row["cmd"])
-    folders = [
-        words[i + 1]
-        for i, w in enumerate(words[:-1])
-        if w == "cd" and (i == 0 or words[i - 1] in _OPS)
-    ]
+    folders = shell.folders_in(row["cmd"])
     if folders:
         return all(
             trees.get(os.path.realpath(os.path.expanduser(f)), "") in commits for f in folders
@@ -387,29 +309,61 @@ async def fill(db: Database, reviewer_id: str, task_id: str, note: str) -> str:
     rows = await _since_hand_in(db, reviewer_id, task_id)
 
     def typed(m: re.Match[str]) -> str:
-        results = {r["exit_code"] for r in rows if ran(r["cmd"], _plain(m[1]))}
+        results = {r["exit_code"] for r in rows if ran(r["cmd"], shell.plain(m[1]))}
         wrong = results and int(m[2]) not in results
         return m[0] if wrong else "own note, " + m[0].strip()
 
     return "\n".join([*mine, _RAN.sub(typed, note)])
 
 
+UNRECORDED = "the hub cannot tell"  # nothing says the run did not happen
+
+
 async def rerun(db: Database, reviewer_id: str, task_id: str, note: str) -> str:
-    """P5: "" when the verdict's `ran:` lines are in the reviewer's own ledger since the work was handed in, else what is missing."""
-    named = [(_plain(m[1]), int(m[2])) for m in _RAN.finditer(note)]
+    """P5: "" when the verdict's `ran:` lines are in the reviewer's own ledger since the work was handed in, else what is known of
+    the first that is not. Four different answers: nobody records this agent, or its recorder is proven to have missed something (both `UNRECORDED`); it
+    ran with another result; its recorder works and has no such run."""
+    named = [(shell.plain(m[1]), int(m[2])) for m in _RAN.finditer(note)]
     if not named:
         return "the verdict names no re-run"
     rows = await _since_hand_in(db, reviewer_id, task_id)
+    unknown = ""  # said only when nothing is known to be wrong
     for command, code in named:
-        if not any(x["exit_code"] == code and ran(x["cmd"], command) for x in rows):
-            return "a re-run it names is not in the reviewer's ledger with that result since the hand-in"
-    return ""
+        results = [r["exit_code"] for r in rows if ran(r["cmd"], command)]
+        if code in results:
+            continue
+        if done := [r for r in results if r is not None]:
+            return f"a re-run it names ran, with another result: exit {done[-1]}, not {code}"
+        if results:
+            unknown = (
+                f"{UNRECORDED}: a re-run it names was started, and its result was never recorded"
+            )
+            continue
+        if any(shell.mentions(r["cmd"], command) for r in rows):
+            return (
+                "a re-run it names is part of a recorded command that does not prove it: the exit status there is not the "
+                "check's (a pipe, `;`, `|| true`, another machine), or it ran less than is named"
+            )
+        if silent := await recorder.silence(db, reviewer_id, await _handed_in(db, task_id)):
+            unknown = (
+                f"{UNRECORDED}: {silent}, so a re-run it names is not in the reviewer's ledger"
+            )
+            continue
+        return (
+            "a re-run it names is not in the reviewer's ledger since the hand-in, and nothing shows that its recorder failed: not run "
+            "(if it did run, run any command in that session, which sends what still waits there, and give the verdict again)"
+        )
+    return unknown
 
 
 async def on_verdict(db: Database, notifier: Any, reviewer_id: str, task_id: str, note: str) -> str:
-    """ "" or the warning to hand back. Raises (422) where the `review_rerun` gate refuses."""
+    """ "" or the warning to hand back. Raises (422) where the `review_rerun` gate refuses: never for a run nobody could record."""
     if not gates.ON or not (lacking := await rerun(db, reviewer_id, task_id, note)):
         return ""
+    if lacking.startswith(UNRECORDED):
+        async with db.write() as c:
+            await audit(c, reviewer_id, "gate.unchecked", task_id, {"gate": "review_rerun"})
+        return f"Not checked by the 'review_rerun' check: {lacking}."
     verdict = await gates.check(db, notifier, "review_rerun", reviewer_id, lacking, task_id=task_id)
     if verdict.blocked:
         raise HubError(422, f"{verdict.message}. Add {RAN_HOW}, run in your own session.")

@@ -8,6 +8,7 @@ import logging
 import time
 from typing import Any
 
+from hub import alive
 from hub.limits.manager import Limits
 from hub.rules import service
 
@@ -44,6 +45,7 @@ async def loop(state: Any) -> None:
     while True:
         try:
             await once(state)
+            alive.beat()
         except Exception:
             log.exception("rules tick failed")
         await asyncio.sleep(60.5 - time.time() % 60)  # just after each wall-clock minute

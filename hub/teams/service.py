@@ -16,6 +16,7 @@ from hub.auth.deps import AuthContext
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import new_id, now
+from hub.delivery import tasks as dtasks
 from hub.machines import service as machines
 from hub.rooms.errors import HubError
 from hub.rules import guard as rule_locks
@@ -372,6 +373,16 @@ async def owner_agent(db: Database) -> str:
     return r["id"] if r else "ayman"
 
 
+async def _in_a_team(db: Database, ids: list[str]) -> str | None:
+    """The first of these agents that is in a team already."""
+    row = await db.fetchone(
+        "SELECT m.agent_id FROM team_members m JOIN teams t ON t.id=m.team_id AND t.status!='archived' WHERE m.removed_at IS NULL"
+        f" AND m.agent_id IN ({','.join('?' * len(ids))})",  # noqa: S608 (placeholders only)
+        tuple(ids),
+    )
+    return row["agent_id"] if row else None
+
+
 async def create_team(
     db: Database, state: Any, ctx: AuthContext, spec: dict[str, Any], *, dry_run: bool = False
 ) -> dict[str, Any]:
@@ -431,17 +442,8 @@ async def create_team(
         ids = [m["agent_id"] for m in plan]
         if len(set(ids)) != len(ids):
             errs.append(_bad("members", "duplicate agent_id"))
-        taken = (
-            await db.fetchone(
-                "SELECT m.agent_id FROM team_members m JOIN teams t ON t.id=m.team_id AND t.status!='archived' WHERE m.removed_at IS NULL"
-                f" AND m.agent_id IN ({','.join('?' * len(ids))})",
-                tuple(ids),
-            )
-            if ids
-            else None
-        )
-        if taken:
-            errs.append(_bad("members", f"{taken['agent_id']} already belongs to another team"))
+        if other := await _in_a_team(db, ids):
+            errs.append(_bad("members", f"{other} already belongs to another team"))
     if not errs and await db.fetchone("SELECT 1 FROM teams WHERE id=?", (slug,)):
         raise HubError(409, {"code": "conflict", "message": f"team id {slug} is already taken"})
     if not errs and await db.fetchone(
@@ -477,6 +479,10 @@ async def create_team(
     room_id = new_id()
     try:
         async with db.write() as c:
+            if mode == "adopted" and (other := await _in_a_team(db, [m["agent_id"] for m in plan])):
+                raise HubError(
+                    409, f"{other} already belongs to another team"
+                )  # since a moment ago
             await c.execute(
                 "INSERT INTO rooms(id, name, kind, topic, created_by, created_at) VALUES (?,?,?,?,?,?)",
                 (room_id, f"team-{slug}", "group", f"Team room: {name}", owner, ts),
@@ -760,8 +766,10 @@ async def lifecycle(
                 409,
                 f"this team's {waiting['action']} is still in progress: wait for it to finish, then {action}",
             )
-        if waiting is None and team["status"] not in LIFECYCLE[action]:
-            raise HubError(409, f"cannot {action} a team that is {team['status']}")
+        # as it is now: the run that this one waited for may have just ended
+        status = (await cm.team_row(db, team["id"]) or team)["status"]
+        if waiting is None and status not in LIFECYCLE[action]:
+            raise HubError(409, f"cannot {action} a team that is {status}")
         if waiting is not None:
             pass  # a second click or retry: the same run, never another
         elif action == "stop" and not await _ever_provisioned(c, team["id"]):
@@ -947,34 +955,44 @@ async def add_member(
             403,
             "This team runs on its own: only the owner can add an agent the host starts. Name an agent that already runs.",
         )
-    if agent_id is None:
-        n = 1 + sum(
-            1
-            for r in await db.fetchall(
-                "SELECT agent_id FROM team_members WHERE team_id=? AND role_key=?", (team["id"], rk)
+
+    async def free_id() -> str:
+        if agent_id is None:
+            n = 1 + sum(
+                1
+                for r in await db.fetchall(
+                    "SELECT agent_id FROM team_members WHERE team_id=? AND role_key=?",
+                    (team["id"], rk),
+                )
             )
+            made = f"{team['id']}-{rk}-{n}"
+            while await db.fetchone(
+                "SELECT 1 FROM team_members WHERE team_id=? AND agent_id=?", (team["id"], made)
+            ):
+                n += 1
+                made = f"{team['id']}-{rk}-{n}"
+            return made
+        if not cm.AGENT_ID.match(agent_id):
+            raise HubError(422, "bad agent_id")
+        if not agent_id.startswith(team["id"] + "-"):
+            raise HubError(
+                422,
+                f"agent_id must start with the team slug ({team['id']}-): the provisioner can only create such ids",
+            )
+        taken = await db.fetchone(
+            "SELECT 1 FROM team_members WHERE team_id=? AND agent_id=? AND removed_at IS NULL",
+            (team["id"], agent_id),
         )
-        agent_id = f"{team['id']}-{rk}-{n}"
-        while await db.fetchone(
-            "SELECT 1 FROM team_members WHERE team_id=? AND agent_id=?", (team["id"], agent_id)
-        ):
-            n += 1
-            agent_id = f"{team['id']}-{rk}-{n}"
-    if not cm.AGENT_ID.match(agent_id):
-        raise HubError(422, "bad agent_id")
-    if not agent_id.startswith(team["id"] + "-"):
-        raise HubError(
-            422,
-            f"agent_id must start with the team slug ({team['id']}-): the provisioner can only create such ids",
-        )
-    taken = await db.fetchone(
-        "SELECT 1 FROM team_members WHERE team_id=? AND agent_id=? AND removed_at IS NULL",
-        (team["id"], agent_id),
-    )
-    if taken:
-        raise HubError(409, "already a member")
+        if taken:
+            raise HubError(409, "already a member")
+        return agent_id
+
     ts = now()
     async with rule_locks.guarded_write(db, ctx, team["id"], "adding a member") as c:
+        # its place and its id are taken where it is written: two added at the same moment are two members, within the limit
+        if len(await _active(db, team["id"])) >= HOST_MAX_MEMBERS:
+            raise HubError(422, f"A team has at most {HOST_MAX_MEMBERS} agents.")
+        agent_id = await free_id()
         await c.execute(
             "INSERT INTO team_members(team_id, agent_id, role_title, role_key, parent_agent_id, model, effort, position, added_at,"
             " managed) VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(team_id, agent_id) DO UPDATE SET role_title=excluded.role_title,"
@@ -1036,6 +1054,10 @@ async def update_member(
             raise HubError(409, "that would create a cycle in the hierarchy")
     cols = ", ".join(f"{k}=?" for k in f)  # keys validated against `allowed`
     async with rule_locks.guarded_write(db, ctx, team["id"], "a member change") as c:
+        if "parent_agent_id" in f and _would_cycle(
+            await _active(db, team["id"]), agent_id, f["parent_agent_id"]
+        ):  # two moves at the same moment
+            raise HubError(409, "that would create a cycle in the hierarchy")
         await c.execute(
             f"UPDATE team_members SET {cols} WHERE team_id=? AND agent_id=?",
             (*f.values(), team["id"], agent_id),
@@ -1091,14 +1113,7 @@ async def remove_member(
     ts = now()
     rows = await _active(db, team["id"])
     async with rule_locks.guarded_write(db, ctx, team["id"], f"removing {agent_id}") as c:
-        # its open work goes back to the pipeline: nobody's. A blocked card and one waiting for review keep their stage.
-        await c.execute(
-            "UPDATE tasks SET state=CASE WHEN state='working' OR (state='input_required' AND NOT EXISTS (SELECT 1 FROM"
-            " task_blockers b WHERE b.task_id=tasks.message_id AND b.resolved_at IS NULL)) THEN 'submitted' ELSE state END,"
-            " assignee_id=NULL, claimed_at=NULL, updated_at=? WHERE team_id=? AND assignee_id=?"
-            " AND state IN ('submitted','working','input_required','review')",
-            (ts, team["id"], agent_id),
-        )
+        await dtasks.release(c, agent_id, ts, team["id"])
         await c.execute(
             "UPDATE team_members SET parent_agent_id=? WHERE team_id=? AND parent_agent_id=? AND removed_at IS NULL",
             (me["parent_agent_id"], team["id"], agent_id),
@@ -1241,11 +1256,11 @@ async def report_member_state(
         if m.get("agent_id") not in ok:
             continue
         got = await team_blocked.judge(db, m["agent_id"], int(m.get("blocked_s") or 0))
-        before = await db.fetchone(
-            "SELECT blocked_since FROM team_member_state WHERE team_id=? AND agent_id=?",
-            (team["id"], m["agent_id"]),
-        )
         async with db.write() as c:
+            before = await db.fetchone(
+                "SELECT blocked_since FROM team_member_state WHERE team_id=? AND agent_id=?",
+                (team["id"], m["agent_id"]),
+            )
             await c.execute(
                 "UPDATE team_member_state SET blocked_since=CASE WHEN ? IS NULL THEN NULL ELSE COALESCE(blocked_since, ?) END,"
                 " blocked_waiting=? WHERE team_id=? AND agent_id=?",
@@ -1336,11 +1351,12 @@ async def add_link(
         raise HubError(422, "url must be http(s)")
     if not (1 <= len(label.strip()) <= 80):
         raise HubError(422, "label 1-80 characters")
-    n = await db.fetchone("SELECT COUNT(*) n FROM team_links WHERE team_id=?", (team["id"],))
-    if n["n"] >= MAX_LINKS:
-        raise HubError(409, f"at most {MAX_LINKS} links")
     lid, ts = new_id(), now()
     async with db.write() as c:
+        n = await db.fetchone("SELECT COUNT(*) n FROM team_links WHERE team_id=?", (team["id"],))
+        assert n is not None  # an aggregate always returns a row
+        if n["n"] >= MAX_LINKS:
+            raise HubError(409, f"at most {MAX_LINKS} links")
         await c.execute(
             "INSERT INTO team_links(id, team_id, url, label, added_by, created_at) VALUES (?,?,?,?,?,?)",
             (lid, team["id"], url, label.strip(), ctx.agent_id, ts),

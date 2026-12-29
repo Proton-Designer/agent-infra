@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import Any
 
 from hub.db.conn import Database
+from hub.delivery import reminders
 
 _ROUTINE = (
     "(m.sender_id='system' AND (COALESCE(json_extract(m.data,'$.state'),'')='completed'"
@@ -58,10 +59,13 @@ def _told_by_dm(me: str) -> str:
 _FOR_LEAD = "COALESCE(json_extract(m.data,'$.state'),'') IN ('review','input_required','failed')"
 
 
-def rings_sql(me: str) -> str:
-    """SQL, true when message `m` may reach agent `me` (a column or a bound parameter) by itself. A task_update and a self-posted team card are filtered; anything else may."""
+def rings_sql(me: str, now: bool = True) -> str:
+    """SQL, true when message `m` may reach agent `me` (a column or a bound parameter) by itself. A task_update, a self-posted
+    team card and a reminder whose card needs nothing any more (hub.delivery.reminders) are filtered; anything else may.
+    `now=False` leaves the last one out: for what was so when the message was handed over, whatever became of the card since."""
+    current = f" AND NOT {reminders.OUT_OF_DATE}" if now else ""
     return (  # one parenthesised condition: callers append it with AND
-        f"(NOT {_OWN_CARD} AND (m.kind != 'task_update' OR (NOT {_ROUTINE} AND (NOT {_PROGRESS} OR {_said_to(me)}) AND NOT {_told_by_dm(me)} AND (EXISTS (SELECT 1 FROM tasks nt JOIN messages nr"
+        f"(NOT {_OWN_CARD}{current} AND (m.kind != 'task_update' OR (NOT {_ROUTINE} AND (NOT {_PROGRESS} OR {_said_to(me)}) AND NOT {_told_by_dm(me)} AND (EXISTS (SELECT 1 FROM tasks nt JOIN messages nr"
         f" ON nr.id=nt.message_id WHERE nt.message_id=json_extract(m.data,'$.task')"
         f" AND (nt.assignee_id={me} OR nr.sender_id={me}))"
         f" OR ({_FOR_LEAD} AND EXISTS (SELECT 1 FROM tasks lt JOIN teams tm ON tm.id=lt.team_id"

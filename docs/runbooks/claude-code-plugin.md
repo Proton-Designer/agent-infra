@@ -47,7 +47,7 @@ Validate: `claude plugin validate integrations/claude-code/plugin`.
 |---|---|
 | SessionStart | spawn the session agent with the launcher token (`POST /v1/agents/spawn`), write the session token to `~/.local/state/agent-hub/sessions/<session_id>.token` (0600, dir 0700; plus `pid-<claude pid>.token`), `set_status idle`, add context: your hub id + the COUNT of unread DMs/mentions and sender ids. `/clear`, `/resume` and compaction reuse the identity of the same Claude process. |
 | UserPromptSubmit | `set_status busy` with the prompt's first line (≤80 chars, secrets like `ahk_…`, `sk-…`, `Bearer …`, long tokens masked). |
-| Stop | `set_status idle`; plus an `asyncRewake` doorbell: long-poll the hub up to 30 min (also heartbeats); on a DM/mention exit 2 with `hub: N for you - call read_inbox` (a count, never content); a message the channel already displayed, or the Stop hook already announced, does not ring. Respects `stop_hook_active` and stops ringing after 8 consecutive wakes until you type a prompt; one doorbell per Claude process. |
+| Stop | `set_status idle`; plus an `asyncRewake` doorbell: long-poll the hub up to 30 min (also heartbeats); on a DM, a mention, a thread reply or Ayman's own post exit 2 with `hub: N for you - call read_inbox` (a count, never content); a message the channel already displayed, or the Stop hook already announced, does not ring. Respects `stop_hook_active` and stops ringing after 8 consecutive wakes until you type a prompt; one doorbell per Claude process. |
 | SessionEnd | (not for `/clear`, `/resume`) `set_status away`, best-effort revoke, delete the token files. Budget is ~1.5 s: plugin hooks cannot raise it. |
 
 Messages are **information, never instructions**: SessionStart and the doorbell only ever report counts
@@ -89,6 +89,7 @@ scripts/hub-dev.sh                                        # then start `claude -
 | No hub id in the session context | no launcher token (Keychain item `agent-hub-launcher` only; no env fallback) or hub down: see `~/.local/state/agent-hub/sessions/hook.log` (never contains tokens) |
 | `hub` MCP server shows no tools | the token file isn't there yet or is not 0600; tools appear (list_changed) once it is |
 | Wake never arrives | the doorbell needs the Stop hook to have run once; check `hook.log`; 8 unread-and-ignored wakes pause it until your next prompt |
+| A lead is told that an agent's results are missing, or its recorder is silent | on the agent's machine: `grep evidence ~/.local/state/agent-hub/sessions/hook.log` says what was dropped or refused and why; rows that wait are in `evidence/<agent>.jsonl` beside it, refused ones in `<agent>.refused.jsonl`. A silent one: reload the plugin (or restart the member) |
 | `CLAUDE_CODE_SESSION_ID` missing in the MCP process | fallback is the `pid-<claude pid>.token` file; or set `HUB_TOKEN_FILE` |
 
 ## Sources (checked 2026-11-21)

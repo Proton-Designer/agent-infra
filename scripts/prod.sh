@@ -47,7 +47,7 @@ mkdir_private() {
   local d="$1"
   if [ -e "$d" ]; then
     [ -d "$d" ] && [ ! -L "$d" ] && [ -O "$d" ] || die "$d exists but is not a plain directory owned by you: refusing to use it"
-    local mode; mode="$(stat -f '%Lp' "$d")"
+    local mode; mode="$(file_mode "$d")"
     case "$mode" in 700|500|600) ;; *) die "$d exists with mode $mode; fix it yourself (chmod 700) or point AGENT_INFRA_DATA/AGENT_INFRA_LOGS elsewhere" ;; esac
   else
     mkdir -p "$d"; chmod 700 "$d"
@@ -82,7 +82,7 @@ case "$cmd" in
     ops render --out "$AGENTS" --uv "$UV" >/dev/null
     for u in "${UNITS[@]}"; do
       plist="$AGENTS/com.agent-infra.$u.plist"
-      plutil -lint "$plist" >/dev/null
+      plist_lint "$plist" >/dev/null
       loaded=0; launchctl print "gui/$UID_/com.agent-infra.$u" >/dev/null 2>&1 && loaded=1
       # check FIRST: a failing check must never stop a service that is running today
       if [ "$u" != backup ] && ! ops check "$u"; then
@@ -295,7 +295,7 @@ case "$cmd" in
     for u in "${EXTRAS[@]}"; do
       pl="$AGENTS/com.agent-infra.$u.plist"
       if [ -f "$pl" ] && mentions_main "$pl"; then
-        repoint_main "$pl" >"$pl.new" && plutil -lint "$pl.new" >/dev/null && mv -f "$pl.new" "$pl" || { rm -f "$pl.new"; say "$u: plist NOT repointed (still the dev tree)"; rc=1; continue; }
+        repoint_main "$pl" >"$pl.new" && plist_lint "$pl.new" >/dev/null && mv -f "$pl.new" "$pl" || { rm -f "$pl.new"; say "$u: plist NOT repointed (still the dev tree)"; rc=1; continue; }
         # a long-running one is (re)started below, once; a scheduled one is reloaded here so launchd reads its new plist
         if "$REPO/scripts/stale-code.sh" list | grep -qx "$u"; then say "$u: repointed to $DEPLOY"
         elif launchd_reload "com.agent-infra.$u" "$pl"; then say "$u: repointed to $DEPLOY and reloaded"; else say "$u: repointed but NOT reloaded (see above)"; rc=1; fi

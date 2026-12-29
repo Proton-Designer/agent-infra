@@ -219,6 +219,7 @@ def test_mini_worker_installer_survives_an_eio_after_bootout(rig, tmp_path):
     assert r.returncode == 1 and "failed 3 times" in r.stderr and "installed" not in r.stdout
 
 
+@pytest.mark.macos  # it installs brew's /opt/homebrew/opt/tailscale, a path only a Mac has
 def test_tailscaled_installer_survives_an_eio_after_bootout(rig, tmp_path):
     home = tmp_path / "home"
     home.mkdir()

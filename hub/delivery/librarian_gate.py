@@ -83,7 +83,10 @@ async def decide(
 ) -> str | None:
     """None = run a pass; otherwise why not."""
     if changed <= 0:
-        return "no work: no note changed since the last pass"
+        # when the indexer was last heard of stands there too: "no work" looked the same for a month in which it was never heard
+        row = await db.fetchone("SELECT updated_at FROM hub_state WHERE key='librarian_changes'")
+        last = row["updated_at"][:16].replace("T", " ") + "Z" if row else "never"
+        return f"no work: no changed note reported since the last pass (last report of the indexer: {last})"
     try:
         return (
             quota_block(gate, now)

@@ -17,7 +17,7 @@ from hub.console.service import ago, trunc
 from hub.console.text import reveal
 from hub.dashboard.router import _task_title
 from hub.db.conn import Database
-from hub.teams import ledger
+from hub.teams import cardtruth, ledger
 from hub.teams.pipeline import stage_of
 
 STAGE_OF = {
@@ -180,7 +180,8 @@ _SELECT = (
     " tm.name AS team_name, tm.color AS team_color,"
     " EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id = t.message_id AND b.resolved_at IS NULL) AS blocked,"
     " (EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id = t.message_id AND b.resolved_at IS NULL AND b.on_kind = 'owner')"
-    "  OR (t.state = 'review' AND EXISTS (SELECT 1 FROM agents o WHERE o.id = m.sender_id AND o.trust_tier = 'owner'))) AS waits_on_you,"
+    "  OR (t.state = 'review' AND NOT EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id = t.message_id AND b.resolved_at IS NULL)"
+    "   AND EXISTS (SELECT 1 FROM agents o WHERE o.id = m.sender_id AND o.trust_tier = 'owner'))) AS waits_on_you,"
     " COALESCE((SELECT MIN(b.created_at) FROM task_blockers b WHERE b.task_id = t.message_id AND b.resolved_at IS NULL"
     "  AND b.on_kind = 'owner'), t.updated_at) AS wait_since,"
     " (SELECT json_extract(u.data, '$.note') FROM messages u WHERE u.thread_root = t.message_id AND u.kind = 'task_update'"
@@ -249,10 +250,11 @@ async def loose_tasks(
     team: str = "",
     fold: bool = True,
     since: str = "",
+    older: bool = False,
 ) -> dict[str, Any]:
     """Everything the Tasks section needs: the team chips with their open counts, per-stage counts (test tasks excluded unless
     shown), the open rows (newest first, filtered by `stage` when it is one of the stages), the folded Done rows, the board's columns,
-    and how many test tasks are hidden. `team` is a team id or "none" (tasks of no team); anything else means all teams."""
+    and how many test tasks are hidden. `team` is a team id or "none" (tasks of no team); anything else means all teams. Finished tasks leave after cardtruth.DONE_DAYS; `older` brings them back."""
     open_marks, done_marks = ",".join("?" * len(OPEN_STATES)), ",".join("?" * len(TERMINAL_STATES))
     # open tasks are read without a cap (an old untouched one must never fall off the list or the chip counts); only finished ones are capped
     rows = await db.fetchall(
@@ -261,8 +263,8 @@ async def loose_tasks(
     )
     rows += await db.fetchall(
         _SELECT
-        + f" WHERE {_LIVE} AND t.state IN ({done_marks}) ORDER BY t.updated_at DESC LIMIT ?",  # noqa: S608
-        (*TERMINAL_STATES, DONE_FETCH),
+        + f" WHERE {_LIVE} AND t.state IN ({done_marks}) AND t.updated_at >= ? ORDER BY t.updated_at DESC LIMIT ?",  # noqa: S608
+        (*TERMINAL_STATES, "" if older else cardtruth.done_cut(), DONE_FETCH),
     )
     teams = [
         (r["id"], reveal(r["name"]), r["color"])
@@ -305,6 +307,8 @@ async def loose_tasks(
         "n_all": n_all,
         "fold": fold,
         "show_tests": show_tests,
+        "older": older,
+        "done_days": cardtruth.DONE_DAYS,
         "hidden_tests": hidden,
         "counts": counts,
         "n_open": sum(counts[s] for s in OPEN_STAGES),

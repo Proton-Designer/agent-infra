@@ -37,11 +37,13 @@ from hub.limits import Limits, get_limits
 from hub.messages import reactions
 from hub.messages import service as messages
 from hub.messages.envelope import ENVELOPE_SELECT
+from hub.oauth import families as oauth_families
 from hub.oauth import identity as oauth_identity
 from hub.oauth import service as oauth
 from hub.oauth import slots as cloud_slots
 from hub.rooms import service as rooms
 from hub.rooms.errors import HubError
+from hub.teams import cardtruth
 
 HERE = Path(__file__).parent
 templates = Jinja2Templates(directory=str(HERE / "templates"))  # autoescape on for .html
@@ -123,9 +125,9 @@ async def task_board(db: Database) -> dict[str, Any]:
             "SELECT t.message_id, t.state, t.assignee_id, t.updated_at, t.result_ref, m.sender_id,"
             " m.body, m.data, m.created_at, r.id AS room_id, r.name AS room_name, a.machine AS machine"
             " FROM tasks t JOIN messages m ON m.id = t.message_id JOIN rooms r ON r.id = m.room_id"
-            " LEFT JOIN agents a ON a.id = t.assignee_id WHERE t.state = ?"
+            " LEFT JOIN agents a ON a.id = t.assignee_id WHERE t.state = ? AND t.updated_at >= ?"
             " ORDER BY t.updated_at DESC LIMIT ?",
-            (st, limit),
+            (st, cardtruth.done_cut() if st in DONE_STATES else "", limit),
         )
         for r in rows:
             cols[st].append(
@@ -446,7 +448,7 @@ def oauth_signature(
     slots_: list[dict[str, Any]] | None = None,
 ) -> str:
     """What the owner SEES in the panel, as a short hash: the pending requests (id, changed) and the connections (agent,
-    active, scopes). Not live_tokens (it moves with every token refresh) and not ages. The 5 s poll sends the signature it
+    active, scopes). Not the sign-ins (their times move with every token refresh). The 5 s poll sends the signature it
     last rendered; an unchanged panel is answered 204 and NOT swapped, so ticked boxes and typed domains survive (TASK-095)."""
     basis = json.dumps(
         [
@@ -464,12 +466,19 @@ async def _oauth_view(
     error: str | None = None,
     allow: list[str] | tuple[str, ...] = (),
     origin: str = "",
+    known_sig: str | None = None,
 ) -> dict[str, Any]:
+    """`known_sig`: what the caller already shows. When it still holds, the costly part (the last tool calls) is left out."""
     pending, connections = await oauth.pending(db), await oauth.connections(db)
     slots_list = await cloud_slots.listing(db, origin) if origin else []
     shared = await oauth_identity.multiply_bound(db)  # TASK-222
     for c in connections:  # TASK-095: a revoked allow-listed app is re-approved on its next connect: the panel says how to block it
         c["auto_listed"] = oauth.auto_kind(c["client_id"], allow) is not None
+    sig = oauth_signature(pending, connections, slots_list)
+    if connections and sig != known_sig:
+        called = await oauth_families.last_calls(db)
+        for c in connections:
+            c["last_call"] = called.get(c["agent_id"])
     return {
         "pending": pending,
         "connections": connections,
@@ -478,7 +487,7 @@ async def _oauth_view(
         "shared": shared,
         "slot_kinds": cloud_slots.KINDS,
         "error": error,
-        "sig": oauth_signature(pending, connections, slots_list),
+        "sig": sig,
     }
 
 
@@ -499,6 +508,7 @@ async def oauth_fragment(
         get_db(request),
         allow=request.app.state.settings.oauth_auto_approve,
         origin=_public_origin(request),
+        known_sig=sig,
     )
     if sig and sig == view["sig"]:
         return Response(
@@ -576,7 +586,9 @@ async def oauth_slot_finish_move(
 ) -> HTMLResponse:
     auth.check_csrf(request)
     try:
-        await cloud_slots.finish_move(get_db(request), ctx.agent_id, slug)
+        await cloud_slots.finish_move(
+            get_db(request), ctx.agent_id, slug, request.app.state.notifier
+        )
     except cloud_slots.SlotError as e:
         return await _oauth_panel(request, str(e))
     return await _oauth_panel(request)

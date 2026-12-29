@@ -10,12 +10,21 @@ from __future__ import annotations
 
 import importlib
 import os
+import socket
 from pathlib import Path
 
 import pytest
 from pydantic_settings import BaseSettings
 
 from tests import docker_env
+from tests.no_live.sitecustomize import closed
+from tests.platform_rules import (  # noqa: F401  what a run may leave out, and that it says so
+    ordinary_permissions,
+    pytest_collection_modifyitems,
+    pytest_sessionfinish,
+    pytest_terminal_summary,
+    pytest_testnodedown,
+)
 
 docker_env.configure()  # W2-13: before any test imports testcontainers
 
@@ -40,9 +49,19 @@ def _settings_classes() -> list[type[BaseSettings]]:
 
 
 @pytest.fixture(autouse=True)
+def no_live_service(monkeypatch: pytest.MonkeyPatch) -> None:
+    """In this process a live service on this machine answers no test: the connection is refused, as where nothing runs."""
+    refuse, refuse_ex = closed(socket.socket.connect, socket.socket.connect_ex)
+    monkeypatch.setattr(socket.socket, "connect", refuse)
+    monkeypatch.setattr(socket.socket, "connect_ex", refuse_ex)
+
+
+@pytest.fixture(autouse=True)
 def isolated_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     # no test may see the developer's real LaunchAgents (the console's service rows look for hub-node, mini-worker, ...)
     monkeypatch.setenv("AGENT_INFRA_AGENTS", str(tmp_path / "no-LaunchAgents"))
+    # nor the real agent-job queue of this machine: a job that waits there would show up in a test's reports
+    monkeypatch.setenv("AGENT_JOBS_DIR", str(tmp_path / "no-agent-jobs"))
     for key in list(os.environ):
         if key.startswith(_PREFIXES) and not key.startswith(_KEEP_PREFIX):
             monkeypatch.delenv(key)

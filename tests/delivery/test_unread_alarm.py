@@ -5,7 +5,7 @@ import pytest
 from hub.console import agents as console_agents
 from hub.delivery import unread
 from hub.delivery.inbox import record_displayed
-from hub.messages import system_posts
+from hub.messages import attention, system_posts
 from tests.delivery.test_wake import NTFY, rig  # noqa: F401
 from tests.delivery.test_wake_github import _duet, _ops, gh  # noqa: F401
 
@@ -123,16 +123,35 @@ async def test_quiet_hours_hold_it_but_not_ayman(rig):  # noqa: F811
     assert "carl" in alert
 
 
-async def test_the_doorbell_or_ladder_already_told_him(rig):  # noqa: F811
-    await dm(rig)
+@pytest.mark.parametrize(
+    "by,state,again",
+    [
+        ("doorbell", None, True),  # class REPORT: a line in the digest, it never reached his phone
+        ("ladder", "pushed", False),
+        ("ladder", "queued", False),  # it rings him when his quiet hours end
+        ("ladder", "held", True),  # over the day's budget: only a line in the digest
+        ("ladder", "digest", True),
+    ],
+)
+async def test_the_doorbell_or_ladder_already_told_him(rig, by, state, again):  # noqa: F811
+    _, seq = await dm(rig)
+    since = (await rig.hub.db.fetchone("SELECT created_at FROM messages WHERE seq=?", (seq,)))[0]
     async with rig.hub.db.write() as c:
-        await c.execute(
-            "INSERT OR REPLACE INTO hub_state(key, value, updated_at) VALUES ('wake_rings', ?, ?)",
-            ('{"lapsed": {"bob": {"at": 1}}}', "2000-01-01T00:00:00.000Z"),
-        )
+        if by == "doorbell":
+            await c.execute(
+                "INSERT OR REPLACE INTO hub_state(key, value, updated_at) VALUES ('wake_rings', ?, ?)",
+                ('{"lapsed": {"bob": {"at": 1}}}', "2000-01-01T00:00:00.000Z"),
+            )
+        else:
+            await c.execute(
+                "INSERT INTO attention_items(seq, cls, subject_key, created_at, ring, state)"
+                " VALUES (?,'interrupt',?,?,0,?)",
+                (seq, f"stuck:bob:sender:{since}", since, state),
+            )
     rig.clock.advance(1000)
     await sweep(rig)
-    assert await told(rig) == [] and (await unread.outages(rig.hub.db))["bob"]["alerted"] is False
+    assert len(await told(rig)) == int(again)
+    assert (await unread.outages(rig.hub.db))["bob"]["alerted"] is again
 
 
 async def test_off_and_shadow_alert_nobody(rig):  # noqa: F811
@@ -306,3 +325,263 @@ async def test_a_displayed_probe_is_reachable(rig):  # noqa: F811
     rig.clock.advance(3700)
     await reach(rig)
     assert (await unread.probes(rig.hub.db))["bob"]["ok"] is True
+
+
+# ------------------------------------------------------------------------------- RECEIVED: what it says, and what it does not miss
+async def waiting(rig, room, sender="sender", **kw):  # noqa: F811
+    """One more message, sent at the rig's clock, that the dispatcher does not hear of."""
+    from tests.delivery.conftest import add_message
+    from tests.delivery.test_received import stamp
+
+    _, seq = await add_message(rig.hub, sender, room=room, **kw)
+    await stamp(rig, seq)
+    return seq
+
+
+async def test_a_reply_in_its_thread_is_judged(rig):  # noqa: F811
+    from tests.delivery.test_received import post
+
+    await rig.agent("bob", None)
+    await post(rig, "thread", decide=False)
+    rig.clock.advance(1000)
+    await sweep(rig)
+    [alert] = await told(rig)
+    assert "bob has not read 1 message(s)" in alert
+
+
+async def test_a_copy_for_its_information_is_not(rig):  # noqa: F811
+    _, seq = await dm(rig)
+    async with rig.hub.db.write() as c:
+        await c.execute("""UPDATE messages SET cc='["bob"]' WHERE seq=?""", (seq,))
+    rig.clock.advance(1000)
+    await sweep(rig)
+    assert await told(rig) == []
+
+
+async def test_what_waited_for_the_usage_window_is_not_called_unread(rig):  # noqa: F811
+    """The hub itself kept it back; when the window resets a notice of its own names it."""
+    _, seq = await dm(rig)
+    async with rig.hub.db.write() as c:
+        await c.execute(
+            "INSERT INTO quota_holds(agent_id, seq, message_id, sender_id, release_at, created_at)"
+            " SELECT 'bob', seq, id, 'sender', '2026-11-22T14:00:00.000Z', created_at FROM messages WHERE seq=?",
+            (seq,),
+        )
+    rig.clock.advance(1000)
+    await sweep(rig)
+    async with rig.hub.db.write() as c:
+        await c.execute("UPDATE quota_holds SET released_at='2026-11-22T14:00:00.000Z'")
+    rig.clock.advance(3 * 3600)
+    await sweep(rig)
+    assert await told(rig) == []
+
+
+async def test_his_own_message_is_said_once_more_in_an_open_outage(rig):  # noqa: F811
+    room, _ = await dm(rig)
+    rig.clock.advance(1000)
+    await sweep(rig)
+    assert len(await told(rig)) == 1
+    his = await rig.dm("ayman", "bob")
+    await waiting(rig, his, "ayman")
+    rig.clock.advance(600)
+    await sweep(rig)
+    assert len(await told(rig)) == 1  # it gets its fifteen minutes too
+    rig.clock.advance(400)
+    await sweep(rig)
+    assert "oldest from Ayman" in (await told(rig))[1] or "ayman" in (await told(rig))[1]
+    for _ in range(3):
+        await waiting(rig, his, "ayman")
+        await waiting(rig, room)
+        rig.clock.advance(3600)
+        await sweep(rig)
+    assert len(await told(rig)) == 2  # once per outage
+    await read(rig, room, 10**9)
+    await read(rig, his, 10**9)
+    await sweep(rig)
+    assert "read its messages again" in (await told(rig))[-1] and len(await told(rig)) == 3
+
+
+async def test_an_alert_that_already_named_his_message_is_not_repeated(rig):  # noqa: F811
+    await dm(rig)
+    rig.clock.advance(600)
+    await waiting(rig, await rig.dm("ayman", "bob"), "ayman")
+    rig.clock.advance(400)
+    await sweep(rig)
+    [alert] = await told(rig)
+    assert "2 message(s)" in alert
+    rig.clock.advance(1000)
+    await sweep(rig)
+    assert len(await told(rig)) == 1
+
+
+@pytest.mark.parametrize("hours", [5, 25, 80])
+async def test_silence_that_outlasts_a_long_quiet_time_is_told_when_it_ends(rig, hours):  # noqa: F811
+    from hub.limits.manager import Limits
+
+    room, seq = await dm(rig)
+    await Limits.set_paused(rig.hub.db, "ayman", True)
+    for _ in range(hours):
+        rig.clock.advance(3600)
+        await sweep(rig)
+    assert await told(rig) == []
+    await Limits.set_paused(rig.hub.db, "ayman", False)
+    await sweep(rig)
+    assert len(await told(rig)) == 1
+    await read(rig, room, seq)
+    await sweep(rig)
+    assert (
+        len(await told(rig)) == 2
+    )  # the all-clear: an outage as old as the hold is closed like any other
+    assert await unread._get(rig.hub.db, unread.HELD_KEY) == {}
+
+
+async def test_mail_read_during_a_long_quiet_time_is_no_alarm_after_it(rig):  # noqa: F811
+    quiet = {**NTFY, "quiet_hours": {"start": "00:00", "end": "23:59", "tz": "UTC"}}
+    room, seq = await dm(rig, "bob", quiet)
+    rig.clock.advance(3600)
+    await sweep(rig)
+    await read(rig, room, seq)
+    await sweep(rig)
+    await rig.set_wake("bob", NTFY)
+    await sweep(rig)
+    assert await told(rig) == [] and await unread._get(rig.hub.db, unread.HELD_KEY) == {}
+
+
+async def test_an_outage_does_not_end_because_the_message_expired(rig):  # noqa: F811
+    _, seq = await dm(rig)
+    rig.clock.advance(1000)
+    await sweep(rig)
+    async with rig.hub.db.write() as c:
+        await c.execute(
+            "UPDATE messages SET expires_at='2026-01-01T00:00:00.000Z' WHERE seq=?", (seq,)
+        )
+    await sweep(rig)
+    assert not any("again" in t for t in await told(rig))
+    assert "bob" in await unread.outages(rig.hub.db)
+
+
+@pytest.fixture(params=[True, False], ids=["attention-on", "attention-off"])
+def attention_mode(request):
+    from hub.messages import attention
+
+    attention.configure(request.param, 8, "00:00-00:00", "America/Chicago")
+    yield request.param
+    attention.configure(False, 8, "23:00-07:00", "America/Chicago")
+
+
+async def pushes(rig, done):  # noqa: F811
+    """Every new line in his messages goes to the dispatcher, as the hub's own loop does; the pushes to his phone so far."""
+    for r in await rig.hub.db.fetchall(
+        "SELECT seq FROM messages WHERE room_id=? ORDER BY seq", (system_posts.OWNER_ROOM,)
+    ):
+        if r["seq"] not in done:
+            done.add(r["seq"])
+            await rig.d.on_message(r["seq"])
+    await rig.d.tick()
+    return len([c for c in rig.calls if "ntfy" in str(c.url)])
+
+
+@pytest.mark.parametrize("sender", ["ayman", "sender"])
+async def test_a_lapsed_doorbell_does_not_hide_unread_mail(gh, attention_mode, sender):  # noqa: F811
+    """The three deaf days, the whole way to his phone: the doorbell lapses over room chatter (a line in the digest), then a DM."""
+    gh.d.retry_schedule = ()
+    await _duet(gh)
+    await gh.set_wake("ayman", NTFY)
+    await gh.set_notify("room-general", "duet", "all")
+    await gh.say("sender", "room-general")
+    for _ in range(3):
+        gh.clock.advance(21 * 60)
+        await gh.d.tick()
+    assert len(await _ops(gh, "doorbell_lapsed")) == 1
+    done: set[int] = set()
+    before = await pushes(gh, done)
+    gh.clock.advance(3700)
+    await waiting(gh, await gh.dm(sender, "duet"), sender)
+    for _ in range(12):
+        gh.clock.advance(3600)
+        await unread.sweep(gh.hub.db, None, CFG, gh.clock())
+        total = await pushes(gh, done)
+    assert total - before == 1
+
+
+async def test_an_alert_whose_push_failed_reaches_him_later(gh, attention_mode):  # noqa: F811
+    await gh.set_wake("ayman", NTFY)
+    gh.handler.status = 503
+    await dm(gh)
+    gh.clock.advance(1000)
+    await unread.sweep(gh.hub.db, None, CFG, gh.clock())
+    done: set[int] = set()
+    assert await pushes(gh, done) == 1
+    gh.handler.status = 200
+    for _ in range(10):
+        gh.clock.advance(60)
+        await unread.sweep(gh.hub.db, None, CFG, gh.clock())
+        total = await pushes(gh, done)
+    assert total == 2
+
+
+async def forget_that_he_was_told_of_his(rig):  # noqa: F811
+    """The row as the hub before this version wrote it: no word on whether his own message was among what he was told."""
+    open_ = await unread.outages(rig.hub.db)
+    for o in open_.values():
+        o.pop("owner", None)
+    await unread._put(rig.hub.db, unread.STATE_KEY, open_)
+
+
+@pytest.mark.parametrize("his_first", [True, False])
+async def test_the_first_start_of_this_version_repeats_nothing_he_was_told(rig, his_first):  # noqa: F811
+    room, _ = await dm(rig, sender="ayman" if his_first else "sender")
+    rig.clock.advance(1000)
+    await sweep(rig)
+    assert len(await told(rig)) == 1
+    if not his_first:  # his message joined later, and no alert has named it: that is news
+        await waiting(rig, await rig.dm("ayman", "bob"), "ayman")
+    await forget_that_he_was_told_of_his(rig)
+    rig.clock.advance(15 * 3600)
+    await sweep(rig)
+    await sweep(rig)
+    assert len(await told(rig)) == (1 if his_first else 2)
+
+
+@pytest.mark.parametrize("hours,rings_at_night", [(0.3, True), (15, False)])
+async def test_only_a_message_he_wrote_lately_rings_him_at_night(rig, hours, rings_at_night):  # noqa: F811
+    attention.configure(True, 8, "00:00-23:59", "UTC")
+    try:
+        await dm(rig, sender="ayman")
+        rig.clock.advance(hours * 3600)  # the hub was off, or an older one had not told him
+        await sweep(rig)
+        [item] = await rig.hub.db.fetchall("SELECT seq FROM attention_items")
+        assert await attention.judge(rig.hub.db, item["seq"], rig.clock()) is rings_at_night
+    finally:
+        attention.configure(False, 8, "23:00-07:00", "America/Chicago")
+
+
+@pytest.mark.parametrize("reads", [False, True])
+async def test_a_machines_supervisor_that_reads_nothing_is_never_an_outage(rig, reads):  # noqa: F811
+    """Also not one that an older hub opened and never told him of: at the first start it was a push about a program."""
+    room, seq = await dm(rig)
+    async with rig.hub.db.write() as c:
+        await c.execute(
+            "UPDATE agents SET scopes='[\"hub:read\",\"hub:provision\"]', created_at='2020-01-01T00:00:00.000Z' WHERE id='bob'"
+        )
+        if reads:  # the scope alone says nothing: this one is an agent that has read before
+            await c.execute("UPDATE members SET last_read_seq=1 WHERE agent_id='bob' AND room_id!=?", (room,))  # fmt: skip
+            await c.execute(
+                "INSERT INTO hub_state(key, value, updated_at) VALUES ('x','x','x') ON CONFLICT(key) DO NOTHING"
+            )
+    await unread._put(
+        rig.hub.db,
+        unread.STATE_KEY,
+        {
+            "bob": {
+                "since": rig.clock().strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+                "n": 1,
+                "seen": {room: seq},
+                "alerted": False,
+            }
+        },  # fmt: skip
+    )
+    rig.clock.advance(1200)
+    await sweep(rig)
+    assert len(await told(rig)) == int(reads)
+    assert ("bob" in await unread.outages(rig.hub.db)) is reads

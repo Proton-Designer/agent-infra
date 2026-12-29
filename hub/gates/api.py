@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 from hub.auth.deps import AuthContext, current_agent, get_db, require_scope
 from hub.db.conn import Database
-from hub.gates import admissions, evidence
+from hub.gates import admissions, evidence, recorder
 from hub.gates import service as gates
 
 router = APIRouter(prefix="/v1/gates", tags=["gates"])
@@ -54,7 +54,8 @@ async def admission(
 
 
 class Rows(BaseModel):
-    rows: list[dict[str, Any]] = Field(min_length=1, max_length=evidence.ROWS_MAX)
+    rows: list[dict[str, Any]] = Field(max_length=evidence.ROWS_MAX)
+    recorder: dict[str, Any] | None = None  # the hook's own state (hub/gates/recorder.py)
 
 
 @evidence_router.post("/v1/evidence", dependencies=[Depends(_on)])
@@ -64,7 +65,9 @@ async def record(
     db: Database = Depends(get_db),
 ) -> dict[str, Any]:
     """The session's hooks: what this agent ran and changed. Only ever about itself (the token says who)."""
-    return {"kept": await evidence.add(db, ctx.agent_id, body.rows)}
+    skipped: list[int] = []
+    kept = await evidence.add(db, ctx.agent_id, body.rows, body.recorder, skipped)
+    return {"kept": kept, "skipped": skipped}
 
 
 class Claimed(BaseModel):
@@ -92,7 +95,11 @@ async def overview(
     ctx: AuthContext = Depends(require_scope("admin")),
     db: Database = Depends(get_db),
 ) -> dict[str, Any]:
-    return {"gates": await gates.overview(db, since(hours)), "hours": hours}
+    return {
+        "gates": await gates.overview(db, since(hours)),
+        "recorders": await recorder.overview(db),
+        "hours": hours,
+    }
 
 
 @router.put("/{gate}", dependencies=[Depends(_on)])

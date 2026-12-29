@@ -159,8 +159,9 @@ async def test_the_body_is_capped_and_bad_text_cannot_break_the_page(hub):
     assert got["chip"] == "a?b" and got["os"] == "x?" and got["top"] == [{"name": "p?", "bytes": 1}]
 
 
-async def test_an_overload_alert_is_stored_shown_and_told_to_the_owner_once_an_hour(hub):
-    """RUNAWAY-GUARD C: the supervisor's alert reaches the machine row and Ayman's system DM (pushed), not once per 30 s report."""
+async def test_an_overload_alert_is_stored_shown_and_told_to_the_owner_once(hub):
+    """RUNAWAY-GUARD C: the supervisor's alert reaches the machine row and Ayman's system DM (pushed), not once per 30 s report
+    and not once an hour: while it lasts it is a line in the daily digest."""
     sup = await make(
         hub, "team-provisioner", ["hub:read", "hub:teams", "hub:provision"], machine="mini"
     )
@@ -189,7 +190,7 @@ async def test_an_overload_alert_is_stored_shown_and_told_to_the_owner_once_an_h
         and row["metrics"]["hogs"][0]["pct"] == 100
         and len(row["metrics"]["hogs"]) == 1
     )
-    # an hour later it is said again
+    # hours later it still goes on: not said again
     async with hub.db.write() as c:
         await c.execute(
             "UPDATE machines SET metrics=json_set(metrics, '$.alert_told', '2020-01-01T00:00:00.000Z') WHERE host='mini'"
@@ -198,7 +199,7 @@ async def test_an_overload_alert_is_stored_shown_and_told_to_the_owner_once_an_h
     told = await hub.db.fetchall(
         "SELECT body FROM messages WHERE room_id='dm:ayman:system' AND body LIKE '%overloaded%'"
     )
-    assert len(told) == 2
+    assert len(told) == 1
     # a clean report clears it; the next overload is a new episode and is told at once
     assert (await put(hub, sup)).status_code == 200
     assert (
@@ -209,4 +210,4 @@ async def test_an_overload_alert_is_stored_shown_and_told_to_the_owner_once_an_h
     told = await hub.db.fetchall(
         "SELECT body FROM messages WHERE room_id='dm:ayman:system' AND body LIKE '%overloaded%'"
     )
-    assert len(told) == 3
+    assert len(told) == 2

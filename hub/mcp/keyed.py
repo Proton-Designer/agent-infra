@@ -48,14 +48,50 @@ async def _whose(db: Database, name: str) -> str:
     )
 
 
+async def _unnamed(
+    name: str,
+    fn: Callable[..., Awaitable[Any]],
+    ctx: Context,
+    kw: dict[str, Any],
+    door: Any,
+    state: Any,
+) -> Any:
+    """A call that names no persona is the connector's own, as documented. Behind a connector that has personas it is mostly a chat
+    (or a scheduled run) that forgot its name, and nothing in a bare "not found" or "ok" would tell it so."""
+
+    async def said() -> str | None:
+        if not personas.ON:
+            return None
+        row = await state.db.fetchone(
+            "SELECT 1 FROM personas WHERE door_id=? AND revoked_at IS NULL LIMIT 1",
+            (door.agent_id,),
+        )
+        return (
+            f"this call named no persona, so it was made as {door.agent_id}, the shared connector itself. If your Instructions "
+            f"name your Agent Hub persona, pass it as `{personas.PARAM}` on every call"
+            if row
+            else None
+        )
+
+    try:
+        result = await fn(ctx, **kw)
+    except ToolError as e:
+        if str(e)[:4] in ("403:", "404:") and (why := await said()):
+            raise ToolError(f"{e}. Note: {why}.") from None
+        raise
+    if name == "send" and isinstance(result, dict) and (why := await said()):
+        return {**result, "warning": f"Sent, but {why}. Answers go to that connector's inbox."}
+    return result
+
+
 def keyed(name: str, fn: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
     @functools.wraps(fn)
     async def call(
         ctx: Context, *, persona: str | None = None, agent_key: str | None = None, **kw: Any
     ) -> Any:
-        if not persona and not agent_key:
-            return await fn(ctx, **kw)
         door, state = agent_of(ctx), app_of(ctx).state
+        if not persona and not agent_key:
+            return await _unnamed(name, fn, ctx, kw, door, state)
         try:
             if agent_key:
                 raise personas.PersonaError(400, "keys_retired", "keys are retired, use persona")

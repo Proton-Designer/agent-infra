@@ -47,6 +47,7 @@ class Verdict:
     blocked: bool
     mode: str
     message: str = ""
+    event: str = ""  # its row in gate_events, where one was written
 
 
 class GateError(ValueError):
@@ -123,9 +124,10 @@ async def check(
                 row = await cur.fetchone()
             assert row is not None
             outcome = "escaped" if row["n"] >= BLOCKS_BEFORE_ESCAPE else "blocked"
+        event = new_id()
         await c.execute(
             "INSERT INTO gate_events(id, at, gate, agent_id, scope, task_id, outcome, reason) VALUES (?,?,?,?,?,?,?,?)",
-            (new_id(), stamp, gate, agent_id, scope, task_id, outcome, reason),
+            (event, stamp, gate, agent_id, scope, task_id, outcome, reason),
         )
         cut = (at or datetime.now(UTC)).astimezone(UTC) - timedelta(days=KEEP_DAYS)
         await c.execute(
@@ -152,10 +154,12 @@ async def check(
             source=agent_id,
         )
     if outcome == "blocked":
-        return Verdict(True, mode, f"Blocked by the '{gate}' check: {reason}")
+        return Verdict(True, mode, f"Blocked by the '{gate}' check: {reason}", event)
     if outcome == "escaped":
-        return Verdict(False, mode, f"Let through after {BLOCKS_BEFORE_ESCAPE} blocks: {reason}")
-    return Verdict(False, mode, f"Would be blocked by the '{gate}' check: {reason}")
+        return Verdict(
+            False, mode, f"Let through after {BLOCKS_BEFORE_ESCAPE} blocks: {reason}", event
+        )
+    return Verdict(False, mode, f"Would be blocked by the '{gate}' check: {reason}", event)
 
 
 async def counts(db: Database, since: str) -> dict[str, dict[str, int]]:

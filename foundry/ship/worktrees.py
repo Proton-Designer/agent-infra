@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -61,9 +62,13 @@ def listed(repo: Path) -> list[Worktree]:
 
 def busy_paths() -> set[str] | None:
     """Every file or folder a process of this user has open or stands in; None when that cannot be known."""
+    # macOS keeps it in /usr/sbin, which launchd jobs leave off PATH; elsewhere it is where PATH says
+    lsof = "/usr/sbin/lsof" if Path("/usr/sbin/lsof").exists() else shutil.which("lsof")
+    if not lsof:
+        return None
     try:
         done = subprocess.run(
-            ["/usr/sbin/lsof", "-w", "-n", "-P", "-u", str(os.getuid()), "-Fn"],
+            [lsof, "-w", "-n", "-P", "-u", str(os.getuid()), "-Fn"],
             capture_output=True, encoding="utf-8", errors="replace", timeout=120, check=False,
         )  # fmt: skip
     except (OSError, subprocess.SubprocessError):

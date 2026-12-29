@@ -6,6 +6,10 @@ only "N new messages in <room>"; the agent then reads through MCP. Wakes are coa
 agent's min_interval_s (default 60 s), capped at 30 per agent per hour, silenced in quiet hours,
 and every attempt leaves a wake_log row.
 
+RECEIVED (hub/delivery/received.py) decides whether a ring is still wanted. Whatever waits, for whatever reason, waits in the table
+wake_held and nowhere else. A send that fails for a passing reason goes back there (SEND_RETRY_S); a refusal is told to Ayman. Once a
+minute `_ring_unrung` rings for mail that never led to a ring at all. What a wake type is, is said once, in KINDS.
+
 Types (agents.wake = {type, target, min_interval_s, quiet_hours}):
   connected | channel | stop_hook | none   nothing to do on the hub side (client-side mechanisms)
   resume | tmux    a `wake_request` event to that machine's hub_node (`node-<machine>`), which
@@ -21,8 +25,8 @@ Who may configure what: see `WakePolicy.authorize`.
                    The text is `hub: N new message(s) for <name> - from <sender ids> in <room labels>. Read your hub inbox.` (ids and
                    room labels, never content). At most one comment per 5 minutes per agent (later wakes fold into the next one). The
                    token is `gh auth token` (the Mini's gh login), else the Keychain item `agent-hub-github`; never logged. A failure (no token, 4xx/5xx) is logged AND posted to
-                   #ops with the reason. Lapse detection: if the agent has not read after a ring for 20 minutes (no cursor advance, no
-                   heartbeat), ONE #ops alert says its doorbell may have lapsed; it resets when the agent reads. ADMIN-configured only,
+                   #ops with the reason. Lapse detection: if the agent has neither received the messages nor made any call for 20 minutes
+                   after a ring, ONE line says its doorbell may have lapsed; it resets when the agent does either. ADMIN-configured only,
                    also for public-tier agents (this is the only wake type a public-tier agent may have besides `none`).
                    DUET-LABEL-RING: the target may add `first_ring_label: {pr: N, label: "x"}` (same repo) and `label_mode: "on"|"off"`
                    (absent = off). While on, a new message's ring removes and adds that label instead of commenting; retries and
@@ -55,19 +59,31 @@ from collections import Counter, deque
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, time, timedelta
-from typing import Any
+from email.utils import parsedate_to_datetime
+from typing import Any, NamedTuple
 from urllib.parse import quote, urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
+from hub import alive
 from hub.agents.label import owner_label
 from hub.auth.audit import audit
 from hub.db.conn import Database, ReadStalled
 from hub.db.migrate import SEED_ROOMS
 from hub.db.util import new_id
 from hub.db.util import now as utc_now
-from hub.delivery import addressed, email_ring, hook_presence, notices, quota, ring_retry, unread
+from hub.delivery import (
+    addressed,
+    email_ring,
+    hook_presence,
+    notices,
+    quota,
+    received,
+    reminders,
+    ring_retry,
+    unread,
+)
 from hub.delivery.notify import Notifier
 from hub.items.push import PushError, Unreachable
 from hub.limits.manager import Limits
@@ -76,36 +92,55 @@ from hub.rules import service as rules
 
 log = logging.getLogger("hub.wake")
 
-WAKE_TYPES = (
-    "connected",
-    "channel",
-    "stop_hook",
-    "resume",
-    "tmux",
-    "codex",
-    "routine",
-    "ntfy",
-    "email",
-    "sms",
-    "slack",
-    "github_comment",
-    "webhook",
-    "none",
-)
-NOOP_TYPES = frozenset({"connected", "channel", "stop_hook", "none"})
-NODE_TYPES = frozenset({"resume", "tmux", "codex"})
+
+@dataclass(frozen=True)
+class WakeKind:
+    """What a wake type IS. Every rule that differs by type reads it here; a type that is not in KINDS cannot be configured, and one
+    cannot be added without answering both questions."""
+
+    via: str  # client = nothing to do here | node | http | webhook | github | email | none yet (accepted, never sent)
+    # Typing into it can disturb a person or a turn, and it may be about to read by itself: someone "seen just now" is looked at again
+    # after LIVE_GRACE_S. False: it reads only when it is rung, so what is addressed to it rings at once, seen just now or not.
+    interactive: bool
+    # A second ring for the same mail is only a second nudge. False: it would start a second session, so a send that may have
+    # arrived is never repeated.
+    again: bool
+
+
+KINDS: dict[str, WakeKind] = {
+    "connected": WakeKind("client", interactive=True, again=False),
+    "channel": WakeKind("client", interactive=True, again=False),
+    "stop_hook": WakeKind("client", interactive=True, again=False),
+    "resume": WakeKind("node", interactive=True, again=False),
+    "tmux": WakeKind("node", interactive=True, again=True),
+    "codex": WakeKind("node", interactive=True, again=False),
+    "routine": WakeKind("http", interactive=False, again=False),
+    "ntfy": WakeKind("http", interactive=False, again=True),
+    "email": WakeKind("email", interactive=False, again=True),
+    "sms": WakeKind("none yet", interactive=False, again=False),
+    "slack": WakeKind("none yet", interactive=False, again=False),
+    "github_comment": WakeKind("github", interactive=False, again=True),
+    "webhook": WakeKind("webhook", interactive=False, again=True),
+    "none": WakeKind("client", interactive=True, again=False),
+}
+
+
+def _via(*how: str) -> frozenset[str]:
+    return frozenset(name for name, kind in KINDS.items() if kind.via in how)
+
+
+WAKE_TYPES = tuple(KINDS)
+NOOP_TYPES = _via("client")
+NODE_TYPES = _via("node")
 # W2-3: wake a Codex session through its app-server on the machine's loopback. Off unless set; admin-configured only
 CODEX_ON = os.environ.get("HUB_CODEX_APPSERVER", "") in ("1", "true", "on")
 _THREAD = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 CODEX_AUTH_REJECTED = "codex_auth_rejected"  # hub_node/codex.py says it
-HTTP_TYPES = frozenset({"routine", "ntfy"})
-UNSUPPORTED_TYPES = frozenset({"sms", "slack"})
-EMAIL_TYPES = frozenset({"email"})
-GITHUB_TYPES = frozenset({"github_comment"})
-WEBHOOK_TYPES = frozenset({"webhook"})
-# these never read live between calls, so a recent heartbeat does not hold back what is addressed to them (a DM, an @mention);
-# Ayman keeps the hold: he is a person looking at his console, not a cloud agent
-NEVER_LIVE_TYPES = HTTP_TYPES | EMAIL_TYPES | GITHUB_TYPES
+HTTP_TYPES = _via("http")
+UNSUPPORTED_TYPES = _via("none yet")
+EMAIL_TYPES = _via("email")
+GITHUB_TYPES = _via("github")
+WEBHOOK_TYPES = _via("webhook")
 WEBHOOK_MIN_INTERVAL_S = 30  # floor between POSTs per agent; later wakes fold into the next one
 WEBHOOK_BODY = {
     "message": "You have new mail on the Agent Hub. Read your hub inbox."
@@ -135,10 +170,24 @@ SUPPRESSED = (
 )
 MAX_SEQS = 100  # message numbers a waiting wake remembers
 BUSY_RECHECK_S = 15.0  # how often a wake held for a working session looks whether it is idle now
-PANE_RETRY_S = (30.0, 60.0, 120.0, 300.0)  # a tmux wake hub-node did not type: tried again
+# Waits before a wake that did not go out is tried again. The last one repeats: never given up while its mail is unread.
+PANE_RETRY_S = (30.0, 60.0, 120.0, 300.0)  # hub-node did not type (a dialog, a half-written line)
+SEND_RETRY_S = (
+    60.0,
+    300.0,
+    900.0,
+    1800.0,
+)  # a passing error: the network, a 5xx, "slow down", a sleeping laptop
+MAX_RETRY_AFTER_S = 3600.0  # a server may ask for more time than our own wait, up to this
+NODE_OFFLINE = "node_offline"  # nothing left the hub: may always be tried again
+UNRUNG_AFTER_S = 60.0  # mail for an agent that is this old and never led to a ring is looked at again (_ring_unrung)
+UNRUNG_LOOKBACK_S = 24 * 3600  # older mail is history: no storm after a long stop
 SKIP_LOG_S = 600.0  # one "why no wake" row per agent and reason in this long, not one per message
 SKIPPED = (  # (error code, what the log says); a DM to an agent with a wake leaves one of these or a wake attempt
-    ("listening", "not sent: it has a live connection that receives the message"),
+    (
+        "listening",
+        "not sent: it is listening for this message; rung if it stops and has not got it",
+    ),
     ("recently_seen", "held: seen in the last 75 s; wakes then if still unread"),
     ("quiet_rule", "held: rule 'No wakes' (quiet) applies; wakes when it lifts"),
     ("quiet_hours", "held: its quiet hours; wakes when they end"),
@@ -674,8 +723,11 @@ class _Pending:
     marks: dict[str, int] = field(
         default_factory=dict
     )  # room id -> newest triggering seq (lapse detection)
-    kept: bool = False  # it carried a wake from wake_held: while it waits, it goes back there
     seqs: list[int] = field(default_factory=list)  # the newest messages it is about (TASK-244)
+    fails: int = 0  # sends in a row that did not go out for a passing reason
+    not_before: float = (
+        0.0  # a server asked for this much patience: a newer message does not cut it short
+    )
     # TASK-244: it carries a release ring. Its items already count as pushed, so it waits in wake_held and goes whatever is read
     release: bool = False
     room: bool = (
@@ -695,6 +747,20 @@ class _Ring:
         None  # when the newest ring that was not a retry went out (the schedule clock)
     )
     retries: int = 0  # retries sent since the anchor; a newer ring restarts the count
+    seqs: list[int] = field(default_factory=list)  # the newest messages it rang for
+
+    def about(self) -> list[int]:
+        return self.seqs or list(
+            self.marks.values()
+        )  # a ring kept by an older hub has only the marks
+
+
+class _Slot(NamedTuple):
+    """A ring's place under the caps (`_reserve`)."""
+
+    wid: str  # its row in wake_log
+    number: int = 0  # a mail: the how manieth today (UTC), the counter in its subject
+    day_full: bool = False  # a mail: the daily cap was reached before it
 
 
 @dataclass
@@ -702,6 +768,47 @@ class _Await:
     agent_id: str
     node_id: str
     deadline: float
+    st: _Pending
+    wtype: str
+
+
+class Sent(NamedTuple):
+    """How a send ended. `wait` set = it did not arrive for a reason that passes: try again, in no less than this many seconds."""
+
+    ok: bool
+    error: str | None = None
+    wait: float | None = None
+
+
+def _retry_after(r: httpx.Response, now: datetime) -> float | None:
+    """What the server asked for: `Retry-After` in seconds or as a date, or GitHub's rate limit reset (it says 403 for that too)."""
+    text = r.headers.get("retry-after", "").strip()
+    wait: float | None = None
+    if text.isdigit():
+        wait = float(text)
+    elif text:
+        with contextlib.suppress(ValueError, TypeError):
+            wait = (parsedate_to_datetime(text) - now).total_seconds()
+    elif r.headers.get("x-ratelimit-remaining") == "0":
+        with contextlib.suppress(ValueError):
+            wait = float(r.headers.get("x-ratelimit-reset", "")) - now.timestamp()
+    return None if wait is None else min(max(wait, 0.0), MAX_RETRY_AFTER_S)
+
+
+def answer(r: httpx.Response, now: datetime) -> Sent:
+    """Accepted, refused (a wrong token, address or right: only a person can fix it), or a passing error."""
+    if r.status_code < 300:
+        return Sent(True)
+    asked = _retry_after(r, now)
+    passing = (
+        r.status_code >= 500
+        or r.status_code in (408, 425, 429)
+        or (r.status_code == 403 and asked is not None)
+    )
+    return Sent(False, f"http_{r.status_code}", (asked or 0.0) if passing else None)
+
+
+NO_ANSWER = Sent(False, "http_error", 0.0)  # the network, or the other side hung up
 
 
 class WakeDispatcher:
@@ -733,13 +840,20 @@ class WakeDispatcher:
         self._skip_logged: dict[tuple[str, str], float] = {}
         self._last_fired: dict[str, float] = {}
         self._awaiting: dict[str, _Await] = {}
-        self._pane_retry: dict[str, tuple[int, float]] = {}  # agent -> (refusals, next look)
+        self._unrung_due = 0.0  # when _ring_unrung looks next
+        self._unrung_failed = False
+        self._failing: set[str] = set()  # agents whose wake failed since the last one that did not
+        self._settled_at = 0.0  # after a start: until then a session that was listening may still be on its way back
         self._last_seq = 0
         self._ops_pings: deque[float] = deque()
         self._ops_logged_until = 0.0
         self._rings: dict[str, _Ring] = {}  # github rings not yet followed by a read
         self._lapsed: dict[str, _Ring] = {}  # alerted; cleared when the agent reads
         self._lapse_loaded = False  # rings/lapses are persisted in hub_state (key wake_rings)
+        self._loading = asyncio.Lock()
+        self._deciding: dict[
+            str, asyncio.Lock
+        ] = {}  # agent -> held while _fire_due decides about its waiting wake
         self._failed_logged: dict[
             tuple[str, str], float
         ] = {}  # (agent, error) -> next #ops post allowed
@@ -833,29 +947,27 @@ class WakeDispatcher:
                 continue
             if wake.get("type") in NOOP_TYPES or wake.get("type") not in WAKE_TYPES:
                 continue
-            if self.notifier.is_listening(m["agent_id"]) or m["connected"]:
+            if self._hears(m["agent_id"], m["connected"], row["rid"], row["rname"], direct_to):
                 if dm:
                     await self._skip(m["agent_id"], "listening")
-                continue  # push is enough: it is listening
+                continue  # push is enough; if it did not arrive after all, _ring_unrung finds it
             if attention.ON and m["agent_id"] == OWNER_ID and not await self._owner_may(seq, row):
                 continue  # TASK-244: it waits in its room and the digest
-            direct = m["agent_id"] != OWNER_ID and (dm or m["agent_id"] in mentions)
+            at_once = direct_to and self._rung_at_once(m["agent_id"], wake)
             bundle = await ring_retry.bundle_s(self.db, m["agent_id"])
             if bundle and await ring_retry.rings_at_once(self.db, seq, m["agent_id"]):
                 bundle = 0.0
             until = None  # ROOM-RING-BUNDLE: the end of the open window this message falls in
             if bundle and (w := await ring_retry.window(self.db, m["agent_id"])):
                 until = w[1] if self._now() < w[1] else None
-            if (m["heartbeat_at"] or "") > grace and not (
-                direct and wake["type"] in NEVER_LIVE_TYPES
-            ):
+            if (m["heartbeat_at"] or "") > grace and not at_once:
                 # alive is not listening (a session that just started, or one with no channel): not dropped, looked at again
                 wait = max(LIVE_GRACE_S, until - self._now() if until else 0)
-                await self._later(
-                    m["agent_id"], label, row["sender_id"], row["rid"], seq, wait, bool(bundle)
-                )
+                st = _Pending(room=bool(bundle))
+                self._count(st, label, row["sender_id"], row["rid"], seq)
+                await self._later(m["agent_id"], st, wait)
                 continue
-            if until and m["agent_id"] not in self._pending:  # a wake already waiting takes it
+            if until:  # a wake that is already waiting takes it along
                 await self._collect(
                     m["agent_id"], label, wake, row["sender_id"], row["rid"], seq, until
                 )
@@ -879,6 +991,18 @@ class WakeDispatcher:
                     )  # fmt: skip
         await self._owner_watch(seq, row, label)
 
+    def _hears(
+        self, agent_id: str, connected: Any, room_id: str, room_name: str | None, direct: bool
+    ) -> bool:
+        """It is listening, and what is open would give it THIS message (a wait on another room would not)."""
+        return bool(connected) or self.notifier.hands_over(agent_id, (room_id, room_name), direct)
+
+    @staticmethod
+    def _rung_at_once(agent_id: str, wake: dict[str, Any]) -> bool:
+        """What is addressed to it does not wait for "seen just now": nobody sits there. Ayman keeps the hold: he is a person
+        looking at his console, not a cloud agent."""
+        return agent_id != OWNER_ID and not KINDS[wake["type"]].interactive
+
     def _ring_path(self, m: Any) -> str | None:
         """How this member would be rung at all: "push" (it is listening), "wake" (it has one), or None."""
         if self.notifier.is_listening(m["agent_id"]) or m["connected"]:
@@ -900,10 +1024,11 @@ class WakeDispatcher:
             reason = label
         elif row["kind"] == "task_update":
             try:
-                state = (json.loads(row["data"]) if row["data"] else {}).get("state")
+                data = json.loads(row["data"]) if row["data"] else {}
             except ValueError:
-                state = None
-            if state == "input_required":
+                data = {}
+            # not one that waits for a card or a date, nor one whose question has reached him by itself
+            if data.get("state") == "input_required" and not data.get("not_him"):
                 reason = INPUT_LABEL
         if reason is None:
             return
@@ -945,7 +1070,7 @@ class WakeDispatcher:
                 data = json.loads(row["data"]) if row["data"] else {}
             except ValueError:
                 data = {}
-            if data.get("state") == "input_required":
+            if data.get("state") == "input_required" and not data.get("not_him"):
                 # an agent waits on him now: it rings, once an hour per task and within that agent's share of the day
                 cls, ring, source = attention.QUESTION, True, row["sender_id"]
                 subject = f"input:{source}:{data.get('task') or seq}"
@@ -1001,10 +1126,8 @@ class WakeDispatcher:
         st.room = st.room or room
         self._count(st, label, sender, room_id, seq)
         st.seqs = [*st.seqs, *covers][-MAX_SEQS:]
-        if (
-            covers
-        ):  # kept: while it waits (own quiet hours, min interval) a restart must not lose it
-            st.release = st.kept = True
+        if covers:
+            st.release = True
         if held := await self._take(agent_id):  # this wake covers what was held back
             self._merge(st, held)
         if first:
@@ -1012,6 +1135,7 @@ class WakeDispatcher:
             last = self._last_fired.get(agent_id)
             now = self._now()
             st.due = now if last is None or now - last >= interval else last + interval
+        st.due = max(st.due, st.not_before)
         await self._fire_due(agent_id)
 
     @staticmethod
@@ -1049,11 +1173,13 @@ class WakeDispatcher:
         """A wake with a room message is going out as wake_log row `wid`: collect what follows, if it does go out
         (ring_retry.window looks). An open window is not extended."""
         span = await ring_retry.bundle_s(self.db, agent_id)
-        current = await ring_retry.window(self.db, agent_id)
-        now = self._now()
-        if not span or (current and now < current[1]):
+        if not span:
             return
         async with self.db.write() as c:
+            current = await ring_retry.window(self.db, agent_id)
+            now = self._now()
+            if current and now < current[1]:
+                return
             await c.execute(
                 "INSERT INTO hub_state(key, value, updated_at) VALUES (?,?,?)"
                 " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
@@ -1068,18 +1194,7 @@ class WakeDispatcher:
         self._skip_logged[(agent_id, code)] = now + SKIP_LOG_S
         await self._log(agent_id, SUPPRESSED, dict(SKIPPED)[code], ok=False, error=code)
 
-    async def _later(
-        self,
-        agent_id: str,
-        label: str,
-        sender: str,
-        room_id: str,
-        seq: int,
-        wait: float = LIVE_GRACE_S,
-        room: bool = False,
-    ) -> None:
-        st = _Pending(room=room)
-        self._count(st, label, sender, room_id, seq)
+    async def _later(self, agent_id: str, st: _Pending, wait: float = LIVE_GRACE_S) -> None:
         await self._hold(agent_id, st, self._now() + wait)
         await self._skip(agent_id, "recently_seen")
 
@@ -1091,10 +1206,11 @@ class WakeDispatcher:
             ).fetchone()
             if row is not None:
                 self._merge(st, self._unpack(row["data"]))
-                due = min(due, row["due"])
+                due = max(min(due, row["due"]), st.not_before)
             data = {"count": st.count, "rooms": st.rooms, "senders": st.senders, "marks": st.marks}
             data["capped"], data["seqs"] = st.capped_logged_until, st.seqs
             data["release"], data["room"] = st.release, st.room
+            data["fails"], data["not_before"] = st.fails, st.not_before
             await c.execute(
                 "INSERT OR REPLACE INTO wake_held(agent_id, due, data) VALUES (?,?,?)",
                 (agent_id, due, json.dumps(data)),
@@ -1119,10 +1235,11 @@ class WakeDispatcher:
             senders=Counter(d["senders"]),
             marks=d["marks"],
             capped_logged_until=d.get("capped", 0.0),
-            kept=True,
             seqs=d.get("seqs", []),
             release=d.get("release", False),
             room=d.get("room", False),
+            fails=d.get("fails", 0),
+            not_before=d.get("not_before", 0.0),
         )
 
     async def _busy(self, agent_id: str) -> bool:
@@ -1142,7 +1259,8 @@ class WakeDispatcher:
         into.count += other.count
         into.rooms.update(other.rooms)
         into.senders.update(other.senders)
-        into.kept = into.kept or other.kept
+        into.fails = max(into.fails, other.fails)
+        into.not_before = max(into.not_before, other.not_before)
         into.release = into.release or other.release
         into.room = into.room or other.room
         into.seqs = sorted({*into.seqs, *other.seqs})[-MAX_SEQS:]
@@ -1151,19 +1269,30 @@ class WakeDispatcher:
             into.marks[room_id] = max(into.marks.get(room_id, 0), seq)
 
     async def _look_again(self, agent_id: str) -> None:
-        """The wake held back for a recently seen agent: sent now if a message it was for is still unread."""
+        """A wake that waited is due: sent now if a message it was for has still not been received and still asks for something."""
         st = await self._take(agent_id)
         if st is None:
             return
-        unread = not st.marks
-        for room_id, seq in st.marks.items():
-            m = await self.db.fetchone(
-                "SELECT last_read_seq FROM members WHERE room_id=? AND agent_id=?",
-                (room_id, agent_id),
-            )
-            unread = unread or (m is not None and m["last_read_seq"] < seq)
-        if not (unread or st.release):
-            return
+        try:
+            wanted = await self._still_wanted(agent_id, st)
+        except BaseException as e:
+            # it was taken out of the database: back it goes (also when the hub is being stopped), due now for a stalled read,
+            # because that tick runs again at once (_tick_retrying)
+            wait = 0 if isinstance(e, ReadStalled) else 60
+            await self._keep_waiting(agent_id, st, self._now() + wait)
+            raise
+        if wanted:
+            pending = self._pending.setdefault(agent_id, _Pending())
+            if pending.count == 0:
+                pending.due = self._now()
+            self._merge(pending, st)
+            await self._fire_due(agent_id)
+
+    async def _still_wanted(self, agent_id: str, st: _Pending) -> bool:
+        about = st.seqs or list(st.marks.values())
+        open_ = await received.still_open(self.db, agent_id, about, outsider=agent_id == OWNER_ID)
+        if about and not open_ and not st.release:
+            return False
         a = await self.db.fetchone(
             "SELECT a.wake, a.revoked_at, a.expires_at, p.connected FROM agents a LEFT JOIN presence p ON p.agent_id=a.id WHERE a.id=?",
             (agent_id,),
@@ -1174,15 +1303,15 @@ class WakeDispatcher:
             or not a["wake"]
             or (a["expires_at"] and a["expires_at"] <= utc_now())
         ):
-            return
-        if not st.release and (self.notifier.is_listening(agent_id) or a["connected"]):
-            await self._skip(agent_id, "listening")
-            return
-        pending = self._pending.setdefault(agent_id, _Pending())
-        if pending.count == 0:
-            pending.due = self._now()
-        self._merge(pending, st)
-        await self._fire_due(agent_id)
+            return False
+        if st.release or not all(
+            self._hears(agent_id, a["connected"], r["rid"], r["rname"], r["direct"]) for r in open_
+        ):
+            return True
+        await self._skip(agent_id, "listening")
+        if st.fails:  # its failed send is on record, so _ring_unrung would take it for rung
+            await self._keep_waiting(agent_id, st, self._now() + LIVE_GRACE_S)
+        return False
 
     @staticmethod
     def _count(
@@ -1196,6 +1325,10 @@ class WakeDispatcher:
             st.seqs = [*st.seqs, seq][-MAX_SEQS:]
         if room_id and seq:
             st.marks[room_id] = max(st.marks.get(room_id, 0), seq)
+
+    def _count_all(self, st: _Pending, rows: list[Any]) -> None:
+        for r in rows:
+            self._count(st, room_label(r["rname"], r["rkind"]), r["sender_id"], r["rid"], r["seq"])
 
     async def wake_unread(self, agent_id: str) -> bool:
         """One wake for everything unread that is for the agent (rule quiet_hours_no_wakes just lifted): the same filters,
@@ -1221,131 +1354,241 @@ class WakeDispatcher:
             return False
         if wake.get("type") in NOOP_TYPES or wake.get("type") not in WAKE_TYPES:
             return False
-        if self.notifier.is_listening(agent_id) or a["connected"]:
-            return False  # it is listening: its own channel or doorbell sees the quiet end
         rows = await self.db.fetchall(
             "SELECT m.seq, m.sender_id, r.id AS rid, r.name AS rname, r.kind AS rkind,"
-            f" {addressed.mention_sql(':me')} AS mentioned FROM members mem"
+            f" {addressed.addressed_sql(':me')} AS direct FROM members mem"
             " JOIN rooms r ON r.id=mem.room_id JOIN messages m ON m.room_id=mem.room_id AND m.seq > mem.last_read_seq"
-            " WHERE mem.agent_id=:me AND m.sender_id != :me AND mem.notify != 'none'"
+            f" WHERE mem.agent_id=:me AND m.sender_id != :me AND mem.notify != 'none' AND NOT {received.received_sql()}"
             f" AND (m.expires_at IS NULL OR m.expires_at > :now) AND ({addressed.hears_all_sql(':me')} OR {addressed.addressed_sql(':me')})"
             f" AND {quota.NOT_HELD_SQL} AND {notices.rings_sql(':me')} ORDER BY m.seq DESC LIMIT 100",
             {"me": agent_id, "now": utc_now()},
         )
+        rows = [  # what it is listening for, its own channel or wait gives it
+            r
+            for r in rows
+            if not self._hears(agent_id, a["connected"], r["rid"], r["rname"], r["direct"])
+        ]
         if not rows:
             return False
-        direct = agent_id != OWNER_ID and any(r["rkind"] == "dm" or r["mentioned"] for r in rows)
-        if (a["heartbeat_at"] or "") > grace and not (
-            direct and wake["type"] in NEVER_LIVE_TYPES
-        ):  # alive is not listening: look again
-            for r in rows:
-                await self._later(
-                    agent_id, room_label(r["rname"], r["rkind"]), r["sender_id"], r["rid"], r["seq"]
-                )
+        at_once = any(r["direct"] for r in rows) and self._rung_at_once(agent_id, wake)
+        if (a["heartbeat_at"] or "") > grace and not at_once:  # alive is not listening: look again
+            held = _Pending()
+            self._count_all(held, rows)
+            await self._later(agent_id, held)  # one write, however many
             return True
         st = self._pending.setdefault(agent_id, _Pending())
         if st.count == 0:
             st.due = self._now()
-            for r in rows:
-                self._count(
-                    st, room_label(r["rname"], r["rkind"]), r["sender_id"], r["rid"], r["seq"]
-                )
+            self._count_all(st, rows)
         await self._fire_due(agent_id)
         return True
 
     # ---- timing ----------------------------------------------------------------------------
-    async def tick(self) -> None:
-        """Fire coalesced wakes that are due; expire node requests that never got an answer."""
-        now = self._now()
-        for agent_id, (tries, due) in list(self._pane_retry.items()):
-            if due <= now:
-                self._pane_retry[agent_id] = (tries, float("inf"))  # one try per refusal
-                try:
-                    if not await self.wake_unread(agent_id):
-                        self._pane_retry.pop(agent_id, None)  # read, or nothing to ring
-                except ReadStalled:
-                    self._pane_retry[agent_id] = (tries, due)  # not tried: the retried tick does
-                    raise
+    async def tick(self) -> bool:
+        """Fire coalesced wakes that are due; expire node requests that never got an answer. False = a step that is caught here
+        failed: the pass is not a good one."""
+        now, well = self._now(), True
         for agent_id in [a for a, st in self._pending.items() if st.count and st.due <= now]:
-            await self._fire_due(agent_id)
+            well = await self._guarded(agent_id, self._fire_due) and well
         for row in await self.db.fetchall("SELECT agent_id FROM wake_held WHERE due <= ?", (now,)):
-            await self._look_again(row["agent_id"])
+            if self._starting() and await self._somebody_sits_there(row["agent_id"]):
+                continue  # its channel is reconnecting too: typed into for nothing at every deploy
+            well = await self._guarded(row["agent_id"], self._look_again) and well
+        try:
+            await self._ring_unrung()
+        except Exception:
+            log.exception("looking for mail that was never rung failed")
+            well = False
         try:
             await self._check_lapses()
         except Exception:
             log.exception("doorbell lapse check failed")
+            well = False
         if attention.ON:
             try:
                 await self._release_held()
             except Exception:
                 log.exception("releasing held attention items failed")
+                well = False
         for wid in [w for w, a in self._awaiting.items() if a.deadline <= now]:
             a = self._awaiting.pop(wid)
-            await self._finish(wid, ok=False, error="no_result")
+            await self._finish(wid, a, ok=False, error="no_result")
             log.warning("wake got no result", extra={"agent_id": a.agent_id, "wake_id": wid})
+        # both are looked at once a minute and fail then, while this runs every second: what is broken stays broken in between
+        return well and not self._unrung_failed and len(self._failing) < alive.Rows.BAD_IN_A_ROW
+
+    def _starting(self) -> bool:
+        return (
+            0 < self._settled_at - self._now() < 2 * LIVE_GRACE_S
+        )  # (a clock that jumps back ends it)
+
+    async def _somebody_sits_there(self, agent_id: str) -> bool:
+        kind = KINDS.get(await self._wake_type(agent_id) or "")
+        return kind is not None and kind.interactive
+
+    async def _guarded(self, agent_id: str, step: Callable[[str], Awaitable[None]]) -> bool:
+        """One agent's wake that cannot be handled now neither stops the others nor is lost: it is tried again in a minute. False =
+        that happened. One agent that always fails is one bad row; several, with not one good between, is a doorbell that is broken."""
+        try:
+            await step(agent_id)
+            self._failing.clear()
+            return True
+        except ReadStalled:
+            raise  # its due time stands: the retried tick does it (_tick_retrying)
+        except Exception:
+            log.exception("wake failed", extra={"agent_id": agent_id})
+            self._failing.add(agent_id)
+            if st := self._pending.get(agent_id):
+                st.due = self._now() + 60
+            return False
+
+    async def _ring_unrung(self) -> None:
+        """The net under everything above, once a minute, with no state of its own: mail for an agent (a DM, an @mention, a reply
+        in its thread) that it has not received, for which no ring is on record since it was sent and none is waiting. That is
+        what a restart between the send and the ring, an error while deciding, or a wait that never handed it over leaves behind.
+        Not Ayman: what may ring him was judged when it was raised (TASK-244)."""
+        now = self._now()
+        if 0 < self._unrung_due - now <= UNRUNG_AFTER_S or self._starting():
+            return  # (a clock that was set back does not switch this off until it has caught up)
+        self._unrung_due = now + UNRUNG_AFTER_S
+        self._unrung_failed = True  # until this look has come to its end
+        if await Limits.is_paused(self.db):
+            self._unrung_failed = False
+            return
+
+        def ago(seconds: float) -> str:
+            at = datetime.fromtimestamp(now - seconds, UTC)
+            return at.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+        rows = await self.db.fetchall(
+            "SELECT DISTINCT a.id FROM agents a JOIN members mem ON mem.agent_id=a.id AND mem.notify != 'none'"
+            " JOIN rooms r ON r.id=mem.room_id JOIN messages m ON m.room_id=mem.room_id AND m.seq > mem.last_read_seq"
+            " WHERE a.id != :owner AND a.revoked_at IS NULL"
+            " AND CASE WHEN json_valid(a.wake) THEN json_extract(a.wake, '$.type') END IN (SELECT value FROM json_each(:kinds))"
+            " AND m.created_at > :since AND m.created_at <= :due AND m.sender_id != a.id"
+            " AND (m.expires_at IS NULL OR m.expires_at > :now)"
+            " AND NOT EXISTS (SELECT 1 FROM wake_held h WHERE h.agent_id=a.id)"
+            " AND NOT EXISTS (SELECT 1 FROM wake_log w WHERE w.agent_id=a.id AND w.at >= m.created_at AND w.type != :skipped"
+            # a ring that was on its way when the hub stopped never got its answer: nobody knows whether it arrived, so it is
+            # sent again where a second one is only a second nudge, and never where it would start a second session
+            " AND NOT (COALESCE(w.error, '')=:pending AND w.at <= :stale AND w.type IN (SELECT value FROM json_each(:again))))"
+            f" AND {addressed.addressed_sql('a.id')} AND NOT {addressed.cc_sql('a.id')}"
+            f" AND {quota.NOT_HELD_SQL.replace(':me', 'a.id')} AND {notices.rings_sql('a.id')}"
+            f" AND NOT {received.received_sql('a.id')}",
+            {
+                "owner": OWNER_ID,
+                "kinds": json.dumps(sorted(set(WAKE_TYPES) - NOOP_TYPES)),
+                "since": ago(UNRUNG_LOOKBACK_S),
+                "due": ago(UNRUNG_AFTER_S),
+                "now": ago(0),
+                "skipped": SUPPRESSED,
+                "pending": WAKE_PENDING,
+                "again": json.dumps(sorted(t for t, k in KINDS.items() if k.again)),
+                "stale": ago(RESULT_TIMEOUT_S + 1),
+            },
+        )
+        for r in rows:
+            if not await rules.hold_wake(self.db, r["id"]):
+                await self.wake_unread(r["id"])
+        self._unrung_failed = False
 
     async def _fire_due(self, agent_id: str) -> None:
-        st = self._pending.get(agent_id)
-        if st is None or st.count == 0:
-            return
-        if st.due > self._now():
-            await self._keep_waiting(agent_id, st)
-            return
-        a = await self.db.fetchone(
-            "SELECT wake, machine, revoked_at FROM agents WHERE id = ?", (agent_id,)
-        )
-        if a is None or a["revoked_at"] or not a["wake"]:
+        """Send what waits for this agent, if it may go now."""
+        # deciding is one at a time per agent (a message, the clock and a request can all ask at the same moment): whoever takes the
+        # waiting wake out has it alone. The sending itself is not under the lock.
+        fired = self._last_fired.get(agent_id)
+        async with self._deciding.setdefault(agent_id, asyncio.Lock()):
+            st = self._pending.get(agent_id)
+            if st is None or st.count == 0:
+                return
+            last = self._last_fired.get(agent_id)
+            if last is not None and last != fired:  # one went while this one waited its turn
+                st.due = max(st.due, last + DEFAULT_INTERVAL_S)
+            if st.due > self._now():
+                await self._keep_waiting(agent_id, st, st.due)
+                return
+            a = await self.db.fetchone(
+                "SELECT wake, machine, revoked_at FROM agents WHERE id = ?", (agent_id,)
+            )
+            if a is None or a["revoked_at"] or not a["wake"]:
+                self._pending.pop(agent_id, None)
+                return
+            wake = json.loads(a["wake"])
+            if await self._in_quiet_hours(agent_id, wake, st):
+                return
+            if await rules.hold_wake(self.db, agent_id):
+                self._pending.pop(
+                    agent_id, None
+                )  # nothing is kept: the quiet end looks at what is unread (wake_unread)
+                await self._skip(agent_id, "quiet_rule")
+                return
+            if wake.get("type") == "tmux" and await self._busy(agent_id):
+                # typing into a working pane would merge into what it is doing: kept, and sent once it is idle
+                self._pending.pop(agent_id, None)
+                await self._hold(agent_id, st, self._now() + BUSY_RECHECK_S)
+                await self._skip(agent_id, "busy")
+                return
+            slot = await self._reserve(agent_id, wake["type"], summary_text(st.count, st.rooms))
+            if not isinstance(slot, _Slot):
+                st.due = slot + 3600  # the oldest wake leaves the window then
+                if st.capped_logged_until <= self._now():  # one log row per window, not per message
+                    st.capped_logged_until = st.due
+                    await self._log(
+                        agent_id,
+                        SUPPRESSED,
+                        f"cap of {self.max_per_hour}/hour reached",
+                        ok=False,
+                        error="cap_reached",
+                    )
+                    log.warning("wake cap reached", extra={"agent_id": agent_id})
+                await self._keep_waiting(agent_id, st, st.due)
+                return
+            # looked at again right before it goes: they may have started since the first look
+            if await self._in_quiet_hours(agent_id, wake, st) or (
+                agent_id == OWNER_ID and attention.ON and await self._owner_quiet(st)
+            ):
+                await self._give_back(slot)
+                return
             self._pending.pop(agent_id, None)
+            if st.count == len(st.seqs) and await reminders.all_out_of_date(self.db, st.seqs):
+                await self._give_back(slot)  # the cards it asked about need nothing any more
+                return
+            self._last_fired[agent_id] = self._now()
+        try:
+            sent = await self._send(agent_id, wake, a["machine"], st.count, st.rooms, st, slot)
+        except BaseException:  # the hub is being stopped, or the database did not answer: whether it went out is not on record
+            if KINDS[wake["type"]].again:
+                await self._keep_waiting(agent_id, st, self._now() + 60)
+            raise
+        if sent.wait is not None:
+            await self._try_later(agent_id, wake["type"], st, sent)
+
+    async def _try_later(
+        self,
+        agent_id: str,
+        wtype: str,
+        st: _Pending,
+        sent: Sent,
+        waits: tuple[float, ...] = SEND_RETRY_S,
+    ) -> None:
+        """A send that did not arrive for a passing reason waits in wake_held and is judged again when due (_look_again): it goes
+        while its mail is unread. Not for a type where a second ring starts a second session, unless this one surely did nothing."""
+        did_nothing = sent.error == NODE_OFFLINE or (sent.error or "").startswith("pane_")
+        if not KINDS[wtype].again and not did_nothing:
             return
-        wake = json.loads(a["wake"])
-        if await self._in_quiet_hours(agent_id, wake, st):
-            return
-        if await rules.hold_wake(self.db, agent_id):
-            self._pending.pop(
-                agent_id, None
-            )  # nothing is kept: the quiet end looks at what is unread (wake_unread)
-            await self._skip(agent_id, "quiet_rule")
-            return
-        recent = await self._recent_wakes(agent_id)
-        if len(recent) >= self.max_per_hour:
-            now = self._now()
-            st.due = recent[0] + 3600  # the oldest wake leaves the window then
-            if st.capped_logged_until <= now:  # one log row per window, not per message
-                st.capped_logged_until = st.due
-                await self._log(
-                    agent_id,
-                    SUPPRESSED,
-                    f"cap of {self.max_per_hour}/hour reached",
-                    ok=False,
-                    error="cap_reached",
-                )
-                log.warning("wake cap reached", extra={"agent_id": agent_id})
-            await self._keep_waiting(agent_id, st)
-            return
-        busy = wake.get("type") == "tmux" and await self._busy(agent_id)
-        # looked at again right before it goes: they may have started since the first look
-        if await self._in_quiet_hours(agent_id, wake, st):
-            return
-        if agent_id == OWNER_ID and attention.ON and await self._owner_quiet(st):
-            return
-        count, rooms = st.count, st.rooms
-        self._pending.pop(agent_id, None)
-        if busy:
-            # typing into a working pane would merge into what it is doing: kept, and sent once it is idle
-            await self._hold(agent_id, st, self._now() + BUSY_RECHECK_S)
-            await self._skip(agent_id, "busy")
-            return
-        self._last_fired[agent_id] = self._now()
-        await self._send(agent_id, wake, a["machine"], count, rooms, st)
+        wait = max(waits[min(st.fails, len(waits) - 1)], sent.wait or 0.0)
+        st.fails += 1
+        if sent.wait:
+            st.not_before = self._now() + sent.wait
+        await self._keep_waiting(agent_id, st, self._now() + wait)
 
     async def _in_quiet_hours(self, agent_id: str, wake: dict[str, Any], st: _Pending) -> bool:
         """Its own quiet hours are on: the wake waits (one coalesced wake when they end)."""
         quiet, ends = quiet_state(wake.get("quiet_hours"), self._clock(), self.default_tz)
         if not quiet or ends is None:
             return False
-        st.due = ends.timestamp()
         await self._skip(agent_id, "quiet_hours")
-        await self._keep_waiting(agent_id, st)
+        await self._keep_waiting(agent_id, st, ends.timestamp())
         return True
 
     async def _owner_quiet(self, st: _Pending) -> bool:
@@ -1358,23 +1601,63 @@ class WakeDispatcher:
             if st.seqs or until is None:
                 del self._pending[OWNER_ID]  # queued: the end of the quiet hours rings once for it
             else:  # no message to queue (a wake kept by an older hub): it waits here
-                st.due = until.timestamp()
-                await self._keep_waiting(OWNER_ID, st)
+                await self._keep_waiting(OWNER_ID, st, until.timestamp())
         return True
 
-    async def _keep_waiting(self, agent_id: str, st: _Pending) -> None:
-        """A wake that carries a kept one goes back to the database while it waits, so a hub restart cannot lose it."""
-        if st.kept and self._pending.get(agent_id) is st:
+    async def _keep_waiting(self, agent_id: str, st: _Pending, due: float) -> None:
+        """A wake that has to wait, for whatever reason, waits in the database and nowhere else: a hub restart cannot lose it."""
+        if self._pending.get(agent_id) is st:
             del self._pending[agent_id]
-            await self._hold(agent_id, st, st.due)
+        await self._hold(agent_id, st, due)
 
     async def _recent_wakes(self, agent_id: str) -> list[float]:
+        """When the wakes that count for the hourly cap went out. A decision is made on it inside `_reserve` only."""
         since = (self._clock() - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
         rows = await self.db.fetchall(
             "SELECT at FROM wake_log WHERE agent_id = ? AND at > ? AND type != ? ORDER BY at",
             (agent_id, since, SUPPRESSED),
         )
         return [datetime.fromisoformat(r["at"].replace("Z", "+00:00")).timestamp() for r in rows]
+
+    async def _reserve(self, agent_id: str, wtype: str, reason: str) -> _Slot | float:
+        """The place of one ring under the caps: counted and taken in ONE transaction, BEFORE anything leaves the hub, so two at
+        the same moment cannot both have the last one. The row says `pending` until `_answered` says how it ended. A float = the
+        hourly cap is reached, and when its oldest wake went out. For a mail also: its number today, and whether the day is full (a
+        mail still on its way counts: it may arrive)."""
+        now = self._clock()
+
+        def stamp(at: datetime) -> str:
+            return at.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+        slot = _Slot(new_id())
+        mails = (
+            "SELECT COUNT(*) AS n FROM wake_log WHERE agent_id=? AND type='email'"
+            " AND (ok=1 OR error=?) AND at"
+        )
+        async with self.db.write() as c:
+            recent = await self._recent_wakes(agent_id)
+            if len(recent) >= self.max_per_hour:
+                return recent[0]
+            if wtype in EMAIL_TYPES:
+                day = await self.db.fetchone(
+                    f"{mails} > ?", (agent_id, WAKE_PENDING, stamp(now - timedelta(hours=24)))
+                )
+                today = await self.db.fetchone(
+                    f"{mails} >= ?",
+                    (agent_id, WAKE_PENDING, now.strftime("%Y-%m-%dT00:00:00.000Z")),
+                )
+                assert day is not None and today is not None  # aggregates always return a row
+                slot = _Slot(slot.wid, today["n"] + 1, day["n"] >= self.policy.email.daily_cap)
+            await c.execute(
+                "INSERT INTO wake_log(id, agent_id, type, reason, at, ok, error) VALUES (?,?,?,?,?,0,?)",
+                (slot.wid, agent_id, wtype, reason, stamp(now), WAKE_PENDING),
+            )
+        return slot
+
+    async def _give_back(self, slot: _Slot) -> None:
+        """Nothing goes out after all."""
+        async with self.db.write() as c:
+            await c.execute("DELETE FROM wake_log WHERE id=?", (slot.wid,))
 
     # ---- delivery --------------------------------------------------------------------------
     async def _send(
@@ -1384,51 +1667,71 @@ class WakeDispatcher:
         machine: str | None,
         count: int,
         rooms: Counter[str],
-        st: _Pending | None = None,
-    ) -> None:
+        st: _Pending,
+        slot: _Slot,
+    ) -> Sent:
+        """Its row in wake_log is there already (_reserve), so a hub that stops half way never starts a second session for the same
+        mail; every way out of here says on it how the send ended."""
         wtype = wake["type"]
         text = summary_text(count, rooms)
-        wid = new_id()
-        if st is not None and st.room:
+        wid = slot.wid
+        if st.room:
             await self._open_window(agent_id, wid)
         if wtype in GITHUB_TYPES:
-            await self._github_wake(agent_id, wake["target"], count, rooms, st, wid)
-            return
+            return await self._github_wake(agent_id, wake["target"], count, rooms, st, wid)
         if wtype in WEBHOOK_TYPES:
-            await self._webhook_wake(agent_id, wake["target"], st, wid)
-            return
+            return await self._webhook_wake(agent_id, wake["target"], st, wid)
         if wtype in EMAIL_TYPES:
-            await self._email_wake(agent_id, wake["target"], st, wid)
-            return
-        if wtype in UNSUPPORTED_TYPES:
-            await self._log(agent_id, wtype, text, ok=False, error="unsupported_type", wid=wid)
-            return
-        if wtype == "codex" and not CODEX_ON:  # configured while it was on
-            await self._log(agent_id, wtype, text, ok=False, error="codex_off", wid=wid)
-            return
+            return await self._email_wake(agent_id, wake["target"], st, slot)
+        if wtype in UNSUPPORTED_TYPES or (wtype == "codex" and not CODEX_ON):
+            # (codex: configured while it was on)
+            sent = Sent(False, "unsupported_type" if wtype in UNSUPPORTED_TYPES else "codex_off")
+            await self._answered(wid, False, sent.error)
+            return sent
         if wtype in NODE_TYPES:
             node_id = f"node-{machine}" if machine else None
-            if node_id is None:
-                await self._log(agent_id, wtype, text, ok=False, error="no_machine", wid=wid)
-            elif not self.notifier.is_listening(node_id):
-                await self._log(agent_id, wtype, text, ok=False, error="node_offline", wid=wid)
-            else:
-                top = max((r for r in rooms if r), key=lambda r: rooms[r], default="")
-                top = top if top in SYSTEM_ROOMS else ""
-                data = {
-                    "id": wid,
-                    "agent_id": agent_id,  # hub_node refuses when the session record names another
-                    "action": wtype,
-                    "target": wake["target"],
-                    "count": count,
-                    "room": top,
-                }
-                await self._log(agent_id, wtype, text, ok=False, error=WAKE_PENDING, wid=wid)
-                self._awaiting[wid] = _Await(agent_id, node_id, self._now() + RESULT_TIMEOUT_S)
-                await self.notifier.emit("wake_request", data, [node_id])
-            return
-        ok, error = await self._http_wake(wtype, wake["target"], text)
-        await self._log(agent_id, wtype, text, ok=ok, error=error, wid=wid)
+            if node_id is None or not self.notifier.is_listening(node_id):
+                sent = Sent(False, NODE_OFFLINE, 0.0) if node_id else Sent(False, "no_machine")
+                await self._answered(wid, False, sent.error)
+                return sent
+            top = max((r for r in rooms if r), key=lambda r: rooms[r], default="")
+            top = top if top in SYSTEM_ROOMS else ""
+            data = {
+                "id": wid,
+                "agent_id": agent_id,  # hub_node refuses when the session record names another
+                "action": wtype,
+                "target": wake["target"],
+                "count": count,
+                "room": top,
+            }
+            self._awaiting[wid] = _Await(
+                agent_id, node_id, self._now() + RESULT_TIMEOUT_S, st, wtype
+            )
+            await self.notifier.emit("wake_request", data, [node_id])
+            return Sent(True)  # handed over; the node's answer decides (_finish)
+        sent = await self._http_wake(wtype, wake["target"], text)
+        try:
+            await self._answered(wid, sent.ok, sent.error)
+        except (
+            Exception
+        ):  # it went out: that its answer is not on record is no reason to send it again
+            log.exception("wake answer not recorded", extra={"agent_id": agent_id})
+        if not sent.ok and (sent.wait is None or not KINDS[wtype].again):
+            await self._owner_alert(
+                f"Pushes to your phone are refused ({sent.error}): check the ntfy topic, its token and HUB_WAKE_HTTP_HOSTS."
+                if agent_id == OWNER_ID
+                else f"Doorbell for {owner_label(agent_id, agent_id)} failed ({sent.error}): the {wtype} call to "
+                f"{urlparse(str(wake['target'].get('url'))).hostname} was not accepted. "
+                "Check the address, its token and HUB_WAKE_HTTP_HOSTS.",
+                "doorbell_failed",
+                (agent_id, str(sent.error)),
+            )
+        return sent
+
+    @staticmethod
+    def _worth_telling(sent: Sent, st: _Pending | None) -> bool:
+        """A refusal is told (at most hourly per agent and reason); a passing error once, not again at each of its retries."""
+        return sent.wait is None or st is None or st.fails == 0
 
     # ---- github_comment (TASK-124) -----------------------------------------------------------
     @staticmethod
@@ -1490,37 +1793,30 @@ class WakeDispatcher:
             if self._http is None:
                 await client.aclose()
 
-    async def _post_comment(self, target: dict[str, Any], text: str) -> tuple[bool, str | None]:
-        """One content-free PR comment (gh token, then Keychain). Returns (ok, error)."""
-        ok, error = False, None
+    async def _post_comment(self, target: dict[str, Any], text: str) -> Sent:
+        """One content-free PR comment (gh token, then Keychain)."""
         try:
             repo, pr = str(target["repo"]), int(target["pr"])
             if not _REPO.fullmatch(repo) or pr <= 0:
                 raise ValueError
         except (KeyError, ValueError, TypeError):
-            ok, error = False, "bad_target"
-        else:
-            token = await self._github_token()
-            if not token:
-                ok, error = False, "no_token"
-            else:
-                client = self._http or httpx.AsyncClient(
-                    timeout=HTTP_TIMEOUT_S, follow_redirects=False
-                )
-                try:
-                    r = await client.post(
-                        f"https://api.github.com/repos/{repo}/issues/{pr}/comments",
-                        json={"body": text},
-                        headers=self._github_headers(token),
-                    )
-                    ok = r.status_code < 300
-                    error = None if ok else f"http_{r.status_code}"
-                except httpx.HTTPError:
-                    ok, error = False, "http_error"
-                finally:
-                    if self._http is None:
-                        await client.aclose()
-        return ok, error
+            return Sent(False, "bad_target")
+        token = await self._github_token()
+        if not token:
+            return Sent(False, "no_token")
+        client = self._http or httpx.AsyncClient(timeout=HTTP_TIMEOUT_S, follow_redirects=False)
+        try:
+            r = await client.post(
+                f"https://api.github.com/repos/{repo}/issues/{pr}/comments",
+                json={"body": text},
+                headers=self._github_headers(token),
+            )
+        except httpx.HTTPError:
+            return NO_ANSWER
+        finally:
+            if self._http is None:
+                await client.aclose()
+        return answer(r, self._clock())
 
     async def _github_wake(
         self,
@@ -1528,25 +1824,26 @@ class WakeDispatcher:
         target: dict[str, Any],
         count: int,
         rooms: Counter[str],
-        st: _Pending | None,
+        st: _Pending,
         wid: str,
-    ) -> None:
+    ) -> Sent:
         name = str(target.get("name") or agent_id)
         if target.get("label_mode") == "on":
             ok, error = await self._ring_label(target)
             if ok:
-                await self._log(agent_id, "github_comment", "label", ok=True, error=None, wid=wid)
+                await self._answered(wid, True, None, "label")
                 await self._note_ring(agent_id, st)
-                return
+                return Sent(True)
             # the comment below is this ring; the failed try is logged and does not count toward the cap
             log.warning("label ring failed", extra={"agent_id": agent_id, "error": error})
             await self._log(agent_id, SUPPRESSED, "label ring failed", ok=False, error=error)
-        text = self.github_text(name, count, rooms, st.senders if st else None)
-        ok, error = await self._post_comment(target, text)
-        await self._log(agent_id, "github_comment", text, ok=ok, error=error, wid=wid)
-        if ok:
+        text = self.github_text(name, count, rooms, st.senders)
+        sent = await self._post_comment(target, text)
+        error = sent.error
+        await self._answered(wid, sent.ok, error, text)
+        if sent.ok:
             await self._note_ring(agent_id, st)
-        else:
+        elif self._worth_telling(sent, st):
             await self._owner_alert(
                 f"Doorbell for {owner_label(agent_id, name)} failed ({error}): the GitHub PR comment on "
                 f"{target.get('repo')}#{target.get('pr')} was not posted. "
@@ -1554,10 +1851,13 @@ class WakeDispatcher:
                     "Store a GitHub token in the Keychain item agent-hub-github."
                     if error == "no_token"
                     else "Check the token, the repo and the PR number."
+                    if sent.wait is None
+                    else "It is tried again."
                 ),
                 "doorbell_failed",
                 (agent_id, str(error)),
             )
+        return sent
 
     async def _webhook_wake(
         self,
@@ -1566,16 +1866,15 @@ class WakeDispatcher:
         st: _Pending | None,
         wid: str,
         retry: int = 0,
-    ) -> None:
+    ) -> Sent:
         """One content-free POST (MUSE-HUB). Same ring/lapse bookkeeping as github_comment; a failure is logged and told to the owner."""
         text = WEBHOOK_BODY["message"]
-        ok, error = await self._http_wake("webhook", target, text)
-        await self._log(
-            agent_id, "webhook", f"{RETRY} {retry}" if retry else text, ok=ok, error=error, wid=wid
-        )
-        if ok:
+        sent = await self._http_wake("webhook", target, text)
+        error = sent.error
+        await self._answered(wid, sent.ok, error, f"{RETRY} {retry}" if retry else text)
+        if sent.ok:
             await self._note_ring(agent_id, st, retry=retry)
-        else:
+        elif self._worth_telling(sent, st):
             await self._owner_alert(
                 f"Doorbell for {owner_label(agent_id, agent_id)} failed ({error}): the webhook POST to "
                 f"{urlparse(str(target.get('url'))).hostname} was not accepted. "
@@ -1583,25 +1882,27 @@ class WakeDispatcher:
                     "Store the secret in the Keychain item named in its wake target."
                     if error == "no_token"
                     else "Check the URL, the secret and the host allowlist."
+                    if sent.wait is None
+                    else "It is tried again."
                 ),
                 "doorbell_failed",
                 (agent_id, str(error)),
             )
+        return sent
 
     async def _email_wake(
         self,
         agent_id: str,
         target: dict[str, Any],
         st: _Pending | None,
-        wid: str,
+        slot: _Slot,
         retry: int = 0,
-    ) -> None:
+    ) -> Sent:
         """One content-free mail (EMAIL-RING). Same ring/lapse bookkeeping as github_comment, but no reminder mail: a second mail
         would start a second run, so a lapse goes straight to the alert."""
         error: str | None = None
         at = self._clock()
-        number = await self._email_day_count(agent_id) + 1
-        text = email_ring.subject(str(target.get("name", agent_id)), at, number)
+        text = email_ring.subject(str(target.get("name", agent_id)), at, slot.number)
         try:
             to = self.policy.email.check(
                 target
@@ -1610,8 +1911,8 @@ class WakeDispatcher:
         except (ValueError, KeyError):
             to, name, error = "", "", email_ring.E_CONFIG
         if error is None and await Limits.is_paused(self.db):
-            error = "paused"  # the global pause: nothing is sent while it lasts
-        if error is None and await self._email_count(agent_id) >= self.policy.email.daily_cap:
+            error = email_ring.E_PAUSED  # the global pause: nothing is sent while it lasts
+        if error is None and slot.day_full:
             error = "daily_cap"
         password = None
         if error is None:
@@ -1626,7 +1927,7 @@ class WakeDispatcher:
         if error is None:
             try:
                 await asyncio.to_thread(
-                    self._mailer, self.policy.email.sender, to, name, str(password), at, number
+                    self._mailer, self.policy.email.sender, to, name, str(password), at, slot.number
                 )
             except (
                 Exception
@@ -1635,21 +1936,16 @@ class WakeDispatcher:
                 if error == email_ring.E_AUTH:
                     await self._block_auth(fingerprint)
         password = None
-        await self._log(
-            agent_id,
-            "email",
-            f"{RETRY} {retry}" if retry else text,
-            ok=error is None,
-            error=error,
-            wid=wid,
-        )
+        await self._answered(slot.wid, error is None, error, f"{RETRY} {retry}" if retry else text)
         await self._email_audit(agent_id, error)
+        sent = Sent(error is None, error, 0.0 if error in email_ring.PASSING else None)
         if error is None:
             await self._note_ring(agent_id, st, retry=retry)
         elif error not in (
-            "paused",
+            email_ring.E_PAUSED,
             email_ring.E_AUTH_BLOCKED,
-        ):  # a pause is the owner's choice; a blocked login was alerted once
+        ) and self._worth_telling(sent, st):
+            # (a pause is the owner's choice; a blocked login was alerted once)
             await self._owner_alert(
                 f"Doorbell for {owner_label(agent_id, agent_id)} failed ({error}): the ring mail was not sent. "
                 + {
@@ -1662,6 +1958,7 @@ class WakeDispatcher:
                 "doorbell_failed",
                 (agent_id, error),
             )
+        return sent
 
     async def _auth_blocked(self, fingerprint: str) -> bool:
         """After a refused login nothing is sent until the Keychain password differs from the one that failed (or an admin clears it)."""
@@ -1677,23 +1974,6 @@ class WakeDispatcher:
                 " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
                 (email_ring.AUTH_BLOCK_KEY, fingerprint, utc_now()),
             )
-
-    async def _email_day_count(self, agent_id: str) -> int:
-        """Mails sent today (UTC) to this agent: the ring counter in the subject."""
-        day = self._clock().strftime("%Y-%m-%dT00:00:00.000Z")
-        row = await self.db.fetchone(
-            "SELECT COUNT(*) n FROM wake_log WHERE agent_id=? AND type='email' AND ok=1 AND at >= ?",
-            (agent_id, day),
-        )
-        return int(row["n"]) if row else 0
-
-    async def _email_count(self, agent_id: str) -> int:
-        since = (self._clock() - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
-        row = await self.db.fetchone(
-            "SELECT COUNT(*) n FROM wake_log WHERE agent_id=? AND type='email' AND ok=1 AND at > ?",
-            (agent_id, since),
-        )
-        return int(row["n"]) if row else 0
 
     async def _email_audit(self, agent_id: str, error: str | None) -> None:
         try:
@@ -1731,23 +2011,21 @@ class WakeDispatcher:
             log.exception("owner alert failed")
 
     async def _has_read(self, agent_id: str, ring: _Ring) -> bool:
-        """A read since the ring: a cursor at or past the triggering message in every room it rang for, or a heartbeat after the ring."""
-        at = datetime.fromtimestamp(ring.at, UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+        """Everything it rang for has been received, or needs nothing any more. A sign of life is not that: see `_beat`."""
+        if not (about := ring.about()):  # it named no message: a sign of life is all there can be
+            return await self._beat(agent_id) > ring.at
+        return not await received.still_open(self.db, agent_id, about)
+
+    async def _beat(self, agent_id: str) -> float:
+        """When the agent last did anything on the hub. After a ring this is proof that it lives and its doorbell works, so there is
+        no reminder and no lapse alert for that ring. It says nothing about its mail: retries go on until that is received, and
+        the unread alarm judges it."""
         hb = await self.db.fetchone(
             "SELECT heartbeat_at FROM presence WHERE agent_id=?", (agent_id,)
         )
-        if hb and (hb["heartbeat_at"] or "") > at:
-            return True
-        if not ring.marks:
-            return False
-        for room_id, seq in ring.marks.items():
-            m = await self.db.fetchone(
-                "SELECT last_read_seq FROM members WHERE room_id=? AND agent_id=?",
-                (room_id, agent_id),
-            )
-            if m is None or m["last_read_seq"] < seq:
-                return False
-        return True
+        if hb is None or not hb["heartbeat_at"]:
+            return 0.0
+        return datetime.fromisoformat(hb["heartbeat_at"].replace("Z", "+00:00")).timestamp()
 
     async def _note_ring(self, agent_id: str, st: _Pending | None, retry: int = 0) -> None:
         """A ring went out: start (or extend) the episode the lapse alert and the retry watch. A retry never clears its own mark."""
@@ -1756,10 +2034,12 @@ class WakeDispatcher:
         )  # a lapsed agent is tracked too: its newer rings are retried (no second alert)
         now = self._now()
         marks = dict(st.marks) if st else {}
+        seqs = list(st.seqs) if st else []
         prev = self._rings.get(agent_id)
         if prev is None:
-            self._rings[agent_id] = _Ring(now, marks, last=now, anchor=now)
+            self._rings[agent_id] = _Ring(now, marks, last=now, anchor=now, seqs=seqs)
         else:
+            prev.seqs = sorted({*prev.about(), *seqs})[-MAX_SEQS:]
             prev.marks.update(marks)
             prev.last = now
             if not retry:  # a newer ring restarts the schedule
@@ -1768,10 +2048,16 @@ class WakeDispatcher:
 
     async def _load_lapses(self) -> None:
         """Restore rings and lapses a restart would otherwise forget (once per process)."""
-        if self._lapse_loaded:
-            return
-        self._lapse_loaded = True
-        row = await self.db.fetchone("SELECT value FROM hub_state WHERE key='wake_rings'")
+        async with (
+            self._loading
+        ):  # nobody goes on (and saves) while another is still reading what was kept
+            if self._lapse_loaded:
+                return
+            row = await self.db.fetchone("SELECT value FROM hub_state WHERE key='wake_rings'")
+            self._restore(row)
+            self._lapse_loaded = True
+
+    def _restore(self, row: Any) -> None:
         try:
             data = json.loads(row["value"]) if row else {}
             for name, into in (("rings", self._rings), ("lapsed", self._lapsed)):
@@ -1786,6 +2072,7 @@ class WakeDispatcher:
                             float(r["last"]) if r.get("last") is not None else None,
                             float(r["anchor"]) if r.get("anchor") is not None else None,
                             int(r.get("retries") or 0),
+                            [int(x) for x in r.get("seqs") or []],
                         ),
                     )
         except (ValueError, TypeError, KeyError, AttributeError):
@@ -1802,6 +2089,7 @@ class WakeDispatcher:
                         "last": r.last,
                         "anchor": r.anchor,
                         "retries": r.retries,
+                        "seqs": r.seqs,
                     }
                     for a, r in d.items()
                 }
@@ -1820,7 +2108,7 @@ class WakeDispatcher:
 
         def snap() -> Any:
             return (
-                {a: (r.rerung, r.retries) for a, r in self._rings.items()},
+                {a: (r.at, r.rerung, r.retries) for a, r in self._rings.items()},
                 set(self._lapsed),
             )
 
@@ -1848,24 +2136,15 @@ class WakeDispatcher:
             f"hub: reminder - {max(unread, 1)} unread message(s) for {name}. Read your hub inbox."
         )
         if wtype in WEBHOOK_TYPES:
-            ok, error = await self._http_wake("webhook", target, WEBHOOK_BODY["message"])
-            await self._log(
-                agent_id, "webhook", WEBHOOK_BODY["message"], ok=ok, error=error, wid=new_id()
-            )
-            return
-        ok, error = await self._post_comment(target, text)
-        await self._log(agent_id, "github_comment", text, ok=ok, error=error, wid=new_id())
+            text = WEBHOOK_BODY["message"]
+            sent = await self._http_wake("webhook", target, text)
+        else:
+            sent = await self._post_comment(target, text)
+        kind = "webhook" if wtype in WEBHOOK_TYPES else "github_comment"
+        await self._log(agent_id, kind, text, ok=sent.ok, error=sent.error, wid=new_id())
 
     async def _unread(self, agent_id: str, ring: _Ring) -> int:
-        unread = 0
-        for room_id in ring.marks:
-            r = await self.db.fetchone(
-                "SELECT COUNT(*) n FROM messages m WHERE m.room_id=? AND m.seq >"
-                " COALESCE((SELECT last_read_seq FROM members WHERE room_id=? AND agent_id=?), 0)",
-                (room_id, room_id, agent_id),
-            )
-            unread += int(r["n"]) if r else 0
-        return unread
+        return len(await received.still_open(self.db, agent_id, ring.about()))
 
     async def _retry(self, agent_id: str, ring: _Ring) -> bool:
         """RING-RETRY: the receiving side sometimes drops a ring without an error. At each offset of the retry schedule after
@@ -1892,23 +2171,23 @@ class WakeDispatcher:
             floor = max(floor, email_ring.MIN_INTERVAL_S)
         if quiet or now - (ring.last or ring.at) < floor:
             return False
-        if len(await self._recent_wakes(agent_id)) >= self.max_per_hour:
-            return False
+        slot = await self._reserve(agent_id, wtype, f"{RETRY} {ring.retries + 1}")
+        if not isinstance(slot, _Slot):
+            return False  # the hourly cap
         ring.retries += 1
         n = ring.retries
-        wid = new_id()
         if wtype in EMAIL_TYPES:
-            await self._email_wake(agent_id, target, None, wid, retry=n)
+            await self._email_wake(agent_id, target, None, slot, retry=n)
         elif wtype in WEBHOOK_TYPES:
-            await self._webhook_wake(agent_id, target, None, wid, retry=n)
+            await self._webhook_wake(agent_id, target, None, slot.wid, retry=n)
         else:
             unread = await self._unread(agent_id, ring)
             name = str(target.get("name") or agent_id)
             stamp = self._clock().strftime("%H:%M:%S")
             text = f"hub: retry - {max(unread, 1)} unread message(s) for {name} (ring {stamp} UTC). Read your hub inbox."
-            ok, error = await self._post_comment(target, text)
-            await self._log(agent_id, "github_comment", f"{RETRY} {n}", ok=ok, error=error, wid=wid)
-            if ok:
+            sent = await self._post_comment(target, text)
+            await self._answered(slot.wid, sent.ok, sent.error)
+            if sent.ok:
                 await self._note_ring(agent_id, None, retry=n)
         return True
 
@@ -1925,14 +2204,26 @@ class WakeDispatcher:
             self.retry_schedule, LAPSE_AFTER_S
         )  # after the last retry had its chance
         for agent_id, ring in list(self._lapsed.items()):
-            if await self._has_read(agent_id, ring):
-                del self._lapsed[agent_id]  # it read: the doorbell works again
+            if await self._beat(agent_id) > ring.at or await self._has_read(agent_id, ring):
+                del self._lapsed[
+                    agent_id
+                ]  # it read, or did anything at all: the doorbell works again
         for agent_id, ring in list(self._rings.items()):
             if await self._has_read(agent_id, ring):
                 del self._rings[agent_id]
-            elif await rules.hold_wake(self.db, agent_id):
+                continue
+            if await rules.hold_wake(self.db, agent_id):
                 continue  # quiet: no reminder (it would wake it) and no alarm that it has not read; both wait
-            elif (
+            beat, last = await self._beat(agent_id), ring.last or ring.at
+            if (
+                beat > last
+            ):  # it lives: the clock of the lapse alert starts again; only the retries are left
+                if ring.at <= last:
+                    ring.at, ring.rerung = beat, None
+                if ring.retries >= len(self.retry_schedule):
+                    del self._rings[agent_id]
+                    continue
+            if (
                 ring.retries < len(self.retry_schedule)
                 and ring.rerung is None
                 and now - (ring.anchor or ring.at) >= self.retry_schedule[ring.retries]
@@ -1980,19 +2271,17 @@ class WakeDispatcher:
                     once_per_hour=False,  # the lapsed/read state machine already allows one alert per lapse
                 )
 
-    async def _http_wake(
-        self, wtype: str, target: dict[str, Any], text: str
-    ) -> tuple[bool, str | None]:
+    async def _http_wake(self, wtype: str, target: dict[str, Any], text: str) -> Sent:
         if code := await _refused(wtype, target, self.policy, self._resolve):
-            return False, code
+            return Sent(False, code, 0.0 if code == "dns_error" else None)
         url = target["url"]  # redirects are never followed
         client = self._http or httpx.AsyncClient(timeout=HTTP_TIMEOUT_S, follow_redirects=False)
         try:
             if wtype == "webhook":
                 token = await asyncio.to_thread(self._secret, target["token_item"])
                 if not token:
-                    return False, "no_token"
-                # the body is the fixed doorbell text; no idempotency key, a failed POST is logged, never retried
+                    return Sent(False, "no_token")
+                # the body is the fixed doorbell text; there is no idempotency key: a second POST is only a second nudge
                 r = await client.post(
                     url, json=WEBHOOK_BODY, headers={"Authorization": f"Bearer {token}"}
                 )
@@ -2001,13 +2290,13 @@ class WakeDispatcher:
                 if "token_item" in target:  # a protected topic: ntfy access token (Bearer tk_...)
                     token = await asyncio.to_thread(self._secret, target["token_item"])
                     if not token:
-                        return False, "no_token"
+                        return Sent(False, "no_token")
                     headers["Authorization"] = f"Bearer {token}"
                 r = await client.post(url, content=text.encode(), headers=headers)
             else:
                 token = await asyncio.to_thread(self._secret, target["token_item"])
                 if not token:
-                    return False, "no_token"
+                    return Sent(False, "no_token")
                 # POST .../fire with the per-routine token; `text` is freeform, wrapped by Claude Code as
                 # untrusted data (we only ever send the content-free summary). No idempotency key:
                 # a retry would start a second session, so a failed fire is logged, never retried.
@@ -2017,11 +2306,11 @@ class WakeDispatcher:
                     headers={"Authorization": f"Bearer {token}", **ROUTINE_HEADERS},
                 )
         except httpx.HTTPError:
-            return False, "http_error"
+            return NO_ANSWER
         finally:
             if self._http is None:
                 await client.aclose()
-        return (True, None) if r.status_code < 300 else (False, f"http_{r.status_code}")
+        return answer(r, self._clock())
 
     # ---- results from a node ---------------------------------------------------------------
     async def on_result(self, node_id: str, msg: dict[str, Any]) -> bool:
@@ -2035,44 +2324,47 @@ class WakeDispatcher:
         if err is not None and not (isinstance(err, str) and _CODE.fullmatch(err)):
             err = "bad_error_code"  # never store free text from a node
         del self._awaiting[wid]
-        await self._finish(wid, ok=ok, error=None if ok else (err or "failed"))
+        await self._finish(wid, waiting, ok=ok, error=None if ok else (err or "failed"))
         return True
 
-    async def _finish(self, wid: str, *, ok: bool, error: str | None) -> None:
+    async def _answered(
+        self, wid: str, ok: bool, error: str | None, reason: str | None = None
+    ) -> None:
+        """How the ring of row `wid` ended (`reason`: what it said, when that was not known before it went)."""
         async with self.db.write() as c:
             await c.execute(
-                "UPDATE wake_log SET ok = ?, error = ? WHERE id = ?", (int(ok), error, wid)
+                "UPDATE wake_log SET ok=?, error=?, reason=COALESCE(?, reason) WHERE id=?",
+                (int(ok), error, reason, wid),
             )
-        if ok and self._pane_retry:  # it was typed: the next refusal starts its own count
-            row = await self.db.fetchone("SELECT agent_id FROM wake_log WHERE id=?", (wid,))
-            if row is not None:
-                self._pane_retry.pop(row["agent_id"], None)
+
+    async def _finish(self, wid: str, a: _Await, *, ok: bool, error: str | None) -> None:
         if error == CODEX_AUTH_REJECTED:
             await self._codex_refused(wid)
-        elif error and error.startswith("pane_") and error != "pane_not_found":
-            await self._pane_not_ready(wid)
-
-    async def _pane_not_ready(self, wid: str) -> None:
-        """TEAM-WAKE-FROM-START: hub-node did not type (a dialog, a half-written line, a turn in progress): looked at again, not lost."""
-        row = await self.db.fetchone("SELECT agent_id FROM wake_log WHERE id=?", (wid,))
-        if row is None:
             return
-        tries, _ = self._pane_retry.get(row["agent_id"], (0, 0.0))
-        # never given up while something is unread: the last wait repeats (a dialog may be answered hours later)
-        wait = PANE_RETRY_S[min(tries, len(PANE_RETRY_S) - 1)]
-        self._pane_retry[row["agent_id"]] = (tries + 1, self._now() + wait)
+        await self._answered(wid, ok, error)
+        if error and error.startswith("pane_") and error != "pane_not_found":
+            # TEAM-WAKE-FROM-START: hub-node did not type (a dialog, a half-written line, a turn in progress). A dialog may be
+            # answered hours later: looked at again for as long as its mail is unread
+            await self._try_later(a.agent_id, a.wtype, a.st, Sent(False, error, 0.0), PANE_RETRY_S)
+        elif error == "no_result":
+            await self._try_later(a.agent_id, a.wtype, a.st, Sent(False, error, 0.0))
 
     async def _codex_refused(self, wid: str) -> None:
         """W2-3: a Codex app-server turned the node's token away: only Ayman can fix that. Fixed words and the agent id,
-        once an hour per agent."""
-        row = await self.db.fetchone("SELECT agent_id, at FROM wake_log WHERE id=?", (wid,))
-        if row is None:
-            return
-        agent = row["agent_id"]
-        earlier = await self.db.fetchone(
-            "SELECT 1 FROM wake_log WHERE agent_id=? AND error=? AND id != ? AND julianday(at) > julianday(?) - 1.0/24",
-            (agent, CODEX_AUTH_REJECTED, wid, row["at"]),
-        )
+        once an hour per agent: the answer is written and the others are looked at in ONE transaction, so of two at the same moment
+        exactly one is told."""
+        async with self.db.write() as c:
+            row = await self.db.fetchone("SELECT agent_id, at FROM wake_log WHERE id=?", (wid,))
+            if row is None:
+                return
+            agent = row["agent_id"]
+            earlier = await self.db.fetchone(
+                "SELECT 1 FROM wake_log WHERE agent_id=? AND error=? AND id != ? AND julianday(at) > julianday(?) - 1.0/24",
+                (agent, CODEX_AUTH_REJECTED, wid, row["at"]),
+            )
+            await c.execute(
+                "UPDATE wake_log SET ok=0, error=? WHERE id=?", (CODEX_AUTH_REJECTED, wid)
+            )
         if earlier is not None:
             return
         try:
@@ -2107,24 +2399,39 @@ class WakeDispatcher:
             )
 
     # ---- loop ------------------------------------------------------------------------------
-    async def _tick_retrying(self) -> None:
-        """One tick; one that a stalled read cut short runs again at once, not a second later."""
+    async def _tick_retrying(self) -> bool:
+        """One tick; one that a stalled read cut short runs again at once, not a second later. False = it was not a good pass."""
         for again in (True, False):
             try:
-                await self.tick()
+                return await self.tick()
             except ReadStalled:
                 log.exception("wake tick failed%s", ", retrying at once" if again else "")
                 if again:
                     continue
             except Exception:
                 log.exception("wake tick failed")
-            return
+            break
+        return False
+
+    async def _decide(self, seq: int) -> None:
+        """`on_message` for the loop (alive.Rows catches and counts what fails): an error costs this message's rings for now
+        (_ring_unrung finds its direct mail), never the loop, and never silently."""
+        try:
+            await self.on_message(seq)
+        except Exception:
+            mid = None
+            with contextlib.suppress(Exception):
+                row = await self.db.fetchone("SELECT id FROM messages WHERE seq=?", (seq,))
+                mid = row["id"] if row else None
+            log.exception("no ring decided for a message", extra={"seq": seq, "message_id": mid})
+            raise
 
     async def run(self) -> None:
         """Consume every committed message (the notifier tap) and tick once a second."""
         top = await self.db.fetchone("SELECT COALESCE(MAX(seq), 0) AS s FROM messages")
         self._last_seq = top["s"] if top else 0  # never wake for history
-        tap = self.notifier.tap(maxsize=5000)
+        self._settled_at = self._now() + LIVE_GRACE_S
+        tap, rows = self.notifier.tap(maxsize=5000), alive.Rows()
         try:
             while True:
                 try:
@@ -2132,22 +2439,21 @@ class WakeDispatcher:
                     seq = int(data["seq"])
                     if seq > self._last_seq:
                         self._last_seq = seq
-                    with contextlib.suppress(Exception):
-                        await self.on_message(seq)
+                    await rows.each(self._decide(seq))
                 except TimeoutError:
                     pass
                 if (
                     tap.overflowed and tap.queue.empty()
                 ):  # events were dropped: catch up from the db
                     tap.overflowed = False
-                    rows = await self.db.fetchall(
+                    missed = await self.db.fetchall(
                         "SELECT seq FROM messages WHERE seq > ? ORDER BY seq LIMIT 1000",
                         (self._last_seq,),
                     )
-                    for r in rows:
+                    for r in missed:
                         self._last_seq = r["seq"]
-                        with contextlib.suppress(Exception):
-                            await self.on_message(r["seq"])
-                await self._tick_retrying()
+                        await rows.each(self._decide(r["seq"]))
+                if await self._tick_retrying() and rows.well:
+                    alive.beat()
         finally:
             self.notifier.untap(tap)

@@ -21,9 +21,10 @@ import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from hub import alive
 from hub.agents.service import ON_DEMAND_KINDS
 from hub.db.conn import Database, ReadStalled
-from hub.delivery import admission, channel_state, ring_retry
+from hub.delivery import admission, channel_state, received, reminders, ring_retry
 from hub.delivery.addressed import cc_sql
 from hub.limits.manager import Limits
 from hub.messages import reserved
@@ -121,13 +122,16 @@ async def _enrol(db: Database, c: Any, at: datetime) -> None:
         )
 
 
-# read = the cursor passed it; replying in the room says as much. Either ends the ladder, as does the agent going away.
+# received (hub/delivery/received.py), or any later post in the room: that says as much here, where the next rung only rings again.
+# Either ends the ladder, as does the agent going away, and a message whose card needs nothing any more.
 _OVER = (
     "EXISTS (SELECT 1 FROM messages m JOIN members mem ON mem.room_id=m.room_id AND mem.agent_id=ladder_items.agent_id"
-    " WHERE m.seq=ladder_items.seq AND (mem.last_read_seq >= m.seq OR EXISTS (SELECT 1 FROM messages x WHERE x.room_id=m.room_id"
+    f" WHERE m.seq=ladder_items.seq AND ({received.received_sql('ladder_items.agent_id')}"
+    " OR EXISTS (SELECT 1 FROM messages x WHERE x.room_id=m.room_id"
     " AND x.seq > m.seq AND x.sender_id=ladder_items.agent_id)))"
     " OR NOT EXISTS (SELECT 1 FROM messages m JOIN members mem ON mem.room_id=m.room_id AND mem.agent_id=ladder_items.agent_id"
     " JOIN agents a ON a.id=mem.agent_id AND a.revoked_at IS NULL WHERE m.seq=ladder_items.seq)"
+    f" OR EXISTS (SELECT 1 FROM messages m WHERE m.seq=ladder_items.seq AND {reminders.NOTHING_LEFT})"
 )
 
 
@@ -211,34 +215,48 @@ async def _doorbell_free_at(db: Any, agent_id: str, at: datetime) -> str | None:
     return None if row is None else _iso(_parse(row["sent_at"]) + timedelta(seconds=DOORBELL_GAP_S))
 
 
+async def _new_messages(db: Database) -> bool:
+    """`_enrol` has something to do: a message past its cursor, or no cursor yet."""
+    row = await db.fetchone(
+        "SELECT (SELECT CAST(value AS INTEGER) FROM hub_state WHERE key=?) AS at, (SELECT COALESCE(MAX(seq), 0) FROM messages) AS top",
+        (CURSOR_KEY,),
+    )
+    return row is None or row["at"] is None or row["top"] > row["at"]
+
+
 async def sweep(db: Database, at: datetime | None = None) -> list[tuple[int, str, int]]:
     """One pass. Returns the rungs taken now as (seq, agent, rung)."""
     at = at or datetime.now(UTC)
     if await Limits.is_paused(db):
         return []  # a paused hub wakes nobody
     taken: list[tuple[int, str, int]] = []
-    async with db.write() as c:
-        await _enrol(db, c, at)
+    # This runs every two seconds and every other read of the hub waits for an open write: look first, write only what changes.
+    if await _new_messages(db):
+        async with db.write() as c:
+            await _enrol(db, c, at)
     await _fast_track(db, at)
-    async with db.write() as c:
-        await c.execute(
-            f"UPDATE ladder_items SET done_at=?, due_at=NULL WHERE done_at IS NULL AND ({_OVER})",
-            (_iso(at),),
-        )
-        await channel_state.settle_shown(
-            db, c, at
-        )  # CHANNEL-PLUGIN: shown in the session (transcript proof) = delivered
-        # pushed to a live daemon and out of rungs: settled for good, so a later restart of that daemon (a deploy) neither
-        # shows it again nor rings
-        await c.execute(
-            f"UPDATE ladder_items SET done_at=?, due_at=NULL WHERE done_at IS NULL AND rung >= {LAST_RUNG} AND {_PUSHED}",
-            (_iso(at), _iso(at - timedelta(seconds=LIVE_S))),
-        )
-        async with c.execute(
-            "SELECT seq, agent_id, rung, fired FROM ladder_items WHERE done_at IS NULL AND due_at <= ? ORDER BY seq, agent_id",
-            (_iso(at),),
-        ) as cur:
-            due = await cur.fetchall()
+    live = _iso(at - timedelta(seconds=LIVE_S))
+    if await db.fetchone(
+        f"SELECT 1 FROM ladder_items WHERE done_at IS NULL AND ({_OVER} OR (rung >= {LAST_RUNG} AND {_PUSHED})) LIMIT 1",
+        (live,),
+    ):
+        async with db.write() as c:
+            # CHANNEL-PLUGIN: shown in the session (transcript proof) = the push at rung 1 arrived: said first, it stamps the rung
+            await channel_state.settle_shown(c, at)
+            await c.execute(
+                f"UPDATE ladder_items SET done_at=?, due_at=NULL WHERE done_at IS NULL AND ({_OVER})",
+                (_iso(at),),
+            )
+            # pushed to a live daemon and out of rungs: settled for good, so a later restart of that daemon (a deploy) neither
+            # shows it again nor rings
+            await c.execute(
+                f"UPDATE ladder_items SET done_at=?, due_at=NULL WHERE done_at IS NULL AND rung >= {LAST_RUNG} AND {_PUSHED}",
+                (_iso(at), live),
+            )
+    due = await db.fetchall(
+        "SELECT seq, agent_id, rung, fired FROM ladder_items WHERE done_at IS NULL AND due_at <= ? ORDER BY seq, agent_id",
+        (_iso(at),),
+    )
     for r in due:
         rung = r["rung"] + 1
         if rung > 3 and await _retrying(db, r["agent_id"]):
@@ -304,9 +322,9 @@ async def ring_now(db: Database, agent_id: str, at: datetime | None = None) -> b
         return False
     async with db.write() as c:
         await _enrol(db, c, at)
-    if not await _unread(db, agent_id) or await _doorbell_free_at(db, agent_id, at):
-        return False
-    async with db.write() as c:
+        # decided and asked for in one turn: a doorbell handed out a moment ago is not asked for again
+        if not await _unread(db, agent_id) or await _doorbell_free_at(db, agent_id, at):
+            return False
         await c.execute(
             "INSERT INTO ladder_doorbells(agent_id, requested_at, sent_at) VALUES (?,?,NULL)"
             " ON CONFLICT(agent_id) DO UPDATE SET requested_at=excluded.requested_at, sent_at=NULL, rings=0",
@@ -357,8 +375,9 @@ async def _rearm(db: Database, at: datetime) -> None:
         async with db.write() as c:
             await c.execute(
                 "INSERT INTO ladder_doorbells(agent_id, requested_at, sent_at) VALUES (?,?,NULL)"
-                " ON CONFLICT(agent_id) DO UPDATE SET requested_at=excluded.requested_at, sent_at=NULL",
-                (agent_id, _iso(at)),
+                " ON CONFLICT(agent_id) DO UPDATE SET requested_at=excluded.requested_at, sent_at=NULL"
+                " WHERE ladder_doorbells.sent_at IS ?",  # not one that was handed out since it was read
+                (agent_id, _iso(at), bell["sent_at"] if bell is not None else None),
             )
 
 
@@ -439,12 +458,12 @@ async def record_rings(
             or not RING_RESULT.fullmatch(result)
         ):
             continue
-        row = await db.fetchone(
-            "SELECT attempts FROM ladder_doorbells WHERE agent_id=?", (agent_id,)
-        )
-        if row is None:
-            continue  # nothing was asked for (a stale report)
         async with db.write() as c:
+            row = await db.fetchone(
+                "SELECT attempts FROM ladder_doorbells WHERE agent_id=?", (agent_id,)
+            )
+            if row is None:
+                continue  # nothing was asked for (a stale report)
             if result == "rung":
                 await c.execute(
                     "UPDATE ladder_doorbells SET attempts=0, retry_at=NULL, last_result='rung', rings=rings+1, sent_at=COALESCE(sent_at, ?)"
@@ -482,7 +501,9 @@ async def undeliverable(db: Database) -> list[dict[str, Any]]:
 # inbox answer writes one, the hooks' own count checks included. So only for an agent that reports no session state (no team
 # member state, no hook beacon: a daemon, not a hooked session) and whose stream or long-poll is live.
 _PUSHED = (
-    "(EXISTS (SELECT 1 FROM receipt_events e WHERE e.agent_id=ladder_items.agent_id AND e.kind='delivered' AND e.seq=ladder_items.seq)"
+    # (the room is named so that the index is used: without it this read every receipt there is, for every open item)
+    "(EXISTS (SELECT 1 FROM receipt_events e WHERE e.room_id=(SELECT room_id FROM messages WHERE seq=ladder_items.seq)"
+    " AND e.agent_id=ladder_items.agent_id AND e.kind='delivered' AND e.seq=ladder_items.seq)"
     " AND NOT EXISTS (SELECT 1 FROM team_member_state s WHERE s.agent_id=ladder_items.agent_id)"
     " AND NOT EXISTS (SELECT 1 FROM agent_beacons b WHERE b.agent_id=ladder_items.agent_id)"
     " AND EXISTS (SELECT 1 FROM presence p WHERE p.agent_id=ladder_items.agent_id AND (p.connected=1 OR p.heartbeat_at > ?)))"
@@ -520,6 +541,7 @@ async def loop(db: Database, every_s: float = 2.0) -> None:
         for again in (True, False):
             try:
                 await sweep(db)
+                alive.beat()
             except ReadStalled:
                 log.exception("wake ladder sweep failed%s", ", retrying at once" if again else "")
                 if again:

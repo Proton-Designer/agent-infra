@@ -18,6 +18,7 @@ from typing import Any
 import httpx
 import pytest
 
+from hub import app as app_module
 from hub import board as board_module
 from hub.agents import service as agents_service
 from hub.app import create_app
@@ -33,6 +34,7 @@ from hub.facts import watch
 from hub.items.store import iso
 from hub.messages import attention
 from hub.owners import api as owners_api
+from hub.rules import tick as rules_tick
 from hub.trust import service as trust
 from tests.collectors.conftest import FakeGoogle, event, mail, move
 from tests.items.conftest import QUIET_ID, TZ, Crash, FakePush, local
@@ -284,6 +286,10 @@ async def _blank(path: Path) -> None:
     await db.close()
 
 
+async def _never(*_a: Any, **_kw: Any) -> None:
+    """Stands for a loop of the hub that this house does not run."""
+
+
 @asynccontextmanager
 async def open_house(
     folder: Path,
@@ -302,6 +308,9 @@ async def open_house(
         "PER_SOURCE",
     ):  # create_app sets them: put back after
         monkeypatch.setattr(attention, name, getattr(attention, name))
+    # The hub's own minute loops go by the wall clock and write: a test that ran over a full minute saw their write among its own
+    for module, loop in ((rules_tick, "loop"), (app_module, "teams_sweep_loop")):
+        monkeypatch.setattr(module, loop, _never)
     path = folder / "hub.db"
     if blank is not None:
         shutil.copy(blank, path)

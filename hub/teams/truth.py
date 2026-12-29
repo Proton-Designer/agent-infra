@@ -23,6 +23,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from hub import alive
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import now
@@ -128,6 +129,7 @@ async def named(db: Database) -> tuple[set[str], str]:
     # a note on a card that does not change stage is kept in the audit log only
     noted = await db.fetchall(
         "SELECT json_extract(detail,'$.note') AS note, NULL AS ref FROM audit_log WHERE action='task.note'"
+        " AND COALESCE(json_extract(detail,'$.late'), 0) = 0"  # what came too late for a finished card puts no work on it
     )
     bound = await db.fetchall("SELECT branch, tip FROM card_branches WHERE task_id IS NOT NULL")
     commits = await db.fetchall("SELECT sha FROM card_commits")
@@ -313,8 +315,8 @@ async def _follow_rebases(db: Database, repo: str) -> None:
             async with db.write() as c:
                 await c.execute(  # a rebased branch keeps its work; one that had none still has none
                     "UPDATE card_branches SET worked_tip=CASE WHEN worked_tip=tip THEN ? ELSE worked_tip END, tip=?"
-                    " WHERE repo=? AND branch=?",
-                    (tip, tip, repo, r["branch"]),
+                    " WHERE repo=? AND branch=? AND tip=?",  # not over a commit reported since git was asked
+                    (tip, tip, repo, r["branch"], r["tip"]),
                 )
 
 
@@ -349,23 +351,31 @@ async def _follow_git(db: Database, state: Any, repo: str, seen: dict[str, str])
 
 
 async def stale(db: Database, at: datetime) -> list[dict[str, str]]:
-    """Open, unblocked cards unchanged for STALE_H while the assignee has been active since."""
+    """Open, unblocked cards unchanged for STALE_H while the assignee has been active since. Not one that rightly waits (hub.teams.waits)."""
     cut = _iso(at - timedelta(hours=STALE_H))
     rows = await db.fetchall(
-        "SELECT t.message_id AS id, t.team_id, t.assignee_id, t.state, t.updated_at FROM tasks t JOIN teams m ON m.id=t.team_id"
+        "SELECT t.message_id AS id, t.team_id, t.assignee_id, t.state, t.updated_at,"
+        " (SELECT v.reviewer_id FROM card_reviews v WHERE v.task_id=t.message_id AND v.sha='') AS reviewer"
+        " FROM tasks t JOIN teams m ON m.id=t.team_id"
         f" WHERE t.state IN ({','.join('?' * len(OPEN_STATES))}) AND t.assignee_id IS NOT NULL AND t.updated_at < ?"
-        " AND m.status IN ('running','paused')"
+        " AND m.status='running'"
         " AND NOT EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL)"
         " ORDER BY t.updated_at",
         (*OPEN_STATES, cut),
     )
+    from hub.teams import waits  # lazy, as the others: it reads through the delivery modules
+
     active: dict[str, bool] = {}
+    queue: dict[str, waits.Wait] | None = None
     out = []
     for r in rows:
         who = r["assignee_id"]
         if who not in active:
             active[who] = (await receipts.activity_at(db, who)) >= cut
-        if active[who]:
+        if queue is None:
+            queue = waits.jobs()
+        turn = r["reviewer"] if r["state"] == "review" and r["reviewer"] else who
+        if active[who] and await waits.judge(db, turn, at, queue, r["id"]) is not None:
             out.append(
                 {"id": r["id"], "team": r["team_id"], "agent": who, "since": r["updated_at"]}
             )
@@ -448,7 +458,7 @@ async def already_live(db: Database, watched: list[str]) -> list[dict[str, str]]
 
 
 async def sweep(db: Database, state: Any, at: datetime | None = None) -> dict[str, Any]:
-    from hub.teams import coverage, derive
+    from hub.teams import coverage, derive, late
 
     at = at or datetime.now(UTC)
     began = time.monotonic()
@@ -458,6 +468,9 @@ async def sweep(db: Database, state: Any, at: datetime | None = None) -> dict[st
         await _follow_rebases(db, repo)
         moved += await _follow_git(db, state, repo, seen)
     moved += await derive.run(db, state)  # the backstop for a hook that did not run
+    await late.unreviewed(
+        db
+    )  # what was finished since: did a review cover the commit that shipped?
     shas, said = await named(
         db
     )  # after the moves: their notes name nothing new, but a hand-in may just have arrived
@@ -511,8 +524,28 @@ async def sweep(db: Database, state: Any, at: datetime | None = None) -> dict[st
     return snap
 
 
+# what a card listed in the snapshot must still be, when the snapshot is read minutes later
+_LISTED = {"stale": OPEN_STATES, "landed": ("review",), "deliverables": ("review",)}
+
+
 async def snapshot(db: Database) -> dict[str, Any] | None:
-    return await _kept(db) if ON else None
+    """The last sweep, without the cards that were finished, parked, blocked or moved since: a list or a count of cards that need
+    something never names one that does not."""
+    snap = await _kept(db) if ON else None
+    if snap is None or not (ids := {x["id"] for k in _LISTED for x in snap.get(k, [])}):
+        return snap
+    now_is = {
+        r["id"]: r["state"]
+        for r in await db.fetchall(
+            "SELECT t.message_id AS id, t.state FROM tasks t LEFT JOIN teams g ON g.id=t.team_id WHERE t.message_id IN"
+            " (SELECT value FROM json_each(?)) AND COALESCE(g.status, '') != 'archived' AND NOT EXISTS (SELECT 1 FROM task_blockers b"
+            " WHERE b.task_id=t.message_id AND b.resolved_at IS NULL)",
+            (json.dumps(sorted(ids)),),
+        )
+    }
+    for k, states in _LISTED.items():
+        snap[k] = [x for x in snap.get(k, []) if now_is.get(x["id"]) in states]
+    return snap
 
 
 async def _kept(db: Database) -> dict[str, Any] | None:
@@ -553,38 +586,37 @@ async def digest_line(db: Database, since: str) -> str:
 
 
 async def settle(db: Database, state: Any, actor: str, task_id: str, action: str) -> bool:
-    """The owner's Close or Park of a stale card (Close completes it; Park puts it back in the backlog), or Accept of a
+    """The owner's Close or Park of a stale card (Close completes it; Park puts it aside in the backlog until a date), or Accept of a
     deliverable that is there."""
     new = {"close": "completed", "park": "submitted", "accept": "completed"}[action]
-    note = {
-        "close": "closed as stale",
-        "park": "parked as stale",
-        "accept": "deliverable accepted",
-    }[action]
+    note = {"close": "closed as stale", "accept": "deliverable accepted"}.get(action, "")
     if action == "accept" and not any(d["ready"] for d in await deliverables(db, task_id)):
         return False  # not in review, or the file is not there (any more)
-    from hub.teams import derive
+    from hub.teams import blockers, derive
 
     if derive.ON and task_id in await derive.parents(db):
         return False  # its children decide
     async with db.write() as c:
         async with c.execute(
-            "SELECT state, team_id, assignee_id FROM tasks WHERE message_id=? AND NOT EXISTS (SELECT 1 FROM task_blockers b"
-            " WHERE b.task_id=message_id AND b.resolved_at IS NULL)",
+            "SELECT t.message_id, t.state, t.team_id, t.assignee_id, m.lead_agent_id AS lead FROM tasks t LEFT JOIN teams m ON m.id=t.team_id"
+            " WHERE t.message_id=? AND NOT EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL)",
             (task_id,),
         ) as cur:
             row = await cur.fetchone()
         if row is None or row["state"] not in OPEN_STATES:
             return False  # gone, moved on, or blocked since the list was drawn
-        await c.execute(
-            "UPDATE tasks SET state=?, updated_at=?, claimed_at=CASE WHEN ?='submitted' THEN NULL ELSE claimed_at END"
-            " WHERE message_id=?",
-            (new, now(), new, task_id),
-        )
-        await audit(
-            c, actor, "task.stage", task_id, {"from": row["state"], "to": new, "note": note}
-        )
-        posted = await dtasks._record_update(c, task_id, actor, new, note, None)  # noqa: SLF001
+        if action == "park":  # as every other parking: until a date, on the lead
+            until = _iso(datetime.now(UTC) + timedelta(days=blockers.PARK_DAYS))
+            posted = await blockers.park_in(c, row, row["lead"], actor, "stale", until)
+            assert posted is not None  # read in this transaction
+        else:
+            await c.execute(
+                "UPDATE tasks SET state=?, updated_at=? WHERE message_id=?", (new, now(), task_id)
+            )
+            await audit(
+                c, actor, "task.stage", task_id, {"from": row["state"], "to": new, "note": note}
+            )
+            posted = await dtasks._record_update(c, task_id, actor, new, note, None)  # noqa: SLF001
         # it leaves the stale list at once, not at the next sweep
         async with c.execute("SELECT value FROM hub_state WHERE key=?", (STATE_KEY,)) as cur:
             kept = await cur.fetchone()
@@ -611,6 +643,7 @@ async def loop(db: Database, state: Any, every_s: float = EVERY_S) -> None:
     while True:
         try:
             await sweep(db, state)
+            alive.beat()
         except Exception:  # noqa: BLE001  the next pass tries again
             log.exception("pipeline truth sweep failed")
         await asyncio.sleep(every_s)

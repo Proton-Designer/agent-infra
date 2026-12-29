@@ -1,0 +1,6 @@
+# Skips that are fine on every machine. One a line: a test id, a whole file, or an id without its [parameters]; two spaces, "# ", why.
+# A skip that is not here means the machine lacks something the suite needs: the run names it, and with HUB_TESTS_STRICT=1 it fails.
+# Do not add a test because your machine lacks a tool: install the tool (docs/runbooks/tests-on-linux.md).
+tests/brain/test_embed_live.py  # vector search against a disposable Neo4j that somebody points NEO4J_TEST_URI at; test_graph_live.py starts its own
+tests/brain/test_mcp_access.py::test_cypher_read_allows_reads[MATCH (n) WHERE n.title CONTAINS 'set up' RETURN count(n)]  # records a known limit: a keyword inside a string is refused too
+tests/scripts/test_console_qa.py::test_live_tour  # a tour of the whole console on request only: CONSOLE_QA_LIVE=1 or `make console-qa`

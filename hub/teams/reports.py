@@ -8,6 +8,7 @@ Ayman himself, authenticated, wrote it, and it never quotes the agent's text: no
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from datetime import UTC, datetime, timedelta
@@ -77,9 +78,11 @@ async def _emit(db: Database, state: Any, goal: Any) -> None:
 
 async def _dm(
     db: Database, state: Any, sender: AuthContext, to: str, body: str, data: dict[str, Any], *, cls: str = "",
+    key: str | None = None,
 ) -> str | None:  # fmt: skip
     """None = not sent (hub paused, or the send failed): the caller leaves the mark empty and the sweep tries again.
-    `cls`: this message blocks on its reader; if that is Ayman it still rings him (TASK-244)."""
+    `cls`: this message blocks on its reader; if that is Ayman it still rings him (TASK-244). `key`: sent once under it, however
+    many passes send it."""
     from hub.messages import service as messages
 
     if await Limits.is_paused(db):
@@ -92,7 +95,7 @@ async def _dm(
         )
         out = await messages.send_dm(
             db, sender, to, body, data=data, limits=get_limits(state), from_hub=True,
-            owner_attention=wants if to == delivery.OWNER else None,
+            owner_attention=wants if to == delivery.OWNER else None, client_msg_id=key,
         )  # fmt: skip
         await messages.notify_committed(state, db, out, sender.agent_id)
         return out["id"]
@@ -316,10 +319,11 @@ async def send_pending(db: Database, state: Any) -> None:
 
 
 async def remind_overdue(db: Database, state: Any, at: datetime) -> None:
-    """One reminder to the holders of an active directive past its due time."""
+    """One reminder to the holders of an active directive past its due time. Sent under a key first and marked after: two passes at
+    the same moment say it once, and a hub that stops between says it again to nobody and leaves nobody out."""
     stamp = at.isoformat(timespec="milliseconds").replace("+00:00", "Z")
     for g in await db.fetchall(
-        "SELECT id FROM goals WHERE authors IS NOT NULL AND status='active' AND archived_at IS NULL AND due_at IS NOT NULL"
+        "SELECT id, due_at FROM goals WHERE authors IS NOT NULL AND status='active' AND archived_at IS NULL AND due_at IS NOT NULL"
         " AND overdue_reminded_at IS NULL AND julianday(due_at) < julianday(?)",
         (stamp,),
     ):
@@ -332,13 +336,16 @@ async def remind_overdue(db: Database, state: Any, at: datetime) -> None:
                 agent,
                 f"Directive {g['id']} is past its due time. report_directive with where it stands, or ask_directive what blocks it.",
                 {"kind": "directive_overdue", "directive_id": g["id"]},
+                key="overdue:"
+                + hashlib.sha256(f"{g['id']}|{g['due_at']}|{agent}".encode()).hexdigest()[:32],
             )  # fmt: skip
             for agent in hold
         ]
         if hold and all(sent):
             async with db.write() as c:
-                await c.execute(
-                    "UPDATE goals SET overdue_reminded_at=? WHERE id=?", (stamp, g["id"])
+                await c.execute(  # not a date that was set since: that is a new promise
+                    "UPDATE goals SET overdue_reminded_at=? WHERE id=? AND due_at=?",
+                    (stamp, g["id"], g["due_at"]),
                 )
 
 

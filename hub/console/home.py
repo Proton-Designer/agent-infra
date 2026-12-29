@@ -18,6 +18,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from hub import alive
 from hub.agents import services
 from hub.agents.label import owner_label
 from hub.auth.deps import AuthContext
@@ -29,7 +30,7 @@ from hub.db.conn import Database
 from hub.delivery import hook_presence, ladder
 from hub.messages import attention
 from hub.rooms.errors import HubError
-from hub.teams import ask_owner
+from hub.teams import ask_owner, cardtruth
 
 TEST_AGENT = re.compile(
     r"^(selftest|redteam|val-|zz-|e2e|test-|scratch|jarvis-e2e|jarvis-peer-test)|[-_](e2e|selftest|redteam|scratch)",
@@ -191,7 +192,9 @@ async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
     # 1. tasks waiting for input
     for r in await db.fetchall(
         "SELECT t.message_id, t.assignee_id, t.updated_at, m.sender_id, m.body, m.data FROM tasks t JOIN messages m ON m.id=t.message_id"
-        " WHERE t.state='input_required' ORDER BY t.updated_at DESC LIMIT 50"
+        " LEFT JOIN task_blockers b ON b.task_id=t.message_id AND b.resolved_at IS NULL"
+        f" WHERE t.state='input_required' AND NOT {ask_owner.PENDING_SQL} AND (t.team_id IS NULL OR {cardtruth.HELD_SQL}) ORDER BY t.updated_at DESC LIMIT 50",
+        (cardtruth.held_cut(now),),
     ):
         who = r["assignee_id"] or (r["sender_id"] if r["sender_id"] != owner else None)
         title = _text(_task_title(r["body"], r["data"]))
@@ -208,7 +211,9 @@ async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
     # 2. unresolved blockers that wait on the owner
     for r in await db.fetchall(
         "SELECT b.id, b.reason, b.created_at, t.assignee_id, m.body, m.data FROM task_blockers b JOIN tasks t ON t.message_id=b.task_id"
-        " JOIN messages m ON m.id=t.message_id WHERE b.on_kind='owner' AND b.resolved_at IS NULL ORDER BY b.created_at DESC LIMIT 50"
+        " JOIN messages m ON m.id=t.message_id WHERE b.on_kind='owner' AND b.resolved_at IS NULL"
+        f" AND NOT {ask_owner.PENDING_SQL} AND {cardtruth.HELD_SQL} ORDER BY b.created_at DESC LIMIT 50",
+        (cardtruth.held_cut(now),),
     ):
         who = r["assignee_id"]
         if not who:
@@ -315,7 +320,7 @@ async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
                 + (f" · {q['trust_tier']} connector" if q["trust_tier"] in ("public", "external") else ""),
                 "ask": {
                     "id": q["id"], "from": who, "question": q["question"], "options": q["options"],
-                    "default": q["default_option"], "deadline": ask_owner.hhmm(q["deadline"]),
+                    "card": _text(q["card_title"], 80) if q["card_title"] else "", "default": q["default_option"], "deadline": ask_owner.hhmm(q["deadline"]),
                 },
             }
         )  # fmt: skip
@@ -958,6 +963,7 @@ async def episodes_loop(db: Database, app_state: Any, owner: str, every_s: float
         await asyncio.sleep(every_s)
         try:
             await forget_recovered(db, app_state, owner)
+            alive.beat()
         except Exception:  # the next pass tries again
             log.exception("needs-you episode sweep failed")
 

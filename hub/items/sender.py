@@ -100,6 +100,8 @@ class Config:
     # titles, places and the text of other parts of the hub in a push. The text is made when a notice is queued: switched off
     # again, what is queued already (24 h at most) keeps its words
     titles: bool = False
+    # False = the off-site alarm of the whole hub is on (hub/delivery/deadman.py) and says it for the Board too
+    quiet_push: bool = True
 
 
 def number(item_id: str) -> str:
@@ -678,20 +680,19 @@ class Sender:
 
     # ---- the dead man's push -------------------------------------------------------------------
     async def _quiet_push(self, mode: str, now: datetime) -> None:
-        """Kept 25 to 45 min ahead, moved on only while every collector works. If the Mini, the hub or a collector stops, nobody
-        moves it and it arrives by itself."""
+        """Kept 25 to 45 min ahead and moved on at every turn, whether or not Google answers: a sign-in that ended is told by its
+        own notice ("No news from mail"), and says nothing about the Mini. If the hub or the Mini stops, nobody moves it and it
+        arrives by itself."""
         row = await self.db.fetchone("SELECT value FROM hub_state WHERE key=?", (QUIET_KEY,))
         moved = when(row["value"]) if row and row["value"] else None
-        on = await self.db.fetchall("SELECT last_ok FROM collectors WHERE on_since IS NOT NULL")
+        on = await self.db.fetchone("SELECT 1 FROM collectors WHERE on_since IS NOT NULL")
         if await self._nowhere():
             return
         try:
-            if mode != "on" or not on:
+            if mode != "on" or on is None or not self.cfg.quiet_push:
                 if moved is not None:
                     await self.push.cancel(QUIET_ID)
                     await self._keep(QUIET_KEY, "", now)
-                return
-            if any(not r["last_ok"] or r["last_ok"] < iso(now - DEAF) for r in on):
                 return
             if moved is None or now - moved >= QUIET_EVERY:
                 await self.push.send(QUIET_ID, QUIET_TEXT, now + QUIET_AHEAD, False)

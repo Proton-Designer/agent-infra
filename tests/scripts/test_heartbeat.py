@@ -8,6 +8,9 @@ import plistlib
 import stat
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 TOKEN = "ahk_TESTTOKEN_heartbeat_do_not_leak"
@@ -26,9 +29,10 @@ class Rig:
 cfg="$(cat)"
 printf '%s\\n' "$*" >>"{tmp}/argv"
 url="$(printf '%s\\n' "$cfg" | sed -n 's/^url = "\\(.*\\)"$/\\1/p')"
-case "$url" in *8700*) name=hub ;; *8710*) name=brain ;; *hc.example*) name=ping ;; *ntfy.example*) name=ntfy ;; *) name=other ;; esac
+case "$url" in *8700/readyz) name=readyz ;; *8700*) name=hub ;; *8710*) name=brain ;; *hc.example*) name=ping ;; *ntfy.example*) name=ntfy ;; *) name=other ;; esac
 printf '%s\\n' "$name" >>"{tmp}/calls"
 printf '%s\\n' "$cfg" >>"{tmp}/cfg_$name"
+if [ "$name" = readyz ]; then [ -e "{tmp}/readyz" ] || exit 7; cat "{tmp}/readyz"; exit 0; fi
 if [ -e "{tmp}/down_$name" ]; then printf 503; exit 0; fi
 printf 200
 """)
@@ -112,6 +116,79 @@ def test_a_failing_hub_or_brain_never_pings_and_three_in_a_row_alert_once(tmp_pa
         assert r.calls() == ["hub", "brain"]
     r.run()
     assert r.calls() == ["hub", "brain", "ntfy"]
+
+
+def readyz(says: str, status: str = "ready") -> str:
+    """The bytes the hub really answers with: its own route, its own words."""
+    from fastapi.testclient import TestClient
+
+    from hub import alive
+    from hub.app import create_app
+    from hub.config import Settings
+
+    app = create_app(Settings(_env_file=None, db_path=":memory:"))  # type: ignore[call-arg]
+    app.state.alive, app.state.deadman = alive.Alive(), SimpleNamespace(says=says)
+    if status != "ready":
+        app.state.alive.add("doorbells", 60).ended = True
+    return TestClient(app).get("/readyz").text
+
+
+ARMED = "off-site alarm on: rings at 14:35 unless the hub moves it"
+
+
+@pytest.mark.parametrize(
+    "last_said,now_says,told_here",
+    [
+        (ARMED, None, False),  # gone: the message held at ntfy rings
+        ("off-site alarm paused until 19:00", None, False),  # planned work
+        (ARMED, (ARMED, "not ready"), False),  # it names the part itself
+        (ARMED, ("off-site alarm: rang, no all-clear yet", "not ready"), False),
+        (ARMED, (ARMED, "ready"), True),  # it thinks that it is well, so its own alarm never rings
+        ("no off-site alarm: the push service refuses (http_429)", None, True),
+        ("no off-site alarm for now: the day's messages are used up, the next one rings at 18:35", None, True),
+        (None, None, True),  # it never said so
+    ],
+)  # fmt: skip
+def test_a_dead_hub_rings_once_the_heartbeat_leaves_it_to_the_off_site_alarm(tmp_path, last_said, now_says, told_here):  # fmt: skip
+    r, says = Rig(tmp_path), tmp_path / "readyz"
+    if last_said:
+        says.write_text(readyz(last_said))
+    assert r.run(HUB_DEADMAN="on").returncode == 0
+    says.unlink(missing_ok=True)
+    if now_says:
+        says.write_text(readyz(*now_says))
+    r.down("hub")
+    r.down("brain")
+    for _ in range(12):
+        assert r.run(HUB_DEADMAN="on").returncode == 1
+    assert r.calls().count("ntfy") == int(told_here)
+    r.down("hub", False)  # the Brain has nobody else: it is told, now that the hub is back
+    says.write_text(readyz(ARMED))
+    r.run(HUB_DEADMAN="on")
+    assert r.calls().count("ntfy") == int(not told_here)
+
+
+def test_a_hub_that_is_about_to_name_the_fault_itself_is_given_the_time(tmp_path):
+    """A locked database: the check fails after 3 minutes, the hub finds out after 5 to 6."""
+    r, says = Rig(tmp_path), tmp_path / "readyz"
+    says.write_text(readyz(ARMED))
+    r.down("hub")
+    for _ in range(6):
+        r.run(HUB_DEADMAN="on")
+    says.write_text(readyz("off-site alarm: rang, no all-clear yet", "not ready"))
+    for _ in range(12):
+        r.run(HUB_DEADMAN="on")
+    assert "ntfy" not in r.calls()
+
+
+def test_with_the_off_site_alarm_switched_off_again_the_heartbeat_tells_as_before(tmp_path):
+    r = Rig(tmp_path)
+    (tmp_path / "readyz").write_text(readyz(ARMED))
+    r.run(HUB_DEADMAN="on")
+    r.down("hub")
+    for _ in range(3):
+        r.run()
+    assert r.calls().count("ntfy") == 1
 
 
 def test_an_alert_that_could_not_be_sent_is_tried_again(tmp_path):

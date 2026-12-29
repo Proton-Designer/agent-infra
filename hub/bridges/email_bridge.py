@@ -22,6 +22,7 @@ from datetime import UTC, datetime, timedelta
 from email.utils import parseaddr
 from typing import Any
 
+from hub import alive
 from hub.auth.deps import AuthContext
 from hub.bridges import mailtext
 from hub.bridges.doorbell import DoorbellCore, _Pending
@@ -312,14 +313,14 @@ class EmailBridge(DoorbellCore):
     async def _alert_ops(self, key: str) -> None:
         """A fixed system line in #ops (once per 6 h per key): never mail content, there is no text to pass."""
         since = self._ts(self._clock() - timedelta(hours=6))
-        if await self.db.fetchone(
-            "SELECT 1 FROM messages WHERE room_id='room-ops' AND kind='system'"
-            " AND json_extract(data, '$.alert') = ? AND created_at > ?",
-            (key, since),
-        ):
-            return
         seq = None
         async with self.db.write() as c:
+            if await self.db.fetchone(
+                "SELECT 1 FROM messages WHERE room_id='room-ops' AND kind='system'"
+                " AND json_extract(data, '$.alert') = ? AND created_at > ?",
+                (key, since),
+            ):
+                return
             seq = await system_posts.insert_shared(c, key, at=self._ts())
         if self.notifier is not None and seq is not None:
             with contextlib.suppress(Exception):
@@ -333,7 +334,7 @@ class EmailBridge(DoorbellCore):
             log.warning(
                 "bridged agent has a wake type other than none: the dispatcher would also ring it"
             )
-        poll = asyncio.create_task(self._poll_loop())
+        poll = alive.start("mail from Spectre", 3600, self._poll_loop(), outside=True)
         try:
             await self._pump(notifier)
         finally:
@@ -345,6 +346,7 @@ class EmailBridge(DoorbellCore):
         while True:
             try:
                 await self.poll_once()
+                alive.beat()
             except Exception as e:
                 log.warning("email poll failed", extra={"error": type(e).__name__})
                 if "invalid_grant" in str(e) or type(e).__name__ == "RefreshError":
