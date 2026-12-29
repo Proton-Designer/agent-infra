@@ -3,6 +3,7 @@ a job has a run limit and a recorded peak memory, an old ordinary job counts as 
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import signal
@@ -22,6 +23,7 @@ MIN = 60
 class World:
     def __init__(self, root: Path, monkeypatch) -> None:
         self.root, self.now, self.sleeps, self.at = root, time.time(), 0, []
+        self.held: list[int] = []  # the locks this test holds as a live waiter would
         self.pressure, self.free = root / "pressure", root / "free"
         self.pressure.write_text("1")
         self.free.write_text("80")
@@ -67,6 +69,9 @@ class World:
         p = q / f"{stamp}.{os.getpid()}"
         entry = {"who": who, "lane": "test", "since": self.now - ago, "pid": os.getpid(), **extra}
         p.write_text(json.dumps(entry))
+        if entry.get("lock"):
+            self.held.append(os.open(p, os.O_RDONLY))
+            fcntl.flock(self.held[-1], fcntl.LOCK_EX)
         return p
 
     def job(self) -> tuple[int, str, float]:
@@ -128,12 +133,24 @@ def test_status_prints_the_reason_and_no_start_time(world, capsys):
 
 
 def test_an_ordinary_job_waiting_an_hour_counts_as_urgent(world):
-    fresh = world.ticket(ago=10)
-    old = world.ticket(ago=30 * MIN)
-    urgent = world.ticket(urgent=True, ago=5)
+    fresh = world.ticket(ago=10, lock=True)
+    old = world.ticket(ago=30 * MIN, lock=True)
+    urgent = world.ticket(urgent=True, ago=5, lock=True)
     assert jobs._queue("heavy") == [urgent, old, fresh]
     world.now += 31 * MIN  # `old` is now over an hour old, and older than the urgent one
     assert jobs._queue("heavy") == [old, urgent, fresh]
+
+
+def test_while_an_older_copy_waits_the_order_is_its_order(world):
+    """eng2's deadlock: it put the new urgent ticket first, this copy put its hour-old one first, and neither started."""
+    theirs = world.ticket(ago=2 * 3600)  # an older copy's: no lock in it
+    urgent = world.ticket(urgent=True, ago=5, lock=True)
+    assert (
+        jobs._queue("heavy") == [urgent, theirs] == sorted([theirs, urgent], key=lambda p: p.name)
+    )
+    theirs.unlink()
+    aged = world.ticket(ago=2 * 3600, lock=True)
+    assert jobs._queue("heavy") == [aged, urgent]  # only new copies: ageing counts again
 
 
 def test_a_hung_job_is_stopped_at_its_lanes_limit(world, monkeypatch, capsys):
@@ -181,7 +198,8 @@ def test_a_ticket_of_an_older_copy_needs_a_process_older_than_itself(world):
 
 
 def test_a_stale_first_ticket_does_not_block_the_lane(world):
-    world.ticket(ago=100, lock=True)  # says it was locked, and nobody holds it
+    world.ticket(ago=100, lock=True)
+    os.close(world.held.pop())  # its waiter is gone: it says it was locked, and nobody holds it
     assert world.job()[2] < MIN
 
 

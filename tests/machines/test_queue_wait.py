@@ -68,6 +68,9 @@ async def test_the_lead_hears_at_thirty_minutes_and_ayman_at_two_hours_once(hub)
     owner = await told(hub, "ayman")
     assert len(owner) == 1 and "120 min" in owner[0] and "whisper-server 0.7 GB" in owner[0]
     assert len(await told(hub, "lead9")) == 1
+    await report(900)  # a younger job is the oldest for a while
+    await report(7300)
+    assert len(await told(hub, "lead9")) == 1 and len(await told(hub, "ayman")) == 1
     assert (
         await put(hub, h, metrics=METRICS)
     ).status_code == 200  # the queue moved: the episode is over

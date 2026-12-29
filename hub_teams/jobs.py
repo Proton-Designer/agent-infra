@@ -346,6 +346,10 @@ def _queue(slot: str) -> list[Path]:
             out.append(p)
         else:
             p.unlink(missing_ok=True)
+    # An older copy of this tool orders by file name. While one of them waits, so does this one: two orders in one queue can each
+    # name the other's ticket as next, and then nobody starts. No ageing and no passing over until it has had its turn.
+    if any(not _read(p).get("lock") for p in out):
+        return sorted(out, key=lambda p: p.name)
     return sorted(out, key=_rank)
 
 
@@ -636,6 +640,8 @@ def _finish(child: subprocess.Popen, lane: str, started: float) -> tuple[int, in
         if clock() - looked >= PEAK_EVERY_S:
             looked = clock()
             peak = max(peak, tree_rss_mb(child.pid))
+    if (rc := child.poll()) is not None:  # it ended by itself just as its time ran out
+        return rc, peak
     _say(
         f"stopped: ran longer than the {lane} limit of {limit} s (AGENT_JOBS_{lane.upper()}_LIMIT_S)"
     )

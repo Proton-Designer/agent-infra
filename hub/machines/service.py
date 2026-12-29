@@ -157,10 +157,14 @@ OWNER_AFTER_S = 7200  # ...and Ayman only this late, once
 async def _queue_wait(
     db: Database, notifier: Any, host: str, m: dict[str, Any], prev: dict[str, Any]
 ) -> None:
-    """Tell of a long queue wait. Once per episode each (an episode: reports in a row with a wait over LEAD_AFTER_S), however
+    """Tell of a long queue wait. Once per episode each (an episode: reports in a row that carry a wait, with one over LEAD_AFTER_S), however
     many jobs take their turn at being the oldest. `m` is about to be stored and carries who has been told."""
     wait = m.get("queue")
-    if not wait or wait["waited_s"] < LEAD_AFTER_S:
+    if not wait:
+        return
+    if wait["waited_s"] < LEAD_AFTER_S:  # the queue moved on to a younger wait: still the same episode
+        if prev.get("queue_told"):
+            m["queue_told"] = prev["queue_told"]
         return
     told = dict(prev.get("queue_told") or {})
     text = (
