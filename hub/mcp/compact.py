@@ -5,8 +5,8 @@ header line built only from hub-stamped values, its text quoted line by line wit
 starting "= " (no text line can start so). Nothing a sender wrote is on a header line
 or starts a line of its own: a body that fakes a header stays quoted. What is FOR the reader arrives whole, however long: Ayman's own
 messages, a DM, an @mention (spec 4.5). W2-14: a message that is delivered in full and whose body and data fit WHOLE_CAP arrives
-whole, so it never costs a second call. Of other long messages only the start is shown (quoted), except by get_history and
-read_inbox(all=true), which give every body whole. A file is shown with its name, type, size and id. The legend says how to open each,
+whole, so it never costs a second call. Of other long messages only the start is shown (quoted), except by
+read_inbox(all=true), which gives every body whole. A file is shown with its name, type, size and id. The legend says how to open each,
 by the short way and by one that an app with an old tool list has too (hub/mcp/core_tools.py)."""
 
 from __future__ import annotations

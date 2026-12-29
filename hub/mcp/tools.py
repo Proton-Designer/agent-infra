@@ -693,7 +693,7 @@ async def _read(
             await _mark_read(state, who, shown)
     if mark and notices:
         await reactions.advance(state.db, who.agent_id, notices[-1]["id"])
-    return await _with_parts(state, who, out, shown) if show_all else out
+    return await _with_parts(state, who, out, shown, True) if show_all else out
 
 
 def _answer(
@@ -822,8 +822,8 @@ async def wait_for_message(
 
 
 @tool(
-    "Read a room's history (newest page first within the window; I must be a member), every body whole and the text of small text "
-    "files with it. `before` is a seq cursor from `next_before`; `query` is a full-text search over bodies. "
+    "Read a room's history (newest page first within the window; I must be a member). What is for you (a DM, an @mention, Ayman's "
+    "words) comes whole, with the text of its small text files; of another long message the start, marked body:N. `before` is a seq cursor from `next_before`; `query` is a full-text search over bodies. "
     'query="id:ID" instead opens that one message, with its data and its text files; query="file:ID" gives the text of a file on a '
     "message, a page at a time (`parts[].next` = the call for the next page). "
     "For context without the whole room: `thread` (a message id: its root and every reply) or `task` (a task id: the card, "
@@ -850,7 +850,7 @@ async def get_history(
     next_before = res["next_before"]
     if truncated and shown:
         next_before = shown[0]["seq"]
-    return await _pages(ctx, who, state, shown, next_before, truncated)
+    return await _pages(ctx, who, state, shown, False, next_before, truncated)
 
 
 async def _pages(
@@ -858,13 +858,14 @@ async def _pages(
     who: AuthContext,
     state: Any,
     shown: list[dict[str, Any]],
+    whole: bool,
     next_before: int | None = None,
     truncated: bool = False,
 ) -> dict[str, Any]:
     while True:
-        out = _answer(who, shown, _compacted(ctx), True, next_before=next_before, truncated=truncated)  # fmt: skip
+        out = _answer(who, shown, _compacted(ctx), whole, next_before=next_before, truncated=truncated)  # fmt: skip
         if len(shown) < 2 or _fits(out):
-            return await _with_parts(state, who, out, shown)
+            return await _with_parts(state, who, out, shown, whole)
         shown, truncated = shown[1:], True  # the oldest is the first of the next page
         next_before = shown[0]["seq"]
 
@@ -876,7 +877,7 @@ async def _open(
     need(who, "hub:read")
     if what == "id":
         shown, _ = cap_envelopes([await _one(state, who, id)])
-        return await _pages(ctx, who, state, shown)
+        return await _pages(ctx, who, state, shown, True)
     if what == "file":
         part = await _file_part(state, who, id, None, offset)
         await _audit_read(state, who, [part])
@@ -961,11 +962,12 @@ async def _file_part(
 
 
 async def _with_parts(
-    state: Any, who: AuthContext, out: dict[str, Any], shown: list[dict[str, Any]]
+    state: Any, who: AuthContext, out: dict[str, Any], shown: list[dict[str, Any]], whole: bool
 ) -> dict[str, Any]:
     """`parts` beside the messages, as far as the size limit of one answer goes: for a message by itself all its text files, and its
-    data where that was too big for the message; among several messages only what is small. The rest is named on the message."""
-    alone = len(shown) == 1
+    data where that was too big for the message; among several messages only what is small, and unless `whole` only on what is for the reader (a page of room history costs every
+    reader what is on it). The rest is named on the message."""
+    alone = whole and len(shown) == 1
     parts: list[dict[str, Any]] = []
 
     def left() -> tuple[int, int]:
@@ -985,6 +987,8 @@ async def _with_parts(
                     parts.append(_data_part(full, 0, min(chars, PAGE_CHARS), sent))
         for a in env.get("attachments") or []:
             if not alone and (a["image"] or a["size"] > SMALL_FILE):
+                continue
+            if not whole and not compact.addressed(env, who.agent_id):
                 continue
             chars, sent = left()
             if min(chars, sent) <= 0:
