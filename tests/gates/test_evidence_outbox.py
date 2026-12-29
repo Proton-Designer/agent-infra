@@ -478,3 +478,186 @@ def test_a_rules_copy_too_large_to_read_back_never_replaces_the_good_one(h, monk
     monkeypatch.setattr(h, "RULES_FILE_MAX", 5000)
     h.rules_save("s-1", {"rules": [LOCK], "text": "x" * 6000})
     assert h.rules_cache("s-1") == {"rules": [LOCK]} and "the last copy stays" in said(h)
+
+
+# ---- what must never hold a session up, silence it or open the gate -------------------------------------------------------------------
+def _slow_git(h, monkeypatch, seconds: float) -> list[str]:
+    """A tree where git takes this long, on a clock of the test's own. -> the folders git was asked about"""
+    asked: list[str] = []
+    clock = [1000.0]
+
+    def git_out(folder: str, *_args: str) -> str:
+        asked.append(folder)
+        clock[0] += seconds
+        return f"{folder}\nabc" if "HEAD" in _args else ""
+
+    monkeypatch.setattr(h, "_git_out", git_out)
+    monkeypatch.setattr(h.time, "monotonic", lambda: clock[0])
+    return asked
+
+
+def test_many_finished_jobs_in_a_slow_tree_never_jam_the_session(h, at_hub, monkeypatch):
+    """The hook has 5 s. All of them at once took longer, it was killed, and every later call of the session began with the same
+    jobs again: 5 s before and after each tool, and nothing was ever recorded."""
+    lines = [
+        json.dumps({**JOB, "cmd": f"pytest -q j{i}", "started": time.time()}) for i in range(6)
+    ]
+    jobs = h.state / "jobs-s-1.jsonl"
+    jobs.write_text("\n".join(lines) + "\n")
+    asked = _slow_git(h, monkeypatch, 0.9)
+    began = h.time.monotonic()
+    h.record_evidence({**bash(""), "hook_event_name": "PreToolUse"}, False)
+    assert h.time.monotonic() - began < 3 and len(asked) == 2  # one folder: asked about once
+    assert at_hub.cmds == [f"pytest -q j{i}" for i in range(6)] and not list(h.state.glob("jobs-*"))
+
+
+def test_finished_jobs_of_many_slow_trees_are_taken_a_few_at_a_time(h, at_hub, monkeypatch):
+    lines = [json.dumps({**JOB, "cmd": f"pytest -q j{i}", "cwd": f"/t{i}", "started": time.time()}) for i in range(6)]  # fmt: skip
+    (h.state / "jobs-s-1.jsonl").write_text("\n".join(lines) + "\nodd\n")
+    _slow_git(h, monkeypatch, 0.9)
+    for _ in range(8):
+        began = h.time.monotonic()
+        h.record_evidence({**bash(""), "hook_event_name": "PreToolUse"}, False)
+        assert h.time.monotonic() - began < 4
+    assert at_hub.cmds == [f"pytest -q j{i}" for i in range(6)]
+    assert not list(h.state.glob("jobs-*")) and said(h).count("set aside") == 1
+
+
+def test_a_hand_over_a_killed_hook_left_is_finished_though_the_file_holds_only_others(h, at_hub):
+    mine = _spool(h, ("tok-abc", "mine"))
+    mine.rename(mine.with_name(mine.name + ".taken"))
+    _spool(h, ("tok-gone", "theirs"))
+    h.record_evidence(bash("git status"), False)
+    assert sorted(at_hub.cmds) == ["git status", "mine"]
+    assert "theirs" in _spool_text(h) and not mine.with_name(mine.name + ".taken").exists()
+
+
+def _spool_text(h) -> str:
+    return (h.state / "evidence-spool.jsonl").read_text()
+
+
+@pytest.mark.parametrize("until", ["a year ahead", "Infinity"])
+def test_a_clock_that_was_ahead_does_not_silence_the_recorder(h, at_hub, until):
+    box = h.Outbox("tok-abc")
+    at = time.time() + 365 * 86400 if until == "a year ahead" else float("inf")
+    h.write_private(box.state_file, json.dumps({"pause": at, "down": at, "sessions": {"s-1": at}}))
+    os.utime(h.state / "evidence", None)
+    (h.state / "evidence" / "pruned").touch()
+    os.utime(h.state / "evidence" / "pruned", (time.time() + 9e7, time.time() + 9e7))
+    h.record_evidence(bash("pytest -q x"), False)
+    assert at_hub.cmds == ["pytest -q x"]
+    assert (h.state / "evidence" / "pruned").stat().st_mtime < time.time() + 60
+
+
+@pytest.mark.parametrize("answer", [None, [], "ok", {}])
+def test_only_the_hubs_own_yes_takes_a_result_off_the_machine(h, monkeypatch, answer):
+    monkeypatch.setattr(h, "call", lambda *a, **k: answer)
+    h.record_evidence(bash("pytest -q x"), False)
+    assert "pytest -q x" in waiting(h) and "not the hub's answer" in said(h)
+
+
+@pytest.mark.parametrize(
+    "answer", [b"nonsense\r\n\r\n", b"HTTP/1.1 200 OK\r\nContent-Length: 99\r\n\r\n{"]
+)
+def test_a_broken_answer_is_no_answer(h, monkeypatch, answer):
+    class Odd(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            self.wfile.write(answer)
+
+        def log_message(self, *a):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Odd)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("HUB_URL", f"http://127.0.0.1:{server.server_port}")
+    try:
+        with pytest.raises(h.HubError) as e:
+            h.call("GET", "/v1/x", "tok")
+        assert e.value.status == 0
+    finally:
+        server.shutdown()
+
+
+def test_a_failed_command_is_never_written_down_as_passed(h, at_hub):
+    """The harness says "Exit code N" first; without it the first words of that shape may be the command's own output."""
+    for error in ("Error: the wrapper says exit code 0 but the call failed", "Exit code 0"):
+        h.record_evidence({**bash("pytest -q"), "error": error}, True)
+    h.record_evidence({**bash("pytest -q"), "error": "Exit code 7\nexit code 0"}, True)
+    assert [r["exit"] for r in at_hub.rows] == [1, 1, 7]
+
+
+def test_what_is_set_aside_holds_no_credential(h, at_hub):
+    odd = {
+        "cmd": "deploy --token ghp_abcdefghij0123456789",
+        "exit": "?",
+    }  # agent-job writes the command as it was given
+    (h.state / "jobs-s-1.jsonl").write_text(json.dumps(odd) + "\n")
+    h.record_evidence(bash("git status"), False)
+    (aside,) = (h.state / "evidence").glob("*.refused.jsonl")
+    assert "deploy" in aside.read_text() and "ghp_" not in aside.read_text()
+    assert aside.stat().st_mode & 0o777 == 0o600
+
+
+def test_a_full_disk_leaves_no_litter(h, monkeypatch):
+    class Full:
+        def __init__(self, f):
+            self.f = f
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            self.f.close()
+
+        def write(self, _text):
+            raise OSError(28, "No space left on device")
+
+    real = os.fdopen
+    monkeypatch.setattr(h.os, "fdopen", lambda fd, *a, **k: Full(real(fd, *a, **k)))
+    with pytest.raises(OSError):
+        h.write_private(h.state / "x", "text")
+    assert not list(h.state.glob("x*"))
+
+
+GOOD = {"rules": [LOCK], "hash": "h", "shown": "h"}
+
+
+@pytest.mark.parametrize("copy", [
+    {**GOOD, "at": "x"}, {**GOOD, "at": []}, {**GOOD, "rules": "abc"}, {**GOOD, "rules": [1]}, {**GOOD, "rules": None},
+    {**GOOD, "rules": {"a": 1}}, {**GOOD, "rules": [{"value": True}]}, "[" * 100_000,
+])  # fmt: skip
+@pytest.mark.parametrize("hub_up", [True, False])
+def test_a_rules_copy_of_another_shape_never_opens_the_gate(h, monkeypatch, capsys, copy, hub_up):
+    """Valid JSON that is no rules file: the gate crashed over it, and a crash lets the tool through."""
+    text = copy if isinstance(copy, str) else json.dumps(copy)
+    h.write_private(h.rules_path("s-1"), text)
+    h.write_private(h.state / f"agent-{ME}.rules.json", json.dumps(GOOD) if not hub_up else text)
+
+    def asked(sid, token, timeout, cwd=""):
+        cache = h.rules_cache(sid)
+        return {**cache, **GOOD} if hub_up else cache
+
+    monkeypatch.setattr(h, "rules_refresh", asked)
+    data = {"session_id": "s-1", "tool_name": "Agent", "tool_input": {}, "cwd": "/tmp"}
+    monkeypatch.setattr(h, "read_input", lambda: data)
+    assert h.main(["hub_hook.py", "rules-gate"]) == 0
+    assert '"permissionDecision": "deny"' in capsys.readouterr().out, said(h)
+
+
+def test_a_clock_that_was_ahead_does_not_freeze_the_rules(h, monkeypatch, capsys):
+    h.rules_save("s-1", {"at": time.time() + 9e7, "rules": []})
+    monkeypatch.setattr(h, "rules_refresh", lambda *a, **k: GOOD)
+    h.cmd_rules_gate({"session_id": "s-1", "tool_name": "Agent", "tool_input": {}, "cwd": "/tmp"})
+    assert '"permissionDecision": "deny"' in capsys.readouterr().out
+
+
+def test_the_hook_stays_within_python_3_9():
+    """`python3` on a Mac is Apple's 3.9 wherever Homebrew's is not on the path (launchd, an app started from the Dock)."""
+    out = subprocess.run(
+        [sys.executable, "-m", "ruff", "check", "--isolated", "--target-version", "py39", "--select", "F", str(HOOK),
+         str(ROOT / "hub_teams/assets/hub_card.py")], capture_output=True, text=True,
+    )  # fmt: skip
+    assert out.returncode == 0, out.stdout
+    source = HOOK.read_text()
+    for newer in ("strict=", "datetime.UTC", "tomllib", "itertools.pairwise", "except*"):
+        assert newer not in source, newer

@@ -20,6 +20,12 @@ pytestmark = pytest.mark.asyncio
 E1 = "kg2-engineer-1"
 
 
+def _taken(sent: list, body: dict) -> dict:
+    """The hub's yes, in the words of POST /v1/evidence: without it nothing leaves the machine."""
+    sent.extend(body["rows"])
+    return {"kept": len(body["rows"]), "skipped": []}
+
+
 @pytest.fixture(autouse=True)
 def switched_on(hub, monkeypatch):  # after the app: creating it reads the flag
     monkeypatch.setattr(gates, "ON", True)
@@ -167,7 +173,7 @@ def test_the_hook_prints_nothing_spools_when_the_hub_is_away_and_replays(
     def call(method, path, token, body=None, timeout=4.0):
         if away[0]:
             raise h.HubError(0, "down")
-        sent.extend(body["rows"])
+        return _taken(sent, body)
 
     monkeypatch.setattr(h, "call", call)
     data = {
@@ -291,9 +297,7 @@ def background(tmp_path, monkeypatch):
     monkeypatch.setenv("HUB_TOKEN", "tok-abc")
     monkeypatch.setenv("AGENT_TEAM_AGENT", E1)
     sent: list[dict] = []
-    monkeypatch.setattr(
-        h, "call", lambda m, p, t, body=None, timeout=4.0: sent.extend(body["rows"])
-    )
+    monkeypatch.setattr(h, "call", lambda m, p, t, body=None, timeout=4.0: _taken(sent, body))
     base = {"session_id": "s1", "cwd": str(repo), "transcript_path": str(log), "tool_name": "Bash"}
 
     def launch(use: str, task: str, asked: bool = True, command: str = CHECKS) -> None:
@@ -396,9 +400,7 @@ def test_a_moved_transcript_is_read_where_it_is_now(tmp_path, monkeypatch):
     launch("toolu_1", "b1")
     say(notice("toolu_1", "b1", "failed with exit code 2"))
     (tmp_path / "t.jsonl").rename(tmp_path / "moved.jsonl")
-    monkeypatch.setattr(
-        h, "call", lambda m, p, t, body=None, timeout=4.0: sent.extend(body["rows"])
-    )
+    monkeypatch.setattr(h, "call", lambda m, p, t, body=None, timeout=4.0: _taken(sent, body))
     data = {"session_id": "s1", "hook_event_name": "PreToolUse", "tool_name": "Bash"}
     h.record_evidence({**data, "transcript_path": str(tmp_path / "moved.jsonl")}, False)
     assert [(r["cmd"], r["exit"]) for r in sent][1:] == [(CHECKS, 2)]
@@ -417,9 +419,7 @@ def test_a_full_spool_and_a_damaged_line_do_not_stop_the_reports(tmp_path, monke
     h.write_private(state / "evidence-spool.jsonl", (other + "\n") * 100 + "{cut\n")
     assert (state / "evidence-spool.jsonl").stat().st_size > 65536
     sent: list[dict] = []
-    monkeypatch.setattr(
-        h, "call", lambda m, p, t, body=None, timeout=4.0: sent.extend(body["rows"])
-    )
+    monkeypatch.setattr(h, "call", lambda m, p, t, body=None, timeout=4.0: _taken(sent, body))
     data = {
         "hook_event_name": "PostToolUse", "tool_name": "Bash", "session_id": "s-1", "cwd": str(tmp_path),
         "tool_input": {"command": "pytest -q"},
