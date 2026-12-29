@@ -369,3 +369,22 @@ async def test_a_ring_is_refused_before_the_card_is_started(hub, repo):
     assert (await ring(a, b)).status_code == 200
     assert (await ring(b, a)).status_code == 409
     assert await state_of(hub, b) == "submitted"
+
+
+@pytest.mark.parametrize("door", ["move_task", "update_task"])
+async def test_what_a_reviewer_ran_before_the_hand_in_does_not_count_by_either_door(hub, repo, door):  # fmt: skip
+    from hub.db.util import now
+    from hub.gates import evidence
+
+    t = await setup(hub, repo)
+    k = await made(hub, t, "backlog", "holder")
+    await put(hub, "INSERT INTO evidence(id, agent_id, session, kind, cmd, exit_code, repo, head, dirty, at) VALUES ('a',?,'s','cmd','make check',0,'r','h',0,?)", E2, now())  # fmt: skip
+    await asyncio.sleep(0.005)
+    if door == "move_task":
+        r = await move(t, "e1", k, "review")
+    else:
+        r = await t.call("e1", "PUT", f"/v1/tasks/{k}", json={"state": "review"})
+    assert r.status_code == 200
+    assert "not in the reviewer's ledger" in await evidence.rerun(
+        hub.db, E2, k, "ran: make check => 0"
+    )

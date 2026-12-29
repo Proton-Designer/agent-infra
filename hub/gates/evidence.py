@@ -294,7 +294,7 @@ async def _since_hand_in(db: Database, reviewer_id: str, task_id: str) -> list[A
     """The reviewer's own commands since the work was handed in for review, oldest first."""
     r = await db.fetchone(
         "SELECT MAX(at) AS at FROM (SELECT requested_at AS at FROM card_reviews WHERE task_id=:t AND sha='' UNION ALL"
-        " SELECT at FROM audit_log WHERE action='task.stage' AND target=:t AND json_extract(detail,'$.to')='review')",
+        " SELECT at FROM audit_log WHERE action IN ('task.stage','task.update') AND target=:t AND json_extract(detail,'$.to')='review')",
         {"t": task_id},
     )
     return await db.fetchall(
