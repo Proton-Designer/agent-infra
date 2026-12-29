@@ -374,7 +374,11 @@ async def test_the_board_shows_the_next_days_and_the_buttons_work(hub, c):
     timeless = await item(hub, "A mail that matters", None, "g3")
     page = (await c.get("/dashboard/board")).text
     assert "Harbor Cafe call" in page and "A mail that matters" in page and "Next week" not in page
-    assert page.count("outside text</span>") == 2 and f"#{near[-6:]}" in page and late not in page
+    assert (
+        page.count("written by someone else</span>") == 2
+        and f"#{near[-6:]}" in page
+        and late not in page
+    )
     for button, name in (("got_it", "Got it"), ("duplicate", "Duplicate"), ("wrong", "Wrong")):
         assert name in page
         at, text = said(await press(c, "item", item_id=near, press=button))
@@ -589,3 +593,28 @@ async def test_board_is_in_the_menu(hub, c):
     page = (await c.get("/dashboard/board")).text
     sheet = page.split('<div class="sheet"')[1]
     assert 'href="/dashboard/board"' in sheet and 'href="/dashboard/board" class="on"' in page
+
+
+async def test_enter_in_the_answer_field_sends_what_was_typed(hub, c):
+    """A browser presses a form's first submit button on Enter (and the phone's Go): that has to be Save, never Yes or No."""
+    await put(hub, "facts_mode", "on")
+    q = await question(hub)
+    page = (await c.get("/dashboard/board")).text
+    form = page.split(f'name="question_id" value="{q}"')[1].split("</form>")[0]
+    buttons = re.findall(r"<button[^>]*>", form)
+    assert len(buttons) == 3 and 'name="answer"' not in buttons[0], buttons
+    assert form.index('name="typed"') < form.index("<button")
+
+
+async def test_yes_comes_first_and_done_is_quiet_and_the_two_counts_are_told_apart(hub, c):
+    await put(hub, "facts_mode", "on")
+    await question(hub)
+    await tap(hub)
+    await item(hub)
+    page = (await c.get("/dashboard/board")).text
+    needs = page.split('data-qa="board-needs"')[1].split("</section>")[0]
+    assert re.findall(r'name="answer" value="(\w+)"( class="primary")?', needs) == [
+        ("yes", ' class="primary"'), ("no", "")] * 2  # fmt: skip
+    assert "only for agents waiting on work" in needs
+    done = re.search(r'<button[^>]*value="done"[^>]*>', page)
+    assert done and "primary" not in done[0]

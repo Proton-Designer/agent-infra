@@ -99,9 +99,14 @@ def test_what_needs_him_is_on_the_first_screen_at_both_widths() -> None:
         page.js("window.__same = 1")
         page.click('[data-qa="board-tap"] button[value="yes"]')
         qa.until(page, "!document.querySelector('[data-qa=board-tap]') && !!document.querySelector('[data-qa=board-said]')", "the answer")  # fmt: skip
-        page.click('[data-qa="board-setup"] a[href="#setup-critical"]')
-        page.pump(0.5)
-        assert page.js("window.__same") == 1 and page.js("location.hash") == "#setup-critical"
+        for name in (
+            "critical",
+            "routes",
+            "subjects",
+        ):  # a link in the checklist opens what it points at
+            page.click(f'[data-qa="board-setup"] a[href="#setup-{name}"]')
+            qa.until(page, f"document.getElementById('setup-{name}').open", f"{name} opened")
+            assert page.js("window.__same") == 1 and page.js("location.hash") == f"#setup-{name}"
     finally:
         qa.stop(browser)
         qa.stop(hub)
