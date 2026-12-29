@@ -101,3 +101,9 @@ code.claude.com/docs/en/{plugins-reference, hooks, channels, channels-reference,
 - The Stop doorbell keeps a cursor (`pid-<pid>.since`, started from SessionStart's unread read) so the same messages never ring twice. `hook.log` rotates at 256 KB (one old file).
 - SessionEnd revokes the session with `DELETE /v1/agents/me` (hub 02a4f34); against an older hub it falls back to `away`.
 - Wake registration (contract-resume.md): SessionStart writes `<session dir>/<session_id>.session.json` ({session_id, cwd, config_dir, token_file}, 0600) and `PUT /v1/agents/me/wake` {type: resume, target: {session_id}}; hub_node reads cwd/config_dir/token from the record, never from the hub. SessionEnd removes the record. The session dir is shared by the hook, hub_channel and hub_node (`HUB_SESSION_DIR`, default `~/.local/state/agent-hub/sessions`).
+
+## A second Claude account on the same machine
+`scripts/setup-account.sh --terminal` gives the second account its own folder (`~/.claude-b`) with the same skills, status line and
+plugins, the Agent Hub's included, and points Apple's Terminal at it. Ghostty, tmux and every running agent keep `~/.claude`. Then
+open Terminal, run `claude` and sign in with the other account. Usage is counted per account (label `claude-b`). To undo it, delete the
+marked block in `~/.zshrc`. A tmux session opened from Terminal still uses the first account; set `CLAUDE_CONFIG_DIR` for it by hand.
