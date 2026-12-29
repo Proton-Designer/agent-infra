@@ -468,6 +468,11 @@ def _command_word(part: list[str]) -> list[str]:
 def _before(parts: list[list[str]], ops: list[str], flags: Flags, env: Env) -> tuple[Flags, Env]:
     """What `set`, `export` and assignments before a command change for it. What may not have run (`x && set -e;`, inside an `if`)
     can only take away."""
+
+    def surely(i: int, w: list[str]) -> bool:
+        first = i == 0 or ops[i - 1] in (";", "&")
+        return w == parts[i] and (first or all(op == "&&" for op in ops[i:]))
+
     for i, p in enumerate(parts):
         if isinstance(p, Group):
             if not p.subshell:
@@ -477,14 +482,13 @@ def _before(parts: list[list[str]], ops: list[str], flags: Flags, env: Env) -> t
         w = _command_word(p)
         if not w or ops[i] in ("|", "&", "|&"):
             continue
-        sure = w == p and (i == 0 or ops[i - 1] in (";", "&") or all(op == "&&" for op in ops[i:]))
         if w[0] in ("set", "setopt"):
             args = w[1:] if w[0] == "set" else [x for name in w[1:] for x in ("-o", name)]
             changed = _set_flags(args, flags)[0]
-            flags = changed if sure else flags.at_worst(changed)
+            flags = changed if surely(i, w) else flags.at_worst(changed)
         elif w[0] == "eval":
             flags = flags.at_worst(Flags(noexec=flags.noexec))  # whatever it says
-        elif w[0] == "unset" and sure:
+        elif w[0] == "unset" and surely(i, w):
             env = env.without(w[1:])
         elif w[0] in _DECLARES or all(_ASSIGN.fullmatch(x) for x in w):
             for x in w:
@@ -580,7 +584,7 @@ def _proves(words: list[str], want: list[str], flags: Flags, env: Env, sets: boo
     for i, part in enumerate(parts):
         now, opts = _before(parts[:i], ops[:i], flags, env)
         now = now if sets else replace(now, errexit=False)
-        if now.noexec or renamed & {w.rsplit("/", 1)[-1] for w in part}:
+        if now.noexec or (renamed and renamed & {w.rsplit("/", 1)[-1] for w in part}):
             continue
         if not _reached(parts[:i], ops[:i]) or not _kept(parts[i + 1 :], ops[i:], now):
             continue
