@@ -181,7 +181,7 @@ class DoorbellCore:
         """Feed every new message seq (never history) to on_message, and flush once a second."""
         top = await self.db.fetchone("SELECT COALESCE(MAX(seq), 0) AS s FROM messages")
         self._last_seq = top["s"] if top else 0
-        tap = notifier.tap(maxsize=5000)
+        tap, rows = notifier.tap(maxsize=5000), alive.Rows()
         try:
             while True:
                 try:
@@ -189,13 +189,13 @@ class DoorbellCore:
                     seq = int(data["seq"])
                     if seq > self._last_seq:
                         self._last_seq = seq
-                        with contextlib.suppress(Exception):
-                            await self.on_message(seq)
+                        await rows.each(self.on_message(seq))
                 except TimeoutError:
                     pass
                 with contextlib.suppress(Exception):
                     await self.flush()
-                    alive.beat()
+                    if rows.well:
+                        alive.beat()
         finally:
             notifier.untap(tap)
 

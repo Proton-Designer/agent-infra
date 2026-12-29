@@ -10,6 +10,7 @@ import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -34,6 +35,8 @@ OTHER_TASKS = {
 # what each loop does in one pass: broken, it must fall silent
 PASSES = [
     ("doorbells", "hub.delivery.wake", "WakeDispatcher.tick"),
+    ("doorbells", "hub.delivery.wake", "WakeDispatcher._check_lapses"),  # steps the tick catches
+    ("doorbells", "hub.delivery.wake", "WakeDispatcher._release_held"),
     ("clean-up of ended sessions", "hub.delivery.reaper", "reap_once"),
     ("team sweep", "hub.teams.sweep", "pipeline.sweep_notifications"),
     ("team sweep", "hub.machines.vitals", "sweep"),  # a step the sweep catches
@@ -113,7 +116,11 @@ async def test_every_loop_of_the_hub_reports_a_good_pass(tmp_path, monkeypatch):
 async def test_a_loop_whose_pass_fails_falls_silent(tmp_path, monkeypatch, name, module, what):
     """Each of them catches its own errors and carries on, which used to look exactly like working."""
 
+    calls = 0
+
     async def broken(*args, **kw):
+        nonlocal calls
+        calls += 1
         raise RuntimeError("broken")
 
     owner = importlib.import_module(module)
@@ -122,13 +129,77 @@ async def test_a_loop_whose_pass_fails_falls_silent(tmp_path, monkeypatch, name,
         owner = getattr(owner, step)
     monkeypatch.setattr(owner, attr, broken)
     async with running(tmp_path, monkeypatch) as c:
-        assert await heard(c, {name}) == {name}
+        assert await heard(c, {name}) <= {name}
+        for _ in range(
+            100
+        ):  # it has had its turn, and another: a beat after the first would show by now
+            if calls >= 2:
+                break
+            await SLEEP(0.05)
+        assert calls >= 2 and await heard(c, {name}) == {name}
         state = c._transport.app.state.alive  # type: ignore[attr-defined]
         [part] = [p for p in state.parts if p.name == name]
         part.since -= part.limit_s + 1  # its time is over
         got = await c.get("/readyz")
         assert got.status_code == 503 and [p["part"] for p in got.json()["late"]] == [name]
         assert (await c.get("/healthz")).status_code == 200
+
+
+@pytest.mark.parametrize("which", ["doorbells", "a bridge"])
+async def test_a_doorbell_that_can_decide_nothing_falls_silent_and_one_bad_message_does_not_stop_it(tmp_path, which):  # fmt: skip
+    """The error of one message is caught, so that the next is still rung. When every message fails, nobody is rung any more."""
+    from hub.bridges.doorbell import DoorbellCore
+    from hub.db.conn import Database
+    from hub.db.migrate import migrate, seed
+    from hub.delivery.notify import Notifier
+    from hub.delivery.wake import WakeDispatcher, WakePolicy
+
+    db = await Database.open(str(tmp_path / "hub.db"))
+    await migrate(db)
+    await seed(db)
+    hub, notifier, broken = alive.open_hub(), Notifier(), {1, 3, 4, 5}
+    seen: list[int] = []
+
+    async def on_message(seq: int) -> None:
+        seen.append(seq)
+        if seq in broken:
+            raise RuntimeError("broken")
+
+    if which == "doorbells":
+        bell: Any = WakeDispatcher(db, notifier, policy=WakePolicy())
+        bell.on_message = on_message
+        task = alive.start(which, 60, bell.run())
+    else:
+
+        class Bell(DoorbellCore):
+            async def flush(self) -> bool:
+                return False
+
+        bell = Bell.__new__(Bell)
+        bell.db, bell.on_message = db, on_message
+        task = alive.start(which, 60, bell._pump(notifier))
+    [part] = hub.parts
+    try:
+        while not part.heard:
+            await SLEEP(0.05)
+
+        async def say(seq: int) -> bool:
+            for tap in list(notifier._taps):  # noqa: SLF001
+                tap.queue.put_nowait(("message", {"seq": seq}))
+            while seq not in seen:
+                await SLEEP(0.01)
+            await SLEEP(0.05)
+            part.heard = False
+            await SLEEP(1.3)  # the passes after it, with nothing to do
+            return part.heard
+
+        assert await say(1) and await say(2) and await say(3)
+        await say(4)
+        assert not await say(5), "three in a row and it still says that it works"
+        assert await say(6)
+    finally:
+        task.cancel()
+        await db.close()
 
 
 def test_no_loop_is_started_past_alive():

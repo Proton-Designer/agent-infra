@@ -123,6 +123,28 @@ def beat() -> None:
         mine()
 
 
+class Rows:
+    """For a loop that takes messages one by one: `each` catches the error of one, so that the next still has its turn. One bad row
+    is not a failed pass; BAD_IN_A_ROW of them, with not one good between, is a loop that does nothing any more."""
+
+    BAD_IN_A_ROW = 3
+
+    def __init__(self) -> None:
+        self.bad = 0
+
+    async def each(self, work: Coroutine[Any, Any, Any]) -> None:
+        try:
+            await work
+            self.bad = 0
+        except Exception as e:  # noqa: BLE001
+            self.bad += 1
+            log.error("a message could not be handled: %s", type(e).__name__)
+
+    @property
+    def well(self) -> bool:
+        return self.bad < self.BAD_IN_A_ROW
+
+
 def start(
     name: str, limit_s: float, loop: Coroutine[Any, Any, None], *, outside: bool = False
 ) -> asyncio.Task[None]:

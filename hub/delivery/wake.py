@@ -43,7 +43,6 @@ carry a text and may be scheduled. This file holds the hub's only ntfy client.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import ipaddress
 import json
 import logging
@@ -1255,9 +1254,10 @@ class WakeDispatcher:
         return True
 
     # ---- timing ----------------------------------------------------------------------------
-    async def tick(self) -> None:
-        """Fire coalesced wakes that are due; expire node requests that never got an answer."""
-        now = self._now()
+    async def tick(self) -> bool:
+        """Fire coalesced wakes that are due; expire node requests that never got an answer. False = a step that is caught here
+        failed: the pass is not a good one."""
+        now, well = self._now(), True
         for agent_id, (tries, due) in list(self._pane_retry.items()):
             if due <= now:
                 self._pane_retry[agent_id] = (tries, float("inf"))  # one try per refusal
@@ -1271,15 +1271,18 @@ class WakeDispatcher:
             await self._check_lapses()
         except Exception:
             log.exception("doorbell lapse check failed")
+            well = False
         if attention.ON:
             try:
                 await self._release_held()
             except Exception:
                 log.exception("releasing held attention items failed")
+                well = False
         for wid in [w for w, a in self._awaiting.items() if a.deadline <= now]:
             a = self._awaiting.pop(wid)
             await self._finish(wid, ok=False, error="no_result")
             log.warning("wake got no result", extra={"agent_id": a.agent_id, "wake_id": wid})
+        return well
 
     async def _fire_due(self, agent_id: str) -> None:
         st = self._pending.get(agent_id)
@@ -2108,7 +2111,7 @@ class WakeDispatcher:
         """Consume every committed message (the notifier tap) and tick once a second."""
         top = await self.db.fetchone("SELECT COALESCE(MAX(seq), 0) AS s FROM messages")
         self._last_seq = top["s"] if top else 0  # never wake for history
-        tap = self.notifier.tap(maxsize=5000)
+        tap, rows = self.notifier.tap(maxsize=5000), alive.Rows()
         try:
             while True:
                 try:
@@ -2116,25 +2119,23 @@ class WakeDispatcher:
                     seq = int(data["seq"])
                     if seq > self._last_seq:
                         self._last_seq = seq
-                    with contextlib.suppress(Exception):
-                        await self.on_message(seq)
+                    await rows.each(self.on_message(seq))
                 except TimeoutError:
                     pass
                 if (
                     tap.overflowed and tap.queue.empty()
                 ):  # events were dropped: catch up from the db
                     tap.overflowed = False
-                    rows = await self.db.fetchall(
+                    missed = await self.db.fetchall(
                         "SELECT seq FROM messages WHERE seq > ? ORDER BY seq LIMIT 1000",
                         (self._last_seq,),
                     )
-                    for r in rows:
+                    for r in missed:
                         self._last_seq = r["seq"]
-                        with contextlib.suppress(Exception):
-                            await self.on_message(r["seq"])
+                        await rows.each(self.on_message(r["seq"]))
                 try:
-                    await self.tick()
-                    alive.beat()
+                    if await self.tick() and rows.well:
+                        alive.beat()
                 except Exception:
                     log.exception("wake tick failed")
         finally:
