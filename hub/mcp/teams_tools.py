@@ -362,7 +362,7 @@ async def add_pipeline_task(
 
 
 @tool(
-    "Move a pipeline task to a stage: in_progress (take it), review, complete, or back to in_progress; or canceled with a note (the assignee, the poster or the team lead: also for work that was replaced). To block use block_task. With review, `reviewer` names who checks this card.",
+    "Move a pipeline task to a stage: in_progress (take it), review, complete, or back to in_progress; backlog to park it (not now: a note, and `until`=ISO date, default 14 days; the lead sees it again then); canceled with a note (the assignee, the poster or the team lead: also for work that was replaced). To block use block_task. With review, `reviewer` names who checks this card.",
     public=False,
 )
 async def move_task(
@@ -371,10 +371,15 @@ async def move_task(
     stage: str,
     note: Annotated[str | None, Field(max_length=2000)] = None,
     reviewer: Annotated[str | None, Field(max_length=64)] = None,
+    until: Annotated[str | None, Field(max_length=40)] = None,
 ) -> dict[str, Any]:
     who, state = hub_ctx(ctx)
-    t = await pipeline.move_task(state.db, state, who, task_id, stage, note, reviewer=reviewer)
+    t = await pipeline.move_task(
+        state.db, state, who, task_id, stage, note, reviewer=reviewer, until=until
+    )
     out = {"id": t["id"], "stage": t["stage"], "state": t["state"]}
+    if t.get("parked"):
+        out["parked_until"] = t["parked"]["until"]
     if t.get("ledger"):
         out["ledger"] = t["ledger"]
     from hub.delivery import handoffs
@@ -387,7 +392,7 @@ async def move_task(
 
 
 @tool(
-    'Block a task on someone: `on` is "ayman", an agent id, or "team:<slug>". They are notified once (DM + wake; Ayman: Needs-you list, a private message, a spoken line). Cannot do it honestly? Block with the reason: never weaken a check.',
+    'Block a task on someone: `on` is "ayman", an agent id, or "team:<slug>"; or on what ends the wait by itself: "card:<id>" (it completes) or "date:<ISO>" (also as `until` beside an agent or team). For a question to Ayman use ask_owner(card=...). They are notified once (DM + wake; Ayman: Needs-you list, a private message, a spoken line). Cannot do it honestly? Block with the reason: never weaken a check.',
     public=False,
 )
 async def block_task(
@@ -395,15 +400,16 @@ async def block_task(
     task_id: Annotated[str, Field(max_length=80)],
     on: Annotated[str, Field(max_length=80)],
     reason: Annotated[str, Field(min_length=1, max_length=500)],
+    until: Annotated[str | None, Field(max_length=80)] = None,
 ) -> dict[str, Any]:
     who, state = hub_ctx(ctx)
-    if on.startswith("team:"):
-        kind, oid = "team", on[5:]
+    if on.split(":", 1)[0] in ("team", "card", "date", "ask") and ":" in on:
+        kind, oid = on.split(":", 1)
     elif on == "ayman":
         kind, oid = "owner", "ayman"
     else:
         kind, oid = "agent", on
-    t = await pipeline.block_task(state.db, state, who, task_id, kind, oid, reason)
+    t = await pipeline.block_task(state.db, state, who, task_id, kind, oid, reason, until)
     return {
         "id": t["id"],
         "stage": t["stage"],

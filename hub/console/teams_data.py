@@ -233,7 +233,7 @@ def task_view(
         "id": t["id"], "team_id": t.get("team_id"), "title": t["title"], "stage": t["stage"], "assignee": t.get("assignee"),
         "priority": t.get("priority") if t.get("priority") not in (None, "", "normal") else None,
         "details": (t.get("details") or "").strip(), "directive": directive, "due_at": t.get("due_at"),
-        "note": notes[-1]["note"] if notes else None, "blocker": t.get("blocker"),
+        "note": notes[-1]["note"] if notes else None, "blocker": t.get("blocker"), "parked": t.get("parked"),
         "timeline": [{"label": k, "at": v, "rel": ago(hours_since(v)) + " ago"} for k, v in rows if v],
     }  # fmt: skip
 

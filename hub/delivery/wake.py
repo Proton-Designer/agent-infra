@@ -900,10 +900,11 @@ class WakeDispatcher:
             reason = label
         elif row["kind"] == "task_update":
             try:
-                state = (json.loads(row["data"]) if row["data"] else {}).get("state")
+                data = json.loads(row["data"]) if row["data"] else {}
             except ValueError:
-                state = None
-            if state == "input_required":
+                data = {}
+            # not one that waits for a card or a date, nor one whose question has reached him by itself
+            if data.get("state") == "input_required" and not data.get("not_him"):
                 reason = INPUT_LABEL
         if reason is None:
             return

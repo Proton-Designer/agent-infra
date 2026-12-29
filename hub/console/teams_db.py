@@ -556,8 +556,9 @@ class DbTeams(td.TeamsSource):
                         "directive_id": t.get("directive_id"),
                         "open_lines": open_lines.get(t["id"], {}).get("open", 0),
                         "blocker": t.get("blocker"),
+                        "parked": t.get("parked"),
                         "priority": t.get("priority", "normal"),
-                        "moves": list(pipe.MOVES[st]),
+                        "moves": list(pipe.moves(t)),
                         "git": {
                             "ago": td.ago(_hours_since(git["at"])),
                             "differs": differs.get(t["id"]),
@@ -730,7 +731,9 @@ class DbTeams(td.TeamsSource):
                     self.db, self.state, self.ctx, task_id, on_kind, on_id, reason.strip()[:500]
                 )
             else:
-                t = await pipe.move_task(self.db, self.state, self.ctx, task_id, stage)
+                # his drag to the backlog parks it: the reason is his to give, not asked for
+                note = (reason.strip() or "parked from the board") if stage == "backlog" else None
+                t = await pipe.move_task(self.db, self.state, self.ctx, task_id, stage, note)
         except HubError as e:
             raise _wrap(e) from None
         return {"id": t["id"], "stage": t["stage"]}

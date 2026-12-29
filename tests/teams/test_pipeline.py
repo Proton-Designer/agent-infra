@@ -84,7 +84,7 @@ async def test_moves_review_and_transition_rules(hub):
         and r.json()["assignee_id"] == "kg2-engineer-1"
     )
     assert (await mv("e1", "blocked")).status_code == 422
-    assert (await mv("e1", "backlog")).status_code == 409
+    assert (await mv("e1", "backlog")).status_code == 422  # parking it needs a reason
     assert (await mv("e1", "bogus")).status_code == 422
     assert (await mv("e1", "review")).json()["state"] == "review"
     # review -> in_progress = sent back: the assignee is told by the lead's DM

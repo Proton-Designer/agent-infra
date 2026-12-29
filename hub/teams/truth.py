@@ -561,38 +561,37 @@ async def digest_line(db: Database, since: str) -> str:
 
 
 async def settle(db: Database, state: Any, actor: str, task_id: str, action: str) -> bool:
-    """The owner's Close or Park of a stale card (Close completes it; Park puts it back in the backlog), or Accept of a
+    """The owner's Close or Park of a stale card (Close completes it; Park puts it aside in the backlog until a date), or Accept of a
     deliverable that is there."""
     new = {"close": "completed", "park": "submitted", "accept": "completed"}[action]
-    note = {
-        "close": "closed as stale",
-        "park": "parked as stale",
-        "accept": "deliverable accepted",
-    }[action]
+    note = {"close": "closed as stale", "accept": "deliverable accepted"}.get(action, "")
     if action == "accept" and not any(d["ready"] for d in await deliverables(db, task_id)):
         return False  # not in review, or the file is not there (any more)
-    from hub.teams import derive
+    from hub.teams import blockers, derive
 
     if derive.ON and task_id in await derive.parents(db):
         return False  # its children decide
     async with db.write() as c:
         async with c.execute(
-            "SELECT state, team_id, assignee_id FROM tasks WHERE message_id=? AND NOT EXISTS (SELECT 1 FROM task_blockers b"
-            " WHERE b.task_id=message_id AND b.resolved_at IS NULL)",
+            "SELECT t.message_id, t.state, t.team_id, t.assignee_id, m.lead_agent_id AS lead FROM tasks t LEFT JOIN teams m ON m.id=t.team_id"
+            " WHERE t.message_id=? AND NOT EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL)",
             (task_id,),
         ) as cur:
             row = await cur.fetchone()
         if row is None or row["state"] not in OPEN_STATES:
             return False  # gone, moved on, or blocked since the list was drawn
-        await c.execute(
-            "UPDATE tasks SET state=?, updated_at=?, claimed_at=CASE WHEN ?='submitted' THEN NULL ELSE claimed_at END"
-            " WHERE message_id=?",
-            (new, now(), new, task_id),
-        )
-        await audit(
-            c, actor, "task.stage", task_id, {"from": row["state"], "to": new, "note": note}
-        )
-        posted = await dtasks._record_update(c, task_id, actor, new, note, None)  # noqa: SLF001
+        if action == "park":  # as every other parking: until a date, on the lead
+            until = _iso(datetime.now(UTC) + timedelta(days=blockers.PARK_DAYS))
+            posted = await blockers.park_in(c, row, row["lead"], actor, "stale", until)
+            assert posted is not None  # read in this transaction
+        else:
+            await c.execute(
+                "UPDATE tasks SET state=?, updated_at=? WHERE message_id=?", (new, now(), task_id)
+            )
+            await audit(
+                c, actor, "task.stage", task_id, {"from": row["state"], "to": new, "note": note}
+            )
+            posted = await dtasks._record_update(c, task_id, actor, new, note, None)  # noqa: SLF001
         # it leaves the stale list at once, not at the next sweep
         async with c.execute("SELECT value FROM hub_state WHERE key=?", (STATE_KEY,)) as cur:
             kept = await cur.fetchone()

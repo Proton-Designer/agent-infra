@@ -59,7 +59,8 @@ async def collect(db: Database, since: str) -> list[dict[str, Any]]:
     )
     doing = await _counts(
         db,
-        "SELECT assignee_id a, COUNT(*) n FROM tasks WHERE state IN ('working','review') GROUP BY 1",
+        "SELECT assignee_id a, COUNT(*) n FROM tasks t WHERE state='working' OR (state='review' AND NOT EXISTS (SELECT 1 FROM task_blockers b"
+        " WHERE b.task_id=t.message_id AND b.resolved_at IS NULL)) GROUP BY 1",
     )
     asking = await _counts(
         db, "SELECT assignee_id a, COUNT(*) n FROM tasks WHERE state='input_required' GROUP BY 1"
@@ -67,7 +68,7 @@ async def collect(db: Database, since: str) -> list[dict[str, Any]]:
     blocked: dict[str, list[str]] = {}
     for r in await db.fetchall(
         "SELECT t.assignee_id a, b.on_kind, b.on_id FROM task_blockers b JOIN tasks t ON t.message_id=b.task_id"
-        " WHERE b.resolved_at IS NULL AND t.state NOT IN ('completed','failed','canceled') ORDER BY b.on_kind, b.on_id"
+        " WHERE b.resolved_at IS NULL AND t.state NOT IN ('submitted','completed','failed','canceled') ORDER BY b.on_kind, b.on_id"
     ):
         blocked.setdefault(r["a"], []).append("Ayman" if r["on_kind"] == "owner" else r["on_id"])
     to_ack: dict[str, int] = {}
@@ -195,6 +196,20 @@ def render(rows: list[dict[str, Any]], since: str, cap: int = MAX_CHARS, latency
     return "\n".join([*lines, *tail, f"\n(since {since[:13].replace('T', ' ')}:00Z)"])
 
 
+async def went_on(db: Database, since: str) -> str:
+    """Cards that waited on Ayman and went on by somebody else's word, not his: allowed (a block is a note, not a lock), but he hears of it."""
+    rows = await db.fetchall(
+        "SELECT DISTINCT target FROM audit_log WHERE at >= ? AND agent_id NOT IN ('ayman','system')"
+        " AND ((action='task.unblock' AND json_extract(detail,'$.on')='owner')"
+        "  OR (action='task.update' AND json_extract(detail,'$.unblocked')='owner' AND json_extract(detail,'$.to')='working')) ORDER BY target",
+        (since,),
+    )
+    if not rows:
+        return ""
+    ids = ", ".join(r["target"] for r in rows[:5]) + (", ..." if len(rows) > 5 else "")
+    return f"went on without you: {len(rows)} cards that waited on you ({ids})"
+
+
 def latency_line(by_kind: dict[str, dict[str, Any]]) -> str:
     parts = [f"{k} {v['p50_s']:g}/{v['p95_s']:g}" for k, v in by_kind.items() if v["read"]]
     return "read after, seconds p50/p95: " + ", ".join(parts) if parts else ""
@@ -228,6 +243,8 @@ async def build(
         if line := gates.digest_line(await gates.counts(db, start)):
             text += f"\n{line}"
     if not agent and not team and (line := await truth.digest_line(db, start)):  # PIPELINE-TRUTH
+        text += f"\n{line}"
+    if not agent and not team and (line := await went_on(db, start)):
         text += f"\n{line}"
     if (
         not agent and not team and (held := await cardtruth.line(db, at))

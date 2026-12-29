@@ -66,7 +66,9 @@ async def open_tasks(db: Database, team_id: str, agent_id: str, limit: int = 10)
 
 async def _has_open_task(db: Database, agent_id: str) -> bool:
     r = await db.fetchone(
-        f"SELECT 1 FROM tasks WHERE assignee_id=? AND team_id IS NOT NULL AND state IN ({','.join('?' * len(OPEN_STATES))}) LIMIT 1",
+        f"SELECT 1 FROM tasks t WHERE assignee_id=? AND team_id IS NOT NULL AND state IN ({','.join('?' * len(OPEN_STATES))})"
+        # a card put aside is not what it works on now
+        " AND NOT (state='submitted' AND EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL)) LIMIT 1",
         (agent_id, *OPEN_STATES),
     )
     return r is not None

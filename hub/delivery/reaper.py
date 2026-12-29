@@ -1,6 +1,6 @@
 """Reaper (docs/20 §4): expire agents, kill children with their parent, tidy up after them.
 
-Runs every 60 s. For each dead agent: revoke it and its tokens, release tasks it was working,
+Runs every 60 s. For each dead agent: revoke it and its tokens, release the tasks it holds,
 forward its unread DMs to its parent (or `ayman`), remove it from rooms with a `system`
 message, mark it offline. Messages it sent stay.
 """
@@ -20,6 +20,7 @@ from hub.auth.audit import audit
 from hub.auth.tokens import in_seconds
 from hub.db.conn import Database
 from hub.db.util import new_id, now
+from hub.delivery import tasks as dtasks
 from hub.delivery.notify import Notifier
 from hub.delivery.presence import PRESENCE_TIERS, Presence, offline_event
 
@@ -143,11 +144,7 @@ async def _expire_one(
                 )
                 after.append({"kind": "message", "room_id": room, "seq": seq})
                 forwarded += 1
-        await c.execute(
-            "UPDATE tasks SET state='submitted', assignee_id=NULL, claimed_at=NULL, updated_at=?"
-            " WHERE assignee_id=? AND state IN ('working','input_required')",
-            (ts, agent_id),
-        )
+        await dtasks.release(c, agent_id, ts)
         await c.execute("DELETE FROM members WHERE agent_id=?", (agent_id,))
         for r in rooms:  # TASK-186: no "left (expired)" post any more (it stays in the audit log; presence shows on the Agents page)
             if r["kind"] != "dm":
@@ -189,6 +186,13 @@ async def reap_once(
                     "member_left", {"room_id": item["room_id"], "agent_id": item["agent_id"]}, ids
                 )
         await notifier.emit("presence", offline_event(r["id"]), None, PRESENCE_TIERS)
+    # cards still held by an agent that was revoked before its cards were released with it
+    for r in await db.fetchall(
+        "SELECT DISTINCT t.assignee_id AS id FROM tasks t JOIN agents a ON a.id=t.assignee_id WHERE a.revoked_at IS NOT NULL"
+        " AND t.state IN ('submitted','working','input_required','review')"
+    ):
+        async with db.write() as c:
+            await dtasks.release(c, r["id"], now())
     if presence is not None:
         await presence.sweep_stale()
     async with db.write() as c:  # TASK-183: receipts older than 30 days are not shown any more

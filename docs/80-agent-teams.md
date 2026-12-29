@@ -43,13 +43,14 @@ goals  + team_id, definition_of_done, details, rank INT, created_by, archived_at
 goal_assignees(goal_id, agent_id NULL, team_id NULL)          -- People or Team directive
 tasks  + team_id, stage /*backlog|in_progress|blocked|review|complete*/ (derived from state + review flag), priority,
          title cache, due_at
-task_blockers(task_id, on_kind /*agent|team|owner*/, on_id, reason, created_at, resolved_at, notified_at)
+task_blockers(task_id, on_kind /*agent|team|owner*/, on_id, reason, created_at, resolved_at, notified_at,
+              until_kind /*card|ask|date*/, until_id)   -- what ends the wait by itself; a parked card is a backlog card with such a row
 team_files(id, team_id, name, size, sha256, path /*under the team's files dir*/, uploaded_by, created_at)
 team_links(id, team_id, url, label, added_by, created_at)
 provision_runs(id, team_id, step, state, detail, at)          -- live progress of create/start/stop
 ```
-Task states gain **`review`** (`working → review → completed | working`) and **blocked** = `input_required` + an open
-`task_blockers` row. Existing hub tasks keep working (team_id NULL = Unfiled).
+Task states gain **`review`** (`working → review → completed | working`) and **blocked** = `input_required` or `review` + an open
+`task_blockers` row. **Parked** = `submitted` + an open row: not now, until a date (80-agent-teams-api.md §4). Existing hub tasks keep working (team_id NULL = Unfiled).
 
 ## 3. API and MCP (eng2)
 

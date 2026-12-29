@@ -54,6 +54,8 @@ async def _record_update(
     note: str | None,
     result_ref: str | None,
     assigned: bool = False,  # the card got its assignee with this update: it rings even though the state is progress
+    extra: dict[str, Any]
+    | None = None,  # `resumed`: back in review, not handed in again; `not_him`: nothing for Ayman's phone
 ) -> dict[str, Any]:
     """Post a `task_update` message into the task's room (same transaction as the state change)."""
     async with c.execute(
@@ -67,6 +69,7 @@ async def _record_update(
     data = {"task": message_id, "state": state, "note": note, "result_ref": result_ref}
     if assigned:
         data["assigned"] = True
+    data |= extra or {}
     cur2 = await c.execute(
         "INSERT INTO messages(id, room_id, sender_id, kind, body, data, thread_root, created_at,"
         " expires_at) VALUES (?,?,?,?,?,?,?,?,?)",
@@ -164,6 +167,18 @@ async def claim_task(
     if pointer := await ledger.for_task(db, message_id):
         out["ledger"] = pointer  # TASK-243
     return out
+
+
+async def release(c: Any, agent_id: str, ts: str, team_id: str | None = None) -> None:
+    """The open cards of an agent that is gone (revoked, expired, or out of its team: `team_id`) are nobody's. Work in progress goes back
+    to the backlog; a blocked card and one in review keep their stage, and the lead is told (hub.teams.forgotten)."""
+    await c.execute(
+        "UPDATE tasks SET state=CASE WHEN state='working' OR (state='input_required' AND NOT EXISTS (SELECT 1 FROM"
+        " task_blockers b WHERE b.task_id=tasks.message_id AND b.resolved_at IS NULL)) THEN 'submitted' ELSE state END,"
+        " assignee_id=NULL, claimed_at=NULL, updated_at=? WHERE assignee_id=? AND (? IS NULL OR team_id=?)"
+        " AND state IN ('submitted','working','input_required','review')",
+        (ts, agent_id, team_id, team_id),
+    )
 
 
 # a precondition a caller adds to a task write: runs on the open transaction's connection, raises to refuse
@@ -274,9 +289,10 @@ async def update_task(
         if state not in TRANSITIONS[row["state"]]:
             raise _err(409, "bad_transition", f"cannot go from {row['state']} to {state}")
         async with c.execute(
-            "SELECT 1 FROM task_blockers WHERE task_id=? AND resolved_at IS NULL", (message_id,)
+            "SELECT on_kind FROM task_blockers WHERE task_id=? AND resolved_at IS NULL",
+            (message_id,),
         ) as bcur:
-            blocked = await bcur.fetchone() is not None
+            blocked = await bcur.fetchone()
         if blocked and state in ("review", "completed"):
             raise _err(409, "blocked", "task has an open blocker; unblock it first")
         if blocked:  # leaving input_required (or ending) closes the blocker
@@ -297,7 +313,8 @@ async def update_task(
             ctx.agent_id,
             "task.update",
             message_id,
-            {"from": row["state"], "to": state, "note": note},
+            {"from": row["state"], "to": state, "note": note}
+            | ({"unblocked": blocked["on_kind"]} if blocked else {}),
         )
         posted = await _record_update(c, message_id, ctx.agent_id, state, note, result_ref)
     await _announce(db, notifier, ctx.agent_id, posted)

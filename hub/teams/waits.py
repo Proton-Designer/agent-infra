@@ -116,7 +116,9 @@ async def of(
     """What `who` waits for at `at` (`card`: and what that card itself waits for)."""
     out = [queue[who]] if who in queue else []
     for r in await db.fetchall(
-        "SELECT deadline FROM owner_asks WHERE asker_id=? AND answered_at IS NULL", (who,)
+        "SELECT deadline FROM owner_asks o WHERE asker_id=? AND answered_at IS NULL AND NOT EXISTS (SELECT 1 FROM task_blockers b"
+        " WHERE b.until_kind='ask' AND b.until_id=o.id AND b.task_id != ?)",  # a question asked about another card holds that one
+        (who, card),
     ):
         out.append(Wait("an answer from Ayman (ask_owner)", _later(r["deadline"], GRACE_S)))
     limits = await db.fetchall(

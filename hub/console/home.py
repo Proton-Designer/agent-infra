@@ -191,7 +191,8 @@ async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
     # 1. tasks waiting for input
     for r in await db.fetchall(
         "SELECT t.message_id, t.assignee_id, t.updated_at, m.sender_id, m.body, m.data FROM tasks t JOIN messages m ON m.id=t.message_id"
-        f" WHERE t.state='input_required' AND (t.team_id IS NULL OR {cardtruth.HELD_SQL}) ORDER BY t.updated_at DESC LIMIT 50",
+        " LEFT JOIN task_blockers b ON b.task_id=t.message_id AND b.resolved_at IS NULL"
+        f" WHERE t.state='input_required' AND NOT {ask_owner.PENDING_SQL} AND (t.team_id IS NULL OR {cardtruth.HELD_SQL}) ORDER BY t.updated_at DESC LIMIT 50",
         (cardtruth.held_cut(now),),
     ):
         who = r["assignee_id"] or (r["sender_id"] if r["sender_id"] != owner else None)
@@ -210,7 +211,7 @@ async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
     for r in await db.fetchall(
         "SELECT b.id, b.reason, b.created_at, t.assignee_id, m.body, m.data FROM task_blockers b JOIN tasks t ON t.message_id=b.task_id"
         " JOIN messages m ON m.id=t.message_id WHERE b.on_kind='owner' AND b.resolved_at IS NULL"
-        f" AND {cardtruth.HELD_SQL} ORDER BY b.created_at DESC LIMIT 50",
+        f" AND NOT {ask_owner.PENDING_SQL} AND {cardtruth.HELD_SQL} ORDER BY b.created_at DESC LIMIT 50",
         (cardtruth.held_cut(now),),
     ):
         who = r["assignee_id"]
@@ -318,7 +319,7 @@ async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
                 + (f" · {q['trust_tier']} connector" if q["trust_tier"] in ("public", "external") else ""),
                 "ask": {
                     "id": q["id"], "from": who, "question": q["question"], "options": q["options"],
-                    "default": q["default_option"], "deadline": ask_owner.hhmm(q["deadline"]),
+                    "card": _text(q["card_title"], 80) if q["card_title"] else "", "default": q["default_option"], "deadline": ask_owner.hhmm(q["deadline"]),
                 },
             }
         )  # fmt: skip

@@ -102,6 +102,8 @@ async def _handed_in(db: Database, cards: list[Any]) -> dict[str, list[str]]:
     out: dict[str, list[str]] = {}
     for r in rows:
         d = json.loads(r["data"] or "{}")
+        if d.get("resumed"):
+            continue  # back in review after a block: the hand-in before it stands
         if d.get("state") == "review" and r["sender_id"] == assignee.get(d.get("task")):
             out[d["task"]] = shas_in(str(d.get("note") or ""), str(d.get("result_ref") or ""))
     # PIPELINE-TRUTH B: a hand-in that names no commit is its bound branches' tips (all of them must have landed)

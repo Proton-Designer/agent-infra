@@ -5,8 +5,9 @@
 Everything is derived from what the hub already records, nothing new is asked of an agent:
   working   the team members' turns (agent_turns: a turn is from a prompt to the end of its reply), clipped to the day.
   waiting   time a member was NOT in a turn while a card assigned to them was open (submitted / working / input_required): idle with
-            assigned work. A card is open from the message that made it until its first stage to review, completed, canceled or
-            failed (audit_log task.stage), else until now. Overlapping cards count once.
+            assigned work. A card is open from the message that made it until its first move to review, completed, canceled or
+            failed (audit_log task.stage, or task.update for update_task), else until now, without the time it was parked.
+            Overlapping cards count once.
   queued    of that waiting, the time spent in the agent-job queue (`waits.jsonl` of agent-job, this host only): a pending test.
   live      cards of the team that reached completed that day (a completion is a feature live: derive completes a card only when
             its tip is in what is live).
@@ -100,6 +101,23 @@ def read_waits(path: Path | None, lo: float, hi: float) -> dict[str, list[tuple[
     return out
 
 
+def open_time(
+    made: float, events: list[tuple[float, str]], now_t: float
+) -> list[tuple[float, float]]:
+    """When a card counted as work for its holder: from `made` to its first closing move, less each time it was parked (`submitted`)."""
+    out, since = [], made
+    parked = False
+    for at, state in events:
+        if state == "submitted" and not parked:
+            out.append((since, at))
+        parked, was = state == "submitted", parked
+        if state in CLOSING:
+            return out if was else [*out, (since, at)]
+        if was and not parked:
+            since = at
+    return out if parked else [*out, (since, now_t)]
+
+
 async def team_day(
     db: Database,
     team_id: str,
@@ -146,16 +164,14 @@ async def team_day(
             " WHERE t.assignee_id=? AND t.team_id=?",
             (agent, team_id),
         )
-        open_spans = []
+        open_spans: list[tuple[float, float]] = []
         for c in cards:
-            end_row = await db.fetchone(
-                "SELECT MIN(at) AS at FROM audit_log WHERE action='task.stage' AND target=?"
-                " AND json_extract(detail,'$.to') IN ('review','completed','canceled','failed')",
+            events = await db.fetchall(
+                "SELECT at, action, json_extract(detail,'$.to') AS state FROM audit_log WHERE target=?"
+                " AND action IN ('task.stage','task.update','task.claim') ORDER BY at, id",
                 (c["message_id"],),
             )
-            open_spans.append(
-                (_t(c["made"]), _t(end_row["at"]) if end_row and end_row["at"] else now_t)
-            )
+            open_spans += open_time(_t(c["made"]), [(_t(e["at"]), e["state"] or "working") for e in events], now_t)  # fmt: skip
         has_work = merge(clip(open_spans, lo, hi))
         wait = subtract(has_work, work)
         queued = intersect(wait, merge(clip(waits_by.get(agent, []), lo, hi)))

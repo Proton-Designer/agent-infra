@@ -62,7 +62,9 @@ async def messages(h: House) -> list[tuple[str, str]]:
 async def test_the_list_of_new_tables_is_whole():
     """What the tests below look at is what the four migrations make."""
     made = set()
-    for f in migrate.MIGRATIONS_DIR.glob("07[1-9]_*.sql"):
+    for f in migrate.MIGRATIONS_DIR.glob(
+        "07[1-4]_*.sql"
+    ):  # 071 to 074: later ones are not these parts
         text = re.sub(r"--.*", "", f.read_text())
         made |= set(re.findall(r"CREATE TABLE (?:IF NOT EXISTS )?(\w+)", text))
         assert not re.search(r"\b(ALTER|DROP) ", text), f.name  # only ever added to
@@ -193,11 +195,12 @@ async def _content(db: Database, tables: list[str]) -> dict[str, list[tuple]]:
 
 
 async def test_migration_on_a_hub_that_is_in_use(tmp_path, monkeypatch):
-    old = tmp_path / "old"
-    old.mkdir()
-    for f in migrate.MIGRATIONS_DIR.glob("*.sql"):
-        if int(f.name[:3]) <= 70:
-            (old / f.name).write_text(f.read_text())
+    old, parts = tmp_path / "old", tmp_path / "parts"  # before the four migrations, and with them
+    for folder, last in ((old, 70), (parts, 74)):
+        folder.mkdir()
+        for f in migrate.MIGRATIONS_DIR.glob("*.sql"):
+            if int(f.name[:3]) <= last:
+                (folder / f.name).write_text(f.read_text())
     db = await Database.open(str(tmp_path / "hub.db"))
     with monkeypatch.context() as m:
         m.setattr(migrate, "MIGRATIONS_DIR", old)
@@ -219,7 +222,9 @@ async def test_migration_on_a_hub_that_is_in_use(tmp_path, monkeypatch):
     tables = [r["name"] for r in await db.fetchall("SELECT name FROM sqlite_master WHERE type='table'")]  # fmt: skip
     kept = [t for t in tables if t != "schema_migrations" and "fts" not in t]
     content = await _content(db, kept)
-    await migrate.migrate(db)
+    with monkeypatch.context() as m:
+        m.setattr(migrate, "MIGRATIONS_DIR", parts)
+        await migrate.migrate(db)
     after = await _schema(db)
     assert {k: after.get(k) for k in before} == before
     added = {k for k in after if k not in before}

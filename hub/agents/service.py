@@ -451,7 +451,9 @@ async def _was_permanent(c: aiosqlite.Connection, agent_id: str) -> bool:
 
 
 async def revoke(db: Database, actor: str, agent_id: str) -> list[str]:
-    """Revoke the agent, its tokens and all descendants. Returns revoked ids."""
+    """Revoke the agent, its tokens and all descendants; the cards they hold are nobody's then. Returns revoked ids."""
+    from hub.delivery import tasks as dtasks  # lazy: the delivery layer reads the agents
+
     if agent_id in PROTECTED_IDS:
         raise AgentError(403, "forbidden", f"{agent_id} cannot be revoked")
     ts = now()
@@ -473,6 +475,7 @@ async def revoke(db: Database, actor: str, agent_id: str) -> list[str]:
             await c.execute(
                 "UPDATE tokens SET revoked_at=? WHERE agent_id=? AND revoked_at IS NULL", (ts, a)
             )
+            await dtasks.release(c, a, ts)  # as the reaper does for one that expired
         await audit(c, actor, "agent.revoke", agent_id, {"cascade": ids})
         if actor not in EXPECTED_REVOKERS and await _was_permanent(c, agent_id):
             # TASK-186: a permanent agent revoked by something other than the owner is an alert: one line to Ayman, nothing else

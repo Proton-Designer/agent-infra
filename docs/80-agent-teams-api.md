@@ -189,11 +189,12 @@ PipelineTask = {
   "outcome": "completed|failed|canceled|null",    // set when stage = complete
   "assignee_id": "kg2-eng-1|null", "priority": "low|normal|high|urgent", "due_at": null,
   "directive_id": "01J…|null", "created_by": "…", "created_at": "…", "updated_at": "…", "age_s": 5400,
-  "blocker": {"on_kind":"agent|team|owner","on_id":"eng2","reason":"…","since":"…"} | null
+  "blocker": {"on_kind":"agent|team|owner","on_id":"eng2","reason":"…","since":"…","until":"card:<id>|ask:<id>|date:<iso>|null"} | null,
+  "parked": {"until":"<iso>","reason":"…","since":"…"}      // only on a parked card (stage backlog)
 }
 ```
 **State → stage:** `submitted`→`backlog` · `working`→`in_progress` · `input_required` + open blocker→`blocked` ·
-`input_required` without a blocker→`in_progress` · `review`→`review` · `completed|failed|canceled`→`complete` (with `outcome`).
+`input_required` without a blocker→`in_progress` · `review`→`review`, with an open blocker→`blocked` · `completed|failed|canceled`→`complete` (with `outcome`).
 
 **New task state `review`.** `TRANSITIONS` in `hub/delivery/tasks.py`:
 ```
@@ -213,9 +214,16 @@ assignee only. A task cannot be `completed` while it has an open blocker (409 `b
 | in_progress → complete | `working → completed` |
 | review → complete | `review → completed` |
 | review → in_progress | `review → working` (note = the review feedback; assignee notified) |
-| blocked → in_progress | unblock (§5) |
+| blocked → in_progress | unblock (§5); a card that was blocked in review goes back to **review** by `stage=review`, and `in_progress` sends it back as well |
+| in_progress, blocked, review → backlog | **park** (below): `note` = why, `until` = ISO date (default 14 days) |
 | any → blocked | **422** use `block` (needs `on_kind`,`on_id`,`reason`) |
 | backlog → complete/review, complete → anything | 409 `bad_transition` |
+**Park = not now.** By the card's holder, its lead or the owner, with a reason (422 without). The card is a backlog card with an open
+`task_blockers` row on the team's lead and a date. Git leaves it where it is; `claim`, `move_task(in_progress)` or **a commit made on it after
+the parking** takes it up again (not a rebase, not binding a branch). Nobody is asked about it before its date; then it is on the lead's
+backlog list, marked. Parking it again gives it another date. It is nobody's work meanwhile: not "tracked", not waiting time, not blocked in
+the digest. A parent whose unfinished children are all parked (or not started) is parked with them until the first of their dates.
+
 The moves are one table, `pipeline.MOVES`; the console offers exactly those. A card with `input_required` and no blocker is shown in
 progress and moves like one.
 
@@ -234,17 +242,36 @@ apart from finished ones and without a cap, so finished work never pushes an old
 | `GET /v1/teams/{id}/pipeline?assignee=&stages=backlog,blocked&include_complete=0` | `{stages:{backlog:[…],in_progress:[…],blocked:[…],review:[…],complete:[…]}, counts:{backlog:n,…,complete:n}}`; `complete` is the last 20 of the last 7 days unless `include_complete=all` (then up to 200, any age); each list newest-updated first, open stages without a cap |
 | `POST /v1/teams/{id}/tasks` | `{title(1–200), details(≤15000), assignee?, directive_id?, priority?, due_at?}` → **201** PipelineTask (stage backlog; assignee gets a mention → wake) |
 | `GET /v1/tasks?team=&stage=&assignee=&limit=&include_complete=` | `{tasks:[PipelineTask]}`, open cards first, finished ones of the last 7 days (`include_complete=all`: any age); across teams without the cards of an archived team or one stopped for 7 days (team tasks visible to the caller; plus today's `claimed_by=me`, unchanged) |
-| `PUT /v1/tasks/{id}/stage` | `{stage, note?}` → PipelineTask |
-| `POST /v1/tasks/{id}/block` | `{on_kind:"agent|team|owner", on_id, reason(1–500)}` → PipelineTask. **Targets (Ayman: "blocked on another agent, another team, or me"):** `agent` = any existing, non-revoked agent that is not a service identity (kind `service`/`bridge`/`voice`/`system`), in any team; `team` = any non-archived team; otherwise **404**. Blocks on an agent or team are limited to **3 per hour per (blocking agent, target)** (429 `rate_limited`, audited as `task.block_limited`; the owner is not limited). `owner` ⇒ `on_id` must be `ayman`. `team` ⇒ team slug. `agent` ⇒ existing agent. Task must be `working` (or `input_required`); a `submitted` task is moved to working first only if the caller is its assignee. 409 if already has an open blocker (re-block with another target = unblock + block). |
-| `POST /v1/tasks/{id}/unblock` | `{note?}` → PipelineTask (state back to `working`) |
+| `PUT /v1/tasks/{id}/stage` | `{stage, note?, until?}` → PipelineTask |
+| `POST /v1/tasks/{id}/block` | `{on_kind:"agent|team|owner", on_id, reason(1–500)}` → PipelineTask. **Targets (Ayman: "blocked on another agent, another team, or me"):** `agent` = any existing, non-revoked agent that is not a service identity (kind `service`/`bridge`/`voice`/`system`), in any team; `team` = any non-archived team; otherwise **404**. Blocks on an agent or team are limited to **3 per hour per (blocking agent, target)** (429 `rate_limited`, audited as `task.block_limited`; the owner is not limited). `owner` ⇒ `on_id` must be `ayman`. `team` ⇒ team slug. `agent` ⇒ existing agent. Also `on_kind:"card", on_id:<card id>` and `on_kind:"date", on_id:<ISO-8601>`, or `until:"card:<id>"|"date:<iso>"` beside an agent or team: the wait **ends by itself** (§5). Task must be `working`, `input_required` or `review` (there also its named reviewer may block it); a `submitted` task is moved to working first only if the caller is its assignee. 409 if already has an open blocker (re-block with another target = unblock + block). |
+| `POST /v1/tasks/{id}/unblock` | `{note?}` → PipelineTask (back to `working`, to `review` if it was blocked there, to the backlog if nobody holds it) |
 | `GET /v1/needs-you` | owner only, without the cards of archived or long-stopped teams → `{items:[{task_id,title,team_id,team_name,on_id:"ayman",reason,since,blocked_by:"<agent>"}]}` |
 
 `tasks` gains: `team_id, stage_cache` (not used for reads), `priority, title, details, due_at, directive_id` (= existing `goal_id`
 reused), `blocked_since`.
 
 ## 5. Blockers and notifications
-Row: `task_blockers(id, task_id, on_kind, on_id, reason, created_by, created_at, resolved_at, resolved_by, notified_at)`; at
-most one *open* row per task.
+Row: `task_blockers(id, task_id, on_kind, on_id, reason, created_by, created_at, resolved_at, resolved_by, notified_at, until_kind,
+until_id)`; at most one *open* row per task. `on_*` = whose turn it is, `until_*` = what ends the wait (migration 075). Any change of the
+card's state closes its row, by any path (a trigger).
+
+**Waits that end by themselves** (`hub/teams/blockers.py`, every minute, so a missed event or a restart heals itself):
+| waits for | ends |
+|---|---|
+| a card | when it is complete: the card goes on, its holder is told. Canceled, failed: it stays blocked and the turn passes to the lead |
+| a date | when it has come |
+| Ayman, asked with `ask_owner(card=<id>)` | when **he** answers; at once. The question and the wait are made together |
+| somebody or a team | a person says so (`unblock`). Revoked, expired, archived: the turn passes to the lead, who is told once |
+
+A wait on Ayman never ends through a card, a date or a default: those are refused as its end (422), an older question or a permission
+prompt cannot be tied to a card, and when the asker's default applies the card stays blocked. The holder may still unblock it itself: it is
+a note, not a lock. The record then names the holder, and the digest says "went on without you". Rings are refused (409): a card cannot
+wait for one that waits for it, through other cards or through a parent and its children. A card blocked **in review** keeps the state
+`review` (only the row says it waits), so what its reviewer has re-run still counts.
+
+**A holder that is gone** (revoked, expired, removed from the team) is treated the same way by every path (`dtasks.release`): its work in
+progress and its backlog are nobody's, in the backlog; its blocked cards and those in review keep their stage and the lead is told, once a
+day, until somebody has them.
 
 `block_task` (one transaction: state → `input_required`, blocker row, audit, a `task_update` message in the task room), then,
 **after commit, each at most once per blocker row** (guarded by `notified_at`, set in the same transaction as the outbox claim
@@ -350,8 +377,8 @@ public MCP tool. Directive files: a directive may reference team files by id in 
 | `create_directive` | `title, definition_of_done, due_at?, details?, team?, agents?:[…]` | Directive (`hub:teams`, or `hub:directives` for a team it leads) |
 | `update_directive` | `directive_id, title?, definition_of_done?, details?, due_at?, status?, rank?` | Directive (same scope) |
 | `add_pipeline_task` | `team, title, details, assignee?, directive_id?, priority?` | `{id, stage, assignee_id}` |
-| `move_task` | `task_id, stage, note?` (`stage` also `canceled`, with a note) | `{id, stage, state}` |
-| `block_task` | `task_id, on` (`"ayman"`, an agent id, or `"team:<slug>"`), `reason` | `{id, stage:"blocked", blocker, notified:[…]}` |
+| `move_task` | `task_id, stage, note?, reviewer?, until?` (`stage` also `canceled` with a note, and `backlog` = park, with a note and `until`) | `{id, stage, state, parked_until?}` |
+| `block_task` | `task_id, on` (`"ayman"`, an agent id, `"team:<slug>"`, `"card:<id>"` or `"date:<iso>"`), `reason, until?` | `{id, stage:"blocked", blocker, notified:[…]}` |
 | `unblock_task` | `task_id, note?` | `{id, stage}` |
 | `list_pipeline` | `team, stage?, assignee?, include_complete?` (`"all"`: finished cards older than 7 days too) | `{counts, tasks:[PipelineTask-lite], truncated:{stage:n}}`: stages in the order in_progress, blocked, review, backlog, complete, at most 25 per stage (10 for complete), so a long backlog cannot hide active work; `truncated` says how many were left out |
 | `team_post` | `team, text, mention?` | `{id, seq}`; `team` = id or exact name; the message goes to the team room addressed to `mention` (default: the lead). Non-member directors are auto-joined to the room. |

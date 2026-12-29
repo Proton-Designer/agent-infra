@@ -40,6 +40,8 @@ MAX_OPEN = 3  # per agent
 MAX_PER_HOUR = 10  # per agent, answered or not
 SWEEP_S = 15
 UNDELIVERABLE = "undeliverable"
+# over `b` (task_blockers): this card waits for his answer to a question that is still open
+PENDING_SQL = "(COALESCE(b.until_kind,'')='ask' AND EXISTS (SELECT 1 FROM owner_asks o WHERE o.id=b.until_id AND o.answered_at IS NULL))"
 
 
 def _iso(d: datetime) -> str:
@@ -75,6 +77,8 @@ async def create(
     deadline_minutes: int,
     now: datetime | None = None,
     reply: str | None = None,  # set: the asker reads the answer itself and no message is sent
+    card: str
+    | None = None,  # a card of the asker's that waits for his answer: the question and the wait are made together
 ) -> dict[str, Any]:
     if not ON:
         raise HubError(404, "ask_owner is off on this hub")
@@ -94,6 +98,15 @@ async def create(
         raise HubError(422, "default must be one of the options")
     if not 1 <= deadline_minutes <= MAX_MINUTES:
         raise HubError(422, f"deadline_minutes: 1-{MAX_MINUTES}")
+    from hub.teams import blockers  # lazy: the pipeline sits above this module
+
+    about = None
+    if card:
+        if (
+            reply is not None
+        ):  # a permission prompt: a yes to a command is not an answer about a card
+            raise HubError(422, "a permission question is about no card")
+        about = await blockers.check_ask(db, ctx, card)
     now = now or datetime.now(UTC)
     ask_id, deadline = new_id(), _iso(now + timedelta(minutes=deadline_minutes))
     async with db.write() as c:
@@ -138,11 +151,21 @@ async def create(
             deadline=deadline,
         )
         await audit(c, ctx.agent_id, "owner.ask", ask_id, {"options": len(choices)})
+        posted = about and await blockers.wait_for_ask(
+            c, about, ctx.agent_id, ask_id, asked, _iso(now)
+        )
     await system_posts.published(getattr(state, "notifier", None), system_posts.OWNER_ROOM, seq)
+    if about and posted:
+        await blockers._moved(db, state, about, "blocked", "review" if about["state"] == "review" else "in_progress", posted, ctx.agent_id)  # noqa: SLF001  # fmt: skip
     return {
         "ask_id": ask_id,
         "deadline": deadline,
         "default": fallback,
+        **(
+            {"card": f"{card} is blocked until he answers; your default does not unblock it"}
+            if card
+            else {}
+        ),
         "next": "do not wait: carry on with other work. The answer, or your default at the deadline, arrives as a message.",
     }
 
@@ -150,7 +173,8 @@ async def create(
 async def open_asks(db: Database, now: datetime | None = None) -> list[dict[str, Any]]:
     """For Ayman's own page only."""
     rows = await db.fetchall(
-        "SELECT o.*, a.trust_tier FROM owner_asks o JOIN agents a ON a.id=o.asker_id"
+        "SELECT o.*, a.trust_tier, (SELECT t.title FROM task_blockers b JOIN tasks t ON t.message_id=b.task_id WHERE b.until_kind='ask'"
+        " AND b.until_id=o.id LIMIT 1) AS card_title FROM owner_asks o JOIN agents a ON a.id=o.asker_id"
         " WHERE o.answered_at IS NULL AND o.deadline > ? ORDER BY o.deadline LIMIT 20",
         (_iso(now or datetime.now(UTC)),),
     )
@@ -214,6 +238,9 @@ async def answer(
             await audit(c, ctx.agent_id, "owner.answer", ask_id, {"option": choice})
     if cur.rowcount:
         await deliver(db, state, ask_id)
+        from hub.teams import blockers  # lazy, as in create
+
+        await blockers.clear(db, state, ask_id)  # the card that waited for exactly this goes on
         return
     # nothing was recorded as his answer. If his default beat him to it, keep the tap so Home can say it was not sent
     async with db.write() as c:
@@ -277,6 +304,12 @@ async def deliver(db: Database, state: Any, ask_id: str) -> bool:
             else f'default applied: "{r["answer"]}" (no answer by {hhmm(r["deadline"])}), ask {ask_id}. '
             "This is your own default: Ayman did not answer and approved nothing."
         )
+        waiting = await db.fetchone(
+            "SELECT task_id FROM task_blockers WHERE until_kind='ask' AND until_id=? AND resolved_at IS NULL",
+            (ask_id,),
+        )
+        if waiting and not by_owner:
+            body += f" Card {waiting['task_id']} still waits on him: go on with the default by unblocking it yourself (he will hear of it), or ask again."
         try:
             sent = await messages.send_dm(
                 db,

@@ -634,7 +634,7 @@ async def move_task(
     reviewer = body.get("reviewer")
     return await pipeline.move_task(
         db, _st(request), ctx, task_id, str(body.get("stage", "")), body.get("note"),
-        reviewer=str(reviewer) if reviewer else None,
+        reviewer=str(reviewer) if reviewer else None, until=body.get("until"),
     )  # fmt: skip
 
 
@@ -686,6 +686,7 @@ async def block_task(
         str(body.get("on_kind", "")),
         str(body.get("on_id", "")),
         str(body.get("reason", "")),
+        body.get("until"),
     )
 
 
