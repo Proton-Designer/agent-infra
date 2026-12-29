@@ -112,11 +112,12 @@ UNHELD_KEY = "unheld:"
 async def scan_stale_active(db: Database, at: datetime) -> list[dict[str, Any]]:
     """CARD-TRUTH C4: cards in progress untouched for STALE_ACTIVE_S that scan() does NOT flag because their assignee is busy or active
     (ULM's lead had two such cards for 29-64 h: the lead was busy on other cards, so nobody was ever told). Not blocked, in a running
-    team with a lead."""
+    team with a lead. Also a card that asked for input and names nobody it waits for (state input_required without a blocker), whatever its
+    assignee does: the board shows it in progress and no other check looks at it."""
     cut = _iso(at - timedelta(seconds=STALE_ACTIVE_S))
     rows = await db.fetchall(
         "SELECT t.message_id AS id, t.team_id, t.assignee_id, t.updated_at, m.lead_agent_id AS lead FROM tasks t JOIN teams m ON m.id=t.team_id"
-        " WHERE t.state='working' AND t.assignee_id IS NOT NULL AND t.updated_at < ? AND m.status='running'"
+        " WHERE t.state IN ('working','input_required') AND t.assignee_id IS NOT NULL AND t.updated_at < ? AND m.status='running'"
         " AND m.lead_agent_id IS NOT NULL"
         " AND NOT EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL)"
         " ORDER BY t.updated_at",
@@ -292,7 +293,7 @@ async def _tell_stale_active(db: Database, state: Any, at: datetime) -> list[str
         )
         more = f" and {len(cards) - 10} more" if len(cards) > 10 else ""
         text = (
-            f"Cards in progress untouched for over a day while their owners are busy on other work: {parts}{more}. "
+            f"Cards in progress untouched for over a day (their owners are busy on other work, or the card asked for input and names nobody): {parts}{more}. "
             "Move each, say what it waits for (block it), hand it on, or cancel it."
         )
         data = {"kind": "stale_active_cards", "cards": [c["id"] for c in cards[:20]]}

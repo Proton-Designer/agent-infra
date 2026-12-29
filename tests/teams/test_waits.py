@@ -234,3 +234,18 @@ async def test_a_card_blocked_on_somebody_is_still_not_forgotten(hub, repo):
     k = await card(hub, t, "Blocked", "in_progress")
     await block(t, k)
     assert await told(hub, k) == []
+
+
+async def test_a_card_that_asked_and_names_nobody_is_told_of_after_a_day_in_one_line(hub, repo):
+    """input_required without a blocker: shown in progress, and no check looked at it (some have stood so for a month)."""
+    t = await setup(hub, repo)
+    ks = [await card(hub, t, f"Which one {i}?", "in_progress") for i in range(3)]
+    for k in ks:
+        r = await t.call("e1", "PUT", f"/v1/tasks/{k}", json={"state": "input_required"})
+        assert r.status_code == 200
+    later = datetime.now(UTC) + timedelta(hours=25)
+    await forgotten.sweep(hub.db, None, later)
+    await forgotten.sweep(hub.db, None, later + timedelta(hours=1))
+    said = [d["body"] for d in await dms(hub, "stale_active_cards")]
+    assert len(said) == 1 and all(k in said[0] for k in ks) and "asked for input" in said[0]
+    assert await dms(hub, "forgotten_card") == []
