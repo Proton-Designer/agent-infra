@@ -424,6 +424,54 @@ async def test_doorbell_ignores_old_unread_and_rings_once_for_new(tmp_path):
         assert (code, err) == (0, "")
 
 
+async def test_the_waiter_and_the_peek_hook_count_the_same_messages(tmp_path):
+    """ISSUES 12a: in a room where the agent hears everything, a post addressed to someone else rang the idle waiter
+    ("1 for you") while /v1/inbox/peek counted 0. Both now say the hub's one count."""
+    async with live_hub(tmp_path) as hub:
+        e = await setup(tmp_path, hub)
+        agent_id, _ = await started(e)
+        await hub.agent("bob")
+        await hub.agent("carol")
+        token = e.token_file("sess-aaa").read_text()
+        async with httpx.AsyncClient(base_url=hub.url) as c:
+            bob = {"authorization": f"Bearer {hub.tokens['bob']}"}
+            r = await c.post("/v1/rooms", json={"name": "crew", "kind": "group"}, headers=bob)
+            assert r.status_code == 201, r.text
+            room = r.json()["id"]
+            invited = {"agent_ids": [agent_id, "carol"]}
+            r = await c.post(f"/v1/rooms/{room}/members", json=invited, headers=bob)
+            assert r.status_code < 300, r.text
+            async with hub.db.write() as db:
+                await db.execute("UPDATE members SET notify='all' WHERE room_id=?", (room,))
+
+            async def post(mention: str) -> None:
+                r = await c.post(
+                    f"/v1/rooms/{room}/messages",
+                    json={"body": "card", "mentions": [mention]},
+                    headers=bob,
+                )
+                assert r.status_code == 201, r.text
+
+            async def both() -> tuple[int, str]:
+                got = await c.get("/v1/inbox/peek", headers={"authorization": f"Bearer {token}"})
+                proc = await asyncio.create_subprocess_exec(
+                    str(PLUGIN / "scripts" / "hub-wait"),
+                    "--timeout",
+                    "3",
+                    stderr=asyncio.subprocess.PIPE,
+                    env=e.env(HUB_TOKEN=token),
+                )
+                _, err = await asyncio.wait_for(proc.communicate(), 20)
+                return got.json()["for_me"], err.decode().strip()
+
+            await post("carol")
+            assert await both() == (0, "")
+            await post(agent_id)
+            assert await both() == (1, "hub: 1 for you - call read_inbox")
+            await post("carol")  # a later one for someone else: still the one that needs it
+            assert await both() == (1, "hub: 1 for you - call read_inbox")
+
+
 async def test_env_launcher_token_is_ignored_without_test_mode_and_loose_or_symlinked_tokens_refused(
     tmp_path,
 ):
