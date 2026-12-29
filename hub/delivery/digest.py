@@ -18,7 +18,7 @@ from hub.db.util import now
 from hub.delivery import channel_state, unread
 from hub.gates import service as gates
 from hub.machines import vitals
-from hub.messages import attention, system_posts
+from hub.messages import attention, breaks, system_posts
 from hub.messages import stats as comms_stats
 from hub.rooms.errors import HubError
 from hub.teams import blocked_clock, cardtruth, ledger, truth, waitmetrics
@@ -254,6 +254,8 @@ async def build(
     if not agent and not team and (line := await truth.digest_line(db, start)):  # PIPELINE-TRUTH
         text += f"\n{line}"
     if not agent and not team:
+        if long := await breaks.digest_line(db, start):  # PAIR-LIMIT-PROGRESS
+            text += f"\n{long}"
         for line in (await went_on(db, start), await blocked_clock.digest_line(db, start)):
             text += f"\n{line}" if line else ""
     if (
