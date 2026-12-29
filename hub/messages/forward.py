@@ -18,14 +18,17 @@ from hub.rooms.service import dm_room_id
 
 LABEL = "[forwarded: sent to {to}, which does not read the hub]"
 NEW_AGENT_S = 24 * 3600  # "never read anything" says nothing about an agent registered today
+HAS_READ = (
+    "EXISTS (SELECT 1 FROM members hm WHERE hm.agent_id=a.id AND hm.last_read_seq > 0) AS has_read"
+)
 LISTENING_S = 120  # as queue.HEARTBEAT_FRESH_S
 REPEAT_S = 24 * 3600  # one "nobody reads this" line per sender and address in this time
 
 
 async def _agent(c: Any, agent_id: str) -> Any:
     async with c.execute(
-        "SELECT a.id, a.kind, a.trust_tier, a.contact_policy, a.wake, a.inbox_to, a.send_only, a.created_at,"
-        " p.connected, p.heartbeat_at FROM agents a LEFT JOIN presence p ON p.agent_id=a.id"
+        "SELECT a.id, a.kind, a.trust_tier, a.contact_policy, a.wake, a.inbox_to, a.send_only, a.scopes, a.created_at,"
+        f" {HAS_READ}, p.connected, p.heartbeat_at FROM agents a LEFT JOIN presence p ON p.agent_id=a.id"
         " WHERE a.id=? AND a.revoked_at IS NULL AND (a.expires_at IS NULL OR a.expires_at > ?)",
         (agent_id, now()),
     ) as cur:
@@ -37,36 +40,45 @@ async def _one(c: Any, sql: str, args: tuple[Any, ...] | dict[str, Any]) -> bool
         return await cur.fetchone() is not None
 
 
-def _why_unread(a: Any, has_read: bool) -> str | None:
-    """Why nobody will read what is sent to `a` (which has no forward target), or None."""
+def only_sends(a: Any) -> str | None:
+    """Why this address has no reader by what it is, or None. `a`: send_only, scopes, wake, created_at and `has_read` of the agent. A
+    machine's supervisor signs in and calls the hub all day, which looks like listening, and never reads a message."""
     if a["send_only"]:
         return "it only sends"
-    if a["kind"] in ("human", "system") or a["connected"]:
-        return None
+    held = json.loads(a["scopes"] or "[]")
+    if "hub:provision" in held and "admin" not in held and _never_read(a):
+        return "it is a machine's supervisor, a program that reads no messages"
+    return None
+
+
+def _never_read(a: Any) -> bool:
     wake = json.loads(a["wake"]) if a["wake"] else None
     if wake and wake.get("type") != "none":
+        return False
+    return not a["has_read"] and a["created_at"] <= in_seconds(-NEW_AGENT_S)
+
+
+def _why_unread(a: Any) -> str | None:
+    """Why nobody will read what is sent to `a` (which has no forward target), or None."""
+    if why := only_sends(a):
+        return why
+    if a["kind"] in ("human", "system") or a["connected"]:
         return None
-    if a["created_at"] > in_seconds(-NEW_AGENT_S) or (a["heartbeat_at"] or "") > in_seconds(
-        -LISTENING_S
-    ):
+    if (a["heartbeat_at"] or "") > in_seconds(-LISTENING_S) or not _never_read(a):
         return None
-    return None if has_read else "it has no wake and has never read the hub"
+    return "it has no wake and has never read the hub"
 
 
 async def notes(db: Database) -> dict[str, str]:
     """For search results and agent cards: where the messages sent to a send-only address go."""
-    read = {
-        r["agent_id"]
-        for r in await db.fetchall("SELECT DISTINCT agent_id FROM members WHERE last_read_seq > 0")
-    }
     out = {}
     for a in await db.fetchall(
-        "SELECT a.id, a.kind, a.wake, a.inbox_to, a.send_only, a.created_at, p.connected, p.heartbeat_at"
-        " FROM agents a LEFT JOIN presence p ON p.agent_id=a.id WHERE a.revoked_at IS NULL"
+        "SELECT a.id, a.kind, a.wake, a.inbox_to, a.send_only, a.scopes, a.created_at, p.connected, p.heartbeat_at,"
+        f" {HAS_READ} FROM agents a LEFT JOIN presence p ON p.agent_id=a.id WHERE a.revoked_at IS NULL"
     ):
         if a["inbox_to"]:
             out[a["id"]] = f"send-only: messages go to {a['inbox_to']}"
-        elif _why_unread(a, a["id"] in read):
+        elif _why_unread(a):
             out[a["id"]] = "send-only: nobody reads messages sent here"
     return out
 
@@ -143,10 +155,7 @@ async def apply(
                 continue
             reason = f"it is read by {to}, which you cannot message"
         elif sender != "system":
-            has_read = await _one(
-                c, "SELECT 1 FROM members WHERE agent_id=? AND last_read_seq > 0", (address,)
-            )
-            reason = _why_unread(a, has_read)
+            reason = _why_unread(a)
         if reason and address == dm_with:
             out["_unreachable"] = {"agent": address, "reason": reason}
             line = await _say(c, room["id"], address, reason)

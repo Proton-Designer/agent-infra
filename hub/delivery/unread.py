@@ -29,7 +29,7 @@ from hub.agents.label import owner_label
 from hub.db.conn import Database
 from hub.db.util import now as utc_now
 from hub.delivery import addressed, notices, received
-from hub.messages import attention, system_posts
+from hub.messages import attention, forward, system_posts
 
 log = logging.getLogger("hub.unread")
 
@@ -104,19 +104,22 @@ async def probes(db: Database) -> dict[str, dict[str, Any]]:
 
 async def _agents(db: Database) -> dict[str, Any]:
     """Live agents that are expected to read: id -> row. Not the owner or the hub, not revoked, not past their expiry, not
-    test or probe identities, not one whose mail goes to another agent (`inbox_to`: the target is judged instead)."""
+    test or probe identities, not one that only sends (forward.only_sends), not one whose mail goes to another agent (`inbox_to`: the target is judged instead)."""
     from hub.console.home import is_test
 
     rows = await db.fetchall(
-        "SELECT id, lifecycle, wake, inbox_to, send_only"
-        " FROM agents WHERE revoked_at IS NULL AND kind NOT IN ('human','system')"
+        f"SELECT a.id, a.lifecycle, a.wake, a.inbox_to, a.send_only, a.scopes, a.created_at, {forward.HAS_READ}"
+        " FROM agents a WHERE revoked_at IS NULL AND kind NOT IN ('human','system')"
         " AND (expires_at IS NULL OR expires_at > ?)",
         (utc_now(),),
     )
     return {
         r["id"]: r
         for r in rows
-        if r["id"] != OWNER and not r["inbox_to"] and not r["send_only"] and not is_test(r["id"])
+        if r["id"] != OWNER
+        and not r["inbox_to"]
+        and not forward.only_sends(r)
+        and not is_test(r["id"])
     }
 
 

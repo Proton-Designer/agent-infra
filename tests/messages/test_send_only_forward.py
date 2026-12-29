@@ -212,3 +212,17 @@ async def test_a_reply_in_somebody_elses_thread_is_not_copied(env):
     root = await _say(c, "bob", "a question")
     await _say(c, "alice", "the answer", thread_root=root["id"])
     assert await rows(db, "alice", "dave") == []
+
+
+SUPERVISOR = '["hub:read","hub:send","hub:teams","hub:directives","hub:provision"]'
+
+
+async def test_a_machines_supervisor_that_calls_the_hub_all_day_is_still_nobody(env):
+    c, db, _ = env
+    async with db.write() as w:
+        await w.execute("UPDATE agents SET scopes=? WHERE id='carol'", (SUPERVISOR,))
+        await w.execute(
+            "INSERT INTO presence(agent_id, status, connected, heartbeat_at) VALUES ('carol','idle',1,strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+        )
+    sent = await dm(c, "alice", "carol")
+    assert sent["delivery"]["state"] == "unreachable" and "supervisor" in sent["delivery"]["reason"]

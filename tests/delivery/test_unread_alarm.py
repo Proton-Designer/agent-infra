@@ -554,3 +554,34 @@ async def test_only_a_message_he_wrote_lately_rings_him_at_night(rig, hours, rin
         assert await attention.judge(rig.hub.db, item["seq"], rig.clock()) is rings_at_night
     finally:
         attention.configure(False, 8, "23:00-07:00", "America/Chicago")
+
+
+@pytest.mark.parametrize("reads", [False, True])
+async def test_a_machines_supervisor_that_reads_nothing_is_never_an_outage(rig, reads):  # noqa: F811
+    """Also not one that an older hub opened and never told him of: at the first start it was a push about a program."""
+    room, seq = await dm(rig)
+    async with rig.hub.db.write() as c:
+        await c.execute(
+            "UPDATE agents SET scopes='[\"hub:read\",\"hub:provision\"]', created_at='2020-01-01T00:00:00.000Z' WHERE id='bob'"
+        )
+        if reads:  # the scope alone says nothing: this one is an agent that has read before
+            await c.execute("UPDATE members SET last_read_seq=1 WHERE agent_id='bob' AND room_id!=?", (room,))  # fmt: skip
+            await c.execute(
+                "INSERT INTO hub_state(key, value, updated_at) VALUES ('x','x','x') ON CONFLICT(key) DO NOTHING"
+            )
+    await unread._put(
+        rig.hub.db,
+        unread.STATE_KEY,
+        {
+            "bob": {
+                "since": rig.clock().strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+                "n": 1,
+                "seen": {room: seq},
+                "alerted": False,
+            }
+        },  # fmt: skip
+    )
+    rig.clock.advance(1200)
+    await sweep(rig)
+    assert len(await told(rig)) == int(reads)
+    assert ("bob" in await unread.outages(rig.hub.db)) is reads
