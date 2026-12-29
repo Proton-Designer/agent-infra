@@ -129,6 +129,7 @@ TRICKY = [
     "Heard from Sam, Blue Kite is over",
     "Blue Kite is over. That's what Sam said.",
     "Blue Kite is over\n- Sam",
+    "Blue Kite is over - Sam",
     "Sam, 10:02\nBlue Kite is over",
     "What Sam wrote me today\nBlue Kite is over",
     "Sam called. Blue Kite is over.",

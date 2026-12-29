@@ -101,7 +101,7 @@ _OTHERS = re.compile(
 _HOW = (
     r"(?:(?:now|just|officially|finally|already|currently|also|still|permanently|recently|all)\s+)*"
 )
-_THERE = r"(?:(?:back|over|out|down|up)\s+)?(?:(?:in|to|into|at|near)\s+)?(?:(?:the|a|an|my|our|new|place|apartment|house|flat|in|at)\s+)*"
+_THERE = r"(?:(?:back|over|out|down|up)\s+)?(?:(?:in|to|into|at)\s+)?(?:(?:the|a|an|my|our|new|place|apartment|house|flat|in|at)\s+)*"
 _OF_HIS = r"(?:my|our|ME's)\s+(?:(?:new|current|permanent|home|job|day)\s+)?"
 _JOB_AT = r"(?:(?:at|for|with|as|in)\s+)?(?:(?:a|an|the|my|our)\s+)?"
 _ABOUT_HIM: dict[str, tuple[str, str]] = {
@@ -127,11 +127,20 @@ _ABOUT_HIM: dict[str, tuple[str, str]] = {
 _WHICH = {"home": "home", "city": "home", "address": "home", "residence": "home", "location": "location", "travel": "location",
           "trip": "location", "job": "job", "employer": "job", "work": "job", "workplace": "job", "company": "job",
           "title": "job", "role": "job", "position": "job"}  # fmt: skip
-# what may follow: the end, a time, a place it is in. Never another name ("Springfield Heights") or a second verb
-_THEN = (
-    r"[\s.!]*(?:$|\b(?:with|since|until|till|for|from|now|again|right|this|next|last|at|in|near|as|to|permanently|temporarily|"
-    rf"on|by|these|full|part|today|tonight|yesterday|tomorrow|starting|after|before|through|over|already|officially|\d+|{'|'.join(_DAY_NAMES)}|{_MONTH})\b)"
+# what may follow: the end, a day, and per topic a little more. Never another name ("Springfield Heights"), a second verb or a
+# phrase that makes it half true ("on weekends", "in the game", "for a month")
+_WHEN = (
+    rf"now|again|right now|already|permanently|officially|today|tonight|yesterday|tomorrow|(?:this|next|last) \w+|"
+    rf"(?:(?:since|from|on|in|starting|as of|after|before) (?:the )?)?(?:now|today|tomorrow|next \w+|last \w+|\d+\S*|"
+    rf"(?:{'|'.join(_DAY_NAMES)})\b|{_MONTH}\b)|with my \w+|for (?:good|now|work|school|college)"
 )
+_THEN = {
+    "home": _WHEN,
+    "location": rf"{_WHEN}|(?:until|till|through|to|for) .+",
+    "job": rf"{_WHEN}|(?:at|as) .+",
+}
+
+
 _ELSEWHERE = re.compile(
     r"\b(?:then|back|left|moved|moving|returned|before that|not any ?more)\b", re.I
 )
@@ -147,7 +156,7 @@ _PERSON = re.compile(
 )
 _NAME = re.compile(r"(?<=\s)(?!(?:I|I'm|I've|I'll|I'd|My|We|Our|" + "|".join(d.title() for d in _DAY_NAMES) + r")\b)[A-Z][a-z]+\b")  # fmt: skip
 _NO_LONGER = re.compile(
-    r"\b(?:used to|formerly|former|no longer|any ?more|stopp?(?:ed|ing)?|quit(?:ting)?|left|leaving|previous(?:ly)?|lived|worked|"
+    r"\b(?:used to|formerly|former|no longer|any ?more|stopp?(?:ed|ing)?|quit(?:ting)?|left|leaving|previous(?:ly)?|lived|worked|sold|lost|rented|cancell?ed|"
     r"was|were|moved (?:out|away|from)|instead of|rather than|except|hardly|barely|neither|wish)\b",
     re.I,
 )
@@ -191,6 +200,7 @@ _ABOUT_THAT = re.compile(
     r"at least|actually|right|true|really|nah|i wish|i hope|i guess|who|why|did|says who)\b|\b(?:that|this)\b.*\?|\bif (?:that|this|it)\b|^\s*(?:-|–|—|~)\s*\w+\W*$",
     re.I,
 )
+_SIGNED = re.compile(r"\s[-–—~]\s*[A-Z]\w+\W*$")  # "Blue Kite is over - Sam"
 # the sentence before it, when that says the next one is a text, a question or somebody else's news
 _INTRODUCES = re.compile(
     r"\b(?:write|wrote|written|post|publish|send|sent|reply|say|repeat|read|look|tweet|announce|message|text|email|mail|letter|note|notes|"
@@ -319,6 +329,8 @@ def _stands(clauses: list[str], clear: list[set[str]], subjects: list[list[str]]
 
 def _astray(all_: list[str], start: int, end: int) -> bool:
     """The sentences around these make them something else than his statement."""
+    if _SIGNED.search(all_[end - 1]):
+        return True
     if end < len(all_) and _ABOUT_THAT.search(all_[end]):
         return True
     if (
@@ -418,7 +430,12 @@ def _about_him(text: str, value: str, topic: str | None, me: str, later: bool) -
 
             def says(shape: str, c: str = c, who: str = who) -> bool:
                 return (
-                    re.match(rf"{_LEAD}(?:{shape.replace('ME', who)}){_THEN}", c, re.I) is not None
+                    re.match(
+                        rf"{_LEAD}(?:{shape.replace('ME', who)})[\s.!]*(?:$|(?<=\s)(?:{_THEN[topic]})(?!\w))",
+                        c,
+                        re.I,
+                    )
+                    is not None
                 )
 
             if not says(now) and not (later and says(ahead)):
@@ -461,6 +478,8 @@ def supports(
     q, whole = flat(quote), flat(within or quote)
     if mode(whole) is not Mode.STATES:
         return "the quote asks or supposes; it does not state"
+    if _SIGNED.search(whole):
+        return "somebody else's name stands under it"
     if body is not None and taken_back(body):
         return "he takes it back in the same message, or it is a text he wants"
     if body is not None:

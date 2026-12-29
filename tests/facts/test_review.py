@@ -136,6 +136,17 @@ ABOUT_OTHERS = [
     ("home", "Springfield", "I live in Springfield or Shelbyville"),
     ("home", "Springfield", "I wish I lived in Springfield"),
     ("home", "Springfield", "I love Springfield"),
+    ("home", "Springfield", "I live in Springfield on weekends"),
+    ("home", "Springfield", "I moved to Springfield in the game"),
+    ("home", "Springfield", "I moved to Springfield for a month"),
+    ("home", "Springfield", "I live in Springfield - Sam"),
+    ("home", "Springfield", "I live in Springfield as far as they know"),
+    ("home", "Springfield", "I live in Springfield Heights"),
+    ("location", "Denver", "I'm in Denver on the map"),
+    ("location", "Denver", "I'm in the Denver group chat"),
+    ("job", "Harbor Cafe", "I joined Harbor Cafe for lunch"),
+    ("job", "Harbor Cafe", "I work at Harbor Cafe's competitor"),
+    ("car", "Civic", "I sold my Civic"),
     ("home", "Springfield", "I'm moving to Springfield"),  # not yet, and no date
     ("current_home", "Springfield", "I met Sam in Springfield"),
     ("location", "Denver", "Sam is in Denver until Friday"),
@@ -343,8 +354,10 @@ async def test_undo_goes_back_one_step_at_a_time_and_only_the_last(w):
 
 async def test_a_secret_cannot_hide_in_the_attribute(w):
     before = await w.dump()
-    for attribute in ("card_4111111111111111", "ssn_123456789"):
-        assert (await w.remember(AYMAN, attribute=attribute, value="x")).result == "refused"
+    for attribute, value in (
+        ("card_4111111111111111", "x"), ("ssn_123456789", "x"), ("ssn", "123456789"), ("wifi_password", "hunter22"),
+    ):  # fmt: skip
+        assert (await w.remember(AYMAN, attribute=attribute, value=value)).result == "refused"
     assert await w.dump() == before
 
 
@@ -359,7 +372,7 @@ async def everything(w) -> str:
 
 
 async def test_a_forgotten_name_is_in_no_table(w):
-    await service.add_subject(w.db, AYMAN, MARK, "venture", ["ZQ1"], NOW)
+    await service.add_subject(w.db, AYMAN, MARK, "venture", ["ZUL9"], NOW)
     await service.add_subject(w.db, AYMAN, "Harbor Cafe", "venture", ["the Zebra Quill cafe"], NOW)
     await w.speakers("alice")
     await watch.sweep(w.db, NOW, ON)
@@ -371,7 +384,7 @@ async def test_a_forgotten_name_is_in_no_table(w):
     await w.remember(ALICE, "ayman", "founder", attribute="zebra_quill_role", origin="note")
     await w.remember(AYMAN, "ayman", "I run ZebraQuill", attribute="work")
     await w.remember(AYMAN, "Zebra Quil", "live")
-    await w.remember(BOB, "Harbor Cafe", "x", attribute="note", quote="next to ZQ1", origin="outside")  # fmt: skip
+    await w.remember(BOB, "Harbor Cafe", "x", attribute="note", quote="next to ZUL9", origin="outside")  # fmt: skip
     last = (await w.rows("SELECT id FROM fact_changes ORDER BY rowid DESC LIMIT 1"))[0]["id"]
     await service.undo(w.db, AYMAN, last, day(2))
     await nightly.run(w.db, day(3), CHICAGO)
@@ -382,7 +395,7 @@ async def test_a_forgotten_name_is_in_no_table(w):
     await watch.sweep(w.db, day(4), ON)
     await nightly.run(w.db, day(5), CHICAGO)
     left = await everything(w)
-    for name in ("zebra", "quill", "zq1"):
+    for name in ("zebra", "quill", "zul9"):
         assert name not in left, name
 
 
@@ -532,3 +545,50 @@ async def _holds(w, at) -> None:
         "unconfirmed since" in built.text
     )  # a date passes on the card by itself; the nightly run stores that
     assert rows and (ripe or rows[0]["hash"] == (await card.build(w.db, at, CHICAGO)).hash)
+
+
+# ---- secrets, and names that only look forgotten
+@pytest.mark.parametrize(
+    "text",
+    [
+        "4111.1111.1111.1111",
+        "4 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1",
+        "4111 1111\n1111 1111",
+        "３７８２ ８２２４６３ １０００５",
+        "his social is 123-45-6789",
+        "password is hunter22",
+        "the password: hunter22 for the shop",
+        "the pin is 4821",
+        "passport number X1234567",
+        "routing 021000021 account 123456789",
+        "the code is 482913",
+        "ghp_" + "a1B2" * 9,
+    ],
+)
+async def test_more_secrets_are_refused(w, text):
+    for kw in ({"value": text}, {"value": "x", "quote": text}):
+        assert (await w.remember(AYMAN, attribute="note", **kw)).result == "refused"
+    await watch.sweep(w.db, NOW, ON)
+    await w.say("ayman", f"Blue Kite is over, {text}")
+    await watch.sweep(w.db, NOW, ON)
+    assert await w.rows("SELECT * FROM facts") == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "no password on the wifi at the shop",
+        "pin the menu to the door",
+        "the code of conduct",
+        "account manager",
+    ],
+)
+async def test_talk_about_secrets_is_no_secret(w, text):
+    assert (await w.remember(AYMAN, attribute="note", value=text)).result == "saved"
+
+
+async def test_forgetting_a_name_leaves_another_subject_that_holds_it_and_says_so(w):
+    await service.add_subject(w.db, AYMAN, "Blue Kite Two", "venture", [], NOW)
+    counts = await service.forget(w.db, AYMAN, "Blue Kite", NOW)
+    assert counts["names_left"] == 1 and counts["subjects"] == 1
+    assert [s["name"] for s in await service.find(w.db, "Blue Kite Two", NOW)] == ["Blue Kite Two"]

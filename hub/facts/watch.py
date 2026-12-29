@@ -86,7 +86,7 @@ async def _read(
     await service.activate(c, now)
     out: list[str] = []
     for sid, (status, quote) in said.items():
-        if service.unfit(quote) or len(quote) > service.MAX_QUOTE:
+        if service.unfit(words.flat(m["body"])) or len(quote) > service.MAX_QUOTE:
             out.append("refused")
             continue
         if await service.forgotten(c, quote):  # written before he said forget, or in passing since

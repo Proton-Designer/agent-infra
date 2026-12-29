@@ -58,6 +58,12 @@ OF_HIM = {"home": Category.HOME, "location": Category.TEMPORARY}
 MAX_VALUE, MAX_QUOTE, MAX_NAME, MAX_VIEW = 300, 500, 80, 1500
 ATTRIBUTE = re.compile(r"[a-z][a-z0-9_]{0,39}")
 _SSN = re.compile(r"(?<!\d)\d{3}[- ]\d{2}[- ]\d{4}(?!\d)|\b(?:ssn|social security)\D{0,20}\d{9}(?!\d)", re.I)  # fmt: skip
+# a password, a PIN, a door code, a passport or account number: the word for it, then something with digits in it
+_LABELLED = re.compile(
+    r"\b(?:(?:password|passcode|passwd|pwd|pin|cvv|cvc|otp|code)(?:\s+(?:is|was|number|for\s+\w+)|\s*[:=])*\s+(?=\S*\d)\S{3,}|"
+    r"(?:passport|licen[cs]e|visa|routing|account|acct|iban|tax id|itin|ein)(?:\s+(?:is|number|no\.?|id)|\s*[:=#])*\s+(?=(?:\S*\d){6})\S+)",
+    re.I,
+)
 _DIGITS = re.compile(r"\d+(?:[ .–-]\d+)*")
 _COLS = (
     "subject_id, attribute, value, category, kind, source, quote, said_by, message_id, said_at,"
@@ -257,7 +263,12 @@ def _card_number(text: str) -> bool:
 def unfit(*texts: str) -> str | None:
     """Why these words are never stored. The reason never repeats them."""
     for text in texts:
-        if write_guard.scan(text) is not None or _card_number(text) or _SSN.search(text):
+        if (
+            write_guard.scan(text) is not None
+            or _card_number(text)
+            or _SSN.search(text)
+            or _LABELLED.search(text)
+        ):
             return "it holds a secret, a card or ID number, or hidden characters: those are never saved here"
         if any(unicodedata.category(ch) == "Cc" and ch not in "\n\t\r" for ch in text):
             return "it holds control characters"
@@ -272,7 +283,7 @@ def _clean(req: Remember) -> Remember | str:
         value=" ".join(req.value.split()),
         quote=words.flat(req.quote),
     )
-    why = unfit(req.subject, req.attribute.replace("_", " "), req.value, req.quote)
+    why = unfit(req.subject, f"{req.attribute.replace('_', ' ')} {req.value}", req.value, req.quote)
     if why:
         return why
     if not ATTRIBUTE.fullmatch(req.attribute):
