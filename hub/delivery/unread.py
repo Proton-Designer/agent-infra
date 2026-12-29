@@ -47,6 +47,7 @@ LOOKBACK_S = (
 )  # older unread mail is history, not a new outage (and no storm at first start)
 SILENT_S = 3600  # shown something, and no sign of life at all for this long
 SILENT_SURE_S = 300  # and still so this much later: a hub or a laptop that was off hears from its sessions again within it
+FRESH_S = 2 * 3600  # a message of Ayman's rings him at night only this long after he wrote it
 STANDING_S = 24 * 3600  # an outage this old is in the daily digest
 NO_RING = frozenset({None, "", "none"})
 
@@ -235,6 +236,17 @@ async def _said_elsewhere(db: Database, agent_id: str, since: str, owners: bool 
     )
 
 
+async def _alarmed(db: Database, agent_id: str, since: str) -> bool:
+    """This alarm itself told Ayman of the agent after `since`. It names every message that waits then."""
+    return bool(
+        await db.fetchone(
+            "SELECT 1 FROM messages WHERE room_id=? AND created_at > ? AND json_extract(data,'$.alert')='unread_alarm'"
+            " AND json_extract(data,'$.agent')=? LIMIT 1",
+            (system_posts.OWNER_ROOM, since, agent_id),
+        )
+    )
+
+
 async def _alert(
     db: Database, notifier: Any, agent: Any, rows: list[Any], now: datetime, why: str | None = None
 ) -> None:
@@ -244,7 +256,10 @@ async def _alert(
         f"{await _label(db, agent['id'])} has not read {len(rows)} message(s) for {_long(now, oldest['created_at'])} "
         f"(oldest from {await _label(db, oldest['sender_id'])}). Likely cause: {why}."
     )
-    owners = any(r["sender_id"] == OWNER for r in rows)
+    # his own message unanswered does not wait for his quiet hours; anything else does, and so does one of his that has waited for
+    # hours already (the hub was off, or a new version told what an older one did not): that is no reason to ring at night
+    fresh = _iso(now - timedelta(seconds=FRESH_S))
+    owners = any(r["sender_id"] == OWNER and r["created_at"] >= fresh for r in rows)
     await system_posts.notify_owner(
         db,
         notifier,
@@ -252,8 +267,8 @@ async def _alert(
         {"alert": "unread_alarm", "agent": agent["id"]},
         cls=attention.INTERRUPT,
         subject=f"unread:{agent['id']}:{oldest['seq']}",
-        # his own message unanswered does not wait for his quiet hours; anything else does
         source=attention.HUB if owners else None,
+        at=_iso(now),
     )
 
 
@@ -309,7 +324,11 @@ async def sweep(db: Database, notifier: Any, cfg: Config, now: datetime | None =
                     tell = rows
             elif owners and not state.get("owner"):  # his own words joined: once
                 state["owner"] = True
-                if not await _said_elsewhere(db, agent_id, owners[0]["created_at"], True):
+                first_of_his = owners[0]["created_at"]
+                # `owner` is missing in a row that an older hub wrote: what it told him then counts
+                if not await _said_elsewhere(
+                    db, agent_id, first_of_his, True
+                ) and not await _alarmed(db, agent_id, first_of_his):
                     tell = owners
             if tell:
                 state["alerted"] = True

@@ -5,7 +5,7 @@ import pytest
 from hub.console import agents as console_agents
 from hub.delivery import unread
 from hub.delivery.inbox import record_displayed
-from hub.messages import system_posts
+from hub.messages import attention, system_posts
 from tests.delivery.test_wake import NTFY, rig  # noqa: F401
 from tests.delivery.test_wake_github import _duet, _ops, gh  # noqa: F401
 
@@ -518,3 +518,39 @@ async def test_an_alert_whose_push_failed_reaches_him_later(gh, attention_mode):
         await unread.sweep(gh.hub.db, None, CFG, gh.clock())
         total = await pushes(gh, done)
     assert total == 2
+
+
+async def forget_that_he_was_told_of_his(rig):  # noqa: F811
+    """The row as the hub before this version wrote it: no word on whether his own message was among what he was told."""
+    open_ = await unread.outages(rig.hub.db)
+    for o in open_.values():
+        o.pop("owner", None)
+    await unread._put(rig.hub.db, unread.STATE_KEY, open_)
+
+
+@pytest.mark.parametrize("his_first", [True, False])
+async def test_the_first_start_of_this_version_repeats_nothing_he_was_told(rig, his_first):  # noqa: F811
+    room, _ = await dm(rig, sender="ayman" if his_first else "sender")
+    rig.clock.advance(1000)
+    await sweep(rig)
+    assert len(await told(rig)) == 1
+    if not his_first:  # his message joined later, and no alert has named it: that is news
+        await waiting(rig, await rig.dm("ayman", "bob"), "ayman")
+    await forget_that_he_was_told_of_his(rig)
+    rig.clock.advance(15 * 3600)
+    await sweep(rig)
+    await sweep(rig)
+    assert len(await told(rig)) == (1 if his_first else 2)
+
+
+@pytest.mark.parametrize("hours,rings_at_night", [(0.3, True), (15, False)])
+async def test_only_a_message_he_wrote_lately_rings_him_at_night(rig, hours, rings_at_night):  # noqa: F811
+    attention.configure(True, 8, "00:00-23:59", "UTC")
+    try:
+        await dm(rig, sender="ayman")
+        rig.clock.advance(hours * 3600)  # the hub was off, or an older one had not told him
+        await sweep(rig)
+        [item] = await rig.hub.db.fetchall("SELECT seq FROM attention_items")
+        assert await attention.judge(rig.hub.db, item["seq"], rig.clock()) is rings_at_night
+    finally:
+        attention.configure(False, 8, "23:00-07:00", "America/Chicago")

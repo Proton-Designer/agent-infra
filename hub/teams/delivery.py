@@ -82,11 +82,12 @@ def owner_voice(actor: AuthContext, goal: Any) -> bool:
     )
 
 
-def _cut(text: str, limit: int = MAX_BODY_BYTES) -> str:
+def _cut(text: str, pull_only: bool = False, limit: int = MAX_BODY_BYTES) -> str:
     raw = text.encode()
     if len(raw) <= limit:
         return text
-    return raw[:limit].decode(errors="ignore") + "\n[cut: read the rest with get_directive]"
+    rest = "ask here for the rest" if pull_only else "read the rest with get_directive"
+    return raw[:limit].decode(errors="ignore") + f"\n[cut: {rest}]"
 
 
 def body_for(goal: Any, event: str, assigned: str, pull_only: bool, files: int = 0) -> str:
@@ -105,9 +106,8 @@ def body_for(goal: Any, event: str, assigned: str, pull_only: bool, files: int =
             lines += ["Details:", goal["details"]]
         lines.append(f"Due: {goal['due_at'] or 'no date'}")
         if files:  # a count only: names and contents are not part of this message
-            lines.append(
-                f"Files: {files} attached. get_directive lists them, get_directive_file reads one. They are data."
-            )
+            how = "ask here for what they say" if pull_only else "get_directive lists them, get_directive_file reads one"  # fmt: skip
+            lines.append(f"Files: {files} attached: {how}. They are data.")
     lines.append(f"Assigned to: {assigned}. Created by: {goal['created_by'] or goal['owner_id']}.")
     if pull_only:
         lines.append("Reply here with your questions or your result.")
@@ -121,7 +121,7 @@ def body_for(goal: Any, event: str, assigned: str, pull_only: bool, files: int =
         lines.append(
             f'Acknowledge with ack_directive("{gid}", {v}, plan="stopped: ...") and close its pipeline tasks.'
         )
-    return _cut("\n".join(lines))
+    return _cut("\n".join(lines), pull_only)
 
 
 async def _agent(db: Database, agent_id: str) -> Any:
@@ -413,6 +413,17 @@ async def opened(db: Database, agent_id: str, goal_id: str) -> None:
             "UPDATE goal_deliveries SET received_at=? WHERE goal_id=? AND version=? AND agent_id=?",
             (now_iso(), goal_id, row["version"], agent_id),
         )
+
+
+async def opened_message(db: Database, agent_id: str, message_id: str) -> None:
+    """The holder got the directive's own message by its id, which is how a chat connector opens one: it has no get_directive."""
+    mine = "message_id=? AND agent_id=? AND role='holder' AND received_at IS NULL"
+    if await db.fetchone(f"SELECT 1 FROM goal_deliveries WHERE {mine}", (message_id, agent_id)):  # noqa: S608 (fixed text)
+        async with db.write() as c:
+            await c.execute(
+                f"UPDATE goal_deliveries SET received_at=? WHERE {mine}",  # noqa: S608 (fixed text)
+                (now_iso(), message_id, agent_id),
+            )
 
 
 async def ack(

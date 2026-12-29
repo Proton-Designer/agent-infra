@@ -242,7 +242,8 @@ why** (422 without a note). Failing a card stays `update_task`.
 block, an assignment, a commit report. A note or a verdict is accepted; anything that asks for a move still gets its 409, and what was
 sent is kept as a note on the card. **Only a commit made on it after it was finished reopens it**, where git moves the cards (not an older
 commit reported late, not binding its branch again); a parent also follows its children. A late **CHANGES** is told to the team's lead
-once, with the reviewer's words quoted as data: what is right goes on a new card that says `follows card <id>`. The card then carries
+once, with the reviewer's words quoted as data (Ayman's own come as his message, with his authority; no lead: the card's holder): what is
+right goes on a new card that says `follows card <id>`. The card then carries
 `late_changes {by, at, text: "changes asked after it was finished"}`. If the commit that shipped is not the one that was reviewed, however
 the card was finished, it carries `unreviewed {commit, text: "shipped with a commit nobody reviewed"}` until somebody gives a verdict on that
 commit. Nobody can be asked to review a finished card.

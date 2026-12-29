@@ -120,6 +120,60 @@ async def test_with_no_lead_the_holder_is_told(hub, repo):
     assert [m for m in await to(hub, E1) if "one more case" in m]
 
 
+async def test_ayman_who_asks_for_changes_late_is_read_as_ayman(hub, repo):
+    """His verdict on a finished card reaches the lead as his own message, with his authority, not as a peer's words the hub quotes."""
+    team = await setup(hub, repo)
+    task = await finished(hub, team)
+    for _ in range(2):  # sent twice: one message
+        r = await say(team, task, "owner", "CHANGES", "the port is wrong")
+        assert r.status_code == 200, r.text
+    assert (
+        "was told" in (await say(team, task, "owner", "CHANGES", "and the name")).json()["warning"]
+    )
+    got = await fetch_inbox(hub.db, LEAD, since=0, room=None, mentions_only=False, limit=100)
+    his = [m for m in got if "the port is wrong" in m["content"]]
+    assert [(m["from"]["id"], m["trust"], m["room"]) for m in his] == [("ayman", "owner_verified", f"dm:ayman:{LEAD}")]  # fmt: skip
+    assert his[0]["content"].startswith(f"CHANGES on card {task}, which is completed: the port is wrong\n[hub: ")  # fmt: skip
+    assert not [m for m in await to(hub, LEAD) if "Changes asked" in m]
+    assert await state_of(hub, task) == "completed"
+    assert (await kept(hub, task))[0] == "CHANGES: the port is wrong"
+
+
+async def test_a_message_of_his_that_cannot_go_is_quoted_by_the_hub(hub, repo, monkeypatch):
+    team = await setup(hub, repo)
+    task = await finished(hub, team)
+
+    async def refused(*a, **k):
+        return False
+
+    monkeypatch.setattr(pipeline, "_dm", refused)
+    assert (await say(team, task, "owner", "CHANGES", "one more case")).status_code == 200
+    assert [m for m in await to(hub, LEAD) if "ayman now asks for changes" in m and "| one more case" in m]  # fmt: skip
+
+
+async def test_the_same_words_about_a_card_that_was_finished_again_are_told_again(hub, repo):
+    team = await setup(hub, repo)
+    task = await finished(hub, team)
+    await say(team, task, "e2", "CHANGES", "the build is red")
+    async with hub.db.write() as c:  # reopened by a commit, and finished again
+        await c.execute("UPDATE messages SET created_at='2026-01-01T00:00:00.000Z' WHERE json_extract(data,'$.kind')='late_changes'")  # fmt: skip
+    r = await say(team, task, "e2", "CHANGES", "the build is red")
+    assert "was told" in r.json()["warning"]
+    assert len([m for m in await to(hub, LEAD) if "the build is red" in m]) == 2
+
+
+async def test_nobody_is_said_to_be_told_whose_mail_nobody_reads(hub, repo):
+    """No lead, and the holder was revoked after the card was finished: the reviewer hears what to do, the card says the rest."""
+    team = await setup(hub, repo)
+    task = await finished(hub, team)
+    async with hub.db.write() as c:
+        await c.execute("UPDATE teams SET lead_agent_id=NULL")
+        await c.execute("UPDATE agents SET revoked_at='2026-01-01T00:00:00Z' WHERE id=?", (E1,))
+    said = (await say(team, task, "e2", "CHANGES", "one more case")).json()["warning"]
+    assert "was told" not in said and "add_pipeline_task" in said
+    assert not [m for m in await to(hub, E1) if "one more case" in m]
+
+
 async def test_a_card_finished_while_the_verdict_is_checked_stays_finished(hub, repo, monkeypatch):
     team = await setup(hub, repo)
     task = await card(hub, team, "Close call", "in_progress")

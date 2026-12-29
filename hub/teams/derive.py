@@ -416,12 +416,17 @@ async def _rolled_back(db: Database, watched: dict[str, Head], task_id: str | No
         .replace("+00:00", "Z")
     )
     out = []
-    for card in await _cards(db, ("completed",), task_id):
-        last = await db.fetchone(
-            "SELECT json_extract(detail,'$.to') AS t, json_extract(detail,'$.live') AS live FROM audit_log"
-            " WHERE action='task.stage' AND target=? AND at >= ? ORDER BY rowid DESC LIMIT 1",
-            (card.id, since),
+    # the moves of those days once, not the log once per card: 650 finished cards took 10 s of every ten minutes
+    lasts = {
+        r["card"]: r
+        for r in await db.fetchall(
+            "SELECT target AS card, json_extract(detail,'$.to') AS t, json_extract(detail,'$.live') AS live FROM audit_log"
+            " WHERE action='task.stage' AND at >= ? ORDER BY rowid",
+            (since,),
         )
+    }
+    for card in await _cards(db, ("completed",), task_id):
+        last = lasts.get(card.id)
         if last is None or last["t"] != "completed" or not last["live"]:
             continue  # closed by hand, or long ago
         row = await db.fetchone(
