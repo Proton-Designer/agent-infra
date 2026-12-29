@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from hub.agents import service
 from hub.auth.deps import AuthContext
 from hub.db.util import now
@@ -205,7 +207,7 @@ async def test_pipeline_tools_end_to_end_with_block_and_post(env: Env):
     assert err and "not in the team's room" in str(refused)
 
 
-async def _gone_before_the_send(env: Env, monkeypatch, gone: str) -> None:
+async def _gone_before_the_send(env: Env, gone: str) -> None:
     """`stranger`, a guest of the team's room, passes team_post's first check and is gone when the message is to be stored."""
     await setup(env)
     db = env.app.state.db
@@ -219,24 +221,21 @@ async def _gone_before_the_send(env: Env, monkeypatch, gone: str) -> None:
             await c.execute(gone, {"now": now()})
         return await insert(*a, **kw)
 
-    monkeypatch.setattr(messages, "_insert", late)
-    refused, err = await call(env, "kg2-engineer-1", "team_post", **args)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(messages, "_insert", late)
+        refused, err = await call(env, "kg2-engineer-1", "team_post", **args)
     assert err and "not in the team's room" in str(refused), refused
     assert await db.fetchone("SELECT 1 FROM messages WHERE body='over to you'") is None
 
 
 @with_env
-async def test_team_post_to_a_guest_who_left_before_the_send(env: Env, monkeypatch):
-    await _gone_before_the_send(
-        env, monkeypatch, "DELETE FROM members WHERE agent_id='stranger' AND :now != ''"
-    )
+async def test_team_post_to_a_guest_who_left_before_the_send(env: Env):
+    await _gone_before_the_send(env, "DELETE FROM members WHERE agent_id='stranger' AND :now != ''")
 
 
 @with_env
-async def test_team_post_to_a_guest_revoked_before_the_send(env: Env, monkeypatch):
-    await _gone_before_the_send(
-        env, monkeypatch, "UPDATE agents SET revoked_at=:now WHERE id='stranger'"
-    )
+async def test_team_post_to_a_guest_revoked_before_the_send(env: Env):
+    await _gone_before_the_send(env, "UPDATE agents SET revoked_at=:now WHERE id='stranger'")
 
 
 @with_env
