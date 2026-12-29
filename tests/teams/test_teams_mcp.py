@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from hub.agents import service
 from hub.auth.deps import AuthContext
+from hub.db.util import now
+from hub.messages import service as messages
 from hub.teams import service as teams
 from tests.mcp.conftest import Env, parse, with_env
 from tests.teams.conftest import spec
@@ -201,6 +203,40 @@ async def test_pipeline_tools_end_to_end_with_block_and_post(env: Env):
         env, "kg2-engineer-1", "team_post", team="kg2", text="hi", mention="ayman-nobody"
     )
     assert err and "not in the team's room" in str(refused)
+
+
+async def _gone_before_the_send(env: Env, monkeypatch, gone: str) -> None:
+    """`stranger`, a guest of the team's room, passes team_post's first check and is gone when the message is to be stored."""
+    await setup(env)
+    db = env.app.state.db
+    args = {"team": "kg2", "text": "over to you", "mention": "stranger"}
+    out, err = await call(env, "stranger", "team_post", team="kg2", text="here")
+    assert not err, out
+    insert = messages._insert  # noqa: SLF001
+
+    async def late(*a, **kw):
+        async with db.write() as c:
+            await c.execute(gone, {"now": now()})
+        return await insert(*a, **kw)
+
+    monkeypatch.setattr(messages, "_insert", late)
+    refused, err = await call(env, "kg2-engineer-1", "team_post", **args)
+    assert err and "not in the team's room" in str(refused), refused
+    assert await db.fetchone("SELECT 1 FROM messages WHERE body='over to you'") is None
+
+
+@with_env
+async def test_team_post_to_a_guest_who_left_before_the_send(env: Env, monkeypatch):
+    await _gone_before_the_send(
+        env, monkeypatch, "DELETE FROM members WHERE agent_id='stranger' AND :now != ''"
+    )
+
+
+@with_env
+async def test_team_post_to_a_guest_revoked_before_the_send(env: Env, monkeypatch):
+    await _gone_before_the_send(
+        env, monkeypatch, "UPDATE agents SET revoked_at=:now WHERE id='stranger'"
+    )
 
 
 @with_env

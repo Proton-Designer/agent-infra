@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -302,6 +303,8 @@ async def send_message(
     from_hub: bool = False,  # hub code writing its own typed message; no request can set it
     owner_attention: tuple[str, str]
     | None = None,  # TASK-244: (class, subject) of a message to Ayman, set by hub code only
+    check: Callable[[Any], Awaitable[None]]
+    | None = None,  # the caller's own rule, run inside the write that stores the message; raises to refuse
 ) -> dict[str, Any]:
     if "hub:send" not in ctx.scopes:
         await rooms.deny(db, ctx, "message.send", room_ref, (403, "missing scope hub:send"))
@@ -372,6 +375,7 @@ async def send_message(
             thread_root, mentions, requires_ack, task, att_ids, client_msg_id, owner_attention, cc, everyone,
             ring_now,
             from_hub or ctx.agent_id == "system",
+            check=check,
         )  # fmt: skip
     except _PairLimit as e:
         await _pair_alert(db, ctx, room, e.chain, e.tasks)
@@ -554,6 +558,7 @@ async def _insert(
     everyone: bool = False,
     ring_now: bool = False,
     hubs_words: bool = False,  # written by hub code: its text is not read for @names
+    check: Callable[[Any], Awaitable[None]] | None = None,
 ) -> dict[str, Any]:
     explicit = mentions  # SEND-ONLY-FORWARD copies go for names the sender typed, not for @everyone
     async with db.write() as c:
@@ -577,6 +582,8 @@ async def _insert(
             again = (409, "room is archived")
         if again:
             raise HubError(*again)
+        if check:
+            await check(c)
         if (
             everyone
         ):  # counted and expanded in the transaction, so two sends cannot both be the third
