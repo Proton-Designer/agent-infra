@@ -100,5 +100,5 @@ async def test_nothing_online_says_when_it_was_last_seen_and_never_seen_stays_no
     assert (m["state"], m["live"]) == ("offline", 0) and m["last_seen_at"]
     rows, popover = await widget(hub)
     assert "mrow s-offline" in rows and "offline" in rows
-    assert "Offline · last seen 3 h ago" in popover and "msplit" not in popover
-    assert "Nothing is reporting from this machine." in popover
+    assert "Asleep or away since " in popover and "msplit" not in popover
+    assert "This machine may sleep: nothing is wrong." in popover

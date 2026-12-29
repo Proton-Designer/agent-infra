@@ -384,7 +384,7 @@ async def send_message(
             {"code": "pair_limit", "message": f"{said}; it is paused until a person posts here"},
         ) from None
     except _HopLimit as e:
-        await _hop_alert(db, ctx, room, e.root, e.mention)
+        await _hop_alert(db, ctx, room, e.root, e.mention, e.chain)
         raise HubError(
             409,
             {
@@ -414,46 +414,94 @@ async def _may_ring_everyone(db: Database, ctx: AuthContext, room: Any) -> None:
         )  # fmt: skip
 
 
+AGAIN = "\nStopped again today: "
+
+
 class _PairLimit(Exception):
     def __init__(self, chain: str, tasks: bool = False) -> None:
         self.chain, self.tasks = chain, tasks
 
 
+async def _tell_breaker(
+    c: Any,
+    ctx: AuthContext,
+    room: Any,
+    key: str,
+    chain: str | None,
+    text: str,
+    data: dict[str, Any],
+) -> None:
+    """One line to Ayman per group of agents and day (his day). A further exchange of theirs that is stopped the same day is counted
+    on that line; one stopped exchange (`key`) is told or counted once, however often its agents try again. The same exchange stopped
+    again after a person reopened it (`<exchange>@<that person's message>`) is news: a line of its own."""
+    async with c.execute(
+        "SELECT 1 FROM messages WHERE room_id=? AND kind='system' AND (json_extract(data,'$.chain_key')=?"
+        " OR EXISTS (SELECT 1 FROM json_each(data,'$.more') WHERE value=?))",
+        (system_posts.OWNER_ROOM, key, key),
+    ) as cur:
+        if await cur.fetchone() is not None:
+            return
+    async with c.execute(
+        "SELECT DISTINCT m.sender_id FROM messages m JOIN agents a ON a.id=m.sender_id WHERE m.room_id=? AND (m.chain_id=? OR m.id=?)"
+        " AND a.kind NOT IN ('human','system')",
+        (room["id"], chain, chain),
+    ) as cur:
+        agents = sorted({ctx.agent_id, *(r["sender_id"] for r in await cur.fetchall())})
+    who, where = ",".join(agents), room["name"] or room["id"]
+    async with c.execute(
+        "SELECT seq, body, data FROM messages WHERE room_id=? AND kind='system' AND created_at >= ?"
+        " AND json_extract(data,'$.agents')=? ORDER BY seq DESC LIMIT 1",
+        (system_posts.OWNER_ROOM, attention.day_start(datetime.now(UTC)), who),
+    ) as cur:
+        line = await cur.fetchone()
+    kept = json.loads(line["data"]) if line else {}
+    keys = [k for k in (kept.get("chain_key"), *kept.get("more", [])) if k]
+    same = key.partition("@")[0]
+    if line is None or ("@" in key and any(k.partition("@")[0] == same for k in keys)):
+        named = ", ".join(agents[:4]) + (f" and {len(agents) - 4} more" if len(agents) > 4 else "")
+        data = {**data, "chain_key": key, "room_id": room["id"], "agents": who}
+        await system_posts.dispatch_owner(c, f"{text} Agents: {named}.", data, cls=attention.REPORT)
+        return
+    more = [*kept.get("more", []), key]
+    rooms_ = sorted({*kept.get("rooms", []), where})
+    places = ", ".join(rooms_[:4]) + (" and others" if len(rooms_) > 4 else "")
+    times = "once" if len(more) == 1 else f"{len(more)} times"
+    body = f"{line['body'].split(AGAIN)[0]}{AGAIN}{times} (in {places})."
+    await c.execute(
+        "UPDATE messages SET body=?, data=? WHERE seq=?",
+        (body, json.dumps({**kept, "more": more, "rooms": rooms_}), line["seq"]),
+    )
+
+
 async def _pair_alert(
     db: Database, ctx: AuthContext, room: Any, chain: str, tasks: bool = False
 ) -> None:
-    """One line to Ayman per paused chain; every refused send is audited."""
+    """Ayman is told of a paused chain (`_tell_breaker`); every refused send is audited."""
     async with db.write() as c:
-        async with c.execute(
-            "SELECT 1 FROM messages WHERE room_id=? AND kind='system' AND json_extract(data,'$.chain_key')=?",
-            (system_posts.OWNER_ROOM, f"pair:{chain}"),
-        ) as cur:
-            told = await cur.fetchone()
-        if told is None:
-            await system_posts.dispatch_owner(
-                c,
-                (
-                    "Loop breaker: tasks handed back and forth were stopped"
-                    if tasks
-                    else f"Loop breaker: two agents were stopped after {limits_cfg.PAIR_LIMIT} messages"
-                )
-                + f" in {room['name'] or room['id']}.",
-                {"alert": "pair_limit", "chain_key": f"pair:{chain}", "room_id": room["id"]},
-                cls=attention.REPORT,
-            )
+        text = (
+            "Loop breaker: tasks handed back and forth were stopped"
+            if tasks
+            else f"Loop breaker: two agents were stopped after {limits_cfg.PAIR_LIMIT} messages"
+        ) + f" in {room['name'] or room['id']}."
+        await _tell_breaker(c, ctx, room, f"pair:{chain}", chain, text, {"alert": "pair_limit"})
         await audit(c, ctx.agent_id, "limit.pair", room["id"], {"chain": chain}, ok=False)
 
 
 class _HopLimit(Exception):
-    def __init__(self, root: str | None, mention: bool = False) -> None:
-        self.root, self.mention = root, mention
+    def __init__(self, root: str | None, mention: bool = False, chain: str | None = None) -> None:
+        self.root, self.mention, self.chain = root, mention, chain
 
 
 async def _hop_alert(
-    db: Database, ctx: AuthContext, room: Any, root: str | None, mention: bool = False
+    db: Database,
+    ctx: AuthContext,
+    room: Any,
+    root: str | None,
+    mention: bool = False,
+    line: str | None = None,  # the chain its messages are in
 ) -> None:
-    """Tell Ayman exactly once per tripped chain (a human reply reopens it, so a later trip is a
-    new alert), and audit every refused send."""
+    """Tell Ayman of a tripped chain (a human reply reopens it, so a later trip counts again; `_tell_breaker`), and audit every
+    refused send."""
     chain = root or room["id"]
     where, params = (
         ("(m.id=? OR m.thread_root=?)", (root, root))
@@ -470,33 +518,16 @@ async def _hop_alert(
         ) as cur:
             row = await cur.fetchone()
         key = f"{chain}@{row['s'] if row else 0}"
-        async with c.execute(
-            "SELECT 1 FROM messages WHERE room_id=? AND kind='system' "
-            "AND json_extract(data, '$.chain_key') = ?",
-            (system_posts.OWNER_ROOM, key),
-        ) as cur:
-            already = await cur.fetchone() is not None
-        if not already:
-            data = json.dumps(
-                {"alert": "hop_limit", "chain_key": key, "thread_root": root, "room_id": room["id"]}
-            )
-            where_txt = (
-                f"thread {root} in {room['name'] or room['id']}"
-                if root
-                else (f"room {room['name'] or room['id']}")
-            )
-            # TODO(TASK-007): publish this alert via publish_committed once it is on main, so
-            # Ayman gets a push instead of waiting for the next poll.
-            await system_posts.dispatch_owner(
-                c,
-                f"Loop breaker: agents @mentioning each other in {room['name'] or room['id']} reached hop {HOP_LIMIT}; "
-                "that exchange is blocked until a person posts there."
-                if mention
-                else f"Loop breaker: {where_txt} reached hop {HOP_LIMIT}; agent messages in it "
-                "are blocked until a human replies.",
-                json.loads(data),
-                cls=attention.REPORT,
-            )
+        name = room["name"] or room["id"]
+        text = (
+            f"Loop breaker: agents @mentioning each other in {name} reached hop {HOP_LIMIT}; "
+            "that exchange is blocked until a person posts there."
+            if mention
+            else f"Loop breaker: {f'thread {root} in {name}' if root else f'room {name}'} reached hop {HOP_LIMIT}; agent messages in it "
+            "are blocked until a human replies."
+        )
+        data = {"alert": "hop_limit", "thread_root": root}
+        await _tell_breaker(c, ctx, room, key, line, text, data)
         await audit(c, ctx.agent_id, "limit.hop", room["id"], {"chain": chain}, ok=False)
 
 
@@ -600,7 +631,7 @@ async def _insert(
         # a new task in a group room that was handed on from another: its hop counts back-edges, not messages
         handed_on = answers is not None and (task or kind == "task") and room["kind"] != "dm"
         if hop >= HOP_LIMIT:
-            raise _HopLimit(root, mention=answers is not None and not handed_on)
+            raise _HopLimit(root, mention=answers is not None and not handed_on, chain=chain)
         if handed_on:
             if chain and limits_cfg.PAIR_LIMIT and hop > limits_cfg.PAIR_LIMIT:
                 raise _PairLimit(chain, tasks=True)

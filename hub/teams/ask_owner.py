@@ -75,6 +75,8 @@ async def create(
     deadline_minutes: int,
     now: datetime | None = None,
     reply: str | None = None,  # set: the asker reads the answer itself and no message is sent
+    task_id: str
+    | None = None,  # the card this is about: with the card blocked on him it is one need, told once
 ) -> dict[str, Any]:
     if not ON:
         raise HubError(404, "ask_owner is off on this hub")
@@ -95,6 +97,14 @@ async def create(
     if not 1 <= deadline_minutes <= MAX_MINUTES:
         raise HubError(422, f"deadline_minutes: 1-{MAX_MINUTES}")
     now = now or datetime.now(UTC)
+    if task_id and not await db.fetchone(
+        "SELECT 1 FROM tasks t JOIN messages m ON m.id=t.message_id WHERE t.message_id=:task AND (t.assignee_id=:me OR"
+        " m.sender_id=:me OR EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id=:task AND b.created_by=:me))",
+        {"task": task_id, "me": ctx.agent_id},
+    ):
+        raise HubError(
+            422, "task_id must be a card you hold, posted or blocked; leave it out otherwise"
+        )
     ask_id, deadline = new_id(), _iso(now + timedelta(minutes=deadline_minutes))
     async with db.write() as c:
         async with (
@@ -133,7 +143,7 @@ async def create(
             {"alert": "owner_ask", "ask_id": ask_id, "agent": ctx.agent_id},
             at=_iso(now),
             cls=attention.QUESTION,  # TASK-244: a question with a deadline may push
-            subject=f"ask:{ask_id}",
+            subject=f"ask:{ask_id}:{task_id}" if task_id else f"ask:{ask_id}",
             source=ctx.agent_id,
             deadline=deadline,
         )

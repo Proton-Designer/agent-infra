@@ -7,10 +7,12 @@ a report cannot smuggle anything else into the hub; it is the latest state only,
 from __future__ import annotations
 
 import json
+import os
 from datetime import UTC, datetime
 from typing import Any
 
 from hub.auth.deps import AuthContext
+from hub.console import timefmt
 from hub.db.conn import Database
 from hub.db.util import now
 from hub.messages import attention, system_posts
@@ -39,6 +41,15 @@ CORE_NAMES = frozenset(
 )
 # every machine the teams know about: a never-reported one shows "not connected"
 KNOWN = (("mini", "Mac mini"), ("macbook", "MacBook"))
+# The one place that says which machines are meant to run all the time (HUB_ALWAYS_ON_MACHINES, comma-separated). Their silence is an
+# outage. Every other machine, a new one too, may sleep: its silence is a state on the page, never an alarm of its own.
+ALWAYS_ON = frozenset(
+    h.strip().lower()
+    for h in os.environ.get("HUB_ALWAYS_ON_MACHINES", "mini").split(",")
+    if h.strip()
+)
+# the machine this hub runs on: while the hub can say anything at all, that one is up
+OWN = os.environ.get("HUB_MACHINE", "").strip().lower() or "mini"
 _MAX_BYTES = 2**50
 
 
@@ -127,7 +138,9 @@ def clean(m: Any) -> dict[str, Any]:
     return {k: v for k, v in out.items() if v not in (None, [])}
 
 
-ALERT_REPEAT_S = 3600.0  # an overload that goes on is said again this often
+def alarm_source(host: str) -> str | None:
+    """Only an always-on machine's alarm is the hub's own outage alarm, which also rings in quiet hours."""
+    return attention.HUB if host in ALWAYS_ON else None
 
 
 async def _tell_owner(db: Database, notifier: Any, host: str, text: str) -> None:
@@ -138,7 +151,7 @@ async def _tell_owner(db: Database, notifier: Any, host: str, text: str) -> None
         {"alert": "machine_overload", "host": host},
         cls=attention.INTERRUPT,
         subject=f"overload:{host}",
-        source=attention.HUB,
+        source=alarm_source(host),
     )
 
 
@@ -155,30 +168,24 @@ async def report(
     ts = now()
     tell = ""
     clean_m = json.loads(stored)
-    if clean_m.get(
-        "alert"
-    ):  # the owner hears of it when it starts and then once an hour while it lasts
+    if clean_m.get("alert"):
+        # the owner hears of it when it starts; while it lasts it is a line in the daily digest (vitals.still_on)
         row = await db.fetchone("SELECT metrics FROM machines WHERE host=?", (host,))
         prev = cm.loads(row["metrics"], {}) if row else {}
-        last = prev.get("alert_told") if prev.get("alert") else None
-        age = (
-            datetime.fromisoformat(ts).timestamp() - datetime.fromisoformat(last).timestamp()
-            if last
-            else None
-        )
-        if age is None or age >= ALERT_REPEAT_S:
-            tell, clean_m["alert_told"] = clean_m["alert"], ts
-        else:
-            clean_m["alert_told"] = last
+        began = prev.get("alert_told") if prev.get("alert") else None
+        if not began:
+            tell = clean_m["alert"]
+        clean_m["alert_told"] = began or ts
         stored = json.dumps(clean_m, separators=(",", ":"))
+    if tell:
+        # told first, remembered after: a notice that failed is tried again with the next report
+        await _tell_owner(db, notifier, host, tell)
     async with db.write() as c:
         await c.execute(
             "INSERT INTO machines(host, last_report_at, metrics) VALUES (?,?,?)"
             " ON CONFLICT(host) DO UPDATE SET last_report_at=excluded.last_report_at, metrics=excluded.metrics",
             (host, ts, stored),
         )
-    if tell:
-        await _tell_owner(db, notifier, host, tell)
     return {"ok": True, "host": host, "at": ts}
 
 
@@ -235,6 +242,30 @@ async def host_state(db: Database, host: str, at: datetime | None = None) -> dic
     }
 
 
+async def away(db: Database, agent_id: str, at: datetime | None = None) -> dict[str, Any] | None:
+    """The machine this agent runs on, when that machine is asleep, off or unreachable: it has a supervisor that stopped reporting
+    and nothing there shows a sign of life. None for an agent with no machine and for a machine that is awake."""
+    at = at or datetime.now(UTC)
+    a = await db.fetchone("SELECT machine FROM agents WHERE id=?", (agent_id,))
+    if a is None or not a["machine"]:
+        return None
+    host = await host_state(db, a["machine"], at)
+    if not host["known"] or host["up"]:
+        return None
+    return None if (await _presence(db, at)).get(host["host"], {}).get("live") else host
+
+
+async def away_line(db: Database, agent_id: str) -> str:
+    """The sentence that names the machine as the cause, or nothing."""
+    host = await away(db, agent_id)
+    if host is None:
+        return ""
+    since = timefmt.w12(host["since"])
+    if host["host"] == OWN:  # the hub answers, so the machine is up
+        return f" It runs on {host['label']}, whose team supervisor has been silent since {since}: nothing restarts agents there."
+    return f" It runs on {host['label']}, which has been asleep or away since {since}: it can read again when that machine is back."
+
+
 async def list_machines(db: Database, at: datetime | None = None) -> list[dict[str, Any]]:
     """Known hosts first, then any other host that has reported. state = online (its supervisor reports) |
     client (no supervisor reporting, but an agent there is live: connected, client only) | offline (nothing live; `last_seen_at`
@@ -258,6 +289,7 @@ async def list_machines(db: Database, at: datetime | None = None) -> list[dict[s
             "sessions": here.get(host, {}).get("sessions", 0),
             "live": here.get(host, {}).get("live", 0),
             "last_seen_at": here.get(host, {}).get("seen"),
+            "always_on": host in ALWAYS_ON,
         }
         if row:
             item["state"] = (

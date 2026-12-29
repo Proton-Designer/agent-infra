@@ -2,14 +2,14 @@
    names come from reports: autoescaped. CSP forbids style="": every width is an SVG attribute. #}
 <div class="mhead">MACHINES</div>
 {% for m in machines %}<button type="button" class="mrow s-{{ m.state }}{% if m.alert %} overload{% endif %}" data-machine="{{ m.host }}" aria-expanded="false" aria-haspopup="dialog" title="{{ m.name }} · {{ m.pill }}{% if m.alert %} · OVERLOADED{% endif %}">
-<span class="mline"><i class="mdot" aria-hidden="true"></i><span class="mname">{{ m.name }}</span><span class="mval">{% if m.online %}{{ m.used }}/{{ m.total }} GB{% elif m.state == "client" %}connected{% elif m.state == "offline" %}offline{% else %}not connected{% endif %}</span></span>
+<span class="mline"><i class="mdot" aria-hidden="true"></i><span class="mname">{{ m.name }}</span><span class="mval">{% if m.online %}{{ m.used }}/{{ m.total }} GB{% elif m.state == "client" %}connected{% elif m.sleeps %}asleep or away{% elif m.state == "offline" %}offline{% else %}not connected{% endif %}</span></span>
 {% if m.online %}<svg class="mbar p{{ m.pressure }}" viewBox="0 0 100 5" preserveAspectRatio="none" role="img" aria-label="Memory {{ m.used }} of {{ m.total }} GB, pressure {{ m.pressure_label }}"><rect class="trk" width="100" height="5"/><rect class="fill" width="{{ m.used_pct }}" height="5"/></svg>{% endif %}
 </button>
 <template data-for="{{ m.host }}"><div class="mp-head"><b>{{ m.name }}</b><span class="mpill s-{{ m.state }}">{{ m.pill }}</span></div>
 {% if m.alert %}<p class="mp-alert" role="alert"><b>Overloaded.</b> {{ m.alert }}</p>{% endif %}
 {% if m.state == "not_connected" %}<p class="muted">No supervisor has reported from this machine yet.</p>
 {% elif not m.has_memory %}<p class="muted">{{ m.note }}</p><dl class="mgrid"><dt>Agents</dt><dd>{{ m.sessions }}</dd></dl>
-{% else %}{% if m.state == "client" %}<p class="muted">{{ m.note }}</p>{% endif %}{% if m.chip %}<div class="muted small">{{ m.chip }}</div>{% endif %}
+{% else %}{% if m.state == "client" or m.sleeps %}<p class="muted">{{ m.note }}</p>{% endif %}{% if m.chip %}<div class="muted small">{{ m.chip }}</div>{% endif %}
 <div class="mp-mem"><div class="mp-row"><span>Memory <b>{{ m.used }}</b> / {{ m.total }} GB</span><span class="mpr p{{ m.pressure }}">{{ m.pressure_label }}</span></div>
 <svg class="msplit" viewBox="0 0 100 8" preserveAspectRatio="none" role="img" aria-label="Memory: {% for s in m.segments %}{{ s.label }} {{ s.gb }} GB{{ ", " if not loop.last }}{% endfor %}"><rect class="trk" width="100" height="8"/>{% for s in m.segments %}<rect class="seg-{{ s.key }}" x="{{ s.x }}" width="{{ s.w }}" height="8"/>{% endfor %}</svg>
 <ul class="mlegend">{% for s in m.segments %}<li><i class="seg-{{ s.key }}" aria-hidden="true"></i>{{ s.label }} {{ s.gb }}</li>{% endfor %}</ul></div>
