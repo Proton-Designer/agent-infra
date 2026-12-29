@@ -1,0 +1,28 @@
+{# OWN-ADDRESS: how this cloud agent reaches the hub, and its move to an address of its own (hub/oauth/slots.py). While a move is under
+   way the section asks for itself again, so "new connection works" appears without a reload; not while the last question or a refusal is to be read. #}
+{% set s = own.slot %}{% set url = "/dashboard/agents/" ~ (agent_id|urlencode) ~ "/own" %}
+<section class="dc" id="own-address" data-qa="own-address" data-state="{{ s.state if s else "shared" }}"{% if s and s.moving and not ct and not own_error %} hx-get="{{ url }}" hx-trigger="every 5s" hx-swap="outerHTML"{% endif %}><h4>Connection</h4>
+{% if own_error %}<p class="err" role="alert">{{ own_error }}</p>{% endif %}
+{% if not s %}
+<p>{% if own.door %}Speaks through the shared connector {{ own.door }}: any chat that has it switched on can use this agent's name.{% else %}Speaks through the plain connector address: every chat that has it switched on is this agent.{% endif %}</p>
+<button type="button" hx-post="{{ url }}" hx-target="#own-address" hx-swap="outerHTML" data-qa="own-address-new">Give it its own address</button>
+<p class="muted ad-note">Changes nothing about the connection it has now. It keeps its id, rooms, tasks and messages.</p>
+{% elif not s.moving %}
+<p>{% if s.state == "revoked" %}Revoked.{% else %}Speaks through an address of its own.{% endif %}</p>
+<div><code>{{ s.url }}</code> <button type="button" class="copy" data-copy="{{ s.url }}" aria-label="Copy the connector address">Copy</button></div>
+{% else %}
+<p role="status" data-qa="own-address-state"><b>{{ s.words[0]|upper }}{{ s.words[1:] }}.</b> {{ s.old_words }}</p>
+{% if s.state == "waiting" %}<p><a class="btn" href="/dashboard/security#oauth-section">Look at the sign-in</a></p>{% endif %}
+<div><code>{{ s.url }}</code> <button type="button" class="copy" data-copy="{{ s.url }}" aria-label="Copy the connector address">Copy</button></div>
+{% if s.state in ("made", "ended", "waiting") %}<p class="muted ad-note">1. In {{ own.app }}, add a custom connector with this address. 2. Approve the sign-in on the Security page. 3. In this agent's chat, switch on the new connector and switch off the old one. 4. Ask it there to call whoami. This page then says so by itself.</p>{% endif %}
+{% if own.brain %}<p class="muted ad-note">If it reads the Brain: its Brain address is <code>{{ s.brain_url }}</code></p>{% endif %}
+{% if s.state == "unnamed" %}<p class="muted ad-note">Ask it in its own chat to call whoami with persona: "{{ agent_id }}". If that chat is not the one that called, switch the new connector off in the other one.</p>{% endif %}
+{% if s.apps %}<p class="muted ad-note">Signed in here from: {{ s.apps }}.</p>{% endif %}
+{% if s.other %}<p class="err">A chat that calls itself {{ s.other }} tried to use this connector and was refused. Switch the connector off in that chat.</p>{% endif %}
+{% if ct %}<div class="confirm" role="alertdialog" data-qa="own-address-confirm"><p><b>Retire the old way in?</b> {% if own.door %}The shared connector can then no longer use the name {{ agent_id }}. The other chats behind it go on as before.{% else %}The old connector address then no longer reaches this agent, nor does the Brain through it: what signs in there gets a name of its own.{% endif %} Cannot be undone.</p>
+<form class="inline" hx-disabled-elt="find button" hx-post="{{ url }}/retire" hx-target="#own-address" hx-swap="outerHTML"><input type="hidden" name="confirm" value="yes"><input type="hidden" name="ct" value="{{ ct }}"><button class="danger" data-qa="own-address-retire-yes">Yes, retire it</button></form>
+<button type="button" hx-get="{{ url }}" hx-target="#own-address" hx-swap="outerHTML">Cancel</button></div>
+{% else %}<div class="row">{% if s.state == "works" %}<button type="button" class="danger" hx-post="{{ url }}/retire" hx-target="#own-address" hx-swap="outerHTML" data-qa="own-address-retire">Retire the old way in…</button>{% endif %}
+<button type="button" hx-post="{{ url }}/close" hx-confirm="Close the new address? {% if s.old_works %}{{ agent_id }} goes on through the old connection as before.{% else %}{{ s.old_words }} {{ agent_id }} is then cut off until its old connector is connected again.{% endif %}" hx-target="#own-address" hx-swap="outerHTML" data-qa="own-address-close">Close the new address</button></div>{% endif %}
+{% endif %}
+</section>

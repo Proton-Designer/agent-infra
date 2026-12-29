@@ -163,7 +163,7 @@ KNOWN_READERS: dict[str, int] = {
     "agents/service.py": 24,  # + rename_connector: writes the shown name after name_clash, audits from/to
     "agents/muse.py": 1,  # MUSE-HUB: names halford at creation (create_permanent runs name_clash); a writer, not a reader
     "console/agents.py": 3,
-    "console/agents_router.py": 10,  # + the persona rename form field, + the connector rename form field
+    "console/agents_router.py": 12,  # + both rename form fields, + whose persona it is (Connection): through owner_label
     "agents/personas.py": 9,  # doors and listing: through owner_label; create and rename write it (name_clash checked)
     "agents/personas_api.py": 2,  # the rename body only
     "console/home.py": 2,
@@ -178,8 +178,8 @@ KNOWN_READERS: dict[str, int] = {
     "mcp/tools.py": 3,
     "oauth/families.py": 2,  # the disconnected and running-out lines: through owner_label (moved here from service.py)
     "oauth/identity.py": 2,
-    "oauth/service.py": 4,
-    "oauth/slots.py": 4,
+    "oauth/service.py": 6,  # + whose address a sign-in asks for: through owner_label
+    "oauth/slots.py": 11,  # listing: through owner_label; create_for and finish_move carry the name over (personas.unlabelled)
     "teams/identities.py": 2,
     "teams/service.py": 2,  # a renamed member: compared and rewritten, never shown
 }
