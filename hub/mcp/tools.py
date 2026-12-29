@@ -49,6 +49,7 @@ from hub.rules import service as rules
 from hub.teams import ask_owner as ask_owners
 from hub.teams import cards, ledger, reviews
 from hub.teams import common as cm
+from hub.teams import delivery as deliveries
 
 log = logging.getLogger("hub.mcp")
 MAX_WAIT_S = 50
@@ -874,7 +875,7 @@ async def _open(
     """get_history(query="id:ID" | "data:ID@OFFSET" | "file:ID@OFFSET"): one thing, for an app that has only the first tools."""
     need(who, "hub:read")
     if what == "id":
-        shown, _ = cap_envelopes([await messages.get_one(state.db, who, id)])
+        shown, _ = cap_envelopes([await _one(state, who, id)])
         return await _pages(ctx, who, state, shown)
     if what == "file":
         part = await _file_part(state, who, id, None, offset)
@@ -894,8 +895,14 @@ async def get_message(
 ) -> dict[str, Any]:
     who, state = hub_ctx(ctx)
     need(who, "hub:read")
-    env = await messages.get_one(state.db, who, message_id)
-    return {"note": MSG_NOTE, "message": env}
+    return {"note": MSG_NOTE, "message": await _one(state, who, message_id)}
+
+
+async def _one(state: Any, who: AuthContext, id: str) -> dict[str, Any]:
+    """A message by its id, for either tool that opens one."""
+    env = await messages.get_one(state.db, who, id)
+    await deliveries.opened_message(state.db, who.agent_id, id)
+    return env
 
 
 @tool(

@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from hub.delivery import briefing
 from hub.mcp import compact, tool_lists
 from tests.public.connector import KINDS, attach, call, door, local, on, raw, result
 from tests.public.test_oauth import rig
@@ -200,3 +201,29 @@ async def test_each_chat_behind_an_old_connector_is_told_once_until_the_app_asks
     for name in (did, "malachi", "tariq"):
         after = await tool_lists.card(state, name, "chatgpt", "public")
         assert after and "21 of 21 tools" in after["line"] and not after["flag"]
+
+
+@pytest.mark.parametrize("how", ["read_inbox", "by its id", "wait_for_message"])
+async def test_a_directive_leaves_the_briefing_of_a_chat_once_the_chat_has_it(rig, on, how, form):
+    """A chat has no get_directive, the tool that marks one opened: getting the message with the text is what counts."""
+    chat, me = await old(rig, "claude_app", "duet-persona")
+    hdr = {"Authorization": f"Bearer {rig.hub.admin}"}
+    body = {"title": "Plan", "definition_of_done": "a page", "assign": {"agent_ids": [me]}}
+    made = await rig.private.post("/v1/directives", json=body, headers=hdr)
+    assert made.status_code == 201, made.text
+    did = made.json()["id"]
+
+    async def listed() -> list[str]:
+        got = await briefing.build(rig.hub.db, me)
+        return [x for x in got["items"] if x.startswith(f"directive {did}")]
+
+    (line,) = await listed()
+    assert await listed() == [line]  # a briefing is no reading
+    if how == "by its id":
+        query = re.search(r'query="(id:[0-9A-Z]{26})"', line)
+        assert query, line
+        got = await chat("get_history", room="ROOM", query=query[1])
+    else:
+        got = await (chat("read_inbox") if how == "read_inbox" else chat("wait_for_message", timeout_s=0))  # fmt: skip
+    assert "Definition of done" in str(got["messages"])
+    assert await listed() == []

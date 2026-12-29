@@ -114,8 +114,11 @@ async def build(db: Database, agent_id: str) -> dict[str, Any]:
         for r in await db.fetchall(
             "SELECT d.goal_id, MAX(d.version) AS version, MIN(d.pull_only) AS pull_only, MAX(d.message_id) AS message_id FROM goal_deliveries d"
             " JOIN goals g ON g.id=d.goal_id WHERE d.agent_id=? AND d.role='holder' AND d.superseded=0 AND d.acked_at IS NULL"
-            # a chat connector is never asked to acknowledge: it is listed until it has opened the directive
-            " AND (d.pull_only=0 OR d.received_at IS NULL) AND d.event IN ('new','changed') AND g.status='active'"
+            # a chat connector is never asked to acknowledge, and has no get_directive: it is listed until it has got the message
+            # with the text, by any read (received.py) or by its id (teams.delivery.opened_message)
+            " AND (d.pull_only=0 OR (d.received_at IS NULL AND NOT EXISTS (SELECT 1 FROM messages m JOIN members mem"
+            f" ON mem.room_id=m.room_id AND mem.agent_id=d.agent_id WHERE m.id=d.message_id AND {received.received_sql('d.agent_id')})))"
+            " AND d.event IN ('new','changed') AND g.status='active'"
             " AND NOT EXISTS (SELECT 1 FROM quota_holds qh WHERE qh.agent_id=d.agent_id AND qh.message_id=d.message_id"
             " AND qh.released_at IS NULL)"  # TASK-237: its message is already listed as held
             " GROUP BY d.goal_id ORDER BY g.rank, d.goal_id",
