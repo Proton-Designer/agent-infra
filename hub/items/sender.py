@@ -1,18 +1,26 @@
 """The one sender: every notice to Ayman about shared sources leaves through here, or not at all.
 
-    sender = Sender(db, push, Config(mode="shadow", tz="America/Chicago"))
+    sender = Sender(db, push, Config(mode="shadow", tz="America/Chicago"), notifier=notifier)
     await sender.plan(c, result, now)   after store.upsert / cancel_missing, in the same transaction
     await sender.put(c, item_id, notice, now)   a notice of another part of the hub (an owner's result): same queue, same rules
     await sender.tick(now)              every 30 s, and right after a collector committed: plan ahead, send, withdraw, watch
-    await sender.stop(now) / resume(now) / ack(item_id, button, now)
+    await sender.stop(now) / resume(now) / ack(item_id, button, now) / status(now)
+    await store.purge(c, now, tell=sender.idle)
 
 Mode `off | shadow | on` (hub_state `items_sender_mode` overrides the setting, as in hub/delivery/unread.py). off: nothing is
-planned. shadow: rows are written with state `shadow` and nothing leaves. on: it sends. Leaving `on` withdraws what the push
-service holds; the rows wait as `shadow`, and those still ahead count again when it is switched back on.
+planned. shadow: rows are written with state `shadow` and nothing leaves. on: it sends, but only while the attention dispatcher
+is on (attention.ON); without it `on` is shadow. Leaving `on` withdraws what the push service holds; the rows wait as `shadow`,
+and those still ahead count again when it is switched back on.
+
+It is no second way to his phone. A notice is a line in his system DM (system_posts.dispatch_owner), hub/messages/attention.py
+decides whether that line may push, and `push` is the hub's one channel (hub/delivery/wake.py). Critical notices and the digest
+have the hub's own reserve; every other one counts against the day's budget, and one that is refused is `held`: a line of the next
+digest. What the push service holds ahead of time (critical reminders, the quiet push) rings by itself, so its line is
+written when it is due, as already pushed.
 
 No push twice, none lost: that holds while the push service can be asked. Its cache ends 12 h after a delivery, so after a
 crash in the middle of a push AND more than 12 h off, a notice still worth sending goes out again (it replaces the first on
-the phone, same id). A row is committed as `sending` before the push and as sent/scheduled after it. One found in
+the phone, same id). A row is committed as `sending`, with its line, before the push and as sent/scheduled after it. One found in
 `sending` later (a crash, or an answer that never came) is looked up at the push service first and only sent again when it is not
 there; the row's push_id is fixed by item, purpose, revision and slot, so a second copy would also replace the first.
 
@@ -21,16 +29,7 @@ thing, times and a gate. A notice of another part of the hub says so with `Notic
 hub's own screen may show `text` of a digest row and the item's title.
 
 Critical reminders are handed over up to 24 h ahead, so they go out with the Mini off. Known limit: so does the reminder of a
-call that is cancelled while the Mini is off.
-
-NtfyPush follows docs.ntfy.sh (read 2026-12-28):
-  publish/#scheduled-delivery   `At:` takes a Unix time; 10 seconds to 3 days ahead; a scheduled message stays in the server's
-                                cache for 12 h after its delivery
-  same, updating / canceling    publishing to /<topic>/<sequence_id> again before delivery replaces the scheduled message; DELETE
-                                /<topic>/<sequence_id> removes it, "so it will never be delivered"; moving a message ahead again
-                                and again is their dead man's switch
-  subscribe/api/                `poll=1` returns the cache and closes, `sched=1` adds what is not delivered yet, `sequence_id`
-                                is a field of a message; a replay over 10 MB is cut and says `X-Messages-Truncated: 1`"""
+call that is cancelled while the Mini is off."""
 
 from __future__ import annotations
 
@@ -39,35 +38,26 @@ import hashlib
 import json
 import logging
 from collections import Counter
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from typing import Any, Literal, Protocol
-from urllib.parse import urlparse
+from typing import Any, Literal
 
 import aiosqlite
-import httpx
 
 from hub.db.conn import Database
 from hub.db.util import new_id
-from hub.delivery.wake import (
-    HTTP_TIMEOUT_S,
-    WakePolicy,
-    _https_url,
-    _public,
-    keychain_secret,
-    resolve_host,
-)
 from hub.items import plan, store
 from hub.items.plan import Notice
+from hub.items.push import Push, PushError, Unreachable
 from hub.items.store import Result, iso, when
-from hub.messages import attention
+from hub.messages import attention, system_posts
 
 log = logging.getLogger("hub.items")
 
 MODES = ("off", "shadow", "on")
 MODE_KEY, STOP_KEY, QUIET_KEY = "items_sender_mode", "items_sender_stopped", "items_quiet_push"
 BUTTONS = ("got_it", "duplicate", "wrong")
+MS = timedelta(milliseconds=1)
 MIN_AHEAD = timedelta(seconds=10)  # the push service schedules nothing nearer than this
 # the last one repeats: no longer, or a reminder would still be waiting when the push service is back
 BACKOFF_S = (30, 60, 120, 240, 300)
@@ -80,27 +70,11 @@ MAX_BYTES = 4000  # over 4096 the push service delivers a file to download inste
 DEAF = timedelta(minutes=10)  # a collector without a success for this long
 QUIET_ID = "hub-quiet"
 QUIET_TEXT = "The Mini has gone quiet. Reminders may be out of date."
-QUIET_AHEAD, QUIET_EVERY = timedelta(minutes=25), timedelta(minutes=10)
-
-
-class PushError(Exception):
-    """A push call that did not end in a clear yes. Its text is a short code, never a URL."""
-
-
-class Unreachable(PushError):
-    """Nobody answered: the rest of this pass would only wait for the same timeout."""
-
-
-class Push(Protocol):
-    async def send(self, push_id: str, text: str, at: datetime | None, critical: bool) -> None:
-        """Now, or at `at`. Again with the same id before delivery = replaces it."""
-
-    async def cancel(self, push_id: str) -> None:
-        """A scheduled push never arrives. No error if there is none."""
-
-    async def find(self, push_id: str) -> bool:
-        """Did the service accept this one? Raises when it cannot be sure."""
-        ...
+# every move is a message to the push service: 72 a day (every 10 min would be 144). The free ntfy.sh is known to take 250 a day; its
+# table (publish/#limitations) could not be read again on 2026-12-28
+QUIET_AHEAD, QUIET_EVERY = timedelta(minutes=45), timedelta(minutes=20)
+NO_CHANNEL = "nowhere to push to: ayman has no ntfy wake"
+NO_ATTENTION = "HUB_ATTENTION is off: behaves as shadow"
 
 
 @dataclass(frozen=True)
@@ -118,8 +92,8 @@ def push_id(item_id: str, purpose: str, revision: int, slot: str) -> str:
 
 
 class Sender:
-    def __init__(self, db: Database, push: Push, cfg: Config) -> None:
-        self.db, self.push, self.cfg = db, push, cfg
+    def __init__(self, db: Database, push: Push, cfg: Config, *, notifier: Any = None) -> None:
+        self.db, self.push, self.cfg, self.notifier = db, push, cfg, notifier
         self._lock = asyncio.Lock()  # one drain at a time
         self._up_since: datetime | None = None
         self._last_tick: datetime | None = None
@@ -128,10 +102,49 @@ class Sender:
         row = await self.db.fetchone("SELECT value FROM hub_state WHERE key=?", (MODE_KEY,))
         return self._mode_of(row)
 
-    def _mode_of(self, row: aiosqlite.Row | None) -> str:
+    def _set_to(self, row: aiosqlite.Row | None) -> str:
         if row and row["value"] in MODES:
             return row["value"]
         return self.cfg.mode if self.cfg.mode in MODES else "off"
+
+    def _mode_of(self, row: aiosqlite.Row | None) -> str:
+        mode = self._set_to(row)
+        return "shadow" if mode == "on" and not attention.ON else mode
+
+    async def _nowhere(self) -> str | None:
+        """Why nothing can be pushed at all, whatever is queued. The rows wait."""
+        owner = await self.db.fetchone("SELECT 1 FROM agents WHERE id=?", (system_posts.OWNER,))
+        return None if owner is not None and await self.push.ready() else NO_CHANNEL
+
+    async def status(self, now: datetime) -> dict[str, Any]:
+        """For a screen of the hub: does he hear of things, and if not, why. Counts and the hub's own words only."""
+        row = await self.db.fetchone("SELECT value FROM hub_state WHERE key=?", (MODE_KEY,))
+        mode, set_to = self._mode_of(row), self._set_to(row)
+        stopped = await self.db.fetchone("SELECT value FROM hub_state WHERE key=?", (STOP_KEY,))
+        why = [
+            NO_ATTENTION if mode != set_to else None,
+            await self._nowhere(),
+            "stopped by ayman" if stopped and stopped["value"] else None,
+        ]
+        queue = await self.db.fetchall(
+            "SELECT state, COUNT(*) AS n FROM item_outbox WHERE state='failed'"
+            " OR (state IN ('waiting','sending','held') AND expires_at > ?) GROUP BY state",
+            (iso(now),),
+        )
+        alarms = await self.db.fetchall(
+            "SELECT name, alarm_at, EXISTS(SELECT 1 FROM item_outbox o WHERE o.purpose='alarm' AND o.slot=alarm_at"
+            " AND o.state='sent') AS told FROM collectors WHERE alarm=1 ORDER BY name"
+        )
+        return {
+            "mode": mode,
+            "set_to": set_to,
+            "why": [w for w in why if w],
+            "queue": {r["state"]: r["n"] for r in queue},
+            "alarms": [
+                {"collector": r["name"], "since": r["alarm_at"], "pushed": bool(r["told"])}
+                for r in alarms
+            ],
+        }
 
     # ---- into the queue ------------------------------------------------------------------------
     async def plan(self, c: aiosqlite.Connection, result: Result, now: datetime) -> None:
@@ -151,6 +164,10 @@ class Sender:
         if notice:
             await self.put(c, item.id, notice, now)
         await self._remind(c, item, now, await _watching_since(c))
+
+    async def idle(self, c: aiosqlite.Connection, item: store.Item, now: datetime) -> None:
+        """`tell` of store.purge."""
+        await self.put(c, item.id, plan.idle(item, now, self.cfg.tz), now)
 
     async def put(
         self, c: aiosqlite.Connection, item_id: str, notice: Notice, now: datetime
@@ -232,6 +249,7 @@ class Sender:
         mode = await self.mode()
         async with self.db.write() as c:
             await store.settle_delivered(c, now)
+            lines = await self._rang_by_itself(c, now)
             await self._align(c, mode, now)
             if mode != "off":
                 await self._alarms(c, now)
@@ -246,6 +264,7 @@ class Sender:
                 await self._unanswered(c, now)
                 if not await _stopped(c):
                     await self._digest(c, now)
+        await self._publish(*lines)
         await self.drain(now)
         await self._quiet_push(mode, now)
 
@@ -263,7 +282,7 @@ class Sender:
         else:
             await c.execute(
                 "UPDATE item_outbox SET at_service=CASE WHEN state='sending' THEN 1 ELSE at_service END, state='shadow',"
-                " attempts=0, updated_at=? WHERE state IN ('waiting','sending','scheduled')",
+                " attempts=0, updated_at=? WHERE state IN ('waiting','sending','scheduled','held')",
                 (iso(now),),
             )
 
@@ -336,11 +355,12 @@ class Sender:
             )
 
     async def _digest(self, c: aiosqlite.Connection, now: datetime) -> None:
-        """8:00 and 18:00: everything that waits for the digest becomes ONE push. Without titles it only counts, by kind."""
+        """8:00 and 18:00: everything that waits for the digest, and what was held back since the last one, becomes ONE push.
+        Without titles it only counts, by kind."""
         rows = await _all(
             c,
             "SELECT o.id, o.text, i.kind, i.detail FROM item_outbox o JOIN items i ON i.id=o.item_id"
-            " WHERE o.state='waiting' AND o.class='digest' AND o.send_at <= ? AND o.expires_at > ? ORDER BY o.send_at, o.id",
+            " WHERE o.state IN ('waiting','held') AND o.class='digest' AND o.send_at <= ? AND o.expires_at > ? ORDER BY o.send_at, o.id",
             (iso(now), iso(now)),
         )
         if not rows:
@@ -376,24 +396,29 @@ class Sender:
     # ---- out of the queue ----------------------------------------------------------------------
     async def drain(self, now: datetime) -> None:
         async with self._lock:
+            if await self._nowhere():
+                return
             await self._withdraw(now)
             if await self.mode() != "on":
                 return
             await self._look_up(now)
             async with self.db.write() as c:
                 await c.execute(
-                    "UPDATE item_outbox SET state='expired', updated_at=? WHERE state='waiting' AND expires_at <= ?",
+                    "UPDATE item_outbox SET state='expired', updated_at=? WHERE state IN ('waiting','held') AND expires_at <= ?",
                     (iso(now), iso(now)),
                 )
                 stopped = await _stopped(c)
-            for r in await self.db.fetchall(
+            due = await self.db.fetchall(
                 "SELECT * FROM item_outbox WHERE state='waiting' AND class='now'"
-                " AND (send_at <= ? OR purpose='reminder') ORDER BY critical DESC, send_at",
+                # ahead of its time only what must ring with the Mini off: any other one is decided when it is due
+                " AND (send_at <= ? OR (purpose='reminder' AND critical=1)) ORDER BY critical DESC, send_at",
                 (iso(now),),
-            ):
+            )
+            for n, r in enumerate(due):
                 if not r["critical"] and (stopped or _asleep(r, now)):
                     continue
-                if _due_again(r, now) and not await self._send(r, now):
+                # attention.py counts the pushes of a day by their times: ten in one pass must not look like one
+                if _due_again(r, now) and not await self._send(r, now + n * MS):
                     break
             await self._withdraw(now)  # changed while its push was under way
 
@@ -402,6 +427,7 @@ class Sender:
         at = when(r["send_at"])
         assert at is not None
         ahead = at if at - now >= MIN_AHEAD else None
+        seq = r["seq"]  # it has its line already: a crash, or a push that failed
         async with self.db.write() as c:
             cur = await c.execute(
                 "UPDATE item_outbox SET state='sending', attempts=attempts+1, updated_at=? WHERE id=? AND state='waiting'",
@@ -409,6 +435,15 @@ class Sender:
             )
             if cur.rowcount != 1:
                 return True  # canceled since it was read
+            if ahead is None and seq is None:
+                seq = await self._line(c, r, now)
+        if ahead is None:
+            allowed = await self._allowed(seq, now)
+            if r["seq"] is None:  # judged by now, so the wake dispatcher does not ring for it too
+                await self._publish(seq)
+            if not allowed:
+                await self._hold(r["id"], now)
+                return True
         try:
             await self.push.send(r["push_id"], r["text"], ahead, bool(r["critical"]))
         except Exception as e:  # noqa: BLE001  it may have arrived all the same: looked up before it is sent again
@@ -417,7 +452,78 @@ class Sender:
         await self._accepted(r["id"], ahead, now)
         return True
 
-    async def _accepted(self, row_id: str, ahead: datetime | None, now: datetime) -> None:
+    # ---- his system DM, and what may push ------------------------------------------------------
+    async def _line(
+        self, c: aiosqlite.Connection, r: aiosqlite.Row, now: datetime, rang: str | None = None
+    ) -> int | None:
+        """`rang`: when the push service did it by itself."""
+        reserve = r["critical"] or r["purpose"] == "digest"
+        seq = await system_posts.dispatch_owner(
+            c,
+            r["text"],
+            {"alert": "item", "item_id": r["item_id"], "purpose": r["purpose"]},
+            cls=attention.INTERRUPT,
+            subject=f"item:{r['push_id']}",
+            pushed_at=rang,
+            source=attention.HUB if reserve else None,
+            at=iso(now),
+        )
+        await c.execute("UPDATE item_outbox SET seq=? WHERE id=?", (seq, r["id"]))
+        return seq
+
+    async def _allowed(self, seq: int | None, now: datetime) -> bool:
+        """Decided once per line. After a crash the answer it already got counts."""
+        if seq is None:
+            return False
+        if await attention.judge(self.db, seq, now):
+            return True
+        row = await self.db.fetchone("SELECT state FROM attention_items WHERE seq=?", (seq,))
+        return row is not None and row["state"] == "pushed"
+
+    async def _hold(self, row_id: str, now: datetime) -> None:
+        at = plan.next_digest(now, self.cfg.tz)
+        async with self.db.write() as c:
+            await c.execute(
+                "UPDATE item_outbox SET state='held', class='digest', text='held back: ' || text, send_at=?, expires_at=?,"
+                " updated_at=? WHERE id=? AND state='sending'",
+                (iso(at), iso(at + plan.KEEP), iso(now), row_id),
+            )
+
+    async def _rang_by_itself(self, c: aiosqlite.Connection, now: datetime) -> list[int | None]:
+        """The lines of what the push service delivered at its own time, maybe while the hub was off: each once."""
+        lines = [
+            await self._line(c, r, now, rang=r["sent_at"])
+            for r in await _all(
+                c,
+                "SELECT * FROM item_outbox WHERE state='sent' AND class='now' AND seq IS NULL ORDER BY sent_at",
+            )
+        ]
+        row = await _one(c, "SELECT value FROM hub_state WHERE key=?", (QUIET_KEY,))
+        moved = when(row["value"]) if row and row["value"] else None
+        if moved is not None and moved + QUIET_AHEAD <= now:  # nobody moved it on: it arrived
+            rang = iso(moved + QUIET_AHEAD)
+            lines.append(
+                await system_posts.dispatch_owner(
+                    c,
+                    QUIET_TEXT,
+                    {"alert": "hub_quiet"},
+                    cls=attention.INTERRUPT,
+                    subject=f"item:{QUIET_ID}:{rang}",
+                    pushed_at=rang,
+                    source=attention.HUB,
+                    at=iso(now),
+                )
+            )
+            await _keep(c, QUIET_KEY, "", now)
+        return lines
+
+    async def _publish(self, *seqs: int | None) -> None:
+        for seq in seqs:
+            await system_posts.published(self.notifier, system_posts.OWNER_ROOM, seq)
+
+    async def _accepted(
+        self, row_id: str, ahead: datetime | None, now: datetime, sent_at: datetime | None = None
+    ) -> None:
         async with self.db.write() as c:
             await c.execute(
                 "UPDATE item_outbox SET state=?, at_service=?, sent_at=?, last_error=NULL, updated_at=?"
@@ -425,7 +531,7 @@ class Sender:
                 (
                     "scheduled" if ahead else "sent",
                     int(ahead is not None),
-                    None if ahead else iso(now),
+                    None if ahead else iso(sent_at or now),
                     iso(now),
                     row_id,
                 ),
@@ -464,7 +570,9 @@ class Sender:
                 continue
             at = when(r["send_at"])
             if there:
-                await self._accepted(r["id"], at if at and at > now else None, now)
+                # without a line it was handed over ahead of time: it rang when it was due
+                rang = at if r["seq"] is None else now
+                await self._accepted(r["id"], at if at and at > now else None, now, rang)
                 continue
             async with self.db.write() as c:
                 await c.execute(
@@ -495,11 +603,13 @@ class Sender:
 
     # ---- the dead man's push -------------------------------------------------------------------
     async def _quiet_push(self, mode: str, now: datetime) -> None:
-        """Always 25 min ahead, moved on only while every collector works. If the Mini, the hub or a collector stops, nobody
+        """Kept 25 to 45 min ahead, moved on only while every collector works. If the Mini, the hub or a collector stops, nobody
         moves it and it arrives by itself."""
         row = await self.db.fetchone("SELECT value FROM hub_state WHERE key=?", (QUIET_KEY,))
         moved = when(row["value"]) if row and row["value"] else None
         on = await self.db.fetchall("SELECT last_ok FROM collectors WHERE on_since IS NOT NULL")
+        if await self._nowhere():
+            return
         try:
             if mode != "on" or not on:
                 if moved is not None:
@@ -527,7 +637,7 @@ class Sender:
             for r in await _all(
                 c,
                 "SELECT DISTINCT item_id FROM item_outbox"
-                " WHERE state IN ('waiting','sending','scheduled','shadow')",
+                " WHERE state IN ('waiting','sending','scheduled','held','shadow')",
             ):
                 await store.cancel_queued(c, r["item_id"], now, "stop")
             await c.execute(  # and what he has already seen is not repeated
@@ -619,86 +729,3 @@ def _due_again(r: aiosqlite.Row, now: datetime) -> bool:
     last = when(r["updated_at"])
     assert last is not None
     return now - last >= timedelta(seconds=BACKOFF_S[min(r["attempts"], len(BACKOFF_S)) - 1])
-
-
-# ---- the push service ------------------------------------------------------------------------
-class _NoTopic(logging.Filter):
-    """httpx logs the address of every request, and whoever knows the topic can read it and write to it."""
-
-    def __init__(self, url: str) -> None:
-        super().__init__()
-        self.url = url
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        return self.url not in record.getMessage()
-
-
-class NtfyPush:
-    """`target` has the shape of an ntfy wake: {"url": the topic, "token_item"?: the Keychain item of its access token}. The topic
-    is a secret too, so it is never logged. Host and item are checked against the hub's allowlists at every call; an address that is no https URL raises here."""
-
-    def __init__(
-        self,
-        target: dict[str, Any],
-        policy: WakePolicy,
-        *,
-        http: httpx.AsyncClient | None = None,
-        secret_reader: Callable[[str], str | None] = keychain_secret,
-        resolver: Callable[[str], Awaitable[list[str]]] = resolve_host,
-    ) -> None:
-        self.target, self.policy = dict(target), policy
-        self._http, self._secret, self._resolve = http, secret_reader, resolver
-        url = str(httpx.URL(_https_url(target["url"]))).rstrip("/")  # as httpx writes it
-        logging.getLogger("httpx").addFilter(_NoTopic(url))
-
-    async def send(self, push_id: str, text: str, at: datetime | None, critical: bool) -> None:
-        headers = {"Title": "Agent Hub", "Priority": "high" if critical else "default"}
-        if at is not None:
-            headers["At"] = str(int(at.timestamp()))
-        await self._call("POST", f"/{push_id}", headers, text.encode())
-
-    async def cancel(self, push_id: str) -> None:
-        await self._call("DELETE", f"/{push_id}", {})
-
-    async def find(self, push_id: str) -> bool:
-        r = await self._call("GET", "/json?poll=1&sched=1", {})
-        for line in r.text.splitlines():
-            try:
-                m = json.loads(line)
-            except ValueError:
-                raise PushError("bad_answer") from None
-            if m.get("event") == "message" and m.get("sequence_id") == push_id:
-                return True
-        if r.headers.get("X-Messages-Truncated") == "1":
-            raise PushError("replay_cut")  # it may be in the part that was left out
-        return False
-
-    async def _call(
-        self, method: str, path: str, headers: dict[str, str], body: bytes | None = None
-    ) -> httpx.Response:
-        try:
-            url = _https_url(self.target["url"])
-            self.policy.check_http_target("ntfy", self.target)
-            addrs = await self._resolve(urlparse(url).hostname or "")
-        except ValueError:
-            raise PushError("bad_target") from None
-        except OSError:
-            raise Unreachable("dns_error") from None
-        if not addrs or not all(_public(a) for a in addrs):
-            raise PushError("blocked_address")
-        if "token_item" in self.target:
-            token = await asyncio.to_thread(self._secret, self.target["token_item"])
-            if not token:
-                raise PushError("no_token")
-            headers["Authorization"] = f"Bearer {token}"
-        client = self._http or httpx.AsyncClient(timeout=HTTP_TIMEOUT_S, follow_redirects=False)
-        try:
-            r = await client.request(method, url.rstrip("/") + path, content=body, headers=headers)
-        except httpx.HTTPError:
-            raise Unreachable("http_error") from None
-        finally:
-            if self._http is None:
-                await client.aclose()
-        if r.status_code >= 300:
-            raise PushError(f"http_{r.status_code}")
-        return r

@@ -6,6 +6,7 @@
   change            time or place moved, or called off, while the old or the new start is within 24 h: one notice
   flight            the first sighting is silent; a new gate, time or status is said at once
   all-day event     never a reminder
+  mail              somebody on his critical list: at once. A person he named, or a mail he forwarded: a line in the digest
 None = nothing is pushed: the item is on the hub screen, that is all.
 
 A push waits for the end of the quiet hours unless it is critical; one that would be useless by then is not made. Every text is
@@ -22,7 +23,7 @@ from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 from hub.invisible import is_invisible
-from hub.items.store import CANCELLED, OWNER_ACTED, Item, Result
+from hub.items.store import CANCELLED, IDLE_DAYS, OWNER_ACTED, Item, Result
 from hub.messages import attention
 
 NEAR = timedelta(hours=24)  # how far ahead anything is planned or a change matters
@@ -46,7 +47,7 @@ _STATUS = frozenset({"on time", "delayed", "boarding", "diverted", "confirmed", 
 
 @dataclass(frozen=True)
 class Notice:
-    purpose: str  # reminder | change | cancelled | travel | (hub/items/sender.py) alarm, digest
+    purpose: str  # reminder | change | cancelled | travel | mail | idle | (hub/items/sender.py) alarm, digest
     slot: str
     text: str
     cls: Literal["now", "digest"]
@@ -119,7 +120,7 @@ def news(item: Item, result: Result, now: datetime, tz: str, *, owed: bool) -> N
             return _out_of_quiet(
                 Notice("travel", "", text, "now", False, now, now + KEEP, bare=text)
             )
-        return None
+        return _new_mail(item, now, tz) if item.kind in ("mail", "forwarded") else None
     if not result.changed or item.kind not in ("calendar", "flight"):
         return None
     starts = [t for t in (result.was_start, item.start_at) if t is not None and t > now]
@@ -150,6 +151,27 @@ def news(item: Item, result: Result, now: datetime, tz: str, *, owed: bool) -> N
             bare=_bare(bare, item, tz, dated=True),
         )
     )
+
+
+def _new_mail(item: Item, now: datetime, tz: str) -> Notice:
+    title = clean(item.title or "", TITLE_MAX)
+    if item.severity == "critical":
+        bare = "Mail from someone on your critical list, on the hub"
+        text = f"Mail from someone on your critical list: {title}" if title else bare
+        return Notice("mail", "", text, "now", True, now, now + KEEP, bare=bare)
+    who = "Forwarded mail" if item.kind == "forwarded" else "Mail from someone on your lists"
+    return _in_digest("mail", f"{who}: {title}" if title else who, now, tz)
+
+
+def idle(item: Item, now: datetime, tz: str) -> Notice:
+    """The last word about a thing nobody did anything with."""
+    what = clean(item.title or "", TITLE_MAX) or f"a {kind_word(item.kind, item.detail)}"
+    return _in_digest("idle", f"Closed, no action in {IDLE_DAYS} days: {what}", now, tz)
+
+
+def _in_digest(purpose: str, text: str, now: datetime, tz: str) -> Notice:
+    at = next_digest(now, tz)
+    return Notice(purpose, "", text, "digest", False, at, at + KEEP)
 
 
 def next_digest(now: datetime, tz: str) -> datetime:

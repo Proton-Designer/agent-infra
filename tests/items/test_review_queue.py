@@ -216,6 +216,7 @@ async def _a_day(db: Database, die_at: int) -> tuple[int, list, list]:
         w.now = local(10) + minute * MIN
         todo.get(w.now, lambda: None)()
         await w.step()  # after a crash: a new process, a minute later
+    await w.one_line_per_push()
     return points.n, w.told(), [dict(r) for r in await w.rows()]
 
 

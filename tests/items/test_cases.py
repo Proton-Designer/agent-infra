@@ -282,7 +282,7 @@ async def test_mini_off_for_hours_is_told(world):
     world.mini = False
     await world.run(local(16))
     assert len(world.quiet()) == 1
-    assert local(11) < world.quiet()[0] <= local(11, 25)
+    assert local(11, 25) <= world.quiet()[0] <= local(11, 45)
     world.mini = True
     await world.run(local(17))
     assert world.told() == []  # back: no alarm about the hours it was off

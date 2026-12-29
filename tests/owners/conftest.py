@@ -150,7 +150,9 @@ class Desk:
             )
 
     def told(self) -> list[str]:
-        return [text for _, text in self.w.told()]
+        """Without the first word about a critical mail itself (tests/items): here it is about who deals with it."""
+        first = "Mail from someone on your critical list"
+        return [text for _, text in self.w.told() if not text.startswith(first)]
 
 
 async def add_agent(
@@ -168,7 +170,6 @@ async def add_agent(
 async def desk(db) -> AsyncIterator[Desk]:  # noqa: F811
     """10:00 on an ordinary day; alpha, bravo and charlie are asked in that order."""
     now = local(10)
-    await add_agent(db, OWNER, "human", "owner")
     for a in AGENTS:
         await add_agent(db, a)
     w = World(db, FakePush(now), now)

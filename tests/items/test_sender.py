@@ -9,11 +9,11 @@ from datetime import timedelta
 import httpx
 import pytest
 
-from hub.delivery.wake import WakePolicy
+from hub.delivery.wake import NtfyPush, WakePolicy
 from hub.items import sender as sender_mod
 from hub.items import store
 from hub.items.plan import Notice
-from hub.items.sender import NtfyPush, PushError, Unreachable
+from hub.items.push import PushError, Unreachable
 from tests.items.conftest import QUIET_ID, Ev, FakePush, World, flight, local
 
 MIN = timedelta(minutes=1)
@@ -33,7 +33,8 @@ def said(text: str, now, purpose: str = "result", slot: str = "", critical: bool
 
 
 async def mail_item(world: World, n: str = "g1") -> str:
-    got = await world.see(store.Seen(kind="mail", aliases=(("gmail", n),), seen_at=world.now))
+    """A thing out of the mailbox that brings no notice of its own."""
+    got = await world.see(store.Seen(kind="recording", aliases=(("gmail", n),), seen_at=world.now))
     assert got.item_id
     return got.item_id
 
@@ -255,8 +256,9 @@ def ntfy(answer, *, target=None, policy=POLICY, addrs=("93.184.216.34",), secret
         return list(addrs)
 
     push = NtfyPush(
-        target or {"url": URL},
+        None,  # type: ignore[arg-type]  not read: the target is given
         policy,
+        target=target or {"url": URL},
         http=httpx.AsyncClient(transport=httpx.MockTransport(handle)),
         secret_reader=lambda _item: secret,
         resolver=resolver,
@@ -327,8 +329,10 @@ async def test_ntfy_errors_are_short_codes():
     push, _ = ntfy(dead)
     with pytest.raises(Unreachable, match="^http_error$"):
         await push.cancel("i1")
-    with pytest.raises(ValueError):
-        ntfy(httpx.Response(200), target={"url": "http://ntfy.example.test/topic-1"})
+    push, calls = ntfy(httpx.Response(200), target={"url": "http://ntfy.example.test/topic-1"})
+    with pytest.raises(PushError, match="^bad_target$"):
+        await push.send("i1", "x", None, False)
+    assert calls == []
 
 
 @pytest.mark.parametrize("url", [URL, "https://NTFY.example.test:443/topic-2/"])

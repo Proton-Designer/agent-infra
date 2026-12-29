@@ -45,6 +45,7 @@ class FakePush:
     answer_lost: bool = False  # the message arrives, its answer does not
     sends: list[str] = field(default_factory=list)
     high: set[str] = field(default_factory=set)
+    channel: bool = True  # Ayman has an ntfy wake
 
     def advance(self, now: datetime) -> None:
         self.now = now
@@ -56,6 +57,9 @@ class FakePush:
     def _up(self) -> None:
         if self.down:
             raise Unreachable("http_error")
+
+    async def ready(self) -> bool:
+        return self.channel
 
     async def send(self, push_id: str, text: str, at: datetime | None, critical: bool) -> None:
         self._up()
@@ -230,6 +234,23 @@ class World:
             if push_id != QUIET_ID and (since is None or at >= since)
         ]
 
+    async def lines(self) -> list[tuple[datetime | None, str]]:
+        """His system DM: when each line rang (None = it did not), and its text."""
+        rows = await self.db.fetchall(
+            "SELECT a.pushed_at, m.body FROM messages m LEFT JOIN attention_items a ON a.seq=m.seq"
+            " WHERE m.room_id='dm:ayman:system' ORDER BY m.seq"
+        )
+        return [(store.when(r["pushed_at"]), r["body"]) for r in rows]
+
+    async def one_line_per_push(self) -> None:
+        """Everything the phone showed is in his DM once, as pushed; nothing in the DM says pushed that was not."""
+        rows = await self.db.fetchall(
+            "SELECT subject_key, COUNT(*) AS n, MAX(state) AS state FROM attention_items GROUP BY subject_key"
+        )
+        assert [r["subject_key"] for r in rows if r["n"] != 1] == []
+        pushed = {r["subject_key"].split(":")[1] for r in rows if r["state"] == "pushed"}
+        assert pushed == {push_id for _, push_id, _ in self.push.phone}
+
     def quiet(self) -> list[datetime]:
         return [at for at, push_id, _ in self.push.phone if push_id == QUIET_ID]
 
@@ -244,6 +265,8 @@ class World:
 
 @pytest.fixture(autouse=True)
 def quiet_hours(monkeypatch):
+    monkeypatch.setattr(attention, "ON", True)
+    monkeypatch.setattr(attention, "BUDGET", 8)
     monkeypatch.setattr(attention, "QUIET", ("23:00", "07:00"))
     monkeypatch.setattr(attention, "TZ", TZ)
 
@@ -253,6 +276,12 @@ async def db(tmp_path) -> AsyncIterator[Database]:
     d = await Database.open(str(tmp_path / "hub.db"))
     await migrate.migrate(d)
     await migrate.seed(d)
+    async with d.write() as c:
+        await c.execute(
+            "INSERT INTO agents(id, kind, lifecycle, trust_tier, created_at)"
+            " VALUES ('ayman','human','permanent','owner','2026-01-01T00:00:00.000Z')"
+        )
+        await c.execute("INSERT INTO presence(agent_id) VALUES ('ayman')")
     yield d
     await d.close()
 

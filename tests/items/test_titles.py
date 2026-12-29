@@ -108,7 +108,7 @@ async def test_off_is_the_default_and_no_outside_word_leaves(db):
     )
     assert [x for x in leads if x not in texts] == []
     (digest,) = [x for x in texts if x.startswith("Digest: ")]
-    assert digest.endswith(", on the hub") and "1 mail" in digest
+    assert digest.endswith(", on the hub") and "2 mails" in digest  # it is there, and its result
     # the hub's own screen still has the words
     rows = await w.rows("SELECT text FROM item_outbox WHERE class='digest'")
     assert any(MARK in r["text"] for r in rows)
