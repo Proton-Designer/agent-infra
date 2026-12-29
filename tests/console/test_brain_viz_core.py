@@ -21,7 +21,7 @@ sys.modules["console_qa"] = q
 _spec.loader.exec_module(q)  # the browser finder lives there (no browser: this test skips)
 
 CORE = Path(__file__).resolve().parents[2] / "hub" / "dashboard" / "static" / "brain-viz-core.js"
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.serial]  # serial: a real browser
 
 SCRIPT = r"""
 const C = BrainVizCore, T = {};

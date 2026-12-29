@@ -17,6 +17,8 @@ from tests.console.test_console import login
 from tests.console.test_home import owner
 from tests.console.test_soft_nav import browser, qa
 
+pytestmark = pytest.mark.serial  # a real browser
+
 ROOT = Path(__file__).resolve().parents[2]
 
 

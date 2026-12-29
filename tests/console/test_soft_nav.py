@@ -23,6 +23,8 @@ from tests.console.browser_page import find_browser, run_page
 from tests.console.test_console import login
 from tests.delivery.conftest import add_message
 
+pytestmark = pytest.mark.serial  # a real browser
+
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location("console_qa_nav", ROOT / "scripts" / "console_qa.py")
 assert SPEC and SPEC.loader

@@ -23,6 +23,8 @@ import pytest
 from tests.console.browser_page import find_browser
 from tests.console.test_chat_follow import qa
 
+pytestmark = pytest.mark.serial  # a real browser
+
 READY_S = 90.0
 
 

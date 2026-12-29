@@ -12,6 +12,8 @@ import pytest
 
 from tests.console.browser_page import find_browser, run_page
 
+pytestmark = pytest.mark.serial  # a real browser
+
 PAGE = Path(__file__).parent / "js" / "tree_test.html"
 POPUP = Path(__file__).parent / "js" / "popup_test.html"
 
