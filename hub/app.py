@@ -27,6 +27,7 @@ from hub.console import home as console_home
 from hub.console.agents_router import router as console_agents_router
 from hub.console.attachments_router import router as console_attachments_router
 from hub.console.board_router import router as console_board_router
+from hub.console.board_settings_router import router as console_board_settings_router
 from hub.console.brain_graph_router import router as console_brain_graph_router
 from hub.console.brain_health_router import router as console_brain_health_router
 from hub.console.cc6_router import router as console_cc6_router
@@ -452,6 +453,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(console_brain_health_router)
     app.include_router(console_rules_router)
     app.include_router(console_board_router)  # BRAIN + BOARD: his own session only
+    app.include_router(console_board_settings_router)
     app.include_router(console_router)
     app.include_router(console_agents_router)
     app.include_router(console_cc6_router)

@@ -1,0 +1,44 @@
+/* Board > Settings, with the class names of docs/board/mockup/new.css. Colours come from os.css tokens. */
+.nb { grid-column:1/-1; max-width:980px; width:100%; min-width:0; margin:0 auto; display:grid; grid-template-columns:minmax(0,1fr); gap:18px; }
+.n-panel { display:grid; grid-template-columns:minmax(0,1fr); gap:22px; min-width:0; }
+.nb h2 { font-size:15px; margin:0 0 8px; }
+.nb form { margin:0; }
+.n-hint, .n-set small { color:var(--muted); font-size:13px; display:block; }
+.n-hint { margin:0 0 10px; }
+.n-g { font-size:13px; font-weight:550; color:var(--muted); margin:14px 0 6px; }
+.n-list { background:var(--s1); border:1px solid var(--line); border-radius:var(--r); overflow:hidden; }
+.n-list > * + * { border-top:1px solid var(--line); }
+.n-set { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:16px; align-items:center; padding:13px 16px; min-height:60px; overflow-wrap:anywhere; }
+.n-set > :last-child { justify-self:end; }
+.n-set.dim strong { color:var(--muted); }
+.n-on { color:var(--ok); font-weight:550; }
+.n-bad { color:var(--bad); font-weight:550; }
+.n-act { display:flex; flex-wrap:wrap; gap:8px; justify-content:flex-end; }
+.n-seg { display:inline-flex; background:var(--s3); border-radius:var(--r-sm); padding:3px; gap:2px; }
+.n-seg button { border:0; background:none; min-height:32px; padding:0 12px; font-size:13px; color:var(--muted); }
+.n-seg button[aria-pressed="true"] { background:var(--s1); color:var(--fg); box-shadow:0 1px 2px rgba(0,0,0,.15); cursor:default; }
+.n-sw { width:46px; height:28px; min-height:28px; border-radius:99px; padding:0; position:relative; background:var(--s3); }
+.n-sw::after { content:""; position:absolute; left:3px; top:3px; width:20px; height:20px; border-radius:50%; background:#fff; box-shadow:0 1px 3px rgba(0,0,0,.4); transition:left .15s; }
+.n-sw[aria-checked="true"] { background:var(--ok); border-color:var(--ok); }
+.n-sw[aria-checked="true"]:hover { background:var(--ok); }
+.n-sw[aria-checked="true"]::after { left:21px; }
+.n-pickrow { display:flex; gap:8px; align-items:center; min-width:0; }
+.n-pickrow select { flex:1 1 180px; min-width:0; max-width:300px; }
+.n-pickrow input { width:100px; }
+.n-add { display:flex; gap:8px; padding:12px 16px; flex-wrap:wrap; }
+.n-add input { flex:1 1 180px; min-width:0; }
+.n-more { padding:8px 16px; }
+.n-more > summary { min-height:36px; cursor:pointer; color:var(--accent); align-content:center; }
+.n-cmd { display:inline-block; max-width:100%; white-space:pre-wrap; overflow-wrap:anywhere; user-select:all; }
+@media (max-width:760px) {
+  .nb .n-seg button, .nb .n-act button, .nb .btn { min-height:44px; }
+  .n-set.tall { grid-template-columns:minmax(0,1fr); }
+  .n-set.tall > :last-child { justify-self:stretch; }
+  .n-set.tall > .n-seg { justify-self:start; }
+  .n-set > .n-act { flex-direction:column; align-items:stretch; }
+  .n-more > summary { min-height:44px; }
+  /* a switch keeps its shape; what can be pressed around it is larger */
+  .nb .n-sw { height:28px; min-height:28px; }
+  .nb .n-sw::before { content:""; position:absolute; inset:-9px 0; }
+}
+@media (prefers-reduced-motion:reduce) { .nb * { transition:none !important; } }

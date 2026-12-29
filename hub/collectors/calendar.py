@@ -171,7 +171,7 @@ def pointer_of(key: str, event: Event, tz: str) -> tuple[str, str]:
     """(outside id, thread id). The outside id holds a hash of what the event says, so a change is news and a listing is not."""
     start, end = event["start"], event.get("end") or event["start"]
     series = event.get("recurringEventId")
-    stays = series and start == (event.get("originalStartTime") or start)
+    stays = series and _time(start, tz) == _time(event.get("originalStartTime") or start, tz)
     if stays:  # an ordinary date of a series: the clock time, not the day
         at = _time(start, tz).astimezone(ZoneInfo(_zone(start, tz)))
         times = f"{at:%H:%M} {_time(end, tz) - _time(start, tz)}"
