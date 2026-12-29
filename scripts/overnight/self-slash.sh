@@ -7,9 +7,11 @@ set -euo pipefail
 cmd="$1"; pane="${2:-${TMUX_PANE:-}}"
 [ -n "$pane" ] || { echo "no pane: run inside tmux or pass one" >&2; exit 2; }
 case "$cmd" in /*) ;; *) echo "not a slash command: $cmd" >&2; exit 2;; esac
-before=$(tmux capture-pane -p -t "$pane" | grep '^❯' | tail -1 | LC_ALL=C tr -cd '[:print:]')
-if printf '%s' "$before" | LC_ALL=C grep -q '[A-Za-z0-9]'; then
-  echo "REFUSED: the input box already has text (someone may be typing): $before" >&2; exit 3
-fi
-tmux send-keys -t "$pane" -l "$cmd"; sleep 0.5; tmux send-keys -t "$pane" Enter; sleep 2
+# TYPE-ONCE: typing goes through hub_teams/typeonce.py only (an empty box, nobody at the keys, one guarded command)
+ONCE="${TYPEONCE:-$(cd "$(dirname "$0")" && pwd)/../../hub_teams/typeonce.py}"
+[ -f "$ONCE" ] || ONCE="$HOME/Library/Application Support/agent-infra/deploy/hub_teams/typeonce.py"
+[ -f "$ONCE" ] || { echo "hub_teams/typeonce.py not found (set TYPEONCE)" >&2; exit 2; }
+# --allow-busy: this is the session's OWN pane, mid-turn by definition; the box must still be empty and no dialog up
+python3 "$ONCE" --target "$pane" --allow-busy --wait 20 -- "$cmd" >/dev/null || exit 3
+sleep 2
 if tmux capture-pane -p -t "$pane" | grep -qF "$cmd"; then echo "SENT: $cmd (queued or running in $pane)"; else echo "UNVERIFIED: $cmd not visible in $pane" >&2; exit 4; fi

@@ -2,7 +2,7 @@
 
 Targets are `=<session>:=<window>`: each `=` makes that name an EXACT match (a bare `team-a` would prefix-match `team-ab`, and the
 window `engineer-1` of a gone member would hit `engineer-10`).
-Only argv lists are executed (no shell); text typed into a pane is sent with `-l` (literal), then Enter separately.
+Only argv lists are executed (no shell); text goes into a pane only through hub_teams.typeonce.
 """
 
 from __future__ import annotations
@@ -10,6 +10,8 @@ from __future__ import annotations
 import re
 import subprocess
 import time
+
+from hub_teams import typeonce
 
 SESSION_RE = re.compile(r"^team-[a-z][a-z0-9-]{1,38}[a-z0-9]$|^[A-Za-z0-9_-]{1,60}$")
 WINDOW_RE = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
@@ -88,22 +90,31 @@ class Tmux:
         out = r.stdout.strip() if r.returncode == 0 else ""
         return int(out) if out.isdigit() else None
 
-    def type(self, session: str, window: str, text: str) -> None:
-        t = self.target(session, window)
-        self._run("send-keys", "-t", t, "-l", text)
-        self.sleep(0.8)  # a long paste needs a moment before Enter
-        self._run("send-keys", "-t", t, "Enter")
+    def type(
+        self,
+        session: str,
+        window: str,
+        text: str,
+        *,
+        login_live: bool | None = None,
+        allow_busy: bool = False,
+    ) -> str:
+        """Type and submit `text`, only into an empty box nobody is at (typeonce). "" when it went, else why it did not."""
+        return typeonce.type_once(
+            self.target(session, window),
+            text,
+            tmux=self.bin,
+            login_live=login_live,
+            allow_busy=allow_busy,
+        )
 
     def session_pane(self, session: str, lines: int = 60) -> str:
         """The active pane of a single-window session (the librarian), whatever its window is called."""
         r = self._run("capture-pane", "-p", "-t", self.target(session) + ":", "-S", f"-{lines}")
         return r.stdout if r.returncode == 0 else ""
 
-    def session_type(self, session: str, text: str) -> None:
-        t = self.target(session) + ":"
-        self._run("send-keys", "-t", t, "-l", text)
-        self.sleep(0.8)
-        self._run("send-keys", "-t", t, "Enter")
+    def session_type(self, session: str, text: str) -> str:
+        return typeonce.type_once(self.target(session) + ":", text, tmux=self.bin)
 
     def key(self, session: str, window: str, k: str) -> None:
         self._run("send-keys", "-t", self.target(session, window), k)

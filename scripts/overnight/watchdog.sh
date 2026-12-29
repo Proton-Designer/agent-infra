@@ -5,12 +5,17 @@
 # Every 60s it checks the lead pane (<tmux-session>:lead). If the lead has been idle (no
 # "esc to interrupt"/"Compacting" on screen) for idle-minutes, and the run is not paused
 # (<run-dir>/PAUSE absent), not shut down (<run-dir>/briefing.html absent) and before the hard stop,
-# it sends the lead a checkpoint nudge via tmux send-keys. It also relaunches caffeinate if it died.
+# it sends the lead a checkpoint nudge (hub_teams/typeonce.py). It also relaunches caffeinate if it died.
 # It never touches engineers directly; the lead decides what to do. Log: <run-dir>/logs/watchdog.log
 set -uo pipefail
 SD="$1"; S="$2"; STOP="$3"; IDLE_MIN="${4:-20}"
 stop_epoch=$(date -j -f "%Y-%m-%d %H:%M" "$STOP" +%s 2>/dev/null || date -d "$STOP" +%s)  # BSD (macOS) || GNU (Linux/WSL)
 KA="$(dirname "$0")/keep-awake.sh"
+[ -f "$KA" ] || KA="$HOME/.claude/skills/overnight-session/scripts/keep-awake.sh"
+# TYPE-ONCE: typing goes through hub_teams/typeonce.py only (an empty box, nobody at the keys, one guarded command)
+ONCE="${TYPEONCE:-$(cd "$(dirname "$0")" && pwd)/../../hub_teams/typeonce.py}"
+[ -f "$ONCE" ] || ONCE="$HOME/Library/Application Support/agent-infra/deploy/hub_teams/typeonce.py"
+[ -f "$ONCE" ] || { echo "hub_teams/typeonce.py not found (set TYPEONCE)" >&2; exit 2; }
 log() { printf '%s %s\n' "$(date +%H:%M:%S)" "$1" >> "$SD/logs/watchdog.log"; }
 idle_since=$(date +%s)
 log "watchdog start: session=$S stop=$STOP idle=${IDLE_MIN}m pid=$$"
@@ -44,8 +49,10 @@ while :; do
     else
       msg="WATCHDOG: the hard stop has passed. Start the shutdown sequence now (INSTRUCTIONS §8) if you have not."
     fi
-    tmux send-keys -t "$S:lead" -l "$msg"; sleep 0.5; tmux send-keys -t "$S:lead" Enter
-    log "nudged lead (idle $(( (now - idle_since) / 60 ))m)"; idle_since=$now
+    # his pane: never into a half-typed line, never while he is at the keys; the next minute tries again
+    if python3 "$ONCE" --target "$S:lead" -- "$msg" >/dev/null 2>&1; then
+      log "nudged lead (idle $(( (now - idle_since) / 60 ))m)"; idle_since=$now
+    fi
   fi
   sleep 60
 done

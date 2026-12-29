@@ -97,7 +97,8 @@ while IFS= read -r line; do
   if [ $mode = new ] && [ -n "${prompt:-}" ]; then
     # wait until the Claude TUI shows its input prompt (8s was too short in practice)
     ( for _ in $(seq 1 60); do tmux capture-pane -p -t "$SESSION:$win" | grep -q "bypass permissions\|? for shortcuts" && break; sleep 2; done; sleep 3
-      tmux send-keys -t "$SESSION:$win" -l "Read $prompt in full and follow it."; sleep 0.3; tmux send-keys -t "$SESSION:$win" Enter ) &
+      once="${TYPEONCE:-$HOME/Library/Application Support/agent-infra/deploy/hub_teams/typeonce.py}"
+      python3 "$once" --target "$SESSION:$win" --wait 300 -- "Read $prompt in full and follow it." >/dev/null ) &
   fi
 done < "$TEAM"
 if [ -n "$DRY" ]; then rm -f "$tmp"; exit 0; fi

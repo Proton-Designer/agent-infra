@@ -30,7 +30,7 @@ from hub_node.actions import Binaries, Plan, Rejected
 from hub_node.config import Settings, TokenError
 from hub_node.runner import Runner
 from hub_node.session import SessionResolver
-from hub_teams import identity, screen
+from hub_teams import typeonce
 
 log = logging.getLogger("hub_node")
 
@@ -46,6 +46,10 @@ TEAM_LAUNCH_TIMEOUT_S = (
 )
 
 TokenSource = Callable[[], str | None]
+
+
+def _text(out: bytes | str) -> str:
+    return out.decode(errors="replace") if isinstance(out, bytes) else out
 
 
 class HubNode:
@@ -132,7 +136,7 @@ class HubNode:
             except SecretFileError:
                 return False, "codex_token_unreadable"
         code = await self._codex_poke(plan.codex[0], plan.codex[1], token, self.s.codex_timeout_s)
-        if code == codex.UNREACHABLE and plan.commands:
+        if code == codex.UNREACHABLE and plan.precheck_pane is not None:
             ok, fallback = await self._run(replace(plan, action="tmux", codex=None))
             return ok, None if ok else fallback
         return code is None, code
@@ -144,10 +148,7 @@ class HubNode:
             if plan.precheck_pane is not None and not await self._pane_exists(plan.precheck_pane):
                 return False, "pane_not_found"
             if plan.action == "tmux" and plan.precheck_pane is not None:
-                # TEAM-WAKE-FROM-START G: the same guard as the team supervisor before any key is sent
-                why = await self._pane_blocker(plan.precheck_pane)
-                if why:
-                    return False, f"pane_{why}"
+                return await self._type_wake(plan.precheck_pane)
             limit = (
                 TEAM_LAUNCH_TIMEOUT_S
                 if plan.action == actions.TEAM_LAUNCH
@@ -177,17 +178,29 @@ class HubNode:
             return False, "os_error"
         return True, None
 
-    async def _pane_blocker(self, pane: str) -> str:
-        """Why typing into `pane` is not safe now ("" = it is): hub_teams.screen on what is on it."""
+    async def _type_wake(self, pane: str) -> tuple[bool, str | None]:
+        """The one way in (hub_teams.typeonce): look, then one guarded command. `pane_*` answers are tried again by the hub."""
+        looked_at = time.time()  # before the look: a key during it refuses the send
         res = await self.runner.run(
             actions.capture_pane_command(pane, self.bins),
             timeout_s=self.s.tmux_timeout_s,
             capture=True,
         )
         if res.timed_out or res.returncode != 0:
-            return "unreadable"
-        text = res.stdout.decode(errors="replace") if isinstance(res.stdout, bytes) else res.stdout
-        return screen.blocker(identity.without_dim(text))
+            return False, "pane_unreadable"
+        if why := typeonce.why_not(_text(res.stdout)):
+            return False, f"pane_{why}"
+        res = await self.runner.run(
+            actions.type_command(pane, self.bins, looked_at),
+            timeout_s=self.s.tmux_timeout_s,
+            capture=True,
+        )
+        if res.timed_out:
+            return False, "timeout"
+        if res.returncode != 0:
+            return False, f"exit_{res.returncode}"
+        sent = _text(res.stdout).strip() == typeonce.SENT
+        return (True, None) if sent else (False, "pane_person_typing")
 
     def _keep_failed_output(self, wake_id: str, code: int | None, out: bytes) -> None:
         """Opt-in diagnosis (HUB_NODE_DEBUG_OUTPUT_FILE, off by default): the last 8 KB of a FAILED resume's output in a

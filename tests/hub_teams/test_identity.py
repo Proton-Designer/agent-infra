@@ -84,7 +84,7 @@ class Host:
     def pane_pid(self, s: str, w: str) -> int | None:
         return self.sessions.get(s, {}).get(w)
 
-    def type(self, *a: Any) -> None:
+    def type(self, *a: Any, **_: Any) -> None:
         self.typed.append(a)
 
     def key(self, *a: Any) -> None:

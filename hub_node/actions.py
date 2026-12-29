@@ -18,6 +18,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from hub_teams import typeonce
+
 # The only text `claude -p` is ever given. Content-free (ADR 0008): it names the tool call, never what woke the session.
 # mentions_only first: a wake is a DM or an @mention, and a plain read_inbox returns room backlog oldest-first (TASK-084).
 PROMPT = "Check your hub inbox: call read_inbox with mentions_only=true first (direct messages and mentions are what woke you), then anything else."
@@ -278,12 +280,16 @@ def _plan_tmux(wake_id: str, info: Resolved, bins: Binaries) -> Plan:
         raise Rejected("no_pane")
     if not isinstance(pane, str) or not PANE.fullmatch(pane):
         raise Rejected("bad_pane")
-    env = {"PATH": bins.path, "HOME": str(bins.home), **dict(bins.extra_env)}
-    cmds = [
-        Command([bins.tmux, "send-keys", "-t", exact_target(pane), "-l", TMUX_TEXT], env),
-        Command([bins.tmux, "send-keys", "-t", exact_target(pane), "Enter"], env),
-    ]
-    return Plan(wake_id, "tmux", f"tmux:{pane}", cmds, precheck_pane=pane)
+    # no fixed command: what is typed is built after the pane was looked at (type_command)
+    return Plan(wake_id, "tmux", f"tmux:{pane}", [], precheck_pane=pane)
+
+
+def type_command(pane: str, bins: Binaries, looked_at: float) -> Command:
+    """The constant line, pasted and submitted only if no key arrived since `looked_at` (hub_teams.typeonce)."""
+    return Command(
+        typeonce.send_argv(bins.tmux or "", exact_target(pane), TMUX_TEXT, looked_at),
+        {"PATH": bins.path, "HOME": str(bins.home), **dict(bins.extra_env)},
+    )
 
 
 def capture_pane_command(pane: str, bins: Binaries) -> Command:

@@ -10,7 +10,7 @@
 #   rules-card     RULES-CARD.md to re-read after compaction. Defaults to $OVERNIGHT_RULES_CARD, then
 #                  to RULES-CARD.md next to the state file.
 #
-# How: tmux send-keys types into the pane; "idle" = the pane shows no "esc to interrupt"/"Compacting"
+# How: hub_teams/typeonce.py types into the pane (never into a half-typed line); "idle" = the pane shows no "esc to interrupt"/"Compacting"
 # on 3 consecutive checks. Steps: wait idle → (optional) checkpoint → /compact → confirm ("Compacted"
 # marker or ctx% drops to <=5%; waits up to 20 min while compaction is visibly running) → tell the
 # agent to re-read its files. Exits non-zero on timeout or when compaction truly stopped.
@@ -33,10 +33,11 @@ wait_idle() { # $1 = timeout seconds
   done
   return 1
 }
-# send + verify: a long paste needs ~1s before Enter, and a '[Pasted text' left in the input box gets another Enter.
-send() { tmux send-keys -t "$T" -l "$1"; sleep 1; tmux send-keys -t "$T" Enter
-  for _ in 1 2 3; do sleep 2; n=$(tmux capture-pane -p -t "$T" | grep -n '^❯' | tail -1 | cut -d: -f1)
-    tmux capture-pane -p -t "$T" | tail -n +"${n:-1}" | head -4 | grep -q 'Pasted text' || return 0; tmux send-keys -t "$T" Enter; done; }
+# TYPE-ONCE: typing goes through hub_teams/typeonce.py only (an empty box, nobody at the keys, one guarded command)
+ONCE="${TYPEONCE:-$(cd "$(dirname "$0")" && pwd)/../../hub_teams/typeonce.py}"
+[ -f "$ONCE" ] || ONCE="$HOME/Library/Application Support/agent-infra/deploy/hub_teams/typeonce.py"
+[ -f "$ONCE" ] || { echo "hub_teams/typeonce.py not found (set TYPEONCE)" >&2; exit 2; }
+send() { python3 "$ONCE" --target "$T" --wait 900 -- "$1" >/dev/null || { echo "NOT SENT to $T: $1"; exit 6; }; }
 
 tmux has-session -t "${T%%:*}" 2>/dev/null || tmux display-message -p -t "$T" >/dev/null 2>&1 || { echo "no tmux target $T"; exit 2; }
 wait_idle 1800 || { echo "TIMEOUT waiting for $T to go idle"; exit 3; }

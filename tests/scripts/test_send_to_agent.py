@@ -17,8 +17,9 @@ def run(
     bin_ = tmp_path / "bin"
     bin_.mkdir(exist_ok=True)
     fakes = {
-        "tmux": 'case "$*" in *window_name*|*"#W"*) echo eng2 ;; capture-pane*) echo "❯ " ;;'
-        f' *" -l "*) printf "%s\\n" "${{@: -1}}" >> {tmp_path}/typed ;; esac',
+        # an empty input box; the guarded send is one `set-buffer -b N -- TEXT ; if-shell ...` call
+        "tmux": 'case "$1 $*" in *window_name*|*"#W"*) echo eng2 ;; capture-pane*) printf "❯ \\n  bypass permissions on\\n" ;;'
+        f' set-buffer*) printf "%s\\n" "$5" >> {tmp_path}/typed; echo sent ;; esac',
         "hub-card": f'printf "%s\\n" "$*" >> {tmp_path}/asked; echo 01CARD; exit {card_exit}',
         "sleep": ":",
     }
@@ -29,6 +30,7 @@ def run(
         "PATH": f"{bin_}:{os.environ['PATH']}",
         "HOME": str(tmp_path),
         "SD": str(tmp_path / "sd"),
+        "SEND_WAIT_S": "0",
     }
     done = subprocess.run(
         ["bash", str(SCRIPT), "team:eng2", *args], env=env, cwd=tmp_path,

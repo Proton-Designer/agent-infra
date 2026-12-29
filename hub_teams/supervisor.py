@@ -60,6 +60,7 @@ COMPACT_WAIT_S = 1200.0
 BACKOFF_CAP_S = 300.0
 # TASK-234: a fixed line, no content (ADR 0008)
 DOORBELL_TEXT = "Check your hub inbox: read_inbox with mentions_only=true first"
+OWED_GIVE_UP_S = 24 * 3600
 DOORBELL_SETTLE_S = 1.0
 CRASHLOOP_N = 4  # more than this many restarts inside 10 minutes = a crash loop
 # TASK-204: restore and identity
@@ -157,8 +158,9 @@ def ring_pane(
     time.sleep(DOORBELL_SETTLE_S)
     if screen.blocker(box(), login_live):
         return "skipped:pane_changed"
-    t.type(spec.tmux_session, m.window, text or DOORBELL_TEXT)
-    return "rung"
+    live = {} if login_live is None else {"login_live": login_live}
+    why = t.type(spec.tmux_session, m.window, text or DOORBELL_TEXT, **live)
+    return f"skipped:{why}" if why else "rung"
 
 
 class TeamSupervisor:
@@ -758,8 +760,54 @@ class TeamSupervisor:
         """Why typing into this pane is not safe now, "" when it is."""
         return screen.blocker(pane)
 
-    def _tell(self, spec: TeamSpec, m: Member, text: str) -> None:
-        self.t.type(spec.tmux_session, m.window, text.replace("{agent}", m.agent_id))
+    @staticmethod
+    def _owed(spec: TeamSpec, m: Member) -> Path:
+        return spec.team_dir / f"OWED-{m.agent_id}.txt"
+
+    def _try(self, spec: TeamSpec, m: Member, text: str, *, busy_ok: bool = False) -> str:
+        """Type into a member's pane if it is free (typeonce decides). "" when it went, else why not. What went replaces
+        anything still owed to that member. `busy_ok` (a pause, stop or resume line, which must reach a member mid-turn; Claude
+        queues it): the box must still be empty, with no dialog and nobody at the keys."""
+        busy = {"allow_busy": True} if busy_ok else {}
+        line = text.replace("{agent}", m.agent_id)
+        why = self.t.type(spec.tmux_session, m.window, line, **busy)
+        if not why:
+            self._owed(spec, m).unlink(missing_ok=True)
+        return why or ""
+
+    def _tell(self, spec: TeamSpec, m: Member, text: str, *, busy_ok: bool = False) -> None:
+        """`_try`, and a line that could not go now is kept and typed on a later tick (the newest one wins)."""
+        if why := self._try(spec, m, text, busy_ok=busy_ok):
+            if spec.team_dir.is_dir():
+                self._owed(spec, m).write_text(text)
+            self.log("type_deferred", team=spec.slug, member=m.agent_id, why=why)
+
+    def _retry_owed(self, spec: TeamSpec) -> None:
+        for m in spec.members:
+            owed = self._owed(spec, m)
+            if not owed.is_file():
+                continue
+            if time.time() - owed.stat().st_mtime > OWED_GIVE_UP_S:
+                owed.unlink(missing_ok=True)
+                self.log("type_given_up", team=spec.slug, member=m.agent_id)
+            else:
+                self._try(spec, m, owed.read_text())
+
+    def _ask_then_wait(self, spec: TeamSpec, members: list[Member], seconds: float = 45) -> None:
+        """Ask each to checkpoint as soon as its box is free, and give it until `seconds` are up to reach a boundary."""
+        waiting = list(members)
+        asked: set[str] = set()
+        end = self.clock() + seconds
+        for _ in range(int(seconds / 1.5) + 1):  # bounded even if the clock does not move
+            for m in waiting:
+                if m.agent_id not in asked and not self._try(spec, m, CHECKPOINT, busy_ok=True):
+                    asked.add(m.agent_id)
+            if self.clock() >= end:
+                return
+            time.sleep(1.5)
+            waiting = [m for m in waiting if m.agent_id not in asked or not self._idle(spec, m, 1)]
+            if not waiting:
+                return
 
     # ------------------------------------------------------------------ provision runs (intents from the hub)
     def await_runs(
@@ -1006,12 +1054,9 @@ class TeamSupervisor:
             for m in spec.members
             if self.launcher.member_alive(spec, m) and not self._idle(spec, m, 1)
         ]
-        for m in busy:
-            self._tell(spec, m, CHECKPOINT)
-        end = self.clock() + 45
-        while busy and self.clock() < end:
-            time.sleep(1.5)
-            busy = [m for m in busy if not self._idle(spec, m, 1)]
+        self._ask_then_wait(spec, busy)
+        for m in spec.members:
+            self._owed(spec, m).unlink(missing_ok=True)
         self.launcher.stop(spec)
         self.reg.set_status(spec.slug, "stopped")
 
@@ -1024,7 +1069,7 @@ class TeamSupervisor:
         )
         for m in spec.members:
             if self.launcher.member_alive(spec, m) and not self._idle(spec, m, 1):
-                self._tell(spec, m, PAUSE_TEXT)
+                self._tell(spec, m, PAUSE_TEXT, busy_ok=True)
         mem = self.reg.memory(spec.slug)
         mem["paused"] = {"reason": reason, "resume_at": resume_at, "at": now}
         self.reg.save_memory(spec.slug, mem)
@@ -1040,7 +1085,7 @@ class TeamSupervisor:
         self.reg.set_status(spec.slug, "running")
         for m in spec.members:
             if self.launcher.member_alive(spec, m):
-                self._tell(spec, m, RESUME_TEXT)
+                self._tell(spec, m, RESUME_TEXT, busy_ok=True)
         if joined:
             self.launcher.launch(spec, [m for m in spec.members if m.agent_id in joined])
         self.log("team_resumed", team=spec.slug)
@@ -1128,10 +1173,8 @@ class TeamSupervisor:
     def _end_member(self, spec: TeamSpec, m: Member) -> None:
         """End one member's session the way a team stop does: a busy one is asked to checkpoint and given a short window first."""
         if self.launcher.member_alive(spec, m) and not self._idle(spec, m, 1):
-            self._tell(spec, m, CHECKPOINT)
-            end = self.clock() + 45
-            while self.clock() < end and not self._idle(spec, m, 1):
-                time.sleep(1.5)
+            self._ask_then_wait(spec, [m])
+        self._owed(spec, m).unlink(missing_ok=True)
         self.t.kill_window(spec.tmux_session, m.window)
 
     # ------------------------------------------------------------------ heartbeat (its own thread: tick() blocks on settle/stop)
@@ -1479,7 +1522,7 @@ class TeamSupervisor:
             if self.launcher.member_alive(spec, m) and (
                 act.kind == "resume" or not self._idle(spec, m, 1)
             ):
-                self._tell(spec, m, text)
+                self._tell(spec, m, text, busy_ok=True)
         self.log(f"hosted_{act.kind}", team=spec.slug, reason=act.reason)
 
     def refresh_bin(self, spec: TeamSpec) -> None:
@@ -1543,6 +1586,8 @@ class TeamSupervisor:
     ) -> None:
         self.refresh_bin(spec)
         self.refresh_hooks(spec)
+        if status in ("running", "paused"):
+            self._retry_owed(spec)
         if spec.adopted:
             if status == "running":
                 self.restore_adopted(spec, now)
@@ -1602,7 +1647,7 @@ class TeamSupervisor:
             ):  # an unknown context is never compacted on a guess
                 last = float(mem.get("last_compaction", {}).get(m.agent_id, 0))
                 dec = policies.compaction_decision(m, pct, not busy, pol, now, last, compacting_now)
-                if dec.kind != "none":
+                if dec.kind != "none" and not self._try(spec, m, CHECKPOINT):
                     mem.setdefault("ops", {})[m.agent_id] = {
                         "phase": "checkpoint",
                         "mode": dec.kind,
@@ -1610,7 +1655,6 @@ class TeamSupervisor:
                         "pct": pct,
                         "reason": dec.reason,
                     }
-                    self._tell(spec, m, CHECKPOINT)
                     compacting_now = True
                     self.log(
                         "compaction_started",
@@ -1736,8 +1780,7 @@ class TeamSupervisor:
                 elif now - owed[m.agent_id] > RESUME_GIVE_UP_S:
                     owed.pop(m.agent_id)
                     self.log("resume_not_typed", team=spec.slug, member=m.agent_id)
-                elif self._free_to_type(spec, m):
-                    self._tell(spec, m, RESUME_TEXT)
+                elif self._free_to_type(spec, m) and not self._try(spec, m, RESUME_TEXT):
                     owed.pop(m.agent_id)
                 continue
             op = ops.get(m.agent_id)
@@ -1758,9 +1801,7 @@ class TeamSupervisor:
                 self._advance_op(spec, m, op, mem, pct, busy, now)
                 if m.agent_id not in mem["ops"]:
                     # compacted (or given up): a session that ended its turn for it is told to go on, now or when its pane is free
-                    if not busy and self._free_to_type(spec, m):
-                        self._tell(spec, m, RESUME_TEXT)
-                    else:
+                    if busy or not self._free_to_type(spec, m) or self._try(spec, m, RESUME_TEXT):
                         owed[m.agent_id] = now
                 continue
             assert limit is not None
@@ -1776,6 +1817,9 @@ class TeamSupervisor:
             dec = policies.compaction_decision(m, pct, not busy, pol, now, last, compacting_now)
             if dec.kind == "none" or not self._free_to_type(spec, m):
                 continue
+            plan = spec.team_dir / f"RESUME_PLAN-{m.agent_id}.md"
+            if self._try(spec, m, ADOPTED_CHECKPOINT.replace("{plan}", str(plan))):
+                continue
             ops[m.agent_id] = {
                 "phase": "checkpoint",
                 "mode": dec.kind,
@@ -1783,8 +1827,6 @@ class TeamSupervisor:
                 "pct": pct,
                 "reason": dec.reason,
             }
-            plan = spec.team_dir / f"RESUME_PLAN-{m.agent_id}.md"
-            self._tell(spec, m, ADOPTED_CHECKPOINT.replace("{plan}", str(plan)))
             compacting_now = True
             self.log(
                 "compaction_started",
@@ -1810,26 +1852,20 @@ class TeamSupervisor:
         if op["phase"] == "checkpoint":
             fresh = plan.exists() and plan.stat().st_mtime >= op["since"] - 1
             if fresh and not busy:
-                if op["mode"] == "rotate":
-                    self.t.type(spec.tmux_session, m.window, "/clear")
-                else:
-                    self.t.type(
-                        spec.tmux_session,
-                        m.window,
-                        f"/compact keep: {m.agent_id} state from RESUME_PLAN, team charter, current task",
-                    )
-                op.update(phase="compacting", at=now)
+                command = (
+                    "/clear"
+                    if op["mode"] == "rotate"
+                    else f"/compact keep: {m.agent_id} state from RESUME_PLAN, team charter, current task"
+                )
+                if not self._try(spec, m, command):
+                    op.update(phase="compacting", at=now)
             elif now - op["since"] > CHECKPOINT_WAIT_S:
                 self.log("checkpoint_timeout", team=spec.slug, member=m.agent_id, mode=op["mode"])
                 if op["mode"] == "rotate" or (
                     pct is not None and pct >= policies.HARD_PCT
                 ):  # context is nearly full: do it anyway, the hook reloads the charter
-                    self.t.type(
-                        spec.tmux_session,
-                        m.window,
-                        "/clear" if op["mode"] == "rotate" else "/compact",
-                    )
-                    op.update(phase="compacting", at=now)
+                    if not self._try(spec, m, "/clear" if op["mode"] == "rotate" else "/compact"):
+                        op.update(phase="compacting", at=now)
                 else:
                     mem["ops"].pop(m.agent_id, None)
                     mem.setdefault("last_compaction", {})[m.agent_id] = (

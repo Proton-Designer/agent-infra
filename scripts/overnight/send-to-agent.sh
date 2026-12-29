@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# send-to-agent.sh — send a message to a tmux Claude Code pane and VERIFY it was submitted.
+# send-to-agent.sh — send a message to a tmux Claude Code pane, never into a half-typed line.
 #
 #
 # Usage: send-to-agent.sh <tmux-target> (--card <id> | --review <id> | --new "<title>" [--spec <file>] | --no-card) "<message>" [msg-dir]
@@ -18,9 +18,8 @@
 #   or "[From <window>] MESSAGE: read <file> in full." when an engineer sends (every engineer report once
 #   arrived labeled as from the lead). Sender = $SENDER, else the caller's tmux window name.
 # - @file sends the same one-line pointer to that file.
-# - After sending it presses Enter, then checks for up to ~20s that the input box no longer holds
-#   '[Pasted text' / the message; if it does, it presses Enter again (up to 3 times).
-# Prints DELIVERED or STUCK (exit 0 / 3).
+# - It types only through hub_teams/typeonce.py (run it in the background: a busy pane is waited for).
+# Prints DELIVERED or NOT SENT (exit 0 / 3).
 set -u
 card=""; title=""; nocard=""; given=0; specfile=""; flag="--card"
 args=()
@@ -88,16 +87,11 @@ if [ -z "$nocard" ]; then
     *) echo "REFUSED: the hub did not accept the card; nothing was sent." >&2; exit 5 ;;
   esac
 fi
-# a pane in copy mode (user scrolled with the mouse) blocks send-keys -l indefinitely: leave it first
-[ "$(tmux display -p -t "$target" '#{pane_in_mode}' 2>/dev/null)" = 1 ] && tmux send-keys -t "$target" -X cancel
-tmux send-keys -t "$target" -l "$msg"; sleep 1; tmux send-keys -t "$target" Enter
-probe="${msg:0:40}"
-for i in 1 2 3 4 5 6 7 8 9 10; do
-  sleep 2
-  # the input box = the LAST '❯' prompt line (+3); earlier '❯' lines are echoed messages in the transcript
-  cap=$(tmux capture-pane -p -t "$target"); n=$(grep -n '^❯' <<<"$cap" | tail -1 | cut -d: -f1)
-  box=$(tail -n +"${n:-1}" <<<"$cap" | head -4)
-  if ! grep -q 'Pasted text' <<<"$box" && ! grep -qF "${probe:0:25}" <<<"$box"; then echo "DELIVERED $target"; exit 0; fi
-  [ $((i % 3)) -eq 0 ] && tmux send-keys -t "$target" Enter
-done
-echo "STUCK $target (input box still holds the message; if the pane is mid-turn it is QUEUED and will run after the turn)"; exit 3
+# TYPE-ONCE: only into an empty box nobody is at (hub_teams/typeonce.py looks, then one guarded command). A pane that is
+# busy or being typed in is tried again for SEND_WAIT_S seconds; nothing is ever half-sent.
+here="$(cd "$(dirname "$0")" && pwd)"
+once="${TYPEONCE:-$here/../../hub_teams/typeonce.py}"
+[ -f "$once" ] || once="$HOME/Library/Application Support/agent-infra/deploy/hub_teams/typeonce.py"
+[ -f "$once" ] || { echo "NOT SENT $target: hub_teams/typeonce.py not found (set TYPEONCE)" >&2; exit 3; }
+if python3 "$once" --target "$target" --wait "${SEND_WAIT_S:-600}" -- "$msg" >/dev/null; then echo "DELIVERED $target"; exit 0; fi
+echo "NOT SENT $target (busy or someone is typing there; nothing was typed: send it again with --no-card)"; exit 3

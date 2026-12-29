@@ -206,15 +206,20 @@ def test_session_ids_must_be_uuids(home, bins):
 
 def test_tmux_types_only_into_the_pane_recorded_for_the_session(bins, resolver):
     p = A.plan(tmux(), bins)
-    assert [c.argv for c in p.commands] == [
-        ["/opt/homebrew/bin/tmux", "send-keys", "-t", "%12", "-l", actions.TMUX_TEXT],
-        ["/opt/homebrew/bin/tmux", "send-keys", "-t", "%12", "Enter"],
-    ]
+    assert p.commands == []  # built only after the pane was looked at
+    argv = actions.type_command("%12", bins, 1000.0).argv
+    assert (
+        argv[0] == "/opt/homebrew/bin/tmux"
+        and argv[1] == "set-buffer"
+        and actions.TMUX_TEXT in argv
+    )
+    assert argv[argv.index("if-shell") + 3] == "%12" and "send-keys -t '%12' Enter" in argv[-2]
     assert p.precheck_pane == "%12" and p.key == "tmux:%12"
     assert resolver.calls[-1][2] == "tmux"
     resolver.state["pane"] = "agents:0.2"
     plan = A.plan(tmux(), bins)
-    assert [c.argv[3] for c in plan.commands] == ["=agents:0.2", "=agents:0.2"]  # exact name
+    argv = actions.type_command("agents:0.2", bins, 1000.0).argv
+    assert argv[argv.index("if-shell") + 3] == "=agents:0.2"  # exact name
     assert plan.precheck_pane == "agents:0.2"
 
 
@@ -316,7 +321,7 @@ def test_resume_always_passes_user_and_logname_and_the_hook_variables(home, bins
         env["HUB_NODE_RESUME"] == "1"
     )  # TASK-073: hooks reuse the session identity instead of spawning one
     assert (
-        "HUB_NODE_RESUME" not in A.plan(tmux(), b).commands[0].env
+        "HUB_NODE_RESUME" not in actions.type_command("%12", b, 0.0).env
     )  # only a resumed claude -p is marked
 
 

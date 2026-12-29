@@ -38,7 +38,7 @@ def test_a_changing_banner_does_not_hold_the_first_ring_but_typing_does(tmp_path
     typed: list[str] = []
 
     class T:
-        def type(self, _s, _w, text):
+        def type(self, _s, _w, text, **_):
             typed.append(text)
 
     banner = iter(["  ✉ You've got mail\n" + PROMPT, "  * You've got mail\n" + PROMPT])
