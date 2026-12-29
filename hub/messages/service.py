@@ -684,10 +684,9 @@ async def _insert(
 async def _sent_committed(
     db: Database, sender_id: str, client_msg_id: str
 ) -> dict[str, Any] | None:
-    """`_sent_before` for callers outside a transaction. The connection is shared, so an unlocked read could see the row of a
-    send still in flight, which may yet roll back: take the write lock, so only committed sends count."""
-    async with db.write():
-        return await _sent_before(db, sender_id, client_msg_id)
+    """`_sent_before` for callers outside a transaction: a reader shows committed sends only. A send still in flight is not
+    seen here; `_insert` asks again inside its write transaction, which settles two retries racing each other."""
+    return await _sent_before(db, sender_id, client_msg_id)
 
 
 async def _sent_before(db: Database, sender_id: str, client_msg_id: str) -> dict[str, Any] | None:

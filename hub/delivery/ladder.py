@@ -22,7 +22,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from hub.agents.service import ON_DEMAND_KINDS
-from hub.db.conn import Database
+from hub.db.conn import Database, ReadStalled
 from hub.delivery import admission, channel_state, ring_retry
 from hub.delivery.addressed import cc_sql
 from hub.limits.manager import Limits
@@ -517,8 +517,14 @@ async def forget(db: Database) -> None:
 
 async def loop(db: Database, every_s: float = 2.0) -> None:
     while True:
-        try:
-            await sweep(db)
-        except Exception:
-            log.exception("wake ladder sweep failed")
+        for again in (True, False):
+            try:
+                await sweep(db)
+            except ReadStalled:
+                log.exception("wake ladder sweep failed%s", ", retrying at once" if again else "")
+                if again:
+                    continue
+            except Exception:
+                log.exception("wake ladder sweep failed")
+            break
         await asyncio.sleep(every_s)
