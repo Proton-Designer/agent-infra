@@ -12,6 +12,8 @@ from hub.dashboard import assets
 from tests.console.browser_page import find_browser, run_page
 from tests.console.test_console import fake_probe, login
 
+pytestmark = pytest.mark.serial  # a real browser
+
 TEMPLATES = Path(assets.__file__).parent / "templates"
 PAGES = (
     "/dashboard",

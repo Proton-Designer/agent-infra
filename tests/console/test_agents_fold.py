@@ -12,6 +12,8 @@ from tests.console.browser_page import find_browser
 from tests.console.test_agents import agents_page, seed
 from tests.console.test_soft_nav import browser, qa
 
+pytestmark = pytest.mark.serial  # a real browser
+
 
 def heads(html: str) -> dict[str, tuple[str, str]]:
     """machine -> (the summary's classes, its words)."""

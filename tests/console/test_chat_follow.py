@@ -26,6 +26,8 @@ import pytest
 
 from tests.console.browser_page import find_browser
 
+pytestmark = pytest.mark.serial  # a real browser
+
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location("console_qa_chat", ROOT / "scripts" / "console_qa.py")
 assert SPEC and SPEC.loader

@@ -14,6 +14,8 @@ from tests.console.browser_page import find_browser
 from tests.console.test_soft_nav import browser, qa
 from tests.delivery.conftest import Live, live  # noqa: F401
 
+pytestmark = pytest.mark.serial  # a real browser
+
 SHOTS = os.environ.get("RULES_SHOTS", "")  # a folder: keep pictures of what the test saw
 
 # true when every clipping ancestor holds the whole list, and the list's own lowest visible point is what is hit there

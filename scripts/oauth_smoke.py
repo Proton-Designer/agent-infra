@@ -174,7 +174,7 @@ async def discovery(c: Ctx) -> bool:
     )
 
 
-def register(c: Ctx) -> bool:
+async def register(c: Ctx) -> bool:
     if c.client_id:
         c.seeded = None
         return c.add(
@@ -188,12 +188,14 @@ def register(c: Ctx) -> bool:
         )
     cid = f"https://oauth-smoke-{c.marker}.example.com/client.json"
     try:
-        c.seed(
+        # off the event loop: a blocking write here would freeze a hub running in this process (the tests) mid-transaction
+        await asyncio.to_thread(
+            c.seed,
             {
                 "client_id": cid,
                 "client_name": f"oauth-smoke-{c.marker}",
                 "redirect_uris": [CALLBACK],
-            }
+            },
         )
     except Exception as e:  # noqa: BLE001
         return c.add("register", False, f"seeding the client failed ({type(e).__name__})")
@@ -414,7 +416,7 @@ async def run(c: Ctx) -> list[Row]:
     finally:
         if c.seeded and not c.keep and c.unseed:
             try:
-                c.unseed(c.seeded)
+                await asyncio.to_thread(c.unseed, c.seeded)
             except Exception:  # noqa: BLE001
                 c.rows.append(
                     Row(
