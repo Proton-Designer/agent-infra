@@ -278,6 +278,9 @@ def test_a_row_of_an_older_hook_proves_no_more(command):
         ("timeout --help 5 pytest -q", "pytest -q", False),
         ("nice --version pytest -q", "pytest -q", False),
         ("env --help pytest -q", "pytest -q", False),
+        # a masked `TOKEN=$(...)`: its end belongs to the substitution
+        ("TOKEN=[redacted] && make check)", "make check", False),
+        ("export TOKEN=[redacted] t) && make check", "make check", True),
         # another script of the same name
         ("hub/check.sh", "brain/check.sh", False),
         ("/r/hub/check.sh", "hub/check.sh", True),
@@ -324,6 +327,8 @@ def test_a_long_or_odd_command_is_read_in_no_time():
         "\\" * big,
         "(" * big,
         "$'" * big,
+        "mysql " * (big // 6),
+        "echo a " * (big // 7),
     ):
         hook().evidence_command(text)
     assert time.monotonic() - began < 5  # the hook's own limit; it takes well under one second

@@ -598,6 +598,15 @@ def test_what_is_set_aside_holds_no_credential(h, at_hub):
     assert aside.stat().st_mode & 0o777 == 0o600
 
 
+@pytest.mark.parametrize("command", [
+    "sshpass -p hunter2 ssh x", "sshpass -phunter2 ssh x", "echo hunter2 | docker login -u me --password-stdin",
+    "printf '%s' 'hunter2' | gh auth login --with-token",
+])  # fmt: skip
+def test_a_password_given_in_other_ways_is_masked_too(h, command):
+    got = h.evidence_command(command)
+    assert "hunter2" not in got and "[redacted]" in got
+
+
 def test_a_full_disk_leaves_no_litter(h, monkeypatch):
     class Full:
         def __init__(self, f):

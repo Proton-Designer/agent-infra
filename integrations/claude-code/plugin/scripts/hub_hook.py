@@ -2573,7 +2573,12 @@ SECRET_SHAPES = tuple(
         (r"(://)[^/\s@\"']+(@)", r"\1[redacted]\2"),  # https://user:password@host
         (r"""(?i)((?:x-api-key|api-key|authorization|cookie)\s*:\s*)[^"']+""", r"\1[redacted]"),
         (rf"((?:^|\s)(?:-u|--user)(?:\s+|=)){_VALUE}", r"\1[redacted]"),
-        (r"(\bmysql\w*\b.*?\s-p)(?=[^\s-])\S+", r"\1[redacted]"),
+        (r"(\bmysql\w*\b.{0,300}?\s-p)(?=[^\s-])\S+", r"\1[redacted]"),
+        (r"(\bsshpass\s+-p\s*)\S+", r"\1[redacted]"),
+        (
+            r"((?:echo|printf)\s+)[^|;&]{1,400}(\|[^|;&]*--(?:password-stdin|with-token)\b)",
+            r"\1[redacted] \2",
+        ),
         (
             rf"(?i)((?:password|passwd|token|secret|api[_-]?key)[\w-]*(?:=|\s+))(?!\[){_VALUE}",
             r"\1[redacted]",

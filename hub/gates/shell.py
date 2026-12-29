@@ -593,6 +593,8 @@ def _proves(words: list[str], want: list[str], flags: Flags, env: Env, sets: boo
             if _proves(list(part), want, now, opts, sets and alone):
                 return True
             continue
+        if any(_is(w, ")") for w in part):  # the end of a substitution whose start was masked
+            continue
         cmd = _unwrap(part, opts)
         if single and _matches(cmd, single):
             return True
