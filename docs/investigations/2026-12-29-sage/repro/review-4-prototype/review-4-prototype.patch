@@ -1,0 +1,311 @@
+diff --git a/hub/teams/api.py b/hub/teams/api.py
+index eb59b72..ad0cb54 100644
+--- a/hub/teams/api.py
++++ b/hub/teams/api.py
+@@ -686,6 +686,7 @@ async def block_task(
+         str(body.get("on_kind", "")),
+         str(body.get("on_id", "")),
+         str(body.get("reason", "")),
++        body.get("until"),
+     )
+ 
+ 
+diff --git a/hub/teams/forgotten.py b/hub/teams/forgotten.py
+index fe59743..cfdbe8a 100644
+--- a/hub/teams/forgotten.py
++++ b/hub/teams/forgotten.py
+@@ -39,15 +39,22 @@ async def scan(db: Database, at: datetime) -> list[dict[str, Any]]:
+     cut = _iso(at - timedelta(seconds=FORGOTTEN_S))
+     rows = await db.fetchall(
+         "SELECT t.message_id AS id, t.team_id, t.assignee_id, t.updated_at, m.lead_agent_id AS lead FROM tasks t JOIN teams m ON m.id=t.team_id"
+-        " WHERE t.state='working' AND t.assignee_id IS NOT NULL AND t.updated_at < ? AND m.status IN ('running','paused')"
++        " WHERE t.state='working' AND t.assignee_id IS NOT NULL AND t.updated_at < ? AND m.status = 'running'"
+         " AND m.lead_agent_id IS NOT NULL"
+         " AND NOT EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL)"
+         " ORDER BY t.updated_at",
+         (cut,),
+     )
++    from hub.teams import waits
++
++    if not rows or await waits.hub_paused(db):
++        return []
++    queue = waits.in_job_queue()
+     out = []
+     for r in rows:
+         who = r["assignee_id"]
++        if await waits.why(db, r["id"], who, queue):
++            continue
+         if await db.fetchone(
+             "SELECT 1 FROM agent_turns WHERE agent_id=? AND ended_at IS NULL", (who,)
+         ):
+diff --git a/hub/teams/pipeline.py b/hub/teams/pipeline.py
+index 3a7657f..9a8547e 100644
+--- a/hub/teams/pipeline.py
++++ b/hub/teams/pipeline.py
+@@ -48,7 +48,7 @@ def _ago(seconds: float) -> str:
+ 
+ PIPELINE_SELECT = (
+     "SELECT t.message_id, t.state, t.assignee_id, t.claimed_at, t.updated_at, t.priority, t.due_at, t.team_id, t.goal_id,"
+-    " t.blocked_since, t.title, t.parent_id, m.body, m.sender_id, m.created_at AS created_at, b.on_kind, b.on_id, b.reason, b.created_at AS b_at"
++    " t.blocked_since, t.title, t.parent_id, m.body, m.sender_id, m.created_at AS created_at, b.on_kind, b.on_id, b.reason, b.created_at AS b_at, b.id AS b_row, b.until_kind, b.until_id"
+     " FROM tasks t JOIN messages m ON m.id=t.message_id LEFT JOIN task_blockers b ON b.task_id=t.message_id AND b.resolved_at IS NULL"
+ )
+ 
+@@ -69,7 +69,7 @@ def stage_of(state: str, has_open_blocker: bool) -> str:
+     if state == "input_required":
+         return "blocked" if has_open_blocker else "in_progress"
+     if state == "review":
+-        return "review"
++        return "blocked" if has_open_blocker else "review"
+     return "complete"
+ 
+ 
+@@ -82,7 +82,7 @@ def _task_json(r: Any, *, lite: bool = False) -> dict[str, Any]:
+         "assignee_id": r["assignee_id"], "priority": r["priority"], "due_at": r["due_at"], "directive_id": r["goal_id"],
+         "created_by": r["sender_id"], "created_at": r["created_at"], "updated_at": r["updated_at"],
+         "age_s": max(0, int((datetime.now(UTC) - created).total_seconds())),
+-        "blocker": {"on_kind": r["on_kind"], "on_id": r["on_id"], "reason": r["reason"], "since": r["b_at"]} if r["on_kind"] else None,
++        "blocker": {"on_kind": r["on_kind"], "on_id": r["on_id"], "reason": r["reason"], "since": r["b_at"], "until": f"{r['until_kind']}:{r['until_id']}" if r["until_kind"] else None} if r["on_kind"] else None,
+     }  # fmt: skip
+     if r["parent_id"]:
+         out["parent_id"] = r["parent_id"]
+@@ -111,6 +111,12 @@ async def get_task(
+     return out
+ 
+ 
++async def _open_first(db: Database, q: str, args: list[Any], cap: int) -> list[Any]:
++    by = " ORDER BY t.updated_at DESC"
++    rows = await db.fetchall(q + f" AND t.state IN {cardtruth.OPEN}" + by, tuple(args))
++    return [*rows, *await db.fetchall(q + f" AND t.state NOT IN {cardtruth.OPEN}" + by + f" LIMIT {cap}", tuple(args))]
++
++
+ async def list_pipeline(
+     db: Database,
+     ctx: AuthContext,
+@@ -128,7 +134,7 @@ async def list_pipeline(
+     if assignee:
+         q += " AND t.assignee_id=?"
+         args.append(assignee)
+-    rows = await db.fetchall(q + " ORDER BY t.updated_at DESC LIMIT 1000", tuple(args))
++    rows = await _open_first(db, q, args, 1000)
+     out: dict[str, list[dict[str, Any]]] = {s: [] for s in cm.STAGES}
+     counts = dict.fromkeys(cm.STAGES, 0)
+     for r in rows:
+@@ -176,7 +182,7 @@ async def list_tasks(
+     if assignee:
+         q += " AND t.assignee_id=?"
+         args.append(assignee)
+-    rows = await db.fetchall(q + " ORDER BY t.updated_at DESC LIMIT 500", tuple(args))
++    rows = await _open_first(db, q, args, 500)
+     out = [_task_json(r, lite=True) for r in rows]
+     if stage:
+         out = [t for t in out if t["stage"] == stage]
+@@ -498,6 +504,8 @@ async def move_task(
+                 )
+             return await get_task(db, ctx, task_id)
+         return _task_json(r)
++    if stage == "backlog" and cur in ("in_progress", "blocked", "review"):
++        return await park_task(db, state, ctx, r, team, note)
+     if cur == "blocked" and stage == "in_progress":
+         return await unblock_task(db, state, ctx, task_id, note, check=check)
+     if (cur, stage) == ("backlog", "in_progress"):
+@@ -775,11 +783,90 @@ async def _room_system(
+             cm.log.exception("room notify failed")
+ 
+ 
++async def park_task(db: Database, state: Any, ctx: AuthContext, r: Any, team: Any, note: str | None, until: str | None = None) -> dict[str, Any]:
++    """Back to the backlog with an open wait row on the lead: who looks at it again. The row keeps git away (derive._apply)."""
++    from hub.db.util import new_id
++
++    if not (note or "").strip():
++        raise HubError(422, "say why it is parked")
++    await get_limits(state).guard_paused(db, ctx)
++    ts, k = now(), r["message_id"]
++    async with db.write() as c:
++        cur = await c.execute(
++            "UPDATE tasks SET state='submitted', updated_at=?, claimed_at=NULL, blocked_since=NULL WHERE message_id=? AND state=?",
++            (ts, k, r["state"]),
++        )
++        if cur.rowcount != 1:
++            raise HubError(409, "the card moved")
++        await c.execute(
++            "INSERT INTO task_blockers(id, task_id, on_kind, on_id, reason, created_by, created_at, notified_at, until_kind, until_id)"
++            " VALUES (?,?,'agent',?,?,?,?,?,'date',?)",
++            (new_id(), k, team["lead_agent_id"] or r["assignee_id"], note, ctx.agent_id, ts, ts, until or _ago(-14 * 86400)),
++        )
++        await audit(c, ctx.agent_id, "task.stage", k, {"from": r["state"], "to": "submitted", "note": note, "by": "park"})
++        posted = await dtasks._record_update(c, k, ctx.agent_id, "submitted", f"parked: {note}", None)
++    await dtasks._announce(db, state.notifier, ctx.agent_id, posted)
++    return await get_task(db, ctx, k)
++
++
++async def _until(db: Database, ctx: AuthContext, task_id: str, until: str) -> tuple[str, str]:
++    """What ends the wait, checked: a card the caller may see that does not (through waits and parents) wait for this one."""
++    kind, _, ref = until.partition(":")
++    if kind == "date":
++        try:
++            datetime.fromisoformat(ref.replace("Z", "+00:00"))
++        except ValueError:
++            raise HubError(422, "until date:<ISO-8601>") from None
++        return kind, ref
++    if kind == "ask":
++        a = await db.fetchone("SELECT asker_id FROM owner_asks WHERE id=?", (ref,))
++        if a is None or a["asker_id"] != ctx.agent_id:
++            raise HubError(404, "no such question of yours")
++        return kind, ref
++    if kind != "card":
++        raise HubError(422, "until is card:<id>, ask:<id> or date:<ISO-8601>")
++    await get_task(db, ctx, ref, lite=True)
++    ring = await db.fetchone(
++        "WITH RECURSIVE w(id) AS (SELECT ? UNION SELECT b.until_id FROM task_blockers b JOIN w ON b.task_id=w.id"
++        " WHERE b.resolved_at IS NULL AND b.until_kind='card' UNION SELECT t.message_id FROM tasks t JOIN w ON t.parent_id=w.id)"
++        " SELECT 1 FROM w WHERE id=?",
++        (ref, task_id),
++    )
++    if ring:
++        raise HubError(409, "that card already waits for this one")
++    return kind, ref
++
++
++async def clear_waits(db: Database, state: Any) -> list[str]:
++    """Every minute: a stored wait whose end is a fact in the hub ends. Nothing here ends a wait on Ayman except his own answer."""
++    done = []
++    for b in await db.fetchall("SELECT b.*, t.state AS mine FROM task_blockers b JOIN tasks t ON t.message_id=b.task_id WHERE b.resolved_at IS NULL AND b.until_kind IN ('card','ask')"):
++        if b["mine"] == "submitted":
++            continue
++        if b["until_kind"] == "card":
++            if b["on_kind"] == "owner":
++                continue
++            x = await db.fetchone("SELECT state FROM tasks WHERE message_id=?", (b["until_id"],))
++            if x is None or x["state"] != "completed":
++                continue
++            why = f"cleared: card {b['until_id']} is complete"
++        else:
++            x = await db.fetchone("SELECT answered_by FROM owner_asks WHERE id=?", (b["until_id"],))
++            if x is None or x["answered_by"] != "ayman":
++                continue
++            why = f"cleared: Ayman answered ask {b['until_id']}"
++        ctx = AuthContext("system", "system", "owner", "permanent", None, frozenset({"hub:send", "hub:tasks"}), "sweep")
++        await unblock_task(db, state, ctx, b["task_id"], why)
++        done.append(b["task_id"])
++    return done
++
++
+ async def block_task(
+-    db: Database, state: Any, ctx: AuthContext, task_id: str, on_kind: str, on_id: str, reason: str
++    db: Database, state: Any, ctx: AuthContext, task_id: str, on_kind: str, on_id: str, reason: str, until: str | None = None
+ ) -> dict[str, Any]:
+     r, team = await _load(db, ctx, task_id)
+     cm.need_tasks(ctx)
++    u_kind, u_id = await _until(db, ctx, task_id, until) if until else (None, None)
+     if not (
+         cm.sees_all(ctx) or await cm.is_lead(db, ctx, team) or r["assignee_id"] == ctx.agent_id
+     ):
+@@ -845,7 +932,7 @@ async def block_task(
+             cur_state = (await cur.fetchone())["state"]
+         if cur_state not in ("working", "input_required", "review"):
+             raise HubError(409, f"cannot block a task that is {cur_state}")
+-        if cur_state != "input_required":
++        if cur_state not in ("input_required", "review"):  # in review it stays in review: only the row says it waits
+             if "input_required" not in dtasks.TRANSITIONS[cur_state]:
+                 raise HubError(
+                     409, f"cannot block from {cur_state}; send it back to in_progress first"
+@@ -855,15 +942,15 @@ async def block_task(
+                 (ts, ts, task_id),
+             )
+         await c.execute(
+-            "INSERT INTO task_blockers(id, task_id, on_kind, on_id, reason, created_by, created_at) VALUES (?,?,?,?,?,?,?)",
+-            (bid, task_id, on_kind, on_id, reason.strip(), ctx.agent_id, ts),
++            "INSERT INTO task_blockers(id, task_id, on_kind, on_id, reason, created_by, created_at, until_kind, until_id) VALUES (?,?,?,?,?,?,?,?,?)",
++            (bid, task_id, on_kind, on_id, reason.strip(), ctx.agent_id, ts, u_kind, u_id),
+         )
+         await audit(c, ctx.agent_id, "task.block", task_id, {"on_kind": on_kind, "on_id": on_id})
+         posted = await dtasks._record_update(
+             c,
+             task_id,
+             ctx.agent_id,
+-            "input_required",
++            "review" if cur_state == "review" else "input_required",
+             f"blocked on {on_id}: {reason.strip()}",
+             None,
+         )
+@@ -907,8 +994,9 @@ async def unblock_task(
+ ) -> dict[str, Any]:
+     r, team = await _load(db, ctx, task_id)
+     cm.need_tasks(ctx)
+-    if not r["on_kind"]:
++    if not r["on_kind"] or r["state"] == "submitted":
+         raise HubError(409, "task is not blocked")
++    back = "review" if r["state"] == "review" else "working"
+     on_me = (r["on_kind"] == "agent" and r["on_id"] == ctx.agent_id) or (
+         r["on_kind"] == "owner" and cm.is_owner(ctx)
+     )
+@@ -939,7 +1027,7 @@ async def unblock_task(
+         )
+         await audit(c, ctx.agent_id, "task.unblock", task_id, {"note": note})
+         posted = await dtasks._record_update(
+-            c, task_id, ctx.agent_id, "working", note or "unblocked", None
++            c, task_id, ctx.agent_id, back, note or "unblocked", None
+         )
+     await dtasks._announce(db, state.notifier, ctx.agent_id, posted)
+     title = _task_json(r, lite=True)["title"]
+@@ -978,7 +1066,7 @@ async def unblock_task(
+         {
+             "task_id": task_id,
+             "team_id": team["id"],
+-            "stage": "in_progress",
++            "stage": stage_of(back, False),
+             "from_stage": "blocked",
+             "assignee_id": r["assignee_id"],
+         },
+@@ -1046,7 +1134,7 @@ async def sweep_notifications(db: Database, state: Any) -> int:
+         .isoformat(timespec="milliseconds")
+         .replace("+00:00", "Z")
+     )
+-    n = 0
++    n = len(await clear_waits(db, state))
+     rows = await db.fetchall(
+         "SELECT id, created_by FROM task_blockers WHERE notified_at IS NULL AND resolved_at IS NULL AND created_at > ?",
+         (cutoff,),
+diff --git a/hub/teams/waits.py b/hub/teams/waits.py
+new file mode 100644
+index 0000000..a419e0a
+--- /dev/null
++++ b/hub/teams/waits.py
+@@ -0,0 +1,36 @@
++"""Why an open card may rightly be quiet, read from the record that already says so. Nothing here is stored: a copy would drift."""
++
++from __future__ import annotations
++
++from hub.db.conn import Database
++from hub_teams import jobs
++
++
++async def hub_paused(db: Database) -> bool:
++    from hub.limits import Limits
++
++    return await Limits.is_paused(db)
++
++
++def in_job_queue() -> set[str]:
++    """Agents with a test, build or deploy queued or running on THIS host (the tickets agent-job itself keeps)."""
++    out: set[str] = set()
++    for pool in sorted(set(jobs.LANES.values())):
++        try:
++            out |= {str(jobs._read(t).get("who")) for t in jobs._queue(pool)}  # noqa: SLF001
++            out |= {str(h.get("who")) for h in jobs._running(pool)}  # noqa: SLF001
++        except OSError:
++            continue
++    return out
++
++
++async def why(db: Database, task_id: str, who: str, queue: set[str]) -> str:
++    if who in queue:
++        return "job"
++    if await db.fetchone("SELECT 1 FROM owner_asks WHERE asker_id=? AND answered_at IS NULL", (who,)):
++        return "ask"
++    if await db.fetchone("SELECT 1 FROM quota_holds WHERE agent_id=? AND released_at IS NULL", (who,)):
++        return "limit"
++    if await db.fetchone("SELECT 1 FROM tasks WHERE parent_id=? AND state IN ('working','input_required','review')", (task_id,)):
++        return "child"
++    return ""
