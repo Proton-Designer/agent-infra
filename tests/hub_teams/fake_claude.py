@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
 """Stand-in for the claude TUI in a real tmux pane (tests only). Parses --session-id/--resume like the real one.
 Env (baked into the wrapper script): FAKE_PROJECTS (transcript root), AGENT_TEAM_DIR / AGENT_TEAM_AGENT (exported by launch.sh).
- - prints the ready banner (prompt glyph + bypass footer, what dialogs.at_prompt looks for)
+ - prints the ready banner (prompt glyph + bypass footer, what dialogs.at_prompt looks for), and like the real one shows
+   what is typed but not yet sent INSIDE that box
  - BUSY-<agent> file in AGENT_TEAM_DIR -> a spinner line redrawn in place (looks mid-turn)
  - "Checkpoint:*"/"Usage pause:*" -> (checkpoint) rewrites RESUME_PLAN-<agent>.md ; every typed line is logged to messages-<agent>.log
  - "/compact*" -> shrinks the transcript context ; "/clear" -> same ; both log to ops-<agent>.log
 """
 
+import codecs
 import json
 import os
 import select
 import sys
 import time
+import tty
 
 args = sys.argv[1:]
 sid = ""
@@ -47,25 +50,39 @@ def write_ctx(tokens):
     open(os.path.join(d, sid + ".jsonl"), "w").write(json.dumps(row) + "\n")
 
 
+def box(text=""):
+    print(f"\n❯ {text}\n  ⏵⏵ bypass permissions on", flush=True)
+
+
+fd = sys.stdin.fileno()
+if os.isatty(fd):
+    tty.setcbreak(fd)  # no echo, no line buffering: the box is ours to draw
+utf8 = codecs.getincrementaldecoder("utf-8")("ignore")
+typed = ""
 log("starts", "resume" if "--resume" in args else "new")
-print("fake claude ready\n❯ \n  ⏵⏵ bypass permissions on", flush=True)
+print("fake claude ready", end="")
+box()
 busy = os.path.join(team, f"BUSY-{agent}")
 t = 0
 was = False
 while True:
-    r, _, _ = select.select([sys.stdin], [], [], 0.4)
+    r, _, _ = select.select([fd], [], [], 0.4)
     if os.path.exists(busy):
         t += 1
         was = True
         print(f"\r\033[K✢ Working… ({t}s · esc to interrupt)", end="", flush=True)
     elif was:
         was = False
-        print("\r\033[K❯ idle", flush=True)
-    if r:
-        line = sys.stdin.readline()
-        if not line:
-            break
-        line = line.strip()
+        print("\r\033[K", end="")
+        box(typed)
+    if not r:
+        continue
+    got = os.read(fd, 4096)
+    if not got:
+        break
+    *lines, typed = (typed + utf8.decode(got)).replace("\r", "\n").split("\n")
+    for raw in lines:
+        line = raw.strip()
         if not line:
             continue
         log("messages", line)
@@ -83,4 +100,5 @@ while True:
             write_ctx(5_000)
             print("cleared", flush=True)
         if line == "quit":
-            break
+            sys.exit(0)
+    box(typed)

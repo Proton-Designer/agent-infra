@@ -177,7 +177,7 @@ class RecTmux:
     def pane_command(self, s: str, w: str) -> str:
         return "claude"
 
-    def type(self, *a: Any) -> None:
+    def type(self, *a: Any, **_: Any) -> None:
         self.mutations.append(("type", *a))
 
     def key(self, *a: Any) -> None:

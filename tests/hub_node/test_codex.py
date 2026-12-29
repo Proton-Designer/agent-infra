@@ -177,8 +177,8 @@ async def test_no_app_server_falls_back_to_the_tmux_doorbell_of_that_session(hom
     node = HubNode(settings(home), lambda: "tok", runner)
     res = await node.execute(req(free_port(), session_id=SESSION))
     assert res == {"type": "wake_result", "id": W1, "ok": True}
-    typed = [c[0] for c in runner.calls if "send-keys" in c[0]]
-    assert len(typed) == 2 and TMUX_TEXT in typed[0] and "%12" in typed[0]
+    typed = [c[0] for c in runner.calls if "set-buffer" in c[0]]
+    assert len(typed) == 1 and TMUX_TEXT in typed[0] and "%12" in typed[0]
     alone = HubNode(settings(home), lambda: "tok", FakeRunner())
     assert (await alone.execute(req(free_port())))["error"] == codex.UNREACHABLE
 
@@ -251,7 +251,7 @@ async def test_a_handshake_that_times_out_falls_back_like_a_refused_connection(h
         runner = FakeRunner()
         node = HubNode(settings(home, codex_timeout_s=0.5), lambda: "tok", runner)
         assert (await node.execute(req(port, session_id=SESSION)))["ok"] is True
-        assert any("send-keys" in c[0] for c in runner.calls)
+        assert any("set-buffer" in c[0] for c in runner.calls)
     finally:
         for w in held:
             w.close()
