@@ -71,6 +71,11 @@ def has_recording(item: Item) -> bool:
     return item.kind == "recording" or bool(item.detail.get(RECORDING))
 
 
+def unverified(kind: str, detail: dict[str, Any]) -> bool:
+    """An event somebody else made: who that is and that he said yes stand there as the calendar has them, and can be forged."""
+    return kind == "calendar" and bool(detail.get("unverified"))
+
+
 class BadMove(ValueError):
     """A state change that is not in MOVES."""
 

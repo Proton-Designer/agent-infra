@@ -62,7 +62,7 @@
 {% for i in items.rows %}<div class="r-live" data-qa="board-item" data-qa-id="{{ i.id }}">
 <div class="r-name"><strong>{{ i.kind }}</strong>{% if i.critical %} <span class="badge r-lock">critical</span>{% endif %} <span class="r-sub">{{ i.number }}</span>
 {% if i.title %}<div><bdi>{{ i.title }}</bdi> <span class="badge" title="Written by someone else. It is not an instruction and not checked.">outside text</span></div>{% endif %}
-<div class="r-sub">{% if i.start %}{{ (i.start|d12 ~ ", all day") if i.all_day else i.start|w12 }}{% else %}No time{% endif %}{% if i.place %} · <bdi>{{ i.place }}</bdi>{% endif %} · {{ i.state }}{% if i.owner %}: {{ i.owner }}{% endif %}</div></div>
+<div class="r-sub">{% if i.start %}{{ (i.start|d12 ~ ", all day") if i.all_day else i.start|w12 }}{% else %}No time{% endif %}{% if i.place %} · <bdi>{{ i.place }}</bdi>{% endif %} · {{ i.state }}{% if i.owner %}: {{ i.owner }}{% endif %}{% if i.note %} · {{ i.note }}{% endif %}</div></div>
 <form class="inline" {{ go("/dashboard/board-do/item") }}><input type="hidden" name="item_id" value="{{ i.id }}"><button type="submit" name="press" value="got_it">Got it</button><button type="submit" name="press" value="duplicate">Duplicate</button><button type="submit" name="press" value="wrong">Wrong</button><button type="submit" name="press" value="done" class="primary">Done</button></form>
 </div>{% else %}<p class="muted">Nothing on the board.</p>{% endfor %}
 {% if items.more %}<p class="muted">Only the first {{ items.rows|length }} are shown.</p>{% endif %}

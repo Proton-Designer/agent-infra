@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import timedelta
 
 from hub.collectors.google import GoogleError
@@ -550,3 +551,45 @@ async def test_a_digest_line_has_the_number_he_answers_by(h):
     await h.say(OWNER, f"{number} done")
     await h.run(local(18, 7))
     assert (await h.items())[0]["state"] == "closed"
+
+
+# ---- whose word an event is
+FORGED = {
+    "organizer": {
+        "email": "boss@bluekite.example"
+    },  # as the calendar has it: the hub cannot prove it
+    "attendees": [{"email": "me@example.test", "self": True, "responseStatus": "accepted"}],
+}
+
+
+async def test_an_event_somebody_else_made_is_marked_unverified_for_whoever_deals_with_it(h):
+    await routes(h, "alpha", area="calls")
+    h.agents["alpha"].up = False  # looked at before it answers
+    for n, (title, more) in enumerate(
+        (("Harbor Cafe weekly", FORGED), ("Garden Club monthly", {}))
+    ):
+        h.events.append(event(f"e{n}", local(15, n), title, **more))
+    await h.nap(local(16))
+    for title in ("Harbor Cafe weekly", "Garden Club monthly"):
+        h.google.deliver(mail(f"Recording of {title} is ready", "Meet <rec@meet.example>"))
+    await h.run(local(16, 3))
+    mine = (await h.call("alpha", "GET", "/v1/items/mine")).json()["items"]
+    notes = {i["outside"]["title"]: i.get("note") for i in mine}
+    assert notes == {"Harbor Cafe weekly": "from calendar, unverified", "Garden Club monthly": None}
+    offers = [line for line in await h.to_agents() if "needs you" in line]
+    assert sorted("(recording, from calendar, unverified) needs you" in x for x in offers) == [
+        False,
+        True,
+    ]
+
+
+async def test_the_mark_goes_when_the_event_turns_out_to_be_his_own(h):
+    e = event("e", local(15), "Harbor Cafe weekly", **FORGED)
+    h.events.append(e)
+    await h.run(local(10, 5))
+    (item,) = await h.items()
+    assert store.unverified(item["kind"], json.loads(item["detail"]))
+    e |= {"organizer": {"email": "me@example.test", "self": True}, "updated": store.iso(h.now)}
+    await h.run(h.now + 3 * MIN)
+    (item,) = await h.items()
+    assert not store.unverified(item["kind"], json.loads(item["detail"]))

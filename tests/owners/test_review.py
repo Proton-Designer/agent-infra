@@ -407,8 +407,26 @@ async def test_only_one_that_may_read_hears_whether_a_mail_is_on_the_board(desk)
     await desk.item("g1")
     seen = [("gmail", "g1")]
     send_only = dataclasses.replace(ctx("alpha"), scopes=frozenset({"hub:send"}))
-    for who in (send_only, ctx("alpha", tier="external")):
-        for ids in (seen, [("gmail", "another")]):
-            out = await desk.owners.report(who, ids, "mail", "look", desk.now)
-            assert out == {"item_id": None, "known": None}
+    for ids in (seen, [("gmail", "another")]):
+        out = await desk.owners.report(send_only, ids, "mail", "look", desk.now)
+        assert out == {"item_id": None, "known": None}
     assert (await desk.owners.report(ctx("alpha"), seen, "mail", "", desk.now))["known"] is True
+
+
+@pytest.mark.parametrize("tier", ["external", "public"])
+async def test_agents_from_outside_report_nothing_and_leave_nothing_behind(desk, tier):
+    await desk.item("g1")
+
+    async def board():
+        tables = ("items", "item_aliases", "item_changes", "item_turns", "item_outbox")
+        return [[tuple(r) for r in await desk.w.db.fetchall(f"SELECT * FROM {t}")] for t in tables]
+
+    before = await board()
+    for ids, kind in (([("gmail", "g1")], "mail"), ([("gmail", "g2")], "mail"), ([], "no kind")):
+        with pytest.raises(HubError) as e:  # the same answer whatever it asks about
+            await desk.owners.report(ctx("alpha", tier=tier), ids, kind, "look", desk.now)
+        assert e.value.status_code == 403 and "g1" not in str(e.value.detail)
+    assert await board() == before
+    assert (await desk.owners.report(ctx("alpha"), [("gmail", "g2")], "mail", "", desk.now))[
+        "item_id"
+    ]

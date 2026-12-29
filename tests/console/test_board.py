@@ -480,3 +480,14 @@ def test_the_routes_text_is_read_line_by_line():
         Route("alpha", frozenset({"mail", "calendar"})),
         Route("bravo", frozenset()),
     ]
+
+
+async def test_an_event_somebody_else_made_is_marked_on_the_page(hub, c):
+    item_id = await item(hub)
+    assert "from calendar, unverified" not in (await c.get("/dashboard/board")).text
+    async with hub.db.write() as w:
+        await w.execute(
+            "UPDATE items SET detail=json_set(detail,'$.unverified',json('true')) WHERE id=?",
+            (item_id,),
+        )
+    assert "from calendar, unverified" in (await c.get("/dashboard/board")).text

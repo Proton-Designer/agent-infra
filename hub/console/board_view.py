@@ -266,6 +266,7 @@ async def _items(db: Database, now: datetime) -> dict[str, Any]:
                 "kind": plan.kind_word(r["kind"], json.loads(r["detail"])).capitalize(),
                 "start": r["start_at"], "all_day": bool(r["all_day"]), "state": STATES[r["state"]],
                 "owner": r["owner_id"],
+                "note": owners.UNVERIFIED if store.unverified(r["kind"], json.loads(r["detail"])) else "",
             }
             for r in rows[:MAX_ROWS]
         ],

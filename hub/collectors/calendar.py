@@ -252,6 +252,8 @@ def seen_of(
     )
     # one calendar saying so is enough: his copy on another one may be an invitation without an answer
     detail["his"] = own or _his(event) or None
+    # for whoever deals with it (hub/owners): nothing here can prove the organizer or the answer. False, not None: it may change
+    detail["unverified"] = not organizer.get("self", False)
     detail["stranger"] = not (
         detail["his"] or rules.on_list(organizer.get("email") or "", lists.critical | lists.named)
     )

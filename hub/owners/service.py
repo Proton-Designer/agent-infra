@@ -71,6 +71,8 @@ REPORT_SOURCES = store.SOURCES - {"system"}
 NEEDS = {"gmail": "mail", "message_id": "mail", "calendar_event": "calendar", "ical": "calendar"}
 MAIL_IDS = ("gmail", "message_id")
 LONG_AGO = datetime(1970, 1, 1, tzinfo=UTC)
+INSIDE = ("owner", "local")  # the tiers that may report
+UNVERIFIED = "from calendar, unverified"
 NO_OWNER = "no agent took it: over to Ayman"
 _SHORT = re.compile(r"(?<![0-9A-Za-z])([0-9A-HJKMNP-TV-Z]{6})(?![0-9A-Za-z])", re.I)
 _WORD = re.compile(r"[a-z][a-z0-9_-]{0,39}")
@@ -261,10 +263,11 @@ class Owners:
             owner_id=agent_id, turn=turn, accept_by=iso(due), finish_by=None,
         )  # fmt: skip
         what = "recording" if store.has_recording(item) else item.kind
-        text = f"Item {item.id} ({what}) needs you: accept_item, turn {turn}, by {due.astimezone(UTC):%H:%M} UTC"
+        unsure = f", {UNVERIFIED}" if store.unverified(item.kind, item.detail) else ""
+        text = f"Item {item.id} ({what}{unsure}) needs you: accept_item, turn {turn}, by {due.astimezone(UTC):%H:%M} UTC"
         data = {
             "alert": "item_turn", "item_id": item.id, "turn": turn, "kind": what,
-            "accept_by": iso(due),
+            "accept_by": iso(due), **({"note": UNVERIFIED} if unsure else {}),
         }  # fmt: skip
         return [await system_posts.insert_agent(c, agent_id, text, data, at=iso(now))]
 
@@ -619,7 +622,7 @@ class Owners:
         """The caller's live turns. Words and ids from outside only for an agent of the hub's own machines, marked as such."""
         rows = await self.db.fetchall(
             "SELECT t.asked_as, t.accept_by, t.accepted_at, t.finish_by, i.id, i.start_at, i.end_at, i.title,"
-            " CASE WHEN json_extract(i.detail,'$.recording') IS NULL THEN i.kind ELSE 'recording' END AS kind"
+            " i.kind AS source_kind, i.detail, CASE WHEN json_extract(i.detail,'$.recording') IS NULL THEN i.kind ELSE 'recording' END AS kind"
             " FROM item_turns t JOIN items i ON i.id=t.item_id AND i.turn=t.turn AND i.owner_id=t.agent_id"
             " AND i.state IN ('assigned','owned') WHERE t.agent_id=? AND t.ended_at IS NULL ORDER BY t.given_at",
             (ctx.agent_id,),
@@ -629,6 +632,8 @@ class Owners:
             item_id, _, turn = r["asked_as"].rpartition(":")
             one: dict[str, Any] = {"item_id": item_id, "turn": int(turn), "accepted": bool(r["accepted_at"])}  # fmt: skip
             one |= {k: r[k] for k in ("kind", "start_at", "end_at", "accept_by", "finish_by")}
+            if store.unverified(r["source_kind"], json.loads(r["detail"])):
+                one["note"] = UNVERIFIED
             if ctx.tier == "local":
                 ids = await self.db.fetchall(
                     "SELECT source, outside_id FROM item_aliases WHERE item_id=? ORDER BY source",
@@ -814,7 +819,10 @@ class Owners:
     async def report(
         self, ctx: AuthContext, aliases: list[Alias], kind: str, note: str, now: datetime
     ) -> dict[str, Any]:
-        """Known = it is on the board, only the note is added. New = somebody else looks at it, or he reads of it in the digest."""
+        """Known = it is on the board, only the note is added. New = somebody else looks at it, or he reads of it in the digest.
+        Only from agents of the hub's own machines: the collectors write to the board themselves (hub/items/store.py)."""
+        if ctx.tier not in INSIDE:
+            raise _no(403, "forbidden", "only agents on the hub's own machines report items")
         if kind not in REPORT_KINDS:
             raise _no(422, "bad_kind", f"kind is one of {', '.join(sorted(REPORT_KINDS))}")
         ids = [_alias(a) for a in aliases]
@@ -848,7 +856,7 @@ class Owners:
                 if not known:
                     posts = await self._hand_on(c, item_id, now, down)
         await self.publish(posts)
-        if ctx.tier not in ("owner", "local") or "hub:read" not in ctx.scopes:
+        if "hub:read" not in ctx.scopes:
             # anybody a mail went to knows its id: whether it is on his board is only for one that may read
             return {"item_id": None, "known": None}
         return {"item_id": item_id, "known": known is not None or item_id is None}
