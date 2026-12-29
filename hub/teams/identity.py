@@ -49,25 +49,25 @@ async def live_map(
 
 async def note_relaunch(db: Database, state: Any, team: Any, agent_id: str) -> bool:
     """Post the one line (team room + Ayman) and audit it. False when one was posted for this member in the last 10 minutes."""
-    row = await db.fetchone(
-        "SELECT identity_noted_at FROM team_member_state WHERE team_id=? AND agent_id=?",
-        (team["id"], agent_id),
-    )
-    last = row["identity_noted_at"] if row else None
-    if (
-        last
-        and (
-            datetime.now(UTC) - datetime.fromisoformat(last.replace("Z", "+00:00"))
-        ).total_seconds()
-        < NOTE_EVERY_S
-    ):
-        return False
     text = f"{agent_id} ({team['name']}) was running without its hub identity and was restarted with it (same session)."
     data = json.dumps(
         {"kind": "team_identity_restored", "team_id": team["id"], "agent_id": agent_id}
     )
     posted: list[tuple[str, int]] = []
     async with db.write() as c:
+        row = await db.fetchone(
+            "SELECT identity_noted_at FROM team_member_state WHERE team_id=? AND agent_id=?",
+            (team["id"], agent_id),
+        )
+        last = row["identity_noted_at"] if row else None
+        if (
+            last
+            and (
+                datetime.now(UTC) - datetime.fromisoformat(last.replace("Z", "+00:00"))
+            ).total_seconds()
+            < NOTE_EVERY_S
+        ):
+            return False
         await c.execute(
             "UPDATE team_member_state SET identity_noted_at=? WHERE team_id=? AND agent_id=?",
             (now(), team["id"], agent_id),

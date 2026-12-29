@@ -509,11 +509,13 @@ async def chase_reviewers(db: Database, state: Any, watched: dict[str, Head]) ->
         async with db.write() as c:
             if not await reminders.stands(c, row["reviewer_id"], data):
                 continue  # finished, blocked, answered or given to another reviewer since it was read
-            room, seq = await system_posts.insert_agent(c, row["reviewer_id"], text, data)
-            await c.execute(
+            asked = await c.execute(
                 "INSERT OR IGNORE INTO hub_state(key, value, updated_at) VALUES (?,?,?)",
                 (key, "1", now()),
             )
+            if asked.rowcount != 1:
+                continue  # by another pass (the hub's own and the one after a deploy are two programs)
+            room, seq = await system_posts.insert_agent(c, row["reviewer_id"], text, data)
         notifier = getattr(state, "notifier", None)
         if notifier is not None and seq is not None:
             await system_posts.published(notifier, room, seq, row["reviewer_id"])

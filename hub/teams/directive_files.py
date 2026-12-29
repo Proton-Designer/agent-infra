@@ -43,13 +43,17 @@ async def upload(
     name = clean_name(name)
     mime = sniff(name, data)
     await purge(db, state)
-    held = await db.fetchone(
-        "SELECT COUNT(*) n, COALESCE(SUM(size),0) s FROM goal_files WHERE goal_id IS NULL AND uploaded_by=?",
-        (ctx.agent_id,),
-    )
-    assert held is not None  # an aggregate always returns a row
-    if held["n"] >= MAX_UNCLAIMED or held["s"] + len(data) > MAX_BYTES:
-        raise HubError(409, "too many uploads are waiting for a directive")
+
+    async def room_left() -> None:
+        held = await db.fetchone(
+            "SELECT COUNT(*) n, COALESCE(SUM(size),0) s FROM goal_files WHERE goal_id IS NULL AND uploaded_by=?",
+            (ctx.agent_id,),
+        )
+        assert held is not None  # an aggregate always returns a row
+        if held["n"] >= MAX_UNCLAIMED or held["s"] + len(data) > MAX_BYTES:
+            raise HubError(409, "too many uploads are waiting for a directive")
+
+    await room_left()  # before anything is written to the disk
     fid = new_id()
     folder = root(state.settings)
     folder.mkdir(parents=True, exist_ok=True)
@@ -57,6 +61,7 @@ async def upload(
     path.write_bytes(data)
     try:
         async with db.write() as c:
+            await room_left()  # and where it counts: uploads side by side do not pass together
             await c.execute(
                 "INSERT INTO goal_files(id, name, size, sha256, mime, uploaded_by, created_at) VALUES (?,?,?,?,?,?,?)",
                 (fid, name, len(data), hashlib.sha256(data).hexdigest(), mime, ctx.agent_id, now()),
@@ -119,6 +124,10 @@ async def purge(db: Database, state: Any) -> None:
         (in_seconds(-UNCLAIMED_S),),
     )
     for r in old:
-        (root(state.settings) / r["id"]).unlink(missing_ok=True)
         async with db.write() as c:
-            await c.execute("DELETE FROM goal_files WHERE id=? AND goal_id IS NULL", (r["id"],))
+            # the row first: a file that a directive took since it was read keeps both
+            cur = await c.execute(
+                "DELETE FROM goal_files WHERE id=? AND goal_id IS NULL", (r["id"],)
+            )
+        if cur.rowcount == 1:
+            (root(state.settings) / r["id"]).unlink(missing_ok=True)

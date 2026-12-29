@@ -315,8 +315,8 @@ async def _follow_rebases(db: Database, repo: str) -> None:
             async with db.write() as c:
                 await c.execute(  # a rebased branch keeps its work; one that had none still has none
                     "UPDATE card_branches SET worked_tip=CASE WHEN worked_tip=tip THEN ? ELSE worked_tip END, tip=?"
-                    " WHERE repo=? AND branch=?",
-                    (tip, tip, repo, r["branch"]),
+                    " WHERE repo=? AND branch=? AND tip=?",  # not over a commit reported since git was asked
+                    (tip, tip, repo, r["branch"], r["tip"]),
                 )
 
 

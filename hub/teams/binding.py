@@ -80,6 +80,10 @@ async def _bound(db: Database, repo: str, branch: str) -> Any:
     )
 
 
+def _as_seen(row: Any) -> tuple[str | None, str | None]:
+    return (row["task_id"], row["tip"]) if row else (None, None)
+
+
 async def _keep(
     db: Database,
     agent_id: str,
@@ -91,11 +95,15 @@ async def _keep(
     *,
     worked: bool = False,
     carry: bool = False,
-) -> None:
-    """`worked`: the commit hook reports `sha`. Only such a tip is the card's work (PIPELINE-DERIVE). A branch moved to another
+    seen: tuple[str | None, str | None] | None = None,
+) -> bool:
+    """`seen` = (task, tip) of the branch as the caller read it ((None, None): no such branch), when what is kept depends on it:
+    False, and nothing is written, when another commit was reported since. `worked`: the commit hook reports `sha`. Only such a tip is the card's work (PIPELINE-DERIVE). A branch moved to another
     card takes the first card's work with it only with `carry` (work not on trunk yet: a wrong binding being put right)."""
     ts = now()
     async with db.write() as c:
+        if seen is not None and _as_seen(await _bound(db, repo, branch)) != seen:
+            return False
         await c.execute(
             "INSERT INTO card_branches(repo, branch, task_id, agent_id, tip, updated_at, worked_tip) VALUES (?,?,?,?,?,?,?)"
             " ON CONFLICT(repo, branch) DO UPDATE SET task_id=excluded.task_id, agent_id=excluded.agent_id, tip=excluded.tip,"
@@ -114,6 +122,7 @@ async def _keep(
                 "INSERT INTO card_commits(sha, patch_id, task_id, at) VALUES (?,?,?,?) ON CONFLICT(sha) DO NOTHING",
                 (sha, patch if SHA.fullmatch(patch) else "", task_id, ts),
             )
+    return True
 
 
 async def _stale(db: Database, repo: str, branch: str, sha: str, tip: str) -> bool:
@@ -193,6 +202,13 @@ async def commit(
             break
         over = over or await _over(db, me, task_id)
     had = await _bound(db, repo, branch)
+    seen = _as_seen(had)
+
+    async def again() -> dict[str, Any]:
+        """Another commit on this branch was reported between the look and the write (two hooks at the same moment): judged anew, or
+        the older of the two could end up as the tip."""
+        return await commit(db, state, ctx, repo, branch, sha, cards=cards, none=none, patch_id=patch_id)  # fmt: skip
+
     if had and had["tip"] != sha and await _stale(db, repo, branch, sha, had["tip"]):
         return quiet  # a spooled commit replayed after a newer one: the tip does not go back
     if card is None and had and had["task_id"]:
@@ -206,14 +222,16 @@ async def commit(
         }
     if card is None:
         await _too_late(db, me, over, branch, sha)
-        await _keep(db, me, repo, branch, sha, None, "", worked=True)
+        if not await _keep(db, me, repo, branch, sha, None, "", worked=True, seen=seen):
+            return await again()
         if had and had["task_id"] is None:
             return quiet  # told already
         return {
             "task_id": None,
             "line": f'no card for branch {branch}: run `hub-card new "title"` (creates + binds) or `hub-card bind <id>`',
         }
-    await _keep(db, me, repo, branch, sha, card["id"], patch_id, worked=True)
+    if not await _keep(db, me, repo, branch, sha, card["id"], patch_id, worked=True, seen=seen):
+        return await again()
     if not had or had["task_id"] != card["id"]:
         async with db.write() as c:
             await audit(c, me, "task.bind", card["id"], {"branch": branch})

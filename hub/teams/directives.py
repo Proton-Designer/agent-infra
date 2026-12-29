@@ -299,13 +299,14 @@ async def create_directive(
         warning = await directive_fields.check(db, state.notifier, ctx.agent_id, text)
     for picked in routed:  # only now is it really theirs
         await roles.took(db, ctx, picked)
-    if rank is None:
-        m = await db.fetchone(
-            "SELECT COALESCE(MAX(rank),0)+1 AS r FROM goals WHERE team_id IS ?", (team_id,)
-        )
-        rank = m["r"]
     gid, ts = new_id(), now()
     async with db.write() as c:
+        if rank is None:
+            m = await db.fetchone(
+                "SELECT COALESCE(MAX(rank),0)+1 AS r FROM goals WHERE team_id IS ?", (team_id,)
+            )
+            assert m is not None  # an aggregate always returns a row
+            rank = m["r"]
         await c.execute(
             "INSERT INTO goals(id, title, owner_id, status, target_date, brain_refs, created_at, updated_at, team_id,"
             " definition_of_done, details, rank, created_by, due_at, authors) VALUES (?,?,?,?,?,'[]',?,?,?,?,?,?,?,?,?)",

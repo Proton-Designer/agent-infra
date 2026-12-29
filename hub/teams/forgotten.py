@@ -204,12 +204,23 @@ async def _tell(
     text: str,
     data: dict[str, Any],
     every_s: float = REPEAT_S,
+    since: tuple[str | None] | None = None,
 ) -> bool:
-    """One DM to the lead, at most once per `every_s` (REPEAT_S) for this key (hub_state, written in the same transaction as the DM)."""
-    last = await db.fetchone("SELECT value FROM hub_state WHERE key=?", (key,))
-    if last and at.timestamp() - _t(last["value"]) < every_s:
+    """One DM to the lead, at most once per `every_s` (REPEAT_S) for this key (hub_state, read again and written in the same
+    transaction as the DM: two passes at the same moment say it once). `since` instead of `every_s`: when it was said last, as the
+    caller read it; said again since then, and it is not said now."""
+
+    async def said() -> bool:
+        last = await db.fetchone("SELECT value FROM hub_state WHERE key=?", (key,))
+        if since is not None:
+            return (last["value"] if last else None) != since[0]
+        return last is not None and at.timestamp() - _t(last["value"]) < every_s
+
+    if await said():
         return False
     async with db.write() as c:
+        if await said():
+            return False
         if not await reminders.stands(c, lead, data):
             return False  # finished, parked, answered or handed on since it was read
         room, seq = await system_posts.insert_agent(c, lead, text, data)
@@ -359,7 +370,8 @@ async def _tell_backlog(db: Database, state: Any, at: datetime) -> list[str]:
             "team": team_id,
             "cards": [c["id"] for c in cards[:BACKLOG_MAX]],
         }
-        if await _tell(db, state, at, BACKLOG_KEY + team_id, lead, text, data, every_s=0):
+        said_at = (last["value"] if last else None,)
+        if await _tell(db, state, at, BACKLOG_KEY + team_id, lead, text, data, since=said_at):
             async with db.write() as c:
                 await c.execute(
                     "INSERT INTO hub_state(key, value, updated_at) VALUES (?,?,?)"

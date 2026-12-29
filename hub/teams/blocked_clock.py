@@ -132,7 +132,8 @@ async def sweep(db: Database, state: Any, at: datetime | None = None) -> dict[st
     stamp, done = _iso(at), {}
     for who, all_turns in (await turns(db, at)).items():
         key = f"{KEY}{how}:{who}"
-        kept = await db.fetchone("SELECT value FROM hub_state WHERE key=?", (key,))
+        kept_sql = ("SELECT value FROM hub_state WHERE key=?", (key,))
+        kept = await db.fetchone(*kept_sql)
         was = json.loads(kept["value"]) if kept else {"at": "", "told": {}}
         if was["at"] and _s(was["at"], stamp) < DAY_S:
             continue
@@ -147,6 +148,8 @@ async def sweep(db: Database, state: Any, at: datetime | None = None) -> dict[st
         room, seq = "", None
         data = {"kind": "blocked_cards", "cards": cards}
         async with db.write() as c:
+            if await db.fetchone(*kept_sql) != kept:
+                continue  # asked by another pass since this one looked
             if not await reminders.stands(c, who, data):
                 continue  # none of them waits any more since they were read
             if how == "on":

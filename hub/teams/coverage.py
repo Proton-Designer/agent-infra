@@ -11,6 +11,7 @@ commit, else nobody. Never by git author. Nobody is woken."""
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import re
@@ -141,10 +142,12 @@ async def _expire(db: Database) -> None:
             or r["repo"].startswith(THROWAWAY)
             or (here and not await asyncio.to_thread(os.path.isdir, r["repo"]))
         ):
-            gone.append((r["repo"], r["machine"]))
+            gone.append((r["repo"], r["machine"], r["at"]))
     if gone:
         async with db.write() as c:
-            await c.executemany("DELETE FROM pipeline_repos WHERE repo=? AND machine=?", gone)
+            await c.executemany(  # not one where a session was started since it was read
+                "DELETE FROM pipeline_repos WHERE repo=? AND machine=? AND at=?", gone
+            )
 
 
 async def report(db: Database) -> dict[str, list[str]]:
@@ -240,9 +243,13 @@ async def _add(
     sent = await messages.send_message(
         db, SYSTEM, team["room_id"], f"{said}\n\n{details}", data={"task": {"title": said, "spec": details, "inputs": []}},
         kind="task", task=True, limits=get_limits(state) if state is not None else Limits(),
+        # one card per commit, also when two passes find it at the same moment or one was cut short here
+        client_msg_id=f"unlinked:{hashlib.sha256(repo.encode()).hexdigest()[:12]}:{head}",
     )  # fmt: skip
     ts = now()
     async with db.write() as c:
+        if await db.fetchone("SELECT 1 FROM card_branches WHERE task_id=?", (sent["id"],)):
+            return None  # the other pass has done it
         await c.execute(
             "UPDATE tasks SET team_id=?, title=?, assignee_id=? WHERE message_id=?",
             (team["id"], title, agent or None, sent["id"]),
@@ -350,8 +357,10 @@ async def archive_dead(db: Database) -> list[str]:
             continue
         note = "archived: made by the hub for a commit in a repository with no live branch or deploy, so it could never complete"
         async with db.write() as c:
-            cur = await c.execute(
-                "UPDATE tasks SET state='canceled', updated_at=? WHERE message_id=? AND state='review'",
+            cur = await c.execute(  # still untouched: a verdict or a blocker that came meanwhile keeps it
+                "UPDATE tasks SET state='canceled', updated_at=? WHERE message_id=? AND state='review'"
+                " AND NOT EXISTS (SELECT 1 FROM card_reviews r WHERE r.task_id=message_id)"
+                " AND NOT EXISTS (SELECT 1 FROM task_blockers w WHERE w.task_id=message_id AND w.resolved_at IS NULL)",
                 (now(), r["id"]),
             )
             if cur.rowcount != 1:

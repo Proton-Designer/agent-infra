@@ -598,9 +598,10 @@ async def _tick(db: Database, state: Any, at: datetime) -> None:
         if remind:
             remind = await _remind(db, state, r)
         async with db.write() as c:
-            await c.execute(
+            cur = await c.execute(  # not one acknowledged, or counted by another pass, since it was read
                 "UPDATE goal_deliveries SET wait_s=?, offline_s=?, ticked_at=?, reminded_at=COALESCE(?, reminded_at),"
-                " escalated_at=COALESCE(?, escalated_at) WHERE goal_id=? AND version=? AND agent_id=?",
+                " escalated_at=COALESCE(?, escalated_at) WHERE goal_id=? AND version=? AND agent_id=?"
+                " AND acked_at IS NULL AND ticked_at IS ?",
                 (
                     wait,
                     offline,
@@ -610,8 +611,10 @@ async def _tick(db: Database, state: Any, at: datetime) -> None:
                     r["goal_id"],
                     r["version"],
                     r["agent_id"],
+                    r["ticked_at"],
                 ),
             )
+            escalate = escalate and cur.rowcount == 1
             if escalate:
                 await audit(
                     c,
@@ -660,10 +663,13 @@ async def _ping(db: Database, state: Any, at: datetime) -> None:
         if _in_quiet_hours(cm.loads(r["policies"], {}), tz, at):
             continue
         async with db.write() as c:
-            await c.execute(
-                "UPDATE goal_deliveries SET pinged_at=? WHERE goal_id=? AND version=? AND agent_id=?",
+            cur = await c.execute(
+                "UPDATE goal_deliveries SET pinged_at=? WHERE goal_id=? AND version=? AND agent_id=?"
+                " AND pinged_at IS NULL AND acked_at IS NULL",
                 (now_iso(), r["goal_id"], r["version"], r["agent_id"]),
             )
+        if cur.rowcount != 1:
+            continue  # acknowledged, or told by another pass, since it was read
         await _owner_line(
             db,
             state,

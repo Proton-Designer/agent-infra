@@ -342,8 +342,9 @@ async def add_task(
     )  # fmt: skip
     async with db.write() as c:
         await c.execute(
-            "UPDATE tasks SET team_id=?, title=?, priority=COALESCE(?, priority), due_at=?, goal_id=?, assignee_id=?, parent_id=?"
-            " WHERE message_id=?",
+            # the card can be claimed from the moment it was posted: whoever did so keeps it
+            "UPDATE tasks SET team_id=?, title=?, priority=COALESCE(?, priority), due_at=?, goal_id=?,"
+            " assignee_id=CASE WHEN state='submitted' THEN ? ELSE assignee_id END, parent_id=? WHERE message_id=?",
             (team["id"], title.strip(), priority, due_at, directive_id, assignee, parent_id, sent["id"]),
         )  # fmt: skip
         await audit(
@@ -413,11 +414,10 @@ async def set_parent(
                 raise HubError(
                     403, "only the lead, a director, the owner, or the holder of both cards"
                 )
-    if parent_id is not None:
-        await _check_parent(db, team["id"], task_id, parent_id)
     await get_limits(state).guard_paused(db, ctx)
     async with db.write() as c:
         if parent_id:  # a parent waits for its children
+            await _check_parent(db, team["id"], task_id, parent_id)
             await blockers.no_ring(c, parent_id, task_id)
         await c.execute("UPDATE tasks SET parent_id=? WHERE message_id=?", (parent_id, task_id))
         await audit(c, ctx.agent_id, "task.parent", task_id, {"parent": parent_id, "was": old})
@@ -455,7 +455,7 @@ async def _set_state(
         if check:
             await check(c)
         async with c.execute(
-            "SELECT t.state, b.id AS b_id FROM tasks t LEFT JOIN task_blockers b ON b.task_id=t.message_id AND b.resolved_at IS NULL"
+            "SELECT t.state, t.assignee_id, b.id AS b_id FROM tasks t LEFT JOIN task_blockers b ON b.task_id=t.message_id AND b.resolved_at IS NULL"
             " WHERE t.message_id=?",
             (r["message_id"],),
         ) as cur:
@@ -463,6 +463,8 @@ async def _set_state(
         cur_state = row["state"]
         if row["b_id"] != r["b_id"]:
             raise HubError(409, "the card was blocked or unblocked meanwhile; look again")
+        if row["assignee_id"] != r["assignee_id"]:
+            raise HubError(409, "the card was given to somebody else meanwhile; look again")
         waited = await blockers.close(c, r["message_id"], ctx.agent_id, ts)
         handed_in = dtasks.hands_in(cur_state, new, r["assignee_id"] == ctx.agent_id)
         # it asked for input and names nobody it waits for: shown in progress, so it moves like a card in progress
@@ -966,30 +968,36 @@ async def block_task(
         )
         if row is None or row["kind"] in SERVICE_KINDS:
             raise HubError(404, "blocking agent not found")
-    if on_kind in ("agent", "team") and not mine and not cm.is_owner(ctx):
+
+    async def too_many() -> bool:
         # notifications wake someone: at most BLOCK_NOTIFY_LIMIT blocks per hour from one agent on one target, refusals audited
+        if on_kind not in ("agent", "team") or mine or cm.is_owner(ctx):
+            return False
         n = await db.fetchone(
             "SELECT COUNT(*) n FROM task_blockers WHERE created_by=? AND on_kind=? AND on_id=? AND created_at>?",
             (ctx.agent_id, on_kind, on_id, _ago(3600)),
         )
-        if n["n"] >= BLOCK_NOTIFY_LIMIT:
-            async with db.write() as c:
-                await audit(
-                    c,
-                    ctx.agent_id,
-                    "task.block_limited",
-                    task_id,
-                    {"on_kind": on_kind, "on_id": on_id},
-                    ok=False,
-                )
-            raise HubError(
-                429,
-                {
-                    "code": "rate_limited",
-                    "message": f"at most {BLOCK_NOTIFY_LIMIT} blocks per hour from you on {on_id}",
-                    "retry_after": 600,
-                },
+        return n is not None and n["n"] >= BLOCK_NOTIFY_LIMIT
+
+    limited = HubError(
+        429,
+        {
+            "code": "rate_limited",
+            "message": f"at most {BLOCK_NOTIFY_LIMIT} blocks per hour from you on {on_id}",
+            "retry_after": 600,
+        },
+    )
+    if await too_many():
+        async with db.write() as c:
+            await audit(
+                c,
+                ctx.agent_id,
+                "task.block_limited",
+                task_id,
+                {"on_kind": on_kind, "on_id": on_id},
+                ok=False,
             )
+        raise limited
     if r["on_kind"] and r["state"] != "submitted":
         raise HubError(409, "task already has an open blocker; unblock it first")
     if r["state"] == "submitted":  # a parked one too: starting it ends that
@@ -1005,6 +1013,10 @@ async def block_task(
     ts = now()
     await get_limits(state).guard_paused(db, ctx)
     async with db.write() as c:
+        if (
+            await too_many()
+        ):  # counted again where the row is made: several at once do not pass together
+            raise limited
         if u_kind == "card":
             await blockers.no_ring(c, task_id, str(u_id))
         await blockers.start_wait(c, r, ts)
