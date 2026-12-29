@@ -26,6 +26,17 @@
              own: form.querySelector(".r-opt-custom") };
   }
   function shown(list) { return Array.prototype.filter.call(list.querySelectorAll(".r-opt"), function (o) { return !o.hidden; }); }
+  // RULES-PICKER-KEYS: the option that was picked, so the keyboard keeps it and never swaps it for the first one
+  function chosen(p) {
+    if (p.custom.value) return p.own;
+    return p.key.value ? p.list.querySelector('.r-opt[data-key="' + p.key.value + '"]') : null;
+  }
+  function mark(p) {
+    var kept = chosen(p);
+    Array.prototype.forEach.call(p.list.querySelectorAll(".r-opt"), function (o) {
+      if (o === kept) o.setAttribute("aria-current", "true"); else o.removeAttribute("aria-current");
+    });
+  }
   function open(p, yes) {
     p.list.hidden = !yes || !shown(p.list).length; p.search.setAttribute("aria-expanded", p.list.hidden ? "false" : "true");
     if (!p.list.hidden) p.list.scrollIntoView({ block: "nearest" });
@@ -42,6 +53,7 @@
     });
     p.own.hidden = !typed;
     p.own.querySelector("span").textContent = "Custom reminder: \u201c" + typed + "\u201d";
+    mark(p);
     open(p, true);
   }
   function pick(option) {
@@ -109,12 +121,15 @@
     var p = parts(e.target), all = shown(p.list), at = all.indexOf(e.target);
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
-      if (p.list.hidden) { draw(p); return; }
+      var kept = chosen(p);
+      if (p.list.hidden) { draw(p); if (kept) kept.focus(); return; }
+      if (at < 0 && kept && e.key === "ArrowDown") { kept.focus(); return; }
       var next = e.key === "ArrowDown" ? at + 1 : at - 1;
       if (next < 0) p.search.focus(); else if (all[next]) all[next].focus();
     } else if (e.key === "Enter" && e.target === p.search && !p.list.hidden) {
       e.preventDefault();
-      if (all.length) pick(all[0]);
+      if (chosen(p)) p.list.hidden = true;  // already picked: close, keeping its value as edited
+      else if (all.length) pick(all[0]);
     } else if (e.key === "Escape" && !p.list.hidden) {
       e.preventDefault(); p.search.focus(); p.list.hidden = true;
     }
