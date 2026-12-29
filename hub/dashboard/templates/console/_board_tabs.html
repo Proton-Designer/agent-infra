@@ -1,0 +1,5 @@
+{# The three tabs of the new Board and the Alerts button. Needs `tab` and `alerts_on` (hub/console/board_owners_view.tabs). #}
+<nav class="n-tabs" aria-label="Board">
+{% for key, label in [("projects", "Board"), ("owners", "Owners"), ("settings", "Settings")] %}<a href="/dashboard/board/{{ key }}"{% if key == tab %} class="on" aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
+{% include "console/_board_bell.html" %}
+</nav>

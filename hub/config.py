@@ -191,6 +191,8 @@ class Settings(BaseSettings):
         False  # event titles and places in a push (hosted ntfy.sh reads it): Ayman's decision
     )
     owners: Literal["off", "shadow", "on"] = "off"  # items that need judgement go to one agent
+    # the new Board (docs/board/DESIGN.md): off | shadow (new tabs beside the present page) | on. hub_state `board_mode` overrides
+    board: Literal["off", "shadow", "on"] = "off"
     collect_gmail: Literal["off", "shadow", "on"] = "off"
     collect_calendar: Literal["off", "shadow", "on"] = "off"
     collect_open_mail: bool = False  # may the body of a travel mail be read? Ayman's decision
