@@ -658,6 +658,6 @@ def test_the_hook_stays_within_python_3_9():
          str(ROOT / "hub_teams/assets/hub_card.py")], capture_output=True, text=True,
     )  # fmt: skip
     assert out.returncode == 0, out.stdout
-    source = HOOK.read_text()
+    source = HOOK.read_text() + (ROOT / "hub_teams/assets/hub_card.py").read_text()
     for newer in ("strict=", "datetime.UTC", "tomllib", "itertools.pairwise", "except*"):
         assert newer not in source, newer

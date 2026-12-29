@@ -336,3 +336,39 @@ def test_commits_made_at_the_same_moment_are_all_kept(spool):
     kids = [subprocess.Popen([sys.executable, "-c", code, str(i)], cwd=ROOT) for i in range(8)]
     assert [k.wait(60) for k in kids] == [0] * 8
     assert sorted(spool.shas()) == [str(i) for i in range(8)], spool.note()
+
+
+def test_a_broken_answer_leaves_the_commit_in_the_spool(monkeypatch):
+    """An answer that is no HTTP, or stops half way, is no answer: the commit was lost without a word."""
+    for answer in (b"nonsense\r\n\r\n", b"HTTP/1.1 200 OK\r\nContent-Length: 99\r\n\r\n{"):
+
+        class Odd(BaseHTTPRequestHandler):
+            def do_POST(self, answer=answer):  # noqa: N802
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.wfile.write(answer)
+
+            def log_message(self, *a):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Odd)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        monkeypatch.setenv("HUB_URL", f"http://127.0.0.1:{server.server_port}")
+        assert hub_card.post({"sha": "a"}, "t", 5) == (0, {})
+        server.shutdown()
+
+
+def test_what_is_written_down_is_said_once_and_does_not_grow_for_ever(spool):
+    path = spool.dir / "pipeline-spool.jsonl"
+    hub_card._spool(hub_card.key("t"), {"sha": "a"}, 0)
+    with path.open("a") as f:
+        f.write("{cut\n")
+    spool.answers["a"] = 503
+    for _ in range(5):
+        hub_card.replay("t")
+    assert "damaged" not in spool.note()  # it still lies there
+    hub_card._spool(hub_card.key("t"), {"sha": "b"}, 0)
+    assert spool.note().count("damaged") == 1 and spool.shas() == ["a", "b"]
+    for i in range(3000):
+        hub_card._note(f"{i} " + "x" * 200)
+    assert sum(p.stat().st_size for p in spool.dir.glob("pipeline-unchecked.log*")) < 600_000
+    assert "2999 " in spool.note()

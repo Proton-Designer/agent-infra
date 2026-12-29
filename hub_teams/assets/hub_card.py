@@ -24,6 +24,7 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -42,6 +43,7 @@ CLI_TIMEOUT_S = 10.0
 SPOOL_MAX = 2000  # commits; past it the oldest go (written down)
 SPOOL_KEEP_S = 14 * 86400.0
 REFUSED_MAX = 100
+NOTES_MAX = 256 * 1024
 REPLAY_MAX = 3  # per commit: git waits for these
 CARD_ID = re.compile(r"(?<![0-9A-Za-z])01[0-9A-HJKMNP-TV-Z]{24}(?![0-9A-Za-z])")
 NO_CARD = re.compile(r"^[ \t]*card[ \t]*:[ \t]*none\b[ \t]*\(", re.I | re.M)
@@ -121,16 +123,19 @@ def call(
             return e.code, json.load(e)
         except ValueError:
             return e.code, {}
-    except (OSError, ValueError):
+    except (OSError, ValueError, http.client.HTTPException):
         return 0, {}
 
 
 def _note(text: str) -> str:
     """One line in the log of what went unchecked or was lost: git is never held up, and nothing goes silently."""
     line = f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} {text}"
+    path = state_dir() / "pipeline-unchecked.log"
     with contextlib.suppress(OSError):
         state_dir().mkdir(parents=True, exist_ok=True)
-        with open(state_dir() / "pipeline-unchecked.log", "a") as f:
+        if path.exists() and path.stat().st_size > NOTES_MAX:
+            os.replace(path, path.with_name(path.name + ".1"))  # keep one old file
+        with open(path, "a") as f:
             f.write(line + "\n")
     return line
 
@@ -155,7 +160,8 @@ def _locked(name: str, seconds: float = 1.0) -> Iterator[None]:
         os.close(fd)
 
 
-def _spooled() -> list[dict[str, Any]]:
+def _spooled(rewrites: bool = False) -> list[dict[str, Any]]:
+    """What waits. `rewrites`: the caller writes it back, and so drops what is damaged."""
     try:
         lines = (state_dir() / "pipeline-spool.jsonl").read_text(errors="replace").split("\n")
     except FileNotFoundError:
@@ -168,7 +174,7 @@ def _spooled() -> list[dict[str, Any]]:
             got = None
         if isinstance(got, dict):
             out.append(got)
-        else:
+        elif rewrites:
             _note("a damaged line of the commit spool was dropped")
     return out
 
@@ -192,7 +198,7 @@ def _spool(who: str, body: dict[str, Any], status: int) -> None:
     try:
         with _locked("pipeline-spool.lock"):
             if status not in (400, 409, 413, 422):
-                _spool_write([*_spooled(), entry])
+                _spool_write([*_spooled(rewrites=True), entry])
                 return
             path = state_dir() / "pipeline-refused.jsonl"
             before = path.read_text(errors="replace").splitlines() if path.exists() else []
@@ -222,7 +228,7 @@ def replay(tok: str) -> None:
                     break
             if gone:
                 with _locked("pipeline-spool.lock"):
-                    _spool_write([e for e in _spooled() if e not in gone])
+                    _spool_write([e for e in _spooled(rewrites=True) if e not in gone])
     except (OSError, ValueError, TypeError) as e:
         if not isinstance(e, TimeoutError):  # busy: the next commit does it
             _note(f"the commit spool could not be sent ({type(e).__name__})")
@@ -535,7 +541,7 @@ def main(argv: list[str]) -> int:
     if len(argv) == 2 and argv[0] in ("new", "bind"):
         return command(argv[0], argv[1])
     if len(argv) >= 5 and argv[0] == "dispatch" and len(argv) % 2 == 1:
-        flags = dict(zip(argv[3::2], argv[4::2], strict=True))
+        flags = dict(zip(argv[3::2], argv[4::2]))  # noqa: B905  (Python 3.9; the count is even)
         known = {
             "--spec",
             "--team",
@@ -559,7 +565,7 @@ def main(argv: list[str]) -> int:
     if len(argv) == 3 and argv[0] == "reassign":
         return reassign(argv[1], argv[2])
     if argv[:1] == ["sent"] and len(argv) >= 4 and len(argv) % 2 == 0:
-        flags = dict(zip(argv[2::2], argv[3::2], strict=True))
+        flags = dict(zip(argv[2::2], argv[3::2]))  # noqa: B905  (Python 3.9; the count is even)
         if set(flags) <= {"--card", "--new", "--review", "--spec", "--team"} and (
             len(set(flags) & {"--card", "--new", "--review"}) == 1
         ):
