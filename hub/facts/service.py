@@ -581,10 +581,24 @@ async def _apply(
         return Outcome("scheduled", why, await _insert(c, d, "scheduled", now))
     if current:
         await _retire(c, current, "replaced", d.valid_from or d.said_at, now)
+        if (d.subject_id, d.attribute) == (OWNER, "home"):
+            await _moved(c, current["value"], now)
     fid = await _insert(c, d, "current", now)
     await _changed(c, d.subject_id, d.attribute, current, await _row(c, fid), now)
     await _settled(c, d, now)
     return Outcome("saved", why, fid)
+
+
+async def _moved(c: aiosqlite.Connection, old: str, now: datetime) -> None:
+    """He lives somewhere else: what else of him names the old city is due for a check. Nothing is changed or ended by itself."""
+    city = old.split(",")[0]
+    for f in await _all(
+        c,
+        "SELECT id, value FROM facts WHERE subject_id=? AND state='current' AND category IN ('home','job','role','preference')",
+        (OWNER,),
+    ):
+        if words.names(f["value"], city):
+            await c.execute("UPDATE facts SET check_by=? WHERE id=?", (iso(now), f["id"]))
 
 
 async def _confirm(
