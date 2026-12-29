@@ -125,7 +125,7 @@ async def board(w: World) -> tuple[list, int]:
 
 async def play(db: Database, acts: list[Act], how: str, rng: random.Random) -> tuple[list, int]:
     w = make_world(db, local(8, 1), open_matched_mail=True)
-    await w.set("collect_named_people", ["bluekite.example"])
+    await w.set("collect_named_people", ["bluekite.example", "harborair.example"])
     await w.turn()
     off = range(0)
     if how == "outage":

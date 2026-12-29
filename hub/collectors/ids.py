@@ -35,6 +35,26 @@ def meeting_alias(room: str, uid: str, start: datetime) -> Alias:
     return "meeting", f"{room}|{uid}|{iso(start)}"
 
 
+async def on_calendar(c: aiosqlite.Connection, item_id: str) -> bool:
+    async with c.execute(
+        "SELECT 1 FROM item_aliases WHERE item_id=? AND source='calendar_event'", (item_id,)
+    ) as cur:
+        return await cur.fetchone() is not None
+
+
+async def free_flight(c: aiosqlite.Connection, alias: Alias, origin: str = "") -> None:
+    """His calendar, or a sender on one of his lists (`origin`), speaks of this flight. What a sender on none of them wrote of that
+    number before (another time, that it is cancelled) stays an item of its own: it must not silence the reminders of this one."""
+    item = await item_of(c, alias) if alias[0] == "flight" else None
+    if (
+        item
+        and item.detail.get("origin", origin) != origin
+        and not item.detail.get("vouched")
+        and not await on_calendar(c, item.id)
+    ):
+        await c.execute("DELETE FROM item_aliases WHERE source=? AND outside_id=?", alias)
+
+
 async def item_of(c: aiosqlite.Connection, alias: Alias) -> Item | None:
     async with c.execute(
         "SELECT i.* FROM item_aliases a JOIN items i ON i.id=a.item_id WHERE a.source=? AND a.outside_id=?",

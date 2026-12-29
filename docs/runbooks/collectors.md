@@ -31,6 +31,8 @@ PY
 
 The tokens are now the Keychain items `agent-hub-collect-gmail` and `agent-hub-collect-calendar`. A token for anything but exactly `gmail.readonly` or `calendar.readonly` is refused. If macOS asks whether `security` may read the item, choose Always Allow.
 
+Google ends a sign-in when you change your Google password (mail only), when it was not used for six months, or when you remove the app. Then the alarm below comes.
+
 **"No news from mail (or calendar) for 10 min ... it may need a new sign-in"**: run the same command again for that one. The hub sees the new token within a minute; no restart. If the log says `transient` or `rate_limited` instead of `signed_out`, it is not the sign-in, and it goes on by itself.
 
 To end it for good: remove the app at myaccount.google.com/permissions, then `security delete-generic-password -s agent-hub-collect-gmail` (and `-calendar`).
@@ -45,6 +47,8 @@ To end it for good: remove the app at myaccount.google.com/permissions, then `se
 | `collect_named_people` | the same, for people whose mails become items |
 | `collect_critical_words` | JSON list: whole words in an event's title that make it critical, `["exam"]` |
 
+**Put the airlines you fly with on one of the two sender lists** (`collect_named_people` is enough), with the exact domain their mails come from. Only a sender on a list may change a flight that is in your calendar. Without that, a gate change for it is "Travel mail, tap to read": anybody can write "flight AB1234 is cancelled".
+
 A domain does not cover its subdomains. A list that is not valid JSON counts as empty, and the log says so.
 
 ```sh
@@ -57,8 +61,12 @@ Switching the mail collector on, also after a pause, starts at that moment: olde
 
 ## Known limits
 - A flight time in a mail is taken in the zone the calendar has for that flight, or the one the mail names. With neither, it is taken in your own zone.
-- A flight known from one sender's mails is not changed by another sender's: that mail is "Travel mail, tap to read".
+- A flight known from mails only is changed by the sender it is known from, or one on your lists; another's mail is "Travel mail, tap to read". A stranger with a domain of his own can still make up a flight you do not have, and be told as one.
+- An invitation you have not answered is critical only when its organizer is on the critical list. Its title and its guests count once you say yes or maybe.
+- An event Google itself made from a mail (`fromGmail`) counts as your own.
 - An event created more than 72 h ahead appears within 6 h.
-- After an outage longer than Google keeps its history, up to 10,000 mails since the last good pass are listed again; beyond that the oldest are left out, and the log says so.
+- Google keeps its history at least a week as a rule, in rare cases only hours. After that, up to 10,000 mails since the last good pass are listed again; beyond that the oldest are left out, and the log says so.
+- After an outage mails come in at about 200 a minute (Google allows a user 6,000 units a minute, a mail costs 20). If that takes more than 10 min, "No news from mail" comes although the sign-in is good; it ends by itself.
+- A mail you take out of spam later is not seen.
 - A mail from a critical sender or a named person becomes an item on the board; there is no push for it by itself.
 - Focus time, out of office, working location and birthdays are not items.

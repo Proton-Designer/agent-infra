@@ -7,8 +7,8 @@ an event that was merely moved out of the window is stored with its new time.
 Not items: what he declined, and the calendar's own blocks (focus time, out of office, working location, birthdays). An event he
 declines later is closed as his own act, without a notice; accepted again, it counts again.
 
-Critical by the hub's rules only: travel, somebody on the critical list among organizer and guests, or one of his critical words
-in the title. A stranger's invitation called "Flight AB1234" is not travel."""
+Critical by the hub's rules only: travel, an organizer on the critical list, and, in an event that is his own or that he said yes
+to, a guest on that list or one of his critical words in the title. A stranger's invitation called "Flight AB1234" is not travel."""
 
 from __future__ import annotations
 
@@ -122,6 +122,8 @@ async def _one(
                     gone.append(event["id"])
                     listing = replace(listing, event_ids=listing.event_ids - {event["id"]})
                 continue
+            for alias in seen.aliases:
+                await ids.free_flight(c, alias)
             again = await _declined_before(c, seen)
             result = await store.upsert(c, seen, now)
             if again and result.item_id and not result.revived:
@@ -170,6 +172,14 @@ def _pops_up(reminders: list[dict[str, Any]]) -> bool:
 def _declined(event: Event) -> bool:
     return any(
         a.get("self") and a.get("responseStatus") == "declined" for a in event.get("attendees", [])
+    )
+
+
+def _his(event: Event) -> bool:
+    """Made by him, or he said yes or maybe. Title and guests of any other invitation are the inviter's words alone."""
+    return (event.get("organizer") or {}).get("self", False) or any(
+        a.get("self") and a.get("responseStatus") in ("accepted", "tentative")
+        for a in event.get("attendees", [])
     )
 
 
@@ -233,8 +243,12 @@ def seen_of(
     who = [organizer, *(a for a in event.get("attendees", []) if not a.get("self"))]
     critical = (
         trip
-        or any(rules.on_list(p.get("email") or "", lists.critical) for p in who)
-        or any(re.search(rf"(?i)(?<!\w){re.escape(w)}(?!\w)", title) for w in lists.words)
+        or rules.on_list(organizer.get("email") or "", lists.critical)
+        or _his(event)
+        and (
+            any(rules.on_list(p.get("email") or "", lists.critical) for p in who)
+            or any(re.search(rf"(?i)(?<!\w){re.escape(w)}(?!\w)", title) for w in lists.words)
+        )
     )
     severity: Literal["critical", "ordinary"] = "critical" if critical else "ordinary"
     return Seen(
@@ -261,7 +275,7 @@ async def _declined_before(c: aiosqlite.Connection, seen: Seen) -> bool:
         and item.detail.get("declined")
         and item.state == "closed"
         and item.outcome == store.OWNER_ACTED
-        and iso(seen.seen_at) >= item.detail.get("as_of", "")
+        and iso(seen.seen_at) >= item.detail.get("as_of", {}).get("declined", "")
     )
 
 
