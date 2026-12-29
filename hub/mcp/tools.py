@@ -584,7 +584,7 @@ async def send(
         return {**out, "duplicate": True}
     if left_out := await files.who_cannot_open(state.db, state, sent, who.agent_id):
         out["cannot_open"] = left_out
-    for key in ("mentioned_from_text", "not_in_room", "over_mention_limit"):
+    for key in ("mentioned_from_text", "not_in_room", "over_mention_limit", "mention_hint"):
         if key in sent:
             out[key] = sent[key]
     if added := sent.get("mentioned_from_text"):
@@ -1321,7 +1321,7 @@ async def post_task(
         assert to_agent is not None
         sent = await messages.send_dm(state.db, who, to_agent, body, **kw)
     await messages.notify_committed(state, state.db, sent, who.agent_id)
-    said = ("mentioned_from_text", "not_in_room", "over_mention_limit")
+    said = ("mentioned_from_text", "not_in_room", "over_mention_limit", "mention_hint")
     told = {k: sent[k] for k in said if k in sent}
     return {"id": sent["id"], "seq": sent["seq"], "state": "submitted", **told}
 
