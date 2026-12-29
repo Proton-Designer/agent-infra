@@ -233,7 +233,9 @@ async def test_a_new_card_canceled_in_quiet_hours_rings_nobody(hub, repo, rig):
     assert rig.posts == []
 
 
-async def test_aymans_queued_push_is_dropped_when_the_card_needs_him_no_more(hub, repo, monkeypatch):  # fmt: skip
+async def test_aymans_queued_push_is_dropped_when_the_card_needs_him_no_more(
+    hub, repo, rig, monkeypatch
+):  # rig: the app's own dispatcher stands still, or by day it pushes these lines by the wall clock
     monkeypatch.setattr(attention, "ON", True)
     monkeypatch.setattr(attention, "TZ", "America/Chicago")
     night = datetime(2026, 11, 26, 8, 30, tzinfo=UTC)  # 02:30 in Dallas
