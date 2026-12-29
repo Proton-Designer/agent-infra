@@ -763,7 +763,9 @@ async def _dm(
     try:
         if to == ctx.agent_id:
             return False
-        sent = await messages.send_dm(db, ctx, to, text, data=data, limits=get_limits(state))
+        sent = await messages.send_dm(
+            db, ctx, to, text, data=data, limits=get_limits(state), card_event=True
+        )
         await messages.notify_committed(state, db, sent, ctx.agent_id)
         return True
     except Exception as e:

@@ -137,7 +137,7 @@ async def test_a_card_that_arrives_counts_once_however_it_is_moved(env: Env):
         await move(env, ENG, task, "in_progress")
         await move(env, ENG, task, "review", reviewer=LEAD)
 
-    assert await stopped_then(env, to_review) == 3  # the review request's own DM is the fourth
+    assert await stopped_then(env, to_review) == 4  # the review request's own DM is not counted
 
     async def to_and_fro():
         await move(env, ENG, task, "in_progress")
@@ -162,7 +162,7 @@ async def test_a_verdict_counts_once(env: Env):
 
     await talk(env, 10)  # the card's arrival at review is used up by these
     await verdict()
-    assert (await talk(env, 10))[0] == 3  # the verdict's own DM is the fourth
+    assert (await talk(env, 10))[0] == 4
     await move(env, ENG, task, "review", reviewer=LEAD)
     await verdict()
     assert await say(env, LEAD, ENG)
@@ -270,6 +270,9 @@ async def test_the_refused_agent_is_rung_once_when_the_break_is_over(env: Env):
     assert (await talk(env, 10))[0] == 4  # LEAD's fifth was refused
     assert await breaks.ring_due(db, state) == []  # still running
     await age(env, 16)
+    await Limits.set_paused(db, "ayman", True)
+    assert await breaks.ring_due(db, state) == []  # his pause: nobody is rung, and the ring waits
+    await Limits.set_paused(db, "ayman", False)
     assert await breaks.ring_due(db, state) == [LEAD]
     assert await breaks.ring_due(db, state) == []
     got = await db.fetchall("SELECT room_id, body FROM messages WHERE body LIKE 'Your break%'")
@@ -329,6 +332,70 @@ def test_the_most_two_agents_can_say_in_a_day_with_nothing_done():
 
 
 WORST = 170  # measured: 165 for a sender that paces itself under the hourly limit, 108 flat out
+
+
+@with_env
+async def test_a_card_event_gets_through_a_running_break_and_the_verdict_ends_it(env: Env):
+    await ready(env)
+    db = env.app.state.db
+    task = await card(env)
+    await move(env, ENG, task, "in_progress")
+    await move(env, ENG, task, "review", reviewer=LEAD)
+    await talk(env, 10)  # the card's arrival is used up
+    out, err = await call(
+        env, LEAD, "update_task", message_id=task, verdict="CHANGES", note="again"
+    )
+    assert not err, out
+    assert (await talk(env, 10))[0] == 4  # the first verdict was progress; now a break is running
+    assert await say(env, LEAD, ENG)
+
+    async def got(kind: str) -> int:
+        return len(
+            await db.fetchall(
+                "SELECT 1 FROM messages WHERE card_event=1 AND json_extract(data,'$.kind')=?",
+                (kind,),
+            )
+        )
+
+    asked, judged = await got("task_review"), await got("task_verdict")
+    await move(
+        env, ENG, task, "review", reviewer=LEAD
+    )  # asked again: no new progress, the break goes on
+    assert await got("task_review") == asked + 1
+    assert await say(env, LEAD, ENG)
+    await coverage.committed_by(db, ENG, "7" * 40)
+    out, err = await call(
+        env, LEAD, "update_task", message_id=task, verdict="CHANGES", note="once more"
+    )
+    assert not err, out
+    assert await got("task_verdict") == judged + 1
+    assert await say(env, LEAD, ENG) == ""
+
+
+@with_env
+async def test_a_verdict_alone_ends_a_running_break(env: Env):
+    await ready(env)
+    task = await card(env)
+    await move(env, ENG, task, "in_progress")
+    await move(env, ENG, task, "review", reviewer=LEAD)
+    assert (await talk(env, 10))[0] == 4
+    await asyncio.sleep(0.01)
+    out, err = await call(env, LEAD, "update_task", message_id=task, verdict="APPROVE", note="good")
+    assert not err, out
+    assert await env.app.state.db.fetchone(
+        "SELECT 1 FROM messages WHERE card_event=1 AND json_extract(data,'$.kind')='task_verdict'"
+    )
+    assert await talk(env, 3) == (3, "")
+
+
+@with_env
+async def test_an_agent_cannot_mark_its_own_message_as_a_card_event(env: Env):
+    await ready(env)
+    assert (await talk(env, 10))[0] == 4
+    out, err = await call(
+        env, LEAD, "send", to_agent=ENG, text="x", data={"card_event": True, "kind": "task_review"}
+    )
+    assert err and "NOT SENT" in str(out), out
 
 
 @with_env

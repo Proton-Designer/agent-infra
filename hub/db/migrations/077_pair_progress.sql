@@ -15,3 +15,6 @@ CREATE TABLE loop_breaks (
   refused TEXT NOT NULL DEFAULT '',  -- who was refused in this break, to be rung once when it ends
   rung INTEGER NOT NULL DEFAULT 0
 );
+-- What the hub writes for a card (review asked, verdict given, card handed over) is sent as the agent who acted, but is no part
+-- of their exchange: never held by a break and never counted. Set by hub code only; nothing a sender writes can set it.
+ALTER TABLE messages ADD COLUMN card_event INTEGER NOT NULL DEFAULT 0;

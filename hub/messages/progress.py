@@ -7,7 +7,8 @@ hub/messages/breaks.py. A person's post starts the counts again.
 Progress is a record the hub made itself, never words in a message: a commit reported, a review verdict, a card's arrival at
 review or complete, a deploy. Each counts the first time only (per sha, per card and verdict's sha, per card and stage), by one
 of those in the chain, on a card of a team one of them is in (a commit on main: by one of them). So moving a card to and fro,
-repeating a verdict or amending a commit buys nothing."""
+repeating a verdict or amending a card's commit buys nothing. A commit on main counts by its sha alone (no patch id is reported
+for it), so an amended one counts again; the ceiling bounds that."""
 
 from __future__ import annotations
 
@@ -79,7 +80,7 @@ async def paused(
     async with conn.execute(
         # +room_id: the chain's own index, not a walk over every message of the room
         "SELECT sender_id, created_at FROM messages WHERE (chain_id=? OR id=?) AND +room_id=? AND +seq > ?"
-        " AND NOT (kind='task' AND caused_by IS NOT NULL)",
+        " AND card_event=0 AND NOT (kind='task' AND caused_by IS NOT NULL)",
         (chain, chain, room_id, spoke),
     ) as cur:
         rows = await cur.fetchall()

@@ -62,14 +62,15 @@ async def _chain_prev(conn: Any, room_id: str, root: str | None) -> Any:
     if root is not None:
         sql = (
             "SELECT m.seq, m.id, m.sender_id, m.hop, m.chain_id, m.created_at, a.kind, a.trust_tier FROM messages m "
-            "JOIN agents a ON a.id=m.sender_id WHERE (m.id=? OR m.thread_root=?) AND m.kind != 'task_update' "
+            "JOIN agents a ON a.id=m.sender_id WHERE (m.id=? OR m.thread_root=?) AND m.kind != 'task_update' AND m.card_event=0 "
             "ORDER BY m.seq DESC LIMIT 1"
         )
         params: tuple = (root, root)
     else:
         sql = (
             "SELECT m.seq, m.id, m.sender_id, m.hop, m.chain_id, m.created_at, a.kind, a.trust_tier FROM messages m "
-            "JOIN agents a ON a.id=m.sender_id WHERE m.room_id=? AND m.kind != 'task_update' ORDER BY m.seq DESC LIMIT 1"
+            "JOIN agents a ON a.id=m.sender_id WHERE m.room_id=? AND m.kind != 'task_update' AND m.card_event=0 "
+            "ORDER BY m.seq DESC LIMIT 1"
         )
         params = (room_id,)
     async with conn.execute(sql, params) as cur:
@@ -299,6 +300,7 @@ async def send_message(
     | None = None,  # TASK-244: (class, subject) of a message to Ayman, set by hub code only
     check: Callable[[Any], Awaitable[None]]
     | None = None,  # the caller's own rule, run inside the write that stores the message; raises to refuse
+    card_event: bool = False,  # hub code telling of a card event (see migration 077): outside the loop limits
 ) -> dict[str, Any]:
     if "hub:send" not in ctx.scopes:
         await rooms.deny(db, ctx, "message.send", room_ref, (403, "missing scope hub:send"))
@@ -370,6 +372,7 @@ async def send_message(
             ring_now,
             from_hub or ctx.agent_id == "system",
             check=check,
+            card_event=card_event,
         )  # fmt: skip
     except _Break as e:
         code = "hop_limit" if e.stop.rec.kind == "hop" else "pair_limit"
@@ -429,6 +432,7 @@ async def _insert(
     ring_now: bool = False,
     hubs_words: bool = False,  # written by hub code: its text is not read for @names
     check: Callable[[Any], Awaitable[None]] | None = None,
+    card_event: bool = False,
 ) -> dict[str, Any]:
     explicit = mentions  # SEND-ONLY-FORWARD copies go for names the sender typed, not for @everyone
     async with db.write() as c:
@@ -535,7 +539,7 @@ async def _insert(
             deep = "hop"
         elif handed_on and chain and limits_cfg.PAIR_LIMIT and hop > limits_cfg.PAIR_LIMIT:
             deep = "tasks"
-        if _is_agent(sender_kind, ctx.tier) and (deep or not handed_on):
+        if not card_event and _is_agent(sender_kind, ctx.tier) and (deep or not handed_on):
             stop = await breaks.gate(
                 c, room=room, sender=ctx.agent_id, chain=chain, mentions=mentions, at=ts,
                 person_spoke=_person_spoke_at, over=deep, hop=hop, hop_limit=HOP_LIMIT,
@@ -545,8 +549,8 @@ async def _insert(
                 raise _Break(stop)
         cur = await c.execute(
             "INSERT INTO messages(id, room_id, sender_id, kind, body, data, thread_root, mentions, "
-            "requires_ack, hop, created_at, expires_at, chain_id, caused_by, cc, everyone, ring_now)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "requires_ack, hop, created_at, expires_at, chain_id, caused_by, cc, everyone, ring_now, card_event)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 msg_id,
                 room["id"],
@@ -565,6 +569,7 @@ async def _insert(
                 json.dumps(cc) if cc else None,
                 int(everyone),
                 int(ring_now),
+                int(card_event),
             ),
         )
         seq = cur.lastrowid

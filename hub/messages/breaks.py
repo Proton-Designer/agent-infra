@@ -140,7 +140,8 @@ async def gate(
         return None
     spoke = await person_spoke(c, room["id"])
     async with c.execute(
-        "SELECT sender_id, created_at, kind, caused_by FROM messages WHERE (chain_id=? OR id=?) AND +room_id=? AND +seq > ?",
+        "SELECT sender_id, created_at, kind, caused_by FROM messages WHERE (chain_id=? OR id=?) AND +room_id=? AND +seq > ?"
+        " AND card_event=0",
         (chain_of, chain_of, room["id"], spoke),
     ) as cur:
         rows = await cur.fetchall()
@@ -309,6 +310,8 @@ async def ring_due(db: Database, state: Any) -> list[str]:
 
     hub = AuthContext("system", "system", "owner", "permanent", None, sc.ALL_SCOPES, "system")
     rung: list[str] = []
+    if await get_limits(state).is_paused(db):
+        return rung  # the global pause is Ayman's switch: nobody is rung while it is on, and no ring is used up
     await _forget(db)
     for row in await db.fetchall("SELECT * FROM loop_breaks WHERE rung=0 AND refused != ''"):
         at = now()
