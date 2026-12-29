@@ -14,8 +14,9 @@ from hub.rules import hygiene
 from hub.teams import derive, forgotten, truth
 from tests.at_once import at_once
 from tests.delivery.conftest import hub  # noqa: F401
+from tests.teams.test_binding import patch_id, send
 from tests.teams.test_derive import deploy, deployed, work
-from tests.teams.test_truth import card, git, merge, repo, setup, state_of  # noqa: F401
+from tests.teams.test_truth import card, commit, git, merge, repo, setup, state_of  # noqa: F401
 
 LEAD, E2 = "kg2-lead-1", "kg2-engineer-2"
 
@@ -136,8 +137,6 @@ async def test_a_rebase_by_the_lead_is_not_writing_the_card(hub, repo, tmp_path,
     git(repo, "rebase", "-q", "main", "engineer-1-x")
     tip = git(repo, "rev-parse", "HEAD")
     git(repo, "switch", "-q", "main")
-    from tests.teams.test_binding import patch_id
-
     body = {
         "repo": str(repo), "branch": "engineer-1-x", "sha": tip, "cards": [task],
         "patch_id": patch_id(repo, tip),
@@ -217,7 +216,19 @@ async def test_a_card_without_a_branch_is_completed_by_the_deploy_that_names_it(
     await team.call(
         "e1", "PUT", f"/v1/tasks/{task}/stage", json={"stage": "review", "reviewer": E2}
     )
-    sha = git(repo, "rev-parse", "main")
+    git(repo, "switch", "-qc", "other")
+    old = commit(repo, "other")
+    git(repo, "switch", "-q", "main")
+    merge(repo, "other", f"Merge other\n\nfollows card {task}")
+    got = await shipped(team, task, old)  # on main, and not said to be this card's
+    assert not got["recorded"] and "names this card" in got["line"]
+    git(repo, "switch", "-qc", "loose")
+    sha = commit(repo, "y")
+    git(repo, "switch", "-q", "main")
+    merge(repo, "loose", f"Merge y\n\ncard: {task}")
+    got = await shipped(team, task, sha)
+    assert not got["recorded"] and f"never told who made {sha[:12]}" in got["line"]
+    await send(team, repo, "loose", sha=sha, none=True)
     assert (await shipped(team, task, sha))["recorded"]
     await hygiene.apply_refs(hub.db, None, "deployed", sha, [f"ship {task}"], "/elsewhere")
     assert await state_of(hub, task) == "completed"
@@ -286,3 +297,143 @@ async def test_the_lead_is_not_told_to_ask_for_a_verdict_that_the_ship_gave(
     assert [c["id"] for c in await forgotten.scan_moved_tips(hub.db, later)] == [task]
     assert (await shipped(team, task, tip))["recorded"]
     assert await forgotten.scan_moved_tips(hub.db, later) == []
+
+
+async def on_branch(repo: Path, name: str, branch: str = "engineer-1-x") -> str:
+    git(repo, "switch", "-q", branch)
+    sha = commit(repo, name)
+    git(repo, "switch", "-q", "main")
+    return sha
+
+
+@pytest.mark.parametrize("told", ["another card", "no card", "late", "never", "bound"])
+async def test_a_commit_of_the_leads_is_found_whatever_the_hub_was_told_of_it(
+    hub, repo, tmp_path, monkeypatch, told
+):
+    team, _, task, _ = await built(hub, repo, tmp_path, monkeypatch)
+    sha = await on_branch(repo, "by-lead")
+    if told == "another card":
+        other = await card(hub, team, "Another", "in_progress")
+        assert (await send(team, repo, "lead-y", "lead", sha=sha, cards=[other])).status_code == 200
+    if told == "no card":
+        assert (await send(team, repo, "engineer-1-x", "lead", sha=sha, none=True)).is_success
+    if told == "bound":  # by its assignee, by hand: that says nothing of who made it
+        body = {"op": "bind", "sha": sha, "task_id": task}
+        r = await send(team, repo, "engineer-1-x", **body)
+        assert r.is_success and r.json()["task_id"] == task, r.text
+    tip = await work(team, repo, "engineer-1-x", "x2", task)  # and the assignee goes on
+    if (
+        told == "late"
+    ):  # from the spool, after the newer one: the tip does not go back, who made it is kept
+        assert (await send(team, repo, "engineer-1-x", "lead", sha=sha, cards=[task])).is_success
+    merge(repo, "engineer-1-x", "Merge X")
+    got = await shipped(team, task, tip)
+    why = f"never told who made {sha[:12]}" if told in ("never", "bound") else "wrote commits of it"
+    assert not got["recorded"] and why in got["line"] and E2 in got["line"]
+    assert (await verdicts(hub, task))[""] == (None, None)
+
+
+async def test_a_rebase_nobody_told_the_hub_about_is_still_the_assignees_work(
+    hub, repo, tmp_path, monkeypatch
+):
+    team, _, task, _ = await built(hub, repo, tmp_path, monkeypatch)
+    await work(team, repo, "engineer-1-x", "x2", task)
+    commit(repo, "m")
+    git(repo, "rebase", "-q", "main", "engineer-1-x")  # HEAD is detached meanwhile: no hook reports
+    tip = git(repo, "rev-parse", "HEAD")
+    git(repo, "switch", "-q", "main")
+    merge(repo, "engineer-1-x", "Merge X")
+    assert (await shipped(team, task, tip))["recorded"]
+
+
+async def test_work_of_somebody_else_that_was_on_main_already_is_not_asked_about(
+    hub, repo, tmp_path, monkeypatch
+):
+    team, _, task, _ = await built(hub, repo, tmp_path, monkeypatch)
+    commit(repo, "m")  # on main, by whoever
+    git(repo, "switch", "-q", "engineer-1-x")
+    git(repo, "merge", "-q", "main", "-m", "main in")
+    git(repo, "switch", "-q", "main")
+    tip = await work(team, repo, "engineer-1-x", "x2", task)
+    merge(repo, "engineer-1-x", "Merge X")
+    commit(repo, "later")
+    assert (await shipped(team, task, tip))["recorded"]
+
+
+async def test_a_lead_of_another_team_sees_no_card_or_does_not_count(
+    hub, repo, tmp_path, monkeypatch
+):
+    team, _, task, tip = await built(hub, repo, tmp_path, monkeypatch)
+    merge(repo, "engineer-1-x", "Merge X")
+    async with (
+        hub.db.write() as c
+    ):  # e2 leads another team; the lead is no member of this one any more
+        await c.execute("UPDATE teams SET lead_agent_id=? WHERE id='kg2'", (E2,))
+        await c.execute("UPDATE team_members SET removed_at='t' WHERE agent_id=?", (LEAD,))
+    r = await team.call("lead", "POST", f"/v1/tasks/{task}/shipped", json={"sha": tip})
+    assert r.status_code == 404
+    assert await verdicts(hub, task) == {"": (None, None)}
+
+
+@pytest.mark.parametrize("state", ["completed", "canceled", "submitted"])
+async def test_a_finished_or_parked_card_is_not_touched(hub, repo, tmp_path, monkeypatch, state):
+    team, _, task, tip = await built(hub, repo, tmp_path, monkeypatch)
+    merge(repo, "engineer-1-x", "Merge X")
+    async with hub.db.write() as c:
+        await c.execute("UPDATE tasks SET state=? WHERE message_id=?", (state, task))
+    assert not (await shipped(team, task, tip))["recorded"]
+    assert await state_of(hub, task) == state
+    assert await verdicts(hub, task) == {"": (None, None)}
+
+
+async def test_a_card_whose_holder_is_gone_is_reviewed_by_shipping(
+    hub, repo, tmp_path, monkeypatch
+):
+    team, where, task, tip = await built(hub, repo, tmp_path, monkeypatch)
+    async with hub.db.write() as c:
+        await c.execute("UPDATE tasks SET assignee_id=NULL WHERE message_id=?", (task,))
+    merge(repo, "engineer-1-x", "Merge X")
+    assert (await shipped(team, task, tip))["recorded"]
+    deploy(repo, where)
+    await derive.run(hub.db, after_deploy=True)
+    assert await state_of(hub, task) == "completed"
+
+
+async def test_a_ship_beside_a_new_commit_covers_only_what_went_in(
+    hub, repo, tmp_path, monkeypatch
+):
+    team, where, task, tip = await built(hub, repo, tmp_path, monkeypatch)
+    merge(repo, "engineer-1-x", "Merge X")
+    new = await on_branch(repo, "x2")
+    body = {"sha": new, "cards": [task], "patch_id": patch_id(repo, new)}
+    await at_once(hub.db, shipped(team, task, tip), send(team, repo, "engineer-1-x", **body))
+    merge(repo, "engineer-1-x", "Merge X2")
+    deploy(repo, where)
+    await derive.run(hub.db, after_deploy=True)
+    assert await state_of(hub, task) == "review"
+
+
+async def test_a_conflict_the_lead_solved_in_a_merge_is_the_leads_work(
+    hub, repo, tmp_path, monkeypatch
+):
+    team, _, task, _ = await built(hub, repo, tmp_path, monkeypatch)
+    (repo / "x").write_text("another x")
+    git(repo, "add", "x")
+    git(repo, "commit", "-qm", "x on main")
+    git(repo, "switch", "-q", "engineer-1-x")
+    git(repo, "merge", "-q", "main", "-m", "main in", "-X", "ours")
+    (repo / "x").write_text("neither of the two")
+    git(repo, "commit", "-qa", "--amend", "--no-edit")
+    joined = git(repo, "rev-parse", "HEAD")
+    git(repo, "switch", "-q", "main")
+    tip = await work(team, repo, "engineer-1-x", "x2", task)
+    merge(repo, "engineer-1-x", "Merge X")
+    got = await shipped(team, task, tip)
+    assert not got["recorded"] and f"never told who made {joined[:12]}" in got["line"]
+
+
+async def test_what_no_merge_brought_is_not_reviewed_by_shipping(hub, repo, tmp_path, monkeypatch):
+    team, _, task, tip = await built(hub, repo, tmp_path, monkeypatch)
+    git(repo, "merge", "-q", "--ff-only", "engineer-1-x")
+    got = await shipped(team, task, tip)
+    assert not got["recorded"] and "no merge brought it" in got["line"]

@@ -109,7 +109,7 @@ async def register(
 
 
 async def committed_by(db: Database, agent_id: str, sha: str) -> None:
-    """A commit made on main, as the git hook of that member's session reports it."""
+    """A commit, as the git hook of that member's session reports it. The first report stands."""
     async with db.write() as c:
         await c.execute(
             "INSERT INTO commit_agents(sha, agent_id, at) VALUES (?,?,?) ON CONFLICT(sha) DO NOTHING",

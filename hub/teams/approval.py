@@ -114,6 +114,10 @@ def _patch_id(repo: str, commit: str) -> str:
     return out.stdout.split(b" ", 1)[0].decode() if out.returncode == 0 and out.stdout else ""
 
 
+async def patch_id(repo: str, commit: str) -> str:
+    return await asyncio.to_thread(_patch_id, repo, commit)
+
+
 def _same_patch_as_approved(repo: str, trunk: str, tip: str, approved: list[str]) -> bool:
     if (
         len(_git(repo, "rev-list", "--parents", "-n1", tip).split()) != 2

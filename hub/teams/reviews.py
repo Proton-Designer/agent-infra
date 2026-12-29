@@ -12,6 +12,7 @@ is asked to review a finished card."""
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
@@ -297,20 +298,69 @@ async def _late(
 # ------------------------------------------------------------------------------------------------ reviewed by shipping
 FULL = re.compile(r"[0-9a-f]{40}")
 BY_SHIPPING = "reviewed by shipping"
-# is `lead` the author of a commit of the card? A commit is told by the git hook of the session that made it. The same change under
-# a new id (a rebase of somebody else's commit) is not writing it
+WROTE = "the lead wrote commits of it"
+# did `lead` make a commit reported for the card, whether or not it is in what was shipped now? The same change under a new id (a rebase of
+# somebody else's commit) is not writing it
 _WROTE = (
     "SELECT EXISTS (SELECT 1 FROM card_commits k JOIN commit_agents a ON a.sha=k.sha AND a.agent_id=:lead WHERE k.task_id=:card"
-    " AND NOT (k.patch_id != '' AND EXISTS (SELECT 1 FROM card_commits o LEFT JOIN commit_agents w ON w.sha=o.sha WHERE"
-    " o.task_id=k.task_id AND o.patch_id=k.patch_id AND o.at <= k.at AND COALESCE(w.agent_id, '') != :lead)))"
-    # reported before the hub kept who made a commit: the branch says who was last
-    " OR EXISTS (SELECT 1 FROM card_branches b WHERE b.task_id=:card AND b.agent_id=:lead AND b.worked_tip=b.tip"
-    " AND NOT EXISTS (SELECT 1 FROM commit_agents x WHERE x.sha=b.tip)) AS wrote"
+    " AND NOT (k.patch_id != '' AND EXISTS (SELECT 1 FROM card_commits o JOIN commit_agents w ON w.sha=o.sha AND w.agent_id != :lead"
+    " WHERE o.task_id=k.task_id AND o.patch_id=k.patch_id AND o.at <= k.at))) AS wrote"
 )
 
 
-async def _went_in(db: Database, task_id: str, sha: str) -> tuple[str, str]:
-    """(the card's commit that `sha` brought to main, why there is none). git decides, in the repositories the hub knows."""
+async def _merge_of(repo: str, commit: str) -> str:
+    """The merge on the trunk's own line that brought `commit` ("" when none did, or git does not say)."""
+    span = f"{commit}..{truth.trunk(repo)}"
+    after = set((await truth.git(repo, "rev-list", "--ancestry-path", span) or "").split())
+    line = (await truth.git(repo, "rev-list", "--first-parent", span) or "").split()
+    return next((c for c in reversed(line) if c in after), "")  # the oldest that has it
+
+
+async def _names(repo: str, task_id: str, merge: str, brought: list[str]) -> bool:
+    """Does the merge, or a commit it brought, say `card: <id>`?"""
+    said = await truth.git(repo, "show", "-s", "--format=%B%x1e", merge, *brought[:50])
+    return task_id in hygiene.trailer_ids((said or "").split("\x1e"))
+
+
+async def _not_others(db: Database, repo: str, task_id: str, brought: list[str], me: str) -> str:
+    """Why the commits that went in are not known to be other people's work ("" = they are). Who made a commit is what the commit hook of
+    the session that made it told, for whatever card or none. One nobody told of (no hook, a conflict solved in a rebase) could be
+    anybody's, and git's author name says nothing here: the agents of a machine commit under the same one. The same change under a new
+    id is the work of whoever told of it, and a merge that changes nothing itself is nobody's."""
+    makers = await db.fetchall(
+        "SELECT j.value AS sha, a.agent_id AS maker FROM json_each(?) j LEFT JOIN commit_agents a ON a.sha=j.value"
+        " WHERE a.agent_id IS NULL OR a.agent_id=?",
+        (json.dumps(brought), me),
+    )
+    others: set[str] | None = None
+    for r in makers:
+        combined = await truth.git(repo, "rev-list", "--parents", "-n1", r["sha"]) or ""
+        if len(combined.split()) > 2:
+            if await truth.git(repo, "diff-tree", "--cc", "--no-commit-id", "-r", r["sha"]) == "":
+                continue
+        elif patch := await approval.patch_id(repo, r["sha"]):
+            if others is None:
+                others = await _patches(db, repo, task_id, me)
+            if patch in others:
+                continue
+        return WROTE if r["maker"] else f"the hub was never told who made {r['sha'][:12]}"
+    return ""
+
+
+async def _patches(db: Database, repo: str, task_id: str, me: str) -> set[str]:
+    """The changes that others than `me` made for this card, as their hooks told."""
+    out = set()
+    for r in await db.fetchall(
+        "SELECT k.sha, k.patch_id FROM card_commits k JOIN commit_agents a ON a.sha=k.sha AND a.agent_id != ? WHERE k.task_id=?",
+        (me, task_id),
+    ):
+        out |= {r["patch_id"], await approval.patch_id(repo, r["sha"])}
+    return out
+
+
+async def _went_in(db: Database, task_id: str, sha: str, me: str) -> tuple[str, str]:
+    """(the card's commit that `sha` brought to main, why it cannot be reviewed by shipping it). git decides, in the repositories the hub
+    knows."""
     repo, tip, checked = await approval.newest(db, task_id)
     if not checked:
         return "", "its branch is in a repository the hub does not watch"
@@ -319,7 +369,15 @@ async def _went_in(db: Database, task_id: str, sha: str) -> tuple[str, str]:
             continue
         if tip and await truth.git(where, "merge-base", "--is-ancestor", tip, sha) is None:
             return "", f"the card's newest commit {tip[:12]} is not in what was shipped"
-        return tip or sha, ""
+        judged = tip or sha
+        merge = await _merge_of(where, judged)
+        came = await truth.git(where, "rev-list", judged, f"^{merge}^1") if merge else None
+        if not came:
+            return "", f"git does not say what came in with {judged[:12]}: no merge brought it"
+        brought = came.split()
+        if not tip and not await _names(where, task_id, merge, brought):
+            return "", f"nothing that came in with {sha[:12]} names this card"
+        return judged, await _not_others(db, where, task_id, brought, me)
     return "", f"the hub does not see {sha[:12]} on the main branch"
 
 
@@ -340,7 +398,7 @@ async def shipped(
     cm.need_tasks(ctx)
     await get_limits(state).guard_paused(db, ctx)
     is_lead = await cm.is_lead(db, ctx, team)
-    judged, lacking = await _went_in(db, task_id, sha)
+    judged, lacking = await _went_in(db, task_id, sha, ctx.agent_id)
     stands = await approval.stands(db, task_id)
     me, ts, posted = ctx.agent_id, now(), None
     out: dict[str, Any] = {"message_id": task_id, "recorded": False, "sha": judged}
@@ -355,7 +413,8 @@ async def shipped(
             card = await cur.fetchone()
         assert card is not None  # it was just read, and a card is never deleted
         async with c.execute(_WROTE, {"card": task_id, "lead": me}) as cur:
-            wrote = bool((await cur.fetchone())["wrote"])
+            made = await cur.fetchone()
+        wrote = made is not None and bool(made["wrote"])
         async with c.execute(
             "SELECT 1 FROM card_reviews WHERE task_id=? AND sha=? AND verdict='APPROVE'", (task_id, judged)
         ) as cur:  # fmt: skip
@@ -369,7 +428,7 @@ async def shipped(
         elif card["assignee_id"] == me:
             lacking = "the lead is the card's own assignee"
         elif wrote:
-            lacking = "the lead wrote commits of it"
+            lacking = WROTE
         elif card["verdict"] == "CHANGES":
             lacking = f"{card['verdict_by']} asked for changes, and that stands until it is handed in again"  # fmt: skip
         elif card["waits"]:

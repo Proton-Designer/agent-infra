@@ -112,11 +112,6 @@ async def _keep(
             " ELSE card_branches.worked_tip END",
             (repo, branch, task_id, agent_id, sha, ts, sha if worked else "", int(carry)),
         )
-        if worked:  # who made it: a lead who wrote a commit of a card does not review it by shipping it (hub.teams.reviews)
-            await c.execute(
-                "INSERT INTO commit_agents(sha, agent_id, at) VALUES (?,?,?) ON CONFLICT(sha) DO NOTHING",
-                (sha, agent_id, ts),
-            )
         if task_id:
             await c.execute(  # work committed after a verdict is not what was judged
                 "UPDATE card_reviews SET verdict=NULL, verdict_by=NULL, verdict_at=NULL, requested_at='' WHERE task_id=? AND sha='' AND verdict='APPROVE'"
@@ -182,11 +177,11 @@ async def commit(
 ) -> dict[str, Any]:
     repo = _check(repo, branch, sha)
     quiet: dict[str, Any] = {"task_id": None, "line": ""}
+    if not cm.is_owner(ctx):
+        # who made it, whatever becomes of the report: for an "Unlinked:" card (PIPELINE-DERIVE step 8), and because a lead does not
+        # review by shipping what they wrote (hub.teams.reviews)
+        await coverage.committed_by(db, ctx.agent_id, sha)
     if branch in BASES or branch == truth.LIVE.get(repo):
-        if not cm.is_owner(
-            ctx
-        ):  # PIPELINE-DERIVE step 8: who made this commit on main, for an "Unlinked:" card
-            await coverage.committed_by(db, ctx.agent_id, sha)
         return quiet
     if none or cm.is_owner(ctx):
         return quiet
