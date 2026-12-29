@@ -57,6 +57,7 @@ log = logging.getLogger("hub.items")
 
 MODES = ("off", "shadow", "on")
 MODE_KEY, STOP_KEY, QUIET_KEY = "items_sender_mode", "items_sender_stopped", "items_quiet_push"
+TITLES_KEY = "items_push_titles"  # on | off, overrides Config.titles
 BUTTONS = ("got_it", "duplicate", "wrong")
 MS = timedelta(milliseconds=1)
 MIN_AHEAD = timedelta(seconds=10)  # the push service schedules nothing nearer than this
@@ -114,6 +115,14 @@ class Sender:
     def _mode_of(self, row: aiosqlite.Row | None) -> str:
         mode = self._set_to(row)
         return "shadow" if mode == "on" and not attention.ON else mode
+
+    async def titles(self) -> bool:
+        return self._titles_of(
+            await self.db.fetchone("SELECT value FROM hub_state WHERE key=?", (TITLES_KEY,))
+        )
+
+    def _titles_of(self, row: aiosqlite.Row | None) -> bool:
+        return row["value"] == "on" if row and row["value"] in ("on", "off") else self.cfg.titles
 
     async def _nowhere(self) -> str | None:
         """Why nothing can be pushed at all, whatever is queued. The rows wait."""
@@ -202,7 +211,8 @@ class Sender:
             return
         text = notice.text
         if notice.cls == "now":
-            if not self.cfg.titles:
+            titles = await _one(c, "SELECT value FROM hub_state WHERE key=?", (TITLES_KEY,))
+            if not self._titles_of(titles):
                 text = notice.bare or f"News on the hub: {plan.kind_word(item.kind, item.detail)}"
             text = text.encode()[:MAX_BYTES].decode(errors="ignore")
         await c.execute(
