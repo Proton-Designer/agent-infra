@@ -150,6 +150,14 @@ async def team_day(
     per_agent: dict[str, dict[str, float]] = {}
     waits_by = read_waits(waits, lo, hi)
     sum_w = sum_wait = sum_q = 0.0
+    # the moves of all the team's cards in one read: the log has no index by card, so asking card by card reads it whole each time
+    moved: dict[str, list[tuple[float, str]]] = {}
+    for e in await db.fetchall(
+        "SELECT target, at, json_extract(detail,'$.to') AS state FROM audit_log WHERE action IN ('task.stage','task.update','task.claim')"
+        " AND target IN (SELECT message_id FROM tasks WHERE team_id=?) ORDER BY at, id",
+        (team_id,),
+    ):
+        moved.setdefault(e["target"], []).append((_t(e["at"]), e["state"] or "working"))
     for agent in members:
         turns = [
             (_t(r["started_at"]), _t(r["ended_at"]) if r["ended_at"] else now_t)
@@ -166,12 +174,7 @@ async def team_day(
         )
         open_spans: list[tuple[float, float]] = []
         for c in cards:
-            events = await db.fetchall(
-                "SELECT at, action, json_extract(detail,'$.to') AS state FROM audit_log WHERE target=?"
-                " AND action IN ('task.stage','task.update','task.claim') ORDER BY at, id",
-                (c["message_id"],),
-            )
-            open_spans += open_time(_t(c["made"]), [(_t(e["at"]), e["state"] or "working") for e in events], now_t)  # fmt: skip
+            open_spans += open_time(_t(c["made"]), moved.get(c["message_id"], []), now_t)
         has_work = merge(clip(open_spans, lo, hi))
         wait = subtract(has_work, work)
         queued = intersect(wait, merge(clip(waits_by.get(agent, []), lo, hi)))
