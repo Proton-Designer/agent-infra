@@ -68,13 +68,34 @@ the canonical resource. `iss` is returned on authorization responses (RFC 9207).
 PRIVATE dashboard (Connections panel: matches the code, picks scopes `hub:read/send/tasks`, `brain:read`, per-domain
 `brain:read:<domain>`, and the connector kind), which creates (or re-uses) one `public`-tier agent per client (ADR 0009);
 the waiting page then receives the code. Access tokens last 1 h, bound to the public resource; refresh tokens last 30 days
-and ROTATE (reuse of a rotated token, or replay of a code, revokes the chain and the agent's OAuth tokens;
-YOU get one alert and the Agents page says "Disconnected: reconnect in <app>"). One exception: a retry with the last
-rotated token, when nothing issued after it was ever used, is a lost response and only gets a fresh pair. Revoke from the
+and ROTATE; see "How a sign-in ends" below. Revoke from the
 dashboard (agent + all tokens + refresh) or by RFC 7009. Hashes only at rest; ≤20 pending requests; per-IP limits.
 Proposal for later: a WebAuthn passkey on the public consent page if approving from off-tailnet is needed.
 Known limits: the approval relies on the owner comparing the code and the client host; scopes granted are not narrowed
 per token (they belong to the connector's agent).
+
+### How a sign-in ends
+One sign-in is one **family**: the refresh tokens descended from one approved request, and the access token issued with each. An
+agent can hold several (hub and Brain address, a second device or account, a reconnect). Whatever ends one leaves the others alone
+(`hub/oauth/families.py`):
+
+| Reason | When |
+|---|---|
+| replay | a rotated refresh token, or a sign-in code, is used again: the server cannot tell the app from a thief (RFC 9700) |
+| disconnected | the app signs out with its refresh token (RFC 7009); its access token stops at once |
+| expired | not used for 30 days. An hourly check finds it; nobody has to try the token |
+| superseded | "Finish move" closed the old shared address |
+| revoked | you revoked the agent in the dashboard |
+
+- A token of a sign-in that is already over is refused with a plain 400 and changes nothing.
+- One exception to "replay": a retry with the last rotated token, when nothing issued after it was ever used, is a lost response
+  and only gets a fresh pair.
+- **You are told once, when the agent's LAST sign-in ends**: why, which personas went with it, and where to reconnect. While
+  another sign-in lives nothing is sent. Revoking an agent yourself is not reported back to you. A sign-in that is about to run out
+  is announced once, 5 days ahead, without a push.
+- A client that registered itself keeps its registration for a year after its last use, and always while a sign-in of it lives. If its
+  row is gone it must register again: it is never let in without its secret.
+- "Finish move" is safe while the old connector is still switched on in the app: its refused refreshes cannot cut the new address.
 
 ### Live smoke test (TASK-066)
 `HUB_TOKEN_ADMIN=<owner token> scripts/oauth-smoke.sh [--base https://<host>] [--keep]`, run on the Mini, proves the connector path without Ayman connecting anything: discovery, a test client `oauth-smoke-<marker>`, authorize with PKCE, approval through the private dashboard route (what the Security page does), token, then over the PUBLIC `/mcp`: tools/list (public-tier tools only), whoami (tier public, only the approved scopes) and one DM to ayman, then revoke and a 401 check. There is no Dynamic Client Registration (clients are Client ID Metadata Documents): by default the script seeds the test client into the hub's client cache (`--db`, default the production hub.db), which skips only the document fetch; pass `--client-id https://host/client.json` with a document you host to exercise the real fetch. Exit 0 pass, 1 a check failed, 2 setup. Nothing secret is printed. Without `--keep` it revokes the connection and removes the seeded client.

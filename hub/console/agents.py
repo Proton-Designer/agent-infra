@@ -24,8 +24,8 @@ from hub.dashboard.router import _task_title
 from hub.db.conn import Database
 from hub.delivery import hook_presence, quota, unread
 from hub.messages import forward
+from hub.oauth import families
 from hub.oauth import identity as oauth_identity
-from hub.oauth import service as oauth
 
 SNIPPET = 160
 TASK_TEXT = 80
@@ -380,7 +380,7 @@ async def agent_cards(
         if aid in cut_off:  # never shown as here: it cannot reach the hub
             card["status"], card["reach"] = "offline", None
         card["flags"] = flags_of(
-            disconnected=oauth.vendor(a["kind"])[0] if aid in cut_off else "",
+            disconnected=families.vendor(a["kind"])[0] if aid in cut_off else "",
             expired=(card["pp"] or {}).get("state") == "expired",
             token=tk is not None or aid in renewable,
             identity_lost=aid in lost and aid in teams,

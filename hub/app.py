@@ -70,6 +70,7 @@ from hub.mcp import McpHub, board_tools
 from hub.mcp import skills as mcp_skills
 from hub.messages import attention, roles, system_posts
 from hub.messages.api import router as messages_router
+from hub.oauth import families as oauth_families
 from hub.oauth import identity as oauth_identity
 from hub.os.router import router as os_router
 from hub.owners.api import router as owners_router
@@ -177,6 +178,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     settings.token_rotation_check_interval_s,
                 )
             )
+        sign_ins: asyncio.Task[None] | None = None
+        if settings.public_oauth_enabled and settings.reaper_interval_s > 0:
+            sign_ins = asyncio.create_task(oauth_families.loop(db, app.state.notifier))
         librarian: asyncio.Task[None] | None = None
         if settings.librarian_check_interval_s > 0:
             librarian = asyncio.create_task(
@@ -313,6 +317,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 rotation.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await rotation
+            if sign_ins is not None:
+                sign_ins.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await sign_ins
             asks.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await asks

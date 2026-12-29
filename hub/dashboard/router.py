@@ -576,7 +576,9 @@ async def oauth_slot_finish_move(
 ) -> HTMLResponse:
     auth.check_csrf(request)
     try:
-        await cloud_slots.finish_move(get_db(request), ctx.agent_id, slug)
+        await cloud_slots.finish_move(
+            get_db(request), ctx.agent_id, slug, request.app.state.notifier
+        )
     except cloud_slots.SlotError as e:
         return await _oauth_panel(request, str(e))
     return await _oauth_panel(request)

@@ -412,7 +412,7 @@ def oauth_routes(
         f = await form(request)
         if f is None or not f.get("token"):
             return err(400, "invalid_request")
-        await service.revoke_token(db, f["token"])
+        await service.revoke_token(db, f["token"], getattr(gate.hub_app.state, "notifier", None))
         return JSONResponse({}, headers=NO_STORE)
 
     return [
