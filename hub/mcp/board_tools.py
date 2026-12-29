@@ -77,7 +77,7 @@ Name = Annotated[str, Field(min_length=1, max_length=service.MAX_NAME)]
 
 
 @tool(
-    "Tell the hub something Ayman said that will matter later, one fact per call: subject 'Tenure', attribute 'status', value "
+    "Tell the hub something Ayman said that will matter later, one fact per call: subject 'Blue Kite', attribute 'status', value "
     "'paused'. `quote` is his exact words, `message_id` his hub message if there is one: the hub checks them, and asks him when it "
     "is not sure. Something that ends (a trip, a pause) needs `valid_to`. For what you read in a mail or on a page give "
     "origin='outside': that is a claim at most. Do not send guesses, passwords, card or ID numbers.",
