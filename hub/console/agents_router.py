@@ -208,6 +208,8 @@ async def _own_section(
     if a is None:
         raise HTTPException(404, detail={"code": "not_found", "message": "no such agent"})
     own = await _own(request, a["id"], a["kind"], a["trust_tier"])
+    if own is None:
+        raise HTTPException(404, detail={"code": "not_found", "message": "not a cloud chat"})
     return render(
         request, "console/_agent_own.html", agent_id=a["id"], own=own, own_error=error, ct=ct
     )
@@ -248,8 +250,12 @@ async def own_address_step(
     auth.check_csrf(request)
     agent_id, db = _id(agent_id), get_db(request)
     found = await slots.listing(db, "", agent_id=agent_id)
-    if step not in ("close", "retire") or not found:
+    if step not in ("close", "retire"):
         raise HTTPException(404, detail={"code": "not_found", "message": "no such step"})
+    if not found:  # a second tab, or the Security page
+        return await _own_section(
+            request, agent_id, "that address is no longer there: it was closed"
+        )
     slug = found[0]["slug"]
     if step == "retire":
         if confirm != "yes" and found[0]["state"] == "works":

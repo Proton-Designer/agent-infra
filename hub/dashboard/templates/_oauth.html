@@ -3,7 +3,7 @@
 {% if oauth.pending %}
 <h3>Waiting for approval</h3>
 {% for p in oauth.pending %}
-<form class="card" hx-post="/dashboard/oauth/{{ p.id }}/approve" hx-target="#oauth-panel" hx-swap="outerHTML">
+<form class="card" hx-post="/dashboard/oauth/{{ p.id }}/approve"{% if p.speaks_as %} hx-confirm="Approve code {{ p.code }}? Whoever has the page with this code open will speak as {{ p.speaks_as }}." hx-disinherit="hx-confirm"{% endif %} hx-target="#oauth-panel" hx-swap="outerHTML">
 <div><b>{{ p.host or p.client_name }}</b> wants to connect <span class="muted">(redirects to <b>{{ p.redirect_host }}</b>)</span>{% if p.registered %} <span class="badge danger">self-registered (unverified)</span>{% endif %}</div>
 <div>Name it claims: {{ p.client_name }} <span class="muted">(self-declared: not proof of who it is)</span></div>
 <div>Approval code <code>{{ p.code }}</code> <span class="muted">a confusion check against the page the connector opened, NOT authentication</span></div>
@@ -41,14 +41,15 @@ Whatever signs in on any of them speaks as this agent{% if s.mixed %}, including
 <div class="card">
 <b>{{ x.label }}</b> <span class="badge">{{ x.kind }}</span> <span class="muted">{{ x.slug }}</span>
 · {% if x.agent_id %}agent <code>{{ x.agent_id }}</code>{% if not x.active %} <span class="badge">revoked</span>{% endif %}{% else %}<span class="muted">not signed in yet</span>{% endif %}
-· <span class="muted">last used {{ x.last_used or "never" }}</span>
+· <span class="muted">last used {{ x.last_used|ctime if x.last_used else "never" }}</span>
 <div><code>{{ x.url }}</code> <button type="button" class="copy" data-copy="{{ x.url }}" aria-label="Copy the connector URL">Copy URL</button></div>
 {% if x.moving %}<div data-qa="slot-move" data-state="{{ x.state }}">Move to this address: <b>{{ x.words }}</b>.
 <span class="muted">{{ x.old_words }} The old one: {% if x.door_id %}a persona of <code>{{ x.door_id }}</code>{% else %}the shared /mcp connector{% endif %}.</span>
 {% if x.apps %}<span class="muted">Signed in here from: {{ x.apps }}.</span>{% endif %}
+{% if x.behind %}<span class="muted">Also speak through it: {{ x.behind }}. Move them first, each on its own page.</span>{% endif %}
 {% if x.other %}<span class="danger">A chat that calls itself {{ x.other }} tried to use this connector: switch it off in that chat.</span>{% endif %}
-{% if x.state == "works" %}<button class="danger" hx-post="/dashboard/oauth/slots/{{ x.slug }}/finish-move" hx-confirm="Retire the old way in of {{ x.label }}? From then on it is reached through this address only." hx-target="#oauth-panel" hx-swap="outerHTML">Finish move</button>{% else %}<span class="muted">Finish move appears here once the agent has called through this address.</span>{% endif %}
-<button hx-post="/dashboard/oauth/slots/{{ x.slug }}/close" hx-confirm="Close {{ x.url }}? {% if x.old_works %}{{ x.label }} goes on through the old connection as before.{% else %}{{ x.old_words }} {{ x.label }} is then cut off until its old connector is connected again.{% endif %}" hx-target="#oauth-panel" hx-swap="outerHTML">Close this address</button></div>{% endif %}
+{% if x.behind %}{% elif x.state == "works" %}<button class="danger" hx-post="/dashboard/oauth/slots/{{ x.slug }}/finish-move" hx-confirm="Retire the old way in of {{ x.label }}? From then on it is reached through this address only." hx-target="#oauth-panel" hx-swap="outerHTML">Finish move</button>{% else %}<span class="muted">Finish move appears here once the agent has called through this address.</span>{% endif %}
+<button hx-post="/dashboard/oauth/slots/{{ x.slug }}/close" hx-confirm="Close {{ x.url }}? {% if x.behind %}Chats that use it as {{ x.behind }} stop until they use the old connection. {% endif %}{% if x.old_works %}{{ x.label }} goes on through the old connection as before.{% else %}{{ x.old_words }} {{ x.label }} is then cut off until its old connector is connected again.{% endif %}" hx-target="#oauth-panel" hx-swap="outerHTML">Close this address</button></div>{% endif %}
 </div>
 {% else %}
 <p class="muted">No cloud agent addresses yet.</p>
