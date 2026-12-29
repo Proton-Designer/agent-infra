@@ -1450,5 +1450,5 @@ async def team_post(
         check=addressable,
     )
     await messages.notify_committed(state, db, sent, ctx.agent_id)
-    said = ("mentioned_from_text", "not_in_room", "over_mention_limit")
+    said = ("mentioned_from_text", "not_in_room", "over_mention_limit", "mention_hint")
     return {"id": sent["id"], "seq": sent["seq"], **{k: sent[k] for k in said if k in sent}}

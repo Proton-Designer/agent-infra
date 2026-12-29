@@ -246,3 +246,26 @@ def test_a_long_hostile_text_is_read_quickly(body):
         text_mentions.names(body)
         took.append(time.perf_counter() - start)
     assert min(took) < 0.15
+
+
+async def test_an_external_sender_is_told_which_members_the_text_did_not_reach(env):
+    c, db = env
+    async with db.write() as w:
+        await w.execute(
+            "INSERT OR IGNORE INTO members(room_id, agent_id, role, joined_at)"
+            " SELECT id, 'spectre', 'member', ? FROM rooms WHERE name='#general'",
+            (now(),),
+        )
+    sent = await post(c, "spectre", "@bob and @elsewhere, please look")
+    assert (
+        sent["mention_hint"].startswith("Not mentioned: bob. ")
+        and "`mentions`" in sent["mention_hint"]
+    )
+    assert (
+        "elsewhere" not in sent["mention_hint"]
+    )  # not in the room: an outsider is not told it exists
+    assert (await stored(db, sent))[0] == []
+    # nothing was missed: named in the field, or a bridge carrying somebody else's words
+    assert "mention_hint" not in await post(c, "spectre", "@bob look", mentions=["bob"])
+    assert "mention_hint" not in await post(c, "spectre", "@bob look", data={"bridge": "slack"})
+    assert "mention_hint" not in await post(c, "alice", "@bob look")
