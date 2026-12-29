@@ -24,6 +24,9 @@
 At the end of the quiet hours only what is still true rings: not a card that was unblocked, a question that was answered or whose default
 applied, an agent that has read, a prompt, service or overload that ended, a connector that is connected again.
 
+- **The loop breaker** writes one line per group of agents and day, with their names. A further exchange of theirs that is stopped that
+  day is counted on it ("Stopped again today: 3 times (in ...)"). It never pushes.
+
 ## Machines
 `HUB_ALWAYS_ON_MACHINES` (default `mini`) is the one list of machines that must run. Silent for 5 minutes (an hour during your quiet
 hours, because this one rings at night too): one push and one #ops line with its name, one all-clear. Any other machine, a new one too, may sleep: "Asleep or away since ..." on the Machines page, no push and
