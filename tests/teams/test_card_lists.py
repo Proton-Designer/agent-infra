@@ -60,7 +60,7 @@ async def stage_of(t, k):
 async def age(hub, k, days: float) -> None:
     async with hub.db.write() as c:
         await c.execute(
-            "UPDATE tasks SET updated_at=? WHERE message_id=?", (in_seconds(-days * 86400), k)
+            "UPDATE tasks SET updated_at=? WHERE message_id=?", (in_seconds(int(-days * 86400)), k)
         )
 
 
@@ -84,7 +84,7 @@ async def team_status(hub, status: str, days: float = 0, team: str = "kg2") -> N
         await c.execute("UPDATE teams SET status=? WHERE id=?", (status, team))
     async with hub.db.write() as c:  # after the trigger that stamps status_at
         await c.execute(
-            "UPDATE teams SET status_at=? WHERE id=?", (in_seconds(-days * 86400), team)
+            "UPDATE teams SET status_at=? WHERE id=?", (in_seconds(int(-days * 86400)), team)
         )
 
 

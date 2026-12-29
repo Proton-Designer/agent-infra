@@ -11,6 +11,7 @@ import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -39,7 +40,7 @@ async def told(hub, k: str, later: timedelta = NINE) -> list[str]:
 
 
 async def ask(hub, who=E1, minutes=ask_owner.MAX_MINUTES) -> str:
-    ctx = type("C", (), {"agent_id": who, "tier": "local", "scopes": frozenset({"hub:send"}), "kind": "claude_code"})()  # fmt: skip
+    ctx: Any = type("C", (), {"agent_id": who, "tier": "local", "scopes": frozenset({"hub:send"}), "kind": "claude_code"})()  # fmt: skip
     got = await ask_owner.create(hub.db, hub.app.state, ctx, "which db?", ["pg", "sqlite"], "pg", minutes)  # fmt: skip
     return got["ask_id"]
 

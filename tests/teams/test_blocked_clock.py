@@ -132,7 +132,10 @@ async def test_what_rightly_waits_is_not_asked_about(hub, repo, on, monkeypatch,
         await wait(t, k, "agent", E2, f"card:{a}")
     elif why == "his open question":
         await put(
-            hub, "UPDATE owner_asks SET deadline=? WHERE id=?", in_seconds(9e5), await ask(hub, k)
+            hub,
+            "UPDATE owner_asks SET deadline=? WHERE id=?",
+            in_seconds(900_000),
+            await ask(hub, k),
         )
     else:
         await block(t, k, "agent", E2)
