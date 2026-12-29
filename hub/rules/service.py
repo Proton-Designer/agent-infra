@@ -820,7 +820,13 @@ async def sync_team_policy(
             "value": True,
             "locked": True,
         }
-        await add_rule(db, actor, DEFAULT_ID, body, notifier)
+        try:
+            await add_rule(db, actor, DEFAULT_ID, body, notifier)
+        except HubError as e:
+            if e.status_code != 409:
+                raise
+            # another switch-on at the same moment made it: this one finds it there
+            await sync_team_policy(db, actor, team_id, on, notifier)
     elif on and row is not None:
         await update_rule(db, actor, row["id"], {"value": True, "locked": True}, notifier)
     elif row is not None:

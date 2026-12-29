@@ -3,6 +3,7 @@ switches over time, the one change notice, and violations."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -329,6 +330,10 @@ async def test_the_teams_switch_and_the_default_ruleset_say_the_same(tmp_path):
         assert values((await call("agent-hub-eng1", "GET", "/me")).json())["no_subagents"] is True
         await service.sync_team_policy(db, "ayman", "agent-hub", False)
         assert await policy() is False
+        both = [service.sync_team_policy(db, "ayman", "agent-hub", True) for _ in range(2)]
+        await asyncio.gather(*both)  # two switch-ons at the same moment: neither is an error
+        assert await policy() is True
+        await service.sync_team_policy(db, "ayman", "agent-hub", False)
         # a team whose own setting is on is under the rule even with no row
         async with db.write() as c:
             await c.execute(
