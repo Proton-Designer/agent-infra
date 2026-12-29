@@ -269,6 +269,18 @@ async def session(rig, token):
     return http
 
 
+async def test_voice_on_the_public_endpoint_gets_only_the_voice_tools(rig):
+    tok = await rig.agent("v", "public", kind="voice")
+    async with (
+        await session(rig, tok) as http,
+        streamable_http_client(RESOURCE, http_client=http) as (r, w),
+        ClientSession(r, w) as s,
+    ):
+        await s.initialize()
+        assert names(await s.list_tools()) == ["read_inbox", "send", "wait_for_message"]
+        assert (await s.call_tool("whoami", {})).is_error
+
+
 async def test_gemini_on_the_public_endpoint_gets_gemini_safe_schemas(rig):
     """2026-11-23: the public /mcp served kind `gemini` the plain reduced schemas (anyOf, title, default...), so the Gemini app
     bound none of the tools. Gemini only ever reaches the hub here, so the Gemini routing must apply on this endpoint."""

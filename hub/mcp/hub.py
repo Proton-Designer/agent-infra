@@ -165,6 +165,20 @@ def _build_voice() -> MCPServer:
     return server
 
 
+def tool_set(kind: str, tier: str, *, public: bool) -> str:
+    """Which tool set an identity gets: the one place both endpoints ask. A voice agent gets its three tools whatever
+    its tier. The public endpoint never serves the full set. Gemini reaches the hub only through the public endpoint
+    (or a reduced tier), where it needs Gemini-safe schemas. A Claude app gets the reduced set too, in the variant that can
+    show it a picture (_build_claude)."""
+    if kind == voice.VOICE_KIND:
+        return "voice"
+    if not (public or tier in REDUCED_TIERS):
+        return "full"
+    if kind == GEMINI_KIND:
+        return "gemini"
+    return "claude" if kind == tools.CLAUDE_KIND else "reduced"
+
+
 class McpHub:
     def __init__(self, allowed_hosts: str | Sequence[str] = "") -> None:
         """allowed_hosts: settings.mcp_allowed_hosts (a list, or a comma-separated string)."""
@@ -181,14 +195,13 @@ class McpHub:
             transport_security=_security(allowed_hosts),
         )
         self._apps = {
-            False: self.full.streamable_http_app(**kw),
-            True: self.reduced.streamable_http_app(**kw),
+            "full": self.full.streamable_http_app(**kw),
+            "reduced": self.reduced.streamable_http_app(**kw),
+            "claude": self.claude.streamable_http_app(**kw),
+            "voice": self.voice.streamable_http_app(**kw),
+            # plain JSON bodies, no SSE framing
+            "gemini": self.gemini.streamable_http_app(**kw, json_response=True),
         }
-        self._claude_app = self.claude.streamable_http_app(**kw)
-        self._voice_app = self.voice.streamable_http_app(**kw)
-        self._gemini_app = self.gemini.streamable_http_app(
-            **kw, json_response=True
-        )  # plain JSON bodies, no SSE framing
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         if scope["type"] != "http":
@@ -201,20 +214,11 @@ class McpHub:
             return
         scope["hub_auth"] = who  # identity from the token; tool arguments can't change it
         scope["hub_app"] = scope["app"]
-        await self.app_for(who)(scope, receive, send)
+        await self._apps[tool_set(who.kind, who.tier, public=False)](scope, receive, send)
 
-    def app_for(self, who: Any) -> Any:
-        """The ASGI app that serves this identity, on both endpoints: the small set for a voice agent of any tier, the full one for
-        owner and local, and for a connector Gemini-safe schemas (kind `gemini`), the Claude variant or the reduced set."""
-        if who.kind == voice.VOICE_KIND:
-            return self._voice_app
-        if who.tier not in REDUCED_TIERS:
-            return self._apps[False]
-        if who.kind == GEMINI_KIND:
-            return self._gemini_app
-        if tools.takes_blocks(who):
-            return self._claude_app
-        return self._apps[True]
+    def public_app(self, who: Any) -> Any:
+        """The ASGI app the PUBLIC endpoint serves this identity (see tool_set)."""
+        return self._apps[tool_set(who.kind, who.tier, public=True)]
 
     def mount(self, app: FastAPI) -> None:
         """Serve at /mcp (and keep it out of the OpenAPI schema)."""

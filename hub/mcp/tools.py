@@ -54,6 +54,7 @@ log = logging.getLogger("hub.mcp")
 MAX_WAIT_S = 50
 SETTABLE = ("idle", "busy", "blocked", "away")  # TODO(TASK-007): import from delivery.presence
 PRIVILEGED_TIERS = ("owner", "local")
+CLAUDE_KIND = "claude_app"
 MSG_NOTE = UNTRUSTED_NOTE
 
 
@@ -895,7 +896,7 @@ class File(TypedDict, total=False):
 def takes_blocks(who: AuthContext) -> bool:
     """Claude apps, and every local session (Claude Code). Claude Code gives its model ONLY structuredContent when a result has
     both, so for these a picture goes without it, and get_attachment is listed without an output schema (hub/mcp/hub.py)."""
-    return who.tier in PRIVILEGED_TIERS or who.kind == "claude_app"
+    return who.tier in PRIVILEGED_TIERS or who.kind == CLAUDE_KIND
 
 
 def _page(path: Path, offset: int, limit: int) -> dict[str, Any]:

@@ -12,6 +12,8 @@ import pytest
 
 from tests.console.browser_page import find_browser, run_page
 
+pytestmark = pytest.mark.serial  # a real browser
+
 PAGE = Path(__file__).parent / "js" / "chat_test.html"
 READABLE = Path(__file__).parent / "js" / "readable_test.html"
 

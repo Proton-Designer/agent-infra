@@ -13,6 +13,8 @@ from tests.console.test_soft_nav import browser, qa
 from tests.console.test_team_messages import team
 from tests.delivery.conftest import Live, live  # noqa: F401
 
+pytestmark = pytest.mark.serial  # a real browser
+
 # keep hold of the page's streams: a "lagging" event makes live.js close one, open it again and catch up
 STREAMS = "window.__es = []; const E = window.EventSource; window.EventSource = function (u) { const e = new E(u); window.__es.push(e); return e; };"
 DROP = "window.__es.filter(e => e.url.endsWith('/dashboard/stream') && e.readyState !== 2).forEach(e => e.dispatchEvent(new Event('lagging')))"

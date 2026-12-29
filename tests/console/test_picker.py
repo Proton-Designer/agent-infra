@@ -12,6 +12,8 @@ from hub.console import picker
 from hub.dashboard.router import templates
 from tests.console.browser_page import find_browser, run_page
 
+pytestmark = pytest.mark.serial  # a real browser
+
 NOW = datetime(2026, 11, 26, 6, 0, tzinfo=UTC)
 STATIC = Path(__file__).parents[2] / "hub" / "dashboard" / "static"
 

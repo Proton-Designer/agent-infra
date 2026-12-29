@@ -21,6 +21,8 @@ from hub.trust import service as trust
 from tests.console.browser_page import find_browser
 from tests.console.test_chat_follow import qa
 
+pytestmark = pytest.mark.serial  # a real browser
+
 HIM = AuthContext("ayman", "human", "owner", "permanent", None, frozenset({"admin"}), "t")
 PAL = AuthContext("pal", "sdk_worker", "local", "permanent", None, frozenset({"hub:send"}), "t")
 SIZES = ((1280, 800, False), (390, 844, True))

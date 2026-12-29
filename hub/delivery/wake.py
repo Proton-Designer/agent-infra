@@ -63,7 +63,7 @@ import httpx
 
 from hub.agents.label import owner_label
 from hub.auth.audit import audit
-from hub.db.conn import Database
+from hub.db.conn import Database, ReadStalled
 from hub.db.migrate import SEED_ROOMS
 from hub.db.util import new_id
 from hub.db.util import now as utc_now
@@ -1260,8 +1260,12 @@ class WakeDispatcher:
         for agent_id, (tries, due) in list(self._pane_retry.items()):
             if due <= now:
                 self._pane_retry[agent_id] = (tries, float("inf"))  # one try per refusal
-                if not await self.wake_unread(agent_id):
-                    self._pane_retry.pop(agent_id, None)  # read, or nothing to ring
+                try:
+                    if not await self.wake_unread(agent_id):
+                        self._pane_retry.pop(agent_id, None)  # read, or nothing to ring
+                except ReadStalled:
+                    self._pane_retry[agent_id] = (tries, due)  # not tried: the retried tick does
+                    raise
         for agent_id in [a for a, st in self._pending.items() if st.count and st.due <= now]:
             await self._fire_due(agent_id)
         for row in await self.db.fetchall("SELECT agent_id FROM wake_held WHERE due <= ?", (now,)):
@@ -2103,6 +2107,19 @@ class WakeDispatcher:
             )
 
     # ---- loop ------------------------------------------------------------------------------
+    async def _tick_retrying(self) -> None:
+        """One tick; one that a stalled read cut short runs again at once, not a second later."""
+        for again in (True, False):
+            try:
+                await self.tick()
+            except ReadStalled:
+                log.exception("wake tick failed%s", ", retrying at once" if again else "")
+                if again:
+                    continue
+            except Exception:
+                log.exception("wake tick failed")
+            return
+
     async def run(self) -> None:
         """Consume every committed message (the notifier tap) and tick once a second."""
         top = await self.db.fetchone("SELECT COALESCE(MAX(seq), 0) AS s FROM messages")
@@ -2131,9 +2148,6 @@ class WakeDispatcher:
                         self._last_seq = r["seq"]
                         with contextlib.suppress(Exception):
                             await self.on_message(r["seq"])
-                try:
-                    await self.tick()
-                except Exception:
-                    log.exception("wake tick failed")
+                await self._tick_retrying()
         finally:
             self.notifier.untap(tap)

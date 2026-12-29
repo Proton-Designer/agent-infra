@@ -9,6 +9,8 @@ import pytest
 from tests.console.browser_page import find_browser
 from tests.console.test_soft_nav import browser, qa
 
+pytestmark = pytest.mark.serial  # a real browser
+
 PAGE = """<!doctype html><meta charset="utf-8"><style>
   #drawer { position:fixed; top:20px; right:0; width:300px; transform:translateX(100%); transition:transform .6s linear; }
   #drawer.open { transform:none; }

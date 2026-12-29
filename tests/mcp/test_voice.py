@@ -5,6 +5,7 @@ import time
 import pytest
 
 from hub.mcp import voice
+from hub.mcp.hub import McpHub, tool_set
 from tests.mcp.conftest import Env, parse, with_env
 
 
@@ -93,3 +94,39 @@ async def test_long_content_is_cut_and_send_limits(env: Env):
 @pytest.mark.parametrize("name", voice.VOICE_TOOLS)
 def test_voice_descriptions_exist(name):
     assert voice.VOICE_DESCRIPTIONS[name]
+
+
+# (kind, tier, public endpoint) -> the tool set served
+TOOL_SETS = [
+    *[
+        ("voice", t, p, "voice")
+        for t in ("owner", "local", "public", "external")
+        for p in (False, True)
+    ],
+    ("claude_code", "owner", False, "full"),
+    ("claude_code", "local", False, "full"),
+    ("claude_code", "public", False, "reduced"),
+    ("claude_code", "external", False, "reduced"),
+    ("claude_app", "local", False, "full"),
+    *[("claude_app", t, p, "claude") for t in ("public", "external") for p in (False, True)],
+    ("gemini", "local", False, "full"),
+    ("gemini", "public", False, "gemini"),
+    ("gemini", "external", False, "gemini"),
+    *[("claude_code", t, True, "reduced") for t in ("owner", "local", "public", "external")],
+    *[("gemini", t, True, "gemini") for t in ("owner", "local", "public", "external")],
+]
+
+
+async def test_one_function_picks_the_tool_set_for_both_endpoints():
+    hub = McpHub()
+    names = {
+        key: {t.name for t in await getattr(hub, key).list_tools()}
+        for key in ("full", "reduced", "voice", "gemini", "claude")
+    }
+    assert names["voice"] == {"send", "read_inbox", "wait_for_message"}
+    assert names["reduced"] == names["gemini"] == names["claude"]
+    assert names["voice"] < names["reduced"] < names["full"]
+    for kind, tier, public, want in TOOL_SETS:
+        got = tool_set(kind, tier, public=public)
+        assert names[got] == names[want], (kind, tier, public, got)
+        assert got == want, (kind, tier, public)
