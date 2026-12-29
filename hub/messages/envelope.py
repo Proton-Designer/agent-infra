@@ -21,7 +21,7 @@ OWNER_NOTE = (
 # Columns a read query must select (see ENVELOPE_SELECT).
 ENVELOPE_SELECT = (
     "SELECT m.seq, m.id, m.room_id, m.sender_id, m.kind, m.body, m.data, m.thread_root, "
-    "m.mentions, m.requires_ack, m.hop, m.created_at, "
+    "m.mentions, m.cc, m.requires_ack, m.hop, m.created_at, "
     "r.name AS room_name, a.kind AS sender_kind, a.passport_no AS sender_passport, "
     "m.via_slots AS sender_slots, m.via_client AS sender_client, "
     "(SELECT rm.role FROM role_messages rm WHERE rm.message_id = m.id) AS to_role, "
@@ -89,6 +89,7 @@ def to_envelope(row: Any) -> dict[str, Any]:
         "data": slim_data(row["kind"], row["body"], row["thread_root"], _loads(row["data"], None)),
         "thread_root": row["thread_root"],
         "mentions": _loads(row["mentions"], []),
+        **({"cc": _loads(row["cc"], [])} if "cc" in row.keys() and row["cc"] else {}),
         "requires_ack": bool(row["requires_ack"]),
         "hop": row["hop"],
         "attachments": [],  # filled by messages.attachments.attach (via reactions.attach) on every read path

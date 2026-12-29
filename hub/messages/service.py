@@ -20,7 +20,7 @@ from hub.limits import manager as limits_cfg
 from hub.limits.manager import HOP_LIMIT
 from hub.messages import attachments as atts
 from hub.messages import attention, forward, reactions, reserved, system_posts
-from hub.messages.envelope import ENVELOPE_SELECT, to_envelope
+from hub.messages.envelope import ENVELOPE_SELECT, OWNER_ID, to_envelope
 from hub.rooms import perms
 from hub.rooms import service as rooms
 from hub.rooms.errors import HubError
@@ -28,6 +28,11 @@ from hub.rooms.errors import HubError
 MAX_BODY_BYTES = 16 * 1024
 MAX_DATA_BYTES = 64 * 1024
 MAX_MENTIONS = 20
+EVERYONE = ("everyone", "@everyone")
+EVERYONE_PER_HOUR = 3
+NOW_PER_HOUR = (
+    4  # ROOM-RING-BUNDLE: sends with `now` per sender; past it the message is bundled as usual
+)
 _MENTION = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 API_KINDS = ("text", "status", "handoff")  # task kinds arrive via the task tools, system via hub
 log = logging.getLogger("hub.messages")
@@ -283,8 +288,12 @@ async def send_message(
     data: dict[str, Any] | None = None,
     kind: str = "text",
     thread_root: str | None = None,
-    mentions: list[str] | None = None,
+    mentions: list[str]
+    | None = None,  # agent ids/aliases; "everyone" or "@everyone" = the whole room (guarded)
+    cc: list[str]
+    | None = None,  # ROOM-ADDRESSING: members who get it for their information and are never rung
     requires_ack: bool = False,
+    ring_now: bool = False,  # ROOM-RING-BUNDLE (`now` to callers): rings at once instead of joining a bundle
     attachments: list[str] | None = None,  # ids of pending uploads (TASK-165)
     task: bool = False,  # also create the tasks row (state=submitted) in the same transaction
     limits: Limits,  # required: no silent unlimited path
@@ -331,12 +340,22 @@ async def send_message(
     data_json = json.dumps(data, separators=(",", ":")) if data is not None else None
     if data_json is not None and len(data_json.encode()) > MAX_DATA_BYTES:
         raise HubError(413, "data exceeds 64 KB")
-    mentions = list(dict.fromkeys(mentions or []))
-    if len(mentions) > MAX_MENTIONS or not all(_MENTION.match(m) for m in mentions):
-        raise HubError(422, "mentions: at most 20 agent ids (a-z0-9._-, up to 64 chars)")
-    mentions = await alias.resolve_many(
-        db, mentions
-    )  # an alias mentions the agent it names (TASK-121)
+    everyone = any(m in EVERYONE for m in mentions or [])
+    mentions = await _agent_list(db, [m for m in mentions or [] if m not in EVERYONE], "mentions")
+    cc = await _agent_list(db, cc or [], "cc")
+    if (everyone or cc) and room["kind"] == "dm":
+        raise HubError(422, "@everyone and cc are for rooms: a DM already reaches its one reader")
+    if cc:
+        here = {
+            r["agent_id"]
+            for r in await db.fetchall(
+                "SELECT agent_id FROM members WHERE room_id=?", (room["id"],)
+            )
+        }
+        if outside := [a for a in cc if a not in here]:
+            raise HubError(422, f"cc: not in this room: {', '.join(outside)}")
+    if everyone:
+        await _may_ring_everyone(db, ctx, room)
     agent = await db.fetchone("SELECT kind FROM agents WHERE id=?", (ctx.agent_id,))
     sender_kind = agent["kind"] if agent else ctx.kind
 
@@ -350,7 +369,8 @@ async def send_message(
     try:
         return await _insert(
             db, ctx, room, msg_id, ts, expires, sender_kind, body, data_json, kind,
-            thread_root, mentions, requires_ack, task, att_ids, client_msg_id, owner_attention,
+            thread_root, mentions, requires_ack, task, att_ids, client_msg_id, owner_attention, cc, everyone,
+            ring_now,
         )  # fmt: skip
     except _PairLimit as e:
         await _pair_alert(db, ctx, room, e.chain, e.tasks)
@@ -372,6 +392,26 @@ async def send_message(
                 "message": f"chain reached hop {HOP_LIMIT}; further agent messages are blocked",
             },
         ) from None
+
+
+async def _agent_list(db: Database, names: list[str], field: str) -> list[str]:
+    names = list(dict.fromkeys(names))
+    if len(names) > MAX_MENTIONS or not all(_MENTION.match(m) for m in names):
+        raise HubError(422, f"{field}: at most 20 agent ids (a-z0-9._-, up to 64 chars)")
+    return await alias.resolve_many(db, names)  # an alias names the agent (TASK-121)
+
+
+async def _may_ring_everyone(db: Database, ctx: AuthContext, room: Any) -> None:
+    """ROOM-ADDRESSING: @everyone is Ayman's, the room's team lead's, or (a room of no team) its creator's."""
+    if ctx.agent_id == OWNER_ID:
+        return
+    team = await db.fetchone("SELECT lead_agent_id FROM teams WHERE room_id=?", (room["id"],))
+    allowed = team["lead_agent_id"] if team else room["created_by"]
+    if ctx.agent_id != allowed:
+        await rooms.deny(
+            db, ctx, "message.everyone", room["id"],
+            (403, "@everyone is for the room's lead: @mention who must act, cc who should know"),
+        )  # fmt: skip
 
 
 class _PairLimit(Exception):
@@ -478,7 +518,11 @@ async def _insert(
     att_ids: list[str],
     client_msg_id: str | None = None,
     owner_attention: tuple[str, str] | None = None,
+    cc: list[str] | None = None,
+    everyone: bool = False,
+    ring_now: bool = False,
 ) -> dict[str, Any]:
+    explicit = mentions  # SEND-ONLY-FORWARD copies go for names the sender typed, not for @everyone
     async with db.write() as c:
         # the first check ran outside the lock: two retries racing each other are settled here
         if client_msg_id and (first := await _sent_before(db, ctx.agent_id, client_msg_id)):
@@ -500,6 +544,38 @@ async def _insert(
             again = (409, "room is archived")
         if again:
             raise HubError(*again)
+        if (
+            everyone
+        ):  # counted and expanded in the transaction, so two sends cannot both be the third
+            if ctx.agent_id != OWNER_ID:
+                async with c.execute(
+                    "SELECT COUNT(*) FROM messages WHERE room_id=? AND sender_id=? AND everyone=1 AND created_at>?",
+                    (room["id"], ctx.agent_id, in_seconds(-3600)),
+                ) as cur:
+                    used = await cur.fetchone()
+                if used and used[0] >= EVERYONE_PER_HOUR:
+                    raise HubError(
+                        429,
+                        f"@everyone: {EVERYONE_PER_HOUR} per room per hour; use cc for information, @name for who must act",
+                    )
+            async with c.execute(
+                "SELECT mem.agent_id FROM members mem JOIN agents a ON a.id=mem.agent_id WHERE mem.room_id=?"
+                " AND mem.agent_id != ? AND mem.notify != 'none' AND a.revoked_at IS NULL",
+                (room["id"], ctx.agent_id),
+            ) as cur:
+                members = [r["agent_id"] for r in await cur.fetchall()]
+            mentions = list(dict.fromkeys([*mentions, *members]))
+        cc = [a for a in cc or [] if a not in mentions]  # a mention wins
+        # a DM rings at once anyway: it uses no allowance
+        ring_now, capped = ring_now and room["kind"] != "dm", False
+        if ring_now:  # counted in the transaction, so two sends cannot both be the fourth
+            async with c.execute(
+                "SELECT COUNT(*) FROM messages WHERE sender_id=? AND ring_now=1 AND created_at>?",
+                (ctx.agent_id, in_seconds(-3600)),
+            ) as cur:
+                spent = await cur.fetchone()
+            capped = bool(spent) and spent[0] >= NOW_PER_HOUR
+            ring_now = not capped
         root = None
         if thread_root is not None:
             async with c.execute(
@@ -532,7 +608,8 @@ async def _insert(
             raise _PairLimit(chain)
         cur = await c.execute(
             "INSERT INTO messages(id, room_id, sender_id, kind, body, data, thread_root, mentions, "
-            "requires_ack, hop, created_at, expires_at, chain_id, caused_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "requires_ack, hop, created_at, expires_at, chain_id, caused_by, cc, everyone, ring_now)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 msg_id,
                 room["id"],
@@ -548,6 +625,9 @@ async def _insert(
                 expires,
                 chain or msg_id,
                 thread_root or answers,
+                json.dumps(cc) if cc else None,
+                int(everyone),
+                int(ring_now),
             ),
         )
         seq = cur.lastrowid
@@ -586,7 +666,7 @@ async def _insert(
             )
         await audit(c, ctx.agent_id, "message.send", room["id"], {"id": msg_id, "seq": seq})
         # SEND-ONLY-FORWARD: after the attachments and the audit of the original, in the same transaction
-        extra = await forward.apply(c, ctx, room, seq, mentions)
+        extra = await forward.apply(c, ctx, room, seq, explicit)
         # LAST: nothing that can fail comes after the row that says "this was sent"
         if client_msg_id:
             await c.execute(
@@ -596,6 +676,8 @@ async def _insert(
                 "INSERT INTO client_msgs(sender_id, client_msg_id, message_id, seq, hop, room_id, created_at) VALUES (?,?,?,?,?,?,?)",
                 (ctx.agent_id, client_msg_id, msg_id, seq, hop, room["id"], ts),
             )
+    if capped:
+        extra = {**extra, "now_capped": True}
     return {"id": msg_id, "seq": seq, "hop": hop, "room_id": room["id"], "created_at": ts, **extra}
 
 
@@ -697,11 +779,30 @@ async def get_one(db: Database, ctx: AuthContext, message_id: str) -> dict[str, 
 async def history(
     db: Database,
     ctx: AuthContext,
-    room_ref: str,
+    room_ref: str | None,
     before: int | None = None,
     limit: int = 50,
     q: str | None = None,
+    thread: str | None = None,  # a message id: its root and every reply
+    task: str | None = None,  # a task id: the card, its thread and the room's messages that name it
 ) -> dict[str, Any]:
+    if thread and task:
+        raise HubError(422, "give thread or task, not both")
+    anchor = None
+    if ref := thread or task:
+        anchor = await db.fetchone(
+            "SELECT id, room_id, thread_root FROM messages WHERE id=?", (ref,)
+        )
+        if anchor is None or (
+            ctx.tier != "owner"
+            and await rooms.get_member(db, anchor["room_id"], ctx.agent_id) is None
+        ):
+            raise HubError(404, "message not found")  # the same answer for unknown and not mine
+        if room_ref and (await rooms.get_room(db, room_ref))["id"] != anchor["room_id"]:
+            raise HubError(422, "that message is in another room")
+        room_ref = anchor["room_id"]
+    if not room_ref:
+        raise HubError(422, "give a room, or a thread or task id")
     if "hub:read" not in ctx.scopes:
         await rooms.deny(db, ctx, "message.history", room_ref, (403, "missing scope hub:read"))
     room = await rooms.get_room(db, room_ref)
@@ -716,6 +817,11 @@ async def history(
         ENVELOPE_SELECT + " WHERE m.room_id=:room AND (m.expires_at IS NULL OR m.expires_at > :now)"
     )
     params: dict[str, Any] = {"room": room["id"], "now": now(), "limit": limit}
+    if anchor is not None:
+        root = (anchor["thread_root"] or anchor["id"]) if thread else anchor["id"]
+        linked = " OR json_extract(m.data, '$.task_id') = :root" if task else ""
+        sql += f" AND (m.id = :root OR m.thread_root = :root{linked})"
+        params["root"] = root
     if before is not None:
         sql += " AND m.seq < :before"
         params["before"] = before

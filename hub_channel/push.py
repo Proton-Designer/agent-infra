@@ -272,7 +272,9 @@ class Pusher:
             self.pushed.append(self.clock())
             n, self.suppressed = self.suppressed, 0
             await self.server.notify_channel(
-                escape_text(f"{n} more hub messages are waiting; call read_inbox to see them."),
+                escape_text(
+                    f"{n} more hub messages are waiting; read_inbox mentions_only=true first; get_history for context."
+                ),
                 {"kind": "overflow", "type": "overflow", "count": str(n)},
             )
         return new

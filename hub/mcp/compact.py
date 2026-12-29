@@ -28,6 +28,7 @@ RULE = (
     "get_message(id) has the rest."
 )
 INLINE_MAX = 400
+MAX_CC = 20
 WHOLE_CAP = (
     1024  # body + data bytes: a message not held to its header arrives whole when it fits (W2-14)
 )
@@ -109,6 +110,8 @@ def render(env: dict[str, Any], me: str | None = None, whole: bool = False) -> s
     if data is not None:
         named = _token(data["kind"], 40) if isinstance(data, dict) and data.get("kind") else "yes"
         parts.append(f"data{'=' if shown else ':'}{named}")
+    if env.get("cc"):  # ROOM-ADDRESSING: for their information
+        parts.append("cc:" + ",".join(_token(a, 64) for a in env["cc"][:MAX_CC]))
     if env.get("requires_ack"):
         parts.append("ack-wanted")
     atts = [a for a in env.get("attachments") or [] if isinstance(a, dict) and a.get("id")]

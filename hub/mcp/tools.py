@@ -444,9 +444,28 @@ async def send(
     room: Annotated[str | None, Field(description="room id or name")] = None,
     to_agent: Annotated[str | None, Field(description="agent id for a DM")] = None,
     data: dict[str, Any] | None = None,
-    mentions: Annotated[list[str] | None, Field(max_length=20)] = None,
+    mentions: Annotated[
+        list[str] | None,
+        Field(
+            max_length=20,
+            description="who must act or answer (they are woken); 'everyone' rings the whole room: team lead or owner only, rarely",
+        ),
+    ] = None,
+    cc: Annotated[
+        list[str] | None,
+        Field(
+            max_length=20,
+            description="for their information (status, thanks, recorded): in their inbox, never woken",
+        ),
+    ] = None,
     reply_to: Annotated[str | None, Field(description="message id to reply to")] = None,
     requires_ack: bool = False,
+    now: Annotated[
+        bool,
+        Field(
+            description="ring at once instead of batching: only when the recipient must act before the next few minutes (4 per hour)"
+        ),
+    ] = False,
     attachments: Annotated[
         list[str] | None,
         Field(
@@ -476,9 +495,15 @@ async def send(
         limits=get_limits(state),
         client_msg_id=client_msg_id,
     )
+    if cc:
+        if room is None:
+            raise HubError(422, "cc goes with `room`: a DM already reaches its one reader")
+        kw["cc"] = cc
     if room is None and roles.is_address(to_agent):  # TASK-242: one holder of the role takes it
         kw.pop("limits")
         return await roles.send(state.db, state, who, str(to_agent), text, **kw)
+    if now:  # not for a role address (a DM rings at once anyway): the branch above has returned
+        kw["ring_now"] = True
     if room is not None:
         sent = await messages.send_message(state.db, who, room, text, **kw)
     else:
@@ -486,6 +511,8 @@ async def send(
         sent = await messages.send_dm(state.db, who, to_agent, text, **kw)
     await messages.notify_committed(state, state.db, sent, who.agent_id)
     out = {"id": sent["id"], "seq": sent["seq"], "hop": sent["hop"]}
+    if sent.get("now_capped"):  # sent, but bundled like any other: the hourly allowance is used
+        out["now_capped"] = True
     if sent.get("duplicate"):  # TASK-228: the first send already said where it is
         return {**out, "duplicate": True}
     got = await queue.for_send(state.db, who.tier, sent, who.agent_id, mentions)
@@ -600,6 +627,7 @@ async def _read(
     "Read my unread messages across rooms, oldest first. " + MSG_NOTE + " Each message is an "
     "envelope with trust=untrusted_peer_content and the hub-verified sender in `from`. "
     "`limit` max 100 (default 20); output is capped, `more` tells you to call again. With "
+    "Read mentions_only=true first; get_history (thread or task) for context. With "
     "mark_read=true (default) my read cursor advances, per room, up to the newest message "
     "returned from that room (messages from other rooms are untouched). Delivery is "
     "at-least-once: dedupe by `id`.",
@@ -705,18 +733,21 @@ async def wait_for_message(
 @tool(
     "Read a room's history (newest page first within the window; I must be a member). "
     "`before` is a seq cursor from `next_before`; `query` is a full-text search over bodies. "
-    + MSG_NOTE,
+    "For context without the whole room: `thread` (a message id: its root and every reply) or `task` (a task id: the card, "
+    "its thread and messages naming it); then `room` is optional. " + MSG_NOTE,
     read_only=True,
 )
 async def get_history(
     ctx: Context,
-    room: Annotated[str, Field(description="room id or name")],
+    room: Annotated[str | None, Field(description="room id or name")] = None,
     before: Annotated[int | None, Field(ge=1)] = None,
     limit: Annotated[int, Field(ge=1, le=100)] = 20,
     query: Annotated[str | None, Field(max_length=200)] = None,
+    thread: Annotated[str | None, Field(max_length=64, description="a message id")] = None,
+    task: Annotated[str | None, Field(max_length=64, description="a task id")] = None,
 ) -> dict[str, Any]:
     who, state = hub_ctx(ctx)
-    res = await messages.history(state.db, who, room, before, limit, query)
+    res = await messages.history(state.db, who, room, before, limit, query, thread, task)
     # History pages go newest-first: keep the NEWEST messages that fit and resume before the
     # oldest one kept, so successive pages cover every message exactly once.
     kept, truncated = cap_envelopes(list(reversed(res["messages"])))

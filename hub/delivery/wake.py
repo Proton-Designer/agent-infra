@@ -121,7 +121,7 @@ DEFAULT_INTERVAL_S = 60
 MIN_INTERVAL_S = 10
 MAX_INTERVAL_S = 86_400
 MAX_PER_HOUR = 30
-WAKE_PENDING = "pending"  # wake_log.error of a dispatched node wake until its result arrives (ops.services mirrors it; tested)
+WAKE_PENDING = ring_retry.PENDING  # wake_log.error of a dispatched node wake until its result arrives (ops.services mirrors it; tested)
 LIVE_GRACE_S = 75.0  # a heartbeat this recent counts as listening (between long-poll windows)
 RESULT_TIMEOUT_S = 60.0
 HTTP_TIMEOUT_S = 10.0
@@ -544,6 +544,9 @@ class _Pending:
     seqs: list[int] = field(default_factory=list)  # the newest messages it is about (TASK-244)
     # TASK-244: it carries a release ring. Its items already count as pushed, so it waits in wake_held and goes whatever is read
     release: bool = False
+    room: bool = (
+        False  # ROOM-RING-BUNDLE: it carries a room message, so sending it opens a bundle window
+    )
 
 
 @dataclass
@@ -614,7 +617,7 @@ class WakeDispatcher:
     async def on_message(self, seq: int) -> None:
         """Decide wakes for one committed message."""
         row = await self.db.fetchone(
-            "SELECT m.sender_id, m.mentions, m.kind, m.data, m.thread_root, r.kind AS rkind, r.name AS rname, r.id AS rid"
+            "SELECT m.sender_id, m.mentions, m.cc, m.kind, m.data, m.thread_root, r.kind AS rkind, r.name AS rname, r.id AS rid"
             " FROM messages m JOIN rooms r ON r.id = m.room_id WHERE m.seq = ?",
             (seq,),
         )
@@ -624,6 +627,11 @@ class WakeDispatcher:
             mentions = set(json.loads(row["mentions"]) if row["mentions"] else [])
         except ValueError:
             mentions = set()
+        cc = set(
+            json.loads(row["cc"] or "[]")
+        )  # ROOM-ADDRESSING: for their information, never rung
+        addressing = await addressed.addressing_mode(self.db)
+        would_skip: list[tuple[str, str]] = []  # (agent, wake|push): rings `on` would not have made
         members = await self.db.fetchall(
             "SELECT mem.agent_id, mem.notify, a.wake, a.machine, a.revoked_at, a.expires_at,"
             " p.connected, p.heartbeat_at FROM members mem JOIN agents a ON a.id = mem.agent_id"
@@ -649,6 +657,8 @@ class WakeDispatcher:
         for m in members:
             if m["revoked_at"] or (m["expires_at"] and m["expires_at"] <= now_iso):
                 continue
+            if m["agent_id"] in cc:
+                continue
             why = dm and bool(m["wake"])  # a DM to an agent with a wake is never dropped silently
             if m["agent_id"] in held:
                 if why:
@@ -658,16 +668,22 @@ class WakeDispatcher:
                 if why:
                     await self._skip(m["agent_id"], "notify_off")
                 continue
-            matters = (
-                row["rkind"] == "dm"
+            direct_to = (
+                dm
                 or m["agent_id"] in mentions
-                or m["notify"] == "all"
                 or (  # THREAD-RING: only a reply can be for someone through its thread
                     row["thread_root"] is not None
                     and await addressed.thread_reply_for(self.db, seq, m["agent_id"])
                 )
             )
-            if not matters:
+            # ROOM-ADDRESSING: hearing the whole room rings only while the mode is not `on` (Ayman keeps it)
+            by_room = not direct_to and m["notify"] == "all"
+            if by_room and m["agent_id"] != OWNER_ID:
+                if addressing == "shadow" and (path := self._ring_path(m)):
+                    would_skip.append((m["agent_id"], path))
+                if addressing == "on":
+                    continue
+            if not (direct_to or by_room):
                 continue
             # rule quiet_hours_no_wakes, asked before anything else: also an agent that is listening now may not be later
             if await rules.hold_wake(self.db, m["agent_id"]):
@@ -690,16 +706,54 @@ class WakeDispatcher:
             if attention.ON and m["agent_id"] == OWNER_ID and not await self._owner_may(seq, row):
                 continue  # TASK-244: it waits in its room and the digest
             direct = m["agent_id"] != OWNER_ID and (dm or m["agent_id"] in mentions)
+            bundle = await ring_retry.bundle_s(self.db, m["agent_id"])
+            if bundle and await ring_retry.rings_at_once(self.db, seq, m["agent_id"]):
+                bundle = 0.0
+            until = None  # ROOM-RING-BUNDLE: the end of the open window this message falls in
+            if bundle and (w := await ring_retry.window(self.db, m["agent_id"])):
+                until = w[1] if self._now() < w[1] else None
             if (m["heartbeat_at"] or "") > grace and not (
                 direct and wake["type"] in NEVER_LIVE_TYPES
             ):
                 # alive is not listening (a session that just started, or one with no channel): not dropped, looked at again
-                await self._later(m["agent_id"], label, row["sender_id"], row["rid"], seq)
+                wait = max(LIVE_GRACE_S, until - self._now() if until else 0)
+                await self._later(
+                    m["agent_id"], label, row["sender_id"], row["rid"], seq, wait, bool(bundle)
+                )
+                continue
+            if until and m["agent_id"] not in self._pending:  # a wake already waiting takes it
+                await self._collect(
+                    m["agent_id"], label, wake, row["sender_id"], row["rid"], seq, until
+                )
                 continue
             await self._note(
-                m["agent_id"], label, wake, m["machine"], row["sender_id"], row["rid"], seq
+                m["agent_id"],
+                label,
+                wake,
+                m["machine"],
+                row["sender_id"],
+                row["rid"],
+                seq,
+                room=bool(bundle),
             )
+        if would_skip:
+            async with self.db.write() as c:
+                for agent_id, path in would_skip:
+                    await audit(
+                        c, row["sender_id"], "room.would_skip", agent_id,
+                        {"seq": seq, "room": row["rid"], "via": path},
+                    )  # fmt: skip
         await self._owner_watch(seq, row, label)
+
+    def _ring_path(self, m: Any) -> str | None:
+        """How this member would be rung at all: "push" (it is listening), "wake" (it has one), or None."""
+        if self.notifier.is_listening(m["agent_id"]) or m["connected"]:
+            return "push"
+        try:
+            kind = json.loads(m["wake"]).get("type") if m["wake"] else None
+        except (ValueError, AttributeError):
+            return None
+        return "wake" if kind in WAKE_TYPES and kind not in NOOP_TYPES else None
 
     async def _owner_watch(self, seq: int, row: Any, label: str) -> None:
         """Things Ayman wants on his phone even if he is not in the room: any post in #ops (system
@@ -806,9 +860,11 @@ class WakeDispatcher:
         room_id: str | None = None,
         seq: int | None = None,
         covers: Sequence[int] = (),  # TASK-244: the queued messages a release ring is for
+        room: bool = False,
     ) -> None:
         st = self._pending.setdefault(agent_id, _Pending())
         first = st.count == 0
+        st.room = st.room or room
         self._count(st, label, sender, room_id, seq)
         st.seqs = [*st.seqs, *covers][-MAX_SEQS:]
         if (
@@ -818,17 +874,57 @@ class WakeDispatcher:
         if held := await self._take(agent_id):  # this wake covers what was held back
             self._merge(st, held)
         if first:
-            interval = int(wake.get("min_interval_s", DEFAULT_INTERVAL_S))
-            if wake.get("type") in GITHUB_TYPES:
-                interval = max(interval, GITHUB_MIN_INTERVAL_S)
-            elif wake.get("type") in WEBHOOK_TYPES:
-                interval = max(interval, WEBHOOK_MIN_INTERVAL_S)
-            elif wake.get("type") in EMAIL_TYPES:
-                interval = max(interval, email_ring.MIN_INTERVAL_S)
+            interval = self._interval(wake)
             last = self._last_fired.get(agent_id)
             now = self._now()
             st.due = now if last is None or now - last >= interval else last + interval
         await self._fire_due(agent_id)
+
+    @staticmethod
+    def _interval(wake: dict[str, Any]) -> int:
+        """The floor between two wakes of this agent: its own `min_interval_s`, never below its type's."""
+        interval = int(wake.get("min_interval_s", DEFAULT_INTERVAL_S))
+        if wake.get("type") in GITHUB_TYPES:
+            return max(interval, GITHUB_MIN_INTERVAL_S)
+        if wake.get("type") in WEBHOOK_TYPES:
+            return max(interval, WEBHOOK_MIN_INTERVAL_S)
+        if wake.get("type") in EMAIL_TYPES:
+            return max(interval, email_ring.MIN_INTERVAL_S)
+        return interval
+
+    async def _collect(
+        self,
+        agent_id: str,
+        label: str,
+        wake: dict[str, Any],
+        sender: str,
+        room_id: str,
+        seq: int,
+        until: float,
+    ) -> None:
+        """ROOM-RING-BUNDLE: a room message inside the window of the last room ring joins ONE trailing wake at its end. It waits
+        in wake_held, so a restart keeps it; a wake that goes meanwhile (a DM) takes it along, and reading ends it."""
+        st = _Pending(room=True)
+        self._count(st, label, sender, room_id, seq)
+        due = until
+        if (last := self._last_fired.get(agent_id)) is not None:
+            due = max(due, last + self._interval(wake))
+        await self._hold(agent_id, st, due)
+
+    async def _open_window(self, agent_id: str, wid: str) -> None:
+        """A wake with a room message is going out as wake_log row `wid`: collect what follows, if it does go out
+        (ring_retry.window looks). An open window is not extended."""
+        span = await ring_retry.bundle_s(self.db, agent_id)
+        current = await ring_retry.window(self.db, agent_id)
+        now = self._now()
+        if not span or (current and now < current[1]):
+            return
+        async with self.db.write() as c:
+            await c.execute(
+                "INSERT INTO hub_state(key, value, updated_at) VALUES (?,?,?)"
+                " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+                (f"{ring_retry.WINDOW_KEY}:{agent_id}", f"{now},{now + span},{wid}", utc_now()),
+            )
 
     async def _skip(self, agent_id: str, code: str) -> None:
         """Say in wake_log why a message brought no wake (once per agent and reason per SKIP_LOG_S)."""
@@ -838,10 +934,19 @@ class WakeDispatcher:
         self._skip_logged[(agent_id, code)] = now + SKIP_LOG_S
         await self._log(agent_id, SUPPRESSED, dict(SKIPPED)[code], ok=False, error=code)
 
-    async def _later(self, agent_id: str, label: str, sender: str, room_id: str, seq: int) -> None:
-        st = _Pending()
+    async def _later(
+        self,
+        agent_id: str,
+        label: str,
+        sender: str,
+        room_id: str,
+        seq: int,
+        wait: float = LIVE_GRACE_S,
+        room: bool = False,
+    ) -> None:
+        st = _Pending(room=room)
         self._count(st, label, sender, room_id, seq)
-        await self._hold(agent_id, st, self._now() + LIVE_GRACE_S)
+        await self._hold(agent_id, st, self._now() + wait)
         await self._skip(agent_id, "recently_seen")
 
     async def _hold(self, agent_id: str, st: _Pending, due: float) -> None:
@@ -855,7 +960,7 @@ class WakeDispatcher:
                 due = min(due, row["due"])
             data = {"count": st.count, "rooms": st.rooms, "senders": st.senders, "marks": st.marks}
             data["capped"], data["seqs"] = st.capped_logged_until, st.seqs
-            data["release"] = st.release
+            data["release"], data["room"] = st.release, st.room
             await c.execute(
                 "INSERT OR REPLACE INTO wake_held(agent_id, due, data) VALUES (?,?,?)",
                 (agent_id, due, json.dumps(data)),
@@ -883,6 +988,7 @@ class WakeDispatcher:
             kept=True,
             seqs=d.get("seqs", []),
             release=d.get("release", False),
+            room=d.get("room", False),
         )
 
     async def _busy(self, agent_id: str) -> bool:
@@ -904,6 +1010,7 @@ class WakeDispatcher:
         into.senders.update(other.senders)
         into.kept = into.kept or other.kept
         into.release = into.release or other.release
+        into.room = into.room or other.room
         into.seqs = sorted({*into.seqs, *other.seqs})[-MAX_SEQS:]
         into.capped_logged_until = max(into.capped_logged_until, other.capped_logged_until)
         for room_id, seq in other.marks.items():
@@ -987,7 +1094,7 @@ class WakeDispatcher:
             f" {addressed.mention_sql(':me')} AS mentioned FROM members mem"
             " JOIN rooms r ON r.id=mem.room_id JOIN messages m ON m.room_id=mem.room_id AND m.seq > mem.last_read_seq"
             " WHERE mem.agent_id=:me AND m.sender_id != :me AND mem.notify != 'none'"
-            f" AND (m.expires_at IS NULL OR m.expires_at > :now) AND (mem.notify='all' OR {addressed.addressed_sql(':me')})"
+            f" AND (m.expires_at IS NULL OR m.expires_at > :now) AND ({addressed.hears_all_sql(':me')} OR {addressed.addressed_sql(':me')})"
             f" AND {quota.NOT_HELD_SQL} AND {notices.rings_sql(':me')} ORDER BY m.seq DESC LIMIT 100",
             {"me": agent_id, "now": utc_now()},
         )
@@ -1144,6 +1251,8 @@ class WakeDispatcher:
         wtype = wake["type"]
         text = summary_text(count, rooms)
         wid = new_id()
+        if st is not None and st.room:
+            await self._open_window(agent_id, wid)
         if wtype in GITHUB_TYPES:
             await self._github_wake(agent_id, wake["target"], count, rooms, st, wid)
             return
