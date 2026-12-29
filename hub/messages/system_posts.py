@@ -13,6 +13,7 @@ import contextlib
 import json
 import logging
 import re
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Any
 
@@ -199,12 +200,17 @@ async def notify_owner(
     pushed_at: str | None = None,
     source: str | None = None,
     at: str | None = None,
+    first: Callable[[aiosqlite.Connection], Awaitable[bool]] | None = None,
 ) -> int | None:
+    """`first` runs in the notice's own transaction, before it: whether it is still to be told, and the mark that it was. False =
+    it is not (whatever `first` wrote stays). So two callers at the same moment tell once, and one that fails leaves no mark."""
     if agent := attention.unread_agent(subject or ""):  # its machine may be the whole reason
         from hub.machines import service as machines
 
         text += await machines.away_line(db, agent)
     async with db.write() as c:
+        if first is not None and not await first(c):
+            return None
         seq = await dispatch_owner(
             c,
             text,

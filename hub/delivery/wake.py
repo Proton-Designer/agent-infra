@@ -755,6 +755,14 @@ class _Ring:
         )  # a ring kept by an older hub has only the marks
 
 
+class _Slot(NamedTuple):
+    """A ring's place under the caps (`_reserve`)."""
+
+    wid: str  # its row in wake_log
+    number: int = 0  # a mail: the how manieth today (UTC), the counter in its subject
+    day_full: bool = False  # a mail: the daily cap was reached before it
+
+
 @dataclass
 class _Await:
     agent_id: str
@@ -842,6 +850,10 @@ class WakeDispatcher:
         self._rings: dict[str, _Ring] = {}  # github rings not yet followed by a read
         self._lapsed: dict[str, _Ring] = {}  # alerted; cleared when the agent reads
         self._lapse_loaded = False  # rings/lapses are persisted in hub_state (key wake_rings)
+        self._loading = asyncio.Lock()
+        self._deciding: dict[
+            str, asyncio.Lock
+        ] = {}  # agent -> held while _fire_due decides about its waiting wake
         self._failed_logged: dict[
             tuple[str, str], float
         ] = {}  # (agent, error) -> next #ops post allowed
@@ -1161,11 +1173,13 @@ class WakeDispatcher:
         """A wake with a room message is going out as wake_log row `wid`: collect what follows, if it does go out
         (ring_retry.window looks). An open window is not extended."""
         span = await ring_retry.bundle_s(self.db, agent_id)
-        current = await ring_retry.window(self.db, agent_id)
-        now = self._now()
-        if not span or (current and now < current[1]):
+        if not span:
             return
         async with self.db.write() as c:
+            current = await ring_retry.window(self.db, agent_id)
+            now = self._now()
+            if current and now < current[1]:
+                return
             await c.execute(
                 "INSERT INTO hub_state(key, value, updated_at) VALUES (?,?,?)"
                 " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
@@ -1479,62 +1493,69 @@ class WakeDispatcher:
         self._unrung_failed = False
 
     async def _fire_due(self, agent_id: str) -> None:
-        st = self._pending.get(agent_id)
-        if st is None or st.count == 0:
-            return
-        if st.due > self._now():
-            await self._keep_waiting(agent_id, st, st.due)
-            return
-        a = await self.db.fetchone(
-            "SELECT wake, machine, revoked_at FROM agents WHERE id = ?", (agent_id,)
-        )
-        if a is None or a["revoked_at"] or not a["wake"]:
+        """Send what waits for this agent, if it may go now."""
+        # deciding is one at a time per agent (a message, the clock and a request can all ask at the same moment): whoever takes the
+        # waiting wake out has it alone. The sending itself is not under the lock.
+        fired = self._last_fired.get(agent_id)
+        async with self._deciding.setdefault(agent_id, asyncio.Lock()):
+            st = self._pending.get(agent_id)
+            if st is None or st.count == 0:
+                return
+            last = self._last_fired.get(agent_id)
+            if last is not None and last != fired:  # one went while this one waited its turn
+                st.due = max(st.due, last + DEFAULT_INTERVAL_S)
+            if st.due > self._now():
+                await self._keep_waiting(agent_id, st, st.due)
+                return
+            a = await self.db.fetchone(
+                "SELECT wake, machine, revoked_at FROM agents WHERE id = ?", (agent_id,)
+            )
+            if a is None or a["revoked_at"] or not a["wake"]:
+                self._pending.pop(agent_id, None)
+                return
+            wake = json.loads(a["wake"])
+            if await self._in_quiet_hours(agent_id, wake, st):
+                return
+            if await rules.hold_wake(self.db, agent_id):
+                self._pending.pop(
+                    agent_id, None
+                )  # nothing is kept: the quiet end looks at what is unread (wake_unread)
+                await self._skip(agent_id, "quiet_rule")
+                return
+            if wake.get("type") == "tmux" and await self._busy(agent_id):
+                # typing into a working pane would merge into what it is doing: kept, and sent once it is idle
+                self._pending.pop(agent_id, None)
+                await self._hold(agent_id, st, self._now() + BUSY_RECHECK_S)
+                await self._skip(agent_id, "busy")
+                return
+            slot = await self._reserve(agent_id, wake["type"], summary_text(st.count, st.rooms))
+            if not isinstance(slot, _Slot):
+                st.due = slot + 3600  # the oldest wake leaves the window then
+                if st.capped_logged_until <= self._now():  # one log row per window, not per message
+                    st.capped_logged_until = st.due
+                    await self._log(
+                        agent_id,
+                        SUPPRESSED,
+                        f"cap of {self.max_per_hour}/hour reached",
+                        ok=False,
+                        error="cap_reached",
+                    )
+                    log.warning("wake cap reached", extra={"agent_id": agent_id})
+                await self._keep_waiting(agent_id, st, st.due)
+                return
+            # looked at again right before it goes: they may have started since the first look
+            if await self._in_quiet_hours(agent_id, wake, st) or (
+                agent_id == OWNER_ID and attention.ON and await self._owner_quiet(st)
+            ):
+                await self._give_back(slot)
+                return
             self._pending.pop(agent_id, None)
-            return
-        wake = json.loads(a["wake"])
-        if await self._in_quiet_hours(agent_id, wake, st):
-            return
-        if await rules.hold_wake(self.db, agent_id):
-            self._pending.pop(
-                agent_id, None
-            )  # nothing is kept: the quiet end looks at what is unread (wake_unread)
-            await self._skip(agent_id, "quiet_rule")
-            return
-        recent = await self._recent_wakes(agent_id)
-        if len(recent) >= self.max_per_hour:
-            now = self._now()
-            st.due = recent[0] + 3600  # the oldest wake leaves the window then
-            if st.capped_logged_until <= now:  # one log row per window, not per message
-                st.capped_logged_until = st.due
-                await self._log(
-                    agent_id,
-                    SUPPRESSED,
-                    f"cap of {self.max_per_hour}/hour reached",
-                    ok=False,
-                    error="cap_reached",
-                )
-                log.warning("wake cap reached", extra={"agent_id": agent_id})
-            await self._keep_waiting(agent_id, st, st.due)
-            return
-        busy = wake.get("type") == "tmux" and await self._busy(agent_id)
-        # looked at again right before it goes: they may have started since the first look
-        if await self._in_quiet_hours(agent_id, wake, st):
-            return
-        if agent_id == OWNER_ID and attention.ON and await self._owner_quiet(st):
-            return
-        if st.count == len(st.seqs) and await reminders.all_out_of_date(self.db, st.seqs):
-            self._pending.pop(agent_id, None)  # the cards it asked about need nothing any more
-            return
-        count, rooms = st.count, st.rooms
-        self._pending.pop(agent_id, None)
-        if busy:
-            # typing into a working pane would merge into what it is doing: kept, and sent once it is idle
-            await self._hold(agent_id, st, self._now() + BUSY_RECHECK_S)
-            await self._skip(agent_id, "busy")
-            return
-        self._last_fired[agent_id] = self._now()
+            if st.count == len(st.seqs) and await reminders.all_out_of_date(self.db, st.seqs):
+                await self._give_back(slot)  # the cards it asked about need nothing any more
+                return
+            self._last_fired[agent_id] = self._now()
         try:
-            sent = await self._send(agent_id, wake, a["machine"], count, rooms, st)
+            sent = await self._send(agent_id, wake, a["machine"], st.count, st.rooms, st, slot)
         except BaseException:  # the hub is being stopped, or the database did not answer: whether it went out is not on record
             if KINDS[wake["type"]].again:
                 await self._keep_waiting(agent_id, st, self._now() + 60)
@@ -1590,12 +1611,53 @@ class WakeDispatcher:
         await self._hold(agent_id, st, due)
 
     async def _recent_wakes(self, agent_id: str) -> list[float]:
+        """When the wakes that count for the hourly cap went out. A decision is made on it inside `_reserve` only."""
         since = (self._clock() - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
         rows = await self.db.fetchall(
             "SELECT at FROM wake_log WHERE agent_id = ? AND at > ? AND type != ? ORDER BY at",
             (agent_id, since, SUPPRESSED),
         )
         return [datetime.fromisoformat(r["at"].replace("Z", "+00:00")).timestamp() for r in rows]
+
+    async def _reserve(self, agent_id: str, wtype: str, reason: str) -> _Slot | float:
+        """The place of one ring under the caps: counted and taken in ONE transaction, BEFORE anything leaves the hub, so two at
+        the same moment cannot both have the last one. The row says `pending` until `_answered` says how it ended. A float = the
+        hourly cap is reached, and when its oldest wake went out. For a mail also: its number today, and whether the day is full (a
+        mail still on its way counts: it may arrive)."""
+        now = self._clock()
+
+        def stamp(at: datetime) -> str:
+            return at.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+        slot = _Slot(new_id())
+        mails = (
+            "SELECT COUNT(*) AS n FROM wake_log WHERE agent_id=? AND type='email'"
+            " AND (ok=1 OR error=?) AND at"
+        )
+        async with self.db.write() as c:
+            recent = await self._recent_wakes(agent_id)
+            if len(recent) >= self.max_per_hour:
+                return recent[0]
+            if wtype in EMAIL_TYPES:
+                day = await self.db.fetchone(
+                    f"{mails} > ?", (agent_id, WAKE_PENDING, stamp(now - timedelta(hours=24)))
+                )
+                today = await self.db.fetchone(
+                    f"{mails} >= ?",
+                    (agent_id, WAKE_PENDING, now.strftime("%Y-%m-%dT00:00:00.000Z")),
+                )
+                assert day is not None and today is not None  # aggregates always return a row
+                slot = _Slot(slot.wid, today["n"] + 1, day["n"] >= self.policy.email.daily_cap)
+            await c.execute(
+                "INSERT INTO wake_log(id, agent_id, type, reason, at, ok, error) VALUES (?,?,?,?,?,0,?)",
+                (slot.wid, agent_id, wtype, reason, stamp(now), WAKE_PENDING),
+            )
+        return slot
+
+    async def _give_back(self, slot: _Slot) -> None:
+        """Nothing goes out after all."""
+        async with self.db.write() as c:
+            await c.execute("DELETE FROM wake_log WHERE id=?", (slot.wid,))
 
     # ---- delivery --------------------------------------------------------------------------
     async def _send(
@@ -1606,10 +1668,13 @@ class WakeDispatcher:
         count: int,
         rooms: Counter[str],
         st: _Pending,
+        slot: _Slot,
     ) -> Sent:
+        """Its row in wake_log is there already (_reserve), so a hub that stops half way never starts a second session for the same
+        mail; every way out of here says on it how the send ended."""
         wtype = wake["type"]
         text = summary_text(count, rooms)
-        wid = new_id()
+        wid = slot.wid
         if st.room:
             await self._open_window(agent_id, wid)
         if wtype in GITHUB_TYPES:
@@ -1617,17 +1682,17 @@ class WakeDispatcher:
         if wtype in WEBHOOK_TYPES:
             return await self._webhook_wake(agent_id, wake["target"], st, wid)
         if wtype in EMAIL_TYPES:
-            return await self._email_wake(agent_id, wake["target"], st, wid)
+            return await self._email_wake(agent_id, wake["target"], st, slot)
         if wtype in UNSUPPORTED_TYPES or (wtype == "codex" and not CODEX_ON):
             # (codex: configured while it was on)
             sent = Sent(False, "unsupported_type" if wtype in UNSUPPORTED_TYPES else "codex_off")
-            await self._log(agent_id, wtype, text, ok=False, error=sent.error, wid=wid)
+            await self._answered(wid, False, sent.error)
             return sent
         if wtype in NODE_TYPES:
             node_id = f"node-{machine}" if machine else None
             if node_id is None or not self.notifier.is_listening(node_id):
                 sent = Sent(False, NODE_OFFLINE, 0.0) if node_id else Sent(False, "no_machine")
-                await self._log(agent_id, wtype, text, ok=False, error=sent.error, wid=wid)
+                await self._answered(wid, False, sent.error)
                 return sent
             top = max((r for r in rooms if r), key=lambda r: rooms[r], default="")
             top = top if top in SYSTEM_ROOMS else ""
@@ -1639,14 +1704,11 @@ class WakeDispatcher:
                 "count": count,
                 "room": top,
             }
-            await self._log(agent_id, wtype, text, ok=False, error=WAKE_PENDING, wid=wid)
             self._awaiting[wid] = _Await(
                 agent_id, node_id, self._now() + RESULT_TIMEOUT_S, st, wtype
             )
             await self.notifier.emit("wake_request", data, [node_id])
             return Sent(True)  # handed over; the node's answer decides (_finish)
-        # on record before it goes: a hub that stops now must not start a second session for the same mail
-        await self._log(agent_id, wtype, text, ok=False, error=WAKE_PENDING, wid=wid)
         sent = await self._http_wake(wtype, wake["target"], text)
         try:
             await self._answered(wid, sent.ok, sent.error)
@@ -1769,7 +1831,7 @@ class WakeDispatcher:
         if target.get("label_mode") == "on":
             ok, error = await self._ring_label(target)
             if ok:
-                await self._log(agent_id, "github_comment", "label", ok=True, error=None, wid=wid)
+                await self._answered(wid, True, None, "label")
                 await self._note_ring(agent_id, st)
                 return Sent(True)
             # the comment below is this ring; the failed try is logged and does not count toward the cap
@@ -1778,7 +1840,7 @@ class WakeDispatcher:
         text = self.github_text(name, count, rooms, st.senders)
         sent = await self._post_comment(target, text)
         error = sent.error
-        await self._log(agent_id, "github_comment", text, ok=sent.ok, error=error, wid=wid)
+        await self._answered(wid, sent.ok, error, text)
         if sent.ok:
             await self._note_ring(agent_id, st)
         elif self._worth_telling(sent, st):
@@ -1809,8 +1871,7 @@ class WakeDispatcher:
         text = WEBHOOK_BODY["message"]
         sent = await self._http_wake("webhook", target, text)
         error = sent.error
-        reason = f"{RETRY} {retry}" if retry else text
-        await self._log(agent_id, "webhook", reason, ok=sent.ok, error=error, wid=wid)
+        await self._answered(wid, sent.ok, error, f"{RETRY} {retry}" if retry else text)
         if sent.ok:
             await self._note_ring(agent_id, st, retry=retry)
         elif self._worth_telling(sent, st):
@@ -1834,15 +1895,14 @@ class WakeDispatcher:
         agent_id: str,
         target: dict[str, Any],
         st: _Pending | None,
-        wid: str,
+        slot: _Slot,
         retry: int = 0,
     ) -> Sent:
         """One content-free mail (EMAIL-RING). Same ring/lapse bookkeeping as github_comment, but no reminder mail: a second mail
         would start a second run, so a lapse goes straight to the alert."""
         error: str | None = None
         at = self._clock()
-        number = await self._email_day_count(agent_id) + 1
-        text = email_ring.subject(str(target.get("name", agent_id)), at, number)
+        text = email_ring.subject(str(target.get("name", agent_id)), at, slot.number)
         try:
             to = self.policy.email.check(
                 target
@@ -1852,7 +1912,7 @@ class WakeDispatcher:
             to, name, error = "", "", email_ring.E_CONFIG
         if error is None and await Limits.is_paused(self.db):
             error = email_ring.E_PAUSED  # the global pause: nothing is sent while it lasts
-        if error is None and await self._email_count(agent_id) >= self.policy.email.daily_cap:
+        if error is None and slot.day_full:
             error = "daily_cap"
         password = None
         if error is None:
@@ -1867,7 +1927,7 @@ class WakeDispatcher:
         if error is None:
             try:
                 await asyncio.to_thread(
-                    self._mailer, self.policy.email.sender, to, name, str(password), at, number
+                    self._mailer, self.policy.email.sender, to, name, str(password), at, slot.number
                 )
             except (
                 Exception
@@ -1876,14 +1936,7 @@ class WakeDispatcher:
                 if error == email_ring.E_AUTH:
                     await self._block_auth(fingerprint)
         password = None
-        await self._log(
-            agent_id,
-            "email",
-            f"{RETRY} {retry}" if retry else text,
-            ok=error is None,
-            error=error,
-            wid=wid,
-        )
+        await self._answered(slot.wid, error is None, error, f"{RETRY} {retry}" if retry else text)
         await self._email_audit(agent_id, error)
         sent = Sent(error is None, error, 0.0 if error in email_ring.PASSING else None)
         if error is None:
@@ -1921,23 +1974,6 @@ class WakeDispatcher:
                 " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
                 (email_ring.AUTH_BLOCK_KEY, fingerprint, utc_now()),
             )
-
-    async def _email_day_count(self, agent_id: str) -> int:
-        """Mails sent today (UTC) to this agent: the ring counter in the subject."""
-        day = self._clock().strftime("%Y-%m-%dT00:00:00.000Z")
-        row = await self.db.fetchone(
-            "SELECT COUNT(*) n FROM wake_log WHERE agent_id=? AND type='email' AND ok=1 AND at >= ?",
-            (agent_id, day),
-        )
-        return int(row["n"]) if row else 0
-
-    async def _email_count(self, agent_id: str) -> int:
-        since = (self._clock() - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
-        row = await self.db.fetchone(
-            "SELECT COUNT(*) n FROM wake_log WHERE agent_id=? AND type='email' AND ok=1 AND at > ?",
-            (agent_id, since),
-        )
-        return int(row["n"]) if row else 0
 
     async def _email_audit(self, agent_id: str, error: str | None) -> None:
         try:
@@ -2012,10 +2048,16 @@ class WakeDispatcher:
 
     async def _load_lapses(self) -> None:
         """Restore rings and lapses a restart would otherwise forget (once per process)."""
-        if self._lapse_loaded:
-            return
-        self._lapse_loaded = True
-        row = await self.db.fetchone("SELECT value FROM hub_state WHERE key='wake_rings'")
+        async with (
+            self._loading
+        ):  # nobody goes on (and saves) while another is still reading what was kept
+            if self._lapse_loaded:
+                return
+            row = await self.db.fetchone("SELECT value FROM hub_state WHERE key='wake_rings'")
+            self._restore(row)
+            self._lapse_loaded = True
+
+    def _restore(self, row: Any) -> None:
         try:
             data = json.loads(row["value"]) if row else {}
             for name, into in (("rings", self._rings), ("lapsed", self._lapsed)):
@@ -2129,24 +2171,22 @@ class WakeDispatcher:
             floor = max(floor, email_ring.MIN_INTERVAL_S)
         if quiet or now - (ring.last or ring.at) < floor:
             return False
-        if len(await self._recent_wakes(agent_id)) >= self.max_per_hour:
-            return False
+        slot = await self._reserve(agent_id, wtype, f"{RETRY} {ring.retries + 1}")
+        if not isinstance(slot, _Slot):
+            return False  # the hourly cap
         ring.retries += 1
         n = ring.retries
-        wid = new_id()
         if wtype in EMAIL_TYPES:
-            await self._email_wake(agent_id, target, None, wid, retry=n)
+            await self._email_wake(agent_id, target, None, slot, retry=n)
         elif wtype in WEBHOOK_TYPES:
-            await self._webhook_wake(agent_id, target, None, wid, retry=n)
+            await self._webhook_wake(agent_id, target, None, slot.wid, retry=n)
         else:
             unread = await self._unread(agent_id, ring)
             name = str(target.get("name") or agent_id)
             stamp = self._clock().strftime("%H:%M:%S")
             text = f"hub: retry - {max(unread, 1)} unread message(s) for {name} (ring {stamp} UTC). Read your hub inbox."
             sent = await self._post_comment(target, text)
-            await self._log(
-                agent_id, "github_comment", f"{RETRY} {n}", ok=sent.ok, error=sent.error, wid=wid
-            )
+            await self._answered(slot.wid, sent.ok, sent.error)
             if sent.ok:
                 await self._note_ring(agent_id, None, retry=n)
         return True
@@ -2287,17 +2327,22 @@ class WakeDispatcher:
         await self._finish(wid, waiting, ok=ok, error=None if ok else (err or "failed"))
         return True
 
-    async def _answered(self, wid: str, ok: bool, error: str | None) -> None:
+    async def _answered(
+        self, wid: str, ok: bool, error: str | None, reason: str | None = None
+    ) -> None:
+        """How the ring of row `wid` ended (`reason`: what it said, when that was not known before it went)."""
         async with self.db.write() as c:
             await c.execute(
-                "UPDATE wake_log SET ok = ?, error = ? WHERE id = ?", (int(ok), error, wid)
+                "UPDATE wake_log SET ok=?, error=?, reason=COALESCE(?, reason) WHERE id=?",
+                (int(ok), error, reason, wid),
             )
 
     async def _finish(self, wid: str, a: _Await, *, ok: bool, error: str | None) -> None:
-        await self._answered(wid, ok, error)
         if error == CODEX_AUTH_REJECTED:
             await self._codex_refused(wid)
-        elif error and error.startswith("pane_") and error != "pane_not_found":
+            return
+        await self._answered(wid, ok, error)
+        if error and error.startswith("pane_") and error != "pane_not_found":
             # TEAM-WAKE-FROM-START: hub-node did not type (a dialog, a half-written line, a turn in progress). A dialog may be
             # answered hours later: looked at again for as long as its mail is unread
             await self._try_later(a.agent_id, a.wtype, a.st, Sent(False, error, 0.0), PANE_RETRY_S)
@@ -2306,15 +2351,20 @@ class WakeDispatcher:
 
     async def _codex_refused(self, wid: str) -> None:
         """W2-3: a Codex app-server turned the node's token away: only Ayman can fix that. Fixed words and the agent id,
-        once an hour per agent."""
-        row = await self.db.fetchone("SELECT agent_id, at FROM wake_log WHERE id=?", (wid,))
-        if row is None:
-            return
-        agent = row["agent_id"]
-        earlier = await self.db.fetchone(
-            "SELECT 1 FROM wake_log WHERE agent_id=? AND error=? AND id != ? AND julianday(at) > julianday(?) - 1.0/24",
-            (agent, CODEX_AUTH_REJECTED, wid, row["at"]),
-        )
+        once an hour per agent: the answer is written and the others are looked at in ONE transaction, so of two at the same moment
+        exactly one is told."""
+        async with self.db.write() as c:
+            row = await self.db.fetchone("SELECT agent_id, at FROM wake_log WHERE id=?", (wid,))
+            if row is None:
+                return
+            agent = row["agent_id"]
+            earlier = await self.db.fetchone(
+                "SELECT 1 FROM wake_log WHERE agent_id=? AND error=? AND id != ? AND julianday(at) > julianday(?) - 1.0/24",
+                (agent, CODEX_AUTH_REJECTED, wid, row["at"]),
+            )
+            await c.execute(
+                "UPDATE wake_log SET ok=0, error=? WHERE id=?", (CODEX_AUTH_REJECTED, wid)
+            )
         if earlier is not None:
             return
         try:
