@@ -8,18 +8,20 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import unicodedata
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Any
 
 import aiosqlite
 
 from hub.db.conn import Database
-from hub.facts.words import _VALUE_OF, ENDED, LIVE, PAUSED, flat, key
+from hub.facts.words import ENDED, LIVE, PAUSED, key, status_of
 from hub.invisible import is_invisible
 
+log = logging.getLogger("hub.facts")
 MAX_CHARS = 1200
 SPEAKERS_KEY = "facts_speakers"
 
@@ -101,6 +103,10 @@ async def card_facts(db: Database, now: datetime) -> list[CardFact]:
     return await _facts(db.fetchall, now)
 
 
+def as_json(f: CardFact) -> dict[str, Any]:
+    return {k: iso(v) if isinstance(v, datetime) else v for k, v in asdict(f).items()}
+
+
 async def _facts(rows: Rows, now: datetime) -> list[CardFact]:
     aliases: dict[str, list[str]] = {}
     for a in await rows("SELECT subject_id, label FROM fact_aliases ORDER BY label"):
@@ -120,7 +126,7 @@ async def _facts(rows: Rows, now: datetime) -> list[CardFact]:
     ):
         value = r["value"]
         if r["attribute"] == "status":
-            value = _VALUE_OF.get(flat(value).casefold())
+            value = status_of(value)
             if value is None:
                 continue  # not one of the three states: there is no line for it
         since = parse(r["valid_from"] or r["said_at"])
@@ -144,18 +150,19 @@ async def _facts(rows: Rows, now: datetime) -> list[CardFact]:
     return out
 
 
-def _last_day(until: datetime, tz: tzinfo) -> str:
+def last_day(until: datetime, tz: tzinfo) -> str:
     """The last day it holds: a trip that ends at midnight is over the day before."""
     return day(until - timedelta(microseconds=1), tz)
 
 
-async def _speakers(rows: Rows) -> list[str]:
+async def speakers(rows: Rows) -> list[str]:
+    """The agents that may pass on his words. hub/trust writes the list; a broken one lets nobody speak."""
     found = await rows("SELECT value FROM hub_state WHERE key=?", (SPEAKERS_KEY,))
     try:
         ids = json.loads(found[0]["value"]) if found else []
     except ValueError:
         ids = []
-    return [_part(x) for x in ids if isinstance(x, str)] if isinstance(ids, list) else []
+    return [x for x in ids if isinstance(x, str)] if isinstance(ids, list) else []
 
 
 async def build(db: Database, now: datetime, tz: tzinfo) -> Card:
@@ -187,16 +194,16 @@ async def _build(rows: Rows, now: datetime, tz: tzinfo) -> Card:
     ]
     place = [f"PLACE: {_part(f.value)}{open_since(f)}" for f in facts if f.attribute == "home"]
     trips = [
-        f"TRAVEL: {_part(f.value)}{f' until {_last_day(f.until, tz)}' if f.until else ''}{open_since(f)}"
+        f"TRAVEL: {_part(f.value)}{f' until {last_day(f.until, tz)}' if f.until else ''}{open_since(f)}"
         for f in facts
         if f.attribute == "location"
     ]
-    speakers = ", ".join(await _speakers(rows)) or "nobody yet"
+    speaking = ", ".join(map(_part, await speakers(rows))) or "nobody yet"
     lines = [
         *(f"{label}: {' | '.join(x)}" for label, x in
           (("LIVE", live), ("PAUSED", paused), ("ENDED", ended)) if x),
         " | ".join(place + (trips or ["TRAVEL: none recorded"])),
-        f"SPEAKS FOR AYMAN: {speakers}",
+        f"SPEAKS FOR AYMAN: {speaking}",
         "PINGS: don't message Ayman first about mail, calendar or flights. Report it to the hub.",
         "LEARNED SOMETHING? Save it with Ayman's exact words.",
         "Not listed means unknown. Ask, don't assume.",
@@ -226,6 +233,19 @@ async def rebuild(c: aiosqlite.Connection, now: datetime, tz: tzinfo) -> Card:
     card = await _build(rows_of(c), now, tz)
     await _store(c, card, now)
     return card
+
+
+async def refresh(c: aiosqlite.Connection, now: datetime, tz: tzinfo) -> None:
+    """After a change, in its transaction. The stored card stays when it says the same (its date moves with the nightly run)
+    and when the new one is too long."""
+    try:
+        card = await _build(rows_of(c), now, tz)
+    except TooLong as e:
+        log.error("the Now card was refused: %d characters", e.length)
+        return
+    old = await rows_of(c)("SELECT hash FROM fact_cards")
+    if not old or old[0]["hash"] != card.hash:
+        await _store(c, card, now)
 
 
 async def serve(db: Database, session_key: str, now: datetime) -> str | None:
@@ -262,7 +282,7 @@ async def note_text(db: Database, now: datetime, tz: tzinfo = UTC) -> str:
         also = (
             f" (also {', '.join(map(clean, f.also))})" if f.also and f.attribute == "status" else ""
         )
-        until = f", until {_last_day(f.until, tz)}" if f.until else ""
+        until = f", until {last_day(f.until, tz)}" if f.until else ""
         doubt = f"; unconfirmed since {day(f.unconfirmed_since, tz)}" if f.unconfirmed_since else ""
         source = _SAID.get(f.source, f.source)
         lines.append(

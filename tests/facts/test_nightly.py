@@ -92,11 +92,13 @@ async def test_a_start_replaces_what_was_said_before_and_yields_to_what_was_said
     await fact(db, c, "ended", d0 + SECOND, state="scheduled", valid_from=start, source="note")
     n = await run(db)
     assert (n.started, n.set_aside) == (1, 2)
+    # and the note is not lost: he is asked
+    assert await values(db, "SELECT topic FROM fact_questions") == [(f"clash:{c}:status",)]
     assert await values(
         db, "SELECT s.name, f.value FROM facts f JOIN fact_subjects s ON s.id=f.subject_id ORDER BY 1"
     ) == [("Blue Kite", "paused"), ("Harbor Cafe", "live"), ("Old Mill", "live")]  # fmt: skip
     assert await values(db, "SELECT value, why, ended_at FROM fact_history ORDER BY why, value") == [
-        ("ended", "late", z(NOW)), ("paused", "late", z(NOW)), ("live", "replaced", z(start)),
+        ("paused", "late", z(NOW)), ("live", "replaced", z(start)),
     ]  # fmt: skip
     (change,) = await db.fetchall("SELECT * FROM fact_changes")
     before, after = json.loads(change["before"]), json.loads(change["after"])
@@ -255,10 +257,11 @@ async def _year(db, rng):
                 said = when()
                 start = said + timedelta(days=rng.randrange(1, 500)) if state == "scheduled" else None  # fmt: skip
                 end = (start or said) + timedelta(days=rng.randrange(1, 700)) if rng.random() < 0.4 else None  # fmt: skip
-                check = said + timedelta(days=90) if rng.random() < 0.7 else None
+                value = rng.choice(["live", "paused", "ended"])
+                check = None if value == "ended" else said + timedelta(days=90)
                 row = dict(attribute=attribute, state=state, valid_from=start, valid_to=end, check_by=check)  # fmt: skip
-                fid = await fact(db, sid, rng.choice(["live", "paused", "ended"]), said, category=category, **row)  # fmt: skip
-                made["facts"].append(dict(row, id=fid, sid=sid, said=said))
+                fid = await fact(db, sid, value, said, category=category, **row)
+                made["facts"].append(dict(row, id=fid, sid=sid, said=said, value=value))
         for _ in range(rng.randrange(8)):
             ended = when()
             why = rng.choice(["replaced", "ended", "late", "undone"])
@@ -296,7 +299,18 @@ def _expected(made, now):
             filed.append((cur["sid"], cur["valid_to"], "ended"))
             cur = None
         if sch and sch["valid_from"] <= now:
-            if sch["valid_to"] and sch["valid_to"] <= now:
+            if cur and cur["value"] == sch["value"]:  # it only confirms what is there
+                want["started"] += 1
+                want["_same"] += 1
+                if sch["said"] > cur["said"]:
+                    cur = dict(cur, check_by=sch["check_by"], said=sch["said"])
+                    if sch["valid_to"] and sch["valid_to"] != cur["valid_to"]:
+                        want["_ends"] += 1  # a change of its end date, or its end
+                        cur["valid_to"] = sch["valid_to"]
+                    if cur["valid_to"] and cur["valid_to"] <= now:
+                        filed.append((cur["sid"], cur["valid_to"], "ended"))
+                        cur = None
+            elif sch["valid_to"] and sch["valid_to"] <= now:
                 want["set_aside"] += 1
                 filed.append((sch["sid"], sch["valid_to"], "ended"))
             elif cur and cur["said"] > sch["said"]:
@@ -322,7 +336,7 @@ def _expected(made, now):
         "fact_history": len(made["history"]) + len(filed) - len(old),
         "fact_years": len(lines),
         "fact_questions": len(made["questions"]) - want["closed_questions"] + want["questions"],
-        "fact_changes": len(made["changes"]) - want["changes"] + want["ended"] + want["started"],
+        "fact_changes": len(made["changes"]) - want["changes"] + want["ended"] + want["started"] - want["_same"] + want["_ends"],
         "fact_card_sent": len(made["sent"]) - want["sent"],
     }  # fmt: skip
     return want, left
@@ -335,7 +349,9 @@ async def test_a_made_up_year(db, seed, now):
     want, left = _expected(made, now)
     assert want["started"] and want["ended"] and want["set_aside"] and want["folded"]
     n = await run(db, now)
-    assert {k: getattr(n, k) for k in want} == dict(want)
+    assert {k: getattr(n, k) for k in want if k[0] != "_"} == {
+        k: v for k, v in want.items() if k[0] != "_"
+    }
     after = await dump(db)
     assert {t: len(after[t]) for t in left} == left
     assert all(len(line) <= 300 for _, _, line in after["fact_years"])

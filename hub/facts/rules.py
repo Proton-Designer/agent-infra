@@ -149,8 +149,9 @@ def over(s: Statement, now: datetime) -> bool:
     return s.valid_to is not None and s.valid_to <= now
 
 
-def check_by(category: Category, said_at: datetime) -> datetime | None:
-    days = CHECK_DAYS[category]
+def check_by(category: Category, said_at: datetime, value: str = "") -> datetime | None:
+    # what has ended does not have to be confirmed every 90 days
+    days = None if same(value, ENDED) else CHECK_DAYS[category]
     return None if days is None else said_at + timedelta(days=days)
 
 

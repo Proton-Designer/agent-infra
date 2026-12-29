@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import json
+from datetime import UTC, datetime
+
 import httpx
 import pytest
 from fastapi import FastAPI, Request
 
 from hub.auth.deps import current_agent
-from hub.facts import service
+from hub.facts import card, service
 from hub.facts.api import router
+from hub.trust import service as trust
 from tests.facts.world import ON, ctx
 
 
@@ -18,7 +22,7 @@ async def api(w):
     app.state.db, app.state.facts = w.db, ON
 
     async def who(request: Request):
-        return ctx(request.headers["x-test-agent"])
+        return ctx(*request.headers["x-test-agent"].split("+"))
 
     app.dependency_overrides[current_agent] = who
     app.include_router(router)
@@ -53,8 +57,8 @@ async def test_who_may_call_what(api):
         for agent in ("pub", "spectre", "ro", "alice", "ayman")
     }
     assert codes == {
-        "pub": [200, 403, 403, 403, 403, 403, 403, 403, 403],
-        "spectre": [200, 403, 403, 403, 403, 403, 403, 403, 403],
+        "pub": [200, 200, 403, 403, 403, 403, 403, 403, 403],
+        "spectre": [200, 200, 403, 403, 403, 403, 403, 403, 403],
         "ro": [403, 200, 200, 403, 403, 403, 403, 403, 403],
         "alice": [200, 200, 200, 403, 403, 403, 403, 403, 403],
         "ayman": [200, 200, 200, 200, 404, 404, 200, 200, 201],
@@ -110,3 +114,25 @@ async def test_a_read_applies_what_time_has_changed_but_not_in_shadow(api, w):
 async def test_a_date_needs_its_zone(api):
     r = await api("ayman", "POST", "", **KITE, valid_to="2030-01-01T00:00:00")
     assert r.status_code == 422
+
+
+async def test_a_low_trust_reader_gets_exactly_what_the_card_shows(api, w):
+    await api("ayman", "POST", "", **KITE)
+    await api("ayman", "POST", "", subject="ayman", attribute="home", value="Springfield", category="home")  # fmt: skip
+    for attribute, category in (("salary", "money"), ("visa", "identity"), ("mood", "other")):
+        await api("ayman", "POST", "", subject="ayman", attribute=attribute, value="marker", category=category)  # fmt: skip
+    await api("alice", "POST", "", subject="Harbor Cafe", attribute="status", value="live")
+    assert len((await api("alice", "GET")).json()["facts"]) == 5
+    shown = await card.card_facts(w.db, datetime.now(UTC))
+    want = json.loads(json.dumps([card.as_json(f) for f in shown]))
+    assert [f["value"] for f in want] == ["Springfield", "ended"]
+    for low in ("pub", "spectre"):
+        assert (await api(low, "GET")).json() == {"facts": want}
+
+
+async def test_the_speakers_are_named_by_him_alone(api, w):
+    assert (await api("ayman", "PUT", "/speakers", ids=["alice"])).json() == {"speakers": ["alice"]}
+    assert await trust.speakers(w.db) == ["alice"]
+    assert (await api("ayman", "PUT", "/speakers", ids=["spectre"])).status_code == 422
+    # "ayman" holds the admin scope here; an agent that holds it too is still not him
+    assert (await api("alice+admin", "PUT", "/speakers", ids=["alice"])).status_code == 403

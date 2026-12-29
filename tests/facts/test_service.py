@@ -25,7 +25,7 @@ async def test_his_own_session_is_his_word(w):
     assert out.result == "saved"
     (f,) = await w.rows("SELECT * FROM facts")
     assert (f["source"], f["said_by"], f["said_at"], f["value"]) == ("owner", "ayman", service.iso(NOW), "ended")  # fmt: skip
-    assert (f["category"], f["check_by"]) == ("venture", service.iso(day(90)))
+    assert (f["category"], f["check_by"]) == ("venture", None)  # an end is not asked about
 
 
 async def test_a_message_of_his_is_his_word_from_the_moment_he_said_it(w):
@@ -131,20 +131,21 @@ async def test_a_guess_and_an_outsider_are_claims_kept_once_and_never_shown(w):
     assert (await w.remember(ALICE, subject="Red Lantern")).result == "ignored"
 
 
-async def test_only_he_or_an_admin_names_the_speakers(w):
-    with NO:
-        await service.set_speakers(w.db, ALICE, ["alice"], NOW)
-    for bad in ("pub", "spectre", "nobody", "ayman"):
+async def test_only_he_names_the_speakers(w):
+    for who in (ALICE, ctx("bob", "admin")):
+        with NO:
+            await service.set_speakers(w.db, who, ["alice"], NOW)
+    for bad in ("spectre", "nobody", "ayman"):
         with NO:
             await service.set_speakers(w.db, AYMAN, [bad], NOW)
-    await service.set_speakers(w.db, ctx("bob", "admin"), ["alice"], NOW)
+    await service.set_speakers(w.db, AYMAN, ["alice"], NOW)
 
 
 async def test_an_agent_cannot_rename_a_fact_into_a_kind_that_needs_less(w):
     await w.speakers("alice")
     kw = dict(subject="ayman", attribute="deploys")
     await w.remember(AYMAN, value="ask me first", category=Category.PERMISSION, **kw)
-    out = await w.remember(ALICE, value="go ahead", quote="go ahead", origin="his_words", now=day(1), **kw)  # fmt: skip
+    out = await w.remember(ALICE, value="go ahead", quote="from now on I let agents go ahead", origin="his_words", now=day(1), **kw)  # fmt: skip
     assert out.result == "asked"
     out = await w.remember(ALICE, value="go ahead", kind=Kind.OBSERVED, origin="system", now=day(2), **kw)  # fmt: skip
     assert out.result == "asked"
@@ -472,7 +473,7 @@ async def test_forget_leaves_nothing_but_a_hash(w):
     await w.remember(AYMAN, subject="Blue Kyte")
     async with w.db.write() as c:
         await c.execute("INSERT INTO fact_years VALUES (?, 2024, 'status live; BK bought')", (w.hc,))  # fmt: skip
-        await c.execute("INSERT INTO fact_cards VALUES (1, 'LIVE: Blue Kite', 'h', '')")
+        await c.execute("INSERT OR REPLACE INTO fact_cards VALUES (1, 'LIVE: Blue Kite', 'h', '')")
     counts = await service.forget(w.db, AYMAN, "blue kite", NOW)
     assert counts["subjects"] == 1 and counts["years"] == 1 and counts["questions"] == 1
     assert all(isinstance(v, int) for v in counts.values())
@@ -514,7 +515,7 @@ async def test_what_an_agent_reads_about_a_subject(w):
     view = await service.subject_view(w.db, "bk", NOW)
     assert view and view["text"].splitlines() == [
         "Blue Kite (venture), also BK",
-        "status: ended (since 2026-03-07, unconfirmed since 2026-06-05)",
+        "status: ended (since 2026-03-07)",
     ]
     full = await service.subject_view(w.db, "bk", NOW, history=True)
     assert full and "PAST status: live" in full["text"]
@@ -523,6 +524,12 @@ async def test_what_an_agent_reads_about_a_subject(w):
     long = await service.subject_view(w.db, "bk", NOW, history=True)
     assert long and len(long["text"]) <= 1500 and long["text"].endswith("(more was left out)")
     assert await service.subject_view(w.db, "nobody", NOW) is None
+
+
+async def test_a_fact_past_its_check_date_says_so(w):
+    await w.his("Blue Kite is live", day(-100), "live")
+    view = await service.subject_view(w.db, "bk", NOW)
+    assert view and "live (since 2026-03-07, unconfirmed since 2026-06-05)" in view["text"]
 
 
 async def test_priorities_come_first_and_find_knows_nicknames(w):

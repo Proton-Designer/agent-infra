@@ -5,7 +5,7 @@ One change of a fact is one line with a short id, so a wrong one is undone with 
 14 days (`ASK_AGAIN`) before it is put again; the fact it is about stays "unconfirmed since" in the meantime.
 
 A question's kept statement (fact_questions.statement, JSON) is read by these keys, all optional: subject (the name as it was
-said), attribute, value, near (names that look alike), said_by. It may hold an outsider's words, so this text is for Ayman only."""
+said), attribute, value, near (names that look alike), said_by, valid_from, valid_to. It may hold an outsider's words, so this text is for Ayman only."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Any
 
 from hub.db.conn import Database
-from hub.facts.card import clean, day, iso, parse
+from hub.facts.card import clean, day, iso, last_day, parse
 
 MAX_LINES = 15
 MAX_QUESTIONS = 3
@@ -72,15 +72,23 @@ def _change(row: Any, tz: tzinfo) -> str:
         said = f"Saved: {what} is {clean(str(after.get('value', '')))} ({_who(after, tz)})."
     else:
         said = f"No longer current: {what} is {clean(str(before.get('value', '')))}."
+        if before.get("valid_to") and before["valid_to"] <= row["at"]:
+            return said  # it ended on its own date: there is nothing to undo
     return f"{said} Undo: {short(row['id'])}"
 
 
-def _question(row: Any) -> str:
+def _dates(st: dict[str, Any], tz: tzinfo) -> str:
+    """The dates a yes would save with it."""
+    start, end = st.get("valid_from"), st.get("valid_to")
+    return (f" from {day(parse(start), tz)}" if start else "") + (f" until {last_day(parse(end), tz)}" if end else "")  # fmt: skip
+
+
+def _question(row: Any, tz: tzinfo) -> str:
     """One plain sentence that a yes, a no or a name (for an end: a date) answers."""
     st = _json(row["statement"])
     name = clean(str(row["name"] or st.get("subject") or "this"))
     attribute = str(row["attribute"] or st.get("attribute") or "status")
-    value = clean(str(st.get("value") or row["value"] or ""))
+    value = clean(str(st.get("value") or row["value"] or "")) + _dates(st, tz)
     what = _what(row["subject_id"], name, attribute)
     by = clean(str(st.get("said_by") or "An agent"))
     near = st.get("near")
@@ -94,7 +102,7 @@ def _question(row: Any) -> str:
         )
     elif row["why"] == "clash":
         ask = f"Is {what} now {value}" + (
-            f", not {clean(str(row['value']))}?" if row["value"] else "?"
+            f", not {clean(str(row['holds']))}?" if row["holds"] else "?"
         )
     elif row["why"] == "end_date":
         ask = f"Until which day is {what} {value}?"
@@ -109,7 +117,12 @@ async def _questions(db: Database, now: datetime) -> list[Any]:
     # "asked" counts per topic, closed ones too: a question that comes back under a new id is still the same question.
     # A check question whose fact was confirmed or ended meanwhile is no longer one.
     return await db.fetchall(
-        "SELECT q.*, s.name, f.attribute, f.value FROM fact_questions q"
+        "SELECT q.*, s.name, f.attribute, f.value,"
+        # what a clash is with: the fact that is current when he is asked, not when it came up
+        " (SELECT h.value FROM facts h WHERE h.state='current' AND h.subject_id=q.subject_id"
+        "  AND h.attribute=CASE WHEN json_valid(q.statement) THEN q.statement->>'$.attribute' END"
+        "  AND (h.valid_to IS NULL OR h.valid_to > :now)) AS holds"
+        " FROM fact_questions q"
         " LEFT JOIN facts f ON f.id=q.fact_id"
         " LEFT JOIN fact_subjects s ON s.id=COALESCE(q.subject_id, f.subject_id)"
         " WHERE q.closed_at IS NULL"
@@ -133,7 +146,7 @@ async def build(
         " WHERE ch.shown_at IS NULL AND ch.undone_at IS NULL ORDER BY ch.at, ch.id"
     )
     lines = [("", clean(x)) for x in items]
-    lines += [(q["id"], _question(q)) for q in questions]
+    lines += [(q["id"], _question(q, tz)) for q in questions]
     lines += [(ch["id"], _change(ch, tz)) for ch in changes]
     lines += [("", f"Not answering: {clean(x)}") for x in down]
     if not lines:

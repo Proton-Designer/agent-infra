@@ -112,7 +112,13 @@ async def test_every_kind_of_question_is_one_line_a_short_word_answers(db):
     assert await ask("name", near) == 'Who or what is "Blu Kite x": Blue Kite, Red Kite or something new?'  # fmt: skip
     clash = {"value": "ended", "attribute": "status"}
     assert await ask("clash", clash, subject_id=kite, fact_id=fid) == "Is Blue Kite now ended, not live?"  # fmt: skip
-    assert await ask("clash", clash, subject_id=kite) == "Is Blue Kite now ended?"
+    assert await ask("clash", clash, subject_id=kite) == "Is Blue Kite now ended, not live?"
+    rent = {"value": "900", "attribute": "rent"}  # nothing current to be compared with
+    assert await ask("clash", rent, subject_id=kite) == "Is Blue Kite's rent now 900?"
+    until = {**clash, "valid_from": "2026-12-30T06:00:00.000Z", "valid_to": "2027-01-06T06:00:00.000Z"}  # fmt: skip
+    assert await ask("sensitive", until, subject_id=kite) == (
+        "Is it right that Blue Kite is ended from 30 Dec 2026 until 5 Jan 2027?"
+    )
     trip = {"value": "Denver", "attribute": "location"}
     assert await ask("end_date", trip, subject_id="ayman") == "Until which day is your location Denver?"  # fmt: skip
     speaker = {"value": "ended", "attribute": "status", "said_by": "scout"}

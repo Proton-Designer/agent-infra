@@ -28,7 +28,7 @@ from hub.auth.deps import AuthContext
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import new_id
-from hub.facts import words
+from hub.facts import card, dates, words
 from hub.facts.rules import (
     PROTECTED,
     Action,
@@ -44,13 +44,17 @@ from hub.facts.rules import (
     same,
 )
 from hub.rooms.errors import HubError
+from hub.trust import service as trust
 
 OWNER = "ayman"
 MODES = ("off", "shadow", "on")
-MODE_KEY, SHADOW_KEY, SPEAKERS_KEY = "facts_mode", "facts_shadow", "facts_speakers"
+MODE_KEY, SHADOW_KEY = "facts_mode", "facts_shadow"
 ORIGINS = ("his_words", "system", "signed", "note", "guess", "outside")
 SUBJECT_KINDS = ("venture", "person", "place", "project", "other")
 HAS_STATUS = ("venture", "project")
+INSIDE = ("owner", "local")  # the tiers that may read facts and pass on his words
+# what the card shows of him, whatever an agent files it under: a trip always ends, and no system overrules him on either
+OF_HIM = {"home": Category.HOME, "location": Category.TEMPORARY}
 MAX_VALUE, MAX_QUOTE, MAX_NAME, MAX_VIEW = 300, 500, 80, 1500
 ATTRIBUTE = re.compile(r"[a-z][a-z0-9_]{0,39}")
 _SSN = re.compile(r"(?<!\d)\d{3}[- ]\d{2}[- ]\d{4}(?!\d)|\b(?:ssn|social security)\D{0,20}\d{9}(?!\d)", re.I)  # fmt: skip
@@ -61,16 +65,12 @@ _COLS = (
 )
 
 
-async def _nothing_is_outside(c: aiosqlite.Connection, message_id: str) -> bool:
-    return False
-
-
 @dataclass(frozen=True)
 class Config:
     mode: str = "off"
     tz: str = "UTC"  # what "until 3 March" means in an answer (HUB_WAKE_TIMEZONE)
     # hub/trust: the message holds words from outside, so it is never his
-    is_outside: Callable[[aiosqlite.Connection, str], Awaitable[bool]] = _nothing_is_outside
+    is_outside: Callable[[aiosqlite.Connection, str], Awaitable[bool]] = trust.is_outside
 
 
 @dataclass(frozen=True)
@@ -113,6 +113,7 @@ class Draft:
     valid_from: datetime | None = None
     valid_to: datetime | None = None
     name: str = ""  # the subject as it was called
+    id: str = ""  # a scheduled fact keeps its id when it starts
 
     def statement(self) -> Statement:
         return Statement(
@@ -141,7 +142,7 @@ def _t(ts: str | None) -> datetime | None:
 
 
 def _draft(row: Any, name: str = "") -> Draft:
-    """From a facts row, or from the statement a question keeps."""
+    """From a facts row, or from the statement a question keeps. Without its id: it is a statement, not that row."""
     said = _t(row["said_at"])
     assert said is not None
     return Draft(
@@ -151,9 +152,9 @@ def _draft(row: Any, name: str = "") -> Draft:
     )  # fmt: skip
 
 
-def is_owner(ctx: AuthContext) -> bool:
-    """His own session or token: never a persona or an agent, whatever scopes it holds."""
-    return ctx.agent_id == OWNER and ctx.tier == "owner" and ctx.kind == "human"
+is_owner = (
+    trust.is_owner
+)  # his own session or token: never a persona or an agent, whatever scopes it holds
 
 
 def _only_owner(ctx: AuthContext) -> None:
@@ -219,26 +220,14 @@ async def count_shadow(c: aiosqlite.Connection, results: list[str], now: datetim
         await put_state(c, SHADOW_KEY, json.dumps(counts), now)
 
 
-async def _speakers(c: aiosqlite.Connection) -> set[str]:
-    return set(json.loads(await get_state(c, SPEAKERS_KEY) or "[]"))
-
-
 async def set_speakers(
-    db: Database, ctx: AuthContext, ids: list[str], now: datetime
+    db: Database, ctx: AuthContext, ids: list[str], now: datetime, tz: str = "UTC"
 ) -> dict[str, Any]:
-    """Which agents may pass on his words without a message that proves them."""
-    only_admin(ctx)
-    ids = sorted(set(ids))
+    """Which agents may pass on his words without a message that proves them. hub/trust keeps the list; the card names them."""
+    _only_owner(ctx)
+    ids = await trust.set_speakers(db, ctx, ids)
     async with db.write() as c:
-        for agent_id in ids:
-            if not await _one(
-                c,
-                "SELECT 1 FROM agents WHERE id=? AND trust_tier='local' AND revoked_at IS NULL",
-                (agent_id,),
-            ):
-                raise HubError(422, "every speaker must be a live agent of the local tier")
-        await put_state(c, SPEAKERS_KEY, json.dumps(ids), now)
-        await audit(c, ctx.agent_id, "fact.speakers", None, {"speakers": ids})
+        await card.refresh(c, now, ZoneInfo(tz))
     return {"speakers": ids}
 
 
@@ -283,7 +272,7 @@ def _clean(req: Remember) -> Remember | str:
         value=" ".join(req.value.split()),
         quote=words.flat(req.quote),
     )
-    why = unfit(req.subject, req.value, req.quote)
+    why = unfit(req.subject, req.attribute.replace("_", " "), req.value, req.quote)
     if why:
         return why
     if not ATTRIBUTE.fullmatch(req.attribute):
@@ -351,7 +340,13 @@ async def _add_subject(
 
 
 async def add_subject(
-    db: Database, ctx: AuthContext, name: str, kind: str, aliases: list[str], now: datetime
+    db: Database,
+    ctx: AuthContext,
+    name: str,
+    kind: str,
+    aliases: list[str],
+    now: datetime,
+    tz: str = "UTC",
 ) -> dict[str, Any]:
     """A new subject, or more names for one that is already there under `name`."""
     only_admin(ctx)
@@ -359,6 +354,8 @@ async def add_subject(
     if any(not words.key(n) or len(n) > MAX_NAME for n in labels) or unfit(*labels):
         raise HubError(422, f"a name has 1 to {MAX_NAME} characters and holds no secret")
     async with db.write() as c:
+        if not is_owner(ctx) and await forgotten(c, *labels):
+            raise HubError(409, "this name cannot be added")  # only he brings a forgotten one back
         found = await _subject(c, labels[0])
         if found and found["kind"] != kind:
             raise HubError(409, "that name is already another kind of subject")
@@ -369,6 +366,7 @@ async def add_subject(
                 await _add_alias(c, sid, label, now)
             elif taken["id"] != sid:
                 raise HubError(409, "one of these names already belongs to another subject")
+        await card.refresh(c, now, ZoneInfo(tz))  # an ended venture is listed with its other names
         await audit(c, ctx.agent_id, "fact.subject", sid, {"names": len(labels)})
     return {"id": sid, "name": found["name"] if found else labels[0], "kind": kind}
 
@@ -384,6 +382,7 @@ async def remember(
     async with db.write() as c:
         async with attempt(c, keep=how == "on"):
             out = await _remember(c, ctx, req, now, cfg)
+            await card.refresh(c, now, ZoneInfo(cfg.tz))
         if how == "shadow":
             await count_shadow(c, [out.result], now)
             return Outcome(out.result, "shadow mode: nothing was saved")
@@ -397,7 +396,8 @@ async def _remember(
     if isinstance(cleaned, str):
         return Outcome("refused", cleaned)
     req = cleaned
-    source, said_at, within, listed = Source.GUESS, now, None, True
+    source, said_at, listed = Source.GUESS, now, True
+    body = within = None
     if is_owner(ctx):
         source = Source.OWNER
     elif req.message_id:
@@ -415,7 +415,7 @@ async def _remember(
         said_at = said
         his = m["sender_id"] == OWNER and m["kind"] == "human"
         if his and not await cfg.is_outside(c, req.message_id):
-            within = words.around(m["body"], req.quote)
+            body, within = m["body"], words.around(m["body"], req.quote)
             if within is None:
                 return Outcome("refused", "the quote is not in his own words of that message")
             source = Source.OWNER
@@ -423,16 +423,17 @@ async def _remember(
             return Outcome("refused", "the quote is not in that message")
         else:
             source = Source.OUTSIDER
-    elif req.origin == "outside":
+    elif req.origin == "outside" or ctx.tier not in INSIDE:
+        # a stranger's "he said" is a claim like any other: it cannot even make the hub ask him
         source = Source.OUTSIDER
     elif req.origin != "guess":
-        listed = ctx.agent_id in await _speakers(c)
+        listed = ctx.agent_id in await card.speakers(card.rows_of(c))
         if req.origin == "his_words":
             source = Source.RELAY
         elif listed:
             source = Source(req.origin)
 
-    gone = await _forgotten(c, req.subject, req.value, req.quote)
+    gone = await forgotten(c, req.subject, req.value, req.quote)
     if gone:
         if source is not Source.OWNER or said_at <= max(gone.values()):
             return Outcome("ignored", "nothing was saved")
@@ -441,11 +442,30 @@ async def _remember(
 
     subject = await _subject(c, req.subject)
     sid: str | None = subject["id"] if subject else None
-    if source in (Source.OWNER, Source.RELAY) and not is_owner(ctx):
-        names = [] if sid == OWNER else await _labels(c, sid) if sid else [req.subject]
-        why = words.supports(req.quote, req.value, names, within)
-        if why:
-            return Outcome("refused", why)
+    verdict = "keep"
+    if source is not Source.OUTSIDER and source is not Source.GUESS and not is_owner(ctx):
+        his, tz, said_in = (
+            source in (Source.OWNER, Source.RELAY),
+            ZoneInfo(cfg.tz),
+            within or req.quote,
+        )
+        if his or dates.named(said_in, said_at, tz):
+            verdict = dates.check(said_in, said_at, now, tz, req.valid_from, req.valid_to)
+        if his:
+            starts = req.valid_from is not None and req.valid_from > now
+            if verdict == "keep" and starts and sid != OWNER and req.attribute == "status":
+                verdict = "ask"  # "Blue Kite is over" is about now
+            names = [] if sid == OWNER else await _labels(c, sid) if sid else [req.subject]
+            why = words.supports(
+                req.quote, req.value, names, within, body=body, attribute=req.attribute,
+                me=await _labels(c, OWNER), later=starts and verdict == "keep",
+            )  # fmt: skip
+            if why is None and verdict == "later":
+                why = "the quote names a later day: give the date it starts, as he said it"
+            if why:
+                return Outcome("refused", why)
+        if verdict == "drop":
+            req = replace(req, valid_from=None, valid_to=None)
     if sid is None and req.new_subject_kind and (is_owner(ctx) or "admin" in ctx.scopes):
         sid = await _add_subject(c, req.subject, req.new_subject_kind, ctx.agent_id, now)
     draft = Draft(
@@ -457,7 +477,14 @@ async def _remember(
         await audit(c, ctx.agent_id, "fact.asked", out.question_id, {"subject": sid, "source": source.value})  # fmt: skip
         return out
     await activate(c, now)
-    return await save(c, draft, now)
+    if verdict == "ask":
+        if sid is None:  # the answer to "who is that" must not settle the date as well
+            return Outcome("refused", "his words do not give these dates")
+        return await _ask(c, "sensitive", draft, now, "his words do not give these dates: he is asked")  # fmt: skip
+    out = await save(c, draft, now)
+    if verdict == "drop":
+        return replace(out, why=f"{out.why}; without the dates, which are not in his words")
+    return out
 
 
 async def save(c: aiosqlite.Connection, d: Draft, now: datetime) -> Outcome:
@@ -466,6 +493,8 @@ async def save(c: aiosqlite.Connection, d: Draft, now: datetime) -> Outcome:
     if d.subject_id:
         subject = await _one(c, "SELECT kind FROM fact_subjects WHERE id=?", (d.subject_id,))
         current = await _current(c, d.subject_id, d.attribute)
+        if d.subject_id == OWNER and d.attribute in OF_HIM:
+            d = replace(d, category=OF_HIM[d.attribute], kind=Kind.DECLARED)
         if current and d.said_by != OWNER:
             # an agent, even one that quotes him, cannot rename a fact into a kind that needs less
             d = replace(d, kind=Kind(current["kind"]))
@@ -481,7 +510,7 @@ async def save(c: aiosqlite.Connection, d: Draft, now: datetime) -> Outcome:
             "SELECT value FROM fact_history WHERE subject_id=? AND attribute=? AND why='undone' AND ended_at >= ?",
             (d.subject_id, d.attribute, iso(d.said_at)),
         ):
-            if same(h["value"], d.value):  # the same old message, read once more
+            if same(h["value"], d.value) and not d.id:  # the same old message, read once more
                 return Outcome("ignored", "he undid this")
     new = d.statement()
     verdict = decide(_draft(current).statement() if current else None, new, now)
@@ -554,21 +583,20 @@ async def _confirm(
     or an old message that agrees renews nothing, or it would push his own later words behind it."""
     old, new = _draft(current).statement(), d.statement()
     if new.rank > old.rank or (new.rank == old.rank and new.said_at > old.said_at):
-        by = check_by(old.category, d.said_at)
+        by = check_by(old.category, d.said_at, old.value)
         await c.execute(
-            "UPDATE facts SET source=?, quote=?, said_by=?, message_id=?, said_at=?, check_by=?, unconfirmed_since=?"
+            "UPDATE facts SET source=?, quote=?, said_by=?, message_id=?, said_at=?, check_by=?, unconfirmed_since=NULL"
             " WHERE id=?",
-            (d.source.value, d.quote, d.said_by, d.message_id, iso(d.said_at), _iso_or(by),
-             iso(by) if by and by <= now else None, current["id"]),
+            (d.source.value, d.quote, d.said_by, d.message_id, iso(d.said_at), _iso_or(by), current["id"]),
         )  # fmt: skip
         await _settled(c, d, now)
     if ends and iso(ends) != current["valid_to"]:
         await c.execute("UPDATE facts SET valid_to=? WHERE id=?", (iso(ends), current["id"]))
+        after = await _row(c, current["id"])
         if ends > now:
-            after = await _row(c, current["id"])
             await _changed(c, current["subject_id"], current["attribute"], current, after, now)
         else:
-            await activate(c, now)
+            await _end(c, after, ends, now)
     return Outcome("confirmed", why, current["id"])
 
 
@@ -585,8 +613,8 @@ async def _row(c: aiosqlite.Connection, fact_id: str) -> Any:
 
 
 async def _insert(c: aiosqlite.Connection, d: Draft, state: str, now: datetime) -> str:
-    fid = new_id()
-    by = _iso_or(check_by(d.category, d.said_at)) if state != "claim" else None
+    fid = d.id or new_id()
+    by = _iso_or(check_by(d.category, d.said_at, d.value)) if state != "claim" else None
     await c.execute(
         f"INSERT INTO facts(id, {_COLS}, state, check_by, created_at) VALUES ({','.join('?' * 16)})",
         (fid, *d.cols(), state, by, iso(now)),
@@ -709,8 +737,8 @@ async def answer(
             if q["why"] == "check" and q["fact_id"]:
                 f = await _row(c, q["fact_id"])
                 if f["state"] == "current":
-                    await _retire(c, f, "ended", now, now)
-                    await _changed(c, f["subject_id"], f["attribute"], f, None, now)
+                    await _end(c, f, now, now)
+            await card.refresh(c, now, ZoneInfo(tz))
             await audit(c, ctx.agent_id, "fact.answer", q["id"], {"answer": "no"})
             return Outcome("ignored", "closed: nothing was saved" if q["why"] != "check" else "it has ended")  # fmt: skip
         if q["why"] == "check":
@@ -739,6 +767,14 @@ async def answer(
         out = await save(c, d, now)
         if out.result == "refused":
             raise HubError(422, out.why)
+        if q["why"] == "check" and (f := await _row(c, q["fact_id"])) and same(f["value"], d.value):
+            # he confirmed it, also where his word ranks below the system's and `save` therefore renewed nothing
+            by = check_by(Category(f["category"]), now, f["value"])
+            await c.execute(
+                "UPDATE facts SET check_by=?, unconfirmed_since=NULL WHERE id=?",
+                (_iso_or(by), f["id"]),
+            )
+        await card.refresh(c, now, ZoneInfo(tz))
         await audit(c, ctx.agent_id, "fact.answer", q["id"], {"result": out.result})
     return out
 
@@ -783,6 +819,7 @@ async def questions(db: Database, ctx: AuthContext) -> list[dict[str, Any]]:
             {
                 "id": r["id"], "why": r["why"], "subject": r["name"] or kept.get("subject"),
                 "attribute": r["attribute"] or kept.get("attribute"), "value": r["value"] or kept.get("value"),
+                "from": kept.get("valid_from"), "until": kept.get("valid_to"),
                 "quote": kept.get("quote"), "near": kept.get("near"), "said_by": kept.get("said_by"),
                 "created_at": r["created_at"], "asked_at": r["asked_at"],
             }
@@ -794,31 +831,51 @@ async def questions(db: Database, ctx: AuthContext) -> list[dict[str, Any]]:
 _DUE = "((state='current' AND valid_to <= ?) OR (state='scheduled' AND valid_from <= ?))"
 
 
-async def activate(c: aiosqlite.Connection, now: datetime) -> int:
-    """What has ended goes to history, what has started becomes current (through the rules, so a newer word still wins)."""
-    at, n = iso(now), 0
+@dataclass(frozen=True)
+class Moved:
+    ended: int
+    started: int
+    set_aside: int  # something newer had replaced it, he is asked about it, or it was over before it started
+
+
+async def _end(c: aiosqlite.Connection, row: Any, ended_at: datetime, now: datetime) -> None:
+    """A current fact stops being current and nothing takes its place."""
+    await _retire(c, row, "ended", ended_at, now)
+    await _changed(c, row["subject_id"], row["attribute"], row, None, now)
+
+
+async def activate(c: aiosqlite.Connection, now: datetime) -> Moved:
+    """What has ended goes to history, what has started becomes current through the rules: a newer word still wins, and a
+    note that clashes with his own word asks. The one place where time does this, for reads, writes and the nightly run."""
+    at, ended, started, aside = iso(now), 0, 0, 0
     for f in await _all(c, "SELECT * FROM facts WHERE state='current' AND valid_to <= ?", (at,)):
-        await _retire(c, f, "ended", _t(f["valid_to"]) or now, now)
-        await _changed(c, f["subject_id"], f["attribute"], f, None, now)
-        n += 1
+        await _end(c, f, _t(f["valid_to"]) or now, now)
+        ended += 1
+    # in the order they start, so two that became due while the hub was off end as they would have one by one
     for f in await _all(
         c, "SELECT * FROM facts WHERE state='scheduled' AND valid_from <= ? ORDER BY valid_from, said_at, id", (at,),
     ):  # fmt: skip
         await c.execute("DELETE FROM facts WHERE id=?", (f["id"],))
-        await save(c, _draft(f), now)
-        n += 1
-    return n
+        out = await save(c, replace(_draft(f), id=f["id"]), now)
+        if out.result in ("saved", "confirmed"):
+            started += 1
+        else:
+            aside += 1
+    return Moved(ended, started, aside)
 
 
-async def settle(db: Database, now: datetime) -> None:
+async def settle(db: Database, now: datetime, tz: str = "UTC") -> None:
     """Before a read: apply what time has changed. Takes the write lock only when something is due."""
     if await db.fetchone(f"SELECT 1 FROM facts WHERE {_DUE} LIMIT 1", (iso(now), iso(now))):
         async with db.write() as c:
             await activate(c, now)
+            await card.refresh(c, now, ZoneInfo(tz))
 
 
 # ---- taking back
-async def undo(db: Database, ctx: AuthContext, change_id: str, now: datetime) -> dict[str, Any]:
+async def undo(
+    db: Database, ctx: AuthContext, change_id: str, now: datetime, tz: str = "UTC"
+) -> dict[str, Any]:
     _only_owner(ctx)
     async with db.write() as c:
         ch = await _by_id(c, "fact_changes", change_id)
@@ -828,7 +885,8 @@ async def undo(db: Database, ctx: AuthContext, change_id: str, now: datetime) ->
         current = await _current(c, ch["subject_id"], ch["attribute"])
         if (current["id"] if current else None) != (after["id"] if after else None):
             raise HubError(409, "something newer has replaced this change")
-        if after is None and await _one(
+        # an undo is no later change: it only went back to where this one was
+        if await _one(
             c,
             "SELECT 1 FROM fact_changes WHERE subject_id=? AND attribute=? AND undone_at IS NULL"
             " AND rowid > (SELECT rowid FROM fact_changes WHERE id=?)",
@@ -861,9 +919,10 @@ async def undo(db: Database, ctx: AuthContext, change_id: str, now: datetime) ->
                     await c.execute("DELETE FROM fact_history WHERE id=?", (h["id"],))
         at = iso(now)
         await c.execute("UPDATE fact_changes SET undone_at=? WHERE id=?", (at, ch["id"]))
-        # a change like any other, but not news to him
+        # written down like any other change, but it is not news to him and not a step to undo
         cid = await _changed(c, ch["subject_id"], ch["attribute"], current, before, now)
-        await c.execute("UPDATE fact_changes SET shown_at=? WHERE id=?", (at, cid))
+        await c.execute("UPDATE fact_changes SET shown_at=?, undone_at=? WHERE id=?", (at, at, cid))
+        await card.refresh(c, now, ZoneInfo(tz))
         await audit(c, ctx.agent_id, "fact.undo", ch["id"], {"restored": before is not None})
     return {"undone": ch["id"], "restored": before is not None}
 
@@ -873,15 +932,20 @@ def _hash(norm: str) -> str:
     return hashlib.sha256(norm.encode()).hexdigest()
 
 
-async def _forgotten(c: aiosqlite.Connection, *texts: str) -> dict[str, datetime]:
-    """The forgotten names in these texts: hash -> when. Every run of up to six words is tried, since only hashes are kept."""
+async def forgotten(c: aiosqlite.Connection, *texts: str) -> dict[str, datetime]:
+    """The forgotten names in these texts: hash -> when. Every run of words that could be a name is
+    tried, since only hashes are kept."""
     gone = {r["norm_hash"]: _t(r["at"]) for r in await _all(c, "SELECT * FROM fact_forgotten")}
     if not gone:
         return {}
     tried: set[str] = set()
     for text in texts:
         w = re.findall(r"[^\W_]+", text.casefold())
-        tried |= {_hash("".join(w[i : i + n])) for n in range(1, 7) for i in range(len(w) - n + 1)}
+        tried |= {
+            _hash("".join(w[i : i + n]))
+            for n in range(1, MAX_NAME // 2 + 1)
+            for i in range(len(w) - n + 1)
+        }
         tried.add(_hash(words.key(text)))
     return {h: at for h, at in gone.items() if h in tried and at}
 
@@ -912,7 +976,9 @@ def _strings(row: Any, cols: str) -> list[str]:
     return out
 
 
-async def forget(db: Database, ctx: AuthContext, phrase: str, now: datetime) -> dict[str, int]:
+async def forget(
+    db: Database, ctx: AuthContext, phrase: str, now: datetime, tz: str = "UTC"
+) -> dict[str, int]:
     """Gone from every table, and only a hash stays, so that an old chat imported later cannot bring it back."""
     _only_owner(ctx)
     phrase = " ".join(phrase.split())
@@ -936,13 +1002,28 @@ async def forget(db: Database, ctx: AuthContext, phrase: str, now: datetime) -> 
         if subject:
             await c.execute("DELETE FROM fact_subjects WHERE id=?", (subject["id"],))
         counts["subjects"] = int(subject is not None)
+        counts["aliases"] = counts["names_left"] = 0
+        for a in await _all(
+            c, "SELECT a.norm, a.label, s.name FROM fact_aliases a JOIN fact_subjects s ON s.id=a.subject_id"
+        ):  # fmt: skip
+            if not any(words.names(a["label"], name) for name in names):
+                continue
+            if a["norm"] == words.key(
+                a["name"]
+            ):  # "Blue Kite Two" is something else: he can forget that by its own name
+                counts["names_left"] += 1
+            else:
+                counts["aliases"] += (await c.execute("DELETE FROM fact_aliases WHERE norm=?", (a["norm"],))).rowcount  # fmt: skip
         for norm in {words.key(n) for n in names}:
             await c.execute(
                 "INSERT INTO fact_forgotten(norm_hash, at) VALUES (?,?)"
                 " ON CONFLICT(norm_hash) DO UPDATE SET at=excluded.at",
                 (_hash(norm), iso(now)),
             )
-        await c.execute("DELETE FROM fact_cards")
+        await c.execute(
+            "DELETE FROM fact_cards"
+        )  # first: a new one that is too long must not leave the old
+        await card.refresh(c, now, ZoneInfo(tz))
         await audit(c, ctx.agent_id, "fact.forget", None, counts)
     return counts
 

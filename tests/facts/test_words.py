@@ -151,7 +151,13 @@ def test_a_long_message_is_read_quickly():
         ("I moved to Springfield", "Springfield", [], True),
         ("I moved to Springfield", "Shelbyville", [], False),
         ("I don't live in Springfield", "Springfield", [], False),
-        ("no calls before 9", "no calls before 9", [], True),
+        (
+            "no calls before 9",
+            "no calls before 9",
+            [],
+            False,
+        ),  # whose rule? he has to say "me" or "my"
+        ("no calls to me before 9", "no calls to me before 9", [], True),
         ("should I move to Springfield", "Springfield", [], False),
     ],
 )

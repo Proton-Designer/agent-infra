@@ -11,11 +11,12 @@ import asyncio
 import logging
 from collections import Counter
 from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
 
 import aiosqlite
 
 from hub.db.conn import Database
-from hub.facts import service, words
+from hub.facts import card, service, words
 from hub.facts.rules import Category, Kind, Source
 
 log = logging.getLogger("hub.facts")
@@ -62,6 +63,8 @@ async def sweep(db: Database, now: datetime, cfg: service.Config | None = None) 
                 except Exception:  # one message that cannot be read must not stop the ones after it
                     log.exception("facts: message %s could not be read", m["id"])
                     done["failed"] += 1
+            if done:
+                await card.refresh(c, now, ZoneInfo(cfg.tz))
         if mode == "shadow":
             await service.count_shadow(c, list(done.elements()), now)
         # a full batch: there may be more of his below the newest message
@@ -80,10 +83,14 @@ async def _read(
     said = {sid: (status, quote) for sid, status, quote in words.statuses(m["body"], aliases)}
     if not said or await cfg.is_outside(c, m["id"]):
         return []
+    await service.activate(c, now)
     out: list[str] = []
     for sid, (status, quote) in said.items():
         if service.unfit(quote) or len(quote) > service.MAX_QUOTE:
             out.append("refused")
+            continue
+        if await service.forgotten(c, quote):  # written before he said forget, or in passing since
+            out.append("ignored")
             continue
         draft = service.Draft(
             sid, "status", status, Category.VENTURE, Kind.DECLARED, Source.OWNER, quote, service.OWNER, m["id"],

@@ -6,6 +6,7 @@ hub reads his own messages for the few statements it can recognise by itself (`s
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 
 from hub.facts.rules import Mode
 
@@ -35,6 +36,7 @@ _GOOD = rf"{_NOW}|for good|permanently"
 _MONTH = (
     r"(?:january|february|march|april|may|june|july|august|september|october|november|december)"
 )
+_DAY_NAMES = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 _PAST = (
     rf"{_GOOD}|today|yesterday|(?:earlier )?this (?:week|month|year)|"
     rf"last (?:week|month|year|spring|summer|fall|autumn|winter|{_MONTH})|in {_MONTH}(?: \d{{4}})?|in \d{{4}}"
@@ -89,6 +91,61 @@ _OTHERS = re.compile(
     r"\b(?:(?!(?:i|we)\b)[\w'.-]+ (?:still )?(?:said|says|thinks?|thought|told|tells|claims?|claimed|wrote|writes|"
     r"keeps? (?:saying|thinking|telling))|(?:keeps?|kept) (?:saying|thinking|telling)|"
     r"(?:they|people|you) say|according to|supposedly|apparently)\b",
+    re.I,
+)
+# a statement about himself: only these shapes for where he lives, is and works (they stand on the Now card), with @ where
+# the value stands and ME for "I", "we" or his name. NOW holds today, LATER only from a date on
+_HOW = (
+    r"(?:(?:now|just|officially|finally|already|currently|also|still|permanently|recently|all)\s+)*"
+)
+_THERE = r"(?:(?:back|over|out|down|up)\s+)?(?:(?:in|to|into|at|near)\s+)?(?:(?:the|a|an|my|our|new|place|apartment|house|flat|in|at)\s+)*"
+_OF_HIS = r"(?:my|our|ME's)\s+(?:(?:new|current|permanent|home|job|day)\s+)?"
+_JOB_AT = r"(?:(?:at|for|with|as|in)\s+)?(?:(?:a|an|the|my|our)\s+)?"
+_ABOUT_HIM: dict[str, tuple[str, str]] = {
+    "home": (
+        rf"ME(?:'re|'m|'ve| am| are| is| have| has)?\s+{_HOW}(?:lives?|living|resides?|residing|moved|relocated|based|settled)\s+{_THERE}@|"
+        rf"{_OF_HIS}(?:home|address|place|apartment|house|city|base)(?:'s| is)(?: now)?\s+(?:(?:in|at)\s+)?@|"
+        rf"@ is (?:now |officially )?{_OF_HIS}(?:home|address|base|city)",
+        rf"ME(?:'re|'m|'ll| am| are| is| will)?\s+{_HOW}(?:be\s+)?(?:mov(?:e|ing)|relocat(?:e|ing)|live|living)\s+{_THERE}@",
+    ),
+    "location": (
+        rf"ME(?:'re|'m| am| are| is)\s+{_HOW}(?:(?:staying|travell?ing|visiting|away|out|over|back|here|on (?:a |my |our )?(?:trip|vacation|holiday))\s+)?"
+        r"(?:(?:in|at|to|visiting)\s+)?(?:the\s+)?@|"
+        rf"ME(?:'ve| have| has)?\s+{_HOW}(?:landed|arrived|got) (?:in|at|to)\s+@",
+        rf"ME(?:'re|'m|'ll| am| are| is| will)?\s+{_HOW}(?:be\s+)?(?:fly(?:ing)?|head(?:ing)?|driving|off|leaving|in|at)\s+(?:(?:to|for)\s+)?@",
+    ),
+    "job": (
+        rf"ME(?:'re|'m|'ve| am| are| is| have| has)?\s+{_HOW}(?:works?|working|started|started work|started working|employed|joined|got a job|got hired)\s+{_JOB_AT}@|"
+        rf"ME(?:'re|'m| am| are| is)\s+{_HOW}(?:(?:a|an|the|our)\s+)@|"
+        rf"{_OF_HIS}(?:job|title|role|employer|position|company)(?:'s| is)(?: now)?\s+{_JOB_AT}@",
+        rf"ME(?:'re|'m|'ll| am| are| is| will)?\s+{_HOW}(?:be\s+)?(?:start(?:ing)?|join(?:ing)?)\s+(?:work(?:ing)?\s+)?{_JOB_AT}@",
+    ),
+}  # fmt: skip
+_WHICH = {"home": "home", "city": "home", "address": "home", "residence": "home", "location": "location", "travel": "location",
+          "trip": "location", "job": "job", "employer": "job", "work": "job", "workplace": "job", "company": "job",
+          "title": "job", "role": "job", "position": "job"}  # fmt: skip
+# what may follow: the end, a time, a place it is in. Never another name ("Springfield Heights") or a second verb
+_THEN = (
+    r"[\s.!]*(?:$|\b(?:with|since|until|till|for|from|now|again|right|this|next|last|at|in|near|as|to|permanently|temporarily|"
+    rf"on|by|these|full|part|today|tonight|yesterday|tomorrow|starting|after|before|through|over|already|officially|\d+|{'|'.join(_DAY_NAMES)}|{_MONTH})\b)"
+)
+_ELSEWHERE = re.compile(
+    r"\b(?:then|back|left|moved|moving|returned|before that|not any ?more)\b", re.I
+)
+_FIRST = re.compile(r"\b(?:i|im|ive|we|weve|me|my|mine|our|ours|us)\b", re.I)
+_PERSON = re.compile(
+    r"\b(?:he|she|they|him|her|hers|his|them|their|theirs|who|you|your)\b|"
+    r"\b(?:my|our|ME's) (?:\w+ ){0,2}?(?:brother|sister|sibling|mom|mum|mother|dad|father|parents?|family|wife|husband|partner|"
+    r"girlfriend|boyfriend|fianc\w+|ex|friends?|buddy|roommate|cousin|uncle|aunt|son|daughter|kids?|child|children|nephew|niece|"
+    r"grand\w+|boss|manager|team|landlord|lawyer|doctor|dentist|accountant|co-?founder|colleague|coworker|client|customer|"
+    r"neighbou?r|teacher|professor|agent|assistant|guy|dog|cat)\b|"
+    r"\b(?:heard|hear|know|knew|told|tell|said|say|saw|see|read|remember|met|asked|helped|visited|calling|called|got)\b",
+    re.I,
+)
+_NAME = re.compile(r"(?<=\s)(?!(?:I|I'm|I've|I'll|I'd|My|We|Our|" + "|".join(d.title() for d in _DAY_NAMES) + r")\b)[A-Z][a-z]+\b")  # fmt: skip
+_NO_LONGER = re.compile(
+    r"\b(?:used to|formerly|former|no longer|any ?more|stopp?(?:ed|ing)?|quit(?:ting)?|left|leaving|previous(?:ly)?|lived|worked|"
+    r"was|were|moved (?:out|away|from)|instead of|rather than|except|hardly|barely|neither|wish)\b",
     re.I,
 )
 # said anywhere in the message, it takes the rest of it back
@@ -228,20 +285,89 @@ def statuses(body: str, aliases: dict[str, str]) -> list[tuple[str, str, str]]:
     return [o for o in out if len(says[o[0]]) == 1 and loose <= {o[1]}]
 
 
+def taken_back(body: str) -> bool:
+    """He says somewhere in the message that he did not mean it."""
+    return _NOT_MEANT.search(flat(own_words(body))) is not None
+
+
+def _with(text: str, value: str) -> list[str]:
+    """The clauses of a sentence that hold the value, with @ in its place. A value that does not stand there in one piece stays
+    as it is in the one clause that has all its words, if there is one."""
+    text = flat(text).replace("@", "…")
+    parts = [re.escape(w) for w in re.findall(r"\w+", flat(value))]
+    marked, n = re.subn(rf"(?<!\w){r'\W+'.join(parts)}(?!\w)", "@", text, flags=re.I)
+    if n:
+        return [c for c in _CLAUSE.split(marked) if "@" in c]
+    words = set(re.findall(r"\w+", flat(value).casefold()))
+    return [c for c in _CLAUSE.split(text) if words <= set(re.findall(r"\w+", c.casefold()))]
+
+
+def _about_him(text: str, value: str, topic: str | None, me: str, later: bool) -> str | None:
+    """Why this sentence does not say it about HIM. Every clause with the value must."""
+    clauses = _with(text, value)
+    if not clauses:
+        return "the quote does not say that in one piece"
+    name = re.compile(me, re.I)
+    for clause in clauses:
+        if topic:
+            now, ahead = _ABOUT_HIM[topic]
+            who = rf"(?:i|we|{me})"
+            c = re.sub(r"\b(i|we)(m|ve)\b", r"\1'\2", clause, flags=re.I)
+
+            def says(shape: str, c: str = c, who: str = who) -> bool:
+                return (
+                    re.match(rf"{_LEAD}(?:{shape.replace('ME', who)}){_THEN}", c, re.I) is not None
+                )
+
+            if not says(now) and not (later and says(ahead)):
+                if says(ahead):
+                    return (
+                        "the quote says that it comes later: give the date it starts, as he said it"
+                    )
+                return "the quote does not say that he himself lives, is or works there"
+        else:
+            if not _FIRST.search(clause.replace("@", value)) and not name.search(clause):
+                return "the quote is not about him: he says neither I or my nor his name"
+            if re.search(_PERSON.pattern.replace("ME", me), clause, re.I) or _NAME.search(name.sub("", clause)):  # fmt: skip
+                return "the quote speaks of somebody else"
+    if topic and _ELSEWHERE.search(_after(text, value)):
+        return "the quote goes on about another place"
+    return None
+
+
+def _about_it(text: str, value: str, subject_names: list[str], attribute: str) -> str | None:
+    """Why the value is not said of this subject: it stands in a clause without its name, or belongs to something of theirs
+    ("Blue Kite's bookkeeper charges 900" is not Blue Kite's rent)."""
+    clauses = [c.replace("@", value) for c in _with(text, value)]
+    if not clauses or not all(any(names(c, n) for n in subject_names) for c in clauses):
+        return "the quote does not say that about the subject"
+    for c in clauses:
+        for n in subject_names:
+            m = re.search(rf"{_named(n)}'s ((?:\w+\W+){{1,3}})", c.casefold())
+            if m and not set(re.findall(r"\w+", m.group(1))) & set(attribute.split("_")):
+                return "the quote speaks of something else of theirs"
+    return None
+
+
 def supports(
-    quote: str, value: str, subject_names: list[str], within: str | None = None
-) -> str | None:
-    """Why the quote does NOT say this, or None when it does. `subject_names` empty = the fact is about him. `within` = the
-    sentence the quote was cut from: that has to say it too."""
+    quote: str, value: str, subject_names: list[str], within: str | None = None, *,
+    body: str | None = None, attribute: str = "", me: Sequence[str] = ("Ayman",), later: bool = False,
+) -> str | None:  # fmt: skip
+    """Why the quote does NOT say this, or None when it does. `subject_names` empty = the fact is about him, whose own names
+    are `me`: then he says it of himself. `within` = the sentence the quote was cut from: that has to say it too. `body` = the
+    whole message: it must not take it back. `later` = the fact starts on a date to come."""
     q, whole = flat(quote), flat(within or quote)
     if mode(whole) is not Mode.STATES:
         return "the quote asks or supposes; it does not state"
+    if body is not None and taken_back(body):
+        return "he takes it back in the same message"
     if subject_names and not any(names(q, n) for n in subject_names):
         return "the quote does not name the subject"
     status = status_of(value)
     if status is not None and subject_names:
         it = dict.fromkeys(subject_names, "it")
-        clear = all({s for _, s, _ in statuses(text, it)} == {status} for text in (q, whole))
+        texts = (q, whole) if body is None else (q, whole, body)
+        clear = all({s for _, s, _ in statuses(text, it)} == {status} for text in texts)
         return None if clear else "the quote does not give that status"
     have = set(re.findall(r"\w+", q.casefold()))
     missing = [w for w in re.findall(r"\w+", flat(value).casefold()) if w not in have]
@@ -249,4 +375,21 @@ def supports(
         return f"not in the quote: {', '.join(missing[:5])}"
     if _NEGATED.search(whole) and not _NEGATED.search(flat(value)):
         return "the quote says it is not so"
+    for text in dict.fromkeys((q, whole)):
+        if any(_NO_LONGER.search(c) for c in _with(text, value)):
+            return "the quote says that it is no longer so"
+        if subject_names:
+            why = _about_it(text, value, subject_names, attribute)
+        else:
+            topic = next((_WHICH[w] for w in attribute.split("_") if w in _WHICH), None)
+            why = _about_him(text, value, topic, "|".join(map(_named, filter(key, me))), later)
+        if why:
+            return why
     return None
+
+
+def _after(text: str, value: str) -> str:
+    """The clauses that follow the value."""
+    clauses = _CLAUSE.split(flat(text))
+    at = next((i for i, c in enumerate(clauses) if flat(value).casefold() in c.casefold()), len(clauses))  # fmt: skip
+    return " ".join(clauses[at + 1 :])
