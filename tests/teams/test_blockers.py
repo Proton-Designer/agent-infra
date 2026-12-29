@@ -9,6 +9,7 @@ import re
 import shutil
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -282,7 +283,7 @@ async def test_a_question_makes_only_ones_own_running_card_wait(hub, repo, asks,
         await t.call("lead", "POST", f"/v1/tasks/{k}/reassign", json={"assignee": E2})
     if why == "already blocked":
         await block(t, k, "agent", E2)
-    kw = {"reply": "hook"} if why == "permission" else {}
+    kw: dict[str, Any] = {"reply": "hook"} if why == "permission" else {}
     before = await state_of(hub, k)
     with pytest.raises(HubError):
         await ask_owner.create(hub.db, hub.app.state, ME, "Q?", ["a", "b"], "a", 60, card="01NONE" if why == "no such" else k, **kw)  # fmt: skip
@@ -315,6 +316,76 @@ async def test_his_own_unblock_is_not_told_to_him(hub, repo):
     k = await at_stage(hub, t, "His yes", "blocked")
     await t.call("owner", "POST", f"/v1/tasks/{k}/unblock", json={})
     assert "went on without you" not in (await digest.build(hub.db))["text"]
+
+
+async def test_he_named_as_an_agent_is_still_him(hub, repo):
+    """`agent` + `ayman` was taken as a wait on some agent: a date could end it, and he was not told."""
+    t = await setup(hub, repo)
+    k = await card(hub, t, "His yes", "in_progress")
+    r = await wait(t, k, "agent", "ayman", "date:2027-06-01")
+    assert r.status_code == 422 and "ask_owner" in r.text
+    r = await wait(t, k, "agent", "ayman")
+    assert r.status_code == 200 and r.json()["blocker"]["on_kind"] == "owner"
+    assert "owner" in r.json()["notified"]
+
+
+async def test_the_minute_that_ends_one_wait_never_ends_the_next_one(hub, repo, monkeypatch):
+    """Between the hub's look and its write the holder may have gone on and asked Ayman: that is another wait."""
+    t = await setup(hub, repo)
+    a, k = await card(hub, t, "First", "in_progress"), await card(hub, t, "Second", "in_progress")
+    await wait(t, k, "card", a)
+    await move(t, "e1", a, "complete")
+    real = blockers._look
+
+    async def slow(db, b):
+        said = await real(db, b)
+        assert (await t.call("e1", "POST", f"/v1/tasks/{k}/unblock", json={})).status_code == 200
+        await block(t, k)
+        return said
+
+    with monkeypatch.context() as m:
+        m.setattr(blockers, "_look", slow)
+        assert await blockers.clear(hub.db, hub.app.state) == []
+    b = await row(hub, k)
+    assert b is not None and b["on_kind"] == "owner" and await stage_of(t, k) == "blocked"
+
+
+@pytest.mark.parametrize("way,word", [("backlog", " parked"), ("canceled", " canceled")])
+async def test_he_hears_of_a_card_put_aside_or_canceled_while_it_waited_on_him(hub, repo, way, word):  # fmt: skip
+    t = await setup(hub, repo)
+    k = await at_stage(hub, t, "His yes", "blocked")
+    assert (await move(t, "e1", k, way, note="not now")).status_code == 200
+    b = await hub.db.fetchone("SELECT resolved_by FROM task_blockers WHERE task_id=? AND on_kind='owner'", (k,))  # fmt: skip
+    assert b["resolved_by"] == E1  # under its own name, not the hub's
+    assert f"went on without you: 1 cards that waited on you ({k}{word})" in (await digest.build(hub.db))["text"]  # fmt: skip
+
+
+@pytest.mark.parametrize("ends", ["unblock_task", "card", "date", "ask", "his button"])
+async def test_however_a_wait_ends_the_card_says_working_so_that_the_next_need_is_a_new_one(
+    hub, repo, asks, ends
+):
+    """Who reads the card's updates (his phone's "is this the same need?") sees every end of a wait, also the ones the hub finds itself."""
+    t = await setup(hub, repo)
+    a, k = await card(hub, t, "First", "in_progress"), await card(hub, t, "Second", "in_progress")
+    if ends == "ask":
+        await ask_owner.answer(hub.db, hub.app.state, AYMAN, await ask(hub, k), 0)
+    elif ends == "card":
+        await wait(t, k, "card", a)
+        await move(t, "e1", a, "complete")
+    elif ends == "date":
+        await wait(t, k, "date", "2027-06-01")
+        await put(hub, "UPDATE task_blockers SET until_id=? WHERE task_id=?", in_seconds(-1), k)
+    else:
+        await block(t, k)
+        await t.call("e1" if ends == "unblock_task" else "owner", "POST", f"/v1/tasks/{k}/unblock", json={})  # fmt: skip
+    await sweep.sweep_once(hub.app.state)
+    await block(t, k, reason="and now this")
+    said = await hub.db.fetchall(
+        "SELECT json_extract(data,'$.state') AS s, json_extract(data,'$.resumed') AS r FROM messages WHERE kind='task_update'"
+        " AND json_extract(data,'$.task')=? ORDER BY seq",
+        (k,),
+    )
+    assert [(x["s"], x["r"]) for x in said] == [("working", None), ("input_required", None)] * 2
 
 
 # ------------------------------------------------------------------------------------------------ blocked while in review
@@ -469,6 +540,36 @@ async def test_when_what_it_waits_for_is_gone_the_turn_passes_to_the_lead_once(h
     assert (b["on_kind"], b["on_id"], b["until_kind"]) == ("agent", LEAD, None)
 
 
+async def test_an_agent_that_leaves_many_waiting_is_one_message_to_the_lead(hub, repo):
+    t = await setup(hub, repo)
+    await hub.make("other-1", scopes=["hub:read", "hub:send", "hub:tasks"])
+    ks = [await card(hub, t, f"Card {i}", "in_progress") for i in range(12)]
+    for k in ks:
+        assert (await wait(t, k, "agent", "other-1", who="owner")).status_code == 200
+    await agents.revoke(hub.db, "ayman", "other-1")
+    for _ in range(2):
+        await sweep.sweep_once(hub.app.state)
+    said = await told(hub, LEAD, "blocker_passed")
+    assert len(said) == 1 and said[0].startswith("Your turn, 12 cards:") and "and 2 more" in said[0]
+    now_on = await hub.db.fetchall("SELECT on_id FROM task_blockers WHERE resolved_at IS NULL")
+    assert [r["on_id"] for r in now_on] == [LEAD] * 12
+
+
+@pytest.mark.parametrize("status", ["paused", "stopped"])
+async def test_the_lead_of_a_team_that_does_not_run_is_asked_when_it_runs_again(hub, repo, status):
+    t = await setup(hub, repo)
+    await hub.make("other-1", scopes=["hub:read", "hub:send", "hub:tasks"])
+    k = await card(hub, t, "Waits", "in_progress")
+    await wait(t, k, "agent", "other-1")
+    await put(hub, "UPDATE teams SET status=? WHERE id='kg2'", status)
+    await agents.revoke(hub.db, "ayman", "other-1")
+    await sweep.sweep_once(hub.app.state)
+    assert await told(hub, LEAD, "blocker_passed") == []
+    await put(hub, "UPDATE teams SET status='running' WHERE id='kg2'")
+    await sweep.sweep_once(hub.app.state)
+    assert len(await told(hub, LEAD, "blocker_passed")) == 1
+
+
 async def test_the_holder_of_the_card_it_waits_for_is_gone_the_card_is_not(hub, repo):
     t = await setup(hub, repo)
     a, k = await card(hub, t, "First", "in_progress"), await card(hub, t, "Second", "in_progress")
@@ -575,7 +676,7 @@ async def test_the_migration_closes_rows_left_open_and_keeps_the_real_ones(tmp_p
         assert 75 in await migrations.migrate(db)
         left = await db.fetchall("SELECT id FROM task_blockers WHERE resolved_at IS NULL")
         assert [r["id"] for r in left] == ["input_required"]
-        assert (await db.fetchone("SELECT COUNT(*) n FROM task_blockers"))["n"] == 6
+        assert len(await db.fetchall("SELECT id FROM task_blockers")) == 6
         with pytest.raises(Exception, match="constraint"):
             async with db.write() as c:
                 await c.execute("UPDATE task_blockers SET until_kind='someday'")

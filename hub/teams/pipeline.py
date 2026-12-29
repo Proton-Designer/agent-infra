@@ -48,7 +48,7 @@ def _ago(seconds: float) -> str:
 
 PIPELINE_SELECT = (
     "SELECT t.message_id, t.state, t.assignee_id, t.claimed_at, t.updated_at, t.priority, t.due_at, t.team_id, t.goal_id,"
-    " t.blocked_since, t.title, t.parent_id, m.body, m.sender_id, m.created_at AS created_at, b.on_kind, b.on_id, b.reason, b.created_at AS b_at, b.until_kind, b.until_id, b.created_by AS b_by"
+    " t.blocked_since, t.title, t.parent_id, m.body, m.sender_id, m.created_at AS created_at, b.id AS b_id, b.on_kind, b.on_id, b.reason, b.created_at AS b_at, b.until_kind, b.until_id, b.created_by AS b_by"
     " FROM tasks t JOIN messages m ON m.id=t.message_id LEFT JOIN task_blockers b ON b.task_id=t.message_id AND b.resolved_at IS NULL"
 )
 
@@ -442,20 +442,29 @@ async def _set_state(
     rule: str | None = None,
     check: dtasks.Check | None = None,
 ) -> None:
-    """Move the underlying task state in one transaction, with the same message/notify side effects as update_task."""
+    """Move the underlying task state in one transaction, with the same message/notify side effects as update_task. `r`: the card as it
+    was read; whoever blocked it since then (in review that changes no state) is not run over."""
     await get_limits(state).guard_paused(db, ctx)
     ts = now()
     async with db.write() as c:
         if check:
             await check(c)
         async with c.execute(
-            "SELECT state FROM tasks WHERE message_id=?", (r["message_id"],)
+            "SELECT t.state, b.id AS b_id FROM tasks t LEFT JOIN task_blockers b ON b.task_id=t.message_id AND b.resolved_at IS NULL"
+            " WHERE t.message_id=?",
+            (r["message_id"],),
         ) as cur:
-            cur_state = (await cur.fetchone())["state"]
+            row = await cur.fetchone()
+        cur_state = row["state"]
+        if row["b_id"] != r["b_id"]:
+            raise HubError(409, "the card was blocked or unblocked meanwhile; look again")
+        waited = await blockers.close(c, r["message_id"], ctx.agent_id, ts)
+        # it asked for input and names nobody it waits for: shown in progress, so it moves like a card in progress
+        frm = "working" if cur_state == "input_required" and r["b_id"] is None else cur_state
         if claim:
             if cur_state != "submitted":
                 raise HubError(409, f"task is {cur_state}")
-        elif new not in dtasks.TRANSITIONS[cur_state]:
+        elif new not in dtasks.TRANSITIONS[cur_state] | dtasks.TRANSITIONS[frm]:
             raise HubError(409, f"cannot go from {cur_state} to {new}")
         if claim:
             await c.execute(
@@ -473,6 +482,7 @@ async def _set_state(
             "task.stage",
             r["message_id"],
             {"from": cur_state, "to": new, "note": note}
+            | ({"unblocked": waited} if waited else {})
             | ({"assigned_to": assignee, "rule": rule} if rule else {}),
         )
         posted = await dtasks._record_update(
@@ -488,6 +498,30 @@ async def _can_move(db: Database, ctx: AuthContext, team: Any, r: Any) -> bool:
     if not await cm.member_of(db, team["id"], ctx.agent_id):
         return False
     return r["assignee_id"] in (None, ctx.agent_id)
+
+
+async def _cancel(
+    db: Database, state: Any, ctx: AuthContext, task_id: str, note: str | None, check: Any
+) -> dict[str, Any]:
+    """Not wanted any more, or replaced: from any open stage, by its holder, its poster, the lead, a director or the owner."""
+    r, team = await _load(db, ctx, task_id)
+    cm.need_tasks(ctx)
+    own = ctx.agent_id in (r["assignee_id"], r["sender_id"])
+    if not (own or cm.sees_all(ctx) or await cm.is_lead(db, ctx, team)):
+        raise HubError(
+            403, "only the assignee, its poster, the lead, a director or the owner can cancel this task"
+        )  # fmt: skip
+    if not (own or cm.is_owner(ctx) or (note or "").strip()):
+        raise HubError(422, "say why it is canceled (what replaced it)")
+    await _set_state(db, state, ctx, r, "canceled", note, check=check)
+    await _rollup(db, state, task_id)
+    await cm.emit(
+        state, db, "task.stage",
+        {"task_id": task_id, "team_id": team["id"], "stage": "complete", "from_stage": stage_of(r["state"], r["on_kind"] is not None),
+         "assignee_id": r["assignee_id"]},
+        team["id"],
+    )  # fmt: skip
+    return await get_task(db, ctx, task_id)
 
 
 async def move_task(
@@ -506,11 +540,7 @@ async def move_task(
     if note is not None and not isinstance(note, str):  # the REST body is free JSON
         raise HubError(422, "note must be text")
     if stage == "canceled":  # not a stage of its own, but the word everybody tries
-        await _load(db, ctx, task_id)
-        await dtasks.update_task(
-            db, ctx, task_id, "canceled", note, None, get_limits(state), state.notifier, check=check
-        )  # fmt: skip
-        return await get_task(db, ctx, task_id)
+        return await _cancel(db, state, ctx, task_id, note, check)
     if stage not in cm.STAGES:
         raise HubError(422, f"stage one of {cm.STAGES}, or canceled")
     r, team = await _load(db, ctx, task_id)
@@ -536,18 +566,11 @@ async def move_task(
         if stage != "review":
             raise HubError(422, "reviewer goes with stage review")
         await reviews.check_reviewer(db, team["id"], r["assignee_id"], reviewer)
-    if (
-        r["state"] == "input_required"
-        and not r["on_kind"]
-        and stage in ("in_progress", "review", "complete")
-    ):
-        # it asked for input and names nobody it waits for: shown in progress, so it moves like a card in progress
-        await _set_state(db, state, ctx, r, "working", note if cur == stage else None)
-        if cur == stage:
-            return await get_task(db, ctx, task_id)
-        r, team = await _load(db, ctx, task_id)
+    if r["state"] == "input_required" and not r["on_kind"] and stage == "in_progress":
+        await _set_state(db, state, ctx, r, "working", note, check=check)
+        return await get_task(db, ctx, task_id)
     if stage == "backlog" and (cur != "backlog" or until or (r["on_kind"] and note)):
-        if cur not in ("backlog", "in_progress", "blocked", "review"):
+        if cur == "complete":
             raise HubError(409, f"cannot move a task from {cur} to {stage}")
         await blockers.park(db, state, ctx, r, team, note, until, check=check)
         await _rollup(db, state, task_id)
@@ -873,6 +896,8 @@ async def block_task(
         raise HubError(422, "on_kind must be agent, team or owner, or card or date")
     if not (1 <= len(reason.strip()) <= 500):
         raise HubError(422, "reason must be 1-500 characters")
+    if on_kind == "agent" and on_id == "ayman":
+        on_kind = "owner"  # by whatever word: a wait on him is a wait on him, with all that follows from it
     on_kind, on_id, u_kind, u_id = await blockers.target(db, ctx, r, on_kind, on_id, until)
     mine = on_id == ctx.agent_id or (
         u_kind == "date" and on_id == r["assignee_id"]
@@ -923,7 +948,12 @@ async def block_task(
     if r["state"] == "submitted":  # a parked one too: starting it ends that
         if r["assignee_id"] != ctx.agent_id:
             raise HubError(409, "start the task before blocking it")
-        await _set_state(db, state, ctx, r, "working", None, assignee=ctx.agent_id, claim=True)
+
+        async def ringless(c: Any) -> None:  # refused before it is started, not after
+            if u_kind == "card":
+                await blockers.no_ring(c, task_id, str(u_id))
+
+        await _set_state(db, state, ctx, r, "working", None, assignee=ctx.agent_id, claim=True, check=ringless)  # fmt: skip
         r = await db.fetchone(PIPELINE_SELECT + " WHERE t.message_id=?", (task_id,))
     ts = now()
     await get_limits(state).guard_paused(db, ctx)
@@ -985,10 +1015,13 @@ async def unblock_task(
     *,
     check: dtasks.Check | None = None,
     quiet: bool = False,
+    only: str | None = None,
 ) -> dict[str, Any]:
-    """`quiet`: its holder is not messaged (it has just been told by other means)."""
+    """`quiet`: its holder is not messaged (it has just been told by other means). `only`: the one blocker (its id) that may end here."""
     r, team = await _load(db, ctx, task_id)
     cm.need_tasks(ctx)
+    if only and r["b_id"] != only:
+        raise HubError(409, "it waits for something else by now")
     if r["on_kind"] and r["state"] == "submitted":
         raise HubError(409, "task is parked, not blocked: move it to in_progress to take it up")
     if not r["on_kind"]:
@@ -1014,11 +1047,11 @@ async def unblock_task(
         if check:
             await check(c)
         cur = await c.execute(
-            "UPDATE task_blockers SET resolved_at=?, resolved_by=? WHERE task_id=? AND resolved_at IS NULL",
-            (ts, ctx.agent_id, task_id),
+            "UPDATE task_blockers SET resolved_at=?, resolved_by=? WHERE id=? AND resolved_at IS NULL",
+            (ts, ctx.agent_id, r["b_id"]),  # the one that was read: this caller may end that one
         )
         if cur.rowcount != 1:
-            raise HubError(409, "task is not blocked")
+            raise HubError(409, "task is not blocked, or waits for something else by now")
         await c.execute(
             "UPDATE tasks SET state=?, updated_at=?, blocked_since=NULL WHERE message_id=? AND state=?",
             (back, ts, task_id, r["state"]),

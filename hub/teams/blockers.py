@@ -34,6 +34,7 @@ log = logging.getLogger("hub.blockers")
 PARK_DAYS = 14
 MAX_DAYS = 366
 REASON_MAX = 500
+LISTED = 10  # cards named in one message
 OWNER_ENDS = 'a wait on Ayman ends only by his own answer: ask_owner(..., card="<this card>") makes the question and the wait together'
 HUB = AuthContext(
     "system", "system", "owner", "permanent", None, frozenset({"hub:send", "hub:tasks"}), "sweep"
@@ -113,6 +114,21 @@ async def target(
     return "team", other["team_id"], kind, ref
 
 
+async def close(c: Any, task_id: str, actor: str, ts: str) -> str | None:
+    """End the card's open wait in the name of whoever moves the card (the trigger would write `system`), inside the caller's
+    transaction. The kind it waited on, or None."""
+    async with c.execute(
+        "SELECT id, on_kind FROM task_blockers WHERE task_id=? AND resolved_at IS NULL", (task_id,)
+    ) as cur:
+        b = await cur.fetchone()
+    if b is None:
+        return None
+    await c.execute(
+        "UPDATE task_blockers SET resolved_at=?, resolved_by=? WHERE id=?", (ts, actor, b["id"])
+    )
+    return b["on_kind"]
+
+
 async def open_row(
     c: Any,
     task_id: str,
@@ -136,26 +152,35 @@ async def open_row(
 
 # ------------------------------------------------------------------------------------------------ parking
 async def park_in(
-    c: Any, r: Any, lead: str | None, actor: str, reason: str, until: str, by: str = "park"
+    c: Any,
+    r: Any,
+    lead: str | None,
+    actor: str,
+    reason: str,
+    until: str,
+    by: str = "park",
+    waits: str | None = None,
 ) -> dict[str, Any] | None:
-    """Inside the caller's transaction: the card `r` (as it was read) back to the backlog, with an open row on the lead. None when it
-    moved meanwhile."""
+    """Inside the caller's transaction: the card `r` (as it was read, with its open row `waits`) back to the backlog, with an open row on
+    the lead. None when it was moved, given away, blocked or unblocked meanwhile."""
     ts, k = now(), r["message_id"]
-    await c.execute(  # a card that is parked again: the state does not change, so the trigger does not close it
-        "UPDATE task_blockers SET resolved_at=?, resolved_by=? WHERE task_id=? AND resolved_at IS NULL"
-        " AND EXISTS (SELECT 1 FROM tasks WHERE message_id=? AND state='submitted')",
-        (ts, actor, k, k),
+    async with c.execute(
+        "SELECT 1 FROM tasks WHERE message_id=? AND state=? AND assignee_id IS ?"
+        " AND (SELECT b.id FROM task_blockers b WHERE b.task_id=message_id AND b.resolved_at IS NULL) IS ?",
+        (k, r["state"], r["assignee_id"], waits),
+    ) as cur:
+        if await cur.fetchone() is None:
+            return None
+    waited = await close(c, k, actor, ts)
+    await c.execute(
+        "UPDATE tasks SET state='submitted', updated_at=?, claimed_at=NULL, blocked_since=NULL WHERE message_id=?",
+        (ts, k),
     )
-    cur = await c.execute(
-        "UPDATE tasks SET state='submitted', updated_at=?, claimed_at=NULL, blocked_since=NULL WHERE message_id=? AND state=?",
-        (ts, k, r["state"]),
-    )
-    if cur.rowcount != 1:
-        return None
     on = ("agent", lead or r["assignee_id"] or actor)
     await open_row(c, k, actor, on, reason, ("date", until), ts, told=True)
     note = f"parked until {until[:10]}: {reason}"
-    await audit(c, actor, "task.stage", k, {"from": r["state"], "to": "submitted", "note": note, "by": by})  # fmt: skip
+    was = {"unblocked": waited} if waited and r["state"] != "submitted" else {}
+    await audit(c, actor, "task.stage", k, {"from": r["state"], "to": "submitted", "note": note, "by": by} | was)  # fmt: skip
     return await dtasks._record_update(c, k, actor, "submitted", note, None)  # noqa: SLF001
 
 
@@ -185,7 +210,9 @@ async def park(
     async with db.write() as c:
         if check:
             await check(c)
-        posted = await park_in(c, r, team["lead_agent_id"], ctx.agent_id, reason, when)
+        posted = await park_in(
+            c, r, team["lead_agent_id"], ctx.agent_id, reason, when, waits=r["b_id"]
+        )
         if posted is None:
             raise HubError(409, "the card moved meanwhile; look again")
     await _moved(db, state, r, "backlog", pipeline.stage_of(r["state"], bool(r["on_kind"])), posted, ctx.agent_id)  # fmt: skip
@@ -243,8 +270,15 @@ async def start_wait(c: Any, r: Any, ts: str) -> None:
     """The state a card waits in: input_required, or review if that is where it is. Inside the caller's transaction, before its row. (Its
     task_update says input_required either way: that is what "blocked" reads as, and in review it is no new hand-in.)"""
     k = r["message_id"]
-    async with c.execute("SELECT state FROM tasks WHERE message_id=?", (k,)) as cur:
-        state = (await cur.fetchone())["state"]
+    async with c.execute(
+        "SELECT state, EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id=message_id AND b.resolved_at IS NULL) AS waits"
+        " FROM tasks WHERE message_id=?",
+        (k,),
+    ) as cur:
+        row = await cur.fetchone()
+    state = row["state"]
+    if row["waits"]:
+        raise HubError(409, "task already has an open blocker; unblock it first")
     if state not in ("working", "input_required", "review"):
         raise HubError(409, f"cannot block a task that is {state}")
     to = "review" if state == "review" else "input_required"
@@ -260,22 +294,32 @@ async def clear(db: Database, state: Any, ask_id: str | None = None) -> list[str
     if await Limits.is_paused(db):
         return []
     rows = await db.fetchall(
-        "SELECT b.*, t.state AS mine, t.assignee_id, t.team_id, m.lead_agent_id AS lead FROM task_blockers b"
+        "SELECT b.*, t.state AS mine, t.assignee_id, t.team_id, m.lead_agent_id AS lead, m.status AS team_status FROM task_blockers b"
         " JOIN tasks t ON t.message_id=b.task_id JOIN teams m ON m.id=t.team_id WHERE b.resolved_at IS NULL"
         " AND t.state IN ('input_required','review') AND m.status != 'archived' AND (? IS NULL OR (b.until_kind='ask' AND b.until_id=?))",
         (ask_id, ask_id),
     )
-    done = []
+    done: list[str] = []
+    passed: dict[str, list[tuple[Any, str, bool]]] = {}
     for b in rows:
         try:
             ended, gone, keep = await _look(db, b)
             if ended:
                 await _end(db, state, b, ended)
-            elif not gone or not await _pass_on(db, state, b, gone, keep):
-                continue
-            done.append(b["task_id"])
+                done.append(b["task_id"])
+            elif gone and (heir := await _heir(db, b, keep)):
+                passed.setdefault(heir, []).append((b, gone, keep))
+        except HubError as e:
+            # 409: somebody was quicker, and what the card waits for now is another wait
+            if e.status_code != 409:
+                log.exception("wait not cleared", extra={"task": b["task_id"]})
         except Exception:  # noqa: BLE001  one card never holds up the others: the next minute tries again
             log.exception("wait not cleared", extra={"task": b["task_id"]})
+    for heir, theirs in passed.items():
+        try:
+            done += await _pass_on(db, state, heir, theirs)
+        except Exception:  # noqa: BLE001  as above
+            log.exception("turn not passed on", extra={"to": heir})
     return done
 
 
@@ -311,33 +355,56 @@ async def _end(db: Database, state: Any, b: Any, why: str) -> None:
     if b["until_kind"] == "ask":  # his answer has reached the asker as his own message
         asker = await db.fetchone("SELECT asker_id FROM owner_asks WHERE id=?", (b["until_id"],))
     quiet = asker is not None and asker["asker_id"] == b["assignee_id"]
-    await pipeline.unblock_task(db, state, HUB, b["task_id"], why, quiet=quiet)
+    await pipeline.unblock_task(db, state, HUB, b["task_id"], why, quiet=quiet, only=b["id"])
 
 
-async def _pass_on(db: Database, state: Any, b: Any, gone: str, keep: bool) -> bool:
-    """The card stays blocked, on the team's lead (else on its holder) from now on, who is told. False: nobody is left to ask."""
+async def _heir(db: Database, b: Any, keep: bool) -> str | None:
+    """Who has the turn when nobody has it any more: the team's lead, else the card's holder. Nobody, in a team that does not run: its
+    lead is not woken for it, and the minute after the team runs again finds the same thing."""
+    if b["team_status"] != "running":
+        return None
     heir = b["lead"] if await alive(db, b["lead"]) else b["assignee_id"]
     if not await alive(db, heir) or (heir == b["on_id"] and keep):
-        return False
-    ts, k = now(), b["task_id"]
-    until = (b["until_kind"], b["until_id"]) if keep else (None, None)
-    rest = f" It still ends by itself with {until[0]} {until[1]}." if until[0] else ""
-    text = (
-        f"Your turn: card {k} is blocked, and {gone}.{rest} Say what it waits for now (unblock it and block it again), "
-        "let it go on (unblock_task), park it or cancel it."
-    )
+        return None
+    return heir
+
+
+async def _pass_on(
+    db: Database, state: Any, heir: str, cards: list[tuple[Any, str, bool]]
+) -> list[str]:
+    """The cards stay blocked, on `heir` from now on, who is told of all of them in one message: one agent that goes can leave many."""
+    done, lines = [], []
     async with db.write() as c:
-        cur = await c.execute(
-            "UPDATE task_blockers SET resolved_at=?, resolved_by='system' WHERE id=? AND resolved_at IS NULL",
-            (ts, b["id"]),
+        for b, gone, keep in cards:
+            ts, k = now(), b["task_id"]
+            cur = await c.execute(
+                "UPDATE task_blockers SET resolved_at=?, resolved_by='system' WHERE id=? AND resolved_at IS NULL",
+                (ts, b["id"]),
+            )
+            if cur.rowcount != 1:
+                continue  # it ended meanwhile
+            until = (b["until_kind"], b["until_id"]) if keep else (None, None)
+            reason = f"{gone}; it said: {b['reason']}"
+            await open_row(c, k, "system", ("agent", heir), reason, until, ts, told=True)
+            await audit(c, "system", "task.block", k, {"on_kind": "agent", "on_id": heir, "was": b["on_id"]})  # fmt: skip
+            rest = f" It still ends by itself with {until[0]} {until[1]}." if until[0] else ""
+            done.append(k)
+            lines.append(f"card {k} is blocked, and {gone}.{rest}")
+        if not done:
+            return []
+        more = len(lines) - LISTED
+        text = (
+            f"Your turn: {lines[0]}"
+            if len(lines) == 1
+            else f"Your turn, {len(lines)} cards:\n"
+            + "\n".join(f"- {x}" for x in lines[:LISTED])
+            + (f"\n- and {more} more: list_pipeline, stage blocked" if more > 0 else "")
+            + "\nFor each:"
         )
-        if cur.rowcount != 1:
-            return False
-        reason = f"{gone}; it said: {b['reason']}"
-        await open_row(c, k, "system", ("agent", heir), reason, until, ts, told=True)
-        await audit(c, "system", "task.block", k, {"on_kind": "agent", "on_id": heir, "was": b["on_id"]})  # fmt: skip
-        room, seq = await system_posts.insert_agent(c, heir, text, {"kind": "blocker_passed", "card": k})  # fmt: skip
+        text += " Say what it waits for now (unblock it and block it again), let it go on (unblock_task), park it or cancel it."
+        data = {"kind": "blocker_passed", "cards": done[:20]}
+        room, seq = await system_posts.insert_agent(c, heir, text, data)
     notifier = getattr(state, "notifier", None)
     if notifier is not None and seq is not None:
         await notifier.publish(room, seq, [heir])
-    return True
+    return done

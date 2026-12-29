@@ -340,6 +340,7 @@ async def archive_dead(db: Database) -> list[str]:
         " JOIN messages m ON m.id=t.message_id AND m.sender_id='system'"
         " WHERE t.state='review' AND b.branch LIKE 'unlinked-%' AND NOT EXISTS (SELECT 1 FROM card_reviews r WHERE r.task_id=t.message_id)"
         " AND NOT EXISTS (SELECT 1 FROM card_branches o WHERE o.task_id=t.message_id AND o.branch NOT LIKE 'unlinked-%')"
+        " AND NOT EXISTS (SELECT 1 FROM task_blockers w WHERE w.task_id=t.message_id AND w.resolved_at IS NULL)"
     )
     repos = {r["repo"] for r in rows}
     ripe = {repo: await _dead_twice(db, repo, await _liveness(repo)) for repo in sorted(repos)}

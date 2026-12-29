@@ -197,17 +197,19 @@ def render(rows: list[dict[str, Any]], since: str, cap: int = MAX_CHARS, latency
 
 
 async def went_on(db: Database, since: str) -> str:
-    """Cards that waited on Ayman and went on by somebody else's word, not his: allowed (a block is a note, not a lock), but he hears of it."""
+    """Cards that waited on Ayman and wait no longer by somebody else's word, not his: allowed (a block is a note, not a lock), but he hears
+    of it, whichever way it was done: taken up again, parked or canceled."""
     rows = await db.fetchall(
-        "SELECT DISTINCT target FROM audit_log WHERE at >= ? AND agent_id NOT IN ('ayman','system')"
+        "SELECT target, json_extract(detail,'$.to') AS way FROM audit_log WHERE at >= ? AND agent_id NOT IN ('ayman','system')"
         " AND ((action='task.unblock' AND json_extract(detail,'$.on')='owner')"
-        "  OR (action='task.update' AND json_extract(detail,'$.unblocked')='owner' AND json_extract(detail,'$.to')='working')) ORDER BY target",
+        "  OR (action IN ('task.update','task.stage') AND json_extract(detail,'$.unblocked')='owner')) ORDER BY at, id",
         (since,),
     )
     if not rows:
         return ""
-    ids = ", ".join(r["target"] for r in rows[:5]) + (", ..." if len(rows) > 5 else "")
-    return f"went on without you: {len(rows)} cards that waited on you ({ids})"
+    last = {r["target"]: {"submitted": " parked", "canceled": " canceled", "failed": " failed"}.get(r["way"], "") for r in rows}  # fmt: skip
+    ids = ", ".join(k + how for k, how in sorted(last.items())[:5]) + (", ..." if len(last) > 5 else "")  # fmt: skip
+    return f"went on without you: {len(last)} cards that waited on you ({ids})"
 
 
 def latency_line(by_kind: dict[str, dict[str, Any]]) -> str:

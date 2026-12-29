@@ -324,7 +324,9 @@ async def test_the_lead_cancels_a_card_it_did_not_post_and_says_why(hub, repo, f
         "SELECT 1 FROM task_blockers WHERE task_id=? AND resolved_at IS NULL", (k,)
     )
     said = await hub.db.fetchone(
-        "SELECT agent_id, detail FROM audit_log WHERE action='task.update' AND target=?", (k,)
+        "SELECT agent_id, detail FROM audit_log WHERE action IN ('task.update','task.stage') AND target=?"
+        " AND json_extract(detail,'$.to')='canceled'",
+        (k,),
     )
     assert left is None and said["agent_id"] == LEAD and "replaced by another" in said["detail"]
 

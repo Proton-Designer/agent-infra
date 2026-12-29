@@ -272,11 +272,12 @@ async def apply_refs(
             continue
         async with db.write() as c:
             cur = await c.execute(
-                "UPDATE tasks SET state=?, updated_at=?, blocked_since=NULL WHERE message_id=? AND state=?",
+                "UPDATE tasks SET state=?, updated_at=?, blocked_since=NULL WHERE message_id=? AND state=? AND NOT EXISTS"
+                " (SELECT 1 FROM task_blockers b WHERE b.task_id=message_id AND b.resolved_at IS NULL)",
                 (done, now(), card["id"], card["state"]),
             )
             if cur.rowcount != 1:
-                continue  # someone moved it in the meantime: theirs stands
+                continue  # someone moved or blocked it in the meantime: theirs stands
             await audit(
                 c,
                 "system",
