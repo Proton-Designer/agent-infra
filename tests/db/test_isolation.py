@@ -183,7 +183,11 @@ async def test_in_memory_a_stalled_read_names_the_open_write(caplog):
     assert "the write at " in str(stalled.value) and "(the_stuck_write), held " in str(
         stalled.value
     )
-    assert await count(db) == 0
+    assert any("the_stuck_write" in r.getMessage() for r in caplog.records)
+    assert await count(db) == 0  # rolled back, and the database is usable again
+    async with db.write() as c:
+        await c.execute("INSERT INTO t VALUES (2)")
+    assert await count(db) == 1
     await db.close()
 
 
