@@ -8,7 +8,17 @@ sqlite3 "$DB" "INSERT INTO hub_state(key,value,updated_at,updated_by) VALUES ('b
 ```
 
 ## A: who owns what
-Not handed in yet.
+Migration `080_board_domains.sql`. No program, no sign-in, no file permission.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `HUB_BOARD` (hub_state `board_mode`) | `off` | `off`: the new pages answer 404 and nothing changes. `shadow`: "Who owns what" is at `/dashboard/board/owners` beside the present Board. `on`: the new page takes over |
+
+**Switch on:** `board_mode` = `shadow`, then open `/dashboard/board/owners` once (that writes the first domains) and set the owners.
+**Proof:** `sqlite3 -readonly "$DB" "SELECT count(*) FROM domains"` gives a number above 0 once the page was opened. "no such table" = the migration did not run.
+**Off again:** `board_mode` = `off`. What was set stays stored.
+
+Good to know: what a category "does" (alert, board, digest) is stored and shown, but nothing acts on it before projects and the sorter are joined.
 
 ## B: Home and projects
 Not handed in yet.
