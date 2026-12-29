@@ -1,4 +1,4 @@
-"""SELFTEST-SPLIT: a machine silent for an hour is told once, recovered once, never flooded; old and brand-new states stay quiet."""
+"""SELFTEST-SPLIT: an always-on machine silent for 5 minutes is told once, recovered once, never flooded; old and brand-new states stay quiet."""
 
 from __future__ import annotations
 
@@ -43,16 +43,16 @@ async def run(hub, at: datetime) -> None:
 
 
 async def test_a_silent_machine_is_told_once_and_recovery_once(hub):
-    await report(hub, "macbook", NOW - timedelta(minutes=59))
+    await report(hub, "mini", NOW - timedelta(minutes=4))
     await run(hub, NOW)
-    assert await alerts(hub) == []  # under an hour: nothing
+    assert await alerts(hub) == []  # under five minutes: nothing
     await run(hub, NOW + timedelta(minutes=2))
     first = await alerts(hub)
     assert sorted(first) == ["machine_silent@dm:ayman:system", "machine_silent@room-ops"]
     for m in range(1, 200, 7):  # hours of ticks: no flood
         await run(hub, NOW + timedelta(minutes=2 + m))
     assert await alerts(hub) == first
-    await report(hub, "macbook", NOW + timedelta(hours=4))
+    await report(hub, "mini", NOW + timedelta(hours=4))
     await run(hub, NOW + timedelta(hours=4, seconds=30))
     after = await alerts(hub)
     assert len(after) == 4 and sum("recovered" in a for a in after) == 2
@@ -71,7 +71,7 @@ async def test_a_machine_that_was_long_gone_before_it_was_seen_is_retired_not_al
 
 
 async def test_nothing_is_said_in_the_first_minutes_after_the_hub_starts(hub):
-    await report(hub, "macbook", NOW - timedelta(hours=3))
+    await report(hub, "mini", NOW - timedelta(hours=3))
     vitals._started = NOW - timedelta(seconds=30)
     await vitals.sweep(hub.db, State(hub.db), NOW)
     assert await alerts(hub) == []
@@ -88,7 +88,7 @@ async def test_a_reporting_machine_says_nothing(hub):
 async def test_a_failed_notice_is_tried_again_and_a_sent_one_never_twice(hub, monkeypatch):
     from hub.messages import system_posts
 
-    await report(hub, "macbook", NOW - timedelta(hours=2))
+    await report(hub, "mini", NOW - timedelta(hours=2))
     real, boom = system_posts.notify_owner, {"on": True}
 
     async def flaky(*a, **kw):
@@ -101,7 +101,7 @@ async def test_a_failed_notice_is_tried_again_and_a_sent_one_never_twice(hub, mo
         await run(hub, NOW)
     assert await alerts(hub) == []  # nothing went out ...
     assert (
-        await hub.db.fetchone("SELECT 1 FROM hub_state WHERE key='machine_silent:macbook'") is None
+        await hub.db.fetchone("SELECT 1 FROM hub_state WHERE key='machine_silent:mini'") is None
     )  # ... so it is not remembered
     boom["on"] = False
     await run(hub, NOW + timedelta(minutes=1))  # the next tick tells it
@@ -110,13 +110,12 @@ async def test_a_failed_notice_is_tried_again_and_a_sent_one_never_twice(hub, mo
     await run(hub, NOW + timedelta(minutes=2))
     assert await alerts(hub) == told  # and only once
     # the same for the recovery: a failed one is retried, the incident stays open until it is told
-    await report(hub, "macbook", NOW + timedelta(minutes=10))
+    await report(hub, "mini", NOW + timedelta(minutes=10))
     boom["on"] = True
     with pytest.raises(RuntimeError):
         await run(hub, NOW + timedelta(minutes=10, seconds=10))
     assert (
-        await hub.db.fetchone("SELECT 1 FROM hub_state WHERE key='machine_silent:macbook'")
-        is not None
+        await hub.db.fetchone("SELECT 1 FROM hub_state WHERE key='machine_silent:mini'") is not None
     )
     boom["on"] = False
     await run(hub, NOW + timedelta(minutes=10, seconds=40))

@@ -35,7 +35,8 @@ async def sweep_once(state: Any) -> None:
     )  # CARD-TRUTH B6: a card with no title and no team for a week is archived
     from hub.machines import vitals
 
-    try:  # SELFTEST-SPLIT: a machine silent for an hour is told at once, once; and once when it recovers. Its own guard: a raise here
+    try:  # SELFTEST-SPLIT: an always-on machine silent for 5 minutes is told once; and once when it recovers. Its own guard: a raise here
+        await vitals.gap(state.db, state)  # first: after an absence of the hub nobody is accused
         await vitals.sweep(state.db, state)  # must never skip the sweeps after it
         await vitals.sweep_services(
             state.db, state
