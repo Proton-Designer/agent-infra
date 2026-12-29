@@ -19,7 +19,7 @@ and after a full listing: `suspects` -> ask the source for each one directly -> 
   close(c, item_id, outcome, by, now)       done. Reminders of a call stay: an agent must not be able to silence them
   owner_acted(c, item_id, now)              Ayman did it himself: closed, and nothing more is said about it
   owner_undid(c, item_id, now)              he took that back: open again, its reminders are planned afresh
-  purge(c, now)                             retention
+  purge(c, now, tell=sender.idle)           retention
   get(c, item_id) -> Item | None, note(c, item_id, by, what, now)   read one; add a line to its history
   collector_on / collector_off / collector_ok
 
@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Collection, Iterable
+from collections.abc import Awaitable, Callable, Collection, Iterable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -60,6 +60,7 @@ CANCELLED = "cancelled"  # detail["status"] of a thing its source calls off
 _MATERIAL = ("start_at", "end_at", "all_day", "place", *MATERIAL_DETAIL)
 _KIND_RANK = {"calendar": 2, "flight": 1}  # which kind wins when two sources describe one thing
 CANDIDATE_H, KEEP_DAYS, TOMBSTONE_DAYS = 24, 30, 365
+IDLE_DAYS, IDLE = 14, "no action in 14 days"
 
 Alias = tuple[str, str]
 
@@ -268,7 +269,7 @@ async def cancel_queued(
     await c.execute(
         "UPDATE item_outbox SET at_service=CASE WHEN state='sending' THEN 1 ELSE at_service END, state='canceled',"
         " last_error=?, updated_at=? WHERE item_id=? AND (? IS NULL OR push_id=?)"
-        " AND (state IN ('waiting','sending','scheduled') OR (state='shadow' AND send_at > ?))",
+        " AND (state IN ('waiting','sending','scheduled','held') OR (state='shadow' AND send_at > ?))",
         (why, iso(now), item_id, push_id, push_id, iso(now)),
     )
 
@@ -379,6 +380,8 @@ async def upsert(c: aiosqlite.Connection, seen: Seen, now: datetime) -> Result:
     for other in ids[1:]:
         await _merge(c, item_id, other, now)
     await _attach(c, item_id, aliases)
+    if seen.outside:  # one source saying so is enough, and none can take it back
+        await c.execute("UPDATE items SET outside=1 WHERE id=?", (item_id,))
     item = await _need(c, item_id)
     if off:
         as_of = item.detail.get("as_of", {})
@@ -722,10 +725,24 @@ async def _merge_outbox(
 
 
 # ---- retention -------------------------------------------------------------------------------
-async def purge(c: aiosqlite.Connection, now: datetime) -> int:
+Tell = Callable[[aiosqlite.Connection, Item, datetime], Awaitable[None]]
+
+
+async def purge(c: aiosqlite.Connection, now: datetime, *, tell: Tell | None = None) -> int:
     """Candidates nobody could match after 24 h, and what has been over for 30 days (a call closed long before it happens is not
     over). A thing whose time has passed is over: a day later it is closed, unless somebody owns it (nothing else ever closes a
-    call). Returns how many items were removed."""
+    call). One without a time is closed when nothing touched it for 14 days, and `tell` (Sender.idle) queues a line about it
+    first: without `tell` it stays, nothing is dropped silently. Returns how many items were removed."""
+    if tell is not None:
+        idle = iso(now - timedelta(days=IDLE_DAYS))
+        for r in await _all(
+            c,
+            "SELECT * FROM items i WHERE state IN ('open','assigned','owned') AND start_at IS NULL AND kind != 'system'"
+            " AND updated_at < ? AND NOT EXISTS (SELECT 1 FROM item_changes h WHERE h.item_id=i.id AND h.at >= ?)",
+            (idle, idle),
+        ):
+            await tell(c, Item.of(r), now)
+            await close(c, r["id"], IDLE, HUB, now)
     past = iso(now - timedelta(days=1))
     for r in await _all(
         c,
@@ -753,7 +770,7 @@ async def purge(c: aiosqlite.Connection, now: datetime) -> int:
     # the hub's own items (digest, collector alarms) stay, closed or not: only their old notices and history go
     await c.execute(
         "DELETE FROM item_outbox WHERE updated_at < ? AND at_service=0"
-        " AND state IN ('sent','canceled','expired','shadow','failed')"
+        " AND state IN ('sent','held','canceled','expired','shadow','failed')"
         " AND item_id IN (SELECT id FROM items WHERE kind='system')",
         (old,),
     )

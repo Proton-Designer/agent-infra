@@ -45,6 +45,7 @@ async def test_no_push_twice_and_none_lost(db, seed):
         queued = {r["push_id"] for r in await w.rows() if r["state"] == "scheduled"}
         assert set(w.push.held) - {QUIET_ID} == queued
     await w.run(local(23))
+    await w.one_line_per_push()
     # his phone never showed one notice twice, apart from the quiet push
     shown = [p for _, p, _ in w.push.phone if p != QUIET_ID]
     assert len(shown) == len(set(shown))

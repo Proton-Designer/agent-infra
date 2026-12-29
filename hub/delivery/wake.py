@@ -35,6 +35,9 @@ Who may configure what: see `WakePolicy.authorize`.
                    while mail is unread. Failures are logged and told to the owner like github_comment; the same lapse reminder and
                    alert. ADMIN-configured only; allowed for external-tier agents (and public ones, like github_comment).
   email | sms | slack   accepted in configuration, not implemented yet: logged as unsupported
+
+`NtfyPush` is the other half of the owner's ntfy wake: the same topic, for the notices of the one sender (hub/items/sender.py), which
+carry a text and may be scheduled. This file holds the hub's only ntfy client.
 """
 
 from __future__ import annotations
@@ -66,6 +69,7 @@ from hub.db.util import new_id
 from hub.db.util import now as utc_now
 from hub.delivery import addressed, email_ring, hook_presence, notices, quota, ring_retry, unread
 from hub.delivery.notify import Notifier
+from hub.items.push import PushError, Unreachable
 from hub.limits.manager import Limits
 from hub.messages import attention, system_posts
 from hub.rules import service as rules
@@ -523,6 +527,136 @@ def _public(addr: str) -> bool:
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
         ip = ip.ipv4_mapped
     return ip.is_global and not ip.is_multicast
+
+
+async def _refused(
+    wtype: str,
+    target: dict[str, Any],
+    policy: WakePolicy,
+    resolve: Callable[[str], Awaitable[list[str]]],
+) -> str | None:
+    """Why nothing may be sent there now, or None. Asked at send time: the allowlists may have changed since the wake was
+    configured, and DNS may now point somewhere private."""
+    try:
+        url = _https_url(target["url"])
+        policy.check_http_target(wtype, target)
+        addrs = await resolve(urlparse(url).hostname or "")
+    except ValueError:
+        return "bad_target"
+    except OSError:
+        return "dns_error"
+    return None if addrs and all(_public(a) for a in addrs) else "blocked_address"
+
+
+# --------------------------------------------------------------------------------------------
+# the owner's push channel
+# --------------------------------------------------------------------------------------------
+class _NoTopic(logging.Filter):
+    """httpx logs the address of every request, and whoever knows the topic can read it and write to it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.urls: set[str] = set()
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        text = record.getMessage()
+        return not any(url in text for url in self.urls)
+
+
+_no_topic = _NoTopic()
+logging.getLogger("httpx").addFilter(_no_topic)
+
+
+class NtfyPush:
+    """A `Push` (hub/items/push.py) to the owner's own ntfy wake, read at every call; no such wake = not `ready`. `target` (the shape
+    of an ntfy wake's) replaces it. What may be pushed is decided before it comes here (system_posts.dispatch_owner and attention).
+
+    Follows docs.ntfy.sh (read 2026-12-28):
+      publish/#scheduled-delivery   `At:` takes a Unix time; 10 seconds to 3 days ahead; a scheduled message stays in the server's
+                                    cache for 12 h after its delivery
+      same, updating / canceling    publishing to /<topic>/<sequence_id> again before delivery replaces the scheduled message; DELETE
+                                    /<topic>/<sequence_id> removes it, "so it will never be delivered"; moving a message ahead again
+                                    and again is their dead man's switch
+      subscribe/api/                `poll=1` returns the cache and closes, `sched=1` adds what is not delivered yet, `sequence_id`
+                                    is a field of a message; a replay over 10 MB is cut and says `X-Messages-Truncated: 1`"""
+
+    def __init__(
+        self,
+        db: Database,
+        policy: WakePolicy,
+        *,
+        target: dict[str, Any] | None = None,
+        http: httpx.AsyncClient | None = None,
+        secret_reader: Callable[[str], str | None] = keychain_secret,
+        resolver: Callable[[str], Awaitable[list[str]]] = resolve_host,
+    ) -> None:
+        self.db, self.policy, self._fixed = db, policy, target
+        self._http, self._secret, self._resolve = http, secret_reader, resolver
+
+    async def _target(self) -> dict[str, Any] | None:
+        if self._fixed is not None:
+            return self._fixed
+        row = await self.db.fetchone(
+            "SELECT wake FROM agents WHERE id=? AND revoked_at IS NULL", (OWNER_ID,)
+        )
+        try:
+            wake = json.loads(row["wake"]) if row and row["wake"] else {}
+        except ValueError:
+            return None
+        return wake.get("target") if wake.get("type") == "ntfy" else None
+
+    async def ready(self) -> bool:
+        return await self._target() is not None
+
+    async def send(self, push_id: str, text: str, at: datetime | None, critical: bool) -> None:
+        headers = {"Title": "Agent Hub", "Priority": "high" if critical else "default"}
+        if at is not None:
+            headers["At"] = str(int(at.timestamp()))
+        await self._call("POST", f"/{push_id}", headers, text.encode())
+
+    async def cancel(self, push_id: str) -> None:
+        await self._call("DELETE", f"/{push_id}", {})
+
+    async def find(self, push_id: str) -> bool:
+        r = await self._call("GET", "/json?poll=1&sched=1", {})
+        for line in r.text.splitlines():
+            try:
+                m = json.loads(line)
+            except ValueError:
+                raise PushError("bad_answer") from None
+            if m.get("event") == "message" and m.get("sequence_id") == push_id:
+                return True
+        if r.headers.get("X-Messages-Truncated") == "1":
+            raise PushError("replay_cut")  # it may be in the part that was left out
+        return False
+
+    async def _call(
+        self, method: str, path: str, headers: dict[str, str], body: bytes | None = None
+    ) -> httpx.Response:
+        target = await self._target()
+        if target is None:
+            raise PushError("no_channel")
+        code = await _refused("ntfy", target, self.policy, self._resolve)
+        if code:
+            raise Unreachable(code) if code == "dns_error" else PushError(code)
+        if "token_item" in target:
+            token = await asyncio.to_thread(self._secret, target["token_item"])
+            if not token:
+                raise PushError("no_token")
+            headers["Authorization"] = f"Bearer {token}"
+        url = str(httpx.URL(target["url"])).rstrip("/")  # as httpx writes it, also in its log
+        _no_topic.urls.add(url)
+        client = self._http or httpx.AsyncClient(timeout=HTTP_TIMEOUT_S, follow_redirects=False)
+        try:
+            r = await client.request(method, url + path, content=body, headers=headers)
+        except httpx.HTTPError:
+            raise Unreachable("http_error") from None
+        finally:
+            if self._http is None:
+                await client.aclose()
+        if r.status_code >= 300:
+            raise PushError(f"http_{r.status_code}")
+        return r
 
 
 # --------------------------------------------------------------------------------------------
@@ -1845,19 +1979,9 @@ class WakeDispatcher:
     async def _http_wake(
         self, wtype: str, target: dict[str, Any], text: str
     ) -> tuple[bool, str | None]:
-        # Re-checked at send time: the allowlists may have changed since the wake was configured,
-        # and DNS may now point somewhere private. Redirects are never followed.
-        try:
-            url = _https_url(target["url"])
-            self.policy.check_http_target(wtype, target)
-            host = urlparse(url).hostname or ""
-            addrs = await self._resolve(host)
-        except ValueError:
-            return False, "bad_target"
-        except OSError:
-            return False, "dns_error"
-        if not addrs or not all(_public(a) for a in addrs):
-            return False, "blocked_address"
+        if code := await _refused(wtype, target, self.policy, self._resolve):
+            return False, code
+        url = target["url"]  # redirects are never followed
         client = self._http or httpx.AsyncClient(timeout=HTTP_TIMEOUT_S, follow_redirects=False)
         try:
             if wtype == "webhook":

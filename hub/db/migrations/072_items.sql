@@ -46,10 +46,12 @@ CREATE TABLE item_outbox (
   critical INTEGER NOT NULL DEFAULT 0,
   send_at TEXT NOT NULL,
   expires_at TEXT NOT NULL,
-  state TEXT NOT NULL CHECK (state IN ('waiting','sending','scheduled','sent','canceled','expired','shadow','failed')),
+  state TEXT NOT NULL CHECK (state IN ('waiting','sending','scheduled','sent','held','canceled','expired','shadow','failed')),
+                                       -- held = hub/messages/attention.py said no to a push: it goes into the next digest
   at_service INTEGER NOT NULL DEFAULT 0,  -- 1 = the push service may hold it: a canceled row is withdrawn there too, until this is 0
   attempts INTEGER NOT NULL DEFAULT 0,
   sent_at TEXT,
+  seq INTEGER,                         -- its line in Ayman's system DM; NULL = none yet
   ack TEXT CHECK (ack IN ('got_it','duplicate','wrong')),
   updated_at TEXT NOT NULL,
   last_error TEXT,
