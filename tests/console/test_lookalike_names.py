@@ -155,6 +155,11 @@ def test_no_new_reader_of_display_name_appears_unnoticed():
 
 
 KNOWN_READERS: dict[str, int] = {
+    # DOOR-ID-NEUTRAL: none of these shows a name. The door line takes only an account number out of it; the rename rewrites the old id
+    # inside a persona's own label.
+    "agents/door.py": 2,
+    "agents/rename.py": 3,
+    "mcp/keyed.py": 2,
     "console/rules.py": 2,  # layer tree and pickers: through owner_label
     "messages/attention.py": 2,  # owner lines: through owner_label
     "console/brain_health_router.py": 2,  # proposal authors: through owner_label
