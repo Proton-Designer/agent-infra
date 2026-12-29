@@ -542,6 +542,7 @@ class DbTeams(td.TeamsSource):
         )
         git = await derive.snapshot(self.db)
         checked, differs = set(git.get("checked", [])), git.get("mismatch", {})
+        above = await derive.parents(self.db) if derive.ON else set()
         for st in cm.STAGES:
             for t in r["stages"].get(st, []):
                 out.append(
@@ -558,7 +559,7 @@ class DbTeams(td.TeamsSource):
                         "blocker": t.get("blocker"),
                         "parked": t.get("parked"),
                         "priority": t.get("priority", "normal"),
-                        "moves": list(pipe.moves(t)),
+                        "moves": list(pipe.moves(t, parent=t["id"] in above)),
                         "git": {
                             "ago": td.ago(_hours_since(git["at"])),
                             "differs": differs.get(t["id"]),

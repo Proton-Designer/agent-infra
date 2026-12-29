@@ -72,11 +72,18 @@ MOVES: dict[str, tuple[str, ...]] = {
 }
 
 
-def moves(card: dict[str, Any]) -> tuple[str, ...]:
-    """Where this card (as _task_json gives it) can go."""
-    if card["stage"] == "blocked" and card["state"] == "review":
-        return ("backlog", "in_progress", "review")
-    return MOVES[card["stage"]]
+def moves(card: dict[str, Any], *, parent: bool = False) -> tuple[str, ...]:
+    """Where this card (as _task_json gives it) can go. `parent`: its stage follows its children (derive.parent_refusal), so by hand it
+    is only blocked and unblocked."""
+    from_review = card["stage"] == "blocked" and card["state"] == "review"
+    if parent:
+        back = "review" if from_review else "in_progress"
+        return (
+            (back,)
+            if card["stage"] == "blocked"
+            else tuple(x for x in MOVES[card["stage"]] if x == "blocked")
+        )
+    return ("backlog", "in_progress", "review") if from_review else MOVES[card["stage"]]
 
 
 def stage_of(state: str, has_open_blocker: bool) -> str:

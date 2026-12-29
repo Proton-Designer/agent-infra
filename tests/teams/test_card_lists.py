@@ -255,6 +255,30 @@ async def test_the_console_offers_exactly_the_moves_the_hub_does(hub, repo, frm)
     assert offered == done == by_api == set(pipeline.MOVES[frm])
 
 
+async def test_a_card_that_follows_its_children_is_offered_only_what_a_hand_may_do(
+    hub, repo, monkeypatch
+):
+    from hub.teams import derive
+    from tests.teams.test_derive_parents import family
+
+    t = await setup(hub, repo)
+    con = await login(hub)
+    monkeypatch.setattr(derive, "ON", True)
+    parent, (one, _) = await family(hub, t)
+    assert (await move(t, "e1", one, "in_progress")).status_code == 200
+
+    async def offered() -> str:
+        page = (await con.get("/dashboard/fragments/work/teams/kg2/pipeline")).text
+        return page.split(f'data-task="{parent}"', 1)[1].split('data-moves="', 1)[1].split('"')[0]
+
+    assert await offered() == "blocked"
+    for to in ("backlog", "review", "complete"):
+        assert (await move(t, "owner", parent, to, note="x")).status_code == 409
+    await block(t, parent, who="lead")
+    assert await offered() == "in_progress"
+    assert (await move(t, "owner", parent, "in_progress")).status_code == 200
+
+
 @pytest.mark.parametrize("to", ["in_progress", "review", "complete"])
 async def test_a_card_that_asked_for_input_without_a_blocker_is_not_a_dead_end(hub, repo, to):
     """A connector reaches only update_task(input_required). The board shows such a card in progress, so it moves like one."""
