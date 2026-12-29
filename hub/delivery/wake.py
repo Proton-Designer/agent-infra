@@ -61,6 +61,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
+from hub import alive
 from hub.agents.label import owner_label
 from hub.auth.audit import audit
 from hub.db.conn import Database
@@ -2133,6 +2134,7 @@ class WakeDispatcher:
                             await self.on_message(r["seq"])
                 try:
                     await self.tick()
+                    alive.beat()
                 except Exception:
                     log.exception("wake tick failed")
         finally:

@@ -20,6 +20,7 @@ import unicodedata
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from hub import alive
 from hub.auth import scopes as sc
 from hub.auth.deps import AuthContext
 from hub.db.audit import audit
@@ -327,6 +328,7 @@ async def loop(db: Database, state: Any) -> None:
     while True:
         try:
             await sweep(db, state)
+            alive.beat()
         except Exception:  # noqa: BLE001  the next pass tries again
             log.exception("ask_owner sweep failed")
         await asyncio.sleep(SWEEP_S)

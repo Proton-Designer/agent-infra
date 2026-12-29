@@ -21,6 +21,7 @@ import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from hub import alive
 from hub.agents.service import ON_DEMAND_KINDS
 from hub.db.conn import Database
 from hub.delivery import admission, channel_state, ring_retry
@@ -519,6 +520,7 @@ async def loop(db: Database, every_s: float = 2.0) -> None:
     while True:
         try:
             await sweep(db)
+            alive.beat()
         except Exception:
             log.exception("wake ladder sweep failed")
         await asyncio.sleep(every_s)

@@ -4,6 +4,7 @@
 |---|---|
 | [enable-v2.md](enable-v2.md) | Switching on Brain v2 and Comms v2: every flag, order, how to check, how to roll back |
 | [production.md](production.md) | Mini under launchd: install, day to day, backups, secrets, Neo4j agent, hub-node install, daily self-test |
+| [off-site-alarm.md](off-site-alarm.md) | Is the hub at work (`/readyz`), and the message that rings Ayman's phone when it is not: switch, planned pause, limits |
 | [hub-key-isolation.md](hub-key-isolation.md) | Plan: the hub, its database and its keys under their own macOS user; the check that proves it |
 | [drills.md](drills.md) | Resilience drills (Neo4j wipe/rebuild, reboot survival, backup restore), evidence files, dod-check rows |
 | [demos.md](demos.md) | demo-phase3, demo-resume, oauth-smoke, outside-test: what each proves and what to do on FAIL |

@@ -9,6 +9,7 @@ import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from hub import alive
 from hub.console.home import is_test
 from hub.db.audit import audit
 from hub.db.conn import Database
@@ -274,6 +275,7 @@ async def daily_loop(db: Database, state: Any, at: str, every_s: float = 60.0) -
     while True:
         try:
             await post_daily(db, state, at, datetime.now().astimezone())
+            alive.beat()
         except Exception:
             log.exception("daily digest failed")
         await asyncio.sleep(every_s)

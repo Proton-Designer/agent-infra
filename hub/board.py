@@ -24,6 +24,7 @@ from functools import partial
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from hub import alive
 from hub.auth.deps import AuthContext
 from hub.collectors import loop as collectors
 from hub.collectors.config import Config as CollectorConfig
@@ -79,10 +80,14 @@ class Board:
     # ---- loops ---------------------------------------------------------------------------------
     def start(self) -> None:
         self._tasks = [
-            asyncio.create_task(trust.loop(self.db)),
-            asyncio.create_task(watch.loop(self.db, self.facts)),
-            asyncio.create_task(collectors.loop(self.db, self.sender, self.google, self.collect)),
-            asyncio.create_task(_every(30, self.turn)),
+            alive.start("check for outside text", 600, trust.loop(self.db)),
+            alive.start("facts", 600, watch.loop(self.db, self.facts)),
+            alive.start(  # a first full reading of mail and calendar takes minutes
+                "reminders",
+                1800,
+                collectors.loop(self.db, self.sender, self.google, self.collect),
+            ),
+            alive.start("your answers and owners", 600, _every(30, self.turn)),
         ]
 
     async def stop(self) -> None:
@@ -95,11 +100,15 @@ class Board:
         self._tasks = []
 
     async def turn(self, now: datetime) -> None:
+        well = True
         for step in (self.replies, self.owners_turn, self.clean):
             try:
                 await step(now)
             except Exception:  # one part that fails must not stop the others
                 log.exception("board: %s failed", step.__name__)
+                well = False
+        if well:
+            alive.beat()
 
     async def owners_turn(self, now: datetime) -> None:
         await self.owners.tick(now, await self.owners.known_down(now))
@@ -277,7 +286,12 @@ def build(
     sender = Sender(
         db,
         push or NtfyPush(db, policy),
-        SenderConfig(mode=settings.items_sender, tz=tz, titles=settings.items_push_titles),
+        SenderConfig(
+            mode=settings.items_sender,
+            tz=tz,
+            titles=settings.items_push_titles,
+            quiet_push=settings.deadman == "off",
+        ),
         notifier=notifier,
     )
     return Board(

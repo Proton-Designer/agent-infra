@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from hub import alive
 from hub.agents.label import owner_label
 from hub.db.conn import Database
 
@@ -232,6 +233,7 @@ async def loop(db: Database, notifier: Any, alerts: Path | None, every_s: float 
     while True:
         try:
             await collect(db, notifier, alerts=alerts)
+            alive.beat()
         except Exception:  # noqa: BLE001  the next pass tries again
             log.exception("attention sweep failed")
         await asyncio.sleep(every_s)

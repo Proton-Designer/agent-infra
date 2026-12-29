@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from hub import alive
 from hub.db.conn import Database
 from hub.delivery import addressed, notices
 from hub.delivery.wake import quiet_state
@@ -194,6 +195,7 @@ class DoorbellCore:
                     pass
                 with contextlib.suppress(Exception):
                     await self.flush()
+                    alive.beat()
         finally:
             notifier.untap(tap)
 

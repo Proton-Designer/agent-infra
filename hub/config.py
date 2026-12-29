@@ -171,6 +171,10 @@ class Settings(BaseSettings):
         None  # HUB_RING_RETRY_AFTER_S: the old single retry, a 1-step schedule
     )
 
+    # The off-site alarm (hub/delivery/deadman.py): a message at the push service that rings his phone when the hub stops moving it,
+    # at night too: his choice. Uses his ntfy wake
+    deadman: Literal["off", "on"] = "off"
+
     # BRAIN + BOARD (hub/board.py). Each part off | shadow | on; the hub_state keys facts_mode, items_sender_mode, owners_mode,
     # collect_gmail_mode, collect_calendar_mode and trust_mode override without a restart
     facts: Literal["off", "shadow", "on"] = "off"  # what he says about himself and his ventures

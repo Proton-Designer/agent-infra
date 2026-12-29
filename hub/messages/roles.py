@@ -25,6 +25,7 @@ from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from typing import Any
 
+from hub import alive
 from hub.auth.deps import AuthContext
 from hub.db.audit import audit
 from hub.db.conn import Database
@@ -540,6 +541,7 @@ async def loop(db: Database, state: Any) -> None:
     while True:
         try:
             await sweep(db, state)
+            alive.beat()
         except Exception:  # noqa: BLE001  the next pass tries again
             log.exception("role sweep failed")
         await asyncio.sleep(SWEEP_S)

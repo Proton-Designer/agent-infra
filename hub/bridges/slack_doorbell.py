@@ -24,6 +24,7 @@ from typing import Any
 
 import httpx
 
+from hub import alive
 from hub.auth.secretfile import SecretFileError, read_secret_file
 from hub.bridges.doorbell import DoorbellCore
 from hub.db.conn import Database
@@ -270,4 +271,4 @@ def start_slack_doorbell(app: Any, env: dict[str, str] | None = None) -> asyncio
 
     bell = SlackDoorbell(app.state.db, s, get_limits(app.state))
     app.state.slack_doorbell = bell
-    return asyncio.create_task(bell.run(app.state.notifier))
+    return alive.start("Slack doorbell", 600, bell.run(app.state.notifier))

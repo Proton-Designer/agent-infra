@@ -25,6 +25,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from hub import alive
 from hub.db.conn import Database
 from hub.db.util import new_id
 from hub.delivery import librarian_gate
@@ -177,6 +178,7 @@ async def librarian_loop(
                 updates_sender=updates_sender,
                 gate=gate,
             )
+            alive.beat()
         except Exception:
             log.exception("librarian trigger check failed")
         await asyncio.sleep(check_every_s)
