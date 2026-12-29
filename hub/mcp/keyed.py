@@ -98,6 +98,11 @@ async def _unnamed(
 
 
 def keyed(name: str, fn: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+    async def seen(state: Any, agent_id: str) -> None:
+        """A call by a named agent is a sign of life, on its own address as behind the shared one: senders are told of it."""
+        if presence := getattr(state, "presence", None):
+            await presence.heartbeat(agent_id)
+
     @functools.wraps(fn)
     async def call(
         ctx: Context, *, persona: str | None = None, agent_key: str | None = None, **kw: Any
@@ -105,6 +110,8 @@ def keyed(name: str, fn: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitab
         door, state = agent_of(ctx), app_of(ctx).state
         itself = bool(persona) and persona.strip().lower() == door.agent_id  # type: ignore[union-attr]
         if (itself or not persona) and not agent_key:
+            if itself:
+                await seen(state, door.agent_id)
             result = await _unnamed(name, fn, ctx, kw, door, state, itself)
             await _note_address(state, door, named=itself)
             return result
@@ -123,13 +130,12 @@ def keyed(name: str, fn: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitab
             if (
                 e.code in ("wrong_connector", "moved")
                 and persona
-                and personas.NAME.fullmatch(persona)
+                and personas.NAME.fullmatch(called := persona.strip().lower())
             ):
-                await _note_address(state, door, other=persona)
+                await _note_address(state, door, other=called)
             raise ToolError(f"{e.status}: {e.message}") from None
         await personas.touch(state.db, child.agent_id)
-        if presence := getattr(state, "presence", None):
-            await presence.heartbeat(child.agent_id)
+        await seen(state, child.agent_id)
         token = personas.acting.set(child)
         try:
             result = await fn(ctx, **kw)

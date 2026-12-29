@@ -20,6 +20,7 @@ import re
 from contextvars import ContextVar
 from typing import Any
 
+from hub.agents import alias
 from hub.agents import service as agents
 from hub.agents.label import NAME_MAX, owner_label
 from hub.auth import scopes as sc
@@ -209,8 +210,30 @@ async def labels(db: Database) -> dict[str, str]:
     return {r["agent_id"]: f"persona of {r['door_id']}" for r in rows}
 
 
+async def _has_personas(db: Database, door: AuthContext) -> bool:
+    """An address of its own can also be a connector with chats behind it (/a/sage, /a/duet)."""
+    return bool(
+        await db.fetchone(
+            "SELECT 1 FROM personas WHERE door_id=? AND revoked_at IS NULL LIMIT 1",
+            (door.agent_id,),
+        )
+    )
+
+
 async def _lives_elsewhere(db: Database, door: AuthContext, name: str) -> PersonaError | None:
-    """`name` cannot be used through this connector: does the hub know which one it needs?"""
+    """`name` cannot be used through this connector: does the hub know which one it needs? A short name (hub/agents/alias.py) is
+    never a persona, but it says whose chat this is: Duet's own chat must not be told to switch Duet's connector off."""
+    said, name = name, await alias.resolve(db, name)
+    if said != name and await db.fetchone(
+        "SELECT 1 FROM personas WHERE agent_id=? AND door_id=?", (name, door.agent_id)
+    ):
+        return None  # it does speak through this one, by its own name: this one is just not known
+    if name == door.agent_id:
+        return PersonaError(
+            401,
+            "short_name",
+            f'that is only a short name of this agent: pass {PARAM}: "{name}" (the line in your Instructions)',
+        )
     own = await db.fetchall(
         "SELECT s.slug, s.agent_id FROM cloud_slots s JOIN agents a ON a.id=s.agent_id"
         " WHERE s.agent_id IN (?,?) AND a.revoked_at IS NULL",
@@ -226,11 +249,16 @@ async def _lives_elsewhere(db: Database, door: AuthContext, name: str) -> Person
                 f"was done. If this chat is {name}, use the connector with that address here and switch this one off (Ayman does "
                 "that in the app)",
             )
-    if own and f"/a/{own[0]['slug']}/" in (door.audience or ""):
+    if (
+        own
+        and f"/a/{own[0]['slug']}/" in (door.audience or "")
+        and not await _has_personas(db, door)
+    ):
         return PersonaError(
             403,
             "wrong_connector",
-            f"this connector is {door.agent_id}'s own and speaks for nobody else: nothing was done. If this chat is {name}, switch "
+            f"this connector is {door.agent_id}'s own and speaks for nobody else: nothing was done. {door.agent_id}'s own "
+            f'chat passes {PARAM}: "{door.agent_id}". If this chat is {name}, switch '
             f"this connector off here and use {name}'s (Ayman does that in the app)",
         )
     return None
