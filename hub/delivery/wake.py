@@ -831,6 +831,7 @@ class WakeDispatcher:
         self._last_fired: dict[str, float] = {}
         self._awaiting: dict[str, _Await] = {}
         self._unrung_due = 0.0  # when _ring_unrung looks next
+        self._settled_at = 0.0  # after a start: until then a session that was listening may still be on its way back
         self._last_seq = 0
         self._ops_pings: deque[float] = deque()
         self._ops_logged_until = 0.0
@@ -946,9 +947,9 @@ class WakeDispatcher:
             if (m["heartbeat_at"] or "") > grace and not at_once:
                 # alive is not listening (a session that just started, or one with no channel): not dropped, looked at again
                 wait = max(LIVE_GRACE_S, until - self._now() if until else 0)
-                await self._later(
-                    m["agent_id"], label, row["sender_id"], row["rid"], seq, wait, bool(bundle)
-                )
+                st = _Pending(room=bool(bundle))
+                self._count(st, label, row["sender_id"], row["rid"], seq)
+                await self._later(m["agent_id"], st, wait)
                 continue
             if until:  # a wake that is already waiting takes it along
                 await self._collect(
@@ -1174,18 +1175,7 @@ class WakeDispatcher:
         self._skip_logged[(agent_id, code)] = now + SKIP_LOG_S
         await self._log(agent_id, SUPPRESSED, dict(SKIPPED)[code], ok=False, error=code)
 
-    async def _later(
-        self,
-        agent_id: str,
-        label: str,
-        sender: str,
-        room_id: str,
-        seq: int,
-        wait: float = LIVE_GRACE_S,
-        room: bool = False,
-    ) -> None:
-        st = _Pending(room=room)
-        self._count(st, label, sender, room_id, seq)
+    async def _later(self, agent_id: str, st: _Pending, wait: float = LIVE_GRACE_S) -> None:
         await self._hold(agent_id, st, self._now() + wait)
         await self._skip(agent_id, "recently_seen")
 
@@ -1266,7 +1256,9 @@ class WakeDispatcher:
             return
         try:
             wanted = await self._still_wanted(agent_id, st)
-        except Exception:  # it was taken out of the database: back it goes
+        except (
+            BaseException
+        ):  # it was taken out of the database: back it goes (also when the hub is being stopped)
             await self._keep_waiting(agent_id, st, self._now() + 60)
             raise
         if wanted:
@@ -1314,6 +1306,10 @@ class WakeDispatcher:
         if room_id and seq:
             st.marks[room_id] = max(st.marks.get(room_id, 0), seq)
 
+    def _count_all(self, st: _Pending, rows: list[Any]) -> None:
+        for r in rows:
+            self._count(st, room_label(r["rname"], r["rkind"]), r["sender_id"], r["rid"], r["seq"])
+
     async def wake_unread(self, agent_id: str) -> bool:
         """One wake for everything unread that is for the agent (rule quiet_hours_no_wakes just lifted): the same filters,
         quiet hours, caps and delivery as a new message. False when there is nothing to wake it for, or no way to."""
@@ -1356,18 +1352,14 @@ class WakeDispatcher:
             return False
         at_once = any(r["direct"] for r in rows) and self._rung_at_once(agent_id, wake)
         if (a["heartbeat_at"] or "") > grace and not at_once:  # alive is not listening: look again
-            for r in rows:
-                await self._later(
-                    agent_id, room_label(r["rname"], r["rkind"]), r["sender_id"], r["rid"], r["seq"]
-                )
+            held = _Pending()
+            self._count_all(held, rows)
+            await self._later(agent_id, held)  # one write, however many
             return True
         st = self._pending.setdefault(agent_id, _Pending())
         if st.count == 0:
             st.due = self._now()
-            for r in rows:
-                self._count(
-                    st, room_label(r["rname"], r["rkind"]), r["sender_id"], r["rid"], r["seq"]
-                )
+            self._count_all(st, rows)
         await self._fire_due(agent_id)
         return True
 
@@ -1378,6 +1370,8 @@ class WakeDispatcher:
         for agent_id in [a for a, st in self._pending.items() if st.count and st.due <= now]:
             await self._guarded(agent_id, self._fire_due)
         for row in await self.db.fetchall("SELECT agent_id FROM wake_held WHERE due <= ?", (now,)):
+            if self._starting() and await self._somebody_sits_there(row["agent_id"]):
+                continue  # its channel is reconnecting too: typed into for nothing at every deploy
             await self._guarded(row["agent_id"], self._look_again)
         try:
             await self._ring_unrung()
@@ -1397,6 +1391,15 @@ class WakeDispatcher:
             await self._finish(wid, a, ok=False, error="no_result")
             log.warning("wake got no result", extra={"agent_id": a.agent_id, "wake_id": wid})
 
+    def _starting(self) -> bool:
+        return (
+            0 < self._settled_at - self._now() < 2 * LIVE_GRACE_S
+        )  # (a clock that jumps back ends it)
+
+    async def _somebody_sits_there(self, agent_id: str) -> bool:
+        kind = KINDS.get(await self._wake_type(agent_id) or "")
+        return kind is not None and kind.interactive
+
     async def _guarded(self, agent_id: str, step: Callable[[str], Awaitable[None]]) -> None:
         """One agent's wake that cannot be handled now neither stops the others nor is lost: it is tried again in a minute."""
         try:
@@ -1412,8 +1415,8 @@ class WakeDispatcher:
         what a restart between the send and the ring, an error while deciding, or a wait that never handed it over leaves behind.
         Not Ayman: what may ring him was judged when it was raised (TASK-244)."""
         now = self._now()
-        if now < self._unrung_due:
-            return
+        if 0 < self._unrung_due - now <= UNRUNG_AFTER_S or self._starting():
+            return  # (a clock that was set back does not switch this off until it has caught up)
         self._unrung_due = now + UNRUNG_AFTER_S
         if await Limits.is_paused(self.db):
             return
@@ -1431,8 +1434,9 @@ class WakeDispatcher:
             " AND (m.expires_at IS NULL OR m.expires_at > :now)"
             " AND NOT EXISTS (SELECT 1 FROM wake_held h WHERE h.agent_id=a.id)"
             " AND NOT EXISTS (SELECT 1 FROM wake_log w WHERE w.agent_id=a.id AND w.at >= m.created_at AND w.type != :skipped"
-            # a ring that was with a node when the hub stopped never got its answer: nobody knows whether it was typed
-            " AND NOT (COALESCE(w.error, '')=:pending AND w.at <= :stale))"
+            # a ring that was on its way when the hub stopped never got its answer: nobody knows whether it arrived, so it is
+            # sent again where a second one is only a second nudge, and never where it would start a second session
+            " AND NOT (COALESCE(w.error, '')=:pending AND w.at <= :stale AND w.type IN (SELECT value FROM json_each(:again))))"
             f" AND {addressed.addressed_sql('a.id')} AND NOT {addressed.cc_sql('a.id')}"
             f" AND {quota.NOT_HELD_SQL.replace(':me', 'a.id')} AND {notices.rings_sql('a.id')}"
             f" AND NOT {received.received_sql('a.id')}",
@@ -1444,6 +1448,7 @@ class WakeDispatcher:
                 "now": ago(0),
                 "skipped": SUPPRESSED,
                 "pending": WAKE_PENDING,
+                "again": json.dumps(sorted(t for t, k in KINDS.items() if k.again)),
                 "stale": ago(RESULT_TIMEOUT_S + 1),
             },
         )
@@ -1503,7 +1508,12 @@ class WakeDispatcher:
             await self._skip(agent_id, "busy")
             return
         self._last_fired[agent_id] = self._now()
-        sent = await self._send(agent_id, wake, a["machine"], count, rooms, st)
+        try:
+            sent = await self._send(agent_id, wake, a["machine"], count, rooms, st)
+        except BaseException:  # the hub is being stopped, or the database did not answer: whether it went out is not on record
+            if KINDS[wake["type"]].again:
+                await self._keep_waiting(agent_id, st, self._now() + 60)
+            raise
         if sent.wait is not None:
             await self._try_later(agent_id, wake["type"], st, sent)
 
@@ -1610,8 +1620,15 @@ class WakeDispatcher:
             )
             await self.notifier.emit("wake_request", data, [node_id])
             return Sent(True)  # handed over; the node's answer decides (_finish)
+        # on record before it goes: a hub that stops now must not start a second session for the same mail
+        await self._log(agent_id, wtype, text, ok=False, error=WAKE_PENDING, wid=wid)
         sent = await self._http_wake(wtype, wake["target"], text)
-        await self._log(agent_id, wtype, text, ok=sent.ok, error=sent.error, wid=wid)
+        try:
+            await self._answered(wid, sent.ok, sent.error)
+        except (
+            Exception
+        ):  # it went out: that its answer is not on record is no reason to send it again
+            log.exception("wake answer not recorded", extra={"agent_id": agent_id})
         if not sent.ok and (sent.wait is None or not KINDS[wtype].again):
             await self._owner_alert(
                 f"Pushes to your phone are refused ({sent.error}): check the ntfy topic, its token and HUB_WAKE_HTTP_HOSTS."
@@ -2245,11 +2262,14 @@ class WakeDispatcher:
         await self._finish(wid, waiting, ok=ok, error=None if ok else (err or "failed"))
         return True
 
-    async def _finish(self, wid: str, a: _Await, *, ok: bool, error: str | None) -> None:
+    async def _answered(self, wid: str, ok: bool, error: str | None) -> None:
         async with self.db.write() as c:
             await c.execute(
                 "UPDATE wake_log SET ok = ?, error = ? WHERE id = ?", (int(ok), error, wid)
             )
+
+    async def _finish(self, wid: str, a: _Await, *, ok: bool, error: str | None) -> None:
+        await self._answered(wid, ok, error)
         if error == CODEX_AUTH_REJECTED:
             await self._codex_refused(wid)
         elif error and error.startswith("pane_") and error != "pane_not_found":
@@ -2320,6 +2340,7 @@ class WakeDispatcher:
         """Consume every committed message (the notifier tap) and tick once a second."""
         top = await self.db.fetchone("SELECT COALESCE(MAX(seq), 0) AS s FROM messages")
         self._last_seq = top["s"] if top else 0  # never wake for history
+        self._settled_at = self._now() + LIVE_GRACE_S
         tap = self.notifier.tap(maxsize=5000)
         try:
             while True:

@@ -3,6 +3,8 @@ that never led to a ring is found."""
 # ruff: noqa: F811  (pytest fixtures imported from the sibling wake test modules)
 
 import asyncio
+import contextlib
+import json
 import logging
 from datetime import timedelta
 from email.utils import format_datetime
@@ -525,3 +527,195 @@ async def test_a_webhook_agent_seen_a_moment_ago_is_rung_at_once(wh):
     await seen(wh, "halford")
     await wh.say("sender", room)
     assert len(wh.calls) == 1
+
+
+# ------------------------------------------------------------------------------- a deploy types nothing for nothing
+async def starts(rig):
+    """The hub starts: `run` sets the scene, the rest of the time is the test's."""
+    restart(rig)
+    task = asyncio.create_task(rig.d.run())
+    while not rig.d._settled_at:  # noqa: ASYNC110
+        await asyncio.sleep(0.01)
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+
+
+@pytest.mark.parametrize("back", [True, False], ids=["reconnects", "stays-away"])
+@pytest.mark.parametrize("held", [True, False], ids=["a-ring-waited", "never-rung"])
+async def test_after_a_start_a_terminal_gets_the_time_to_reconnect(rig, held, back):
+    """Its channel went down with the hub. The hub was away for longer than "seen just now" lasts."""
+    node = rig.hub.app.state.notifier.subscribe("node-mini")
+    await rig.agent("bob", TMUX, machine="mini")
+    await seen(rig, "bob")
+    await post(rig, "dm", decide=held)
+    rig.clock.advance(300)
+    await starts(rig)
+    await rig.d.tick()
+    if back:
+        rig.hub.app.state.notifier.subscribe("bob")
+    await pass_time(rig, 3)
+    assert node.queue.qsize() == int(not back)
+
+
+async def test_after_a_start_a_cloud_agent_does_not_wait(gh):
+    await gh.agent("bob", GITHUB, tier="public")
+    await gh.d._hold("bob", gh.d._pending.setdefault("bob", await waiting_for(gh)), 0)
+    await starts(gh)
+    await gh.d.tick()
+    assert len(gh.calls) == 1
+
+
+async def waiting_for(rig):
+    from hub.delivery.wake import _Pending
+
+    room, seq = await post(rig, "dm", decide=False)
+    return _Pending(count=1, seqs=[seq], marks={room: seq})
+
+
+async def test_a_backlog_is_one_ring_and_a_handful_of_writes(rig):
+    """The first look after this is deployed: a hundred unread messages nobody ever rang for."""
+    node = rig.hub.app.state.notifier.subscribe("node-mini")
+    await rig.agent("bob", TMUX, machine="mini")
+    for _ in range(100):
+        await post(rig, "dm", decide=False)
+    await seen(rig, "bob", 0)
+    rig.clock.advance(61)
+    opened, write = [], rig.hub.db.write
+
+    def counted():
+        opened.append(1)
+        return write()
+
+    rig.hub.db.write = counted
+    await rig.d.tick()
+    assert len(opened) <= 3
+    rig.hub.db.write = write
+    rig.clock.advance(80)
+    await rig.d.tick()
+    _, data = node.queue.get_nowait()
+    await rig.d.on_result("node-mini", {"id": data["id"], "ok": True})
+    await pass_time(rig, 60)
+    assert node.queue.empty()  # typed once, whatever is still unread
+
+
+async def test_a_clock_that_was_set_back_does_not_stop_the_sweep(gh):
+    await gh.agent("bob", GITHUB, tier="public")
+    gh.clock.advance(6 * 3600)
+    await gh.d.tick()
+    gh.clock.advance(-6 * 3600)
+    await post(gh, "dm", decide=False)
+    await pass_time(gh, 2)
+    assert len(gh.calls) == 1
+
+
+# ------------------------------------------------------------------------------- the hub stops in the middle of a ring
+RESUME = {"type": "resume", "target": {"session_id": SESSION}}
+
+
+@pytest.mark.parametrize("wake,again", [(TMUX, True), (RESUME, False)], ids=["tmux", "resume"])
+async def test_a_wake_without_an_answer_is_sent_again_only_where_that_is_harmless(rig, wake, again):
+    """A second `resume` for the same mail would run a second session."""
+    node = rig.hub.app.state.notifier.subscribe("node-mini")
+    await rig.agent("bob", wake, machine="mini")
+    await post(rig, "dm")
+    restart(rig)
+    await pass_time(rig, 10)
+    assert (node.queue.qsize() > 1) is again
+
+
+async def stopped_mid_send(rig):
+    """The other side has the request; the hub is stopped before the answer."""
+    begun = asyncio.Event()
+    rig.sent = []
+
+    async def handler(req):
+        rig.sent.append(req)
+        if len(rig.sent) == 1:
+            begun.set()
+            await asyncio.sleep(60)
+        return httpx.Response(200, json={})
+
+    rig.d._http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    return begun
+
+
+async def cut(rig, begun, step):
+    task = asyncio.create_task(step)
+    await asyncio.wait_for(begun.wait(), 5)
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+    http = rig.d._http
+    restart(rig)
+    rig.d._http = http
+    await pass_time(rig, 10)
+
+
+async def test_a_routine_that_was_being_started_is_not_started_twice(rig):
+    await kind(rig, ROUTINE)
+    begun = await stopped_mid_send(rig)
+    await cut(rig, begun, post(rig, "dm"))
+    assert len(rig.sent) == 1
+
+
+async def test_a_push_to_ayman_that_was_on_its_way_is_not_lost(rig):
+    await rig.set_wake("ayman", NTFY)
+    begun = await stopped_mid_send(rig)
+    await cut(rig, begun, owner_alert(rig))
+    assert len(rig.sent) == 2
+
+
+async def test_a_push_that_went_out_is_not_repeated_because_the_database_did_not_answer(rig):
+    await rig.set_wake("ayman", NTFY)
+
+    async def stalls(*_a):
+        raise RuntimeError("a write waited")
+
+    rig.d._answered = stalls
+    await owner_alert(rig)
+    await pass_time(rig, 10)
+    assert len(rig.posts) == 1
+
+
+# ------------------------------------------------------------------------------- an answer to what?
+async def called(rig, tool, at):
+    async with rig.hub.db.write() as c:
+        await c.execute(
+            "INSERT INTO audit_log(at, agent_id, action) VALUES (?,'bob',?)", (at, f"mcp.{tool}")
+        )
+
+
+@pytest.mark.parametrize("how", ["dm", "thread"])
+@pytest.mark.parametrize("looked", [False, True], ids=["wrote-it-before", "looked-first"])
+async def test_an_answer_that_crossed_a_message_does_not_silence_it(gh, how, looked):
+    """Two messages in a minute: while the ring for the second waits out the floor, the agent sends its answer to the FIRST."""
+    from hub.delivery import unread
+
+    gh.d.retry_schedule = ()
+    await gh.agent("bob", GITHUB, tier="public")
+    room, first = await post(gh, how)
+    await read_all(gh, "bob")
+    gh.clock.advance(20)
+    ident, second = await add_message(gh.hub, "sender", room=room)
+    root = (await gh.hub.db.fetchone("SELECT thread_root FROM messages WHERE seq=?", (first,)))[0]
+    _, answer = await add_message(gh.hub, "bob", room=room)
+
+    def at(s):
+        return (gh.clock() + timedelta(seconds=s)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+    async with gh.hub.db.write() as c:
+        for seq, s in ((second, 0), (answer, 15)):
+            await c.execute(
+                "UPDATE messages SET created_at=?, thread_root=? WHERE seq=?", (at(s), root, seq)
+            )
+    await called(gh, "read_inbox", at(-5))
+    if looked:
+        await called(gh, "get_history", at(10))
+    await called(gh, "send", at(15))
+    await gh.d.on_message(second)
+    await pass_time(gh, 8)
+    assert len(gh.calls) == (1 if looked else 2)
+    assert bool(await unread._unread(gh.hub.db, "bob", "")) is not looked
+    assert json.loads(gh.calls[-1].content)["body"].startswith("hub: 1 new message")
+    assert ident
