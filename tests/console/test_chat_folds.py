@@ -17,6 +17,8 @@ from tests.console.test_console import client, login
 from tests.console.test_soft_nav import browser, qa, until
 from tests.delivery.conftest import add_message
 
+pytestmark = pytest.mark.serial  # a real browser
+
 
 async def world(h: Any) -> None:
     """Two agent-to-agent DMs the owner only watches, one room he archived."""

@@ -13,6 +13,8 @@ import pytest
 from tests.console.browser_page import find_browser
 from tests.console.test_soft_nav import qa
 
+pytestmark = pytest.mark.serial  # a real browser
+
 STATIC = Path(__file__).resolve().parents[2] / "hub" / "dashboard" / "static"
 
 

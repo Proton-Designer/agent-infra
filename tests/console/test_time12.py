@@ -17,7 +17,7 @@ from tests.console.browser_page import find_browser, run_page
 from tests.console.test_console import fake_probe, login
 from tests.delivery.conftest import add_message
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.serial]  # serial: a real browser
 ROOT = Path(__file__).resolve().parents[2] / "hub"
 
 

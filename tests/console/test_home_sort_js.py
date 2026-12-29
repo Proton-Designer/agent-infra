@@ -8,6 +8,8 @@ import pytest
 
 from tests.console.browser_page import find_browser, run_page
 
+pytestmark = pytest.mark.serial  # a real browser
+
 
 def test_the_oldest_sort_survives_a_refresh() -> None:
     b = find_browser()

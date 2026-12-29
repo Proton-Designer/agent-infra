@@ -17,6 +17,8 @@ from tests.delivery.conftest import Hub
 from tests.delivery.test_plan import week
 from tests.delivery.test_quota import on, usage  # noqa: F401  (a hub with quota-aware delivery on)
 
+pytestmark = pytest.mark.serial  # a real browser
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
