@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 
@@ -52,7 +53,7 @@ async def test_gate_c40_to_c42_and_an_agents_report_one_item_one_notice(world):
         )
         await world.collectors.sender.plan(c, await store.upsert(c, report, world.now), world.now)
     await world.run(local(11, 5))
-    assert world.told() == ["Gate C42: Wed Feb 10 6:00 PM flight AB1234"]
+    assert world.told() == ["Gate C42: Wed Feb 10 6:00 PM flight"]
     (item,) = await world.items()
     assert item["severity"] == "critical"
 
@@ -61,16 +62,17 @@ async def test_first_mail_about_a_flight_that_says_changed_is_told(world):
     """The board had no gate: the mail's own word "changed" counts."""
     world.google.deliver(mail("Gate change: flight AB1234 on Feb 10 now leaves from gate C42"))
     await world.run(local(10, 3))
-    assert world.told() == ["Gate C42: flight AB1234"]
+    assert world.told() == ["Gate C42: flight"]
 
 
 async def test_flight_cancelled_that_the_board_did_not_know_is_told(world):
     world.google.deliver(mail("Flight AB1234 on Feb 10 has been cancelled"))
     await world.run(local(10, 3))
-    assert world.told() == ["Cancelled: flight AB1234"]
+    assert world.told() == ["Cancelled: flight"]
 
 
 async def test_gate_mail_and_calendar_event_from_gmail_are_one_item(world):
+    await world.set("collect_named_people", ["harborair.example"])
     trip = event("fl", local(18), "Flight to Dallas (AB 1234)", eventType="fromGmail")
     world.events.append(trip)
     await world.run(local(10, 5))
@@ -80,13 +82,12 @@ async def test_gate_mail_and_calendar_event_from_gmail_are_one_item(world):
     world.google.deliver(mail("Gate change: flight AB1234 on Feb 10, new gate C42"))
     trip["updated"] = store.iso(world.now + timedelta(seconds=5))
     await world.run(local(10, 12))
-    assert world.told() == [
-        "Gate C42: Wed Feb 10 6:00 PM flight AB1234, Flight to Dallas (AB 1234)"
-    ]
+    assert world.told() == ["Gate C42: Wed Feb 10 6:00 PM flight"]
     assert len(await world.items()) == 1
 
 
 async def test_new_departure_time_in_the_zone_of_the_airport(world):
+    await world.set("collect_named_people", ["harborair.example"])
     start = {"dateTime": "2027-02-10T17:00:00-06:00", "timeZone": "America/New_York"}
     world.events.append(event("fl", local(17), "Flight AB1234") | {"start": start})  # 6 PM there
     await world.run(local(10, 3))
@@ -94,10 +95,11 @@ async def test_new_departure_time_in_the_zone_of_the_airport(world):
     await world.run(local(10, 5))
     (item,) = await world.items()
     assert item["start_at"] == store.iso(local(17, 45))
-    assert world.told() == ["Delayed: Wed Feb 10 5:45 PM Flight AB1234"]
+    assert world.told() == ["Delayed: Wed Feb 10 5:45 PM flight"]
 
 
 async def test_the_calendars_newer_time_stays_when_an_older_mail_comes_late(world):
+    await world.set("collect_named_people", ["harborair.example"])
     trip = event("fl", local(18), "Flight AB1234")
     world.events.append(trip)
     await world.run(local(10, 3))
@@ -108,8 +110,8 @@ async def test_the_calendars_newer_time_stays_when_an_older_mail_comes_late(worl
     (item,) = await world.items()
     assert item["start_at"] == store.iso(local(20))
     assert world.told() == [
-        "Moved: Wed Feb 10 8:00 PM Flight AB1234",
-        "Delayed: Wed Feb 10 8:00 PM Flight AB1234",
+        "Moved: Wed Feb 10 8:00 PM flight",
+        "Delayed: Wed Feb 10 8:00 PM flight",
     ]
 
 
@@ -184,7 +186,7 @@ async def test_an_old_invitation_does_not_move_the_call_back(world):
     # and a real change made a moment before that mail still counts
     move(e, local(18), local(10, 2))
     await world.run(local(10, 9))
-    assert world.told() == ["Moved: Wed Feb 10 6:00 PM Blue Kite call"]
+    assert world.told() == ["Moved: Wed Feb 10 6:00 PM event"]
 
 
 async def test_recording_by_the_room_in_a_weekly_call(world):
@@ -238,10 +240,17 @@ async def test_mail_from_people_he_does_not_know_is_a_count_in_the_digest(world)
     await world.run(local(17, 59))
     assert world.told() == [] and await world.items() == []
     await world.run(local(18, 10))
-    assert world.told() == ["Digest: 3 new mails from people not on your lists"]
+    assert world.told() == ["Digest: 1 hub notice, on the hub"]
+    lines = "SELECT text FROM item_outbox WHERE class='digest' AND state='sent' ORDER BY send_at"
+    assert [r["text"] for r in await world.db.fetchall(lines)] == [
+        "3 new mails from people not on your lists"
+    ]
     world.google.deliver(mail("And another", STRANGER))
     await world.run(local(8, 10, day=11))
-    assert world.told()[1:] == ["Digest: 1 new mail from people not on your lists"]
+    assert world.told()[1:] == ["Digest: 1 hub notice, on the hub"]
+    assert [r["text"] for r in await world.db.fetchall(lines)][1:] == [
+        "1 new mail from people not on your lists"
+    ]
 
 
 async def test_critical_sender_and_named_person_are_items(world):
@@ -341,7 +350,7 @@ async def test_travel_mail_is_opened_only_when_he_allows_it(world):
     )
     world.google.deliver(mail("Your trip has changed", html=html))
     await world.run(local(10, 5))
-    assert world.told()[1:] == ["Gate C42: flight AB1234"]
+    assert world.told()[1:] == ["Gate C42: flight"]
 
 
 async def test_offers_are_not_travel(world):
@@ -366,7 +375,7 @@ async def test_history_expired_nothing_missed_nothing_doubled(world):
     world.google.oldest_history = world.google.history_id + 1
     world.now = local(12)
     await world.run(local(12, 5))
-    assert world.told() == ["Gate C42: Wed Feb 10 6:00 PM flight AB1234"]
+    assert world.told() == ["Gate C42: Wed Feb 10 6:00 PM flight"]
     assert len(await world.items()) == 1
     assert await world.counted() == 8
 
@@ -447,7 +456,7 @@ async def test_cancelled_only_when_google_says_so_when_asked(world):
     await world.run(local(10, 10))
     (item,) = await world.items()
     assert item["state"] == "open"
-    assert world.told() == ["Moved: Tue Apr 20 3:00 PM Blue Kite call"]
+    assert world.told() == ["Moved: Tue Apr 20 3:00 PM event"]
 
 
 async def test_two_calls_in_one_personal_room_stay_two(world):
@@ -483,7 +492,7 @@ async def test_one_date_of_a_weekly_call_moves(world):
     assert [i["start_at"] for i in items] == [
         store.iso(t) for t in (local(17), local(15, day=17), local(15, day=24))
     ]
-    assert world.told() == ["Moved: Wed Feb 10 5:00 PM Blue Kite call"]
+    assert world.told() == ["Moved: Wed Feb 10 5:00 PM event"]
 
 
 async def test_a_single_event_becomes_a_series_nothing_is_cancelled(world):
@@ -529,7 +538,7 @@ async def test_declined_is_no_item_and_declining_later_is_quiet(world):
     await world.run(local(16))
     (item,) = await world.items()
     assert item["state"] == "open"
-    assert world.told() == ["4:00 PM Blue Kite call"]  # only its one reminder
+    assert world.told() == ["4:00 PM event"]  # only its one reminder
     assert world.push.phone[-1][0] == local(15, 30)
 
 
@@ -580,14 +589,17 @@ async def test_calendar_that_does_not_remind_gets_the_hubs_notice(world):
     world.events += [event("e", local(12)), event("f", local(13), **mine)]
     world.events.append(event("focus", local(14), "Focus", eventType="focusTime"))
     await world.run(local(15))
-    assert world.told() == ["12:00 PM Blue Kite call"]
+    assert world.told() == ["12:00 PM event"]
 
 
 async def test_a_link_in_the_place_stays_out_of_the_push(world):
+    world.collectors.sender.cfg = replace(world.collectors.sender.cfg, titles=True)
+    world.google.popup = False
     world.events.append(
         event("e", local(12), location="Room 4, https://zoom.us/j/123456789?pwd=secret")
     )
-    await world.run(local(10, 3))
+    await world.run(local(12))
+    assert world.told() == ["12:00 PM Blue Kite call (Room 4,)"]
     assert [i["place"] for i in await world.items()] == ["Room 4,"]
     assert "secret" not in await world.dump()
 
@@ -667,12 +679,13 @@ async def test_shadow_writes_items_while_nothing_can_leave_and_rests_otherwise(d
 
 
 async def test_date_missing_in_the_mail_is_taken_from_the_board(world):
+    await world.set("collect_named_people", ["harborair.example"])
     world.events.append(event("fl", local(18), "Flight AB1234"))
     await world.run(local(10, 3))
     world.google.deliver(mail("AB1234: new gate C42"))
     world.google.deliver(mail("AB77: new gate C42", AIRLINE))  # which day?
     await world.run(local(10, 5))
     assert sorted(world.told()) == [
-        "Gate C42: Wed Feb 10 6:00 PM Flight AB1234",
+        "Gate C42: Wed Feb 10 6:00 PM flight",
         "Travel mail, tap to read",
     ]

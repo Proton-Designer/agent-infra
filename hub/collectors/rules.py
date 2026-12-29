@@ -51,6 +51,7 @@ class Lists:
 class Verdict:
     what: What
     critical: bool = False
+    known: bool = False  # the sender is on one of the two lists
 
 
 async def load_lists(db: Database) -> Lists:
@@ -102,7 +103,7 @@ def checked(m: GmailMessage) -> bool:
     if address is None or len(ours) != 1 or not gmail_received_on_top(m):
         return False
     plain = _COMMENT.sub(" ", _QUOTED.sub(" ", ours[0]))
-    if any(ch in plain for ch in '"()'):
+    if any(ch in plain for ch in '"()\\'):  # an escaped quote would have paired wrongly
         return False
     domain = address.rpartition("@")[2]
     for part in plain.lower().split(";")[1:]:
@@ -231,10 +232,11 @@ def judge(m: GmailMessage, lists: Lists, hub_mail: str = "") -> Verdict:
         return Verdict("forwarded" if _FORWARD.match(subject) and len(to) == 1 else "bulk")
     if address and checked(m):
         critical = on_list(address, lists.critical)
+        known = critical or on_list(address, lists.named)
         if _is_travel(m, address, subject):
-            return Verdict("travel", critical)
+            return Verdict("travel", critical, known)
         if _RECORDING.search(subject) and not _ANSWER.match(subject):
-            return Verdict("recording", critical)
-        if critical or on_list(address, lists.named):
-            return Verdict("mail", critical)
+            return Verdict("recording", critical, known)
+        if known:
+            return Verdict("mail", critical, known)
     return Verdict("bulk" if _is_bulk(m, address) else "person")
