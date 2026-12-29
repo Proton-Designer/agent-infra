@@ -108,6 +108,8 @@ class ClaudeSorter:
                 "TMPDIR": tmp,
                 "CLAUDE_CONFIG_DIR": self.config_dir,
             }
+            if user := os.environ.get("USER"):  # macOS finds the sign-in in the Keychain by it
+                env["USER"] = user
             return await self._process(given, work, env)
         finally:
             shutil.rmtree(base, ignore_errors=True)

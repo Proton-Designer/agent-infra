@@ -93,6 +93,7 @@ async def test_how_it_is_started(fake, monkeypatch):
     ):
         monkeypatch.setenv(key, "leak")
     monkeypatch.setenv("LANG", "en_US.UTF-8")
+    monkeypatch.setenv("USER", "somebody")  # macOS finds the sign-in in the Keychain by it
     got = await fake.make(ok([answer("c1")])).sort(batch())
     assert got == [answer("c1")]
     [call] = fake.calls()
@@ -107,7 +108,7 @@ async def test_how_it_is_started(fake, monkeypatch):
                  "--no-chrome", "--no-session-persistence"):  # fmt: skip
         assert flag in argv
     assert "--bare" not in argv
-    assert set(call["env"]) == {"PATH", "HOME", "LANG", "TMPDIR", "CLAUDE_CONFIG_DIR"}
+    assert set(call["env"]) == {"PATH", "HOME", "LANG", "TMPDIR", "CLAUDE_CONFIG_DIR", "USER"}
     assert call["env"]["CLAUDE_CONFIG_DIR"] == "/accounts/sorting"
     assert WORD in call["stdin"] and WORD not in json.dumps([argv, call["env"]])
     assert call["here"] == [] and call["cwd"] != str(Path.cwd())

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
@@ -100,13 +101,33 @@ async def test_the_quiet_time_is_a_setting(house: House):
     assert await house.queued() == {"m1": "done"}
 
 
-async def test_a_batch_is_a_few_conversations(house: House):
+def several(house: House) -> None:
+    house.sorting.cfg = replace(house.sorting.cfg, conversations=8)
+
+
+async def test_a_session_gets_one_conversation_and_a_turn_takes_all_that_is_ready(house: House):
     for n in range(12):
         await house.arrive(f"m{n:02}")
     await house.turn(6 * MIN)
-    assert [len(s) for s in house.sorter.seen()] == [8]
-    assert [b["conversations"] for b in await house.batches()] == [8]
-    await house.turn()
+    assert [len(s) for s in house.sorter.seen()] == [1] * 12
+    assert set((await house.queued()).values()) == {"done"}
+
+
+async def test_after_a_failure_the_next_session_waits_for_the_next_turn(house: House):
+    for n in range(3):
+        await house.arrive(f"m{n}")
+    house.sorter.down = ["limit"]
+    await house.turn(6 * MIN)
+    assert len(house.sorter.batches) == 1
+
+
+async def test_a_batch_is_a_few_conversations(house: House):
+    several(house)
+    for n in range(12):
+        await house.arrive(f"m{n:02}")
+    await house.turn(6 * MIN)
+    assert [len(s) for s in house.sorter.seen()] == [8, 4]
+    assert [b["conversations"] for b in await house.batches()] == [8, 4]
     assert set((await house.queued()).values()) == {"done"}
     assert len(await house.results()) == 12
 
@@ -262,6 +283,7 @@ async def test_land_that_fails_undoes_the_results_too(house: House):
 
 
 async def test_two_messages_of_one_new_thing_make_one_project(house: House):
+    several(house)
     await house.arrive("m1")
     await house.arrive("m2")
     await house.turn(6 * MIN)
@@ -446,7 +468,7 @@ async def test_nobody_starts_while_a_batch_has_its_lease(house: House):
     assert len(house.sorter.batches) == 1  # the lease of the dead one still holds
     await house.turn(10 * MIN)
     assert await house.queued() == {"m1": "done", "m2": "done"}
-    assert [b["state"] for b in await house.batches()] == ["expired", "done"]
+    assert [b["state"] for b in await house.batches()] == ["expired", "done", "done"]
 
 
 async def test_a_batch_that_comes_back_after_its_lease_writes_nothing(house: House):

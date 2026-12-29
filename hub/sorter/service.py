@@ -52,7 +52,7 @@ QUIET_MIN, EXAMPLES, KEEP_DAYS = 5, 20, 90
 LONGEST = timedelta(minutes=30)
 TICK_S = 30
 BATCH_POINTERS = 20  # messages (one longer conversation goes whole and is cut in the prompt)
-BATCH_CONVERSATIONS = 8
+TURN_S = 240.0  # no new batch is begun after this long in one turn
 LEASE = timedelta(minutes=10)  # longer than all fetching and two sessions of one batch
 FETCH_S = 120.0  # for all sources of a batch together
 SOURCE_WAIT = timedelta(minutes=5)
@@ -83,6 +83,9 @@ class Config:
     accounts: tuple[str, ...] = ()  # Claude config folders he may choose from
     tz: str = "America/Chicago"
     binary: str = "claude"
+    # of one session. One: a hostile message then has no other conversation beside it whose answer it could sway. That costs
+    # about 1,300 tokens and 3 s a conversation (measured on the Mini, 29 Dec 2026)
+    conversations: int = 1
 
 
 @dataclass(frozen=True)
@@ -169,9 +172,15 @@ class Sorting:
             return
         await self._reclaim(now)
         await self.clean(now)
-        work = await self._take(now)
-        if work is not None:
-            await self._run(work, now)
+        clock = asyncio.get_running_loop().time
+        began = clock()
+        while (
+            clock() - began < TURN_S
+        ):  # what is ready goes one batch after the other, until one fails
+            at = now + timedelta(seconds=clock() - began)
+            work = await self._take(at)
+            if work is None or not await self._run(work, at):
+                break
         await self._watch(now)
 
     async def _reclaim(self, now: datetime) -> None:
@@ -232,10 +241,10 @@ class Sorting:
         order = list(dict.fromkeys((p.source_id, p.thread_id) for p in pointers))
         first = tried.get(order[0], 0)
         if first >= TRIES:
-            size = max(1, BATCH_CONVERSATIONS >> (first - TRIES + 1))
+            size = max(1, self.cfg.conversations >> (first - TRIES + 1))
             keep = [k for k in order if tried.get(k, 0) == first][:size]
         else:
-            keep = [k for k in order if tried.get(k, 0) < TRIES][:BATCH_CONVERSATIONS]
+            keep = [k for k in order if tried.get(k, 0) < TRIES][: self.cfg.conversations]
         for key in order:
             if key not in keep:
                 await _release(c, batch_id, key)
@@ -246,18 +255,21 @@ class Sorting:
             {k: tried.get(k, 0) for k in keep},
         )
 
-    async def _run(self, work: _Work, now: datetime) -> None:
+    async def _run(self, work: _Work, now: datetime) -> bool:
+        """False: no answer came, so the next batch waits for the next turn."""
         try:
             batch = await self._read(work, now)
             if batch is None:
-                return
+                return True
             raw = await self.make_sorter(work.account).sort(batch)
             await self._finish(work, raw, now)
+            return True
         except SorterDown as e:
             await self._down(work, e, now)
         except Exception as e:  # noqa: BLE001  never the message of an error: it may hold outside words
             log.error("sorter: a batch failed: %s", type(e).__name__)
             await self._down(work, SorterDown("crash"), now)
+        return False
 
     # ---- the words -------------------------------------------------------------------------------
     async def _fetch(
