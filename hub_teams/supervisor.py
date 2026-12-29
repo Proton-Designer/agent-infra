@@ -29,6 +29,7 @@ from hub_teams import (
     guard,
     host_metrics,
     identity,
+    jobs,
     launcher,
     policies,
     screen,
@@ -55,6 +56,7 @@ PAUSE_TEXT = "Usage pause: " + CHECKPOINT
 RESUME_TEXT = "Resume: re-read .agent-team/TEAM.md, your ROLE file and RESUME_PLAN-{agent}.md, then continue from its exact next step. If it says idle, stay idle."
 CHARTER_TEXT = "The team charter changed ({what}). Re-read .agent-team/TEAM.md and your ROLE file, and call my_role() for the live hierarchy."
 REPORT_EVERY_S = 30.0
+QUEUE_REPORT_S = 600  # JOBS-LEASE: a shorter wait is not reported
 CHECKPOINT_WAIT_S = 300.0
 COMPACT_WAIT_S = 1200.0
 BACKOFF_CAP_S = 300.0
@@ -1189,7 +1191,9 @@ class TeamSupervisor:
     def report_machine(self, collector: host_metrics.Collector) -> bool:
         """One report of this host's health with the supervisor's own token. Never raises: monitoring must not hurt supervising."""
         try:
-            self.api.machine_metrics(self.host, {**collector.collect(), **self.guard_metrics()})
+            self.api.machine_metrics(
+                self.host, {**collector.collect(), **self.guard_metrics(), **self.queue_metrics()}
+            )
             return True
         except Exception as e:  # noqa: BLE001
             self.log("machine_report_failed", error=f"{type(e).__name__}: {str(e)[:120]}")
@@ -1389,6 +1393,15 @@ class TeamSupervisor:
         if watch is not None and watch.alert:
             out["alert"] = f"{out['alert']} {watch.alert}" if "alert" in out else watch.alert
         return out
+
+    def queue_metrics(self) -> dict[str, Any]:
+        """JOBS-LEASE: the oldest job waiting in this host's agent-job queue, once it has waited long enough to matter."""
+        try:
+            wait = jobs.oldest_wait()
+        except Exception as e:  # noqa: BLE001  the report goes without it
+            self.log("queue_wait_unread", error=type(e).__name__)
+            return {}
+        return {"queue": wait} if wait and wait["waited_s"] >= QUEUE_REPORT_S else {}
 
     def watch_self(self, began: float, rss: Callable[[], float] = selfwatch.rss_mb) -> bool:
         """SUPERVISOR-MEM: record this pass (rss_mb, ms) in the log, keep the memory alert, and say True when the hard limit has held
