@@ -8,7 +8,7 @@ from typing import Any
 
 from hub.db.conn import Database
 from hub.db.util import now
-from hub.delivery import addressed, quota, received
+from hub.delivery import addressed, quota, received, reminders
 from hub.mcp import compact
 from hub.mcp.core_tools import opens
 
@@ -42,6 +42,7 @@ _MESSAGES = (
     " WHERE m.sender_id != :me AND (m.expires_at IS NULL OR m.expires_at > :now)"
     f" AND (m.sender_id='ayman' OR {addressed.addressed_sql(':me')}) AND NOT {addressed.cc_sql(':me')}"
     f" AND (NOT {received.read_sql()} OR " + "{wants_ack}" + " OR t.state='submitted')"
+    f" AND NOT {reminders.OUT_OF_DATE}"
 )
 _WANTS_ACK = "(m.requires_ack = 1 AND NOT EXISTS (SELECT 1 FROM acks k WHERE k.message_id=m.id AND k.agent_id=:me))"
 _IS_OWNER = "(m.sender_id = 'ayman' AND a.kind = 'human')"

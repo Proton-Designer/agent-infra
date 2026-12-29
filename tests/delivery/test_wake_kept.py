@@ -12,6 +12,7 @@ from email.utils import format_datetime
 import httpx
 import pytest
 
+from hub import alive
 from hub.agents import service
 from hub.delivery import email_ring
 from hub.delivery.wake import KINDS, WAKE_TYPES, Sent, WakeDispatcher, WakeKind
@@ -421,7 +422,7 @@ async def test_an_error_while_deciding_is_logged_with_the_message_and_its_ring_s
     monkeypatch.setattr(wake_mod.quota, "held", broken)
     _, seq = await post(gh, "dm", decide=False)
     with caplog.at_level(logging.ERROR, logger="hub.wake"):
-        await gh.d._decide(seq)
+        await alive.Rows().each(gh.d._decide(seq))  # as the loop does
     [line] = [r for r in caplog.records if r.name == "hub.wake"]
     assert (line.seq, line.message_id) == (seq, await mid(gh, seq)) and line.exc_info  # type: ignore[attr-defined]
     monkeypatch.undo()

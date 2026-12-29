@@ -27,6 +27,7 @@ from typing import Any
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import now
+from hub.delivery import reminders
 from hub.delivery import tasks as dtasks
 from hub.rules import hygiene
 from hub.teams import approval, truth
@@ -491,7 +492,8 @@ async def chase_reviewers(db: Database, state: Any, watched: dict[str, Head]) ->
         if card.blocked or move.to != "review" or "waiting for its reviewer" not in move.why:
             continue
         row = await db.fetchone(
-            "SELECT reviewer_id FROM card_reviews WHERE task_id=? AND sha='' AND verdict IS NULL",
+            "SELECT r.reviewer_id, (SELECT substr(b.tip, 1, 12) FROM card_branches b WHERE b.task_id=r.task_id ORDER BY b.updated_at DESC,"
+            " b.rowid DESC LIMIT 1) AS tip FROM card_reviews r WHERE r.task_id=? AND r.sha='' AND r.verdict IS NULL",
             (card.id,),
         )
         live = move.why.split("deployed ", 1)[1][:8] if "deployed " in move.why else ""
@@ -499,20 +501,21 @@ async def chase_reviewers(db: Database, state: Any, watched: dict[str, Head]) ->
         if row is None or await db.fetchone("SELECT 1 FROM hub_state WHERE key=?", (key,)):
             continue
         text = (
-            f"Card {card.id} is live ({live}) and waits for your verdict: "
+            f"Card {card.id} is live ({live}) and waits for your verdict on its commit {row['tip']}: "
             f"`hub-card verdict {card.id} APPROVE|CHANGES <review-file>` (a verdict sent as a message is not recorded)."
         )
+        data = {"kind": "verdict_chase", "card": card.id, "tip": row["tip"]}
         async with db.write() as c:
-            room, seq = await system_posts.insert_agent(
-                c, row["reviewer_id"], text, {"kind": "verdict_chase", "card": card.id}
-            )
+            if not await reminders.stands(c, row["reviewer_id"], data):
+                continue  # finished, blocked, answered or given to another reviewer since it was read
+            room, seq = await system_posts.insert_agent(c, row["reviewer_id"], text, data)
             await c.execute(
                 "INSERT OR IGNORE INTO hub_state(key, value, updated_at) VALUES (?,?,?)",
                 (key, "1", now()),
             )
         notifier = getattr(state, "notifier", None)
         if notifier is not None and seq is not None:
-            await system_posts.published(notifier, room, seq)
+            await system_posts.published(notifier, room, seq, row["reviewer_id"])
         chased.append(card.id)
     return chased
 

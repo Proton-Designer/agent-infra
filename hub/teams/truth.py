@@ -520,8 +520,28 @@ async def sweep(db: Database, state: Any, at: datetime | None = None) -> dict[st
     return snap
 
 
+# what a card listed in the snapshot must still be, when the snapshot is read minutes later
+_LISTED = {"stale": OPEN_STATES, "landed": ("review",), "deliverables": ("review",)}
+
+
 async def snapshot(db: Database) -> dict[str, Any] | None:
-    return await _kept(db) if ON else None
+    """The last sweep, without the cards that were finished, parked, blocked or moved since: a list or a count of cards that need
+    something never names one that does not."""
+    snap = await _kept(db) if ON else None
+    if snap is None or not (ids := {x["id"] for k in _LISTED for x in snap.get(k, [])}):
+        return snap
+    now_is = {
+        r["id"]: r["state"]
+        for r in await db.fetchall(
+            "SELECT t.message_id AS id, t.state FROM tasks t LEFT JOIN teams g ON g.id=t.team_id WHERE t.message_id IN"
+            " (SELECT value FROM json_each(?)) AND COALESCE(g.status, '') != 'archived' AND NOT EXISTS (SELECT 1 FROM task_blockers b"
+            " WHERE b.task_id=t.message_id AND b.resolved_at IS NULL)",
+            (json.dumps(sorted(ids)),),
+        )
+    }
+    for k, states in _LISTED.items():
+        snap[k] = [x for x in snap.get(k, []) if now_is.get(x["id"]) in states]
+    return snap
 
 
 async def _kept(db: Database) -> dict[str, Any] | None:

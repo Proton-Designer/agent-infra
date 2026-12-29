@@ -652,6 +652,7 @@ async def _ping(db: Database, state: Any, at: datetime) -> None:
 
     rows = await db.fetchall(
         "SELECT d.*, t.policies FROM goal_deliveries d LEFT JOIN teams t ON t.id=d.team_id"
+        " JOIN goals g ON g.id=d.goal_id AND (d.event='stop' OR (g.status='active' AND g.archived_at IS NULL))"  # as in _tick
         " WHERE d.escalated_at IS NOT NULL AND d.pinged_at IS NULL AND d.acked_at IS NULL AND d.superseded=0"
     )
     tz = getattr(getattr(state, "settings", None), "wake_timezone", "UTC")

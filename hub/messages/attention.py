@@ -496,8 +496,13 @@ async def queued_due(db: Database, now: datetime) -> list[int]:
 
 async def _over(db: Database, item: Any, now: datetime) -> bool:
     """Has what this line asks of him ended, by the hub's own records? Unknown = no."""
-    from hub.delivery import ladder, unread
+    from hub.delivery import ladder, reminders, unread  # lazy: the delivery modules read this one
 
+    if await db.fetchone(
+        f"SELECT 1 FROM messages m WHERE m.seq=? AND {reminders.OUT_OF_DATE}",
+        (item["seq"],),  # noqa: S608 (fixed text)
+    ):
+        return True
     key = item["subject_key"]
     head, _, rest = key.partition(":")
     if head == "ask":
@@ -506,10 +511,9 @@ async def _over(db: Database, item: Any, now: datetime) -> bool:
         )
         return q is not None and (q["answered_at"] is not None or q["deadline"] <= _iso(now))
     if card := _card(key):
-        t = await db.fetchone(  # a card that is blocked in review stays in review: only its open row says that it waits
-            "SELECT state='input_required' OR (state='review' AND EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id=message_id"
-            " AND b.resolved_at IS NULL)) AS waits FROM tasks WHERE message_id=?",
-            (card,),
+        t = await db.fetchone(
+            f"SELECT {reminders.CARD_ASKS} AS waits FROM tasks t WHERE t.message_id=?",
+            (card,),  # noqa: S608 (fixed text)
         )
         if t is None:
             return False

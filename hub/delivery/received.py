@@ -24,7 +24,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from hub.db.conn import Database
-from hub.delivery import addressed, notices
+from hub.delivery import addressed, notices, reminders
 
 SHOWN = (
     "displayed"  # hub_state `displayed:<agent>`: what its session showed (inbox.record_displayed)
@@ -36,17 +36,17 @@ def _listed(key: str, me: str) -> str:
     return f"EXISTS (SELECT 1 FROM hub_state hs, json_each(hs.value) j WHERE hs.key='{key}:' || {me} AND j.value=m.id)"
 
 
-def for_me_sql(me: str = ":me") -> str:
+def for_me_sql(me: str = ":me", now: bool = True) -> str:
     """What "N for you" counts, whoever counts it: a DM, an @mention, a reply in my thread, or Ayman's own words; never a copy for my
     information, never a task_update that rings nobody. What is said in a room I hear everything in reaches me (hears_all_sql) and
-    is not for me."""
-    return f"((m.sender_id='ayman' OR {addressed.addressed_sql(me)}) AND NOT {addressed.cc_sql(me)} AND {notices.rings_sql(me)})"
+    is not for me. `now`: as notices.rings_sql."""
+    return f"((m.sender_id='ayman' OR {addressed.addressed_sql(me)}) AND NOT {addressed.cc_sql(me)} AND {notices.rings_sql(me, now)})"
 
 
 def read_sql(me: str = ":me") -> str:
     return (
         f"(m.seq <= mem.last_read_seq OR {_listed(HANDED, me)}"
-        f" OR (m.seq <= mem.wait_seq AND EXISTS (SELECT 1 FROM rooms r WHERE r.id=m.room_id AND {for_me_sql(me)})))"
+        f" OR (m.seq <= mem.wait_seq AND EXISTS (SELECT 1 FROM rooms r WHERE r.id=m.room_id AND {for_me_sql(me, now=False)})))"
     )
 
 
@@ -95,13 +95,15 @@ def received_sql(me: str = ":me") -> str:
 async def still_open(
     db: Database, agent_id: str, seqs: Iterable[int], *, outsider: bool = False
 ) -> list[Any]:
-    """Those of the messages `seqs` that `agent_id` has not received: seq, room (rid, rname) and whether it is addressed to it
+    """Those of the messages `seqs` that `agent_id` has not received and that still ask for something (a card one is about may be
+    finished meanwhile: hub/delivery/reminders.py), so what a ring that waited is still for: seq, room (rid, rname) and whether it is addressed to it
     (direct). What it can no longer see (deleted, or it left the room) is not open. `outsider`: a message from a room it is not in
     counts as open (Ayman is rung for #ops lines without being a member, and the hub cannot know that he saw one)."""
     return await db.fetchall(
         f"SELECT m.seq, r.id AS rid, r.name AS rname, {addressed.addressed_sql(':me')} AS direct"
         " FROM json_each(:seqs) s JOIN messages m ON m.seq=s.value JOIN rooms r ON r.id=m.room_id"
         " LEFT JOIN members mem ON mem.room_id=m.room_id AND mem.agent_id=:me"
-        f" WHERE CASE WHEN mem.agent_id IS NULL THEN :outsider ELSE NOT {received_sql()} END ORDER BY m.seq",
+        f" WHERE CASE WHEN mem.agent_id IS NULL THEN :outsider ELSE NOT {received_sql()} END"
+        f" AND NOT {reminders.NOTHING_LEFT} ORDER BY m.seq",
         {"me": agent_id, "seqs": json.dumps(sorted(set(seqs))), "outsider": int(outsider)},
     )

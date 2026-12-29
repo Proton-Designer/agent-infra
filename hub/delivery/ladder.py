@@ -24,7 +24,7 @@ from typing import Any
 from hub import alive
 from hub.agents.service import ON_DEMAND_KINDS
 from hub.db.conn import Database, ReadStalled
-from hub.delivery import admission, channel_state, received, ring_retry
+from hub.delivery import admission, channel_state, received, reminders, ring_retry
 from hub.delivery.addressed import cc_sql
 from hub.limits.manager import Limits
 from hub.messages import reserved
@@ -123,7 +123,7 @@ async def _enrol(db: Database, c: Any, at: datetime) -> None:
 
 
 # received (hub/delivery/received.py), or any later post in the room: that says as much here, where the next rung only rings again.
-# Either ends the ladder, as does the agent going away.
+# Either ends the ladder, as does the agent going away, and a message whose card needs nothing any more.
 _OVER = (
     "EXISTS (SELECT 1 FROM messages m JOIN members mem ON mem.room_id=m.room_id AND mem.agent_id=ladder_items.agent_id"
     f" WHERE m.seq=ladder_items.seq AND ({received.received_sql('ladder_items.agent_id')}"
@@ -131,6 +131,7 @@ _OVER = (
     " AND x.seq > m.seq AND x.sender_id=ladder_items.agent_id)))"
     " OR NOT EXISTS (SELECT 1 FROM messages m JOIN members mem ON mem.room_id=m.room_id AND mem.agent_id=ladder_items.agent_id"
     " JOIN agents a ON a.id=mem.agent_id AND a.revoked_at IS NULL WHERE m.seq=ladder_items.seq)"
+    f" OR EXISTS (SELECT 1 FROM messages m WHERE m.seq=ladder_items.seq AND {reminders.NOTHING_LEFT})"
 )
 
 

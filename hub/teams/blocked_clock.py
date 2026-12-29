@@ -22,6 +22,7 @@ from typing import Any
 
 from hub.db.audit import audit
 from hub.db.conn import Database
+from hub.delivery import reminders
 from hub.limits import Limits
 from hub.messages import system_posts
 from hub.teams import ask_owner, blockers, waits
@@ -144,11 +145,12 @@ async def sweep(db: Database, state: Any, at: datetime | None = None) -> dict[st
         text = _text(now, stamp) + (f"\nAnd {more} more, tomorrow." if more > 0 else "")
         cards = [t.card for t in now]
         room, seq = "", None
+        data = {"kind": "blocked_cards", "cards": cards}
         async with db.write() as c:
+            if not await reminders.stands(c, who, data):
+                continue  # none of them waits any more since they were read
             if how == "on":
-                room, seq = await system_posts.insert_agent(
-                    c, who, text, {"kind": "blocked_cards", "cards": cards}
-                )
+                room, seq = await system_posts.insert_agent(c, who, text, data)
             else:
                 await audit(c, "system", COUNTED, who, {"cards": cards})
             value = json.dumps({"at": stamp, "told": told | {t.row: stamp for t in now}})

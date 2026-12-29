@@ -80,6 +80,7 @@ from hub.delivery import (
     notices,
     quota,
     received,
+    reminders,
     ring_retry,
     unread,
 )
@@ -1254,7 +1255,7 @@ class WakeDispatcher:
             into.marks[room_id] = max(into.marks.get(room_id, 0), seq)
 
     async def _look_again(self, agent_id: str) -> None:
-        """A wake that waited is due: sent now if a message it was for has still not been received."""
+        """A wake that waited is due: sent now if a message it was for has still not been received and still asks for something."""
         st = await self._take(agent_id)
         if st is None:
             return
@@ -1520,6 +1521,9 @@ class WakeDispatcher:
         if await self._in_quiet_hours(agent_id, wake, st):
             return
         if agent_id == OWNER_ID and attention.ON and await self._owner_quiet(st):
+            return
+        if st.count == len(st.seqs) and await reminders.all_out_of_date(self.db, st.seqs):
+            self._pending.pop(agent_id, None)  # the cards it asked about need nothing any more
             return
         count, rooms = st.count, st.rooms
         self._pending.pop(agent_id, None)
@@ -1971,7 +1975,7 @@ class WakeDispatcher:
             log.exception("owner alert failed")
 
     async def _has_read(self, agent_id: str, ring: _Ring) -> bool:
-        """Everything it rang for has been received. A sign of life is not that: see `_beat`."""
+        """Everything it rang for has been received, or needs nothing any more. A sign of life is not that: see `_beat`."""
         if not (about := ring.about()):  # it named no message: a sign of life is all there can be
             return await self._beat(agent_id) > ring.at
         return not await received.still_open(self.db, agent_id, about)
