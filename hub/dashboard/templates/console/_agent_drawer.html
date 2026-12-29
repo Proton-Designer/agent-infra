@@ -12,6 +12,7 @@
 <dt>Runs on</dt><dd>{{ d.device }}{% if c and c.machine %} · {{ c.machine }}{% endif %}</dd>
 <dt>Tier</dt><dd>{{ d.tier }}</dd>
 {% if d.via %}<dt>Connector</dt><dd>{{ d.via }}</dd>{% endif %}
+{% if tool_list %}<dt>Hub tools</dt><dd data-qa="drawer-tool-list">{{ tool_list.line }}{% if tool_list.how %} <span class="muted">How: {{ tool_list.how }}.</span>{% endif %}</dd>{% endif %}
 {% if t and t.model %}<dt>Model</dt><dd>{{ t.model }}</dd>{% endif %}
 {% if pp and pp.owner %}<dt>Owner</dt><dd>{{ pp.owner }}</dd>{% endif %}
 {% if pp and pp.parent_id %}<dt>Spawned by</dt><dd>{{ pp.parent_id }}</dd>{% endif %}

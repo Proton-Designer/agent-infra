@@ -224,7 +224,7 @@ def _notice(rows: list[Any]) -> str:
     named = "; ".join(f"{r['message_id']} from {r['sender_id']}" for r in rows)
     return (
         f"{len(rows)} message(s) were held while your 5-hour usage window was nearly full and are released now: {named}. "
-        "Read each with get_message(id)."
+        'Read each with get_message(id) or get_history(room, query="id:ID").'
     )
 
 

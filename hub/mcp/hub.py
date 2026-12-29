@@ -24,6 +24,7 @@ from hub.mcp import (  # noqa: F401 (teams_tools registers its tools)
     keyed,
     skills,
     teams_tools,
+    tool_lists,
     tools,
     voice,
 )
@@ -189,6 +190,13 @@ class McpHub:
         self.voice = _build_voice()
         self.gemini = _build_gemini()
         self.claude = _build_claude()
+        self._servers = {
+            "full": self.full,
+            "reduced": self.reduced,
+            "claude": self.claude,
+            "voice": self.voice,
+            "gemini": self.gemini,
+        }
         kw: dict[str, Any] = dict(
             streamable_http_path="/mcp",
             stateless_http=True,
@@ -219,6 +227,13 @@ class McpHub:
     def public_app(self, who: Any) -> Any:
         """The ASGI app the PUBLIC endpoint serves this identity (see tool_set)."""
         return self._apps[tool_set(who.kind, who.tier, public=True)]
+
+    async def offer(self, kind: str, tier: str) -> tool_lists.Offer:
+        """What tools/list answers this identity now. An owner or local token is refused on the public endpoint, so its set is
+        the private one's."""
+        server = self._servers[tool_set(kind, tier, public=False)]
+        assert isinstance(server, AuditedServer)
+        return await server.offer()
 
     def mount(self, app: FastAPI) -> None:
         """Serve at /mcp (and keep it out of the OpenAPI schema)."""

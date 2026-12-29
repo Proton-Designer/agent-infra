@@ -15,6 +15,7 @@ from typing import Any
 
 from hub.db.conn import Database
 from hub.delivery.addressed import cc_sql, mention_sql, thread_sql
+from hub.mcp.core_tools import opens
 from hub.messages.reserved import directive_sql
 
 ON = os.environ.get("HUB_ADMISSION", "") in ("1", "true", "on")
@@ -55,7 +56,7 @@ def header_only(env: dict[str, Any]) -> dict[str, Any]:
         return env
     return {
         **env,
-        "content": f'[{size} bytes not sent: get_message("{env["id"]}")]',
+        "content": f'[{size} bytes not sent: get_message("{env["id"]}") or {opens("id", env["id"], env.get("room"))}]',
         "data": None,
         "lite": True,
         "body_bytes": size,
