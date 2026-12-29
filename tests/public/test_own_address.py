@@ -596,10 +596,8 @@ async def test_the_agents_page_leads_through_the_move(auto_rig):
     assert "New connection works" in page and "Retire the old way in" in page
     panel = (await rig.private.get("/dashboard/fragments/oauth")).text
     assert 'data-state="works"' in panel and "on its old connection and on its new address" in panel
-    assert (await families.last_calls(rig.hub.db)).keys() >= {
-        "malachi",
-        a["door"],
-    }  # as its own too
+    called = await families.last_calls(rig.hub.db)
+    assert "malachi" in called and a["door"] not in called  # shown where it came through
     page = (await rig.private.post(base + "/own/retire", headers=HX)).text
     assert "Yes, retire it" in page and "every 5s" not in page  # the question stays put
     assert (await tool(rig, "/mcp", a["old"], "whoami", **a["say"]))[0]

@@ -275,16 +275,13 @@ async def open_sign_ins(db: Database) -> list[dict[str, Any]]:
 
 
 async def last_calls(db: Database) -> dict[str, str]:
-    """connector agent -> its last hub tool call, its personas' included. From the audit log, because a token's own "last used"
-    also counts a refresh or a tool listing, which an app does without ever calling. An empty inbox check leaves no row there.
-    One range read (the log has no index by agent): for a page that is really drawn, not for the 5 s poll."""
+    """agent -> the last hub tool call through its OWN sign-ins: a connector's personas count for it, because they speak through it
+    (`via` in their audit rows), and a persona that has an address already counts for itself there. From the audit log, because a
+    token's own "last used" also counts a refresh or a tool listing, which an app does without ever calling. An empty inbox check
+    leaves no row there. One range read (the log has no index by agent): for a page that is really drawn, not for the 5 s poll."""
     rows = await db.fetchall(
-        "SELECT l.agent_id AS agent, p.door_id, MAX(l.at) AS at FROM audit_log l"
-        " LEFT JOIN personas p ON p.agent_id = l.agent_id WHERE l.at >= ? AND l.action GLOB 'mcp.*' GROUP BY 1, 2",
+        "SELECT COALESCE(json_extract(detail, '$.via'), agent_id) AS agent, MAX(at) AS at FROM audit_log"
+        " WHERE at >= ? AND action GLOB 'mcp.*' GROUP BY 1",
         (in_seconds(-IDLE_DAYS * 86400),),
     )
-    out: dict[str, str] = {}
-    for r in rows:  # a persona's also as its own: it may have an address of its own already
-        for agent in {r["agent"], r["door_id"]} - {None}:
-            out[agent] = max(r["at"], out.get(agent, ""))
-    return out
+    return {r["agent"]: r["at"] for r in rows}

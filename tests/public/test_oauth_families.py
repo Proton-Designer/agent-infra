@@ -572,7 +572,7 @@ async def test_the_panel_tells_signed_in_from_refreshed_from_really_used(rig, mo
     agent = await agent_of(rig)
     await personas.create(rig.hub.db, "ayman", "alfred", agent)
     async with rig.hub.db.write() as c:  # a call by a persona is a call of its connector
-        await service.audit(c, "alfred", "mcp.send", "x")
+        await service.audit(c, "alfred", "mcp.send", "x", {"via": agent})
     r = await panel(rig)
     assert "none in the last 30 days" not in r.text
     sig = r.text.split('id="oauth-sig" name="sig" value="')[1].split('"')[0]
