@@ -1,10 +1,11 @@
-"""JOBS-LEASE (item 15, tests waited 9 h): a memory hold has a deadline, the wait is written while it lasts, a ticket belongs to one
-process of one boot, a job has a run limit, an old ordinary job counts as urgent. A virtual clock: nothing here waits."""
+"""JOBS-LEASE (item 15, tests waited 9 h): the wait is written while it lasts, a ticket belongs to the process that holds its lock,
+a job has a run limit and a recorded peak memory, an old ordinary job counts as urgent. A virtual clock: nothing here waits."""
 
 from __future__ import annotations
 
 import json
 import os
+import signal
 import sys
 import time
 from pathlib import Path
@@ -58,29 +59,21 @@ class World:
     def after(self, seconds: float, do) -> None:
         self.at.append((self.now + seconds, do))
 
-    def ticket(
-        self, urgent: bool = False, ago: float = 0, who: str = "eng", slot: str = "heavy", **extra
-    ) -> Path:
+    def ticket(self, urgent: bool = False, ago: float = 0, who: str = "eng", **extra) -> Path:
         ns = int((self.now - ago) * 1e9)
         stamp = f"{0:020d}.{ns:020d}" if urgent else f"{ns:020d}"
-        q = jobs.state_dir() / f"{slot}.queue"
+        q = jobs.state_dir() / "heavy.queue"
         q.mkdir(exist_ok=True)
         p = q / f"{stamp}.{os.getpid()}"
-        entry = {
-            "who": who,
-            "lane": "test",
-            "since": self.now - ago,
-            **jobs.identity(os.getpid()),
-            **extra,
-        }
+        entry = {"who": who, "lane": "test", "since": self.now - ago, "pid": os.getpid(), **extra}
         p.write_text(json.dumps(entry))
         return p
 
-    def job(self, *, urgent: bool = False) -> tuple[int, str, float]:
+    def job(self) -> tuple[int, str, float]:
         """Run a real job that says how many workers it got; returns (exit code, workers, virtual seconds waited)."""
         out, began = self.root / "workers", self.now
-        code = f"import os,pathlib; pathlib.Path({str(out)!r}).write_text(os.environ['AGENT_JOBS_WORKERS'] + ' ' + os.environ['PYTEST_XDIST_AUTO_NUM_WORKERS'])"
-        rc = jobs.run("test", [sys.executable, "-c", code], urgent=urgent)
+        code = f"import os,pathlib; pathlib.Path({str(out)!r}).write_text(os.environ['AGENT_JOBS_WORKERS'])"
+        rc = jobs.run("test", [sys.executable, "-c", code])
         return rc, out.read_text(), self.now - began
 
 
@@ -89,37 +82,25 @@ def world(tmp_path, monkeypatch):
     return World(tmp_path, monkeypatch)
 
 
-def test_at_warn_a_job_waits_twenty_minutes_then_runs_alone_with_two_workers(world, monkeypatch):
-    world.pressure.write_text("2")
-    taken = []
-    real = jobs.subprocess.Popen
+def waits() -> list[dict]:
+    return [json.loads(x) for x in (jobs.state_dir() / "waits.jsonl").read_text().splitlines()]
 
-    def popen(*a, **kw):
-        if kw.get("start_new_session"):
-            taken.extend(n for n in ("heavy", "heavy-2") if jobs._try_lock(n) is None)
-        return real(*a, **kw)
 
-    monkeypatch.setattr(jobs.subprocess, "Popen", popen)
+@pytest.mark.parametrize("level", ["2", "4"])
+def test_a_hold_lasts_as_long_as_the_pressure_and_is_written_from_its_start(world, level):
+    world.pressure.write_text(level)
+    early: list[dict] = []
+    world.after(1, lambda: early.extend(waits()))
+    world.after(2 * 3600, lambda: world.pressure.write_text("1"))
     rc, workers, waited = world.job()
-    assert rc == 0 and workers == "2 2" and 20 * MIN <= waited < 22 * MIN
-    assert taken == ["heavy", "heavy-2"]  # alone: nothing else can start beside it
-    assert jobs.holder("heavy") == {} and jobs.holder("heavy-2") == {}
+    assert rc == 0 and workers == str(jobs.workers_per_job()) and waited >= 2 * 3600
+    assert early[0]["waiting"].startswith(
+        "holding: memory pressure is"
+    )  # there at once, not when it ends
+    assert len(waits()) > 60 and "waiting" not in waits()[-1]
 
 
-def test_the_hold_limit_is_a_setting(world, monkeypatch):
-    monkeypatch.setenv("AGENT_JOBS_WARN_HOLD_S", "300")
-    world.pressure.write_text("2")
-    assert 300 <= world.job()[2] < 400
-
-
-def test_pressure_that_clears_gives_a_normal_run(world):
-    world.pressure.write_text("2")
-    world.after(5 * MIN, lambda: world.pressure.write_text("1"))
-    rc, workers, waited = world.job()
-    assert rc == 0 and workers.split()[0] == str(jobs.workers_per_job()) and waited < 7 * MIN
-
-
-def test_at_critical_it_holds_on_and_says_why_while_it_waits(world, capsys):
+def test_status_and_the_oldest_wait_say_why_while_it_lasts(world):
     world.pressure.write_text("4")
     seen = {}
 
@@ -129,46 +110,21 @@ def test_at_critical_it_holds_on_and_says_why_while_it_waits(world, capsys):
 
     world.after(3 * 3600, look)
     world.after(3 * 3600 + MIN, lambda: world.pressure.write_text("1"))
-    rc, _, waited = world.job()
-    assert rc == 0 and waited >= 3 * 3600
+    assert world.job()[0] == 0
     queued = seen["status"]["heavy"]["queued"][0]
     assert queued["why"] == "holding: memory pressure is critical" and queued["eta_s"] is None
     assert seen["oldest"]["who"] == "eng" and seen["oldest"]["waited_s"] >= 3 * 3600
     assert seen["oldest"]["why"] == "holding: memory pressure is critical"
     assert jobs.oldest_wait() is None
-    assert "critical" in capsys.readouterr().err
 
 
 def test_status_prints_the_reason_and_no_start_time(world, capsys):
+    world.pressure.write_text("2")
     jobs._remember("heavy", 300)
     world.ticket(ago=120, why="holding: memory pressure is warn")
     jobs.main(["status"])
     out = capsys.readouterr().out
     assert "holding: memory pressure is warn" in out and "starts in" not in out
-
-
-def test_running_alone_waits_for_what_is_already_running(world):
-    world.pressure.write_text("2")
-    other = jobs._try_lock("heavy-2")
-    assert other is not None
-    world.after(45 * MIN, lambda: os.close(other))
-    rc, workers, waited = world.job()
-    assert rc == 0 and workers == "2 2" and waited >= 45 * MIN
-
-
-def test_an_urgent_job_goes_first_and_does_not_start_the_lease_over(world):
-    world.pressure.write_text("2")
-    behind = world.ticket(
-        ago=30 * MIN, warn_since=world.now - 30 * MIN
-    )  # has been held half an hour
-    rc, workers, waited = world.job(urgent=True)
-    assert rc == 0 and workers == "2 2" and waited < MIN and behind.exists()
-
-
-def test_an_urgent_job_under_a_fresh_hold_waits_like_the_others(world):
-    world.pressure.write_text("2")
-    world.ticket(ago=5 * MIN, warn_since=world.now - 5 * MIN)
-    assert 15 * MIN <= world.job(urgent=True)[2] < 17 * MIN
 
 
 def test_an_ordinary_job_waiting_an_hour_counts_as_urgent(world):
@@ -198,38 +154,60 @@ def test_a_hung_job_is_stopped_at_its_lanes_limit(world, monkeypatch, capsys):
     assert jobs.holder("heavy") == {}
 
 
-@pytest.mark.parametrize(
-    ("change", "kept"),
-    [
-        ({}, True),
-        ({"boot": "an-earlier-boot"}, False),  # after a reboot the number belongs to somebody else
-        ({"start": 1000.0}, False),  # the waiter was killed and its number reused
-    ],
-)
-def test_a_ticket_belongs_to_one_process_of_one_boot(world, change, kept):
-    p = world.ticket(**change)
-    assert (jobs._queue("heavy") == [p]) is kept and p.exists() is kept
-
-
-def test_a_ticket_without_identity_needs_a_process_older_than_itself(world):
-    started = jobs.proc_start(os.getpid())
-    assert started is not None and 0 <= world.now - started < 24 * 3600
+def test_a_ticket_is_its_waiters_while_the_waiter_holds_its_lock(world):
     q = jobs.state_dir() / "heavy.queue"
     q.mkdir(exist_ok=True)
-    mine = (
-        q / f"{int(world.now * 1e9):020d}.{os.getpid()}"
-    )  # an older copy of the tool, still waiting
+    p = q / f"{int(world.now * 1e9):020d}.{os.getppid()}"
+    fd = jobs._make_ticket(p, {"who": "eng"})
+    assert jobs._queue("heavy") == [p]
+    jobs._update_ticket(p, {"who": "eng", "lock": True, "why": "x"})
+    assert jobs._queue("heavy") == [p]  # an update keeps the lock
+    os.close(fd)  # the waiter died (or the machine rebooted): the number is alive, somebody else's
+    assert jobs._queue("heavy") == [] and not p.exists()
+
+
+def test_a_ticket_of_an_older_copy_needs_a_process_older_than_itself(world):
+    info = jobs.proc_info(os.getppid())
+    assert info is not None and info[0] <= world.now and not info[1]
+    q = jobs.state_dir() / "heavy.queue"
+    q.mkdir(exist_ok=True)
+    live = q / f"{int(world.now * 1e9):020d}.{os.getppid()}"  # an older copy, still waiting
     reused = (
-        q / f"{int((started - 3600) * 1e9):020d}.{os.getpid()}"
+        q / f"{int((info[0] - 3600) * 1e9):020d}.{os.getppid()}"
     )  # written before this process existed
-    for p in (mine, reused):
+    for p in (live, reused):
         p.write_text(json.dumps({"who": "old"}))
-    assert jobs._queue("heavy") == [mine] and not reused.exists()
+    assert jobs._queue("heavy") == [live] and not reused.exists()
 
 
 def test_a_stale_first_ticket_does_not_block_the_lane(world):
-    world.ticket(ago=100, boot="an-earlier-boot")
+    world.ticket(ago=100, lock=True)  # says it was locked, and nobody holds it
     assert world.job()[2] < MIN
+
+
+def test_a_stop_that_lands_while_the_job_is_being_started_still_stops_it(world, monkeypatch):
+    real, started = jobs.subprocess.Popen, []
+
+    def popen(*a, **kw):
+        child = real(*a, **kw)
+        if kw.get("start_new_session"):
+            started.append(child)
+            os.kill(os.getpid(), signal.SIGTERM)  # before run() has the child in hand
+        return child
+
+    monkeypatch.setattr(jobs.subprocess, "Popen", popen)
+    rc = jobs.run("test", ["/bin/sleep", "60"])
+    assert rc == 128 + signal.SIGTERM and started[0].poll() is not None
+
+
+def test_the_peak_memory_of_a_job_is_kept_per_lane(world, monkeypatch, capsys):
+    monkeypatch.setattr(jobs, "POLL_S", 0.05)
+    monkeypatch.setattr(jobs, "PEAK_EVERY_S", 0.0)
+    code = "import time; x = bytearray(60 * 1024 * 1024); time.sleep(1.5)"
+    assert jobs.run("test", [sys.executable, "-c", code]) == 0
+    assert jobs.status()["heavy"]["peak_mb"]["test"] >= 60
+    jobs.main(["status"])
+    assert "peak memory" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
