@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from hub.auth.secretfile import SecretFileError, read_secret_file
+from hub.console import timefmt
 from hub.console.brain import DRIVE_HOSTS
 from hub.console.text import clean
 
@@ -67,6 +68,14 @@ def _note(n: Any) -> dict[str, str]:
     return {"title": clean(n.get("title") or n.get("id") or "?", 90), "url": url if ok else ""}
 
 
+def _when(v: Any) -> str:
+    return timefmt.w12(v) or clean(v, 25)
+
+
+def _day(v: Any) -> str:
+    return clean(timefmt.d12(v), 25)
+
+
 def _num(v: Any) -> Any:
     return v if isinstance(v, int | float) and not isinstance(v, bool) else None
 
@@ -106,7 +115,7 @@ def shape_health(raw: dict[str, Any]) -> dict[str, Any]:
             {**_note(n), "retrieved": _num(n.get("retrieved"))} for n in us.get("noisy") or []
         ],
         "gate": [
-            f"{clean(r.get('at'), 25)} {clean(r.get('decision'), 20)}: {clean(r.get('reason'), 120)}"
+            f"{_when(r.get('at'))} {clean(r.get('decision'), 20)}: {clean(r.get('reason'), 120)}"
             for r in us.get("gate") or []
             if isinstance(r, dict)
         ][:10],
@@ -116,7 +125,7 @@ def shape_health(raw: dict[str, Any]) -> dict[str, Any]:
         "off": _off(ev),
         "draft": bool(ev.get("draft")),
         "labels": clean(ev.get("labels"), 80),
-        "at": datetime.fromtimestamp(at, UTC).strftime("%Y-%m-%d %H:%M UTC") if at else "",
+        "at": timefmt.w12(datetime.fromtimestamp(at, UTC)) if at else "",
         "configs": [
             (
                 clean(name, 20),
@@ -150,7 +159,7 @@ def shape_findings(raw: dict[str, Any]) -> dict[str, Any]:
             "id": f["id"] if _FINDING.match(str(f.get("id"))) else "",
             "kind": clean(f.get("kind"), 40),
             "state": clean(f.get("state"), 12),
-            "since": clean(f.get("first_seen"), 10),
+            "since": _day(f.get("first_seen")),
             "notes": [_note(n) for n in f.get("notes") or []],
         }
         for f in raw.get("findings") or []
@@ -178,7 +187,7 @@ def shape_proposals(raw: dict[str, Any], labels: dict[str, str]) -> dict[str, An
                 "author": labels.get(author) or clean(author, 60),
                 "state": clean(p.get("state"), 12),
                 "reason": clean(p.get("reason"), 160),
-                "since": clean(p.get("at"), 10),
+                "since": _day(p.get("at")),
                 "accepted": bool(p.get("accepted_by_owner")),
             }
         )

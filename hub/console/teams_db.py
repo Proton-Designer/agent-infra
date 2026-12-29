@@ -491,7 +491,7 @@ class DbTeams(td.TeamsSource):
             for t in d.get("tasks", [])
         ]
         v["history"] = [
-            (str(h.get("at", ""))[:10], f"{h.get('action', '')} by {h.get('actor', '')}".strip())
+            (str(h.get("at", "")), f"{h.get('action', '')} by {h.get('actor', '')}".strip())
             for h in d.get("history", [])
         ]
         return v

@@ -167,7 +167,7 @@ Directive = {
 }
 ```
 Existing `/v1/goals` (hub:goals) keeps working unchanged on the same rows; `due_at` and `target_date` stay in sync (target_date =
-date part of due_at). `status` filter for lists: `active` (active+paused, not archived) · `completed` (done) · `archived`
+the day of due_at where Ayman is). A `due_at` that is only a date (`2027-01-15`) means the end of that day where Ayman is. `status` filter for lists: `active` (active+paused, not archived) · `completed` (done) · `archived`
 (archived_at set or dropped) · `all`.
 
 | method path | body → result |
@@ -225,7 +225,8 @@ card it is to review; the poster may cancel; other members nothing (403); outsid
 whole table, (from, to, role), for REST and the tools. A move is made on the card as it was read: blocked, unblocked or given away
 meanwhile, it is refused (409).
 
-**Park = not now.** By the card's holder, its lead or the owner, with a reason (422 without). The card is a backlog card with an open
+**Park = not now.** By the card's holder, its lead or the owner, with a reason (422 without). A date without a time, here and in
+`until`, is the start of that day where Ayman is (HUB_WAKE_TIMEZONE), so the console shows the day that was given. The card is a backlog card with an open
 `task_blockers` row on the team's lead and a date. Git leaves it where it is; `claim`, `move_task(in_progress)` or **a commit made on it after
 the parking** takes it up again (not a rebase, not binding a branch). Nobody is asked about it before its date; then it is on the lead's
 backlog list, marked. Parking it again gives it another date. It is nobody's work meanwhile: not "tracked", not waiting time, not blocked in

@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from hub.auth.deps import AuthContext
+from hub.console import timefmt
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import new_id, now
@@ -33,7 +34,7 @@ def _parse_due(v: str | None) -> str | None:
     if v is None:
         return None
     try:
-        d = datetime.fromisoformat(v.replace("Z", "+00:00"))
+        d = timefmt.day_given(v, end=True) or datetime.fromisoformat(v.replace("Z", "+00:00"))
     except ValueError:
         raise HubError(422, "due_at must be ISO-8601") from None
     if d.tzinfo is None:
@@ -310,7 +311,7 @@ async def create_directive(
         await c.execute(
             "INSERT INTO goals(id, title, owner_id, status, target_date, brain_refs, created_at, updated_at, team_id,"
             " definition_of_done, details, rank, created_by, due_at, authors) VALUES (?,?,?,?,?,'[]',?,?,?,?,?,?,?,?,?)",
-            (gid, title.strip(), ctx.agent_id, "active", due[:10] if due else None, ts, ts, team_id, definition_of_done.strip(), details, rank, ctx.agent_id, due,
+            (gid, title.strip(), ctx.agent_id, "active", timefmt.ymd(due) if due else None, ts, ts, team_id, definition_of_done.strip(), details, rank, ctx.agent_id, due,
              json.dumps(delivery.stamp(dict(zip(delivery.FIELDS, (title.strip(), definition_of_done.strip(), details, due), strict=True)), ctx.agent_id))),
         )  # fmt: skip
         for a, t in targets:
@@ -361,7 +362,7 @@ async def update_directive(
             sets[k] = v
         elif k == "due_at":
             due = _parse_due(v)
-            sets["due_at"], sets["target_date"] = due, due[:10] if due else None
+            sets["due_at"], sets["target_date"] = due, timefmt.ymd(due) if due else None
         elif k == "status":
             if v not in STATUSES:
                 raise HubError(422, f"status one of {STATUSES}")

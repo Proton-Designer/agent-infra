@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from hub.console import timefmt
 from hub.db.conn import Database
 from hub_teams import librarian_gate_log, policies
 
@@ -85,7 +86,7 @@ async def decide(
     if changed <= 0:
         # when the indexer was last heard of stands there too: "no work" looked the same for a month in which it was never heard
         row = await db.fetchone("SELECT updated_at FROM hub_state WHERE key='librarian_changes'")
-        last = row["updated_at"][:16].replace("T", " ") + "Z" if row else "never"
+        last = timefmt.at12(row["updated_at"]) if row else "never"
         return f"no work: no changed note reported since the last pass (last report of the indexer: {last})"
     try:
         return (
