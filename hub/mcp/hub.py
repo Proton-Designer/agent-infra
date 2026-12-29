@@ -29,6 +29,7 @@ from hub.mcp import (  # noqa: F401 (teams_tools registers its tools)
 from hub.mcp.auth import authenticate
 from hub.mcp.gemini_schema import clean_tool as gemini_clean
 from hub.mcp.output import UNTRUSTED_NOTE
+from hub.mcp.refused import AuditedServer
 from hub.messages import roles
 from hub.teams import ask_owner, cards, ledger
 
@@ -99,7 +100,7 @@ def offered(reduced: bool) -> dict[str, Any]:
 
 
 def _build(reduced: bool) -> MCPServer:
-    server = MCPServer(
+    server = AuditedServer(
         "agent-hub-public" if reduced else "agent-hub",
         instructions=INSTRUCTIONS,
         version="1",
@@ -132,7 +133,7 @@ def _build(reduced: bool) -> MCPServer:
 
 def _build_voice() -> MCPServer:
     """Voice agents: the three-tool subset in hub/mcp/voice.py (never the full registry)."""
-    server = MCPServer("agent-hub-voice", instructions=INSTRUCTIONS, version="1")
+    server = AuditedServer("agent-hub-voice", instructions=INSTRUCTIONS, version="1")
     for name in voice.VOICE_TOOLS:
         server.add_tool(
             voice.FUNCS[name],
