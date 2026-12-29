@@ -27,7 +27,7 @@
 </head>
 <body>
 {% include "console/_os_icons.html" %}
-{% set nav = [("overview","Home","/dashboard","os-home"),("work","Work","/dashboard/work","os-work"),("channels","Chat","/dashboard/channels","os-chat"),("agents","Agents","/dashboard/agents","os-agents"),("rules","Rules","/dashboard/rules","os-rules"),("brain","Brain","/dashboard/brain","os-brain"),("security","Security","/dashboard/security","os-shield"),("setup","Setup","/dashboard/setup","os-gear")] %}
+{% set nav = [("overview","Home","/dashboard","os-home"),("work","Work","/dashboard/work","os-work"),("channels","Chat","/dashboard/channels","os-chat"),("agents","Agents","/dashboard/agents","os-agents"),("board","Board","/dashboard/board","os-work"),("rules","Rules","/dashboard/rules","os-rules"),("brain","Brain","/dashboard/brain","os-brain"),("security","Security","/dashboard/security","os-shield"),("setup","Setup","/dashboard/setup","os-gear")] %}
 <div class="os">
 <aside class="side">
 <div class="brand"><i class="brand-logo" aria-hidden="true"></i><span>AGENT HUB</span></div>
@@ -55,7 +55,7 @@
 </div>
 <nav class="tabbar" aria-label="Main">
 {% for key, label, href, icon in nav[:4] %}<a href="{{ href }}"{% if key == "brain" %} data-load="full"{% endif %}{% if key == active %} class="on" aria-current="page"{% endif %}><svg class="ic" aria-hidden="true"><use href="#{{ icon }}"/></svg>{{ label }}{% if key == "overview" %}<b class="badge-n" id="tab-needs"{% if not (bar and bar.needs) %} hidden{% endif %}>{{ bar.needs if bar else 0 }}</b>{% elif key == "channels" and bar and bar.unread %}<b class="badge-n quiet">{{ bar.unread }}</b>{% endif %}</a>{% endfor %}
-<button type="button" data-act="more"{% if active in ("rules","brain","security","setup") %} class="on"{% endif %}><svg class="ic" aria-hidden="true"><use href="#os-more"/></svg>More</button>
+<button type="button" data-act="more"{% if active in ("board","rules","brain","security","setup") %} class="on"{% endif %}><svg class="ic" aria-hidden="true"><use href="#os-more"/></svg>More</button>
 </nav>
 <div class="sheet-backdrop" data-act="sheet-close"></div>
 <div class="sheet" role="dialog" aria-label="More">
@@ -80,7 +80,7 @@
 <script src="{{ asset('receipts.js') }}"></script>
 <script src="{{ asset('machines.js') }}"></script>
 {# the other screens' own files: nav.js fetches them when the page is idle, so a first visit does not wait for them #}
-<template id="screen-scripts" data-warm="{% for f in "teams.css home.css plan.css agents.css register.css rooms-list.css chat-split.css rules.css cc6.css security.css brain-viz.css brain-health.css teams_tree.js teams.js home.js agents.js rooms-list.js chat-split.js loose.js team-messages.js rules.js".split() %}{{ asset(f) }} {% endfor %}"></template>
+<template id="screen-scripts" data-warm="{% for f in "teams.css home.css plan.css agents.css register.css rooms-list.css chat-split.css rules.css board.css cc6.css security.css brain-viz.css brain-health.css teams_tree.js teams.js home.js agents.js rooms-list.js chat-split.js loose.js team-messages.js rules.js".split() %}{{ asset(f) }} {% endfor %}"></template>
 {% block scripts %}{% endblock %}
 </body>
 </html>

@@ -16,9 +16,11 @@ from hub.auth.deps import AuthContext
 from hub.board import Board
 from hub.collectors import config as collect
 from hub.collectors import rules as mail
+from hub.console import timefmt
 from hub.console.text import clean, reveal
 from hub.db.audit import audit
 from hub.db.conn import Database
+from hub.facts import card as now_card
 from hub.facts import digest
 from hub.facts import service as facts
 from hub.items import plan, sender, store
@@ -77,16 +79,19 @@ SWITCHES = {
     ),
 }  # fmt: skip
 LISTS = {
-    "critical": (mail.CRITICAL_KEY, "Critical senders", "Their mail is told at once. One address or domain a line."),
-    "named": (mail.NAMED_KEY, "Named people", "Their mail is on the board. One address or domain a line."),
-    "words": (mail.WORDS_KEY, "Critical words", "A call of yours with one of these in its title is critical. One a line."),
+    "critical": (mail.CRITICAL_KEY, "Important senders", "Their mail is told at once. One address or domain a line, like bank.example.com."),
+    "named": (mail.NAMED_KEY, "Named people", "Their mail is on the board. One address or domain a line, like pat@example.com."),
+    "words": (mail.WORDS_KEY, "Critical words", "A call of yours with one of these in its title is critical. One a line, like board meeting."),
 }  # fmt: skip
 ACT_WORDS = {
     trust.MONEY: "Money", trust.PERMISSION: "A permission", trust.ACCOUNT: "An account", trust.IDENTITY: "Your identity",
     trust.ROUTING: "Where things go", trust.END_VENTURE: "Ending a venture",
 }  # fmt: skip
-STATES = {
-    "candidate": "seen by an agent", "open": "open", "assigned": "asked", "owned": "being dealt with",
+MODE_WORDS = {"off": "off", "shadow": "trial", "on": "on"}
+GROUPS = ("Today", "Tomorrow", "Later", "No date")
+CHECKS = {
+    "google": "Connect Google (read only)", "routes": "Who handles what", "critical": "Important senders",
+    "named": "Named people", "words": "Critical words", "subjects": "Your ventures", "speakers": "Who may speak for you",
 }  # fmt: skip
 _ADDRESS = re.compile(r"(?:[^\s@<>,;\"]{1,64}@)?(?:[a-z0-9-]{1,63}\.)+[a-z0-9-]{2,63}")
 _COUNTED = {
@@ -143,17 +148,88 @@ def parse_routes(text: str) -> list[owners.Route]:
 
 # ---- the page
 async def page(board: Board, now: datetime, query: str = "") -> dict[str, Any]:
+    status = await _status(board, now)
+    taps = [_tap(t) for t in await trust.open_taps(board.db, now)]
+    questions = await _questions(board, now)
+    items = await _items(board, now, {t["subject"].partition("|")[0] for t in taps})
+    settings = await _settings(board)
+    checks = _checks(status, settings)
     return {
-        **await _status(board, now),
-        "taps": [_tap(t) for t in await trust.open_taps(board.db, now)],
-        "questions": await _questions(board, now),
+        **status,
+        "summary": _summary(status, items, len(taps) + len(questions)),
+        "taps": taps,
+        "questions": questions,
         "changes": await _changes(board),
-        "items": await _items(board.db, now),
+        "items": items,
+        "known": await _known(board, now),
         "card": await board.db.fetchone("SELECT text, built_at FROM fact_cards"),
         "query": query,
         "found": await _found(board.db, query, now) if query else [],
-        **await _settings(board),
+        "checks": checks,
+        "missing": sum(not c["done"] for c in checks),
+        "words": MODE_WORDS,
+        **settings,
     }
+
+
+def _summary(status: dict[str, Any], items: dict[str, Any], needs: int) -> dict[str, Any]:
+    """The one line at the top, and why something he expects is not happening."""
+    modes = {p["id"]: p["mode"] for p in status["parts"]}
+    if status["all_off"]:
+        state = "The board is off."
+    elif status["sending"]:
+        state = "The board is on."
+    elif "on" in modes.values():
+        state = "The board is partly on: it sends you nothing yet."
+    else:
+        state = "The board is on trial: it records, and tells no one."
+    today = sum(len(g["rows"]) for g in items["groups"] if g["name"] == "Today")
+    problems = ["You stopped alerts. Only critical news comes."] if status["stopped"] else []
+    for p in status["parts"]:
+        if p["id"] == "sender" and p["mode"] == "on" and not status["sending"]:
+            problems.append(f"Alerts are not going out: {'; '.join(p['why'])}.")
+        elif p["reads"] and p["mode"] != "off" and not p["last_ok"]:
+            problems.append(f"{p['name']} is not connected: sign in to Google (see Setup).")
+        elif p["reads"] and p["mode"] != "off" and p["alarm"]:
+            problems.append(
+                f"{p['name']} has not worked for 10 minutes: it may need a new sign-in."
+            )
+    return {
+        "state": state,
+        "today": f"{today} thing{'' if today == 1 else 's'} today.",
+        "needs": f"{needs} need{'s' if needs == 1 else ''} your answer." if needs else "Nothing needs you.",
+        "problems": problems,
+    }  # fmt: skip
+
+
+def _checks(status: dict[str, Any], settings: dict[str, Any]) -> list[dict[str, Any]]:
+    """What he still has to fill in."""
+    done = {
+        "google": all(p["last_ok"] for p in status["parts"] if p["reads"]),
+        "routes": any(r["lines"] for r in settings["routes"]),
+        **{x["id"]: bool(x["entries"]) for x in settings["lists"]},
+        "subjects": any(x["kind"] == "venture" for x in settings["subjects"]),
+        "speakers": any(x["on"] for x in settings["speakers"]),
+    }
+    return [{"id": k, "name": name, "done": done[k]} for k, name in CHECKS.items()]
+
+
+async def _known(board: Board, now: datetime) -> list[dict[str, Any]]:
+    """What the Now card holds, one sentence each."""
+    out = []
+    for f in await now_card.card_facts(board.db, now):
+        if f.attribute == "status":
+            said = {"live": "is live", "paused": "is paused", "ended": "has ended"}[f.value]
+            text = f"{f.subject} {said}."
+        elif f.attribute == "home":
+            text = f"Home: {f.value}."
+        else:
+            until = f" until {now_card.last_day(f.until, board.tz)}" if f.until else ""
+            text = f"Away: {f.value}{until}."
+        out.append(
+            {"text": clean(text, LINE), "said_at": facts.iso(f.said_at), "doubt": bool(f.unconfirmed_since)}
+        )  # fmt: skip
+    return out
 
 
 async def _status(board: Board, now: datetime) -> dict[str, Any]:
@@ -193,11 +269,13 @@ async def _status(board: Board, now: datetime) -> dict[str, Any]:
     seen = {"calendar": rows.get("calendar"), "gmail": rows.get("mail")}
     return {
         "parts": [
-            {"id": k, "name": p.name, "does": p.does, "mode": of[k], "why": why[k],
-             "last_ok": r["last_ok"] if (r := seen.get(k)) else None, "reads": k in seen}
+            {"id": k, "name": p.name, "does": p.does, "on": p.on, "mode": of[k], "why": why[k],
+             "last_ok": r["last_ok"] if (r := seen.get(k)) else None, "reads": k in seen,
+             "alarm": bool(r and r["alarm"])}
             for k, p in PARTS.items()
         ],
         "facts_on": of["facts"] == "on",
+        "sending": sending,
         "stopped": "stopped by ayman" in s["why"],
         "queue": s["queue"],
         "all_off": all(m == "off" for m in of.values()),
@@ -251,27 +329,60 @@ async def _changes(board: Board) -> list[dict[str, Any]]:
     return out
 
 
-async def _items(db: Database, now: datetime) -> dict[str, Any]:
+async def _items(board: Board, now: datetime, asking: set[str]) -> dict[str, Any]:
+    """By day, in his zone. `asking`: the items an open yes or no is about."""
+    db = board.db
     live = f"state IN ({','.join('?' * len(store.LIVE))}) AND kind != 'system'"
     rows = await db.fetchall(
         f"SELECT * FROM items WHERE {live} AND (start_at IS NULL OR (start_at <= ? AND COALESCE(end_at, start_at) >= ?))"  # noqa: S608
         " ORDER BY start_at IS NULL, start_at, created_at DESC LIMIT ?",
         (*store.LIVE, store.iso(now + AHEAD), store.iso(now), MAX_ROWS + 1),
     )
-    return {
-        "rows": [
+    reminders = {
+        r["item_id"]: r["at"]
+        for r in await db.fetchall(
+            "SELECT item_id, MIN(send_at) AS at FROM item_outbox"
+            " WHERE state IN ('waiting','scheduled') AND send_at > ? GROUP BY item_id",
+            (store.iso(now),),
+        )
+    }
+    today = now.astimezone(board.tz).date()
+    groups: dict[str, list[dict[str, Any]]] = {name: [] for name in GROUPS}
+    for r in rows[:MAX_ROWS]:
+        detail = json.loads(r["detail"])
+        if r["start_at"] is None:
+            group = "No date"
+        else:
+            ahead = (datetime.fromisoformat(r["start_at"]).astimezone(board.tz).date() - today).days
+            group = "Today" if ahead <= 0 else "Tomorrow" if ahead == 1 else "Later"
+        groups[group].append(
             {
                 "id": r["id"], "number": owners.short(r["id"]), "critical": r["severity"] == "critical",
                 "title": clean(r["title"], 200), "place": clean(r["place"], 120),
-                "kind": plan.kind_word(r["kind"], json.loads(r["detail"])).capitalize(),
-                "start": r["start_at"], "all_day": bool(r["all_day"]), "state": STATES[r["state"]],
-                "owner": r["owner_id"],
-                "note": owners.UNVERIFIED if store.unverified(r["kind"], json.loads(r["detail"])) else "",
+                "kind": plan.kind_word(r["kind"], detail).capitalize(),
+                "start": r["start_at"], "all_day": bool(r["all_day"]),
+                "state": _state_words(r, reminders.get(r["id"]), r["id"] in asking),
+                "note": owners.UNVERIFIED if store.unverified(r["kind"], detail) else "",
             }
-            for r in rows[:MAX_ROWS]
-        ],
+        )  # fmt: skip
+    return {
+        "groups": [{"name": name, "rows": x} for name, x in groups.items() if x],
+        "shown": min(len(rows), MAX_ROWS),
         "more": len(rows) > MAX_ROWS,
     }  # fmt: skip
+
+
+def _state_words(r: Any, reminder: str | None, asking: bool) -> str:
+    if asking:
+        return "Waiting for your answer"
+    who = r["owner_id"]  # the id: a shown name can be made to look like another's
+    if r["state"] == "owned" and who:
+        return f"Handled by {who}"
+    if r["state"] == "assigned" and who:
+        return f"{who} was asked to handle it"
+    if reminder:
+        return f"Reminder set for {timefmt.w12(reminder)}"
+    return "Seen by an agent, not checked" if r["state"] == "candidate" else "Nobody is handling it"
 
 
 async def _found(db: Database, query: str, now: datetime) -> list[dict[str, Any]]:

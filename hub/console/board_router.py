@@ -87,6 +87,7 @@ async def _act(
     target: str | None,
     do: Callable[[], Awaitable[str]],
     typed: dict[str, str] | None = None,
+    top: bool = False,  # said beside the button in the summary bar, not where the parts are
     **detail: Any,
 ) -> HTMLResponse:
     """Do it, write down that it was tried, and show the page with what came of it at `at`."""
@@ -102,7 +103,12 @@ async def _act(
     except (LookupError, sqlite3.IntegrityError):  # purged or merged since the page was drawn
         ok, text = False, "it is no longer there"
     await _noted(request, ctx, what, target, ok, **detail)
-    said = {"at": at, "bad": not ok, "text": text if ok else f"Nothing changed: {text}."}
+    said = {
+        "at": at,
+        "bad": not ok,
+        "text": text if ok else f"Nothing changed: {text}.",
+        "top": top,
+    }
     return await _body(request, said=said, typed=(typed or {}) if not ok else {})
 
 
@@ -175,7 +181,7 @@ async def set_mode(
 
     async def do() -> str:
         await view.set_state(get_db(request), ctx, p.key, to, "board.state", _now(), to=to)
-        return f"{p.name}: {to}."
+        return f"{p.name}: {view.MODE_WORDS[to]}."
 
     return await _act(request, ctx, at, "mode", p.key, do, to=to)
 
@@ -189,7 +195,7 @@ async def alerts(
     async def do() -> str:
         return await _board(request).reply(f"{to} alerts", _now()) or ""
 
-    return await _act(request, ctx, "status", "alerts", None, do, to=to)
+    return await _act(request, ctx, "status", "alerts", None, do, top=True, to=to)
 
 
 @router.post("/board-do/tap", response_class=HTMLResponse)
