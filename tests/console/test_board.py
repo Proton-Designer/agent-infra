@@ -156,7 +156,7 @@ async def test_with_every_part_off_the_page_loads_and_each_section_says_so(hub, 
     r = await c.get("/dashboard/board")
     assert r.status_code == 200 and "default-src 'self'" in r.headers["content-security-policy"]
     for line in (
-        "Every part is off", "Nobody waits for you", "No open questions", "Nothing saved yet", "Nothing on the board",
+        "Every part is off", "Nothing needs you", "Nothing saved yet", "Nothing on the board",
         "No card has been built yet", "Facts are not on: no agent gets it",
     ):  # fmt: skip
         assert line in r.text, line
@@ -167,7 +167,7 @@ async def test_with_every_part_off_the_page_loads_and_each_section_says_so(hub, 
 
 # ---- the parts
 async def test_off_and_shadow_are_one_press_and_on_is_two(hub, c):
-    assert said(await press(c, "mode", part="facts", to="shadow")) == ("status", "Facts: shadow.")
+    assert said(await press(c, "mode", part="facts", to="shadow")) == ("status", "Facts: trial.")
     assert await state(hub, "facts_mode") == "shadow"
     for extra in ({}, {"ct": "yes"}, {"ct": confirm.mint("board-on", "owners", "ayman")}):
         asked = await press(c, "mode", part="facts", to="on", confirm="yes", **extra)
@@ -289,7 +289,11 @@ async def test_a_question_is_answered_undone_and_a_stale_form_says_so(hub, c):
     page = html_lib.unescape((await c.get("/dashboard/board")).text)
     assert "alpha says you said that Harbor Cafe's address is Harbor Street 1. Did you?" in page
     page = await press(c, "answer", question_id=q, answer="yes")
-    assert said(page)[1].startswith("Saved") and "No open questions" in page
+    assert (
+        said(page)[1] == "Saved."
+        and "Nothing needs you" in page
+        and 'data-qa="board-question"' not in page
+    )
     assert "already closed" in said(await press(c, "answer", question_id=q, answer="yes"))[1]
     change = await hub.db.fetchone("SELECT id FROM fact_changes WHERE attribute='address'")
     page = await press(c, "undo", change_id=change["id"])
@@ -370,7 +374,11 @@ async def test_the_board_shows_the_next_days_and_the_buttons_work(hub, c):
     timeless = await item(hub, "A mail that matters", None, "g3")
     page = (await c.get("/dashboard/board")).text
     assert "Harbor Cafe call" in page and "A mail that matters" in page and "Next week" not in page
-    assert page.count("outside text</span>") == 2 and f"#{near[-6:]}" in page and late not in page
+    assert (
+        page.count("written by someone else</span>") == 2
+        and f"#{near[-6:]}" in page
+        and late not in page
+    )
     for button, name in (("got_it", "Got it"), ("duplicate", "Duplicate"), ("wrong", "Wrong")):
         assert name in page
         at, text = said(await press(c, "item", item_id=near, press=button))
@@ -510,3 +518,114 @@ async def test_an_event_somebody_else_made_is_marked_on_the_page(hub, c):
             (item_id,),
         )
     assert "from calendar, unverified" in (await c.get("/dashboard/board")).text
+
+
+# ---- BOARD-UI: by priority, in plain words
+async def test_things_are_grouped_by_his_day_and_say_who_has_them(hub, c):
+    from hub.console import board_view as view
+
+    b = hub.app.state.board
+    noon = datetime(2027, 1, 10, 18, 0, tzinfo=UTC)  # 12:00 in Chicago
+    hours = {"today": 2, "tonight": 11, "tomorrow": 13, "later": 40, "none": None}
+    async with hub.db.write() as db:
+        for n, (name, h) in enumerate(hours.items()):
+            at = noon + timedelta(hours=h) if h is not None else None
+            await store.upsert(db, store.Seen(
+                kind="calendar" if at else "mail", aliases=(("gmail", f"n{n}"),), seen_at=noon, title=name,
+                start_at=at, end_at=at, outside=True), noon)  # fmt: skip
+        await db.execute("UPDATE items SET state='owned', owner_id='alpha' WHERE title='today'")
+        await db.execute(
+            "UPDATE items SET state='assigned', owner_id='alpha' WHERE title='tonight'"
+        )
+    got = await view.page(b, noon)
+    groups = {g["name"]: [i["title"] for i in g["rows"]] for g in got["items"]["groups"]}
+    assert groups == {
+        "Today": ["today", "tonight"], "Tomorrow": ["tomorrow"], "Later": ["later"], "No date": ["none"],
+    }  # fmt: skip
+    states = {i["title"]: i["state"] for g in got["items"]["groups"] for i in g["rows"]}
+    assert (
+        states["today"] == "Handled by alpha"
+        and states["tonight"] == "alpha was asked to handle it"
+    )
+    assert states["tomorrow"] == "Nobody is handling it"
+    assert got["summary"]["today"] == "2 things today."
+
+
+async def test_the_top_line_says_how_it_stands_and_what_needs_him(hub, c):
+    def line(page: str) -> str:
+        return html_lib.unescape(page.split('data-qa="board-summary"')[1].split("</section>")[0])
+
+    page = (await c.get("/dashboard/board")).text
+    assert "The board is off." in line(page) and "Nothing needs you." in line(page)
+    assert "Stop alerts" in line(page)
+    await put(hub, "collect_gmail_mode", "shadow")
+    await tap(hub)
+    page = (await c.get("/dashboard/board")).text
+    assert "on trial" in line(page) and "1 needs your answer." in line(page)
+    assert "Mail is not connected: sign in to Google" in line(page)
+    # what he pressed up there is answered up there
+    page = await press(c, "alerts", to="stop")
+    assert 'data-qa="board-said"' in line(page) and "You stopped alerts" in line(page)
+    order = [page.index(x) for x in ('data-qa="board-summary"', 'id="b-needs"', 'id="b-items"', 'id="b-facts"', 'data-qa="board-setup"', 'data-qa="board-advanced"')]  # fmt: skip
+    assert order == sorted(order)
+
+
+async def test_setup_lists_what_is_missing_and_closes_when_all_is_there(hub, c):
+    def setup(page: str) -> str:
+        return page.split('data-qa="board-setup"')[0].rsplit("<details", 1)[1]
+
+    page = (await c.get("/dashboard/board")).text
+    assert "7 to do" in page and "open" in setup(page)
+    await press(c, "subject", name="Blue Kite", kind="venture")
+    await press(c, "speakers", ids=["alpha"])
+    await press(c, "routes", area="*", lines="alpha: mail")
+    for name, entry in (("critical", "a@example.test"), ("named", "b@example.test"), ("words", "board")):  # fmt: skip
+        await press(c, "list", name=name, entries=entry)
+    async with hub.db.write() as db:
+        for name in ("calendar", "mail"):
+            await store.collector_on(db, name, now())
+        await db.execute("UPDATE collectors SET last_ok=?", (facts.iso(now()),))
+    page = (await c.get("/dashboard/board")).text
+    assert "to do</span></h2>" not in page and "open" not in setup(page)
+
+
+async def test_board_is_in_the_menu(hub, c):
+    page = (await c.get("/dashboard/board")).text
+    sheet = page.split('<div class="sheet"')[1]
+    assert 'href="/dashboard/board"' in sheet and 'href="/dashboard/board" class="on"' in page
+
+
+async def test_enter_in_the_answer_field_sends_what_was_typed(hub, c):
+    """A browser presses a form's first submit button on Enter (and the phone's Go): that has to be Save, never Yes or No."""
+    await put(hub, "facts_mode", "on")
+    q = await question(hub)
+    page = (await c.get("/dashboard/board")).text
+    form = page.split(f'name="question_id" value="{q}"')[1].split("</form>")[0]
+    buttons = re.findall(r"<button[^>]*>", form)
+    assert len(buttons) == 3 and 'name="answer"' not in buttons[0], buttons
+    assert form.index('name="typed"') < form.index("<button")
+
+
+async def test_yes_comes_first_and_done_is_quiet_and_the_two_counts_are_told_apart(hub, c):
+    await put(hub, "facts_mode", "on")
+    await question(hub)
+    await tap(hub)
+    await item(hub)
+    page = (await c.get("/dashboard/board")).text
+    needs = page.split('data-qa="board-needs"')[1].split("</section>")[0]
+    assert re.findall(r'name="answer" value="(\w+)"( class="primary")?', needs) == [
+        ("yes", ' class="primary"'), ("no", "")] * 2  # fmt: skip
+    assert "only for agents waiting on work" in needs
+    done = re.search(r'<button[^>]*value="done"[^>]*>', page)
+    assert done and "primary" not in done[0]
+
+
+def test_an_answer_is_reported_in_his_words_never_in_the_rules_own():
+    whys = {"saved": "nothing current", "confirmed": "same value", "history": "it has already ended",
+            "scheduled": "it starts later", "claim": "this source cannot set a fact",
+            "recheck": "the owning system should settle it", "asked": "it clashes with the current fact: he is asked",
+            "ignored": "already recorded"}  # fmt: skip
+    for result, why in whys.items():
+        text = board_router.answered(facts.Outcome(result, why))
+        assert why not in text and text.endswith("."), (result, text)
+    assert board_router.answered(facts.Outcome("ignored", "it has ended")) == "Noted: it has ended."
