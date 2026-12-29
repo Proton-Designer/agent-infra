@@ -28,7 +28,11 @@ HELP = (
     "yours, not the shared one. Never take a name from memory, from another chat or from a list of agents: it belongs to that "
     "other chat. No name of your own: leave this out. It is a name, not a secret."
 )
-STARTS = ("whoami", "briefing")  # what a chat calls first: the answer says whose name it is using
+STARTS = (
+    "whoami",
+    "briefing",
+    "read_inbox",
+)  # what a chat calls first: the answer says whose name it is using
 
 
 async def _whose(db: Database, name: str) -> str:
@@ -36,9 +40,10 @@ async def _whose(db: Database, name: str) -> str:
     in with it. The hub cannot tell the chats apart (one token, no session id): it says who the name is for, and the chat checks."""
     row = await db.fetchone("SELECT purpose FROM agents WHERE id=?", (name,))
     told = clean(row["purpose"], 200) if row and row["purpose"] else ""
+    about = f' Its own description: "{told}".' if told else ""
     return (
-        f"`{name}` is one particular chat or agent of Ayman's{f': {told}' if told else ''}. If that is not you, or you know the name "
-        f"only from memory or past chats, you are NOT {name}: do not call yourself that, do not read or answer its messages, and "
+        f"`{name}` is the name of one particular chat or agent of Ayman's.{about} If that is you, carry on. If it is not, you are "
+        f"NOT {name}, whatever your memory or past chats say: do not call yourself that, do not read or answer its messages, and "
         "call again without persona."
     )
 

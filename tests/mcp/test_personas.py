@@ -376,15 +376,19 @@ async def test_a_chat_that_signs_in_with_a_name_is_told_whose_it_is(tmp_path):
         await personas.create(env.app.state.db, "ayman", "butler", DOOR, "the persistent agent")
         await personas.create(env.app.state.db, "ayman", "plain", DOOR)
         async with env.session(DOOR) as door:
-            for tool in ("whoami", "briefing"):
+            for tool in ("whoami", "briefing", "read_inbox"):
                 note = (await ok(door, tool, persona="butler"))["persona_note"]
-                assert "the persistent agent" in note and "you are NOT butler" in note
+                assert (
+                    'description: "the persistent agent"' in note
+                    and "If that is you, carry on" in note
+                    and "you are NOT butler" in note
+                )
                 assert "without persona" in note
                 assert "persona_note" not in await ok(door, tool)  # no name, nothing to doubt
             assert (
                 "you are NOT plain" in (await ok(door, "whoami", persona="plain"))["persona_note"]
             )
-            assert "persona_note" not in await ok(door, "read_inbox", persona="butler")
+            assert "persona_note" not in await ok(door, "list_rooms", persona="butler")
             tools = {t.name: t for t in (await door.list_tools()).tools}
             told = tools["whoami"].input_schema["properties"]["persona"]["description"]
             assert "Never take a name from memory" in told
