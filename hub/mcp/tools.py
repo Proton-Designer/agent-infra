@@ -736,7 +736,7 @@ async def wait_for_message(
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return {"note": MSG_NOTE, "messages": [], "retry": True}
-        await state.notifier.wait(who.agent_id, mark, remaining)
+        await state.notifier.wait(who.agent_id, mark, remaining, room=room, addressed=scoped)
 
 
 @tool(

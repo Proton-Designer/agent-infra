@@ -112,6 +112,12 @@ async def rig(hub):
         policy=POLICY, resolver=public_dns,
     )  # fmt: skip
     await hub.make("sender")
+
+    async def idle(*_args):
+        return None
+
+    # a hub has ONE dispatcher: the app's own would take what waits in the database and judge it by the wall clock
+    hub.app.state.wake.on_message = hub.app.state.wake.tick = idle
     return Rig(hub, clock, posts, d)
 
 
@@ -1297,7 +1303,8 @@ async def test_a_tmux_wake_the_node_did_not_type_is_tried_again_until_it_is(rig)
         await rig.d.tick()
     _, data = node.queue.get_nowait()
     assert await rig.d.on_result("node-mini", {"id": data["id"], "ok": True})
-    assert "res" not in rig.d._pane_retry  # typed: the next refusal starts its own count
+    # typed: nothing waits any more (the wait is in the database, so a restart keeps it)
+    assert await rig.hub.db.fetchall("SELECT 1 FROM wake_held") == []
     rig.clock.advance(3600)
     await rig.d.tick()
     assert node.queue.empty()
