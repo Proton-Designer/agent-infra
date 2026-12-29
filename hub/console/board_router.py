@@ -215,6 +215,22 @@ async def tap(
 
 
 # ---- facts
+_ANSWERED = {
+    "saved": "Saved.",
+    "confirmed": "Saved. It was already known.",
+    "history": "Saved as something that was true before.",
+    "scheduled": "Saved. It counts from its start day.",
+    "asked": "Not saved yet: there is one more question for you.",
+}
+
+
+def answered(out: facts.Outcome) -> str:
+    """What came of his answer, said to him: the rules' own reasons are for the logs."""
+    if out.result == "ignored" and out.why == "it has ended":
+        return "Noted: it has ended."
+    return _ANSWERED.get(out.result, "Noted. Nothing was changed.")
+
+
 async def _facts_on(request: Request) -> None:
     b = _board(request)
     if await facts.mode(b.db, b.facts) != "on":
@@ -236,7 +252,7 @@ async def answer(
             raise HubError(422, "write an answer first")
         b = _board(request)
         out = await facts.answer(b.db, ctx, question_id, said, _now(), b.facts.tz)
-        return f"{out.result.capitalize()}: {out.why}."
+        return answered(out)
 
     return await _act(
         request, ctx, "questions", "answer", question_id, do, {f"q-{question_id}": typed}
