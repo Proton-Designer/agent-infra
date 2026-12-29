@@ -109,6 +109,8 @@ async def _one(
     hand: Hand,
     items: bool,
 ) -> None:
+    if await handing.stopped(db, hand):  # disconnected: not one calendar more
+        return
     got = await _list(google, calendar_id, now - BACK, until)
     # another account's "primary" is another calendar: nothing of one is called off by the other
     if hand.name != NAME:
@@ -126,6 +128,8 @@ async def _one(
     gone: list[str] = []
     moved: list[Event] = []
     for event_id in missing:
+        if await handing.stopped(db, hand):
+            return
         event = await _ask(google, calendar_id, event_id)
         if event is None:
             gone.append(event_id)
@@ -135,7 +139,7 @@ async def _one(
     async with db.write() as c:
         if await handing.stopped(db, hand):
             return
-        for event in got.events:
+        for event in [*got.events, *moved]:
             await _queue(db, c, hand, cfg, got.key, event, lists, now)
         for event in [*got.events, *moved]:
             try:

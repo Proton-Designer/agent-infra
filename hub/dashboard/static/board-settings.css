@@ -9,7 +9,7 @@
 .n-list { background:var(--s1); border:1px solid var(--line); border-radius:var(--r); overflow:hidden; }
 .n-list > * + * { border-top:1px solid var(--line); }
 .n-set { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:16px; align-items:center; padding:13px 16px; min-height:60px; overflow-wrap:anywhere; }
-.n-set > :last-child { justify-self:end; }
+.n-set > :last-child:not(:first-child) { justify-self:end; }
 .n-set.dim strong { color:var(--muted); }
 .n-on { color:var(--ok); font-weight:550; }
 .n-bad { color:var(--bad); font-weight:550; }
@@ -24,14 +24,15 @@
 .n-sw[aria-checked="true"]::after { left:21px; }
 .n-pickrow { display:flex; gap:8px; align-items:center; min-width:0; }
 .n-pickrow select { flex:1 1 180px; min-width:0; max-width:300px; }
-.n-pickrow input { width:100px; }
+.n-pickrow input { width:100px; min-width:0; }
+.n-pickrow span { white-space:nowrap; }
 .n-add { display:flex; gap:8px; padding:12px 16px; flex-wrap:wrap; }
 .n-add input { flex:1 1 180px; min-width:0; }
 .n-more { padding:8px 16px; }
 .n-more > summary { min-height:36px; cursor:pointer; color:var(--accent); align-content:center; }
 .n-cmd { display:inline-block; max-width:100%; white-space:pre-wrap; overflow-wrap:anywhere; user-select:all; }
 @media (max-width:760px) {
-  .nb .n-seg button, .nb .n-act button, .nb .btn { min-height:44px; }
+  .nb .n-seg button, .nb .n-act button, .nb .btn, .nb .n-pickrow input, .nb .n-add input { min-height:44px; }
   .n-set.tall { grid-template-columns:minmax(0,1fr); }
   .n-set.tall > :last-child { justify-self:stretch; }
   .n-set.tall > .n-seg { justify-self:start; }

@@ -469,6 +469,24 @@ async def test_a_second_calendar_account_calls_nothing_of_the_first_off(town: To
     assert "cancelled" not in states and "closed" not in states
 
 
+async def test_calendar_disconnect_during_a_pass(connected: Town):
+    connected.events.append(event("e", local(15), updated=_changed(connected)))
+    real = connected.google.events
+
+    async def then_disconnect(*a: Any) -> dict[str, Any]:
+        got = await real(*a)
+        await connected.disconnect("calendar")
+        return got
+
+    connected.google.events = then_disconnect  # type: ignore[method-assign]
+    await connected.later()
+    assert await connected.queued("calendar") == [] and await connected.items() == []
+    assert await connected.cursor("calendar") is None
+    calls = connected.google.calls.count("events")
+    await connected.later(10 * MIN)
+    assert connected.google.calls.count("events") == calls
+
+
 # ---- what the sorter gets --------------------------------------------------------------------
 async def pointers(town: Town, source_id: str) -> list[Pointer]:
     async with town.db.write() as c:

@@ -76,8 +76,8 @@
 <div class="n-set tall"><span><strong>Saved facts</strong>{% for k in known %}<small data-qa="board-known"><bdi>{{ k.text }}</bdi>{% if k.doubt %} (not confirmed lately){% endif %} Said {{ k.said_at|d12 }}.</small>{% else %}<small>None yet</small>{% endfor %}</span></div>
 <details class="n-more"><summary>See what agents are sent</summary>
 {% if card %}<div class="r-text" data-qa="board-card">{{ card.text }}</div><p class="n-hint">Built {{ card.built_at|w12 }}</p>{% else %}<p class="n-hint">No card has been built yet.</p>{% endif %}</details>
-<form class="n-add" {{ go(at_url ~ "find") }}><input type="search" name="q" maxlength="80" autocomplete="off" required value="{{ query }}" placeholder="Look up a project, person or place" aria-label="Look up a project, person or place"><button type="submit">Look up</button></form>
-<form class="n-add" {{ go(at_url ~ "forget-name") }}><input type="text" name="phrase" maxlength="80" autocomplete="off" required value="{{ (typed or {}).get('forget', '') }}" placeholder="Forget a name and everything about it" aria-label="Forget a name and everything about it"><button type="submit" class="danger">Forget…</button></form>
+<form class="n-add" {{ go(at_url ~ "find") }}><input type="search" name="q" maxlength="80" autocomplete="off" required value="{{ query }}" placeholder="Look up a name" aria-label="Look up a project, person or place"><button type="submit">Look up</button></form>
+<form class="n-add" {{ go(at_url ~ "forget-name") }}><input type="text" name="phrase" maxlength="80" autocomplete="off" required value="{{ (typed or {}).get('forget', '') }}" placeholder="Name to forget" aria-label="Forget a name and everything about it"><button type="submit" class="danger">Forget…</button></form>
 </div>
 {% for f in found %}<div class="r-text" data-qa="board-found">{{ f.text }}</div>{% else %}{% if query %}<p class="n-hint" data-qa="board-found">Nothing goes by that name.</p>{% endif %}{% endfor %}
 {{ note("forget") }}

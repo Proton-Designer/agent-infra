@@ -165,14 +165,17 @@ class Collectors:
         """From when on its things are queued: sorting that starts again starts at now."""
         if queued == ("since" in handing.options(source)):
             return
-        change = (
-            "json_set(options, '$.since', ?)" if queued else "json_remove(options, '$.since', ?)"
-        )
         async with self.db.write() as c:
-            await c.execute(
-                f"UPDATE sources SET options={change} WHERE id=? AND state=?",  # noqa: S608  one of two constants
-                (iso(now) if queued else "$.none", source["id"], source["state"]),
-            )
+            if queued:
+                await c.execute(
+                    "UPDATE sources SET options=json_set(options, '$.since', ?) WHERE id=? AND state='on'",
+                    (iso(now), source["id"]),
+                )
+            else:
+                await c.execute(
+                    "UPDATE sources SET options=json_remove(options, '$.since') WHERE id=?",
+                    (source["id"],),
+                )
 
     async def _run(self, job: _Job, now: datetime) -> None:
         job.not_before = now + job.every
