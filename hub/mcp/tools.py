@@ -41,6 +41,7 @@ from hub.messages import attachments as files
 from hub.messages import reactions, roles
 from hub.messages import service as messages
 from hub.messages import stats as comms_stats
+from hub.messages.envelope import TRUST
 from hub.oauth import identity as oauth_identity
 from hub.rooms import service as rooms
 from hub.rooms.errors import HubError
@@ -869,15 +870,13 @@ async def react(
 
 
 PAGE_CHARS = 40_000  # one page of a file's text, sized for the smallest client
-BASE64_BYTES = (
-    30_000  # one page of raw bytes; a multiple of 3, so the pages' base64 can be joined as it is
-)
 PICTURE_BYTES = 1024 * 1024
 
 
 class File(TypedDict, total=False):
     """What get_attachment answers. Named fields, because some clients show a model only what a result's schema names."""
 
+    trust: str
     id: str
     name: str
     mime: str
@@ -899,18 +898,38 @@ def takes_blocks(who: AuthContext) -> bool:
     return who.tier in PRIVILEGED_TIERS or who.kind == "claude_app"
 
 
-def _page(text: str, offset: int, limit: int) -> dict[str, Any]:
-    """One page, at most `limit` characters and MAX_OUTPUT_CHARS bytes as sent (quotes, line ends and other alphabets cost more
-    than one byte a character)."""
-    piece = text[offset : offset + limit]
-    while (size := len(json.dumps(piece, ensure_ascii=False).encode())) > MAX_OUTPUT_CHARS:
-        piece = piece[: max(1, len(piece) * MAX_OUTPUT_CHARS // size - 1)]
-    end = offset + len(piece)
+def _page(path: Path, offset: int, limit: int) -> dict[str, Any]:
+    """One page: at most `limit` characters, and as sent at most 2 x MAX_OUTPUT_CHARS bytes in the two halves of the answer together
+    (quotes, line ends and other alphabets cost more than one byte a character, and in the text half they are written twice over)."""
+    piece = files.read_part(path, offset, limit)
+    while (size := _sent_bytes(piece)) > 2 * MAX_OUTPUT_CHARS:
+        piece = piece[: max(1, len(piece) * 2 * MAX_OUTPUT_CHARS // size - 1)]
+    end, total = offset + len(piece), files.text_length(path) or 0
     return {
         "content": piece,
         "offset": offset,
-        "total": len(text),
-        "next_offset": end if end < len(text) else None,
+        "total": total,
+        "next_offset": end if end < total else None,
+    }
+
+
+def _sent_bytes(piece: str) -> int:
+    once = json.dumps(piece, ensure_ascii=False)
+    return len(once.encode()) + len(json.dumps(once, ensure_ascii=False).encode())
+
+
+def _raw_page(path: Path, offset: int, limit: int) -> dict[str, Any]:
+    """One page of the bytes as base64, whole groups of 3, so that the pages can be joined as they are."""
+    total = path.stat().st_size
+    with path.open("rb") as f:
+        f.seek(offset)
+        piece = f.read(max(1, limit // 4) * 3)
+    end = offset + len(piece)
+    return {
+        "content_base64": base64.b64encode(piece).decode(),
+        "offset": offset,
+        "total": total,
+        "next_offset": end if end < total else None,
     }
 
 
@@ -956,31 +975,27 @@ async def get_attachment(
         int, Field(ge=1, le=PAGE_CHARS, description="most characters in one page")
     ] = PAGE_CHARS,
     as_base64: Annotated[
-        bool, Field(description="raw bytes instead (offset and total then count bytes)")
+        bool,
+        Field(
+            description="raw bytes instead (offset and total then count bytes; limit counts base64 characters)"
+        ),
     ] = False,
 ) -> Annotated[CallToolResult, File]:
     who, state = hub_ctx(ctx)
     row, path = await files.open_for(state.db, state.settings, who, attachment_id)
-    out: dict[str, Any] = files.public(row)
+    out: dict[str, Any] = {"trust": TRUST, **files.public(row)}
     here = await _on_hub_disk(ctx, who, state)
     if here:
         out["path"] = str(path)
     form = await asyncio.to_thread(files.form_of, row, path)
     shown = None
-    what = f"{row['name']} ({row['mime']}, {compact.size_text(row['size'])})"
+    what = compact.file_marker(files.public(row)).rsplit("=", 1)[
+        0
+    ]  # the hub's own words: no name in full
     if as_base64:
-        data = await asyncio.to_thread(path.read_bytes)
-        piece = data[offset : offset + BASE64_BYTES]
-        end = offset + len(piece)
-        out |= {
-            "content_base64": base64.b64encode(piece).decode(),
-            "offset": offset,
-            "total": len(data),
-            "next_offset": end if end < len(data) else None,
-        }
+        out |= await asyncio.to_thread(_raw_page, path, offset, limit)
     elif form == "text":
-        text = await asyncio.to_thread(files.read_text, path)
-        out |= _page(text or "", offset, limit)
+        out |= await asyncio.to_thread(_page, path, offset, limit)
     elif here:
         out["note"] = "open `path` with your Read tool"
     elif form == "picture":

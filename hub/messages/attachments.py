@@ -16,6 +16,7 @@ computer guessed: get_attachment answers with it, and `who_cannot_open` tells th
 from __future__ import annotations
 
 import asyncio
+import codecs
 import hashlib
 import logging
 import os
@@ -23,6 +24,7 @@ import re
 import shutil
 import socket
 import unicodedata
+from collections.abc import Iterator
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -153,28 +155,52 @@ NO_PICTURES = (
 )  # their apps do not promise to show a tool's picture
 
 
-def read_text(path: Path) -> str | None:
-    """The file as text, or None when it is not text. The bytes decide: valid UTF-8 without NULs, and not a PDF (which can be plain
-    ASCII and still says nothing to a reader)."""
-    data = path.read_bytes()
-    if b"\x00" in data or data.startswith(b"%PDF-"):
-        return None
-    try:
-        return data.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        return None
+READ_BYTES = 256 * 1024
+
+
+def _parts(path: Path) -> Iterator[str]:
+    """The file as text, a piece at a time: a page of a 25 MB file never puts the file in memory. Raises UnicodeDecodeError."""
+    decoder = codecs.getincrementaldecoder("utf-8-sig")()
+    with path.open("rb") as f:
+        while data := f.read(READ_BYTES):
+            yield decoder.decode(data)
+    yield decoder.decode(b"", final=True)
 
 
 @lru_cache(maxsize=512)  # a stored file never changes, and its name is unique
-def _is_text(path: Path) -> bool:
-    return read_text(path) is not None
+def text_length(path: Path) -> int | None:
+    """How many characters the file has as text, or None when it is not text. The bytes decide: valid UTF-8 without NULs, and not a
+    PDF (which can be plain ASCII and still says nothing to a reader)."""
+    with path.open("rb") as f:
+        if f.read(5) == b"%PDF-":
+            return None
+    n = 0
+    try:
+        for part in _parts(path):
+            if "\0" in part:
+                return None
+            n += len(part)
+    except UnicodeDecodeError:
+        return None
+    return n
+
+
+def read_part(path: Path, offset: int, limit: int) -> str:
+    """`limit` characters of a text file from character `offset` on; reads no further than that."""
+    out, at = "", 0
+    for part in _parts(path):
+        out += part[max(0, offset - at) :][: limit - len(out)]
+        at += len(part)
+        if len(out) >= limit:
+            break
+    return out
 
 
 def form_of(r: Any, path: Path) -> str:
     """picture, text or other."""
     if r["is_image"] or (r["mime"] in HEIC_MIMES and preview_path(path).exists()):
         return "picture"
-    return "text" if _is_text(path) else "other"
+    return "other" if text_length(path) is None else "text"
 
 
 def on_hub_machine(machine: str | None) -> bool:
