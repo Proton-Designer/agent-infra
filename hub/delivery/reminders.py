@@ -117,7 +117,7 @@ _NOW = {"completed": "is complete", "canceled": "was canceled", "failed": "has f
 def _why(card: str, state: str, team: str) -> str:
     if state in _NOW:
         return f"card {card} {_NOW[state]}"
-    return f"card {card} {'is of an archived team' if team == 'archived' else 'no longer waits for this'}"
+    return f"card {card} {'is of an archived team' if team == 'archived' else 'does not wait for this now'}"
 
 
 async def mark(db: Database, envs: list[dict[str, Any]]) -> None:

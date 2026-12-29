@@ -377,3 +377,18 @@ async def test_ayman_hears_of_no_unacknowledged_directive_that_is_over(hub, repo
     await delivery._ping(hub.db, hub.app.state, datetime(2026, 11, 26, 18, 0, tzinfo=UTC))
     told = await hub.db.fetchall("SELECT 1 FROM messages WHERE body LIKE '%has not acknowledged%'")
     assert len(told) == (1 if status == "active" else 0)
+
+
+async def test_a_review_asked_before_the_hand_in_says_that_its_time_is_not_come(hub, repo):
+    """`--review` on a card that is not handed in yet names its reviewer: nothing "ended", and the hand-in makes the request ring."""
+    team = await setup(hub, repo)
+    task = await card(hub, team, "Later", "backlog")
+    await clean(hub)
+    r = await team.call("lead", "POST", "/v1/pipeline/dispatch", json={"to": E2, "card_id": task, "review": True})  # fmt: skip
+    assert r.status_code == 200, r.text
+    (early,) = [m for m in await read(hub, E2) if "Later" in m]
+    assert f"card {task} does not wait for this now]" in early and await rung(hub, E2) == 0
+    for to in ("in_progress", "review"):
+        assert (await stage(team, task, to)).status_code == 200
+    assert await rung(hub, E2) == 1
+    assert not any(m.startswith("[hub:") for m in await read(hub, E2))
