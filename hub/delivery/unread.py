@@ -356,7 +356,7 @@ async def _said(
 
 # Shown something at least SILENT_S ago (:hour) and not a sign of life since: no turn, hook, call or heartbeat later than a minute
 # after it (its own report of what it showed is a call), and its host does not see it running. Not one that ended its turn then,
-# waits at a prompt, ended on purpose, has used up its usage window, or lives on a machine that is asleep.
+# waits at a prompt, ended on purpose, or has used up its usage window. (One on a machine that is away is left out in `silent`.)
 _AFTER = "strftime('%Y-%m-%dT%H:%M:%fZ', hs.updated_at, '+60 seconds')"
 _THEN = "strftime('%Y-%m-%dT%H:%M:%fZ', hs.updated_at, '-10 seconds')"
 _DIED = (
@@ -372,7 +372,6 @@ _DIED = (
     f" AND s.reported_at > {_AFTER})"
     " AND NOT EXISTS (SELECT 1 FROM agent_usage g WHERE g.agent_id=a.id AND ((g.five_hour_pct >= :full"
     " AND g.five_hour_resets_at > :now) OR (g.seven_day_pct >= :full AND g.seven_day_resets_at > :now)))"
-    " AND NOT EXISTS (SELECT 1 FROM machines h WHERE h.host=a.machine AND h.last_report_at < :up)"
 )
 
 
@@ -388,7 +387,7 @@ async def silent(
     """A session was shown a DM or an @mention and then nothing was ever heard of it again. Said once, by day (never as an alarm of
     the hub's own in his quiet hours), and forgotten at its next sign of life. A session whose channel still polls is alive here."""
     from hub.delivery import quota
-    from hub.machines.service import DOWN_S
+    from hub.machines import service as machines
 
     before = await _get(db, SILENT_KEY)
     found = await db.fetchall(
@@ -396,7 +395,6 @@ async def silent(
         {
             "hour": _iso(now - timedelta(seconds=SILENT_S)),
             "day": _iso(now - timedelta(seconds=LOOKBACK_S)),
-            "up": _iso(now - timedelta(seconds=DOWN_S)),
             "now": _iso(now),
             "full": quota.HOLD_PCT,
         },
@@ -406,6 +404,8 @@ async def silent(
         agent = agents.get(f["id"])
         if agent is None or f["id"] in told or await _held(db, agent, now, cfg.tz):
             continue
+        if await machines.away(db, f["id"], now):
+            continue  # it sleeps with its machine
         rows = await db.fetchall(
             "SELECT m.seq, m.sender_id, m.created_at FROM members mem JOIN rooms r ON r.id=mem.room_id"
             " JOIN messages m ON m.room_id=mem.room_id AND m.seq > mem.last_read_seq"

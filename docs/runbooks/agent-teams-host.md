@@ -39,7 +39,7 @@ talks to is `docs/80-agent-teams-api.md` (§7 runs, §11 agents and room). Nothi
 - **DMs always** reach their recipient.
 - What `notify='all'` does: the wake rings for any message in the room, and hub_channel's push (`mentions_only`) now also
   passes every message of a room where the member is on `all`; the full `read_inbox` always showed everything. The nudges that say
-  "N for you" (hooks and the idle doorbell, plugin 0.2.18) count only what is for the member and Ayman's own posts: a member with no
+  "N for you" (hooks and the idle doorbell, plugin 0.2.19) count only what is for the member and Ayman's own posts: a member with no
   channel that is idle at its doorbell reads the rest of the room at its next look.
 - Prod fix for a room created before this: `sqlite3 <hub.db> ".backup <copy>"`, then restart the hub (migration 019 applies on start)
   or run the one-liner `UPDATE members SET notify='all' WHERE room_id=<team room> AND notify='mentions' AND role!='owner'`.

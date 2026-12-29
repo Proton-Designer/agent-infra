@@ -247,10 +247,20 @@ async def test_a_laptop_that_wakes_up_gets_a_moment_before_its_sessions_are_call
     assert await told(rig) == []
 
 
+async def test_a_machine_that_only_lost_its_supervisor_does_not_hide_a_dead_session(rig):
+    """Somebody else there is alive: the machine is awake (hub.machines.service.away, the one rule for it)."""
+    s, _ = await session(rig)
+    await s.sql("INSERT INTO machines(host, last_report_at, metrics) VALUES ('macbook',?,'{}')", s.iso(0))  # fmt: skip
+    await rig.agent("neighbour", machine="macbook")
+    await s.sql("INSERT INTO presence(agent_id, status, connected) VALUES ('neighbour','busy',1) ON CONFLICT(agent_id) DO UPDATE SET status='busy', connected=1")  # fmt: skip
+    await s.sweeps(120)
+    assert len(await told(rig)) == 1
+
+
 @pytest.mark.parametrize("why", ["its laptop slept", "a pause", "it lived for a moment"])
 async def test_it_is_not_said_again_after(rig, why):
     s, _ = await session(rig)
-    await s.sql("INSERT INTO machines(host, last_report_at, metrics) VALUES ('macbook','9999','{}')")  # fmt: skip
+    await s.sql("INSERT INTO machines(host, last_report_at, metrics) VALUES ('macbook','9999-12-31T00:00:00.000Z','{}')")  # fmt: skip
     await s.sweeps(120)
     assert len(await told(rig)) == 1
     if why == "a pause":
@@ -262,7 +272,7 @@ async def test_it_is_not_said_again_after(rig, why):
     for m in (130, 140, 200):
         await unread.sweep(rig.hub.db, None, CFG, s.at + timedelta(minutes=m))
     await Limits.set_paused(rig.hub.db, "ayman", False)
-    await s.sql("UPDATE machines SET last_report_at='9999'")
+    await s.sql("UPDATE machines SET last_report_at='9999-12-31T00:00:00.000Z'")
     await s.sql("UPDATE presence SET heartbeat_at=NULL WHERE agent_id='bob'")
     for m in range(210, 900, 30):
         await unread.sweep(rig.hub.db, None, CFG, s.at + timedelta(minutes=m))
