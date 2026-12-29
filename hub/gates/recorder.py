@@ -166,7 +166,8 @@ JUDGED = ("lost", "lost_told", "trouble_since", "trouble_told", "silent_told", "
 
 
 def _jobs(path: Path) -> dict[str, str]:
-    """{agent: when its last agent-job on this host ended}, from the end of agent-job's own history."""
+    """{agent: when its last agent-job on this host ended}, from the end of agent-job's own history. Not one that no session ran
+    (`session` false): there is no recorder that could have told of it, so it says nothing about the agent's."""
     out: dict[str, float] = {}
     try:
         with open(path, "rb") as f:
@@ -177,6 +178,8 @@ def _jobs(path: Path) -> dict[str, str]:
     for line in lines:
         try:
             e = json.loads(line)
+            if e.get("session") is False:
+                continue
             out[str(e["who"])] = max(out.get(str(e["who"]), 0.0), float(e["ended"]))
         except (ValueError, KeyError, TypeError):
             continue  # the first line is mostly half a line
