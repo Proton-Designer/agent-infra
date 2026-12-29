@@ -6,6 +6,7 @@ import httpx
 import websockets
 
 from hub.agents import service
+from hub.messages import forward
 from tests.delivery.conftest import add_message
 
 
@@ -40,6 +41,7 @@ async def test_sse_receives_message_event(live):
         it = read_events(resp)
         hello = await next_of(it, "hello")
         assert hello["agent_id"] == "a"
+        assert await forward.has_read(h.db, "a") and not await forward.has_read(h.db, "b")
         _, seq = await add_message(h, "b", body="over sse", publish_to=["a"])
         env = await next_of(it, "message")
         assert env["content"] == "over sse" and env["seq"] == seq

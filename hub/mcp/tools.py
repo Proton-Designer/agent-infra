@@ -38,7 +38,7 @@ from hub.mcp import compact, core_tools, tool_lists
 from hub.mcp.auth import agent_of, app_of, request_of
 from hub.mcp.output import MAX_OUTPUT_CHARS, UNTRUSTED_NOTE, cap_envelopes
 from hub.messages import attachments as files
-from hub.messages import reactions, roles
+from hub.messages import forward, reactions, roles
 from hub.messages import service as messages
 from hub.messages import stats as comms_stats
 from hub.messages.envelope import TRUST
@@ -660,6 +660,7 @@ async def _read(
         room = (await rooms.get_room(state.db, room, who))["id"]
         if await rooms.get_member(state.db, str(room), who.agent_id) is None:
             raise HubError(403, "you are not a member of this room")
+    await forward.opened(state.db, who.agent_id)
     msgs = await fetch_inbox(
         state.db,
         who.agent_id,

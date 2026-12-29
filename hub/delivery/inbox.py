@@ -18,7 +18,7 @@ from hub.delivery import admission, channel_state, notices, quota, received
 from hub.delivery.addressed import addressed_sql, cc_sql, hears_all_sql
 from hub.delivery.notify import Notifier, get_notifier
 from hub.mcp.core_tools import opens
-from hub.messages import reactions
+from hub.messages import forward, reactions
 from hub.messages import stats as comms_stats
 from hub.messages.envelope import ENVELOPE_SELECT, to_envelope
 from hub.rules import service as rules
@@ -279,6 +279,8 @@ async def inbox(
         presence = getattr(request.app.state, "presence", None)
         if presence is not None:
             await presence.heartbeat(ctx.agent_id, "channel")
+    if not nudge:  # a doorbell that only counts is no reader
+        await forward.opened(db, ctx.agent_id)
     deadline = time.monotonic() + min(wait, MAX_WAIT_S)
     while True:
         # Read the notifier cursor BEFORE querying: a publish after this point makes wait()
