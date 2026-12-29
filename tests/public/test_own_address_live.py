@@ -538,7 +538,7 @@ async def test_senders_see_the_moved_agent_at_work_as_they_did_before(live):
 @pytest.mark.parametrize("at", ["made", "waiting", "signed_in", "unnamed", "works", "ended", "done"])  # fmt: skip
 async def test_revoke_ends_it_in_every_state_and_touches_nobody_else(live, at):
     rig, path = live.rig, "/a/malachi/mcp"
-    new = None
+    new: dict[str, Any] = {}
     if at in ("made", "waiting"):
         await slots.create_for(live.db, "ayman", "malachi")
     else:
