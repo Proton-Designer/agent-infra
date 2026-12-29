@@ -11,9 +11,9 @@ from pathlib import Path
 
 import pytest
 
-from hub.mcp import board_tools, compact, core_tools, tool_lists, tools
+from hub.mcp import board_tools, compact, core_tools, output, tool_lists, tools
 from hub.mcp.hub import McpHub
-from tests.mcp.conftest import Env, parse, with_env
+from tests.mcp.conftest import Env, open_env, parse, with_env
 
 HUB = McpHub()
 CONNECTORS = {"chatgpt": HUB.reduced, "claude_app": HUB.claude, "gemini": HUB.gemini}
@@ -255,3 +255,48 @@ async def test_his_page_says_which_list_an_app_has_and_pushes_nothing(env: Env):
     assert await tool_lists.card(state, "ayman", "human", "owner") is None
     after = await state.db.fetchone("SELECT COUNT(*) AS n FROM messages")
     assert after["n"] == before["n"]
+
+
+# ---- what an answer may cost, and what is a search -------------------------------------------------------
+@pytest.mark.parametrize("line", ["- ok\n", "日本語\n", '"q"\n', "word word word\n"])
+async def test_an_answer_keeps_its_limit_whatever_the_messages_are_made_of(tmp_path, line):
+    """Bodies are quoted line by line, which makes many short lines longer than they were: the limit is the answer's."""
+    async with open_env(tmp_path) as env:
+        await limit_holds(env, line)
+
+
+async def limit_holds(env: Env, line: str) -> None:
+    await env.agent("bob")
+    await env.agent("ann")
+    body = (line * 9000).encode()[:16000].decode(errors="ignore")
+    async with env.session("bob") as s:
+        for _ in range(9):
+            res = await s.call_tool("send", {"to_agent": "ann", "text": body})
+            assert not res.is_error, res
+    compact.FORMAT, before = "compact", compact.FORMAT
+    try:
+        async with env.session("ann") as s:
+            seen: list[int] = []
+            ask: dict = {"room": "dm:ann:bob"}
+            while ask:
+                got = parse(await s.call_tool("get_history", ask))
+                assert len(json.dumps(got, ensure_ascii=False)) <= output.MAX_OUTPUT_CHARS
+                assert tools._sent_bytes(got) <= tools.SENT_MAX
+                seen += reversed([int(re.match(r"#(\d+)", m)[1]) for m in got["messages"]])  # type: ignore[index]
+                ask = {**ask, "before": got["next_before"]} if got["next_before"] else {}
+            assert seen == sorted(seen, reverse=True) and len(seen) == 9  # each once, none left out
+            read = []
+            while got := parse(await s.call_tool("read_inbox", {})):
+                assert len(json.dumps(got, ensure_ascii=False)) <= output.MAX_OUTPUT_CHARS
+                read += [int(re.match(r"#(\d+)", m)[1]) for m in got["messages"]]  # type: ignore[index]
+                if not got["more"]:
+                    break
+            assert read == sorted(seen)  # what did not fit was not marked read
+    finally:
+        compact.FORMAT = before
+
+
+def test_words_that_only_look_like_an_id_are_searched_for():
+    for words in ("file:requirements", "data:warehouse2025", "id:0123456789", "id:mailchimp-key"):
+        assert core_tools.ref(words) is None
+    assert core_tools.ref("id:01MB07JGT0WTCB2Y93PEBQ83S4")

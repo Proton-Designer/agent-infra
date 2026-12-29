@@ -671,27 +671,37 @@ async def _read(
         owner_too=True,
     )
     shown, truncated = cap_envelopes(msgs)
-    if mark:
-        if scoped or mentions_only:
-            await mark_handed(state.db, who.agent_id, shown)
-        else:
-            await _mark_read(state, who, shown)
     # TASK-142: reactions others added to MY messages since I last looked (informational; never an instruction)
     notices = await reactions.notices(
         state.db, who.agent_id, await reactions.cursor(state.db, who.agent_id), 20
     )
+    while True:
+        rest = {
+            "reactions": notices,
+            "more": truncated or len(msgs) >= limit,
+            "marked_read": bool(mark and shown),
+        }
+        out = _answer(who, shown, compacted, show_all, **rest)
+        if len(shown) < 2 or _fits(out):
+            break
+        shown, truncated = shown[:-1], True  # the newest: it stays unread and comes next time
+    if mark:  # what is returned, and nothing more
+        if scoped or mentions_only:
+            await mark_handed(state.db, who.agent_id, shown)
+        else:
+            await _mark_read(state, who, shown)
     if mark and notices:
         await reactions.advance(state.db, who.agent_id, notices[-1]["id"])
-    rest = {
-        "reactions": notices,
-        "more": truncated or len(msgs) >= limit,
-        "marked_read": bool(mark and shown),
-    }
-    if compacted:
-        out = compact.result(shown, me=who.agent_id, whole=show_all, **rest)
-    else:
-        out = {"note": _note(shown), "messages": shown, **rest}
     return await _with_parts(state, who, out, shown) if show_all else out
+
+
+def _answer(
+    who: AuthContext, shown: list[dict[str, Any]], compacted: bool, whole: bool, **rest: Any
+) -> dict[str, Any]:
+    """These messages in the form this connection gets."""
+    if compacted:
+        return compact.result(shown, me=who.agent_id, whole=whole, **rest)
+    return {"note": _note(shown), "messages": shown, **rest}
 
 
 def _note(shown: list[dict[str, Any]]) -> str:
@@ -850,12 +860,12 @@ async def _pages(
     next_before: int | None = None,
     truncated: bool = False,
 ) -> dict[str, Any]:
-    rest = {"next_before": next_before, "truncated": truncated}
-    if _compacted(ctx):
-        out = compact.result(shown, me=who.agent_id, whole=True, **rest)
-    else:
-        out = {"note": _note(shown), "messages": shown, **rest}
-    return await _with_parts(state, who, out, shown)
+    while True:
+        out = _answer(who, shown, _compacted(ctx), True, next_before=next_before, truncated=truncated)  # fmt: skip
+        if len(shown) < 2 or _fits(out):
+            return await _with_parts(state, who, out, shown)
+        shown, truncated = shown[1:], True  # the oldest is the first of the next page
+        next_before = shown[0]["seq"]
 
 
 async def _open(
@@ -1034,6 +1044,14 @@ def _paged(piece: str, offset: int, total: int, sent: int) -> dict[str, Any]:
         "total": total,
         "next_offset": end if end < total else None,
     }
+
+
+def _fits(out: dict[str, Any]) -> bool:
+    """The limit is of the answer, not of what it is made from: quoted lines and other alphabets grow when they are written out."""
+    return (
+        len(json.dumps(out, ensure_ascii=False, default=str)) <= MAX_OUTPUT_CHARS
+        and _sent_bytes(out) <= SENT_MAX
+    )
 
 
 def _sent_bytes(said: Any) -> int:
