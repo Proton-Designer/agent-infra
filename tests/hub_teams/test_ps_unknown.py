@@ -108,3 +108,55 @@ def test_a_session_is_not_free_when_ps_did_not_say(rig):
     spec = rig.spec()
     m = spec.members[1]
     assert "could not check" in rig.sup._session_in_use(spec, m, m.session_id, [])
+
+
+QUIET = [(1, "/sbin/launchd")]
+
+
+def alive(rig):
+    return [rig.launcher.member_alive(rig.spec(), m) for m in rig.spec().members]
+
+
+@needs_tmux
+def test_a_member_stop_that_could_not_check_is_not_undone(rig):
+    assert rig.provision().ok
+    spec = rig.spec()
+    m = spec.members[1]
+    answers(rig, None)
+    with pytest.raises(launcher.NotChecked):
+        rig.sup.stop_member(spec, m)
+    for ps in (None, QUIET, QUIET):
+        answers(rig, ps)
+        rig.sup.tick()
+        mem = rig.reg.memory(rig.slug)
+        assert m.agent_id in mem["stopped_members"] and not alive(rig)[1]
+    assert mem["unchecked_members"] == []
+
+
+@needs_tmux
+def test_a_team_stop_that_could_not_check_is_checked_again_and_nothing_comes_back(rig):
+    assert rig.provision().ok
+    answers(rig, None)
+    with pytest.raises(launcher.NotChecked):
+        rig.sup.stop_team(rig.spec())
+    rig.sup.tick()
+    assert rig.reg.status(rig.slug) == "running" and not any(alive(rig))
+    answers(rig, QUIET)
+    rig.sup.tick()
+    assert rig.reg.status(rig.slug) == "stopped" and not any(alive(rig))
+    assert "stop_unchecked" not in rig.reg.memory(rig.slug)
+
+
+@needs_tmux
+def test_a_check_that_finds_it_running_drops_the_stop(rig):
+    assert rig.provision().ok
+    spec = rig.spec()
+    m = spec.members[1]
+    answers(rig, None)
+    with pytest.raises(launcher.NotChecked):
+        rig.sup.stop_member(spec, m)
+    rig.launcher.kill = lambda pid, sig: None  # the rows below are made up: signal nothing
+    answers(rig, [(999_999, f"claude --session-id {m.session_id}")])
+    rig.sup._check_stops(spec)
+    mem = rig.reg.memory(rig.slug)
+    assert m.agent_id not in mem["stopped_members"] + mem["unchecked_members"]

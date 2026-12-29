@@ -1028,6 +1028,8 @@ class TeamSupervisor:
         mem = self.reg.memory(spec.slug)
         mem.pop("paused", None)
         mem.pop("stopped_members", None)  # a team Start brings every member back
+        mem.pop("unchecked_members", None)
+        mem.pop("stop_unchecked", None)
         self.reg.save_memory(spec.slug, mem)
         self.launcher.launch(spec)
 
@@ -1039,16 +1041,65 @@ class TeamSupervisor:
         self.reg.save_memory(spec.slug, mem)
         try:
             self.launcher.stop_member(spec, m)
-        except launcher.StopIncomplete:
+        except launcher.NotChecked:  # its window is closed: it stays stopped, and is checked again
             mem = self.reg.memory(spec.slug)
-            mem["stopped_members"] = [a for a in mem.get("stopped_members", []) if a != m.agent_id]
+            mem["unchecked_members"] = sorted({*mem.get("unchecked_members", []), m.agent_id})
             self.reg.save_memory(spec.slug, mem)
             raise
+        except launcher.StopIncomplete:
+            self._member_still_runs(spec, m)
+            raise
+
+    def _member_still_runs(self, spec: TeamSpec, m: Member) -> None:
+        mem = self.reg.memory(spec.slug)
+        for key in ("stopped_members", "unchecked_members"):
+            mem[key] = [a for a in mem.get(key, []) if a != m.agent_id]
+        self.reg.save_memory(spec.slug, mem)
+
+    def _check_stops(self, spec: TeamSpec) -> bool:
+        """PS-UNKNOWN: a stop that `ps` could not verify is still wanted, so it is done again until `ps` answers. True = the whole
+        team's stop was open (nothing of the team is supervised in this pass)."""
+        mem = self.reg.memory(spec.slug)
+        if mem.get("stop_unchecked"):
+            try:
+                self.launcher.stop(spec)
+            except launcher.NotChecked:
+                return True
+            except launcher.StopIncomplete as e:  # checked: something runs, so it is not stopped
+                self._forget_team_stop(spec)
+                self.log("stop_incomplete", team=spec.slug, error=str(e)[:200])
+                return False
+            self._forget_team_stop(spec)
+            self.reg.set_status(spec.slug, "stopped")
+            self.log("stop_checked", team=spec.slug)
+            return True
+        for m in spec.members:
+            if m.agent_id not in mem.get("unchecked_members", []):
+                continue
+            try:
+                self.launcher.stop_member(spec, m)
+            except launcher.NotChecked:
+                continue
+            except launcher.StopIncomplete as e:
+                self._member_still_runs(spec, m)
+                self.log("stop_incomplete", team=spec.slug, member=m.agent_id, error=str(e)[:200])
+                continue
+            done = self.reg.memory(spec.slug)
+            done["unchecked_members"] = [a for a in done["unchecked_members"] if a != m.agent_id]
+            self.reg.save_memory(spec.slug, done)
+            self.log("stop_checked", team=spec.slug, member=m.agent_id)
+        return False
+
+    def _forget_team_stop(self, spec: TeamSpec) -> None:
+        mem = self.reg.memory(spec.slug)
+        if mem.pop("stop_unchecked", None):
+            self.reg.save_memory(spec.slug, mem)
 
     def resume_member(self, spec: TeamSpec, m: Member) -> bool:
         """The same session comes back (launch.sh uses --resume when the transcript exists). False when the window did not open."""
         mem = self.reg.memory(spec.slug)
-        mem["stopped_members"] = [a for a in mem.get("stopped_members", []) if a != m.agent_id]
+        for key in ("stopped_members", "unchecked_members"):
+            mem[key] = [a for a in mem.get(key, []) if a != m.agent_id]
         self.reg.save_memory(spec.slug, mem)
         return not self.launcher.launch(spec, [m]).failed
 
@@ -1063,7 +1114,14 @@ class TeamSupervisor:
         self._ask_then_wait(spec, busy)
         for m in spec.members:
             self._owed(spec, m).unlink(missing_ok=True)
-        self.launcher.stop(spec)
+        try:
+            self.launcher.stop(spec)
+        except launcher.NotChecked:  # the session is closed: the next passes check, never restart
+            mem = self.reg.memory(spec.slug)
+            mem["stop_unchecked"] = True
+            self.reg.save_memory(spec.slug, mem)
+            raise
+        self._forget_team_stop(spec)
         self.reg.set_status(spec.slug, "stopped")
 
     def pause_team(self, spec: TeamSpec, reason: str, resume_at: float) -> None:
@@ -1083,6 +1141,7 @@ class TeamSupervisor:
         self.log("team_paused", team=spec.slug, reason=reason, resume_at=resume_at)
 
     def resume_team(self, spec: TeamSpec) -> None:
+        self._forget_team_stop(spec)  # Resume takes an unverified Stop back
         (spec.team_dir / "PAUSE").unlink(missing_ok=True)
         mem = self.reg.memory(spec.slug)
         mem.pop("paused", None)
@@ -1615,6 +1674,8 @@ class TeamSupervisor:
             if status == "running" and not self._held(spec):
                 self.compact_adopted(spec, now)
             self.ring_doorbells(spec, status, self.reg.memory(spec.slug))
+            return
+        if self._check_stops(spec):  # an adopted team is never stopped from here
             return
         self.check_identity(spec, status, now)
         self.check_dialogs(spec, now)
