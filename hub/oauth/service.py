@@ -485,14 +485,15 @@ async def _upsert_grant(c: Any, row: Any, agent_id: str, uris_json: str, slot: s
 
 async def _new_agent(
     c: Any,
+    db: Database,
     owner_id: str | None,
     agent_id: str,
     kind: str,
     scopes: list[str],
     display_name: str,
 ) -> None:
-    created = await agents.create_permanent_in(
-        c, owner_id, id=agent_id, kind=kind, tier="public", scopes=scopes, display_name=display_name,
+    created = await agents.create_permanent(
+        db, owner_id, id=agent_id, kind=kind, tier="public", scopes=scopes, display_name=display_name, inside=c,
     )  # fmt: skip
     await c.execute(  # the static token it was made with is never handed out
         "UPDATE tokens SET revoked_at=? WHERE agent_id=? AND audience IS NULL", (now(), agent_id)
@@ -521,7 +522,7 @@ async def _slot_agent(
         agent_id = f"cloud-{slot['slug']}"
         if await db.fetchone("SELECT 1 FROM agents WHERE id=?", (agent_id,)):
             raise OAuthError("invalid_request", "an agent with this slot's id already exists")
-        await _new_agent(c, owner_id, agent_id, slot["kind"], scopes, slot["display_name"])
+        await _new_agent(c, db, owner_id, agent_id, slot["kind"], scopes, slot["display_name"])
     await c.execute(
         "UPDATE cloud_slots SET agent_id=?, bound_at=COALESCE(bound_at, ?) WHERE slug=?",
         (agent_id, now(), slot["slug"]),
@@ -561,7 +562,7 @@ async def _create_agent(
         name = (
             agent_id  # a self-registering client chose it: it never reads as an agent that is here
         )
-    await _new_agent(c, owner_id, agent_id, kind, scopes, name)
+    await _new_agent(c, db, owner_id, agent_id, kind, scopes, name)
     await _upsert_grant(c, row, agent_id, uris_json, "")
     return agent_id
 

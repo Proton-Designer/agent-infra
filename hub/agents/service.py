@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import secrets
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any
 
@@ -267,61 +268,31 @@ async def create_permanent(
     allow_owner: bool = False,
     wake_policy: WakePolicy | None = None,
     created_by: str | None = None,
+    inside: aiosqlite.Connection | None = None,
 ) -> Created:
+    """`inside`: the caller's open transaction, where whether to make it at all was just decided."""
     if tier == "owner" and not allow_owner:
         raise AgentError(403, "forbidden", "owner tier is reserved for `ayman` (hub init)")
     wake = checked_wake(wake, tier=tier, admin=True, policy=wake_policy)  # route needs `admin`
-    async with db.write() as c:
-        return await create_permanent_in(
+    out = _checked_scopes(tier, scopes)
+    async with nullcontext(inside) if inside is not None else db.write() as c:
+        created = await _insert_agent(
             c,
-            actor,
             id=id,
             kind=kind,
+            lifecycle="permanent",
             tier=tier,
-            scopes=scopes,
+            scopes=out,
             display_name=display_name,
+            owner_named=actor is None or actor in EXPECTED_REVOKERS,
             machine=machine,
             agent_card=agent_card,
             wake=wake,
             contact_policy=contact_policy,
+            token_expires_at=in_seconds(PERMANENT_TOKEN_TTL_S),
             created_by=created_by,
         )
-
-
-async def create_permanent_in(
-    c: aiosqlite.Connection,
-    actor: str | None,
-    *,
-    id: str,
-    kind: str,
-    tier: str,
-    scopes: list[str],
-    display_name: str | None = None,
-    machine: str | None = None,
-    agent_card: dict[str, Any] | None = None,
-    wake: dict[str, Any] | None = None,  # checked by the caller
-    contact_policy: str | None = None,
-    created_by: str | None = None,
-) -> Created:
-    """The same inside the caller's transaction, where whether to make it at all was just decided."""
-    out = _checked_scopes(tier, scopes)
-    created = await _insert_agent(
-        c,
-        id=id,
-        kind=kind,
-        lifecycle="permanent",
-        tier=tier,
-        scopes=out,
-        display_name=display_name,
-        owner_named=actor is None or actor in EXPECTED_REVOKERS,
-        machine=machine,
-        agent_card=agent_card,
-        wake=wake,
-        contact_policy=contact_policy,
-        token_expires_at=in_seconds(PERMANENT_TOKEN_TTL_S),
-        created_by=created_by,
-    )
-    await audit(c, actor, "agent.create", id, {"tier": tier, "kind": kind, "scopes": out})
+        await audit(c, actor, "agent.create", id, {"tier": tier, "kind": kind, "scopes": out})
     return created
 
 
