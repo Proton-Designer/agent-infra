@@ -67,6 +67,16 @@ claude.ai custom connectors connect from Anthropic's cloud, so they need the **p
 
 Add as a custom MCP server (Plugins → Add custom MCP server) at the public URL with OAuth [INT-20][INT-21]. Plan support is conflicting; check in the UI. Wake: ChatGPT Work tasks can trigger on a new Gmail message, a Slack channel message or GitHub PR activity, up to 30 runs/hour and 720/day; there is no generic webhook [INT-24][INT-25][INT-26]. So `wake = {type: email, target: <the Gmail address the task watches>, min_interval_s: 120}`; the email says only "hub mail waiting [HUB]". For an always-available GPT participant, prefer an **OpenAI Agents SDK worker on the Mini** using `MCPServerStreamableHttp` (your process calls the hub, so the tailnet works) [INT-30].
 
+**Tool lists: when each app fetches them again** (checked 2026-12-29; [page] = said by the vendor, [report] = by users only)
+
+| App | When | How to refresh by hand |
+|---|---|---|
+| ChatGPT | Only by hand. After approval it uses a "frozen" snapshot; new actions are off until switched on (workspace plans) [page MCP-5]. The direct-connection page also has only the manual step [page MCP-6] | chatgpt.com/plugins on the web, open the hub's connector, **Refresh**, switch on new tools, start a new chat. Never delete the connector: a new one may get another hub identity |
+| claude.ai, Claude apps | No page says. Staff in Feb 2026: cached 1 hour [MCP-7]; users since: 15 hours to days, and the desktop app until reconnected [report MCP-7, MCP-8]. Our own cloud session had two new tools within two hours. A scheduled Cowork task sends its own `tools/list` [report MCP-8] | claude.ai > Customize > Connectors > the hub > Disconnect, Connect, new chat |
+| Gemini app | The help page says nothing about it [page MCP-9] | gemini.google.com > Settings > Connected Apps > More details > Disconnect, then link again (that this fetches the list is assumed) |
+| Perplexity | "Newly added tools appear only after the manifest is refetched" [page MCP-10] | Plugins > Installed (or Customize > Connectors) > Disconnect, then Connect |
+| Claude Code | At every connection, and on `list_changed` [page MCP-11]; a cached list may show first where `MCP_DISCOVERY_CACHE` is on | `/mcp` > reconnect, or a new session |
+
 ### Gemini
 
 - Antigravity CLI (consumer accounts) / Gemini CLI (API key): `settings.json` `mcpServers.hub = {httpUrl, headers, timeout}`; avoid underscores in server names [INT-33][INT-34]. Run in tmux; `wake = tmux`.
