@@ -12,6 +12,7 @@ from hub.agents.label import owner_label
 from hub.auth.audit import audit
 from hub.db.conn import Database
 from hub.db.util import now
+from hub.oauth import families
 
 SLUG = re.compile(r"^[a-z][a-z0-9-]{1,30}$")
 KINDS = ("claude_app", "chatgpt", "gemini", "perplexity")
@@ -87,7 +88,7 @@ async def listing(db: Database, origin: str) -> list[dict[str, Any]]:
     ]  # fmt: skip
 
 
-async def finish_move(db: Database, owner_id: str, slug: str) -> int:
+async def finish_move(db: Database, owner_id: str, slug: str, notifier: Any = None) -> int:
     """Detach the slot's agent from its OLD /mcp grant(s) (client_id, slot ''), and end that agent's /mcp and /brain/mcp tokens and
     refresh chains. Slot sign-ins keep working. The next plain /mcp sign-in of that client creates a NEW low-key identity.
     Returns the number of detached grants. Never automatic: the owner presses it after testing the new address."""
@@ -103,11 +104,9 @@ async def finish_move(db: Database, owner_id: str, slug: str) -> int:
             " AND revoked_at IS NULL",
             (ts, agent_id),
         )
-        await c.execute(
-            "UPDATE oauth_refresh SET revoked_at=? WHERE agent_id=? AND resource NOT LIKE '%/a/%' AND revoked_at IS NULL",
-            (ts, agent_id),
-        )
+        posts = await families.end_all(c, agent_id, "superseded", actor=owner_id, plain_only=True)
         await audit(
             c, owner_id, "cloud_slot.finish_move", slug, {"agent_id": agent_id, "detached": n}
         )
+    await families.publish(notifier, posts)
     return n

@@ -57,7 +57,10 @@ Whatever signs in on any of them speaks as this agent{% if s.mixed %}, including
 {% for c in oauth.connections %}
 <div class="card">
 <b>{{ c.client_name }}</b>{% if c.slot %} <span class="badge">/a/{{ c.slot }}</span>{% endif %}{% if c.registered %} <span class="badge danger">self-registered (unverified)</span>{% endif %} <span class="muted">{{ c.client_id }}</span> · agent <code>{{ c.agent_id }}</code>
-{% if c.active %}· {{ c.scopes|join(", ") }} · {{ c.live_tokens }} live token(s)
+{% if c.active %}· {{ c.scopes|join(", ") }}
+<div>{{ c.sign_ins|length }} live sign-in{{ "" if c.sign_ins|length == 1 else "s" }} · last hub tool call: {{ c.last_call|ctime if c.last_call else "none in the last 30 days" }} <span class="muted">(token refreshes and empty inbox checks do not count)</span></div>
+{% if c.sign_ins %}<ul>{% for s in c.sign_ins %}<li><code>{{ s.path }}</code> signed in {{ s.since|ctime }} · {% if s.refreshed %}last refreshed {{ s.refreshed|ctime }}{% else %}not refreshed yet{% endif %}</li>{% endfor %}</ul>
+{% else %}<div class="danger">No live sign-in: reconnect it in its app.</div>{% endif %}
 <button class="danger" hx-post="/dashboard/oauth/connections/{{ c.agent_id }}/revoke" hx-confirm="Revoke {{ c.client_name }}?" hx-target="#oauth-panel" hx-swap="outerHTML">Revoke</button>
 {% if c.auto_listed %}<div class="muted">auto-approved app: to block it, remove it from HUB_OAUTH_AUTO_APPROVE (revoking only ends its current tokens: it is approved again the next time it connects)</div>{% endif %}
 {% else %}<span class="badge">revoked</span>{% if c.auto_listed %}<div class="muted">auto-approved app: it will be approved again when it connects. To block it, remove it from HUB_OAUTH_AUTO_APPROVE.</div>{% endif %}{% endif %}

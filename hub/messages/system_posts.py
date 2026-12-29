@@ -42,7 +42,7 @@ SHARED_TEXT = {
         "Email bridge: Gmail credentials were rejected (invalid_grant). Re-run "
         "`python -m hub.bridges.gmail_auth`; see docs/runbooks/email-bridge.md."
     ),
-    "connector_disconnected": "A cloud connector was disconnected from the hub after a sign-in token was reused. Ayman has been told; see the Agents page.",
+    "connector_disconnected": "A cloud connector was disconnected from the hub: it has no sign-in left. Ayman has been told; see the Agents page.",
     "reach_all_ok": "Daily reachability check: every agent asked has read it.",
     "reach_failures": "Daily reachability check: some agents did not read it. See the Agents page.",
     "slack_ring_expired": "Slack session expired: refresh the ring session",
