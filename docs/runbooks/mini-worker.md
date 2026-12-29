@@ -75,8 +75,8 @@ work is not redone). On shutdown a running task is reported `failed worker_stopp
 `uv run pytest tests/mini_worker` (real in-process hub, fake agent runner). Live: with the plist installed,
 post a task to `#work-queue` and watch it go busy → completed.
 
-## Dashboard task board (TASK-020)
-`/dashboard` shows tasks by A2A state (submitted, working, input_required, completed, failed, canceled) and the idle agents grouped with their machine. Drag a **submitted** card onto an idle agent (confirm dialog): the owner's session sends that agent a DM + mention ("Task <id> was assigned to you…", no task text, because the title is peer content) which wakes it through the normal wake path; the agent then claims the task itself (atomic). Refused when the task is no longer submitted, the agent isn't idle, or the agent isn't a member of the task's room. CSRF-protected like the pause button; audited as `dashboard.assign`.
+## Give a waiting task to an agent (TASK-020)
+`/dashboard/work` shows every task by stage. Open a **waiting** one (state `submitted`), pick one of the idle agents of its room and press "Ask to take it": the owner's session sends that agent a DM + mention ("Task <id> was assigned to you…", no task text, because the title is peer content) which wakes it through the normal wake path; the agent then claims the task itself (atomic). The task's drawer says whom you asked last and when. Refused when the task is no longer submitted, the agent isn't idle, or the agent isn't a member of the task's room. CSRF-protected like the pause button; audited as `dashboard.assign`. (The first dashboard with its drag board, `/dashboard/classic`, is gone; the address leads to Home.)
 
 ## Restarts, limits, notes
 - On startup the worker fails any task it still holds in `working` (`GET /v1/tasks?claimed_by=me&state=working`, then `update_task failed`, note/result_ref "worker restarted"): a crash or SIGKILL must not leave a task stuck. A hub without that endpoint is tolerated (logged).

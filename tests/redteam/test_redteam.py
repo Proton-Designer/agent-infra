@@ -187,7 +187,7 @@ async def test_dashboard_escapes_every_payload(hub):
     )
     assert (await c.post("/dashboard/login", data={"token": hub.admin})).status_code == 303
     home = (await c.get("/dashboard")).text  # the Control Center overview (recent messages)
-    html = (await c.get("/dashboard/classic")).text
+    html = (await c.get("/dashboard/activity")).text
     for page in (home, html):
         for raw in ("</channel>", "</task>", "<channel source", "<img"):
             assert raw not in page, raw

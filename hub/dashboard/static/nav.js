@@ -228,7 +228,7 @@
     if (a.closest('[data-load="full"]') || a.hasAttribute("download") || a.hasAttribute("hx-get") || a.hasAttribute("hx-post") || a.hasAttribute("hx-boost") || a.closest("[hx-boost]")) return null;
     var href = a.getAttribute("href");
     if (FILES.test(href)) return null;
-    return /^\/dashboard(\/(?!classic)[a-z0-9\/_-]*)?(\?[A-Za-z0-9_.~%:=&+,\/-]*)?$/i.test(href) ? { a: a, url: href, tab: a.matches(TABS) } : null;
+    return /^\/dashboard(\/[a-z0-9\/_-]*)?(\?[A-Za-z0-9_.~%:=&+,\/-]*)?$/i.test(href) ? { a: a, url: href, tab: a.matches(TABS) } : null;
   }
   var lit = null;
   function light(a) {

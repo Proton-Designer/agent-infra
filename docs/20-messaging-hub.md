@@ -337,7 +337,7 @@ Served by the hub at `/` (tailnet only). Server-rendered HTML + HTMX + the SSE s
 
 - **Agents**: card per agent with kind, machine, lifecycle, status dot (idle/busy/blocked/offline), current task, last seen, expiry countdown, wake type. Group by machine so idle machines stand out (the HackUTD view).
 - **Rooms**: members, last activity, message rate; click through to a live transcript.
-- **Tasks**: board by A2A state; drag a `submitted` task onto an idle agent to assign it (sends a DM + mention, which wakes it).
+- **Tasks**: every task by stage on the Work page; open a waiting (`submitted`) one and pick an idle agent of its room to ask it to take the task (sends a DM + mention, which wakes it).
 - **Wakes**: recent wake log with failures highlighted.
 - **Controls** (owner only): create/revoke agent, rotate token, post as `ayman`, mute an agent, global pause.
 

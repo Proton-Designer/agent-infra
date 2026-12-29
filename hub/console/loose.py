@@ -12,6 +12,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from hub.agents import service as agents
+from hub.agents import services
 from hub.console import timefmt
 from hub.console.service import ago, trunc
 from hub.console.text import reveal
@@ -175,7 +177,7 @@ def _row(r: Any) -> dict[str, Any]:
 
 
 _SELECT = (
-    "SELECT t.message_id, t.state, t.assignee_id, t.updated_at, t.title, t.team_id, m.sender_id, m.created_at, m.body, m.data,"
+    "SELECT t.message_id, t.state, t.assignee_id, t.updated_at, t.title, t.team_id, t.result_ref, m.sender_id, m.created_at, m.body, m.data,"
     " r.kind AS room_kind, r.name AS room_name, m.room_id, r.archived_at IS NOT NULL AS room_archived,"
     " tm.name AS team_name, tm.color AS team_color,"
     " EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id = t.message_id AND b.resolved_at IS NULL) AS blocked,"
@@ -323,8 +325,24 @@ async def loose_tasks(
     }
 
 
+async def can_take(db: Database, room_id: str) -> list[str]:
+    """Whom a waiting task can be given to: the idle agents of its room (nobody else could claim it)."""
+    members = {
+        r["agent_id"]
+        for r in await db.fetchall("SELECT agent_id FROM members WHERE room_id=?", (room_id,))
+    }
+    return [
+        a["id"]
+        for a in await agents.list_agents(db)
+        if a["id"] in members
+        and a["id"] != "ayman"
+        and a["presence"]["status"] == "idle"
+        and not services.is_service(a["id"])
+    ]
+
+
 async def loose_task(db: Database, task_id: str) -> dict[str, Any] | None:
-    """One task of the pipeline for the drawer (read-only). The spec is peer text: shown autoescaped, truncated."""
+    """One task of the pipeline for the drawer. The spec is peer text: shown autoescaped, truncated."""
     r = await db.fetchone(_SELECT + f" WHERE {_LIVE} AND t.message_id = ?", (task_id,))
     if r is None:
         return None
@@ -333,5 +351,13 @@ async def loose_task(db: Database, task_id: str) -> dict[str, Any] | None:
         "spec": trunc(reveal(str(r["body"])), 4000),
         "created_at": r["created_at"],
         "updated_at": r["updated_at"],
+        "result_ref": reveal(r["result_ref"] or ""),
+        "waits": r["state"] == "submitted",
+        "can_take": await can_take(db, r["room_id"]) if r["state"] == "submitted" else [],
+        "asked": await db.fetchone(
+            "SELECT at, json_extract(detail,'$.agent') AS agent FROM audit_log"
+            " WHERE action='dashboard.assign' AND target=? ORDER BY at DESC, id DESC LIMIT 1",
+            (task_id,),
+        ),
         "ledger": await ledger.shown(db, task_id),  # TASK-243
     }

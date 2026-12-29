@@ -26,7 +26,7 @@ async def test_unauthenticated_redirects_and_login_page_renders(hub):
     r = await c.get("/dashboard")
     assert r.status_code == 303 and r.headers["location"] == "/dashboard/login"
     assert (await c.get("/dashboard/login")).status_code == 200
-    assert (await c.get("/dashboard/fragments/agents")).status_code == 401
+    assert (await c.get("/dashboard/fragments/agent-cards")).status_code == 401
     assert (await c.get("/dashboard/static/htmx.min.js")).status_code == 200
 
 
@@ -39,26 +39,24 @@ async def test_owner_login_sets_strict_httponly_cookie_and_page_renders(hub):
     r = await c.post("/dashboard/login", data={"token": hub.admin})
     cookie = r.headers["set-cookie"].lower()
     assert "httponly" in cookie and "samesite=strict" in cookie and "path=/dashboard" in cookie
-    r = await c.get("/dashboard/classic")
+    r = await c.get("/dashboard/activity")
     assert r.status_code == 200
     html = r.text
-    assert "Agents by machine" in html and "mini" in html and "w1" in html
-    assert "#general" in html and "hello board" in html
-    assert "/dashboard/stream" in html or "dashboard.js" in html
+    assert "w1" in html and "#general" in html and "hello board" in html
     assert "default-src 'self'" in r.headers["content-security-policy"]
     assert r.headers["cache-control"] == "no-store"
     actions = [x["action"] for x in await hub.db.fetchall("SELECT action FROM audit_log")]
     assert "dashboard.login" in actions and "dashboard.view" in actions
-    frag = await c.get("/dashboard/fragments/agents")
-    assert frag.status_code == 200 and "<h3>mini" in frag.text
-    assert "#general" in (await c.get("/dashboard/fragments/rooms")).text
+    frag = await c.get("/dashboard/fragments/agent-cards")
+    assert frag.status_code == 200 and 'data-device="Mac Mini"' in frag.text and "w1" in frag.text
+    assert "general" in (await c.get("/dashboard/channels")).text
 
 
 async def test_untrusted_message_content_is_escaped(hub):
     await hub.make("w1")
     await add_message(hub, "w1", body="<script>alert(1)</script><img src=x onerror=boom()>")
     c = await login(hub)
-    html = (await c.get("/dashboard/classic")).text
+    html = (await c.get("/dashboard/activity")).text
     assert "<script>alert(1)</script>" not in html and "<img src=x" not in html
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html
 
@@ -72,7 +70,7 @@ async def test_non_owner_gets_403_everywhere(hub):
     # a forged cookie carrying a non-owner token: 403 on page and fragments
     c2 = _client(hub.app, cookies={"hub_session": tok})
     assert (await c2.get("/dashboard")).status_code == 403
-    assert (await c2.get("/dashboard/fragments/agents")).status_code == 403
+    assert (await c2.get("/dashboard/fragments/agent-cards")).status_code == 403
     assert (await c2.get("/dashboard/stream")).status_code == 403
     # and a bearer-token agent with admin scope but not owner tier: still no
     actions = [x["action"] for x in await hub.db.fetchall("SELECT action FROM audit_log")]
@@ -93,7 +91,7 @@ async def test_identity_headers_are_never_trusted(hub):
         c = _client(hub.app)
         r = await c.get("/dashboard", headers=h)
         assert r.status_code == 303 and r.headers["location"] == "/dashboard/login", h
-        assert (await c.get("/dashboard/fragments/agents", headers=h)).status_code == 401
+        assert (await c.get("/dashboard/fragments/agent-cards", headers=h)).status_code == 401
         r = await c.post("/dashboard/pause", headers={**h, "HX-Request": "true"})
         assert r.status_code == 401
         assert (await c.get("/dashboard/stream", headers=h)).status_code == 401
@@ -111,7 +109,7 @@ async def test_pause_csrf_and_owner_only(hub):
     row = await hub.db.fetchone("SELECT value FROM hub_state WHERE key='paused'")
     assert row["value"] == "0"
     r = await c.post("/dashboard/pause", headers={"HX-Request": "true", "Origin": "http://test"})
-    assert r.status_code == 200 and "PAUSED" in r.text
+    assert r.status_code == 200 and "Paused" in r.text
     # a non-owner (cookie with a local-tier token) and an anonymous visitor cannot flip it
     await c.post("/dashboard/resume", headers={"HX-Request": "true"})
     tok = await hub.make("w1")
@@ -165,7 +163,7 @@ async def test_pause_button_with_the_real_limits_module(hub):
     c = await login(hub)
     w = await hub.make("w1")
     r = await c.post("/dashboard/pause", headers={"HX-Request": "true"})
-    assert r.status_code == 200 and "PAUSED" in r.text
+    assert r.status_code == 200 and "Paused" in r.text
     row = await hub.db.fetchone("SELECT value FROM hub_state WHERE key='paused'")
     assert row["value"] == "1"
     sent = await hub.client.post(
@@ -179,7 +177,7 @@ async def test_pause_button_with_the_real_limits_module(hub):
     )
     assert ok.status_code == 201
     r = await c.post("/dashboard/resume", headers={"HX-Request": "true"})
-    assert "running" in r.text
+    assert "Running" in r.text
     sent = await hub.client.post(
         "/v1/rooms/%23general/messages", headers=hub.h(w), json={"body": "hi"}
     )
@@ -246,7 +244,7 @@ async def test_dashboard_tap_overflow_says_lagging(live):
     assert tap.overflowed and tap.queue.qsize() == 2
 
 
-# ---------------------------------------------------------------- task board (TASK-020)
+# ---------------------------------------------------------------- giving a waiting task to an agent (TASK-020)
 HX = {"HX-Request": "true", "Origin": "http://test"}
 
 
@@ -275,26 +273,45 @@ async def _member(hub, agent, room="room-general"):
         )
 
 
-async def test_board_groups_tasks_by_state_escapes_titles_and_lists_idle_agents(hub):
+async def test_a_waiting_task_offers_the_idle_agents_of_its_room_and_says_whom_he_asked(hub):
     await hub.make("poster")
-    await _idle(hub, "w1")
+    for name in ("w1", "outsider", "busy1"):
+        await _idle(hub, name)
+        await _member(hub, name)
+    async with hub.db.write() as c:
+        await c.execute("DELETE FROM members WHERE agent_id='outsider'")
+        await c.execute("UPDATE presence SET status='busy' WHERE agent_id='busy1'")
     evil = "<script>alert(1)</script>"
-    sub, _ = await add_message(hub, "poster", body=evil, kind="task", task=True)
-    work, _ = await add_message(hub, "poster", body="second", kind="task", task=True)
+    waits, _ = await add_message(hub, "poster", body=evil, kind="task", task=True)
+    taken, _ = await add_message(hub, "poster", body="second", kind="task", task=True)
     async with hub.db.write() as c:
         await c.execute(
-            "UPDATE tasks SET state='working', assignee_id='w1' WHERE message_id=?", (work,)
+            "UPDATE tasks SET state='completed', assignee_id='w1', result_ref='drive:<b>7</b>' WHERE message_id=?",
+            (taken,),
         )
     c = await login(hub)
-    html = (await c.get("/dashboard/classic")).text
-    assert "Task board" in html and "&lt;script&gt;" in html and "<script>alert" not in html
-    frag = (await c.get("/dashboard/fragments/board")).text
-    col = lambda st: frag.split(f'data-state="{st}"')[1].split("data-state=")[0]  # noqa: E731
-    assert evil.replace("<", "&lt;").replace(">", "&gt;") in col("submitted")
-    assert "second" in col("working") and "w1 @ mini" in col("working")
-    assert 'draggable="true"' in col("submitted") and 'draggable="true"' not in col("working")
-    assert 'data-agent="w1"' in frag
-    assert (await _client(hub.app).get("/dashboard/fragments/board")).status_code == 401
+    url = f"/dashboard/work/loose/{waits}"
+    page = (await c.get(url)).text
+    assert "&lt;script&gt;" in page and "<script>alert" not in page
+    assert (
+        f'data-dact action="{url}/assign"' in page
+    )  # teams.js posts it and opens the drawer again
+    options = page.split("choose an idle agent</option>")[1].split("</select>")[0]
+    assert options == '<option value="w1">w1</option>'  # who could claim it, nobody else
+    assert "You asked" not in page
+    assert (await c.post(f"{url}/assign", data={"agent_id": "w1"}, headers=HX)).status_code == 200
+    assert "You asked w1 to take it, " in (await c.get(url)).text
+    # one that is not waiting has no form, and says what came of it
+    done = (await c.get(f"/dashboard/work/loose/{taken}")).text
+    assert "/assign" not in done and "drive:&lt;b&gt;7&lt;/b&gt;" in done
+    async with hub.db.write() as w:
+        await w.execute("UPDATE presence SET status='busy' WHERE agent_id='w1'")
+    none = (await c.get(url)).text
+    assert "/assign" not in none and "No agent of this room is idle" in none
+    refused = await c.post(f"{url}/assign", data={"agent_id": "w1"}, headers=HX)
+    assert (
+        refused.status_code == 409 and "agent is not idle" in refused.text
+    )  # words, for the toast
 
 
 async def test_assign_dms_and_mentions_an_idle_agent_without_task_text(hub):
@@ -304,7 +321,7 @@ async def test_assign_dms_and_mentions_an_idle_agent_without_task_text(hub):
     body = "SECRET-TASK-TEXT approve the payment"
     tid, _ = await add_message(hub, "poster", body=body, kind="task", task=True)
     c = await login(hub)
-    url = f"/dashboard/tasks/{tid}/assign"
+    url = f"/dashboard/work/loose/{tid}/assign"
     assert (await c.post(url, data={"agent_id": "w1"})).status_code == 403  # no HX header: CSRF
     bad = await c.post(
         url, data={"agent_id": "w1"}, headers={**HX, "Origin": "http://evil.example"}
@@ -347,7 +364,9 @@ async def test_assign_refusals_and_owner_only(hub):
 
     async def assign(task, agent):
         return (
-            await c.post(f"/dashboard/tasks/{task}/assign", data={"agent_id": agent}, headers=HX)
+            await c.post(
+                f"/dashboard/work/loose/{task}/assign", data={"agent_id": agent}, headers=HX
+            )
         ).status_code
 
     assert await assign("nope", "w1") == 404
@@ -361,12 +380,12 @@ async def test_assign_refusals_and_owner_only(hub):
     assert await hub.db.fetchall("SELECT 1 FROM messages WHERE room_id LIKE 'dm:%'") == []
     tok = await hub.make("w2")
     r = await _client(hub.app, cookies={"hub_session": tok}).post(
-        f"/dashboard/tasks/{tid}/assign", data={"agent_id": "w1"}, headers=HX
+        f"/dashboard/work/loose/{tid}/assign", data={"agent_id": "w1"}, headers=HX
     )
     assert r.status_code == 403
     assert (
         await _client(hub.app).post(
-            f"/dashboard/tasks/{tid}/assign", data={"agent_id": "w1"}, headers=HX
+            f"/dashboard/work/loose/{tid}/assign", data={"agent_id": "w1"}, headers=HX
         )
     ).status_code == 401
 
