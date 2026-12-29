@@ -282,14 +282,18 @@ async def test_not_recorded_with_another_result_and_not_run_are_different_answer
     async def answer(note=say):
         return await evidence.rerun(hub.db, E1, task, note)
 
+    async with hub.db.write() as c:
+        await c.execute("UPDATE agents SET kind='claude_app' WHERE id=?", (E1,))
     none = await answer()
     assert "has no recorder" in none and "cannot tell" in none
+    async with hub.db.write() as c:
+        await c.execute("UPDATE agents SET kind='claude_code' WHERE id=?", (E1,))
+    assert (await answer()).startswith("a re-run it names is not in the reviewer's ledger")
     await evidence.add(hub.db, E1, [row(at=datetime.now(UTC) - timedelta(hours=2))])
-    silent = await answer()
-    assert "has been silent since" in silent and "cannot tell" in silent
+    assert "cannot tell" not in await answer()  # it said nothing because nothing ran
     await evidence.add(hub.db, E1, [row()])
     not_run = await answer()
-    assert not_run.endswith("not run") and "cannot tell" not in not_run
+    assert ": not run (" in not_run and "cannot tell" not in not_run
     await evidence.add(hub.db, E1, [row("make check | tail -3")])
     assert "does not prove it" in await answer()
     await evidence.add(hub.db, E1, [row("make check", None)])
@@ -317,6 +321,8 @@ async def test_a_run_nobody_could_record_is_never_refused_a_wrong_one_is(hub):
     task = await asked(hub)
     await gates.set_mode(hub.db, "ayman", "review_rerun", "enforce")
     note = "ran: make check => 0"
+    async with hub.db.write() as c:
+        await c.execute("UPDATE agents SET kind='chatgpt' WHERE id=?", (E1,))
     got = await evidence.on_verdict(hub.db, None, E1, task, note)
     assert got.startswith("Not checked") and "no recorder" in got
     assert await hub.db.fetchone("SELECT 1 FROM gate_events") is None  # no failed check is counted
@@ -329,7 +335,53 @@ async def test_a_run_nobody_could_record_is_never_refused_a_wrong_one_is(hub):
 async def test_the_done_check_says_when_nobody_records_the_assignee(hub):
     t = await team(hub)
     task = (await add(t, "work", who="e1", assignee=E1, details="done_when: `make check`"))["id"]
+    assert "recorder" not in await evidence.proof(
+        hub.db, task
+    )  # a Claude Code session: no sign of a fault
+    async with hub.db.write() as c:
+        await c.execute("UPDATE agents SET kind='gemini' WHERE id=?", (E1,))
     assert "no recorder" in await evidence.proof(hub.db, task)
     await evidence.add(hub.db, E1, [row()])
     got = await evidence.proof(hub.db, task)
     assert "has not been run" in got and "recorder" not in got
+
+
+@pytest.mark.parametrize("before", ["spoke before the hand-in", "never spoke", "speaks"])
+async def test_a_run_that_never_happened_is_refused_whatever_the_recorder_last_said(hub, before):
+    """A reviewer who ran nothing since the hand-in claims a run: silence alone is no proof that the recorder was down."""
+    task = await asked(hub)
+    await gates.set_mode(hub.db, "ayman", "review_rerun", "enforce")
+    if before != "never spoke":
+        ago = timedelta(hours=2) if "before" in before else timedelta(0)
+        await evidence.add(hub.db, E1, [row(at=datetime.now(UTC) - ago)])
+    with pytest.raises(Exception, match="not in the reviewer's ledger"):
+        await evidence.on_verdict(hub.db, None, E1, task, "ran: make check => 0")
+
+
+@pytest.mark.parametrize("proof", ["commit", "agent-job", "a step fails"])
+@pytest.mark.parametrize("spoke", [True, False])
+async def test_a_recorder_that_is_proven_down_is_never_taken_for_a_run_that_did_not_happen(
+    hub, tmp_path, proof, spoke
+):
+    task = await asked(hub, ago_s=7200)
+    await gates.set_mode(hub.db, "ayman", "review_rerun", "enforce")
+    if spoke:
+        await evidence.add(hub.db, E1, [row(at=datetime.now(UTC) - timedelta(hours=3))])
+    ran_at = datetime.now(UTC) - timedelta(hours=1)
+    if proof == "commit":
+        await _commit(hub, ran_at)
+    elif proof == "agent-job":
+        _job(tmp_path, ran_at)
+    else:
+        await put(hub, report(3, 3, trouble="write: OSError"), datetime.now(UTC))
+    got = await evidence.on_verdict(hub.db, None, E1, task, "ran: make check => 0")
+    assert got.startswith("Not checked"), got
+
+
+async def test_a_commit_made_with_the_verdict_does_not_switch_the_check_off(hub):
+    task = await asked(hub, ago_s=7200)
+    await gates.set_mode(hub.db, "ayman", "review_rerun", "enforce")
+    await evidence.add(hub.db, E1, [row(at=datetime.now(UTC) - timedelta(hours=3))])
+    await _commit(hub, datetime.now(UTC) - timedelta(minutes=5))
+    with pytest.raises(Exception, match="not in the reviewer's ledger"):
+        await evidence.on_verdict(hub.db, None, E1, task, "ran: make check => 0")

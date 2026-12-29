@@ -1412,6 +1412,9 @@ def what_runs(command: str) -> str:
         here = inside[-1] if inside else ""
         if c == "\\":
             c, i = command[at : at + 2], at + 2
+            c = (
+                " " if c == "\\\n" else c
+            )  # the line goes on; in a comment the same sign means nothing
         elif here == '"':
             if c == "$(":
                 inside.append("((" if command.startswith("(", i) else "(")
@@ -1458,7 +1461,7 @@ def what_runs(command: str) -> str:
 
 def evidence_command(command: str) -> str:
     """The command as the ledger keeps it: what runs, line breaks stay separators, credentials masked, a cut one marked."""
-    command = re.sub(r"\n\s*", " ; ", what_runs(command.replace("\\\n", " ")).strip())
+    command = re.sub(r"\n\s*", " ; ", what_runs(command).strip())
     return masked_command(
         command, EVIDENCE_CMD_MAX
     )  # quotes as they are: the hub reads it as a shell does

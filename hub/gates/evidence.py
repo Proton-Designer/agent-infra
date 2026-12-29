@@ -321,7 +321,7 @@ UNRECORDED = "the hub cannot tell"  # nothing says the run did not happen
 
 async def rerun(db: Database, reviewer_id: str, task_id: str, note: str) -> str:
     """P5: "" when the verdict's `ran:` lines are in the reviewer's own ledger since the work was handed in, else what is known of
-    the first that is not. Four different answers: nobody records this agent, or its recorder is silent (both `UNRECORDED`); it
+    the first that is not. Four different answers: nobody records this agent, or its recorder is proven to have missed something (both `UNRECORDED`); it
     ran with another result; its recorder works and has no such run."""
     named = [(shell.plain(m[1]), int(m[2])) for m in _RAN.finditer(note)]
     if not named:
@@ -349,7 +349,10 @@ async def rerun(db: Database, reviewer_id: str, task_id: str, note: str) -> str:
                 f"{UNRECORDED}: {silent}, so a re-run it names is not in the reviewer's ledger"
             )
             continue
-        return "a re-run it names is not in the reviewer's ledger since the hand-in, and its recorder works: not run"
+        return (
+            "a re-run it names is not in the reviewer's ledger since the hand-in, and nothing shows that its recorder failed: not run "
+            "(if it did run, run any command in that session, which sends what still waits there, and give the verdict again)"
+        )
     return unknown
 
 

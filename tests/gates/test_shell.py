@@ -334,3 +334,8 @@ def test_a_long_or_odd_command_is_read_in_no_time():
     assert (
         time.process_time() - began < 20
     )  # some 0.3 s each; a pattern that runs away takes minutes
+
+
+def test_a_backslash_at_the_end_of_a_comment_hides_nothing():
+    assert hook().evidence_command("echo a # note \\\nmake check") == "echo a ; make check"
+    assert hook().evidence_command("pytest -q \\\n  tests/x") == "pytest -q tests/x"
