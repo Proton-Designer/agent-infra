@@ -880,7 +880,7 @@ async def _end(c: aiosqlite.Connection, row: Any, ended_at: datetime, now: datet
 
 async def activate(c: aiosqlite.Connection, now: datetime) -> Moved:
     """What has ended goes to history, what has started becomes current through the rules: a newer word still wins, and a
-    note that clashes with his own word asks. The one place where time does this, for reads, writes and the nightly run."""
+    note that clashes with his own word asks. The one place where time does this, for the facts loop, writes and the nightly run."""
     at, ended, started, aside = iso(now), 0, 0, 0
     for f in await _all(c, "SELECT * FROM facts WHERE state='current' AND valid_to <= ?", (at,)):
         await _end(c, f, _t(f["valid_to"]) or now, now)
@@ -899,7 +899,8 @@ async def activate(c: aiosqlite.Connection, now: datetime) -> Moved:
 
 
 async def settle(db: Database, now: datetime, tz: str = "UTC") -> None:
-    """Before a read: apply what time has changed. Takes the write lock only when something is due."""
+    """Apply what time has changed. The facts loop calls it (hub/facts/watch.py), never a read, which leaves out by itself what
+    has ended. Takes the write lock only when something is due."""
     if await db.fetchone(f"SELECT 1 FROM facts WHERE {_DUE} LIMIT 1", (iso(now), iso(now))):
         async with db.write() as c:
             await activate(c, now)

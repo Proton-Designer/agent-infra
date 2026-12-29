@@ -101,42 +101,31 @@ async def remembered(
 
 
 @router.get("")
-async def current(ctx: AnyReader, db: Db, cfg: Cfg) -> dict[str, Any]:
-    return await listed(db, ctx, cfg)
+async def current(ctx: AnyReader, db: Db) -> dict[str, Any]:
+    return await listed(db, ctx)
 
 
-async def listed(db: Database, ctx: AuthContext, cfg: service.Config) -> dict[str, Any]:
+async def listed(db: Database, ctx: AuthContext) -> dict[str, Any]:
     """Everything that is current; a public or external agent gets what the Now card shows and nothing else."""
-    now = await _settled(db, cfg)
+    now = _now()
     if ctx.tier not in service.INSIDE:
         return {"facts": [card.as_json(f) for f in await card.card_facts(db, now)]}
     return {"facts": await service.current(db, now)}
 
 
 @router.get("/subject/{name}")
-async def subject(
-    name: str, ctx: AnyReader, db: Db, cfg: Cfg, history: bool = False
-) -> dict[str, Any]:
-    return await about(db, ctx, name, history, cfg)
+async def subject(name: str, ctx: AnyReader, db: Db, history: bool = False) -> dict[str, Any]:
+    return await about(db, ctx, name, history)
 
 
-async def about(
-    db: Database, ctx: AuthContext, name: str, history: bool, cfg: service.Config
-) -> dict[str, Any]:
+async def about(db: Database, ctx: AuthContext, name: str, history: bool) -> dict[str, Any]:
     _reader(ctx)
-    now = await _settled(db, cfg)
+    now = _now()
     found = await service.subject_view(db, name, now, history)
     if found is None:
         near = [s["name"] for s in await service.find(db, name, now)]
         raise HubError(404, {"code": "not_found", "message": "unknown subject", "near": near})
     return found
-
-
-async def _settled(db: Database, cfg: service.Config) -> datetime:
-    now = _now()
-    if await service.mode(db, cfg) == "on":
-        await service.settle(db, now, cfg.tz)
-    return now
 
 
 @router.get("/questions")

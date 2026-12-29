@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import sys
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, get_args
 from zoneinfo import ZoneInfo
 
@@ -13,7 +14,9 @@ import pytest
 
 from hub.agents.service import create_permanent
 from hub.app import create_app
+from hub.board import HIM
 from hub.config import Settings
+from hub.db.conn import Database
 from hub.facts import card, service
 from hub.facts.rules import Category
 from hub.items import store
@@ -236,6 +239,49 @@ async def test_his_words_passed_on_ask_him_and_a_cloud_agent_reads_the_card_only
 
 def test_the_tool_knows_every_category():
     assert set(get_args(board_tools.Categories)) == set(Category)
+
+
+async def test_reading_facts_writes_nothing_also_when_time_has_changed_something(
+    tmp_path, monkeypatch
+):
+    """The review of 29 Dec: a tool on the list of read-only ones that could write."""
+    async with hub(tmp_path, facts="on", owners="shadow") as env:
+        db = env.app.state.db
+        await make_card(env)
+        now = datetime.now(UTC)
+        await service.add_subject(db, HIM, "Blue Kite", "venture", [], now)
+        for value, starts in (("live", None), ("paused", now + timedelta(days=1))):
+            said = service.Remember("Blue Kite", "status", value, quote=value, valid_from=starts)
+            assert (await service.remember(db, HIM, said, now, service.Config(mode="on"))).fact_id
+        async with db.write() as c:  # a day later: one has ended, one has begun
+            await c.execute(
+                "UPDATE facts SET valid_to='2026-01-02T00:00:00.000Z' WHERE state='current'"
+            )
+            await c.execute(
+                "UPDATE facts SET valid_from='2026-01-02T00:00:00.000Z' WHERE state='scheduled'"
+            )
+        assert await db.fetchone(
+            f"SELECT 1 FROM facts WHERE {service._DUE}", (service.iso(now),) * 2
+        )
+        before = [tuple(r) for r in await db.fetchall("SELECT * FROM facts")]
+        wrote: list[str] = []
+        real = Database.write
+
+        def write(self: Database) -> Any:
+            wrote.append(sys._getframe(1).f_code.co_name)
+            return real(self)
+
+        async with env.session("alpha") as s:
+            await call(s, "read_inbox")  # it has had its card of the day
+            await call(s, "whoami")  # and the hub has noted which rules it has read (once an hour)
+            monkeypatch.setattr(Database, "write", write)
+            for tool, args in (
+                ("read_facts", {}), ("read_facts", {"subject": "Blue Kite", "history": True}), ("my_items", {}), ("whoami", {}),
+            ):  # fmt: skip
+                bad, _ = await call(s, tool, **args)
+                assert not bad and set(wrote) <= {"_audit"}, (tool, wrote)
+        monkeypatch.undo()
+        assert [tuple(r) for r in await db.fetchall("SELECT * FROM facts")] == before
 
 
 async def test_an_item_from_the_offer_to_the_result(tmp_path, monkeypatch):

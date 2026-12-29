@@ -10,7 +10,7 @@ import pytest
 from fastapi import FastAPI, Request
 
 from hub.auth.deps import current_agent
-from hub.facts import card, service
+from hub.facts import card, service, watch
 from hub.facts.api import router
 from hub.trust import service as trust
 from tests.facts.world import ON, ctx
@@ -97,17 +97,23 @@ async def test_a_round_trip(api, w):
     assert (await api("alice", "GET")).json() == {"facts": []}
 
 
-async def test_a_read_applies_what_time_has_changed_but_not_in_shadow(api, w):
+async def test_a_read_leaves_out_what_has_ended_and_writes_nothing_the_sweep_does_not_in_shadow(
+    api, w
+):
     past = {"valid_to": "2020-01-01T00:00:00Z"}
     await api("ayman", "POST", "", **KITE)
     async with w.db.write() as c:
         await c.execute("UPDATE facts SET valid_to=?", (past["valid_to"],))
     before = await w.dump()
-    api.app.state.facts = service.Config(mode="shadow")
-    assert (await api("alice", "GET")).json() == {"facts": []}
-    assert await w.dump() == before
-    api.app.state.facts = ON
-    assert (await api("alice", "GET")).json() == {"facts": []}
+    shadow = service.Config(mode="shadow")
+    for mode in (shadow, ON):
+        api.app.state.facts = mode
+        assert (await api("alice", "GET")).json() == {"facts": []}
+        assert "Nothing current" in (await api("alice", "GET", "/subject/Blue Kite")).json()["text"]
+        assert await w.dump() == before
+    await watch.sweep(w.db, datetime.now(UTC), shadow)
+    assert await w.past() == []
+    await watch.sweep(w.db, datetime.now(UTC), ON)
     assert await w.past() == [("ended", "ended")]
 
 

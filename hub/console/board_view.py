@@ -143,8 +143,6 @@ def parse_routes(text: str) -> list[owners.Route]:
 
 # ---- the page
 async def page(board: Board, now: datetime, query: str = "") -> dict[str, Any]:
-    if await facts.mode(board.db, board.facts) == "on":
-        await facts.settle(board.db, now, board.facts.tz)  # as before an agent reads the card
     return {
         **await _status(board, now),
         "taps": [_tap(t) for t in await trust.open_taps(board.db, now)],
@@ -221,7 +219,9 @@ async def _questions(board: Board, now: datetime) -> list[dict[str, Any]]:
         "  AND h.attribute=q.statement->>'$.attribute' AND (h.valid_to IS NULL OR h.valid_to > :now)) AS holds"
         " FROM fact_questions q LEFT JOIN facts f ON f.id=q.fact_id"
         " LEFT JOIN fact_subjects s ON s.id=COALESCE(q.subject_id, f.subject_id)"
-        " WHERE q.closed_at IS NULL AND (q.why != 'check' OR f.state='current') ORDER BY q.created_at LIMIT :n",
+        " WHERE q.closed_at IS NULL"
+        " AND (q.why != 'check' OR (f.state='current' AND (f.valid_to IS NULL OR f.valid_to > :now)))"
+        " ORDER BY q.created_at LIMIT :n",
         {"now": facts.iso(now), "n": MAX_ROWS},
     )
     out = []

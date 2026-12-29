@@ -298,6 +298,25 @@ async def test_a_question_is_answered_undone_and_a_stale_form_says_so(hub, c):
     assert "already undone" in said(await press(c, "undo", change_id=change["id"]))[1]
 
 
+async def test_no_question_about_a_fact_that_has_ended_before_the_sweep_has_filed_it(hub, c):
+    await put(hub, "facts_mode", "on")
+    on = facts.Config(mode="on")
+    await facts.add_subject(hub.db, HIM, "Blue Kite", "venture", [], now())
+    said_ = facts.Remember("Blue Kite", "status", "paused", valid_to=now() + timedelta(days=1))
+    fid = (await facts.remember(hub.db, HIM, said_, now(), on)).fact_id
+    async with hub.db.write() as x:
+        await x.execute(
+            "INSERT INTO fact_questions(id, topic, why, subject_id, fact_id, created_at)"
+            " SELECT 'q1', 'check:x', 'check', subject_id, id, ? FROM facts WHERE id=?",
+            (facts.iso(now()), fid),
+        )
+    asks = "Is Blue Kite still paused?"
+    assert asks in (await c.get("/dashboard/board")).text
+    async with hub.db.write() as x:
+        await x.execute("UPDATE facts SET valid_to=? WHERE id=?", (facts.iso(now()), fid))
+    assert asks not in (await c.get("/dashboard/board")).text
+
+
 async def test_a_wrong_answer_keeps_what_he_typed_and_facts_off_saves_nothing(hub, c):
     await put(hub, "facts_mode", "on")
     q = await question(hub)

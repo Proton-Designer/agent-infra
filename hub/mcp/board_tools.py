@@ -56,9 +56,7 @@ async def with_card(state: Any, who: AuthContext, name: str, result: Any) -> Any
         now = datetime.now(UTC)
         # a new session of the same agent on the same day needs it too, also two that start at once: no key, always sent
         key = None if name in STARTS else f"{who.agent_id}|{now:%Y-%m-%d}"
-        text = await attach.for_session(
-            state.db, key, await service.mode(state.db, cfg), now, cfg.tz
-        )
+        text = await attach.for_session(state.db, key, await service.mode(state.db, cfg), now)
     except Exception:  # the card never costs an agent its answer
         log.exception("the Now card could not be added")
         return result
@@ -112,16 +110,16 @@ async def remember(
 @tool(
     "What is true about Ayman now, each fact with its source and date. With `subject` only that one, with history=true also what was "
     "true before.",
-    # not read_only: before it reads, it may write what time has changed (hub/facts/service.py `settle`)
+    read_only=True,
     public=False,
 )
 async def read_facts(
     ctx: Context, subject: Name | None = None, history: bool = False
 ) -> dict[str, Any]:
-    who, db, cfg, _ = await _facts(ctx, "hub:read")
+    who, db, _, _ = await _facts(ctx, "hub:read")
     if subject is None:
-        return await facts_api.listed(db, who, cfg)
-    return await facts_api.about(db, who, subject, history, cfg)
+        return await facts_api.listed(db, who)
+    return await facts_api.about(db, who, subject, history)
 
 
 # ---- items -----------------------------------------------------------------------------------------------

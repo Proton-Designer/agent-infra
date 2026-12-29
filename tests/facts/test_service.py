@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import json
+import re
 from dataclasses import replace
 
 import pytest
@@ -478,8 +479,9 @@ async def test_forget_leaves_nothing_but_a_hash(w):
     assert counts["subjects"] == 1 and counts["years"] == 1 and counts["questions"] == 1
     assert all(isinstance(v, int) for v in counts.values())
     left = (await w.dump()).casefold()
-    for name in ("blue kite", "blue-kite", "bluekite", "bk"):
+    for name in ("blue kite", "blue-kite", "bluekite"):
         assert name not in left
+    assert not re.search(r"\bbk\b", left)  # as a word: two letters also turn up inside a random id
     assert await w.value(subject=w.hc) == "live"  # and nothing else is gone
     audits = json.dumps(await w.rows("SELECT * FROM audit_log")).casefold()
     assert "kite" not in audits and "live" not in audits

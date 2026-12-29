@@ -39,7 +39,7 @@ async def value(h, name: str = "Blue Kite", attribute: str = "status") -> str | 
 
 
 async def card(h, session: str = "s") -> str:
-    text = await attach.for_session(h.db, session, "on", h.now, h.board.facts.tz)
+    text = await attach.for_session(h.db, session, "on", h.now)
     assert text is not None
     return text
 
@@ -131,6 +131,7 @@ async def test_a_job_that_starts_next_month_is_scheduled(h):
     assert out["result"] == "scheduled", out
     assert (await facts(h)) == {}
     await h.run(start + H, step=6 * H)
+    await h.run(h.now + MIN)  # a read shows it after the next sweep
     assert await value(h, "Ayman", "job") == "baker at Harbor Cafe"
 
 
