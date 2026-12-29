@@ -391,8 +391,8 @@ async def upsert(c: aiosqlite.Connection, seen: Seen, now: datetime) -> Result:
         return result
     # an agent spoke of it before the hub read it (hub/owners): for the hub's own rules this is the first sighting
     await c.execute(
-        "UPDATE items SET kind=CASE WHEN kind='report' THEN ? ELSE kind END, area=COALESCE(area, ?),"
-        " detail=json_remove(detail, '$.reported') WHERE id=?",
+        "UPDATE items SET kind=?, area=COALESCE(area, ?),"
+        " detail=json_remove(detail, '$.reported', '$.as_of.reported') WHERE id=?",
         (seen.kind, seen.area, item_id),
     )
     return replace(result, created=not result.changed)
@@ -640,6 +640,9 @@ async def _merge(c: aiosqlite.Connection, keep: str, gone: str, now: datetime) -
         cols["all_day"] = b["all_day"]
     da, db_ = json.loads(a["detail"]), json.loads(b["detail"])
     detail = {**db_, **da, "as_of": {**db_.get("as_of", {}), **da.get("as_of", {})}}
+    if not (da.get("reported") and db_.get("reported")):  # the hub has read one of the two
+        detail.pop("reported", None)
+        detail["as_of"].pop("reported", None)
     gone_events = sorted({*da.get("gone", []), *db_.get("gone", [])})
     if gone_events:
         detail["gone"] = gone_events

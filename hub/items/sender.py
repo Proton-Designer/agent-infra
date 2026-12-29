@@ -163,8 +163,8 @@ class Sender:
         item = await store.get(c, item_id)
         if item is None:
             raise LookupError(f"no item {item_id}")
-        if item.state == "candidate":
-            return  # an agent's word with no id behind it is never pushed
+        if item.state == "candidate" and notice.cls == "now":
+            return  # an agent's word with no id behind it is never pushed: a line of the digest at most
         if notice.cls == "now" and notice.purpose not in OWN_SLOTS:
             n = await _one(
                 c,
@@ -271,7 +271,9 @@ class Sender:
         assert self._up_since is not None  # set at the top of tick
         await c.execute(  # of a collector that works again or was switched off meanwhile
             "UPDATE item_outbox SET state='canceled', last_error='recovered', updated_at=? WHERE purpose='alarm'"
-            " AND state='waiting' AND slot NOT IN (SELECT alarm_at FROM collectors WHERE alarm=1)",
+            " AND state='waiting' AND slot NOT IN (SELECT alarm_at FROM collectors WHERE alarm=1)"
+            # an alarm of another part of the hub (hub/owners: an agent does not answer) is not a collector's
+            " AND item_id IN (SELECT item_id FROM item_aliases WHERE source='system' AND outside_id LIKE 'collector:%')",
             (iso(now),),
         )
         for r in await _all(
