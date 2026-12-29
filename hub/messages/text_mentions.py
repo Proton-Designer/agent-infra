@@ -3,25 +3,44 @@ somebody who is not in the room is named back to the sender.
 
 Only exact names (an agent id or its alias, any letter case) at a word boundary. Never inside code (spans, fenced blocks) or in
 a quoted line (starting with > or |), never in a mail address, a path or a package name, and "@everyone" in the text is no
-mention: it has its own limits (the `mentions` field)."""
+mention: it has its own limits (the `mentions` field).
+
+A message that carries words from outside is not read at all (`from_outside`): somebody outside must not wake an agent by
+typing its name. A bridge can still set `mentions` itself."""
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
+from hub.trust import service as trust
+
 # possessive: "@some-package/x" is one token that fails, never a shorter name that matches
-_NAME = re.compile(r"(?<![\w.%+\-@/\\])@([A-Za-z0-9][A-Za-z0-9._-]*+)(?![\w@/])")
+_NAME = re.compile(r"(?<![\w.%+\-@/\\#?&=])@([A-Za-z0-9][A-Za-z0-9._-]*+)(?![\w@/])")
 _FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
 _SPAN = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)", re.S)
+# a link names nobody: a URL with a scheme (or www., mailto:), and the target of a markdown link
+_URL = re.compile(r"\b(?:[a-z][a-z0-9+.\-]*://|www\.|mailto:)[^\s<>]*", re.I)
+_TARGET = re.compile(r"\]\((?:[^()\n]|\([^()\n]*\))*\)")
 _PARAGRAPH = re.compile(r"\n[ \t]*\n")
 _TRAILING = (
     ".-_"  # the end of a sentence, a dash: tried without them when the whole token is nobody
 )
 
 
+async def from_outside(c: Any, sender_tier: str, data_json: str | None) -> bool:
+    """What is known at send time: a bridge carried it (`data.bridge`), its sender is an external identity, it says so
+    (`data.outside`) or it is about a board item that came from outside (the trust marks' own rule)."""
+    data = json.loads(data_json) if data_json else {}
+    if "bridge" in data:
+        return True
+    row = {"trust_tier": sender_tier, "data": data_json}
+    return await trust._from_outside(c, row) is not None  # noqa: SLF001
+
+
 def _prose(body: str) -> str:
-    """`body` without its code and its quoted lines."""
+    """`body` without its code, its quoted lines and its links."""
     out: list[str] = []
     fence = ""  # the mark that opened the block we are in
     for line in body.split("\n"):
@@ -36,7 +55,8 @@ def _prose(body: str) -> str:
             continue
         out.append("")
     # a span ends inside its paragraph; a backtick without a partner is just a backtick
-    return "\n\n".join(_SPAN.sub(" ", p) for p in _PARAGRAPH.split("\n".join(out)))
+    text = "\n\n".join(_SPAN.sub(" ", p) for p in _PARAGRAPH.split("\n".join(out)))
+    return _URL.sub(" ", _TARGET.sub("] ", text))
 
 
 def names(body: str) -> list[str]:

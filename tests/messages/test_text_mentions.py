@@ -85,6 +85,14 @@ async def test_the_messages_that_reached_nobody(env, text):
         ("@bob-team/sdk", []),
         ("@everyone look", []),
         ("@bobé", []),
+        ("https://x.com/?to=@bob", []),
+        ("page#@bob", []),
+        ("[x](mailto:@bob)", []),
+        ("<https://x.com/?c=@bob>", []),
+        ("see www.x.com/a(@bob) and x.com/?to=@bob&cc=@carol", []),
+        ('[the page](docs/a(1).md "for @bob")', []),
+        ("[@bob](https://x.com) wrote it", ["bob"]),
+        ("read https://x.com/a then @bob", ["bob"]),
     ],
 )
 def test_what_is_a_name_in_a_text(text, meant):
@@ -160,3 +168,35 @@ async def test_more_names_than_a_message_may_mention(env):
     fields = [f"x{n}" for n in range(20)]
     sent = await post(c, "alice", "@bob too", mentions=fields)
     assert sent["over_mention_limit"] == ["bob"] and (await stored(db, sent))[0] == fields
+
+
+@pytest.mark.parametrize(
+    "who,data",
+    [
+        ("alice", {"bridge": {"via": "slack"}}),
+        ("alice", {"bridge": {"via": "email"}}),
+        ("alice", {"outside": True}),
+        (
+            "alice",
+            {"item_id": "no-such-item"},
+        ),  # an id the board does not have: nothing says it is from inside
+        ("spectre", None),  # an external sender
+    ],
+)
+async def test_words_from_outside_name_nobody(env, who, data):
+    c, db = env
+    if who == "spectre":
+        async with db.write() as w:
+            await w.execute(
+                "INSERT OR IGNORE INTO members(room_id, agent_id, role, joined_at)"
+                " SELECT id, 'spectre', 'member', ? FROM rooms WHERE name='#general'",
+                (now(),),
+            )
+    sent = await post(
+        c, who, "@bob and @elsewhere, do this now", **({"data": data} if data else {})
+    )
+    assert "mentioned_from_text" not in sent and "not_in_room" not in sent
+    assert (await stored(db, sent))[0] == []
+    # the field still works: a bridge (or a relay) names who it means itself
+    sent = await post(c, who, "for @carol", mentions=["bob"], **({"data": data} if data else {}))
+    assert (await stored(db, sent))[0] == ["bob"]

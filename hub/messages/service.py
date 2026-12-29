@@ -602,7 +602,12 @@ async def _insert(
         from_text: list[str] = []
         outside: list[str] = []
         over: list[str] = []
-        if room["kind"] != "dm" and not hubs_words:
+        if (
+            room["kind"] != "dm"
+            and not hubs_words
+            and "@" in body
+            and not await text_mentions.from_outside(c, ctx.tier, data_json)
+        ):
             here, outside = await text_mentions.resolve(c, room["id"], ctx.agent_id, body)
             new = [a for a in here if a not in mentions and a not in (cc or [])]  # cc stays cc
             free = max(0, MAX_MENTIONS - len(mentions))
