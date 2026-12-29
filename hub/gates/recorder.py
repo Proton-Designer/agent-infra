@@ -1,5 +1,6 @@
 """Does what an agent runs reach the ledger? Its hook says with every report how many results it saw, how many the hub took and how
-many wait; the last word of each agent is kept in hub_state. Three things are told to the team's lead, once per case:
+many wait; the last word of each agent is kept in hub_state. Three things are told to the team's lead, once per case (the same one
+again only after a day without it, and all of them in one message an hour at most):
   lost     the hook saw more results than were taken or wait: a run that happened can be missing from the ledger
   failing  the hook says for longer than FAILING_S that a part of it fails
   silent   an agent that reported before ran a command (a commit the git hook reported, a finished agent-job on this host) and
@@ -11,9 +12,10 @@ import asyncio
 import json
 import logging
 import os
+import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import aiosqlite
 
@@ -26,7 +28,12 @@ KEY = "recorder:"
 GRACE_S = 3600
 FAILING_S = 600
 CLOCKS_S = 120  # rows of a hook that sends no report of its own carry its machine's clock
-QUIET_S = 86400  # no new loss for this long: the next one is a new case
+QUIET_S = 86400  # none of it for this long: the next one is a new case
+TELL_S = 3600  # a fault of a whole machine reaches every member's hook: one message to a lead in this time, about all of them
+TELL_MAX = 10  # of them in one message, the others in the next
+TOLD = "recorder-told:"  # per lead: when
+_STEP = re.compile(r"\b[a-z]{2,12}: [A-Z][A-Za-z]{2,40}\b")  # as the hook says it: "write: OSError"
+STUCK = "the same results wait again and again"
 KEEP_DAYS = 14  # as the ledger
 JOBS_TAIL = 256 * 1024
 
@@ -60,16 +67,26 @@ async def put(c: aiosqlite.Connection, agent_id: str, report: dict[str, Any], at
         if _ago(at, old.get("lost_at", "")) > QUIET_S:
             new["lost_told"] = False
         new["lost_at"] = now
-    # the oldest row stays in front although reports arrive: what the hub took does not leave the machine, or nothing is sent
     stuck = str(report.get("oldest") or "")[:40]
-    trouble = str(report.get("trouble") or "")[:200]
-    if stuck and stuck == old.get("oldest"):
-        trouble = trouble or "the same results wait again and again"
-    new["oldest"] = stuck
+    trouble = str(report.get("trouble") or "")
+    if trouble:  # the lead reads it in the hub's own message: only the step and the error, no text of the sender's
+        trouble = "; ".join(_STEP.findall(trouble)[:6]) or "an error it does not name"
+    if not stuck or stuck != old.get("oldest"):
+        new.update(oldest=stuck, oldest_since=now)
+        if new.get("trouble") == STUCK:  # it went through after all: an answer had been lost
+            new.update(trouble="", trouble_at="")
+    elif not trouble:
+        # the oldest row stays in front although reports arrive: what the hub took does not leave the machine, or nothing is sent
+        trouble = STUCK
     if trouble:
-        if _ago(at, old.get("trouble_at", "")) > GRACE_S:
-            new.update(trouble_since=now, trouble_told=False)
-        new.update(trouble=" ".join(trouble.split()), trouble_at=now)
+        quiet = _ago(at, old.get("trouble_at", ""))
+        if quiet > QUIET_S:
+            new["trouble_told"] = False
+        if trouble == STUCK:
+            new["trouble_since"] = new.get("oldest_since") or now
+        elif quiet > GRACE_S:
+            new["trouble_since"] = now
+        new.update(trouble=trouble, trouble_at=now)
     await _save(c, agent_id, new, now)
 
 
@@ -120,6 +137,18 @@ async def overview(db: Database) -> list[dict[str, Any]]:
     ]
 
 
+class News(NamedTuple):
+    agent: str
+    case: str
+    text: str
+    mark: dict[str, Any]  # what says that it was told
+    judged: dict[str, Any]  # what was held of the agent when this was judged
+
+
+# what a News rests on: said by another pass meanwhile, or more was lost, and it is not said (the next pass looks again)
+JUDGED = ("lost", "lost_told", "trouble_since", "trouble_told", "silent_told", "silent_at")
+
+
 def _jobs(path: Path) -> dict[str, str]:
     """{agent: when its last agent-job on this host ended}, from the end of agent-job's own history."""
     out: dict[str, float] = {}
@@ -143,7 +172,8 @@ async def _ran_something(db: Database, since: str) -> dict[str, str]:
     out = await asyncio.to_thread(_jobs, waitmetrics.waits_path())
     for r in await db.fetchall(
         "SELECT agent_id, MAX(at) AS at FROM (SELECT agent_id, at FROM commit_agents WHERE at > :s"
-        " UNION ALL SELECT agent_id, updated_at FROM card_branches WHERE updated_at > :s) GROUP BY agent_id",
+        " UNION ALL SELECT agent_id, updated_at FROM card_branches WHERE updated_at > :s"
+        " AND branch NOT GLOB 'unlinked-*') GROUP BY agent_id",  # that one the hub wrote itself, for a commit of some time ago
         {"s": since},
     ):
         out[r["agent_id"]] = max(out.get(r["agent_id"], ""), r["at"])
@@ -154,31 +184,32 @@ async def sweep(db: Database, state: Any, at: datetime | None = None) -> list[st
     """Tell the leads what is new. Returns the agents told about."""
     at = at or datetime.now(UTC)
     now, held = _iso(at), await _all(db)
-    told = []
+    news: list[News] = []
     for agent, h in held.items():
         if h.get("lost") and not h.get("lost_told"):
             text = (
                 f"{agent}: {h['lost']} result(s) of commands it ran are missing from the ledger (its hook saw {h['seen']}). "
                 "A test run that is not on record there may still have happened."
             )
-            told += await _tell(db, state, agent, "lost", text, {"lost_told": True}, now, h)
+            news.append(News(agent, "lost", text, {"lost_told": True}, h))
         since, last = h.get("trouble_since", ""), h.get("trouble_at", "")
         if last and not h.get("trouble_told") and _ago(at, since) - _ago(at, last) >= FAILING_S:
             text = f"{agent}: the hook that records what it runs keeps failing ({h['trouble']}). Its test runs may be missing from the ledger."
-            told += await _tell(db, state, agent, "failing", text, {"trouble_told": True}, now, h)
+            news.append(News(agent, "failing", text, {"trouble_told": True}, h))
     for agent, ran_at in (await _ran_something(db, _iso(at - timedelta(days=1)))).items():
         if _ago(at, ran_at) < GRACE_S or not (last := await last_word(db, agent)):
             continue
         if _ago(at, last) < _ago(at, ran_at) + CLOCKS_S:
             continue
-        if held.get(agent, {}).get("silent_told") == last:
+        h = held.get(agent, {})
+        if h.get("silent_told") == last or _ago(at, h.get("silent_at", "")) < QUIET_S:
             continue
         text = (
             f"{agent}: it ran a command {int(_ago(at, ran_at) // 60)} minutes ago, and its recorder has said nothing since "
             f"{last[:16].replace('T', ' ')} UTC. Its test runs are not on record: reload the plugin or restart its session."
         )
-        mark = {"silent_told": last}
-        told += await _tell(db, state, agent, "silent", text, mark, now, held.get(agent, {}))
+        news.append(News(agent, "silent", text, {"silent_told": last, "silent_at": now}, h))
+    told = await _tell(db, state, news, at)
     old = (KEY, KEY[:-1] + ";", _iso(at - timedelta(days=KEEP_DAYS)))
     if await db.fetchone(
         "SELECT 1 FROM hub_state WHERE key >= ? AND key < ? AND updated_at < ?", old
@@ -190,41 +221,52 @@ async def sweep(db: Database, state: Any, at: datetime | None = None) -> list[st
     return told
 
 
-JUDGED = ("lost", "lost_told", "trouble_since", "trouble_told", "silent_told")
+async def _held(c: Any, key: str) -> str:
+    async with c.execute("SELECT value FROM hub_state WHERE key=?", (key,)) as cur:
+        row = await cur.fetchone()
+    return row["value"] if row else ""
 
 
-async def _tell(
-    db: Database,
-    state: Any,
-    agent: str,
-    case: str,
-    text: str,
-    mark: dict[str, Any],
-    now: str,
-    judged: dict[str, Any],
-) -> list[str]:
-    """One DM to the lead of the agent's team, and the mark that it was said, in one transaction, which also asks whether what was
-    `judged` still stands: said by another pass, or more was lost since, and nothing is said now (the next pass looks again)."""
-    lead = await db.fetchone(
-        "SELECT t.lead_agent_id AS id FROM team_members m JOIN teams t ON t.id=m.team_id WHERE m.agent_id=?"
-        " AND m.removed_at IS NULL AND t.status IN ('running','paused') AND t.lead_agent_id IS NOT NULL LIMIT 1",
-        (agent,),
-    )
-    room = seq = None
-    log.warning(
-        "recorder", extra={"agent": agent, "case": case, "told": lead["id"] if lead else ""}
-    )
-    async with db.write() as c:
-        async with c.execute("SELECT value FROM hub_state WHERE key=?", (KEY + agent,)) as cur:
-            row = await cur.fetchone()
-        held = json.loads(row["value"]) if row else {}
-        if any(held.get(k) != judged.get(k) for k in JUDGED):
-            return []
-        await _save(c, agent, {**held, **mark}, now)
-        if lead:
-            data = {"kind": "recorder", "agent": agent, "case": case}
-            room, seq = await system_posts.insert_agent(c, lead["id"], text, data)
-    notifier = getattr(state, "notifier", None)
-    if notifier is not None and seq is not None and lead:
-        await notifier.publish(room, seq, [lead["id"]])
-    return [agent] if lead else []
+async def _tell(db: Database, state: Any, news: list[News], at: datetime) -> list[str]:
+    """One DM to each lead about its team's agents, and the marks that it was said, in one transaction, which also asks whether
+    what was judged still stands. A lead that heard of others within TELL_S hears of these later. Returns the agents told about."""
+    now, leads = _iso(at), {n.agent: "" for n in news}
+    for agent in leads:
+        lead = await db.fetchone(
+            "SELECT t.lead_agent_id AS id FROM team_members m JOIN teams t ON t.id=m.team_id WHERE m.agent_id=?"
+            " AND m.removed_at IS NULL AND t.status IN ('running','paused') AND t.lead_agent_id IS NOT NULL LIMIT 1",
+            (agent,),
+        )
+        leads[agent] = lead["id"] if lead else ""
+    told: list[str] = []
+    for lead in dict.fromkeys(leads.values()):
+        mine = [n for n in news if leads[n.agent] == lead]
+        room = seq = None
+        async with db.write() as c:
+            if lead:
+                heard = await _held(c, TOLD + lead)
+                if heard and 0 <= _ago(at, heard) < TELL_S:
+                    continue
+            kept = {n.agent: json.loads(await _held(c, KEY + n.agent) or "{}") for n in mine}
+            mine = [n for n in mine if all(kept[n.agent].get(k) == n.judged.get(k) for k in JUDGED)]
+            if not mine:
+                continue
+            mine = mine[:TELL_MAX] if lead else mine
+            for n in mine:
+                log.warning("recorder", extra={"agent": n.agent, "case": n.case, "told": lead})
+                kept[n.agent] |= n.mark
+                await _save(c, n.agent, kept[n.agent], now)
+            if lead:
+                data = {"kind": "recorder", "agents": [n.agent for n in mine], "cases": [n.case for n in mine]}  # fmt: skip
+                text = "\n".join(n.text for n in mine)
+                room, seq = await system_posts.insert_agent(c, lead, text, data)
+                await c.execute(
+                    "INSERT INTO hub_state(key, value, updated_at) VALUES (?,?,?)"
+                    " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+                    (TOLD + lead, now, now),
+                )
+                told += dict.fromkeys(n.agent for n in mine)
+        notifier = getattr(state, "notifier", None)
+        if notifier is not None and seq is not None and lead:
+            await notifier.publish(room, seq, [lead])
+    return told

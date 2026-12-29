@@ -3,6 +3,7 @@ hold, signals; the never-block rule reaches every delivery channel; the long-for
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
@@ -645,3 +646,14 @@ def test_what_narrows_a_run_and_a_cut_are_part_of_the_recorded_command(ledger, m
     narrowed, cut = [json.loads(x)["cmd"] for x in ledger.read_text().splitlines()]
     assert narrowed == "PYTEST_ADDOPTS='-k one' pytest -q"
     assert not evidence.ran(narrowed, "pytest -q") and not evidence.ran(cut, "pytest -q")
+
+
+def test_a_reader_that_hangs_does_not_hold_up_a_finished_job(tmp_path, monkeypatch):
+    """The hook reads the file under its lock. One that is stopped, not dead, keeps it: the job is over all the same."""
+    monkeypatch.setattr(jobs, "LEAVE_S", 0.2)
+    path = tmp_path / "jobs-s.jsonl"
+    path.write_text("")
+    with path.open("rb") as f:
+        fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+        jobs._add_line(path, "{}")
+    assert path.read_text() == "{}\n"

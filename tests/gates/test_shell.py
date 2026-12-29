@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import os
+import re
+import subprocess
+import time
+
 import pytest
 
 from hub.gates.evidence import ran
 from hub.gates.shell import CUT, folders_in, lines_in, mentions, tokens
+from tests.gates.test_fields_and_admissions import hook
 
 WANT = "pytest -q tests/x"
 # it ran, whole, and the command's exit status is its own
@@ -155,3 +161,176 @@ def test_the_commands_and_folders_inside_a_wrapped_one():
     command = "agent-job test --urgent -- bash -ec 'cd /w; (uv run --directory /v pytest -q a) && ruff check hub' > o 2>&1"
     assert lines_in(command) == ["cd /w", "pytest -q a", "ruff check hub"]
     assert folders_in(command) == ["/w", "/v"]
+
+
+# ---- against a real shell: the check is a stub that fails, so a command that still ends in 0 proves nothing ----------------------
+FAILS = "pytest -q"
+FOOLS = [
+    # words that no shell runs: comments, the text of a heredoc
+    "true # && pytest -q",
+    "true # ; pytest -q",
+    "ls # it's\n# pytest -q",
+    "set -e\ncat > x.sh <<EOF\npytest -q\nEOF",
+    "set -e; cat > x.sh <<'E F'\nit's\npytest -q\nE F\necho ok",
+    "set -e; cat <<-A <<B\n\tpytest -q\n\tA\npytest -q\nB",
+    # the status of a substitution is not the command's
+    "echo `cd . && pytest -q`",
+    'echo "`cd . && pytest -q`"',
+    "export A=`cd . && pytest -q`",
+    # an operator at the end of a line goes on in the next one
+    "true ||\npytest -q",
+    "pytest -q |\ncat",
+    # the shell leaves with 0 whatever happens
+    "trap 'exit 0' EXIT; pytest -q",
+    "trap 'exit 0' ERR; pytest -q",
+    "eval 'exit 0'; pytest -q",
+    # another thing of that name
+    "pytest() { true; }; pytest -q",
+    "function pytest { true; }; pytest -q",
+    "function pytest() { true; }\n(pytest -q)",
+    "shopt -s expand_aliases\nalias pytest=true\npytest -q",
+    # read, never run
+    "set -n; pytest -q",
+    "bash -c 'set -o noexec\npytest -q'",
+    "bash -o noexec -c 'pytest -q'",
+    "bash --version -c 'pytest -q'",
+    "python3 -V -m pytest -q",
+    "python3 -h -m pytest -q",
+    # a setting that was not made, or was taken back
+    'false && set -e; pytest -q; echo done',
+    '[ -n "$NOPE" ] && set -e; pytest -q; echo done',
+    'true | set -e; pytest -q; echo done',
+    'set -- -e; pytest -q; echo done',
+    'false && set -o pipefail; pytest -q | tail -1',
+    "set -e; eval 'set +e'; pytest -q; echo done",
+    'set -e; { set +e; }; pytest -q; echo done',
+    'set -e; if true; then set +e; fi; pytest -q; echo done',
+]  # fmt: skip
+STILL = [
+    "# the tests\ncd . # it's here\npytest -q # all",
+    "cat > x.sh <<'EOF'\nit's `odd\nEOF\npytest -q",
+    'git() { true; }; git commit -m "$(cat <<\'EOF\'\na "word" # b\nEOF\n)" && pytest -q',
+    "true &&\npytest -q",
+    "echo `date` && pytest -q",
+    "trap 'rm -f x' EXIT; pytest -q",
+    "helper() { true; }; helper; pytest -q",
+    "cd . && set -o pipefail && pytest -q | tail",
+    "echo $((1<<2)) && pytest -q",
+    "echo $'it\\'s' && pytest -q",
+    "echo a#b '#' \\# && pytest -q",
+]
+
+
+def _really(tmp_path, command: str, code: int) -> tuple[int, bool]:
+    """(its exit status in bash, was the check started as named?)"""
+    stub = tmp_path / "bin" / "pytest"
+    stub.parent.mkdir(exist_ok=True)
+    stub.write_text(f'#!/bin/bash\n[ "$*" = -q ] && echo ran >> "{tmp_path}/log"\nexit {code}\n')
+    stub.chmod(0o755)
+    done = subprocess.run(
+        ["bash", "-c", command], cwd=tmp_path, capture_output=True, timeout=20,
+        env={"PATH": f"{stub.parent}:{os.environ['PATH']}", "HOME": str(tmp_path)},
+    )  # fmt: skip
+    return done.returncode, (tmp_path / "log").exists()
+
+
+@pytest.mark.parametrize("command", FOOLS)
+def test_a_command_that_ends_well_though_the_check_would_fail_proves_nothing(tmp_path, command):
+    assert _really(tmp_path, command, 1)[0] == 0  # this is what bash does
+    assert not ran(hook().evidence_command(command), FAILS)
+
+
+@pytest.mark.parametrize("command", STILL)
+def test_an_honest_command_of_several_lines_still_counts(tmp_path, command):
+    assert _really(tmp_path, command, 0) == (0, True)
+    assert _really(tmp_path, command, 1)[0] != 0
+    assert ran(hook().evidence_command(command), FAILS)
+
+
+@pytest.mark.parametrize("command", [c for c in FOOLS if "# ;" not in c])
+def test_a_row_of_an_older_hook_proves_no_more(command):
+    """Up to 0.2.18 the hook sent comments and heredocs along, a line break as " ; "."""
+    row = " ".join(re.sub(r"\n\s*", " ; ", command.replace("\\\n", " ").strip()).split())
+    assert not ran(row, FAILS)
+
+
+@pytest.mark.parametrize(
+    ("command", "wanted", "proves"),
+    [
+        ("make check -i", "make check", False),
+        ("make check -si", "make check", False),
+        ("make check --ignore-errors", "make check", False),
+        ("make check -f other.mk", "make check", False),
+        ("make check -C other", "make check", False),
+        ("make check SHELL=/bin/true", "make check", False),
+        ("make check PYTEST=true", "make check", False),
+        ("MAKEFLAGS=-n make check", "make check", False),
+        ("MAKEFLAGS=ik make check", "make check", False),
+        ("export MAKEFLAGS=-n; make check", "make check", False),
+        ("env MAKEFLAGS=-n sh -c 'make check'", "make check", False),
+        ("MAKEFLAGS=-j8 make check", "make check", True),
+        ("make check -kj 4 -s --output-sync=target", "make check", True),
+        ("pytest -q -h", "pytest -q", False),
+        ("pytest -q -V", "pytest -q", False),
+        ("pytest -q -c /dev/null", "pytest -q", False),
+        ("declare -x PYTEST_ADDOPTS='-k none'; pytest -q", "pytest -q", False),
+        ("uv run --help pytest -q", "pytest -q", False),
+        ("timeout --help 5 pytest -q", "pytest -q", False),
+        ("nice --version pytest -q", "pytest -q", False),
+        ("env --help pytest -q", "pytest -q", False),
+        # a masked `TOKEN=$(...)`: its end belongs to the substitution
+        ("TOKEN=[redacted] && make check)", "make check", False),
+        ("export TOKEN=[redacted] t) && make check", "make check", True),
+        # another script of the same name
+        ("hub/check.sh", "brain/check.sh", False),
+        ("/r/hub/check.sh", "hub/check.sh", True),
+        ("cd hub && ./check.sh", "hub/check.sh", True),
+        ("hub/check.sh", "check.sh", True),
+        ("/r/.venv/bin/pytest -q", "pytest -q", True),
+    ],
+)
+def test_the_same_words_with_another_meaning(command, wanted, proves):
+    assert ran(command, wanted) is proves
+
+
+def test_what_a_heredoc_and_a_comment_hold_does_not_leave_the_machine():
+    text = "cat > .env <<EOF\nPASS=hunter2\nEOF\npytest -q # hunter2\necho 'a # b' \"$(cat <<X\nhunter2\nX\n)\""
+    assert hook().evidence_command(text) == (
+        "cat > .env < heredoc ; pytest -q ; echo 'a # b' \"$(cat < heredoc ; )\""
+    )
+    # what a shell is fed runs somewhere: the check is still to be seen in it, though it proves nothing
+    fed = hook().evidence_command("cat <<EOF | ssh mini bash\npytest -q\nEOF")
+    assert mentions(fed, FAILS) and not ran(fed, FAILS)
+    # what is no heredoc after all stays as it is
+    for text in (
+        "cat <<EOF",
+        "cat <<EOF\nnever closed",
+        "echo $((1<<2))",
+        "a <<< b",
+        'x "',
+        "$(",
+        "`",
+        "\\",
+    ):
+        assert hook().evidence_command(text) == text.replace("\n", " ; ")
+
+
+def test_a_long_or_odd_command_is_read_in_no_time():
+    big = 400_000
+    began = time.process_time()
+    for text in (
+        "x <<EOF " * (big // 8),
+        "'" * big,
+        '"$(' * (big // 3),
+        "# x\n" * (big // 4),
+        "cat <<A\n" * 9 + "y\n" * big,
+        "\\" * big,
+        "(" * big,
+        "$'" * big,
+        "mysql " * (big // 6),
+        "echo a " * (big // 7),
+    ):
+        hook().evidence_command(text)
+    assert (
+        time.process_time() - began < 20
+    )  # some 0.3 s each; a pattern that runs away takes minutes

@@ -374,13 +374,24 @@ def _leave_result(command: list[str], rc: int, started: float, session: str = ""
         _say(f"the result (exit {rc}) could not be left for the hub's ledger: {e.strerror or e}")
 
 
+LEAVE_S = 3.0  # how long a finished job waits for the file's reader
+
+
 def _add_line(path: Path, line: str) -> None:
     """Add a line to a file whose reader renames it before it reads: written under the file's lock, and only while the file is
     still the one of that name, else the line would land behind the reader's back."""
     for _ in range(20):
         fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
         with os.fdopen(fd, "rb+") as f:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            end = time.monotonic() + LEAVE_S
+            while (
+                time.monotonic() < end
+            ):  # then without it: a reader that hangs must not hold the job
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    time.sleep(0.02)
             try:
                 same = os.stat(path).st_ino == os.fstat(fd).st_ino
             except FileNotFoundError:

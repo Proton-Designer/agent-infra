@@ -23,6 +23,7 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -110,9 +111,19 @@ def write_private(path: Path, text: str) -> None:
     # a name of its own: two hooks of one session that write the same file at once must not write into each other's
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # born 0600
-    with os.fdopen(fd, "w") as f:
-        f.write(text)
-    os.replace(tmp, path)
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except OSError:  # a full disk: every later call would leave one more
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def lately(at: float, seconds: float) -> bool:
+    """Was `at` less than `seconds` ago? A moment still to come is none: the clock was ahead when it was written down, and
+    waiting for it could take a year."""
+    return 0 <= time.time() - at < seconds
 
 
 def read_input() -> dict[str, Any]:
@@ -174,7 +185,7 @@ def call(
             return json.loads(raw) if raw else None
     except urllib.error.HTTPError as e:
         raise HubError(e.code, e.reason if isinstance(e.reason, str) else "") from None
-    except (urllib.error.URLError, TimeoutError, OSError) as e:
+    except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as e:
         raise HubError(0, type(e).__name__) from None
 
 
@@ -563,7 +574,7 @@ def _rules_read(path: Path) -> dict[str, Any]:
     """{} = no usable copy here. The gate then holds the next one (`unanswered_rules`), it does not open."""
     try:
         got = json.loads(read_private(path, RULES_FILE_MAX) or "{}")
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, RecursionError) as e:
         log(f"rules: {path.name} unusable ({type(e).__name__})")
         return {}
     return got if isinstance(got, dict) else {}
@@ -581,8 +592,22 @@ def _rules_write(path: Path, held: dict[str, Any]) -> None:
         log(f"rules: {type(e).__name__}")
 
 
+def _rules_copy(path: Path) -> dict[str, Any]:
+    """A copy of the hub's rules. One of another shape is no copy: the gate must not trip over it, for then the tool runs."""
+    got = _rules_read(path)
+    rules, at = got.get("rules", []), got.get("at", 0)
+    if (
+        not isinstance(rules, list)
+        or not all(isinstance(r, dict) and isinstance(r.get("key"), str) for r in rules)
+        or not isinstance(at, (int, float))
+    ):
+        log(f"rules: {path.name} is no rules file")
+        return {}
+    return got
+
+
 def rules_cache(sid: str) -> dict[str, Any]:
-    return _rules_read(rules_path(sid))
+    return _rules_copy(rules_path(sid))
 
 
 def rules_save(sid: str, cache: dict[str, Any]) -> None:
@@ -621,7 +646,7 @@ def locked_remember(rules: list[dict[str, Any]], text: str) -> None:
     lines = [ln.removeprefix("- ") for ln in text.split("\n")[1:]]
     said = lines if len(lines) == len(rules) else [""] * len(rules)
     seen = {}
-    for r, say in zip(rules, said, strict=True):
+    for r, say in zip(rules, said):  # noqa: B905  (as long as each other; Python 3.9 knows no `strict`)
         held = r.get("everyone")
         if isinstance(held, dict) and held.get("scope_kind") in ("all", "platform"):
             seen[r["key"]] = {
@@ -643,7 +668,7 @@ def _agent_rules_path(agent_id: str) -> Path | None:
 def agent_rules(agent_id: str) -> dict[str, Any]:
     """The last answer the hub gave this identity, whichever session asked."""
     path = _agent_rules_path(agent_id)
-    return _rules_read(path) if path else {}
+    return _rules_copy(path) if path else {}
 
 
 def rules_refresh(sid: str, token: str | None, timeout: float, cwd: str = "") -> dict[str, Any]:
@@ -1140,7 +1165,7 @@ def cmd_rules_gate(data: dict[str, Any]) -> int:
         return 0
     cache = rules_cache(sid)
     token = None
-    if time.time() - float(cache.get("at") or 0) > RULES_TTL_S:
+    if not lately(cache.get("at") or 0, RULES_TTL_S):
         token = _rules_token(sid)
         cache = rules_refresh(sid, token, 0.5)
     if "rules" not in cache:
@@ -1299,6 +1324,7 @@ EVIDENCE_BATCH = 50  # rows the hub takes in one call
 EVIDENCE_SEND_S = (
     2.5  # for all calls of one hook run (its limit is 5 s); what is left goes with the next one
 )
+EVIDENCE_ALL_S = 2.5  # past it no further part is begun: the waits for locks, git and the hub add up, and at 5 s the hook is killed
 EVIDENCE_CMD_MAX = 1000
 EVIDENCE_KEEP_S = 14 * 86400.0  # as long as the hub keeps a row
 EVIDENCE_FILE_MAX = (
@@ -1351,7 +1377,7 @@ def evidence_row(data: dict[str, Any], failed: bool) -> dict[str, Any] | None:
         # in the background (asked for, or moved there while it ran): not finished, so unknown
         if not (given.get("run_in_background") or background_task(data)):
             found = re.search(r"[Ee]xit (?:code|status) (\d+)", str(data.get("error") or ""))
-            code = (int(found[1]) if found else 1) if failed else 0
+            code = ((int(found[1]) if found else 0) or 1) if failed else 0  # it failed: never 0
     elif tool in EDIT_TOOLS and not failed:
         kind = "edit"
         path = str(given.get("file_path") or given.get("notebook_path") or "")
@@ -1368,30 +1394,105 @@ def _addopts() -> str:
     return f"export PYTEST_ADDOPTS={shlex.quote(given)} ; " if given else ""
 
 
+_HEREDOC = re.compile(r"<<(-?)[ \t]*(?:'([^'\n]+)'|\"([^\"\n]+)\"|\\?([^\s;&|<>()'\"`\\]+))")
+_FEEDS_A_SHELL = re.compile(r"(?<![\w.-])(?:ssh|(?:ba|z|da|k)?sh)(?![\w.-])")
+_SHELL_MARK = re.compile(r"[\\'\"`#()<\n]|\$[('(]")
+
+
+def what_runs(command: str) -> str:
+    """`command` without what no shell runs: comments, and the text of a heredoc (often a whole file, with whatever is in it) unless
+    it is fed to a shell. Anything not understood stays as it is."""
+    out: list[str] = []
+    inside: list[str] = []  # the open quotes and brackets around this place
+    ends: list[re.Pattern[str]] = []  # of the heredocs whose text begins at the next line
+    i = tried = 0
+    while m := _SHELL_MARK.search(command, i):
+        out.append(command[i : m.start()])
+        i, at, c = m.end(), m.start(), m[0]
+        here = inside[-1] if inside else ""
+        if c == "\\":
+            c, i = command[at : at + 2], at + 2
+        elif here == '"':
+            if c == "$(":
+                inside.append("((" if command.startswith("(", i) else "(")
+            elif c == '"':
+                inside.pop()
+            elif c == "$'":
+                c, i = "$", at + 1
+        elif c in ("'", "$'"):
+            shut = re.compile(r"[^']*'" if c == "'" else r"(?:[^'\\]|\\.)*'", re.S).match(
+                command, i
+            )
+            i = shut.end() if shut else len(command)
+            c = command[at:i]
+        elif c == '"':
+            inside.append(c)
+        elif c in ("(", "$("):
+            inside.append("((" if here == "((" or command.startswith("(", i) else "(")
+        elif c == ")":
+            if inside:
+                inside.pop()
+        elif here == "((":
+            pass
+        elif c == "#" and (not at or command[at - 1] in " \t\n;&|()"):
+            stop = command.find("\n", at)
+            c, i = "", len(command) if stop < 0 else stop
+        elif c == "<" and command.startswith("<<<", at):
+            c, i = "<<<", at + 3
+        elif c == "<" and tried < 50 and (doc := _HEREDOC.match(command, at)):
+            tried += 1  # each one looks through the rest
+            tabs, word = "\\t*" if doc[1] else "", re.escape(doc[2] or doc[3] or doc[4])
+            shut = re.compile("^" + tabs + word + "$", re.M)
+            line = command[command.rfind("\n", 0, at) + 1 : command.find("\n", at)]
+            if not _FEEDS_A_SHELL.search(line) and shut.search(command, doc.end()):
+                ends.append(shut)
+                c, i = "< heredoc", doc.end()
+        elif c == "\n":
+            for end in ends:
+                if found := end.search(command, i):
+                    i = found.end() + 1
+            ends = []
+        out.append(c)
+    return "".join([*out, command[i:]])
+
+
 def evidence_command(command: str) -> str:
-    """The command as the ledger keeps it: line breaks stay separators, credentials masked, a cut one marked."""
-    command = re.sub(r"\n\s*", " ; ", command.replace("\\\n", " ").strip())
+    """The command as the ledger keeps it: what runs, line breaks stay separators, credentials masked, a cut one marked."""
+    command = re.sub(r"\n\s*", " ; ", what_runs(command.replace("\\\n", " ")).strip())
     return masked_command(
         command, EVIDENCE_CMD_MAX
     )  # quotes as they are: the hub reads it as a shell does
 
 
-def _row(
-    sid: str, kind: str, command: str, code: int | None, cwd: str, when: float
-) -> dict[str, Any]:
+def _tree(cwd: str) -> dict[str, Any]:
+    """Where a command ran: the working tree, its commit, and whether files in it differ from that."""
     both = _git_out(cwd, "rev-parse", "--show-toplevel", "HEAD").split("\n") if cwd else [""]
     repo, head = both if len(both) == 2 else ("", "")
     if cwd and not repo:  # no commit yet, or no repository
         repo = _git_out(cwd, "rev-parse", "--show-toplevel")
+    return {
+        "repo": repo,
+        "head": head,
+        "dirty": bool(repo and _git_out(cwd, "status", "--porcelain", "--untracked-files=no")),
+    }
+
+
+def _row(
+    sid: str,
+    kind: str,
+    command: str,
+    code: int | None,
+    cwd: str,
+    when: float,
+    tree: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     at = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(when)) + f".{int((when % 1) * 1000):03d}Z"
     return {
         "session": sid,
         "kind": kind,
         "cmd": command,
         "exit": code,
-        "repo": repo,
-        "head": head,
-        "dirty": bool(repo and _git_out(cwd, "status", "--porcelain", "--untracked-files=no")),
+        **(tree or _tree(cwd)),
         "at": at,
     }
 
@@ -1498,7 +1599,7 @@ class Outbox:
                 "sessions": {str(s): float(t) for s, t in (got.get("sessions") or {}).items()},
                 "shared": got.get("shared"),
             }
-        except (ValueError, TypeError, AttributeError, OverflowError) as e:
+        except (ValueError, TypeError, AttributeError, OverflowError, RecursionError) as e:
             log(f"evidence: counters unusable ({type(e).__name__}), counting anew")
             self.state_file.unlink(missing_ok=True)
             return self.state()
@@ -1524,7 +1625,10 @@ class Outbox:
             before = (read_private(path, EVIDENCE_FILE_MAX) or "").split("\n")
         except ValueError:
             before = []
-        kept = [x[:4000] for x in [*before, *lines] if x][-EVIDENCE_REFUSED_MAX:]
+        lines = [
+            masked_command(x, 4000) for x in lines
+        ]  # agent-job writes a command as it was given
+        kept = [x for x in [*before, *lines] if x][-EVIDENCE_REFUSED_MAX:]
         write_private(path, "".join(x + "\n" for x in kept))
         log(f"evidence: {len(lines)} result(s) set aside: {why}")
 
@@ -1548,10 +1652,10 @@ class Outbox:
     def sessions(self, sid: str) -> list[str]:
         """This agent's sessions of late, this one included (remembered): a job started before a `/clear` ends under the old id."""
         now, known = time.time(), self.state()["sessions"]
-        if now - known.get(sid, 0) > 86400:
+        if not lately(known.get(sid, 0), 86400):
             with self.lock():
                 st = self.state()
-                held = {**st["sessions"], sid: now}
+                held = {**{s: min(t, now) for s, t in st["sessions"].items()}, sid: now}
                 late = sorted((t, s) for s, t in held.items() if now - t < EVIDENCE_KEEP_S)
                 st["sessions"] = known = {s: t for t, s in late[-SESSIONS_MAX:]}
                 self._save(st)
@@ -1567,12 +1671,11 @@ class Outbox:
         except FileNotFoundError:
             st = None
         here = [st.st_mtime_ns, st.st_size] if st else []
-        if (st and st.st_size and self.state()["shared"] != here) or shared.with_name(
-            shared.name + ".taken"
-        ).exists():
+        left = shared.with_name(shared.name + ".taken")  # by a hook that was killed
+        if (st and st.st_size and self.state()["shared"] != here) or left.exists():
             with self.lock("shared", key="all"):
                 text = shared.read_text(errors="replace") if shared.exists() else ""
-                if self.mark in text or len(text) > OLD_SPOOL_MAX or not text:
+                if self.mark in text or len(text) > OLD_SPOOL_MAX or left.exists():
                     for part in moved_out(shared):
                         self._sort(part)
             with self.lock():
@@ -1662,20 +1765,22 @@ class Outbox:
         with self.lock():
             self._save({**self.state(), key: until})
 
-    def send(self, soon: bool = False) -> None:
+    def send(self, soon: bool = False, end: float = 0) -> None:
         """Give the hub what waits, oldest first, in batches. No answer: it stays. A hub without the ledger, a token it does not
         take: it stays, and is tried again in a few minutes. Refused as it is: the rows go one by one, so only the one at fault is
         set aside. `soon`: another call follows (a tool is about to run), so a hub that was just away is not waited for."""
         if not self.rows.exists():
             return
         st, now = self.state(), time.time()
-        if now < st["pause"] or (soon and now < st["down"]):
+        if 0 < st["pause"] - now <= EVIDENCE_PAUSE_S or (
+            soon and 0 < st["down"] - now <= EVIDENCE_DOWN_S
+        ):  # (further away than ever set: by a clock that was ahead)
             return
         mine = False
         try:
-            with self.lock("send"):
+            with self.lock("send", 0.3):
                 mine = True
-                self._send_all(time.monotonic() + EVIDENCE_SEND_S)
+                self._send_all(end or time.monotonic() + EVIDENCE_SEND_S)
         except TimeoutError:
             if mine:
                 raise
@@ -1708,10 +1813,10 @@ class Outbox:
                 else:
                     self._hold("down", time.time() + EVIDENCE_DOWN_S)
                 return
-            if isinstance(got, dict) and "kept" not in got:
+            if not isinstance(got, dict) or "kept" not in got:
                 log("evidence: not the hub's answer, results are kept")
                 return
-            skipped = got.get("skipped") if isinstance(got, dict) else None
+            skipped = got.get("skipped")
             known = skipped if isinstance(skipped, list) else []
             bad = [json.dumps(r) for i, r in enumerate(rows) if i in known]
             self._done(
@@ -1727,7 +1832,7 @@ class Outbox:
         """The recorder itself failed: say so at the hub, with the rows that could not be written down (none without news)."""
         said = self.dir / f"{self.key}.trouble"
         try:
-            if not rows and time.time() - said.stat().st_mtime < EVIDENCE_PAUSE_S:
+            if not rows and lately(said.stat().st_mtime, EVIDENCE_PAUSE_S):
                 return
         except OSError:
             pass
@@ -1743,20 +1848,27 @@ class Outbox:
         mark = self.dir / "pruned"
         now = time.time()
         with contextlib.suppress(OSError):
-            if now - mark.stat().st_mtime < 86400:
+            if lately(mark.stat().st_mtime, 86400):
                 return
         mark.touch(mode=0o600)
+
+        def older(p: Path, seconds: float) -> bool:
+            try:
+                return now - p.stat().st_mtime > seconds
+            except OSError:  # another hook's, gone since the folder was listed
+                return False
+
         dead = [
             p
             for folder, names in ((state_dir(), ("jobs-*", "bg-*.json")), (self.dir, ("*.*",)))
             for name in names
             for p in folder.glob(name)
-            if now - p.stat().st_mtime > EVIDENCE_KEEP_S and not p.name.endswith(".lock")
+            if not p.name.endswith(".lock") and older(p, EVIDENCE_KEEP_S)
         ]
         dead += [  # a lock is as old as its box: it goes after the box is gone
             p
             for p in self.dir.glob("*.lock")
-            if now - p.stat().st_mtime > 2 * EVIDENCE_KEEP_S
+            if older(p, 2 * EVIDENCE_KEEP_S)
             and not list(self.dir.glob(p.name.rsplit(".", 2)[0] + ".*json*"))
         ]
         for p in dead:
@@ -1766,25 +1878,39 @@ class Outbox:
             p.unlink(missing_ok=True)
 
 
+JOBS_S = 1.0  # then the rest waits for the next call: git can be slow, and a hook that takes 5 s is killed
+
+
 def job_rows(
     sid: str, file: Callable[[list[dict[str, Any]], list[str]], None] = lambda rows, odd: None
 ) -> list[dict[str, Any]]:
     """What agent-job left behind for this session: the true exit of a run that PostToolUse cannot see (in the background).
-    Dated at its start: a file edited while it ran is edited after it. `file` has them before their file goes."""
-    out = []
-    for text in moved_out(state_dir() / f"jobs-{sid}.jsonl"):
+    Dated at its start: a file edited while it ran is edited after it. `file` has them before their file goes. At least one is
+    taken each time, so many of them, or a slow tree, end some calls later and hold none up."""
+    out: list[dict[str, Any]] = []
+    path, trees = state_dir() / f"jobs-{sid}.jsonl", {}
+    end = time.monotonic() + JOBS_S
+    for text in moved_out(path):
         got, odd = _json_lines(text)
-        rows = []
-        for j in got:
+        rows: list[dict[str, Any]] = []
+        rest: list[dict[str, Any]] = []
+        for i, j in enumerate(got):
+            if i and time.monotonic() > end and str(j.get("cwd")) not in trees:
+                rest = got[i:]
+                break
             try:
-                command = evidence_command(str(j["cmd"]))
-                rows.append(
-                    _row(sid, "cmd", command, int(j["exit"]), str(j["cwd"]), float(j["started"]))
-                )
+                cwd, command = str(j["cwd"]), evidence_command(str(j["cmd"]))
+                code, started = int(j["exit"]), float(j["started"])
+                trees[cwd] = tree = trees.get(cwd) or _tree(cwd)
+                rows.append(_row(sid, "cmd", command, code, cwd, started, tree))
             except (KeyError, TypeError, ValueError, OverflowError):
                 odd.append(json.dumps(j))
         file(rows, odd)
         out += rows
+        if rest:
+            lines = "".join(json.dumps(j) + "\n" for j in rest)
+            write_private(path.with_name(path.name + ".taken"), lines)
+            break
     return out
 
 
@@ -1920,7 +2046,7 @@ def _gather(box: Outbox, sid: str, transcript: str) -> None:
         jobs = state_dir() / f"jobs-{s}.jsonl"
         waits = state_dir() / f"bg-{s}.json"
         if jobs.exists() or jobs.with_name(jobs.name + ".taken").exists() or waits.exists():
-            with box.lock("gather", 2.0):  # two hooks at once would each take half
+            with box.lock("gather"):  # two hooks at once would each take half
                 job_rows(s, box.file)
                 finished_background(s, transcript if s == sid else "", box.file)
 
@@ -1950,9 +2076,13 @@ def record_evidence(data: dict[str, Any], failed: bool) -> None:
         return
     unwritten: list[dict[str, Any]] = []
     trouble: list[str] = []
+    end = time.monotonic() + EVIDENCE_ALL_S
 
     def step(what: str, do: Callable[[], Any]) -> Any:
         """Each on its own: one that fails costs none of the others, and is said here and at the hub."""
+        until = end + 1 if what == "send" else end  # it comes last: slow parts must not keep it out
+        if what not in ("row", "write", "background") and time.monotonic() >= until:
+            return None  # what waits is on this machine: the next call does it
         try:
             return do()
         except _EVIDENCE_ERRORS as e:
@@ -1974,7 +2104,7 @@ def record_evidence(data: dict[str, Any], failed: bool) -> None:
 
         step("background", remember)
     step("adopt", box.adopt)
-    step("send", lambda: box.send(soon=before))
+    step("send", lambda: box.send(soon=before, end=end + 1.5))
     step("prune", box.prune)
     if trouble:
         box.tell(unwritten, "; ".join(trouble)[:200])
@@ -2448,7 +2578,12 @@ SECRET_SHAPES = tuple(
         (r"(://)[^/\s@\"']+(@)", r"\1[redacted]\2"),  # https://user:password@host
         (r"""(?i)((?:x-api-key|api-key|authorization|cookie)\s*:\s*)[^"']+""", r"\1[redacted]"),
         (rf"((?:^|\s)(?:-u|--user)(?:\s+|=)){_VALUE}", r"\1[redacted]"),
-        (r"(\bmysql\w*\b.*?\s-p)(?=[^\s-])\S+", r"\1[redacted]"),
+        (r"(\bmysql\w*\b.{0,300}?\s-p)(?=[^\s-])\S+", r"\1[redacted]"),
+        (r"(\bsshpass\s+-p\s*)\S+", r"\1[redacted]"),
+        (
+            r"((?:echo|printf)\s+)[^|;&]{1,400}(\|[^|;&]*--(?:password-stdin|with-token)\b)",
+            r"\1[redacted] \2",
+        ),
         (
             rf"(?i)((?:password|passwd|token|secret|api[_-]?key)[\w-]*(?:=|\s+))(?!\[){_VALUE}",
             r"\1[redacted]",
@@ -3292,7 +3427,7 @@ def report_usage(event: str, data: dict[str, Any]) -> None:
     try:
         mark = state_dir() / f"pid-{claude_pid()}.usage"
         last, _, at = (read_private(mark) or "").partition(" ")
-        if time.time() - float(at or 0) < (BEACON_OFF_S if last == "off" else USAGE_EVERY_S):
+        if lately(float(at or 0), BEACON_OFF_S if last == "off" else USAGE_EVERY_S):
             return
         reading = usage_reading(sid)
         if (
@@ -3324,7 +3459,7 @@ def beacon(event: str, data: dict[str, Any]) -> None:
         mark = state_dir() / f"pid-{claude_pid()}.beacon"
         latest = state_dir() / f"pid-{claude_pid()}.beacon-latest"
         last, _, at = (read_private(mark) or "").partition(" ")
-        age = time.time() - float(at or 0)
+        age = abs(time.time() - float(at or 0))  # (a clock that was ahead)
         mine = f"{time.time()} {os.getpid()}"
         write_private(latest, mine)
         if not always and (

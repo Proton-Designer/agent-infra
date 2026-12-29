@@ -172,7 +172,11 @@ async def test_a_silent_recorder_is_told_once_and_a_newer_loss_is_not_marked_as_
     assert sorted(got) == [[], ["eng"]]
     more = {**held, "lost": 5}  # what the pass judged said 3: it must not mark the 5 as told
     await put(hub, "UPDATE hub_state SET value=? WHERE key=?", json.dumps(more), recorder.KEY + "eng")  # fmt: skip
-    assert await recorder._tell(hub.db, None, "eng", "lost", "x", {"lost_told": True}, ts, held) == []  # fmt: skip
+    news = recorder.News("eng", "lost", "x", {"lost_told": True}, held)
+    later = datetime.now(UTC) + timedelta(
+        days=1
+    )  # past the hour in which the lead hears nothing new
+    assert await recorder._tell(hub.db, None, [news], later) == []
     assert not json.loads(await one(hub, "SELECT value FROM hub_state WHERE key=?", recorder.KEY + "eng"))["lost_told"]  # fmt: skip
 
 
