@@ -1,3 +1,6 @@
+/* An old bookmark of the connections on the first dashboard: the server sends it here, only the browser still knows the `#` part. */
+if (location.hash === "#oauth-section") location.replace("/dashboard/security#oauth-section");
+
 /* Home (TASK-171): clear the command bar after a successful send, and keep its reply panel in step with the SSE-driven refresh. */
 (function () {
   "use strict";

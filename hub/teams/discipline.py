@@ -213,7 +213,7 @@ async def _last_task_update(db: Database, agent_id: str) -> str:
     """When the member last touched a pipeline task assigned to it (claim, move, review, complete): the newest `updated_at`, any state."""
     r = await db.fetchone(
         "SELECT MAX(at) AS t FROM (SELECT updated_at AS at FROM tasks WHERE assignee_id=? AND team_id IS NOT NULL"
-        " UNION ALL SELECT verdict_at FROM card_reviews WHERE verdict_by=?)",  # a verdict given is a task's wrap-up too
+        " UNION ALL SELECT verdict_at FROM both_card_reviews WHERE verdict_by=?)",  # a verdict given is a task's wrap-up too
         (agent_id, agent_id),
     )
     return (r["t"] if r else None) or ""

@@ -118,7 +118,15 @@ async def test_a_connection_revoked_beside_its_refresh_gets_no_new_pair(rig):
         service.revoke_connection(rig.hub.db, "ayman", agent),
         refresh(rig, first["refresh_token"]),
     )
-    assert isinstance(got[1], httpx.Response) and got[1].status_code == 400
+    # whichever came first: refused, or a pair that was given just before and is revoked with the rest
+    assert isinstance(got[1], httpx.Response) and got[1].status_code in (200, 400)
+    for table in ("tokens", "oauth_refresh"):
+        live = await rig.hub.db.fetchall(
+            f"SELECT 1 FROM {table} WHERE agent_id=? AND revoked_at IS NULL", (agent,)
+        )
+        assert live == [], (table, got[1].status_code)
+    if got[1].status_code == 200:
+        assert (await refresh(rig, got[1].json()["refresh_token"])).status_code == 400
 
 
 @pytest.mark.parametrize("same_request", [True, False])

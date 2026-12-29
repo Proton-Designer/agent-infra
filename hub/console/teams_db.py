@@ -8,21 +8,20 @@ from __future__ import annotations
 
 import re
 from collections.abc import AsyncIterator
-from datetime import UTC, date, datetime, time
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from hub.agents.label import owner_label, short_labels
 from hub.auth.deps import AuthContext
-from hub.console import picker
+from hub.console import picker, timefmt
 from hub.console import teams_data as td
 from hub.db.conn import Database
 from hub.machines import service as machines
 from hub.messages import attachments as atts
 from hub.rooms.errors import HubError
 from hub.teams import common as cm
-from hub.teams import derive, directive_files, late, ledger, reports
+from hub.teams import derive, directive_files, late, ledger, reports, reviews
 from hub.teams import directives as dirs
 from hub.teams import files as tfiles
 from hub.teams import pipeline as pipe
@@ -491,7 +490,7 @@ class DbTeams(td.TeamsSource):
             for t in d.get("tasks", [])
         ]
         v["history"] = [
-            (str(h.get("at", ""))[:10], f"{h.get('action', '')} by {h.get('actor', '')}".strip())
+            (str(h.get("at", "")), f"{h.get('action', '')} by {h.get('actor', '')}".strip())
             for h in d.get("history", [])
         ]
         return v
@@ -530,6 +529,7 @@ class DbTeams(td.TeamsSource):
         )
         view["ledger"] = await ledger.shown(self.db, task_id)  # TASK-243
         view["late"] = late.marks(t)
+        view["reviews"] = reviews.words(t.get("reviews", []))
         return view
 
     async def tasks(self, tid: str) -> list[dict[str, Any]]:
@@ -560,6 +560,7 @@ class DbTeams(td.TeamsSource):
                         "blocker": t.get("blocker"),
                         "parked": t.get("parked"),
                         "late": late.marks(t),
+                        "reviews": reviews.words(t.get("reviews", [])),
                         "priority": t.get("priority", "normal"),
                         "moves": list(pipe.moves(t, parent=t["id"] in above)),
                         "git": {
@@ -787,18 +788,14 @@ class DbTeams(td.TeamsSource):
         """End of that day where Ayman is, in UTC. A day already over needs an explicit yes."""
         if not day:
             return None
-        zone = ZoneInfo(
-            getattr(getattr(self.state, "settings", None), "wake_timezone", None) or "UTC"
-        )
-        try:
-            end = datetime.combine(date.fromisoformat(day), time(23, 59, 59), zone)
-        except ValueError:
-            raise td.TeamsError("the due date must be a date") from None
-        if end < datetime.now(zone) and not past_ok:
+        end = timefmt.day_given(day, end=True)
+        if end is None:
+            raise td.TeamsError("the due date must be a date")
+        if end < _now() and not past_ok:
             raise td.TeamsError(
                 "That date is in the past. Pick a later one, or tick the box to keep it."
             )
-        return end.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        return cm.due(day)
 
     async def upload_directive_file(self, name: str, data: bytes) -> dict[str, Any]:
         try:

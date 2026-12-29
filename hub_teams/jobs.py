@@ -71,6 +71,7 @@ HEAVY = "heavy"
 HELD = "AGENT_JOBS_HELD"  # "slot=holderpid,..." of the lanes the surrounding job tree holds
 # a caller that hides its session from the command (foundry's ship) names it here for the result record; the job never sees it
 RESULT_SESSION = "AGENT_JOBS_SESSION"
+SESSION = "CLAUDE_CODE_SESSION_ID"  # set by Claude Code in what its session runs
 URGENT = "AGENT_JOBS_URGENT"
 WORKERS = "AGENT_JOBS_WORKERS"  # worker processes this heavy job may use (pytest -n)
 POLL_S = 0.5
@@ -539,9 +540,12 @@ def _remember(pool: str, seconds: float) -> None:
         )
 
 
-def _history(entry: dict, queued: float, started: float, ended: float, rc: int) -> None:
+def _history(
+    entry: dict, queued: float, started: float, ended: float, rc: int, session: bool
+) -> None:
     """HUB-WAIT-METRICS: one line per finished job in $STATE/waits.jsonl: who queued when, started when, ended when. The hub reads it
-    (this host only) to tell time spent waiting in the queue from time spent working. Nothing about the command beyond its lane."""
+    (this host only) to tell time spent waiting in the queue from time spent working. `session`: a Claude Code session ran it, whose hook then has something to report (hub/gates/recorder.py).
+    Nothing about the command beyond its lane."""
     try:
         with open(state_dir() / "waits.jsonl", "a") as f:
             f.write(
@@ -553,6 +557,7 @@ def _history(entry: dict, queued: float, started: float, ended: float, rc: int) 
                         "started": started,
                         "ended": ended,
                         "rc": rc,
+                        "session": session,
                     }
                 )
                 + "\n"
@@ -618,7 +623,7 @@ def _leave_result(command: list[str], rc: int, started: float, session: str = ""
     """EVIDENCE-GATES: inside Claude Code, the job's true exit is left for that session's hook to report (a background run has no
     exit code the hook can see). On this machine only, readable by this user only; nothing is sent from here. A result that
     cannot be left is said, never swallowed."""
-    sid = session or os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    sid = session or os.environ.get(SESSION, "")
     if not sid or not all(c.isalnum() or c in "-_" for c in sid) or len(sid) > 100:
         return
     try:
@@ -816,7 +821,7 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False) -> 
         reap_group(child.pid, slot)
         rc = 128 - rc if rc < 0 else rc
         _leave_result(command, rc, started, session)
-        _history(entry, queued_at, started, clock(), rc)
+        _history(entry, queued_at, started, clock(), rc, bool(session or os.environ.get(SESSION)))
         if peak:
             with contextlib.suppress(OSError):
                 (state_dir() / f"{lane}.peaks").write_text(json.dumps([*_peaks(lane), peak][-20:]))

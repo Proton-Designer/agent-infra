@@ -226,3 +226,47 @@ async def test_a_machines_supervisor_that_calls_the_hub_all_day_is_still_nobody(
         )
     sent = await dm(c, "alice", "carol")
     assert sent["delivery"]["state"] == "unreachable" and "supervisor" in sent["delivery"]["reason"]
+
+
+async def _join_late(c, db, who="carol"):
+    """Into a room of a used hub: messages before it, and its cursor on the newest."""
+    r = await c.post("/v1/rooms", json={"name": "late", "agent_ids": ["bob"]}, headers=as_("alice"))
+    assert r.status_code == 201, r.text
+    await c.post(f"/v1/rooms/{r.json()['id']}/messages", json={"body": "old"}, headers=as_("alice"))
+    async with db.write() as w:
+        await w.execute("UPDATE messages SET created_at='2026-01-02T00:00:00.000Z'")
+    r2 = await c.post(f"/v1/rooms/{r.json()['id']}/members", json={"agent_ids": [who]}, headers=as_("alice"))  # fmt: skip
+    assert r2.status_code in (200, 201), r2.text
+    row = await db.fetchone("SELECT last_read_seq FROM members WHERE room_id=? AND agent_id=?", (r.json()["id"], who))  # fmt: skip
+    assert row["last_read_seq"] > 0
+    return r.json()["id"]
+
+
+async def test_to_be_put_in_a_room_is_not_reading(env):
+    c, db, _ = env
+    room = await _join_late(c, db)
+    await c.post(f"/v1/rooms/{room}/messages", json={"body": "new"}, headers=as_("alice"))
+    assert (await dm(c, "alice", "carol"))["delivery"]["state"] == "unreachable"
+
+
+async def test_whoever_ever_opened_a_room_reads(env):
+    c, db, _ = env
+    await _join_late(c, db)
+    await history(c, "carol", "room-general")
+    async with db.write() as w:  # long ago: no presence of it is left
+        await w.execute("UPDATE presence SET heartbeat_at='2026-01-03T00:00:00.000Z', connected=0")
+    assert (await dm(c, "alice", "carol")).get("delivery", {}).get("state") != "unreachable"
+
+
+async def test_a_reader_from_before_it_was_recorded_still_counts(env):
+    """Its receipts are gone after 30 days; its cursor stands on a message from after it joined."""
+    c, db, _ = env
+    room = await _join_late(c, db)
+    await c.post(f"/v1/rooms/{room}/messages", json={"body": "new"}, headers=as_("alice"))
+    async with db.write() as w:
+        await w.execute(
+            "UPDATE messages SET created_at='2099-01-01T00:00:00.000Z' WHERE body='new'"
+        )
+        await w.execute("UPDATE members SET last_read_seq=(SELECT MAX(seq) FROM messages) WHERE agent_id='carol' AND room_id=?", (room,))  # fmt: skip
+        await w.execute("DELETE FROM receipt_events")
+    assert await forward.has_read(db, "carol")

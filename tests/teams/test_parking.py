@@ -4,11 +4,13 @@ until somebody takes it up or commits to it, nobody is asked about it before its
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 
 from hub.auth.tokens import in_seconds
+from hub.console import timefmt
 from hub.delivery import digest
 from hub.gates import evidence
 from hub.teams import derive, discipline, forgotten, truth, waitmetrics
@@ -22,6 +24,12 @@ from tests.teams.test_derive_parents import family
 from tests.teams.test_truth import E1, card, commit, git, repo, setup, state_of  # noqa: F401
 
 LEAD, E2 = "kg2-lead-1", "kg2-engineer-2"
+
+
+def midnight(d: str) -> str:
+    """The start of that day where Ayman is, as it is stored."""
+    at = datetime.combine(date.fromisoformat(d), time(), ZoneInfo(timefmt.zone_name()))
+    return at.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 def day(n: float) -> str:
@@ -72,7 +80,7 @@ async def test_the_date_is_given_and_must_lie_ahead(hub, repo, until, ok):
     r = await move(t, "e1", k, "backlog", note="later", until=until)
     assert r.status_code == (200 if ok else 422), r.text
     if ok:
-        assert r.json()["parked"]["until"] == f"{until}T00:00:00.000Z"
+        assert r.json()["parked"]["until"] == midnight(until)
         # still not now: another date, one open row
         assert (await move(t, "lead", k, "backlog", note="later still", until=day(30))).json()["parked"]["until"] > day(29)  # fmt: skip
         n = await hub.db.fetchone("SELECT COUNT(*) n FROM task_blockers WHERE task_id=? AND resolved_at IS NULL", (k,))  # fmt: skip

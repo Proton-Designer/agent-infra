@@ -846,6 +846,7 @@ async def get_one(db: Database, ctx: AuthContext, message_id: str) -> dict[str, 
     )
     if not rows:
         raise HubError(404, "message not found")
+    await forward.opened(db, ctx.agent_id)
     return (await reactions.attach(db, [to_envelope(rows[0])]))[0]
 
 
@@ -861,6 +862,7 @@ async def history(
 ) -> dict[str, Any]:
     if thread and task:
         raise HubError(422, "give thread or task, not both")
+    await forward.opened(db, ctx.agent_id)
     anchor = None
     if ref := thread or task:
         anchor = await db.fetchone(

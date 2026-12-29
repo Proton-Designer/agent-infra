@@ -31,6 +31,8 @@ def golden(name: str) -> dict[str, Any]:
 class Fake(BaseHTTPRequestHandler):
     api: dict[str, Any] = {}
     seen: list[tuple[str, str]] = []
+    posts: dict[str, tuple[int, Any]] = {}  # path -> the answer to a POST
+    sent: list[tuple[str, Any]] = []
 
     def do_GET(self):  # noqa: N802
         path = urllib.parse.urlsplit(self.path).path
@@ -43,8 +45,14 @@ class Fake(BaseHTTPRequestHandler):
 
     def do_POST(self):  # noqa: N802
         Fake.seen.append(("POST", self.path))
-        self.send_response(500)
+        sent = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        status, answer = Fake.posts.get(self.path, (500, {}))
+        Fake.sent.append((self.path, sent))
+        body = json.dumps(answer).encode()
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body)))
         self.end_headers()
+        self.wfile.write(body)
 
     def log_message(self, *a):
         pass
@@ -56,7 +64,7 @@ def hub(monkeypatch):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     monkeypatch.setenv("HUB_URL", f"http://127.0.0.1:{server.server_port}")
     monkeypatch.setenv("HUB_TOKEN", "t-secret")
-    Fake.api, Fake.seen = {}, []
+    Fake.api, Fake.seen, Fake.posts, Fake.sent = {}, [], {}, []
     yield Fake
     server.shutdown()
 
@@ -247,14 +255,80 @@ def test_ship_says_what_it_would_do_then_does_it_with_the_card_trailer(
     assert git(repo, "rev-parse", "HEAD") == before and not (repo / "deployed").exists()
     got = ship(repo, sha[:10], execute=True)
     assert got["ok"], got
-    assert (
-        got["output"]["steps"][1:] == ["check passed", "deploy passed"]
-        and (repo / "deployed").exists()
-    )
+    steps = got["output"]["steps"]
+    assert [steps[1], steps[3]] == ["check passed", "deploy passed"] and (
+        repo / "deployed"
+    ).exists()
     assert git(repo, "log", "-1", "--format=%B").split("\n") == [
         "Merge The work", "", f"card: {golden('ship')['card']}",
     ]  # fmt: skip
     assert "already on main" in ship(repo, sha, execute=True)["output"]["line"]
+
+
+SHIPPED = f"/v1/tasks/{golden('ship')['card']}/shipped"
+OLD_HUB = (404, {"detail": "Not Found"})
+
+
+def test_ship_tells_the_hub_after_the_check_and_before_the_deploy(box, hub, tmp_path, monkeypatch):
+    hub.api = LEAD
+    hub.posts = {SHIPPED: (200, {"recorded": True, "line": "reviewed by shipping"})}
+    told = tmp_path / "told"
+    # the deploy finds the review there already: the card is completed by it
+    repo, sha = shippable(tmp_path, monkeypatch, deploy=f"touch {told}")
+    assert ship(repo, sha)["ok"] and hub.sent == []  # a dry run
+    got = ship(repo, sha[:10], execute=True)
+    assert got["output"]["steps"][1:] == ["check passed", "card: reviewed by shipping", "deploy passed"]  # fmt: skip
+    assert hub.sent == [(SHIPPED, {"sha": sha})] and told.exists()  # the whole id
+
+
+@pytest.mark.parametrize("fails", ["merge", "check", "deploy"])
+def test_a_ship_that_did_not_get_through_the_check_is_no_review(
+    fails, box, hub, tmp_path, monkeypatch
+):
+    hub.api = LEAD
+    repo, sha = shippable(
+        tmp_path, monkeypatch,
+        check="false" if fails == "check" else "true", deploy="false" if fails == "deploy" else "true",
+    )  # fmt: skip
+    if fails == "merge":
+        (repo / "work").write_text("other")
+        git(repo, "add", "work")
+        git(repo, "commit", "-qm", "conflicting")
+    assert not ship(repo, sha, execute=True)["ok"]
+    # a failed deploy: the work is reviewed, checked and on main, and waits for a deploy that works
+    assert len(hub.sent) == (1 if fails == "deploy" else 0)
+
+
+@pytest.mark.parametrize(
+    ("answer", "why"),
+    [
+        (OLD_HUB, "does not record it yet"),
+        ((409, {"detail": "the hub is paused"}), "the hub is paused"),
+        ((429, {"detail": {"code": "rate_limited", "message": "too fast"}}), "too fast. "),
+        ((503, {}), "it answered 503"),
+        ((200, {}), "no usable answer"),
+        ((500, []), "no usable answer"),
+        (None, "the hub did not answer"),
+    ],
+)
+def test_no_answer_of_the_hub_stops_a_ship(answer, why, box, hub, tmp_path, monkeypatch):
+    hub.api = LEAD
+    repo, sha = shippable(tmp_path, monkeypatch)
+    if answer is None:  # it goes down between the start and the end of the check
+        run = foundry.subprocess.run
+
+        def gone(argv, **kw):
+            if str(argv[1]).endswith("run.py"):
+                kw["env"] = {**kw["env"], "HUB_URL": "http://127.0.0.1:9"}
+            return run(argv, **kw)
+
+        monkeypatch.setattr(foundry.subprocess, "run", gone)
+    else:
+        hub.posts = {SHIPPED: answer}
+    got = ship(repo, sha, execute=True)
+    assert got["ok"] and (repo / "deployed").exists()
+    line = got["output"]["steps"][2]
+    assert "not recorded as reviewed by shipping" in line and why in line
 
 
 @pytest.mark.parametrize("state", ["clean", "dirty", "check fails", "base"])

@@ -7,7 +7,7 @@ import json
 
 from hub.mcp import compact
 from hub.mcp.output import UNTRUSTED_NOTE
-from hub.messages import stats
+from hub.messages import forward, stats
 from tests.mcp.conftest import Env, parse, with_env
 
 
@@ -82,7 +82,11 @@ async def test_full_mode_is_unchanged_compact_mode_renders_and_get_message_gives
         short = await send(a, "bob", "hi bob")
         long = await send(a, "bob", "z" * 1000)
     async with env.session("bob") as b:
+        assert not await forward.has_read(env.app.state.db, "bob")
         full = parse(await b.call_tool("read_inbox", {"mark_read": False}))
+        assert await forward.has_read(
+            env.app.state.db, "bob"
+        )  # it asked, though nothing is marked read
         assert full["note"] == UNTRUSTED_NOTE and [m["content"] for m in full["messages"]] == [
             "hi bob",
             "z" * 1000,

@@ -557,13 +557,20 @@ async def test_only_a_message_he_wrote_lately_rings_him_at_night(rig, hours, rin
 
 
 @pytest.mark.parametrize("reads", [False, True])
-async def test_a_machines_supervisor_that_reads_nothing_is_never_an_outage(rig, reads):  # noqa: F811
+@pytest.mark.parametrize("joined", [False, True])
+async def test_a_machines_supervisor_that_reads_nothing_is_never_an_outage(rig, reads, joined):  # noqa: F811
     """Also not one that an older hub opened and never told him of: at the first start it was a push about a program."""
     room, seq = await dm(rig)
     async with rig.hub.db.write() as c:
         await c.execute(
             "UPDATE agents SET scopes='[\"hub:read\",\"hub:provision\"]', created_at='2020-01-01T00:00:00.000Z' WHERE id='bob'"
         )
+        if joined:  # on a used hub: the cursor of a room it was put in stands at the newest message there was then (rooms.invite)
+            await c.execute("INSERT INTO rooms(id, kind, name, created_at) VALUES ('r9','channel','#r9','2026-01-01')")  # fmt: skip
+            await c.execute(
+                "INSERT INTO members(room_id, agent_id, joined_at, last_read_seq)"
+                " SELECT 'r9', 'bob', strftime('%Y-%m-%dT%H:%M:%fZ', MAX(created_at)), MAX(seq) FROM messages"
+            )
         if reads:  # the scope alone says nothing: this one is an agent that has read before
             await c.execute("UPDATE members SET last_read_seq=1 WHERE agent_id='bob' AND room_id!=?", (room,))  # fmt: skip
             await c.execute(

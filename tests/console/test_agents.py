@@ -463,7 +463,7 @@ async def test_a_connectors_card_says_which_tool_list_its_app_has_and_how_to_ref
         assert "old tool list" in card_of(html, "gpt") and line in card_of(html, "gpt"), url
         assert "old tool list" not in card_of(html, "w1")
     pop = (await c.get("/dashboard/agents/gpt/drawer")).text
-    assert "tool list from 24 Nov" in pop and line in pop and "chatgpt.com/plugins" in pop
+    assert "tool list from Nov 24" in pop and line in pop and "chatgpt.com/plugins" in pop
     assert "drawer-tool-list" not in (await c.get("/dashboard/agents/w1/drawer")).text
     after = await hub.db.fetchone("SELECT COUNT(*) AS n FROM messages")
     assert after["n"] == before["n"]
