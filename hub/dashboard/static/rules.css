@@ -80,6 +80,7 @@
 .r-combo-list { position:absolute; z-index:15; left:0; right:0; top:calc(100% + 4px); max-height:min(360px, 60vh); overflow:auto; padding:4px; background:var(--s1); border:1px solid var(--line2); border-radius:var(--r); box-shadow:var(--shadow); }
 .rules .r-opt { display:flex; flex-direction:column; align-items:flex-start; gap:1px; width:100%; height:auto; padding:8px 10px; border:0; border-radius:var(--r-sm); background:transparent; color:var(--fg); text-align:left; white-space:normal; overflow-wrap:anywhere; }
 .rules .r-opt:hover, .rules .r-opt:focus-visible { background:var(--accent-soft); }
+.rules .r-opt[aria-current] { background:var(--accent-soft); box-shadow:inset 3px 0 0 var(--accent); }
 .r-opt small { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--muted); font-weight:400; }
 .r-adds { display:flex; flex-wrap:wrap; border-top:1px solid var(--line); }
 .r-adds > .r-add { border-top:0; }

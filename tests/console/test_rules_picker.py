@@ -78,3 +78,67 @@ async def test_the_picker_is_whole_and_a_new_rule_can_be_made(live: Live):  # no
         live.hub.app.state.db, None, id="w1", kind="claude_code", tier="local", scopes=[]
     )
     await asyncio.to_thread(drive, exe, live.base, live.hub.admin)
+
+
+PICKED = "[document.querySelector('.r-composer .r-key').value, document.querySelector('.r-composer .r-custom').value]"
+
+
+def key(p, name: str, code: int) -> None:
+    extra = {"text": "\r"} if name == "Enter" else {}
+    p.send(
+        "Input.dispatchKeyEvent",
+        type="keyDown",
+        key=name,
+        code=name,
+        windowsVirtualKeyCode=code,
+        **extra,
+    )
+    p.send("Input.dispatchKeyEvent", type="keyUp", key=name, code=name, windowsVirtualKeyCode=code)
+    p.pump(0.4)
+
+
+def keys(exe: str, base: str, token: str) -> None:
+    with browser(exe) as p:
+        p.origin = base
+        qa.login(p, base, token)
+        p.size(1280, 800, False)
+        for own in (False, True):
+            p.goto(base + "/dashboard/rules?item=default", 1.2)
+            p.click('[data-qa="rules-add"] > summary')
+            p.click('[data-qa="rule-search"]')
+            p.pump(0.3)
+            if (
+                own
+            ):  # a typed reminder that also matches a preset: the preset must not take its place
+                p.send("Input.insertText", text="push")
+                p.click('[data-qa="rule-custom"]')
+                want = ["", "push"]
+            else:
+                second = p.js(
+                    "document.querySelectorAll('#r-options .r-opt[data-key]')[1].getAttribute('data-key')"
+                )
+                p.click(f'#r-options .r-opt[data-key="{second}"]')
+                want = [second, ""]
+            p.pump(0.8)
+            assert p.js(PICKED) == want
+            key(p, "ArrowDown", 40)  # opens on the chosen one
+            assert p.js("document.activeElement.getAttribute('aria-current')") == "true", own
+            key(p, "Enter", 13)
+            assert p.js(PICKED) == want, own
+            p.click(
+                '[data-qa="rule-search"]'
+            )  # opened by a click, the keyboard starting in the search box
+            p.pump(0.3)
+            key(p, "Enter", 13)
+            assert p.js(PICKED) == want and p.js("document.querySelector('#r-options').hidden"), own
+
+
+@pytest.mark.asyncio
+async def test_the_keyboard_keeps_the_chosen_rule(live: Live):  # noqa: F811
+    exe = find_browser()
+    if not exe:
+        pytest.skip("no Chromium-family browser installed")
+    await service.create_permanent(
+        live.hub.app.state.db, None, id="w1", kind="claude_code", tier="local", scopes=[]
+    )
+    await asyncio.to_thread(keys, exe, live.base, live.hub.admin)
