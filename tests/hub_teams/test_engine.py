@@ -34,7 +34,7 @@ class Rig:
         self.hub, self.store, self.tmux = FakeHub(), FakeStore(), Tmux()
         wrapper = tmp_path / "fakeclaude.sh"
         wrapper.write_text(
-            f'#!/bin/bash\nexec env FAKE_PROJECTS={self.projects} {sys.executable} {HERE / "fake_claude.py"} "$@"\n'
+            f'#!/bin/bash\nexec env FAKE_PROJECTS={self.projects} FAKE_OWNER={os.getpid()} {sys.executable} {HERE / "fake_claude.py"} "$@"\n'
         )
         wrapper.chmod(0o755)
         self.launcher = launcher.TeamLauncher(

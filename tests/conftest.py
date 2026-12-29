@@ -62,6 +62,8 @@ def isolated_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Non
     monkeypatch.setenv("AGENT_INFRA_AGENTS", str(tmp_path / "no-LaunchAgents"))
     # nor the real agent-job queue of this machine: a job that waits there would show up in a test's reports
     monkeypatch.setenv("AGENT_JOBS_DIR", str(tmp_path / "no-agent-jobs"))
+    # ...and this machine's disk holds no job a test starts (the tests of that hold set their own floor)
+    monkeypatch.setenv("AGENT_JOBS_MIN_FREE_GB", "0")
     for key in list(os.environ):
         if key.startswith(_PREFIXES) and not key.startswith(_KEEP_PREFIX):
             monkeypatch.delenv(key)
