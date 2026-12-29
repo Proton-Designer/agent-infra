@@ -19,6 +19,7 @@ from tests.machines.test_vitals import NOW, State, alerts, put_metrics, report, 
 
 pytestmark = pytest.mark.asyncio
 NIGHT = datetime(2026, 12, 18, 8, 29, tzinfo=UTC)  # 02:29 in Chicago
+NOON = NIGHT.replace(hour=18)
 
 
 @pytest.fixture
@@ -76,19 +77,37 @@ async def test_the_page_says_asleep_for_one_and_offline_for_the_other(hub):
     assert (await row(hub, "macbook"))["always_on"] is False
 
 
-async def test_the_hubs_own_machine_is_told_after_five_minutes_with_what_is_true(on):
-    await report(on, "mini", NIGHT - timedelta(minutes=6))
-    await run(on, NIGHT)
-    assert await pushes(on, NIGHT) == ["machine:mini"]  # a real outage: at night too
+@pytest.mark.parametrize("at,minutes", [(NOON, 6), (NIGHT, 61)])
+async def test_the_hubs_own_machine_is_told_with_what_is_true(on, at, minutes):
+    await report(on, "mini", at - timedelta(minutes=minutes))
+    await run(on, at)
+    assert await pushes(on, at) == ["machine:mini"]  # a real outage: at night too
     (mine,), (ops,) = [await system_lines(on, r) for r in (system_posts.OWNER_ROOM, "room-ops")]
     assert "Mac mini" in mine and "The machine itself is up" in mine and "asleep" not in mine
     assert "mini" in ops
 
 
+async def test_a_short_silence_at_night_wakes_nobody_and_a_lasting_one_does(on):
+    """Five minutes is for the day. In his quiet hours it takes an hour, as it did before there was a list of always-on machines."""
+    await report(on, "mini", NIGHT - timedelta(minutes=6))
+    for m in (0, 20, 53):
+        await run(on, NIGHT + timedelta(minutes=m))
+    assert await alerts(on) == []
+    await run(on, NIGHT + timedelta(minutes=55))
+    assert await pushes(on, NIGHT) == ["machine:mini"]
+    await vitals._forget(
+        on.db, "mini"
+    )  # and a silence that began in the night is told when the day begins
+    morning = NIGHT.replace(hour=13, minute=0)  # 07:00
+    await report(on, "mini", morning - timedelta(minutes=6))
+    await run(on, morning)
+    assert len(await alerts(on)) == 4
+
+
 async def test_another_always_on_machine_is_named_and_may_be_off(on, monkeypatch):
     monkeypatch.setattr(service, "ALWAYS_ON", frozenset({"mini", "studio"}), raising=False)
-    await report(on, "studio", NOW - timedelta(minutes=6))
-    await run(on, NOW)
+    await report(on, "studio", NOON - timedelta(minutes=6))
+    await run(on, NOON)
     (mine,) = await system_lines(on, system_posts.OWNER_ROOM)
     assert mine.startswith("studio has sent no health report for 6 minutes") and "it is off" in mine
 
@@ -170,6 +189,25 @@ async def test_a_deploy_and_a_first_start_are_not_an_absence(hub, monkeypatch):
     monkeypatch.setattr(vitals, "_started", NOW + timedelta(minutes=4))
     await vitals.gap(hub.db, State(hub.db), NOW + timedelta(minutes=5, seconds=30))
     assert await system_lines(hub, "room-ops") == []
+
+
+async def test_a_sweep_that_keeps_failing_is_not_an_absence_of_the_hub(hub, monkeypatch):
+    """The steps before it may raise for an hour: the hub was there all the time, and says nothing false in #ops."""
+    from hub.teams import sweep
+
+    async def boom(*a, **kw):
+        raise RuntimeError("the first step fails")
+
+    monkeypatch.setattr(sweep.delivery, "sweep", boom)
+    seen = []
+
+    async def gap(db, state, at=None):
+        seen.append(1)
+
+    monkeypatch.setattr(vitals, "gap", gap)
+    with pytest.raises(RuntimeError):
+        await sweep.sweep_once(State(hub.db))
+    assert seen == [1]
 
 
 async def test_a_service_that_was_down_before_the_absence_is_not_told_on_old_news(hub, monkeypatch):

@@ -22,11 +22,11 @@
 - Everything else: the same subject within 60 minutes.
 
 At the end of the quiet hours only what is still true rings: not a card that was unblocked, a question that was answered or whose default
-applied, an agent that has read, a prompt, service or overload that ended.
+applied, an agent that has read, a prompt, service or overload that ended, a connector that is connected again.
 
 ## Machines
-`HUB_ALWAYS_ON_MACHINES` (default `mini`) is the one list of machines that must run. Silent for 5 minutes: one push and one #ops line
-with its name, one all-clear. Any other machine, a new one too, may sleep: "Asleep or away since ..." on the Machines page, no push and
+`HUB_ALWAYS_ON_MACHINES` (default `mini`) is the one list of machines that must run. Silent for 5 minutes (an hour during your quiet
+hours, because this one rings at night too): one push and one #ops line with its name, one all-clear. Any other machine, a new one too, may sleep: "Asleep or away since ..." on the Machines page, no push and
 no line. When the hub itself was away for more than 5 minutes it says so in #ops afterwards ("The hub was away ... From ... to ...") and
 gives every machine three minutes to report before it judges any.
 

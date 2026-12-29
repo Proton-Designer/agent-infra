@@ -2,7 +2,7 @@
 self-test.
 
 Each sweep tick (the teams sweep, every 60 s) looks at every host's `last_report_at`. An always-on host (service.ALWAYS_ON) quiet for
-more than SILENT_S (5 min) is BROKEN: ONE notice to Ayman (interrupts) and ONE line in #ops that names it, remembered in hub_state
+more than SILENT_S (5 min; an hour in quiet hours) is BROKEN: ONE notice to Ayman (interrupts) and ONE line in #ops that names it, remembered in hub_state
 (`machine_silent:<host>` = when it was told). When the host reports again, ONE recovery notice and line, and the memory is cleared.
 While it lasts it is a line in the daily digest (`still_on`), never another push. A host that was already quiet for more than
 RETIRED_S (7 days) the first time it is seen is retired, not alerted. Any other machine may sleep: nothing is told here, the page
@@ -26,6 +26,9 @@ from hub.messages import attention, system_posts
 
 log = logging.getLogger("hub.machines.vitals")
 SILENT_S = 300.0
+SILENT_NIGHT_S = (
+    3600.0  # in Ayman's quiet hours: this alarm rings then too, so a short silence waits
+)
 RETIRED_S = 7 * 86400.0
 KEY = "machine_silent:"
 RETIRED = "retired"
@@ -64,6 +67,8 @@ async def sweep(db: Any, state: Any, at: datetime | None = None) -> None:
         return
     notifier = getattr(state, "notifier", None)
     names = dict(KNOWN)
+    night = attention.ON and attention.quiet_until(at) is not None
+    silent_s = SILENT_NIGHT_S if night else SILENT_S
     for row in await db.fetchall("SELECT host, last_report_at FROM machines"):
         host, last = row["host"], row["last_report_at"]
         age = _age_s(last, at)
@@ -75,7 +80,7 @@ async def sweep(db: Any, state: Any, at: datetime | None = None) -> None:
             continue
         if mem is None and age > RETIRED_S:
             await _remember(db, host, RETIRED)  # long gone before we looked: not an incident
-        elif mem is None and age > SILENT_S:
+        elif mem is None and age > silent_s:
             why = (
                 "The machine itself is up, this hub runs on it: its team supervisor is not reporting, so nothing starts or"
                 " restarts agents there."

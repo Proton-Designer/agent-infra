@@ -357,6 +357,27 @@ async def test_an_agent_that_still_does_not_read_rings_in_the_morning(awake):
     assert await attention.release(awake.db, now + MORNING)
 
 
+@pytest.mark.parametrize("again", [True, False])
+async def test_a_connector_connected_again_in_the_night_does_not_ring_in_the_morning(awake, again):
+    await awake.make("oauth-x", scopes=["hub:read"])
+    quiet_now()
+    now = datetime.now(UTC)
+
+    async def sign_in(family: str, revoked: str | None) -> None:
+        async with awake.db.write() as c:
+            await c.execute(
+                "INSERT INTO oauth_refresh(id,hash,family,agent_id,client_id,resource,created_at,expires_at,revoked_at)"
+                " VALUES (?,?,?,'oauth-x','c','r','x',?,?)",
+                (family, family, family, attention._iso(now + timedelta(days=30)), revoked),
+            )
+
+    await sign_in("f1", "x")
+    assert not await item(awake, attention.INTERRUPT, "oauth-disconnected:f1", now)
+    if again:
+        await sign_in("f2", None)
+    assert await attention.release(awake.db, now + MORNING) is not again
+
+
 async def test_an_agents_own_line_in_ops_never_rings(on):
     """Control: the daily self-test's FAIL line is an agent's own words."""
     await on.make("selftest", scopes=["hub:read", "hub:send"])

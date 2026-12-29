@@ -15,6 +15,12 @@ log = logging.getLogger("hub.teams")
 
 
 async def sweep_once(state: Any) -> None:
+    from hub.machines import vitals
+
+    try:  # first, and by itself: a step below that fails must not look like an absence of the hub; after a real one nobody is accused
+        await vitals.gap(state.db, state)
+    except Exception:
+        log.exception("marking the sweep failed")
     await delivery.sweep(
         state.db, state
     )  # TASK-210: send what waits, chase what is not acknowledged
@@ -33,10 +39,7 @@ async def sweep_once(state: Any) -> None:
     await cardtruth.archive_junk(
         state.db
     )  # CARD-TRUTH B6: a card with no title and no team for a week is archived
-    from hub.machines import vitals
-
     try:  # SELFTEST-SPLIT: an always-on machine silent for 5 minutes is told once; and once when it recovers. Its own guard: a raise here
-        await vitals.gap(state.db, state)  # first: after an absence of the hub nobody is accused
         await vitals.sweep(state.db, state)  # must never skip the sweeps after it
         await vitals.sweep_services(
             state.db, state

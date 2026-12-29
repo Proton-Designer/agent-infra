@@ -87,7 +87,7 @@ def quiet_until(now: datetime) -> datetime | None:
     return (over if over > local else over + timedelta(days=1)).astimezone(UTC)
 
 
-def _day_start(now: datetime) -> str:
+def day_start(now: datetime) -> str:
     local = now.astimezone(ZoneInfo(TZ))
     return _iso(local.replace(hour=0, minute=0, second=0, microsecond=0))
 
@@ -244,7 +244,7 @@ async def loop(db: Database, notifier: Any, alerts: Path | None, every_s: float 
 async def pushes_today(db: Database, now: datetime | None = None) -> int:
     row = await db.fetchone(
         f"SELECT COUNT(DISTINCT pushed_at) AS n FROM attention_items WHERE pushed_at >= ? AND {_BUDGETED}",  # noqa: S608
-        (_day_start(now or datetime.now(UTC)),),
+        (day_start(now or datetime.now(UTC)),),
     )
     return int(row["n"]) if row else 0
 
@@ -418,7 +418,7 @@ async def judge(db: Database, seq: int, now: datetime | None = None) -> bool:
         ):  # one agent cannot spend the day: its share, then the digest
             async with c.execute(
                 "SELECT COUNT(DISTINCT pushed_at) AS n FROM attention_items WHERE source=? AND pushed_at >= ?",
-                (item["source"], _day_start(now)),
+                (item["source"], day_start(now)),
             ) as cur:
                 mine = await cur.fetchone()
             assert mine is not None  # an aggregate always returns a row
@@ -427,7 +427,7 @@ async def judge(db: Database, seq: int, now: datetime | None = None) -> bool:
                 return False
         async with c.execute(
             f"SELECT COUNT(DISTINCT pushed_at) AS n FROM attention_items WHERE pushed_at >= ? AND {_BUDGETED}",  # noqa: S608
-            (_day_start(now),),
+            (day_start(now),),
         ) as cur:
             counted = await cur.fetchone()
         assert counted is not None  # an aggregate always returns a row
@@ -531,6 +531,16 @@ async def _over(db: Database, item: Any, now: datetime) -> bool:
             "SELECT json_extract(metrics,'$.alert') AS alert FROM machines WHERE host=?", (rest,)
         )
         return m is not None and not m["alert"]
+    if (
+        head == "oauth-disconnected"
+    ):  # `rest` = the sign-in that ended; its agent has another by now
+        return bool(
+            await db.fetchone(
+                "SELECT 1 FROM oauth_refresh WHERE agent_id IN (SELECT agent_id FROM oauth_refresh WHERE family=?)"
+                " AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ?",
+                (rest, _iso(now)),
+            )
+        )
     if head == "directive":
         return not await db.fetchone(
             "SELECT 1 FROM goal_deliveries WHERE goal_id=? AND escalated_at IS NOT NULL AND acked_at IS NULL"
@@ -589,7 +599,7 @@ async def release(db: Database, now: datetime | None = None) -> bool:
 async def held_today(db: Database, now: datetime | None = None) -> int:
     row = await db.fetchone(
         "SELECT COUNT(*) AS n FROM attention_items WHERE state='held' AND judged_at >= ?",
-        (_day_start(now or datetime.now(UTC)),),
+        (day_start(now or datetime.now(UTC)),),
     )
     return int(row["n"]) if row else 0
 
