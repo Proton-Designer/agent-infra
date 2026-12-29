@@ -11,7 +11,7 @@ import pytest
 
 from hub.delivery import reminders
 from hub.rules import hygiene
-from hub.teams import derive, forgotten, truth
+from hub.teams import authorship, derive, forgotten, truth
 from tests.at_once import at_once
 from tests.delivery.conftest import hub  # noqa: F401
 from tests.teams.test_binding import patch_id, send
@@ -437,3 +437,113 @@ async def test_what_no_merge_brought_is_not_reviewed_by_shipping(hub, repo, tmp_
     git(repo, "merge", "-q", "--ff-only", "engineer-1-x")
     got = await shipped(team, task, tip)
     assert not got["recorded"] and "no merge brought it" in got["line"]
+
+
+CODE = "\n".join(f"def step_{i}(value):  # of the lead\n    return value * {i} + 7" for i in range(8)) + "\n"  # fmt: skip
+
+
+async def by_lead(hub, team, repo: Path, texts: list[str], how: str = "card") -> list[str]:
+    """Commits of the lead's on a branch of their own, for another card or for none."""
+    git(repo, "switch", "-qc", "lead-own", "main")
+    cards = {"cards": [await card(hub, team, "Lead's own", "in_progress")]} if how == "card" else {"none": True}  # fmt: skip
+    out = []
+    for i, text in enumerate(texts):
+        (repo / f"lead{i}").write_text(text)
+        git(repo, "add", ".")
+        git(repo, "commit", "-qm", f"lead {i}")
+        sha = git(repo, "rev-parse", "HEAD")
+        r = await send(team, repo, "lead-own", "lead", sha=sha, **cards)
+        assert r.is_success, r.text
+        out.append(sha)
+    git(repo, "switch", "-q", "main")
+    return out
+
+
+async def onto_the_card(team, repo: Path, task: str, who: str = "e1") -> str:
+    """What stands in the tree is committed on the card's branch by its assignee, and told as theirs."""
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "work")
+    sha = git(repo, "rev-parse", "HEAD")
+    git(repo, "switch", "-q", "main")
+    r = await send(team, repo, "engineer-1-x", who, sha=sha, cards=[task], patch_id=patch_id(repo, sha))  # fmt: skip
+    assert r.is_success, r.text
+    return sha
+
+
+@pytest.mark.parametrize("how", ["card", "none"])
+@pytest.mark.parametrize("taken", ["picked", "touched up", "squashed", "a part", "moved", "gone"])
+async def test_the_leads_code_stays_the_leads_when_the_assignee_commits_it(
+    hub, repo, tmp_path, monkeypatch, how, taken
+):
+    """The new commit is the assignee's by its id. Shipping it would be the lead approving their own code."""
+    team, _, task, _ = await built(hub, repo, tmp_path, monkeypatch)
+    small = taken in ("picked", "gone")  # the whole change: one line is enough
+    texts = ["one line of the lead's\n"] if small else [CODE, CODE.replace("step", "leg")]
+    shas = await by_lead(hub, team, repo, texts, how)
+    git(repo, "switch", "-q", "engineer-1-x")
+    git(repo, "cherry-pick", "-n", *shas)
+    if taken == "touched up":
+        (repo / "lead0").write_text(CODE.replace("step_3(value)", "third(value)"))
+    if taken == "a part":
+        git(repo, "reset", "-q", "--hard")
+        (repo / "mine").write_text("mine\n" * 3 + "\n".join(CODE.split("\n")[4:12]) + "\n")
+    if taken == "moved":
+        git(repo, "mv", "-k", "lead0", "elsewhere")
+        (repo / "elsewhere").write_text(CODE.replace("    ", "\t"))
+    if taken == "gone":
+        for sha in shas:  # told with its patch-id from another clone: the commit itself is not here
+            async with hub.db.write() as c:
+                await c.execute(
+                    "INSERT OR REPLACE INTO card_commits(sha, patch_id, task_id, at) VALUES (?,?,?,'2026')",
+                    ("e" * 40, patch_id(repo, sha), "another"),
+                )
+                await c.execute("UPDATE commit_agents SET sha=? WHERE sha=?", ("e" * 40, sha))
+    tip = await onto_the_card(team, repo, task)
+    merge(repo, "engineer-1-x", "Merge X")
+    got = await shipped(team, task, tip)
+    assert not got["recorded"] and f"wrote commits of it ({tip[:12]}" in got["line"], got
+    assert E2 in got["line"] and (await verdicts(hub, task))[""] == (None, None)
+
+
+async def test_the_assignees_own_change_comes_back_through_the_lead(
+    hub, repo, tmp_path, monkeypatch
+):
+    """The lead carried it over from a branch of the assignee's that names no card; first is who made it."""
+    team, _, task, _ = await built(hub, repo, tmp_path, monkeypatch)
+    git(repo, "switch", "-qc", "trial", "main")
+    (repo / "t").write_text(CODE)
+    git(repo, "add", "t")
+    git(repo, "commit", "-qm", "trial")
+    first = git(repo, "rev-parse", "HEAD")
+    assert (await send(team, repo, "trial", "e1", sha=first, none=True)).is_success
+    commit(repo, "between")
+    git(repo, "switch", "-qc", "lead-own", "main")
+    git(repo, "cherry-pick", first)
+    copy = git(repo, "rev-parse", "HEAD")
+    assert (await send(team, repo, "lead-own", "lead", sha=copy, none=True)).is_success
+    git(repo, "switch", "-q", "engineer-1-x")
+    git(repo, "cherry-pick", copy)
+    tip = git(repo, "rev-parse", "HEAD")
+    git(repo, "switch", "-q", "main")
+    assert (await send(team, repo, "engineer-1-x", "e1", sha=tip, cards=[task])).is_success
+    merge(repo, "engineer-1-x", "Merge X")
+    assert (await shipped(team, task, tip))["recorded"]
+
+
+async def test_a_few_lines_that_everybody_writes_are_nobodys_copy(hub, repo, tmp_path, monkeypatch):
+    team, _, task, _ = await built(hub, repo, tmp_path, monkeypatch)
+    head = "from __future__ import annotations\n\nimport json\nimport re\nfrom typing import Any\n"
+    await by_lead(hub, team, repo, [head + "\nLEAD = 1\n" + CODE])
+    git(repo, "switch", "-q", "engineer-1-x")
+    (repo / "mine").write_text(head + "\nMINE = 1\n" + CODE.replace("7", "8").replace("lead", "eng"))  # fmt: skip
+    tip = await onto_the_card(team, repo, task)
+    merge(repo, "engineer-1-x", "Merge X")
+    assert (await shipped(team, task, tip))["recorded"]
+
+
+async def test_when_git_does_not_say_it_is_no_review(hub, repo, tmp_path, monkeypatch):
+    team, _, task, tip = await built(hub, repo, tmp_path, monkeypatch)
+    merge(repo, "engineer-1-x", "Merge X")
+    monkeypatch.setattr(authorship, "_out", lambda *a, **k: None)
+    got = await shipped(team, task, tip)
+    assert not got["recorded"] and "git does not say" in got["line"]

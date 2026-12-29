@@ -12,7 +12,6 @@ is asked to review a finished card."""
 
 from __future__ import annotations
 
-import json
 import re
 from typing import Any
 
@@ -28,7 +27,7 @@ from hub.limits import get_limits
 from hub.messages import system_posts
 from hub.rooms.errors import HubError
 from hub.rules import hygiene
-from hub.teams import approval, derive, late, truth
+from hub.teams import approval, authorship, derive, late, truth
 from hub.teams import common as cm
 
 VERDICTS = ("APPROVE", "CHANGES")
@@ -299,6 +298,7 @@ async def _late(
 FULL = re.compile(r"[0-9a-f]{40}")
 BY_SHIPPING = "reviewed by shipping"
 WROTE = "the lead wrote commits of it"
+NEVER_TOLD = "the hub was never told who made {}"
 # did `lead` make a commit reported for the card, whether or not it is in what was shipped now? The same change under a new id (a rebase of
 # somebody else's commit) is not writing it
 _WROTE = (
@@ -322,40 +322,28 @@ async def _names(repo: str, task_id: str, merge: str, brought: list[str]) -> boo
     return task_id in hygiene.trailer_ids((said or "").split("\x1e"))
 
 
-async def _not_others(db: Database, repo: str, task_id: str, brought: list[str], me: str) -> str:
-    """Why the commits that went in are not known to be other people's work ("" = they are). Who made a commit is what the commit hook of
-    the session that made it told, for whatever card or none. One nobody told of (no hook, a conflict solved in a rebase) could be
-    anybody's, and git's author name says nothing here: the agents of a machine commit under the same one. The same change under a new
-    id is the work of whoever told of it, and a merge that changes nothing itself is nobody's."""
-    makers = await db.fetchall(
-        "SELECT j.value AS sha, a.agent_id AS maker FROM json_each(?) j LEFT JOIN commit_agents a ON a.sha=j.value"
-        " WHERE a.agent_id IS NULL OR a.agent_id=?",
-        (json.dumps(brought), me),
-    )
-    others: set[str] | None = None
-    for r in makers:
-        combined = await truth.git(repo, "rev-list", "--parents", "-n1", r["sha"]) or ""
-        if len(combined.split()) > 2:
-            if await truth.git(repo, "diff-tree", "--cc", "--no-commit-id", "-r", r["sha"]) == "":
-                continue
-        elif patch := await approval.patch_id(repo, r["sha"]):
-            if others is None:
-                others = await _patches(db, repo, task_id, me)
-            if patch in others:
-                continue
-        return WROTE if r["maker"] else f"the hub was never told who made {r['sha'][:12]}"
-    return ""
-
-
-async def _patches(db: Database, repo: str, task_id: str, me: str) -> set[str]:
-    """The changes that others than `me` made for this card, as their hooks told."""
-    out = set()
-    for r in await db.fetchall(
-        "SELECT k.sha, k.patch_id FROM card_commits k JOIN commit_agents a ON a.sha=k.sha AND a.agent_id != ? WHERE k.task_id=?",
-        (me, task_id),
-    ):
-        out |= {r["patch_id"], await approval.patch_id(repo, r["sha"])}
-    return out
+async def _not_others(db: Database, repo: str, base: str, brought: list[str], me: str) -> str:
+    """Why the commits that went in on top of `base` are not known to be other people's work ("" = they are). Who made a commit is what the
+    commit hook of the session that made it told, for whatever card or none. One nobody told of (no hook, a conflict solved in a rebase)
+    could be anybody's, and git's author name says nothing here: the agents of a machine commit under the same one. The same change under
+    a new id is the work of whoever made it first (hub.teams.authorship), and a merge that changes nothing itself is nobody's."""
+    shown = await truth.git(repo, "rev-list", "--parents", "--no-walk", *brought)
+    if shown is None:
+        return "git does not say what came in"
+    joins = {x.split()[0] for x in shown.splitlines() if len(x.split()) > 2}
+    for sha in (x for x in brought if x in joins):
+        r = await db.fetchone("SELECT agent_id FROM commit_agents WHERE sha=?", (sha,))
+        if r is not None and r["agent_id"] != me:
+            continue
+        if await truth.git(repo, "diff-tree", "--cc", "--no-commit-id", "-r", sha) != "":
+            return WROTE if r else NEVER_TOLD.format(sha[:12])
+    plain = [x for x in brought if x not in joins]
+    sha, whose = await authorship.leads_work(db, repo, base, plain, me)
+    if whose == "git":
+        return "git does not say what came in"
+    if whose == "nobody":
+        return NEVER_TOLD.format(sha[:12])
+    return f"{WROTE} ({sha[:12]} is their change)" if sha else ""
 
 
 async def _went_in(db: Database, task_id: str, sha: str, me: str) -> tuple[str, str]:
@@ -377,7 +365,7 @@ async def _went_in(db: Database, task_id: str, sha: str, me: str) -> tuple[str, 
         brought = came.split()
         if not tip and not await _names(where, task_id, merge, brought):
             return "", f"nothing that came in with {sha[:12]} names this card"
-        return judged, await _not_others(db, where, task_id, brought, me)
+        return judged, await _not_others(db, where, f"{merge}^1", brought, me)
     return "", f"the hub does not see {sha[:12]} on the main branch"
 
 
