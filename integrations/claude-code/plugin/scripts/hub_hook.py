@@ -1324,6 +1324,7 @@ EVIDENCE_BATCH = 50  # rows the hub takes in one call
 EVIDENCE_SEND_S = (
     2.5  # for all calls of one hook run (its limit is 5 s); what is left goes with the next one
 )
+EVIDENCE_ALL_S = 2.5  # past it no further part is begun: the waits for locks, git and the hub add up, and at 5 s the hook is killed
 EVIDENCE_CMD_MAX = 1000
 EVIDENCE_KEEP_S = 14 * 86400.0  # as long as the hub keeps a row
 EVIDENCE_FILE_MAX = (
@@ -1764,7 +1765,7 @@ class Outbox:
         with self.lock():
             self._save({**self.state(), key: until})
 
-    def send(self, soon: bool = False) -> None:
+    def send(self, soon: bool = False, end: float = 0) -> None:
         """Give the hub what waits, oldest first, in batches. No answer: it stays. A hub without the ledger, a token it does not
         take: it stays, and is tried again in a few minutes. Refused as it is: the rows go one by one, so only the one at fault is
         set aside. `soon`: another call follows (a tool is about to run), so a hub that was just away is not waited for."""
@@ -1777,9 +1778,9 @@ class Outbox:
             return
         mine = False
         try:
-            with self.lock("send"):
+            with self.lock("send", 0.3):
                 mine = True
-                self._send_all(time.monotonic() + EVIDENCE_SEND_S)
+                self._send_all(end or time.monotonic() + EVIDENCE_SEND_S)
         except TimeoutError:
             if mine:
                 raise
@@ -2045,7 +2046,7 @@ def _gather(box: Outbox, sid: str, transcript: str) -> None:
         jobs = state_dir() / f"jobs-{s}.jsonl"
         waits = state_dir() / f"bg-{s}.json"
         if jobs.exists() or jobs.with_name(jobs.name + ".taken").exists() or waits.exists():
-            with box.lock("gather", 2.0):  # two hooks at once would each take half
+            with box.lock("gather"):  # two hooks at once would each take half
                 job_rows(s, box.file)
                 finished_background(s, transcript if s == sid else "", box.file)
 
@@ -2075,9 +2076,13 @@ def record_evidence(data: dict[str, Any], failed: bool) -> None:
         return
     unwritten: list[dict[str, Any]] = []
     trouble: list[str] = []
+    end = time.monotonic() + EVIDENCE_ALL_S
 
     def step(what: str, do: Callable[[], Any]) -> Any:
         """Each on its own: one that fails costs none of the others, and is said here and at the hub."""
+        until = end + 1 if what == "send" else end  # it comes last: slow parts must not keep it out
+        if what not in ("row", "write", "background") and time.monotonic() >= until:
+            return None  # what waits is on this machine: the next call does it
         try:
             return do()
         except _EVIDENCE_ERRORS as e:
@@ -2099,7 +2104,7 @@ def record_evidence(data: dict[str, Any], failed: bool) -> None:
 
         step("background", remember)
     step("adopt", box.adopt)
-    step("send", lambda: box.send(soon=before))
+    step("send", lambda: box.send(soon=before, end=end + 1.5))
     step("prune", box.prune)
     if trouble:
         box.tell(unwritten, "; ".join(trouble)[:200])

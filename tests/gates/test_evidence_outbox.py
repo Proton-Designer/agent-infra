@@ -523,6 +523,32 @@ def test_finished_jobs_of_many_slow_trees_are_taken_a_few_at_a_time(h, at_hub, m
     assert not list(h.state.glob("jobs-*")) and said(h).count("set aside") == 1
 
 
+@pytest.mark.parametrize("before", [True, False])
+def test_waits_that_add_up_end_before_claude_code_ends_the_hook(h, at_hub, monkeypatch, before):
+    """Each wait has a limit, and together they came to more than the 5 s after which the hook is killed."""
+    h.record_evidence(bash("git status"), False)
+    _spool(h, ("tok-abc", "mine"))
+    (h.state / "jobs-s-1.jsonl").write_text(json.dumps({**JOB, "started": time.time()}) + "\n")
+    clock = [1000.0]
+    monkeypatch.setattr(h.time, "monotonic", lambda: clock[0])
+
+    def busy(_fd, seconds):
+        clock[0] += seconds
+        raise TimeoutError("lock")
+
+    def slow(*_a, timeout=1.0, **_k):
+        clock[0] += 1.0
+        raise h.HubError(0)
+
+    monkeypatch.setattr(h, "flock_within", busy)
+    monkeypatch.setattr(h, "call", slow)
+    event = "PreToolUse" if before else "PostToolUse"
+    h.record_evidence({**bash("pytest -q x"), "hook_event_name": event}, False)
+    assert clock[0] - 1000 <= 4.5
+    assert "pytest -q x" not in waiting(h)
+    assert before or "1 result(s) lost" in said(h)  # neither written down nor sent: said
+
+
 def test_a_hand_over_a_killed_hook_left_is_finished_though_the_file_holds_only_others(h, at_hub):
     mine = _spool(h, ("tok-abc", "mine"))
     mine.rename(mine.with_name(mine.name + ".taken"))
@@ -670,3 +696,11 @@ def test_the_hook_stays_within_python_3_9():
     source = HOOK.read_text() + (ROOT / "hub_teams/assets/hub_card.py").read_text()
     for newer in ("strict=", "datetime.UTC", "tomllib", "itertools.pairwise", "except*"):
         assert newer not in source, newer
+
+
+def test_a_slow_tree_does_not_keep_a_members_results_at_home(h, at_hub, monkeypatch):
+    """A team member's hook runs only after a tool: git may use up most of its time each time, and the hub must hear all the same."""
+    _slow_git(h, monkeypatch, 0.95)
+    for i in range(3):
+        h.record_evidence(bash(f"pytest -q {i}"), False)
+        assert at_hub.cmds[-1] == f"pytest -q {i}"
