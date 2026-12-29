@@ -44,8 +44,10 @@ LASTS_S = 7 * 86400  # an event that goes on this long may ring once more
 # `source` of the hub's own alarms (public exposure, a broken bridge, hub down): their own reserve. They ring always (deduped),
 # in quiet hours too, and never use up or wait for the daily budget. No agent id can contain "@".
 HUB = "@hub"
-# only an interrupt of the hub's own is outside the day's budget: anything else it raises is counted like the rest
-_BUDGETED = "(IFNULL(source, '') != '@hub' OR cls != 'interrupt')"
+# only an interrupt of the hub's own is outside the day's budget: anything else it raises is counted like the rest. So is a long queue
+# wait, which is told once in its life: it neither uses up a push nor waits for one (his quiet hours it does wait for)
+ONCE = "queue-wait:"
+_BUDGETED = f"(IFNULL(source, '') != '@hub' OR cls != 'interrupt') AND substr(subject_key, 1, {len(ONCE)}) != '{ONCE}'"
 RELEASE_LABEL = "held overnight"
 PROMPT_AFTER_S = 30  # the terminal shows a permission prompt within this many seconds after the question on his phone ended
 
@@ -438,7 +440,7 @@ async def judge(db: Database, seq: int, now: datetime | None = None) -> bool:
         ) as cur:
             counted = await cur.fetchone()
         assert counted is not None  # an aggregate always returns a row
-        if counted["n"] >= BUDGET:
+        if counted["n"] >= BUDGET and not item["subject_key"].startswith(ONCE):
             await decided("held")
             return False
         await decided("pushed", pushed_at=stamp)
@@ -604,7 +606,10 @@ async def release(db: Database, now: datetime | None = None) -> bool:
             first = await _told(db, r, _t(r["judged_at"]), ("pushed", "queued"))
             if (first is None or first["seq"] in dropped) and not await _over(db, r, now):
                 open_.append(r["seq"])
-        spent = await pushes_today(db, now) >= BUDGET
+        once = any(r["seq"] in open_ and r["subject_key"].startswith(ONCE) for r in due)
+        spent = (
+            await pushes_today(db, now) >= BUDGET and not once
+        )  # that push goes anyway: the rest rides along
         for seqs, state, pushed_at in (
             (dropped, "digest", None),
             (open_, "held" if spent else "pushed", None if spent else stamp),
