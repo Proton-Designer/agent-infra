@@ -183,6 +183,24 @@ async def test_pipeline_tools_end_to_end_with_block_and_post(env: Env):
     assert await env.app.state.db.fetchone(
         "SELECT 1 FROM members m JOIN teams t ON t.room_id=m.room_id WHERE m.agent_id='stranger'"
     )
+    team_room = (await env.app.state.db.fetchone("SELECT room_id FROM teams WHERE id='kg2'"))[
+        "room_id"
+    ]
+    # TEXT-MENTION: a member of the team's room who is not in the team can be addressed, by field and by name in the text
+    p3, err = await call(
+        env, "kg2-engineer-1", "team_post", team="kg2", text="over to you", mention="stranger"
+    )
+    assert not err, p3
+    p4, err = await call(
+        env, "kg2-engineer-1", "team_post", team="kg2", text="@stranger and @pub-nobody, look"
+    )
+    assert not err and p4["mentioned_from_text"] == ["stranger"]
+    p5, err = await call(env, "kg2-engineer-1", "send", room=team_room, text="@stranger once more")
+    assert not err and p5["mentioned_from_text"] == ["stranger"]
+    refused, err = await call(
+        env, "kg2-engineer-1", "team_post", team="kg2", text="hi", mention="ayman-nobody"
+    )
+    assert err and "not in the team's room" in str(refused)
 
 
 @with_env

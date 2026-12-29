@@ -19,7 +19,7 @@ from hub.limits import Limits
 from hub.limits import manager as limits_cfg
 from hub.limits.manager import HOP_LIMIT
 from hub.messages import attachments as atts
-from hub.messages import attention, forward, reactions, reserved, system_posts
+from hub.messages import attention, forward, reactions, reserved, system_posts, text_mentions
 from hub.messages.envelope import ENVELOPE_SELECT, OWNER_ID, to_envelope
 from hub.rooms import perms
 from hub.rooms import service as rooms
@@ -371,6 +371,7 @@ async def send_message(
             db, ctx, room, msg_id, ts, expires, sender_kind, body, data_json, kind,
             thread_root, mentions, requires_ack, task, att_ids, client_msg_id, owner_attention, cc, everyone,
             ring_now,
+            from_hub or ctx.agent_id == "system",
         )  # fmt: skip
     except _PairLimit as e:
         await _pair_alert(db, ctx, room, e.chain, e.tasks)
@@ -552,6 +553,7 @@ async def _insert(
     cc: list[str] | None = None,
     everyone: bool = False,
     ring_now: bool = False,
+    hubs_words: bool = False,  # written by hub code: its text is not read for @names
 ) -> dict[str, Any]:
     explicit = mentions  # SEND-ONLY-FORWARD copies go for names the sender typed, not for @everyone
     async with db.write() as c:
@@ -596,6 +598,17 @@ async def _insert(
             ) as cur:
                 members = [r["agent_id"] for r in await cur.fetchall()]
             mentions = list(dict.fromkeys([*mentions, *members]))
+        # TEXT-MENTION: "@name" in a room message is a mention like any other, so it goes in before every limit below reads them
+        from_text: list[str] = []
+        outside: list[str] = []
+        over: list[str] = []
+        if room["kind"] != "dm" and not hubs_words:
+            here, outside = await text_mentions.resolve(c, room["id"], ctx.agent_id, body)
+            new = [a for a in here if a not in mentions and a not in (cc or [])]  # cc stays cc
+            free = max(0, MAX_MENTIONS - len(mentions))
+            from_text, over = new[:free], new[free:]
+            mentions = [*mentions, *from_text]
+            explicit = [*explicit, *from_text]  # typed by the sender: a send-only address is copied
         cc = [a for a in cc or [] if a not in mentions]  # a mention wins
         # a DM rings at once anyway: it uses no allowance
         ring_now, capped = ring_now and room["kind"] != "dm", False
@@ -709,6 +722,13 @@ async def _insert(
             )
     if capped:
         extra = {**extra, "now_capped": True}
+    for key, who in (
+        ("mentioned_from_text", from_text),
+        ("not_in_room", outside[:MAX_MENTIONS]),  # "@name" of somebody who is not told
+        ("over_mention_limit", over),
+    ):
+        if who:
+            extra = {**extra, key: who}
     return {"id": msg_id, "seq": seq, "hop": hop, "room_id": room["id"], "created_at": ts, **extra}
 
 
