@@ -330,11 +330,11 @@ async def approve(
         raise OAuthError("invalid_request", "unknown connector kind")
     await expire(db)
     row = await db.fetchone("SELECT * FROM oauth_requests WHERE id=? AND status='pending'", (rid,))
-    slot = await slots.get(db, _slot_of(row["resource"])) if row else None
-    # an address that belongs to an agent already: approving says who may speak as it, not what it may do
-    granted = None if slot and slot["agent_id"] else checked_grant(scopes)
     if row is None:
         raise OAuthError("invalid_request", "no such pending request")
+    slot = await slots.get(db, _slot_of(row["resource"]))
+    # an address that belongs to an agent already: approving says who may speak as it, not what it may do
+    granted = None if slot and slot["agent_id"] else checked_grant(scopes)
     if row["changed"] and not confirm_changed:
         raise OAuthError(
             "confirm_required",
@@ -431,9 +431,8 @@ async def _approve_in(
     # an agent that has an address keeps what it may do, whichever app signs in there (an app may register itself anew each time)
     keep = slot is not None and bool(slot["agent_id"])
     if slot is not None and keep:
-        held = await db.fetchone("SELECT scopes FROM agents WHERE id=?", (slot["agent_id"],))
         # but deen: a persona has its connector's scopes, and only at an address of its own do those for the Brain open anything
-        granted = brain_defaults.without_deen(json.loads(held["scopes"]) if held else [], slot["agent_id"])  # fmt: skip
+        granted = brain_defaults.without_deen(await slots.rights(db, slot["agent_id"]), slot["agent_id"])  # fmt: skip
     else:
         granted = wanted or await _auto_scopes(db, row)
     if (
@@ -612,9 +611,7 @@ async def pending(db: Database) -> list[dict[str, Any]]:
         client = await cached_client(db, r["client_id"])
         slot = await slots.get(db, _slot_of(r["resource"]))
         agent = (
-            await db.fetchone(
-                "SELECT id, display_name, scopes FROM agents WHERE id=?", (slot["agent_id"],)
-            )
+            await db.fetchone("SELECT id, display_name FROM agents WHERE id=?", (slot["agent_id"],))
             if slot and slot["agent_id"]
             else None
         )
@@ -633,10 +630,15 @@ async def pending(db: Database) -> list[dict[str, Any]]:
                 "changed": bool(r["changed"]),
                 # an address that is an agent's already: whose, what it keeps, and whether another vendor's app is asking
                 "speaks_as": label.owner_label(agent["id"], agent["display_name"]) if agent else "",
-                "keeps": brain_defaults.without_deen(json.loads(agent["scopes"]), agent["id"])
+                "keeps": brain_defaults.without_deen(
+                    await slots.rights(db, agent["id"]), agent["id"]
+                )
                 if agent
                 else [],  # fmt: skip
-                "wrong_app": bool(slot and app and app != slot["kind"]),
+                # one the hub does not know counts too, where it would know the right one (Gemini registers under no name of its own)
+                "wrong_app": bool(
+                    slot and app != slot["kind"] and (app or (agent and slot["kind"] != "gemini"))
+                ),  # fmt: skip
                 "slot_kind": slot["kind"] if slot else "",
             }
         )

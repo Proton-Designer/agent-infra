@@ -105,14 +105,36 @@ OLD = {  # what the old way in does while a move is under way
 }
 
 
+async def rights(db: Database, agent_id: str) -> list[str]:
+    """What a sign-in on this agent's own address may do: what the agent may, and while it is still a persona never more than its
+    connector has right now (as on every call through that one, hub/agents/personas.py)."""
+    row = await db.fetchone(
+        "SELECT a.scopes, d.scopes AS door FROM agents a LEFT JOIN personas p ON p.agent_id=a.id AND p.revoked_at IS NULL"
+        " LEFT JOIN agents d ON d.id=p.door_id WHERE a.id=?",
+        (agent_id,),
+    )
+    if row is None:
+        return []
+    held = json.loads(row["scopes"])
+    most = held if row["door"] is None else json.loads(row["door"])
+    return [s for s in held if s in most]
+
+
+async def _keep_to_door(c: Any, db: Database, agent_id: str) -> None:
+    await c.execute(
+        "UPDATE agents SET scopes=? WHERE id=?",
+        (json.dumps(await rights(db, agent_id)), agent_id),
+    )
+
+
 async def create_for(db: Database, owner_id: str, agent_id: str) -> dict[str, Any]:
     """An address for an agent that exists. It keeps its id, name, rooms, tasks, history, unread mail, scopes and wake: the address is
     one more way in to the same agent. Changes nothing about the way it speaks today."""
     async with db.write() as c:
         agent = await db.fetchone(
-            "SELECT a.id, a.display_name, a.kind, a.trust_tier, a.scopes, p.door_id, d.scopes AS door_scopes,"
+            "SELECT a.id, a.display_name, a.kind, a.trust_tier, p.door_id,"
             " EXISTS (SELECT 1 FROM oauth_grants g WHERE g.agent_id=a.id AND g.slot='') AS plain FROM agents a"
-            " LEFT JOIN personas p ON p.agent_id=a.id AND p.revoked_at IS NULL LEFT JOIN agents d ON d.id=p.door_id"
+            " LEFT JOIN personas p ON p.agent_id=a.id AND p.revoked_at IS NULL"
             " WHERE a.id=? AND a.revoked_at IS NULL",
             (agent_id,),
         )
@@ -143,12 +165,7 @@ async def create_for(db: Database, owner_id: str, agent_id: str) -> dict[str, An
             (slug, name[:60], agent["kind"], agent_id, now()),
         )
         if agent["door_id"]:
-            # behind the connector it never has more than the connector: nor on its own address, should that have been narrowed since
-            held = set(json.loads(agent["door_scopes"]))
-            await c.execute(
-                "UPDATE agents SET scopes=? WHERE id=?",
-                (json.dumps([s for s in json.loads(agent["scopes"]) if s in held]), agent_id),
-            )
+            await _keep_to_door(c, db, agent_id)
         await audit(
             c, owner_id, "cloud_slot.create", slug, {"kind": agent["kind"], "agent_id": agent_id}
         )
@@ -215,6 +232,8 @@ _LISTING = (
     " (SELECT group_concat(b.agent_id, ', ') FROM personas b WHERE b.door_id = s.agent_id AND b.revoked_at IS NULL) AS behind,"
     " p.door_id, p.last_used_at AS old_used, h.value AS note,"
     f" EXISTS (SELECT 1 FROM oauth_refresh r WHERE r.agent_id = s.agent_id AND r.{_ON_SLOT} AND {_LIVE}) AS signed_in,"
+    f" EXISTS (SELECT 1 FROM oauth_refresh r WHERE r.agent_id = s.agent_id AND r.{_ON_SLOT} AND r.created_at >= s.created_at)"
+    " AS was_in,"
     f" EXISTS (SELECT 1 FROM oauth_refresh r WHERE r.family = json_extract(h.value, '$.family') AND {_LIVE}) AS note_live,"
     # the old way in: its connector's sign-ins for a persona, its own on the plain address for the others; or a token of its own
     " (EXISTS (SELECT 1 FROM oauth_refresh r WHERE r.agent_id = COALESCE(p.door_id, s.agent_id)"
@@ -239,7 +258,8 @@ def _state(r: Any, note: dict[str, Any]) -> str:
         return "works" if note["named"] or not r["door_id"] else "unnamed"
     if r["waiting"]:
         return "waiting"
-    return "signed_in" if r["signed_in"] else "ended" if r["bound_at"] else "made"
+    # not `bound_at`: the Brain address may have been approved first, and nobody has signed in on this one yet
+    return "signed_in" if r["signed_in"] else "ended" if r["was_in"] else "made"
 
 
 async def listing(
@@ -257,9 +277,9 @@ async def listing(
         state = _state(r, note)
         out.append(
             {
-                **{k: r[k] for k in r.keys() if k not in ("note", "note_live")},
+                **{k: r[k] for k in r.keys() if k not in ("note", "note_live", "was_in")},
                 "label": owner_label(r["agent_id"] or r["slug"], r["display_name"]),
-                "apps": plain(r["apps"], 120),
+                "apps": plain(", ".join(dict.fromkeys((r["apps"] or "").split(", "))), 120),
                 "url": connector_url(origin, r["slug"]),
                 "brain_url": origin + slot_path(r["slug"], True),
                 "active": r["agent_id"] is not None and r["revoked_at"] is None,
@@ -303,7 +323,8 @@ async def _shared_mark(c: Any, slot: dict[str, Any]) -> None:
         await c.execute(
             "UPDATE messages SET via_client=(SELECT MIN(client_id) FROM oauth_grants WHERE agent_id=:door),"
             " via_slots=(SELECT COALESCE(group_concat(slot, ','), '') FROM oauth_grants WHERE agent_id=:door)"
-            " WHERE sender_id=:agent AND via_slots=:slug",
+            # one grant for each time the app was added (Gemini): "alfred,alfred"
+            " WHERE sender_id=:agent AND REPLACE(via_slots || ',', :slug || ',', '')=''",
             {"door": slot["door_id"], "agent": slot["agent_id"], "slug": slot["slug"]},
         )
 
@@ -322,6 +343,7 @@ async def finish_move(db: Database, owner_id: str, slug: str, notifier: Any = No
         agent_id = slot["agent_id"]
         if slot["door_id"]:
             await _shared_mark(c, slot)
+            await _keep_to_door(c, db, agent_id)
             await c.execute("DELETE FROM personas WHERE agent_id=?", (agent_id,))
             named = await db.fetchone("SELECT display_name FROM agents WHERE id=?", (agent_id,))
             assert named is not None
