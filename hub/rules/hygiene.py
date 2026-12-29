@@ -155,10 +155,13 @@ async def _verdicts(db: Database, ids: list[str]) -> dict[str, str | None]:
     if not ids:
         return {}
     rows = await db.fetchall(
-        f"SELECT task_id, verdict FROM card_reviews WHERE sha='' AND task_id IN ({','.join('?' * len(ids))})",  # noqa: S608
+        f"SELECT task_id, verdict FROM both_card_reviews WHERE sha='' AND task_id IN ({','.join('?' * len(ids))})",  # noqa: S608
         tuple(ids),
     )
-    out = {r["task_id"]: r["verdict"] for r in rows}
+    said: dict[str, list[str | None]] = {}
+    for r in rows:
+        said.setdefault(r["task_id"], []).append(r["verdict"])
+    out = {task_id: approval.together(verdicts) for task_id, verdicts in said.items()}
     for task_id, verdict in out.items():  # an APPROVE of another commit is no verdict on this one
         if verdict == "APPROVE" and not await approval.stands(db, task_id):
             out[task_id] = None

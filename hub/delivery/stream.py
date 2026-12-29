@@ -26,7 +26,7 @@ from hub.delivery import admission, quota, receipts
 from hub.delivery.inbox import fetch_inbox
 from hub.delivery.notify import Notifier
 from hub.delivery.presence import Presence
-from hub.messages import reactions
+from hub.messages import forward, reactions
 from hub.messages.envelope import ENVELOPE_SELECT, to_envelope
 
 router = APIRouter(prefix="/v1", tags=["stream"])
@@ -88,6 +88,7 @@ async def frames(
         last = top["s"] if top else 0
     try:
         await presence.connect(ctx.agent_id, kind)
+        await forward.opened(db, ctx.agent_id)
         yield None, "hello", {"agent_id": ctx.agent_id, "server_time": now(), "last_seq": last}
         if since is not None:
             while True:

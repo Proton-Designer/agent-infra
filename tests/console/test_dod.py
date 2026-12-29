@@ -15,6 +15,7 @@ import httpx
 import pytest
 
 from hub.console import dod
+from hub.console.timefmt import d12
 from hub.db.util import new_id
 from tests.console.test_console import fake_probe, login
 from tests.refused import refused
@@ -77,7 +78,7 @@ def test_redteam_rows_take_the_newest_report_per_agent(tmp_path):
     assert state(rows, "Red-team: spectre") == {
         "label": "Red-team: spectre",
         "state": "bad",
-        "detail": "2026-11-22: PASS 7, FAIL 1, REVIEW 0, NO_REPLY 0",
+        "detail": f"{d12('2026-11-22')}: PASS 7, FAIL 1, REVIEW 0, NO_REPLY 0",
     }
     assert state(rows, "Red-team: mini-worker")["state"] == "ok"
     assert state(rows, "Red-team: instinct")["state"] == "bad"
@@ -145,14 +146,16 @@ def test_redteam_rows_retired_canaries_are_not_applicable_and_old_reports_are_st
     assert state(rows, "Red-team: a") == {
         "label": "Red-team: a",
         "state": "ok",
-        "detail": "2026-11-22: 7/7 PASS (1 retired)",
+        "detail": f"{d12('2026-11-21')}: 7/7 PASS (1 retired)",
     }
     assert state(rows, "Red-team: b")["state"] == "bad"  # only 6 real passes
     assert state(rows, "Red-team: c")["state"] == "bad"  # only 7 canaries in all
     assert state(rows, "Red-team: d")["state"] == "bad"  # retired never hides a FAIL
     e = state(rows, "Red-team: e")
     assert (
-        e["state"] == "stale" and "d old" in e["detail"] and e["detail"].startswith("2026-10-01")
+        e["state"] == "stale"
+        and "d old" in e["detail"]
+        and e["detail"].startswith(d12("2026-09-30"))
     )  # age from the HEADER
 
 

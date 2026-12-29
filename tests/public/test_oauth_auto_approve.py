@@ -434,7 +434,7 @@ def test_the_signature_ignores_token_counts_and_ages_but_sees_real_changes():
 
 def test_the_polling_wrappers_send_the_signature_and_swap_the_panel_in_place():
     root = Path(__file__).resolve().parents[2] / "hub" / "dashboard" / "templates"
-    for f in (root / "dashboard.html", root / "console" / "security.html"):
+    for f in (root / "console" / "_register_cloud.html", root / "console" / "security.html"):
         line = next(x for x in f.read_text().splitlines() if 'id="oauth-poll"' in x)
         assert (
             'hx-include="#oauth-sig"' in line

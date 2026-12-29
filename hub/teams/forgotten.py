@@ -71,28 +71,52 @@ REVIEW_S = 24 * 3600
 REVIEW_KEY = "review-waiting:"
 
 
+async def _gone(db: Database, team_id: str, who: str) -> bool:
+    """Can this reviewer answer no more: revoked, expired, or out of the card's team?"""
+    return not await db.fetchone(
+        "SELECT 1 FROM team_members m JOIN agents a ON a.id=m.agent_id AND a.revoked_at IS NULL WHERE m.team_id=? AND m.agent_id=?"
+        " AND m.removed_at IS NULL",
+        (team_id, who),
+    )
+
+
 async def scan_reviews(db: Database, at: datetime) -> list[dict[str, Any]]:
-    """Cards in review for REVIEW_S with no verdict at all (nobody answered, or nobody was asked), in running teams."""
+    """Cards in review for REVIEW_S that wait for a verdict (nobody answered, or nobody was asked), or for that of one of the two reviewers,
+    in running teams. `reviewer`, `gone` and `overdue` are of the silent one; `also`: the second one, where both are; `answered`: the other
+    one did."""
+    from hub.teams import approval  # noqa: PLC0415
+
     cut = _iso(at - timedelta(seconds=REVIEW_S))
     rows = await db.fetchall(
         "SELECT t.message_id AS id, t.team_id, t.assignee_id, t.updated_at, m.lead_agent_id AS lead,"
-        " (SELECT r.reviewer_id FROM card_reviews r WHERE r.task_id=t.message_id AND r.sha='') AS reviewer,"
-        " EXISTS (SELECT 1 FROM card_reviews r JOIN agents a ON a.id=r.reviewer_id AND a.revoked_at IS NOT NULL WHERE r.task_id=t.message_id"
-        " AND r.sha='') AS gone FROM tasks t JOIN teams m ON m.id=t.team_id"
+        " (SELECT json_group_array(json_object('reviewer', r.reviewer_id, 'seat', r.seat)) FROM both_card_reviews r WHERE"
+        f" r.task_id=t.message_id AND r.sha='' AND {reminders.SILENT}) AS silent,"
+        " EXISTS (SELECT 1 FROM both_card_reviews v WHERE v.task_id=t.message_id AND v.sha='' AND v.verdict IS NOT NULL) AS answered"
+        " FROM tasks t JOIN teams m ON m.id=t.team_id"
         " WHERE t.state='review' AND t.updated_at < ? AND m.status='running' AND m.lead_agent_id IS NOT NULL"
-        " AND NOT EXISTS (SELECT 1 FROM card_reviews r WHERE r.task_id=t.message_id AND r.verdict IS NOT NULL)"
+        f" AND {reminders.UNANSWERED}"
         " AND NOT EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL)"
         " ORDER BY t.updated_at",
         (cut,),
     )
     queue, out = waits.jobs() if rows else {}, []
-    for r in rows:  # with no reviewer named it is the lead's turn: there is nothing to wait for
-        if r["gone"]:  # nobody can answer any more
-            out.append({**dict(r), "overdue": ""})
-            continue
-        overdue = await waits.judge(db, r["reviewer"], at, queue) if r["reviewer"] else ""
-        if overdue is not None:
-            out.append({**dict(r), "overdue": overdue})
+    for r in rows:
+        silent = []
+        asked = json.loads(r["silent"])
+        # what they approved may be the very work that was handed in again and is in by now: then nothing is waited for
+        holds = {a.reviewer for a in await approval.asked(db, r["id"]) if a.verdict} if asked else ()  # fmt: skip
+        for who in asked:
+            if who["reviewer"] in holds:
+                continue
+            gone = await _gone(db, r["team_id"], who["reviewer"])
+            # one who is gone can answer no more: there is nothing to wait for
+            overdue = "" if gone else await waits.judge(db, who["reviewer"], at, queue)
+            if overdue is not None:
+                silent.append({**who, "gone": gone, "overdue": overdue})
+        if r["silent"] == "[]":  # with no reviewer named it is the lead's turn
+            silent = [{"reviewer": None, "gone": False, "overdue": ""}]
+        if silent:
+            out.append({**dict(r), **silent[0], "also": silent[1:]})
     return out
 
 
@@ -135,17 +159,17 @@ async def scan_stale_active(db: Database, at: datetime) -> list[dict[str, Any]]:
 async def scan_moved_tips(db: Database, at: datetime) -> list[dict[str, Any]]:
     """CARD-TRUTH C8: a card in review that WAS approved, whose branch has commits after that APPROVE (the approval no longer covers the
     tip, so the card correctly stays in review after its deploy: CHANNEL-PLUGIN sat there with 0 cards moved after C6 was pushed to the same
-    branch) and that nobody was told about. [{id, lead, tip, reviewer}]. Not blocked, running team with a lead."""
+    branch) and that nobody was told about. [{id, lead, tip, reviewer}]. Not blocked, running team with a lead. Of two reviewers: whoever approved an earlier commit
+    and not this one."""
     from hub.teams import approval  # noqa: PLC0415
 
     cut = _iso(at - timedelta(seconds=MOVED_TIP_S))
     rows = await db.fetchall(
-        "SELECT t.message_id AS id, m.lead_agent_id AS lead,"
-        " (SELECT r.reviewer_id FROM card_reviews r WHERE r.task_id=t.message_id AND r.sha='') AS reviewer,"
+        "SELECT t.message_id AS id, t.team_id, m.lead_agent_id AS lead,"
         " (SELECT MAX(b.updated_at) FROM card_branches b WHERE b.task_id=t.message_id) AS pushed"
         " FROM tasks t JOIN teams m ON m.id=t.team_id WHERE t.state='review' AND m.status='running'"
         " AND m.lead_agent_id IS NOT NULL"
-        " AND EXISTS (SELECT 1 FROM card_reviews r WHERE r.task_id=t.message_id AND r.sha<>'' AND r.verdict='APPROVE')"
+        " AND EXISTS (SELECT 1 FROM both_card_reviews r WHERE r.task_id=t.message_id AND r.sha<>'' AND r.verdict='APPROVE')"
         " AND NOT EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL)"
         " ORDER BY t.updated_at"
     )
@@ -153,16 +177,25 @@ async def scan_moved_tips(db: Database, at: datetime) -> list[dict[str, Any]]:
     for r in rows:
         if not r["pushed"] or r["pushed"] >= cut:
             continue  # pushed just now: the author is still on it
-        verdict = (await approval.review(db, r["id"]))[1]
-        if verdict == "APPROVE" or verdict == "CHANGES":
+        asked = await approval.asked(db, r["id"])
+        late = [a.reviewer for a in asked if a.verdict is None and a.earlier]
+        if any(a.verdict == "CHANGES" for a in asked) or (asked and not late):
             continue  # covered, or the reviewer already answered the new state
-        if r["reviewer"] and await waits.judge(db, r["reviewer"], at, queue) is None:
+        gone = [who for who in late if await _gone(db, r["team_id"], who)]
+        late = [
+            who for who in late if who in gone or await waits.judge(db, who, at, queue) is not None
+        ]
+        if asked and not late:
             continue
         out.append(
             {
                 "id": r["id"],
                 "lead": r["lead"],
-                "reviewer": r["reviewer"],
+                "reviewer": " and ".join(
+                    f"{who} (gone since: name somebody else)" if who in gone else who
+                    for who in late
+                )
+                or None,
                 "tip": await approval.current_tip(db, r["id"]),
             }
         )
@@ -260,15 +293,21 @@ async def sweep(db: Database, state: Any, at: datetime | None = None) -> list[st
             flagged.append(r["id"])
     for r in await scan_reviews(db, at):
         hours = int((at.timestamp() - _t(r["updated_at"])) // 3600)
-        who = (
-            f"{r['reviewer']} was asked and is gone (revoked or expired): name another reviewer"
-            if r["gone"]
-            else f"{r['reviewer']} was asked and has not answered"
-            + (f" (it waits for {r['overdue']}, and that is overdue)" if r["overdue"] else "")
-            if r["reviewer"]
+        who = " and ".join(
+            f"{x['reviewer']} was asked and is gone (revoked, expired or out of the team): name another "
+            + ("reviewer" if x["seat"] == 1 else "second_reviewer, or `none`")
+            if x["gone"]
+            else f"{x['reviewer']} was asked and has not answered"
+            + (f" (it waits for {x['overdue']}, and that is overdue)" if x["overdue"] else "")
+            if x["reviewer"]
             else "no reviewer is named: name one"
+            for x in (r, *r.get("also", []))
         )
-        text = f"Review waiting: card {r['id']} (author {r['assignee_id'] or 'nobody'}) has been in review for {hours} h with no verdict; {who}."
+        lacks = "with one of its two verdicts missing" if r.get("answered") else "with no verdict"
+        text = (
+            f"Review waiting: card {r['id']} (author {r['assignee_id'] or 'nobody'}) has been in review for {hours} h {lacks}; "
+            f"{who}."
+        )
         data = {"kind": "review_waiting", "card": r["id"], "reviewer": r["reviewer"]}
         if await _tell(db, state, at, REVIEW_KEY + r["id"], r["lead"], text, data):
             flagged.append(r["id"])

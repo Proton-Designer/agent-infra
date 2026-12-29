@@ -25,6 +25,7 @@ import aiosqlite
 
 from brain import write_guard
 from hub.auth.deps import AuthContext
+from hub.console import timefmt
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import new_id
@@ -1121,7 +1122,8 @@ async def find(db: Database, query: str, now: datetime) -> list[dict[str, Any]]:
 async def subject_view(
     db: Database, name: str, now: datetime, history: bool = False
 ) -> dict[str, Any] | None:
-    """What an agent reads about one subject, at most 1500 characters. The past is never in it unless asked for."""
+    """What an agent reads about one subject (and Ayman, when he searches the board), at most 1500 characters. The days are his. The past
+    is never in it unless asked for."""
     s = await db.fetchone(
         "SELECT s.* FROM fact_aliases a JOIN fact_subjects s ON s.id=a.subject_id WHERE a.norm=?",
         (words.key(name),),
@@ -1134,11 +1136,12 @@ async def subject_view(
     )
     lines = [f"{s['name']} ({s['kind']})" + (f", also {', '.join(r['label'] for r in also)}" if also else "")]  # fmt: skip
     for f in await current(db, now, s["id"]):
-        dates = [f"since {(f['from'] or f['said_at'])[:10]}"]
+        dates = [f"since {timefmt.ymd(f['from'] or f['said_at'])}"]
         if f["until"]:
-            dates.append(f"until {f['until'][:10]}")
+            last = card.parse(f["until"]) - timedelta(microseconds=1)  # as card.last_day
+            dates.append(f"until {timefmt.ymd(last)}")
         if f["unconfirmed_since"]:
-            dates.append(f"unconfirmed since {f['unconfirmed_since'][:10]}")
+            dates.append(f"unconfirmed since {timefmt.ymd(f['unconfirmed_since'])}")
         lines.append(f"{f['attribute']}: {f['value']} ({', '.join(dates)})")
     if len(lines) == 1:
         lines.append("Nothing current is recorded.")
@@ -1147,7 +1150,7 @@ async def subject_view(
             "SELECT * FROM fact_history WHERE subject_id=? AND why != 'undone' ORDER BY said_at DESC LIMIT 50",
             (s["id"],),
         )
-        lines += [f"PAST {h['attribute']}: {h['value']} (said {h['said_at'][:10]}, {h['why']})" for h in past]  # fmt: skip
+        lines += [f"PAST {h['attribute']}: {h['value']} (said {timefmt.ymd(h['said_at'])}, {h['why']})" for h in past]  # fmt: skip
         years = await db.fetchall(
             "SELECT line FROM fact_years WHERE subject_id=? ORDER BY year DESC", (s["id"],)
         )

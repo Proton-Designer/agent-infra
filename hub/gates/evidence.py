@@ -225,11 +225,12 @@ LINES_MAX = 6
 LINE_MAX = 200
 
 
-async def _handed_in(db: Database, task_id: str) -> str:
+async def _handed_in(db: Database, reviewer_id: str, task_id: str) -> str:
+    """Since when this reviewer's own runs count: the hand-in, or when they were asked."""
     r = await db.fetchone(
-        "SELECT MAX(at) AS at FROM (SELECT requested_at AS at FROM card_reviews WHERE task_id=:t AND sha='' UNION ALL"
+        "SELECT MAX(at) AS at FROM (SELECT requested_at AS at FROM both_card_reviews WHERE task_id=:t AND sha='' AND reviewer_id=:r UNION ALL"
         " SELECT at FROM audit_log WHERE action IN ('task.stage','task.update') AND target=:t AND json_extract(detail,'$.to')='review')",
-        {"t": task_id},
+        {"t": task_id, "r": reviewer_id},
     )
     return (r["at"] if r else None) or ""
 
@@ -238,7 +239,7 @@ async def _since_hand_in(db: Database, reviewer_id: str, task_id: str) -> list[A
     """The reviewer's own commands since the work was handed in for review, oldest first."""
     return await db.fetchall(
         "SELECT cmd, exit_code, head FROM evidence WHERE agent_id=? AND kind='cmd' AND at >= ? ORDER BY at",
-        (reviewer_id, await _handed_in(db, task_id)),
+        (reviewer_id, await _handed_in(db, reviewer_id, task_id)),
     )
 
 
@@ -344,7 +345,9 @@ async def rerun(db: Database, reviewer_id: str, task_id: str, note: str) -> str:
                 "a re-run it names is part of a recorded command that does not prove it: the exit status there is not the "
                 "check's (a pipe, `;`, `|| true`, another machine), or it ran less than is named"
             )
-        if silent := await recorder.silence(db, reviewer_id, await _handed_in(db, task_id)):
+        if silent := await recorder.silence(
+            db, reviewer_id, await _handed_in(db, reviewer_id, task_id)
+        ):
             unknown = (
                 f"{UNRECORDED}: {silent}, so a re-run it names is not in the reviewer's ledger"
             )
