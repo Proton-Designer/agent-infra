@@ -119,7 +119,8 @@ class Compactor:
                 return "compacted recently"
             if busy:
                 return f"{pct:.0f}% >= {self.threshold:.0f}%, mid-turn: waiting for it to go idle"
-            self.t.session_type(self.session, CHECKPOINT.format(pct=pct))
+            if why := self.t.session_type(self.session, CHECKPOINT.format(pct=pct)):
+                return f"state note not asked ({why}): will retry"
             self._save({"phase": "checkpoint", "since": now, "pct": pct, "last": st.get("last", 0)})
             return f"{pct:.0f}% >= {self.threshold:.0f}%: asked for the state note"
 
@@ -131,7 +132,8 @@ class Compactor:
                     self._save({"last": now})
                     return "checkpoint turn never finished: gave up, will retry after the cooldown"
                 return "waiting for the state note turn to end"
-            self.t.session_type(self.session, COMPACT)
+            if why := self.t.session_type(self.session, COMPACT):
+                return f"/compact not typed ({why}): will retry"
             self._save({**st, "phase": "compacting", "at": now})
             return "state note turn ended: sent /compact"
 
@@ -141,7 +143,8 @@ class Compactor:
                 not busy and not compacting and now - st["at"] > 30 and pct < before * 0.6
             )
             if done and not busy and not compacting:
-                self.t.session_type(self.session, RESUME)
+                if why := self.t.session_type(self.session, RESUME):
+                    return f"resume line not typed ({why}): will retry"
                 self._save({"phase": "resuming", "at": now, "last": now, "pct": before})
                 return f"compacted {before:.0f}% -> {pct:.0f}%: told it to re-read CLAUDE.md and the state note"
             if now - st["at"] > COMPACT_WAIT_S:
