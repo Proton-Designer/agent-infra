@@ -1,0 +1,280 @@
+"""The Settings tab of the new Board (`/dashboard/board/settings`): sources, sorting, the parts, privacy and what agents know.
+Ayman's own console session only, like the Board page, whose presses, two-step questions and audit it uses
+(hub/console/board_router.py). All of it answers 404 while `board_mode` is off."""
+
+from __future__ import annotations
+
+import os
+from typing import Any
+
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi.responses import HTMLResponse, Response
+
+from hub.auth.deps import AuthContext, get_db
+from hub.auth.limiter import client_ip
+from hub.collectors import config
+from hub.console import board_router as board
+from hub.console import board_settings_view as view
+from hub.console import rules as rules_view
+from hub.console import service as console
+from hub.console.compress import Compressed
+from hub.dashboard import auth
+from hub.dashboard.router import _owner_or_redirect, render
+from hub.db.audit import audit
+from hub.rooms.errors import HubError
+from hub.sources import service
+
+
+async def _board_on(request: Request) -> None:
+    """The one place this tab asks whether the new Board exists (`board_mode`, over HUB_BOARD)."""
+    row = await get_db(request).fetchone("SELECT value FROM hub_state WHERE key='board_mode'")
+    mode = row["value"] if row else None
+    if mode not in config.MODES:
+        mode = getattr(request.app.state.settings, "board", os.environ.get("HUB_BOARD", "off"))
+    if mode not in ("shadow", "on"):
+        raise HTTPException(404, detail={"code": "not_found", "message": "not found"})
+
+
+router = APIRouter(
+    prefix="/dashboard",
+    tags=["console"],
+    include_in_schema=False,
+    route_class=Compressed,
+    dependencies=[Depends(_board_on)],
+)
+AT = "/dashboard/board-settings/"
+ID, WORD, TEXT = board.ID, board.WORD, board.TEXT
+
+
+async def _ctx(request: Request) -> AuthContext:
+    return await auth.owner(request)
+
+
+async def _body(request: Request, **more: Any) -> HTMLResponse:
+    query = more.pop("query", "")
+    data = await view.page(board._board(request), await _ctx(request), board._now(), query)  # noqa: SLF001
+    return render(request, "console/_board_settings.html", **data, **more)
+
+
+@router.get("/board/settings", response_class=HTMLResponse)
+async def settings_page(request: Request) -> Response:
+    got = await _owner_or_redirect(request)
+    if isinstance(got, Response):
+        return got
+    await board._only_him(request, got)  # noqa: SLF001
+    db = get_db(request)
+    async with db.write() as c:
+        await audit(c, got.agent_id, "dashboard.view", "board-settings", {"ip": client_ip(request)})
+    bar = await console.status_bar(db, request.app.state, got.agent_id)
+    return render(
+        request,
+        "console/board_settings.html",
+        **await view.page(board._board(request), got, board._now()),  # noqa: SLF001
+        bar=bar,
+        paused=bar["paused"],
+        mode_rows=await rules_view.pill_rows(request, db),
+        active="board",
+    )
+
+
+# ---- sources
+def _waiting(source_id: str) -> dict[str, str]:
+    e = service.entry_of(source_id)
+    return {"id": e.id, "name": e.label, "command": view.command(e.kind, e.account)}
+
+
+@router.post("/board-settings/connect", response_class=HTMLResponse)
+async def connect(
+    request: Request,
+    source_id: str = Form(max_length=ID),
+    ctx: AuthContext = Depends(board._him),  # noqa: SLF001
+) -> HTMLResponse:
+    waiting: list[dict[str, str]] = []
+
+    async def do() -> str:
+        b = board._board(request)  # noqa: SLF001
+        if await service.connect(b.db, ctx, source_id, b.accounts, board._now()):  # noqa: SLF001
+            return "Connected. It starts at now: nothing older is read."
+        waiting.append(_waiting(source_id))
+        return "Not signed in yet. The steps are below."
+
+    async def show(req: Request, **more: Any) -> HTMLResponse:
+        return await _body(req, waiting=waiting[0] if waiting else None, **more)
+
+    return await board._act(request, ctx, "sources", "source", source_id, do, show=show)  # noqa: SLF001
+
+
+@router.post("/board-settings/signin")
+async def signin(
+    request: Request,
+    source_id: str = Form(max_length=ID),
+    ctx: AuthContext = Depends(board._him),  # noqa: SLF001
+) -> Response:
+    """The waiting panel asks every few seconds. 204 (nothing changes on screen) until the sign-in is there; then it connects."""
+    b = board._board(request)  # noqa: SLF001
+    try:
+        done = await service.connect(b.db, ctx, source_id, b.accounts, board._now())  # noqa: SLF001
+    except HubError:
+        done = False
+    if not done:
+        return Response(status_code=204)
+    said = {"at": "sources", "bad": False, "text": "Signed in and connected. It starts at now."}
+    return await _body(request, said=said)
+
+
+@router.post("/board-settings/disconnect", response_class=HTMLResponse)
+async def disconnect(
+    request: Request,
+    source_id: str = Form(max_length=ID),
+    ctx: AuthContext = Depends(board._him),  # noqa: SLF001
+) -> HTMLResponse:
+    offer: list[str] = []
+
+    async def do() -> str:
+        await service.disconnect(get_db(request), ctx, source_id, board._now())  # noqa: SLF001
+        offer.append(service.entry_of(source_id).label)
+        return "Disconnected. Nothing more is read."
+
+    async def show(req: Request, **more: Any) -> HTMLResponse:
+        if offer:  # and now: delete what was stored of it?
+            more["ask"] = _delete_question(ctx, source_id, offer[0])
+        return await _body(req, **more)
+
+    return await board._act(request, ctx, "sources", "source", source_id, do, show=show)  # noqa: SLF001
+
+
+def _delete_question(ctx: AuthContext, source_id: str, label: str) -> dict[str, Any]:
+    ct = board.confirm.mint("board-source-forget", source_id, ctx.agent_id)
+    return {
+        "at": "sources", "what": f"Also delete what was stored from {label}?",
+        "lines": [
+            "The list of what waited to be sorted, and what was noted about it, goes. What is on your Board stays.",
+            "The sign-in stays in the Keychain of the Mini until you remove it there.",
+        ],
+        "button": "Delete it", "danger": True, "keep": "Keep it",
+        "action": AT + "forget", "fields": [("source_id", source_id), ("ct", ct)],
+    }  # fmt: skip
+
+
+@router.post("/board-settings/forget", response_class=HTMLResponse)
+async def forget_source(
+    request: Request,
+    source_id: str = Form(max_length=ID),
+    ct: str = Form(default="", max_length=WORD),
+    ctx: AuthContext = Depends(board._him),  # noqa: SLF001
+) -> HTMLResponse:
+    label = service.entry_of(source_id).label
+    ask = _delete_question(ctx, source_id, label)
+    ask["fields"] = [("source_id", source_id)]  # _confirmed adds a token of its own
+    page = await board._confirmed(request, ctx, "board-source-forget", source_id, ask, ct, _body)  # noqa: SLF001
+    if page is not None:
+        return page
+
+    async def do() -> str:
+        n = await service.forget(get_db(request), ctx, source_id)
+        return f"Deleted: {n} stored entr{'y' if n == 1 else 'ies'}."
+
+    return await board._act(request, ctx, "sources", "source", source_id, do, show=_body)  # noqa: SLF001
+
+
+# ---- sorting
+@router.post("/board-settings/sorting", response_class=HTMLResponse)
+async def sorting(
+    request: Request,
+    to: str = Form(max_length=ID),
+    ct: str = Form(default="", max_length=WORD),
+    ctx: AuthContext = Depends(board._him),  # noqa: SLF001
+) -> HTMLResponse:
+    if to not in config.MODES:
+        raise HTTPException(400, detail={"code": "bad_mode", "message": "no such mode"})
+    b = board._board(request)  # noqa: SLF001
+    now_is = await view.sorting(b)
+
+    async def do() -> str:
+        if to != "off" and not now_is["account"]:
+            raise HubError(409, "choose the Claude account for sorting first")
+        await board.view.set_state(
+            b.db, ctx, config.SORTER_KEY, to, "board.sorter", board._now(), to=to
+        )  # noqa: SLF001
+        return f"Sorting: {board.view.MODE_WORDS[to]}."
+
+    # its words go to Claude from here on: asked for, unless it was running already in a mode that does more
+    if to != "off" and now_is["account"] and to != now_is["mode"] and now_is["mode"] != "on":
+        ask = {
+            "at": "sorting", "what": "Switch on sorting?" if to == "on" else "Try sorting?",
+            "lines": [view.SORTING[to]], "button": "Switch on" if to == "on" else "Start the trial",
+            "action": AT + "sorting", "fields": [("to", to)],
+        }  # fmt: skip
+        page = await board._confirmed(request, ctx, "board-sorter", to, ask, ct, _body)  # noqa: SLF001
+        if page is not None:
+            return page
+    return await board._act(request, ctx, "sorting", "sorter", None, do, show=_body, to=to)  # noqa: SLF001
+
+
+@router.post("/board-settings/account", response_class=HTMLResponse)
+async def account(
+    request: Request,
+    folder: str = Form(default="", max_length=TEXT),
+    ctx: AuthContext = Depends(board._him),  # noqa: SLF001
+) -> HTMLResponse:
+    b = board._board(request)  # noqa: SLF001
+
+    async def do() -> str:
+        if folder and folder not in b.collect.sorter_accounts:
+            raise HubError(422, "that account is not on the list")
+        await board.view.set_state(
+            b.db, ctx, config.ACCOUNT_KEY, folder, "board.sorter_account", board._now()
+        )  # noqa: SLF001
+        return "Saved." if folder else "No account chosen: sorting is off."
+
+    return await board._act(request, ctx, "sorting", "sorter_account", None, do, show=_body)  # noqa: SLF001
+
+
+# ---- parts, privacy, facts
+@router.post("/board-settings/mode", response_class=HTMLResponse)
+async def mode(
+    request: Request,
+    part: str = Form(default="", max_length=ID),
+    to: str = Form(default="", max_length=ID),
+    ct: str = Form(default="", max_length=WORD),
+    ctx: AuthContext = Depends(board._him),  # noqa: SLF001
+) -> HTMLResponse:
+    return await board.switch(request, ctx, part, to, ct, show=_body, action=AT + "mode")
+
+
+@router.post("/board-settings/keep", response_class=HTMLResponse)
+async def keep(
+    request: Request,
+    days: str = Form(default="", max_length=ID),
+    ctx: AuthContext = Depends(board._him),  # noqa: SLF001
+) -> HTMLResponse:
+    async def do() -> str:
+        said = days.strip()
+        if not (said.isascii() and said.isdigit() and len(said) <= 5 and 1 <= int(said) <= 3650):
+            raise HubError(422, "write a number of days from 1 to 3650")
+        await board.view.set_state(
+            get_db(request), ctx, config.KEEP_KEY, str(int(said)), "board.keep", board._now(), days=int(said)
+        )  # fmt: skip  # noqa: SLF001
+        return f"Saved: kept for {int(said)} days."
+
+    return await board._act(request, ctx, "privacy", "keep", None, do, show=_body)  # noqa: SLF001
+
+
+@router.post("/board-settings/find", response_class=HTMLResponse)
+async def find(
+    request: Request,
+    q: str = Form(default="", max_length=TEXT),
+    ctx: AuthContext = Depends(board._him),  # noqa: SLF001
+) -> HTMLResponse:
+    await board._noted(request, ctx, "find", None, True)  # noqa: SLF001
+    return await _body(request, query=" ".join(q.split())[: board.facts.MAX_NAME])
+
+
+@router.post("/board-settings/forget-name", response_class=HTMLResponse)
+async def forget_name(
+    request: Request,
+    phrase: str = Form(default="", max_length=TEXT),
+    ct: str = Form(default="", max_length=WORD),
+    ctx: AuthContext = Depends(board._him),  # noqa: SLF001
+) -> HTMLResponse:
+    return await board.forget_name(request, ctx, phrase, ct, show=_body, action=AT + "forget-name")

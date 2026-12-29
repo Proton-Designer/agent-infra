@@ -581,9 +581,17 @@ def test_a_finished_job_leaves_one_line_of_who_queued_when_and_started_when(env)
     assert r.returncode == 0, r.stderr
     (line,) = (env.dir / "jobs" / "waits.jsonl").read_text().splitlines()
     e = json.loads(line)
-    assert (e["who"], e["lane"], e["rc"]) == ("agent-hub-eng9", "test", 0)
+    assert (e["who"], e["lane"], e["rc"], e["session"]) == ("agent-hub-eng9", "test", 0, False)
     assert before - 1 <= e["queued"] <= e["started"] <= e["ended"] <= time.time() + 1
-    assert set(e) == {"who", "lane", "queued", "started", "ended", "rc"}  # nothing of the command
+    assert set(e) == {
+        "who",
+        "lane",
+        "queued",
+        "started",
+        "ended",
+        "rc",
+        "session",
+    }  # nothing of the command
 
 
 # ---- the result it leaves for the hub's ledger (the reader is the session's hook, hub_hook.py `job_rows`) -------------------------------

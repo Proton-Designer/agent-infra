@@ -20,14 +20,15 @@ from typing import Any, Literal, Protocol
 from hub.delivery.wake import keychain_secret
 from hub.items.store import iso
 
-Which = Literal["gmail", "calendar"]
+Which = Literal["gmail", "calendar", "drive"]
 Kind = Literal["signed_out", "rate_limited", "transient", "gone"]
 SCOPES: dict[Which, str] = {
     "gmail": "https://www.googleapis.com/auth/gmail.readonly",
     "calendar": "https://www.googleapis.com/auth/calendar.readonly",
+    "drive": "https://www.googleapis.com/auth/drive.readonly",
 }
 CALL_S = 20  # one call; the socket gives up a little earlier, so no thread is left behind
-PAGE = {"history": 500, "messages": 500, "events": 250}
+PAGE = {"history": 500, "messages": 500, "events": 250, "changes": 100}
 # the only headers asked for: Gmail sends no others, and no body
 HEADERS = (
     "From",
@@ -46,6 +47,10 @@ HEADERS = (
     "Content-Type",
     "Content-Class",
     "Sender",
+)
+_FILE = (
+    "id,name,mimeType,size,trashed,createdTime,modifiedTime,sharedWithMeTime,"
+    "lastModifyingUser(emailAddress,displayName,me)"
 )
 _LIMIT_REASONS = (
     "ratelimitexceeded",
@@ -74,6 +79,28 @@ class GoogleError(Exception):
 class Google(Protocol):
     async def token_id(self, which: Which) -> str:
         """Which token is stored now ("" = none): it changes when he signs in again."""
+        ...
+
+    async def signed_in(self, which: Which) -> bool:
+        """Is a token for exactly this read-only scope stored? Asks nobody but the Keychain."""
+        ...
+
+    async def start_page_token(self) -> str:
+        """Drive: where the changes start that are still to come."""
+        ...
+
+    async def changes(self, page_token: str) -> dict[str, Any]:
+        """Drive: one page of changes. gone = the token is no longer taken."""
+        ...
+
+    async def file(self, file_id: str) -> dict[str, Any]: ...
+
+    async def export(self, file_id: str, limit: int) -> str:
+        """A Google Doc as plain text, at most `limit` characters."""
+        ...
+
+    async def download(self, file_id: str, limit: int) -> str:
+        """A plain text file's first `limit` characters."""
         ...
 
     async def profile(self) -> dict[str, Any]: ...
@@ -130,7 +157,10 @@ def classify(error: Exception, token: str) -> GoogleError:
             return GoogleError("gone", f"http_{status}")
         if status == 429 or (status == 403 and any(r in said for r in _LIMIT_REASONS)):
             return GoogleError("rate_limited", f"http_{status}")
-        if status == 401 or (status == 403 and "insufficient" in said):
+        # one file he may see but not open is not a sign-in that died
+        if status == 401 or (
+            status == 403 and "insufficient" in said and "insufficientfilepermissions" not in said
+        ):
             return GoogleError("signed_out", f"http_{status}", token)
         return GoogleError("transient", f"http_{status}")
     return GoogleError("transient", type(error).__name__)
@@ -189,12 +219,21 @@ class RealGoogle:
             raise classify(e, token) from None
         if creds.granted_scopes is not None and set(creds.granted_scopes) != {SCOPES[which]}:
             raise GoogleError("signed_out", "scope_refused", token)
-        name, version = ("gmail", "v1") if which == "gmail" else ("calendar", "v3")
+        name, version = {"gmail": ("gmail", "v1"), "calendar": ("calendar", "v3")}.get(
+            which, ("drive", "v3")
+        )
         service = build(name, version, credentials=creds, cache_discovery=False)
         self._open[which] = (token, creds, service)
         return self._open[which]
 
-    def _blocking(self, which: Which, request: Callable[[Any], Any]) -> dict[str, Any]:
+    async def signed_in(self, which: Which) -> bool:
+        try:
+            token_info(await asyncio.to_thread(self._secret, self._items[which]), which)
+        except GoogleError:
+            return False
+        return True
+
+    def _blocking(self, which: Which, request: Callable[[Any], Any]) -> Any:
         import httplib2
         from google_auth_httplib2 import AuthorizedHttp
 
@@ -209,7 +248,7 @@ class RealGoogle:
                 self._open.pop(which, None)  # the next call reads the Keychain again
             raise error from None
 
-    async def _call(self, which: Which, request: Callable[[Any], Any]) -> dict[str, Any]:
+    async def _call(self, which: Which, request: Callable[[Any], Any]) -> Any:
         try:
             async with asyncio.timeout(CALL_S):
                 return await asyncio.to_thread(self._blocking, which, request)
@@ -280,3 +319,47 @@ class RealGoogle:
         return await self._call(
             "calendar", lambda s: s.events().get(calendarId=calendar_id, eventId=event_id)
         )
+
+    async def start_page_token(self) -> str:
+        got = await self._call(
+            "drive", lambda s: s.changes().getStartPageToken(supportsAllDrives=True)
+        )
+        return str(got["startPageToken"])
+
+    async def changes(self, page_token: str) -> dict[str, Any]:
+        return await self._call(
+            "drive",
+            lambda s: s.changes().list(
+                pageToken=page_token,
+                pageSize=PAGE["changes"],
+                includeRemoved=False,
+                includeItemsFromAllDrives=True,
+                supportsAllDrives=True,
+                fields=f"nextPageToken,newStartPageToken,changes(fileId,removed,file({_FILE}))",
+            ),
+        )
+
+    async def file(self, file_id: str) -> dict[str, Any]:
+        return await self._call(
+            "drive",
+            lambda s: s.files().get(fileId=file_id, fields=_FILE, supportsAllDrives=True),
+        )
+
+    async def export(self, file_id: str, limit: int) -> str:
+        raw = await self._call(
+            "drive", lambda s: s.files().export(fileId=file_id, mimeType="text/plain")
+        )
+        return _decoded(raw, limit)
+
+    async def download(self, file_id: str, limit: int) -> str:
+        def first_part(s: Any) -> Any:
+            request = s.files().get_media(fileId=file_id, supportsAllDrives=True)
+            request.headers["range"] = f"bytes=0-{limit * 4 - 1}"  # 4 bytes a character at most
+            return request
+
+        return _decoded(await self._call("drive", first_part), limit)
+
+
+def _decoded(raw: Any, limit: int) -> str:
+    data = raw if isinstance(raw, bytes) else str(raw).encode("utf-8", "replace")
+    return data[: limit * 4].decode("utf-8", "replace").removeprefix("\ufeff")[:limit]

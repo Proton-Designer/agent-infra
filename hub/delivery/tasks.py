@@ -155,7 +155,7 @@ async def claim_task(
 ) -> dict[str, Any]:
     """Atomic: exactly one claimer wins; everyone else gets 409. Obeys pause and send budget."""
     await _guard(db, ctx, message_id, limits)
-    from hub.teams import derive, late  # lazy: they write updates through this module
+    from hub.teams import derive, late, reviews  # lazy: they write updates through this module
 
     await late.keep(db, ctx.agent_id, message_id, "asked after it was finished: claim it")
     if why := await derive.parent_refusal(db, message_id, "working"):
@@ -171,6 +171,7 @@ async def claim_task(
             row = await cur.fetchone()
         if row is None:  # unknown task, or caller is not in the task's room
             raise _err(404, "not_found", "no such task")
+        await reviews.not_by_a_reviewer(db, ctx, message_id, ctx.agent_id)
         won = await c.execute(
             "UPDATE tasks SET state='working', assignee_id=?, claimed_at=?, updated_at=?"
             " WHERE message_id=? AND state='submitted' AND (assignee_id IS NULL OR assignee_id=?)",
@@ -290,7 +291,9 @@ async def _update(
             (message_id, ctx.agent_id),
         ):
             from hub.gates import evidence  # lazy, as below
+            from hub.teams import reviews
 
+            await reviews.not_before_both(db, ctx, message_id)
             await evidence.on_complete(db, notifier, ctx.agent_id, message_id)
     if note and state in ("review", "completed"):  # EVIDENCE-GATES P4: the assignee's hand-in note
         mine = await db.fetchone(

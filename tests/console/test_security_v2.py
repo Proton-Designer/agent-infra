@@ -111,7 +111,5 @@ async def test_the_pause_switch_flips_the_card(hub):
     assert "hx-swap-oob" not in r.text  # there is no sidebar button left to refresh
     r = await c.post("/dashboard/resume", headers={**HX, "HX-Target": "pause-tile"})
     assert "Running" in r.text
-    plain = await c.post(
-        "/dashboard/pause", headers=HX
-    )  # the classic dashboard's button gets its own fragment
-    assert 'id="pause-tile"' not in plain.text and "PAUSED" in plain.text
+    plain = await c.post("/dashboard/pause", headers=HX)  # one switch, one answer
+    assert 'id="pause-tile"' in plain.text and "Paused" in plain.text

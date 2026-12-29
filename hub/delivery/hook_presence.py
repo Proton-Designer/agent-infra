@@ -4,7 +4,6 @@ Off unless HUB_HOOK_PRESENCE=1; with it off nothing is stored and rows left from
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Request
@@ -12,6 +11,7 @@ from pydantic import BaseModel, ConfigDict
 
 from hub.auth.deps import AuthContext, current_agent, get_db
 from hub.auth.tokens import in_seconds
+from hub.console import timefmt
 from hub.db.conn import Database
 from hub.db.util import now
 
@@ -55,7 +55,7 @@ async def post_beacon(
 
 
 def local_hhmm(ts: str) -> str:
-    return datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone().strftime("%H:%M")
+    return timefmt.t12(ts)
 
 
 async def long_waits(db: Database) -> list[tuple[str, str]]:

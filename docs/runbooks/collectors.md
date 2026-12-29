@@ -4,13 +4,18 @@ Code: `hub/collectors/`. The hub asks Google every 30 s for new mail and every 6
 
 ## What it keeps
 - An item: ids, title, times, place, gate, flight, status. Links are cut out of the place.
-- Never: a mail's body or who sent it. Of password, code and sign-in mails, newsletters and the hub's own mails: nothing, not even that they came. Of other people's mails: only how many, one line in the digest.
+- Never: a mail's body or who sent it. Of password, code and sign-in mails, newsletters and the hub's own mails: nothing, not even that they came. (While the Board's sorter is on: how many password, code, sign-in and hub mails came that day, as one number.) Of other people's mails: only how many, one line in the digest.
 - By default only header fields are asked for. Two exceptions: the calendar part of an invitation that becomes an item (its id and start), and, only with `open_matched_mail` on, the body of travel mails (flight, gate, date, time and status are kept, the text is not). With it off, a travel mail whose subject does not say it all is "Travel mail, tap to read".
 
 ## Sign in once (needs Ayman; two sign-ins, one per scope)
 You need the Desktop-app client file `~/.config/agent-infra/google-oauth-client.json` (NU-3) and, in that Google Cloud project, the **Gmail API** and the **Google Calendar API** enabled. The consent screen must be **In production**; in Testing Google ends the sign-in after 7 days.
 
-On the Mini, in the repo folder, run this, choose your own Google account in the browser, and allow the one permission it shows. Then run it again with `calendar` instead of `gmail` in the first line.
+The same sign-in as a script, also for the other sources of Board > Settings (Business Gmail, Google Drive with `drive.readonly`):
+`uv run python scripts/board_connect_google.py <gmail|calendar|drive> <personal|business>`. Settings shows the exact command and
+connects by itself once the token is there. The Drive API has to be enabled in the Google Cloud project too. Keychain items:
+`agent-hub-collect-gmail-business`, `agent-hub-collect-drive`.
+
+Or by hand for the two collectors: on the Mini, in the repo folder, run this, choose your own Google account in the browser, and allow the one permission it shows. Then run it again with `calendar` instead of `gmail` in the first line.
 
 ```sh
 uv run python - gmail <<'PY'

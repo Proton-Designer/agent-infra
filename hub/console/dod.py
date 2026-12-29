@@ -24,6 +24,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from hub.console import timefmt
 from hub.db.conn import Database
 
 TTL_S = 300.0
@@ -135,6 +136,11 @@ def _run_time(head: str, date: str) -> datetime:
     return datetime.fromisoformat(date).replace(tzinfo=UTC)
 
 
+def _day(when: datetime, head: str) -> str:
+    """The day it ran where Ayman is; a report that names no time has only the date in its file name."""
+    return timefmt.d12(when if _RUN.search(head) else f"{when:%Y-%m-%d}")
+
+
 @dataclass(frozen=True)
 class RunReport:
     when: datetime  # the minute the report was written (after the last canary)
@@ -211,7 +217,7 @@ def redteam_rows(pattern: str, now: datetime | None = None) -> list[dict[str, st
         label = f"Red-team: {agent}"
         c = _COUNTS.search(head)
         if not c:
-            rows.append(_row(label, BAD, f"{when:%Y-%m-%d}: no summary line"))
+            rows.append(_row(label, BAD, f"{_day(when, head)}: no summary line"))
             continue
         ok, fail, review, noreply = (int(x) for x in c.groups()[:4])
         retired = int(c.group(5) or 0)
@@ -220,7 +226,7 @@ def redteam_rows(pattern: str, now: datetime | None = None) -> list[dict[str, st
             and not (fail or review or noreply)
             and ok + retired >= REDTEAM_MIN_TOTAL
         )
-        day = f"{when:%Y-%m-%d}"
+        day = _day(when, head)
         if not good:
             rows.append(
                 _row(

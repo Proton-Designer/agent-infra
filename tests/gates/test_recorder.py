@@ -156,10 +156,10 @@ async def _commit(hub, at: datetime, agent=E1):
         )
 
 
-def _job(tmp_path, ended: datetime, who=E1):
+def _job(tmp_path, ended: datetime, who=E1, **more):
     (tmp_path / "jobs").mkdir(exist_ok=True)
     with (tmp_path / "jobs" / "waits.jsonl").open("a") as f:
-        f.write(json.dumps({"who": who, "ended": ended.timestamp()}) + "\n")
+        f.write(json.dumps({"who": who, "ended": ended.timestamp(), **more}) + "\n")
 
 
 @pytest.mark.parametrize("proof", ["commit", "agent-job"])
@@ -173,6 +173,17 @@ async def test_a_recorder_that_went_silent_while_its_agent_runs_commands_is_told
     assert await sweep(hub) == [E1] and await sweep(hub, 60) == []
     (text,) = await told(hub)
     assert "said nothing since" in text and "120 minutes ago" in text
+
+
+@pytest.mark.parametrize("session", [True, False])
+async def test_a_job_that_no_session_ran_says_nothing_about_the_sessions_recorder(
+    hub, tmp_path, session
+):
+    """Started outside the session (its id taken away, detached), it could be had on purpose to be excused from the ledger."""
+    await team(hub)
+    await put(hub, report(5, 5), NOW - timedelta(hours=5))
+    _job(tmp_path, NOW - timedelta(hours=2), session=session)
+    assert await sweep(hub) == ([E1] if session else [])
 
 
 async def test_no_alarm_for_an_agent_that_only_reads_reports_in_time_or_never_had_a_recorder(

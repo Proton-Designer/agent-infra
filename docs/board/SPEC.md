@@ -65,7 +65,7 @@ database, repo or logs. Disconnect stops reading at once and offers to delete wh
 | Part | Branch | Contains | After |
 |---|---|---|---|
 | A | cloud/board-owners | domains, owners, teams as owners, Owners tab | - |
-| B | cloud/board-projects | projects, Board tab, filter, assign, "next time" | A's tables |
+| B | cloud/board-projects | the new Home (see DESIGN-CHANGES 2: projects are `goals` rows; no Board tab), assign, "next time" | - |
 | C | cloud/board-sources | sources framework, several Google accounts, Drive, Settings tab | - |
 | D | cloud/board-sorter | queue, sorter, validation, corrections, Skipped | A's tables |
 | E | cloud/board-imessage | chat reader + picker | C's framework |

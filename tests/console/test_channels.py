@@ -82,8 +82,10 @@ async def test_room_detail_members_feed_escaped_and_scoped_to_the_room(hub):
     assert 'data-room="room-general"' in html and "w1" in html
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html and "<script>alert(1)" not in html
     assert (await c.get("/dashboard/channels/nope")).status_code == 404
-    js = (await c.get("/dashboard/static/channels.js")).text
-    assert "textContent" in js and "innerHTML" not in js and "room_id" in js
+    # a live message is drawn with textContent only (os.js also puts whole pages of the hub in place, escaped by the server)
+    js = (await c.get("/dashboard/static/os.js")).text
+    drawn = js[js.index("function bubble(") : js.index("function startFeed(")]
+    assert "textContent" in drawn and "innerHTML" not in drawn and "m.room_id !== room" in js
 
 
 async def test_post_as_ayman_goes_through_the_normal_service(hub):
@@ -226,7 +228,7 @@ async def test_hidden_characters_are_shown_visibly_everywhere_messages_appear(hu
     await hub.make("w1")
     await add_message(hub, "w1", body=sneaky)
     c = await login(hub)
-    for path in ("/dashboard/channels/room-general", "/dashboard/activity", "/dashboard/classic"):
+    for path in ("/dashboard/channels/room-general", "/dashboard/activity"):
         html = (await c.get(path)).text
         assert "‮" not in html and "​" not in html and chr(0xE0044) not in html, path
         assert "[hidden U+202E]" in html, path

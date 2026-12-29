@@ -133,10 +133,11 @@ class Dispatch(BaseModel):
     details: str = Field(default="", max_length=15000)
     team: str = Field(default="", max_length=80)
     review: bool = False  # the send asks the member to review card_id
+    second: bool = False  # with `review`: beside the reviewer it has, not in their place
 
 
 async def _ask(db: Database, state: Any, ctx: AuthContext, body: Dispatch) -> dict[str, Any]:
-    """`--review`: the member is named the card's reviewer. A card in progress is put in review by the request itself (CARD-TRUTH B4: the
+    """`--review`: the member is named the card's reviewer (`second`: beside the one it has). A card in progress is put in review by the request itself (CARD-TRUTH B4: the
     reviewer's verdict used to be refused "card not waiting in review" because nobody moved it); a card in backlog or blocked is not moved
     (nothing handed in), and nothing is reassigned."""
     if not body.card_id:
@@ -158,10 +159,14 @@ async def _ask(db: Database, state: Any, ctx: AuthContext, body: Dispatch) -> di
             "line": f"that card is {card['state']}: nobody is asked to review it. {tasks.instead(card['state'], 'review')}",
         }  # fmt: skip
     asked = await reviews.pending(db, body.card_id, member)
+    was = [r["reviewer_id"] for r in await reviews.named(db, body.card_id)]
+    # who is asked already keeps their place; else this is the reviewer, or the second one
+    first = member if not (asked or body.second) else None
+    second = member if body.second and not asked else None
     if stage == "in_progress":
         await get_limits(state).guard_paused(db, ctx)
         await pipeline.move_task(
-            db, state, ctx, body.card_id, "review", reviewer=None if asked else member
+            db, state, ctx, body.card_id, "review", reviewer=first, second_reviewer=second
         )  # moves it, and asks unless this reviewer was already asked
         stage = "review"
         line = f"{member} is named its reviewer; the card is now in review"
@@ -169,8 +174,15 @@ async def _ask(db: Database, state: Any, ctx: AuthContext, body: Dispatch) -> di
             line = f"{member} is its reviewer; the card is now in review"
     elif not asked:  # asked once is asked
         await get_limits(state).guard_paused(db, ctx)
-        await pipeline._ask_review(db, state, ctx, team, card, member)  # noqa: SLF001
+        await pipeline._ask_review(  # noqa: SLF001
+            db, state, ctx, team, card, first, second, again=False
+        )  # fmt: skip
         line = f"{member} is named its reviewer"
+    now = [r["reviewer_id"] for r in await reviews.named(db, body.card_id)]
+    if len(now) == 2:
+        line += f" (it has two: {' and '.join(now)})"
+    if left := [who for who in was if who not in now]:
+        line += f"; {left[0]} no longer is (--second-review names one beside the first)"
     if stage != "review":
         line = f"{line}; the card is {stage}: nothing is handed in, a verdict is refused until it is in progress or in review"
     return {
@@ -218,18 +230,17 @@ async def dispatch(
         member = await _member(db, team["id"], body.to)
         # a card still to be done goes with the work: sent to another member it becomes theirs. A card in review sent to
         # another member asks for their review: they are named its reviewer and it stays its author's
-        named = await db.fetchone(
-            "SELECT reviewer_id, verdict FROM card_reviews WHERE task_id=? AND sha=''", (task_id,)
-        )
-        reviewing = bool(named and member and named["reviewer_id"] == member)
+        named = await reviews.named(db, task_id)
+        reviewing = member in [r["reviewer_id"] for r in named]
+        said = next((r for r in named if r["verdict"]), None)
         other = bool(member and member != who)
         if stage == "complete":
             line = "that card is complete: new commits on a branch bound to it reopen it"
         elif member and other and stage == "review":
             if reviewing:
                 line = f"{member} is its reviewer; it stays {who}'s"
-            elif named and named["verdict"]:  # naming another would wipe what was said
-                line = f"it already has {named['reviewer_id']}'s {named['verdict']}: nobody new is named; it stays {who}'s"
+            elif said:  # naming another would wipe what was said
+                line = f"it already has {said['reviewer_id']}'s {said['verdict']}: nobody new is named; it stays {who}'s"
             else:
                 await pipeline.move_task(db, state, ctx, task_id, "review", reviewer=member)
                 line = f"{member} is named its reviewer; it stays {who}'s"

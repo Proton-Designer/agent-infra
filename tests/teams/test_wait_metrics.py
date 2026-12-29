@@ -312,7 +312,9 @@ def test_a_history_line_that_cannot_be_written_never_fails_a_job(monkeypatch, tm
 
     monkeypatch.setenv("AGENT_JOBS_DIR", str(tmp_path / "not" / "a" / "dir"))
     monkeypatch.setattr(jobs, "state_dir", lambda: (_ for _ in ()).throw(ValueError("odd")))
-    jobs._history({"who": "x", "lane": "test"}, 1.0, 2.0, 3.0, 0)  # no exception, whatever it is
+    jobs._history(
+        {"who": "x", "lane": "test"}, 1.0, 2.0, 3.0, 0, True
+    )  # no exception, whatever it is
 
 
 # ------------------------------------------------------------------------------------------------ CARD-TRUTH B7

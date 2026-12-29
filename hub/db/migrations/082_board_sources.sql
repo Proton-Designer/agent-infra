@@ -22,6 +22,14 @@ CREATE TABLE source_chats (
   PRIMARY KEY (source_id, chat_id)
 );
 
+-- mails that are never handed to the sorter (sign-in codes, passwords, security, the hub's own): only how many, by his day
+CREATE TABLE source_private (
+  source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+  day TEXT NOT NULL,                   -- 2026-12-29, America/Chicago
+  n INTEGER NOT NULL,
+  PRIMARY KEY (source_id, day)
+);
+
 CREATE TABLE sort_queue (
   source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
   outside_id TEXT NOT NULL,

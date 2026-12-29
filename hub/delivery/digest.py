@@ -11,6 +11,7 @@ from typing import Any
 
 from hub import alive
 from hub.brain import gaps
+from hub.console import timefmt
 from hub.console.home import is_test
 from hub.db.audit import audit
 from hub.db.conn import Database
@@ -38,10 +39,6 @@ def parse_since(value: str) -> timedelta:
 
 def _iso(at: datetime) -> str:
     return at.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-
-
-def _minute(ts: str | None) -> str:
-    return f"{ts[:16].replace('T', ' ')}Z" if ts else "never"
 
 
 async def _has(db: Database, table: str) -> bool:
@@ -169,7 +166,7 @@ def _line(row: dict[str, Any]) -> str:
     ):
         if row[key]:
             parts.append(f"{label} {row[key]}")
-    parts.append(f"seen {_minute(row['last_seen'])}")
+    parts.append(f"seen {timefmt.at12(row['last_seen']) or 'never'}")
     if row["context_pct"] is not None:
         parts.append(f"context {row['context_pct']}%")
     return f"- {row['agent']}: " + "; ".join(parts)
@@ -196,7 +193,7 @@ def render(rows: list[dict[str, Any]], since: str, cap: int = MAX_CHARS, latency
             break
         lines, size, team = lines + add, grown, row["team"]
     tail = [f"\n{latency}"] if latency else []
-    return "\n".join([*lines, *tail, f"\n(since {since[:13].replace('T', ' ')}:00Z)"])
+    return "\n".join([*lines, *tail, f"\n(since {timefmt.at12(since)})"])
 
 
 async def went_on(db: Database, since: str) -> str:
