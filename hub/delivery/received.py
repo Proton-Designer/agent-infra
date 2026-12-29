@@ -61,13 +61,13 @@ _LOOKED = (
 
 def _knew_sql(me: str) -> str:
     """`me` can have known `m` when it posted `x`. Only a post within ten minutes is doubted: whatever ring waited is out by then.
-    Both looks at the audit log are bounded by time, its one index."""
+    A look that was refused showed it nothing. Both looks at the audit log are bounded by time, its one index."""
     return (
         f"(x.created_at >= {_at('m.created_at', '+10 minutes')}"
         f" OR NOT EXISTS (SELECT 1 FROM audit_log a WHERE a.at >= x.created_at AND a.at <= {_at('x.created_at', '+30 seconds')}"
         f" AND a.agent_id={me} AND a.action='mcp.send')"
         " OR EXISTS (SELECT 1 FROM audit_log a WHERE a.at >= m.created_at AND a.at <= x.created_at"
-        f" AND a.agent_id={me} AND a.action IN {_LOOKED}))"
+        f" AND a.agent_id={me} AND a.action IN {_LOOKED} AND COALESCE(json_extract(a.detail,'$.ok'),1)))"
     )
 
 

@@ -679,16 +679,21 @@ async def test_a_push_that_went_out_is_not_repeated_because_the_database_did_not
 
 
 # ------------------------------------------------------------------------------- an answer to what?
-async def called(rig, tool, at):
+async def called(rig, tool, at, ok=True):
     async with rig.hub.db.write() as c:
         await c.execute(
-            "INSERT INTO audit_log(at, agent_id, action) VALUES (?,'bob',?)", (at, f"mcp.{tool}")
+            "INSERT INTO audit_log(at, agent_id, action, detail) VALUES (?,'bob',?,?)",
+            (at, f"mcp.{tool}", json.dumps({"ok": ok})),
         )
 
 
 @pytest.mark.parametrize("how", ["dm", "thread"])
-@pytest.mark.parametrize("looked", [False, True], ids=["wrote-it-before", "looked-first"])
-async def test_an_answer_that_crossed_a_message_does_not_silence_it(gh, how, looked):
+@pytest.mark.parametrize(
+    ("call", "looked"),
+    [(None, False), (False, False), (True, True)],
+    ids=["wrote-it-before", "its-look-was-refused", "looked-first"],
+)
+async def test_an_answer_that_crossed_a_message_does_not_silence_it(gh, how, call, looked):
     """Two messages in a minute: while the ring for the second waits out the floor, the agent sends its answer to the FIRST."""
     from hub.delivery import unread
 
@@ -710,8 +715,8 @@ async def test_an_answer_that_crossed_a_message_does_not_silence_it(gh, how, loo
                 "UPDATE messages SET created_at=?, thread_root=? WHERE seq=?", (at(s), root, seq)
             )
     await called(gh, "read_inbox", at(-5))
-    if looked:
-        await called(gh, "get_history", at(10))
+    if call is not None:
+        await called(gh, "get_history", at(10), ok=call)
     await called(gh, "send", at(15))
     await gh.d.on_message(second)
     await pass_time(gh, 8)

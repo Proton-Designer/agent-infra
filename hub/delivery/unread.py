@@ -178,7 +178,7 @@ async def cause(db: Database, agent: Any, oldest: str) -> str:
     )
     signs_in = door["door_id"] if door else agent_id
     if any(r["agent_id"] == signs_in for r in await db.fetchall(CUT_OFF_SQL)):
-        return "its sign-in was revoked (disconnected): connect it again from its app"
+        return "it has no sign-in left (disconnected): connect it again from its app"
     if not await db.fetchone(
         "SELECT 1 FROM tokens WHERE agent_id=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)"
         " UNION SELECT 1 FROM oauth_refresh WHERE agent_id=? AND revoked_at IS NULL AND used_at IS NULL AND expires_at > ?",
