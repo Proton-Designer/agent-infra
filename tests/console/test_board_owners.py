@@ -143,7 +143,7 @@ async def test_the_first_visit_shows_the_starting_content(hub, c):
     for want in (
         "Who owns what", "School", "Brew Grit", "Haiku isn’t sure", "When two agents find the same thing",
         "Who may speak for you", "What counts as important", "Important people", "Add a category",
-        "/dashboard/board/projects", "/dashboard/board/settings", "Alerts on", "board-next.js",
+        "/dashboard/board/owners", "/dashboard/board/settings", "Alerts on", "board-next.js",
     ):  # fmt: skip
         assert want in page, want
     assert "style=" not in r.text
