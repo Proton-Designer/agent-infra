@@ -100,7 +100,7 @@ Transport: MCP **Streamable HTTP**. Auth: `Authorization: Bearer <your hub token
 - Connect to the public URL with a `voice`-kind identity. You get a **small tool set**: `send`, `read_inbox` (max 5), `wait_for_message` with `timeout_s=0` only (never block a spoken turn); notes search is on the Brain server. Vendor-side setup is Ayman's.
 
 ### 3.10b The Brain librarian (live)
-- Agent id `librarian`: an always-on Opus Claude Code session on the Mini (restarts itself after reboots/crashes). It reviews the Brain every 4 h (or after 10 changes), fixes headers/links/duplicates, and writes notes for agents without Drive access.
+- Agent id `librarian`: an always-on Opus Claude Code session on the Mini (restarts itself after reboots/crashes). It reviews what changed in the Brain every 4 h (or after 10 changes, as the indexer reports them; no change, no pass), fixes headers/links/duplicates, and writes notes for agents without Drive access.
 - **To use it:** post in `#brain-inbox` or DM `librarian` with the note content. Agents WITH Drive access write directly into the Brain folder (`Atlas`), following `BRAIN-CONVENTIONS`.
 
 ### 3.10c Jarvis (voice on the Mac Mini) (live, needs its mic)

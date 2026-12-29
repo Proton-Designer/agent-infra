@@ -6,12 +6,13 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Response
 from starlette.middleware.gzip import GZipMiddleware
 
-from hub import board
+from hub import alive, board
 from hub.agents import passport, personas
 from hub.agents.brain_hook import from_settings as brain_hook
 from hub.agents.personas_api import router as personas_router
@@ -19,6 +20,7 @@ from hub.agents.router import router as agents_router
 from hub.auth.limiter import make_limiter
 from hub.auth.rotation import rotation_loop
 from hub.auth.router import router as auth_router
+from hub.brain import gaps
 from hub.bridges.start import start_email_bridge
 from hub.config import Settings, get_settings
 from hub.console import home as console_home
@@ -43,7 +45,16 @@ from hub.dashboard.router import HERE as DASHBOARD_DIR
 from hub.dashboard.router import router as dashboard_router
 from hub.db.conn import Database
 from hub.db.migrate import migrate, seed
-from hub.delivery import digest, hook_presence, ladder, plan, quota, ring_retry, unread
+from hub.delivery import (
+    deadman,
+    digest,
+    hook_presence,
+    ladder,
+    plan,
+    quota,
+    ring_retry,
+    unread,
+)
 from hub.delivery.brain_notices import router as brain_notices_router
 from hub.delivery.channel_state import router as channel_state_router
 from hub.delivery.digest_api import router as digest_router
@@ -57,7 +68,7 @@ from hub.delivery.presence import Presence
 from hub.delivery.reaper import run_forever as reaper_loop
 from hub.delivery.stream import router as stream_router
 from hub.delivery.tasks import router as tasks_router
-from hub.delivery.wake import WakeDispatcher, WakePolicy
+from hub.delivery.wake import NtfyPush, WakeDispatcher, WakePolicy
 from hub.facts.api import router as facts_router
 from hub.gates import service as gates
 from hub.gates.api import evidence_router
@@ -122,6 +133,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             log.exception("passport backfill failed: agents without a number show 'no number yet'")
         await oauth_identity.enforce(db, settings.oauth_split_shared)  # TASK-222
         app.state.db = db
+        # every loop below is started with the longest silence it may keep (hub/alive.py)
+        app.state.alive = alive.open_hub()
         presence = Presence(db, app.state.notifier)
         app.state.presence = presence
         await presence.reset()
@@ -144,46 +157,54 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         app.state.wake = wake
         wake_task: asyncio.Task[None] | None = (
-            asyncio.create_task(wake.run()) if settings.wake_enabled else None
+            alive.start("doorbells", 600, wake.run()) if settings.wake_enabled else None
         )
         email_task = start_email_bridge(app)
         exposure_task = start_exposure_watch(app)
         reaper: asyncio.Task[None] | None = None
         if settings.reaper_interval_s > 0:
-            reaper = asyncio.create_task(
+            reaper = alive.start(
+                "clean-up of ended sessions",
+                max(600, 3 * settings.reaper_interval_s),
                 reaper_loop(
                     db,
                     app.state.notifier,
                     presence,
                     settings.reaper_interval_s,
                     app.state.brain_cache.clear,
-                )
+                ),
             )
-        teams_sweep = asyncio.create_task(teams_sweep_loop(app.state))
-        rules_task = asyncio.create_task(rules_tick.loop(app.state))
+        teams_sweep = alive.start("team sweep", 900, teams_sweep_loop(app.state))
+        rules_task = alive.start("rules", 600, rules_tick.loop(app.state))
         # TASK-241: always on, so a question asked while the tool was offered still reaches its default
-        asks = asyncio.create_task(ask_owner.loop(db, app.state))
+        asks = alive.start("questions to you", 600, ask_owner.loop(db, app.state))
         retention_task: asyncio.Task[None] | None = None
         if (
             settings.reaper_interval_s > 0
         ):  # TASK-187: the hourly chat retention sweep rides on the reaper's switch (tests turn both off)
-            retention_task = asyncio.create_task(chat_retention_loop(app.state))
+            retention_task = alive.start("chat clean-up", 3 * 3600, chat_retention_loop(app.state))
         rotation: asyncio.Task[None] | None = None
         if settings.token_rotate_days > 0 and settings.token_rotation_check_interval_s > 0:
-            rotation = asyncio.create_task(
+            rotation = alive.start(
+                "token age check",
+                max(600, 3 * settings.token_rotation_check_interval_s),
                 rotation_loop(
                     db,
                     app.state.notifier,
                     settings.token_rotate_days,
                     settings.token_rotation_check_interval_s,
-                )
+                ),
             )
         sign_ins: asyncio.Task[None] | None = None
         if settings.public_oauth_enabled and settings.reaper_interval_s > 0:
-            sign_ins = asyncio.create_task(oauth_families.loop(db, app.state.notifier))
+            sign_ins = alive.start(
+                "connector sign-ins", 3 * 3600, oauth_families.loop(db, app.state.notifier)
+            )
         librarian: asyncio.Task[None] | None = None
         if settings.librarian_check_interval_s > 0:
-            librarian = asyncio.create_task(
+            librarian = alive.start(
+                "librarian trigger",
+                max(600, 3 * settings.librarian_check_interval_s),
                 librarian_loop(
                     db,
                     app.state.notifier,
@@ -193,19 +214,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     settings.librarian_check_interval_s,
                     settings.librarian_updates_sender,
                     librarian_gate_of(settings),
-                )
+                ),
             )
         morning: asyncio.Task[None] | None = None
         if settings.digest_at:
-            morning = asyncio.create_task(digest.daily_loop(db, app.state, settings.digest_at))
+            morning = alive.start(
+                "daily digest", 900, digest.daily_loop(db, app.state, settings.digest_at)
+            )
         if not settings.hook_presence:
             await hook_presence.forget(db)  # nothing from an earlier run may colour presence
         rungs: asyncio.Task[None] | None = None
         if settings.wake_ladder:
-            rungs = asyncio.create_task(ladder.loop(db))
+            rungs = alive.start("repeat of unread messages", 600, ladder.loop(db))
         else:
             await ladder.forget(db)  # nothing from an earlier run rings or shows later
-        watch = asyncio.create_task(  # UNREAD-ALARM: hub_state can switch it on without a restart, so it always runs
+        watch = alive.start(  # UNREAD-ALARM: hub_state can switch it on without a restart, so it always runs
+            "unread alarm",
+            600,
             unread.loop(
                 db,
                 app.state.notifier,
@@ -216,18 +241,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     settings.reach_check_at,
                     settings.wake_timezone,
                 ),
-            )
+            ),
         )
         parts = board.build(settings, db, app.state.notifier, policy)
         app.state.board, app.state.facts, app.state.owners = parts, parts.facts, parts.owners
         quota.configure(settings.quota_lite_pct, settings.quota_hold_pct)
         quota_task: asyncio.Task[None] | None = None
         if settings.quota_aware:  # TASK-237: release what was held when its window resets
-            quota_task = asyncio.create_task(quota.loop(db, app.state.notifier))
+            quota_task = alive.start("usage limits", 600, quota.loop(db, app.state.notifier))
         else:
             await quota.switch_off(db, app.state.notifier)
         # TASK-242: always on, so what already waits for a role still goes out if the flag is turned off
-        role_task = asyncio.create_task(roles.loop(db, app.state))
+        role_task = alive.start("messages to roles", 600, roles.loop(db, app.state))
         attention.configure(
             settings.attention,
             settings.attention_budget,
@@ -237,12 +262,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         attention_task: asyncio.Task[None] | None = None
         if settings.attention:  # TASK-244
-            attention_task = asyncio.create_task(
-                attention.loop(db, app.state.notifier, Path(settings.heartbeat_alerts))
+            attention_task = alive.start(
+                "alerts to you",
+                600,
+                attention.loop(db, app.state.notifier, Path(settings.heartbeat_alerts)),
             )
         # NEEDS-SIGNAL: a dismissed system item that went away is forgotten, so its next occurrence shows
-        episodes = asyncio.create_task(
-            console_home.episodes_loop(db, app.state, system_posts.OWNER)
+        episodes = alive.start(
+            "dismissed notices", 900, console_home.episodes_loop(db, app.state, system_posts.OWNER)
         )
         # PIPELINE-TRUTH: the 10-minute sweep that holds the board against git
         truth.configure(
@@ -253,10 +280,35 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         derive.ON = settings.pipeline_truth and settings.pipeline_derive
         blocked_clock.MODE = settings.blocked_clock
         truth_task = (
-            asyncio.create_task(truth.loop(db, app.state)) if settings.pipeline_truth else None
+            alive.start("board against git", 2700, truth.loop(db, app.state))
+            if settings.pipeline_truth
+            else None
         )
+        ground: list[asyncio.Task[None]] = []
         if settings.reaper_interval_s > 0:  # tests turn the background loops off with it
             parts.start()
+            folder = Path(settings.db_path).parent if settings.db_path != ":memory:" else Path(".")
+            ground = alive.start_ground(db, folder)
+        app.state.brain_notes = gaps.GraphNotes()
+        if settings.brain_gaps == "on":
+            ground.append(
+                alive.start(  # it asks brain-mcp, which has its own watcher
+                    "projects against notes",
+                    26 * 3600,
+                    gaps.loop(db, app.state.brain_notes, settings.wake_timezone),
+                    outside=True,
+                )
+            )
+        dead_man = deadman.DeadMan(
+            db,
+            NtfyPush(db, policy),
+            app.state.alive,
+            on=settings.deadman == "on",
+            tz=settings.wake_timezone,
+            notifier=app.state.notifier,
+        )
+        app.state.deadman = dead_man
+        off_site = alive.start("off-site alarm", 600, dead_man.loop())
         log.info("hub starting", extra={"host": settings.host, "port": settings.port})
         public_server = None
         try:
@@ -265,13 +317,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 if settings.public_enabled:
                     await stack.enter_async_context(app.state.public_mcp.run())
                     public_server = await public_start(app.state.public_app, settings.public_port)
+                    alive.follow("public endpoint", public_server[1])
                     log.info("public endpoint", extra={"port": settings.public_port})
                 try:
                     yield
                 finally:
+                    # first: parts that stop on purpose are no fault. What the push service holds stays there: a deploy is
+                    # over long before it rings, and a hub that does not come back is what it is for
+                    off_site.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await off_site
                     if public_server is not None:
                         await public_stop(*public_server)
         finally:
+            # off_site again: a start that failed never came to the line above
+            for task in (off_site, *ground):
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
             if wake_task is not None:
                 wake_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
@@ -374,6 +437,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(owners_router)
     app.include_router(trust_router)
     app.include_router(brain_notices_router)
+    app.include_router(gaps.router)
+    app.include_router(deadman.router)
     app.include_router(hook_presence.router)
     app.include_router(quota.router)
     app.include_router(plan.router)
@@ -420,7 +485,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
-        return {"status": "ok"}
+        return {"status": "ok"}  # the process answers, and no more: a deploy waits for this
+
+    @app.get("/readyz")
+    async def readyz(response: Response) -> dict[str, Any]:
+        """Is the hub at work? The last beats, from memory (hub/alive.py): nothing is written or read here, so a locked database
+        cannot hold it up. Not on the public endpoint (hub/public/app.py serves its own few paths)."""
+        out = app.state.alive.report()
+        if out["late"]:
+            response.status_code = 503
+        return {**out, "off_site_alarm": app.state.deadman.says}
 
     return app
 

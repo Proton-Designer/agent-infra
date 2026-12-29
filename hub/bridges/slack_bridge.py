@@ -42,6 +42,7 @@ from typing import Any
 
 import httpx
 
+from hub import alive
 from hub.auth.deps import AuthContext
 from hub.auth.secretfile import SecretFileError, read_secret_file
 from hub.bridges import mailtext
@@ -1038,7 +1039,7 @@ class SlackBridge(DoorbellCore):
         await self._catch_up()
         with contextlib.suppress(Exception):
             await self._replay()
-        poll = asyncio.create_task(self._poll_loop())
+        poll = alive.start("replies from Slack", 3600, self._poll_loop(), outside=True)
         try:
             await self._pump(notifier)
         finally:
@@ -1050,6 +1051,7 @@ class SlackBridge(DoorbellCore):
         while True:
             try:
                 await self.poll_once()
+                alive.beat()
             except Exception as e:
                 log.warning("slack bridge poll error: %s", type(e).__name__)
             await asyncio.sleep(self.s.poll_s)
@@ -1081,4 +1083,4 @@ def start_slack_bridge(app: Any, env: dict[str, str] | None = None) -> asyncio.T
     except SlackConfigError as e:
         log.error("slack ring not started: %s", e)
     app.state.slack_bridge = bridge
-    return asyncio.create_task(bridge.run(app.state.notifier))
+    return alive.start("Slack bridge", 600, bridge.run(app.state.notifier))

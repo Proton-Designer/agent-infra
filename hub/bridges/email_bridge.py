@@ -22,6 +22,7 @@ from datetime import UTC, datetime, timedelta
 from email.utils import parseaddr
 from typing import Any
 
+from hub import alive
 from hub.auth.deps import AuthContext
 from hub.bridges import mailtext
 from hub.bridges.doorbell import DoorbellCore, _Pending
@@ -333,7 +334,7 @@ class EmailBridge(DoorbellCore):
             log.warning(
                 "bridged agent has a wake type other than none: the dispatcher would also ring it"
             )
-        poll = asyncio.create_task(self._poll_loop())
+        poll = alive.start("mail from Spectre", 3600, self._poll_loop(), outside=True)
         try:
             await self._pump(notifier)
         finally:
@@ -345,6 +346,7 @@ class EmailBridge(DoorbellCore):
         while True:
             try:
                 await self.poll_once()
+                alive.beat()
             except Exception as e:
                 log.warning("email poll failed", extra={"error": type(e).__name__})
                 if "invalid_grant" in str(e) or type(e).__name__ == "RefreshError":

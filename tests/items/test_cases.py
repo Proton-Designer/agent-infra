@@ -303,7 +303,7 @@ async def test_mail_sign_in_dies_is_told(world):
     assert len(world.told()) == 1  # one alarm, however long it lasts
     at, text = world.told()[0]
     assert text.startswith("No news from mail") and at <= local(11, 12)
-    assert len(world.quiet()) == 1  # the hub vouches for nothing while one source is dead
+    assert world.quiet() == []  # the Mini is well: only its mail is not
     world.mail_ok = True
     await world.run(local(16))
     assert len(world.told()) == 1  # working again: no push

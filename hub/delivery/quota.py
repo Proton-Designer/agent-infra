@@ -21,6 +21,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from hub import alive
 from hub.auth.deps import AuthContext, current_agent, get_db
 from hub.db.conn import Database
 from hub.delivery import addressed, plan
@@ -287,6 +288,7 @@ async def loop(db: Database, notifier: Any) -> None:
         try:
             await release(db, notifier)
             await plan.watch(db, notifier)
+            alive.beat()
         except Exception:  # noqa: BLE001  the next pass tries again
             log.exception("quota release failed")
         await asyncio.sleep(LOOP_S)

@@ -1,0 +1,218 @@
+"""Is the hub at work, not only up? Every background loop says so itself; silence for too long means it is not.
+
+    task = alive.start("doorbells", 600, wake.run())     in place of asyncio.create_task, with the longest silence allowed
+    alive.beat()                                         in the loop, after a pass that ended WELL
+
+A loop that catches its own errors beats only after a pass without one: a loop that fails at every turn is as dead as one that
+ended. One bad row that a pass skips and logs is not a failed pass; a step that did not run is. A loop that never beats is late once
+its limit is over, so forgetting the call shows by itself. A task that ends with an error is late at once; one that returns (a
+bridge that is not set up) says so in the log and no longer counts.
+
+`outside`: this loop's work is asking somebody else's service (Gmail, Slack). When that service fails, the bridge has its own
+notice, and the hub is not the one that is down: /readyz names the loop, and the hub stays ready. Otherwise one lost sign-in would
+keep the off-site alarm (hub/delivery/deadman.py) from ever being set again.
+
+Two more parts are no loops of anyone else: one real write to the database a minute, and the free disk space. They run here, never
+inside a request (a locked database holds a request for 5 s, and whoever asks waits 2).
+
+Three readers: GET /readyz, the off-site alarm, and the log. `/healthz` stays "the process answers": a deploy waits for it, and a low
+disk must not roll back the repair. Time is counted on the monotonic clock, which stands still while the Mac sleeps: loops that slept
+with it are not late when it wakes."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import shutil
+import time
+from collections.abc import Callable, Coroutine
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from functools import partial
+from pathlib import Path
+from typing import Any
+
+from hub.db.conn import Database
+
+log = logging.getLogger("hub.alive")
+
+PROBE_KEY = "alive_probe"  # hub_state: the row the database check writes
+PROBE_S = 60.0
+PROBE_LIMIT_S = 300.0
+MIN_FREE = 2 * 1024**3  # bytes; the machine's own warning comes long before, at 20 GiB
+
+
+@dataclass
+class Part:
+    name: str  # plain words: Ayman reads it on his phone
+    limit_s: float
+    since: float  # monotonic: the start, then the last good pass
+    at: datetime  # the same moment on the wall clock
+    heard: bool = False
+    ended: bool = False
+    outside: bool = False
+
+
+@dataclass
+class Alive:
+    clock: Callable[[], float] = time.monotonic
+    wall: Callable[[], datetime] = lambda: datetime.now(UTC)
+    parts: list[Part] = field(default_factory=list)
+
+    def add(self, name: str, limit_s: float, *, outside: bool = False) -> Part:
+        part = Part(name, limit_s, self.clock(), self.wall(), outside=outside)
+        self.parts.append(part)
+        return part
+
+    def beat(self, part: Part) -> None:
+        part.since, part.at, part.heard = self.clock(), self.wall(), True
+
+    def _is_late(self, p: Part) -> bool:
+        return p.ended or self.clock() - p.since > p.limit_s
+
+    def late(self) -> list[Part]:
+        """What stops the hub from being ready, the shortest limit first: when the database is stuck, every loop is late soon
+        after, and the database is what to say."""
+        out = [p for p in self.parts if self._is_late(p) and (p.ended or not p.outside)]
+        return sorted(out, key=lambda p: p.limit_s)
+
+    def others_late(self) -> list[Part]:
+        return [p for p in self.parts if self._is_late(p) and p.outside and not p.ended]
+
+    def heard_all(self) -> bool:
+        """Has every part done its work once since the start? Right after one nothing is late, and nothing is shown either."""
+        return all(p.heard or p.outside for p in self.parts)
+
+    def report(self) -> dict[str, Any]:
+        late = self.late()
+        return {
+            "status": "not ready" if late else "ready",
+            "late": [_said(p) for p in late],
+            "not_heard_yet": [p.name for p in self.parts if not p.heard and not p.ended],
+            "late_elsewhere": [_said(p) for p in self.others_late()],
+        }
+
+
+def _said(p: Part) -> dict[str, Any]:
+    at = p.at.isoformat(timespec="seconds").replace("+00:00", "Z")
+    return {
+        "part": p.name,
+        "last_good_pass": at if p.heard else None,
+        "allowed_silence_s": int(p.limit_s) if p.limit_s != float("inf") else None,
+        "ended": p.ended,
+    }
+
+
+# which hub the running code belongs to, and which part of it: a task inherits both from where it was started
+_HUB: ContextVar[Alive | None] = ContextVar("alive_hub", default=None)
+_MINE: ContextVar[Callable[[], None] | None] = ContextVar("alive_mine", default=None)
+
+
+def open_hub() -> Alive:
+    """The hub's lifespan calls it before it starts anything."""
+    hub = Alive()
+    _HUB.set(hub)
+    return hub
+
+
+def beat() -> None:
+    """My pass ended well. Outside a loop that `start` started (a test, the CLI) it does nothing."""
+    mine = _MINE.get()
+    if mine is not None:
+        mine()
+
+
+class Rows:
+    """For a loop that takes messages one by one: `each` catches the error of one, so that the next still has its turn. One bad row
+    is not a failed pass; BAD_IN_A_ROW of them, with not one good between, is a loop that does nothing any more."""
+
+    BAD_IN_A_ROW = 3
+
+    def __init__(self) -> None:
+        self.bad = 0
+
+    async def each(self, work: Coroutine[Any, Any, Any]) -> None:
+        try:
+            await work
+            self.bad = 0
+        except Exception as e:  # noqa: BLE001
+            self.bad += 1
+            log.error("a message could not be handled: %s", type(e).__name__)
+
+    @property
+    def well(self) -> bool:
+        return self.bad < self.BAD_IN_A_ROW
+
+
+def start(
+    name: str, limit_s: float, loop: Coroutine[Any, Any, None], *, outside: bool = False
+) -> asyncio.Task[None]:
+    hub = _HUB.get()
+    if hub is None:
+        return asyncio.create_task(loop)
+    part = hub.add(name, limit_s, outside=outside)
+    before = _MINE.set(partial(hub.beat, part))
+    try:
+        task = asyncio.create_task(loop)  # it copies the context here
+    finally:
+        _MINE.reset(before)
+    task.add_done_callback(partial(_ended, hub, part, False))
+    return task
+
+
+def follow(name: str, task: asyncio.Task[None]) -> None:
+    """A task without passes, like a server: it counts as working until it ends."""
+    hub = _HUB.get()
+    if hub is not None:
+        part = hub.add(name, float("inf"))
+        part.heard = True
+        task.add_done_callback(partial(_ended, hub, part, True))
+
+
+def _ended(hub: Alive, part: Part, always: bool, task: asyncio.Task[None]) -> None:
+    if not task.cancelled() and task.exception() is None and not always:
+        hub.parts.remove(part)
+        log.warning("%s: does not run (it returned); no longer watched", part.name)
+        return
+    part.ended = True
+    if (
+        not task.cancelled()
+    ):  # cancelled = the hub is stopping, or something cut it off: nothing to add
+        log.error("%s has ended", part.name, exc_info=task.exception())
+
+
+async def _database(db: Database, every_s: float) -> None:
+    while True:
+        await asyncio.sleep(every_s)
+        try:
+            at = datetime.now(UTC).isoformat()
+            async with db.write() as c:
+                await c.execute(
+                    "INSERT INTO hub_state(key, value, updated_at, updated_by) VALUES (?,?,?,'alive')"
+                    " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+                    (PROBE_KEY, at, at),
+                )
+            beat()
+        except Exception as e:  # noqa: BLE001  the next pass tries again
+            log.error("the database cannot be written: %s", type(e).__name__)
+
+
+async def _disk(folder: Path, every_s: float) -> None:
+    while True:
+        try:
+            free = (await asyncio.to_thread(shutil.disk_usage, folder)).free
+            if free >= MIN_FREE:
+                beat()
+            else:
+                log.error("only %d MB free on the hub's disk", free // 1024**2)
+        except OSError as e:
+            log.error("the hub's disk cannot be read: %s", type(e).__name__)
+        await asyncio.sleep(every_s)
+
+
+def start_ground(db: Database, folder: Path, every_s: float = PROBE_S) -> list[asyncio.Task[None]]:
+    return [
+        start("database writes", PROBE_LIMIT_S, _database(db, every_s)),
+        start("free disk space (under 2 GB)", PROBE_LIMIT_S, _disk(folder, every_s)),
+    ]

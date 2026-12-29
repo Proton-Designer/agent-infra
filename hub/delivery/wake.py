@@ -66,6 +66,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
+from hub import alive
 from hub.agents.label import owner_label
 from hub.auth.audit import audit
 from hub.db.conn import Database, ReadStalled
@@ -831,6 +832,8 @@ class WakeDispatcher:
         self._last_fired: dict[str, float] = {}
         self._awaiting: dict[str, _Await] = {}
         self._unrung_due = 0.0  # when _ring_unrung looks next
+        self._unrung_failed = False
+        self._failing: set[str] = set()  # agents whose wake failed since the last one that did not
         self._settled_at = 0.0  # after a start: until then a session that was listening may still be on its way back
         self._last_seq = 0
         self._ops_pings: deque[float] = deque()
@@ -1366,32 +1369,38 @@ class WakeDispatcher:
         return True
 
     # ---- timing ----------------------------------------------------------------------------
-    async def tick(self) -> None:
-        """Fire coalesced wakes that are due; expire node requests that never got an answer."""
-        now = self._now()
+    async def tick(self) -> bool:
+        """Fire coalesced wakes that are due; expire node requests that never got an answer. False = a step that is caught here
+        failed: the pass is not a good one."""
+        now, well = self._now(), True
         for agent_id in [a for a, st in self._pending.items() if st.count and st.due <= now]:
-            await self._guarded(agent_id, self._fire_due)
+            well = await self._guarded(agent_id, self._fire_due) and well
         for row in await self.db.fetchall("SELECT agent_id FROM wake_held WHERE due <= ?", (now,)):
             if self._starting() and await self._somebody_sits_there(row["agent_id"]):
                 continue  # its channel is reconnecting too: typed into for nothing at every deploy
-            await self._guarded(row["agent_id"], self._look_again)
+            well = await self._guarded(row["agent_id"], self._look_again) and well
         try:
             await self._ring_unrung()
         except Exception:
             log.exception("looking for mail that was never rung failed")
+            well = False
         try:
             await self._check_lapses()
         except Exception:
             log.exception("doorbell lapse check failed")
+            well = False
         if attention.ON:
             try:
                 await self._release_held()
             except Exception:
                 log.exception("releasing held attention items failed")
+                well = False
         for wid in [w for w, a in self._awaiting.items() if a.deadline <= now]:
             a = self._awaiting.pop(wid)
             await self._finish(wid, a, ok=False, error="no_result")
             log.warning("wake got no result", extra={"agent_id": a.agent_id, "wake_id": wid})
+        # both are looked at once a minute and fail then, while this runs every second: what is broken stays broken in between
+        return well and not self._unrung_failed and len(self._failing) < alive.Rows.BAD_IN_A_ROW
 
     def _starting(self) -> bool:
         return (
@@ -1402,16 +1411,21 @@ class WakeDispatcher:
         kind = KINDS.get(await self._wake_type(agent_id) or "")
         return kind is not None and kind.interactive
 
-    async def _guarded(self, agent_id: str, step: Callable[[str], Awaitable[None]]) -> None:
-        """One agent's wake that cannot be handled now neither stops the others nor is lost: it is tried again in a minute."""
+    async def _guarded(self, agent_id: str, step: Callable[[str], Awaitable[None]]) -> bool:
+        """One agent's wake that cannot be handled now neither stops the others nor is lost: it is tried again in a minute. False =
+        that happened. One agent that always fails is one bad row; several, with not one good between, is a doorbell that is broken."""
         try:
             await step(agent_id)
+            self._failing.clear()
+            return True
         except ReadStalled:
             raise  # its due time stands: the retried tick does it (_tick_retrying)
         except Exception:
             log.exception("wake failed", extra={"agent_id": agent_id})
+            self._failing.add(agent_id)
             if st := self._pending.get(agent_id):
                 st.due = self._now() + 60
+            return False
 
     async def _ring_unrung(self) -> None:
         """The net under everything above, once a minute, with no state of its own: mail for an agent (a DM, an @mention, a reply
@@ -1422,7 +1436,9 @@ class WakeDispatcher:
         if 0 < self._unrung_due - now <= UNRUNG_AFTER_S or self._starting():
             return  # (a clock that was set back does not switch this off until it has caught up)
         self._unrung_due = now + UNRUNG_AFTER_S
+        self._unrung_failed = True  # until this look has come to its end
         if await Limits.is_paused(self.db):
+            self._unrung_failed = False
             return
 
         def ago(seconds: float) -> str:
@@ -1459,6 +1475,7 @@ class WakeDispatcher:
         for r in rows:
             if not await rules.hold_wake(self.db, r["id"]):
                 await self.wake_unread(r["id"])
+        self._unrung_failed = False
 
     async def _fire_due(self, agent_id: str) -> None:
         st = self._pending.get(agent_id)
@@ -2328,22 +2345,23 @@ class WakeDispatcher:
             )
 
     # ---- loop ------------------------------------------------------------------------------
-    async def _tick_retrying(self) -> None:
-        """One tick; one that a stalled read cut short runs again at once, not a second later."""
+    async def _tick_retrying(self) -> bool:
+        """One tick; one that a stalled read cut short runs again at once, not a second later. False = it was not a good pass."""
         for again in (True, False):
             try:
-                await self.tick()
+                return await self.tick()
             except ReadStalled:
                 log.exception("wake tick failed%s", ", retrying at once" if again else "")
                 if again:
                     continue
             except Exception:
                 log.exception("wake tick failed")
-            return
+            break
+        return False
 
     async def _decide(self, seq: int) -> None:
-        """`on_message` for the loop: an error costs this message's rings for now (_ring_unrung finds its direct mail), never the
-        loop, and never silently."""
+        """`on_message` for the loop (alive.Rows catches and counts what fails): an error costs this message's rings for now
+        (_ring_unrung finds its direct mail), never the loop, and never silently."""
         try:
             await self.on_message(seq)
         except Exception:
@@ -2352,13 +2370,14 @@ class WakeDispatcher:
                 row = await self.db.fetchone("SELECT id FROM messages WHERE seq=?", (seq,))
                 mid = row["id"] if row else None
             log.exception("no ring decided for a message", extra={"seq": seq, "message_id": mid})
+            raise
 
     async def run(self) -> None:
         """Consume every committed message (the notifier tap) and tick once a second."""
         top = await self.db.fetchone("SELECT COALESCE(MAX(seq), 0) AS s FROM messages")
         self._last_seq = top["s"] if top else 0  # never wake for history
         self._settled_at = self._now() + LIVE_GRACE_S
-        tap = self.notifier.tap(maxsize=5000)
+        tap, rows = self.notifier.tap(maxsize=5000), alive.Rows()
         try:
             while True:
                 try:
@@ -2366,20 +2385,21 @@ class WakeDispatcher:
                     seq = int(data["seq"])
                     if seq > self._last_seq:
                         self._last_seq = seq
-                    await self._decide(seq)
+                    await rows.each(self._decide(seq))
                 except TimeoutError:
                     pass
                 if (
                     tap.overflowed and tap.queue.empty()
                 ):  # events were dropped: catch up from the db
                     tap.overflowed = False
-                    rows = await self.db.fetchall(
+                    missed = await self.db.fetchall(
                         "SELECT seq FROM messages WHERE seq > ? ORDER BY seq LIMIT 1000",
                         (self._last_seq,),
                     )
-                    for r in rows:
+                    for r in missed:
                         self._last_seq = r["seq"]
-                        await self._decide(r["seq"])
-                await self._tick_retrying()
+                        await rows.each(self._decide(r["seq"]))
+                if await self._tick_retrying() and rows.well:
+                    alive.beat()
         finally:
             self.notifier.untap(tap)

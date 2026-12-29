@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from hub import alive
 from hub.agents.label import owner_label
 from hub.db.conn import Database
 from hub.db.util import now as utc_now
@@ -545,8 +546,12 @@ async def reach(db: Database, notifier: Any, cfg: Config, now: datetime | None =
 async def loop(db: Database, notifier: Any, cfg: Config, every_s: float = 60.0) -> None:
     while True:
         await asyncio.sleep(every_s)
+        well = True
         for step in (sweep, reach):
             try:
                 await step(db, notifier, cfg)
             except Exception:
                 log.exception("unread %s failed", step.__name__)
+                well = False
+        if well:
+            alive.beat()

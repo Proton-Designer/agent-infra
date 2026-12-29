@@ -76,7 +76,10 @@ async def _day(db, titles: bool) -> tuple[World, list[str]]:
         for n, cls, critical in ((1, "now", True), (2, "now", False), (3, "now", False)):
             said = Notice("result", str(n), f"{MARK} {n}", cls, critical, w.now, end)  # type: ignore[arg-type]
             await w.sender.put(c, mail.item_id or "", said, w.now)
-    await w.run(local(20))  # the calendars fall silent: alarms, the quiet push; then the digest
+    await w.run(local(20))  # the calendars fall silent: alarms; then the digest
+    w.mini = False
+    await w.run(local(21))  # the quiet push
+    w.mini = True
     assert QUIET_ID in {p for _, p, _ in w.push.phone}
     return w, texts
 

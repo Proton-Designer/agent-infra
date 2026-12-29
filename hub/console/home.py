@@ -18,6 +18,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from hub import alive
 from hub.agents import services
 from hub.agents.label import owner_label
 from hub.auth.deps import AuthContext
@@ -962,6 +963,7 @@ async def episodes_loop(db: Database, app_state: Any, owner: str, every_s: float
         await asyncio.sleep(every_s)
         try:
             await forget_recovered(db, app_state, owner)
+            alive.beat()
         except Exception:  # the next pass tries again
             log.exception("needs-you episode sweep failed")
 

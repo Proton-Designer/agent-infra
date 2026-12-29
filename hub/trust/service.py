@@ -32,6 +32,7 @@ from weakref import WeakKeyDictionary
 
 import aiosqlite
 
+from hub import alive
 from hub.auth.deps import AuthContext
 from hub.db.audit import audit
 from hub.db.conn import Database
@@ -307,6 +308,7 @@ async def loop(db: Database, every_s: float = 20.0) -> None:
         await asyncio.sleep(every_s)
         try:
             await sweep(db, datetime.now(UTC))
+            alive.beat()
         except Exception:
             log.exception("trust sweep failed")
 

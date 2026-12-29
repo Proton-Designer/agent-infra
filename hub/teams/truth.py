@@ -23,6 +23,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from hub import alive
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import now
@@ -618,6 +619,7 @@ async def loop(db: Database, state: Any, every_s: float = EVERY_S) -> None:
     while True:
         try:
             await sweep(db, state)
+            alive.beat()
         except Exception:  # noqa: BLE001  the next pass tries again
             log.exception("pipeline truth sweep failed")
         await asyncio.sleep(every_s)

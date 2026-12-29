@@ -13,6 +13,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from hub import alive
 from hub.db.conn import Database
 from hub.db.util import new_id
 from hub.messages import attention, system_posts
@@ -82,6 +83,7 @@ async def rotation_loop(db: Database, notifier: Any | None, days: int, interval_
     while True:
         try:
             await check_rotation(db, notifier, days)
+            alive.beat()
         except Exception:
             log.exception("token rotation check failed")
         await asyncio.sleep(interval_s)

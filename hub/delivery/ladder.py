@@ -21,6 +21,7 @@ import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from hub import alive
 from hub.agents.service import ON_DEMAND_KINDS
 from hub.db.conn import Database, ReadStalled
 from hub.delivery import admission, channel_state, received, ring_retry
@@ -538,6 +539,7 @@ async def loop(db: Database, every_s: float = 2.0) -> None:
         for again in (True, False):
             try:
                 await sweep(db)
+                alive.beat()
             except ReadStalled:
                 log.exception("wake ladder sweep failed%s", ", retrying at once" if again else "")
                 if again:

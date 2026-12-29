@@ -10,6 +10,7 @@ import asyncio
 import logging
 from typing import Any
 
+from hub import alive
 from hub.agents import label
 from hub.auth.audit import audit
 from hub.auth.tokens import in_seconds
@@ -244,6 +245,7 @@ async def loop(db: Database, notifier: Any) -> None:
     while True:
         try:
             await sweep(db, notifier)
+            alive.beat()
         except Exception:
             log.exception("sign-in expiry sweep failed; trying again in an hour")
         await asyncio.sleep(SWEEP_S)

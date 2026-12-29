@@ -16,6 +16,7 @@ from typing import Any
 
 import aiosqlite
 
+from hub import alive
 from hub.auth.audit import audit
 from hub.auth.tokens import in_seconds
 from hub.db.conn import Database
@@ -219,5 +220,6 @@ async def run_forever(
                     log.info("reaped agents", extra={"agents": reaped})
                     if on_revoked is not None:  # their tokens were revoked: brain-mcp must forget
                         await on_revoked()
+                alive.beat()
             except Exception:
                 log.exception("reaper pass failed")

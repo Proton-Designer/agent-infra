@@ -2,9 +2,9 @@
 
 A pass is due when EITHER 4 hours have passed since the last one (and something changed; `pass_when_idle` forces it) OR
 the indexer has reported >= 10 created/updated notes since then. The indexer (agent `librarian_updates_sender`, default
-`brain-indexer`; lines from anyone else are ignored: #brain-updates is writable by every agent) already posts counts-only lines to
-`#brain-updates` ("indexer: 3 created, 2 updated, 1 deleted"); this module sums those lines after the stored seq, so it
-reads no note title, path or id and needs no new channel to the indexer. The nudge is a normal DM from `system` to
+`brain-indexer`) reports counts to POST /v1/brain/changes (hub/delivery/brain_notices.py), no title, path or id. It is not a member
+of #brain-updates, on purpose, and its posts there are refused, so the trigger must not depend on that room; should somebody add
+it, its lines ("indexer: 3 created, 2 updated, 1 deleted") count too. The nudge is a normal DM from `system` to
 `librarian` ("review pass due (N notes changed since <ts>)"); the WAKE for it stays content-free like every wake (ADR 0008).
 
 With HUB_LIBRARIAN_GATE=1 the timer and the early trigger are replaced by the quota gate (librarian_gate.py).
@@ -25,6 +25,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from hub import alive
 from hub.db.conn import Database
 from hub.db.util import new_id
 from hub.delivery import librarian_gate
@@ -36,6 +37,9 @@ DM_ROOM = "dm:librarian:system"
 ACTION = "librarian.pass_due"
 _COUNT = re.compile(r"(\d{1,6}) (created|updated)")
 MAX_COUNT_PER_LINE = 100_000  # a forged line cannot overflow the sum into nonsense
+CHANGES_KEY = (
+    "librarian_changes"  # hub_state: reported and not yet in a pass; updated_at = the last report
+)
 
 
 def _ts(dt: datetime) -> str:
@@ -51,6 +55,20 @@ def changes_in(body: str) -> int:
     if not body.startswith("indexer:"):
         return 0
     return sum(min(int(n), MAX_COUNT_PER_LINE) for n, _ in _COUNT.findall(body))
+
+
+async def add_changes(db: Database, n: int, now: datetime) -> int:
+    """The indexer reported `n` created or updated notes. Returns what waits for a pass."""
+    async with db.write() as c:
+        async with c.execute(
+            "INSERT INTO hub_state(key, value, updated_at, updated_by) VALUES (?,?,?,'brain')"
+            " ON CONFLICT(key) DO UPDATE SET value=min(?, CAST(value AS INTEGER)+excluded.value),"
+            " updated_at=excluded.updated_at RETURNING CAST(value AS INTEGER) AS n",
+            (CHANGES_KEY, str(n), _ts(now), MAX_COUNT_PER_LINE),
+        ) as cur:
+            row = await cur.fetchone()
+    assert row is not None  # RETURNING gives the row it wrote
+    return row["n"]
 
 
 async def check_librarian(
@@ -80,7 +98,9 @@ async def check_librarian(
         (UPDATES_ROOM, state["brain_updates_seq"], updates_sender),
     )
     top_seq = rows[-1]["seq"] if rows else state["brain_updates_seq"]
-    changed = sum(changes_in(r["body"]) for r in rows)
+    kept = await db.fetchone("SELECT value FROM hub_state WHERE key=?", (CHANGES_KEY,))
+    reported = int(kept["value"]) if kept else 0
+    changed = reported + sum(changes_in(r["body"]) for r in rows)
     since = _parse(state["last_pass_at"])
     timer_due = now - since >= interval and (changed > 0 or pass_when_idle)
     early_due = changed >= early_changes
@@ -137,6 +157,10 @@ async def check_librarian(
             "UPDATE librarian_state SET last_pass_at = ?, brain_updates_seq = ?, last_changes = ? WHERE id = 1",
             (ts, top_seq, changed),
         )
+        await c.execute(  # not to 0: more may have come in meanwhile
+            "UPDATE hub_state SET value=max(0, CAST(value AS INTEGER)-?) WHERE key=?",
+            (reported, CHANGES_KEY),
+        )
         await c.execute(
             "INSERT INTO audit_log(id, at, agent_id, action, target, detail) VALUES (?,?,?,?,?,?)",
             (
@@ -177,6 +201,7 @@ async def librarian_loop(
                 updates_sender=updates_sender,
                 gate=gate,
             )
+            alive.beat()
         except Exception:
             log.exception("librarian trigger check failed")
         await asyncio.sleep(check_every_s)
