@@ -45,8 +45,8 @@ def offered(name: str, reduced: bool) -> bool:
 
 # ---- the Now card ------------------------------------------------------------------------------------
 async def with_card(state: Any, who: AuthContext, name: str, result: Any) -> Any:
-    """Only for one that may read: a token for sending alone learns nothing from an answer. A voice agent's answers are cut to
-    their few fields (hub/mcp/voice.py), so it never sees one and none is counted as had."""
+    """Only for one that may read: a token for sending alone learns nothing from an answer. None for a voice agent: its
+    answers are cut to a few fields (hub/mcp/voice.py), so it would count as had and never be seen."""
     cfg = getattr(state, "facts", None)
     if not _on["facts"] or cfg is None or not isinstance(result, dict):
         return result
