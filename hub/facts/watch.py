@@ -3,7 +3,10 @@ paused or ended (hub/facts/words.py, no model). Nobody else's message is ever re
 
 The cursor (hub_state `facts_cursor`) moves in the same transaction as what was saved, so a restart neither misses a message
 nor reads one twice. The first run starts at the newest message, and so does the first one after a time switched off: old chat
-is never read. In shadow nothing is saved, only the number of each result."""
+is never read. In shadow nothing is saved, only the number of each result.
+
+Each sweep first applies what time has changed: a trip that ended, a change that begins today. Reads only read, so an answer can be
+one sweep (20 s) behind."""
 
 from __future__ import annotations
 
@@ -34,6 +37,11 @@ async def sweep(db: Database, now: datetime, cfg: service.Config | None = None) 
             async with db.write() as c:
                 await c.execute("DELETE FROM hub_state WHERE key=?", (CURSOR_KEY,))
         return done
+    if mode == "on":
+        try:
+            await service.settle(db, now, cfg.tz)
+        except Exception:  # what he says is still read
+            log.exception("facts: what time has changed could not be applied")
     newest = await db.fetchone("SELECT COALESCE(MAX(seq), 0) AS seq FROM messages")
     assert newest is not None
     if kept is None:

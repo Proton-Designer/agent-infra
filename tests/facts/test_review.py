@@ -430,8 +430,27 @@ async def test_a_session_gets_the_card_only_when_facts_are_on(w):
 
 async def test_a_trip_that_ended_since_the_card_was_built_is_not_on_it(w):
     await w.remember(AYMAN, value="Denver", valid_to=day(1), **AWAY)
+    await watch.sweep(w.db, day(1.1), ON)
     text = await attach.for_session(w.db, "s1", "on", day(1.1))
     assert text and "TRAVEL: none recorded" in text
+
+
+async def test_time_is_applied_also_when_he_says_nothing_and_a_fault_in_it_does_not_stop_the_reading(
+    w, monkeypatch
+):
+    await w.remember(AYMAN, value="Denver", valid_to=day(1), **AWAY)
+    await w.remember(AYMAN, value="paused", valid_from=day(2))
+    await watch.sweep(w.db, day(0), ON)  # the first run only sets the cursor
+    await watch.sweep(w.db, day(3), ON)
+    assert await w.value() == "paused"
+    assert [f["value"] for f in await service.current(w.db, day(3))] == ["paused"]
+
+    async def broken(*_: object) -> None:
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(service, "settle", broken)
+    await w.say("ayman", "Blue Kite is live", day(3))
+    assert await watch.sweep(w.db, day(3.1), ON) == {"saved": 1}
 
 
 # ---- many at once, and a year of anything

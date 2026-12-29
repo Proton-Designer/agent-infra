@@ -143,8 +143,6 @@ def parse_routes(text: str) -> list[owners.Route]:
 
 # ---- the page
 async def page(board: Board, now: datetime, query: str = "") -> dict[str, Any]:
-    if await facts.mode(board.db, board.facts) == "on":
-        await facts.settle(board.db, now, board.facts.tz)  # as before an agent reads the card
     return {
         **await _status(board, now),
         "taps": [_tap(t) for t in await trust.open_taps(board.db, now)],

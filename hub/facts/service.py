@@ -899,7 +899,8 @@ async def activate(c: aiosqlite.Connection, now: datetime) -> Moved:
 
 
 async def settle(db: Database, now: datetime, tz: str = "UTC") -> None:
-    """Before a read: apply what time has changed. Takes the write lock only when something is due."""
+    """Apply what time has changed. The facts loop calls it (hub/facts/watch.py), never a read, which leaves out by itself what
+    has ended. Takes the write lock only when something is due."""
     if await db.fetchone(f"SELECT 1 FROM facts WHERE {_DUE} LIMIT 1", (iso(now), iso(now))):
         async with db.write() as c:
             await activate(c, now)
