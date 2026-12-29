@@ -56,16 +56,19 @@ _SHAPES: tuple[tuple[str, str, str], ...] = (
     (ENDED, rf"@{_IS} {_ADV}closed", r"for good|permanently"),
     (ENDED, rf"@{_IS} not (?:active|running|live|a thing|happening) (?:{_MORE})", _GOOD),
     (ENDED, r"@(?: was| has)? (?:officially |just )?(?:ended|shut down|closed down|wound down)", _PAST),
-    (ENDED, rf"{_WHO}{_ADV}(?:shut down|closed down|wound down|ended|killed|dropped|stopped|quit|abandoned|scrapped) @", _PAST),
+    (ENDED, rf"{_WHO}{_ADV}(?:shut down|closed down|wound down|ended|killed|dropped|stopped|abandoned|scrapped) @", _PAST),
+    (ENDED, rf"(?:i|we)(?:'ve| have)? {_ADV}quit @", _PAST),
     (ENDED, rf"{_WHO}{_ADV}(?:shut|closed|wound) @ down", _PAST),
     (ENDED, rf"{_WHO}{_ADV}(?:shutting down|closing down|winding down|killing|dropping|scrapping) @", _GOOD),
     (ENDED, rf"{_WHO}{_ADV}(?:done|finished|through) with @", rf"{_GOOD}|{_MORE}"),
     (ENDED, rf"{_WHO}{_ADV}(?:no longer|stopped) (?:doing|running|working on) @", rf"{_GOOD}|{_MORE}"),
-    (ENDED, rf"{_WHO}(?:not|don't|do not) (?:do|doing|run|running|work on|working on) @ (?:{_MORE})", _GOOD),
+    (ENDED, rf"{_WHO}not (?:doing|running|working on) @ (?:{_MORE})", _GOOD),
+    # with "I": "don't run Blue Kite anymore" alone is an order about a script
+    (ENDED, rf"(?:i|we) (?:don't|do not|won't) (?:do|run|work on) @ (?:{_MORE})", _GOOD),
     (PAUSED, rf"@{_IS} {_ADV}(?:paused|on hold|on pause|on ice|shelved|on the back ?burner)", _WHILE),
     (PAUSED, rf"{_WHO}{_ADV}(?:pause|paused|pausing|shelve|shelved|shelving) @", _WHILE),
     (PAUSED, rf"{_WHO}{_ADV}(?:put|putting) @ (?:on hold|on pause|on ice|aside|on the back ?burner)", _WHILE),
-    (LIVE, rf"@{_IS} {_ADV}(?:live|active|running|up and running|back on|restarted|resumed|relaunched)", _AGAIN),
+    (LIVE, rf"@{_IS} {_ADV}(?:live|active|back on|restarted|resumed|relaunched)", _AGAIN),
     (LIVE, rf"{_WHO}{_ADV}(?:restarted|restarting|resume|resumed|resuming|relaunched|relaunching|unpaused?|launched) @", _AGAIN),
 )  # fmt: skip
 _CLEAR = tuple(
@@ -150,8 +153,9 @@ _NO_LONGER = re.compile(
 )
 # said anywhere in the message, it takes the rest of it back
 _NOT_MEANT = re.compile(
-    r"\b(?:just kidding|jk|joking|not true|isn't true|untrue|not serious|scratch that|never said|didn't say|"
-    r"(?:for|as) (?:an )?example|test message|placeholder)\b",
+    r"\b(?:kidding|jk|joking|a joke|(?:ha){2,}h?|lol|lmao|rofl|sike|psych|yeah,? right|as if|april fools?|nice try|sarcas\w+|"
+    r"in (?:my|your|his) dreams|so to speak|a lie|not true|isn't true|untrue|not serious|scratch that|never said|didn't say|"
+    r"(?:for|as) (?:an )?example|test message|placeholder)\b|[😂🤣😜😉]|(?<!\S)/s\b",
     re.I,
 )
 # "Actually it's over": a correction that names nobody
@@ -160,6 +164,46 @@ _CORRECTS = re.compile(r"^\W*(?:(?:actually|no|wait|well|i mean|or rather|sorry)
 _HEADING = re.compile(r":\s*$")
 _NEWS = re.compile(r"^\W*(?:updates?|status|news|decisions?|fyi|heads up)\s*:\s*$", re.I)
 _ARTICLE = re.compile(r"\b(?:the|my|our) @", re.I)
+# What else a sentence may hold beside the statement. Before "Blue Kite is over" only words that lead in, or another such
+# statement: "in June,", "worst case,", "Sam asked," all make it something else. "we shut down Blue Kite" says itself who
+# speaks, so before it anything may stand that is none of these. After it nothing that turns it round
+_SPEAKS = re.compile(rf"{_LEAD}(?:i|we|im|i'm|i've|we're|we've)\b", re.I)
+_BEFORE_NOT = re.compile(
+    r"\b(?:by|next|soon|later|tomorrow|eventually|some ?day|as of|from|starting|in|when|after|before|until|till|every|"
+    r"case|option|plan|scenario|idea|goal|draft|story|rule|proposal|todo|test|step|choice|headline|title|subject|"
+    r"say|tell|write|reply|respond|email|mail|send|post|text|ask|asked|heard|refuse|believe|doubt|deny|dream(?:s|t|ed)?|joke|hate|fear|"
+    r"afraid|worried|sure|dear|(?:hi|hey|hello) \w+|he|she|they|you)\b",
+    re.I,
+)
+_AFTER_NOT = re.compile(
+    r"^\W*(?:not|nope|no|said|says|or|if|unless|when|until|till|once|it|it's|its|that|that's|which|this|like|just like|i mean|"
+    r"right|the|for (?:him|her|them|you))\b|\bi mean\b|\bback (?:up|on)\b",
+    re.I,
+)
+_ITS_OWN = re.compile(
+    r"\W*(?:(?:it|it's|its|that|that's|this|we|i|we've|i've|is|are|was|has|have|been|be|now|again|already|back|then|also|still|"
+    r"long|and|or|to)\b\W*)*(?:(?:" + "|".join(STATUS.values()) + r")\b)?",
+    re.I,
+)
+# the next sentence, when it is about the one before: "That's what Sam said.", "False.", "- Sam"
+_ABOUT_THAT = re.compile(
+    r"^\W*(?:that|that's|thats|this|it|it's|its|or|not|no|nope|wait|false|wrong|incorrect|says|said|signed|quote|unquote|"
+    r"at least|actually|right|true|really|nah|i wish|i hope|i guess|who|why|did|says who)\b|\b(?:that|this)\b.*\?|\bif (?:that|this|it)\b|^\s*(?:-|–|—|~)\s*\w+\W*$",
+    re.I,
+)
+# the sentence before it, when that says the next one is a text, a question or somebody else's news
+_INTRODUCES = re.compile(
+    r"\b(?:write|wrote|written|post|publish|send|sent|reply|say|repeat|read|look|tweet|announce|message|text|email|mail|letter|note|notes|"
+    r"news|idea|ideas|example|sample|quote|title|name|sign|story|scenarios?|options?|suppose|imagine|called|texted|heard|spoke|"
+    r"talked|met|he|she|they|guess|here's|here is|following|below|above)\b",
+    re.I,
+)
+# work on a text: nothing in such a message is his news
+_TEXT_WORK = re.compile(
+    r"\b(?:translate|rephrase|reword|rewrite|proofread|grammar|spell(?:ing|check)|paraphrase|summari[sz]e|draft|caption|headline|"
+    r"tagline|slogan|lyrics|subject line|fiction|screenplay|pretend|role-?play)\b",
+    re.I,
+)
 _ITEM = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s")
 _NEGATED = re.compile(r"\b(?:not|never|no|isn't|wasn't|hasn't|haven't|didn't|don't|doesn't|can't|cannot|won't|aint|ain't|without|nor)\b", re.I)  # fmt: skip
 _QUOTED = re.compile(r"^\s*>.*$", re.M)
@@ -170,7 +214,8 @@ _PASTED = re.compile(
 )
 _SPOKEN = re.compile(r"\"[^\"\n]*\"|“[^”\n]*”")
 _FENCE = re.compile(r"```.*?(?:```|\Z)|`[^`\n]*`", re.S)
-_SENTENCE = re.compile(r"(?<=[.!?;\n])\s+|\n+")
+_SENTENCE = re.compile(r"(?<=[.!?\n])\s+|\n+")
+_NUMBER = re.compile(r"^(\s*\d+)\.(?=\s)", re.M)
 _CLAUSE = re.compile(
     r"\s*(?:[,;()]|\bbut\b|\band\b|\bwhile\b|\bso\b|\bbecause\b|\bsince\b|—|–| - )\s*", re.I
 )
@@ -211,19 +256,27 @@ def own_words(body: str) -> str:
 
 
 def sentences(body: str) -> list[str]:
-    return [s for s in (flat(x) for x in _SENTENCE.split(own_words(body))) if s]
+    return [
+        s for s in (flat(x) for x in _SENTENCE.split(_NUMBER.sub(r"\1)", own_words(body)))) if s
+    ]
+
+
+def _spot(all_: list[str], quote: str) -> tuple[int, int] | None:
+    """Which sentences the quote stands in: from, up to. No more of them than the quote itself has, or a long message takes
+    minutes."""
+    for size in range(1, min(len(all_), len(sentences(quote)) + 1) + 1):
+        for i in range(len(all_) - size + 1):
+            if contains(_SPOKEN.sub(" … ", " ".join(all_[i : i + size])), quote):
+                return i, i + size
+    return None
 
 
 def around(body: str, quote: str) -> str | None:
     """The whole sentence(s) of his own words the quote stands in: "Blue Kite is over" cut out of "I doubt Blue Kite is over"
     says something he did not."""
     all_ = sentences(body)
-    for size in range(1, len(all_) + 1):
-        for i in range(len(all_) - size + 1):
-            part = " ".join(all_[i : i + size])
-            if contains(_SPOKEN.sub(" … ", part), quote):
-                return part
-    return None
+    spot = _spot(all_, quote)
+    return " ".join(all_[slice(*spot)]) if spot else None
 
 
 def mode(sentence: str) -> Mode:
@@ -240,10 +293,52 @@ def status_of(value: str) -> str | None:
     return _VALUE_OF.get(flat(value).casefold())
 
 
+def _stands(clauses: list[str], clear: list[set[str]], subjects: list[list[str]], i: int) -> bool:
+    """Nothing beside this clause in its sentence makes it something else."""
+    for j in range(i):
+        c = clauses[j]
+        if clear[j] or re.fullmatch(_LEAD, c.strip() + " ", re.I):
+            continue
+        if (
+            subjects[j]
+            or not _SPEAKS.search(clauses[i])
+            or _BEFORE_NOT.search(c)
+            or _NEGATED.search(c)
+        ):
+            return False
+    for c, about in zip(clauses[i + 1 :], subjects[i + 1 :], strict=True):
+        if about and subjects[i][0] not in about:
+            continue  # it speaks of another one
+        # "live again" and "we restarted it" are about this one, "the oven is live" is not
+        more = c if about else _ITS_OWN.match(c + " ").group()  # type: ignore[union-attr]
+        others = {s for s, p in _STATUS.items() if p.search(more)} - clear[i]
+        if others or _AFTER_NOT.search(c) or _NEGATED.search(c):
+            return False
+    return True
+
+
+def _astray(all_: list[str], start: int, end: int) -> bool:
+    """The sentences around these make them something else than his statement."""
+    if end < len(all_) and _ABOUT_THAT.search(all_[end]):
+        return True
+    if (
+        not start
+        or _NEWS.search(all_[start - 1])
+        or re.fullmatch(_LEAD, all_[start - 1] + " ", re.I)
+    ):
+        return False
+    before = all_[start - 1]
+    # a short line without a full stop is a heading or a sender
+    label = (
+        not re.search(r"[.!?,;]$", before) and len(before.split()) <= 4 and not _ITEM.search(before)
+    )
+    return bool(_INTRODUCES.search(before)) or mode(before) is not Mode.STATES or label
+
+
 def statuses(body: str, aliases: dict[str, str]) -> list[tuple[str, str, str]]:
     """(subject id, status, sentence) for each clear statement about a known subject. `aliases`: name as written -> subject id.
     Nothing is saved for a subject the message gives two statuses, and nothing at all when a part of it takes the rest back."""
-    if _NOT_MEANT.search(flat(body)):
+    if taken_back(body):
         return []
     known = {key(name): sid for name, sid in aliases.items() if key(name)}
     if not known:
@@ -252,15 +347,17 @@ def statuses(body: str, aliases: dict[str, str]) -> list[tuple[str, str, str]]:
     find = re.compile("|".join(_named(k) for k in sorted(known, key=len, reverse=True)), re.I)
     out: list[tuple[str, str, str]] = []
     loose: set[str] = set()
-    listed = False  # under a heading that is not news
-    for sentence in sentences(body):
+    listed = first = False  # under a heading that is not news; its first line, bullet or not
+    all_ = sentences(body)
+    for n, sentence in enumerate(all_):
         if _HEADING.search(sentence):
-            listed = not _NEWS.search(sentence)
+            listed = first = not _NEWS.search(sentence)
             continue
-        if listed and _ITEM.search(sentence):
+        if listed and (first or _ITEM.search(sentence)):
+            first = False
             continue
         listed = False
-        plain = mode(sentence) is Mode.STATES
+        plain = mode(sentence) is Mode.STATES and not _astray(all_, n, n + 1)
         met: list[str] = []
 
         def mark(m: re.Match[str], met: list[str] = met) -> str:
@@ -271,14 +368,18 @@ def statuses(body: str, aliases: dict[str, str]) -> list[tuple[str, str, str]]:
             return "@"
 
         marked = find.sub(mark, _SPOKEN.sub(" … ", sentence).replace("@", "…"))
-        for clause in _CLAUSE.split(marked):
-            here = [met.pop(0) for _ in range(clause.count("@"))]
+        clauses = _CLAUSE.split(marked)
+        # what each clause says by itself
+        clear = [
+            {s for s, p in _CLEAR if p.fullmatch(_ARTICLE.sub("@", c.strip()))} for c in clauses
+        ]
+        subjects = [[met.pop(0) for _ in range(c.count("@"))] for c in clauses]
+        for i, (clause, here) in enumerate(zip(clauses, subjects, strict=True)):
             if not here and _CORRECTS.search(clause):
                 loose |= {s for s, p in _STATUS.items() if p.search(clause)}
             if len(here) == 1 and plain:
-                plainer = _ARTICLE.sub("@", clause.strip())
-                found = {s for s, p in _CLEAR if p.fullmatch(plainer)}
-                out += [(here[0], status, sentence) for status in found]
+                if clear[i] and _stands(clauses, clear, subjects, i):
+                    out += [(here[0], status, sentence) for status in clear[i]]
     says: dict[str, set[str]] = {}
     for sid, status, _ in out:
         says.setdefault(sid, set()).add(status)
@@ -286,8 +387,9 @@ def statuses(body: str, aliases: dict[str, str]) -> list[tuple[str, str, str]]:
 
 
 def taken_back(body: str) -> bool:
-    """He says somewhere in the message that he did not mean it."""
-    return _NOT_MEANT.search(flat(own_words(body))) is not None
+    """He says somewhere in the message that he did not mean it, or that it is about a text."""
+    said = flat(own_words(body))
+    return bool(_NOT_MEANT.search(said) or _TEXT_WORK.search(said))
 
 
 def _with(text: str, value: str) -> list[str]:
@@ -360,7 +462,12 @@ def supports(
     if mode(whole) is not Mode.STATES:
         return "the quote asks or supposes; it does not state"
     if body is not None and taken_back(body):
-        return "he takes it back in the same message"
+        return "he takes it back in the same message, or it is a text he wants"
+    if body is not None:
+        all_ = sentences(body)
+        spot = _spot(all_, q)
+        if spot and _astray(all_, *spot):
+            return "the sentence before or after it makes it something else"
     if subject_names and not any(names(q, n) for n in subject_names):
         return "the quote does not name the subject"
     status = status_of(value)

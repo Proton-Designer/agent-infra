@@ -107,6 +107,130 @@ def test_anything_doubtful_saves_nothing(body):
     assert said(body) == []
 
 
+# A second reader's sentences: jokes, texts he works on, other people's news, "over" and "done" in other senses, dictation
+# without full stops, two subjects in one breath. Each of these was saved, or came close to it.
+TRICKY = [
+    "yeah right, Blue Kite is over",
+    "Haha, Blue Kite is dead",
+    "Blue Kite is over 😂",
+    "Blue Kite is over (kidding)",
+    "In your dreams, Blue Kite is over",
+    "Blue Kite is over, said no one ever",
+    "Blue Kite is over, not",
+    "Blue Kite is over. Not!",
+    "Blue Kite is over. Nah.",
+    "Blue Kite is over. That is a lie.",
+    "Blue Kite is over. Or so they say.",
+    "There is no way, Blue Kite is over",
+    "I refuse to believe it, Blue Kite is over",
+    "To be clear, nobody decided that Blue Kite is over",
+    "I dreamt it, we shut down Blue Kite",
+    "Sam asked, Blue Kite is over",
+    "Heard from Sam, Blue Kite is over",
+    "Blue Kite is over. That's what Sam said.",
+    "Blue Kite is over\n- Sam",
+    "Sam, 10:02\nBlue Kite is over",
+    "What Sam wrote me today\nBlue Kite is over",
+    "Sam called. Blue Kite is over.",
+    "Sam's note:\nBlue Kite is over",
+    "Subject line, Blue Kite is over",
+    "Fix the grammar. Blue Kite is over.",
+    "translate this\nBlue Kite is over",
+    "Draft an email. We shut down Blue Kite. Thanks for everything.",
+    "Can you post this? We shut down Blue Kite.",
+    "Email Sam that, sadly, we shut down Blue Kite",
+    "Tell them, Blue Kite is over",
+    "Dear Sam, we shut down Blue Kite. Best, Ayman",
+    "New tagline idea. Blue Kite is over. Long live Blue Kite.",
+    "Did you hear? Blue Kite is over.",
+    "Blue Kite is over. Is that right?",
+    "Blue Kite is over. Can you check if that's true",
+    "Blue Kite is over; if the lease ends",
+    "In June, Blue Kite is over",
+    "Next year, we shut down Blue Kite",
+    "Soon, Blue Kite is over",
+    "As of July, Blue Kite is on hold",
+    "Worst case, Blue Kite is over",
+    "Plan B, we pause Blue Kite",
+    "Option 1 - pause Blue Kite",
+    "Choices:\n1. pause Blue Kite\n2. close Harbor Cafe",
+    "Two scenarios. Blue Kite is over. Or we find money.",
+    "Blue Kite is over 9000 followers",
+    "Blue Kite is over the moon",
+    "Blue Kite is over at Sam's place",
+    "Blue Kite is all over the news",
+    "Blue Kite is done",
+    "Blue Kite is running",
+    "Blue Kite is dead serious",
+    "Blue Kite is live on stage today",
+    "Blue Kite is live, the stream just started",
+    "Blue Kite is paused, the video I mean",
+    "Blue Kite ended up fine",
+    "I dropped Blue Kite off at the vet",
+    "I'm done with Blue Kite's logo",
+    "quit Blue Kite",
+    "don't run Blue Kite any longer",
+    "pause Blue Kite ads",
+    "Sam's venture, Blue Kite, is over",
+    "their Blue Kite is over",
+    "Sam shut down Blue Kite",
+    "you paused Blue Kite",
+    "Blue Kite shut down yesterday, it's back up",
+    "Blue Kite is dead, long live Blue Kite",
+    "Blue Kite is over and done and live again",
+    "the server for it died and Blue Kite is dead",
+    "Blue Kite and Harbor Cafe are over",
+    "Blue Kite, Harbor Cafe is over",
+    "Between Blue Kite and Harbor Cafe, Harbor Cafe is over",
+    "blue kite is over budget we need to cut",
+    "im done with bk harbor cafe is live",
+    "blue kite is on hold no wait it's live",
+    "blue kite is on hold is what sam said",
+    "blue kite is over i think",
+    "blue kite is over or is it",
+    "blue kite is live so to speak",
+]
+
+
+@pytest.mark.parametrize("body", TRICKY)
+def test_sixty_and_more_tricky_sentences_save_nothing(body):
+    assert said(body) == []
+
+
+@pytest.mark.parametrize(
+    ("body", "status"),
+    [
+        ("Blue Kite is over. Can you take down the site?", "ended"),
+        ("yes, Blue Kite is over", "ended"),
+        ("we met the landlord today, we shut down Blue Kite", "ended"),
+        ("I'm done with BK, moving on", "ended"),
+        ("The lease ends in June. Blue Kite is on hold.", "paused"),
+        ("Blue Kite is on hold until Sam signs", "paused"),
+        ("we resumed blue kite this week", "live"),
+    ],
+)
+def test_and_a_plain_one_among_other_words_is_still_heard(body, status):
+    assert said(body) == [("bk", status)]
+
+
+def test_what_is_retracted_beside_the_quote_is_no_support():
+    for body in ("Fix this text. I live in Springfield", "I live in Springfield. That's what Sam said", "I live in Springfield lol"):  # fmt: skip
+        quote = "I live in Springfield"
+        within = words.around(body, quote)
+        assert words.supports(quote, "Springfield", [], within, body=body, attribute="home")
+
+
+def test_a_message_of_a_thousand_short_sentences_is_read_quickly():
+    import time
+
+    body = "Ok. " * 8000
+    start = time.perf_counter()
+    assert words.around(body, "Blue Kite is over") is None
+    assert words.supports("Ok", "ok", [], "Ok.", body=body)
+    said(body + "Blue Kite is over")
+    assert time.perf_counter() - start < 5
+
+
 def test_clauses_speak_for_themselves():
     assert said("Blue Kite is paused, but Harbor Cafe is live") == [
         ("bk", "paused"),

@@ -87,7 +87,7 @@ async def test_a_marked_message_is_not_read_and_a_secret_is_not_kept(w):
     await watch.sweep(w.db, NOW, ON)
     await w.say("ayman", "Blue Kite is over")
     assert not await watch.sweep(w.db, NOW, replace(ON, is_outside=marked))
-    await w.say("ayman", "Blue Kite is over, the card was 4111 1111 1111 1111")
+    await w.say("ayman", "Blue Kite is over, paid with 4111 1111 1111 1111")
     assert await watch.sweep(w.db, NOW, ON) == {"refused": 1}
     assert await w.rows("SELECT * FROM facts") == []
 
