@@ -293,6 +293,8 @@ async def test_the_days_own_limit_holds_and_leaves_no_gap(rig):
     await rig.run(ct(17, 55))  # midnight UTC is 18:00 here
     assert rig.push.sent - before == 4 and rig.told() == []
     assert rig.push.held[ID][0] == ct(18, 35)
+    # it rings hours late: that is not "on", and scripts/heartbeat.sh goes by these words
+    assert rig.dead.says.startswith("no off-site alarm for now") and "18:35" in rig.dead.says
     await rig.run(ct(22))
     assert rig.told() == [] and rig.push.held[ID][0] <= ct(22, 35)
 

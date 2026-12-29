@@ -350,6 +350,8 @@ class DeadMan:
         )
 
     def _status(self, st: State, now: datetime) -> str:
+        """scripts/heartbeat.sh goes by the start of it: "off-site alarm" = this one will tell him of a dead hub (or is paused, or
+        has told him), so the heartbeat does not ring for the same fault."""
         due, pause = _at(st.due), _at(st.pause)
         if pause is not None:
             held = "" if self._covers(st, pause) else " (not confirmed by the push service yet)"
@@ -363,6 +365,8 @@ class DeadMan:
                 else "the push service has not confirmed it"
             )
             return f"no off-site alarm: {why}"
+        if due - now > AHEAD + timedelta(minutes=1):  # held beyond midnight UTC (_move)
+            return f"no off-site alarm for now: the day's messages are used up, the next one rings at {self._clock(due, now)}"
         return f"off-site alarm on: rings at {self._clock(due, now)} unless the hub moves it"
 
     def _say(self, text: str) -> None:

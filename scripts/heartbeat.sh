@@ -6,7 +6,8 @@
 #   2. only when both answer: ping HUB_HEARTBEAT_URL (a Healthchecks.io-style URL). The off-site service raises the alarm when the
 #      pings STOP, so a dead hub, a dead Mac and a dead network are all covered.
 #   3. after 3 failed checks in a row: one line to HUB_HEARTBEAT_NTFY, a separate ntfy topic URL, never through the hub. Said once
-#      per outage.
+#      per outage. With HUB_DEADMAN=on (docs/runbooks/off-site-alarm.md) a dead hub is left to that alarm, so it rings once, but only
+#      while the hub's /readyz said that the alarm is armed; the Brain is still told from here.
 #
 # Off by default: with neither HUB_HEARTBEAT_URL nor HUB_HEARTBEAT_NTFY set it does nothing. Both come from the environment or from
 # prod.env (they are read, never sourced). The token is in the Keychain (item agent-hub-heartbeat, account heartbeat). Token and
@@ -19,6 +20,7 @@ DATA="${AGENT_INFRA_DATA:-$HOME/Library/Application Support/agent-infra}"
 HUB="${HUB_HEARTBEAT_HUB_URL:-http://127.0.0.1:8700}"
 BRAIN="${HUB_HEARTBEAT_BRAIN_URL:-http://127.0.0.1:8710/healthz}"
 FAILS_BEFORE_ALERT=3
+FAILS_WHILE_READY=10
 STATE="$DATA/heartbeat"
 
 setting() {  # setting NAME: the environment wins, else the last NAME= line of prod.env, quotes stripped
@@ -64,6 +66,19 @@ what=""
 request "$HUB/v1/inbox/peek" "header = \"Authorization: Bearer $TOKEN\"" || what="hub"
 request "$BRAIN" || what="${what:+$what and }brain"
 
+# One alarm for one fault. A hub that is gone cannot answer: what it said last holds then.
+ready=""
+if [ "$(setting HUB_DEADMAN)" = on ]; then
+  ready="$(printf 'url = "%s"\n' "$HUB/readyz" | "$CURL" -q -s --max-time 5 --noproxy '127.0.0.1' -K - 2>/dev/null)" || ready=""
+  case "$ready" in
+    '') ;;
+    *'"off_site_alarm":"off-site alarm'*) : >"$STATE/offsite" ;;
+    *) rm -f "$STATE/offsite" ;;
+  esac
+else
+  rm -f "$STATE/offsite"
+fi
+
 if [ -z "$what" ]; then
   rm -f "$STATE/alerted"
   echo 0 >"$STATE/fails"
@@ -80,6 +95,13 @@ fi
 fails=$((fails + 1))
 echo "$fails" >"$STATE/fails"
 echo "heartbeat: check failed ($what), $fails in a row" >&2
+if [ -e "$STATE/offsite" ]; then
+  case "$what:$ready" in
+    # it finds itself well: a locked database it notices after 5 to 6 minutes and rings itself. Later than that it never will: said here
+    hub*'"status":"ready"'*) [ "$fails" -ge "$FAILS_WHILE_READY" ] || exit 1 ;;
+    hub*) echo "heartbeat: left to the hub's off-site alarm" >&2; exit 1 ;;
+  esac
+fi
 if [ "$fails" -ge "$FAILS_BEFORE_ALERT" ] && [ -n "$NTFY_URL" ] && [ ! -e "$STATE/alerted" ]; then
   if request "$NTFY_URL" "header = \"Title: agent-infra is down\"" \
     "data = \"The $what on the Mac Mini failed $fails checks in a row.\""; then
