@@ -1,5 +1,5 @@
 # The Board: how it is built
-Written before the code (2026-12-29). Spec: `SPEC.md`. This note fixes the tables, the interfaces between the parts and what differs from the spec. Section 6 holds the questions for the lead.
+Written before the code (2026-12-29). Spec: `SPEC.md`. This note fixes the tables, the interfaces between the parts and what differs from the spec. Section 6 holds the lead's answers. DESIGN-CHANGES.md wins where it is newer: a project is a row in `goals`, and there is no separate Board page.
 
 ## 1. The shape
 ```
@@ -25,8 +25,8 @@ fetch(pointers) <-------- a batch, text in memory only
 | Migration | Part | Tables |
 |---|---|---|
 | `080_board_domains.sql` | A | `domains`, `domain_owners`, `board_categories` |
-| `081_board_projects.sql` | B | `projects`, `project_owners`, `project_items`, `project_changes` |
-| `082_board_sources.sql` | C | `sources`, `source_chats`, `sort_queue` |
+| `081_board_projects.sql` | B | only what `goals` lacks, in tables that point to `goals.id` (DESIGN-CHANGES, entry 2) |
+| `082_board_sources.sql` | C | `sources`, `source_chats`, `sort_queue`, `source_private` (a number per day) |
 | `083_board_sorter.sql` | D | `sort_batches`, `sort_results`, `sort_examples` |
 | 084, 085 | E, F | only if needed |
 
@@ -89,14 +89,15 @@ claude -p --model haiku --output-format json --json-schema <schema> --system-pro
 ```
 - **Not `--bare`:** it never reads the plan's sign-in and wants an API key.
 - The messages go in on stdin, never in the arguments (`ps` shows those). The working folder is empty and new, and removed afterwards.
-- The environment is built from nothing: `PATH`, `HOME`, `LANG`, `TMPDIR` and `CLAUDE_CONFIG_DIR` (the chosen account). So no `ANTHROPIC_*`, `CLAUDE_CODE_*` or hub variable can reach it.
+- The environment is built from nothing: `PATH`, `HOME`, `LANG`, `TMPDIR`, `CLAUDE_CONFIG_DIR` (the chosen account) and `USER` (macOS finds the sign-in in the Keychain by it). So no `ANTHROPIC_*`, `CLAUDE_CODE_*` or hub variable can reach it.
 - `is_error` is read before the result (an API error still says `subtype: success`); no `structured_output` = no answer.
+- One conversation per session: a hostile message has no other conversation beside it whose answer it could sway. About 1,300 tokens and 3 s each.
 - Timeout 120 s, then the process group is killed. One at a time: a lock in the hub, and a lease in `sort_batches` that survives a crash.
 - Its output, stderr included, is never logged: only the exit code, our own code word and counts.
 - `--no-session-persistence` leaves some files behind according to the docs. The lead's proof on the Mini has to look into the config folder for message text afterwards.
 
-## 6. What differs from the spec, and what I ask
-1. **Sign-in codes, password and security mails, and the hub's own mails never go to Haiku.** The present collector drops them without a trace. The spec says everything goes through Haiku; I keep this one exception, for privacy. *Say so if you want it otherwise.*
+## 6. What differs from the spec
+1. **Sign-in codes, password and security mails, and the hub's own mails never go to Haiku.** The present collector drops them without a trace. The spec says everything goes through Haiku; This one exception stays, for privacy (agreed with the lead). How many there were in a day is counted and shown with Skipped as "private, not read", without sender or text.
 2. **Turns per message, not per project.** A project lives for weeks, a turn for 30 minutes. So each task is an item with its own turn; the project shows the latest outcome.
 3. **`domains.auto`** is the switch behind "on per domain only after the trial" (spec, section 9).
 4. **Teams get their work through their lead** (`teams.lead_agent_id`). A team without a lead that can be reached counts as down, and the next owner is asked.
