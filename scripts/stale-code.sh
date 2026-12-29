@@ -8,7 +8,7 @@
 # Env (tests): AGENT_INFRA_DATA, AGENT_INFRA_DEPLOY, AGENT_INFRA_AGENTS, LAUNCHCTL, PS.
 set -uo pipefail
 # shellcheck source=../integrations/launchd/lib.sh
-. "$(dirname "$0")/../integrations/launchd/lib.sh"
+. "$(dirname "$0")/../integrations/launchd/lib.sh" || { echo "stale code: CANNOT TELL: integrations/launchd/lib.sh is not beside scripts/" >&2; exit 1; }
 DATA="${AGENT_INFRA_DATA:-$HOME/Library/Application Support/agent-infra}"
 DEPLOY="${AGENT_INFRA_DEPLOY:-$DATA/deploy}"
 AGENTS="${AGENT_INFRA_AGENTS:-$HOME/Library/LaunchAgents}"

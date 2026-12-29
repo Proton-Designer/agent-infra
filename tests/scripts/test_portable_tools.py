@@ -169,3 +169,13 @@ def test_lsof_is_looked_up_where_macos_does_not_have_it(monkeypatch, where):
     assert ran == ([where] if where else [])
     monkeypatch.setattr(worktrees.Path, "exists", lambda p: str(p) == "/usr/sbin/lsof")
     assert worktrees.busy_paths() == {"/x"} and ran[-1] == "/usr/sbin/lsof"  # macOS: as it was
+
+
+def test_without_the_helpers_the_stale_code_check_fails_and_does_not_say_all_is_well(tmp_path):
+    """A copy of the script alone: an empty list would tell a deploy that there is nothing to restart."""
+    script = tmp_path / "scripts" / "stale-code.sh"
+    script.parent.mkdir()
+    script.write_bytes((ROOT / "scripts" / "stale-code.sh").read_bytes())
+    for args in ([], ["list"]):
+        r = subprocess.run(["bash", str(script), *args], capture_output=True, text=True, timeout=60)
+        assert r.returncode == 1 and "CANNOT TELL" in r.stderr
