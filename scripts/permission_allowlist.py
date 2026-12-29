@@ -26,7 +26,7 @@ from pathlib import Path
 HUB_READ = (
     "briefing get_attachment get_card get_directive get_directive_file get_goal get_history get_message handoff ledger_read "
     "list_agent_types list_agents list_directives list_goals list_pipeline list_roles list_rooms list_teams message_status "
-    "my_role plan_usage team_info verify_agent whoami whois"
+    "my_items my_role plan_usage read_facts team_info verify_agent whoami whois"
 ).split()
 # ... and the everyday coordination: messages, one's own status and cards. Nothing that creates, removes, pauses or spawns.
 HUB_ROUTINE = (
