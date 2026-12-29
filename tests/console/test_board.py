@@ -290,7 +290,7 @@ async def test_a_question_is_answered_undone_and_a_stale_form_says_so(hub, c):
     assert "alpha says you said that Harbor Cafe's address is Harbor Street 1. Did you?" in page
     page = await press(c, "answer", question_id=q, answer="yes")
     assert (
-        said(page)[1].startswith("Saved")
+        said(page)[1] == "Saved."
         and "Nothing needs you" in page
         and 'data-qa="board-question"' not in page
     )
@@ -618,3 +618,14 @@ async def test_yes_comes_first_and_done_is_quiet_and_the_two_counts_are_told_apa
     assert "only for agents waiting on work" in needs
     done = re.search(r'<button[^>]*value="done"[^>]*>', page)
     assert done and "primary" not in done[0]
+
+
+def test_an_answer_is_reported_in_his_words_never_in_the_rules_own():
+    whys = {"saved": "nothing current", "confirmed": "same value", "history": "it has already ended",
+            "scheduled": "it starts later", "claim": "this source cannot set a fact",
+            "recheck": "the owning system should settle it", "asked": "it clashes with the current fact: he is asked",
+            "ignored": "already recorded"}  # fmt: skip
+    for result, why in whys.items():
+        text = board_router.answered(facts.Outcome(result, why))
+        assert why not in text and text.endswith("."), (result, text)
+    assert board_router.answered(facts.Outcome("ignored", "it has ended")) == "Noted: it has ended."
