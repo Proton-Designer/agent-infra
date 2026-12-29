@@ -7,6 +7,7 @@ import fcntl
 import json
 import os
 import signal
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -218,14 +219,55 @@ def test_a_stop_that_lands_while_the_job_is_being_started_still_stops_it(world, 
     assert rc == 128 + signal.SIGTERM and started[0].poll() is not None
 
 
+# 64 MB, written; then wait for a file, so the sample that counts is taken while the job surely holds it (no sleep to race)
+HOLDS_64_MB = (
+    "import os,pathlib,sys,time; x = os.urandom(64 << 20); pathlib.Path(sys.argv[1]).touch(); end = time.monotonic() + 60\n"
+    "while not os.path.exists(sys.argv[2]) and time.monotonic() < end: time.sleep(0.02)"
+)
+
+
 def test_the_peak_memory_of_a_job_is_kept_per_lane(world, monkeypatch, capsys):
     monkeypatch.setattr(jobs, "POLL_S", 0.05)
     monkeypatch.setattr(jobs, "PEAK_EVERY_S", 0.0)
-    code = "import time; x = bytearray(60 * 1024 * 1024); time.sleep(1.5)"
-    assert jobs.run("test", [sys.executable, "-c", code]) == 0
-    assert jobs.status()["heavy"]["peak_mb"]["test"] >= 60
+    ready, sampled = world.root / "ready", world.root / "sampled"
+    real = jobs.tree_memory_mb
+
+    def sample(pid: int) -> int:
+        holding = ready.exists()
+        mb = real(pid)
+        if holding:
+            sampled.touch()
+        return mb
+
+    monkeypatch.setattr(jobs, "tree_memory_mb", sample)
+    assert jobs.run("test", [sys.executable, "-c", HOLDS_64_MB, str(ready), str(sampled)]) == 0
+    assert sampled.exists() and jobs.status()["heavy"]["peak_mb"]["test"] >= 60
     jobs.main(["status"])
     assert "peak memory" in capsys.readouterr().out
+
+
+def test_memory_the_os_has_taken_out_of_ram_still_counts(monkeypatch):
+    """What made the test above fail now and then: under pressure a waiting process of 64 MB shows 7 MB resident."""
+    child = subprocess.Popen(
+        [sys.executable, "-c", "x = bytearray(64 << 20); print('ready', flush=True); input()"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, start_new_session=True,
+    )  # fmt: skip
+    try:
+        assert child.stdout is not None and child.stdout.readline() == "ready\n"
+        ps = subprocess.run
+
+        def nothing_resident(argv, **kw):
+            done = ps(argv, **kw)
+            done.stdout = "".join(
+                " ".join([*x.split()[:3], "0"]) + "\n" for x in done.stdout.splitlines()
+            )
+            return done
+
+        monkeypatch.setattr(jobs.subprocess, "run", nothing_resident)
+        assert jobs.tree_memory_mb(child.pid) >= 60
+    finally:
+        child.kill()
+        child.wait()
 
 
 @pytest.mark.parametrize(

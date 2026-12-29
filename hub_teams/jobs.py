@@ -531,8 +531,25 @@ def _history(entry: dict, queued: float, started: float, ended: float, rc: int) 
         pass
 
 
-def tree_rss_mb(root: int) -> int:
-    """Memory (summed resident size, MB) of the job: its process group and everything below it; 0 when ps fails."""
+def _memory_kb(pid: int, rss_kb: int) -> int:
+    """What the process holds, compressed or swapped included: the macOS footprint, on Linux resident plus swapped. The
+    resident size `ps` gave when neither can be read."""
+    try:
+        status = Path(f"/proc/{pid}/status")
+        if status.exists():
+            kb = dict(x.split(":", 1) for x in status.read_text().splitlines() if ":" in x)
+            return int(kb["VmRSS"].split()[0]) + int(kb.get("VmSwap", "0").split()[0])
+        buf = ctypes.create_string_buffer(96)  # struct rusage_info_v0; ri_phys_footprint at 72
+        if _libproc().proc_pid_rusage(pid, 0, buf) == 0:
+            return ctypes.c_uint64.from_buffer(buf, 72).value // 1024
+    except (OSError, ValueError, KeyError, IndexError, AttributeError):
+        pass
+    return rss_kb
+
+
+def tree_memory_mb(root: int) -> int:
+    """Memory (MB) of the job: its process group and everything below it; 0 when ps fails. Not the resident size alone: under
+    pressure the OS compresses or swaps a waiting process at once, and it would look almost empty just when it matters."""
     try:
         r = subprocess.run(
             ["ps", "-axo", "pid=,ppid=,pgid=,rss="], capture_output=True, text=True, timeout=10
@@ -557,7 +574,7 @@ def tree_rss_mb(root: int) -> int:
             if k not in mine:
                 mine.add(k)
                 todo.append(k)
-    return sum(rss.get(p, 0) for p in mine) // 1024
+    return sum(_memory_kb(p, rss.get(p, 0)) for p in mine) // 1024
 
 
 def _peaks(lane: str) -> list[int]:
@@ -639,7 +656,7 @@ def _finish(child: subprocess.Popen, lane: str, started: float) -> tuple[int, in
             return child.wait(timeout=POLL_S), peak
         if clock() - looked >= PEAK_EVERY_S:
             looked = clock()
-            peak = max(peak, tree_rss_mb(child.pid))
+            peak = max(peak, tree_memory_mb(child.pid))
     if (rc := child.poll()) is not None:  # it ended by itself just as its time ran out
         return rc, peak
     _say(
