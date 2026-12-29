@@ -119,9 +119,13 @@ async def test_a_message_pushed_a_moment_ago_is_counted_only_when_it_did_not_sho
     nudges = ("hooks (peek)", "idle doorbell")
     got = await counts(rig, token)
     assert [got[n] for n in nudges] == [0, 0]
+    assert await peek_counts(rig.hub.db, ME, with_top=True) == {"for_me": 0, "from_ayman": 0, "unread": 1}  # fmt: skip
+    assert not await rig.hub.db.fetchone("SELECT 1 FROM hub_state WHERE key LIKE 'displayed:%'")
     await earlier(rig, seq, 15)
     got = await counts(rig, token)
     assert [got[n] for n in nudges] == [1, 1]
+    peek = await peek_counts(rig.hub.db, ME, with_top=True)
+    assert (peek["from_ayman"], peek["top"]) == (int(sender == "ayman"), seq)
     shown = await mid(rig, seq)
     peek = await rig.hub.client.get(f"/v1/inbox/peek?shown={shown}", headers=rig.hub.h(token))
     assert peek.json()["for_me"] == 0
