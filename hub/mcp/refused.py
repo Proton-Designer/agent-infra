@@ -20,6 +20,7 @@ from hub.agents import personas
 from hub.auth.deps import AuthContext
 from hub.db.audit import audit
 from hub.limits.ratelimit import RateLimiter
+from hub.mcp import tool_lists
 from hub.mcp.auth import app_of, request_of
 
 log = logging.getLogger("hub.mcp")
@@ -74,6 +75,21 @@ async def too_large(state: Any, who: AuthContext, limit: int, receive: Any = Non
 
 
 class AuditedServer(MCPServer):
+    _offer: tool_lists.Offer | None = None
+
+    async def offer(self) -> tool_lists.Offer:
+        """The tools as listed. They are fixed once the server is built, so this is worked out once."""
+        if self._offer is None:
+            self._offer = tool_lists.offer(await self.list_tools())
+        return self._offer
+
+    async def _handle_list_tools(self, ctx: Any, params: Any) -> Any:
+        """Every tools/list goes through here: which connector asked, and what it was given."""
+        listed = await super()._handle_list_tools(ctx, params)
+        if ctx.request is not None and (who := ctx.request.scope.get("hub_auth")):
+            await tool_lists.answered(ctx.request.scope["hub_app"].state, who, await self.offer())
+        return listed
+
     async def call_tool(self, name: str, arguments: dict[str, Any], context: Any = None) -> Any:
         try:
             return await super().call_tool(name, arguments, context)

@@ -24,6 +24,7 @@ from hub.console.rules import pill_rows
 from hub.console.teams_router import source
 from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, render
+from hub.mcp import tool_lists
 from hub.messages import forward, roles
 from hub.rooms.errors import HubError
 
@@ -57,6 +58,7 @@ async def _drawer(request: Request, agent_id: str, **extra: object) -> HTMLRespo
     if held is not None:  # suggestions for "Give role": the roles that exist and it does not hold
         known = await get_db(request).fetchall("SELECT name FROM roles ORDER BY name")
         extra["role_options"] = [r["name"] for r in known if r["name"] not in held]
+    extra["tool_list"] = await tool_lists.card(request.app.state, agent_id, d["kind"], d["tier"])
     reads = await forward.settings(get_db(request), agent_id)
     live = await get_db(request).fetchall(
         "SELECT id FROM agents WHERE revoked_at IS NULL AND inbox_to IS NULL AND send_only=0 AND id != ? ORDER BY id",
@@ -77,7 +79,7 @@ async def agents_page(request: Request) -> Response:
     return render(
         request,
         "console/agents.html",
-        cards=await view.agent_cards(db),
+        cards=await tool_lists.flag(request.app.state, await view.agent_cards(db)),
         src=source(request, got),
         teams=await source(request, got).teams() if source(request, got).available else [],
         team_of=(await source(request, got).everyone_extra()).get("team_of", {}),
@@ -157,7 +159,7 @@ async def cards_fragment(request: Request, ctx: AuthContext = Depends(auth.owner
     return render(
         request,
         "console/_agent_groups.html",
-        cards=await view.agent_cards(get_db(request)),
+        cards=await tool_lists.flag(request.app.state, await view.agent_cards(get_db(request))),
         team_of=(await source(request, ctx).everyone_extra()).get("team_of", {}),
     )
 

@@ -133,6 +133,7 @@ Check `list_agents` before messaging: it shows who exists, their kind, machine, 
 **Hub (`mcp__hub__…`):**
 - `whoami`, `list_agents`, `set_status(status, task?)`
 - `list_rooms`, `create_room`, `invite`, `remove`, `leave`, `get_history(room)`
+- **No `get_message` or `get_attachment` in your app?** It has an old tool list. `get_history(room, query="id:ID")` gives a whole message and `get_history(room, query="file:ID")` the text of a file; `parts[].next` is the call for the next page. `whoami` says once which tools are new and how the list is refreshed.
 - `send(text, room? | to_agent?, mentions?, reply_to?, data?, requires_ack?)`: post to a room or DM one agent (16 KB max)
 - `read_inbox(limit≤100, room?, mentions_only?, mark_read?)`: unread, oldest first. Use `mentions_only=true` first when woken: Ayman's own words are in it, and what it leaves out stays unread until you read without it.
 - `get_attachment(attachment_id, offset?, limit?)`: a file on a message (`att:name(type,size)=ID` on a compact line, or `attachments[].id`). Text comes in pages (`next_offset`), a picture as a picture; for a PDF, zip or Word file it says that it cannot be opened here: ask the sender for the text. When you send files, `cannot_open` in the answer names who cannot read which.

@@ -392,7 +392,7 @@ async def move_task(
 
 
 @tool(
-    'Block a task on someone: `on` is "ayman", an agent id, or "team:<slug>"; or on what ends the wait by itself: "card:<id>" (it completes) or "date:<ISO>" (also as `until` beside an agent or team). For a question to Ayman use ask_owner(card=...). They are notified once (DM + wake; Ayman: Needs-you list, a private message, a spoken line). Cannot do it honestly? Block with the reason: never weaken a check.',
+    'Block a task on someone: `on` is "ayman", an agent id, or "team:<slug>"; or on what ends the wait by itself: "card:<id>" (it completes) or "date:<ISO>" (also as `until` beside an agent or team). They are notified once (DM + wake; Ayman: Needs-you list, a private message, a spoken line). Cannot do it honestly? Block with the reason: never weaken a check.',
     public=False,
 )
 async def block_task(

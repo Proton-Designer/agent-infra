@@ -24,6 +24,7 @@ from hub.mcp import (  # noqa: F401 (teams_tools registers its tools)
     keyed,
     skills,
     teams_tools,
+    tool_lists,
     tools,
     voice,
 )
@@ -86,6 +87,7 @@ ROLE_HINT = (
     ' to_agent may be a role address such as "reviewer@": the hub gives it to one available holder of that role (the result '
     "says which), or keeps it until one is available. No reply_to or attachments with a role address."
 )
+ASK_HINT = " For a question to Ayman use ask_owner(card=...): his answer then ends the wait."
 
 
 def offered(reduced: bool) -> dict[str, Any]:
@@ -128,7 +130,8 @@ def _build(reduced: bool) -> MCPServer:
             keyed.keyed(name, spec.fn) if reduced else spec.fn,
             name=name,
             description=(spec.reduced if reduced and spec.reduced else spec.description)
-            + (ROLE_HINT if roles.ON and name in ("send", "post_task") else ""),
+            + (ROLE_HINT if roles.ON and name in ("send", "post_task") else "")
+            + (ASK_HINT if ask_owner.ON and name == "block_task" else ""),
             annotations=ToolAnnotations(
                 read_only_hint=spec.read_only,
                 # unset reads as destructive in the vendors' apps: said for what only reads, adds or marks. It changes no rule
@@ -189,6 +192,13 @@ class McpHub:
         self.voice = _build_voice()
         self.gemini = _build_gemini()
         self.claude = _build_claude()
+        self._servers = {
+            "full": self.full,
+            "reduced": self.reduced,
+            "claude": self.claude,
+            "voice": self.voice,
+            "gemini": self.gemini,
+        }
         kw: dict[str, Any] = dict(
             streamable_http_path="/mcp",
             stateless_http=True,
@@ -219,6 +229,13 @@ class McpHub:
     def public_app(self, who: Any) -> Any:
         """The ASGI app the PUBLIC endpoint serves this identity (see tool_set)."""
         return self._apps[tool_set(who.kind, who.tier, public=True)]
+
+    async def offer(self, kind: str, tier: str) -> tool_lists.Offer:
+        """What tools/list answers this identity now. An owner or local token is refused on the public endpoint, so its set is
+        the private one's."""
+        server = self._servers[tool_set(kind, tier, public=False)]
+        assert isinstance(server, AuditedServer)
+        return await server.offer()
 
     def mount(self, app: FastAPI) -> None:
         """Serve at /mcp (and keep it out of the OpenAPI schema)."""

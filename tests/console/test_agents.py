@@ -440,3 +440,30 @@ async def test_channel_agent_reads_push_channel_and_seen_follows_token_use(hub):
     assert "seen never" not in card_of(
         html, "quiet-1"
     )  # the token use counts as a sign of life for "seen"
+
+
+async def test_a_connectors_card_says_which_tool_list_its_app_has_and_how_to_refresh_it(hub):
+    """Shown on his page only: nothing is posted or pushed."""
+    from hub.mcp import tool_lists
+
+    await seed(hub, "gpt", tier="public", kind="chatgpt", lifecycle="permanent")
+    await seed(hub, "w1", kind="sdk_worker")
+    names = (await hub.app.state.mcp.offer("chatgpt", "public")).names
+    had = [n for n in names if n not in ("get_attachment", "get_message")]
+    async with hub.db.write() as c:
+        await c.execute(
+            "INSERT INTO hub_state(key, value, updated_at) VALUES (?,?,'2026-11-24T12:00:00.000Z')",
+            (tool_lists.LIST + "gpt", json.dumps({"hash": "old", "names": had})),
+        )
+    c = await agents_page(hub)
+    before = await hub.db.fetchone("SELECT COUNT(*) AS n FROM messages")
+    line = f"{len(had)} of {len(names)} tools: refresh the connector in ChatGPT"
+    for url in ("/dashboard/agents", "/dashboard/fragments/agent-cards"):
+        html = (await c.get(url)).text
+        assert "old tool list" in card_of(html, "gpt") and line in card_of(html, "gpt"), url
+        assert "old tool list" not in card_of(html, "w1")
+    pop = (await c.get("/dashboard/agents/gpt/drawer")).text
+    assert "tool list from 24 Nov" in pop and line in pop and "chatgpt.com/plugins" in pop
+    assert "drawer-tool-list" not in (await c.get("/dashboard/agents/w1/drawer")).text
+    after = await hub.db.fetchone("SELECT COUNT(*) AS n FROM messages")
+    assert after["n"] == before["n"]

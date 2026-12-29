@@ -29,7 +29,10 @@ async def test_a_directive_waits_for_its_holder_only_until_acknowledged(hub):
     async with hub.db.write() as c:
         await c.execute("UPDATE goal_deliveries SET pull_only=1")
     got = await briefing.build(hub.db, LEAD)
-    assert mine(got, did) == [f"directive {did} v1 is yours (open it with get_directive)"]
+    # it has no get_directive: the message the directive came with has the text
+    (at,) = await hub.db.fetchall("SELECT message_id FROM goal_deliveries WHERE goal_id=?", (did,))
+    how = f'get_history(room=ROOM, query="id:{at["message_id"]}")'
+    assert mine(got, did) == [f"directive {did} v1 is yours (its text: {how})"]
     async with hub.db.write() as c:
         await c.execute("UPDATE goal_deliveries SET received_at='2026-11-26T00:00:00.000Z'")
     assert mine(await briefing.build(hub.db, LEAD), did) == []

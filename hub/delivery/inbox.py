@@ -17,6 +17,7 @@ from hub.db.util import now
 from hub.delivery import admission, channel_state, notices, quota, received
 from hub.delivery.addressed import addressed_sql, cc_sql, hears_all_sql
 from hub.delivery.notify import Notifier, get_notifier
+from hub.mcp.core_tools import opens
 from hub.messages import reactions
 from hub.messages import stats as comms_stats
 from hub.messages.envelope import ENVELOPE_SELECT, to_envelope
@@ -110,20 +111,26 @@ async def already_shown(
 ) -> list[dict[str, Any]]:
     """A message this reader's session already displayed is not paid for twice: its body is replaced by how to get it, when that
     is shorter. Never Ayman's."""
-    how: dict[str, str] = {}
-    for key, said in (
-        (received.HANDED, "returned to you"),
-        ("displayed", "pushed into your session"),
-    ):
+    known: dict[str, set[str]] = {}
+    for key in (received.HANDED, received.SHOWN):
         row = await db.fetchone("SELECT value FROM hub_state WHERE key=?", (f"{key}:{agent_id}",))
-        how |= dict.fromkeys(json.loads(row["value"]) if row else [], said)
+        known[key] = set(json.loads(row["value"]) if row else [])
     out = []
     for env in envs:
-        stub = f'[already {how.get(env["id"])}: get_message("{env["id"]}")]'
+        mid = env["id"]
+        stub = f'[already pushed into your session: get_message("{mid}")]'
+        if (
+            mid not in known[received.SHOWN]
+        ):  # any connector may get this one, also with an old tool list
+            stub = f'[already returned to you: get_message("{mid}") or {opens("id", mid, env.get("room"))}]'
         size = len(str(env.get("content") or "")) + (
             len(str(env["data"])) if env.get("data") else 0
         )
-        if env["id"] in how and env.get("trust") != "owner_verified" and size > len(stub):
+        if (
+            any(mid in ids for ids in known.values())
+            and env.get("trust") != "owner_verified"
+            and size > len(stub)
+        ):
             env = {**env, "content": stub, "data": None, "lite": True}
         out.append(env)
     return out
