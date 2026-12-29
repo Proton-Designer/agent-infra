@@ -64,6 +64,7 @@ def test_archive_leaves_nothing_running_but_keeps_the_charter(rig):
     assert rig.hub.agents == {}  # every member revoked
     assert rig.store.get(rig.lead) is None and rig.store.get(rig.eng) is None
     assert not rig.tmux.has_session(spec.tmux_session)
+    assert rig.launcher.stragglers(spec) == []  # no process of the team either
     assert rig.reg.load(rig.slug) is None and rig.slug not in rig.reg.slugs()
     assert not (rig.home / ".agent-team").exists()
     [arch] = archived_dirs(rig.home)

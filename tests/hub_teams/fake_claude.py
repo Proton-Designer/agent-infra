@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Stand-in for the claude TUI in a real tmux pane (tests only). Parses --session-id/--resume like the real one.
-Env (baked into the wrapper script): FAKE_PROJECTS (transcript root), AGENT_TEAM_DIR / AGENT_TEAM_AGENT (exported by launch.sh).
+Env (baked into the wrapper script): FAKE_PROJECTS (transcript root), FAKE_OWNER (test process; ends when it does), AGENT_TEAM_DIR / AGENT_TEAM_AGENT (exported by launch.sh).
  - prints the ready banner (prompt glyph + bypass footer, what dialogs.at_prompt looks for), and like the real one shows
    what is typed but not yet sent INSIDE that box
  - BUSY-<agent> file in AGENT_TEAM_DIR -> a spinner line redrawn in place (looks mid-turn)
@@ -24,6 +24,21 @@ for i, a in enumerate(args):
 team = os.environ["AGENT_TEAM_DIR"]
 agent = os.environ["AGENT_TEAM_AGENT"]
 proj = os.environ.get("FAKE_PROJECTS", "")
+owner = int(os.environ.get("FAKE_OWNER") or 0)
+
+
+def orphaned():
+    """Has the test process that started this gone? A run that is killed runs no teardown, and the pane lives in the tmux server,
+    outside the run's process group: without this it stays for hours and keeps its temp folders open."""
+    if not owner:
+        return False
+    try:
+        os.kill(owner, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        pass
+    return False
 
 
 def log(name, text):
@@ -67,6 +82,8 @@ t = 0
 was = False
 while True:
     r, _, _ = select.select([fd], [], [], 0.4)
+    if orphaned():
+        break
     if os.path.exists(busy):
         t += 1
         was = True
