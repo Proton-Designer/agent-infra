@@ -83,7 +83,8 @@ def _kw(b: SendBody, request: Request) -> dict[str, Any]:
 
 async def _with_delivery(request: Request, ctx, sent: dict, b) -> dict:
     db = request.app.state.db
-    got = await queue.for_send(db, ctx.tier, sent, ctx.agent_id, getattr(b, "mentions", None))
+    named = [*(getattr(b, "mentions", None) or []), *sent.get("mentioned_from_text", [])]
+    got = await queue.for_send(db, ctx.tier, sent, ctx.agent_id, named or None)
     left_out = await attachments.who_cannot_open(db, request.app.state, sent, ctx.agent_id)
     sent = {k: v for k, v in sent.items() if not k.startswith("_")}
     if left_out:
