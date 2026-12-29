@@ -1,9 +1,12 @@
 """RECEIVED: "has this agent got this message", answered ONCE, from what the hub already stores (no table of its own, no copy).
 
-  read      its read cursor passed the message, or a wait_for_message without `room` handed it over (`wait_seq`: such a wait
-            returns what is addressed to the reader in order, so its cursor is exact for that and says nothing about room chatter)
+  read      its read cursor passed the message, or a read that leaves something out returned it (wait_for_message without `room`,
+            mentions_only: inbox.mark_handed). `wait_seq`: such a read returns what is for the reader in order, so that cursor is
+            exact for this and says nothing about the rest
   received  read, OR its session displayed it, OR it acknowledged it, said working_on, reacted to it, OR answered: a later post of
-            its own in that DM or in that thread (a post elsewhere in a busy room says nothing)
+            its own in that DM or in that thread (a post elsewhere in a busy room says nothing). A post it was already writing when
+            the message came is no answer: one sent with the MCP `send` soon after it counts only if the agent looked at the hub
+            in between (the audit log has every tool call), unless it replies to that very message.
 
 A sign of life (a heartbeat, any other call) is NEVER one of them: it proves that the agent runs, not that it read its mail.
 
@@ -21,28 +24,72 @@ from collections.abc import Iterable
 from typing import Any
 
 from hub.db.conn import Database
-from hub.delivery import addressed
+from hub.delivery import addressed, notices
+
+SHOWN = (
+    "displayed"  # hub_state `displayed:<agent>`: what its session showed (inbox.record_displayed)
+)
+HANDED = "handed"  # hub_state `handed:<agent>`: messages a partial read returned while an older one it left out holds the cursor back
+
+
+def _listed(key: str, me: str) -> str:
+    return f"EXISTS (SELECT 1 FROM hub_state hs, json_each(hs.value) j WHERE hs.key='{key}:' || {me} AND j.value=m.id)"
+
+
+def for_me_sql(me: str = ":me") -> str:
+    """What "N for you" counts, whoever counts it: a DM, an @mention, a reply in my thread, or Ayman's own words; never a copy for my
+    information, never a task_update that rings nobody. What is said in a room I hear everything in reaches me (hears_all_sql) and
+    is not for me."""
+    return f"((m.sender_id='ayman' OR {addressed.addressed_sql(me)}) AND NOT {addressed.cc_sql(me)} AND {notices.rings_sql(me)})"
 
 
 def read_sql(me: str = ":me") -> str:
     return (
-        "(m.seq <= mem.last_read_seq OR (m.seq <= mem.wait_seq"
-        f" AND NOT {addressed.cc_sql(me)} AND (m.sender_id='ayman'"
-        f" OR EXISTS (SELECT 1 FROM rooms r WHERE r.id=m.room_id AND {addressed.addressed_sql(me)}))))"
+        f"(m.seq <= mem.last_read_seq OR {_listed(HANDED, me)}"
+        f" OR (m.seq <= mem.wait_seq AND EXISTS (SELECT 1 FROM rooms r WHERE r.id=m.room_id AND {for_me_sql(me)})))"
+    )
+
+
+def _at(ts: str, later: str) -> str:
+    return f"strftime('%Y-%m-%dT%H:%M:%fZ', {ts}, '{later}')"
+
+
+_LOOKED = (
+    "('mcp.read_inbox','mcp.wait_for_message','mcp.get_history','mcp.get_message','mcp.briefing')"
+)
+
+
+def _knew_sql(me: str) -> str:
+    """`me` can have known `m` when it posted `x`. Only a post within ten minutes is doubted: whatever ring waited is out by then.
+    Both looks at the audit log are bounded by time, its one index."""
+    return (
+        f"(x.created_at >= {_at('m.created_at', '+10 minutes')}"
+        f" OR NOT EXISTS (SELECT 1 FROM audit_log a WHERE a.at >= x.created_at AND a.at <= {_at('x.created_at', '+30 seconds')}"
+        f" AND a.agent_id={me} AND a.action='mcp.send')"
+        " OR EXISTS (SELECT 1 FROM audit_log a WHERE a.at >= m.created_at AND a.at <= x.created_at"
+        f" AND a.agent_id={me} AND a.action IN {_LOOKED}))"
+    )
+
+
+def displayed_sql(me: str = ":me") -> str:
+    return _listed(SHOWN, me)
+
+
+def acted_sql(me: str = ":me") -> str:
+    """It did something with the message: acknowledged, reacted, said working_on or answered."""
+    return (
+        f"(EXISTS (SELECT 1 FROM acks k WHERE k.message_id=m.id AND k.agent_id={me})"
+        f" OR EXISTS (SELECT 1 FROM message_reactions mr WHERE mr.message_id=m.id AND mr.agent_id={me})"
+        f" OR EXISTS (SELECT 1 FROM receipt_events e WHERE e.room_id=m.room_id AND e.agent_id={me} AND e.kind='working' AND e.seq=m.seq)"
+        f" OR EXISTS (SELECT 1 FROM rooms xr JOIN messages x ON x.room_id=xr.id AND x.seq > m.seq AND x.sender_id={me}"
+        f" WHERE xr.id=m.room_id AND xr.kind='dm' AND (x.thread_root=m.id OR {_knew_sql(me)}))"
+        " OR EXISTS (SELECT 1 FROM messages x WHERE x.thread_root IN (m.id, m.thread_root) AND x.seq > m.seq"
+        f" AND x.sender_id={me} AND (x.thread_root=m.id OR {_knew_sql(me)})))"
     )
 
 
 def received_sql(me: str = ":me") -> str:
-    return (
-        f"({read_sql(me)}"
-        f" OR EXISTS (SELECT 1 FROM hub_state hs, json_each(hs.value) j WHERE hs.key='displayed:' || {me} AND j.value=m.id)"
-        f" OR EXISTS (SELECT 1 FROM acks k WHERE k.message_id=m.id AND k.agent_id={me})"
-        f" OR EXISTS (SELECT 1 FROM message_reactions mr WHERE mr.message_id=m.id AND mr.agent_id={me})"
-        f" OR EXISTS (SELECT 1 FROM receipt_events e WHERE e.room_id=m.room_id AND e.agent_id={me} AND e.kind='working' AND e.seq=m.seq)"
-        f" OR EXISTS (SELECT 1 FROM rooms xr JOIN messages x ON x.room_id=xr.id AND x.seq > m.seq AND x.sender_id={me}"
-        " WHERE xr.id=m.room_id AND xr.kind='dm')"
-        f" OR EXISTS (SELECT 1 FROM messages x WHERE x.thread_root IN (m.id, m.thread_root) AND x.seq > m.seq AND x.sender_id={me}))"
-    )
+    return f"({read_sql(me)} OR {displayed_sql(me)} OR {acted_sql(me)})"
 
 
 async def still_open(

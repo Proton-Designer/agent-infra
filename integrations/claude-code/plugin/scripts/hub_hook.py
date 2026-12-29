@@ -366,8 +366,11 @@ def set_status(token: str, status: str, task: str | None, timeout: float = 4.0) 
 
 
 def unread_summary(token: str, timeout: float = 4.0) -> tuple[int, list[str], int | None]:
-    """(count, hub-stamped sender ids, next_since) of unread DMs/mentions. Bodies never read out."""
-    res = call("GET", "/v1/inbox?wait=0&mentions_only=true&limit=100", token, None, timeout)
+    """(count, hub-stamped sender ids, next_since) of what is for me and unread: the same count as the peek (`nudge`; a hub that does
+    not know it answers with its push filter, as before). Bodies never read out."""
+    res = call(
+        "GET", "/v1/inbox?wait=0&mentions_only=true&nudge=true&limit=100", token, None, timeout
+    )
     msgs = (res or {}).get("messages", [])
     senders: list[str] = []
     for m in msgs:
@@ -2432,7 +2435,7 @@ def wait_for_messages(
 ) -> int | None:
     """Long-poll until something is unread (returns the count) or `max_s` passes (None). Each
     poll also heartbeats so an idle-but-listening session stays online. Raises HubError(401) if
-    the token is gone."""
+    the token is gone. `nudge`: only what the peek counts as for me."""
     deadline = time.monotonic() + max_s
     errors = 0
     cursor = since
@@ -2444,7 +2447,7 @@ def wait_for_messages(
             call("POST", "/v1/agents/me/heartbeat", token, {}, timeout=5.0)
             res = call(
                 "GET",
-                f"/v1/inbox?wait={int(min(50, max(1, remaining)))}&mentions_only=true&limit=100"
+                f"/v1/inbox?wait={int(min(50, max(1, remaining)))}&mentions_only=true&nudge=true&limit=100"
                 + (f"&since={cursor}" if cursor is not None else ""),
                 token,
                 None,

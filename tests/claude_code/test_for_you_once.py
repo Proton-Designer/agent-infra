@@ -84,3 +84,37 @@ async def test_with_the_channel_on_a_message_over_its_push_cap(tmp_path):
         await hub.dm("bob", ME, "over the cap")
         await s.read_all()
         assert await s.doorbell() == (0, "")
+
+
+async def test_what_is_said_to_somebody_else_in_the_team_room_wakes_nobody(tmp_path):
+    """The agent hears everything in its team room: a card for another engineer is there to read, and is not "for you"."""
+    async with live_hub(tmp_path) as hub:
+        s = await Session(tmp_path, hub).start()
+        async with hub.db.write() as c:
+            await c.execute(
+                "UPDATE members SET notify='all' WHERE agent_id=? AND room_id='room-general'", (ME,)
+            )
+        await add_message(hub, "bob", mentions=["somebody-else"])  # type: ignore[arg-type]
+        assert await s.doorbell() == (0, "")
+        await create_permanent(
+            hub.db, None, id="ayman", kind="human", tier="owner", scopes=[], allow_owner=True
+        )
+        await add_message(hub, "ayman")  # type: ignore[arg-type]
+        assert await s.doorbell() == (2, "hub: 1 for you - call read_inbox")
+        assert len(await s.read_all()) == 2
+
+
+async def test_a_push_not_yet_in_the_transcript_is_not_announced_and_one_that_never_came_is(
+    tmp_path,
+):
+    async with live_hub(tmp_path) as hub:
+        s = await Session(tmp_path, hub).start()
+        head = {"authorization": f"Bearer {s.token}"}
+        async with httpx.AsyncClient(base_url=hub.url, headers=head) as c:
+            await c.put("/v1/agents/me/channel", json={"wanted": True, "registered": True})
+            await hub.dm("bob", ME, "pushed")
+            got = (await c.get("/v1/inbox?mentions_only=true&since=0")).json()["messages"]
+            assert got  # hub_channel has it: the transcript is written after the hook ran
+        assert await s.doorbell() == (0, "")
+        s.env["HUB_DOORBELL_MAX_S"] = "20"
+        assert (await s.doorbell())[0] == 2  # ten seconds on, still not shown

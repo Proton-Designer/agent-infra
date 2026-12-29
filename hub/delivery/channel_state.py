@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field
 
 from hub.auth.deps import AuthContext, get_db, require_scope
+from hub.auth.tokens import in_seconds
 from hub.db.conn import Database
 from hub.db.util import now
 
@@ -113,6 +114,24 @@ async def line(db: Database, at: datetime | None = None) -> str:
         f"Channel not live where it should be: {names}. Those sessions keep the doorbell and hook drain. "
         "(Registration is read from the session's command line; a plugin that is not enabled still reads as registered.)"
     )
+
+
+SETTLE_S = 10  # a push needs a moment to show up in the session's transcript, which is where "displayed" is read from
+
+
+def settling_sql(me: str = ":me") -> str:
+    """Over `m`, with `settling_params`: the hub is pushing `m` into a live session of `me` right now, so a nudge about it would
+    only say what the push says. After SETTLE_S a message that was not reported displayed counts like any other."""
+    return (
+        f"(EXISTS (SELECT 1 FROM hub_state ch WHERE ch.key='channel:' || {me} AND ch.updated_at > :settle_live"
+        " AND json_extract(ch.value,'$.registered')=1) AND (m.created_at > :settle_at"
+        f" OR EXISTS (SELECT 1 FROM receipt_events sr WHERE sr.room_id=m.room_id AND sr.agent_id={me} AND sr.kind='delivered'"
+        " AND sr.seq=m.seq AND sr.at > :settle_at)))"
+    )
+
+
+def settling_params() -> dict[str, str]:
+    return {"settle_live": in_seconds(-STALE_S), "settle_at": in_seconds(-SETTLE_S)}
 
 
 # over `ladder_items`: its reader's session displayed the message
