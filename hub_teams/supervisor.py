@@ -522,7 +522,7 @@ class TeamSupervisor:
         try:
             self.api.send_dm(
                 to,
-                f"Needs you: a prompt typed to {m.agent_id} on {_iso(at)} failed on an expired login. It {why}. It is in that "
+                f"Needs you: a prompt typed to {m.agent_id} {_span(now - at)} ago failed on an expired login. It {why}. It is in that "
                 "session's history: type it again if you still want it.",
                 {"kind": "team_prompt_not_resent", "team_id": spec.slug, "agent_id": m.agent_id},
             )
@@ -1997,6 +1997,14 @@ class TeamSupervisor:
             self._doorbells.setdefault(spec.slug, set()).update(str(a) for a in ring)
         live = out.get("live") if isinstance(out, dict) else None
         self._live[spec.slug] = live if isinstance(live, dict) else {}
+
+
+def _span(seconds: float) -> str:
+    """How long ago, for a message to a person: this program does not know the zone they read times in."""
+    minutes = max(0, int(seconds // 60))
+    if minutes < 120:
+        return f"{minutes} min"
+    return f"{minutes // 60} hours" if minutes < 48 * 60 else f"{minutes // 1440} days"
 
 
 def _iso(t: float) -> str:

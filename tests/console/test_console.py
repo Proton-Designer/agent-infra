@@ -70,7 +70,6 @@ async def test_overview_renders_the_shell_and_the_status_bar(hub):
     )  # nothing left to set up: the empty state returns
     assert "Nothing needs you" in (await c.get("/dashboard/activity")).text
     assert "Pause all sends" not in html and 'id="pause"' not in html  # only Security pauses
-    assert (await c.get("/dashboard/classic")).status_code == 200  # the old page keeps working
 
 
 async def test_status_bar_colours_follow_the_probes_and_pause(hub):
@@ -168,7 +167,7 @@ async def test_no_secrets_on_any_console_page(hub):
         "/dashboard/fragments/statusbar",
         "/dashboard/fragments/needs",
         "/dashboard/fragments/online",
-        "/dashboard/classic",
+        "/dashboard/activity",
     ]
     blob = "".join([(await c.get(p)).text for p in pages])
     for bad in (hub.admin, "token_hash", "ahk_", "xoxc-", "xoxd-", "sha256", "Bearer "):
@@ -281,7 +280,7 @@ async def test_no_console_route_exists_on_the_public_app(tmp_path):
         c = httpx.AsyncClient(transport=httpx.ASGITransport(app=pub), base_url=origin)
         for p in (
             "/dashboard",
-            "/dashboard/classic",
+            "/dashboard/security",
             "/dashboard/fragments/statusbar",
             "/dashboard/ack",
         ):

@@ -195,9 +195,7 @@ async def cause(db: Database, agent: Any, oldest: str) -> str:
     except (ValueError, AttributeError):
         wake = None
     if wake in NO_RING:
-        if not await db.fetchone(
-            "SELECT 1 FROM members WHERE agent_id=? AND last_read_seq > 0", (agent_id,)
-        ):
+        if not await forward.has_read(db, agent_id):
             return "no wake and it has never read anything: a send-only address (see SEND-ONLY-FORWARD)"
         return "it has no wake, so nothing rings it"
     last = await db.fetchone(

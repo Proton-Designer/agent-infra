@@ -245,6 +245,14 @@ def test_a_recent_failed_prompt_is_sent_once_after_the_relaunch_an_old_one_is_on
     rig.sup.resubmit(spec, m, mem, at + age + 10)
     assert [t[2] for t in rig.host.typed] == (["ship the report"] if sent else [])
     assert bool(said) is not sent
+    for text in said:  # a person reads it: how long ago, never a time as it is stored
+        assert f"typed to {E1} {supervisor._span(age)} ago failed" in text
+        assert "2026-12-22" not in text
+
+
+def test_a_span_is_said_in_words():
+    said = [supervisor._span(s) for s in (-5, 59 * 60, 119 * 60, 2 * 3600, 47 * 3600, 50 * 3600)]
+    assert said == ["0 min", "59 min", "119 min", "2 hours", "47 hours", "2 days"]
 
 
 def test_a_retyped_prompt_that_fails_again_is_not_typed_again_only_said(tmp_path, monkeypatch):

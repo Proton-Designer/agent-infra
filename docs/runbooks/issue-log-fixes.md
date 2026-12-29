@@ -133,7 +133,7 @@ Another agent tried to break the late parts, EVIDENCE and LINUX-TESTS, and start
 | MCP: `get_history` sent every body whole | Whole only what is for the reader (DM, @mention, Ayman's words) with its small text files; the start of the rest, as before. An app with the first tool list opens the rest with `query="id:ID"` |
 | EVIDENCE: "no report since the hand-in" was taken for a broken recorder | Only proof counts: an agent whose kind has no hooks, results the recorder lost or could not write, or a commit or agent-job over 15 minutes old that it never reported. Else a run that is not on record is refused, and the text says how to send what still waits |
 | The OAuth tests reached the live Brain on the Mini | A stand-in Brain that checks each token with the hub's own introspection. In every test the ports of this project's services on this machine are closed (`tests/no_live/sitecustomize.py`), also to a Python that a test starts with that folder on its path, and `test_isolation` fails when a new service is missing there |
-| First start: a push about `team-provisioner` | A machine's supervisor (scope `hub:provision`, no wake, has never read) is nobody's reader: no alarm, and whoever writes to it is told so. If it still shows, `hub agent inbox <id> --send-only` says it for good |
+| First start: a push about `team-provisioner` | A machine's supervisor (scope `hub:provision`, no wake, has never read; what counts as reading was corrected afterwards, see "After the first round") is nobody's reader: no alarm, and whoever writes to it is told so. If it still shows, `hub agent inbox <id> --send-only` says it for good |
 | JOBS-LEASE: Ayman's 2 h line used up the day's budget | It neither uses up a push nor waits for one; his quiet hours still hold it |
 | A wait that ended by date or card rang members of a stopped team | It ends when the team runs again |
 | Two switch-ons of a team rule at once: 409 for the second | Both succeed |
@@ -157,6 +157,33 @@ Yours, with three changes for review:
 | a0e06e15 | One rule for "its machine is asleep" (`machines.service.away`) |
 | bb07e788 | `/readyz` no longer keeps a stopped hub in memory |
 | bef2e4d0, a4b89bd2, 55bce693, e6e18cb7 | Tests only |
+
+## After the first round: reviews of a card
+
+Branches `sage/lead-ship`, on `main` c46b12c0, and `sage/second-reviewer`, on top of it. Rules: docs/20-messaging-hub.md, "Reviewed by shipping" and "A second reviewer".
+
+**Reviewed by shipping** (follow-up of item 19). **Cause:** the lead reads the last commit in chat and ships it, and no verdict on that commit is recorded, so the card stays in review after its deploy. **Look first:** `hub/teams/reviews.py` (`shipped`, `_went_in`, `_not_others`), `foundry/ship/run.py` (`_reviewed`). **Tests:** `tests/teams/test_shipped`, `tests/test_foundry` (ship).
+**Live:** the ship tool changed, so it is refused until a lead or Ayman runs `foundry approve ship` once. The hub now keeps who made each commit (`commit_agents`, before only for commits on `main`). Commits made before that, or where no hook ran, have no known maker: a card with one still needs a spoken verdict. No push, no setting. **Order:** any; old tool or old hub: ships as before, without the record.
+
+**Second reviewer.** **Look first:** migration `076_second_reviewer.sql`; `reviews.py` (`_seated`, `request`, `verdict`), `approval.py` (`asked`, `review`). **Tests:** `tests/teams/test_second_reviewer`.
+**Live:** nothing until somebody names one. New argument `second_reviewer` of `move_task`: apps that keep their first tool list see it after a refresh. The card and the board now show the reviewers, also for one. Changed for one reviewer too: a reviewer who was replaced no longer counts for the new one once the commit is on `main`; the lead is told after a day when somebody who asked for changes is silent on the next hand-in, and when a reviewer left the team; whoever claims a card stops being its reviewer, as after `reassign`.
+**Nobody working on a card takes a verdict away:** `reviews._keeps_both` (naming), `not_by_a_reviewer` (claiming), `not_before_both` (completing by hand); only with two reviewers, so a card with one behaves as before.
+**Undo:** the second one reverts alone, the first after it; migration 076 stays. The old code then needs the first reviewer only: a card that waited for its second one completes at the next pass.
+
+**Whose change it is** (`hub/teams/authorship.py`). A commit that carries the lead's own code is the lead's work, whoever committed it and whatever card the lead's commit was for: the same change (patch-id), or 5 lines in a row that the lead's commit added first. So a cherry-pick, a squash, a part of it, a touched-up or moved copy does not count as reviewed by shipping. Who was first goes by git's commit time and by when the hub was told; when they disagree it counts as the lead's. Not seen: code of the lead's that was in no commit told to the hub, and a changed copy of fewer than 5 lines.
+
+**Who reads an address** (correction of UNREAD-ALARM). **Cause:** "has never read" was asked of the read cursor, and joining a room sets one, so on a used hub it was false for every agent. **Now:** an agent has read once it has asked for its messages (`read_inbox`, `/v1/inbox`, the stream, a room's history; written once per agent as `opened-inbox:<id>` in `hub_state`), once its cursor went forward, or when its cursor stands on a message from after it joined (readers from before this). A doorbell that only counts, and any other call, is not reading. The agent behind a bridge that runs (Slack, e-mail) counts as reading: it reads there and never asks the hub. This also corrects "nobody reads this address" for an identity without a wake that somebody put in a room. **Look first:** `hub/messages/forward.py` (`HAS_READ`, `opened`). **Tests:** `test_send_only_forward`, `test_unread_alarm`, `test_peek_setting`. **Live:** the two `--send-only` settings can stay.
+**A recorder's silence:** a job that no Claude Code session ran says nothing about a session's recorder, so it no longer excuses a run that is not on record (`waits.jsonl` now says `session`). Left: a commit made outside the session on purpose, then 15 minutes of waiting; it is audited.
+
+## After the first round: the console
+
+Branch `sage/console-clean`, on top of `sage/second-reviewer`.
+
+**The first dashboard is gone.** `/dashboard/classic` leads to Home, `#oauth-section` to Security. What only it could do moved: asking an idle agent to take a waiting task, and the link to a result, are in the task's drawer. A guard test allows a live stream only in the one shared helper. **Tests:** `tests/console`, `tests/dashboard`.
+**One time zone.** Every time Ayman reads is in his zone (`hub/console/timefmt.py`), with a guard test over templates and texts. **A date without a time is that day where Ayman is**, the same for a directive, a task, `until` and `ask_owner`: due at its end, parked until its start. Before, it was midnight UTC, the evening before for him. A time with its zone means what it did; one without a zone is still UTC.
+**Live:** agents still get times in UTC. "Late" and "on time" of cards with a bare date can move by a day. The texts of four tools changed (due date, `until`), so apps may show them as new. A directive that got a bare date before this keeps the day before. Tabs of the old page left open keep their stream until they are closed.
+**Not proven here:** no browser; please run `make console-qa`, and once the hop from `/dashboard/classic#oauth-section`, and the select in a waiting task's drawer.
+**Undo:** alone; stored dates stay readable.
 
 ## New settings
 
@@ -194,7 +221,7 @@ Yours, with three changes for review:
 | ALERTS | Machines page: MacBook "Asleep or away since" |
 | OAUTH | Security, Connections: "live sign-in" per connector |
 | MCP | `audit_log`: `mcp.*` rows with "arguments refused"; `hub_state` `tools_list:*` |
-| CARDS | `schema_migrations` has 75; Done column says "last 7 days" |
+| CARDS | `schema_migrations` has 75 (76 with the second reviewer); Done column says "last 7 days" |
 | EVIDENCE | `GET /v1/gates` (admin): `recorders` with version 0.2.19, `lost` 0; supervisor log `bin_refreshed` |
 
 Tested here on Linux as an ordinary user with 4 workers, while stand-ins that answer 401 listened on the ports of the live services (as on the Mini): 45efc2e6 gave 7,537 passed, 32 skipped, 1 expected failure, 0 failed; serial 41 passed, 33 skipped (no browser). Five tests of `prod.sh status` and the done check still asked those stand-ins for /healthz: closed in the next commit, after which `tests/scripts`, `tests/public` and `test_isolation` (866 passed) reached none. ruff, format and pyright clean.

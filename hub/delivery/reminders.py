@@ -24,13 +24,21 @@ _REVIEW = f"t.state='review' AND NOT EXISTS ({_WAIT})"
 _OPEN = "t.state NOT IN ('completed','failed','canceled')"
 # the reviewer named now is the one who was asked, has not answered, and (`tip`: a chase names the commit) it is still that commit
 _ASKED = (
-    f"{_REVIEW} AND EXISTS (SELECT 1 FROM card_reviews v WHERE v.task_id=t.message_id AND v.sha='' AND v.verdict IS NULL"
+    f"{_REVIEW} AND EXISTS (SELECT 1 FROM both_card_reviews v WHERE v.task_id=t.message_id AND v.sha='' AND v.verdict IS NULL"
     " AND v.reviewer_id=x.addressee) AND (x.tip IS NULL OR x.tip=(SELECT substr(cb.tip, 1, 12) FROM card_branches cb"
     " WHERE cb.task_id=t.message_id ORDER BY cb.updated_at DESC, cb.rowid DESC LIMIT 1))"
 )
 _WAITS = f"t.state IN ('input_required','review') AND EXISTS ({_WAIT})"
 _HELD_WORK = f"t.state IN ('working','input_required') AND t.assignee_id IS NOT NULL AND NOT EXISTS ({_WAIT})"
 
+# over `t`: nobody was asked, and nobody answered; or one of the card's reviewers owes an answer: asked, or handed the work in again after
+# their CHANGES, and silent (an APPROVE that a later commit cleared is `moved_tip`'s). `silent` is over `r` (their row)
+SILENT = "r.verdict IS NULL AND r.requested_at!=''"
+UNANSWERED = (
+    f"(EXISTS (SELECT 1 FROM both_card_reviews r WHERE r.task_id=t.message_id AND r.sha='' AND {SILENT}) OR NOT EXISTS"
+    " (SELECT 1 FROM both_card_reviews v WHERE v.task_id=t.message_id AND (v.sha='' OR v.verdict IS NOT NULL)))"
+)
+_SAYS_OF_TIP = "v.verdict IS NOT NULL AND v.sha!='' AND instr(x.tip, substr(v.sha, 1, 12))=1"
 # over `t`: open, outside the backlog, and nobody's
 UNHELD = "t.assignee_id IS NULL AND t.state IN ('working','input_required','review')"
 
@@ -40,9 +48,12 @@ CARD_ASKS = f"(t.state='input_required' OR ({_WAITS}))"
 ASKS: dict[str, str] = {
     "task_review": _ASKED,
     "verdict_chase": _ASKED,
-    "review_waiting": f"{_REVIEW} AND NOT EXISTS (SELECT 1 FROM card_reviews v WHERE v.task_id=t.message_id AND v.verdict IS NOT NULL)",
-    "moved_tip": f"{_REVIEW} AND NOT EXISTS (SELECT 1 FROM card_reviews v WHERE v.task_id=t.message_id AND v.verdict IS NOT NULL"
-    " AND (v.verdict='CHANGES' AND v.sha='' OR v.sha!='' AND instr(x.tip, substr(v.sha, 1, 12))=1))",
+    "review_waiting": f"{_REVIEW} AND {UNANSWERED}",
+    # nobody has judged that tip; or, of two who approved an earlier commit, one has not
+    "moved_tip": f"{_REVIEW} AND NOT EXISTS (SELECT 1 FROM both_card_reviews v WHERE v.task_id=t.message_id AND v.verdict='CHANGES'"
+    f" AND v.sha='') AND (NOT EXISTS (SELECT 1 FROM both_card_reviews v WHERE v.task_id=t.message_id AND {_SAYS_OF_TIP})"
+    " OR EXISTS (SELECT 1 FROM both_card_reviews r WHERE r.task_id=t.message_id AND r.sha!='' AND r.verdict='APPROVE'"
+    f" AND NOT EXISTS (SELECT 1 FROM both_card_reviews v WHERE v.task_id=r.task_id AND v.seat=r.seat AND {_SAYS_OF_TIP})))",
     "forgotten_card": f"{_HELD_WORK} AND (x.assignee IS NULL OR t.assignee_id=x.assignee)",
     "stale_active_cards": _HELD_WORK,
     "unheld_cards": UNHELD,

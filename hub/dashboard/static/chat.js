@@ -139,7 +139,7 @@
     who.title = m.from || "";
     head.appendChild(who);
     if (opts.room) head.appendChild(el("span", "mroom", opts.room));
-    var tm = el("time", "ts"); tm.setAttribute("datetime", m.sent_at || ""); tm.title = m.sent_at || ""; tm.textContent = window.Fmt ? window.Fmt.time(m.sent_at) : ""; head.appendChild(tm);
+    var tm = el("time", "ts"); tm.setAttribute("datetime", m.sent_at || ""); tm.title = window.Fmt ? window.Fmt.full(m.sent_at) : ""; tm.textContent = window.Fmt ? window.Fmt.time(m.sent_at) : ""; head.appendChild(tm);
     body.appendChild(head);
     if (m.reply_to) { var q = el("div", "quote"); q.appendChild(el("b", null, m.reply_to.from || "")); q.appendChild(doc.createTextNode(" " + (m.reply_to.snippet || ""))); body.appendChild(q); }
     if (m.content) body.appendChild(el("div", "mtext", m.content));

@@ -24,7 +24,7 @@ READS_BEFORE_WRITES = {
         delivery/librarian.py:check_librarian delivery/presence.py:sweep_stale delivery/quota.py:release
         delivery/reaper.py:reap_once delivery/tasks.py:_update delivery/wake.py:_take facts/card.py:serve
         facts/service.py:settle facts/watch.py:sweep gates/recorder.py:sweep,_tell mcp/tool_lists.py:news
-        messages/attachments.py:save_upload,sweep_pending messages/attention.py:release messages/reactions.py:toggle
+        messages/attachments.py:save_upload,sweep_pending messages/attention.py:release messages/forward.py:opened messages/reactions.py:toggle
         messages/roles.py:sweep oauth/service.py:poll,redeem_code,refresh oauth/identity.py:split_shared os/pin.py:check owners/service.py:tick
         items/sender.py:tick,_look_up,_withdraw
         rooms/service.py:ensure_dm rules/hygiene.py:_mark_merged,apply_refs rules/service.py:refresh_notices
@@ -33,8 +33,7 @@ READS_BEFORE_WRITES = {
         teams/directive_files.py:purge teams/directives.py:assign_waiting teams/discipline.py:sweep
         teams/forgotten.py:_tell_backlog teams/ledger.py:add teams/pipeline.py:add_task,set_parent,_send_voice,notify_blocker
         teams/pipeline.py:block_task,unblock_task teams/provision.py:expire_stale,sweep_silent teams/reports.py:remind_overdue
-        teams/reviews.py:verdict teams/service.py:create_team teams/truth.py:_follow_rebases
-        domains/service.py:ensure_seeded""",
+        teams/service.py:create_team teams/truth.py:_follow_rebases domains/service.py:ensure_seeded""",
     LOOP: """
         board.py:clean,replies bridges/email_bridge.py:flush,poll_once,_handle collectors/calendar.py:run_once
         collectors/gmail.py:run_once collectors/loop.py:_switch delivery/wake.py:on_message

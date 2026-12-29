@@ -8,6 +8,8 @@ import itertools
 import json
 import re
 from dataclasses import replace
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -532,6 +534,19 @@ async def test_a_fact_past_its_check_date_says_so(w):
     await w.his("Blue Kite is live", day(-100), "live")
     view = await service.subject_view(w.db, "bk", NOW)
     assert view and "live (since 2026-03-07, unconfirmed since 2026-06-05)" in view["text"]
+
+
+async def test_the_days_an_agent_reads_are_his(w):
+    """Ayman reads it too, when he searches the board. A trip ends at his midnight, which is the next day in UTC; an evening is too."""
+    tz = ZoneInfo("America/Chicago")
+    evening = datetime(2026, 6, 14, 21, tzinfo=tz)
+    for ends in (datetime(2026, 6, 21, tzinfo=tz), datetime(2026, 6, 20, 18, tzinfo=tz)):
+        await w.remember(
+            AYMAN, subject="ayman", attribute="location", value="Denver", category=Category.TEMPORARY,
+            valid_from=evening, valid_to=ends,
+        )  # fmt: skip
+        view = await service.subject_view(w.db, "ayman", NOW)
+        assert view and "Denver (since 2026-06-14, until 2026-06-20)" in view["text"], view
 
 
 async def test_priorities_come_first_and_find_knows_nicknames(w):

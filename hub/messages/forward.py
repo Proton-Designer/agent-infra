@@ -18,11 +18,35 @@ from hub.rooms.service import dm_room_id
 
 LABEL = "[forwarded: sent to {to}, which does not read the hub]"
 NEW_AGENT_S = 24 * 3600  # "never read anything" says nothing about an agent registered today
+OPENED = "opened-inbox:"  # hub_state key per agent: it has asked for its messages at least once (`opened`)
+# Has this agent ever read? Its read cursor alone does not say so: joining a room sets one, to the newest message there is. Reading is: it
+# asked for its messages, its cursor went forward (that writes a read receipt), or, for a reader from before `opened` whose receipts are
+# gone, its cursor stands on a message from after it joined (a moment is allowed: the join takes its time before it is stored).
 HAS_READ = (
-    "EXISTS (SELECT 1 FROM members hm WHERE hm.agent_id=a.id AND hm.last_read_seq > 0) AS has_read"
+    f"(EXISTS (SELECT 1 FROM hub_state hs WHERE hs.key='{OPENED}' || a.id)"
+    " OR EXISTS (SELECT 1 FROM members hm WHERE hm.agent_id=a.id AND hm.last_read_seq > 0 AND ("
+    "EXISTS (SELECT 1 FROM receipt_events e WHERE e.room_id=hm.room_id AND e.agent_id=hm.agent_id AND e.kind='read')"
+    " OR (SELECT x.created_at FROM messages x WHERE x.seq <= hm.last_read_seq ORDER BY x.seq DESC LIMIT 1)"
+    " > strftime('%Y-%m-%dT%H:%M:%fZ', hm.joined_at, '+5 seconds')))) AS has_read"
 )
 LISTENING_S = 120  # as queue.HEARTBEAT_FRESH_S
 REPEAT_S = 24 * 3600  # one "nobody reads this" line per sender and address in this time
+
+
+async def opened(db: Database, agent_id: str) -> None:
+    """This agent asked for its messages, whether or not there were any: somebody reads here. Written once per agent."""
+    key = OPENED + agent_id
+    if await db.fetchone("SELECT 1 FROM hub_state WHERE key=?", (key,)) is None:
+        async with db.write() as c:
+            await c.execute(
+                "INSERT OR IGNORE INTO hub_state(key, value, updated_at) VALUES (?,'1',?)",
+                (key, now()),
+            )
+
+
+async def has_read(db: Database, agent_id: str) -> bool:
+    row = await db.fetchone(f"SELECT {HAS_READ} FROM agents a WHERE a.id=?", (agent_id,))
+    return row is not None and bool(row["has_read"])
 
 
 async def _agent(c: Any, agent_id: str) -> Any:

@@ -62,7 +62,6 @@
 <div class="grab"></div>
 {% for key, label, href, icon in nav[4:] %}<a href="{{ href }}"{% if key == "brain" %} data-load="full"{% endif %}><svg class="ic" aria-hidden="true"><use href="#{{ icon }}"/></svg>{{ label }}</a>{% endfor %}
 <div class="machines in-sheet" hx-get="/dashboard/fragments/machines" hx-trigger="load, every 30s" hx-swap="innerHTML" aria-label="Machines"></div>
-<a href="/dashboard/classic"><svg class="ic" aria-hidden="true"><use href="#os-classic"/></svg>Classic dashboard</a>
 <button type="button" class="row-btn" data-act="palette"><svg class="ic" aria-hidden="true"><use href="#os-search"/></svg>Search</button>
 <button type="button" class="row-btn" data-act="theme"><svg class="ic" aria-hidden="true"><use href="#os-sun"/></svg>Light / dark</button>
 <button type="button" class="row-btn" hx-post="/dashboard/logout"><svg class="ic" aria-hidden="true"><use href="#os-logout"/></svg>Sign out</button>
