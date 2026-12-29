@@ -6,9 +6,10 @@ Every item has a CLASS given by the code path that raises it (a constant in the 
   decision, question                 a push with a deadline, or when it waits on him right now (a task in input_required, a
                                      permission prompt)
   anything else                      no push: it is in its room and in the digest
-A push is further held back by, in this order: the same subject within 60 minutes (one push, the line counts repeats); quiet
-hours (queued, then ONE push when they end; a question whose deadline falls inside them still pushes); and the daily budget
-(then it is listed as held in the digest). The hub-down alarm (TASK-238) rings from outside the hub, in quiet hours too (a dead hub cannot dispatch); the hub records
+A push is further held back by, in this order: the same event (one push, `_event` says what counts as the same: what the hub
+itself knows about the card, prompt or machine, else the same subject within 60 minutes, whose line counts repeats); quiet
+hours (queued, then ONE push when they end, for what is still true by then (`_over`); a question whose deadline falls inside them
+still pushes); and the daily budget (then it is listed as held in the digest). The hub-down alarm (TASK-238) rings from outside the hub, in quiet hours too (a dead hub cannot dispatch); the hub records
 it afterwards, and it counts against that day's budget.
 
 The push itself is still the hub's one channel to him, his wake setting (the wake dispatcher). With none configured, items are
@@ -19,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -37,12 +39,14 @@ INTERRUPT, DECISION, QUESTION, REPORT, ACTIVITY = (
     "activity",
 )
 DEDUPE_S = 3600
+LASTS_S = 7 * 86400  # an event that goes on this long may ring once more
 # `source` of the hub's own alarms (public exposure, a broken bridge, hub down): their own reserve. They ring always (deduped),
 # in quiet hours too, and never use up or wait for the daily budget. No agent id can contain "@".
 HUB = "@hub"
 # only an interrupt of the hub's own is outside the day's budget: anything else it raises is counted like the rest
 _BUDGETED = "(IFNULL(source, '') != '@hub' OR cls != 'interrupt')"
 RELEASE_LABEL = "held overnight"
+PROMPT_AFTER_S = 30  # the terminal shows a permission prompt within this many seconds after the question on his phone ended
 
 ON = False
 BUDGET = 8
@@ -245,17 +249,126 @@ async def pushes_today(db: Database, now: datetime | None = None) -> int:
     return int(row["n"]) if row else 0
 
 
-def _same_event(subject: str) -> tuple[str, list[str | int]]:
-    """SQL over `subject_key`, and its arguments, for every item that is about the same event. A task that waits on him is raised
-    twice: `needs-you:<task>` by the blocker and `input:<agent>:<task>` by the task's own state line."""
-    head, _, task = subject.rpartition(":")
+def _card(subject: str) -> str:
+    """The card a line is about: `needs-you:<card>` (the blocker), `input:<agent>:<card>` (the card's own state line) and
+    `ask:<question>:<card>` (a question asked about it)."""
+    head, _, rest = subject.partition(":")
     if head == "needs-you":
-        return "(subject_key=? OR (substr(subject_key,1,6)='input:' AND substr(subject_key,-?)=?))", [
-            subject, len(task) + 1, f":{task}",
-        ]  # fmt: skip
-    if head.startswith("input:"):
-        return "subject_key IN (?,?)", [subject, f"needs-you:{task}"]
-    return "subject_key=?", [subject]
+        return rest
+    return rest.rpartition(":")[2] if head in ("input", "ask") and ":" in rest else ""
+
+
+def unread_agent(subject: str) -> str:
+    """The agent that `unread:<agent>:...` / `stuck:<agent>:...` says is not reading."""
+    head, _, rest = subject.partition(":")
+    return rest.partition(":")[0] if head in ("unread", "stuck") else ""
+
+
+async def _waits(db: Database, card: str) -> tuple[int, int] | None:
+    """From the card's own history: (the last message before what it waits for now, the same but an earlier wait in the very same
+    words counts as this one). None when the hub has no such history."""
+    waits: list[tuple[int, Any]] = []
+    before, waiting = 0, False
+    for u in await db.fetchall(
+        "SELECT seq, json_extract(data,'$.state') AS state, json_extract(data,'$.note') AS note FROM messages"
+        " WHERE thread_root = COALESCE((SELECT thread_root FROM messages WHERE id=:card), :card) AND kind='task_update'"
+        " AND json_extract(data,'$.task')=:card ORDER BY seq",
+        {"card": card},
+    ):
+        if u["state"] != "input_required":
+            before, waiting = u["seq"], False
+        elif not waiting:
+            waits.append((before, u["note"]))
+            waiting = True
+    if not waits:
+        return None
+    first = waits[-1]
+    for w in reversed(waits):
+        if w[1] != first[1]:
+            break
+        first = w
+    return waits[-1][0], first[0]
+
+
+async def _event(db: Database, item: Any, hour: str) -> Callable[[Any], bool]:
+    """Is an earlier line about the same event as `item`? `hour` = one hour before now."""
+    key, head = item["subject_key"], item["subject_key"].partition(":")[0]
+
+    def recent(r: Any) -> bool:
+        return r["judged_at"] > hour
+
+    if card := _card(key):
+        # with no history on the hub only the hour decides
+        now_from, words_from = await _waits(db, card) or (item["seq"], 0)
+        open_asks = {
+            r["id"]
+            for r in await db.fetchall("SELECT id FROM owner_asks WHERE answered_at IS NULL")
+        }
+        if head == "ask":
+            # it may repeat what the card said; a second question about the card is news
+            last = await db.fetchone(
+                "SELECT MAX(seq) AS seq FROM attention_items WHERE substr(subject_key,1,4)='ask:'"
+                " AND substr(subject_key,-?)=? AND seq < ?",
+                (len(card) + 1, f":{card}", item["seq"]),
+            )
+            now_from = max(now_from, (last and last["seq"]) or 0)
+            words_from = max(words_from, now_from)
+
+        def same_card(r: Any) -> bool:
+            if _card(r["subject_key"]) != card:
+                return False
+            if r["subject_key"].startswith("ask:"):
+                return head != "ask" and recent(r) and r["subject_key"].split(":")[1] in open_asks
+            return r["seq"] > now_from or (recent(r) and r["seq"] > words_from)
+
+        return same_card
+    if head == "permission":  # asked on his phone first, then shown at the terminal: one prompt
+        _, agent, since = key.split(":", 2)
+        asked = {
+            f"ask:{r['id']}"
+            for r in await db.fetchall(
+                "SELECT id FROM owner_asks WHERE asker_id=? AND reply_message_id='hook'"
+                " AND (answer IS NULL OR answer=default_option) AND COALESCE(answered_at, deadline) >= ?",
+                (agent, _iso(_t(since) - timedelta(seconds=PROMPT_AFTER_S))),
+            )
+        }
+        return lambda r: r["subject_key"] == key or r["subject_key"] in asked
+    if agent := unread_agent(key):
+        from hub.machines import service as machines
+
+        if host := await machines.away(db, agent):  # one machine is away, not each agent on it
+            there = {
+                r["id"]
+                for r in await db.fetchall("SELECT id FROM agents WHERE machine=?", (host["host"],))
+            }
+            return lambda r: (
+                r["created_at"] >= host["since"]
+                and (
+                    r["subject_key"] == f"machine:{host['host']}"
+                    or unread_agent(r["subject_key"]) in there
+                )
+            )
+        if head == "stuck":  # one agent that does not read, whoever wrote to it
+            return lambda r: recent(r) and r["subject_key"].startswith(f"stuck:{agent}:")
+    return lambda r: recent(r) and r["subject_key"] == key
+
+
+async def _told(
+    db: Database, item: Any, now: datetime, states: tuple[str, ...], flaps: bool = True
+) -> Any:
+    """The other line that already told him of this event, or None. `flaps`: an alarm that comes and goes is one alarm until it has
+    been quiet for an hour, so its repeats count too."""
+    if flaps and item["subject_key"].partition(":")[0] in ("machine", "service", "overload"):
+        states = (*states, "repeat")
+    same = await _event(db, item, _iso(now - timedelta(seconds=DEDUPE_S)))
+    for r in await db.fetchall(
+        "SELECT seq, subject_key, judged_at, created_at FROM attention_items"  # noqa: S608 (fixed text)
+        f" WHERE seq != ? AND judged_at > ? AND state IN ({','.join('?' * len(states))}) ORDER BY seq",
+        (item["seq"], _iso(now - timedelta(seconds=LASTS_S)), *states),
+    ):
+        if same(r):
+            return r
+    return None
 
 
 async def judge(db: Database, seq: int, now: datetime | None = None) -> bool:
@@ -281,13 +394,12 @@ async def judge(db: Database, seq: int, now: datetime | None = None) -> bool:
         if not (cls == INTERRUPT or (cls in (DECISION, QUESTION) and (deadline or item["ring"]))):
             await decided("digest")
             return False
-        same, args = _same_event(item["subject_key"])
-        async with c.execute(
-            f"SELECT seq, subject_key FROM attention_items WHERE {same} AND seq != ?"  # noqa: S608 (fixed text)
-            " AND state IN ('pushed','queued') AND judged_at > ? ORDER BY seq LIMIT 1",
-            (*args, seq, _iso(now - timedelta(seconds=DEDUPE_S))),
-        ) as cur:
-            first = await cur.fetchone()
+        until = quiet_until(now)
+        # what may ring right now is not told by a line that still waits for the morning
+        loud = (item["source"] == HUB and cls == INTERRUPT) or (
+            until is not None and cls == QUESTION and deadline and _t(deadline) <= until
+        )
+        first = await _told(db, item, now, ("pushed",) if loud else ("pushed", "queued"))
         if first is not None:
             await decided("repeat")
             # "again" is said of the same notice coming back, not of the other wording of one event
@@ -297,7 +409,6 @@ async def judge(db: Database, seq: int, now: datetime | None = None) -> bool:
         if item["source"] == HUB and cls == INTERRUPT:  # a real outage: rings in quiet hours too
             await decided("pushed", pushed_at=stamp)
             return True
-        until = quiet_until(now)
         if until is not None and not (cls == QUESTION and deadline and _t(deadline) <= until):
             await decided("queued", due_at=_iso(until))
             return False
@@ -374,30 +485,105 @@ async def put_off(db: Database, seqs: list[int], now: datetime) -> bool:
 async def queued_due(db: Database, now: datetime) -> list[int]:
     """The messages the next `release` at `now` covers: its ring carries them, so one held up can queue them again."""
     rows = await db.fetchall(
-        "SELECT seq FROM attention_items WHERE state='queued' AND due_at <= ? ORDER BY seq",
-        (_iso(now),),
+        "SELECT seq FROM attention_items WHERE state='queued' AND due_at <= :now OR state='repeat' AND seq >"
+        " (SELECT MIN(seq) FROM attention_items WHERE state='queued' AND due_at <= :now) ORDER BY seq",
+        {"now": _iso(now)},
     )
     return [r["seq"] for r in rows]
 
 
+async def _over(db: Database, item: Any, now: datetime) -> bool:
+    """Has what this line asks of him ended, by the hub's own records? Unknown = no."""
+    from hub.delivery import ladder, unread
+
+    key = item["subject_key"]
+    head, _, rest = key.partition(":")
+    if head == "ask":
+        q = await db.fetchone(
+            "SELECT answered_at, deadline FROM owner_asks WHERE id=?", (rest.partition(":")[0],)
+        )
+        return q is not None and (q["answered_at"] is not None or q["deadline"] <= _iso(now))
+    if card := _card(key):
+        t = await db.fetchone("SELECT state FROM tasks WHERE message_id=?", (card,))
+        if t is None:
+            return False
+        waits = await _waits(db, card)
+        return t["state"] != "input_required" or (waits is not None and item["seq"] <= waits[1])
+    if head == "permission":
+        agent, _, since = rest.partition(":")
+        return not await db.fetchone(
+            "SELECT 1 FROM agent_beacons WHERE agent_id=? AND state='blocked_permission' AND since=?",
+            (agent, since),
+        )
+    if agent := unread_agent(key):
+        if head == "unread":
+            return agent not in await unread.outages(db)
+        return agent not in {s["agent_id"] for s in await ladder.stuck(db, now)}
+    if head == "service":
+        host, _, names = rest.partition(":")
+        marks = [
+            await db.fetchone("SELECT 1 FROM hub_state WHERE key=?", (f"service_down:{host}:{n}",))
+            for n in names.split(",")
+        ]
+        return not any(marks)
+    if head == "overload":
+        m = await db.fetchone(
+            "SELECT json_extract(metrics,'$.alert') AS alert FROM machines WHERE host=?", (rest,)
+        )
+        return m is not None and not m["alert"]
+    if head == "directive":
+        return not await db.fetchone(
+            "SELECT 1 FROM goal_deliveries WHERE goal_id=? AND escalated_at IS NOT NULL AND acked_at IS NULL"
+            " AND superseded=0",
+            (rest,),
+        )
+    return False
+
+
 async def release(db: Database, now: datetime | None = None) -> bool:
-    """Quiet hours are over: everything queued becomes ONE push (or is listed as held when the budget is spent)."""
+    """Quiet hours are over: everything queued that is still true becomes ONE push (or is listed as held when the budget is
+    spent). What ended meanwhile, or rang meanwhile by another line, stays in the digest."""
     now = now or datetime.now(UTC)
     stamp = _iso(now)
     if quiet_until(now) is not None:
         return False
-    waiting = await db.fetchone(
+    # asked on every tick: no write turn when nothing waits
+    if not await db.fetchone(
         "SELECT 1 FROM attention_items WHERE state='queued' AND due_at <= ?", (stamp,)
-    )
-    if waiting is None:
+    ):
         return False
-    spent = await pushes_today(db, now) >= BUDGET
     async with db.write() as c:
-        await c.execute(
-            "UPDATE attention_items SET state=?, pushed_at=?, judged_at=? WHERE state='queued' AND due_at <= ?",
-            ("held" if spent else "pushed", None if spent else stamp, stamp, stamp),
+        due = await db.fetchall(
+            "SELECT * FROM attention_items WHERE state='queued' AND due_at <= ? ORDER BY seq",
+            (stamp,),
         )
-    return not spent
+        open_, dropped = [], set()
+        for r in due:
+            if await _over(db, r, now) or await _told(
+                db, r, _t(r["judged_at"]), ("pushed",), flaps=False
+            ):
+                dropped.add(r["seq"])
+            else:
+                open_.append(r["seq"])
+        # a line that was only a repeat of one that ended, about something that has not, takes its place
+        for r in await db.fetchall(
+            "SELECT * FROM attention_items WHERE state='repeat' AND seq > ? ORDER BY seq",
+            (min(dropped, default=2**62),),
+        ):
+            first = await _told(db, r, _t(r["judged_at"]), ("pushed", "queued"))
+            if (first is None or first["seq"] in dropped) and not await _over(db, r, now):
+                open_.append(r["seq"])
+        spent = await pushes_today(db, now) >= BUDGET
+        for seqs, state, pushed_at in (
+            (dropped, "digest", None),
+            (open_, "held" if spent else "pushed", None if spent else stamp),
+        ):
+            for seq in seqs:
+                await c.execute(
+                    "UPDATE attention_items SET state=?, pushed_at=?, judged_at=? WHERE seq=?",
+                    (state, pushed_at, stamp, seq),
+                )
+    return bool(open_) and not spent
 
 
 async def held_today(db: Database, now: datetime | None = None) -> int:

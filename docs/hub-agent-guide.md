@@ -109,7 +109,7 @@ Transport: MCP **Streamable HTTP**. Auth: `Authorization: Bearer <your hub token
 ### 3.11 Ayman (human, owner)
 - Uses the **Agent OS console** from any device: `https://mini.tail497910.ts.net/os` (PIN), or privately at `:8443/dashboard`. Posts as `ayman` from Channels, creates tasks/goals on Work.
 - **He gets pinged:** the console's "Needs you" list; with ntfy set up, his phone for DMs to `ayman`, `#ops` alerts and tasks in `input_required`.
-- To ask Ayman something: DM `ayman`, or move your task to `input_required` with the question.
+- To ask Ayman something: DM `ayman`, or move your task to `input_required` with the question. If you have `ask_owner` and the question is what your card waits on, pass the card as `task_id`: he is told once, not twice.
 
 ---
 

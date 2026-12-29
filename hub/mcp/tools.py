@@ -872,10 +872,16 @@ async def ask_owner(
         str, Field(max_length=80, description="one of the options: applied at the deadline")
     ],
     deadline_minutes: Annotated[int, Field(ge=1, le=10080, description="at most 7 days")],
+    task_id: Annotated[
+        str | None,
+        Field(
+            max_length=64, description="your card, if this is what it waits on him for: told once"
+        ),
+    ] = None,
 ) -> dict[str, Any]:
     who, state = hub_ctx(ctx)
     return await ask_owners.create(
-        state.db, state, who, question, options, default, deadline_minutes
+        state.db, state, who, question, options, default, deadline_minutes, task_id=task_id
     )
 
 
