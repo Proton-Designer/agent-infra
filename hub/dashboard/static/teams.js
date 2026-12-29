@@ -203,16 +203,17 @@
 
   // ---------------------------------------------------------------- live regions (SSE, no polling)
   var MAP = { all: "#hm-brief-region,#hm-cards-region,#hm-reply,#pipeline,#stats,#tdirs,#tagents,#team-needs,#health,#drows,#teams-region,#hier,#team-controls,#files", task: "#hm-brief-region,#hm-cards-region,#hm-reply,#pipeline,#stats,#tdirs,#tagents,#team-needs,#health", directive: "#hm-brief-region,#hm-cards-region,#hm-reply,#drows,#health,#tdirs,#stats", team: "#hm-brief-region,#hm-cards-region,#hm-reply,#teams-region,#hier,#health,#tagents,#stats,#team-controls", discussion: "" };  // the Messages panel is live through its own stream (team-messages.js): a re-render would eat the composer
-  if (window.EventSource && $$(".hx-region").length) {
+  if (window.Live && $$(".hx-region").length) {
     var timer = null, pend = {};
-    var es = new EventSource("/dashboard/teams/stream"), seen = false;
-    es.addEventListener("hello", function () { if (seen) refresh(MAP.all); seen = true; });  // a reconnect: whatever was missed is refetched
-    es.addEventListener("ev", function (e) {
+    var seen = false;
+    window.Live.stream("/dashboard/teams/stream", {
+    hello: function () { if (seen) refresh(MAP.all); seen = true; },  // a reconnect: whatever was missed is refetched
+    ev: function (e) {
       var ev; try { ev = JSON.parse(e.data); } catch (x) { return; }
       pend[ev.kind === "resync" ? "all" : ev.kind] = true;
       if (timer) return;
       timer = setTimeout(function () { var k = Object.keys(pend); pend = {}; timer = null; k.forEach(function (kind) { if (MAP[kind]) refresh(MAP[kind]); }); }, 150);
-    });
+    } });
   }
   doc.body.addEventListener("htmx:afterSwap", function (e) { var t = e.target; if (t && t.id === "drows") { var c = $("[data-count]", t), n = $("#dcount"); if (n && c) n.textContent = c.getAttribute("data-count") + " Directives"; } if (t && t.id === "agent-groups") applyEveryone(); });
 
@@ -483,15 +484,13 @@
   }
   function watchRun(pr) {
     var id = pr.getAttribute("data-run"), steps = $$(".t-steps li", pr);
-    var es = new EventSource("/dashboard/agents/teams/runs/" + encodeURIComponent(id) + "/stream");
-    es.addEventListener("run", function (e) {
+    var es = window.Live.stream("/dashboard/agents/teams/runs/" + encodeURIComponent(id) + "/stream", { run: function (e) {
       var run; try { run = JSON.parse(e.data); } catch (x) { return; } if (!run) { es.close(); return; }
       run.steps.forEach(function (s, i) { if (steps[i]) { steps[i].setAttribute("data-state", s.state); $("em", steps[i]).textContent = s.detail || ""; } });
       var failed = run.steps.find(function (s) { return s.state === "failed"; });
       if (failed) { es.close(); var er = $("#prog-err"); er.hidden = false; er.textContent = "Failed at: " + failed.step + (failed.detail ? " (" + failed.detail + ")" : ""); $("#prog-retry").hidden = false; }
       else if (run.i >= run.steps.length) { es.close(); $("#prog-open").hidden = false; refresh("#teams-region"); }
-    });
-    es.onerror = function () { es.close(); };
+    } });
   }
 
   // TASK-211b: what is selected is always listed as chips that can be taken off, even when search or a closed branch hides its row.

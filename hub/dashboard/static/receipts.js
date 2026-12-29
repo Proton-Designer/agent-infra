@@ -97,18 +97,19 @@
   function later(ul, ms) { clearTimeout(timers.get(ul)); timers.set(ul, setTimeout(function () { refresh(ul); }, ms)); }
   function all(ms) { feeds().forEach(function (ul) { later(ul, ms); }); }
   function connect() {
-    if (es || !window.EventSource || !feeds().length) return;
-    es = new EventSource("/dashboard/stream");
-    es.addEventListener("receipt", function () { all(250); });
-    es.addEventListener("message", function () { all(600); });  // a new message (mine: show "Sent"; theirs: "Replied")
-    es.addEventListener("lagging", function () { es.close(); es = null; });
-    es.onerror = function () { /* EventSource reconnects by itself */ };
+    if (es || !window.Live || !feeds().length) return;
+    es = window.Live.stream("/dashboard/stream", {
+      receipt: function () { all(250); },
+      message: function () { all(600); },  // a new message (mine: show "Sent"; theirs: "Replied")
+      onBack: function () { all(100); }
+    });
   }
   function scan() { feeds().forEach(function (ul) { if (!ul.__rc) { ul.__rc = true; } refresh(ul); }); connect(); }
   setInterval(function () { feeds().forEach(function (ul) { if (ul.__live && !doc.hidden) refresh(ul); }); }, 60000);  // "working" fades after ~10 min of silence
   doc.addEventListener("visibilitychange", function () { if (!doc.hidden) all(100); });
   doc.addEventListener("DOMContentLoaded", scan);
-  doc.addEventListener("hub:enter", function () { if (es && es.readyState === 2) es = null; scan(); });  // nav.js closed the stream with the old screen
+  doc.addEventListener("hub:leave", function () { es = null; });  // live.js ends the streams with the screen
+  doc.addEventListener("hub:enter", function () { scan(); });
   if (doc.readyState !== "loading") scan();
   doc.body && doc.body.addEventListener("htmx:afterSwap", function () { setTimeout(scan, 50); });
   window.Receipts = { refresh: all, summary: summary };
