@@ -145,6 +145,17 @@ def _build_voice() -> MCPServer:
     return server
 
 
+def tool_set(kind: str, tier: str, *, public: bool) -> str:
+    """Which tool set an identity gets: the one place both endpoints ask. A voice agent gets its three tools whatever
+    its tier. The public endpoint never serves the full set. Gemini reaches the hub only through the public endpoint
+    (or a reduced tier), where it needs Gemini-safe schemas."""
+    if kind == voice.VOICE_KIND:
+        return "voice"
+    if not (public or tier in REDUCED_TIERS):
+        return "full"
+    return "gemini" if kind == GEMINI_KIND else "reduced"
+
+
 class McpHub:
     def __init__(self, allowed_hosts: str | Sequence[str] = "") -> None:
         """allowed_hosts: settings.mcp_allowed_hosts (a list, or a comma-separated string)."""
@@ -160,13 +171,12 @@ class McpHub:
             transport_security=_security(allowed_hosts),
         )
         self._apps = {
-            False: self.full.streamable_http_app(**kw),
-            True: self.reduced.streamable_http_app(**kw),
+            "full": self.full.streamable_http_app(**kw),
+            "reduced": self.reduced.streamable_http_app(**kw),
+            "voice": self.voice.streamable_http_app(**kw),
+            # plain JSON bodies, no SSE framing
+            "gemini": self.gemini.streamable_http_app(**kw, json_response=True),
         }
-        self._voice_app = self.voice.streamable_http_app(**kw)
-        self._gemini_app = self.gemini.streamable_http_app(
-            **kw, json_response=True
-        )  # plain JSON bodies, no SSE framing
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         if scope["type"] != "http":
@@ -179,20 +189,11 @@ class McpHub:
             return
         scope["hub_auth"] = who  # identity from the token; tool arguments can't change it
         scope["hub_app"] = scope["app"]
-        if who.kind == voice.VOICE_KIND:  # any tier: the kind picks the small tool set
-            await self._voice_app(scope, receive, send)
-            return
-        if who.kind == GEMINI_KIND and who.tier in REDUCED_TIERS:
-            await self._gemini_app(scope, receive, send)
-            return
-        await self._apps[who.tier in REDUCED_TIERS](scope, receive, send)
+        await self._apps[tool_set(who.kind, who.tier, public=False)](scope, receive, send)
 
     def public_app(self, who: Any) -> Any:
-        """The ASGI app the PUBLIC endpoint serves this identity: Gemini-safe schemas for kind `gemini`, else the reduced
-        set. Gemini reaches the hub only through the public endpoint, so this is where its routing has to happen."""
-        if who.kind == GEMINI_KIND:
-            return self._gemini_app
-        return self._apps[True]
+        """The ASGI app the PUBLIC endpoint serves this identity (see tool_set)."""
+        return self._apps[tool_set(who.kind, who.tier, public=True)]
 
     def mount(self, app: FastAPI) -> None:
         """Serve at /mcp (and keep it out of the OpenAPI schema)."""
