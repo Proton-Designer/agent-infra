@@ -246,7 +246,7 @@ async def test_his_page_says_which_list_an_app_has_and_pushes_nothing(env: Env):
         await older(env, name, "react", "get_message")
     old = await card("gpt", "chatgpt")
     assert old and re.fullmatch(
-        rf"tool list from 24 Nov \d\d:\d\d, {n - 2} of {n} tools: refresh the connector in ChatGPT",
+        rf"tool list from Nov 24, \d+:\d\d [AP]M CT, {n - 2} of {n} tools: refresh the connector in ChatGPT",
         old["line"],
     )
     assert old["flag"] and "chatgpt.com/plugins" in old["how"]

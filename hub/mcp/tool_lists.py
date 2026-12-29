@@ -129,7 +129,7 @@ async def news(state: Any, who: AuthContext) -> dict[str, str]:
         log.exception("could not say which tools are new", extra={"agent_id": who.agent_id})
         return {}
     start = (
-        f"Added since your app last fetched its list of hub tools ({had.at[:10]})"
+        f"Added since your app last fetched its list of hub tools ({timefmt.ymd(had.at)})"
         if had
         else "Your app has not fetched its list of hub tools since the hub notes that, so it may lack"
     )
