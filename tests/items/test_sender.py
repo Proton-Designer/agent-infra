@@ -132,6 +132,22 @@ async def test_the_digest_is_one_push(world):
     assert text.startswith(await world.digest("thing 0", "thing 1") + "\n") and text.endswith(
         "and 2 more on the hub"
     )
+    # his own line on the hub holds all of them
+    ((_, line),) = await world.lines()
+    assert line == await world.digest(*(f"thing {i}" for i in range(12)))
+
+
+async def test_what_one_digest_cannot_hold_is_in_the_next(world):
+    for i in range(5):
+        item_id = await mail_item(world, f"g{i}")
+        n = said(f"thing {i} " + "x" * 2500, world.now)
+        await put(
+            world, item_id, Notice("result", "", n.text, "digest", False, local(18), n.expires_at)
+        )
+    await world.run(local(8, 5, day=11))
+    lines = [text for _, text in await world.lines()]
+    assert len(lines) == 2 and all(len(x) <= 8000 for x in lines)
+    assert [sum(f"thing {i} " in x for x in lines) for i in range(5)] == [1] * 5
 
 
 async def test_a_candidate_is_never_pushed(world):

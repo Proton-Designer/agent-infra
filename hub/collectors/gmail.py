@@ -292,7 +292,7 @@ async def _keep(
     t = await _without_a_strange_id(c, t)
     if t.verdict.what == "travel":
         if t.trip is None or not await _flight(c, sender, t, t.trip, now, cfg):
-            seen = _seen(t, "flight", detail={"unparsed": True})
+            seen = _seen(t, "flight", detail={"unparsed": True, "vouched": t.verdict.known or None})
             await sender.plan(c, await store.upsert(c, seen, now), now)
         return
     if t.verdict.what == "recording":
@@ -385,7 +385,10 @@ async def _flight(
         seen_at=max(t.at, *(datetime.fromisoformat(at) for at in as_of.values() if at))
         if newest and trip.status == store.CANCELLED and as_of
         else t.at,
-        severity="critical" if (soon and change) or t.verdict.critical else "ordinary",
+        # never by the word of a sender on none of his lists: anybody can write of a flight (hub/items/plan.py `from_stranger`)
+        severity="critical"
+        if t.verdict.critical or (t.verdict.known and soon and change)
+        else "ordinary",
         start_at=start,
         detail={
             "flight": trip.number,

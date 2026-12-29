@@ -70,7 +70,7 @@ async def test_off_means_off(open_at):
         assert h.push.phone == [] and h.push.held == {} and h.push.sends == [] and h.rings == []
         assert h.google.calls == []  # Google is not even asked
         new = {r["key"] for r in await h.db.fetchall("SELECT key FROM hub_state")} - keys
-        assert new - set(KEYS) <= {"board_nightly"}
+        assert new <= set(KEYS)  # over a night: not even the cleanup leaves a mark
         for who in (OWNER, "alpha"):
             for method, path in (
                 ("GET", "/v1/facts"), ("GET", "/v1/facts/questions"), ("GET", "/v1/facts/subject/x"),

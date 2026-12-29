@@ -49,6 +49,8 @@ To end it for good: remove the app at myaccount.google.com/permissions, then `se
 
 **Put the airlines you fly with on one of the two sender lists** (`collect_named_people` is enough), with the exact domain their mails come from. Only a sender on a list may change a flight that is in your calendar. Without that, a gate change for it is "Travel mail, tap to read": anybody can write "flight AB1234 is cancelled".
 
+**What a stranger can cause.** A flight only an unlisted sender writes of, and an invitation of an unlisted sender you have not answered, are never critical: no push in quiet hours, and all such senders together get two pushes a day; the rest are lines in the digest, after your own. So the gate change of a flight that is neither in your calendar nor from a listed airline may wait for the digest.
+
 A domain does not cover its subdomains. A list that is not valid JSON counts as empty, and the log says so.
 
 ```sh
@@ -61,9 +63,9 @@ Switching the mail collector on, also after a pause, starts at that moment: olde
 
 ## Known limits
 - A flight time in a mail is taken in the zone the calendar has for that flight, or the one the mail names. With neither, it is taken in your own zone.
-- A flight known from mails only is changed by the sender it is known from, or one on your lists; another's mail is "Travel mail, tap to read". A stranger with a domain of his own can still make up a flight you do not have, and be told as one.
+- A flight known from mails only is changed by the sender it is known from, or one on your lists; another's mail is "Travel mail, tap to read". A stranger with a domain of his own can still make up a flight you do not have, and be told as one, within the two a day.
 - An invitation you have not answered is critical only when its organizer is on the critical list. Its title and its guests count once you say yes or maybe.
-- An event Google itself made from a mail (`fromGmail`) counts as your own.
+- An event Google itself made from a mail (`fromGmail`) counts as your own, and a flight in it as critical: it rests on Google's own check of who may do that.
 - An event created more than 72 h ahead appears within 6 h.
 - Google keeps its history at least a week as a rule, in rare cases only hours. After that, up to 10,000 mails since the last good pass are listed again; beyond that the oldest are left out, and the log says so.
 - After an outage mails come in at about 200 a minute (Google allows a user 6,000 units a minute, a mail costs 20). If that takes more than 10 min, "No news from mail" comes although the sign-in is good; it ends by itself.

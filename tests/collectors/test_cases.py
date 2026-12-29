@@ -39,6 +39,7 @@ def ics(uid: str, start: str = "20270210T150000", extra: str = "") -> str:
 
 # ---- mail
 async def test_gate_c40_to_c42_and_an_agents_report_one_item_one_notice(world):
+    await world.set("collect_named_people", ["harborair.example"])
     world.google.deliver(mail("Your flight AB1234 on Feb 10: gate C40, departs 6:00 PM"))
     await world.run(local(11))
     assert world.told() == []

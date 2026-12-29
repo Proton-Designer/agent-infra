@@ -6,6 +6,8 @@
   change            time or place moved, or called off, while the old or the new start is within 24 h: one notice
   flight            the first sighting is silent; a new gate, time or status is said at once
   all-day event     never a reminder
+  from a stranger   a flight only the mail of a sender on none of his lists speaks of, or an invitation of one that he has not
+                    answered: never critical, and all strangers together share two pushes a day (hub/items/sender.py)
   mail              somebody on his critical list: at once. A person he named, or a mail he forwarded: a line in the digest
 None = nothing is pushed: the item is on the hub screen, that is all.
 
@@ -57,6 +59,7 @@ class Notice:
     # the same with nothing but the hub's own words, the kind of thing, times and a gate. Left empty (the text holds words of a
     # mail or an agent): the push then says only that there is news about a thing of this kind
     bare: str = ""
+    full: str = ""  # his own line on the hub, where it holds more than the push
 
 
 def reminders(
@@ -109,6 +112,13 @@ def reminders(
     return [n for n in map(_out_of_quiet, out) if n]
 
 
+def from_stranger(kind: str, detail: dict[str, Any]) -> bool:
+    """Nothing but the word of somebody he does not know is behind the item."""
+    if kind == "flight":
+        return not detail.get("vouched")
+    return kind == "calendar" and bool(detail.get("stranger"))
+
+
 def news(item: Item, result: Result, now: datetime, tz: str, *, owed: bool) -> Notice | None:
     """What a new sighting is worth. `owed`: a notice of the revision before was replaced before it went out, so he has not
     heard of that one either."""
@@ -133,7 +143,9 @@ def news(item: Item, result: Result, now: datetime, tz: str, *, owed: bool) -> N
         return None  # it is over
     off = item.state == CANCELLED
     # a flight moved weeks ahead does not ring at 3 AM; one with no known time might be today
-    critical = item.severity == "critical" or (is_flight and (near or not starts))
+    critical = item.severity == "critical" or (
+        is_flight and (near or not starts) and not from_stranger(item.kind, item.detail)
+    )
     # useful until it starts (the new time, or the old one if that is all that is left)
     start = item.start_at if item.start_at is not None and item.start_at > now else None
     end = min(start or max(starts, default=now + KEEP), now + KEEP)

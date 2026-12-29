@@ -66,8 +66,15 @@ BACKOFF_S = (30, 60, 120, 240, 300)
 MAX_ATTEMPTS = 40  # about three hours
 REPEAT_AFTER = timedelta(minutes=10)
 MAX_PER_REVISION = 2  # pushes about one state of a thing, besides its reminders
+STRANGERS = "@strangers"  # to attention.py they are one source, with one source's share of the day
 OWN_SLOTS = ("reminder", "alarm", "digest")  # purposes that limit falls outside of
-DIGEST_LINES = 10
+FROM_OUTSIDE = (
+    "change",
+    "cancelled",
+    "travel",
+    "reminder",
+)  # what a mail or an invitation alone can cause
+DIGEST_LINES = 10  # in the push; his own line on the hub has all of them
 MAX_FULL = 8000  # characters of the line in his DM
 MAX_BYTES = 4000  # over 4096 the push service delivers a file to download instead of the text
 DEAF = timedelta(minutes=10)  # a collector without a success for this long
@@ -98,6 +105,16 @@ def _numbered(r: aiosqlite.Row) -> str:
     """A line of the digest with the number of its item, unless its words have it already or it is the hub's own."""
     known = r["kind"] == "system" or number(r["item_id"]) in r["full"]
     return r["full"] if known else f"{r['full']} {number(r['item_id'])}"
+
+
+def _fitting(rows: list[aiosqlite.Row]) -> tuple[list[aiosqlite.Row], list[aiosqlite.Row]]:
+    """What one line in his DM can hold, and what has to wait for the next digest."""
+    size = len("Digest:")
+    for n, r in enumerate(rows):
+        size += 1 + len(_numbered(r))
+        if n and size > MAX_FULL:
+            return rows[:n], rows[n:]
+    return rows, []
 
 
 def push_id(item_id: str, purpose: str, revision: int, slot: str) -> str:
@@ -238,7 +255,7 @@ class Sender:
                 notice.slot,
                 push_id(item_id, notice.purpose, item.revision, notice.slot),
                 text,
-                notice.text[:MAX_FULL],
+                (notice.full or notice.text)[:MAX_FULL],
                 notice.cls,
                 int(notice.critical),
                 iso(notice.send_at),
@@ -400,7 +417,17 @@ class Sender:
         )
         if not rows:
             return
-        lines = [_numbered(r) for r in rows[:DIGEST_LINES]]
+        # a flood of strangers' mail does not push his own things out of sight
+        rows.sort(key=lambda r: plan.from_stranger(r["kind"], json.loads(r["detail"])))
+        rows, later = _fitting(rows)
+        at = plan.next_digest(now, self.cfg.tz)
+        for r in later:  # not said yet, so it is not over
+            await c.execute(
+                "UPDATE item_outbox SET send_at=?, expires_at=?, updated_at=? WHERE id=?",
+                (iso(at), iso(at + plan.KEEP), iso(now), r["id"]),
+            )
+        every = [_numbered(r) for r in rows]
+        lines = every[:DIGEST_LINES]
         if len(rows) > DIGEST_LINES:
             lines.append(f"and {len(rows) - DIGEST_LINES} more on the hub")
         kinds = Counter(plan.kind_word(r["kind"], json.loads(r["detail"])) for r in rows)
@@ -419,6 +446,7 @@ class Sender:
                 waits,
                 waits + plan.KEEP,
                 bare=f"Digest: {counts}, on the hub",
+                full="Digest:\n" + "\n".join(every),
             ),
             now,
         )
@@ -492,7 +520,11 @@ class Sender:
         self, c: aiosqlite.Connection, r: aiosqlite.Row, now: datetime, rang: str | None = None
     ) -> int | None:
         """`rang`: when the push service did it by itself."""
-        reserve = r["critical"] or r["purpose"] == "digest"
+        source = attention.HUB if r["critical"] or r["purpose"] == "digest" else None
+        if source is None and r["purpose"] in FROM_OUTSIDE:
+            item = await store.get(c, r["item_id"])
+            if item is not None and plan.from_stranger(item.kind, item.detail):
+                source = STRANGERS
         seq = await system_posts.dispatch_owner(
             c,
             r["full"],  # the DM stays on the hub, only he reads it
@@ -500,7 +532,7 @@ class Sender:
             cls=attention.INTERRUPT,
             subject=f"item:{r['push_id']}",
             pushed_at=rang,
-            source=attention.HUB if reserve else None,
+            source=source,
             at=iso(now),
         )
         await c.execute("UPDATE item_outbox SET seq=? WHERE id=?", (seq, r["id"]))

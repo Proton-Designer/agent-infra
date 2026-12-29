@@ -148,7 +148,11 @@ class Board:
         if now < night or (done is not None and done >= night):
             return
         purge = partial(store.purge, tell=self.sender.idle)
-        if await service.mode(self.db, self.facts) == "on":
+        facts_on = await service.mode(self.db, self.facts) == "on"
+        kept = "SELECT 1 FROM items UNION ALL SELECT 1 FROM item_tombstones LIMIT 1"
+        if not facts_on and await self.db.fetchone(kept) is None:
+            return  # nothing of these parts has ever run: a hub without them writes nothing
+        if facts_on:
             counts = await nightly.run(self.db, now, self.tz, purge)
             log.info("board: nightly %s", counts)
         else:

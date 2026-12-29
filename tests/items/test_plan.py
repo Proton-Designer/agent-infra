@@ -144,7 +144,7 @@ def test_flight_news():
         kind="flight",
         severity="ordinary",
         title=None,
-        detail={"flight": "AB1234", "gate": "C42"},
+        detail={"flight": "AB1234", "gate": "C42", "vouched": True},
     )
     n = news(plane, now=local(23, 30), was=None, changed=("gate",))
     assert n is None  # it left at 15:00
@@ -155,6 +155,10 @@ def test_flight_news():
     far = replace(plane, start_at=local(5, day=28))
     n = news(far, now=local(23, 30), was=local(9, day=28), changed=("time",))
     assert n and (n.critical, n.send_at) == (False, local(7, day=11))
+    strange = replace(plane, detail={"flight": "AB1234", "gate": "C42"})
+    for item in (strange, replace(strange, start_at=None)):  # whose word it is counts, not the time
+        n = news(item, now=local(3, day=11), was=None, changed=("gate",))
+        assert n is None or (n.critical, n.send_at) == (False, local(7, day=11))
     first = plan.news(plane, Result("i", created=True), NOW, TZ, owed=False)
     assert first is None
 

@@ -250,6 +250,11 @@ def seen_of(
             or any(re.search(rf"(?i)(?<!\w){re.escape(w)}(?!\w)", title) for w in lists.words)
         )
     )
+    detail["stranger"] = not (
+        own
+        or _his(event)
+        or rules.on_list(organizer.get("email") or "", lists.critical | lists.named)
+    )
     severity: Literal["critical", "ordinary"] = "critical" if critical else "ordinary"
     return Seen(
         kind="calendar",
