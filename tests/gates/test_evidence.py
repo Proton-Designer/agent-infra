@@ -182,7 +182,7 @@ def test_the_hook_prints_nothing_spools_when_the_hub_is_away_and_replays(
     )
     assert [r["exit"] for r in sent] == [2, 0, None]
     assert "hunter2" not in json.dumps(sent) and sent[0]["repo"].endswith("repo")
-    assert (tmp_path / "state" / "evidence-spool.jsonl").read_text() == ""
+    assert not list((tmp_path / "state" / "evidence").glob("*.jsonl"))  # all of it is at the hub
     assert capsys.readouterr().out == ""
 
 
@@ -426,4 +426,6 @@ def test_a_full_spool_and_a_damaged_line_do_not_stop_the_reports(tmp_path, monke
     }  # fmt: skip
     h.record_evidence(data, False)
     assert [r["cmd"] for r in sent] == ["pytest -q"]
-    assert len((state / "evidence-spool.jsonl").read_text().splitlines()) == 100
+    # the others' rows wait each in its own box; the shared file is small again for sessions on an older version
+    assert len((state / "evidence" / "token-someone-else.jsonl").read_text().splitlines()) == 100
+    assert not (state / "evidence-spool.jsonl").exists()

@@ -347,7 +347,8 @@ def _history(entry: dict, queued: float, started: float, ended: float, rc: int) 
 
 def _leave_result(command: list[str], rc: int, started: float, session: str = "") -> None:
     """EVIDENCE-GATES: inside Claude Code, the job's true exit is left for that session's hook to report (a background run has no
-    exit code the hook can see). On this machine only, readable by this user only; nothing is sent from here."""
+    exit code the hook can see). On this machine only, readable by this user only; nothing is sent from here. A result that
+    cannot be left is said, never swallowed."""
     sid = session or os.environ.get("CLAUDE_CODE_SESSION_ID", "")
     if not sid or not all(c.isalnum() or c in "-_" for c in sid) or len(sid) > 100:
         return
@@ -356,17 +357,43 @@ def _leave_result(command: list[str], rc: int, started: float, session: str = ""
             os.environ.get("HUB_SESSION_DIR") or "~/.local/state/agent-hub/sessions"
         ).expanduser()
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        text = shlex.join(command)
+        if addopts := os.environ.get(
+            "PYTEST_ADDOPTS", ""
+        ).strip():  # part of what ran: it can narrow it
+            text = f"PYTEST_ADDOPTS={shlex.quote(addopts)} {text}"
         entry = {
-            "cmd": shlex.join(command)[:4000],
+            # a cut command ends with the mark that says so: it then proves nothing
+            "cmd": text if len(text) <= 4000 else text[:3999] + "\u2026",
             "exit": rc,
             "cwd": os.getcwd(),
             "started": started,
         }
-        fd = os.open(folder / f"jobs-{sid}.jsonl", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-        with os.fdopen(fd, "a") as f:
-            f.write(json.dumps(entry) + "\n")
-    except OSError:
-        pass
+        _add_line(folder / f"jobs-{sid}.jsonl", json.dumps(entry))
+    except OSError as e:
+        _say(f"the result (exit {rc}) could not be left for the hub's ledger: {e.strerror or e}")
+
+
+def _add_line(path: Path, line: str) -> None:
+    """Add a line to a file whose reader renames it before it reads: written under the file's lock, and only while the file is
+    still the one of that name, else the line would land behind the reader's back."""
+    for _ in range(20):
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "rb+") as f:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            try:
+                same = os.stat(path).st_ino == os.fstat(fd).st_ino
+            except FileNotFoundError:
+                same = False
+            if not same:
+                continue
+            size = f.seek(0, os.SEEK_END)
+            if size:
+                f.seek(size - 1)
+            cut = size and f.read(1) != b"\n"  # a writer that was killed: its line stays its own
+            f.write(b"\n" * bool(cut) + line.encode() + b"\n")
+            return
+    raise OSError("the file keeps moving")
 
 
 def _group_left(pgid: int) -> list[tuple[int, str]]:

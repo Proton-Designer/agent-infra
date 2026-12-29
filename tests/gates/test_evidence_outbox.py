@@ -1,0 +1,480 @@
+"""A result a session's hook saw is on this machine until the hub has said yes to it, whatever happens in between."""
+
+from __future__ import annotations
+
+import http.server
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tests.gates.test_fields_and_admissions import hook
+
+ROOT = Path(__file__).parents[2]
+HOOK = ROOT / "integrations/claude-code/plugin/scripts/hub_hook.py"
+ME = "kg2-engineer-2"
+JOB = {"cmd": "pytest -q good", "exit": 0, "cwd": "/tmp"}
+
+
+@pytest.fixture
+def h(tmp_path, monkeypatch):
+    m: Any = hook()
+    state = tmp_path / "state"
+    state.mkdir(mode=0o700)
+    monkeypatch.setenv("HUB_SESSION_DIR", str(state))
+    monkeypatch.setenv("HUB_TOKEN", "tok-abc")
+    monkeypatch.setenv("AGENT_TEAM_AGENT", ME)
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    m.state = state
+    return m
+
+
+def bash(cmd: str, **more) -> dict:
+    return {"hook_event_name": "PostToolUse", "tool_name": "Bash", "session_id": "s-1", "cwd": "/tmp",
+            "tool_input": {"command": cmd}, **more}  # fmt: skip
+
+
+class Hub:
+    """What the hub answers: `status` for everything, or `bad` words that make it refuse the whole call."""
+
+    def __init__(self, h, monkeypatch):
+        self.h, self.rows, self.reports, self.sizes = h, [], [], []
+        self.status, self.bad = None, ""
+        monkeypatch.setattr(h, "call", self.call)
+
+    def call(self, _method, _path, _token, body, _timeout=4.0):
+        if self.status is not None:
+            raise self.h.HubError(self.status)
+        self.sizes.append(len(body["rows"]))
+        if self.bad and self.bad in json.dumps(body["rows"]):
+            raise self.h.HubError(422)
+        self.rows += body["rows"]
+        self.reports.append(body["recorder"])
+        return {"kept": len(body["rows"]), "skipped": []}
+
+    @property
+    def cmds(self) -> list[str]:
+        return [r["cmd"] for r in self.rows]
+
+
+@pytest.fixture
+def at_hub(h, monkeypatch):
+    return Hub(h, monkeypatch)
+
+
+def said(h) -> str:
+    log = h.state / "hook.log"
+    return log.read_text() if log.exists() else ""
+
+
+def waiting(h) -> str:
+    folder = h.state / "evidence"
+    boxes = folder.glob("*.jsonl") if folder.exists() else []
+    return "".join(p.read_text() for p in boxes if ".refused." not in p.name)
+
+
+def test_a_long_outage_loses_nothing_and_goes_out_in_batches(h, at_hub):
+    at_hub.status = 0
+    for i in range(70):
+        h.record_evidence(bash(f"pytest -q t{i}"), False)
+    at_hub.status = None
+    h.record_evidence(bash("git status"), False)
+    assert at_hub.cmds == [f"pytest -q t{i}" for i in range(70)] + ["git status"]
+    assert max(at_hub.sizes) == 50 and waiting(h) == ""
+    last = at_hub.reports[-1]
+    assert (last["seen"], last["accepted"] + last["waiting"]) == (71, 71)  # nothing lost
+
+
+@pytest.mark.parametrize("status", [0, 401, 403, 404, 405, 408, 429, 500, 503])
+def test_without_a_yes_the_result_stays(h, at_hub, monkeypatch, status):
+    at_hub.status = status
+    h.record_evidence(bash("pytest -q x"), False)
+    h.record_evidence(bash("pytest -q y"), False)  # recording goes on, also while sending is paused
+    assert "pytest -q x" in waiting(h) and "pytest -q y" in waiting(h)
+    at_hub.status = None
+    later = time.time() + 3600
+    monkeypatch.setattr(h.time, "time", lambda: later)
+    h.record_evidence({**bash(""), "hook_event_name": "PreToolUse"}, False)
+    assert at_hub.cmds == ["pytest -q x", "pytest -q y"]
+
+
+def test_a_404_for_one_agent_pauses_only_its_own_sending(h, at_hub, monkeypatch):
+    at_hub.status = 404
+    h.record_evidence(bash("git status"), False)
+    assert "results are kept and sent later" in said(h)
+    at_hub.status = None
+    h.record_evidence(bash("pytest -q mine"), False)
+    assert at_hub.rows == [] and "pytest -q mine" in waiting(h)
+    monkeypatch.setenv("HUB_TOKEN", "tok-other")
+    monkeypatch.setenv("AGENT_TEAM_AGENT", "kg2-engineer-3")
+    h.record_evidence(bash("pytest -q other"), False)
+    assert at_hub.cmds == ["pytest -q other"]
+
+
+def test_a_row_refused_for_good_is_set_aside_and_costs_no_neighbour(h, at_hub):
+    at_hub.status = 0
+    for cmd in ("one", "BAD", "three", "four"):
+        h.record_evidence(bash(cmd), False)
+    at_hub.status, at_hub.bad = None, "BAD"
+    h.record_evidence(bash("five"), False)
+    assert at_hub.cmds == ["one", "three", "four", "five"] and waiting(h) == ""
+    (aside,) = (h.state / "evidence").glob("*.refused.jsonl")
+    assert "BAD" in aside.read_text() and "1 result(s) set aside" in said(h)
+    at_hub.bad = ""
+    h.record_evidence(bash("six"), False)
+    last = at_hub.reports[-1]
+    assert (
+        last["seen"] - last["accepted"] - last["waiting"] == 1
+    )  # counted: the hub sees that one is missing
+
+
+def test_what_was_set_aside_is_bounded(h):
+    box = h.Outbox("tok-abc")
+    box.file([], [f"x{i}" for i in range(500)])
+    (aside,) = (h.state / "evidence").glob("*.refused.jsonl")
+    assert aside.read_text().splitlines()[-1] == "x499"
+    assert len(aside.read_text().splitlines()) == h.EVIDENCE_REFUSED_MAX
+
+
+def test_a_box_that_grows_past_its_limit_drops_the_oldest_and_says_so(h, at_hub, monkeypatch):
+    monkeypatch.setattr(h, "EVIDENCE_FILE_MAX", 20_000)
+    at_hub.status = 0
+    for i in range(60):
+        h.record_evidence(bash(f"t{i} " + "k " * 200), False)
+    assert "its" in said(h) and "oldest dropped" in said(h)
+    at_hub.status = None
+    h.record_evidence(bash("last"), False)
+    assert at_hub.cmds[-1] == "last" and at_hub.cmds[-2].startswith("t59")
+    first = at_hub.reports[0]
+    assert first["seen"] - first["accepted"] - first["waiting"] == 61 - len(at_hub.cmds)
+
+
+# ---- killed hooks, damaged files ----------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("where", ["before the send", "while filing"])
+def test_a_killed_hook_leaves_everything_for_the_next(h, at_hub, monkeypatch, where):
+    """The hook has 5 s. SystemExit stands for the kill: nothing after it runs."""
+    (h.state / "jobs-s-1.jsonl").write_text(json.dumps({**JOB, "started": time.time()}) + "\n")
+
+    def killed(*_a, **_k):
+        raise SystemExit(137)
+
+    with monkeypatch.context() as m:
+        m.setattr(h, "call", killed) if where == "before the send" else m.setattr(
+            h.Outbox, "file", killed
+        )
+        with pytest.raises(SystemExit):
+            h.record_evidence({**bash("git status"), "hook_event_name": "PreToolUse"}, False)
+    h.record_evidence(bash("git log"), False)
+    assert "pytest -q good" in at_hub.cmds
+    assert not list(h.state.glob("jobs-*"))
+
+
+def test_killed_after_the_hub_took_them_the_rows_go_again_and_the_hub_keeps_them_once(
+    h, at_hub, monkeypatch
+):
+    def killed(*_a, **_k):
+        raise SystemExit(137)
+
+    with monkeypatch.context() as m:
+        m.setattr(h.Outbox, "_done", killed)
+        with pytest.raises(SystemExit):
+            h.record_evidence(bash("pytest -q x"), False)
+    h.record_evidence(bash("git log"), False)
+    assert at_hub.cmds == ["pytest -q x", "pytest -q x", "git log"]
+    assert at_hub.rows[0] == at_hub.rows[1]  # the same row: the same id at the hub
+
+
+def test_an_odd_line_costs_no_neighbour_anywhere(h, at_hub):
+    good = json.dumps({**JOB, "started": time.time()})
+    (h.state / "jobs-s-1.jsonl").write_text(f'{{"cmd": "x"}}\nnot json\n[1]\n{good}\n')
+    box = h.Outbox("tok-abc")
+    box.rows.write_text('{"cut\n' + json.dumps({"cmd": "earlier"}) + '\n{"half')
+    h.record_evidence(bash("git status"), False)
+    assert at_hub.cmds == ["earlier", "git status", "pytest -q good"]
+    assert "4 result(s)" not in said(h) and said(h).count("set aside") == 2
+    h.record_evidence(bash("git log"), False)
+    assert waiting(h) == ""
+
+
+@pytest.mark.parametrize("junk", ["[1]", "not json", '{"seen": "x"}', '{"sessions": 3}'])
+def test_unusable_counters_never_stop_the_reports(h, at_hub, junk):
+    box = h.Outbox("tok-abc")
+    h.write_private(box.state_file, junk)
+    for i in range(3):
+        h.record_evidence(bash(f"pytest -q {i}"), False)
+    assert at_hub.cmds == [f"pytest -q {i}" for i in range(3)]
+
+
+def test_a_result_that_cannot_be_written_down_goes_out_at_once_with_the_reason(
+    h, at_hub, monkeypatch
+):
+    def full(*_a, **_k):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(h.Outbox, "_append", full)
+    h.record_evidence(bash("pytest -q x"), False)
+    assert at_hub.cmds == ["pytest -q x"] and "write: OSError" in at_hub.reports[-1]["trouble"]
+
+
+def test_without_a_usable_folder_the_result_goes_straight_to_the_hub(h, at_hub):
+    (h.state / "evidence").write_text("a file where the folder should be")
+    h.record_evidence(bash("pytest -q x"), False)
+    assert at_hub.cmds == ["pytest -q x"] and at_hub.reports[-1]["trouble"].startswith("folder: ")
+    at_hub.status = 0
+    h.record_evidence(bash("pytest -q y"), False)
+    assert "1 result(s) lost" in said(h)
+
+
+def test_a_part_that_fails_is_said_at_the_hub_and_costs_the_others_nothing(h, at_hub, monkeypatch):
+    def broken(*_a, **_k):
+        raise json.JSONDecodeError("as on 2 Dec", "", 0)
+
+    monkeypatch.setattr(h, "_gather", broken)
+    for i in range(3):
+        h.record_evidence(bash(f"pytest -q {i}"), False)
+    assert at_hub.cmds == ["pytest -q 0", "pytest -q 1", "pytest -q 2"]
+    assert [r["trouble"] for r in at_hub.reports].count(
+        "gather: JSONDecodeError"
+    ) == 1  # not each time
+    assert "evidence gather: JSONDecodeError" in said(h)
+
+
+# ---- jobs of another session id -------------------------------------------------------------------------------------------------
+def test_a_job_that_ends_after_a_clear_is_reported(h, at_hub):
+    launch = bash("agent-job test -- make check")
+    launch["tool_input"]["run_in_background"] = True
+    h.record_evidence(launch, False)
+    h.record_evidence({**bash("git status"), "session_id": "s-2"}, False)  # /clear: a new id
+    (h.state / "jobs-s-1.jsonl").write_text(json.dumps({**JOB, "started": time.time()}) + "\n")
+    h.record_evidence({**bash(""), "session_id": "s-2", "hook_event_name": "PreToolUse"}, False)
+    assert at_hub.cmds[-1] == "pytest -q good" and at_hub.rows[-1]["session"] == "s-1"
+
+
+def test_another_agents_jobs_are_left_alone(h, at_hub):
+    path = h.state / "jobs-s-9.jsonl"
+    path.write_text(json.dumps({**JOB, "started": time.time()}) + "\n")
+    h.record_evidence(bash("git status"), False)
+    assert at_hub.cmds == ["git status"] and path.exists()
+
+
+def test_a_new_token_of_the_same_agent_sends_what_the_old_one_could_not(h, at_hub, monkeypatch):
+    at_hub.status = 401
+    h.record_evidence(bash("pytest -q x"), False)
+    at_hub.status = None
+    monkeypatch.setenv("HUB_TOKEN", "tok-new")
+    later = time.time() + 400
+    monkeypatch.setattr(h.time, "time", lambda: later)
+    h.record_evidence(bash("git status"), False)
+    assert at_hub.cmds == ["pytest -q x", "git status"]
+
+
+# ---- other versions beside this one, and what nobody will send --------------------------------------------------------------------
+def _version(tmp_path, commit: str):
+    src = subprocess.run(["git", "show", f"{commit}:{HOOK.relative_to(ROOT)}"], cwd=ROOT, capture_output=True, text=True)  # fmt: skip
+    if src.returncode:
+        pytest.skip(f"no {commit} in this clone")
+    p = tmp_path / "old_hook.py"
+    p.write_text(src.stdout)
+    spec = importlib.util.spec_from_file_location("old_hook", p)
+    assert spec and spec.loader
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def _spool(h, *entries: tuple[str, str]) -> Path:
+    path = h.state / "evidence-spool.jsonl"
+    lines = [
+        json.dumps({"who": h.hashlib.sha256(t.encode()).hexdigest()[:16], "row": {"cmd": c}})
+        for t, c in entries
+    ]
+    h.write_private(path, "".join(x + "\n" for x in lines))
+    return path
+
+
+def test_rows_an_older_version_left_are_sent_and_the_others_stay_for_theirs(h, at_hub):
+    shared = _spool(h, ("tok-abc", "mine"), ("tok-old", "theirs"))
+    h.record_evidence(bash("git status"), False)
+    assert sorted(at_hub.cmds) == ["git status", "mine"]
+    assert "theirs" in shared.read_text() and "mine" not in shared.read_text()
+
+
+@pytest.mark.parametrize("commit", ["61f504ee", "f02c5ce3"])  # 0.2.16, 0.2.17
+def test_an_older_version_beside_this_one_is_not_silenced(h, at_hub, tmp_path, monkeypatch, commit):
+    """0.2.16 reads the shared file to 64 KiB only: larger, and it never reports again."""
+    shared = _spool(h, *[("tok-gone", "k" * 900)] * 100)
+    assert shared.stat().st_size > 65536
+    at_hub.status = 0
+    for i in range(60):
+        h.record_evidence(bash(f"t{i} " + "k " * 400), False)
+    old = _version(tmp_path, commit)
+    theirs = Hub(old, monkeypatch)
+    monkeypatch.setenv("HUB_TOKEN", "tok-old")
+    old.record_evidence(bash("pytest -q old"), False)
+    assert [r["cmd"] for r in theirs.rows] == ["pytest -q old"]
+
+
+def age(path: Path, days: int) -> None:
+    at = time.time() - days * 86400
+    os.utime(path, (at, at))
+
+
+def test_the_rows_of_a_gone_agent_block_nobody_and_go_after_two_weeks(h, at_hub):
+    _spool(h, *[("tok-gone", "k" * 900)] * 100)
+    h.record_evidence(bash("git status"), False)
+    (theirs,) = [p for p in (h.state / "evidence").glob("token-*.jsonl")]
+    left = h.state / "jobs-gone.jsonl"
+    left.write_text("{}\n")
+    for p in (theirs, left):
+        age(p, 15)
+    age(h.state / "evidence" / "pruned", 2)
+    h.record_evidence(bash("git log"), False)
+    assert not theirs.exists() and not left.exists()
+    assert "100 result(s)" in said(h) and "1 result(s) in jobs-gone.jsonl" in said(h)
+    assert at_hub.cmds == ["git status", "git log"]
+
+
+# ---- real processes ----------------------------------------------------------------------------------------------------------------
+def _run_hooks(state: Path, home: Path, url: str, agents: list[str], each: int) -> None:
+    kids = []
+    for i in range(each):
+        for a in agents:
+            env = {"PATH": os.environ["PATH"], "HOME": str(home), "HUB_SESSION_DIR": str(state), "HUB_TOKEN": f"tok-{a}",
+                   "AGENT_TEAM_AGENT": a, "HUB_URL": url}  # fmt: skip
+            p = subprocess.Popen([sys.executable, str(HOOK), "member-evidence"], stdin=subprocess.PIPE, env=env, text=True)  # fmt: skip
+            kids.append((p, json.dumps(bash(f"pytest -q {a}-{i}", session_id=f"s-{a}"))))
+    for p, data in kids:
+        assert p.stdin
+        p.stdin.write(data)
+        p.stdin.close()
+    assert [p.wait(60) for p, _ in kids] == [0] * len(kids)
+
+
+def test_hooks_that_run_at_the_same_moment_lose_nothing(h, tmp_path):
+    """Two agents of one machine, three commands at once each: first with the hub away, then with it back."""
+    agents = ["a-1", "a-2"]
+    _run_hooks(h.state, tmp_path, "http://127.0.0.1:9", agents, 3)
+    want = {f"pytest -q {a}-{i}" for a in agents for i in range(3)}
+    boxes = {json.loads(x)["cmd"] for x in waiting(h).splitlines()}
+    assert boxes == want, said(h)
+
+
+def test_the_real_hook_sends_over_http_and_empties_its_box(h, tmp_path):
+    got: list[dict] = []
+
+    class Fake(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            got.append(body)
+            out = json.dumps({"kept": len(body["rows"]), "skipped": []}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+        def log_message(self, *a):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Fake)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        _run_hooks(h.state, tmp_path, f"http://127.0.0.1:{server.server_port}", ["a-1"], 3)
+        _run_hooks(h.state, tmp_path, f"http://127.0.0.1:{server.server_port}", ["a-1"], 1)
+    finally:
+        server.shutdown()
+    cmds = {r["cmd"] for b in got for r in b["rows"]}
+    assert cmds == {f"pytest -q a-1-{i}" for i in range(3)} and waiting(h) == "", said(h)
+    assert got[-1]["recorder"]["version"] == h.VERSION
+
+
+# ---- what the ledger is told ---------------------------------------------------------------------------------------------------------
+def test_the_version_is_the_plugins(h):
+    manifest = json.loads((HOOK.parents[1] / ".claude-plugin" / "plugin.json").read_text())
+    assert manifest["version"] == h.VERSION
+
+
+def test_only_commands_and_edits_are_counted_reading_is_not(h, at_hub):
+    for tool in ("Read", "Grep", "mcp__hub__read_inbox"):
+        h.record_evidence({**bash(""), "tool_name": tool}, False)
+    assert at_hub.reports == []
+    h.record_evidence(bash("ls"), False)
+    assert at_hub.reports[-1]["seen"] == 1
+
+
+def test_a_result_no_row_could_be_made_of_is_still_counted(h, at_hub, monkeypatch):
+    def broken(*_a):
+        raise TypeError
+
+    with monkeypatch.context() as m:
+        m.setattr(h, "evidence_row", broken)
+        h.record_evidence(bash("pytest -q x"), False)
+    h.record_evidence(bash("git status"), False)
+    last = at_hub.reports[-1]
+    assert last["seen"] - last["accepted"] - last["waiting"] == 1
+
+
+def test_the_ledger_gets_the_quotes_and_what_narrows_every_run(h, at_hub, monkeypatch):
+    h.record_evidence(bash('pytest -q && git commit -m "it\'s done"'), False)
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-k one")
+    h.record_evidence(bash("pytest -q"), False)
+    assert at_hub.cmds == [
+        'pytest -q && git commit -m "it\'s done"',
+        "export PYTEST_ADDOPTS='-k one' ; pytest -q",
+    ]
+
+
+# ---- nothing is cut silently ------------------------------------------------------------------------------------------------------------
+def test_a_file_larger_than_its_limit_is_never_read_in_part(h):
+    p = h.state / "f"
+    h.write_private(p, "x" * 70_000)
+    with pytest.raises(h.TooLarge):
+        h.read_private(p)
+    assert len(h.read_private(p, 70_000) or "") == 70_000
+    assert "too large to read: f, 70000 bytes" in said(h)
+
+
+LOCK = {
+    "key": "no_subagents",
+    "value": True,
+    "enforcement": "tools",
+    "locked": False,
+    "everyone": None,
+}
+
+
+def test_many_long_rules_still_block(h):
+    """Over the old 64 KiB the cache came back cut, read as "no rules", and the gate opened."""
+    long = [{**LOCK, "key": f"custom_{i}", "value": "v" * 400, "enforcement": "told"} for i in range(80)]  # fmt: skip
+    rules = [*long, LOCK]
+    h.rules_save("s-1", {"at": time.time(), "rules": rules, "shown_rules": rules})
+    assert (h.state / "s-1.rules.json").stat().st_size > 65536
+    assert h.gate_verdict(h.rules_cache("s-1"), "Agent", {}, "/tmp")
+
+
+@pytest.mark.parametrize("damage", ["too large", "not json"])
+def test_a_rules_cache_that_cannot_be_read_falls_back_to_the_agents_last_copy(
+    h, monkeypatch, capsys, damage
+):
+    for key in ("AGENT_TEAM_AGENT", "HUB_TOKEN"):  # a plugin session: known by its record alone
+        monkeypatch.delenv(key)
+    monkeypatch.setattr(h, "proc_start", lambda pid: "")
+    h.save_record("cc-one", "s-1")
+    h.write_private(h.state / "agent-cc-one.rules.json", json.dumps({"rules": [LOCK]}))
+    monkeypatch.setattr(h, "RULES_FILE_MAX", 5000)
+    h.write_private(h.rules_path("s-1"), "x" * 6000 if damage == "too large" else "{cut")
+    h.cmd_rules_gate({"session_id": "s-1", "tool_name": "Agent", "tool_input": {}, "cwd": "/tmp"})
+    assert '"permissionDecision": "deny"' in capsys.readouterr().out
+
+
+def test_a_rules_copy_too_large_to_read_back_never_replaces_the_good_one(h, monkeypatch):
+    h.rules_save("s-1", {"rules": [LOCK]})
+    monkeypatch.setattr(h, "RULES_FILE_MAX", 5000)
+    h.rules_save("s-1", {"rules": [LOCK], "text": "x" * 6000})
+    assert h.rules_cache("s-1") == {"rules": [LOCK]} and "the last copy stays" in said(h)

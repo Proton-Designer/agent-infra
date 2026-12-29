@@ -9,6 +9,8 @@ import logging
 from typing import Any
 
 from hub import alive
+from hub.gates import recorder
+from hub.gates import service as gates
 from hub.rules import hygiene
 from hub.teams import blocked_clock, cardtruth, delivery, discipline, forgotten, pipeline, provision
 
@@ -46,6 +48,12 @@ async def sweep_once(state: Any) -> bool:
     await cardtruth.archive_junk(
         state.db
     )  # CARD-TRUTH B6: a card with no title and no team for a week is archived
+    if gates.ON:
+        try:  # a member whose test runs do not reach the ledger; its own guard, as below
+            await recorder.sweep(state.db, state)
+        except Exception:
+            log.exception("recorder sweep failed")
+            well = False
     try:  # SELFTEST-SPLIT: an always-on machine silent for 5 minutes is told once; and once when it recovers. Its own guard: a raise here
         await vitals.sweep(state.db, state)  # must never skip the sweeps after it
         await vitals.sweep_services(

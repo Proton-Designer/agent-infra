@@ -21,6 +21,8 @@ successful call replays."""
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -31,12 +33,15 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 HOOK_TIMEOUT_S = 1.0
 CLI_TIMEOUT_S = 10.0
-SPOOL_MAX = 200
+SPOOL_MAX = 2000  # commits; past it the oldest go (written down)
+SPOOL_KEEP_S = 14 * 86400.0
+REFUSED_MAX = 100
 REPLAY_MAX = 3  # per commit: git waits for these
 CARD_ID = re.compile(r"(?<![0-9A-Za-z])01[0-9A-HJKMNP-TV-Z]{24}(?![0-9A-Za-z])")
 NO_CARD = re.compile(r"^[ \t]*card[ \t]*:[ \t]*none\b[ \t]*\(", re.I | re.M)
@@ -120,46 +125,107 @@ def call(
         return 0, {}
 
 
+def _note(text: str) -> str:
+    """One line in the log of what went unchecked or was lost: git is never held up, and nothing goes silently."""
+    line = f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} {text}"
+    with contextlib.suppress(OSError):
+        state_dir().mkdir(parents=True, exist_ok=True)
+        with open(state_dir() / "pipeline-unchecked.log", "a") as f:
+            f.write(line + "\n")
+    return line
+
+
+@contextlib.contextmanager
+def _locked(name: str, seconds: float = 1.0) -> Iterator[None]:
+    """Commits of several members of one machine share the spool: each change of it is made alone. TimeoutError when busy."""
+    state_dir().mkdir(parents=True, exist_ok=True)
+    fd = os.open(state_dir() / name, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        end = time.monotonic() + seconds
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= end:
+                    raise TimeoutError("the spool is busy") from None
+                time.sleep(0.02)
+        yield
+    finally:
+        os.close(fd)
+
+
 def _spooled() -> list[dict[str, Any]]:
     try:
-        lines = (state_dir() / "pipeline-spool.jsonl").read_text().splitlines()
-    except OSError:
+        lines = (state_dir() / "pipeline-spool.jsonl").read_text(errors="replace").split("\n")
+    except FileNotFoundError:
         return []
     out = []
-    for line in lines:
+    for line in filter(None, lines):
         try:
-            out.append(json.loads(line))
+            got = json.loads(line)
         except ValueError:
-            continue
+            got = None
+        if isinstance(got, dict):
+            out.append(got)
+        else:
+            _note("a damaged line of the commit spool was dropped")
     return out
 
 
 def _spool_write(entries: list[dict[str, Any]]) -> None:
+    path = state_dir() / "pipeline-spool.jsonl"
+    tmp = path.with_suffix(f".{os.getpid()}.tmp")
+    now = time.time()
+    # an older version wrote no time
+    entries = [e if isinstance(e.get("at"), (int, float)) else {**e, "at": now} for e in entries]
+    kept = [e for e in entries if now - e["at"] < SPOOL_KEEP_S][-SPOOL_MAX:]
+    if len(kept) < len(entries):
+        _note(f"{len(entries) - len(kept)} commit(s) never reached the hub, dropped from the spool")
+    tmp.write_text("".join(json.dumps(e) + "\n" for e in kept))
+    os.replace(tmp, path)
+
+
+def _spool(who: str, body: dict[str, Any], status: int) -> None:
+    """The hub did not take it. Refused as it is: set aside (sending it again changes nothing). Anything else: kept."""
+    entry = {"at": time.time(), "who": who, "body": body}
     try:
-        state_dir().mkdir(parents=True, exist_ok=True)
-        path = state_dir() / "pipeline-spool.jsonl"
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text("".join(json.dumps(e) + "\n" for e in entries[-SPOOL_MAX:]))
-        os.replace(tmp, path)
-    except OSError:
-        pass
+        with _locked("pipeline-spool.lock"):
+            if status not in (400, 409, 413, 422):
+                _spool_write([*_spooled(), entry])
+                return
+            path = state_dir() / "pipeline-refused.jsonl"
+            before = path.read_text(errors="replace").splitlines() if path.exists() else []
+            lines = [*before, json.dumps({**entry, "status": status})][-REFUSED_MAX:]
+            path.write_text("\n".join(lines) + "\n")
+            _note(f"commit {str(body.get('sha'))[:12]} refused by the hub ({status}), set aside")
+    except (OSError, ValueError, TypeError) as e:
+        _note(f"commit {str(body.get('sha'))[:12]} is not recorded ({type(e).__name__})")
 
 
 def replay(tok: str) -> None:
-    """Send what this member's earlier commits left behind. Replaying the same commit twice changes nothing on the hub."""
-    entries = _spooled()
-    if not entries:
-        return
-    left, sent = [], 0
-    for e in entries:
-        if e.get("who") != key(tok) or sent >= REPLAY_MAX:
-            left.append(e)
-            continue
-        sent += 1
-        status, _ = post(e.get("body") or {}, tok, HOOK_TIMEOUT_S)
-        if status == 0 or status >= 500:
-            left.append(e)
-    _spool_write(left)
+    """Send what this member's earlier commits left behind. Replaying the same commit twice changes nothing on the hub. An entry
+    leaves the spool only after the hub's answer."""
+    try:
+        with _locked("pipeline-replay.lock", 0.0):  # one at a time: git waits for these
+            mine = [e for e in _spooled() if e.get("who") == key(tok)][:REPLAY_MAX]
+            gone = []
+            for e in mine:
+                body = e.get("body") or {}
+                status, _ = post(body, tok, HOOK_TIMEOUT_S)
+                if status == 200:
+                    gone.append(e)
+                elif status in (400, 409, 413, 422):
+                    _spool(key(tok), body, status)
+                    gone.append(e)
+                else:
+                    break
+            if gone:
+                with _locked("pipeline-spool.lock"):
+                    _spool_write([e for e in _spooled() if e not in gone])
+    except (OSError, ValueError, TypeError) as e:
+        if not isinstance(e, TimeoutError):  # busy: the next commit does it
+            _note(f"the commit spool could not be sent ({type(e).__name__})")
 
 
 def hook() -> int:
@@ -174,10 +240,9 @@ def hook() -> int:
         "patch_id": patch[0] if patch else "",
     }  # fmt: skip
     status, got = post(body, tok, HOOK_TIMEOUT_S)
-    if status == 0 or status >= 500:
-        _spool_write([*_spooled(), {"who": key(tok), "body": body}])
-        return 0
-    if status == 200:
+    if status != 200:
+        _spool(key(tok), body, status)
+    else:
         replay(tok)
         if line := str(got.get("line") or ""):
             print(line, file=sys.stderr)
@@ -205,13 +270,7 @@ def command(op: str, arg: str) -> int:
 def _unchecked(repo: str, head: str, why: str) -> None:
     """Fail open, and say so: git is never held up by a hub that is down or will not answer, and what went unchecked is
     written down."""
-    line = f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} merge not checked ({why}): {repo} {head[:12]}"
-    try:
-        state_dir().mkdir(parents=True, exist_ok=True)
-        with open(state_dir() / "pipeline-unchecked.log", "a") as f:
-            f.write(line + "\n")
-    except OSError:
-        pass
+    line = _note(f"merge not checked ({why}): {repo} {head[:12]}")
     print(f"pipeline: {line}", file=sys.stderr)
 
 

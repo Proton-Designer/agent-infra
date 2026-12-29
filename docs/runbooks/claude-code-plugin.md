@@ -89,6 +89,7 @@ scripts/hub-dev.sh                                        # then start `claude -
 | No hub id in the session context | no launcher token (Keychain item `agent-hub-launcher` only; no env fallback) or hub down: see `~/.local/state/agent-hub/sessions/hook.log` (never contains tokens) |
 | `hub` MCP server shows no tools | the token file isn't there yet or is not 0600; tools appear (list_changed) once it is |
 | Wake never arrives | the doorbell needs the Stop hook to have run once; check `hook.log`; 8 unread-and-ignored wakes pause it until your next prompt |
+| A lead is told that an agent's results are missing, or its recorder is silent | on the agent's machine: `grep evidence ~/.local/state/agent-hub/sessions/hook.log` says what was dropped or refused and why; rows that wait are in `evidence/<agent>.jsonl` beside it, refused ones in `<agent>.refused.jsonl`. A silent one: reload the plugin (or restart the member) |
 | `CLAUDE_CODE_SESSION_ID` missing in the MCP process | fallback is the `pid-<claude pid>.token` file; or set `HUB_TOKEN_FILE` |
 
 ## Sources (checked 2026-11-21)
