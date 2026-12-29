@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from hub import alive
+from hub.brain import gaps
 from hub.console.home import is_test
 from hub.db.audit import audit
 from hub.db.conn import Database
@@ -243,6 +244,10 @@ async def build(
     ):  # HUB-WAIT-METRICS: yesterday, per team: working vs waiting, features live
         for wait_line in await waitmetrics.digest_lines(db, now=at):
             text += f"\n{wait_line}"
+    if not agent and not team:  # BRAIN-GAPS: at most once a week
+        when = at or datetime.now(UTC)
+        if line := await gaps.digest_line(db, when):
+            text += f"\n{line}"
     return {"since": start, "agents": rows, "text": text}
 
 

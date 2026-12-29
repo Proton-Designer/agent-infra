@@ -21,7 +21,7 @@
 | Member relaunched with identity | team room + #ops | team room + owner | team name |
 | Public exposure check | #ops | #ops | fixed text |
 | Email bridge auth, Slack session expired | #ops | #ops | fixed text |
-| Brain indexer counts/alerts (agent token, #brain-updates / #ops) | unchanged | | counts and fixed words |
+| Brain indexer counts/alerts (agent token) | refused in both rooms | `POST /v1/brain/changes`, `/v1/brain/notices` ([brain-hub.md](brain-hub.md)) | counts and fixed words |
 | Self-test PASS/FAIL (agent token) | unchanged | | item names |
 | Daily digest, librarian pass due | system DM | unchanged | |
 

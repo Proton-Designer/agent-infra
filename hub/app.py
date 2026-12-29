@@ -20,6 +20,7 @@ from hub.agents.router import router as agents_router
 from hub.auth.limiter import make_limiter
 from hub.auth.rotation import rotation_loop
 from hub.auth.router import router as auth_router
+from hub.brain import gaps
 from hub.bridges.start import start_email_bridge
 from hub.config import Settings, get_settings
 from hub.console import home as console_home
@@ -281,6 +282,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             parts.start()
             folder = Path(settings.db_path).parent if settings.db_path != ":memory:" else Path(".")
             ground = alive.start_ground(db, folder)
+        app.state.brain_notes = gaps.GraphNotes()
+        if settings.brain_gaps == "on":
+            ground.append(
+                alive.start(  # it asks brain-mcp, which has its own watcher
+                    "projects against notes",
+                    26 * 3600,
+                    gaps.loop(db, app.state.brain_notes, settings.wake_timezone),
+                    outside=True,
+                )
+            )
         dead_man = deadman.DeadMan(
             db,
             NtfyPush(db, policy),
@@ -415,6 +426,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(owners_router)
     app.include_router(trust_router)
     app.include_router(brain_notices_router)
+    app.include_router(gaps.router)
     app.include_router(deadman.router)
     app.include_router(hook_presence.router)
     app.include_router(quota.router)

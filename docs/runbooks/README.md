@@ -18,6 +18,7 @@
 | [phase4-public-endpoint.md](phase4-public-endpoint.md) | The public MCP endpoint (Funnel, OAuth) |
 | [hybrid-search.md](hybrid-search.md) | Embeddings and hybrid brain search |
 | [google-docs.md](google-docs.md) | Google Docs as brain notes |
+| [brain-hub.md](brain-hub.md) | The Brain's reports to the hub (exact requests), the librarian's trigger, projects without a note |
 | [brain-board.md](brain-board.md) | Facts, board, reminders, owners and taps: switches, order, what Ayman decides, limits |
 | [collectors.md](collectors.md) | The hub reads Gmail and the calendar itself: sign-in, switches, limits |
 | [email-bridge.md](email-bridge.md) | Email bridge for Spectre / Instinct |

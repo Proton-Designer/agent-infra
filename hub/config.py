@@ -175,6 +175,9 @@ class Settings(BaseSettings):
     # at night too: his choice. Uses his ntfy wake
     deadman: Literal["off", "on"] = "off"
 
+    # once a day: live projects against the notes of the Brain; at most one line a week in the daily digest (hub/brain/gaps.py)
+    brain_gaps: Literal["off", "on"] = "off"
+
     # BRAIN + BOARD (hub/board.py). Each part off | shadow | on; the hub_state keys facts_mode, items_sender_mode, owners_mode,
     # collect_gmail_mode, collect_calendar_mode and trust_mode override without a restart
     facts: Literal["off", "shadow", "on"] = "off"  # what he says about himself and his ventures
