@@ -1,14 +1,16 @@
+# ruff: noqa: F811
 """JOBS-LEASE: a long queue wait reaches the waiting agent's team lead at 30 min and Ayman only at 2 h, each once."""
 
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from hub.machines import service
 from hub.messages import attention
+from tests.machines.test_always_on import on, pushes  # noqa: F401
 from tests.machines.test_machines import METRICS, make, put
 
 pytestmark = pytest.mark.asyncio
@@ -107,15 +109,14 @@ async def test_a_notice_that_failed_is_tried_again_with_the_next_report(hub, mon
     assert len(await told(hub, "ayman")) == 1
 
 
-async def test_a_wait_that_ended_in_the_night_rings_nobody_in_the_morning(hub):
-    h = hub.h(hub.admin)
-    await make(hub, "eng9", ["hub:read", "hub:send"])
-    assert (await put(hub, h, metrics=waiting(7200))).status_code == 200
-    item = await hub.db.fetchone(
-        "SELECT * FROM attention_items WHERE subject_key='queue-wait:mini'"
-    )
-    assert item is not None
-    at = datetime.now(UTC)
-    assert not await attention._over(hub.db, item, at)
-    assert (await put(hub, h, metrics=METRICS)).status_code == 200
-    assert await attention._over(hub.db, item, at)
+@pytest.mark.parametrize("ended", [True, False])
+async def test_a_wait_at_night_waits_for_the_morning_and_rings_only_if_it_still_goes_on(on, ended):
+    night = datetime.now(UTC).replace(hour=8, minute=0) + timedelta(
+        days=1
+    )  # to come: the hub's own loop leaves it
+    h = on.h(on.admin)
+    await make(on, "eng9", ["hub:read", "hub:send"])
+    assert (await put(on, h, metrics=waiting(7200))).status_code == 200
+    assert await pushes(on, night) == []
+    assert (await put(on, h, metrics=METRICS if ended else waiting(9000))).status_code == 200
+    assert await attention.release(on.db, night.replace(hour=14)) is not ended

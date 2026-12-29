@@ -255,8 +255,11 @@ async def test_a_card_that_asked_and_names_nobody_is_told_of_after_a_day_in_one_
 async def test_a_job_that_ended_is_still_found_after_a_day_of_others_waiting(tmp_path, monkeypatch):
     """agent-job writes a line a minute for each job that waits: they must not push the ends out of what is read."""
     monkeypatch.setenv("AGENT_JOBS_DIR", str(tmp_path))
+    end = datetime(2026, 12, 1, tzinfo=UTC)
     line = {"who": E2, "lane": "test", "queued": 1.8e9, "started": 1.8e9, "waiting": "waiting in line, 3 ahead"}  # fmt: skip
     (tmp_path / "waits.jsonl").write_text(
-        json.dumps({"who": E1, "ended": 1.8e9}) + "\n" + (json.dumps(line) + "\n") * 1440 * 6
+        json.dumps({"who": E1, "ended": end.timestamp()})
+        + "\n"
+        + (json.dumps(line) + "\n") * 1440 * 6
     )
-    assert waits._job_ended(E1) == waits._iso(waits._epoch(1.8e9))
+    assert waits._job_ended(E1) == waits._iso(end)

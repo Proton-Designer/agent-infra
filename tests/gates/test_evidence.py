@@ -20,7 +20,7 @@ pytestmark = pytest.mark.asyncio
 E1 = "kg2-engineer-1"
 
 
-def _taken(sent: list, body: dict) -> dict:
+def _taken(sent: list, body: dict | None) -> dict:
     """The hub's yes, in the words of POST /v1/evidence: without it nothing leaves the machine."""
     sent.extend(body["rows"])
     return {"kept": len(body["rows"]), "skipped": []}
