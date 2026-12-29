@@ -29,7 +29,7 @@ from hub.auth.deps import AuthContext
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import new_id, now
-from hub.delivery import addressed, admission, hook_presence, queue, quota
+from hub.delivery import addressed, admission, hook_presence, queue, quota, received
 from hub.limits import Limits, get_limits
 from hub.messages import reserved, system_posts
 from hub.messages import service as messages
@@ -147,6 +147,7 @@ async def _unread(db: Database, agent_id: str) -> int:
     row = await db.fetchone(
         "SELECT COUNT(*) AS n FROM messages m JOIN members mem ON mem.room_id=m.room_id AND mem.agent_id=:me"
         " JOIN rooms r ON r.id=m.room_id WHERE m.seq > mem.last_read_seq AND m.sender_id != :me"
+        f" AND NOT {received.received_sql()}"
         f" AND (m.expires_at IS NULL OR m.expires_at > :now) AND {admission.FULL_SQL} AND NOT {addressed.cc_sql(':me')}",
         {"me": agent_id, "now": now()},
     )

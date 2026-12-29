@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -18,10 +19,12 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from hub.db.conn import Database
-from hub.delivery import addressed, notices
+from hub.delivery import addressed, notices, received
 from hub.delivery.wake import quiet_state
 from hub.limits import Limits
 from hub.rules import service as rules
+
+log = logging.getLogger("hub.bridge.doorbell")
 
 
 @dataclass
@@ -62,8 +65,8 @@ class DoorbellCore:
             return
         rows = await self.db.fetchall(
             "SELECT m.seq FROM members mem JOIN messages m ON m.room_id=mem.room_id AND m.seq > mem.last_read_seq"
-            " WHERE mem.agent_id=? AND m.sender_id != mem.agent_id ORDER BY m.seq DESC LIMIT 20",
-            (agent_id,),
+            f" WHERE mem.agent_id=:me AND m.sender_id != :me AND NOT {received.received_sql()} ORDER BY m.seq DESC LIMIT 20",
+            {"me": agent_id},
         )
         for r in rows:
             if row := await self._triage(r["seq"]):
@@ -188,8 +191,12 @@ class DoorbellCore:
                     seq = int(data["seq"])
                     if seq > self._last_seq:
                         self._last_seq = seq
-                        with contextlib.suppress(Exception):
+                        try:
                             await self.on_message(seq)
+                        except Exception:
+                            log.exception(
+                                "bridge doorbell: message not handled", extra={"seq": seq}
+                            )
                 except TimeoutError:
                     pass
                 with contextlib.suppress(Exception):

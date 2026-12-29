@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 from hub.auth.deps import AuthContext, get_db, require_scope
 from hub.db.conn import Database
 from hub.db.util import now
-from hub.delivery import admission, notices, quota
+from hub.delivery import admission, notices, quota, received
 from hub.delivery.addressed import addressed_sql, cc_sql, hears_all_sql
 from hub.delivery.notify import Notifier, get_notifier
 from hub.messages import reactions
@@ -100,6 +100,9 @@ async def fetch_inbox(
     params: dict[str, Any] = {"me": agent_id, "since": since, "now": now()}
     if addressed:  # TASK-223 scoped wait: only what is for ME: a DM, an @mention, Ayman's own words, a reply on a task of mine
         sql += f" AND m.seq > mem.wait_seq AND (m.sender_id='ayman' OR {addressed_sql(':me')}) AND NOT {cc_sql(':me')}"
+    if mentions_only and since is not None:
+        # RECEIVED: a caller's own cursor may be older than the read mark: what was read meanwhile is not news (a false "1 for you")
+        sql += f" AND NOT {received.read_sql()}"
     if addressed or mentions_only:  # these two ring a turn (channel push, doorbells, scoped wait)
         sql += f" AND {notices.rings_sql(':me')}"
     if room:
@@ -156,7 +159,7 @@ async def peek_counts(
     unshown = "m.id NOT IN (SELECT value FROM json_each(:shown))"
     mine = (  # ROOM-ADDRESSING: a copy for my information is never "for me", whoever sent it
         f"(m.sender_id='ayman' OR {addressed_sql(':me')}) AND NOT {cc_sql(':me')}"
-        f" AND {notices.rings_sql(':me')} AND {unshown}"
+        f" AND {notices.rings_sql(':me')} AND {unshown} AND NOT {received.read_sql()}"
     )
     r = await db.fetchone(
         "SELECT COUNT(*) AS unread,"
@@ -230,7 +233,7 @@ async def inbox(
             if await rules.is_quiet(db, ctx.agent_id):
                 empty["quiet"] = True
             return empty
-        await notifier.wait(ctx.agent_id, mark, remaining)
+        await notifier.wait(ctx.agent_id, mark, remaining, room=room)
 
 
 @router.post("/inbox/read")
