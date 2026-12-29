@@ -198,7 +198,7 @@ PipelineTask = {
 
 **New task state `review`.** `TRANSITIONS` in `hub/delivery/tasks.py`:
 ```
-submitted      → canceled                               (claim: submitted → working, unchanged)
+submitted      → canceled                               (claim: submitted → working, unchanged; its holder also → review, below)
 working        → input_required, review, completed, failed, canceled      (working → completed stays legal: old tasks/agents)
 input_required → working, failed, canceled
 review         → completed, working, failed, canceled   (review → working = "sent back")
@@ -211,13 +211,20 @@ assignee only. A task cannot be `completed` while it has an open blocker (409 `b
 |---|---|
 | backlog → in_progress | claim (unassigned: assignee = caller for a member or the team lead; the owner, an admin or a hub:teams director moving it assigns it to the team lead, 409 if the team has no lead; a task assigned to someone else: lead/director/owner only, assignee unchanged) |
 | in_progress → review | `working → review` |
+| backlog → review | **by the card's own holder only**: the work is done and was never taken up. It claims the card and hands it in, in one step and under the gates and limits of any claim and hand-in (evidence counts from that moment). By `update_task(review)` as well |
 | in_progress → complete | `working → completed` |
 | review → complete | `review → completed` |
 | review → in_progress | `review → working` (note = the review feedback; assignee notified) |
 | blocked → in_progress | unblock (§5); a card that was blocked in review goes back to **review** by `stage=review`, and `in_progress` sends it back as well |
 | in_progress, blocked, review → backlog | **park** (below): `note` = why, `until` = ISO date (default 14 days) |
 | any → blocked | **422** use `block` (needs `on_kind`,`on_id`,`reason`) |
-| backlog → complete/review, complete → anything | 409 `bad_transition` |
+| backlog → complete, blocked → complete/review, complete → anything | 409, and the text says what to do instead: take it up or hand it in; unblock or cancel it; put what is left on a new card (nobody reopens a finished card by hand; a new commit on its own branch does, where git moves the cards) |
+
+Who may: its holder, the lead, a director (`hub:teams`) and the owner make every move their row allows; the named reviewer may block the
+card it is to review; the poster may cancel; other members nothing (403); outsiders see no card (404). `tests/teams/test_moves.py` holds the
+whole table, (from, to, role), for REST and the tools. A move is made on the card as it was read: blocked, unblocked or given away
+meanwhile, it is refused (409).
+
 **Park = not now.** By the card's holder, its lead or the owner, with a reason (422 without). The card is a backlog card with an open
 `task_blockers` row on the team's lead and a date. Git leaves it where it is; `claim`, `move_task(in_progress)` or **a commit made on it after
 the parking** takes it up again (not a rebase, not binding a branch). Nobody is asked about it before its date; then it is on the lead's
@@ -228,8 +235,8 @@ The moves are one table, `pipeline.MOVES`; the console offers exactly those. A c
 progress and moves like one.
 
 **Cancel** (also for work that was replaced: `complete` would count it as finished): `move_task(stage="canceled", note)` or
-`update_task(canceled)`, from any open stage, by the assignee, the poster, the owner or **the team's lead; the lead must say why** (422
-without a note). Failing a card stays `update_task`.
+`update_task(canceled)`, from any open stage, by the assignee, the poster, the owner, a director or **the team's lead; the last two must say
+why** (422 without a note). Failing a card stays `update_task`.
 
 **Finished cards leave after 7 days** (`cardtruth.DONE_DAYS`, counted from their last change): off the team board and its counts, the
 Tasks page, `GET /v1/tasks`, `list_pipeline` and `team_info`. Nothing is deleted: `include_complete=all` (REST and `list_pipeline`) and
@@ -261,11 +268,12 @@ card's state closes its row, by any path (a trigger).
 | a card | when it is complete: the card goes on, its holder is told. Canceled, failed: it stays blocked and the turn passes to the lead |
 | a date | when it has come |
 | Ayman, asked with `ask_owner(card=<id>)` | when **he** answers; at once. The question and the wait are made together |
-| somebody or a team | a person says so (`unblock`). Revoked, expired, archived: the turn passes to the lead, who is told once |
+| somebody or a team | a person says so (`unblock`). Revoked, expired, archived: the turn passes to the lead, who is told once, of all such cards in one message, and only while the team runs |
 
 A wait on Ayman never ends through a card, a date or a default: those are refused as its end (422), an older question or a permission
 prompt cannot be tied to a card, and when the asker's default applies the card stays blocked. The holder may still unblock it itself: it is
-a note, not a lock. The record then names the holder, and the digest says "went on without you". Rings are refused (409): a card cannot
+a note, not a lock. The record then names the holder, and the digest says "went on without you"; so it does when a card is parked or
+canceled while it waits on him. `on_kind:"agent", on_id:"ayman"` is a wait on Ayman like any other. Rings are refused (409): a card cannot
 wait for one that waits for it, through other cards or through a parent and its children. A card blocked **in review** keeps the state
 `review` (only the row says it waits), so what its reviewer has re-run still counts.
 

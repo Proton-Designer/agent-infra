@@ -36,6 +36,33 @@ TRANSITIONS: dict[str, frozenset[str]] = {
 STATES = tuple(TRANSITIONS)
 
 
+def hands_in(frm: str, to: str, holder: bool) -> bool:
+    """Work that is done but was never taken up: the card's own holder may hand it in straight from the backlog. That claims it and puts
+    it in review in one step; every gate and limit of a hand-in applies, and nothing else skips the claim."""
+    return holder and (frm, to) == ("submitted", "review")
+
+
+def instead(frm: str, to: str, blocked: bool = False) -> str:
+    """What to do when a card cannot go from state `frm` to state `to`: a refusal that only says no is tried again."""
+    if frm in ("completed", "failed", "canceled"):
+        from hub.teams import derive  # lazy: it writes updates through this module
+
+        git = " (a new commit on its own branch reopens it by itself)" if derive.ON and frm == "completed" else ""  # fmt: skip
+        return (
+            f"a finished card stays finished, for everybody{git}: put what is left on a new card "
+            "(add_pipeline_task, or ask the team's lead for one)"
+        )
+    if blocked:
+        return "it waits for something: unblock it first (unblock_task), or, if it is not wanted any more, cancel it (canceled, with a note)"
+    if frm == "submitted" and to == "review":
+        return "only the agent it is assigned to hands it in from the backlog; if that is nobody yet, take it up first (in_progress, or claim_task)"
+    if frm == "submitted":
+        return "take it up first (in_progress, or claim_task); if the work is done, its holder can hand it in (review)"
+    if frm == "input_required":
+        return "it asked for input: take it up again first (in_progress, or update_task working)"
+    return "look at its stage first"
+
+
 class UpdateBody(BaseModel):
     state: str
     note: str | None = Field(default=None, max_length=2000)
@@ -286,14 +313,19 @@ async def update_task(
         if state == row["state"] and state in NOTABLE and (note or "").strip():
             await record_progress(c, message_id, ctx.agent_id, state, note or "", ts, result_ref)
             return {"message_id": message_id, "state": state, "noted": True}
-        if state not in TRANSITIONS[row["state"]]:
-            raise _err(409, "bad_transition", f"cannot go from {row['state']} to {state}")
         async with c.execute(
             "SELECT on_kind FROM task_blockers WHERE task_id=? AND resolved_at IS NULL",
             (message_id,),
         ) as bcur:
             blocked = await bcur.fetchone()
-        if blocked and state in ("review", "completed"):
+        handed_in = hands_in(row["state"], state, is_assignee)
+        if state not in TRANSITIONS[row["state"]] and not handed_in:
+            raise _err(
+                409,
+                "bad_transition",
+                f"cannot go from {row['state']} to {state}: {instead(row['state'], state, blocked is not None and row['state'] != 'submitted')}",
+            )
+        if blocked and state in ("review", "completed") and row["state"] != "submitted":
             raise _err(409, "blocked", "task has an open blocker; unblock it first")
         if blocked:  # leaving input_required (or ending) closes the blocker
             await c.execute(
@@ -302,9 +334,9 @@ async def update_task(
             )
         res = await c.execute(
             "UPDATE tasks SET state=?, updated_at=?, result_ref=COALESCE(?, result_ref),"
-            " blocked_since=CASE WHEN ?='input_required' THEN blocked_since ELSE NULL END"
-            " WHERE message_id=? AND state=?",
-            (state, ts, result_ref, state, message_id, row["state"]),
+            " blocked_since=CASE WHEN ?='input_required' THEN blocked_since ELSE NULL END,"
+            " claimed_at=CASE WHEN ? THEN ? ELSE claimed_at END WHERE message_id=? AND state=?",
+            (state, ts, result_ref, state, handed_in, ts, message_id, row["state"]),
         )
         if res.rowcount != 1:  # state moved under us
             raise _err(409, "bad_transition", "task state changed; retry")

@@ -62,7 +62,8 @@ STATE_OF = {
 
 
 # stage -> the stages move_task (and block_task, for "blocked") takes a card to. The console offers exactly these. To the backlog = parked
-# (hub.teams.blockers). A card blocked while in review goes back to review: see `moves`.
+# (hub.teams.blockers). A card blocked while in review goes back to review: see `moves`. One move depends on who asks and is not here: a
+# holder hands its own card in straight from the backlog (dtasks.hands_in).
 MOVES: dict[str, tuple[str, ...]] = {
     "backlog": ("in_progress",),
     "in_progress": ("backlog", "blocked", "review", "complete"),
@@ -459,13 +460,18 @@ async def _set_state(
         if row["b_id"] != r["b_id"]:
             raise HubError(409, "the card was blocked or unblocked meanwhile; look again")
         waited = await blockers.close(c, r["message_id"], ctx.agent_id, ts)
+        handed_in = dtasks.hands_in(cur_state, new, r["assignee_id"] == ctx.agent_id)
         # it asked for input and names nobody it waits for: shown in progress, so it moves like a card in progress
         frm = "working" if cur_state == "input_required" and r["b_id"] is None else cur_state
         if claim:
             if cur_state != "submitted":
                 raise HubError(409, f"task is {cur_state}")
-        elif new not in dtasks.TRANSITIONS[cur_state] | dtasks.TRANSITIONS[frm]:
-            raise HubError(409, f"cannot go from {cur_state} to {new}")
+        elif not (
+            handed_in or new in dtasks.TRANSITIONS[cur_state] or new in dtasks.TRANSITIONS[frm]
+        ):
+            raise HubError(
+                409, f"cannot go from {cur_state} to {new}: {dtasks.instead(cur_state, new)}"
+            )
         if claim:
             await c.execute(
                 "UPDATE tasks SET state='working', assignee_id=?, claimed_at=?, updated_at=? WHERE message_id=? AND state='submitted'",
@@ -473,8 +479,9 @@ async def _set_state(
             )
         else:
             await c.execute(
-                "UPDATE tasks SET state=?, updated_at=?, blocked_since=NULL WHERE message_id=? AND state=?",
-                (new, ts, r["message_id"], cur_state),
+                "UPDATE tasks SET state=?, updated_at=?, blocked_since=NULL, claimed_at=CASE WHEN ? THEN ? ELSE claimed_at END"
+                " WHERE message_id=? AND state=?",
+                (new, ts, handed_in, ts, r["message_id"], cur_state),
             )
         await audit(
             c,
@@ -498,6 +505,11 @@ async def _can_move(db: Database, ctx: AuthContext, team: Any, r: Any) -> bool:
     if not await cm.member_of(db, team["id"], ctx.agent_id):
         return False
     return r["assignee_id"] in (None, ctx.agent_id)
+
+
+def _refused(r: Any, cur: str, stage: str) -> HubError:
+    how = dtasks.instead(r["state"], STATE_OF[stage], cur == "blocked")
+    return HubError(409, f"cannot move a task from {cur} to {stage}: {how}")
 
 
 async def _cancel(
@@ -571,7 +583,7 @@ async def move_task(
         return await get_task(db, ctx, task_id)
     if stage == "backlog" and (cur != "backlog" or until or (r["on_kind"] and note)):
         if cur == "complete":
-            raise HubError(409, f"cannot move a task from {cur} to {stage}")
+            raise _refused(r, cur, stage)
         await blockers.park(db, state, ctx, r, team, note, until, check=check)
         await _rollup(db, state, task_id)
         return await get_task(db, ctx, task_id)
@@ -589,8 +601,9 @@ async def move_task(
                 )
             return await get_task(db, ctx, task_id)
         return _task_json(r)
-    if stage not in moves({"stage": cur, "state": r["state"]}):
-        raise HubError(409, f"cannot move a task from {cur} to {stage}")
+    handed_in = dtasks.hands_in(r["state"], STATE_OF[stage], r["assignee_id"] == ctx.agent_id)
+    if stage not in moves({"stage": cur, "state": r["state"]}) and not handed_in:
+        raise _refused(r, cur, stage)
     if cur == "blocked":
         out = await unblock_task(db, state, ctx, task_id, note, check=check)
         if stage == back:
@@ -612,7 +625,7 @@ async def move_task(
                 raise HubError(409, "this team has no lead to assign the task to")
             rule = "assigned_to_team_lead"
         await _set_state(db, state, ctx, r, "working", note, assignee=who, claim=True, rule=rule)
-    elif (cur, stage) == ("in_progress", "review"):
+    elif handed_in or (cur, stage) == ("in_progress", "review"):
         await _set_state(db, state, ctx, r, "review", note)
         if reviewer:
             await _ask_review(db, state, ctx, team, r, reviewer)

@@ -362,7 +362,7 @@ async def add_pipeline_task(
 
 
 @tool(
-    "Move a pipeline task to a stage: in_progress (take it), review, complete, or back to in_progress; backlog to park it (not now: a note, and `until`=ISO date, default 14 days; the lead sees it again then); canceled with a note (the assignee, the poster or the team lead: also for work that was replaced). To block use block_task. With review, `reviewer` names who checks this card.",
+    "Move a pipeline task to a stage: in_progress (take it), review (hand it in; your own card also straight from the backlog when the work is already done), complete, or back to in_progress; backlog to park it (not now: a note, and `until`=ISO date, default 14 days; the lead sees it again then); canceled with a note (the assignee, the poster or the team lead: also for work that was replaced). To block use block_task. With review, `reviewer` names who checks this card.",
     public=False,
 )
 async def move_task(
