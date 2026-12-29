@@ -349,23 +349,31 @@ async def _follow_git(db: Database, state: Any, repo: str, seen: dict[str, str])
 
 
 async def stale(db: Database, at: datetime) -> list[dict[str, str]]:
-    """Open, unblocked cards unchanged for STALE_H while the assignee has been active since."""
+    """Open, unblocked cards unchanged for STALE_H while the assignee has been active since. Not one that rightly waits (hub.teams.waits)."""
     cut = _iso(at - timedelta(hours=STALE_H))
     rows = await db.fetchall(
-        "SELECT t.message_id AS id, t.team_id, t.assignee_id, t.state, t.updated_at FROM tasks t JOIN teams m ON m.id=t.team_id"
+        "SELECT t.message_id AS id, t.team_id, t.assignee_id, t.state, t.updated_at,"
+        " (SELECT v.reviewer_id FROM card_reviews v WHERE v.task_id=t.message_id AND v.sha='') AS reviewer"
+        " FROM tasks t JOIN teams m ON m.id=t.team_id"
         f" WHERE t.state IN ({','.join('?' * len(OPEN_STATES))}) AND t.assignee_id IS NOT NULL AND t.updated_at < ?"
-        " AND m.status IN ('running','paused')"
+        " AND m.status='running'"
         " AND NOT EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL)"
         " ORDER BY t.updated_at",
         (*OPEN_STATES, cut),
     )
+    from hub.teams import waits  # lazy, as the others: it reads through the delivery modules
+
     active: dict[str, bool] = {}
+    queue: dict[str, waits.Wait] | None = None
     out = []
     for r in rows:
         who = r["assignee_id"]
         if who not in active:
             active[who] = (await receipts.activity_at(db, who)) >= cut
-        if active[who]:
+        if queue is None:
+            queue = waits.jobs()
+        turn = r["reviewer"] if r["state"] == "review" and r["reviewer"] else who
+        if active[who] and await waits.judge(db, turn, at, queue, r["id"]) is not None:
             out.append(
                 {"id": r["id"], "team": r["team_id"], "agent": who, "since": r["updated_at"]}
             )

@@ -10,7 +10,11 @@ assignee comes back, stops being flagged.
 
 CARD-TRUTH C: a card in progress untouched for a day while its owner is BUSY elsewhere is told too (one DM per lead listing ids), and the
 lead gets ONE backlog list a week per team (ids, titles, age: the only lines that carry titles, marked as data) to keep, cancel or
-reprioritise. The hub never cancels a backlog card itself."""
+reprioritise. The hub never cancels a backlog card itself.
+
+Silence is not neglect while the hub itself knows what is waited for (hub.teams.waits): a paused hub or team is not looked at, and a
+card whose holder (or reviewer) waits for an answer, a limit, a child card or a queued job is left alone until that wait is overdue; then
+the line says which one. The clock starts again when a wait ends."""
 
 from __future__ import annotations
 
@@ -20,7 +24,9 @@ from typing import Any
 
 from hub.db.conn import Database
 from hub.delivery import receipts
+from hub.limits import Limits
 from hub.messages import system_posts
+from hub.teams import waits
 
 FORGOTTEN_S = 3 * 3600
 REPEAT_S = 12 * 3600
@@ -36,16 +42,17 @@ def _t(s: str) -> float:
 
 
 async def scan(db: Database, at: datetime) -> list[dict[str, Any]]:
+    """A card flagged although its holder waits for something carries `overdue`: which wait should have ended by now."""
     cut = _iso(at - timedelta(seconds=FORGOTTEN_S))
     rows = await db.fetchall(
         "SELECT t.message_id AS id, t.team_id, t.assignee_id, t.updated_at, m.lead_agent_id AS lead FROM tasks t JOIN teams m ON m.id=t.team_id"
-        " WHERE t.state='working' AND t.assignee_id IS NOT NULL AND t.updated_at < ? AND m.status IN ('running','paused')"
+        " WHERE t.state='working' AND t.assignee_id IS NOT NULL AND t.updated_at < ? AND m.status='running'"
         " AND m.lead_agent_id IS NOT NULL"
         " AND NOT EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL)"
         " ORDER BY t.updated_at",
         (cut,),
     )
-    out = []
+    queue, out = waits.jobs() if rows else {}, []
     for r in rows:
         who = r["assignee_id"]
         if await db.fetchone(
@@ -54,7 +61,9 @@ async def scan(db: Database, at: datetime) -> list[dict[str, Any]]:
             continue  # in a turn right now
         if (await receipts.activity_at(db, who)) >= cut:
             continue
-        out.append(dict(r))
+        overdue = await waits.judge(db, who, at, queue, r["id"])
+        if overdue is not None:
+            out.append({**dict(r), "overdue": overdue})
     return out
 
 
@@ -63,19 +72,24 @@ REVIEW_KEY = "review-waiting:"
 
 
 async def scan_reviews(db: Database, at: datetime) -> list[dict[str, Any]]:
-    """Cards in review for REVIEW_S with no verdict at all (nobody answered, or nobody was asked), in running or paused teams."""
+    """Cards in review for REVIEW_S with no verdict at all (nobody answered, or nobody was asked), in running teams."""
     cut = _iso(at - timedelta(seconds=REVIEW_S))
     rows = await db.fetchall(
         "SELECT t.message_id AS id, t.team_id, t.assignee_id, t.updated_at, m.lead_agent_id AS lead,"
         " (SELECT r.reviewer_id FROM card_reviews r WHERE r.task_id=t.message_id AND r.sha='') AS reviewer"
         " FROM tasks t JOIN teams m ON m.id=t.team_id"
-        " WHERE t.state='review' AND t.updated_at < ? AND m.status IN ('running','paused') AND m.lead_agent_id IS NOT NULL"
+        " WHERE t.state='review' AND t.updated_at < ? AND m.status='running' AND m.lead_agent_id IS NOT NULL"
         " AND NOT EXISTS (SELECT 1 FROM card_reviews r WHERE r.task_id=t.message_id AND r.verdict IS NOT NULL)"
         " AND NOT EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL)"
         " ORDER BY t.updated_at",
         (cut,),
     )
-    return [dict(r) for r in rows]
+    queue, out = waits.jobs() if rows else {}, []
+    for r in rows:  # with no reviewer named it is the lead's turn: there is nothing to wait for
+        overdue = await waits.judge(db, r["reviewer"], at, queue) if r["reviewer"] else ""
+        if overdue is not None:
+            out.append({**dict(r), "overdue": overdue})
+    return out
 
 
 MOVED_TIP_S = (
@@ -92,25 +106,30 @@ BACKLOG_MAX = 15
 
 async def scan_stale_active(db: Database, at: datetime) -> list[dict[str, Any]]:
     """CARD-TRUTH C4: cards in progress untouched for STALE_ACTIVE_S that scan() does NOT flag because their assignee is busy or active
-    (ULM's lead had two such cards for 29-64 h: the lead was busy on other cards, so nobody was ever told). Not blocked, in a running or
-    paused team with a lead."""
+    (ULM's lead had two such cards for 29-64 h: the lead was busy on other cards, so nobody was ever told). Not blocked, in a running
+    team with a lead."""
     cut = _iso(at - timedelta(seconds=STALE_ACTIVE_S))
     rows = await db.fetchall(
         "SELECT t.message_id AS id, t.team_id, t.assignee_id, t.updated_at, m.lead_agent_id AS lead FROM tasks t JOIN teams m ON m.id=t.team_id"
-        " WHERE t.state='working' AND t.assignee_id IS NOT NULL AND t.updated_at < ? AND m.status IN ('running','paused')"
+        " WHERE t.state='working' AND t.assignee_id IS NOT NULL AND t.updated_at < ? AND m.status='running'"
         " AND m.lead_agent_id IS NOT NULL"
         " AND NOT EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL)"
         " ORDER BY t.updated_at",
         (cut,),
     )
     already = {r["id"] for r in await scan(db, at)}  # the idle ones are told one by one
-    return [dict(r) for r in rows if r["id"] not in already]
+    queue, out = waits.jobs() if rows else {}, []
+    for r in rows:
+        overdue = await waits.judge(db, r["assignee_id"], at, queue, r["id"])
+        if r["id"] not in already and overdue is not None:
+            out.append({**dict(r), "overdue": overdue})
+    return out
 
 
 async def scan_moved_tips(db: Database, at: datetime) -> list[dict[str, Any]]:
     """CARD-TRUTH C8: a card in review that WAS approved, whose branch has commits after that APPROVE (the approval no longer covers the
     tip, so the card correctly stays in review after its deploy: CHANNEL-PLUGIN sat there with 0 cards moved after C6 was pushed to the same
-    branch) and that nobody was told about. [{id, lead, tip, reviewer}]. Not blocked, running or paused team with a lead."""
+    branch) and that nobody was told about. [{id, lead, tip, reviewer}]. Not blocked, running team with a lead."""
     from hub.teams import approval  # noqa: PLC0415
 
     cut = _iso(at - timedelta(seconds=MOVED_TIP_S))
@@ -118,19 +137,21 @@ async def scan_moved_tips(db: Database, at: datetime) -> list[dict[str, Any]]:
         "SELECT t.message_id AS id, m.lead_agent_id AS lead,"
         " (SELECT r.reviewer_id FROM card_reviews r WHERE r.task_id=t.message_id AND r.sha='') AS reviewer,"
         " (SELECT MAX(b.updated_at) FROM card_branches b WHERE b.task_id=t.message_id) AS pushed"
-        " FROM tasks t JOIN teams m ON m.id=t.team_id WHERE t.state='review' AND m.status IN ('running','paused')"
+        " FROM tasks t JOIN teams m ON m.id=t.team_id WHERE t.state='review' AND m.status='running'"
         " AND m.lead_agent_id IS NOT NULL"
         " AND EXISTS (SELECT 1 FROM card_reviews r WHERE r.task_id=t.message_id AND r.sha<>'' AND r.verdict='APPROVE')"
         " AND NOT EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL)"
         " ORDER BY t.updated_at"
     )
-    out = []
+    queue, out = waits.jobs() if rows else {}, []
     for r in rows:
         if not r["pushed"] or r["pushed"] >= cut:
             continue  # pushed just now: the author is still on it
         verdict = (await approval.review(db, r["id"]))[1]
         if verdict == "APPROVE" or verdict == "CHANGES":
             continue  # covered, or the reviewer already answered the new state
+        if r["reviewer"] and await waits.judge(db, r["reviewer"], at, queue) is None:
+            continue
         out.append(
             {
                 "id": r["id"],
@@ -143,12 +164,12 @@ async def scan_moved_tips(db: Database, at: datetime) -> list[dict[str, Any]]:
 
 
 async def scan_backlog(db: Database, at: datetime) -> dict[str, list[dict[str, Any]]]:
-    """CARD-TRUTH C3: per running or paused team with a lead, its backlog (state submitted), oldest first: {lead_key: [cards]} where each
+    """CARD-TRUTH C3: per running team with a lead, its backlog (state submitted), oldest first: {lead_key: [cards]} where each
     card is {id, team_id, lead, title, days}. Nothing is ever cancelled here: the lead decides."""
     rows = await db.fetchall(
         "SELECT t.message_id AS id, t.team_id, t.updated_at, COALESCE(NULLIF(TRIM(t.title), ''), '(no title)') AS title,"
         " m.lead_agent_id AS lead FROM tasks t JOIN teams m ON m.id=t.team_id WHERE t.state='submitted'"
-        " AND m.status IN ('running','paused') AND m.lead_agent_id IS NOT NULL ORDER BY t.updated_at"
+        " AND m.status='running' AND m.lead_agent_id IS NOT NULL ORDER BY t.updated_at"
     )
     out: dict[str, list[dict[str, Any]]] = {}
     for r in rows:
@@ -196,18 +217,21 @@ async def sweep(db: Database, state: Any, at: datetime | None = None) -> list[st
     """Flag what is forgotten (a card in progress nobody works on) or unanswered (a card in review with no verdict for REPEAT-able 24 h)
     and not yet flagged. Returns the card ids flagged. Ids only in every line: card, assignee, reviewer, hours."""
     at = at or datetime.now(UTC)
+    if await Limits.is_paused(db):
+        return []  # everybody waits, and nobody could act on it
     flagged = []
     for r in await scan(db, at):
         hours = int((at.timestamp() - _t(r["updated_at"])) // 3600)
+        late = f" It waits for {r['overdue']}, and that is overdue." if r["overdue"] else ""
         if r["assignee_id"] == r["lead"]:
             text = (
-                f"Forgotten card {r['id']}: yours, in progress, no activity on it for {hours} h and you are idle. "
+                f"Forgotten card {r['id']}: yours, in progress, no activity on it for {hours} h and you are idle.{late} "
                 "Move it, say what it waits for (block it), or hand it on."
             )
         else:
             text = (
                 f"Forgotten card {r['id']}: assigned to {r['assignee_id']}, in progress, no activity on it for {hours} h and "
-                f"{r['assignee_id']} is idle. Ask them for the state, move it, or reassign it."
+                f"{r['assignee_id']} is idle.{late} Ask them for the state, move it, or reassign it."
             )
         data = {"kind": "forgotten_card", "card": r["id"], "assignee": r["assignee_id"]}
         if await _tell(db, state, at, KEY + r["id"], r["lead"], text, data):
@@ -216,6 +240,7 @@ async def sweep(db: Database, state: Any, at: datetime | None = None) -> list[st
         hours = int((at.timestamp() - _t(r["updated_at"])) // 3600)
         who = (
             f"{r['reviewer']} was asked and has not answered"
+            + (f" (it waits for {r['overdue']}, and that is overdue)" if r["overdue"] else "")
             if r["reviewer"]
             else "no reviewer is named: name one"
         )
@@ -250,7 +275,8 @@ async def _tell_stale_active(db: Database, state: Any, at: datetime) -> list[str
     told = []
     for lead, cards in by_lead.items():
         parts = ", ".join(
-            f"{c['id']} ({'yours' if c['assignee_id'] == lead else c['assignee_id']}, {int((at.timestamp() - _t(c['updated_at'])) // 3600)} h)"
+            f"{c['id']} ({'yours' if c['assignee_id'] == lead else c['assignee_id']}, {int((at.timestamp() - _t(c['updated_at'])) // 3600)} h"
+            + (f", waits for {c['overdue']}, overdue)" if c["overdue"] else ")")
             for c in cards[:10]
         )
         more = f" and {len(cards) - 10} more" if len(cards) > 10 else ""
