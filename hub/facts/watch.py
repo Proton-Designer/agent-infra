@@ -109,9 +109,9 @@ async def _read(
 
 
 async def loop(db: Database, cfg: service.Config, every_s: float = 20.0) -> None:
-    while True:
-        await asyncio.sleep(every_s)
+    while True:  # at once first: a trip can have ended while the hub was off
         try:
             await sweep(db, datetime.now(UTC), cfg)
         except Exception:
             log.exception("facts sweep failed")
+        await asyncio.sleep(every_s)

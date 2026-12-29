@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from dataclasses import replace
+from datetime import timedelta
 
 from hub.facts import service, watch
 from tests.facts.world import ALICE, AYMAN, NOW, ON, day
@@ -131,3 +133,15 @@ async def test_shadow_only_counts(w):
     assert await w.dump() == before
     (state,) = await w.rows("SELECT value FROM hub_state WHERE key='facts_shadow'")
     assert json.loads(state["value"]) == {"saved": 2}
+
+
+async def test_the_loop_applies_what_changed_while_the_hub_was_off_before_it_waits(w):
+    await w.remember(AYMAN, value="paused", valid_to=NOW + timedelta(minutes=1), now=NOW)
+    task = asyncio.create_task(watch.loop(w.db, ON, every_s=3600))
+    try:
+        async with asyncio.timeout(5):
+            while not await w.past():
+                await asyncio.sleep(0.01)
+    finally:
+        task.cancel()
+    assert await w.past() == [("paused", "ended")]
