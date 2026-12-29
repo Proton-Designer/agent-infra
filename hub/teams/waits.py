@@ -23,7 +23,7 @@ from hub.delivery import quota
 GRACE_S = 3600  # a question or a limit is overdue this long after the time it names
 JOB_S = 12 * 3600  # a job queued or running for longer than this is overdue
 RESUME_S = 3 * 3600  # after a wait has ended its holder gets this long before silence counts again
-HISTORY_BYTES = 200_000  # of agent-job's history: more than a day of jobs
+HISTORY_BYTES = 2_000_000  # of agent-job's history: more than a day of jobs, and a line a minute of each that waited
 
 
 @dataclass(frozen=True)

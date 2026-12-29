@@ -399,7 +399,7 @@ def test_a_heavy_job_is_told_its_share_of_the_core_budget_and_a_deploy_is_not(en
     env.env["AGENT_JOBS_TEST_SLOTS"] = "1"
     assert env.start("build", "--", "/bin/sh", "-c", code).wait(15) == 0
     assert out.read_text().split() == [
-        "5",
+        str(max(1, max(1, (os.cpu_count() or 12) - 2) // 2)),  # half of this machine's own budget
         "none",
         "3",
         "7",

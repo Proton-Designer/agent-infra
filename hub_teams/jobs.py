@@ -7,15 +7,23 @@
 
 Lanes: `test` and `build` share a small pool of slots per host (niced). The first slot is always usable; extra ones
 ($AGENT_JOBS_TEST_SLOTS, default 2 in all) are given out only while at least $AGENT_JOBS_MIN_FREE_PCT (default 50) percent of memory is
-free. Nothing starts while the OS reports memory pressure. `deploy` has its own slot, so a short deploy never queues behind a test suite,
-and two deploys never overlap. One queue per lane, first come, first served. A slot is an flock, so a holder that dies frees it by
+free. `deploy` has its own slot, so a short deploy never queues behind a test suite, and two deploys never overlap. One queue per
+lane, first come, first served.
+
+Memory: no heavy job starts while the OS reports pressure. A wait is written when it STARTS, with its reason: in the ticket (`status`
+shows it; the supervisor reports the oldest to the hub) and in waits.jsonl (again each minute while it lasts). The peak memory of each
+job is kept per lane. Each waiter holds a lock on its own ticket: a ticket whose lock is free belongs to nobody. A stopped waiter is
+passed over until it runs again.
+
+A job that runs longer than its lane's limit ($AGENT_JOBS_<LANE>_LIMIT_S) is stopped (exit 124): a hung job must not hold a slot for good. A slot is an flock, so a holder that dies frees it by
 itself; waiting tickets of dead processes are dropped.
 
 Urgent: `--urgent` (or AGENT_JOBS_URGENT=1) puts the job at the front of its lane's queue, behind only other urgent jobs; for a card the
-owner marked urgent, or one the lead flags. A job already running is never stopped for it.
+owner marked urgent, or one the lead flags. A job already running is never stopped for it. An ordinary job that has waited
+$AGENT_JOBS_AGE_S (1 h) counts as urgent, so a stream of urgent ones cannot starve it.
 
-CPU: a heavy job is told how many worker processes it may run, in AGENT_JOBS_WORKERS: the core budget (AGENT_JOBS_CORE_BUDGET, default 10 of
-the host's 12 cores, so two always stay idle) divided by the slots of the lane, so all concurrent test runs together stay inside it.
+CPU: a heavy job is told how many worker processes it may run, in AGENT_JOBS_WORKERS: the core budget (AGENT_JOBS_CORE_BUDGET, default the
+host's cores minus two) divided by the slots of the lane, so all concurrent test runs together stay inside it.
 
 Green trees: `pass record` (in a clean checkout, after a full check passed) remembers the git tree hash of HEAD; `pass check <tree>` says
 whether that exact tree already passed one, so the same tree is not tested again (ship uses it). Tests of a tree are only as good as the
@@ -32,7 +40,9 @@ python3: the team launcher copies this file to `<home>/.agent-team/bin/agent-job
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import fcntl
+import functools
 import json
 import os
 import shlex
@@ -60,6 +70,13 @@ URGENT = "AGENT_JOBS_URGENT"
 WORKERS = "AGENT_JOBS_WORKERS"  # worker processes this heavy job may use (pytest -n)
 POLL_S = 0.5
 SAY_EVERY_S = 30.0
+AGE_S = 3600  # an ordinary job waiting this long counts as urgent
+LIMIT_S = {"test": 7200, "build": 7200, "deploy": 3600}  # the longest a job may run
+KILL_GRACE_S = 10.0
+TIMED_OUT = 124
+WAIT_NOTE_EVERY_S = 60.0  # how often a wait that goes on is written to waits.jsonl again
+PEAK_EVERY_S = 5.0
+clock = time.time  # tests put a virtual clock here
 USAGE = "usage: agent-job test|build|deploy [--urgent] [--what TEXT] -- <command...>  |  agent-job status [--json]  |  agent-job pass record|check <tree>"
 
 
@@ -69,12 +86,42 @@ def state_dir() -> Path:
     return d
 
 
+def linux_pressure(psi: Path, meminfo: Path) -> int | None:
+    """The macOS scale from Linux: stall time (PSI, avg10) when the kernel has it, else MemAvailable. None: not Linux."""
+    try:
+        if psi.exists():
+            avg = {
+                f[0]: float(f[1].split("=")[1])
+                for f in (x.split() for x in psi.read_text().splitlines())
+                if len(f) > 1
+            }
+            return 4 if avg.get("full", 0) >= 10 else 2 if avg.get("some", 0) >= 10 else 1
+        if meminfo.exists():
+            pct = _meminfo_free_pct(meminfo)
+            return 4 if pct < 10 else 2 if pct < 20 else 1
+    except (OSError, ValueError, KeyError, IndexError, ZeroDivisionError):
+        return 1
+    return None
+
+
+def _meminfo_free_pct(meminfo: Path) -> int:
+    kb = {
+        k: int(v.split()[0])
+        for k, _, v in (x.partition(":") for x in meminfo.read_text().splitlines())
+        if v.split()
+    }
+    return kb["MemAvailable"] * 100 // kb["MemTotal"]
+
+
 def memory_pressure() -> int:
-    """macOS memory pressure level: 1 normal, 2 warn, 4 critical. 1 when it cannot be read (never hold on a guess)."""
+    """Memory pressure level: 1 normal, 2 warn, 4 critical. 1 when it cannot be read (never hold on a guess)."""
     fake = os.environ.get("AGENT_JOBS_PRESSURE_FILE")  # tests: a file holding the level
     try:
         if fake:
             return int(Path(fake).read_text().strip() or 1)
+        level = linux_pressure(Path("/proc/pressure/memory"), Path("/proc/meminfo"))
+        if level is not None:
+            return level
         r = subprocess.run(
             ["/usr/sbin/sysctl", "-n", "kern.memorystatus_vm_pressure_level"],
             capture_output=True,
@@ -94,12 +141,7 @@ def free_memory_pct() -> int:
             return int(Path(fake).read_text().strip() or 0)
         meminfo = Path("/proc/meminfo")
         if meminfo.exists():
-            kb = {
-                k: int(v.split()[0])
-                for k, _, v in (x.partition(":") for x in meminfo.read_text().splitlines())
-                if v.split()
-            }
-            return kb["MemAvailable"] * 100 // kb["MemTotal"]
+            return _meminfo_free_pct(meminfo)
         r = subprocess.run(
             ["/usr/bin/memory_pressure", "-Q"], capture_output=True, text=True, timeout=10
         )
@@ -189,7 +231,8 @@ def job_cpu(pids: list[int]) -> dict[int, int]:
 
 def workers_per_job(pool: str = HEAVY) -> int:
     """Worker processes one heavy job may run: the core budget shared out over the lane's slots (never below 1)."""
-    return max(1, _setting("AGENT_JOBS_CORE_BUDGET", 10, 1, 64) // len(slot_names(pool)))
+    budget = _setting("AGENT_JOBS_CORE_BUDGET", max(1, (os.cpu_count() or 12) - 2), 1, 1024)
+    return max(1, budget // len(slot_names(pool)))
 
 
 def _all_names(pool: str) -> list[str]:
@@ -216,18 +259,115 @@ def _read(path: Path) -> dict:
         return {}
 
 
+@functools.lru_cache(maxsize=1)
+def _libproc() -> ctypes.CDLL:
+    return ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+
+
+def proc_info(pid: int) -> tuple[float, bool] | None:
+    """(when the process started in epoch seconds, whether it is stopped); None when it cannot be read."""
+    try:
+        stat = Path(f"/proc/{pid}/stat")
+        if stat.exists():
+            f = stat.read_text().rpartition(")")[2].split()
+            btime = next(
+                x for x in Path("/proc/stat").read_text().splitlines() if x.startswith("btime ")
+            )
+            return int(btime.split()[1]) + int(f[19]) / os.sysconf("SC_CLK_TCK"), f[0] in ("T", "t")
+        buf = ctypes.create_string_buffer(
+            136
+        )  # struct proc_bsdinfo: pbi_status at 4, pbi_start_tvsec at 120
+        if _libproc().proc_pidinfo(pid, 3, ctypes.c_uint64(0), buf, len(buf)) != len(buf):
+            return None
+        sec, usec = (ctypes.c_uint64 * 2).from_buffer(buf, 120)
+        return sec + usec / 1e6, ctypes.c_uint32.from_buffer(buf, 4).value == 4  # SSTOP
+    except (OSError, ValueError, IndexError, StopIteration, AttributeError):
+        return None
+
+
+def _stamp(ticket: Path) -> float:
+    """When the ticket was made, from its name."""
+    try:
+        return int(ticket.name.split(".")[-2]) / 1e9
+    except (ValueError, IndexError):
+        return 0.0
+
+
+def _locked(path: Path) -> bool:
+    """Whether a process holds its lock on this file (the OS frees it when the process dies, and at a reboot)."""
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+    return False
+
+
+def _ticket_live(ticket: Path) -> bool:
+    """A locked ticket is its waiter's. An unlocked one is stale, unless an older copy of this tool wrote it (no "lock" in it):
+    then its process must be alive and older than the ticket (not another one that got the number later). Our own counts."""
+    pid = ticket.name.rpartition(".")[2]
+    if not pid.isdigit():
+        return False
+    if _locked(ticket):
+        return True
+    if _read(ticket).get("lock") or not _alive(int(pid)):
+        return False
+    info = proc_info(int(pid))
+    return int(pid) == os.getpid() or info is None or info[0] <= _stamp(ticket) + 2
+
+
+def _stopped(ticket: Path) -> bool:
+    pid = ticket.name.rpartition(".")[2]
+    info = proc_info(int(pid)) if pid.isdigit() else None
+    return info is not None and info[1]
+
+
+def _rank(ticket: Path) -> tuple[int, float, str]:
+    """Urgent ones (and ordinary ones that have waited AGE_S) first, each group by arrival; a stopped waiter after them all."""
+    urgent = ticket.name.count(".") == 2
+    aged = clock() - _stamp(ticket) >= _setting("AGENT_JOBS_AGE_S", AGE_S, 60, 10**6)
+    group = 2 if _stopped(ticket) else 0 if urgent or aged else 1
+    return (group, _stamp(ticket), ticket.name)
+
+
 def _queue(slot: str) -> list[Path]:
-    """Live tickets, oldest first; those of dead processes are removed."""
+    """Live tickets, the next one first; stale ones are removed."""
     q = state_dir() / f"{slot}.queue"
     q.mkdir(exist_ok=True)
     out = []
-    for p in sorted(q.iterdir()):
-        pid = p.name.rpartition(".")[2]
-        if pid.isdigit() and _alive(int(pid)):
+    for p in q.iterdir():
+        if _ticket_live(p):
             out.append(p)
         else:
             p.unlink(missing_ok=True)
-    return out
+    # An older copy of this tool orders by file name. While one of them waits, so does this one: two orders in one queue can each
+    # name the other's ticket as next, and then nobody starts. No ageing and no passing over until it has had its turn.
+    if any(not _read(p).get("lock") for p in out):
+        return sorted(out, key=lambda p: p.name)
+    return sorted(out, key=_rank)
+
+
+def _make_ticket(path: Path, entry: dict) -> int:
+    """Written and locked beside the queue, then moved in: nobody ever sees it unlocked. Returns the open lock."""
+    tmp = state_dir() / f".{path.name}.new"
+    fd = os.open(tmp, os.O_RDWR | os.O_CREAT | os.O_TRUNC, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    os.write(fd, json.dumps({**entry, "lock": True}).encode())
+    tmp.replace(path)
+    return fd
+
+
+def _update_ticket(path: Path, entry: dict) -> None:
+    """In place: a new file would not carry the waiter's lock."""
+    with contextlib.suppress(OSError), open(path, "r+") as f:
+        f.write(json.dumps(entry))
+        f.truncate()
 
 
 def _try_lock(slot: str) -> int | None:
@@ -265,7 +405,7 @@ def _held() -> dict[str, int]:
 
 
 def _label(entry: dict) -> str:
-    since = int(time.time() - float(entry.get("since") or time.time()))
+    since = int(clock() - float(entry.get("since") or clock()))
     urgent = "[urgent] " if entry.get("urgent") else ""
     return f"{entry.get('who', '?')}: {urgent}{entry.get('what', '?')} ({since}s)"
 
@@ -274,17 +414,35 @@ def _say(text: str) -> None:
     print(f"agent-job: {text}", file=sys.stderr, flush=True)
 
 
+def _note_wait(entry: dict, why: str) -> None:
+    """The wait so far, in the same file the finished jobs are in (the hub merges the overlapping spans)."""
+    with contextlib.suppress(Exception), open(state_dir() / "waits.jsonl", "a") as f:
+        line = {
+            "who": entry.get("who", "?"),
+            "lane": entry.get("lane", "?"),
+            "queued": entry.get("since"),
+            "started": clock(),
+        }
+        f.write(json.dumps({**line, "waiting": why}) + "\n")
+
+
 def _wait_turn(pool: str, ticket: Path) -> tuple[int, str]:
-    """Block until this ticket is the oldest, the machine has room (heavy lane) and a slot is ours; returns (lock fd, slot name)."""
-    said, last = "", 0.0
+    """Block until this ticket is next, the machine has room (heavy lane) and a slot is ours; returns (lock fd, slot name).
+    While it waits, the ticket says why and since when."""
+    said, last, noted = "", 0.0, 0.0
     names = slot_names(pool)
+    entry = _read(ticket)
     while True:
         queue = _queue(pool)
         why = ""
         if not queue or queue[0] != ticket:
-            why = f"waiting: {len([p for p in queue if p < ticket])} ahead" + _running_text(pool)
+            short = "waiting in line"
+            why = (
+                f"waiting: {queue.index(ticket) if ticket in queue else len(queue)} ahead"
+                + _running_text(pool)
+            )
         elif pool == HEAVY and (level := memory_pressure()) >= 2:
-            why = f"holding: memory pressure is {'critical' if level >= 4 else 'warn'}"
+            why = short = f"holding: memory pressure is {'critical' if level >= 4 else 'warn'}"
         else:
             for i, name in enumerate(names):
                 if i and free_memory_pct() < _setting("AGENT_JOBS_MIN_FREE_PCT", 50, 1, 99):
@@ -292,12 +450,40 @@ def _wait_turn(pool: str, ticket: Path) -> tuple[int, str]:
                 fd = _try_lock(name)
                 if fd is not None:
                     return fd, name
-            why = "waiting: no free slot" + _running_text(pool)
+            short = "waiting: no free slot"
+            why = short + _running_text(pool)
+        if entry.get("why") != short:
+            entry["why"], entry["why_since"] = short, clock()
+            _update_ticket(ticket, entry)
+            noted = 0.0
+        if clock() - noted >= WAIT_NOTE_EVERY_S:
+            noted = clock()
+            _note_wait(entry, short)
         key = why.split(";")[0].split("(")[0]
-        if key != said or time.monotonic() - last >= SAY_EVERY_S:
-            said, last = key, time.monotonic()
+        if key != said or clock() - last >= SAY_EVERY_S:
+            said, last = key, clock()
             _say(why)
         time.sleep(POLL_S)
+
+
+def oldest_wait() -> dict | None:
+    """The job of this host that has waited longest, for the supervisor's report; None when nothing waits."""
+    waiting = [
+        e
+        for pool in sorted(set(LANES.values()))
+        for p in _queue(pool)
+        if (e := _read(p)).get("since")
+    ]
+    if not waiting:
+        return None
+    e = min(waiting, key=lambda x: float(x["since"]))
+    return {
+        "who": str(e.get("who", "?")),
+        "lane": str(e.get("lane", "?")),
+        "since": int(float(e["since"])),
+        "waited_s": int(clock() - float(e["since"])),
+        "why": str(e.get("why", "")),
+    }
 
 
 def _running(pool: str) -> list[dict]:
@@ -343,6 +529,59 @@ def _history(entry: dict, queued: float, started: float, ended: float, rc: int) 
             )
     except Exception:  # noqa: BLE001  a history line must never fail a job
         pass
+
+
+def _memory_kb(pid: int, rss_kb: int) -> int:
+    """What the process holds, compressed or swapped included: the macOS footprint, on Linux resident plus swapped. The
+    resident size `ps` gave when neither can be read."""
+    try:
+        status = Path(f"/proc/{pid}/status")
+        if status.exists():
+            kb = dict(x.split(":", 1) for x in status.read_text().splitlines() if ":" in x)
+            return int(kb["VmRSS"].split()[0]) + int(kb.get("VmSwap", "0").split()[0])
+        buf = ctypes.create_string_buffer(96)  # struct rusage_info_v0; ri_phys_footprint at 72
+        if _libproc().proc_pid_rusage(pid, 0, buf) == 0:
+            return ctypes.c_uint64.from_buffer(buf, 72).value // 1024
+    except (OSError, ValueError, KeyError, IndexError, AttributeError):
+        pass
+    return rss_kb
+
+
+def tree_memory_mb(root: int) -> int:
+    """Memory (MB) of the job: its process group and everything below it; 0 when ps fails. Not the resident size alone: under
+    pressure the OS compresses or swaps a waiting process at once, and it would look almost empty just when it matters."""
+    try:
+        r = subprocess.run(
+            ["ps", "-axo", "pid=,ppid=,pgid=,rss="], capture_output=True, text=True, timeout=10
+        )
+    except (OSError, subprocess.SubprocessError):
+        return 0
+    kids: dict[int, list[int]] = {}
+    rss: dict[int, int] = {}
+    mine = {root}
+    for line in r.stdout.splitlines():
+        try:
+            pid, ppid, pgid, kb = (int(x) for x in line.split())
+        except ValueError:
+            continue
+        rss[pid] = kb
+        kids.setdefault(ppid, []).append(pid)
+        if pgid == root:
+            mine.add(pid)
+    todo = list(mine)
+    while todo:
+        for k in kids.get(todo.pop(), []):
+            if k not in mine:
+                mine.add(k)
+                todo.append(k)
+    return sum(_memory_kb(p, rss.get(p, 0)) for p in mine) // 1024
+
+
+def _peaks(lane: str) -> list[int]:
+    try:
+        return [int(x) for x in json.loads((state_dir() / f"{lane}.peaks").read_text())][-20:]
+    except (OSError, ValueError, TypeError):
+        return []
 
 
 def _leave_result(command: list[str], rc: int, started: float, session: str = "") -> None:
@@ -446,6 +685,30 @@ def reap_group(pgid: int, slot: str, grace_s: float = 3.0) -> list[int]:
     return [pid for pid, _ in left]
 
 
+def _finish(child: subprocess.Popen, lane: str, started: float) -> tuple[int, int]:
+    """(exit code, peak memory in MB). A job that passes its lane's limit is stopped, the whole process group, and reported as 124."""
+    limit = _setting(f"AGENT_JOBS_{lane.upper()}_LIMIT_S", LIMIT_S[lane], 1, 10**6)
+    peak, looked = 0, 0.0
+    while clock() - started < limit:
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            return child.wait(timeout=POLL_S), peak
+        if clock() - looked >= PEAK_EVERY_S:
+            looked = clock()
+            peak = max(peak, tree_memory_mb(child.pid))
+    if (rc := child.poll()) is not None:  # it ended by itself just as its time ran out
+        return rc, peak
+    _say(
+        f"stopped: ran longer than the {lane} limit of {limit} s (AGENT_JOBS_{lane.upper()}_LIMIT_S)"
+    )
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(child.pid, sig)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            child.wait(timeout=KILL_GRACE_S)
+            break
+    return TIMED_OUT, peak
+
+
 def run(lane: str, command: list[str], what: str = "", urgent: bool = False) -> int:
     session = os.environ.pop(RESULT_SESSION, "")  # first: no path below may hand it to the job
     slot = LANES[lane]
@@ -469,20 +732,25 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False) -> 
         "lane": lane,
         "what": " ".join((what or " ".join(command)).split())[:160],
         "where": os.path.basename(os.getcwd()),
-        "since": time.time(),
+        "since": clock(),
         "pid": os.getpid(),
     }
     state_dir().joinpath(f"{slot}.queue").mkdir(exist_ok=True)
     # urgent tickets sort before every ordinary one ("0000..." against a nanosecond clock), and among themselves by time
-    stamp = f"{0:020d}.{time.time_ns():020d}" if urgent else f"{time.time_ns():020d}"
+    ns = int(clock() * 1e9)
+    stamp = f"{0:020d}.{ns:020d}" if urgent else f"{ns:020d}"
     ticket = state_dir() / f"{slot}.queue" / f"{stamp}.{os.getpid()}"
     queued_at = entry["since"]
-    ticket.write_text(json.dumps(entry))
+    mine = _make_ticket(ticket, entry)
     note = state_dir() / f"{slot}.holder"
     fd, child, started = None, None, 0.0
+    starting, early = False, []  # a stop that lands while the job is being started
 
     def forward(sig: int, _frame: object) -> None:
         if child is None:
+            if starting:  # the process may exist already: stop it as soon as we have it
+                early.append(sig)
+                return
             raise KeyboardInterrupt
         with contextlib.suppress(ProcessLookupError):
             os.killpg(
@@ -493,9 +761,9 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False) -> 
     try:
         fd, name = _wait_turn(slot, ticket)
         note = state_dir() / f"{name}.holder"
-        started = time.time()
+        started = clock()
         ticket.unlink(missing_ok=True)
-        entry["since"] = time.time()
+        entry["since"] = started
         note.write_text(json.dumps(entry))
         argv = ["/usr/bin/nice", "-n", "10", *command] if slot == HEAVY else command
         try:
@@ -504,24 +772,34 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False) -> 
             env.pop(URGENT, None)  # a nested job queues on its own terms
             if slot == HEAVY:
                 env = cap_env(workers_per_job(), {**env, WORKERS: str(workers_per_job())})
-            child = subprocess.Popen(argv, start_new_session=True, env=env)
+            starting = True
+            try:
+                child = subprocess.Popen(argv, start_new_session=True, env=env)
+            finally:
+                starting = False
         except OSError as e:
             _say(f"cannot start {command[0]}: {e.strerror}")
             return 127
-        rc = child.wait()
+        if early:
+            forward(early[0], None)
+        rc, peak = _finish(child, lane, started)
         reap_group(child.pid, slot)
         rc = 128 - rc if rc < 0 else rc
         _leave_result(command, rc, started, session)
-        _history(entry, queued_at, started, time.time(), rc)
+        _history(entry, queued_at, started, clock(), rc)
+        if peak:
+            with contextlib.suppress(OSError):
+                (state_dir() / f"{lane}.peaks").write_text(json.dumps([*_peaks(lane), peak][-20:]))
         return rc
     except KeyboardInterrupt:
         return 130
     finally:
         ticket.unlink(missing_ok=True)
+        os.close(mine)
         if fd is not None:
             note.unlink(missing_ok=True)
             os.close(fd)
-            _remember(slot, time.time() - started)
+            _remember(slot, clock() - started)
         for s, h in old.items():
             signal.signal(s, h)
 
@@ -533,11 +811,16 @@ def status() -> dict:
         slots = len(slot_names(pool))
         seen = sorted(_durations(pool))
         typical = seen[len(seen) // 2] if seen else None
+        on_hold = pool == HEAVY and memory_pressure() >= 2  # no honest estimate behind a hold
         queued = []
         for i, ticket in enumerate(
             _queue(pool), 1
         ):  # rough: whole rounds of a typical job over the usable slots
-            eta = None if typical is None else round(typical * (1 + (i - 1) // max(1, slots)))
+            eta = (
+                None
+                if typical is None or on_hold
+                else round(typical * (1 + (i - 1) // max(1, slots)))
+            )
             queued.append({**_read(ticket), "position": i, "eta_s": eta})
         cpu = job_cpu([int(h["pid"]) for h in running if isinstance(h.get("pid"), int)])
         running = [{**h, "cpu_pct": cpu[h["pid"]]} if h.get("pid") in cpu else h for h in running]
@@ -546,6 +829,9 @@ def status() -> dict:
             "slots": running,
             "of": slots,
             "queued": queued,
+            "peak_mb": {
+                lane: max(p) for lane, slot in LANES.items() if slot == pool and (p := _peaks(lane))
+            },
         }
     out["memory_pressure"] = memory_pressure()
     out["memory_free_pct"] = free_memory_pct()
@@ -640,8 +926,17 @@ def main(argv: list[str]) -> int:
             for e in lane["slots"]:
                 cpu = f" [{e['cpu_pct']}% CPU]" if "cpu_pct" in e else ""
                 print(f"  running {_label(e)}{cpu}")
+            if lane["peak_mb"]:
+                print(
+                    "  peak memory, last 20 jobs: "
+                    + ", ".join(f"{k} {v} MB" for k, v in lane["peak_mb"].items())
+                )
             for e in lane["queued"]:
                 eta = f", starts in about {e['eta_s']}s" if e["eta_s"] is not None else ""
+                if e.get("why"):
+                    eta = f" - {e['why']}" + (
+                        eta if not str(e["why"]).startswith("holding") else ""
+                    )
                 print(f"  {e['position']}. waiting {_label(e)}{eta}")
         level = s["memory_pressure"]
         word = "critical" if level >= 4 else "warn" if level >= 2 else "normal"

@@ -546,6 +546,12 @@ async def _over(db: Database, item: Any, now: datetime) -> bool:
             "SELECT json_extract(metrics,'$.alert') AS alert FROM machines WHERE host=?", (rest,)
         )
         return m is not None and not m["alert"]
+    if head == "queue-wait":  # the machine's last report carries no wait that he was told of
+        m = await db.fetchone(
+            "SELECT json_extract(metrics,'$.queue_told.owner') AS told FROM machines WHERE host=?",
+            (rest,),
+        )
+        return m is not None and not m["told"]
     if (
         head == "oauth-disconnected"
     ):  # `rest` = the sign-in that ended; its agent has another by now

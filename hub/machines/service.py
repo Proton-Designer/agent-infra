@@ -119,6 +119,14 @@ def clean(m: Any) -> dict[str, Any]:
             and (name := _str(h.get("name"), 80))
             and (pct := _int(h.get("pct"), 0, 100000)) is not None
         ]
+    q = m.get("queue")  # JOBS-LEASE: the oldest job waiting in this machine's agent-job queue
+    if isinstance(q, dict) and (waited := _int(q.get("waited_s"), 0, 10**8)) is not None:
+        out["queue"] = {
+            "who": _str(q.get("who"), 70) or "?",
+            "lane": _str(q.get("lane"), 10) or "?",
+            "waited_s": waited,
+            "why": _str(q.get("why"), 120) or "",
+        }
     svc = m.get("services")
     if isinstance(svc, dict) and isinstance(svc.get("down"), list):
         out[
@@ -163,6 +171,60 @@ async def _tell_owner(
     )
 
 
+LEAD_AFTER_S = 1800  # JOBS-LEASE: the waiting agent's team lead hears of it
+OWNER_AFTER_S = 7200  # ...and Ayman only this late, once; in his quiet hours it waits: a full queue is no outage
+
+
+async def _queue_wait(
+    db: Database, c: Any, host: str, m: dict[str, Any], prev: dict[str, Any]
+) -> list[tuple[str, int, str]]:
+    """Tell of a long queue wait. Once per episode each (an episode: reports in a row that carry a wait, with one over LEAD_AFTER_S), however
+    many jobs take their turn at being the oldest. `m` is about to be stored, in the same transaction, and carries who has been told.
+    Returns what to publish once it is committed: (room, seq, to whom)."""
+    wait = m.get("queue")
+    if not wait:
+        return []
+    told = dict(prev.get("queue_told") or {})
+    if (
+        wait["waited_s"] < LEAD_AFTER_S
+    ):  # the queue moved on to a younger wait: still the same episode
+        if told:
+            m["queue_told"] = told
+        return []
+    out = []
+    text = (
+        f"{wait['who']} has waited {wait['waited_s'] // 60} min for the {wait['lane']} lane on {host}"
+        f"{' (' + wait['why'] + ')' if wait['why'] else ''}."
+    )
+    lead = await db.fetchone(
+        "SELECT t.lead_agent_id AS a FROM team_members m JOIN teams t ON t.id=m.team_id"
+        " WHERE m.agent_id=? AND m.removed_at IS NULL AND t.lead_agent_id IS NOT NULL LIMIT 1",
+        (wait["who"],),
+    )
+    if lead and lead["a"] not in told.get("leads", []):
+        room, seq = await system_posts.insert_agent(
+            c,
+            lead["a"],
+            text + " `agent-job status` shows who holds it.",
+            {"alert": "queue_wait", "host": host},
+        )
+        told["leads"] = [*told.get("leads", []), lead["a"]]
+        out.append((room, seq, lead["a"]))
+    if wait["waited_s"] >= OWNER_AFTER_S and not told.get("owner"):
+        top = ", ".join(f"{t['name']} {t['bytes'] / 2**30:.1f} GB" for t in m.get("top", [])[:3])
+        seq = await system_posts.dispatch_owner(
+            c,
+            text + (f" Most memory: {top}." if top else ""),
+            {"alert": "queue_wait", "host": host},
+            cls=attention.INTERRUPT,
+            subject=f"queue-wait:{host}",
+        )
+        told["owner"] = True
+        out.append((system_posts.OWNER_ROOM, seq, system_posts.OWNER))
+    m["queue_told"] = told
+    return out
+
+
 async def report(
     db: Database, ctx: AuthContext, host: str, metrics: Any, notifier: Any = None
 ) -> dict[str, Any]:
@@ -175,14 +237,16 @@ async def report(
         raise HubError(422, "metrics too large")
     ts = now()
     clean_m = json.loads(stored)
+    waits: list[tuple[str, int, str]] = []
 
     async def store(c: Any) -> bool:
         """True = an alarm began with this report. The owner hears of it when it starts; while it lasts it is a line in the daily
         digest (vitals.still_on)."""
         began = None
+        row = await db.fetchone("SELECT metrics FROM machines WHERE host=?", (host,))
+        prev = cm.loads(row["metrics"], {}) if row else {}
+        waits.extend(await _queue_wait(db, c, host, clean_m, prev))
         if clean_m.get("alert"):
-            row = await db.fetchone("SELECT metrics FROM machines WHERE host=?", (host,))
-            prev = cm.loads(row["metrics"], {}) if row else {}
             began = prev.get("alert_told") if prev.get("alert") else None
             clean_m["alert_told"] = began or ts
         await c.execute(
@@ -199,6 +263,8 @@ async def report(
     else:
         async with db.write() as c:
             await store(c)
+    for room, seq, who in waits:
+        await system_posts.published(notifier, room, seq, who)
     return {"ok": True, "host": host, "at": ts}
 
 
