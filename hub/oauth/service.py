@@ -592,12 +592,14 @@ async def pending(db: Database) -> list[dict[str, Any]]:
 
 async def connections(db: Database) -> list[dict[str, Any]]:
     rows = await db.fetchall(
-        "SELECT g.client_id, g.slot, g.client_name, g.agent_id, g.created_at, a.scopes, a.revoked_at,"
-        " (SELECT COUNT(*) FROM tokens t WHERE t.agent_id=a.id AND t.audience IS NOT NULL"
-        "   AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at > ?)) AS live_tokens"
-        " FROM oauth_grants g JOIN agents a ON a.id = g.agent_id ORDER BY g.created_at DESC",
-        (now(),),
+        "SELECT g.client_id, g.slot, g.client_name, g.agent_id, g.created_at, a.scopes, a.revoked_at"
+        " FROM oauth_grants g JOIN agents a ON a.id = g.agent_id ORDER BY g.created_at DESC"
     )
+    sign_ins: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    for f in await families.open_sign_ins(db):
+        key = (f["agent_id"], f["client_id"], _slot_of(f["resource"]))
+        path = urlsplit(f["resource"]).path
+        sign_ins.setdefault(key, []).append({**f, "path": path})
     registered = {
         r["client_id"]
         for r in await db.fetchall("SELECT client_id FROM oauth_clients WHERE registered=1")
@@ -608,6 +610,7 @@ async def connections(db: Database) -> list[dict[str, Any]]:
             "scopes": json.loads(r["scopes"]),
             "active": r["revoked_at"] is None,
             "registered": r["client_id"] in registered,
+            "sign_ins": sign_ins.get((r["agent_id"], r["client_id"], r["slot"]), []),
         }
         for r in rows
     ]

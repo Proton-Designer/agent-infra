@@ -206,3 +206,26 @@ async def loop(db: Database, notifier: Any) -> None:
         except Exception:
             log.exception("sign-in expiry sweep failed; trying again in an hour")
         await asyncio.sleep(SWEEP_S)
+
+
+# ---------------------------------------------------------------- what the Connections panel shows
+async def open_sign_ins(db: Database) -> list[dict[str, Any]]:
+    """The open families, newest first: whose, on which address, since when, and when each was last refreshed."""
+    rows = await db.fetchall(
+        "SELECT family, agent_id, client_id, resource, MIN(created_at) AS since, MAX(used_at) AS refreshed FROM oauth_refresh"
+        f" WHERE family IN (SELECT family FROM oauth_refresh WHERE {LIVE}) GROUP BY family ORDER BY since DESC",
+        (now(),),
+    )
+    return [dict(r) for r in rows]
+
+
+async def last_calls(db: Database) -> dict[str, str]:
+    """connector agent -> its last hub tool call, its personas' included. From the audit log, because a token's own "last used"
+    also counts a refresh or a tool listing, which an app does without ever calling. An empty inbox check leaves no row there.
+    One range read (the log has no index by agent): for a page that is really drawn, not for the 5 s poll."""
+    rows = await db.fetchall(
+        "SELECT COALESCE(p.door_id, l.agent_id) AS agent, MAX(l.at) AS at FROM audit_log l"
+        " LEFT JOIN personas p ON p.agent_id = l.agent_id WHERE l.at >= ? AND l.action GLOB 'mcp.*' GROUP BY 1",
+        (in_seconds(-IDLE_DAYS * 86400),),
+    )
+    return {r["agent"]: r["at"] for r in rows}

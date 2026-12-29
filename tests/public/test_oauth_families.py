@@ -413,3 +413,37 @@ async def test_every_replay_and_retry_records_the_gap(rig):
     await later(rig, 45)
     await rig.exchange(code)
     assert 45 <= (await audits(rig, "oauth.replay"))[1]["gap_s"] < 55
+
+
+# ---------------------------------------------------------------- the Connections panel
+async def panel(rig, **params):
+    rig.private.cookies.set("hub_session", rig.hub.admin, path="/dashboard")
+    return await rig.private.get("/dashboard/fragments/oauth", params=params)
+
+
+async def test_the_panel_tells_signed_in_from_refreshed_from_really_used(rig, monkeypatch):
+    monkeypatch.setattr(personas, "ON", True)
+    t = await sign_in(rig)
+    await sign_in(rig, BRAIN)
+    html = (await panel(rig)).text
+    assert "2 live sign-ins" in html and html.count("not refreshed yet") == 2
+    assert "last hub tool call: none in the last 30 days" in html
+    await refresh(rig, t["refresh_token"])
+    html = (await panel(rig)).text
+    assert html.count("last refreshed") == 1 and "none in the last 30 days" in html
+    agent = await agent_of(rig)
+    await personas.create(rig.hub.db, "ayman", "alfred", agent)
+    async with rig.hub.db.write() as c:  # a call by a persona is a call of its connector
+        await service.audit(c, "alfred", "mcp.send", "x")
+    r = await panel(rig)
+    assert "none in the last 30 days" not in r.text
+    sig = r.text.split('id="oauth-sig" name="sig" value="')[1].split('"')[0]
+    monkeypatch.setattr(families, "last_calls", None)  # the 5 s poll never pays for it
+    assert (await panel(rig, sig=sig)).status_code == 204
+
+
+async def test_the_panel_says_when_no_sign_in_is_left(rig):
+    t = await sign_in(rig)
+    await rig.client.post("/oauth/revoke", data={"token": t["refresh_token"]})
+    html = (await panel(rig)).text
+    assert "0 live sign-ins" in html and "reconnect it in its app" in html

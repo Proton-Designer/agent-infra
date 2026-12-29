@@ -93,6 +93,9 @@ agent can hold several (hub and Brain address, a second device or account, a rec
 - **You are told once, when the agent's LAST sign-in ends**: why, which personas went with it, and where to reconnect. While
   another sign-in lives nothing is sent. Revoking an agent yourself is not reported back to you. A sign-in that is about to run out
   is announced once, 5 days ahead, without a push.
+- The Connections panel lists each live sign-in (address, since when, last refreshed) and the connector's last hub tool call. An
+  app that refreshes but never calls is signed in and NOT working. An older sign-in cannot be ended on its own there: it runs out
+  after 30 days without use, or sign out in that app.
 - A client that registered itself keeps its registration for a year after its last use, and always while a sign-in of it lives. If its
   row is gone it must register again: it is never let in without its secret.
 - "Finish move" is safe while the old connector is still switched on in the app: its refused refreshes cannot cut the new address.

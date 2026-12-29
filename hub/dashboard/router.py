@@ -37,6 +37,7 @@ from hub.limits import Limits, get_limits
 from hub.messages import reactions
 from hub.messages import service as messages
 from hub.messages.envelope import ENVELOPE_SELECT
+from hub.oauth import families as oauth_families
 from hub.oauth import identity as oauth_identity
 from hub.oauth import service as oauth
 from hub.oauth import slots as cloud_slots
@@ -446,7 +447,7 @@ def oauth_signature(
     slots_: list[dict[str, Any]] | None = None,
 ) -> str:
     """What the owner SEES in the panel, as a short hash: the pending requests (id, changed) and the connections (agent,
-    active, scopes). Not live_tokens (it moves with every token refresh) and not ages. The 5 s poll sends the signature it
+    active, scopes). Not the sign-ins (their times move with every token refresh). The 5 s poll sends the signature it
     last rendered; an unchanged panel is answered 204 and NOT swapped, so ticked boxes and typed domains survive (TASK-095)."""
     basis = json.dumps(
         [
@@ -464,12 +465,19 @@ async def _oauth_view(
     error: str | None = None,
     allow: list[str] | tuple[str, ...] = (),
     origin: str = "",
+    known_sig: str | None = None,
 ) -> dict[str, Any]:
+    """`known_sig`: what the caller already shows. When it still holds, the costly part (the last tool calls) is left out."""
     pending, connections = await oauth.pending(db), await oauth.connections(db)
     slots_list = await cloud_slots.listing(db, origin) if origin else []
     shared = await oauth_identity.multiply_bound(db)  # TASK-222
     for c in connections:  # TASK-095: a revoked allow-listed app is re-approved on its next connect: the panel says how to block it
         c["auto_listed"] = oauth.auto_kind(c["client_id"], allow) is not None
+    sig = oauth_signature(pending, connections, slots_list)
+    if connections and sig != known_sig:
+        called = await oauth_families.last_calls(db)
+        for c in connections:
+            c["last_call"] = called.get(c["agent_id"])
     return {
         "pending": pending,
         "connections": connections,
@@ -478,7 +486,7 @@ async def _oauth_view(
         "shared": shared,
         "slot_kinds": cloud_slots.KINDS,
         "error": error,
-        "sig": oauth_signature(pending, connections, slots_list),
+        "sig": sig,
     }
 
 
@@ -499,6 +507,7 @@ async def oauth_fragment(
         get_db(request),
         allow=request.app.state.settings.oauth_auto_approve,
         origin=_public_origin(request),
+        known_sig=sig,
     )
     if sig and sig == view["sig"]:
         return Response(
