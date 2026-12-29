@@ -376,6 +376,7 @@ def _make_heic():
     return out.read_bytes()
 
 
+@pytest.mark.macos  # sips makes the HEIC and converts it
 @with_env
 async def test_heic_gets_a_jpeg_preview_and_the_original_stays_downloadable(env: Env):
     heic = _make_heic()

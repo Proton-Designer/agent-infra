@@ -90,6 +90,7 @@ def test_known_processes_get_friendly_names():
     assert n("", "anything --at all") == ("other", False)
 
 
+@pytest.mark.macos  # libproc
 def test_the_executable_comes_from_the_kernel():
     import os
 

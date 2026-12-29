@@ -16,6 +16,13 @@ import pytest
 from pydantic_settings import BaseSettings
 
 from tests import docker_env
+from tests.platform_rules import (  # noqa: F401  what a run may leave out, and that it says so
+    ordinary_permissions,
+    pytest_collection_modifyitems,
+    pytest_sessionfinish,
+    pytest_terminal_summary,
+    pytest_testnodedown,
+)
 
 docker_env.configure()  # W2-13: before any test imports testcontainers
 

@@ -482,11 +482,13 @@ def test_over_the_cap_whole_entries_go_oldest_first_and_what_cannot_go_is_report
     tmp_path, aged, monkeypatch
 ):
     root, sp = scratch_root(tmp_path)
-    monkeypatch.setattr(disk_sweep, "SCRATCH_CAP", 56 * 1024)  # four 16 KiB entries: one must go
     entries = []
     for n in range(4):
         entries.append(sized(sp / f"e{n}" / "data.bin", 16))
         aged(sp / f"e{n}", (10 - n) * HOUR)  # e0 is the oldest
+    # room for three and a half of the four: one must go (a folder itself takes 4 KiB on ext4 and nothing on APFS)
+    one = sum(p.lstat().st_blocks * 512 for p in (sp / "e0", entries[0]))
+    monkeypatch.setattr(disk_sweep, "SCRATCH_CAP", one * 7 // 2)
     tidy(root, run=True)
     assert [e.exists() for e in entries] == [False, True, True, True]
     assert not (sp / "e0").exists()  # the whole entry, not just its file
