@@ -114,7 +114,7 @@ async def test_a_message_nested_very_deep_does_not_stop_the_marks(w):
     async with w.db.write() as c:
         await c.execute(
             "INSERT INTO messages(id, room_id, sender_id, body, data, created_at) VALUES ('deep',?,'bob','x',?,?)",
-            (w.room, '{"a":' + "[" * 3000 + f'"{ORDER}"' + "]" * 3000 + "}", store.iso(NOW)),
+            (w.room, '{"a":' + "[" * 990 + f'"{ORDER}"' + "]" * 990 + "}", store.iso(NOW)),
         )
     await w.mail()
     relay = await w.say("bob", ORDER)

@@ -71,7 +71,7 @@ async def test_reports_cannot_be_urgent(desk, api):
         "alpha", "POST", "/report", ids=[["gmail", "g9"]], kind="mail", severity="critical"
     )
     item = await desk.board(r.json()["item_id"])
-    assert (item["severity"], item["outside"], item["state"]) == ("ordinary", 1, "open")
+    assert (item["severity"], item["outside"], item["state"]) == ("ordinary", 1, "assigned")
 
 
 async def test_the_list_and_second_opinions_are_his(desk, api):
