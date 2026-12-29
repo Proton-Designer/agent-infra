@@ -139,9 +139,10 @@ async def test_the_loop_applies_what_changed_while_the_hub_was_off_before_it_wai
     await w.remember(AYMAN, value="paused", valid_to=NOW + timedelta(minutes=1), now=NOW)
     task = asyncio.create_task(watch.loop(w.db, ON, every_s=3600))
     try:
-        async with asyncio.timeout(5):
-            while not await w.past():
-                await asyncio.sleep(0.01)
+        for _ in range(500):
+            if await w.past():
+                break
+            await asyncio.sleep(0.01)
     finally:
         task.cancel()
     assert await w.past() == [("paused", "ended")]
