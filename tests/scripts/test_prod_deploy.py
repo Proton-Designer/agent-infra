@@ -16,6 +16,7 @@ import pytest
 from tests.scripts import fake_launchctl
 
 ROOT = Path(__file__).resolve().parents[2]
+NO_LIVE = ROOT / "tests" / "no_live"  # `ops status` asks the services on their real ports
 SERVICES = ("hub", "brain-mcp", "brain-indexer")
 
 
@@ -68,7 +69,7 @@ class Rig:
             'rest=("${args[@]:$((i+1))}")\n'
             f'[ "${{rest[0]}}" = check ] && exit 0\n'
             f'[ "${{rest[0]}}" = backup ] && {{ [ -f "{tmp}/backup_fails" ] && exit 1; echo "$PWD" >> "{tmp}/backups"; exit 0; }}\n'
-            f'PYTHONPATH="$PWD" exec {sys.executable} -m ops "${{rest[@]}}"\n'
+            f'PYTHONPATH="{NO_LIVE}:$PWD" exec {sys.executable} -m ops "${{rest[@]}}"\n'
         )
         (self.bin / "probe").write_text("#!/bin/sh\nexit 1\n")  # every port is free
         (self.bin / "pgrep").write_text("#!/bin/sh\nexit 1\n")
