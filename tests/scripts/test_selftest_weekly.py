@@ -22,6 +22,13 @@ sw = load("selftest_weekly", "selftest_weekly.py")
 NOW = datetime.now(UTC)
 
 
+@pytest.fixture(autouse=True)
+def _now_per_test():
+    """`busy` reads the real clock in a subprocess and only counts the last 10 minutes: NOW is each test's, not the import's."""
+    global NOW
+    NOW = datetime.now(UTC)
+
+
 def stamp(minutes: float = 0.0, days: float = 0.0) -> str:
     return (
         (NOW - timedelta(minutes=minutes, days=days))
