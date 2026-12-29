@@ -12,7 +12,18 @@ import aiosqlite
 from hub.db import migrate
 from hub.db.conn import Database
 from hub.db.util import now as utc_now
-from tests.board.conftest import MIN, NEW_TABLES, OWNER, WORD, House, event, local, mail, move
+from tests.board.conftest import (
+    MIN,
+    NEW_TABLES,
+    OWNER,
+    WORD,
+    House,
+    event,
+    local,
+    mail,
+    move,
+    routes,
+)
 from tests.collectors.conftest import FRIEND, STRANGER
 
 KEYS = ("collect_critical_words", "collect_named_people", "trust_mode")  # what the tests set
@@ -100,6 +111,45 @@ async def test_off_takes_no_write_turn_on_the_database(open_at, monkeypatch):
         await h.run(h.now + 5 * MIN)
         await h.nap(local(9, day=11))
         assert wrote == []
+
+
+async def test_switched_off_again_what_is_owed_is_done_and_then_nothing_is_written(h, monkeypatch):
+    """What the push service holds is withdrawn and turns are taken back, also when it was not reached at first; after that no
+    write turn. Switched on again, the reminder is back and what he said meanwhile is no answer."""
+    await routes(h, "alpha")
+    h.agents["alpha"].up = False
+    await h.state("collect_critical_words", ["board"])
+    h.events.append(event("e1", local(15), "Board call"))
+    h.google.deliver(mail("contract", FRIEND))
+    await h.run(h.now + 3 * MIN)
+    assert len(h.push.held) == 3 and [t["ended_at"] for t in await h.turns()] == [None]
+    h.push.down = True
+    modes = ("items_sender_mode", "owners_mode", "facts_mode", "collect_gmail_mode", "collect_calendar_mode", "trust_mode")  # fmt: skip
+    for key in modes:
+        await h.state(key, "off")
+    await h.run(h.now + 2 * MIN)
+    assert len(h.push.held) == 3 and all(t["ended_at"] for t in await h.turns())
+    h.push.down = False
+    await h.run(h.now + 2 * MIN)
+    assert not h.push.held and await h.count("item_outbox") == 3
+    await h.say(OWNER, "stop alerts")
+    wrote = []
+    real = Database.write
+    with monkeypatch.context() as m:
+        m.setattr(Database, "write", lambda self: wrote.append(1) or real(self))
+        await h.run(h.now + 5 * MIN)
+    assert wrote == []
+    for key in modes:
+        await h.state(key, "on")
+    await h.run(h.now + 3 * MIN)
+    assert len(h.push.held) == 3 and not await h.board.sender.stopped()
+
+
+async def test_with_only_the_quiet_push_out_it_is_withdrawn_when_switched_off(h):
+    assert await h.count("item_outbox") == 0 and list(h.push.held) == ["hub-quiet"]
+    await h.state("items_sender_mode", "off")
+    await h.run(h.now + MIN)
+    assert not h.push.held
 
 
 async def test_shadow_means_silent(open_at):

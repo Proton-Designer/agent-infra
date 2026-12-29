@@ -89,10 +89,15 @@ async def remembered(
     db: Database, ctx: AuthContext, said: service.Remember, now: datetime, cfg: service.Config
 ) -> dict[str, Any]:
     out = await service.remember(db, ctx, said, now, cfg)
-    if (ctx.tier not in service.INSIDE or "hub:read" not in ctx.scopes) and out.result != "refused":
-        # "confirmed" or "claim" would tell one that cannot read facts what is recorded
-        return asdict(service.Outcome("noted", "thank you"))
-    return asdict(out)
+    reads = "hub:read" in ctx.scopes
+    if (ctx.tier in service.INSIDE and reads) or service.malformed(said):
+        return asdict(out)
+    # "confirmed" or "claim" would tell one that cannot read facts what is recorded, and so do some refusals: that a name is known,
+    # or a second name of it. One that reads messages still hears what is wrong with its quote
+    tells = out.why in (service.NOT_A_STATUS, service.SHADOW)
+    if reads and out.result == "refused" and not tells:
+        return asdict(out)
+    return asdict(service.Outcome("noted", "thank you"))
 
 
 @router.get("")

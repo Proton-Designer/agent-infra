@@ -14,7 +14,7 @@ import pytest
 from hub.agents.service import create_permanent
 from hub.app import create_app
 from hub.config import Settings
-from hub.facts import card
+from hub.facts import card, service
 from hub.facts.rules import Category
 from hub.items import store
 from hub.mcp import board_tools, tools
@@ -149,6 +149,39 @@ async def test_one_that_may_only_send_learns_nothing_from_an_answer(tmp_path):
         assert await env.app.state.db.fetchall("SELECT 1 FROM fact_card_sent") == []
         async with env.session("alpha") as s:
             assert NOW_CARD in (await call(s, "read_inbox"))[1]
+
+
+async def test_a_refusal_does_not_say_which_names_are_known(tmp_path):
+    """ "a status is live, paused or ended" came only for a venture the hub knows, "does not name the subject" only for a name
+    that is not another one's."""
+    async with hub(tmp_path, facts="on") as env:
+        db = env.app.state.db
+        async with db.write() as c:
+            now = datetime.now(UTC)
+            known = await service._add_subject(c, "Blue Kite", "venture", "ayman", now)
+            await service._add_alias(c, known, "Azure", now)
+        made = await create_permanent(
+            db, None, id="mute", kind="claude_code", tier="local", scopes=["hub:send"]
+        )
+        env.tokens["mute"] = made.token
+        for mode in ("on", "shadow"):
+            await state(env, "facts_mode", mode)
+            for who in ("mute", CLOUD):
+                async with env.session(who) as s:
+                    for value, quote, origin in (
+                        ("blah", "it is blah", "outside"),
+                        ("paused", "Azure is paused", "his_words"),
+                    ):
+                        said = [
+                            await call(
+                                s, "remember", subject=name, attribute="status", value=value, quote=quote, origin=origin,
+                            )
+                            for name in ("Blue Kite", "Red Lantern")
+                        ]  # fmt: skip
+                        assert [(out["result"], out["why"]) for _, out in said] == [("noted", "thank you")] * 2  # fmt: skip
+                    # what is wrong with the request itself is still said
+                    out = (await call(s, "remember", subject="x", attribute="No Good", value="v", quote="q"))[1]  # fmt: skip
+                    assert out["result"] == "refused"
 
 
 async def test_a_voice_agent_never_sees_the_card_and_none_counts_as_had(tmp_path):

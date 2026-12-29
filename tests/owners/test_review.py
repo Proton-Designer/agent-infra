@@ -371,3 +371,44 @@ async def test_critical_in_the_night_still_gets_through_after_a_question(desk):
     await desk.owners.finish(who, item, turn, token, "It is settled", desk.now)
     await desk.run(1)
     assert any("It is settled" in t for t in desk.told()) and len(desk.told()) == 2
+
+
+@pytest.mark.parametrize(("moved", "rings"), [(False, False), (True, True)])
+async def test_a_recording_waits_for_the_morning_unless_its_call_is_ahead_again(desk, moved, rings):
+    """The same event, moved to 6:00 after it was recorded: "send the papers first" at 8:00 is too late."""
+    call = store.Seen(
+        kind="calendar",
+        aliases=(("calendar_event", "primary|e1"),),
+        seen_at=desk.now,
+        severity="critical",
+        title="Board call",
+        start_at=local(20),
+        end_at=local(21),
+    )
+    desk.now = local(23, 30)
+    after = dataclasses.replace(
+        call, seen_at=desk.now, detail={store.RECORDING: store.iso(desk.now)}
+    )
+    if moved:
+        after = dataclasses.replace(after, start_at=local(6, day=11), end_at=local(7, day=11))
+    async with desk.w.db.write() as c:
+        await store.upsert(c, call, local(19))
+        item = (await store.upsert(c, after, desk.now)).item_id
+        await desk.owners.assign(c, item, set(), desk.now, set())
+    who, turn, token = await desk.accept(item)
+    await desk.owners.finish(
+        who, item, turn, token, "Send the papers first", desk.now, needs_him=True
+    )
+    await desk.run(2)
+    assert any("Send the papers first" in t for t in desk.told()) is rings
+
+
+async def test_only_one_that_may_read_hears_whether_a_mail_is_on_the_board(desk):
+    await desk.item("g1")
+    seen = [("gmail", "g1")]
+    send_only = dataclasses.replace(ctx("alpha"), scopes=frozenset({"hub:send"}))
+    for who in (send_only, ctx("alpha", tier="external")):
+        for ids in (seen, [("gmail", "another")]):
+            out = await desk.owners.report(who, ids, "mail", "look", desk.now)
+            assert out == {"item_id": None, "known": None}
+    assert (await desk.owners.report(ctx("alpha"), seen, "mail", "", desk.now))["known"] is True

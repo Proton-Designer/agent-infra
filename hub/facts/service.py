@@ -53,6 +53,10 @@ ORIGINS = ("his_words", "system", "signed", "note", "guess", "outside")
 SUBJECT_KINDS = ("venture", "person", "place", "project", "other")
 HAS_STATUS = ("venture", "project")
 INSIDE = ("owner", "local")  # the tiers that may read facts and pass on his words
+NOT_A_STATUS = (
+    "a status is live, paused or ended"  # said only of a venture or project that is known
+)
+SHADOW = "shadow mode: nothing was saved"
 # what the card shows of him, whatever an agent files it under: a trip always ends, and no system overrules him on either
 OF_HIM = {"home": Category.HOME, "location": Category.TEMPORARY}
 MAX_VALUE, MAX_QUOTE, MAX_NAME, MAX_VIEW = 300, 500, 80, 1500
@@ -275,6 +279,11 @@ def unfit(*texts: str) -> str | None:
     return None
 
 
+def malformed(req: Remember) -> bool:
+    """Refused for what stands in the request itself, whatever is recorded."""
+    return isinstance(_clean(req), str)
+
+
 def _clean(req: Remember) -> Remember | str:
     """The request with its spacing tidied, or why it is refused."""
     req = replace(
@@ -396,7 +405,7 @@ async def remember(
             await card.refresh(c, now, ZoneInfo(cfg.tz))
         if how == "shadow":
             await count_shadow(c, [out.result], now)
-            return Outcome(out.result, "shadow mode: nothing was saved")
+            return Outcome(out.result, SHADOW)
     return out
 
 
@@ -514,7 +523,7 @@ async def save(c: aiosqlite.Connection, d: Draft, now: datetime) -> Outcome:
         if subject["kind"] in HAS_STATUS and d.attribute == "status":
             value = words.status_of(d.value)
             if value is None:
-                return Outcome("refused", "a status is live, paused or ended")
+                return Outcome("refused", NOT_A_STATUS)
             d = replace(d, value=value, category=Category.VENTURE, kind=Kind.DECLARED)
         for h in await _all(
             c,

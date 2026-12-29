@@ -80,6 +80,8 @@ Post = tuple[str, int]  # room, seq: what `publish` rings
 OpenTap = Callable[[aiosqlite.Connection, str, str, str, datetime], Awaitable[str]]
 UseTap = Callable[[aiosqlite.Connection, str, str, str, str, datetime], Awaitable[bool]]
 
+# what owners that are off still have to do: end the live turns, and follow items that were merged or purged
+_OWED = "SELECT 1 FROM item_turns WHERE ended_at IS NULL OR item_id NOT IN (SELECT id FROM items) LIMIT 1"
 # the item an id that was merged away now belongs to
 _KEPT = "SELECT item_id FROM item_changes WHERE json_extract(what,'$.merged')=?"
 
@@ -303,8 +305,10 @@ class Owners:
         hub's own words, for a push without titles (ADR 0008)."""
         named = replace(item, title=item.title or f"a {item.kind}")
         text = f"{plan._line('', named, self.sender.cfg.tz)}: {said} {short(item.id)}"  # noqa: SLF001
-        # what a recording says can wait for the morning: its call is over, and anybody can send a mail that looks like one
-        heard = item.kind == "calendar" and store.has_recording(item)
+        # what a recording says can wait for the morning: its call is over, and anybody can send a mail that looks like one. Not
+        # when the same event was moved to a new date since: that call is still ahead
+        ahead = item.start_at is not None and item.start_at > now
+        heard = item.kind == "calendar" and store.has_recording(item) and not ahead
         critical = at_once and item.severity == "critical" and not heard
         waits = now if critical else (attention.quiet_until(now) or now)
         if not at_once:
@@ -708,8 +712,8 @@ class Owners:
 
     async def tick(self, now: datetime, down: set[str]) -> None:
         mode = await self.mode()
-        if mode == "off" and await self.db.fetchone("SELECT 1 FROM item_turns LIMIT 1") is None:
-            return  # nobody was ever asked: nothing to take back
+        if mode == "off" and await self.db.fetchone(_OWED) is None:
+            return  # nobody has a turn: nothing to take back
         async with self.db.write() as c:
             if mode == "shadow":
                 await self._first_look(c, now, down)
@@ -844,6 +848,9 @@ class Owners:
                 if not known:
                     posts = await self._hand_on(c, item_id, now, down)
         await self.publish(posts)
+        if ctx.tier not in ("owner", "local") or "hub:read" not in ctx.scopes:
+            # anybody a mail went to knows its id: whether it is on his board is only for one that may read
+            return {"item_id": None, "known": None}
         return {"item_id": item_id, "known": known is not None or item_id is None}
 
     async def _hand_on(
