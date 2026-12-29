@@ -51,6 +51,8 @@ PIPELINE_SELECT = (
     "SELECT t.message_id, t.state, t.assignee_id, t.claimed_at, t.updated_at, t.priority, t.due_at, t.team_id, t.goal_id,"
     " t.blocked_since, t.title, t.parent_id, m.body, m.sender_id, m.created_at AS created_at, b.id AS b_id, b.on_kind, b.on_id, b.reason, b.created_at AS b_at, b.until_kind, b.until_id, b.created_by AS b_by,"
     + late.COLUMNS
+    + ", (SELECT json_group_array(json_object('reviewer', v.reviewer_id, 'verdict', v.verdict, 'by', v.verdict_by, 'at', v.verdict_at))"
+    " FROM both_card_reviews v WHERE v.task_id=t.message_id AND v.sha='') AS reviews"
     + " FROM tasks t JOIN messages m ON m.id=t.message_id LEFT JOIN task_blockers b ON b.task_id=t.message_id AND b.resolved_at IS NULL"
 )
 
@@ -107,7 +109,7 @@ def _task_json(r: Any, *, lite: bool = False) -> dict[str, Any]:
     out = {
         "id": r["message_id"], "team_id": r["team_id"], "title": r["title"] or (r["body"] or "").split("\n", 1)[0][:200],
         "stage": stage, "state": r["state"], "outcome": r["state"] if stage == "complete" else None,
-        "assignee_id": r["assignee_id"], "priority": r["priority"], "due_at": r["due_at"], "directive_id": r["goal_id"],
+        "assignee_id": r["assignee_id"], "priority": r["priority"], "due_at": cm.due_kept(r["due_at"]), "directive_id": r["goal_id"],
         "created_by": r["sender_id"], "created_at": r["created_at"], "updated_at": r["updated_at"],
         "age_s": max(0, int((datetime.now(UTC) - created).total_seconds())),
         "blocker": {"on_kind": r["on_kind"], "on_id": r["on_id"], "reason": r["reason"], "since": r["b_at"],
@@ -119,6 +121,10 @@ def _task_json(r: Any, *, lite: bool = False) -> dict[str, Any]:
         out["parked"] = {"until": r["until_id"], "reason": r["reason"], "since": r["b_at"]}
     if r["parent_id"]:
         out["parent_id"] = r["parent_id"]
+    if r["reviews"] != "[]" and (r["state"] == "review" or not lite):
+        out["reviews"] = json.loads(
+            r["reviews"]
+        )  # who was asked and what each says now (verdict null: waited for)
     if not lite:
         body = r["body"] or ""
         out["details"] = body.split("\n\n", 1)[1] if "\n\n" in body else ""
@@ -282,11 +288,7 @@ async def add_task(
         raise HubError(422, "details are at most 15000 characters")
     if priority is not None and priority not in cm.PRIORITIES:
         raise HubError(422, f"priority one of {cm.PRIORITIES}")
-    if due_at is not None:
-        try:
-            datetime.fromisoformat(due_at.replace("Z", "+00:00"))
-        except ValueError:
-            raise HubError(422, "due_at must be ISO-8601") from None
+    due_at = cm.due(due_at)
     if assignee is not None and not await cm.member_of(db, team["id"], assignee):
         raise HubError(422, "assignee must be an active team member")
     if directive_id is not None:
@@ -472,6 +474,7 @@ async def _set_state(
         if claim:
             if cur_state != "submitted":
                 raise HubError(409, f"task is {cur_state}")
+            await reviews.not_by_a_reviewer(db, ctx, r["message_id"], assignee or ctx.agent_id)
         elif not (
             handed_in or new in dtasks.TRANSITIONS[cur_state] or new in dtasks.TRANSITIONS[frm]
         ):
@@ -568,6 +571,7 @@ async def move_task(
     *,
     check: dtasks.Check | None = None,
     reviewer: str | None = None,
+    second_reviewer: str | None = None,
     until: str | None = None,
 ) -> dict[str, Any]:
     """`until`: with stage backlog, the date on which a parked card is looked at again (default: blockers.PARK_DAYS ahead)."""
@@ -602,10 +606,10 @@ async def move_task(
             raise HubError(409, why)
     if note and stage in ("review", "complete") and r["assignee_id"] == ctx.agent_id:
         await admissions.on_note(db, state.notifier, ctx.agent_id, task_id, note)  # P4
-    if reviewer:  # PIPELINE-TRUTH C: refused before anything moves
+    if reviewer or second_reviewer:  # PIPELINE-TRUTH C: refused before anything moves
         if stage != "review":
             raise HubError(422, "reviewer goes with stage review")
-        await reviews.check_reviewer(db, team["id"], r["assignee_id"], reviewer)
+        await reviews.check_named(db, ctx, task_id, team["id"], r["assignee_id"], reviewer, second_reviewer)  # fmt: skip
     if r["state"] == "input_required" and not r["on_kind"] and stage == "in_progress":
         await _set_state(db, state, ctx, r, "working", note, check=check)
         return await get_task(db, ctx, task_id)
@@ -616,9 +620,9 @@ async def move_task(
         await _rollup(db, state, task_id)
         return await get_task(db, ctx, task_id)
     if cur == stage:
-        if reviewer and not await reviews.pending(db, task_id, reviewer):  # asked once is asked
+        if second_reviewer or (reviewer and not await reviews.pending(db, task_id, reviewer)):
             await get_limits(state).guard_paused(db, ctx)
-            await _ask_review(db, state, ctx, team, r, reviewer)
+            await _ask_review(db, state, ctx, team, r, reviewer, second_reviewer, again=False)
         if r["state"] in dtasks.NOTABLE and (note or "").strip():
             await get_limits(state).guard_paused(db, ctx)
             async with db.write() as c:
@@ -655,11 +659,12 @@ async def move_task(
         await _set_state(db, state, ctx, r, "working", note, assignee=who, claim=True, rule=rule)
     elif handed_in or (cur, stage) == ("in_progress", "review"):
         await _set_state(db, state, ctx, r, "review", note)
-        if reviewer:
-            await _ask_review(db, state, ctx, team, r, reviewer)
+        if reviewer or second_reviewer:
+            await _ask_review(db, state, ctx, team, r, reviewer, second_reviewer)
     elif stage == "complete":
         if r["on_kind"]:
             raise HubError(409, "task has an open blocker")
+        await reviews.not_before_both(db, ctx, task_id)
         if not cm.is_owner(ctx):  # EVIDENCE-GATES P2: Ayman's own word is evidence enough
             await evidence.on_complete(db, state.notifier, ctx.agent_id, task_id)
         await _set_state(db, state, ctx, r, "completed", note, check=check)
@@ -695,14 +700,25 @@ async def move_task(
 
 
 async def _ask_review(
-    db: Database, state: Any, ctx: AuthContext, team: Any, r: Any, reviewer: str
+    db: Database,
+    state: Any,
+    ctx: AuthContext,
+    team: Any,
+    r: Any,
+    reviewer: str | None,
+    second: str | None = None,
+    *,
+    again: bool = True,
 ) -> None:
-    await reviews.request(db, ctx.agent_id, r["message_id"], reviewer)
+    ask = await reviews.request(db, ctx, r["message_id"], reviewer, second, again=again)
     title = _task_json(r, lite=True)["title"]
-    await _dm(
-        db, state, ctx, reviewer, reviews.ask_line(r["message_id"], title),
-        {"kind": "task_review", "task_id": r["message_id"], "team_id": team["id"]},
-    )  # fmt: skip
+    both = [x["reviewer_id"] for x in await reviews.named(db, r["message_id"])] if ask else []
+    for who in ask:
+        other = next((x for x in both if x != who), "")
+        await _dm(
+            db, state, ctx, who, reviews.ask_line(r["message_id"], title, other),
+            {"kind": "task_review", "task_id": r["message_id"], "team_id": team["id"]},
+        )  # fmt: skip
 
 
 async def reassign(
@@ -723,6 +739,9 @@ async def reassign(
     ts = now()
     note = f"reassigned from {old or 'nobody'} to {assignee}"
     async with db.write() as c:
+        two = [x["reviewer_id"] for x in await reviews.named(db, task_id)]
+        if len(two) == 2 and assignee in two:
+            note += f", who was one of its two reviewers: {next(x for x in two if x != assignee)} is the only one now"
         cur = await c.execute(
             "UPDATE tasks SET assignee_id=?, claimed_at=CASE WHEN state='submitted' THEN NULL ELSE ? END, updated_at=?"
             " WHERE message_id=? AND state=? AND assignee_id IS ?",
@@ -730,10 +749,6 @@ async def reassign(
         )
         if cur.rowcount != 1:
             raise HubError(409, "the card changed meanwhile; look again")
-        # nobody reviews their own card
-        await c.execute(
-            "DELETE FROM card_reviews WHERE task_id=? AND reviewer_id=?", (task_id, assignee)
-        )
         await audit(c, ctx.agent_id, "task.reassign", task_id, {"from": old, "to": assignee})
         posted = await dtasks._record_update(c, task_id, ctx.agent_id, r["state"], note, None)  # noqa: SLF001
     await dtasks._announce(db, state.notifier, ctx.agent_id, posted)  # noqa: SLF001
@@ -1032,7 +1047,7 @@ async def block_task(
             task_id,
             ctx.agent_id,
             "input_required",
-            f"blocked on {on_id}{f' until {u_kind} {u_id}' if u_kind else ''}: {reason.strip()}",
+            f"blocked on {on_id}{blockers.until_words(u_kind, u_id)}: {reason.strip()}",
             None,
             extra={"not_him": True} if u_kind else None,  # it ends by itself: nobody waits for him
         )
@@ -1141,7 +1156,7 @@ async def unblock_task(
                 + f" (task {task_id})"
             )
             data = {"kind": "task_unblocked", "task_id": task_id, "team_id": team["id"]}
-            if back == "review" and (asked := await reviews.waiting_on(db, task_id)):
+            for asked in await reviews.waiting_on(db, task_id) if back == "review" else []:
                 await _dm(db, state, ctx, asked, text, data)  # its turn again
             if r["assignee_id"]:
                 if not quiet:

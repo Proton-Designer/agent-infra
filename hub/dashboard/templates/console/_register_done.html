@@ -1,7 +1,7 @@
 <div class="reg-done" role="status">
 <h4 class="reg-h">{{ f.label }} is registered</h4>
 <p class="muted small">Id <code>{{ f.id }}</code> · {{ f.kind }} · {{ f.tier }}{% if f.machine %} · {{ f.machine }}{% endif %}</p>
-<div class="confirm reg-token"><p><b>Token</b> <span class="muted">expires {{ expires or "never" }}. Shown ONCE and stored nowhere (only its hash): copy it now.</span></p>
+<div class="confirm reg-token"><p><b>Token</b> <span class="muted">expires {{ expires|w12 if expires else "never" }}. Shown ONCE and stored nowhere (only its hash): copy it now.</span></p>
 <code class="token" id="new-token">{{ token }}</code>
 <button type="button" class="t-btn sm" data-copy="{{ token }}" aria-label="Copy the token">Copy token</button></div>
 <h4 class="reg-h">Set it up</h4>

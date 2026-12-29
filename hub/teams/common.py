@@ -11,9 +11,11 @@ import logging
 import re
 import unicodedata
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from typing import Any
 
 from hub.auth.deps import AuthContext
+from hub.console import timefmt
 from hub.db.conn import Database
 from hub.rooms.errors import HubError
 
@@ -251,3 +253,25 @@ def check_title(title: Any) -> str:
     if len(t) > TITLE_MAX:
         raise HubError(422, TITLE_MSG)
     return t
+
+
+def due(value: Any) -> str | None:
+    """The one meaning of a due_at, for directives and tasks, as it is stored (UTC): a date without a time is the END of that day where
+    Ayman is; a time keeps its zone, and one without a zone is UTC."""
+    if value is None:
+        return None
+    text = value.strip() if isinstance(value, str) else ""
+    try:
+        d = timefmt.day_given(text, end=True) or datetime.fromisoformat(text.replace("Z", "+00:00"))
+        d = (d if d.tzinfo else d.replace(tzinfo=UTC)).astimezone(UTC)
+    except (ValueError, OverflowError):
+        raise HubError(422, "due_at must be ISO-8601, such as 2027-01-15 or 2027-01-15T17:00-06:00") from None  # fmt: skip
+    return d.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def due_kept(value: str | None) -> str | None:
+    """A due_at as it is read back: older rows hold it as it was given (a date alone, a time in another zone)."""
+    try:
+        return due(value)
+    except HubError:
+        return value

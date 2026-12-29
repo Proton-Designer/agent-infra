@@ -3,6 +3,7 @@
 import pytest
 
 from hub.config import Settings
+from hub.messages import forward
 from hub.rules import service as rules
 from tests.delivery.conftest import hub  # noqa: F401
 
@@ -59,3 +60,28 @@ async def test_what_peek_is_told_was_shown_comes_back_as_a_stub(hub):  # noqa: F
     await hub.client.get(f"/v1/inbox/peek?shown={mid}", headers=hub.h(token))
     [got] = (await hub.client.get("/v1/inbox", headers=hub.h(token))).json()["messages"]
     assert got["id"] == mid and got["content"].startswith("[already pushed")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "method,path,reads",
+    [
+        ("GET", "/v1/inbox", True),  # nothing there: it asked
+        ("GET", "/v1/inbox?since=0", True),
+        ("GET", "/v1/inbox?nudge=true", False),  # a doorbell and a hook only count
+        ("GET", "/v1/inbox/peek", False),
+        ("GET", "/v1/rooms", False),
+        ("POST", "/v1/inbox/read", True),
+    ],
+)
+async def test_only_who_asks_for_messages_reads(hub, method, path, reads):  # noqa: F811
+    """forward.has_read: what "nobody reads this address" rests on. A machine's supervisor calls the hub all day."""
+    w1, w2 = await hub.make("w1"), await hub.make("w2")
+    assert not await forward.has_read(hub.db, "w1")
+    if method == "POST":
+        r = await hub.client.post("/v1/dm/w1/messages", headers=hub.h(w2), json={"body": "x"})
+        assert r.status_code < 300, r.text
+    body = {"up_to_seq": 10**6} if method == "POST" else None
+    r = await hub.client.request(method, path, headers=hub.h(w1), json=body)
+    assert r.status_code < 300, r.text
+    assert await forward.has_read(hub.db, "w1") is reads

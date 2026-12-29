@@ -291,7 +291,7 @@ async def needs_you(db: Database, app_state: Any, owner_id: str) -> list[dict[st
     if s.public_oauth_enabled:
         for p in await oauth.pending(db):
             items.append({"kind": "oauth", "text": f"{p['host'] or p['client_name']}{' (self-registered, unverified)' if p.get('registered') else ''} wants to connect (code {p['code']})",
-                          "ref": None, "href": "/dashboard/classic#oauth-section"})  # fmt: skip
+                          "ref": None, "href": "/dashboard/security#oauth-section"})  # fmt: skip
     from hub.teams import delivery, reports
 
     for d in [

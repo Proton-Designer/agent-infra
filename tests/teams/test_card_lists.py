@@ -13,7 +13,6 @@ from hub.auth import scopes as sc
 from hub.auth.deps import AuthContext
 from hub.auth.tokens import in_seconds
 from hub.console import home, loose, needs_card
-from hub.dashboard import router as old_board
 from hub.db.util import new_id
 from hub.gates import evidence
 from hub.mcp import teams_tools
@@ -161,9 +160,6 @@ async def test_a_card_finished_8_days_ago_is_on_no_board_or_list_and_there_on_re
     # his page, on any device: gone, and back with one tick
     url = "/dashboard/fragments/loose-tasks?stage=complete"
     assert k not in (await con.get(url)).text and k in (await con.get(url + "&older=1")).text
-    # the first board, by state
-    cols = dict((await old_board.task_board(hub.db))["columns"])
-    assert [x["id"] for x in cols[ended]] == [fresh]
     # nothing is deleted, and by its id it is always there
     assert (await t.call("e1", "GET", "/v1/teams/kg2/pipeline?include_complete=all")).json()
     assert (await hub.db.fetchone("SELECT COUNT(*) n FROM tasks"))["n"] == 2

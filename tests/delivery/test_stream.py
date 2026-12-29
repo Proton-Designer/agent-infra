@@ -6,6 +6,7 @@ import httpx
 import websockets
 
 from hub.agents import service
+from hub.messages import forward
 from tests.delivery.conftest import add_message
 
 
@@ -40,6 +41,7 @@ async def test_sse_receives_message_event(live):
         it = read_events(resp)
         hello = await next_of(it, "hello")
         assert hello["agent_id"] == "a"
+        assert await forward.has_read(h.db, "a") and not await forward.has_read(h.db, "b")
         _, seq = await add_message(h, "b", body="over sse", publish_to=["a"])
         env = await next_of(it, "message")
         assert env["content"] == "over sse" and env["seq"] == seq
@@ -161,9 +163,13 @@ async def test_dropped_streams_do_not_wedge_the_db(live):
         async with h.client.stream("GET", "/v1/stream", headers=h.h(a)) as resp:
             it = read_events(resp)
             await next_of(it, "hello")
-    await asyncio.sleep(0.3)
-    row = await h.db.fetchone("SELECT connected FROM presence WHERE agent_id='a'")
-    assert row["connected"] == 0
+    row = None
+    for _ in range(400):  # each dropped stream says so once; how soon is the machine's load
+        row = await h.db.fetchone("SELECT connected FROM presence WHERE agent_id='a'")
+        if row["connected"] == 0:
+            break
+        await asyncio.sleep(0.05)
+    assert row is not None and row["connected"] == 0
     # a write after all the cancellations still works
     r = await h.client.put("/v1/agents/me/status", headers=h.h(a), json={"status": "busy"})
     assert r.status_code == 200

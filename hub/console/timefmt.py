@@ -8,7 +8,7 @@ hub/dashboard/router.py) and hub/dashboard/static/fmt.js for anything the browse
 from __future__ import annotations
 
 import os
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from functools import lru_cache
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from hub.config import Settings
 
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
 
 DEFAULT_ZONE = str(Settings.model_fields["wake_timezone"].default)
@@ -75,7 +76,11 @@ def day(d: date, today: date | None = None) -> str:
         return "Today"
     if d == t - timedelta(days=1):
         return "Yesterday"
-    return f"{MONTHS[d.month - 1]} {d.day}" + (f", {d.year}" if d.year != t.year else "")
+    return _month_day(d, t)
+
+
+def _month_day(d: date, today: date) -> str:
+    return f"{MONTHS[d.month - 1]} {d.day}" + (f", {d.year}" if d.year != today.year else "")
 
 
 def t12(v: Any) -> str:
@@ -123,5 +128,44 @@ def ctime(v: Any) -> str:
     if age == 1:
         return "Yesterday"
     if age < 7:
-        return ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")[d.weekday()]
+        return WEEKDAYS[d.weekday()]
     return day(d.date(), today)
+
+
+# ---- text that is kept (a message, a note on a card): read on another day, "Today" and "Yesterday" would be wrong ----------------
+def on12(v: Any) -> str:
+    """The day of it: 'Nov 24' / 'Nov 24, 2025'."""
+    d = _parse(v)
+    return _month_day(d.date(), now().date()) if d else ""
+
+
+def at12(v: Any) -> str:
+    """'Nov 24, 1:29 PM CT'."""
+    d = _parse(v)
+    return f"{on12(d)}, {clock(d)}" if d else ""
+
+
+def wd12(v: Any) -> str:
+    """Something within the week: 'Tue 1:29 PM CT'."""
+    d = _parse(v)
+    return f"{WEEKDAYS[d.weekday()]} {clock(d)}" if d else ""
+
+
+def ymd(v: Any) -> str:
+    """The day of it as 'YYYY-MM-DD', to keep beside the instant."""
+    d = _parse(v)
+    return d.date().isoformat() if d else ""
+
+
+def day_given(v: str, *, end: bool = False) -> datetime | None:
+    """The instant a date without a time stands for (2027-01-15, also written 20270115 or 2027-W02-5): the start, or the last second, of
+    that day in the zone it will be shown in. Read as midnight UTC it would be shown as the day before. None for anything else."""
+    try:
+        d = date.fromisoformat(v)
+    except ValueError:
+        return None
+    at = time(23, 59, 59) if end else time()
+    try:
+        return datetime.combine(d, at, ZoneInfo(zone_name())).astimezone(UTC)
+    except OverflowError:  # the last day of the year 9999
+        return None

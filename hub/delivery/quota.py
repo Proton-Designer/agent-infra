@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from hub import alive
 from hub.auth.deps import AuthContext, current_agent, get_db
+from hub.console import timefmt
 from hub.db.conn import Database
 from hub.delivery import addressed, plan, reminders
 from hub.messages import system_posts
@@ -69,7 +70,7 @@ def _at(epoch: float | None, latest: datetime) -> str | None:
 
 
 def hhmm(ts: str) -> str:
-    return _t(ts).astimezone().strftime("%H:%M")
+    return timefmt.t12(ts)
 
 
 # ------------------------------------------------------------------------------------------------ readings
