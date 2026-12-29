@@ -9,6 +9,7 @@ CREATE TABLE card_second_reviews (
   verdict TEXT CHECK (verdict IS NULL OR verdict IN ('APPROVE','CHANGES')),
   verdict_by TEXT,
   verdict_at TEXT,
+  named_by TEXT NOT NULL DEFAULT '',  -- who asked for the second one and may take it back; '' = whoever has or had the card
   PRIMARY KEY (task_id, sha)
 );
 CREATE INDEX card_second_reviews_waiting ON card_second_reviews(reviewer_id) WHERE verdict IS NULL;
@@ -25,9 +26,10 @@ WHEN NEW.assignee_id IS NOT NULL
 BEGIN
   DELETE FROM card_reviews WHERE task_id = NEW.message_id AND reviewer_id = NEW.assignee_id;
   DELETE FROM card_second_reviews WHERE task_id = NEW.message_id AND reviewer_id = NEW.assignee_id;
+  UPDATE card_second_reviews SET named_by = '' WHERE task_id = NEW.message_id AND named_by = NEW.assignee_id;
 END;
 -- what every question about "the card's reviews" reads. seat 1 = the card's reviewer, 2 = the second one
 CREATE VIEW both_card_reviews AS
-  SELECT 1 AS seat, task_id, sha, reviewer_id, requested_at, verdict, verdict_by, verdict_at FROM card_reviews
+  SELECT 1 AS seat, task_id, sha, reviewer_id, requested_at, verdict, verdict_by, verdict_at, '' AS named_by FROM card_reviews
   UNION ALL
-  SELECT 2, task_id, sha, reviewer_id, requested_at, verdict, verdict_by, verdict_at FROM card_second_reviews;
+  SELECT 2, task_id, sha, reviewer_id, requested_at, verdict, verdict_by, verdict_at, named_by FROM card_second_reviews;
