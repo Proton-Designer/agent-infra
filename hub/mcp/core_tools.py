@@ -18,7 +18,8 @@ CORE = frozenset(
         "wait_for_message", "whoami",
     }
 )  # fmt: skip
-_REF = re.compile(r"(id|data|file):([0-9A-Za-z]{10,40})(?:@(\d{1,9}))?")
+# an id of the hub is a ULID: "file:requirements" and "data:warehouse2025" are words to search for
+_REF = re.compile(r"(id|data|file):([0-7][0-9A-HJKMNP-TV-Z]{25})(?:@(\d{1,9}))?")
 _ROOM = re.compile(r"[^A-Za-z0-9._:#-]+")
 
 
