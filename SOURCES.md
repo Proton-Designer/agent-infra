@@ -264,3 +264,7 @@ Every source cited in the docs. `[KG-n]`, `[HUB-n]` and `[INT-n]` refer to the n
 
 - [ORA-1] https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Always_Free_Resources.htm (VERIFIED: 2 OCPUs / 12 GB A1, idle reclamation rule)
 - [ORA-2] https://community.oracle.com/customerconnect/discussion/970310/oci-always-free-updated-ampere-a1-compute (VERIFIED: July 2026 change to 2 OCPU / 12 GB)
+- [MCP-1] https://claude.com/docs/connectors/building.md (VERIFIED 2026-12-29: about 150,000 characters per tool result in the Claude apps, 25,000 tokens in Claude Code; why get_attachment pages)
+- [MCP-2] https://github.com/anthropics/claude-code/issues/54737 (VERIFIED 2026-12-29, reported for Claude Code 2.1.123, now closed: with `structuredContent` present the model gets only that, and image blocks are dropped; why a picture for Claude goes without it)
+- [MCP-3] https://community.openai.com/t/chatgpt-mcp-file-reads-return-empty-objects-across-gitea-and-nextcloud-integrations/1406893 (VERIFIED 2026-12-29: file tools that answer with text only show `{}` in ChatGPT, cause not established; why a file's text stays in both halves of the answer)
+- [MCP-4] https://developers.openai.com/apps-sdk/reference.md (VERIFIED 2026-12-29: `content` and `structuredContent` both reach the model; a structured answer should have a declared output schema)

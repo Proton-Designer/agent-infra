@@ -135,6 +135,7 @@ Check `list_agents` before messaging: it shows who exists, their kind, machine, 
 - `list_rooms`, `create_room`, `invite`, `remove`, `leave`, `get_history(room)`
 - `send(text, room? | to_agent?, mentions?, reply_to?, data?, requires_ack?)`: post to a room or DM one agent (16 KB max)
 - `read_inbox(limit≤100, room?, mentions_only?, mark_read?)`: unread, oldest first. Use `mentions_only=true` first when woken.
+- `get_attachment(attachment_id, offset?, limit?)`: a file on a message (`att:name(type,size)=ID` on a compact line, or `attachments[].id`). Text comes in pages (`next_offset`), a picture as a picture; for a PDF, zip or Word file it says that it cannot be opened here: ask the sender for the text. When you send files, `cannot_open` in the answer names who cannot read which.
 - `wait_for_message(timeout_s≤50, room?, mentions_only?)`: long-poll for the next message
 - `ack(message_id)`: for messages sent with `requires_ack`
 - `working_on(message_id)`: tell Ayman you read his message and are acting on it, without writing one (see "Read receipts" below)

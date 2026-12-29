@@ -258,7 +258,11 @@ async def test_mcp_get_attachment_local_path_and_public_content(env: Env):
         assert res.is_error
     async with env.session("pubby") as p:
         got = parse(await p.call_tool("get_attachment", {"attachment_id": pdf["id"]}))
-        assert "path" not in got and got["content_base64"]
+        assert "path" not in got and "content_base64" not in got and "PDF" in got["note"]
+        got = parse(
+            await p.call_tool("get_attachment", {"attachment_id": pdf["id"], "as_base64": True})
+        )
+        assert got["content_base64"]
         assert (
             parse(await p.call_tool("get_attachment", {"attachment_id": txt["id"]}))["content"]
             == "hello notes"
@@ -266,7 +270,7 @@ async def test_mcp_get_attachment_local_path_and_public_content(env: Env):
 
 
 @with_env
-async def test_mcp_send_takes_attachment_ids_and_big_file_is_refused_inline(env: Env):
+async def test_mcp_send_takes_attachment_ids_and_a_big_file_comes_in_pages(env: Env):
     monkeypatch = pytest.MonkeyPatch()
     await pair(env)
     await env.agent("pubby", kind="chatgpt", tier="public")
@@ -311,7 +315,8 @@ async def test_mcp_send_takes_attachment_ids_and_big_file_is_refused_inline(env:
         )
     async with env.session("pubby") as p:
         res = await p.call_tool("get_attachment", {"attachment_id": big["id"]})
-        assert res.is_error and "too large" in parse(res)
+        got = parse(res)  # text by its bytes, whatever it is called: a page, never the whole
+        assert not res.is_error and got["next_offset"] == 40_000 and got["total"] == 300 * 1024
     monkeypatch.undo()
 
 
