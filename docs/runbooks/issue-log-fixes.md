@@ -1,12 +1,12 @@
 # Issue log fixes: review and release guide
 
-Branch `sage/issue-log` (e6e18cb7), base 14d4389b. "Item" = number in the Agent Hub Issue Log.
+Branch `sage/issue-log`, joined with `main` 39eb4614 (TYPE-ONCE and JOBS-LEASE are in). Shared root 14d4389b. "Item" = number in the Agent Hub Issue Log.
 
 ## Summary
 
 **In:** items 1 to 7, 9, 10, 12, 18, 19, 21; parts of 8, 17, 20. **Not in:** 11, 13 to 16.
 
-**Order to review:** as below; later parts use earlier ones. One part: `git diff <merge>^1 <merge>`.
+**Order to review:** as below; later parts use earlier ones. One part: `git diff <merge>^1 <merge>`; the merges in order: `git log --first-parent 14d4389b..sage/issue-log`.
 
 **Off by default:** off-site alarm, projects without a note. **Only counting:** the clock for blocked cards. **The rest works from the first start.**
 
@@ -101,6 +101,38 @@ Branch `sage/issue-log` (e6e18cb7), base 14d4389b. "Item" = number in the Agent 
 - **Live:** no change, except that `tailscale-expose.sh` no longer stops at an unset `SSH_CONNECTION`.
 - **Gap:** a Linux run does not count as a pass on the hub.
 
+## READ-THEN-ACT (4e6d3f85 to 3011442f)
+
+- **Items:** none by number; the same cause sits under 1, 5, 10, 12 and 19. **Cause:** a function read, decided, and wrote in a later transaction: two callers at once both acted, or neither.
+- **Look first:** `hub/delivery/wake.py` (caps), `hub/oauth/service.py`, `hub/teams/pipeline.py`, `service.py`; `tests/db/test_reads_before_writes.py`, the list of every function that still reads first, with why that is safe.
+- **Tests:** `tests/at_once.py` and the `*_at_once` files, `tests/db/test_read_then_act`: 70 cases of two callers at once, 64 fail on the old code.
+- **Live:** no new behaviour for one caller. A sign-in code used twice at the same moment ends that sign-in, as a later second use did.
+- **Undo:** conflicts with later parts: the whole way back.
+- **Rule from now on:** a new function that reads, then writes, must decide inside `db.write()` or be added to the list, else the test fails.
+
+## Second review (01558431 and fe0923c9)
+
+Another agent tried to break the late parts, EVIDENCE and LINUX-TESTS, and started the new hub on a made-up copy of a live-like database. What it found and fixed:
+
+| Where | What |
+|---|---|
+| MCP | The cap on one answer holds for what is sent, quotes and other alphabets included (it could grow to 80,000 characters); the rest is the next page and stays unread |
+| CARDS, late events | Ayman's own CHANGES on a finished card reaches the lead as his message; the same words about a card finished again are told again |
+| RECEIVED | The first start no longer repeats, at night, an alert he was told of |
+| Board against git | One pass read the audit log once per finished card (10 s for 650 cards); now once |
+| EVIDENCE hook | One time budget under the 5 s limit; a slow git or a clock that was ahead no longer jams a session; a damaged rules copy no longer opens the gate |
+| EVIDENCE shell | A check inside a comment, heredoc, trap, `set -n`, `make -i` or `--help` proves nothing; passwords in a piped login are masked |
+| Recorder notices | At most one message an hour to a lead, in the hub's own words |
+| `stale-code.sh` | Without its helpers it says it cannot tell |
+
+## JOBS-LEASE, as joined (0a5b155d, a28dd028)
+
+Yours, with three changes for review:
+
+- `hub/machines/service.py`: the queue notice is decided and written in the transaction that stores the report, so two reports at once tell once and a failed notice is tried again.
+- Ayman's line at 2 hours has no hub-outage right any more: at night it waits for the end of quiet hours, and is dropped if the wait has ended by then (`attention._over`, `queue-wait`).
+- `hub/teams/waits.py` reads 2 MB of `waits.jsonl` (was 200 KB): with a line a minute per waiting job, a day no longer fitted.
+
 ## JOIN commits
 
 | Commit | What |
@@ -121,9 +153,9 @@ Branch `sage/issue-log` (e6e18cb7), base 14d4389b. "Item" = number in the Agent 
 
 ## Before the merge, on the Mini
 
-1. Bring in `main` (714b0909, TYPE-ONCE). No conflicts, but `test_no_script_calls_a_macos_form_past_the_helpers` then fails on `scripts/overnight/watchdog.sh`: use the helper or exempt it.
+1. Bring in what `main` got after 39eb4614.
 2. `uv run pytest -m macos` (4 tests), `uv run pytest tests/scripts`, `make console-qa`.
-3. `HUB_TESTS_STRICT=1 make check`, with a browser and Docker: strict fails on a skip for want of one. Between 07:00 and 23:00 Dallas time `test_aymans_queued_push_is_dropped_when_the_card_needs_him_no_more` mostly fails: the test hub's own loop releases the queue by the real clock. Fix the test first.
+3. `HUB_TESTS_STRICT=1 make check`, with a browser and Docker: strict fails on a skip for want of one.
 4. Migrate a copy of the newest backup: `uv run python -m hub.db.migrate <copy>`.
 5. Gates (console, Rules): the commits name no card, so `card_merge` or `card_deploy` on `enforce` refuses.
 6. Merge without squashing, or no part can be reverted alone.
@@ -149,11 +181,22 @@ Branch `sage/issue-log` (e6e18cb7), base 14d4389b. "Item" = number in the Agent 
 | CARDS | `schema_migrations` has 75; Done column says "last 7 days" |
 | EVIDENCE | `GET /v1/gates` (admin): `recorders` with version 0.2.19, `lost` 0; supervisor log `bin_refreshed` |
 
+Not proven here: the macOS tests, the browser tests, bash 3.2 and a copy of the live database.
+
+## Seen on the way, yours to decide
+
+- `hub/db/migrate.py`: two starters at once can both apply a migration.
+- `hub_teams/guard.py`: a fixed path for `lsof`.
+- `agent-job`'s record of a pass stores no platform, so a Linux pass cannot be told from one on the Mini.
+- `waits.jsonl` only grows; nothing trims it.
+- How often is the Mini's supervisor silent for over 5 minutes by day? Each one rings.
+- An idle member without a channel is no longer woken by room chatter; `needs_me` gave way to the hub's own `nudge=true`; the settle time is 10 s.
+
 ## The way back
 
 **Whole:** if the off-site alarm is on, first set `HUB_DEADMAN=off` and restart, or ntfy rings falsely. Then `scripts/prod.sh deploy <last sha before the merge>`. Teams get the old hook back by themselves; take the user plugin back too. Migration 075 stays and the old code runs on it (checked with its own `tests/teams` and `tests/delivery`). Parked cards show as backlog, cards blocked in review as review; waits for a card or date need a person. Results still in `evidence/` are not sent. Restore the backup only if the database is damaged: newer messages are lost.
 
-**One part** (`git revert -m 1 <merge>`, tried on e6e18cb7):
+**One part** (`git revert -m 1 <merge>`, tried on e6e18cb7, before the second review and READ-THEN-ACT: try again before relying on it):
 
 | Part | Result |
 |---|---|
