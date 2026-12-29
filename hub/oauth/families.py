@@ -203,7 +203,7 @@ async def _ran_out_long_ago(c: Any, families: list[str]) -> Posts:
         if await _unclosed(c, agent_id) or (agent := await _agent(c, agent_id)) is None:
             continue  # it works, or it ran out just now and is told by itself
         who, app, _, personas = agent
-        names.append(f"{who} ({app}{', with ' + personas if personas else ''})")
+        names.append(f"{who}, {app}" + (f", with {personas}" if personas else ""))
     if not names:
         return []
     seq = await system_posts.dispatch_owner(
