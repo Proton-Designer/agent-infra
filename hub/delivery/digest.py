@@ -13,7 +13,7 @@ from hub.console.home import is_test
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import now
-from hub.delivery import channel_state
+from hub.delivery import channel_state, unread
 from hub.gates import service as gates
 from hub.messages import attention, system_posts
 from hub.messages import stats as comms_stats
@@ -227,6 +227,8 @@ async def build(
     if gates.ON and not agent and not team:  # EVIDENCE-GATES: what the checks caught
         if line := gates.digest_line(await gates.counts(db, start)):
             text += f"\n{line}"
+    if not agent and not team and (deaf := await unread.digest_line(db, at)):  # UNREAD-ALARM
+        text += f"\n{deaf}"
     if not agent and not team and (line := await truth.digest_line(db, start)):  # PIPELINE-TRUTH
         text += f"\n{line}"
     if (
