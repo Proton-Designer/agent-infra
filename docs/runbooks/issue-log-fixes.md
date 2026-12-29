@@ -158,7 +158,7 @@ Yours, with three changes for review:
 3. `HUB_TESTS_STRICT=1 make check`, with a browser and Docker: strict fails on a skip for want of one.
 4. Migrate a copy of the newest backup: `uv run python -m hub.db.migrate <copy>`.
 5. Gates (console, Rules): the commits name no card, so `card_merge` or `card_deploy` on `enforce` refuses.
-6. Merge without squashing, or no part can be reverted alone.
+6. Merge without squashing: the merges are how the parts are read and traced later.
 
 ## Deploy
 
@@ -196,11 +196,4 @@ Not proven here: the macOS tests, the browser tests, bash 3.2 and a copy of the 
 
 **Whole:** if the off-site alarm is on, first set `HUB_DEADMAN=off` and restart, or ntfy rings falsely. Then `scripts/prod.sh deploy <last sha before the merge>`. Teams get the old hook back by themselves; take the user plugin back too. Migration 075 stays and the old code runs on it (checked with its own `tests/teams` and `tests/delivery`). Parked cards show as backlog, cards blocked in review as review; waits for a card or date need a person. Results still in `evidence/` are not sent. Restore the backup only if the database is damaged: newer messages are lost.
 
-**One part** (`git revert -m 1 <merge>`, tried on e6e18cb7, before the second review and READ-THEN-ACT: try again before relying on it):
-
-| Part | Result |
-|---|---|
-| EVIDENCE, LINUX-TESTS, late events | Reverts cleanly alone |
-| Old tool lists | Revert 55bce693 too; `block_task` then names `ask_owner` where it is not offered |
-| Reminders | Only after late events: `late.py` imports `reminders.py` |
-| RECEIVED, ALERTS, OAUTH, MCP, CARDS (first merge), ALIVE | Conflicts with later parts: use the settings or the whole way back |
+**One part:** tried with `git revert -m 1 <merge>` on the final branch. The review of the late parts (01558431) reverts cleanly alone, and that brings its faults back. The review of EVIDENCE (fe0923c9) conflicts in one test file. Every other part conflicts with a later one, because the parts share files. So for one part use its setting, or a fix on top; without either, the whole way back.
