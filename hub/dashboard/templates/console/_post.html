@@ -1,10 +1,10 @@
 {% if not room.i_am_member and room.kind != "dm" %}
 <p id="post-form" data-qa="post-form" class="muted">You are not a member of this room, so you cannot post here (join it first).</p>
 {% else %}
-<form id="post-form" data-qa="post-form" class="post" data-composer data-attach-target="{{ room.id }}" data-mentions='{{ room.mentionable|tojson }}' hx-post="/dashboard/channels/{{ room.id }}/post" hx-target="#post-form" hx-swap="outerHTML">
+<form id="post-form" data-qa="post-form" class="post" data-composer data-attach-target="{{ room.id }}" data-mentions='{{ room.mentionable|tojson }}' hx-post="/dashboard/channels/{{ room.id }}/post" hx-target="#post-form" hx-swap="outerHTML"{% if sent_row %} data-sent='{{ sent_row|tojson }}'{% endif %}>
 <div id="reply-bar" class="reply-bar" hidden><span>Replying to <b id="reply-who"></b></span><button type="button" data-reply-clear aria-label="Cancel reply">✕</button></div><input type="hidden" name="thread_root" id="thread-root" value="">
 <input type="hidden" name="mentions" value="">
 <textarea data-qa="post-body" name="body" rows="1" maxlength="16000" placeholder="Message as ayman…" aria-label="Message as ayman" required></textarea>
-<button class="primary" data-qa="post-send" aria-label="Send"><svg class="ic" aria-hidden="true"><use href="#os-send"/></svg></button>{% if result %}<span data-qa="post-{{ 'ok' if result.ok else 'err' }}" class="{{ 'ok' if result.ok else 'err' }}" role="status">{{ result.text }}</span>{% endif %}
+<button class="primary" data-qa="post-send" aria-label="Send"><svg class="ic" aria-hidden="true"><use href="#os-send"/></svg></button>{% if result %}<span data-qa="post-{{ 'ok' if result.ok else 'err' }}" {% if result.ok %}hidden{% else %}class="err"{% endif %} role="status">{{ result.text }}</span>{% endif %}
 </form>
 {% endif %}

@@ -755,12 +755,14 @@
     document.dispatchEvent(new CustomEvent("bv:delta", { detail: { added: addIds.length, changed: chgIds.length, removed: (d.nodes_removed || []).length } }));
   }
   function stream() {
-    if (!window.EventSource) return;
-    var es = new EventSource(root.getAttribute("data-stream"));
-    es.addEventListener("hello", function () { el.live.className = "live-dot on"; el.live.title = "live: updates arrive as the indexer changes the graph"; });
-    es.addEventListener("delta", function (e) { try { applyDelta(JSON.parse(e.data)); } catch (x) { /* ignore a bad frame */ } });
-    es.addEventListener("resync", function () { load(true); });
-    es.onerror = function () { el.live.className = "live-dot err"; el.live.title = "reconnecting…"; };
+    if (!window.Live) return;
+    window.Live.stream(root.getAttribute("data-stream"), {
+      hello: function () { el.live.className = "live-dot on"; el.live.title = "live: updates arrive as the indexer changes the graph"; },
+      delta: function (e) { try { applyDelta(JSON.parse(e.data)); } catch (x) { /* ignore a bad frame */ } },
+      resync: function () { load(true); },
+      onBack: function () { load(true); },
+      onDown: function () { el.live.className = "live-dot err"; el.live.title = "reconnecting…"; }
+    });
   }
 
   // ------------------------------------------------------------------ loading
@@ -959,15 +961,15 @@
       .catch(function () { res.textContent = "not sent: the hub did not answer"; res.className = "err"; });
   });
   function libFeed() {
-    var feed = $("lib-feed"); if (!feed || feed.__live || !window.EventSource) return; feed.__live = true;
+    var feed = $("lib-feed"); if (!feed || feed.__live || !window.Live) return; feed.__live = true;
     feed.scrollTop = feed.scrollHeight;
-    var room = feed.getAttribute("data-room"), es = new EventSource("/dashboard/stream");
-    es.addEventListener("message", function (e) {
+    var room = feed.getAttribute("data-room");
+    window.Live.stream("/dashboard/stream", { message: function (e) {
       var m; try { m = JSON.parse(e.data); } catch (x) { return; } if (m.room_id !== room) return;
       var empty = feed.querySelector(".empty"); if (empty) empty.remove();
       if (feed.querySelector("[data-id='" + m.id + "']")) return; feed.appendChild(window.Chat.bubble(m));  // chat.js enhances it; the feed keeps its last 80
       while (feed.querySelectorAll(":scope > li.msg").length > 80) { var f0 = feed.querySelector(":scope > li.msg"); if (f0) f0.remove(); else break; }
-    });
+    } });
   }
   document.body.addEventListener("htmx:afterSettle", libFeed);
   document.body.addEventListener("htmx:afterSwap", function (e) { var d = $("lib-status"); var dot = $("bv-lib-dot"); if (d && dot && e.target === d) { var s = d.querySelector(".dot"); if (s) dot.className = s.className; } });

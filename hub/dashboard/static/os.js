@@ -173,35 +173,60 @@
   function nearBottom() { return !feed || feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80; }
   function startFeed() {  // on load, and again for every screen swapped in (nav.js closes the stream of the one left)
     feed = $("#feed"); state = $("#feed-state");
-    if (!feed || !window.EventSource) return;
-    var room = feed.getAttribute("data-room");
-    var es = new EventSource("/dashboard/stream");
-    es.addEventListener("hello", function () { if (state) state.textContent = "live"; });
-    es.addEventListener("message", function (e) {
-      var m; try { m = JSON.parse(e.data); } catch (x) { return; }
-      feed = $("#feed"); state = $("#feed-state"); if (!feed) return; room = feed.getAttribute("data-room");  // TASK-191: the Chat tab swaps the conversation in place
-      if (room && m.room_id !== room) return;
-      var stick = nearBottom() || m.from === "ayman";  // do not yank a reader who scrolled up (own posts always follow)
-      var li = room && window.Chat ? window.Chat.bubble(m) : bubble(m, m.from === "ayman");  // TASK-170: one chat look
-      if (room && li.querySelector) { var rb = li.querySelector(".reacts"); if (rb && m.id) renderReacts(rb, m.id, m.reactions, !!doc.getElementById("thread-root")); }
-      if (!room) { li.firstChild.firstChild.textContent = (m.room || "") + " \u00b7 " + (m.from || ""); feed.insertBefore(li, feed.firstChild); } else feed.appendChild(li);
-      while (feed.children.length > 200) feed.removeChild(room ? feed.firstChild : feed.lastChild);
-      if (room && stick) toBottom();
+    if ((!feed && !$("#cpane")) || !window.Live) return;  // the Chat tab may get its conversation later, swapped in place
+    window.Live.stream("/dashboard/stream", {
+      onUp: function () { say("live"); },
+      onDown: function () { say("reconnecting…"); },
+      onBack: catchUp,
+      message: function (e) { var m; try { m = JSON.parse(e.data); } catch (x) { return; } addRow(m); },
+      reaction: function (e) {  // TASK-142: the chips of one message changed (anyone, any side): no reload
+        var m; try { m = JSON.parse(e.data); } catch (x) { return; }
+        feed = $("#feed"); if (!feed) return; var room = feed.getAttribute("data-room");
+        if (!room || m.room_id !== room) return;
+        var box = feed.querySelector('.reacts[data-for="' + m.message_id + '"]'); if (box) renderReacts(box, m.message_id, m.reactions, !!doc.getElementById("thread-root"));
+      }
     });
-    es.addEventListener("reaction", function (e) {  // TASK-142: the chips of one message changed (anyone, any side): no reload
-      var m; try { m = JSON.parse(e.data); } catch (x) { return; }
-      feed = $("#feed"); if (!feed) return; room = feed.getAttribute("data-room");
-      if (!room || m.room_id !== room) return;
-      var box = feed.querySelector('.reacts[data-for="' + m.message_id + '"]'); if (box) renderReacts(box, m.message_id, m.reactions, !!doc.getElementById("thread-root"));
-    });
-    es.addEventListener("lagging", function () { if (state) state.textContent = "lagging: reload the page"; es.close(); });
-    es.onerror = function () { if (state) state.textContent = "reconnecting…"; };
     toBottom();
   }
+  function say(text) { state = $("#feed-state"); if (state) state.textContent = text; }
+  // one message into the open feed: from the stream, or from the answer to your own send (whichever is first; never twice)
+  function addRow(m) {
+    feed = $("#feed"); if (!feed) return; var room = feed.getAttribute("data-room");  // TASK-191: the Chat tab swaps the conversation in place
+    if (room && m.room_id !== room) return;
+    if (room && m.id && feed.querySelector(':scope > li[data-id="' + m.id + '"]')) return;
+    var stick = nearBottom() || m.from === "ayman";  // do not yank a reader who scrolled up (own posts always follow)
+    var li = room && window.Chat ? window.Chat.bubble(m) : bubble(m, m.from === "ayman");  // TASK-170: one chat look
+    if (room && li.querySelector) { var rb = li.querySelector(".reacts"); if (rb && m.id) renderReacts(rb, m.id, m.reactions, !!doc.getElementById("thread-root")); }
+    if (!room) { li.firstChild.firstChild.textContent = (m.room || "") + " \u00b7 " + (m.from || ""); feed.insertBefore(li, feed.firstChild); } else feed.appendChild(li);
+    while (feed.children.length > 200) feed.removeChild(room ? feed.firstChild : feed.lastChild);
+    if (room && stick) toBottom();
+  }
+  var missed = false;  // the stream came back while the tab was hidden: fetching marks the room read, so wait until it is seen
+  function catchUp() {
+    feed = $("#feed"); var room = feed && feed.getAttribute("data-room"); if (!room) return;
+    if (doc.hidden) { missed = true; return; }
+    missed = false;
+    window.Live.page("/dashboard/chat/pane/" + encodeURIComponent(room)).then(function (page) {
+      var cur = $("#feed"); if (!page || !cur || cur.getAttribute("data-room") !== room) return;
+      feed = cur; var stick = nearBottom();
+      if (window.Live.merge(cur, page.querySelector("#feed")) && stick) toBottom();
+    });
+  }
+  doc.addEventListener("visibilitychange", function () { if (!doc.hidden && missed) catchUp(); });
   startFeed();
   doc.addEventListener("hub:enter", function () { stampAll(); startFeed(); });
   // the composer: keep the focus and scroll after a send; Cmd/Ctrl-Enter sends
-  doc.body.addEventListener("htmx:afterSwap", function (e) { if (e.target && e.target.id === "post-form") { var t = $("#post-form textarea"); if (t) t.focus(); toBottom(); if ($(".ok", e.target)) toast("sent"); } });
+  // composer.js rebuilds the swapped-in form after this listener (that drops the focus): wait for it, then focus, add the row and scroll in one
+  // step, before anything is drawn, so the form keeps its height and the feed does not bounce
+  doc.body.addEventListener("htmx:afterSwap", function (e) {
+    if (!e.target || e.target.id !== "post-form") return;
+    var swapped = e.target;
+    Promise.resolve().then(function () {
+      var sent = $("#post-form[data-sent]"), t = $("#post-form textarea"); if (t) t.focus();
+      if (sent) { try { addRow(JSON.parse(sent.getAttribute("data-sent"))); } catch (x) { /* the stream brings it */ } }
+      toBottom(); if ($('[data-qa="post-ok"]', swapped)) toast("sent");
+    });
+  });
   // Enter sends, Shift+Enter is a newline; never mid-IME composition; blank text does not send. Every message composer (rooms, DMs, replies) is #post-form.
   doc.addEventListener("keydown", function (e) {
     var t = e.target; if (e.key !== "Enter" || !t || !t.matches || !t.matches("#post-form textarea")) return;
