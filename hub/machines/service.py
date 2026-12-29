@@ -162,7 +162,9 @@ async def _queue_wait(
     wait = m.get("queue")
     if not wait:
         return
-    if wait["waited_s"] < LEAD_AFTER_S:  # the queue moved on to a younger wait: still the same episode
+    if (
+        wait["waited_s"] < LEAD_AFTER_S
+    ):  # the queue moved on to a younger wait: still the same episode
         if prev.get("queue_told"):
             m["queue_told"] = prev["queue_told"]
         return
