@@ -172,6 +172,16 @@ Branches `sage/lead-ship`, on `main` c46b12c0, and `sage/second-reviewer`, on to
 **Who reads an address** (correction of UNREAD-ALARM). **Cause:** "has never read" was asked of the read cursor, and joining a room sets one, so on a used hub it was false for every agent. **Now:** an agent has read once it has asked for its messages (`read_inbox`, `/v1/inbox`, the stream, a room's history; written once per agent as `opened-inbox:<id>` in `hub_state`), once its cursor went forward, or when its cursor stands on a message from after it joined (readers from before this). A doorbell that only counts, and any other call, is not reading. This also corrects "nobody reads this address" for an identity without a wake that somebody put in a room. **Look first:** `hub/messages/forward.py` (`HAS_READ`, `opened`). **Tests:** `test_send_only_forward`, `test_unread_alarm`, `test_peek_setting`. **Live:** the two `--send-only` settings can stay.
 **A recorder's silence:** a job that no Claude Code session ran says nothing about a session's recorder, so it no longer excuses a run that is not on record (`waits.jsonl` now says `session`). Left: a commit made outside the session on purpose, then 15 minutes of waiting; it is audited.
 
+## After the first round: the console
+
+Branch `sage/console-clean`, on top of `sage/second-reviewer`.
+
+**The first dashboard is gone.** `/dashboard/classic` leads to Home, `#oauth-section` to Security. What only it could do moved: asking an idle agent to take a waiting task, and the link to a result, are in the task's drawer. A guard test allows a live stream only in the one shared helper. **Tests:** `tests/console`, `tests/dashboard`.
+**One time zone.** Every time Ayman reads is in his zone (`hub/console/timefmt.py`), with a guard test over templates and texts. **A date without a time is that day where Ayman is**, the same for a directive, a task, `until` and `ask_owner`: due at its end, parked until its start. Before, it was midnight UTC, the evening before for him. A time with its zone means what it did; one without a zone is still UTC.
+**Live:** agents still get times in UTC. "Late" and "on time" of cards with a bare date can move by a day. The texts of four tools changed (due date, `until`), so apps may show them as new. A directive that got a bare date before this keeps the day before. Tabs of the old page left open keep their stream until they are closed.
+**Not proven here:** no browser; please run `make console-qa`, and once the hop from `/dashboard/classic#oauth-section`, and the select in a waiting task's drawer.
+**Undo:** alone; stored dates stay readable.
+
 ## New settings
 
 | Setting | Default | Values |
