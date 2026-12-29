@@ -1368,9 +1368,71 @@ def _addopts() -> str:
     return f"export PYTEST_ADDOPTS={shlex.quote(given)} ; " if given else ""
 
 
+_HEREDOC = re.compile(r"<<(-?)[ \t]*(?:'([^'\n]+)'|\"([^\"\n]+)\"|\\?([^\s;&|<>()'\"`\\]+))")
+_FEEDS_A_SHELL = re.compile(r"(?<![\w.-])(?:ssh|(?:ba|z|da|k)?sh)(?![\w.-])")
+_SHELL_MARK = re.compile(r"[\\'\"`#()<\n]|\$[('(]")
+
+
+def what_runs(command: str) -> str:
+    """`command` without what no shell runs: comments, and the text of a heredoc (often a whole file, with whatever is in it) unless
+    it is fed to a shell. Anything not understood stays as it is."""
+    out: list[str] = []
+    inside: list[str] = []  # the open quotes and brackets around this place
+    ends: list[re.Pattern[str]] = []  # of the heredocs whose text begins at the next line
+    i = tried = 0
+    while m := _SHELL_MARK.search(command, i):
+        out.append(command[i : m.start()])
+        i, at, c = m.end(), m.start(), m[0]
+        here = inside[-1] if inside else ""
+        if c == "\\":
+            c, i = command[at : at + 2], at + 2
+        elif here == '"':
+            if c == "$(":
+                inside.append("((" if command.startswith("(", i) else "(")
+            elif c == '"':
+                inside.pop()
+            elif c == "$'":
+                c, i = "$", at + 1
+        elif c in ("'", "$'"):
+            shut = re.compile(r"[^']*'" if c == "'" else r"(?:[^'\\]|\\.)*'", re.S).match(
+                command, i
+            )
+            i = shut.end() if shut else len(command)
+            c = command[at:i]
+        elif c == '"':
+            inside.append(c)
+        elif c in ("(", "$("):
+            inside.append("((" if here == "((" or command.startswith("(", i) else "(")
+        elif c == ")":
+            if inside:
+                inside.pop()
+        elif here == "((":
+            pass
+        elif c == "#" and (not at or command[at - 1] in " \t\n;&|()"):
+            stop = command.find("\n", at)
+            c, i = "", len(command) if stop < 0 else stop
+        elif c == "<" and command.startswith("<<<", at):
+            c, i = "<<<", at + 3
+        elif c == "<" and tried < 50 and (doc := _HEREDOC.match(command, at)):
+            tried += 1  # each one looks through the rest
+            tabs, word = "\\t*" if doc[1] else "", re.escape(doc[2] or doc[3] or doc[4])
+            shut = re.compile("^" + tabs + word + "$", re.M)
+            line = command[command.rfind("\n", 0, at) + 1 : command.find("\n", at)]
+            if not _FEEDS_A_SHELL.search(line) and shut.search(command, doc.end()):
+                ends.append(shut)
+                c, i = "< heredoc", doc.end()
+        elif c == "\n":
+            for end in ends:
+                if found := end.search(command, i):
+                    i = found.end() + 1
+            ends = []
+        out.append(c)
+    return "".join([*out, command[i:]])
+
+
 def evidence_command(command: str) -> str:
-    """The command as the ledger keeps it: line breaks stay separators, credentials masked, a cut one marked."""
-    command = re.sub(r"\n\s*", " ; ", command.replace("\\\n", " ").strip())
+    """The command as the ledger keeps it: what runs, line breaks stay separators, credentials masked, a cut one marked."""
+    command = re.sub(r"\n\s*", " ; ", what_runs(command.replace("\\\n", " ")).strip())
     return masked_command(
         command, EVIDENCE_CMD_MAX
     )  # quotes as they are: the hub reads it as a shell does
