@@ -21,7 +21,7 @@ and that is not the one you need.
 | Duet (claude.ai) | `duet-persona` | `oauth-claude-ai-cb7f` | `https://mini.tail497910.ts.net/a/duet-persona/mcp` |
 
 The host is the hub's public address (`HUB_PUBLIC_BASE_URL`), and the page shows the whole address: copy it from there. Right page: it says
-"Speaks through the shared connector …" and has the button **Give it its own address**. Sage (`sage`, `cloud-sage`, `/a/sage/mcp`) and
+"Speaks through the shared connector …" and has the button **Give it its own address**. Sage (`sage`, its connector and `/a/sage/mcp`) and
 Perplexity are not part of this, and nothing changes for them.
 
 ## The same for all three
