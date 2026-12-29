@@ -198,12 +198,14 @@ async def _own_unfinished(db: Database, card_id: str, after_deploy: bool) -> tup
     answered, or work on a branch of its own is not in what is live. ("", "") = nothing; None = cannot be told now."""
     done = ("", "")
     review = await _review(db, card_id)
-    if review.verdict == "CHANGES":
-        return "working", "changes were asked on this card"
-    if review.asked and review.verdict is None:
-        # in review: a verdict is recorded only there. A request left over never reopens a finished card
-        state = await db.fetchone("SELECT state FROM tasks WHERE message_id=?", (card_id,))
-        if state is None or state["state"] != "completed":
+    state = await db.fetchone("SELECT state FROM tasks WHERE message_id=?", (card_id,))
+    if (
+        state is None or state["state"] != "completed"
+    ):  # a verdict, given or left over, never reopens a finished card
+        if review.verdict == "CHANGES":
+            return "working", "changes were asked on this card"
+        if review.asked and review.verdict is None:
+            # in review: a verdict is recorded only there
             return "review", "this card waits for its reviewer"
     r = await db.fetchone(
         "SELECT repo, branch, tip, worked_tip FROM card_branches WHERE task_id=? ORDER BY updated_at DESC, rowid DESC LIMIT 1",
@@ -342,13 +344,11 @@ async def worked_since(db: Database, card_id: str, since: str) -> bool:
 
 
 async def _reopened(db: Database, card: Card, watched: dict[str, Head]) -> Move | None:
-    """A completed card with a commit newer than its completion that main does not have."""
-    done = await db.fetchone(
-        "SELECT COALESCE((SELECT MAX(at) FROM audit_log WHERE action='task.stage' AND target=:t AND"
-        " json_extract(detail,'$.to')='completed'), (SELECT updated_at FROM tasks WHERE message_id=:t)) AS at",
-        {"t": card.id},
-    )
-    assert done is not None  # the card exists: it was just read
+    """A completed card with a commit made after its completion that main does not have. Not one that is only reported, or bound, later."""
+    done = await db.fetchone("SELECT updated_at AS at FROM tasks WHERE message_id=?", (card.id,))
+    assert (
+        done is not None
+    )  # the card exists: it was just read. Nothing touches a finished card's updated_at
     rows = await db.fetchall(
         "SELECT repo, branch, tip, worked_tip, updated_at FROM card_branches WHERE task_id=?"
         " ORDER BY updated_at DESC, rowid DESC",
@@ -359,6 +359,7 @@ async def _reopened(db: Database, card: Card, watched: dict[str, Head]) -> Move 
         newest is None
         or newest["worked_tip"] != newest["tip"]
         or newest["updated_at"] <= done["at"]
+        or not await worked_since(db, card.id, done["at"])
     ):
         return None
     head = watched[newest["repo"]]

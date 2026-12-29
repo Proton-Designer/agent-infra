@@ -11,9 +11,10 @@ from pydantic import BaseModel, Field
 
 from hub.auth.deps import AuthContext, current_agent, get_db
 from hub.db.conn import Database
+from hub.delivery import tasks
 from hub.limits import get_limits
 from hub.rooms.errors import HubError
-from hub.teams import binding, blocking, coverage, pipeline, reviews, truth
+from hub.teams import binding, blocking, coverage, late, pipeline, reviews, truth
 from hub.teams import common as cm
 
 router = APIRouter(tags=["pipeline"])
@@ -148,6 +149,14 @@ async def _ask(db: Database, state: Any, ctx: AuthContext, body: Dispatch) -> di
     await reviews.check_reviewer(db, team["id"], card["assignee_id"], member)  # never its own
     stage = pipeline.stage_of(card["state"], card["on_kind"] is not None)
     line = f"{member} is its reviewer"
+    if stage == "complete":  # nothing is left to review, and a verdict would move nothing
+        said = f"asked after it was finished: a review by {member}"
+        await get_limits(state).guard_paused(db, ctx)
+        await late.keep(db, ctx.agent_id, body.card_id, said)
+        return {
+            "task_id": body.card_id, "stage": stage, "assignee_id": card["assignee_id"],
+            "line": f"that card is {card['state']}: nobody is asked to review it. {tasks.instead(card['state'], 'review')}",
+        }  # fmt: skip
     asked = await reviews.pending(db, body.card_id, member)
     if stage == "in_progress":
         await get_limits(state).guard_paused(db, ctx)
@@ -162,7 +171,7 @@ async def _ask(db: Database, state: Any, ctx: AuthContext, body: Dispatch) -> di
         await get_limits(state).guard_paused(db, ctx)
         await pipeline._ask_review(db, state, ctx, team, card, member)  # noqa: SLF001
         line = f"{member} is named its reviewer"
-    if stage not in ("review", "complete"):
+    if stage != "review":
         line = f"{line}; the card is {stage}: nothing is handed in, a verdict is refused until it is in progress or in review"
     return {
         "task_id": body.card_id,

@@ -17,7 +17,7 @@ from hub.db.util import now
 from hub.rooms.errors import HubError
 from hub.rules import hygiene
 from hub.teams import common as cm
-from hub.teams import coverage, derive, pipeline, truth
+from hub.teams import coverage, derive, late, pipeline, truth
 
 BASES = ("main", "master", "HEAD")
 BRANCH = re.compile(r"[A-Za-z0-9._/+-]{1,120}")
@@ -56,6 +56,22 @@ async def _card(db: Database, agent_id: str, task_id: str, reopen: bool = True) 
             f"{_DONE} AND t.message_id=? AND t.assignee_id=?", (agent_id, task_id, agent_id)
         )
     return found
+
+
+async def _over(db: Database, agent_id: str, task_id: str) -> str:
+    """The id again when it is a finished card of a team of this member."""
+    r = await db.fetchone(
+        f"{_CARD[: _CARD.index(' WHERE t.state')]} WHERE t.message_id=? AND t.state NOT IN ({','.join(repr(s) for s in OPEN_STATES)})",
+        (agent_id, task_id),
+    )
+    return task_id if r else ""
+
+
+async def _too_late(db: Database, agent_id: str, task_id: str, branch: str, sha: str) -> None:
+    """A commit reported for a finished card that it does not reopen: written on the card."""
+    if task_id:
+        said = f"commit {sha[:12]} on {branch} was reported after it was finished"
+        await late.keep(db, agent_id, task_id, said)
 
 
 async def _bound(db: Database, repo: str, branch: str) -> Any:
@@ -169,9 +185,13 @@ async def commit(
     # CARD-TRUTH: a branch belongs to a card only by an id somebody WROTE: the commit message (subject or `card:` line), the branch's
     # name, or an earlier `hub-card bind/new`. Never "the member's one open card": that bound eng1-hub-wait to a card the work was not for.
     named = [*(cards or [])[:5], *CARD_ID.findall(branch)[:2]]
+    over = (
+        ""  # a finished card the commit is for, which it does not reopen: the report is kept there
+    )
     for task_id in named:
         if card := await _card(db, me, task_id):
             break
+        over = over or await _over(db, me, task_id)
     had = await _bound(db, repo, branch)
     if had and had["tip"] != sha and await _stale(db, repo, branch, sha, had["tip"]):
         return quiet  # a spooled commit replayed after a newer one: the tip does not go back
@@ -179,11 +199,13 @@ async def commit(
         card = await _card(db, me, had["task_id"], reopen=False)
     if card is None and had and had["task_id"]:
         # bound to a card that is finished (or another's): never rebound silently, never unbound; the person says which card
+        await _too_late(db, me, over or await _over(db, me, had["task_id"]), branch, sha)
         return {
             "task_id": None,
             "line": f'branch {branch} is bound to a finished card ({had["task_id"]}): name the card in the commit message (`card: <id>`) or run `hub-card new "title"`',
         }
     if card is None:
+        await _too_late(db, me, over, branch, sha)
         await _keep(db, me, repo, branch, sha, None, "", worked=True)
         if had and had["task_id"] is None:
             return quiet  # told already
@@ -198,6 +220,7 @@ async def commit(
     await _start(db, state, ctx, card, branch, committed=True)
     if card["state"] == "completed":
         await derive.run(db, state, card["id"])
+        await _too_late(db, me, card["id"], branch, sha)  # unless that reopened it
     return {"task_id": card["id"], "line": ""}
 
 

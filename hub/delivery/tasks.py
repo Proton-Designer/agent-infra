@@ -18,6 +18,7 @@ from hub.db.conn import Database
 from hub.db.util import new_id, now
 from hub.delivery import notices
 from hub.delivery.notify import Notifier
+from hub.delivery.reminders import FINISHED
 from hub.limits import Limits, get_limits
 
 router = APIRouter(prefix="/v1/tasks", tags=["tasks"])
@@ -44,7 +45,7 @@ def hands_in(frm: str, to: str, holder: bool) -> bool:
 
 def instead(frm: str, to: str, blocked: bool = False) -> str:
     """What to do when a card cannot go from state `frm` to state `to`: a refusal that only says no is tried again."""
-    if frm in ("completed", "failed", "canceled"):
+    if frm in FINISHED:
         from hub.teams import derive  # lazy: it writes updates through this module
 
         git = " (a new commit on its own branch reopens it by itself)" if derive.ON and frm == "completed" else ""  # fmt: skip
@@ -154,8 +155,9 @@ async def claim_task(
 ) -> dict[str, Any]:
     """Atomic: exactly one claimer wins; everyone else gets 409. Obeys pause and send budget."""
     await _guard(db, ctx, message_id, limits)
-    from hub.teams import derive  # lazy: it writes updates through this module
+    from hub.teams import derive, late  # lazy: they write updates through this module
 
+    await late.keep(db, ctx.agent_id, message_id, "asked after it was finished: claim it")
     if why := await derive.parent_refusal(db, message_id, "working"):
         raise _err(409, "follows_children", why)
     ts = now()
@@ -247,6 +249,25 @@ async def update_task(
     *,
     check: Check | None = None,
 ) -> dict[str, Any]:
+    """`_update`, which commits what it kept of an update that came too late; the refusal follows."""
+    out = await _update(db, ctx, message_id, state, note, result_ref, limits, notifier, check=check)
+    if why := out.pop("too_late", None):
+        raise _err(409, "bad_transition", why)
+    return out
+
+
+async def _update(
+    db: Database,
+    ctx: AuthContext,
+    message_id: str,
+    state: str,
+    note: str | None,
+    result_ref: str | None,
+    limits: Limits,
+    notifier: Notifier,
+    *,
+    check: Check | None = None,
+) -> dict[str, Any]:
     """Assignee moves the task along; the poster may cancel, and so may the lead of the card's team (saying why); admins may do either. `check` runs first inside the write
     transaction and raises to refuse (a precondition nothing can slip past)."""
     if state not in STATES:
@@ -313,6 +334,19 @@ async def update_task(
         if state == row["state"] and state in NOTABLE and (note or "").strip():
             await record_progress(c, message_id, ctx.agent_id, state, note or "", ts, result_ref)
             return {"message_id": message_id, "state": state, "noted": True}
+        if row["state"] in FINISHED:  # kept on the card, moves nothing
+            from hub.teams import late  # lazy: the team modules write updates through this one
+
+            words = " ".join(x for x in ((note or "").strip(), (result_ref or "").strip()) if x)
+            same = state == row["state"]
+            if words or not same:
+                said = words if same else f"asked after it was finished: update to {state}" + (f": {words}" if words else "")  # fmt: skip
+                await late.keep_in(c, ctx.agent_id, message_id, row["state"], said)
+            if same and words:
+                return {"message_id": message_id, "state": state, "noted": True}
+            return {
+                "too_late": f"cannot go from {row['state']} to {state}: {instead(row['state'], state)}. {late.KEPT}"
+            }
         async with c.execute(
             "SELECT on_kind FROM task_blockers WHERE task_id=? AND resolved_at IS NULL",
             (message_id,),
