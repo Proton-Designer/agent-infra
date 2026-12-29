@@ -14,6 +14,7 @@ from hub.items import store
 from hub.items.sender import Config, Sender
 from hub.owners.service import NO_OWNER, Route, normalized, short
 from hub.rooms.errors import HubError, RateLimited
+from hub.trust import service as trust
 from tests.owners.conftest import AGENTS, MIN, OWNER, WORD, ctx, local
 
 
@@ -204,12 +205,16 @@ async def test_an_owner_that_claimed_and_died_blocks_the_same_act_for_good(desk)
     assert other["granted"]
 
 
-@pytest.mark.parametrize("act", ["money", "permission", "account", "end_venture"])
+@pytest.mark.parametrize("act", sorted(trust.ACTS))
 async def test_what_only_he_decides_is_never_granted(desk, act):
     item = await desk.item()
     who, turn, token = await desk.accept(item)
     claim = desk.owners.claim_action
     await refused(claim(who, item, turn, token, act, "Blue Kite", desk.now), "needs_owner")
+    async with desk.w.db.write() as c:
+        await c.execute(
+            "INSERT INTO hub_state(key, value, updated_at) VALUES ('trust_mode','on','x')"
+        )
     asked = []
 
     async def tap(c, *what):

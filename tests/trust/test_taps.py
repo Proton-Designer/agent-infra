@@ -71,11 +71,11 @@ async def test_it_expires_after_a_day_answered_or_not(w):
     tap = await ask(w)
     await service.answer_tap(w.db, AYMAN, tap, True, NOW)
     assert not await use(w, tap, now=NOW + timedelta(hours=24))
-    late = await ask(w)
+    late = await ask(w, act=service.ACCOUNT)
     with pytest.raises(HubError) as e:
         await service.answer_tap(w.db, AYMAN, late, True, NOW + timedelta(hours=24))
     assert e.value.status_code == 409
-    assert not await use(w, late)
+    assert not await use(w, late, act=service.ACCOUNT)
 
 
 @pytest.mark.parametrize(

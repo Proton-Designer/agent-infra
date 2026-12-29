@@ -18,3 +18,5 @@ CREATE TABLE owner_taps (
   answer TEXT CHECK (answer IN ('yes','no')),
   used_at TEXT
 );
+-- the same file on a marked message and on another one
+CREATE INDEX idx_attachments_sha ON attachments(sha256);

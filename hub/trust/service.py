@@ -5,13 +5,14 @@ Marks. `sweep` reads every new message and marks the ones that carry outside wor
   item             data.item_id names a thing on the board that came from outside
   declared         its sender says so (data.outside)
   reply_to_marked  it answers or forwards a marked message
-  copied           it repeats 8 or more consecutive words of a marked message of the last 7 days
+  copied           it repeats 8 or more consecutive words of a marked message of the last 7 days, or carries the same file
 The owner's own messages are never marked; what he quoted in them is not his word either (`owner_words`).
 
 What this does not catch: a full paraphrase with no link to the marked message, and a relay of fewer than 8 words. An agent that
 passes one on is stopped by the two other controls: it is not in the speakers list, and the acts in ACTS need a tap.
 
-Taps. No message answers one, whatever it says: only `answer_tap` does, called with the owner's own session.
+Taps. No message answers one, whatever it says: only `answer_tap` does, called with the owner's own session. A question and its
+answer are kept for 30 days.
 
 Mode: hub_state `trust_mode` off|shadow|on. off: nothing runs. shadow: messages are marked and counted, no answer changes.
 Audit rows and logs carry ids, never a word of a message or a subject."""
@@ -55,10 +56,11 @@ MONEY, PERMISSION, ACCOUNT, IDENTITY, ROUTING, END_VENTURE = (
     "money", "permission", "account", "identity", "routing", "end_venture",
 )  # fmt: skip
 ACTS = frozenset({MONEY, PERMISSION, ACCOUNT, IDENTITY, ROUTING, END_VENTURE})
-TAP_HOURS, MAX_SUBJECT = 24, 300
+TAP_HOURS, MAX_SUBJECT, TAP_KEEP_DAYS = 24, 300, 30
 
 owner_words = words.own_words  # his message without what he quoted or pasted
 
+_FILES = "(SELECT group_concat(name, ' ') FROM attachments WHERE message_id=m.id)"
 _IS_OWNER = f"(m.sender_id = '{OWNER_ID}' AND a.kind = 'human')"
 # the message and everything it answers or forwards, up to the first message of the owner on each line
 _ABOVE = f"""
@@ -134,12 +136,16 @@ def _tokens(text: str) -> list[str]:
     return _WORD.findall(re.sub("['’‘]", "", text).casefold())
 
 
-def _texts(value: Any) -> Iterator[str]:
-    if isinstance(value, str):
-        yield value
-    elif isinstance(value, dict | list):
-        for v in value.values() if isinstance(value, dict) else value:
-            yield from _texts(v)
+def _walk(data: Any) -> Iterator[tuple[str | None, Any]]:
+    """Every value in the data with its key, in order. No recursion: a message nested very deep must not stop the sweep."""
+    left: list[tuple[str | None, Any]] = [(None, data)]
+    while left:
+        key, value = left.pop()
+        yield key, value
+        if isinstance(value, dict):
+            left.extend(reversed(value.items()))
+        elif isinstance(value, list):
+            left.extend((None, v) for v in reversed(value))
 
 
 def _data(raw: str | None) -> dict[str, Any]:
@@ -147,10 +153,12 @@ def _data(raw: str | None) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def _runs(body: str, data: dict[str, Any]) -> set[int]:
-    """Every run of RUN words as a number. Python salts these per process, so they mean nothing outside it."""
+def _runs(body: str, data: dict[str, Any], files: str | None) -> set[int]:
+    """Every run of RUN words as a number, also one that is spread over the body, the values of the data and the names of the
+    files, and one in a key. Python salts these per process, so they mean nothing outside it."""
     out: set[int] = set()
-    for text in (body, *_texts(data)):
+    values = [v for _, v in _walk(data) if isinstance(v, str)]
+    for text in ("\n".join((body, *values, files or "")), *(k for k, _ in _walk(data) if k)):
         w = _tokens(text)
         out.update(hash(tuple(w[i : i + RUN])) for i in range(len(w) - RUN + 1))
     return out
@@ -162,6 +170,7 @@ class _Copies:
     def __init__(self) -> None:
         self.said: dict[int, str] = {}
         self.ready = False
+        self.lost = ""  # the newest thing dropped because it was too much
 
     def add(self, runs: set[int], at: str) -> None:
         for r in runs:
@@ -169,7 +178,7 @@ class _Copies:
         if len(self.said) > MAX_RUNS:
             log.warning("trust: too many marked words to compare with; the oldest are dropped")
             for r in list(self.said)[: len(self.said) - MAX_RUNS]:
-                del self.said[r]
+                self.lost = max(self.lost, self.said.pop(r))
 
     def repeats(self, runs: set[int], since: str) -> bool:
         return any(self.said.get(r, "") >= since for r in runs)
@@ -190,12 +199,12 @@ async def _copies(c: aiosqlite.Connection, first: str) -> _Copies:
     copies = _COPIES.setdefault(c, _Copies())
     if not copies.ready:
         async with c.execute(
-            "SELECT m.body, m.data, m.created_at FROM outside_marks k JOIN messages m ON m.id=k.message_id"
+            f"SELECT m.body, m.data, m.created_at, {_FILES} AS files FROM outside_marks k JOIN messages m ON m.id=k.message_id"
             " WHERE m.created_at >= ? ORDER BY m.seq",
             (_week_before(first),),
         ) as cur:
             async for r in cur:
-                copies.add(_runs(r["body"], _data(r["data"])), r["created_at"])
+                copies.add(_runs(r["body"], _data(r["data"]), r["files"]), r["created_at"])
         copies.ready = True
     return copies
 
@@ -206,7 +215,7 @@ async def _from_outside(c: aiosqlite.Connection, r: Any) -> str | None:
     if r["trust_tier"] == "external":
         return "external_tier"
     data = _data(r["data"])
-    if (item_id := data.get("item_id")) is not None:
+    for item_id in [v for k, v in _walk(data) if k == "item_id" and v is not None]:
         item = await _one(c, "SELECT outside FROM items WHERE id=?", (str(item_id),))
         # an id the board no longer has (merged, purged) or never had: nothing says it is from inside
         if item is None or item["outside"]:
@@ -215,7 +224,7 @@ async def _from_outside(c: aiosqlite.Connection, r: Any) -> str | None:
 
 
 async def _why(c: aiosqlite.Connection, message_id: str) -> str | None:
-    """Every reason but `copied`. Reads the messages above it too, so one from before the first sweep counts as well."""
+    """Every reason but words that are `copied`. Reads the messages above it too, so one from before the first sweep counts as well."""
     async with c.execute(_ABOVE, (message_id,)) as cur:
         rows = [r for r in await cur.fetchall() if not r["owner"]]
     me = next((r for r in rows if r["id"] == message_id), None)
@@ -226,7 +235,13 @@ async def _why(c: aiosqlite.Connection, message_id: str) -> str | None:
     for r in rows:
         if r is not me and (r["marked"] or await _from_outside(c, r)):
             return "reply_to_marked"
-    return None
+    same_file = await _one(
+        c,
+        "SELECT 1 FROM attachments mine JOIN attachments a ON a.sha256=mine.sha256"
+        " JOIN outside_marks k ON k.message_id=a.message_id WHERE mine.message_id=? AND a.message_id != ?",
+        (message_id, message_id),
+    )
+    return "copied" if same_file else None
 
 
 async def _advance(c: aiosqlite.Connection, at: str, upto: int | None = None) -> Counter[str]:
@@ -239,7 +254,7 @@ async def _advance(c: aiosqlite.Connection, at: str, upto: int | None = None) ->
         await _put(c, CURSOR_KEY, str(newest["s"]), at)
         return counts
     async with c.execute(
-        f"SELECT m.seq, m.id, m.body, m.data, m.created_at, {_IS_OWNER} AS owner FROM messages m"
+        f"SELECT m.seq, m.id, m.body, m.data, m.created_at, {_FILES} AS files, {_IS_OWNER} AS owner FROM messages m"
         " JOIN agents a ON a.id=m.sender_id WHERE m.seq > ? AND m.seq <= COALESCE(?, m.seq) ORDER BY m.seq LIMIT ?",
         (int(row["value"]), upto, BATCH),
     ) as cur:
@@ -251,7 +266,7 @@ async def _advance(c: aiosqlite.Connection, at: str, upto: int | None = None) ->
         counts["seen"] += 1
         if r["owner"]:
             continue
-        runs = _runs(r["body"], _data(r["data"]))
+        runs = _runs(r["body"], _data(r["data"]), r["files"])
         why = await _why(c, r["id"])
         if why is None and copies.repeats(runs, _week_before(r["created_at"])):
             why = "copied"
@@ -277,6 +292,8 @@ async def sweep(db: Database, now: datetime) -> dict[str, int]:
         total += counts
         if counts["seen"] < BATCH:
             break
+    async with db.write() as c:
+        await purge_taps(c, now)
     if (copies := _COPIES.get(db.conn)) is not None:
         copies.forget(iso(now - timedelta(days=COPY_DAYS)))
     del total["seen"]
@@ -306,13 +323,19 @@ async def _judge(c: aiosqlite.Connection, message_id: str) -> bool:
     if m["owner"]:
         return False
     row = await _one(c, _STATE, (CURSOR_KEY,))
-    if row is not None and int(row["value"]) < m["seq"]:
+    if row is None:
+        return True  # no sweep has run: not judged yet is not his word
+    if int(row["value"]) < m["seq"]:
         await _advance(c, m["created_at"], upto=m["seq"])
         row = await _one(c, _STATE, (CURSOR_KEY,))
         if int(row["value"]) < m["seq"]:
             return True  # too far behind to read it all here: not judged yet is not his word
     marked = await _one(c, "SELECT 1 FROM outside_marks WHERE message_id=?", (message_id,))
-    return marked is not None or await _why(c, message_id) is not None
+    if marked is not None or await _why(c, message_id) is not None:
+        return True
+    # words it would have been compared with were dropped: nobody can say it is no copy
+    copies = _COPIES.get(c)
+    return copies is not None and copies.lost >= _week_before(m["created_at"])
 
 
 async def is_outside(c: aiosqlite.Connection, message_id: str) -> bool:
@@ -387,7 +410,8 @@ def needs_tap(act: str) -> bool:
 async def open_tap(
     c: aiosqlite.Connection, act: str, subject: str, asked_by: str, now: datetime
 ) -> str:
-    """Ask him. `asked_by` is the agent as the token says. The same question still open is not asked twice."""
+    """Ask him. `asked_by` is the agent as the token says. The same question is not asked twice while it is
+    open, and his answer to it, also a no, stands until it is used or expires."""
     if not needs_tap(act):
         raise ValueError("this act needs no tap")
     if not 0 < len(subject) <= MAX_SUBJECT:
@@ -395,7 +419,7 @@ async def open_tap(
     at = iso(now)
     same = await _one(
         c,
-        "SELECT id FROM owner_taps WHERE act=? AND subject=? AND asked_by=? AND answered_at IS NULL AND expires_at > ?",
+        "SELECT id FROM owner_taps WHERE act=? AND subject=? AND asked_by=? AND used_at IS NULL AND expires_at > ?",
         (act, subject, asked_by, at),
     )
     if same:
@@ -454,3 +478,12 @@ async def use_tap(
     ok = cur.rowcount == 1
     await audit(c, asked_by, "trust.tap_use", tap_id, {"act": act}, ok=ok)
     return ok
+
+
+async def purge_taps(c: aiosqlite.Connection, now: datetime) -> int:
+    """Answered or expired more than TAP_KEEP_DAYS ago. The audit log keeps that it was asked and answered."""
+    cur = await c.execute(
+        "DELETE FROM owner_taps WHERE COALESCE(answered_at, expires_at) < ?",
+        (iso(now - timedelta(days=TAP_KEEP_DAYS)),),
+    )
+    return cur.rowcount
