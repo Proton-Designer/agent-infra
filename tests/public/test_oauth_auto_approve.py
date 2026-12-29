@@ -18,6 +18,7 @@ from hub.dashboard.router import oauth_signature
 from hub.oauth import cimd, service
 from hub.public.app import create_public_app
 from tests.auth.conftest import Hub
+from tests.public.fake_brain import fake_brain
 from tests.public.test_oauth import ORIGIN, Clock, Rig
 
 CLAUDE = "https://claude.ai/oauth/mcp-oauth-client-metadata"
@@ -84,8 +85,9 @@ async def make_rig(tmp_path: Path, allow: list[str] | None) -> AsyncIterator[Aut
 
         owner = await agents.create_permanent(app.state.db, None, id="ayman", kind="human", tier="owner",
                                               scopes=sorted(sc.ALL_SCOPES), allow_owner=True)  # fmt: skip
+        brain, _ = await fake_brain(app, ORIGIN)
         public = create_public_app(
-            app, settings, app.state.public_mcp, client_fetcher=fetch, oauth_clock=Clock()
+            app, settings, app.state.public_mcp, brain, client_fetcher=fetch, oauth_clock=Clock()
         )
         private = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
         client = httpx.AsyncClient(transport=httpx.ASGITransport(app=public), base_url=ORIGIN)

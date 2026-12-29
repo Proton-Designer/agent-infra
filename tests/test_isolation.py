@@ -1,11 +1,17 @@
 """The test environment ignores a developer's shell variables and `.env` file."""
 
 import os
+import re
+import socket
 
+import httpx
 import pytest
 
 from brain.config import BrainSettings
+from brain.mcp.config import BrainMcpSettings
 from hub.config import Settings
+from ops import health
+from tests.conftest import LIVE_PORTS
 
 
 def test_a_dotenv_in_the_working_directory_is_ignored(tmp_path, monkeypatch):
@@ -34,3 +40,27 @@ def test_a_test_can_still_set_what_it_needs(monkeypatch):
     assert BrainSettings().root_folder_id == "set-by-the-test"
     with pytest.raises(Exception):  # noqa: B017
         Settings(host="0.0.0.0")
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost"])
+@pytest.mark.parametrize("port", sorted(LIVE_PORTS))
+def test_no_test_reaches_a_service_that_runs_on_this_machine(host, port):
+    if os.environ.get("NEO4J_TEST_URI", "").endswith(f":{port}"):
+        pytest.skip("a disposable database is on this port")
+    with pytest.raises(ConnectionRefusedError, match="a live service"):
+        socket.create_connection((host, port), timeout=2)
+
+
+async def test_an_http_client_is_refused_the_same_way():
+    async with httpx.AsyncClient(trust_env=False) as c:
+        with pytest.raises(httpx.ConnectError):
+            await c.get("http://127.0.0.1:8710/healthz")
+
+
+def test_the_closed_ports_are_those_the_settings_name():
+    """A new service gets its port here, or this fails."""
+    named = {p for ports in health.SERVICE_PORTS.values() for p in ports} | {health.NEO4J[1]}
+    for settings in (Settings, BrainSettings, BrainMcpSettings):
+        for f in settings.model_fields.values():
+            named |= {int(p) for p in re.findall(r"(?:127\.0\.0\.1|localhost):(\d+)", str(f.default))}  # fmt: skip
+    assert named | {Settings().port, Settings().public_port} <= LIVE_PORTS

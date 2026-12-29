@@ -126,7 +126,8 @@ async def test_a_replay_leaves_every_other_sign_in_of_the_agent_alone(rig, kind)
     third = await replay(rig, old)
     assert await status(rig, third) == 401 and await status(rig, old) == 401
     assert (await refresh(rig, third["refresh_token"])).status_code == 400
-    assert await status(rig, device) == 200 and await status(rig, brain, "/brain/mcp") != 401
+    assert await status(rig, device) == 200 and await status(rig, brain, "/brain/mcp") == 200
+    assert rig.brain_took == [await agent_of(rig)]  # it accepted that sign-in, as this agent's
     assert (await refresh(rig, device["refresh_token"])).status_code == 200
     assert (await refresh(rig, brain["refresh_token"])).status_code == 200
     assert await told(rig) == []  # it still works, so there is nothing to reconnect
