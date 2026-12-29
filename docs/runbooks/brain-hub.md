@@ -25,6 +25,12 @@ POST {BRAIN_HUB_URL}/v1/brain/notices
 ```
 `value` = failures in a row. Same headers as above. Send no error text: the words are fixed on the hub. Repeating it every hour while it lasts is fine: the hub tells Ayman once a day per kind and answers `{"posted": false, "already_told": true}` for the rest. `HubEvents.notice(kind, {"value": n}, [])` already makes this request.
 
+**4. `Alerts.recovered`** posts to `#ops` too and is refused like the others. It needs no request: the daily notice stops by itself. Clear the memory of what was said (`_last`) and send nothing.
+
+Where: `brain/indexer.py` calls `events.batch_summary` after a batch and `alerts.recovered`, `auth_expired`, `poll_failed` in its polling loop; `brain/service.py` makes the one `HubEvents` for both.
+
+**Before this goes live, decide on the librarian.** The day the counts arrive, its trigger works for the first time: a pass after 10 changed notes, or every 4 hours with at least one, its own edits included, and Jarvis writes notes daily. That is usage. `tests/auth/test_services_channels.py` kept the indexer from waking it on purpose. With `HUB_LIBRARIAN_GATE=1` a pass also waits for free usage. Leave out request 1 to have the two alarms alone.
+
 `auth_expired` may ring his phone (not in his quiet hours, and within the day's budget), because only he can sign in. `polling_failed` is a line in his system DM.
 
 ## What happens with the counts
