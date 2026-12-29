@@ -23,7 +23,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from hub.db.conn import Database
-from hub.delivery import receipts
+from hub.delivery import receipts, reminders
 from hub.limits import Limits
 from hub.messages import system_posts
 from hub.teams import waits
@@ -210,6 +210,8 @@ async def _tell(
     if last and at.timestamp() - _t(last["value"]) < every_s:
         return False
     async with db.write() as c:
+        if not await reminders.stands(c, lead, data):
+            return False  # finished, parked, answered or handed on since it was read
         room, seq = await system_posts.insert_agent(c, lead, text, data)
         await c.execute(
             "INSERT INTO hub_state(key, value, updated_at) VALUES (?,?,?)"

@@ -164,12 +164,13 @@ async def insert_agent(
     return room, await _insert(c, room, text, data, at)
 
 
-async def published(notifier: Any, room: str, seq: int | None) -> None:
-    """After commit: tell the delivery layer. The row is already there, so a failure here is not one."""
+async def published(notifier: Any, room: str, seq: int | None, to: str | None = None) -> None:
+    """After commit: tell the delivery layer (`to`: the agent an `insert_agent` line is for, so its open long-poll returns). The row is
+    already there, so a failure here is not one."""
     if notifier is None or seq is None:
         return
     with contextlib.suppress(Exception):
-        await notifier.publish(room, seq, [OWNER] if room == OWNER_ROOM else [])
+        await notifier.publish(room, seq, [OWNER] if room == OWNER_ROOM else [to] if to else [])
 
 
 async def notify_owner(

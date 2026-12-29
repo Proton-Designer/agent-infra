@@ -83,7 +83,8 @@ async def waiting(db: Database, agent_id: str) -> list[Any]:
     """Cards in review that wait for this agent's verdict (the session-start brief)."""
     return await db.fetchall(
         "SELECT r.task_id AS id, COALESCE(t.title, '') AS title FROM card_reviews r JOIN tasks t ON t.message_id=r.task_id"
-        " WHERE r.sha='' AND r.reviewer_id=? AND r.verdict IS NULL AND t.state='review'"
+        " LEFT JOIN teams g ON g.id=t.team_id WHERE r.sha='' AND r.reviewer_id=? AND r.verdict IS NULL AND t.state='review'"
+        " AND COALESCE(g.status, '') != 'archived'"
         " AND NOT EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL) ORDER BY r.requested_at LIMIT 5",
         (agent_id,),
     )

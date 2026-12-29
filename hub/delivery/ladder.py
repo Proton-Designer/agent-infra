@@ -23,7 +23,7 @@ from typing import Any
 
 from hub.agents.service import ON_DEMAND_KINDS
 from hub.db.conn import Database, ReadStalled
-from hub.delivery import admission, channel_state, ring_retry
+from hub.delivery import admission, channel_state, reminders, ring_retry
 from hub.delivery.addressed import cc_sql
 from hub.limits.manager import Limits
 from hub.messages import reserved
@@ -121,13 +121,15 @@ async def _enrol(db: Database, c: Any, at: datetime) -> None:
         )
 
 
-# read = the cursor passed it; replying in the room says as much. Either ends the ladder, as does the agent going away.
+# read = the cursor passed it; replying in the room says as much. Either ends the ladder, as does the agent going away, and a
+# message whose card needs nothing any more.
 _OVER = (
     "EXISTS (SELECT 1 FROM messages m JOIN members mem ON mem.room_id=m.room_id AND mem.agent_id=ladder_items.agent_id"
     " WHERE m.seq=ladder_items.seq AND (mem.last_read_seq >= m.seq OR EXISTS (SELECT 1 FROM messages x WHERE x.room_id=m.room_id"
     " AND x.seq > m.seq AND x.sender_id=ladder_items.agent_id)))"
     " OR NOT EXISTS (SELECT 1 FROM messages m JOIN members mem ON mem.room_id=m.room_id AND mem.agent_id=ladder_items.agent_id"
     " JOIN agents a ON a.id=mem.agent_id AND a.revoked_at IS NULL WHERE m.seq=ladder_items.seq)"
+    f" OR EXISTS (SELECT 1 FROM messages m WHERE m.seq=ladder_items.seq AND {reminders.NOTHING_LEFT})"
 )
 
 

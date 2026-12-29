@@ -71,6 +71,9 @@ async def attach(db: Database, envs: list[dict[str, Any]]) -> list[dict[str, Any
     found = await for_messages(db, [e["id"] for e in envs])
     for e in envs:
         e["reactions"] = found.get(e["id"], [])
+    from hub.delivery import reminders
+
+    await reminders.mark(db, envs)  # a reminder that is out of date says so
     from hub.messages import (
         attachments,
     )  # TASK-165: the one hook every read path shares also carries the attachment list

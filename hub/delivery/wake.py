@@ -67,7 +67,16 @@ from hub.db.conn import Database, ReadStalled
 from hub.db.migrate import SEED_ROOMS
 from hub.db.util import new_id
 from hub.db.util import now as utc_now
-from hub.delivery import addressed, email_ring, hook_presence, notices, quota, ring_retry, unread
+from hub.delivery import (
+    addressed,
+    email_ring,
+    hook_presence,
+    notices,
+    quota,
+    reminders,
+    ring_retry,
+    unread,
+)
 from hub.delivery.notify import Notifier
 from hub.items.push import PushError, Unreachable
 from hub.limits.manager import Limits
@@ -1162,7 +1171,13 @@ class WakeDispatcher:
                 "SELECT last_read_seq FROM members WHERE room_id=? AND agent_id=?",
                 (room_id, agent_id),
             )
-            unread = unread or (m is not None and m["last_read_seq"] < seq)
+            unread = unread or (
+                m is not None
+                and m["last_read_seq"] < seq
+                and not await reminders.nothing_waits(
+                    self.db, agent_id, room_id, m["last_read_seq"], seq
+                )
+            )
         if not (unread or st.release):
             return
         a = await self.db.fetchone(
@@ -1328,6 +1343,9 @@ class WakeDispatcher:
         if await self._in_quiet_hours(agent_id, wake, st):
             return
         if agent_id == OWNER_ID and attention.ON and await self._owner_quiet(st):
+            return
+        if st.count == len(st.seqs) and await reminders.all_out_of_date(self.db, st.seqs):
+            self._pending.pop(agent_id, None)  # the cards it asked about need nothing any more
             return
         count, rooms = st.count, st.rooms
         self._pending.pop(agent_id, None)
@@ -1732,7 +1750,8 @@ class WakeDispatcher:
             log.exception("owner alert failed")
 
     async def _has_read(self, agent_id: str, ring: _Ring) -> bool:
-        """A read since the ring: a cursor at or past the triggering message in every room it rang for, or a heartbeat after the ring."""
+        """A read since the ring: a cursor at or past the triggering message in every room it rang for, or a heartbeat after the ring.
+        A room where only reminders are left whose card needs nothing any more counts as read: there is nothing to ring for again."""
         at = datetime.fromtimestamp(ring.at, UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
         hb = await self.db.fetchone(
             "SELECT heartbeat_at FROM presence WHERE agent_id=?", (agent_id,)
@@ -1746,7 +1765,12 @@ class WakeDispatcher:
                 "SELECT last_read_seq FROM members WHERE room_id=? AND agent_id=?",
                 (room_id, agent_id),
             )
-            if m is None or m["last_read_seq"] < seq:
+            if m is None or (
+                m["last_read_seq"] < seq
+                and not await reminders.nothing_waits(
+                    self.db, agent_id, room_id, m["last_read_seq"], seq
+                )
+            ):
                 return False
         return True
 

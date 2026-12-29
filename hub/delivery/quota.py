@@ -23,7 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from hub.auth.deps import AuthContext, current_agent, get_db
 from hub.db.conn import Database
-from hub.delivery import addressed, plan
+from hub.delivery import addressed, plan, reminders
 from hub.messages import system_posts
 
 log = logging.getLogger("hub.quota")
@@ -236,8 +236,8 @@ async def release(
     ts = _iso(now)
     under = {a for a, pct in (await current(db, now)).items() if pct < HOLD_PCT}
     waiting = await db.fetchall(
-        "SELECT agent_id, seq, message_id, sender_id, release_at FROM quota_holds WHERE released_at IS NULL"
-        " ORDER BY agent_id, seq"
+        f"SELECT qh.agent_id, qh.seq, qh.message_id, qh.sender_id, qh.release_at, COALESCE({reminders.NOTHING_LEFT}, 0) AS over"  # noqa: S608
+        " FROM quota_holds qh LEFT JOIN messages m ON m.seq=qh.seq WHERE qh.released_at IS NULL ORDER BY qh.agent_id, qh.seq"
     )
     due: dict[str, list[Any]] = {}
     for r in waiting:
@@ -246,21 +246,28 @@ async def release(
     done = 0
     for agent, rows in due.items():
         batch = rows[:NOTICE_IDS]  # the rest go on the next pass
+        named = [r for r in batch if not r["over"]]  # not one whose card was finished meanwhile
+        room, seq = "", None
         async with db.write() as c:
-            room, seq = await system_posts.insert_agent(
-                c,
-                agent,
-                _notice(batch),
-                {"kind": "quota_release", "held": [r["message_id"] for r in batch], "to": agent},
-                at=ts,
-            )
+            if named:
+                room, seq = await system_posts.insert_agent(
+                    c,
+                    agent,
+                    _notice(named),
+                    {
+                        "kind": "quota_release",
+                        "held": [r["message_id"] for r in named],
+                        "to": agent,
+                    },
+                    at=ts,
+                )
             for r in batch:
                 await c.execute(
                     "UPDATE quota_holds SET released_at=?, notice_seq=? WHERE agent_id=? AND seq=? AND released_at IS NULL",
                     (ts, seq, agent, r["seq"]),
                 )
         done += len(batch)
-        if notifier is not None:
+        if notifier is not None and seq is not None:
             try:
                 await notifier.publish(room, seq, [agent])
             except Exception:  # noqa: BLE001  the rows are durable

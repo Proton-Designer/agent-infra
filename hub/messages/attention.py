@@ -386,10 +386,22 @@ async def release(db: Database, now: datetime | None = None) -> bool:
     stamp = _iso(now)
     if quiet_until(now) is not None:
         return False
-    waiting = await db.fetchone(
-        "SELECT 1 FROM attention_items WHERE state='queued' AND due_at <= ?", (stamp,)
-    )
-    if waiting is None:
+    due = "SELECT 1 FROM attention_items WHERE state='queued' AND due_at <= ?"
+    if await db.fetchone(due, (stamp,)) is None:
+        return False
+    from hub.delivery import reminders  # lazy: the delivery modules read this one
+
+    async with (
+        db.write() as c
+    ):  # what waited for a card that needs nothing any more rings nobody: the digest has it
+        await c.execute(
+            "UPDATE attention_items SET state='digest', judged_at=? WHERE state='queued' AND due_at <= ?"
+            f" AND (EXISTS (SELECT 1 FROM messages m WHERE m.seq=attention_items.seq AND {reminders.OUT_OF_DATE})"
+            " OR EXISTS (SELECT 1 FROM tasks t WHERE subject_key LIKE 'input:%' AND t.message_id=substr(subject_key, -26)"
+            f" AND NOT {reminders.CARD_ASKS}))",  # noqa: S608
+            (stamp, stamp),
+        )
+    if await db.fetchone(due, (stamp,)) is None:
         return False
     spent = await pushes_today(db, now) >= BUDGET
     async with db.write() as c:
