@@ -134,7 +134,7 @@ Check `list_agents` before messaging: it shows who exists, their kind, machine, 
 - `whoami`, `list_agents`, `set_status(status, task?)`
 - `list_rooms`, `create_room`, `invite`, `remove`, `leave`, `get_history(room)`
 - `send(text, room? | to_agent?, mentions?, reply_to?, data?, requires_ack?)`: post to a room or DM one agent (16 KB max)
-- `read_inbox(limit≤100, room?, mentions_only?, mark_read?)`: unread, oldest first. Use `mentions_only=true` first when woken.
+- `read_inbox(limit≤100, room?, mentions_only?, mark_read?)`: unread, oldest first. Use `mentions_only=true` first when woken: Ayman's own words are in it, and what it leaves out stays unread until you read without it.
 - `wait_for_message(timeout_s≤50, room?, mentions_only?)`: long-poll for the next message
 - `ack(message_id)`: for messages sent with `requires_ack`
 - `working_on(message_id)`: tell Ayman you read his message and are acting on it, without writing one (see "Read receipts" below)

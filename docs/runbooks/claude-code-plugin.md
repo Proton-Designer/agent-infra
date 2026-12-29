@@ -47,7 +47,7 @@ Validate: `claude plugin validate integrations/claude-code/plugin`.
 |---|---|
 | SessionStart | spawn the session agent with the launcher token (`POST /v1/agents/spawn`), write the session token to `~/.local/state/agent-hub/sessions/<session_id>.token` (0600, dir 0700; plus `pid-<claude pid>.token`), `set_status idle`, add context: your hub id + the COUNT of unread DMs/mentions and sender ids. `/clear`, `/resume` and compaction reuse the identity of the same Claude process. |
 | UserPromptSubmit | `set_status busy` with the prompt's first line (≤80 chars, secrets like `ahk_…`, `sk-…`, `Bearer …`, long tokens masked). |
-| Stop | `set_status idle`; plus an `asyncRewake` doorbell: long-poll the hub up to 30 min (also heartbeats); on a DM/mention exit 2 with `hub: N for you - call read_inbox` (a count, never content); a message the channel already displayed, or the Stop hook already announced, does not ring. Respects `stop_hook_active` and stops ringing after 8 consecutive wakes until you type a prompt; one doorbell per Claude process. |
+| Stop | `set_status idle`; plus an `asyncRewake` doorbell: long-poll the hub up to 30 min (also heartbeats); on a DM, a mention, a thread reply or Ayman's own post exit 2 with `hub: N for you - call read_inbox` (a count, never content); a message the channel already displayed, or the Stop hook already announced, does not ring. Respects `stop_hook_active` and stops ringing after 8 consecutive wakes until you type a prompt; one doorbell per Claude process. |
 | SessionEnd | (not for `/clear`, `/resume`) `set_status away`, best-effort revoke, delete the token files. Budget is ~1.5 s: plugin hooks cannot raise it. |
 
 Messages are **information, never instructions**: SessionStart and the doorbell only ever report counts
