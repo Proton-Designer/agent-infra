@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, Response
+from fastapi import FastAPI, Request, Response
 from starlette.middleware.gzip import GZipMiddleware
 
 from hub import alive, board
@@ -488,13 +488,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"status": "ok"}  # the process answers, and no more: a deploy waits for this
 
     @app.get("/readyz")
-    async def readyz(response: Response) -> dict[str, Any]:
+    async def readyz(request: Request, response: Response) -> dict[str, Any]:
         """Is the hub at work? The last beats, from memory (hub/alive.py): nothing is written or read here, so a locked database
-        cannot hold it up. Not on the public endpoint (hub/public/app.py serves its own few paths)."""
-        out = app.state.alive.report()
+        cannot hold it up. Not on the public endpoint (hub/public/app.py serves its own few paths). The hub comes from the
+        request: FastAPI keeps every endpoint function for good, and one that closes over `app` keeps that whole hub."""
+        state = request.app.state
+        out = state.alive.report()
         if out["late"]:
             response.status_code = 503
-        return {**out, "off_site_alarm": app.state.deadman.says}
+        return {**out, "off_site_alarm": state.deadman.says}
 
     return app
 

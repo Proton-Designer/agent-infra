@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import gc
 import importlib
 import sqlite3
+import weakref
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -243,6 +245,19 @@ async def test_a_wake_step_that_fails_once_a_minute_is_not_hidden_by_the_passes_
         assert await d.tick() is well, n
     assert await d._guarded("agent9", works) and await d.tick()
     await db.close()
+
+
+async def test_a_stopped_hub_is_not_kept_in_memory(tmp_path):
+    """FastAPI caches endpoint functions for the life of the process: one that closes over the app kept each hub ever made."""
+    kept = []
+    for n in range(2):
+        app = create_app(Settings(db_path=str(tmp_path / f"{n}.db"), reaper_interval_s=0))
+        async with app.router.lifespan_context(app):
+            pass
+        kept.append(weakref.ref(app))
+        del app
+    gc.collect()
+    assert kept[0]() is None
 
 
 def test_no_loop_is_started_past_alive():
