@@ -234,7 +234,7 @@ POST   /admin/pause            kill switch: reject all sends except from ayman
 | `ntfy` | Ayman's phone | POST to an ntfy topic [HUB-38] | Verified |
 | `none` | ChatGPT/Gemini/Perplexity chats, claude.ai chats | They read the inbox when Ayman next talks to them | n/a |
 
-Rate limits (wakes cost tokens and money): per agent `min_interval_s` (default 60; ChatGPT ≥ 120 because Work tasks cap at 30 runs/hour [INT-26]), max 30 wakes/hour/agent, coalesce wakes within the interval into one, respect `quiet_hours`. Wake only for DMs, mentions, assigned tasks, or rooms with `notify=all`.
+Rate limits (wakes cost tokens and money): per agent `min_interval_s` (default 60; ChatGPT ≥ 120 because Work tasks cap at 30 runs/hour [INT-26]), max 30 wakes/hour/agent, coalesce wakes within the interval into one, respect `quiet_hours`. Wake only for DMs, mentions, assigned tasks, or rooms with `notify=all`. A ring takes its place under the hourly cap (a mail also under its daily one) in one transaction BEFORE it goes out: its `wake_log` row says `pending` until the answer is in.
 
 ### At once, later, again (`KINDS` in `hub/delivery/wake.py`)
 
@@ -364,6 +364,7 @@ Optional phase 4: mirror rooms into a Matrix homeserver (Tuwunel, federation and
 | Expired session agent had unread DMs | On expiry, unread DMs to it are re-posted to its parent or to `ayman` |
 | Duplicate delivery | At-least-once; consumers dedupe by message `id` |
 | SQLite lock contention | WAL mode, one writer process, short transactions; plenty at this scale |
+| Two callers at the same moment | A read outside `db.write()` shows the state before a write that is still open. What a write, a send or a push depends on is decided INSIDE the write (or by a unique key, or a conditional UPDATE and its rowcount); what leaves the hub takes its place there first and its result is recorded after. `tests/db/test_reads_before_writes.py` lists every function that reads first, and `tests/at_once.py` runs two callers at once |
 | Token leaked | `hub token rotate <agent>`; tokens are hashed at rest; audit log shows use |
 
 ## 13. Backup
