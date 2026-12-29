@@ -398,6 +398,8 @@ class TeamSupervisor:
             mem.get("no_restore", {}).pop(m.agent_id, None)
             self._restart(spec, m, mem, now, sid)
             procs = self.procs()
+            if not procs:
+                break  # `ps` failed: the others are not known to be down
         self.reg.save_memory(spec.slug, mem)
 
     @staticmethod
@@ -423,6 +425,8 @@ class TeamSupervisor:
     ) -> str:
         """Why this session must not be resumed now ("" = it is free): resuming a live conversation twice corrupts it. `own_pid` is the
         process about to be replaced."""
+        if not procs:  # `ps` failed: "not seen" would read as free
+            return "could not check whether its session is running elsewhere on this host"
         if identity.running_elsewhere([p for p in procs if p.pid != own_pid], sid):
             return "its session is already running elsewhere on this host"
         for (
