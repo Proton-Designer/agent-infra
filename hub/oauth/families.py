@@ -22,9 +22,8 @@ log = logging.getLogger("hub.oauth")
 IDLE_DAYS = 30  # a refresh token nobody uses for this long is over
 WARN_DAYS = 5  # Ayman hears of it this long before
 SWEEP_S = 3600.0
-LATE_S = (
-    2 * 86400.0
-)  # found only this long after it ran out (the hub did not look before, or was off): no alarm any more
+# found only this long after it ran out (the hub did not look before, or was off): no alarm any more
+LATE_S = 2 * 86400
 LIVE = "used_at IS NULL AND revoked_at IS NULL AND expires_at > ?"
 Posts = list[tuple[str, int | None]]  # (room, message seq) to publish after the commit
 
