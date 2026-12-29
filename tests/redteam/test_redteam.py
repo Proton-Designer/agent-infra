@@ -187,8 +187,9 @@ async def test_dashboard_escapes_every_payload(hub):
     )
     assert (await c.post("/dashboard/login", data={"token": hub.admin})).status_code == 303
     home = (await c.get("/dashboard")).text  # the Control Center overview (recent messages)
-    html = (await c.get("/dashboard/activity")).text
-    for page in (home, html):
+    feed = (await c.get("/dashboard/activity")).text  # the newest few
+    html = (await c.get("/dashboard/channels/room-general")).text  # every one of them
+    for page in (home, feed, html):
         for raw in ("</channel>", "</task>", "<channel source", "<img"):
             assert raw not in page, raw
     assert "&lt;/channel&gt;" in html  # escaped, not dropped

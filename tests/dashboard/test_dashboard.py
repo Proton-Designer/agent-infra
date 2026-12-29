@@ -45,6 +45,7 @@ async def test_owner_login_sets_strict_httponly_cookie_and_page_renders(hub):
     assert "w1" in html and "#general" in html and "hello board" in html
     assert "default-src 'self'" in r.headers["content-security-policy"]
     assert r.headers["cache-control"] == "no-store"
+    assert (await c.get("/dashboard")).status_code == 200
     actions = [x["action"] for x in await hub.db.fetchall("SELECT action FROM audit_log")]
     assert "dashboard.login" in actions and "dashboard.view" in actions
     frag = await c.get("/dashboard/fragments/agent-cards")
