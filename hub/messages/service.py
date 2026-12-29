@@ -324,7 +324,7 @@ async def send_message(
         return first
     if not (from_hub or ctx.agent_id == "system"):
         reserved.check_data(data)  # nobody else may pass for the hub's directives and notices
-    room = await rooms.get_room(db, room_ref)
+    room = await rooms.get_room(db, room_ref, ctx)
     me = await rooms.get_member(db, room["id"], ctx.agent_id)
     d = perms.can_post(room["kind"], room["post_policy"], me["role"] if me else None, ctx.tier)
     if d is None and room["archived_at"]:
@@ -798,14 +798,14 @@ async def history(
             and await rooms.get_member(db, anchor["room_id"], ctx.agent_id) is None
         ):
             raise HubError(404, "message not found")  # the same answer for unknown and not mine
-        if room_ref and (await rooms.get_room(db, room_ref))["id"] != anchor["room_id"]:
+        if room_ref and (await rooms.get_room(db, room_ref, ctx))["id"] != anchor["room_id"]:
             raise HubError(422, "that message is in another room")
         room_ref = anchor["room_id"]
     if not room_ref:
         raise HubError(422, "give a room, or a thread or task id")
     if "hub:read" not in ctx.scopes:
         await rooms.deny(db, ctx, "message.history", room_ref, (403, "missing scope hub:read"))
-    room = await rooms.get_room(db, room_ref)
+    room = await rooms.get_room(db, room_ref, ctx)
     me = await rooms.get_member(db, room["id"], ctx.agent_id)
     if me is None and ctx.tier != "owner":
         await rooms.deny(db, ctx, "message.history", room["id"], (403, "not a member"))

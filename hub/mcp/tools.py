@@ -603,6 +603,12 @@ async def _read(
     show_all: bool = False,
     compacted: bool = False,
 ) -> dict[str, Any]:
+    if (
+        room is not None
+    ):  # as every other tool reads an address: a wrong one is an error, not an empty inbox
+        room = (await rooms.get_room(state.db, room, who))["id"]
+        if await rooms.get_member(state.db, str(room), who.agent_id) is None:
+            raise HubError(403, "you are not a member of this room")
     msgs = await fetch_inbox(
         state.db,
         who.agent_id,
@@ -665,7 +671,7 @@ async def read_inbox(
 async def _follow(ctx: Context, room: str, notify: str) -> dict[str, Any]:
     who, state = hub_ctx(ctx)
     need(who, "hub:read")
-    found = await rooms.get_room(state.db, room)
+    found = await rooms.get_room(state.db, room, who)
     if found["kind"] == "dm":
         raise HubError(422, "a direct message is always delivered in full")
     if await rooms.get_member(state.db, found["id"], who.agent_id) is None:

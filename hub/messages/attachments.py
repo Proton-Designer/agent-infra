@@ -145,7 +145,7 @@ async def authorize_upload(db: Database, ctx: AuthContext, room_ref: str, limits
     """The same gate as a send: scope, membership/post policy, archive, global pause."""
     if "hub:send" not in ctx.scopes:
         await rooms.deny(db, ctx, "attachment.upload", room_ref, (403, "missing scope hub:send"))
-    room = await rooms.get_room(db, room_ref)
+    room = await rooms.get_room(db, room_ref, ctx)
     me = await rooms.get_member(db, room["id"], ctx.agent_id)
     d = perms.can_post(room["kind"], room["post_policy"], me["role"] if me else None, ctx.tier)
     if d is None and room["archived_at"]:
