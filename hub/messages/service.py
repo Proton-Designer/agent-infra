@@ -432,7 +432,8 @@ async def _tell_breaker(
     data: dict[str, Any],
 ) -> None:
     """One line to Ayman per group of agents and day (his day). A further exchange of theirs that is stopped the same day is counted
-    on that line; one stopped exchange (`key`) is told or counted once, however often its agents try again."""
+    on that line; one stopped exchange (`key`) is told or counted once, however often its agents try again. The same exchange stopped
+    again after a person reopened it (`<exchange>@<that person's message>`) is news: a line of its own."""
     async with c.execute(
         "SELECT 1 FROM messages WHERE room_id=? AND kind='system' AND (json_extract(data,'$.chain_key')=?"
         " OR EXISTS (SELECT 1 FROM json_each(data,'$.more') WHERE value=?))",
@@ -453,12 +454,14 @@ async def _tell_breaker(
         (system_posts.OWNER_ROOM, attention.day_start(datetime.now(UTC)), who),
     ) as cur:
         line = await cur.fetchone()
-    if line is None:
+    kept = json.loads(line["data"]) if line else {}
+    keys = [k for k in (kept.get("chain_key"), *kept.get("more", [])) if k]
+    same = key.partition("@")[0]
+    if line is None or ("@" in key and any(k.partition("@")[0] == same for k in keys)):
         named = ", ".join(agents[:4]) + (f" and {len(agents) - 4} more" if len(agents) > 4 else "")
         data = {**data, "chain_key": key, "room_id": room["id"], "agents": who}
         await system_posts.dispatch_owner(c, f"{text} Agents: {named}.", data, cls=attention.REPORT)
         return
-    kept = json.loads(line["data"])
     more = [*kept.get("more", []), key]
     rooms_ = sorted({*kept.get("rooms", []), where})
     places = ", ".join(rooms_[:4]) + (" and others" if len(rooms_) > 4 else "")

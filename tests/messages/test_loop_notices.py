@@ -84,9 +84,8 @@ async def test_a_mention_loop_counts_too_and_a_long_day_keeps_the_line_short(tmp
     monkeypatch.setattr(manager, "PAIR_LIMIT", 30)
     monkeypatch.setattr(messages, "HOP_LIMIT", 4)
     async with hub(tmp_path) as (c, db):
-        room = await _mkroom(c)
-        for _ in range(6):
-            assert (await _send(c, room, "ayman", "go on")).status_code == 201
+        for n in range(6):
+            room = await _mkroom(c, f"room{n}")
             for i in range(7):
                 who, other = ("alice", "bob") if i % 2 == 0 else ("bob", "alice")
                 await _send(c, room, who, f"@{other} m{i}", mentions=[other])
