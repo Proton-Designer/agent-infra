@@ -273,6 +273,7 @@ async def test_reading_facts_writes_nothing_also_when_time_has_changed_something
 
         async with env.session("alpha") as s:
             await call(s, "read_inbox")  # it has had its card of the day
+            await call(s, "whoami")  # and the hub has noted which rules it has read (once an hour)
             monkeypatch.setattr(Database, "write", write)
             for tool, args in (
                 ("read_facts", {}), ("read_facts", {"subject": "Blue Kite", "history": True}), ("my_items", {}), ("whoami", {}),
