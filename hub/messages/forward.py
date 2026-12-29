@@ -11,6 +11,7 @@ from hub.auth.tokens import in_seconds
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import new_id, now
+from hub.delivery import addressed, notices
 from hub.messages import system_posts
 from hub.rooms import perms
 from hub.rooms.service import dm_room_id
@@ -31,7 +32,7 @@ async def _agent(c: Any, agent_id: str) -> Any:
         return await cur.fetchone()
 
 
-async def _one(c: Any, sql: str, args: tuple[Any, ...]) -> bool:
+async def _one(c: Any, sql: str, args: tuple[Any, ...] | dict[str, Any]) -> bool:
     async with c.execute(sql, args) as cur:
         return await cur.fetchone() is not None
 
@@ -104,7 +105,17 @@ async def apply(
         ) as cur:
             other = await cur.fetchone()
         dm_with = other["agent_id"] if other else None
-    addressed_to = [x for x in dict.fromkeys([dm_with, *mentions]) if x and x != sender]
+    # a reply in a thread it started or took part in is for it as well (addressed.thread_sql), whoever else it names
+    async with c.execute(
+        "SELECT a.id FROM agents a JOIN messages m ON m.seq=:seq JOIN members mem ON mem.room_id=m.room_id AND mem.agent_id=a.id"
+        " WHERE (a.inbox_to IS NOT NULL OR a.send_only) AND a.revoked_at IS NULL"
+        f" AND {addressed.thread_sql('a.id')} AND {notices.rings_sql('a.id')}",
+        {"seq": seq},
+    ) as cur:
+        in_thread = [r["id"] for r in await cur.fetchall()]
+    addressed_to: list[str] = [
+        x for x in dict.fromkeys([dm_with, *mentions, *in_thread]) if x and x != sender
+    ]
     copies: list[dict[str, Any]] = []
     out: dict[str, Any] = {}
     for address in addressed_to:
@@ -115,6 +126,17 @@ async def apply(
         if to := a["inbox_to"]:
             if to == sender or to in addressed_to or any(x["to"] == to for x in copies):
                 continue  # they have it already
+            named = address in (dm_with, *mentions)
+            if (
+                not named
+                and await _one(  # its reader takes part in that thread itself: it has it already
+                    c,
+                    "SELECT 1 FROM messages m JOIN members mem ON mem.room_id=m.room_id AND mem.agent_id=:to"
+                    f" WHERE m.seq=:seq AND {addressed.thread_sql(':to')}",
+                    {"to": to, "seq": seq},
+                )
+            ):
+                continue
             target = await _agent(c, to)
             if target is not None and await _may_dm(c, ctx, target):
                 copies.append(await _copy(c, seq, sender, address, to))

@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field
 
 from hub.auth.deps import AuthContext, get_db, require_scope
+from hub.auth.tokens import in_seconds
 from hub.db.conn import Database
 from hub.db.util import now
 
@@ -115,20 +116,37 @@ async def line(db: Database, at: datetime | None = None) -> str:
     )
 
 
-async def settle_shown(db: Database, c: Any, at: datetime) -> int:
+SETTLE_S = 10  # a push needs a moment to show up in the session's transcript, which is where "displayed" is read from
+
+
+def settling_sql(me: str = ":me") -> str:
+    """Over `m`, with `settling_params`: the hub is pushing `m` into a live session of `me` right now, so a nudge about it would
+    only say what the push says. After SETTLE_S a message that was not reported displayed counts like any other."""
+    return (
+        f"(EXISTS (SELECT 1 FROM hub_state ch WHERE ch.key='channel:' || {me} AND ch.updated_at > :settle_live"
+        " AND json_extract(ch.value,'$.registered')=1) AND (m.created_at > :settle_at"
+        f" OR EXISTS (SELECT 1 FROM receipt_events sr WHERE sr.room_id=m.room_id AND sr.agent_id={me} AND sr.kind='delivered'"
+        " AND sr.seq=m.seq AND sr.at > :settle_at)))"
+    )
+
+
+def settling_params() -> dict[str, str]:
+    return {"settle_live": in_seconds(-STALE_S), "settle_at": in_seconds(-SETTLE_S)}
+
+
+# over `ladder_items`: its reader's session displayed the message
+SHOWN_SQL = (
+    "EXISTS (SELECT 1 FROM messages sm, hub_state hs, json_each(hs.value) j WHERE sm.seq=ladder_items.seq"
+    " AND hs.key='displayed:' || ladder_items.agent_id AND j.value=sm.id)"
+)
+
+
+async def settle_shown(c: Any, at: datetime) -> int:
     """End the ladder item of every message its reader proved it displayed (hub_state `displayed:<agent>`, written from the session's
-    own transcript). Returns how many items were settled. Runs inside the caller's transaction `c`."""
-    rows = await db.fetchall("SELECT key, value FROM hub_state WHERE key LIKE 'displayed:%'")
-    settled = 0
-    for r in rows:
-        agent, ids = r["key"].split(":", 1)[1], json.loads(r["value"])
-        if not ids:
-            continue
-        cur = await c.execute(
-            "UPDATE ladder_items SET done_at=?, due_at=NULL, fired=CASE WHEN fired='' THEN '1' ELSE fired || ',1' END"
-            " WHERE done_at IS NULL AND agent_id=?"
-            " AND seq IN (SELECT seq FROM messages WHERE id IN (SELECT value FROM json_each(?)))",
-            (at.isoformat(timespec="milliseconds").replace("+00:00", "Z"), agent, json.dumps(ids)),
-        )
-        settled += cur.rowcount
-    return settled
+    own transcript). Returns how many items were settled. Runs inside the caller's transaction `c`, in one statement."""
+    cur = await c.execute(
+        "UPDATE ladder_items SET done_at=?, due_at=NULL, fired=CASE WHEN fired='' THEN '1' ELSE fired || ',1' END"
+        f" WHERE done_at IS NULL AND {SHOWN_SQL}",
+        (at.isoformat(timespec="milliseconds").replace("+00:00", "Z"),),
+    )
+    return cur.rowcount

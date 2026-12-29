@@ -366,8 +366,11 @@ def set_status(token: str, status: str, task: str | None, timeout: float = 4.0) 
 
 
 def unread_summary(token: str, timeout: float = 4.0) -> tuple[int, list[str], int | None]:
-    """(count, hub-stamped sender ids, next_since) of unread DMs/mentions. Bodies never read out."""
-    res = call("GET", "/v1/inbox?wait=0&mentions_only=true&limit=100", token, None, timeout)
+    """(count, hub-stamped sender ids, next_since) of what is for me and unread: the same count as the peek (`nudge`; a hub that does
+    not know it answers with its push filter, as before). Bodies never read out."""
+    res = call(
+        "GET", "/v1/inbox?wait=0&mentions_only=true&nudge=true&limit=100", token, None, timeout
+    )
     msgs = (res or {}).get("messages", [])
     senders: list[str] = []
     for m in msgs:
@@ -2346,22 +2349,6 @@ def ledger_line(token: str) -> str:
     return f"ledger has {where}; resolve or carry them (ledger_read)"
 
 
-def needs_me(token: str, shown: list[str], found: list[Any]) -> int:
-    """How many to ring for, when the waiter found `found`: the hub's own count, the one the Stop and prompt hooks say
-    (/v1/inbox/peek). The long-poll also returns posts in rooms this agent hears everything in, addressed to others: 0
-    unless something among the new ones needs it, and never more than were found (the hub's count includes older unread
-    ones). A hub that cannot say: every one found, as before."""
-    try:
-        query = f"?shown={','.join(shown)}" if shown else ""
-        got = call("GET", "/v1/inbox/peek" + query, token, None, 2.0) or {}
-        n, top = int(got["for_me"]), got.get("top")
-        oldest = min((int(m["seq"]) for m in found if m.get("seq")), default=0)
-        return 0 if n <= 0 or (top is not None and int(top) < oldest) else min(n, len(found))
-    except (HubError, ValueError, TypeError, KeyError, AttributeError) as e:
-        log(f"waiter peek: {type(e).__name__}")
-        return len(found)
-
-
 def cmd_stop(data: dict[str, Any]) -> int:
     token = session_token(safe_session_id(data.get("session_id")))
     if not token:
@@ -2444,11 +2431,12 @@ def wait_for_messages(
     since: int | None = None,
     since_cb: Callable[[int], None] | None = None,
     hold: Callable[[list[Any]], bool] | None = None,
-    count: Callable[[list[Any]], int] | None = None,
+    fresh: Callable[[list[Any]], list[Any]] | None = None,
 ) -> int | None:
     """Long-poll until something is unread (returns the count) or `max_s` passes (None). Each
     poll also heartbeats so an idle-but-listening session stays online. Raises HubError(401) if
-    the token is gone."""
+    the token is gone. `nudge`: the hub returns exactly what the peek counts as for me, and what it is pushing right now
+    only once that had its moment, so nothing is passed over here."""
     deadline = time.monotonic() + max_s
     errors = 0
     cursor = since
@@ -2460,7 +2448,7 @@ def wait_for_messages(
             call("POST", "/v1/agents/me/heartbeat", token, {}, timeout=5.0)
             res = call(
                 "GET",
-                f"/v1/inbox?wait={int(min(50, max(1, remaining)))}&mentions_only=true&limit=100"
+                f"/v1/inbox?wait={int(min(50, max(1, remaining)))}&mentions_only=true&nudge=true&limit=100"
                 + (f"&since={cursor}" if cursor is not None else ""),
                 token,
                 None,
@@ -2476,8 +2464,10 @@ def wait_for_messages(
             nxt = (res or {}).get("next_since")
             if isinstance(nxt, int):
                 cursor = nxt
-            if n and count is not None:
-                n = count(found)  # 0: nothing here needs a ring, wait past them
+            if n and fresh is not None:
+                n = len(
+                    fresh(found)
+                )  # none left: all displayed or announced already, wait past them
             if n:
                 if cursor is not None and since_cb is not None:
                     since_cb(cursor)
@@ -2629,7 +2619,7 @@ def ring_when_messages(
     watch_parent(lock, poll_s)
     spoken: list[int] = []
 
-    def unannounced(found: list[Any]) -> int:
+    def unannounced(found: list[Any]) -> list[Any]:
         if data.get("transcript_path"):
             time.sleep(
                 _settle_s()
@@ -2638,10 +2628,8 @@ def ring_when_messages(
         out = [
             m for m in found if m.get("id") not in shown and int(m.get("seq") or said + 1) > said
         ]
-        if not out or not (n := needs_me(token, list(shown), out)):
-            return 0
         spoken.extend(int(m.get("seq") or 0) for m in out)
-        return n
+        return out
 
     try:
         raw = read_private(since)
@@ -2686,7 +2674,7 @@ def cmd_wait(argv: list[str]) -> int:
         )
         return 1
     try:
-        n = wait_for_messages(token, max_s, count=lambda found: needs_me(token, [], found))
+        n = wait_for_messages(token, max_s)
     except HubError as e:
         print(f"hub-wait: hub refused the token ({e.status})", file=sys.stderr)
         return 1

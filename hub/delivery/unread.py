@@ -1,9 +1,14 @@
 """UNREAD-ALARM: Ayman hears when an agent has stopped reading what is sent to it, whatever its wake type (or none).
 
-A. A DM or @mention left unread for HUB_UNREAD_ALARM_S by a live agent raises ONE owner alert per outage, with the likely cause
-   from what the hub itself knows, and one all-clear when it has read. An agent that is quiet, paused or in quiet hours is not
-   judged until that ends; a message from Ayman himself does not wait. The doorbell-lapsed and wake-ladder alerts stay silent
-   for an agent with an open outage, and an outage they already reported is recorded here without a second alert.
+A. A DM, an @mention or a reply in its thread that a live agent has not RECEIVED (hub/delivery/received.py) for HUB_UNREAD_ALARM_S
+   raises ONE owner alert per outage, with the likely cause from what the hub itself knows, and one all-clear when it has read.
+   A message of Ayman's own that joins an open outage he was not told of with it is said once more. An agent that is quiet,
+   paused or in quiet hours is not judged until that ends, however long it lasts; a message from Ayman himself does not wait. The
+   doorbell-lapsed and wake-ladder alerts stay silent for an agent with an open outage. The other way round only an alert that
+   interrupted him counts as told: the ladder's, once pushed. A lapsed doorbell is a line in the digest and never stands for this.
+   An outage he was not told of (the mode was `shadow`, another alert stood for it) is asked again at every sweep: once the reason
+   is gone he hears of it, once. One that is a day old is a line in the daily digest, never a second push.
+   "Displayed" counts as received, so a session that was shown a DM or an @mention and then died is asked for separately (`silent`).
 B. Once a day (HUB_REACH_CHECK_AT, local) every permanent agent with a wake is sent a probe; read within an hour = reachable.
    Mode `shadow` records who would be asked and sends nothing. A failure is raised through A.
 
@@ -22,13 +27,15 @@ from typing import Any
 from hub.agents.label import owner_label
 from hub.db.conn import Database
 from hub.db.util import now as utc_now
-from hub.delivery import addressed, notices
+from hub.delivery import addressed, notices, received
 from hub.messages import attention, system_posts
 
 log = logging.getLogger("hub.unread")
 
 OWNER = system_posts.OWNER
 STATE_KEY = "unread_alarm"
+SILENT_KEY = "unread_silent"  # agent -> {at: when it was last shown something, first: when we noticed, told, open}
+HELD_KEY = "unread_held"  # agent -> since when mail waits that is not judged yet because the agent is quiet or paused
 PROBE_KEY = "reach_check"
 MODES = ("off", "shadow", "on")
 PROBE = "reach_probe"
@@ -37,6 +44,9 @@ PROBE_LIMIT_S = 3600
 LOOKBACK_S = (
     24 * 3600
 )  # older unread mail is history, not a new outage (and no storm at first start)
+SILENT_S = 3600  # shown something, and no sign of life at all for this long
+SILENT_SURE_S = 300  # and still so this much later: a hub or a laptop that was off hears from its sessions again within it
+STANDING_S = 24 * 3600  # an outage this old is in the daily digest
 NO_RING = frozenset({None, "", "none"})
 
 
@@ -81,7 +91,7 @@ async def _mode(db: Database, key: str, default: str) -> str:
 
 
 async def outages(db: Database) -> dict[str, dict[str, Any]]:
-    """The agents with an open outage: id -> {since, n, seen (room -> newest unread seq), alerted}."""
+    """The agents with an open outage: id -> {since, n, seen (room -> newest unread seq), alerted, owner (his own message is told)}."""
     return await _get(db, STATE_KEY)
 
 
@@ -108,47 +118,32 @@ async def _agents(db: Database) -> dict[str, Any]:
     }
 
 
-async def _shown(db: Database, agent_id: str) -> set[str]:
-    """Ids of messages the agent's own session reported it displayed (its hooks read them in the transcript). A channel push does
-    not move the read cursor, so without this every channel agent looks deaf. A push that failed or was dropped is never there."""
-    row = await db.fetchone("SELECT value FROM hub_state WHERE key=?", (f"displayed:{agent_id}",))
-    return set(json.loads(row["value"])) if row else set()
-
-
-async def _unread(db: Database, agent_id: str, since: str) -> list[Any]:
-    """DMs and @mentions this agent has neither read nor displayed, oldest first. The reachability probe is judged by its own,
-    longer, limit."""
+async def _unread(
+    db: Database, agent_id: str, since: str, until: dict[str, int] | None = None
+) -> list[Any]:
+    """What is addressed to this agent, sent at or after `since` and not received, oldest first. The reachability probe is judged
+    by its own, longer, limit. `until` (room -> seq): is anything of an outage already open left, up to there? A probe counts then,
+    and so does what has expired since: that is not reading it."""
     rows = await db.fetchall(
-        "SELECT m.id, m.seq, m.sender_id, m.created_at, r.id AS rid FROM members mem JOIN rooms r ON r.id=mem.room_id"
+        "SELECT m.seq, m.sender_id, m.created_at, r.id AS rid FROM members mem JOIN rooms r ON r.id=mem.room_id"
         " JOIN messages m ON m.room_id=mem.room_id AND m.seq > mem.last_read_seq"
-        " WHERE mem.agent_id=:me AND m.sender_id != :me AND mem.notify != 'none' AND m.created_at > :since"
-        " AND (m.expires_at IS NULL OR m.expires_at > :now)"
-        f" AND (r.kind='dm' OR {addressed.mention_sql(':me')})"
-        " AND NOT (m.sender_id='system' AND COALESCE(json_extract(m.data,'$.alert'),'') IN (:probe, 'unreachable'))"
-        f" AND {notices.rings_sql(':me')} ORDER BY m.seq",
-        {"me": agent_id, "since": since, "now": utc_now(), "probe": PROBE},
+        " WHERE mem.agent_id=:me AND m.sender_id != :me AND mem.notify != 'none' AND m.created_at >= :since"
+        " AND (:all OR ((m.expires_at IS NULL OR m.expires_at > :now)"
+        " AND NOT (m.sender_id='system' AND COALESCE(json_extract(m.data,'$.alert'),'')=:probe)))"
+        " AND NOT (m.sender_id='system' AND COALESCE(json_extract(m.data,'$.alert'),'')='unreachable')"
+        f" AND {addressed.addressed_sql(':me')} AND NOT {addressed.cc_sql(':me')} "
+        # what waited for the usage window is judged by its release notice, a DM of its own (quota.release)
+        " AND NOT EXISTS (SELECT 1 FROM quota_holds qh WHERE qh.agent_id=:me AND qh.seq=m.seq)"
+        f" AND {notices.rings_sql(':me')} AND NOT {received.received_sql()} ORDER BY m.seq",
+        {
+            "me": agent_id,
+            "since": since,
+            "now": utc_now(),
+            "probe": PROBE,
+            "all": int(until is not None),
+        },
     )
-    shown = await _shown(db, agent_id)
-    return [r for r in rows if r["id"] not in shown]
-
-
-async def _has_read(db: Database, agent_id: str, seen: dict[str, int]) -> bool:
-    """Every room's cursor has reached what was waiting, or what is left there up to that point was displayed."""
-    waiting = None
-    for room, seq in seen.items():
-        m = await db.fetchone(
-            "SELECT last_read_seq FROM members WHERE room_id=? AND agent_id=?", (room, agent_id)
-        )
-        if m is None or m["last_read_seq"] >= seq:
-            continue
-        last = await db.fetchone("SELECT id FROM messages WHERE seq=?", (seq,))
-        if last is None or last["id"] not in await _shown(db, agent_id):
-            return False
-        if waiting is None:
-            waiting = await _unread(db, agent_id, "")
-        if any(r["rid"] == room and r["seq"] <= seq for r in waiting):
-            return False
-    return True
+    return rows if until is None else [r for r in rows if r["seq"] <= until.get(r["rid"], 0)]
 
 
 async def _held(db: Database, agent: Any, now: datetime, tz: str) -> bool:
@@ -211,20 +206,29 @@ async def cause(db: Database, agent: Any, oldest: str) -> str:
     return "no ring has gone out for it and it is not reading"
 
 
+def _long(now: datetime, since: str) -> str:
+    mins = int((now - _t(since)).total_seconds() // 60)
+    return (
+        f"{mins} min"
+        if mins < 120
+        else f"{mins // 60} h"
+        if mins < 48 * 60
+        else f"{mins // 1440} days"
+    )
+
+
 async def _label(db: Database, agent_id: str) -> str:
     row = await db.fetchone("SELECT display_name FROM agents WHERE id=?", (agent_id,))
     return owner_label(agent_id, row["display_name"] if row else None)
 
 
-async def _said_elsewhere(db: Database, agent_id: str, since: str) -> bool:
-    """The doorbell-lapsed or wake-ladder alert already told Ayman about this agent's silence."""
-    rings = await _get(db, "wake_rings")
-    if agent_id in (rings.get("lapsed") or {}):
-        return True
-    prefix = f"stuck:{agent_id}:"
+async def _said_elsewhere(db: Database, agent_id: str, since: str, owners: bool = False) -> bool:
+    """The wake-ladder alert already interrupted Ayman about this silence (with a message of his own waiting: about that one)."""
+    prefix = f"stuck:{agent_id}:" + (f"{OWNER}:" if owners else "")
     return bool(
         await db.fetchone(
-            "SELECT 1 FROM attention_items WHERE substr(subject_key,1,?)=? AND created_at >= ?",
+            "SELECT 1 FROM attention_items WHERE substr(subject_key,1,?)=? AND created_at >= ?"
+            " AND state IN ('new','pushed','queued')",
             (len(prefix), prefix, since),
         )
     )
@@ -234,10 +238,9 @@ async def _alert(
     db: Database, notifier: Any, agent: Any, rows: list[Any], now: datetime, why: str | None = None
 ) -> None:
     oldest = rows[0]
-    mins = int((now - _t(oldest["created_at"])).total_seconds() // 60)
     why = why or await cause(db, agent, oldest["created_at"])
     text = (
-        f"{await _label(db, agent['id'])} has not read {len(rows)} message(s) for {mins} min "
+        f"{await _label(db, agent['id'])} has not read {len(rows)} message(s) for {_long(now, oldest['created_at'])} "
         f"(oldest from {await _label(db, oldest['sender_id'])}). Likely cause: {why}."
     )
     owners = any(r["sender_id"] == OWNER for r in rows)
@@ -259,16 +262,19 @@ async def sweep(db: Database, notifier: Any, cfg: Config, now: datetime | None =
     mode = await _mode(db, "unread_alarm_mode", cfg.alarm)
     if mode == "off" or cfg.after_s <= 0:
         return
-    open_ = await outages(db)
-    before = json.dumps(open_, sort_keys=True)
+    open_, held = await outages(db), await _get(db, HELD_KEY)
+    before, held_before = json.dumps(open_, sort_keys=True), json.dumps(held, sort_keys=True)
     agents = await _agents(db)
+    quiet_since = await _get(db, SILENT_KEY)
     since = _iso(now - timedelta(seconds=LOOKBACK_S))
     due = _iso(now - timedelta(seconds=cfg.after_s))
     for agent_id in [a for a in open_ if a not in agents]:
         del open_[agent_id]  # revoked or expired: nothing left to tell
+    held = {a: at for a, at in held.items() if a in agents}
     for agent_id, agent in agents.items():
         state = open_.get(agent_id)
-        if state and await _has_read(db, agent_id, state["seen"]):
+        left = await _unread(db, agent_id, state.get("since", ""), state["seen"]) if state else []
+        if state and not left:
             del open_[agent_id]
             if state["alerted"] and mode == "on":
                 await system_posts.notify_owner(
@@ -279,30 +285,190 @@ async def sweep(db: Database, notifier: Any, cfg: Config, now: datetime | None =
                     cls=attention.REPORT,
                     subject=f"unread-clear:{agent_id}:{state['since']}",
                 )
+                await _put(
+                    db, STATE_KEY, open_
+                )  # at once: an error further on must not say it again
             state = None
-        rows = await _unread(db, agent_id, since)
+        first = min(since, held.get(agent_id, since), state.get("since", since) if state else since)
+        rows = await _unread(db, agent_id, first) or left
         if not rows:
-            if state:
-                state["n"] = 0
+            held.pop(agent_id, None)
             continue
+        owners = [r for r in rows if r["sender_id"] == OWNER and r["created_at"] <= due]
         if state:
             state["n"] = len(rows)
             state["seen"].update({r["rid"]: r["seq"] for r in rows})
+            if mode != "on":
+                continue
+            tell: list[Any] = []
+            if not state["alerted"]:  # not told when it began: is there still a reason not to?
+                if (owners or not await _held(db, agent, now, cfg.tz)) and not await _said(
+                    db, agent_id, state["since"], bool(owners), quiet_since
+                ):
+                    tell = rows
+            elif owners and not state.get("owner"):  # his own words joined: once
+                state["owner"] = True
+                if not await _said_elsewhere(db, agent_id, owners[0]["created_at"], True):
+                    tell = owners
+            if tell:
+                state["alerted"] = True
+                state["owner"] = state.get("owner") or any(r["sender_id"] == OWNER for r in tell)
+                await _alert(db, notifier, agent, tell, now)
+                await _put(db, STATE_KEY, open_)
             continue
-        owners = [r for r in rows if r["sender_id"] == OWNER and r["created_at"] <= due]
-        if rows[0]["created_at"] > due or (not owners and await _held(db, agent, now, cfg.tz)):
+        if rows[0]["created_at"] > due:
             continue
-        said = await _said_elsewhere(db, agent_id, rows[0]["created_at"])
-        if mode == "on" and not said:
-            await _alert(db, notifier, agent, rows, now)
+        if not owners and await _held(db, agent, now, cfg.tz):
+            held.setdefault(agent_id, rows[0]["created_at"])  # LOOKBACK_S must not forget it
+            continue
+        held.pop(agent_id, None)
+        said = await _said(db, agent_id, rows[0]["created_at"], bool(owners), quiet_since)
         open_[agent_id] = {
             "since": rows[0]["created_at"],
             "n": len(rows),
             "seen": {r["rid"]: r["seq"] for r in rows},
             "alerted": mode == "on" and not said,
+            # the alert names every waiting message, his included; from another alert he may know only of the others
+            "owner": mode == "on" and not said and any(r["sender_id"] == OWNER for r in rows),
         }
+        if open_[agent_id]["alerted"]:
+            await _alert(db, notifier, agent, rows, now)
+            await _put(db, STATE_KEY, open_)
+    if json.dumps(held, sort_keys=True) != held_before:
+        await _put(db, HELD_KEY, held)
     if json.dumps(open_, sort_keys=True) != before:
         await _put(db, STATE_KEY, open_)
+    await silent(
+        db, notifier, agents, {a for a, o in open_.items() if o["alerted"]}, mode, cfg, now
+    )
+
+
+async def _said(
+    db: Database, agent_id: str, since: str, owners: bool, quiet_since: dict[str, Any]
+) -> bool:
+    """He knows already: from the ladder, or (not about a message of his own) that this session died."""
+    died = quiet_since.get(agent_id, {})
+    if not owners and died.get("told") and died.get("open"):
+        return True
+    return await _said_elsewhere(db, agent_id, since, owners)
+
+
+# Shown something at least SILENT_S ago (:hour) and not a sign of life since: no turn, hook, call or heartbeat later than a minute
+# after it (its own report of what it showed is a call), and its host does not see it running. Not one that ended its turn then,
+# waits at a prompt, ended on purpose, has used up its usage window, or lives on a machine that is asleep.
+_AFTER = "strftime('%Y-%m-%dT%H:%M:%fZ', hs.updated_at, '+60 seconds')"
+_THEN = "strftime('%Y-%m-%dT%H:%M:%fZ', hs.updated_at, '-10 seconds')"
+_DIED = (
+    f"SELECT a.id, hs.updated_at AS at FROM agents a JOIN hub_state hs ON hs.key='{received.SHOWN}:' || a.id"
+    " WHERE hs.updated_at <= :hour AND hs.updated_at > :day"
+    " AND NOT EXISTS (SELECT 1 FROM presence p WHERE p.agent_id=a.id"
+    f" AND (p.connected=1 OR p.heartbeat_at > {_AFTER} OR p.status IN ('away','blocked')))"
+    f" AND NOT EXISTS (SELECT 1 FROM tokens k WHERE k.agent_id=a.id AND k.last_used_at > {_AFTER})"
+    " AND NOT EXISTS (SELECT 1 FROM agent_beacons b WHERE b.agent_id=a.id"
+    f" AND (b.at > {_AFTER} OR (b.state != 'working' AND b.at >= {_THEN})))"
+    f" AND NOT EXISTS (SELECT 1 FROM agent_turns u WHERE u.agent_id=a.id AND (u.ended_at >= {_THEN} OR u.started_at > {_AFTER}))"
+    " AND NOT EXISTS (SELECT 1 FROM team_member_state s WHERE s.agent_id=a.id AND s.state != 'down'"
+    f" AND s.reported_at > {_AFTER})"
+    " AND NOT EXISTS (SELECT 1 FROM agent_usage g WHERE g.agent_id=a.id AND ((g.five_hour_pct >= :full"
+    " AND g.five_hour_resets_at > :now) OR (g.seven_day_pct >= :full AND g.seven_day_resets_at > :now)))"
+    " AND NOT EXISTS (SELECT 1 FROM machines h WHERE h.host=a.machine AND h.last_report_at < :up)"
+)
+
+
+async def silent(
+    db: Database,
+    notifier: Any,
+    agents: dict[str, Any],
+    told: set[str],
+    mode: str,
+    cfg: Config,
+    now: datetime,
+) -> None:
+    """A session was shown a DM or an @mention and then nothing was ever heard of it again. Said once, by day (never as an alarm of
+    the hub's own in his quiet hours), and forgotten at its next sign of life. A session whose channel still polls is alive here."""
+    from hub.delivery import quota
+    from hub.machines.service import DOWN_S
+
+    before = await _get(db, SILENT_KEY)
+    found = await db.fetchall(
+        _DIED,
+        {
+            "hour": _iso(now - timedelta(seconds=SILENT_S)),
+            "day": _iso(now - timedelta(seconds=LOOKBACK_S)),
+            "up": _iso(now - timedelta(seconds=DOWN_S)),
+            "now": _iso(now),
+            "full": quota.HOLD_PCT,
+        },
+    )
+    after: dict[str, Any] = {}
+    for f in found:
+        agent = agents.get(f["id"])
+        if agent is None or f["id"] in told or await _held(db, agent, now, cfg.tz):
+            continue
+        rows = await db.fetchall(
+            "SELECT m.seq, m.sender_id, m.created_at FROM members mem JOIN rooms r ON r.id=mem.room_id"
+            " JOIN messages m ON m.room_id=mem.room_id AND m.seq > mem.last_read_seq"
+            " WHERE mem.agent_id=:me AND m.sender_id != :me AND mem.notify != 'none'"
+            " AND m.created_at >= strftime('%Y-%m-%dT%H:%M:%fZ', :at, '-1 hours')"
+            " AND NOT (m.sender_id='system' AND COALESCE(json_extract(m.data,'$.alert'),'') IN (:probe,'unreachable'))"
+            f" AND (r.kind='dm' OR {addressed.mention_sql(':me')}) AND {received.for_me_sql()}"
+            f" AND {received.displayed_sql()} AND NOT {received.read_sql()} AND NOT {received.acted_sql()} ORDER BY m.seq",
+            {"me": f["id"], "at": f["at"], "probe": PROBE},
+        )
+        if not rows:
+            continue
+        kept = before.get(f["id"]) or {}
+        after[f["id"]] = {
+            "at": f["at"],
+            "first": kept.get("first") or _iso(now),
+            "told": bool(kept.get("told")),
+            "open": True,
+        }
+        sure = _t(after[f["id"]]["first"]) <= now - timedelta(seconds=SILENT_SURE_S)
+        if mode != "on" or not sure or kept.get("told"):
+            continue
+        await system_posts.notify_owner(
+            db,
+            notifier,
+            f"{await _label(db, f['id'])} was shown {len(rows)} message(s) (oldest from "
+            f"{await _label(db, rows[0]['sender_id'])}) and has given no sign of life for {_long(now, f['at'])}. "
+            "Its session may have hung or died: look at it, or start it again.",
+            {"alert": "unread_silent", "agent": f["id"]},
+            cls=attention.INTERRUPT,
+            subject=f"silent:{f['id']}:{f['at']}",
+        )
+        after[f["id"]]["told"] = True
+        await _put(db, SILENT_KEY, before | after)
+    for (
+        agent_id,
+        kept,
+    ) in (
+        before.items()
+    ):  # told, and not judged now (paused, its laptop asleep) or alive again: never said twice
+        if kept.get("told") and agent_id not in after:
+            row = await db.fetchone(
+                "SELECT 1 FROM hub_state WHERE key=? AND updated_at=?",
+                (f"{received.SHOWN}:{agent_id}", kept["at"]),
+            )
+            if row is not None:  # it was shown nothing since
+                after[agent_id] = {**kept, "open": False}
+    if after != before:
+        await _put(db, SILENT_KEY, after)
+
+
+async def digest_line(db: Database, at: datetime | None = None) -> str:
+    """The daily digest's line: who has not been reading for over a day. He was told once when it began; "" when there is none."""
+    now = at or datetime.now(UTC)
+    old = _iso(now - timedelta(seconds=STANDING_S))
+    rows = sorted(
+        (o["since"], a, o["n"]) for a, o in (await outages(db)).items() if o["since"] <= old
+    )
+    if not rows:
+        return ""
+    names = [f"{await _label(db, a)} ({n} unread, {_long(now, since)})" for since, a, n in rows[:5]]
+    return f"Still not reading: {', '.join(names)}" + (
+        f" and {len(rows) - 5} more." if len(rows) > 5 else "."
+    )
 
 
 async def reach(db: Database, notifier: Any, cfg: Config, now: datetime | None = None) -> None:
@@ -343,14 +509,14 @@ async def reach(db: Database, notifier: Any, cfg: Config, now: datetime | None =
     for agent_id, p in (data.get("agents") or {}).items():
         if p["ok"] is not None or p["seq"] is None:  # judged, or only recorded (shadow)
             continue
-        if await _has_read(db, agent_id, {p["room"]: p["seq"]}):
+        if not await _unread(db, agent_id, p["at"], {p["room"]: p["seq"]}):
             p["ok"] = True
         elif (now - _t(p["at"])).total_seconds() >= PROBE_LIMIT_S:
             p["ok"] = False
             open_ = await outages(db)
             if mode == "on" and agent_id in agents and agent_id not in open_:
                 rows = [{"seq": p["seq"], "sender_id": "system", "created_at": p["at"]}]
-                said = await _said_elsewhere(db, agent_id, p["at"])
+                said = await _said_elsewhere(db, agent_id, p["at"], False)
                 if not said:
                     await _alert(db, notifier, agents[agent_id], rows, now)
                 open_[agent_id] = {

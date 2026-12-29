@@ -27,6 +27,7 @@ from hub.auth.deps import AuthContext
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import now as now_iso
+from hub.delivery import received
 from hub.limits import Limits, get_limits
 from hub.messages import attention
 from hub.rooms.errors import HubError
@@ -515,8 +516,9 @@ async def states(db: Database, goal_id: str) -> list[dict[str, Any]]:
             state = "pull_only"
         elif r["received_at"] or await db.fetchone(
             # "delivered" is not evidence: the hub records it when it answers the open poll of a session that has just died
-            "SELECT 1 FROM messages m JOIN members mem ON mem.room_id=m.room_id AND mem.agent_id=? WHERE m.id=? AND mem.last_read_seq>=m.seq",
-            (agent, r["message_id"]),
+            "SELECT 1 FROM messages m JOIN members mem ON mem.room_id=m.room_id AND mem.agent_id=:me"
+            f" WHERE m.id=:id AND {received.read_sql()}",
+            {"me": agent, "id": r["message_id"]},
         ):
             state = "received"
         out.append({

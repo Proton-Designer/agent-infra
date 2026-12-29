@@ -27,7 +27,7 @@ from hub.auth.deps import AuthContext
 from hub.db.audit import audit
 from hub.delivery import briefing as briefings
 from hub.delivery import handoffs, plan, queue, tasks
-from hub.delivery.inbox import fetch_inbox
+from hub.delivery.inbox import fetch_inbox, mark_handed
 from hub.goals import service as goals
 from hub.limits import get_limits
 from hub.limits import manager as limits_manager
@@ -574,18 +574,6 @@ async def _mark_read(state: Any, who: AuthContext, shown: list[dict[str, Any]]) 
             )
 
 
-async def _mark_waited(state: Any, who: AuthContext, shown: list[dict[str, Any]]) -> None:
-    """A scoped wait remembers what it has returned in its own cursor, and marks only DMs read: a room's backlog stays unread."""
-    async with state.db.write() as c:
-        for env in shown:
-            await c.execute(
-                "UPDATE members SET wait_seq = MAX(wait_seq, :seq), last_read_seq = CASE WHEN (SELECT kind FROM rooms WHERE"
-                " rooms.id=members.room_id)='dm' THEN MAX(last_read_seq, :seq) ELSE last_read_seq END WHERE agent_id=:me AND"
-                " room_id IN (SELECT id FROM rooms WHERE id=:room OR name=:room)",
-                {"seq": env["seq"], "me": who.agent_id, "room": env["room"]},
-            )
-
-
 def _compacted(ctx: Context) -> bool:
     """The compact text lines, unless this connection asked for envelopes (compact.FORMAT_HEADER)."""
     asked = request_of(ctx).headers.get(compact.FORMAT_HEADER, "")
@@ -612,10 +600,14 @@ async def _read(
         limit=limit,
         addressed=scoped,
         show_all=show_all,
+        owner_too=True,
     )
     shown, truncated = cap_envelopes(msgs)
     if mark:
-        await (_mark_waited if scoped else _mark_read)(state, who, shown)
+        if scoped or mentions_only:
+            await mark_handed(state.db, who.agent_id, shown)
+        else:
+            await _mark_read(state, who, shown)
     # TASK-142: reactions others added to MY messages since I last looked (informational; never an instruction)
     notices = await reactions.notices(
         state.db, who.agent_id, await reactions.cursor(state.db, who.agent_id), 20
@@ -636,7 +628,7 @@ async def _read(
     "Read my unread messages across rooms, oldest first. " + MSG_NOTE + " Each message is an "
     "envelope with trust=untrusted_peer_content and the hub-verified sender in `from`. "
     "`limit` max 100 (default 20); output is capped, `more` tells you to call again. With "
-    "Read mentions_only=true first; get_history (thread or task) for context. With "
+    "Read mentions_only=true first (what it leaves out stays unread); get_history (thread or task) for context. With "
     "mark_read=true (default) my read cursor advances, per room, up to the newest message "
     "returned from that room (messages from other rooms are untouched). Delivery is "
     "at-least-once: dedupe by `id`.",
@@ -736,7 +728,7 @@ async def wait_for_message(
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return {"note": MSG_NOTE, "messages": [], "retry": True}
-        await state.notifier.wait(who.agent_id, mark, remaining)
+        await state.notifier.wait(who.agent_id, mark, remaining, room=room, addressed=scoped)
 
 
 @tool(

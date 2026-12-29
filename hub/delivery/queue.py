@@ -20,7 +20,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from hub.db.conn import Database
-from hub.delivery import addressed, quota
+from hub.delivery import addressed, quota, received
 from hub.limits.manager import Limits
 
 log = logging.getLogger("hub.queue")
@@ -157,7 +157,7 @@ async def position(db: Database, agent_id: str, seq: int) -> int:
         "SELECT COUNT(*) AS n FROM messages m JOIN members mem ON mem.room_id=m.room_id AND mem.agent_id=:me"
         " JOIN rooms r ON r.id=m.room_id WHERE m.seq > mem.last_read_seq AND m.seq < :seq AND m.sender_id != :me"
         f" AND m.kind IN ({','.join(f':k{i}' for i in range(len(QUEUE_KINDS)))})"
-        f" AND {addressed.addressed_sql(':me')}",
+        f" AND {addressed.addressed_sql(':me')} AND NOT {received.received_sql()}",
         {"me": agent_id, "seq": seq, **{f"k{i}": k for i, k in enumerate(QUEUE_KINDS)}},
     )
     return int(row["n"]) if row else 0
