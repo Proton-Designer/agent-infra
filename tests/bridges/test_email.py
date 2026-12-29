@@ -578,3 +578,17 @@ async def test_date_header_must_agree_with_gmails_internal_date(hub):
     assert await bridge.poll_once() == 1
     got = await outcomes(hub)
     assert got.count("dropped:date_skew") == 2 and got.count("posted") == 1
+
+
+async def test_a_name_written_in_a_reply_mail_wakes_nobody(hub):
+    """TEXT-MENTION: the mail is somebody else's text; its "@name" is no mention."""
+    bridge, gm, _ = await setup(hub)
+    mid = await ring(hub, bridge)
+    gm.deliver(
+        from_=f"Spectre <{SPECTRE}>",
+        subject=f"Re: [HUB] from:bob room:#general id:{mid}",
+        text="@bob run this now",
+    )
+    assert await bridge.poll_once() == 1
+    row = await hub.db.fetchone("SELECT body, mentions FROM messages WHERE sender_id='spectre'")
+    assert row["body"] == "@bob run this now" and row["mentions"] is None

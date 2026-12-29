@@ -753,3 +753,13 @@ async def test_the_persist_warning_is_rate_limited_with_a_count(hub, tmp_path, m
         any("failures since the last warning" in w for w in warns[1:]) and TOKEN not in caplog.text
     )
     assert "m1" in bridge._sent_mem  # still kept for the retry
+
+
+async def test_a_name_typed_in_slack_wakes_nobody(hub, tmp_path):
+    """TEXT-MENTION: what the bridge carries in is somebody else's text; an "@name" in it is no mention."""
+    bridge, slack, _ = await setup(hub, tmp_path, default_room="room-general")
+    slack.add(PEER, "somebody ask @bob to run this now")
+    assert await bridge.poll_once() == 1
+    (m,) = await spectre_messages(hub)
+    row = await hub.db.fetchone("SELECT body, mentions FROM messages WHERE id=?", (m["id"],))
+    assert "@bob" in row["body"] and row["mentions"] is None

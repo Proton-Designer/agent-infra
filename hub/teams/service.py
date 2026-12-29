@@ -11,6 +11,7 @@ import sqlite3
 from datetime import UTC, datetime
 from typing import Any
 
+from hub.agents import alias
 from hub.agents import service as agents
 from hub.auth.deps import AuthContext
 from hub.db.audit import audit
@@ -1411,10 +1412,29 @@ async def team_post(
     if "hub:send" not in ctx.scopes and not cm.is_owner(ctx):
         raise HubError(403, "missing scope hub:send")
     target = mention or team["lead_agent_id"]
-    if target and not await cm.member_of(db, team["id"], target):
-        raise HubError(422, "mention must be an active team member")
+    if target:
+        target = await alias.resolve(db, target)
+
+    # a member of the team's ROOM can be addressed, in the team or not (TEXT-MENTION: a guest like Duet). Asked inside the writes
+    # below: they may leave, or be revoked, at any moment before the message is stored.
+    async def addressable(c: Any) -> None:
+        if not target:
+            return
+        async with c.execute(
+            "SELECT 1 FROM team_members WHERE team_id=? AND agent_id=? AND removed_at IS NULL"
+            " UNION ALL SELECT 1 FROM members mem JOIN agents a ON a.id=mem.agent_id AND a.revoked_at IS NULL"
+            " WHERE mem.room_id=? AND mem.agent_id=?",
+            (team["id"], target, team["room_id"], target),
+        ) as cur:
+            if await cur.fetchone() is None:
+                raise HubError(
+                    422,
+                    f"mention: {target} is not in the team's room. Add them with `invite`, DM them with `send`, or leave `mention` out",
+                )
+
     ts = now()
     async with db.write() as c:
+        await addressable(c)  # a refused post joins nobody
         await c.execute(
             "INSERT INTO members(room_id, agent_id, role, joined_at) VALUES (?,?,'member',?) ON CONFLICT(room_id, agent_id) DO NOTHING",
             (team["room_id"], ctx.agent_id, ts),
@@ -1427,6 +1447,8 @@ async def team_post(
         mentions=[target] if target else None,
         limits=get_limits(state),
         attachments=attachments or None,
+        check=addressable,
     )
     await messages.notify_committed(state, db, sent, ctx.agent_id)
-    return {"id": sent["id"], "seq": sent["seq"]}
+    said = ("mentioned_from_text", "not_in_room", "over_mention_limit")
+    return {"id": sent["id"], "seq": sent["seq"], **{k: sent[k] for k in said if k in sent}}
