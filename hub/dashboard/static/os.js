@@ -193,7 +193,7 @@
   function addRow(m) {
     feed = $("#feed"); if (!feed) return; var room = feed.getAttribute("data-room");  // TASK-191: the Chat tab swaps the conversation in place
     if (room && m.room_id !== room) return;
-    if (room && m.id && feed.querySelector(':scope > li[data-id="' + m.id + '"]')) return;
+    if (m.id && feed.querySelector(':scope > li[data-id="' + m.id + '"]')) return;
     var stick = nearBottom() || m.from === "ayman";  // do not yank a reader who scrolled up (own posts always follow)
     var li = room && window.Chat ? window.Chat.bubble(m) : bubble(m, m.from === "ayman");  // TASK-170: one chat look
     if (room && li.querySelector) { var rb = li.querySelector(".reacts"); if (rb && m.id) renderReacts(rb, m.id, m.reactions, !!doc.getElementById("thread-root")); }
@@ -201,10 +201,13 @@
     while (feed.children.length > 200) feed.removeChild(room ? feed.firstChild : feed.lastChild);
     if (room && stick) toBottom();
   }
-  var missed = false;  // the stream came back while the tab was hidden: fetching marks the room read, so wait until it is seen
+  var missed = false;  // the stream came back while the conversation was not on screen: fetched once it is
   function catchUp() {
-    feed = $("#feed"); var room = feed && feed.getAttribute("data-room"); if (!room) return;
-    if (doc.hidden) { missed = true; return; }
+    feed = $("#feed"); if (!feed) return;
+    var room = feed.getAttribute("data-room"); if (!room) return catchUpActivity();
+    // fetching the pane marks the room read (and the agents are told): only for a conversation the reader sees, never a hidden tab or the
+    // one the phone's chat list keeps out of sight
+    if (doc.hidden || !feed.getClientRects().length) { missed = true; return; }
     missed = false;
     window.Live.page("/dashboard/chat/pane/" + encodeURIComponent(room)).then(function (page) {
       var cur = $("#feed"); if (!page || !cur || cur.getAttribute("data-room") !== room) return;
@@ -212,7 +215,23 @@
       if (window.Live.merge(cur, page.querySelector("#feed")) && stick) toBottom();
     });
   }
+  // the activity feed (newest first, no read cursors): put in what a fresh copy of the page has and this one does not
+  function catchUpActivity() {
+    window.Live.page("/dashboard/activity").then(function (page) {
+      var cur = $("#feed"); if (!page || !cur || cur.getAttribute("data-room")) return;
+      function at(li) { var s = li.querySelector("time.ts"); return s ? Date.parse(s.getAttribute("datetime")) : 0; }
+      Array.prototype.slice.call(page.querySelectorAll("#feed > li[data-id]")).reverse().forEach(function (li) {
+        if (cur.querySelector(':scope > li[data-id="' + li.getAttribute("data-id") + '"]')) return;
+        var before = Array.prototype.filter.call(cur.children, function (o) { return at(o) <= at(li); })[0] || null;
+        cur.insertBefore(doc.importNode(li, true), before);
+      });
+      var none = cur.querySelector(":scope > li.muted"); if (none && cur.children.length > 1) none.remove();
+      while (cur.children.length > 200) cur.removeChild(cur.lastChild);
+      if (window.Fmt && window.Fmt.fix) window.Fmt.fix(cur);
+    });
+  }
   doc.addEventListener("visibilitychange", function () { if (!doc.hidden && missed) catchUp(); });
+  window.addEventListener("resize", function () { if (missed) catchUp(); });  // a wider window shows the conversation
   startFeed();
   doc.addEventListener("hub:enter", function () { stampAll(); startFeed(); });
   // the composer: keep the focus and scroll after a send; Cmd/Ctrl-Enter sends
