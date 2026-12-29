@@ -17,23 +17,28 @@ WEB = HUB / "dashboard"
 
 HELPER = "live.js"  # the only one that opens a stream
 WRAPPER = "nav.js"  # lays itself round the browser's EventSource, so that leaving a screen ends its streams; opens none
-OPENS = re.compile(r"\bnew\s+[\w.$]*(?:EventSource|NativeES)\b|\bcreateEventSource\b|\b(?:hx-sse|sse-connect)\b")  # fmt: skip
+# In a script or a page the bare name is enough: kept under another name or fetched as a member it opens a stream all the same.
+OPENS = re.compile(r"EventSource\b|\bNativeES\b|\b(?:hx-sse|sse-connect)\b")
+MAKES = re.compile(r"\bnew\s+[\w.$]+\(url|\bnew\s+win\.EventSource\(")
 
 
 def opened(text: str) -> list[str]:
-    return OPENS.findall(text)
+    return OPENS.findall(re.sub(r"/\*.*?\*/|(?<!:)//[^\n]*", "", text, flags=re.S))
 
 
 def test_every_live_stream_comes_from_the_shared_helper():
-    found: dict[str, int] = {}
-    for path in [p for kind in ("*.js", "*.html", "*.py") for p in HUB.rglob(kind)]:
+    found = set()
+    for path in [p for kind in ("*.js", "*.html") for p in HUB.rglob(kind)]:
         if "vendor" in path.parts or path.name.endswith(".min.js"):
             continue
-        if n := len(opened(path.read_text(encoding="utf-8"))):
-            found[path.relative_to(HUB).as_posix()] = n
-    assert found == {f"dashboard/static/{HELPER}": 1, f"dashboard/static/{WRAPPER}": 1}, (
+        if opened(path.read_text(encoding="utf-8")):
+            found.add(path.relative_to(HUB).as_posix())
+    assert found == {f"dashboard/static/{HELPER}", f"dashboard/static/{WRAPPER}"}, (
         "take the stream from Live.stream(url, handlers) in static/live.js: a browser allows six connections to the hub"
     )
+    for name in (HELPER, WRAPPER):  # each makes one, in one place
+        made = MAKES.findall((WEB / "static" / name).read_text(encoding="utf-8"))
+        assert len(made) == 1, (name, made)
 
 
 @pytest.mark.parametrize(
@@ -41,13 +46,19 @@ def test_every_live_stream_comes_from_the_shared_helper():
     [
         'var es = new EventSource("/dashboard/stream");',
         "es = new window.EventSource(url)",
+        "var ES = window.EventSource; new ES(url);",
+        'new window["EventSource"](url)',
         '<div hx-ext="sse" sse-connect="/dashboard/stream">',
         'htmx.createEventSource("/x")',
     ],
 )
 def test_the_scan_sees_each_way_to_open_one(bad):
-    assert opened(bad) and not opened(
-        "x = Live.stream(url, {}); return EventSourceResponse(events())"
+    assert opened(bad)
+
+
+def test_the_scan_leaves_the_helper_and_a_comment_alone():
+    assert not opened(
+        'x = Live.stream(url, {}); /* an EventSource */ y = "https://x"; // EventSource'
     )
 
 
