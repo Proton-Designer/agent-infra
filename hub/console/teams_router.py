@@ -7,6 +7,7 @@ a hub that has no teams. Free text is rendered autoescaped; JSON bodies are pars
 from __future__ import annotations
 
 import asyncio
+import importlib
 import json
 import re
 from collections.abc import AsyncIterator
@@ -636,6 +637,7 @@ async def loose_tasks_fragment(
     team: str = "",
     fold: str = "1",
     older: str = "",
+    project: str = "",
     ctx: AuthContext = Depends(auth.owner),
 ) -> HTMLResponse:
     """Every team's tasks and the tasks of no team: a 5-column board (stacks per team, stale ones folded) or a table, team and status
@@ -649,19 +651,89 @@ async def loose_tasks_fragment(
         fold=fold != "0",
         since=await loose.new_since(get_db(request), ctx.agent_id),
         older=older == "1",
+        project=project[:64],
     )
     return render(request, "console/teams/_loose_tasks.html", v=v, td=td)
+
+
+async def _task_panel(
+    request: Request, ctx: AuthContext, task_id: str, tid: str = ""
+) -> HTMLResponse:
+    """WORK-PROJECTS: the one task panel. The pipeline's row knows any task (with no team too); the source adds what the team's
+    records say (reviews, blocker, timeline)."""
+    src = source(request, ctx)
+    rich = await src.task(task_id)
+    row = await loose.loose_task(get_db(request), task_id)
+    if (rich is None and row is None) or (tid and (rich or {}).get("team_id") not in (None, tid)):
+        raise HTTPException(404, detail={"code": "not_found", "message": "no such task"})
+    t = {**(rich or {}), **(row or {})}
+    team_id = t.get("team_id")
+    team = await src.team(team_id) if team_id and t.get("stage") != "complete" else None
+    moves = [m for m in (row or {}).get("moves", "").split(",") if m]
+    edit = _setters() is not None and row is not None and t.get("stage") != "complete"
+    projects = await loose.open_projects(get_db(request)) if edit else []
+    return render(
+        request,
+        "console/teams/_task_panel.html",
+        t=t,
+        td=td,
+        team=team,
+        moves=moves,
+        edit=edit,
+        projects=projects,
+    )
+
+
+def _setters() -> Any:
+    """WORK-PROJECTS W2's set_task_project / set_task_due; None until that module is there (project and deadline then only show)."""
+    try:
+        return importlib.import_module("hub.teams.project_tasks")
+    except ModuleNotFoundError as e:
+        if e.name != "hub.teams.project_tasks":
+            raise
+        return None
+
+
+async def _set_on_task(
+    request: Request, ctx: AuthContext, task_id: str, name: str, value: str | None
+) -> Response:
+    auth.check_csrf(request)
+    if (w2 := _setters()) is None:
+        return _err("Changing this is not available on this hub yet.", 503)
+    try:
+        got = await getattr(w2, name)(get_db(request), request.app.state, ctx, _ok(task_id), value)
+    except HubError as e:
+        said = e.detail.get("message") if isinstance(e.detail, dict) else e.detail
+        return _err(str(said), e.status_code)
+    return JSONResponse({"ok": True, "note": str(got.get("note") or "")}, headers=SECURITY_HEADERS)
+
+
+@router.post("/work/tasks/{task_id}/project")
+async def task_set_project(
+    task_id: str,
+    request: Request,
+    project_id: str = Form(default="", max_length=64),
+    ctx: AuthContext = Depends(auth.owner),
+) -> Response:
+    return await _set_on_task(request, ctx, task_id, "set_task_project", project_id or None)
+
+
+@router.post("/work/tasks/{task_id}/due")
+async def task_set_due(
+    task_id: str,
+    request: Request,
+    due_at: str = Form(default="", max_length=40),
+    ctx: AuthContext = Depends(auth.owner),
+) -> Response:
+    return await _set_on_task(request, ctx, task_id, "set_task_due", due_at or None)
 
 
 @router.get("/work/loose/{task_id}", response_class=HTMLResponse)
 async def loose_task_drawer(
     request: Request, task_id: str, ctx: AuthContext = Depends(auth.owner)
 ) -> HTMLResponse:
-    """The drawer of one loose task (opened from a row of the list or a card of the board)."""
-    t = await loose.loose_task(get_db(request), task_id)
-    if t is None:
-        raise HTTPException(404, "no such loose task")
-    return render(request, "console/teams/_loose_drawer.html", t=t, td=td)
+    """A card or row of the Work pipeline."""
+    return await _task_panel(request, ctx, _ok(task_id))
 
 
 @router.post("/work/loose/{task_id}/assign")
@@ -770,14 +842,7 @@ async def task_popup(
     task_id: str, request: Request, tid: str = "", ctx: AuthContext = Depends(auth.owner)
 ) -> HTMLResponse:
     """The task detail popup (TASK-195): a server-rendered partial loaded into a centered <dialog>."""
-    src = source(request, ctx)
-    t = await src.task(_ok(task_id))
-    if t is None or (tid and t.get("team_id") not in (None, tid)):
-        raise HTTPException(404, detail={"code": "not_found", "message": "no such task"})
-    team = (
-        await src.team(t["team_id"]) if t.get("team_id") and t.get("stage") != "complete" else None
-    )
-    return render(request, "console/teams/_task_popup.html", t=t, td=td, team=team)
+    return await _task_panel(request, ctx, _ok(task_id), tid)
 
 
 @router.post("/work/tasks/{task_id}/reassign")
@@ -1142,6 +1207,8 @@ async def move_task(
 ) -> Response:
     """Drag / keyboard / buttons all land here: the same transitions the API allows; a refusal returns 422 + the reason so the UI rolls back."""
     auth.check_csrf(request)
+    if stage == "blocked" and not on_kind and on_id:  # the task panel names only who
+        on_kind = "owner" if on_id == "ayman" else "agent"
     src = source(request, ctx)
     if not src.writable:
         return _err("The teams service is not available on this hub yet.", 503)

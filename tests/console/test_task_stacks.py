@@ -86,17 +86,23 @@ async def test_stale_cards_fold_by_default_and_can_be_unfolded(hub):
 async def test_team_chips_filter_the_board_and_the_list(hub):
     c, _ = await seed(hub)
     h = await frag(c)
-    assert "5 open · all teams" in h and "All teams <b>5</b>" in h and "No team <b>1</b>" in h
+    assert (
+        "5 open · all teams and agents" in h
+        and "Everyone <b>5</b>" in h
+        and "No team <b>1</b>" in h
+    )
     assert 'name="team" value="real1"' in h and "<b>4</b>" in h
     assert "card gone" not in h and "Dead team" not in h  # an archived team's tasks are left out
-    assert '<th scope="col">Team</th>' in h and 'data-label="Team"' in h
+    assert '<th scope="col">Project</th>' in h and 'data-label="Who"' in h
     one = await frag(c, "?team=real1")
-    assert "4 open · " in one and "all teams</span></h3>" not in one
+    assert "4 open · " in one and "all teams and agents</span></h3>" not in one
     assert "card solo" not in one and "card a" in one
-    assert "All teams <b>5</b>" in one  # the chips still count everything
+    assert "Everyone <b>5</b>" in one  # the chips still count everything
     none = await frag(c, "?team=none")
     assert "card solo" in none and "card a" not in none and "1 open · No team" in none
-    assert "5 open · all teams" in await frag(c, "?team=dead")  # unknown or gone: all teams
+    assert "5 open · all teams and agents" in await frag(
+        c, "?team=dead"
+    )  # unknown or gone: all teams
 
 
 async def test_a_blocked_team_task_sits_where_the_team_pipeline_puts_it_and_has_a_drawer(hub):

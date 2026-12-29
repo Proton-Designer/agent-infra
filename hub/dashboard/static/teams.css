@@ -341,3 +341,5 @@ details[data-remember] .fold-hint::before { content:"Show"; } details[data-remem
 #drows .t-card.drow { margin-bottom:0; min-width:0; }
 .t-card.team.t-newteam { font:inherit; color:var(--fg2, var(--fg)); cursor:pointer; min-height:96px; display:flex; align-items:center; justify-content:center; border-style:dashed; }
 @media (max-width:900px) { #drows { grid-template-columns:minmax(0,1fr); } }
+.lcard .w-in { display:block; color:var(--muted, var(--fg2)); font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.t-loosef select { max-width:100%; }

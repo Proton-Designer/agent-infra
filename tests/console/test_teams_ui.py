@@ -246,7 +246,7 @@ async def test_directives_page_filters_rows_overdue_and_new_directive_validation
     )
     assert (
         "Playbooks" not in (await c.get("/dashboard/fragments/directives?team=kg2")).text
-        and "No active directives" in (await c.get("/dashboard/fragments/directives?q=zzz")).text
+        and "No active projects" in (await c.get("/dashboard/fragments/directives?q=zzz")).text
     )
     d = (await c.get("/dashboard/work/directives/d1")).text
     assert (

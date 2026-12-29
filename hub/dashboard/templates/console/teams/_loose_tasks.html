@@ -3,23 +3,23 @@
 {% macro pillfor(t) -%}{% set lbl = (t.chip|capitalize) if t.chip else v.labels[t.stage] %}<span class="t-pill p-{{ 'blocked' if t.chip == 'failed' else t.stage }}">{{ lbl }}</span>{%- endmacro %}
 {% macro tag(t) -%}<span class="lteam c-{{ t.color }}">{{ t.team_name }}</span>{%- endmacro %}
 {% macro who(t) -%}<span class="lav c-{{ t.avatar }}" title="{{ t.assignee or 'unassigned' }}">{{ t.initials }}</span>{%- endmacro %}
-{% macro lcard(t) -%}<article class="lcard c-{{ t.color }}" tabindex="0" role="button" data-task="{{ t.id }}" data-drawer="/dashboard/work/loose/{{ t.id }}" title="{{ t.team_name }}"><b class="ti">{{ t.name }}</b>
+{% macro lcard(t) -%}<article class="lcard c-{{ t.color }}" tabindex="0" role="button" data-task="{{ t.id }}"{% if t.moves %} draggable="true" data-tid="{{ t.team_id }}" data-stage="{{ t.stage }}" data-moves="{{ t.moves }}"{% endif %} data-drawer="/dashboard/work/loose/{{ t.id }}" title="{{ t.team_name }}"><b class="ti">{{ t.name }}</b>{% if t.project %}<small class="w-in">{{ t.project }}</small>{% endif %}
 <div class="lmeta">{% if t.code %}<span class="lcode">{{ t.code }}</span>{% endif %}{% if t.needs_you %}<span class="lflag you">needs you</span>{% if t.waiting_days %}<span class="lwait muted"> waiting on you {{ t.waiting_days }} d</span>{% endif %}{% endif %}{% if t.changes %}<span class="lflag chg">changes asked</span>{% endif %}{% if t.new %}<span class="lflag new">new</span>{% endif %}{% if t.chip %}<span class="t-chip {{ 'blocker' if t.chip == 'failed' else '' }}">{{ t.chip }}</span>{% endif %}{% if t.test %}<span class="t-chip">test</span>{% endif %}<span class="grow"></span>{{ who(t) }}<span class="age">{{ t.age }}</span></div></article>{%- endmacro %}
 {% macro table(items) -%}
-<table class="t-ltab"><thead><tr><th scope="col">Title</th><th scope="col">Status</th><th scope="col">Team</th><th scope="col">Assignee</th><th scope="col">From</th><th scope="col">Room</th><th scope="col" class="r">Updated</th></tr></thead><tbody>
+<table class="t-ltab"><thead><tr><th scope="col">Task</th><th scope="col">Status</th><th scope="col">Project</th><th scope="col">Who</th><th scope="col">Due</th><th scope="col" class="r">Updated</th></tr></thead><tbody>
 {% for t in items %}<tr class="lrow" data-qa="loose-task" data-task="{{ t.id }}" data-drawer="/dashboard/work/loose/{{ t.id }}"><td class="ti"><div class="tiw"><button type="button" class="plain ltitle" data-drawer="/dashboard/work/loose/{{ t.id }}">{{ t.title }}</button>{% if t.test %}<span class="t-chip">test</span>{% endif %}</div></td>
 <td class="st" data-label="Status">{{ pillfor(t) }}</td>
-<td class="tm" data-label="Team">{{ tag(t) }}</td>
-<td class="as" data-label="To">{% if t.assignee %}<span class="who">{{ avatar(t.assignee) }}<span>{{ t.assignee }}</span></span>{% else %}<span class="muted">unassigned</span>{% endif %}</td>
-<td class="fr" data-label="From"><span class="who">{{ avatar(t.poster) }}<span>{{ t.poster }}</span></span></td>
-<td class="rm muted" data-label="Room">{{ t.room }}</td>
+<td data-label="Project">{% if t.project %}{{ t.project }}{% else %}<span class="muted">No project</span>{% endif %}</td>
+<td class="as" data-label="Who">{% if t.assignee %}<span class="who">{{ avatar(t.assignee) }}<span>{{ t.assignee }}</span></span>{% else %}<span class="muted">unassigned</span>{% endif %} {{ tag(t) }}</td>
+<td class="muted" data-label="Due">{% if t.due %}{{ t.due|d12 }}{% endif %}</td>
 <td class="r age muted" data-label="Updated">{{ t.age }}</td></tr>{% endfor %}</tbody></table>
 {%- endmacro %}
 <div class="row ph lh"><h3 class="sub">Tasks <span class="muted">{{ v.n_open }} open · {{ v.team_name }}</span></h3><span class="grow"></span>
 {# TASK-198: the toolbar is the SAME markup in both views. The List/Board switch is client-side (loose.js sets #loose[data-view] and remembers it), so it sits outside the form that refetches. #}
 <div class="seg" role="group" aria-label="View" id="loose-view" data-qa="seg" data-qa-id="loose-view"><label><input type="radio" name="view" value="board" checked><span>Pipeline</span></label><label data-qa="loose-view-list"><input type="radio" name="view" value="list"><span>List</span></label></div>
 <form class="t-loosef row" hx-get="/dashboard/fragments/loose-tasks" hx-target="#loose" hx-swap="innerHTML" hx-trigger="change">
-<div class="lchips lteams" role="group" aria-label="Team" data-qa="seg" data-qa-id="loose-team"><label class="lchip"><input type="radio" name="team" value=""{% if not v.team %} checked{% endif %}><span>All teams <b>{{ v.n_all }}</b></span></label>{% for tm in v.teams %}<label class="lchip c-{{ tm.color }}"><input type="radio" name="team" value="{{ tm.id }}"{% if v.team == tm.id %} checked{% endif %}><span><i class="sw" aria-hidden="true"></i>{{ tm.name }} <b>{{ tm.n }}</b></span></label>{% endfor %}</div>
+<select name="project" aria-label="Project" data-qa="loose-project"><option value="">All projects</option>{% for p in v.projects %}<option value="{{ p.id }}"{% if v.project == p.id %} selected{% endif %}>{{ p.name }}</option>{% endfor %}<option value="none"{% if v.project == 'none' %} selected{% endif %}>No project</option></select>
+<div class="lchips lteams" role="group" aria-label="Who" data-qa="seg" data-qa-id="loose-team"><label class="lchip"><input type="radio" name="team" value=""{% if not v.team %} checked{% endif %}><span>Everyone <b>{{ v.n_all }}</b></span></label>{% for tm in v.teams %}<label class="lchip c-{{ tm.color }}"><input type="radio" name="team" value="{{ tm.id }}"{% if v.team == tm.id %} checked{% endif %}><span><i class="sw" aria-hidden="true"></i>{{ tm.name }} <b>{{ tm.n }}</b></span></label>{% endfor %}</div>
 <input type="hidden" name="fold" value="0"><label class="opt"><input type="checkbox" name="fold" value="1"{% if v.fold %} checked{% endif %}> Fold tasks untouched for 24 h+</label>
 <label class="opt"><input type="checkbox" name="tests" value="1"{% if v.show_tests %} checked{% endif %}> Show test tasks{% if v.hidden_tests and not v.show_tests %} <span class="muted">({{ v.hidden_tests }} hidden)</span>{% endif %}</label>
 <label class="opt"><input type="checkbox" name="older" value="1"{% if v.older %} checked{% endif %}> Show finished tasks older than {{ v.done_days }} days</label>
@@ -31,7 +31,7 @@
 </div>
 <div class="t-lview t-lview-board">
 <div class="t-lboard{% if v.stage %} filtered{% endif %}">{% for c in v.columns %}{% set st = c.stage %}
-<section class="col s-{{ st }}" aria-label="{{ v.labels[st] }}"><header><b>{{ v.labels[st] }}</b><span class="n">{{ v.counts[st] }}</span></header>
+<section class="col s-{{ st }}" data-stage="{{ st }}" aria-label="{{ v.labels[st] }}"><header><b>{{ v.labels[st] }}</b><span class="n">{{ v.counts[st] }}</span></header>
 <div class="cards">{% for i in c['items'] %}{% if i.cards|length == 1 %}{{ lcard(i.cards[0]) }}
 {% else %}<details class="lstack c-{{ i.color }}" data-key="stack:{{ st }}:{{ i.team }}"><summary aria-label="{{ i.name }}, {{ i.cards|length }} {{ v.labels[st]|lower }} tasks{% set fresh = i.cards|selectattr('new')|list|length %}{% if fresh %}, {{ fresh }} new{% endif %}"><span class="dk-head"><i class="sw" aria-hidden="true"></i><b>{{ i.name }}</b>{% set fresh = i.cards|selectattr('new')|list|length %}{% if fresh %}<span class="lflag new">{{ fresh }} new</span>{% endif %}<span class="cnt">{{ i.cards|length }}</span></span>
 <span class="dk-rows">{% for t in i.cards[:3] %}<span class="dk-row"><span class="dk-t">{{ t.name }}</span>{{ who(t) }}</span>{% endfor %}</span>
