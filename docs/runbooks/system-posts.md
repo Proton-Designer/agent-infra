@@ -14,7 +14,7 @@
 `subject` names the event. `hub/messages/attention.py` decides sameness from what the hub stores, not from the words:
 - **A card** (`needs-you:<card>`, `input:<agent>:<card>`, `ask:<question>:<card>`): one push for as long as it waits for the same thing,
   whoever says it. Unblocked and blocked for another reason is a new push. A question joins its card only when the agent gives
-  `ask_owner` the `task_id`; otherwise it rings by itself.
+  `ask_owner` the `card`; otherwise it rings by itself.
 - **A permission prompt** asked on the phone and then shown at the terminal is one.
 - **Agents that do not read** on a machine that is asleep or silent are one push, and the line names the machine.
 - **An alarm that comes and goes** (machine, service, overload) is one until it has been quiet for an hour. While it lasts, the daily

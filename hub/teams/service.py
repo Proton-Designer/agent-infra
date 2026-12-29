@@ -16,6 +16,7 @@ from hub.auth.deps import AuthContext
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import new_id, now
+from hub.delivery import tasks as dtasks
 from hub.machines import service as machines
 from hub.rooms.errors import HubError
 from hub.rules import guard as rule_locks
@@ -1091,14 +1092,7 @@ async def remove_member(
     ts = now()
     rows = await _active(db, team["id"])
     async with rule_locks.guarded_write(db, ctx, team["id"], f"removing {agent_id}") as c:
-        # its open work goes back to the pipeline: nobody's. A blocked card and one waiting for review keep their stage.
-        await c.execute(
-            "UPDATE tasks SET state=CASE WHEN state='working' OR (state='input_required' AND NOT EXISTS (SELECT 1 FROM"
-            " task_blockers b WHERE b.task_id=tasks.message_id AND b.resolved_at IS NULL)) THEN 'submitted' ELSE state END,"
-            " assignee_id=NULL, claimed_at=NULL, updated_at=? WHERE team_id=? AND assignee_id=?"
-            " AND state IN ('submitted','working','input_required','review')",
-            (ts, team["id"], agent_id),
-        )
+        await dtasks.release(c, agent_id, ts, team["id"])
         await c.execute(
             "UPDATE team_members SET parent_agent_id=? WHERE team_id=? AND parent_agent_id=? AND removed_at IS NULL",
             (me["parent_agent_id"], team["id"], agent_id),

@@ -504,11 +504,15 @@ async def _over(db: Database, item: Any, now: datetime) -> bool:
         )
         return q is not None and (q["answered_at"] is not None or q["deadline"] <= _iso(now))
     if card := _card(key):
-        t = await db.fetchone("SELECT state FROM tasks WHERE message_id=?", (card,))
+        t = await db.fetchone(  # a card that is blocked in review stays in review: only its open row says that it waits
+            "SELECT state='input_required' OR (state='review' AND EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id=message_id"
+            " AND b.resolved_at IS NULL)) AS waits FROM tasks WHERE message_id=?",
+            (card,),
+        )
         if t is None:
             return False
         waits = await _waits(db, card)
-        return t["state"] != "input_required" or (waits is not None and item["seq"] <= waits[1])
+        return not t["waits"] or (waits is not None and item["seq"] <= waits[1])
     if head == "permission":
         agent, _, since = rest.partition(":")
         return not await db.fetchone(

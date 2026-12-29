@@ -1034,7 +1034,8 @@ async def briefing(ctx: Context) -> dict[str, Any]:
 @tool(
     "Ask Ayman one question with 2-5 fixed answers, without waiting: he taps one in his console and you get HIS message "
     "(owner_verified); if he has not by the deadline, YOUR default applies and the hub (system, which is not him and approves "
-    "nothing) tells you. Name a default that is safe to carry out without him. At most 3 open questions.",
+    "nothing) tells you. Name a default that is safe to carry out without him. At most 3 open questions. With `card`, that card of "
+    "yours is blocked on him and goes on by itself when he answers (never on the default); he is told once, not twice.",
     public=False,  # listed only with HUB_ASK_OWNER, so never part of the public set
 )
 async def ask_owner(
@@ -1047,16 +1048,11 @@ async def ask_owner(
         str, Field(max_length=80, description="one of the options: applied at the deadline")
     ],
     deadline_minutes: Annotated[int, Field(ge=1, le=10080, description="at most 7 days")],
-    task_id: Annotated[
-        str | None,
-        Field(
-            max_length=64, description="your card, if this is what it waits on him for: told once"
-        ),
-    ] = None,
+    card: Annotated[str | None, Field(max_length=80)] = None,
 ) -> dict[str, Any]:
     who, state = hub_ctx(ctx)
     return await ask_owners.create(
-        state.db, state, who, question, options, default, deadline_minutes, task_id=task_id
+        state.db, state, who, question, options, default, deadline_minutes, card=card
     )
 
 

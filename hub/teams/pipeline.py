@@ -18,7 +18,7 @@ from hub.gates import admissions, directive_fields, evidence
 from hub.limits import get_limits
 from hub.messages import attention, system_posts
 from hub.rooms.errors import HubError
-from hub.teams import cardtruth, reviews
+from hub.teams import blockers, cardtruth, reviews
 from hub.teams import common as cm
 
 VOICE_MAX_AGE_S = (
@@ -48,7 +48,7 @@ def _ago(seconds: float) -> str:
 
 PIPELINE_SELECT = (
     "SELECT t.message_id, t.state, t.assignee_id, t.claimed_at, t.updated_at, t.priority, t.due_at, t.team_id, t.goal_id,"
-    " t.blocked_since, t.title, t.parent_id, m.body, m.sender_id, m.created_at AS created_at, b.on_kind, b.on_id, b.reason, b.created_at AS b_at"
+    " t.blocked_since, t.title, t.parent_id, m.body, m.sender_id, m.created_at AS created_at, b.id AS b_id, b.on_kind, b.on_id, b.reason, b.created_at AS b_at, b.until_kind, b.until_id, b.created_by AS b_by"
     " FROM tasks t JOIN messages m ON m.id=t.message_id LEFT JOIN task_blockers b ON b.task_id=t.message_id AND b.resolved_at IS NULL"
 )
 
@@ -61,6 +61,32 @@ STATE_OF = {
 }
 
 
+# stage -> the stages move_task (and block_task, for "blocked") takes a card to. The console offers exactly these. To the backlog = parked
+# (hub.teams.blockers). A card blocked while in review goes back to review: see `moves`. One move depends on who asks and is not here: a
+# holder hands its own card in straight from the backlog (dtasks.hands_in).
+MOVES: dict[str, tuple[str, ...]] = {
+    "backlog": ("in_progress",),
+    "in_progress": ("backlog", "blocked", "review", "complete"),
+    "blocked": ("backlog", "in_progress"),
+    "review": ("backlog", "in_progress", "blocked", "complete"),
+    "complete": (),
+}
+
+
+def moves(card: dict[str, Any], *, parent: bool = False) -> tuple[str, ...]:
+    """Where this card (as _task_json gives it) can go. `parent`: its stage follows its children (derive.parent_refusal), so by hand it
+    is only blocked and unblocked."""
+    from_review = card["stage"] == "blocked" and card["state"] == "review"
+    if parent:
+        back = "review" if from_review else "in_progress"
+        return (
+            (back,)
+            if card["stage"] == "blocked"
+            else tuple(x for x in MOVES[card["stage"]] if x == "blocked")
+        )
+    return ("backlog", "in_progress", "review") if from_review else MOVES[card["stage"]]
+
+
 def stage_of(state: str, has_open_blocker: bool) -> str:
     if state == "submitted":
         return "backlog"
@@ -69,7 +95,7 @@ def stage_of(state: str, has_open_blocker: bool) -> str:
     if state == "input_required":
         return "blocked" if has_open_blocker else "in_progress"
     if state == "review":
-        return "review"
+        return "blocked" if has_open_blocker else "review"
     return "complete"
 
 
@@ -82,8 +108,11 @@ def _task_json(r: Any, *, lite: bool = False) -> dict[str, Any]:
         "assignee_id": r["assignee_id"], "priority": r["priority"], "due_at": r["due_at"], "directive_id": r["goal_id"],
         "created_by": r["sender_id"], "created_at": r["created_at"], "updated_at": r["updated_at"],
         "age_s": max(0, int((datetime.now(UTC) - created).total_seconds())),
-        "blocker": {"on_kind": r["on_kind"], "on_id": r["on_id"], "reason": r["reason"], "since": r["b_at"]} if r["on_kind"] else None,
+        "blocker": {"on_kind": r["on_kind"], "on_id": r["on_id"], "reason": r["reason"], "since": r["b_at"],
+                    "until": f"{r['until_kind']}:{r['until_id']}" if r["until_kind"] else None} if stage == "blocked" else None,
     }  # fmt: skip
+    if stage == "backlog" and r["on_kind"]:
+        out["parked"] = {"until": r["until_id"], "reason": r["reason"], "since": r["b_at"]}
     if r["parent_id"]:
         out["parent_id"] = r["parent_id"]
     if not lite:
@@ -111,6 +140,21 @@ async def get_task(
     return out
 
 
+async def _open_then_done(
+    db: Database, q: str, args: list[Any], include_complete: str, cap: int
+) -> list[Any]:
+    """Open cards newest first, never capped (a cap would drop the oldest, which are the ones that need a look), then the finished
+    ones: of the last DONE_DAYS, or all of them on request."""
+    if include_complete not in ("recent", "all"):
+        include_complete = "recent"  # any other value always meant the short list
+    by = " ORDER BY t.updated_at DESC"
+    rows = await db.fetchall(q + f" AND t.state IN {cardtruth.OPEN}" + by, tuple(args))
+    q += f" AND t.state NOT IN {cardtruth.OPEN}"
+    if include_complete == "recent":
+        q, args = q + " AND t.updated_at >= ?", [*args, cardtruth.done_cut()]
+    return [*rows, *await db.fetchall(q + by + " LIMIT ?", (*args, cap))]
+
+
 async def list_pipeline(
     db: Database,
     ctx: AuthContext,
@@ -128,7 +172,7 @@ async def list_pipeline(
     if assignee:
         q += " AND t.assignee_id=?"
         args.append(assignee)
-    rows = await db.fetchall(q + " ORDER BY t.updated_at DESC LIMIT 1000", tuple(args))
+    rows = await _open_then_done(db, q, args, include_complete, 1000)
     out: dict[str, list[dict[str, Any]]] = {s: [] for s in cm.STAGES}
     counts = dict.fromkeys(cm.STAGES, 0)
     for r in rows:
@@ -136,10 +180,8 @@ async def list_pipeline(
         counts[j["stage"]] += 1
         if stages and j["stage"] not in stages:
             continue
-        if len(out[j["stage"]]) < 200:
-            out[j["stage"]].append(j)
-    if include_complete != "all":
-        out["complete"] = out["complete"][:20]
+        out[j["stage"]].append(j)
+    out["complete"] = out["complete"][: 200 if include_complete == "all" else 20]
     result: dict[str, Any] = {"stages": out, "counts": counts}
     if await cardtruth.is_held(
         db, team["id"]
@@ -156,6 +198,7 @@ async def list_tasks(
     stage: str | None = None,
     assignee: str | None = None,
     limit: int = 100,
+    include_complete: str = "recent",
 ) -> list[dict[str, Any]]:
     q, args = PIPELINE_SELECT + " WHERE t.team_id IS NOT NULL", []
     if not team:  # CARD-TRUTH B5: across teams, what a long-stopped team holds is off the board (see hub.teams.cardtruth)
@@ -176,7 +219,7 @@ async def list_tasks(
     if assignee:
         q += " AND t.assignee_id=?"
         args.append(assignee)
-    rows = await db.fetchall(q + " ORDER BY t.updated_at DESC LIMIT 500", tuple(args))
+    rows = await _open_then_done(db, q, args, include_complete, 500)
     out = [_task_json(r, lite=True) for r in rows]
     if stage:
         out = [t for t in out if t["stage"] == stage]
@@ -370,6 +413,8 @@ async def set_parent(
         await _check_parent(db, team["id"], task_id, parent_id)
     await get_limits(state).guard_paused(db, ctx)
     async with db.write() as c:
+        if parent_id:  # a parent waits for its children
+            await blockers.no_ring(c, parent_id, task_id)
         await c.execute("UPDATE tasks SET parent_id=? WHERE message_id=?", (parent_id, task_id))
         await audit(c, ctx.agent_id, "task.parent", task_id, {"parent": parent_id, "was": old})
     for card in filter(None, (task_id, old)):
@@ -398,21 +443,35 @@ async def _set_state(
     rule: str | None = None,
     check: dtasks.Check | None = None,
 ) -> None:
-    """Move the underlying task state in one transaction, with the same message/notify side effects as update_task."""
+    """Move the underlying task state in one transaction, with the same message/notify side effects as update_task. `r`: the card as it
+    was read; whoever blocked it since then (in review that changes no state) is not run over."""
     await get_limits(state).guard_paused(db, ctx)
     ts = now()
     async with db.write() as c:
         if check:
             await check(c)
         async with c.execute(
-            "SELECT state FROM tasks WHERE message_id=?", (r["message_id"],)
+            "SELECT t.state, b.id AS b_id FROM tasks t LEFT JOIN task_blockers b ON b.task_id=t.message_id AND b.resolved_at IS NULL"
+            " WHERE t.message_id=?",
+            (r["message_id"],),
         ) as cur:
-            cur_state = (await cur.fetchone())["state"]
+            row = await cur.fetchone()
+        cur_state = row["state"]
+        if row["b_id"] != r["b_id"]:
+            raise HubError(409, "the card was blocked or unblocked meanwhile; look again")
+        waited = await blockers.close(c, r["message_id"], ctx.agent_id, ts)
+        handed_in = dtasks.hands_in(cur_state, new, r["assignee_id"] == ctx.agent_id)
+        # it asked for input and names nobody it waits for: shown in progress, so it moves like a card in progress
+        frm = "working" if cur_state == "input_required" and r["b_id"] is None else cur_state
         if claim:
             if cur_state != "submitted":
                 raise HubError(409, f"task is {cur_state}")
-        elif new not in dtasks.TRANSITIONS[cur_state]:
-            raise HubError(409, f"cannot go from {cur_state} to {new}")
+        elif not (
+            handed_in or new in dtasks.TRANSITIONS[cur_state] or new in dtasks.TRANSITIONS[frm]
+        ):
+            raise HubError(
+                409, f"cannot go from {cur_state} to {new}: {dtasks.instead(cur_state, new)}"
+            )
         if claim:
             await c.execute(
                 "UPDATE tasks SET state='working', assignee_id=?, claimed_at=?, updated_at=? WHERE message_id=? AND state='submitted'",
@@ -420,8 +479,9 @@ async def _set_state(
             )
         else:
             await c.execute(
-                "UPDATE tasks SET state=?, updated_at=?, blocked_since=NULL WHERE message_id=? AND state=?",
-                (new, ts, r["message_id"], cur_state),
+                "UPDATE tasks SET state=?, updated_at=?, blocked_since=NULL, claimed_at=CASE WHEN ? THEN ? ELSE claimed_at END"
+                " WHERE message_id=? AND state=?",
+                (new, ts, handed_in, ts, r["message_id"], cur_state),
             )
         await audit(
             c,
@@ -429,6 +489,7 @@ async def _set_state(
             "task.stage",
             r["message_id"],
             {"from": cur_state, "to": new, "note": note}
+            | ({"unblocked": waited} if waited else {})
             | ({"assigned_to": assignee, "rule": rule} if rule else {}),
         )
         posted = await dtasks._record_update(
@@ -446,6 +507,35 @@ async def _can_move(db: Database, ctx: AuthContext, team: Any, r: Any) -> bool:
     return r["assignee_id"] in (None, ctx.agent_id)
 
 
+def _refused(r: Any, cur: str, stage: str) -> HubError:
+    how = dtasks.instead(r["state"], STATE_OF[stage], cur == "blocked")
+    return HubError(409, f"cannot move a task from {cur} to {stage}: {how}")
+
+
+async def _cancel(
+    db: Database, state: Any, ctx: AuthContext, task_id: str, note: str | None, check: Any
+) -> dict[str, Any]:
+    """Not wanted any more, or replaced: from any open stage, by its holder, its poster, the lead, a director or the owner."""
+    r, team = await _load(db, ctx, task_id)
+    cm.need_tasks(ctx)
+    own = ctx.agent_id in (r["assignee_id"], r["sender_id"])
+    if not (own or cm.sees_all(ctx) or await cm.is_lead(db, ctx, team)):
+        raise HubError(
+            403, "only the assignee, its poster, the lead, a director or the owner can cancel this task"
+        )  # fmt: skip
+    if not (own or cm.is_owner(ctx) or (note or "").strip()):
+        raise HubError(422, "say why it is canceled (what replaced it)")
+    await _set_state(db, state, ctx, r, "canceled", note, check=check)
+    await _rollup(db, state, task_id)
+    await cm.emit(
+        state, db, "task.stage",
+        {"task_id": task_id, "team_id": team["id"], "stage": "complete", "from_stage": stage_of(r["state"], r["on_kind"] is not None),
+         "assignee_id": r["assignee_id"]},
+        team["id"],
+    )  # fmt: skip
+    return await get_task(db, ctx, task_id)
+
+
 async def move_task(
     db: Database,
     state: Any,
@@ -456,24 +546,28 @@ async def move_task(
     *,
     check: dtasks.Check | None = None,
     reviewer: str | None = None,
+    until: str | None = None,
 ) -> dict[str, Any]:
-    if stage not in cm.STAGES:
-        raise HubError(422, f"stage one of {cm.STAGES}")
+    """`until`: with stage backlog, the date on which a parked card is looked at again (default: blockers.PARK_DAYS ahead)."""
     if note is not None and not isinstance(note, str):  # the REST body is free JSON
         raise HubError(422, "note must be text")
+    if stage == "canceled":  # not a stage of its own, but the word everybody tries
+        return await _cancel(db, state, ctx, task_id, note, check)
+    if stage not in cm.STAGES:
+        raise HubError(422, f"stage one of {cm.STAGES}, or canceled")
     r, team = await _load(db, ctx, task_id)
     cm.need_tasks(ctx)
     if not await _can_move(db, ctx, team, r):
         raise HubError(
             403, "only the assignee, the lead, a director or the owner can move this task"
         )
-    if stage == "blocked":
-        raise HubError(422, "use block_task (needs on, reason) to move a task to blocked")
     cur = stage_of(r["state"], r["on_kind"] is not None)
-    if stage != cur and (cur, stage) != (
-        "blocked",
-        "in_progress",
-    ):  # unblocking a parent is not moving it
+    if stage == "blocked" and not (cur == "blocked" and (note or "").strip()):
+        raise HubError(422, "use block_task (needs on, reason) to move a task to blocked")
+    if until and stage != "backlog":
+        raise HubError(422, "until goes with stage backlog (parking); block_task has its own")
+    back = "review" if r["state"] == "review" else "in_progress"  # where a blocked card goes on
+    if stage != cur and (cur, stage) != ("blocked", back):  # unblocking a parent is not moving it
         from hub.teams import derive  # lazy, as in _rollup
 
         if why := await derive.parent_refusal(db, task_id, STATE_OF.get(stage, stage)):
@@ -484,6 +578,15 @@ async def move_task(
         if stage != "review":
             raise HubError(422, "reviewer goes with stage review")
         await reviews.check_reviewer(db, team["id"], r["assignee_id"], reviewer)
+    if r["state"] == "input_required" and not r["on_kind"] and stage == "in_progress":
+        await _set_state(db, state, ctx, r, "working", note, check=check)
+        return await get_task(db, ctx, task_id)
+    if stage == "backlog" and (cur != "backlog" or until or (r["on_kind"] and note)):
+        if cur == "complete":
+            raise _refused(r, cur, stage)
+        await blockers.park(db, state, ctx, r, team, note, until, check=check)
+        await _rollup(db, state, task_id)
+        return await get_task(db, ctx, task_id)
     if cur == stage:
         if reviewer and not await reviews.pending(db, task_id, reviewer):  # asked once is asked
             await get_limits(state).guard_paused(db, ctx)
@@ -498,8 +601,14 @@ async def move_task(
                 )
             return await get_task(db, ctx, task_id)
         return _task_json(r)
-    if cur == "blocked" and stage == "in_progress":
-        return await unblock_task(db, state, ctx, task_id, note, check=check)
+    handed_in = dtasks.hands_in(r["state"], STATE_OF[stage], r["assignee_id"] == ctx.agent_id)
+    if stage not in moves({"stage": cur, "state": r["state"]}) and not handed_in:
+        raise _refused(r, cur, stage)
+    if cur == "blocked":
+        out = await unblock_task(db, state, ctx, task_id, note, check=check)
+        if stage == back:
+            return out
+        (r, team), cur = await _load(db, ctx, task_id), "review"  # and then sent back
     if (cur, stage) == ("backlog", "in_progress"):
         rule: str | None = None
         who = r["assignee_id"] or ctx.agent_id
@@ -516,17 +625,17 @@ async def move_task(
                 raise HubError(409, "this team has no lead to assign the task to")
             rule = "assigned_to_team_lead"
         await _set_state(db, state, ctx, r, "working", note, assignee=who, claim=True, rule=rule)
-    elif (cur, stage) == ("in_progress", "review"):
+    elif handed_in or (cur, stage) == ("in_progress", "review"):
         await _set_state(db, state, ctx, r, "review", note)
         if reviewer:
             await _ask_review(db, state, ctx, team, r, reviewer)
-    elif (cur, stage) == ("in_progress", "complete") or (cur, stage) == ("review", "complete"):
+    elif stage == "complete":
         if r["on_kind"]:
             raise HubError(409, "task has an open blocker")
         if not cm.is_owner(ctx):  # EVIDENCE-GATES P2: Ayman's own word is evidence enough
             await evidence.on_complete(db, state.notifier, ctx.agent_id, task_id)
         await _set_state(db, state, ctx, r, "completed", note, check=check)
-    elif (cur, stage) == ("review", "in_progress"):
+    else:  # review -> in_progress
         await _set_state(db, state, ctx, r, "working", note, check=check)
         if r["assignee_id"] and r["assignee_id"] != ctx.agent_id:
             await _dm(
@@ -539,8 +648,6 @@ async def move_task(
                 + f" (task {task_id})",
                 {"kind": "task_sent_back", "task_id": task_id, "team_id": team["id"]},
             )
-    else:
-        raise HubError(409, f"cannot move a task from {cur} to {stage}")
     await _rollup(db, state, task_id)
     out = await get_task(db, ctx, task_id)
     await cm.emit(
@@ -776,18 +883,38 @@ async def _room_system(
 
 
 async def block_task(
-    db: Database, state: Any, ctx: AuthContext, task_id: str, on_kind: str, on_id: str, reason: str
+    db: Database,
+    state: Any,
+    ctx: AuthContext,
+    task_id: str,
+    on_kind: str,
+    on_id: str,
+    reason: str,
+    until: Any = None,
 ) -> dict[str, Any]:
+    """`until` (card:<id> or date:<ISO-8601>): what ends the wait by itself. on_kind card and date are short for it."""
     r, team = await _load(db, ctx, task_id)
     cm.need_tasks(ctx)
     if not (
-        cm.sees_all(ctx) or await cm.is_lead(db, ctx, team) or r["assignee_id"] == ctx.agent_id
+        cm.sees_all(ctx)
+        or await cm.is_lead(db, ctx, team)
+        or r["assignee_id"] == ctx.agent_id
+        or (r["state"] == "review" and await reviews.pending(db, task_id, ctx.agent_id))
     ):
-        raise HubError(403, "only the assignee, the lead, a director or the owner can block a task")
-    if on_kind not in ("agent", "team", "owner"):
-        raise HubError(422, "on_kind must be agent, team or owner")
+        raise HubError(
+            403,
+            "only the assignee, the lead, a director or the owner (or, in review, its reviewer) can block a task",
+        )
+    if on_kind not in ("agent", "team", "owner", "card", "ask", "date"):
+        raise HubError(422, "on_kind must be agent, team or owner, or card or date")
     if not (1 <= len(reason.strip()) <= 500):
         raise HubError(422, "reason must be 1-500 characters")
+    if on_kind == "agent" and on_id == "ayman":
+        on_kind = "owner"  # by whatever word: a wait on him is a wait on him, with all that follows from it
+    on_kind, on_id, u_kind, u_id = await blockers.target(db, ctx, r, on_kind, on_id, until)
+    mine = on_id == ctx.agent_id or (
+        u_kind == "date" and on_id == r["assignee_id"]
+    )  # it is told already
     if on_kind == "owner":
         owner = await db.fetchone(
             "SELECT id FROM agents WHERE id=? AND trust_tier='owner' AND revoked_at IS NULL",
@@ -805,7 +932,7 @@ async def block_task(
         )
         if row is None or row["kind"] in SERVICE_KINDS:
             raise HubError(404, "blocking agent not found")
-    if on_kind in ("agent", "team") and not cm.is_owner(ctx):
+    if on_kind in ("agent", "team") and not mine and not cm.is_owner(ctx):
         # notifications wake someone: at most BLOCK_NOTIFY_LIMIT blocks per hour from one agent on one target, refusals audited
         n = await db.fetchone(
             "SELECT COUNT(*) n FROM task_blockers WHERE created_by=? AND on_kind=? AND on_id=? AND created_at>?",
@@ -829,43 +956,39 @@ async def block_task(
                     "retry_after": 600,
                 },
             )
-    if r["on_kind"]:
+    if r["on_kind"] and r["state"] != "submitted":
         raise HubError(409, "task already has an open blocker; unblock it first")
-    if r["state"] == "submitted":
+    if r["state"] == "submitted":  # a parked one too: starting it ends that
         if r["assignee_id"] != ctx.agent_id:
             raise HubError(409, "start the task before blocking it")
-        await _set_state(db, state, ctx, r, "working", None, assignee=ctx.agent_id, claim=True)
-        r = await db.fetchone(PIPELINE_SELECT + " WHERE t.message_id=?", (task_id,))
-    from hub.db.util import new_id
 
-    bid, ts = new_id(), now()
+        async def ringless(c: Any) -> None:  # refused before it is started, not after
+            if u_kind == "card":
+                await blockers.no_ring(c, task_id, str(u_id))
+
+        await _set_state(db, state, ctx, r, "working", None, assignee=ctx.agent_id, claim=True, check=ringless)  # fmt: skip
+        r = await db.fetchone(PIPELINE_SELECT + " WHERE t.message_id=?", (task_id,))
+    ts = now()
     await get_limits(state).guard_paused(db, ctx)
     async with db.write() as c:
-        async with c.execute("SELECT state FROM tasks WHERE message_id=?", (task_id,)) as cur:
-            cur_state = (await cur.fetchone())["state"]
-        if cur_state not in ("working", "input_required", "review"):
-            raise HubError(409, f"cannot block a task that is {cur_state}")
-        if cur_state != "input_required":
-            if "input_required" not in dtasks.TRANSITIONS[cur_state]:
-                raise HubError(
-                    409, f"cannot block from {cur_state}; send it back to in_progress first"
-                )
-            await c.execute(
-                "UPDATE tasks SET state='input_required', updated_at=?, blocked_since=? WHERE message_id=?",
-                (ts, ts, task_id),
-            )
-        await c.execute(
-            "INSERT INTO task_blockers(id, task_id, on_kind, on_id, reason, created_by, created_at) VALUES (?,?,?,?,?,?,?)",
-            (bid, task_id, on_kind, on_id, reason.strip(), ctx.agent_id, ts),
+        if u_kind == "card":
+            await blockers.no_ring(c, task_id, str(u_id))
+        await blockers.start_wait(c, r, ts)
+        bid = await blockers.open_row(
+            c, task_id, ctx.agent_id, (on_kind, on_id), reason.strip(), (u_kind, u_id), ts, told=mine
+        )  # fmt: skip
+        ends = {"until": f"{u_kind}:{u_id}"} if u_kind else {}
+        await audit(
+            c, ctx.agent_id, "task.block", task_id, {"on_kind": on_kind, "on_id": on_id, **ends}
         )
-        await audit(c, ctx.agent_id, "task.block", task_id, {"on_kind": on_kind, "on_id": on_id})
         posted = await dtasks._record_update(
             c,
             task_id,
             ctx.agent_id,
             "input_required",
-            f"blocked on {on_id}: {reason.strip()}",
+            f"blocked on {on_id}{f' until {u_kind} {u_id}' if u_kind else ''}: {reason.strip()}",
             None,
+            extra={"not_him": True} if u_kind else None,  # it ends by itself: nobody waits for him
         )
     try:  # the DM first: the update is not pushed to whoever it reached (notices._told_by_dm)
         sent = await notify_blocker(db, state, ctx, bid)
@@ -904,11 +1027,20 @@ async def unblock_task(
     note: str | None = None,
     *,
     check: dtasks.Check | None = None,
+    quiet: bool = False,
+    only: str | None = None,
 ) -> dict[str, Any]:
+    """`quiet`: its holder is not messaged (it has just been told by other means). `only`: the one blocker (its id) that may end here."""
     r, team = await _load(db, ctx, task_id)
     cm.need_tasks(ctx)
+    if only and r["b_id"] != only:
+        raise HubError(409, "it waits for something else by now")
+    if r["on_kind"] and r["state"] == "submitted":
+        raise HubError(409, "task is parked, not blocked: move it to in_progress to take it up")
     if not r["on_kind"]:
         raise HubError(409, "task is not blocked")
+    # it goes on where it was; in progress needs somebody who works on it
+    back = "review" if r["state"] == "review" else "working" if r["assignee_id"] else "submitted"
     on_me = (r["on_kind"] == "agent" and r["on_id"] == ctx.agent_id) or (
         r["on_kind"] == "owner" and cm.is_owner(ctx)
     )
@@ -916,11 +1048,11 @@ async def unblock_task(
         on_me
         or cm.sees_all(ctx)
         or await cm.is_lead(db, ctx, team)
-        or r["assignee_id"] == ctx.agent_id
+        or ctx.agent_id in (r["assignee_id"], r["b_by"])
     ):
         raise HubError(
             403,
-            "only the assignee, whoever it is blocked on, the lead, a director or the owner can unblock",
+            "only the assignee, whoever blocked it or it is blocked on, the lead, a director or the owner can unblock",
         )
     ts = now()
     await get_limits(state).guard_paused(db, ctx)
@@ -928,19 +1060,20 @@ async def unblock_task(
         if check:
             await check(c)
         cur = await c.execute(
-            "UPDATE task_blockers SET resolved_at=?, resolved_by=? WHERE task_id=? AND resolved_at IS NULL",
-            (ts, ctx.agent_id, task_id),
+            "UPDATE task_blockers SET resolved_at=?, resolved_by=? WHERE id=? AND resolved_at IS NULL",
+            (ts, ctx.agent_id, r["b_id"]),  # the one that was read: this caller may end that one
         )
         if cur.rowcount != 1:
-            raise HubError(409, "task is not blocked")
+            raise HubError(409, "task is not blocked, or waits for something else by now")
         await c.execute(
-            "UPDATE tasks SET state='working', updated_at=?, blocked_since=NULL WHERE message_id=? AND state='input_required'",
-            (ts, task_id),
+            "UPDATE tasks SET state=?, updated_at=?, blocked_since=NULL WHERE message_id=? AND state=?",
+            (back, ts, task_id, r["state"]),
         )
-        await audit(c, ctx.agent_id, "task.unblock", task_id, {"note": note})
+        await audit(c, ctx.agent_id, "task.unblock", task_id, {"note": note, "on": r["on_kind"]})
         posted = await dtasks._record_update(
-            c, task_id, ctx.agent_id, "working", note or "unblocked", None
-        )
+            c, task_id, ctx.agent_id, back, note or "unblocked", None,
+            extra={"resumed": True} if back == "review" else None,
+        )  # fmt: skip
     await dtasks._announce(db, state.notifier, ctx.agent_id, posted)
     title = _task_json(r, lite=True)["title"]
     first = await db.fetchone(
@@ -960,8 +1093,11 @@ async def unblock_task(
                 + f" (task {task_id})"
             )
             data = {"kind": "task_unblocked", "task_id": task_id, "team_id": team["id"]}
+            if back == "review" and (asked := await reviews.waiting_on(db, task_id)):
+                await _dm(db, state, ctx, asked, text, data)  # its turn again
             if r["assignee_id"]:
-                await _dm(db, state, ctx, r["assignee_id"], text, data)
+                if not quiet:
+                    await _dm(db, state, ctx, r["assignee_id"], text, data)
             elif team["room_id"]:
                 await _room_system(db, state, team["room_id"], text, team["lead_agent_id"])
     await cm.emit(
@@ -978,7 +1114,7 @@ async def unblock_task(
         {
             "task_id": task_id,
             "team_id": team["id"],
-            "stage": "in_progress",
+            "stage": stage_of(back, False),
             "from_stage": "blocked",
             "assignee_id": r["assignee_id"],
         },
@@ -1021,7 +1157,10 @@ async def needs_you(db: Database, ctx: AuthContext) -> list[dict[str, Any]]:
     rows = await db.fetchall(
         "SELECT b.task_id, b.reason, b.created_at AS since, b.created_by, t.title, t.team_id, tm.name AS team_name, b.on_id, m.body"
         " FROM task_blockers b JOIN tasks t ON t.message_id=b.task_id JOIN teams tm ON tm.id=t.team_id JOIN messages m ON m.id=t.message_id"
-        " WHERE b.on_kind='owner' AND b.resolved_at IS NULL ORDER BY b.created_at LIMIT 200"
+        " WHERE b.on_kind='owner' AND b.resolved_at IS NULL AND "
+        + cardtruth.HELD_SQL
+        + " ORDER BY b.created_at LIMIT 200",
+        (cardtruth.held_cut(),),
     )
     return [{"task_id": r["task_id"], "title": r["title"] or (r["body"] or "").split("\n", 1)[0][:200], "team_id": r["team_id"], "team_name": r["team_name"], "on_id": r["on_id"], "reason": r["reason"], "since": r["since"], "blocked_by": r["created_by"]} for r in rows]  # fmt: skip
 
@@ -1046,7 +1185,7 @@ async def sweep_notifications(db: Database, state: Any) -> int:
         .isoformat(timespec="milliseconds")
         .replace("+00:00", "Z")
     )
-    n = 0
+    n = len(await blockers.clear(db, state))  # first: what has ended needs no telling
     rows = await db.fetchall(
         "SELECT id, created_by FROM task_blockers WHERE notified_at IS NULL AND resolved_at IS NULL AND created_at > ?",
         (cutoff,),

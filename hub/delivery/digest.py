@@ -19,7 +19,7 @@ from hub.machines import vitals
 from hub.messages import attention, system_posts
 from hub.messages import stats as comms_stats
 from hub.rooms.errors import HubError
-from hub.teams import cardtruth, ledger, truth, waitmetrics
+from hub.teams import blocked_clock, cardtruth, ledger, truth, waitmetrics
 
 log = logging.getLogger("hub.digest")
 MAX_CHARS = 6000
@@ -60,7 +60,8 @@ async def collect(db: Database, since: str) -> list[dict[str, Any]]:
     )
     doing = await _counts(
         db,
-        "SELECT assignee_id a, COUNT(*) n FROM tasks WHERE state IN ('working','review') GROUP BY 1",
+        "SELECT assignee_id a, COUNT(*) n FROM tasks t WHERE state='working' OR (state='review' AND NOT EXISTS (SELECT 1 FROM task_blockers b"
+        " WHERE b.task_id=t.message_id AND b.resolved_at IS NULL)) GROUP BY 1",
     )
     asking = await _counts(
         db, "SELECT assignee_id a, COUNT(*) n FROM tasks WHERE state='input_required' GROUP BY 1"
@@ -68,7 +69,7 @@ async def collect(db: Database, since: str) -> list[dict[str, Any]]:
     blocked: dict[str, list[str]] = {}
     for r in await db.fetchall(
         "SELECT t.assignee_id a, b.on_kind, b.on_id FROM task_blockers b JOIN tasks t ON t.message_id=b.task_id"
-        " WHERE b.resolved_at IS NULL AND t.state NOT IN ('completed','failed','canceled') ORDER BY b.on_kind, b.on_id"
+        " WHERE b.resolved_at IS NULL AND t.state NOT IN ('submitted','completed','failed','canceled') ORDER BY b.on_kind, b.on_id"
     ):
         blocked.setdefault(r["a"], []).append("Ayman" if r["on_kind"] == "owner" else r["on_id"])
     to_ack: dict[str, int] = {}
@@ -196,6 +197,22 @@ def render(rows: list[dict[str, Any]], since: str, cap: int = MAX_CHARS, latency
     return "\n".join([*lines, *tail, f"\n(since {since[:13].replace('T', ' ')}:00Z)"])
 
 
+async def went_on(db: Database, since: str) -> str:
+    """Cards that waited on Ayman and wait no longer by somebody else's word, not his: allowed (a block is a note, not a lock), but he hears
+    of it, whichever way it was done: taken up again, parked or canceled."""
+    rows = await db.fetchall(
+        "SELECT target, json_extract(detail,'$.to') AS way FROM audit_log WHERE at >= ? AND agent_id NOT IN ('ayman','system')"
+        " AND ((action='task.unblock' AND json_extract(detail,'$.on')='owner')"
+        "  OR (action IN ('task.update','task.stage') AND json_extract(detail,'$.unblocked')='owner')) ORDER BY at, id",
+        (since,),
+    )
+    if not rows:
+        return ""
+    last = {r["target"]: {"submitted": " parked", "canceled": " canceled", "failed": " failed"}.get(r["way"], "") for r in rows}  # fmt: skip
+    ids = ", ".join(k + how for k, how in sorted(last.items())[:5]) + (", ..." if len(last) > 5 else "")  # fmt: skip
+    return f"went on without you: {len(last)} cards that waited on you ({ids})"
+
+
 def latency_line(by_kind: dict[str, dict[str, Any]]) -> str:
     parts = [f"{k} {v['p50_s']:g}/{v['p95_s']:g}" for k, v in by_kind.items() if v["read"]]
     return "read after, seconds p50/p95: " + ", ".join(parts) if parts else ""
@@ -234,6 +251,9 @@ async def build(
         text += f"\n{deaf}"
     if not agent and not team and (line := await truth.digest_line(db, start)):  # PIPELINE-TRUTH
         text += f"\n{line}"
+    if not agent and not team:
+        for line in (await went_on(db, start), await blocked_clock.digest_line(db, start)):
+            text += f"\n{line}" if line else ""
     if (
         not agent and not team and (held := await cardtruth.line(db, at))
     ):  # CARD-TRUTH B5: one line for the stopped teams

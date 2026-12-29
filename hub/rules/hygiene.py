@@ -102,6 +102,8 @@ async def _handed_in(db: Database, cards: list[Any]) -> dict[str, list[str]]:
     out: dict[str, list[str]] = {}
     for r in rows:
         d = json.loads(r["data"] or "{}")
+        if d.get("resumed"):
+            continue  # back in review after a block: the hand-in before it stands
         if d.get("state") == "review" and r["sender_id"] == assignee.get(d.get("task")):
             out[d["task"]] = shas_in(str(d.get("note") or ""), str(d.get("result_ref") or ""))
     # PIPELINE-TRUTH B: a hand-in that names no commit is its bound branches' tips (all of them must have landed)
@@ -270,11 +272,12 @@ async def apply_refs(
             continue
         async with db.write() as c:
             cur = await c.execute(
-                "UPDATE tasks SET state=?, updated_at=?, blocked_since=NULL WHERE message_id=? AND state=?",
+                "UPDATE tasks SET state=?, updated_at=?, blocked_since=NULL WHERE message_id=? AND state=? AND NOT EXISTS"
+                " (SELECT 1 FROM task_blockers b WHERE b.task_id=message_id AND b.resolved_at IS NULL)",
                 (done, now(), card["id"], card["state"]),
             )
             if cur.rowcount != 1:
-                continue  # someone moved it in the meantime: theirs stands
+                continue  # someone moved or blocked it in the meantime: theirs stands
             await audit(
                 c,
                 "system",

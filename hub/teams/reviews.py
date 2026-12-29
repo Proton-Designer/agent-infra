@@ -52,6 +52,15 @@ async def pending(db: Database, task_id: str, reviewer: str) -> bool:
     )
 
 
+async def waiting_on(db: Database, task_id: str) -> str | None:
+    """The named reviewer whose verdict is still waited for."""
+    r = await db.fetchone(
+        "SELECT reviewer_id FROM card_reviews WHERE task_id=? AND sha='' AND verdict IS NULL",
+        (task_id,),
+    )
+    return r["reviewer_id"] if r else None
+
+
 async def request(db: Database, actor: str, task_id: str, reviewer: str) -> None:
     async with db.write() as c:
         await c.execute(
@@ -74,7 +83,8 @@ async def waiting(db: Database, agent_id: str) -> list[Any]:
     """Cards in review that wait for this agent's verdict (the session-start brief)."""
     return await db.fetchall(
         "SELECT r.task_id AS id, COALESCE(t.title, '') AS title FROM card_reviews r JOIN tasks t ON t.message_id=r.task_id"
-        " WHERE r.sha='' AND r.reviewer_id=? AND r.verdict IS NULL AND t.state='review' ORDER BY r.requested_at LIMIT 5",
+        " WHERE r.sha='' AND r.reviewer_id=? AND r.verdict IS NULL AND t.state='review'"
+        " AND NOT EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL) ORDER BY r.requested_at LIMIT 5",
         (agent_id,),
     )
 

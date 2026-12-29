@@ -96,7 +96,8 @@ wake others.
   are deployed.
 - **A commit names a card**: its hub id in the subject, a `card: <id>` line in the message (use it in merge messages), or a
   `TASK-NNN` that the card's title **starts** with (only a started card of the team whose home folder is the repository).
-- A backlog card moves only when a commit names its id. A blocked card never moves.
+- A backlog card moves only when a commit names its id. A blocked card never moves. A parked card moves only for a commit made after it
+  was parked.
 - A card in progress with no update for 2 hours, in a running team, whose assignee was active in the last 20 minutes, gets one
   reminder and one violation. Nothing is sent while the hub is paused.
 - More cards in progress than "Tasks in flight" allows records a violation. The claim is not refused.

@@ -14,6 +14,8 @@ import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from hub.teams.pipeline import MOVES
+
 COLORS = ("green", "blue", "violet", "amber", "red", "teal", "slate", "pink")
 MODELS = ("fable", "opus", "sonnet", "haiku")
 EFFORTS = ("low", "medium", "high", "max")
@@ -24,14 +26,6 @@ STAGE_LABEL = {
     "blocked": "Blocked",
     "review": "Review",
     "complete": "Complete",
-}
-# stage -> stages a card may move to (the same transitions the API allows). Blocked needs a blocker (on whom + why).
-MOVES = {
-    "backlog": ("in_progress",),
-    "in_progress": ("backlog", "blocked", "review"),
-    "blocked": ("in_progress",),
-    "review": ("in_progress", "complete"),
-    "complete": ("review",),
 }
 SLUG = re.compile(r"^[a-z][a-z0-9-]{1,30}$")
 HOSTS = (("mini", "Mac mini"), ("macbook", "MacBook"))
@@ -239,7 +233,7 @@ def task_view(
         "id": t["id"], "team_id": t.get("team_id"), "title": t["title"], "stage": t["stage"], "assignee": t.get("assignee"),
         "priority": t.get("priority") if t.get("priority") not in (None, "", "normal") else None,
         "details": (t.get("details") or "").strip(), "directive": directive, "due_at": t.get("due_at"),
-        "note": notes[-1]["note"] if notes else None, "blocker": t.get("blocker"),
+        "note": notes[-1]["note"] if notes else None, "blocker": t.get("blocker"), "parked": t.get("parked"),
         "timeline": [{"label": k, "at": v, "rel": ago(hours_since(v)) + " ago"} for k, v in rows if v],
     }  # fmt: skip
 

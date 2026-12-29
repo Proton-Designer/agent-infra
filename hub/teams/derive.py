@@ -10,7 +10,8 @@ cherry-pick, rebase). A tip counts only if a commit hook or a rebase put it ther
 before its first commit points at somebody else's work, which is already live.
 A card whose verdict is asked for and not yet given is in review. Moves forward, with two exceptions: a completed card that gets
 new commits after it completed, not yet on main, is reopened (one card is one shippable piece; more steps are more cards); and a
-card completed on a deploy that was rolled back goes back to review. A blocked card, a card whose reviewer asked for changes, and
+card completed on a deploy that was rolled back goes back to review. A parked card (hub.teams.blockers) stays parked until somebody takes it
+up or a commit is made on it that is newer than the parking. A blocked card, a card whose reviewer asked for changes, and
 an assignee with `pipeline_hygiene` off are left alone; a card with a reviewer is completed only after APPROVE. A card with no
 branch is not derived at all. A card it covers is written by nothing else here: the commit-mention mover leaves it alone."""
 
@@ -57,6 +58,7 @@ class Card:
     state: str
     title: str
     blocked: bool
+    parked: str = ""  # since when: a backlog card that was put aside
     report: bool = False  # the card says it is a report (`kind: report` in its details, or a [report] title): no code to deploy
 
 
@@ -124,22 +126,28 @@ async def rollup(
     db: Database, state: Any = None, task_id: str | None = None, after_deploy: bool = False
 ) -> list[str]:
     """Each parent goes where its children are: any started = in progress, all complete = complete (and back to in progress when
-    a child is added or reopened). `task_id`: only the parent of that card, or that card. The ids moved."""
+    a child is added or reopened); none started and some parked = parked. `task_id`: only the parent of that card, or that card. The ids moved."""
     if not ON:
         return []
     rows = await db.fetchall(
-        "SELECT t.parent_id AS parent, t.state FROM tasks t WHERE t.parent_id IS NOT NULL AND t.state NOT IN"
+        "SELECT t.parent_id AS parent, t.state, (SELECT b.until_id FROM task_blockers b WHERE b.task_id=t.message_id"
+        " AND b.resolved_at IS NULL AND t.state='submitted') AS until FROM tasks t WHERE t.parent_id IS NOT NULL AND t.state NOT IN"
         " ('canceled','failed') AND (:t IS NULL OR t.parent_id=:t OR t.parent_id=(SELECT parent_id FROM tasks WHERE message_id=:t))",
         {"t": task_id},
     )
     children: dict[str, list[str]] = {}
+    rests: dict[str, list[str]] = {}  # parent -> until when each parked child is parked
     for r in rows:
         children.setdefault(r["parent"], []).append(r["state"])
+        rests.setdefault(r["parent"], []).extend([r["until"]] if r["until"] else [])
     moved = []
     for parent, states in children.items():
         done = sum(s == "completed" for s in states)
         if done == len(states):
             to, why = "completed", f"all {done} child cards complete"
+        elif rests[parent] and all(s in ("completed", "submitted") for s in states):
+            # no child is being worked on and some were put aside: so is the parent, until the first of them is due
+            to, why = "submitted", "its unfinished child cards are parked"
         elif any(s != "submitted" for s in states):
             to, why = "working", f"{done} of {len(states)} child cards complete"
         else:
@@ -152,13 +160,36 @@ async def rollup(
             if held[1]:
                 to, why = held[0], f"{why}, but {held[1]}"
         for card in cards:
-            if (
+            if to == "submitted":
+                if not (card.parked or card.blocked) and await _park(
+                    db, state, card, why, min(rests[parent])
+                ):
+                    moved.append(card.id)
+            elif (
                 card.state != to
                 and not card.blocked
                 and await _apply(db, state, Move(card, to, why))
             ):
                 moved.append(card.id)
     return moved
+
+
+async def _park(db: Database, state: Any, card: Card, why: str, until: str) -> bool:
+    from hub.teams import blockers  # lazy: it moves cards through the pipeline
+
+    r = await db.fetchone(
+        "SELECT t.message_id, t.team_id, t.assignee_id, t.state, m.lead_agent_id AS lead FROM tasks t JOIN teams m ON m.id=t.team_id"
+        " WHERE t.message_id=? AND t.state=?",
+        (card.id, card.state),
+    )
+    if r is None:
+        return False
+    async with db.write() as c:
+        posted = await blockers.park_in(c, r, r["lead"], "system", why, until, by="git")
+    if posted is None:
+        return False
+    await blockers._moved(db, state, r, "backlog", STAGE[card.state], posted, "system")  # noqa: SLF001
+    return True
 
 
 async def _own_unfinished(db: Database, card_id: str, after_deploy: bool) -> tuple[str, str] | None:
@@ -215,14 +246,15 @@ async def _cards(db: Database, states: tuple[str, ...], task_id: str | None = No
     rows = await db.fetchall(
         "SELECT t.message_id AS id, t.team_id, t.assignee_id, t.state, COALESCE(t.title, '') AS title,"
         " (SELECT m.body FROM messages m WHERE m.id=t.message_id) AS body,"
-        " EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL) AS blocked FROM tasks t"
+        " (SELECT b.created_at FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL) AS waits FROM tasks t"
         f" WHERE t.team_id IS NOT NULL AND t.state IN ({','.join('?' * len(states))}) AND (? IS NULL OR t.message_id=?)"  # noqa: S608
         " ORDER BY t.message_id",
         (*states, task_id, task_id),
     )
     return [
         Card(r["id"], r["team_id"], r["assignee_id"], r["state"], r["title"],
-             bool(r["blocked"]) or r["state"] == "input_required", _is_report(r["title"], r["body"]))
+             (bool(r["waits"]) and r["state"] != "submitted") or r["state"] == "input_required",
+             str(r["waits"] or "") if r["state"] == "submitted" else "", _is_report(r["title"], r["body"]))
         for r in rows
     ]  # fmt: skip
 
@@ -263,10 +295,13 @@ async def derive(db: Database, card: Card, watched: dict[str, Head]) -> Move:
     repo, branch, tip = newest["repo"], newest["branch"], newest["tip"]
     where = f"{Path(repo).name}:{branch} @{tip[:8]}"
     review = await _review(db, card.id)
+    fresh = card.parked != "" and await worked_since(db, card.id, card.parked)
 
     def says(to: str, why: str, held: str = "") -> Move:
         if card.blocked:
             held = "blocked"
+        elif card.parked and not fresh:
+            held = "parked"
         elif review.verdict == "CHANGES":
             held = "changes asked"
         return Move(card, to, why, held, head.live if to == "completed" else "")
@@ -286,6 +321,23 @@ async def derive(db: Database, card: Card, watched: dict[str, Head]) -> Move:
     if review.asked and review.verdict is None:
         return says("review", f"verdict asked ({where})")
     return says("working", f"work on {where}")
+
+
+async def worked_since(db: Database, card_id: str, since: str) -> bool:
+    """Was a commit made on this card after `since`? Not one that is only heard of later (a machine that was offline), where git can say
+    so, and not the same change under a new id (a rebase)."""
+    rows = await db.fetchall(
+        "SELECT c.sha FROM card_commits c WHERE c.task_id=? AND c.at > ? AND (c.patch_id='' OR NOT EXISTS (SELECT 1 FROM card_commits o"
+        " WHERE o.task_id=c.task_id AND o.patch_id=c.patch_id AND o.at <= ?)) ORDER BY c.at DESC LIMIT 20",
+        (card_id, since, since),
+    )
+    repos = await truth.repos(db) if rows else []
+    for r in rows:
+        made = [(await truth.git(repo, "log", "-1", "--format=%ct", r["sha"]) or "").strip() for repo in repos]  # fmt: skip
+        known = [float(m) for m in made if m]
+        if not known or max(known) >= int(_seconds(since)):
+            return True
+    return False
 
 
 async def _reopened(db: Database, card: Card, watched: dict[str, Head]) -> Move | None:
@@ -323,8 +375,8 @@ async def _apply(db: Database, state: Any, move: Move) -> bool:
         cur = await c.execute(
             "UPDATE tasks SET state=?, updated_at=?, blocked_since=NULL, claimed_at=COALESCE(claimed_at, ?)"
             " WHERE message_id=? AND state=? AND NOT EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id=message_id"
-            " AND b.resolved_at IS NULL)",
-            (to, now(), now(), card.id, card.state),
+            " AND b.resolved_at IS NULL AND b.created_at != ?)",  # its parking, as it was read, ends with this move
+            (to, now(), now(), card.id, card.state, card.parked),
         )
         if cur.rowcount != 1:
             return False  # moved or blocked since it was read: that stands
@@ -436,7 +488,7 @@ async def chase_reviewers(db: Database, state: Any, watched: dict[str, Head]) ->
     chased = []
     for card in await _cards(db, ("review",), None):
         move = await derive(db, card, watched)
-        if move.to != "review" or "waiting for its reviewer" not in move.why:
+        if card.blocked or move.to != "review" or "waiting for its reviewer" not in move.why:
             continue
         row = await db.fetchone(
             "SELECT reviewer_id FROM card_reviews WHERE task_id=? AND sha='' AND verdict IS NULL",

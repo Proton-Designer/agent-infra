@@ -82,7 +82,7 @@ from hub.rooms.api import router as rooms_router
 from hub.rules import service as rules
 from hub.rules import tick as rules_tick
 from hub.rules.api import router as rules_router
-from hub.teams import ask_owner, derive, truth
+from hub.teams import ask_owner, blocked_clock, derive, truth
 from hub.teams.api import router as teams_router
 from hub.teams.binding_api import router as binding_router
 from hub.teams.cards import router as cards_router
@@ -251,6 +251,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             truth.deploy_dir_of(settings.db_path),
         )
         derive.ON = settings.pipeline_truth and settings.pipeline_derive
+        blocked_clock.MODE = settings.blocked_clock
         truth_task = (
             asyncio.create_task(truth.loop(db, app.state)) if settings.pipeline_truth else None
         )

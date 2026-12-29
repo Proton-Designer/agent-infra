@@ -43,6 +43,7 @@ from hub.oauth import service as oauth
 from hub.oauth import slots as cloud_slots
 from hub.rooms import service as rooms
 from hub.rooms.errors import HubError
+from hub.teams import cardtruth
 
 HERE = Path(__file__).parent
 templates = Jinja2Templates(directory=str(HERE / "templates"))  # autoescape on for .html
@@ -124,9 +125,9 @@ async def task_board(db: Database) -> dict[str, Any]:
             "SELECT t.message_id, t.state, t.assignee_id, t.updated_at, t.result_ref, m.sender_id,"
             " m.body, m.data, m.created_at, r.id AS room_id, r.name AS room_name, a.machine AS machine"
             " FROM tasks t JOIN messages m ON m.id = t.message_id JOIN rooms r ON r.id = m.room_id"
-            " LEFT JOIN agents a ON a.id = t.assignee_id WHERE t.state = ?"
+            " LEFT JOIN agents a ON a.id = t.assignee_id WHERE t.state = ? AND t.updated_at >= ?"
             " ORDER BY t.updated_at DESC LIMIT ?",
-            (st, limit),
+            (st, cardtruth.done_cut() if st in DONE_STATES else "", limit),
         )
         for r in rows:
             cols[st].append(

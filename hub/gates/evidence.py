@@ -184,11 +184,16 @@ def done_when(text: str) -> str:
     return _plain(m[1]) if m else ""
 
 
+_SHA7 = "[0-9a-f]" * 7
+
+
 async def proof(db: Database, task_id: str, mover: str = "") -> str:
     """ "" when `mover` may move the card to Done on the evidence, else what is missing (the gate's own words, never message text)."""
     if await db.fetchone(
         "SELECT 1 FROM messages WHERE kind='task_update' AND sender_id='system' AND json_extract(data,'$.task')=?"
-        " AND (json_extract(data,'$.note') LIKE 'merged %' OR json_extract(data,'$.note') LIKE 'deployed %')",
+        # exactly what the git sweep writes, "merged <sha>": no other note of the hub, whatever it quotes, is a proof
+        f" AND (json_extract(data,'$.note') GLOB 'merged {_SHA7}*' OR json_extract(data,'$.note') GLOB 'deployed {_SHA7}*')"
+        " AND json_extract(data,'$.note') NOT GLOB '* * *'",
         (task_id,),
     ):
         return ""
@@ -289,7 +294,7 @@ async def _since_hand_in(db: Database, reviewer_id: str, task_id: str) -> list[A
     """The reviewer's own commands since the work was handed in for review, oldest first."""
     r = await db.fetchone(
         "SELECT MAX(at) AS at FROM (SELECT requested_at AS at FROM card_reviews WHERE task_id=:t AND sha='' UNION ALL"
-        " SELECT at FROM audit_log WHERE action='task.stage' AND target=:t AND json_extract(detail,'$.to')='review')",
+        " SELECT at FROM audit_log WHERE action IN ('task.stage','task.update') AND target=:t AND json_extract(detail,'$.to')='review')",
         {"t": task_id},
     )
     return await db.fetchall(

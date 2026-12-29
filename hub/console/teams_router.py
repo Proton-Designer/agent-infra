@@ -625,6 +625,7 @@ async def loose_tasks_fragment(
     tests: str = "",
     team: str = "",
     fold: str = "1",
+    older: str = "",
     ctx: AuthContext = Depends(auth.owner),
 ) -> HTMLResponse:
     """Every team's tasks and the tasks of no team: a 5-column board (stacks per team, stale ones folded) or a table, team and status
@@ -637,6 +638,7 @@ async def loose_tasks_fragment(
         team=team,
         fold=fold != "0",
         since=await loose.new_since(get_db(request), ctx.agent_id),
+        older=older == "1",
     )
     return render(request, "console/teams/_loose_tasks.html", v=v, td=td)
 

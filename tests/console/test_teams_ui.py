@@ -337,10 +337,10 @@ async def test_team_page_stats_pipeline_blocked_review_and_moves(hub):
         assert (await c.get(f"/dashboard/fragments/work/teams/kg2/{part}")).status_code == 200
     assert (await c.get("/dashboard/fragments/work/teams/kg2/bogus")).status_code == 404
     mv = lambda t, **f: c.post(f"/dashboard/work/teams/kg2/tasks/{t}/move", headers=HX, data=f)  # noqa: E731
+    assert (await mv("t3", stage="complete")).status_code == 422  # backlog: not a legal jump
     assert (await mv("t3", stage="in_progress")).json()[
         "stage"
     ] == "in_progress"  # backlog -> in progress
-    assert (await mv("t3", stage="complete")).status_code == 422  # not a legal jump
     r = await mv("t3", stage="blocked")
     assert r.status_code == 422 and "who it is blocked on" in r.text  # blocked needs a blocker
     assert (

@@ -22,6 +22,7 @@
 <div class="lchips lteams" role="group" aria-label="Team" data-qa="seg" data-qa-id="loose-team"><label class="lchip"><input type="radio" name="team" value=""{% if not v.team %} checked{% endif %}><span>All teams <b>{{ v.n_all }}</b></span></label>{% for tm in v.teams %}<label class="lchip c-{{ tm.color }}"><input type="radio" name="team" value="{{ tm.id }}"{% if v.team == tm.id %} checked{% endif %}><span><i class="sw" aria-hidden="true"></i>{{ tm.name }} <b>{{ tm.n }}</b></span></label>{% endfor %}</div>
 <input type="hidden" name="fold" value="0"><label class="opt"><input type="checkbox" name="fold" value="1"{% if v.fold %} checked{% endif %}> Fold tasks untouched for 24 h+</label>
 <label class="opt"><input type="checkbox" name="tests" value="1"{% if v.show_tests %} checked{% endif %}> Show test tasks{% if v.hidden_tests and not v.show_tests %} <span class="muted">({{ v.hidden_tests }} hidden)</span>{% endif %}</label>
+<label class="opt"><input type="checkbox" name="older" value="1"{% if v.older %} checked{% endif %}> Show finished tasks older than {{ v.done_days }} days</label>
 <div class="lchips" role="group" aria-label="Status" data-qa="seg" data-qa-id="loose-status"><label class="lchip"><input type="radio" name="stage" value=""{% if not v.stage %} checked{% endif %}><span>All open <b>{{ v.n_open }}</b></span></label>{% for key, label, n in v.chips %}<label class="lchip s-{{ key }}"><input type="radio" name="stage" value="{{ key }}"{% if v.stage == key %} checked{% endif %}><span>{{ label }} <b>{{ n }}</b></span></label>{% endfor %}</div></form></div>
 <div class="t-lview t-lview-list">
 {% if v.open %}<div class="t-ltabw">{{ table(v.open) }}</div>
@@ -38,5 +39,5 @@
 <div class="cards">{% for t in i.cards[:v.column_shown] %}{{ lcard(t) }}{% endfor %}{% if i.cards|length > v.column_shown %}<p class="muted small none">+ {{ i.cards|length - v.column_shown }} more: use the list</p>{% endif %}</div></details>{% endif %}
 {% else %}{% if not c.stale %}<p class="muted none">Nothing here.</p>{% endif %}{% endfor %}{% if c.more %}<p class="muted small none">+ {{ c.more }} more: use the list</p>{% endif %}
 {% if c.stale %}<details class="lfold" data-key="stale:{{ st }}"><summary>+ {{ c.stale|length }} untouched 24 h+ ▾</summary><div class="cards">{% for t in c.stale[:v.column_shown] %}{{ lcard(t) }}{% endfor %}{% if c.stale|length > v.column_shown %}<p class="muted small none">+ {{ c.stale|length - v.column_shown }} more: use the list</p>{% endif %}</div></details>{% endif %}
-{% if st == "complete" and v.counts.complete %}<p class="muted small none ldone">{{ v.done_today }} done today · {{ v.counts.complete }} in all</p>{% endif %}</div></section>{% endfor %}</div>
+{% if st == "complete" and v.counts.complete %}<p class="muted small none ldone">{{ v.done_today }} done today · {{ v.counts.complete }} in all{% if not v.older %}, last {{ v.done_days }} days{% endif %}</p>{% endif %}</div></section>{% endfor %}</div>
 </div>

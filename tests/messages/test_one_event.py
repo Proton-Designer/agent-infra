@@ -13,7 +13,7 @@ import pytest
 from hub.delivery import ladder
 from hub.messages import attention, system_posts
 from hub.rooms.errors import HubError
-from hub.teams import ask_owner, permission_asks
+from hub.teams import ask_owner, blockers, permission_asks
 from tests.delivery.conftest import add_message, hub  # noqa: F401
 from tests.messages.test_attention import NIGHT, NOON, item, on, states  # noqa: F401
 from tests.teams.test_truth import E1, card, repo, setup  # noqa: F401
@@ -68,6 +68,13 @@ async def block(team, task: str, reason: str, who: str = "e1") -> None:
     assert r.status_code < 300, r.text
 
 
+async def still_waits(team, task: str) -> None:
+    """The question made the card wait: a block on him says nothing new and is refused."""
+    body = {"on_kind": "owner", "on_id": "ayman", "reason": "which db?"}
+    r = await team.call("e1", "POST", f"/v1/tasks/{task}/block", json=body)
+    assert r.status_code == 409, r.text
+
+
 async def unblock(team, task: str) -> None:
     r = await team.call("e1", "POST", f"/v1/tasks/{task}/unblock", json={"note": "ok"})
     assert r.status_code < 300, r.text
@@ -75,7 +82,7 @@ async def unblock(team, task: str) -> None:
 
 async def question(h, words="which db?", task: str | None = None, who=E1, **kw) -> str:
     got = await ask_owner.create(
-        h.db, h.app.state, agent(who), words, ["pg", "sqlite"], "pg", 60, task_id=task, **kw
+        h.db, h.app.state, agent(who), words, ["pg", "sqlite"], "pg", 60, card=task, **kw
     )
     return got["ask_id"]
 
@@ -138,7 +145,7 @@ async def test_a_question_about_the_card_and_the_block_are_one_need(awake, repo,
     else:
         await question(awake, task=t)
         got = await rings(awake)
-        await block(team, t, "which db?")
+        await still_waits(team, t)
     assert len(got + await rings(awake)) == 1
 
 
@@ -148,7 +155,10 @@ async def test_another_question_about_the_card_or_one_that_names_no_card_rings(a
     await block(team, t, "which db?")
     await question(awake, task=t)
     assert len(await rings(awake)) == 1
-    await question(awake, "and which region?", task=t)
+    with pytest.raises(HubError) as e:  # the card waits for the first one
+        await question(awake, "and which region?", task=t)
+    assert e.value.status_code == 409
+    await question(awake, "and which region?")
     assert await rings(awake) == ["ask"]
     await question(awake, "unrelated: may I go on?")
     assert await rings(awake) == ["ask"]
@@ -163,6 +173,7 @@ async def test_a_block_after_the_question_was_answered_is_news(awake, repo):
         await c.execute(
             "UPDATE owner_asks SET answer='pg', answered_by='ayman', answered_at='x' WHERE id=?", (ask,)
         )  # fmt: skip
+    assert await blockers.clear(awake.db, awake.app.state, ask) == [t]
     await block(team, t, "now the key")
     assert len(await rings(awake)) == 1
 
@@ -173,7 +184,29 @@ async def test_a_question_cannot_be_hung_on_somebody_elses_card(awake, repo):
     await awake.make("stranger", scopes=["hub:read", "hub:send"])
     with pytest.raises(HubError) as e:
         await question(awake, task=t, who="stranger")
-    assert e.value.status_code == 422
+    assert e.value.status_code in (403, 404)
+
+
+async def test_his_answer_to_a_question_that_joined_a_wait_ends_that_wait(awake, repo):
+    team = await setup(awake, repo)
+    t = await card(awake, team, "x", "in_progress")
+    await block(team, t, "which db?")
+    ask = await question(awake, task=t)
+    row = await awake.db.fetchall("SELECT until_kind, until_id FROM task_blockers WHERE task_id=?", (t,))  # fmt: skip
+    assert [tuple(r) for r in row] == [("ask", ask)]
+    async with awake.db.write() as c:
+        await c.execute(
+            "UPDATE owner_asks SET answer='pg', answered_by='ayman', answered_at='x' WHERE id=?", (ask,)
+        )  # fmt: skip
+    assert await blockers.clear(awake.db, awake.app.state) == [t]
+
+
+async def test_a_card_that_waits_for_another_card_does_not_ring_him_in_a_room_he_hears(awake, repo):
+    team = await setup(awake, repo)
+    t, other = await card(awake, team, "x", "in_progress"), await card(awake, team, "y", "in_progress")  # fmt: skip
+    r = await team.call("e1", "POST", f"/v1/tasks/{t}/block", json={"on_kind": "card", "on_id": other, "reason": "needs y"})  # fmt: skip
+    assert r.status_code < 300, r.text
+    assert await rings(awake) == []
 
 
 # ----- a permission prompt
@@ -272,6 +305,16 @@ async def test_a_card_unblocked_in_the_night_does_not_ring_in_the_morning(awake,
     assert "queued" not in await states(awake) and "pushed" not in await states(awake)
 
 
+async def test_a_card_in_review_that_waits_on_him_still_rings_in_the_morning(awake, repo):
+    """Blocked, it stays in review: the stage alone does not say that it waits."""
+    team = await setup(awake, repo)
+    t = await card(awake, team, "x", "review")
+    quiet_now()
+    await block(team, t, "may this go live?", "lead")
+    assert await rings(awake) == [] and "queued" in await states(awake)
+    assert await attention.release(awake.db, datetime.now(UTC) + MORNING)
+
+
 @pytest.mark.parametrize("words", ["need a key", "approve the deploy"])
 async def test_a_card_that_waits_again_by_the_morning_does_ring(awake, repo, words):
     team = await setup(awake, repo)
@@ -312,7 +355,7 @@ async def test_a_question_folded_into_a_card_that_was_unblocked_still_rings(awak
     await block(team, t, "which db?")
     await rings(awake)
     await ask_owner.create(
-        awake.db, awake.app.state, agent(E1), "which db?", ["pg", "sqlite"], "pg", 600, task_id=t
+        awake.db, awake.app.state, agent(E1), "which db?", ["pg", "sqlite"], "pg", 600, card=t
     )
     assert await rings(awake) == [] and (await states(awake)).count("queued") == 1
     await unblock(team, t)

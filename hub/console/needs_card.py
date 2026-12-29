@@ -21,6 +21,7 @@ from hub.console import service as svc
 from hub.console.text import reveal
 from hub.db.conn import Database
 from hub.rooms.errors import HubError
+from hub.teams import ask_owner, cardtruth
 
 TAGS = {"review": "Review", "answer": "Answer", "do": "Do"}
 MESSAGE_MAX = 900
@@ -38,8 +39,9 @@ _TASKS = (
     " FROM tasks t JOIN messages m ON m.id=t.message_id"
     " LEFT JOIN task_blockers b ON b.task_id=t.message_id AND b.resolved_at IS NULL"
     " LEFT JOIN goals g ON g.id=t.goal_id"
-    " WHERE ((t.state='input_required' AND ((b.on_kind='owner' AND b.on_id=:owner) OR (b.on_kind IS NULL AND m.sender_id=:owner)))"
-    "  OR (t.state='review' AND m.sender_id=:owner))"
+    " WHERE t.state IN ('input_required','review') AND ((b.on_kind='owner' AND b.on_id=:owner) OR (b.on_kind IS NULL AND m.sender_id=:owner))"
+    # one that waits for his answer to an open question is not listed twice: the question has its own row, naming the card
+    f" AND NOT {ask_owner.PENDING_SQL}"
 )
 # everything of a task row that, if it changed, makes what he read and what he would act on two different things
 _SEEN = (
@@ -119,7 +121,7 @@ def numbered_asks(*texts: str | None) -> list[str]:
 
 
 def kind_of(state: str, blocked: bool, reason: str, asks: list[str]) -> str:
-    if state == "review":
+    if state == "review" and not blocked:
         return "review"
     if not blocked or asks or "?" in reason:
         return "answer"
@@ -150,7 +152,8 @@ async def task_rows(
     from hub.dashboard.router import _task_title
 
     info, teams = await home._agent_info(db), await _teams(db)
-    sql, params = _TASKS, {"owner": owner}
+    sql = _TASKS + f" AND (t.team_id IS NULL OR {cardtruth.HELD_SQL.replace('?', ':held')})"
+    params = {"owner": owner, "held": cardtruth.held_cut(now)}
     if only:
         sql += " AND t.message_id=:only"
         params["only"] = only
@@ -159,8 +162,6 @@ async def task_rows(
         who = r["assignee_id"] or r["created_by"] or r["sender_id"]
         i = info.get(who, {})
         team = teams.get(r["team_id"] or "")
-        if team and team["status"] == "archived":
-            continue
         if who != owner and home.is_test(who, i.get("revoked", False)):
             continue
         title = home._text(r["title"] or _task_title(r["body"], r["data"]), 120)
@@ -169,7 +170,7 @@ async def task_rows(
         asks = home._asks(r["data"]) or numbered_asks(reason, spec)
         kind = kind_of(r["state"], r["on_kind"] is not None, reason, asks)
         since = r["blocked_at"] or r["updated_at"]
-        if r["state"] == "review":
+        if kind == "review":
             why = "Waiting for your review"
         else:
             why = home._text(reason, 140) if reason else "Waiting for your answer"
@@ -197,7 +198,8 @@ def _item_row(c: dict[str, Any], teams: dict[str, dict[str, Any]]) -> dict[str, 
     if c["kind"] == "ask":
         a = c["ask"]
         return base | {
-            "kind": "answer", "tag": TAGS["answer"], "title": a["question"], "why": c["title"], "from_name": c["title"],
+            "kind": "answer", "tag": TAGS["answer"], "title": a["question"],
+            "why": c["title"] + (f" · card “{a['card']}”" if a.get("card") else ""), "from_name": c["title"],
             "message": a["question"], "ask": a, "href": "",
         }  # fmt: skip
     if c["kind"] == "directive":

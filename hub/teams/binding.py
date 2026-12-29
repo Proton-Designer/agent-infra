@@ -28,7 +28,7 @@ SHA = re.compile(r"[0-9a-f]{40}")
 OPEN_STATES = ("submitted", "working", "input_required", "review")
 _CARD = (
     "SELECT t.message_id AS id, t.state, t.team_id, t.assignee_id, COALESCE(t.title, '') AS title,"
-    " (SELECT 1 FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL) AS blocked"
+    " (SELECT b.created_at FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL) AS blocked"
     " FROM tasks t JOIN team_members tm ON tm.team_id=t.team_id AND tm.agent_id=? AND tm.removed_at IS NULL"
     f" WHERE t.state IN ({','.join(repr(s) for s in OPEN_STATES)})"
 )
@@ -117,9 +117,16 @@ async def _on_trunk(repo: str, sha: str) -> bool:
     return await truth.git(repo, "merge-base", "--is-ancestor", sha, truth.trunk(repo)) is not None
 
 
-async def _start(db: Database, state: Any, ctx: AuthContext, card: Any, branch: str) -> None:
-    """A card in the backlog whose work just began is In progress. Someone else's card is left where it is."""
-    if card["state"] != "submitted" or card["blocked"]:
+async def _start(
+    db: Database, state: Any, ctx: AuthContext, card: Any, branch: str, *, committed: bool = False
+) -> None:
+    """A card in the backlog whose work just began is In progress; a parked one only by a commit newer than its parking. Someone else's
+    card is left where it is."""
+    if card["state"] != "submitted":
+        return
+    if card["blocked"] and not (
+        committed and await derive.worked_since(db, card["id"], card["blocked"])
+    ):
         return
     if card["assignee_id"] not in (None, ctx.agent_id):
         return
@@ -188,7 +195,7 @@ async def commit(
     if not had or had["task_id"] != card["id"]:
         async with db.write() as c:
             await audit(c, me, "task.bind", card["id"], {"branch": branch})
-    await _start(db, state, ctx, card, branch)
+    await _start(db, state, ctx, card, branch, committed=True)
     if card["state"] == "completed":
         await derive.run(db, state, card["id"])
     return {"task_id": card["id"], "line": ""}

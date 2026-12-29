@@ -1008,10 +1008,11 @@ class WakeDispatcher:
             reason = label
         elif row["kind"] == "task_update":
             try:
-                state = (json.loads(row["data"]) if row["data"] else {}).get("state")
+                data = json.loads(row["data"]) if row["data"] else {}
             except ValueError:
-                state = None
-            if state == "input_required":
+                data = {}
+            # not one that waits for a card or a date, nor one whose question has reached him by itself
+            if data.get("state") == "input_required" and not data.get("not_him"):
                 reason = INPUT_LABEL
         if reason is None:
             return
@@ -1053,7 +1054,7 @@ class WakeDispatcher:
                 data = json.loads(row["data"]) if row["data"] else {}
             except ValueError:
                 data = {}
-            if data.get("state") == "input_required":
+            if data.get("state") == "input_required" and not data.get("not_him"):
                 # an agent waits on him now: it rings, once an hour per task and within that agent's share of the day
                 cls, ring, source = attention.QUESTION, True, row["sender_id"]
                 subject = f"input:{source}:{data.get('task') or seq}"
