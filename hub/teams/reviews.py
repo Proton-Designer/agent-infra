@@ -58,7 +58,7 @@ async def check_reviewer(db: Database, team_id: str, assignee: str | None, revie
 async def named(db: Database, task_id: str) -> list[Any]:
     """The card's reviewers, one or two, each with what they say now (verdict None: waited for)."""
     return await db.fetchall(
-        "SELECT seat, reviewer_id, requested_at, verdict, verdict_by, verdict_at FROM both_card_reviews WHERE task_id=? AND sha='' ORDER BY seat",
+        "SELECT seat, reviewer_id, requested_at, verdict, verdict_by, verdict_at, named_by FROM both_card_reviews WHERE task_id=? AND sha='' ORDER BY seat",
         (task_id,),
     )
 
@@ -98,8 +98,62 @@ def _seated(now: dict[int, str], reviewer: str | None, second: str | None) -> di
     return out
 
 
+# ---- two were asked for, so two answer: no path leaves fewer verdicts, but by whoever may decide that
+async def _decides(db: Database, ctx: AuthContext, task_id: str, assignee: str | None) -> bool:
+    """Ayman, and the team's lead on a card that is not their own."""
+    if cm.is_owner(ctx):
+        return True
+    return ctx.agent_id != assignee and await db.fetchone(
+        "SELECT 1 FROM tasks t JOIN teams g ON g.id=t.team_id AND g.lead_agent_id=? JOIN team_members m ON m.team_id=g.id"
+        " AND m.agent_id=g.lead_agent_id AND m.removed_at IS NULL WHERE t.message_id=?",
+        (ctx.agent_id, task_id),
+    ) is not None  # fmt: skip
+
+
+def _loses(now: list[Any], seats: dict[int, str]) -> str:
+    """Of a card with two reviewers: the one this naming takes away ("" = both stay, or only the first one is replaced)."""
+    if len(now) < 2:
+        return ""
+    if now[1]["reviewer_id"] not in seats.values():
+        return now[1]["reviewer_id"]
+    return now[0]["reviewer_id"] if len(seats) < 2 else ""
+
+
+async def _keeps_both(
+    db: Database, ctx: AuthContext, task_id: str, assignee: str | None, now: list[Any], seats: dict[int, str]
+) -> None:  # fmt: skip
+    if not (who := _loses(now, seats)) or await _decides(db, ctx, task_id, assignee):
+        return
+    if ctx.agent_id != assignee and now[1]["named_by"] == ctx.agent_id:
+        return
+    raise HubError(
+        403,
+        f"{who} was asked to review this card beside {next(x['reviewer_id'] for x in now if x['reviewer_id'] != who)}: "
+        "the team's lead, Ayman or whoever asked for a second reviewer takes that back, never the card's assignee",
+    )
+
+
+async def not_by_a_reviewer(db: Database, ctx: AuthContext, task_id: str, taker: str) -> None:
+    """Whoever takes a card over reviews it no more. One of two reviewers does not take it on their own word: a verdict would be lost."""
+    row = await db.fetchone("SELECT assignee_id FROM tasks WHERE message_id=?", (task_id,))
+    if len(two := await named(db, task_id)) < 2 or taker not in [x["reviewer_id"] for x in two]:
+        return
+    if not await _decides(db, ctx, task_id, row["assignee_id"] if row else None):
+        raise HubError(409, f"{taker} is one of the two reviewers of this card: the team's lead decides who else takes it")  # fmt: skip
+
+
+async def not_before_both(db: Database, ctx: AuthContext, task_id: str) -> None:
+    """A card with two reviewers is not completed by hand by its assignee before both approved."""
+    two = await named(db, task_id)
+    row = await db.fetchone("SELECT assignee_id FROM tasks WHERE message_id=?", (task_id,))
+    if len(two) < 2 or await _decides(db, ctx, task_id, row["assignee_id"] if row else None):
+        return
+    if lacks := [a.reviewer for a in await approval.asked(db, task_id) if a.verdict != "APPROVE"]:
+        raise HubError(409, f"this card needs both verdicts first: not yet the APPROVE of {' and '.join(lacks)}")  # fmt: skip
+
+
 async def check_named(
-    db: Database, task_id: str, team_id: str, assignee: str | None, reviewer: str | None, second: str | None
+    db: Database, ctx: AuthContext, task_id: str, team_id: str, assignee: str | None, reviewer: str | None, second: str | None
 ) -> None:  # fmt: skip
     """Refused before anything moves."""
     for who in (reviewer, second):
@@ -107,13 +161,14 @@ async def check_named(
             await check_reviewer(db, team_id, assignee, who)
     if second:
         on()
-        now = {r["seat"]: r["reviewer_id"] for r in await named(db, task_id)}
-        _seated(now, reviewer, second)
+        now = await named(db, task_id)
+        seats = _seated({r["seat"]: r["reviewer_id"] for r in now}, reviewer, second)
+        await _keeps_both(db, ctx, task_id, assignee, now, seats)
 
 
 async def request(
     db: Database,
-    actor: str,
+    ctx: AuthContext,
     task_id: str,
     reviewer: str | None,
     second: str | None = None,
@@ -122,6 +177,7 @@ async def request(
 ) -> list[str]:
     """Name the card's reviewer, its second one (`NOBODY`: it has none any more), or both. Returns whom to ask. `again`: the card is
     handed in with this, so it is a new question to everybody whose answer is missing; without it, asked once is asked."""
+    actor = ctx.agent_id
     given = [who for who in (reviewer, second) if who and who != NOBODY]
     async with db.write() as c:
         async with c.execute(
@@ -132,9 +188,12 @@ async def request(
             raise HubError(409, f"the card is {row['state']}: there is nothing to review on it")
         if row is not None and row["assignee_id"] in given:  # it was given to them meanwhile
             raise HubError(409, "the assignee cannot review their own card")
-        rows = {r["reviewer_id"]: r for r in await named(db, task_id)}
+        before = await named(db, task_id)
+        rows = {r["reviewer_id"]: r for r in before}
         was = {r["seat"]: who for who, r in rows.items()}
         seats = _seated(was, reviewer, second)
+        holder = row["assignee_id"] if row is not None else None
+        await _keeps_both(db, ctx, task_id, holder, before, seats)  # as it is now
         moved = was.get(2) is not None and seats.get(1) == was[2]
         if moved:  # the first one leaves and the second one stays, with what they said
             await c.execute("DELETE FROM card_reviews WHERE task_id=?", (task_id,))
@@ -161,6 +220,13 @@ async def request(
                 (task_id, who, now()),
             )
             ask.append(who)
+            if (
+                seat == 2
+            ):  # what the card's own assignee asked for is not theirs to take back either
+                await c.execute(
+                    "UPDATE card_second_reviews SET named_by=? WHERE task_id=? AND sha=''",
+                    ("" if actor == holder else actor, task_id),
+                )
             await audit(c, actor, "task.review.request", task_id, {"reviewer": who})
         if second and (gone := [who for who in was.values() if who not in seats.values()]):
             await audit(c, actor, "task.review.request", task_id, {"no_longer": gone})

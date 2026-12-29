@@ -442,7 +442,9 @@ async def test_a_verdict_beside_the_removal_of_its_reviewer(hub, repo, tmp_path,
     team, _, task, _ = await two(hub, repo, tmp_path, monkeypatch)
     await give(team, task, "e2", "APPROVE")
     got = await at_once(
-        hub.db, stage(team, task, second_reviewer="none"), give(team, task, "lead", "CHANGES")
+        hub.db,
+        stage(team, task, "owner", second_reviewer="none"),
+        give(team, task, "lead", "CHANGES"),
     )
     assert got[0].status_code == 200 and got[1].status_code in (200, 403)
     assert await named(hub, task) == {1: (E2, "APPROVE")}
@@ -466,9 +468,10 @@ async def test_whoever_takes_a_card_over_reviews_it_no_more_by_any_path(
 ):
     team, _, task, _ = await two(hub, repo, tmp_path, monkeypatch)
     await put(hub, "UPDATE tasks SET state='submitted', assignee_id=NULL WHERE message_id=?", task)
-    assert (
-        await stage(team, task, "e2", "in_progress")
-    ).status_code == 200  # claimed, not reassigned
+    async with hub.db.write() as c:  # claimed, by whatever path, not reassigned
+        await c.execute(
+            "UPDATE tasks SET state='working', assignee_id=? WHERE message_id=?", (E2, task)
+        )
     assert await named(hub, task) == {2: (LEAD, None)}
     assert (await stage(team, task, "e2", reviewer=E1)).status_code == 200
     assert await named(hub, task) == {1: (E1, None), 2: (LEAD, None)}
@@ -591,3 +594,113 @@ async def test_the_merge_gate_needs_both(hub, repo, tmp_path, monkeypatch):
     await merging()
     assert len(asked_of) == 1
     assert git(repo, "rev-parse", "engineer-1-x") == tip
+
+
+# ------------------------------------------------------------------------------------------------ two were asked for, so two answer
+FEWER = {
+    "removes the second": {"second_reviewer": "none"},
+    "replaces the second": {"second_reviewer": "kg2-engineer-3"},
+    "keeps the second instead of the first": {"reviewer": LEAD, "second_reviewer": "none"},
+    "another instead of both": {"reviewer": "kg2-engineer-3", "second_reviewer": "none"},
+    "the first as second of another": {"reviewer": "kg2-engineer-3", "second_reviewer": E2},
+}
+
+
+async def third(hub, team) -> None:
+    team.tok["e3"] = await hub.make("kg2-engineer-3", scopes=["hub:read", "hub:send", "hub:tasks"])
+    r = await team.call("owner", "POST", "/v1/teams/kg2/members", json={"agent_id": "kg2-engineer-3", "role_title": "Engineer", "model": "sonnet", "parent_agent_id": LEAD})  # fmt: skip
+    assert r.status_code < 300, r.text
+
+
+@pytest.mark.parametrize("namer", ["e1", "lead", "owner"])
+@pytest.mark.parametrize("how", FEWER)
+async def test_the_assignee_takes_no_verdict_away(hub, repo, how, namer):
+    team = await setup(hub, repo)
+    await third(hub, team)
+    task = await card(hub, team, "Build X", "review")
+    r = await stage(team, task, namer, reviewer=E2, second_reviewer=LEAD)
+    assert r.status_code == 200, r.text
+    both = {1: (E2, None), 2: (LEAD, None)}
+    for at in ("review", "in_progress"):
+        if at == "in_progress":  # also with the hand-in itself: refused before the card moves
+            await stage(team, task, to="in_progress")
+        r = await stage(team, task, **FEWER[how])
+        assert r.status_code == 403 and "never the card's assignee" in r.json()["detail"], r.text
+        assert await named(hub, task) == both
+        assert await state_of(hub, task) == ("review" if at == "review" else "working")
+    await stage(team, task)
+    assert (await stage(team, task, "lead", **FEWER[how])).status_code == 200  # the lead may
+    assert await named(hub, task) != both
+
+
+async def test_the_assignee_still_replaces_the_first_one(hub, repo):
+    team = await setup(hub, repo)
+    await third(hub, team)
+    task = await card(hub, team, "Build X", "in_progress")
+    await stage(team, task, reviewer=E2, second_reviewer=LEAD)
+    assert (await stage(team, task, reviewer="kg2-engineer-3")).status_code == 200
+    assert await named(hub, task) == {1: ("kg2-engineer-3", None), 2: (LEAD, None)}
+
+
+async def test_a_lead_who_holds_the_card_takes_none_away_and_ayman_does(hub, repo):
+    team = await setup(hub, repo)
+    await third(hub, team)
+    task = await card(hub, team, "Build X", "in_progress")
+    await team.call("lead", "POST", f"/v1/tasks/{task}/reassign", json={"assignee": LEAD})
+    r = await stage(team, task, "lead", reviewer=E2, second_reviewer="kg2-engineer-3")
+    assert r.status_code == 200, r.text
+    assert (await stage(team, task, "lead", second_reviewer="none")).status_code == 403
+    assert (await stage(team, task, "owner", second_reviewer="none")).status_code == 200
+
+
+async def test_whoever_asked_for_the_second_takes_it_back_unless_the_card_was_theirs(hub, repo):
+    """A card in review whose holder is gone: any member can move it."""
+    team = await setup(hub, repo)
+    await third(hub, team)
+    task = await card(hub, team, "Build X", "review")
+    await put(hub, "UPDATE tasks SET assignee_id=NULL WHERE message_id=?", task)
+    assert (await stage(team, task, "e2", reviewer=LEAD, second_reviewer="kg2-engineer-3")).status_code == 200  # fmt: skip
+    assert (await stage(team, task, "e1", second_reviewer="none")).status_code == 403
+    assert (await stage(team, task, "e2", second_reviewer="none")).status_code == 200
+    # named again, taken over, given back: no longer theirs to take away
+    await stage(team, task, "e2", second_reviewer="kg2-engineer-3")
+    for holder in (E2, None):
+        await put(hub, "UPDATE tasks SET assignee_id=? WHERE message_id=?", holder, task)
+    assert (await stage(team, task, "e2", second_reviewer="none")).status_code == 403
+
+
+@pytest.mark.parametrize("by", ["stage", "claim"])
+async def test_one_of_two_reviewers_does_not_claim_the_card(hub, repo, by):
+    team = await setup(hub, repo)
+    task = await card(hub, team, "Build X", "in_progress")
+    await stage(team, task, reviewer=E2, second_reviewer=LEAD)
+    await put(hub, "UPDATE tasks SET state='submitted', assignee_id=NULL WHERE message_id=?", task)
+    if by == "stage":
+        r = await stage(team, task, "e2", "in_progress")
+    else:
+        r = await team.call("e2", "POST", f"/v1/tasks/{task}/claim")
+    assert r.status_code == 409 and "one of the two reviewers" in r.text, r.text
+    assert await named(hub, task) == {1: (E2, None), 2: (LEAD, None)}
+    r = await team.call("lead", "POST", f"/v1/tasks/{task}/reassign", json={"assignee": E2})
+    assert r.status_code == 200 and await named(hub, task) == {2: (LEAD, None)}
+    said = await hub.db.fetchone("SELECT 1 FROM messages WHERE body LIKE ?", (f"%{LEAD} is the only one now%",))  # fmt: skip
+    assert said is not None
+
+
+@pytest.mark.parametrize("by", ["stage", "update"])
+async def test_the_assignee_does_not_complete_it_before_both_approved(
+    hub, repo, tmp_path, monkeypatch, by
+):
+    team, _, task, _ = await two(hub, repo, tmp_path, monkeypatch)
+
+    async def done(who: str = "e1"):
+        if by == "stage":
+            return await stage(team, task, who, "complete")
+        return await team.call(who, "PUT", f"/v1/tasks/{task}", json={"state": "completed"})
+
+    assert (await give(team, task, "e2", "APPROVE")).status_code == 200
+    r = await done()
+    assert r.status_code == 409 and f"APPROVE of {LEAD}" in r.text, r.text
+    assert await state_of(hub, task) == "review"
+    assert (await give(team, task, "lead", "APPROVE")).status_code == 200
+    assert (await done()).status_code == 200, r.text

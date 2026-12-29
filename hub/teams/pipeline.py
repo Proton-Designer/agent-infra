@@ -478,6 +478,7 @@ async def _set_state(
         if claim:
             if cur_state != "submitted":
                 raise HubError(409, f"task is {cur_state}")
+            await reviews.not_by_a_reviewer(db, ctx, r["message_id"], assignee or ctx.agent_id)
         elif not (
             handed_in or new in dtasks.TRANSITIONS[cur_state] or new in dtasks.TRANSITIONS[frm]
         ):
@@ -612,7 +613,7 @@ async def move_task(
     if reviewer or second_reviewer:  # PIPELINE-TRUTH C: refused before anything moves
         if stage != "review":
             raise HubError(422, "reviewer goes with stage review")
-        await reviews.check_named(db, task_id, team["id"], r["assignee_id"], reviewer, second_reviewer)  # fmt: skip
+        await reviews.check_named(db, ctx, task_id, team["id"], r["assignee_id"], reviewer, second_reviewer)  # fmt: skip
     if r["state"] == "input_required" and not r["on_kind"] and stage == "in_progress":
         await _set_state(db, state, ctx, r, "working", note, check=check)
         return await get_task(db, ctx, task_id)
@@ -667,6 +668,7 @@ async def move_task(
     elif stage == "complete":
         if r["on_kind"]:
             raise HubError(409, "task has an open blocker")
+        await reviews.not_before_both(db, ctx, task_id)
         if not cm.is_owner(ctx):  # EVIDENCE-GATES P2: Ayman's own word is evidence enough
             await evidence.on_complete(db, state.notifier, ctx.agent_id, task_id)
         await _set_state(db, state, ctx, r, "completed", note, check=check)
@@ -712,7 +714,7 @@ async def _ask_review(
     *,
     again: bool = True,
 ) -> None:
-    ask = await reviews.request(db, ctx.agent_id, r["message_id"], reviewer, second, again=again)
+    ask = await reviews.request(db, ctx, r["message_id"], reviewer, second, again=again)
     title = _task_json(r, lite=True)["title"]
     both = [x["reviewer_id"] for x in await reviews.named(db, r["message_id"])] if ask else []
     for who in ask:
@@ -741,6 +743,9 @@ async def reassign(
     ts = now()
     note = f"reassigned from {old or 'nobody'} to {assignee}"
     async with db.write() as c:
+        two = [x["reviewer_id"] for x in await reviews.named(db, task_id)]
+        if len(two) == 2 and assignee in two:
+            note += f", who was one of its two reviewers: {next(x for x in two if x != assignee)} is the only one now"
         cur = await c.execute(
             "UPDATE tasks SET assignee_id=?, claimed_at=CASE WHEN state='submitted' THEN NULL ELSE ? END, updated_at=?"
             " WHERE message_id=? AND state=? AND assignee_id IS ?",
