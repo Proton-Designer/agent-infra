@@ -271,25 +271,57 @@ async def create_permanent(
     if tier == "owner" and not allow_owner:
         raise AgentError(403, "forbidden", "owner tier is reserved for `ayman` (hub init)")
     wake = checked_wake(wake, tier=tier, admin=True, policy=wake_policy)  # route needs `admin`
-    out = _checked_scopes(tier, scopes)
     async with db.write() as c:
-        created = await _insert_agent(
+        return await create_permanent_in(
             c,
+            actor,
             id=id,
             kind=kind,
-            lifecycle="permanent",
             tier=tier,
-            scopes=out,
+            scopes=scopes,
             display_name=display_name,
-            owner_named=actor is None or actor in EXPECTED_REVOKERS,
             machine=machine,
             agent_card=agent_card,
             wake=wake,
             contact_policy=contact_policy,
-            token_expires_at=in_seconds(PERMANENT_TOKEN_TTL_S),
             created_by=created_by,
         )
-        await audit(c, actor, "agent.create", id, {"tier": tier, "kind": kind, "scopes": out})
+
+
+async def create_permanent_in(
+    c: aiosqlite.Connection,
+    actor: str | None,
+    *,
+    id: str,
+    kind: str,
+    tier: str,
+    scopes: list[str],
+    display_name: str | None = None,
+    machine: str | None = None,
+    agent_card: dict[str, Any] | None = None,
+    wake: dict[str, Any] | None = None,  # checked by the caller
+    contact_policy: str | None = None,
+    created_by: str | None = None,
+) -> Created:
+    """The same inside the caller's transaction, where whether to make it at all was just decided."""
+    out = _checked_scopes(tier, scopes)
+    created = await _insert_agent(
+        c,
+        id=id,
+        kind=kind,
+        lifecycle="permanent",
+        tier=tier,
+        scopes=out,
+        display_name=display_name,
+        owner_named=actor is None or actor in EXPECTED_REVOKERS,
+        machine=machine,
+        agent_card=agent_card,
+        wake=wake,
+        contact_policy=contact_policy,
+        token_expires_at=in_seconds(PERMANENT_TOKEN_TTL_S),
+        created_by=created_by,
+    )
+    await audit(c, actor, "agent.create", id, {"tier": tier, "kind": kind, "scopes": out})
     return created
 
 

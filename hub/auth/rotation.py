@@ -47,10 +47,11 @@ async def check_rotation(
     )
     reminded: list[str] = []
     for r in rows:
-        if await db.fetchone(
+        reminder = (
             "SELECT 1 FROM audit_log WHERE action = ? AND target = ? AND at > ?",
             (ACTION, r["id"], week_ago),
-        ):
+        )
+        if await db.fetchone(*reminder):
             continue
         age = (now - datetime.fromisoformat(r["newest"].replace("Z", "+00:00"))).days
         text = (
@@ -59,6 +60,8 @@ async def check_rotation(
         )
         seq = None
         async with db.write() as c:
+            if await db.fetchone(*reminder):  # by another pass, since it was read
+                continue
             seq = await system_posts.dispatch_owner(
                 c, text, {"alert": f"token-rotation:{r['id']}"}, at=_ts(now), cls=attention.REPORT
             )

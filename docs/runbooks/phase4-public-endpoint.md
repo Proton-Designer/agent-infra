@@ -90,6 +90,10 @@ agent can hold several (hub and Brain address, a second device or account, a rec
 - A token of a sign-in that is already over is refused with a plain 400 and changes nothing.
 - One exception to "replay": a retry with the last rotated token, when nothing issued after it was ever used, is a lost response
   and only gets a fresh pair.
+- **At the same moment**: a code used twice at once is a replay like any other: the first gets a pair, the second ends that
+  sign-in, and you are told. Two refreshes with one token at once are the lost-response case: the later one in line gets the pair
+  that works, the earlier pair is dead. There is no grace time. An app that keeps the dead pair ends its sign-in with the next use
+  of it, and you are told where to reconnect: it can end, but never without a word.
 - **You are told once, when the agent's LAST sign-in ends**: why, which personas went with it, and where to reconnect. The agent's
   card, and that of each persona behind it, says "Disconnected: reconnect in <app>" until there is a new sign-in. While another
   sign-in lives nothing is sent, except for a replay: that one is a line without a push, because it may mean a copied token.

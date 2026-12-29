@@ -352,6 +352,19 @@ async def auto_approve(db: Database, rid: str, kind: str) -> dict[str, Any]:
     row = await db.fetchone("SELECT * FROM oauth_requests WHERE id=? AND status='pending'", (rid,))
     if row is None:
         raise OAuthError("invalid_request", "no such pending request")
+    agent_id = await _approve_row(db, None, row, None, kind, "oauth.auto_approve")
+    final = await db.fetchone("SELECT scopes FROM agents WHERE id=?", (agent_id,))
+    return {
+        "agent_id": agent_id,
+        "scopes": json.loads(final["scopes"]) if final else [],
+        "client_name": row["client_name"],
+        "client_id": row["client_id"],
+        "changed": bool(row["changed"]),
+    }
+
+
+async def _auto_scopes(db: Database, row: Any) -> list[str]:
+    """What an allow-listed client gets: what it (or the agent of its slot) has now, else AUTO_SCOPES."""
     grant = await db.fetchone(
         "SELECT a.scopes FROM oauth_grants g JOIN agents a ON a.id = g.agent_id"
         " WHERE g.client_id=? AND g.slot=? AND a.revoked_at IS NULL",
@@ -370,20 +383,26 @@ async def auto_approve(db: Database, rid: str, kind: str) -> dict[str, Any]:
     existing = [
         s for s in existing if s != brain_defaults.CONTENT
     ]  # added again on approval (the tier ceiling would refuse it here)
-    granted = checked_grant(existing or list(AUTO_SCOPES))
-    agent_id = await _approve_row(db, None, row, granted, kind, "oauth.auto_approve")
-    final = await db.fetchone("SELECT scopes FROM agents WHERE id=?", (agent_id,))
-    return {
-        "agent_id": agent_id,
-        "scopes": json.loads(final["scopes"]) if final else granted,
-        "client_name": row["client_name"],
-        "client_id": row["client_id"],
-        "changed": bool(row["changed"]),
-    }
+    return checked_grant(existing or list(AUTO_SCOPES))
 
 
 async def _approve_row(
-    db: Database, actor: str | None, row: Any, granted: list[str], kind: str, action: str
+    db: Database, actor: str | None, row: Any, granted: list[str] | None, kind: str, action: str
+) -> str:
+    """One transaction from "is it still waiting, has this app an agent already?" to the grant: an app that asks twice at the same
+    moment (hub and Brain address), or a second press of Approve, never gets a second agent. `granted` None: `_auto_scopes`."""
+    async with db.write() as c:
+        if not await db.fetchone(
+            "SELECT 1 FROM oauth_requests WHERE id=? AND status='pending'", (row["id"],)
+        ):
+            raise OAuthError("invalid_request", "no such pending request")
+        return await _approve_in(
+            c, db, actor, row, granted or await _auto_scopes(db, row), kind, action
+        )
+
+
+async def _approve_in(
+    c: Any, db: Database, actor: str | None, row: Any, granted: list[str], kind: str, action: str
 ) -> str:
     slot_slug = _slot_of(row["resource"])
     slot = await slots.get(db, slot_slug) if slot_slug else None
@@ -401,33 +420,27 @@ async def _approve_row(
     if (
         slot is not None and not grant
     ):  # TASK-139: the slot's identity is reused by every client that signs in on it
-        agent_id = await _slot_agent(db, actor, row, granted, slot, uris)
+        agent_id = await _slot_agent(c, db, actor, row, granted, slot, uris)
     elif grant:
         agent_id = grant["agent_id"]
-        async with db.write() as c:
-            await c.execute(
-                "UPDATE agents SET scopes=? WHERE id=?", (json.dumps(granted), agent_id)
-            )
-            await c.execute(
-                "UPDATE oauth_grants SET client_name=?, redirect_uris=?, doc_hash=? WHERE client_id=? AND slot=?",
-                (row["client_name"], uris, row["doc_hash"], row["client_id"], slot_slug),
-            )
+        await c.execute("UPDATE agents SET scopes=? WHERE id=?", (json.dumps(granted), agent_id))
+        await c.execute(
+            "UPDATE oauth_grants SET client_name=?, redirect_uris=?, doc_hash=? WHERE client_id=? AND slot=?",
+            (row["client_name"], uris, row["doc_hash"], row["client_id"], slot_slug),
+        )
     else:
-        agent_id = await _create_agent(db, actor, row, granted, kind, uris)
+        agent_id = await _create_agent(c, db, actor, row, granted, kind, uris)
     # TASK-121: the Brain defaults (content + the configured domains, personal/deen only for HUB_BRAIN_DEEN_AGENTS) on every approval
     granted = brain_defaults.approve_scopes(granted, agent_id, auto=action == "oauth.auto_approve")
-    async with db.write() as c:
-        await c.execute("UPDATE agents SET scopes=? WHERE id=?", (json.dumps(granted), agent_id))
-    async with db.write() as c:
-        await c.execute(
-            "UPDATE oauth_requests SET status='approved', scopes_granted=?, agent_id=?, decided_at=?"
-            " WHERE id=? AND status='pending'",
-            (json.dumps(granted), agent_id, now(), row["id"]),
-        )
-        detail: dict[str, Any] = {"agent_id": agent_id, "scopes": granted}
-        if action == "oauth.auto_approve":
-            detail |= {"client_id": row["client_id"], "kind": kind, "changed": bool(row["changed"])}
-        await audit(c, actor, action, row["id"], detail)
+    await c.execute("UPDATE agents SET scopes=? WHERE id=?", (json.dumps(granted), agent_id))
+    await c.execute(
+        "UPDATE oauth_requests SET status='approved', scopes_granted=?, agent_id=?, decided_at=? WHERE id=?",
+        (json.dumps(granted), agent_id, now(), row["id"]),
+    )
+    detail: dict[str, Any] = {"agent_id": agent_id, "scopes": granted}
+    if action == "oauth.auto_approve":
+        detail |= {"client_id": row["client_id"], "kind": kind, "changed": bool(row["changed"])}
+    await audit(c, actor, action, row["id"], detail)
     return agent_id
 
 
@@ -471,25 +484,24 @@ async def _upsert_grant(c: Any, row: Any, agent_id: str, uris_json: str, slot: s
 
 
 async def _new_agent(
-    db: Database,
+    c: Any,
     owner_id: str | None,
     agent_id: str,
     kind: str,
     scopes: list[str],
     display_name: str,
 ) -> None:
-    created = await agents.create_permanent(
-        db, owner_id, id=agent_id, kind=kind, tier="public", scopes=scopes, display_name=display_name,
+    created = await agents.create_permanent_in(
+        c, owner_id, id=agent_id, kind=kind, tier="public", scopes=scopes, display_name=display_name,
     )  # fmt: skip
-    async with db.write() as c:  # the static token create_permanent minted is never handed out
-        await c.execute(
-            "UPDATE tokens SET revoked_at=? WHERE agent_id=? AND audience IS NULL",
-            (now(), agent_id),
-        )
+    await c.execute(  # the static token it was made with is never handed out
+        "UPDATE tokens SET revoked_at=? WHERE agent_id=? AND audience IS NULL", (now(), agent_id)
+    )
     assert created
 
 
 async def _slot_agent(
+    c: Any,
     db: Database,
     owner_id: str | None,
     row: Any,
@@ -509,19 +521,24 @@ async def _slot_agent(
         agent_id = f"cloud-{slot['slug']}"
         if await db.fetchone("SELECT 1 FROM agents WHERE id=?", (agent_id,)):
             raise OAuthError("invalid_request", "an agent with this slot's id already exists")
-        await _new_agent(db, owner_id, agent_id, slot["kind"], scopes, slot["display_name"])
-    async with db.write() as c:
-        await c.execute(
-            "UPDATE cloud_slots SET agent_id=?, bound_at=COALESCE(bound_at, ?) WHERE slug=?",
-            (agent_id, now(), slot["slug"]),
-        )
-        await _upsert_grant(c, row, agent_id, uris_json, slot["slug"])
-        await audit(c, owner_id, "cloud_slot.bind", slot["slug"], {"agent_id": agent_id})
+        await _new_agent(c, owner_id, agent_id, slot["kind"], scopes, slot["display_name"])
+    await c.execute(
+        "UPDATE cloud_slots SET agent_id=?, bound_at=COALESCE(bound_at, ?) WHERE slug=?",
+        (agent_id, now(), slot["slug"]),
+    )
+    await _upsert_grant(c, row, agent_id, uris_json, slot["slug"])
+    await audit(c, owner_id, "cloud_slot.bind", slot["slug"], {"agent_id": agent_id})
     return agent_id
 
 
 async def _create_agent(
-    db: Database, owner_id: str | None, row: Any, scopes: list[str], kind: str, uris_json: str
+    c: Any,
+    db: Database,
+    owner_id: str | None,
+    row: Any,
+    scopes: list[str],
+    kind: str,
+    uris_json: str,
 ) -> str:
     host = re.sub(
         r"[^a-z0-9]+", "-", (urlsplit(row["client_id"]).hostname or "client").lower()
@@ -539,14 +556,13 @@ async def _create_agent(
         agent_id = f"oauth-{host[:30]}-{secrets.token_hex(2)}"
         if await db.fetchone("SELECT 1 FROM agents WHERE id=?", (agent_id,)):
             agent_id = ""
-    async with (
-        db.write() as c
-    ):  # TASK-241b: the same rule as registration (ids, names, aliases, reserved)
-        if await agents.name_clash(c, agent_id, name):
-            name = agent_id  # a self-registering client chose it: it never reads as an agent that is here
-    await _new_agent(db, owner_id, agent_id, kind, scopes, name)
-    async with db.write() as c:
-        await _upsert_grant(c, row, agent_id, uris_json, "")
+    # TASK-241b: the same rule as registration (ids, names, aliases, reserved)
+    if await agents.name_clash(c, agent_id, name):
+        name = (
+            agent_id  # a self-registering client chose it: it never reads as an agent that is here
+        )
+    await _new_agent(c, owner_id, agent_id, kind, scopes, name)
+    await _upsert_grant(c, row, agent_id, uris_json, "")
     return agent_id
 
 
@@ -669,12 +685,19 @@ async def redeem_code(
     db: Database, *, code: str, client_id: str, redirect_uri: str, verifier: str, resource: str | None,
     origin: str, notifier: Any = None,
 ) -> dict[str, Any]:  # fmt: skip
-    row = await db.fetchone("SELECT * FROM oauth_requests WHERE code_hash=?", (_h(code),))
+    """One transaction from the look at the code to the tokens it buys: of two requests with one code at the same moment the first
+    gets the pair and the second finds the code used and the sign-in there, so it ends that sign-in (and Ayman is told), exactly as
+    a second use an hour later does (RFC 6749 section 4.1.2)."""
+    row = await db.fetchone("SELECT id FROM oauth_requests WHERE code_hash=?", (_h(code),))
     if row is None:
         raise OAuthError("invalid_grant", "unknown or expired code")
-    if row["status"] == "redeemed":  # a second time: assume the code leaked, end what it created
-        posts: families.Posts = []
-        async with db.write() as c:
+    out, posts, refused = None, [], None
+    async with db.write() as c:
+        async with c.execute("SELECT * FROM oauth_requests WHERE id=?", (row["id"],)) as cur:
+            row = await cur.fetchone()
+        assert row is not None  # requests are never deleted
+        if row["status"] == "redeemed":  # assume the code leaked, end what it created
+            refused = OAuthError("invalid_grant", "code already used")
             if await families.is_open(c, row["id"]):
                 async with c.execute(
                     "SELECT MIN(created_at) AS at FROM oauth_refresh WHERE family=?", (row["id"],)
@@ -682,17 +705,29 @@ async def redeem_code(
                     first = await cur.fetchone()
                 assert first is not None
                 posts = await families.end(c, row["id"], "code_replay", gap_s=_since(first["at"]))
-        await families.publish(notifier, posts)
-        raise OAuthError("invalid_grant", "code already used")
-    async with db.write() as c:  # consume first: any failure below leaves the code burnt
-        cur = await c.execute(
-            "UPDATE oauth_requests SET status='redeemed' WHERE id=? AND status='issued'"
-            " AND code_expires_at > ?",
-            (row["id"], now()),
-        )
-        won = cur.rowcount == 1
-    if not won:
-        raise OAuthError("invalid_grant", "unknown or expired code")
+        elif row["status"] != "issued" or row["code_expires_at"] <= now():
+            raise OAuthError("invalid_grant", "unknown or expired code")
+        else:
+            # consumed whatever comes of it: a failure below leaves the code burnt
+            await c.execute("UPDATE oauth_requests SET status='redeemed' WHERE id=?", (row["id"],))
+            try:
+                _check_redeemer(row, client_id, redirect_uri, verifier, resource, origin)
+                if not await _live_agent(db, row["agent_id"]):
+                    raise OAuthError("invalid_grant", "connection was revoked")
+            except OAuthError as e:
+                refused = e
+            else:
+                out = await _mint_in(c, row["agent_id"], client_id, row["resource"], row["id"])
+    await families.publish(notifier, posts)
+    if refused is not None:
+        raise refused
+    assert out is not None
+    return out
+
+
+def _check_redeemer(
+    row: Any, client_id: str, redirect_uri: str, verifier: str, resource: str | None, origin: str
+) -> None:
     expected = (
         base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     )
@@ -702,10 +737,6 @@ async def redeem_code(
         raise OAuthError("invalid_grant", "client_id or redirect_uri does not match the request")
     if resource is not None and normalize_resource(origin, resource) != row["resource"]:
         raise OAuthError("invalid_target", "resource does not match the request")
-    if not await _live_agent(db, row["agent_id"]):
-        raise OAuthError("invalid_grant", "connection was revoked")
-    async with db.write() as c:
-        return await _mint_in(c, row["agent_id"], client_id, row["resource"], row["id"])
 
 
 async def _lost_successors(c: Any, row: Any) -> list[Any] | None:
@@ -731,14 +762,18 @@ async def refresh(
     family, because the server cannot tell the client from a thief. It ends that family only (hub/oauth/families.py), and a token
     of a family that is already closed is just refused. One narrower case is told apart (Gemini lost a rotation response and was
     cut off for good): the successor was never used in any way, so the retry gets a fresh pair and the unused one is revoked.
-    Detection is kept: whoever later presents that discarded token presents a revoked one, and the family ends."""
+    Detection is kept: whoever later presents that discarded token presents a revoked one, and the family ends.
+
+    TWO REFRESHES WITH ONE TOKEN AT THE SAME MOMENT are that case too: the later one in line gets the pair that works, the pair of
+    the earlier one is dead. The hub cannot know which answer the app keeps, and no grace time is given: it would let a copied
+    token live on unseen, and the app would still hold two pairs. If the app keeps the dead one, its next use ends the sign-in as
+    a replay, and `families.end` tells Ayman where to reconnect it: a connection can end by this, but never without a word."""
     row = await db.fetchone("SELECT * FROM oauth_refresh WHERE hash=?", (_h(token),))
     if row is None or row["client_id"] != client_id:
         raise OAuthError("invalid_grant", "unknown refresh token")
     wrong_resource = (
         resource is not None and normalize_resource(origin, resource) != row["resource"]
     )
-    live = await _live_agent(db, row["agent_id"])
     out, posts = None, []
     async with (
         db.write() as c
@@ -747,7 +782,7 @@ async def refresh(
             row = await cur.fetchone()
         assert row is not None
         family, ts = row["family"], now()
-        if not live:
+        if not await _live_agent(db, row["agent_id"]):
             raise OAuthError("invalid_grant", "connection was revoked")
         closed = not await families.is_open(c, family)
         replayed_at: str | None = None  # when the presented token stopped being the one to use
