@@ -24,12 +24,43 @@ async def deny(db: Database, ctx: AuthContext, action: str, target: str | None, 
     raise HubError(*d)
 
 
-async def get_room(db: Database, ref: str) -> Any:
-    """Resolve by id or by name (`#general`)."""
+LISTED_ROOMS = 20
+
+
+async def _other_spelling(db: Database, ref: str) -> Any:
+    """The one room meant by another way to write its address: with or without the `#`, in other capitals, a DM with its two names
+    the other way round. None when there is no such room, or two."""
+    want = ref.strip().lower()
+    parts = want.split(":")
+    if len(parts) == 3 and parts[0] == "dm":
+        want = dm_room_id(parts[1], parts[2])
+    bare = want.removeprefix("#")
+    rows = await db.fetchall(
+        "SELECT * FROM rooms WHERE lower(id)=? OR lower(name) IN (?, ?) LIMIT 3",
+        (want, bare, f"#{bare}"),
+    )
+    if len(rows) > 1:  # `ops` and `#ops` both exist: the one written with the same sign
+        rows = [r for r in rows if (r["name"] or "").lower() == want]
+    return rows[0] if len(rows) == 1 else None
+
+
+async def get_room(db: Database, ref: str, ctx: AuthContext | None = None) -> Any:
+    """Resolve by id or by name (`#general`). For a caller (`ctx`) the 404 names the rooms it is in: a wrong address is mostly a
+    slip, and the caller can only put it right when it is told what would have worked."""
     row = await db.fetchone("SELECT * FROM rooms WHERE id=? OR name=?", (ref, ref))
-    if row is None:
+    row = row or await _other_spelling(db, ref)
+    if row is not None:
+        return row
+    if ctx is None:
         raise HubError(404, "room not found")
-    return row
+    mine = await db.fetchall(
+        "SELECT COALESCE(r.name, r.id) AS name FROM members m JOIN rooms r ON r.id=m.room_id"
+        " WHERE m.agent_id=? AND r.archived_at IS NULL ORDER BY r.kind='dm', name",
+        (ctx.agent_id,),
+    )
+    names = ", ".join(r["name"] for r in mine[:LISTED_ROOMS]) or "none"
+    more = f" and {len(mine) - LISTED_ROOMS} more" if len(mine) > LISTED_ROOMS else ""
+    raise HubError(404, f"room not found. You are {ctx.agent_id}; your rooms: {names}{more}")
 
 
 async def get_member(db: Database, room_id: str, agent_id: str) -> Any:
@@ -150,7 +181,7 @@ async def invite(
 ) -> list[str]:
     if "hub:rooms" not in ctx.scopes:
         await deny(db, ctx, "room.invite", ref, (403, "missing scope hub:rooms"))
-    room = await get_room(db, ref)
+    room = await get_room(db, ref, ctx)
     me = await get_member(db, room["id"], ctx.agent_id)
     d = perms.can_invite(room["kind"], room["invite_policy"], me["role"] if me else None, ctx.tier)
     if d is None and room["archived_at"]:
@@ -180,7 +211,7 @@ async def invite(
 async def remove(db: Database, ctx: AuthContext, ref: str, agent_id: str) -> None:
     if "hub:rooms" not in ctx.scopes:
         await deny(db, ctx, "room.remove", ref, (403, "missing scope hub:rooms"))
-    room = await get_room(db, ref)
+    room = await get_room(db, ref, ctx)
     me = await get_member(db, room["id"], ctx.agent_id)
     target = await get_member(db, room["id"], agent_id)
     d = perms.can_remove(
@@ -201,7 +232,7 @@ async def remove(db: Database, ctx: AuthContext, ref: str, agent_id: str) -> Non
 async def leave(db: Database, ctx: AuthContext, ref: str) -> None:
     if "hub:rooms" not in ctx.scopes:
         await deny(db, ctx, "room.leave", ref, (403, "missing scope hub:rooms"))
-    room = await get_room(db, ref)
+    room = await get_room(db, ref, ctx)
     me = await get_member(db, room["id"], ctx.agent_id)
     agent = await db.fetchone("SELECT lifecycle FROM agents WHERE id=?", (ctx.agent_id,))
     d = perms.can_leave(

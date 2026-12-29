@@ -19,7 +19,7 @@ from typing import Annotated, Any
 from mcp.server.mcpserver import Context
 from pydantic import Field
 
-from hub.mcp import tools
+from hub.mcp import compact, tools
 from hub.mcp.output import UNTRUSTED_NOTE
 
 VOICE_KIND = "voice"
@@ -49,13 +49,26 @@ VOICE_DESCRIPTIONS = {
 }
 
 
+def files_line(env: dict[str, Any]) -> str | None:
+    """A voice agent has no tool that opens a file: it is told that there is one, never sent looking for it."""
+    found = [a for a in env.get("attachments") or [] if isinstance(a, dict)]
+    if not found:
+        return None
+    named = ", ".join(compact.file_marker(a).rsplit("=", 1)[0] for a in found[:5])
+    return (
+        f"{len(found)} attached: {named}. You cannot open files here; ask the sender what it says."
+    )
+
+
 def shorten(env: dict[str, Any]) -> dict[str, Any]:
-    """A speech-sized envelope: fixed fields only, content cut, no `data`."""
+    """A speech-sized envelope: fixed fields only, content cut, no `data`; an attached file is named."""
     out = {k: env[k] for k in _KEEP if k in env}
     content = str(env.get("content", ""))
     out["content"] = content[:VOICE_MAX_CONTENT]
     if len(content) > VOICE_MAX_CONTENT:
         out["content_truncated"] = True
+    if files := files_line(env):
+        out["files"] = files
     return out
 
 

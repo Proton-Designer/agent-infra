@@ -42,6 +42,7 @@ from hub.auth.limiter import is_proxied
 from hub.auth.secretfile import SecretFileError, read_secret_file
 from hub.config import Settings
 from hub.limits.ratelimit import RateLimiter
+from hub.mcp import refused
 from hub.mcp.hub import McpHub
 from hub.oauth import slots
 
@@ -282,17 +283,30 @@ class PublicMcpEndpoint:
             return
         scope["hub_auth"] = ctx  # identity comes from the token only
         scope["hub_app"] = g.hub_app
-        started = False
+        started = over = False
 
         async def tracked_send(msg: Any) -> None:
             nonlocal started
+            if over:  # the SDK turns the cut-off body into its own 500: the 413 below is the answer
+                return
             started = started or msg["type"] == "http.response.start"
             await send(msg)
 
+        cap = g.s.public_max_body_bytes
         if g.declared_too_large(scope):
+            await refused.too_large(g.hub_app.state, ctx, cap, receive)
             await JSONResponse({"error": "payload_too_large"}, 413)(scope, receive, send)
             return
-        rx, tx = g.limited_receive(receive), tracked_send
+        limited, tx = g.limited_receive(receive), tracked_send
+
+        async def rx() -> Any:
+            nonlocal over
+            try:
+                return await limited()
+            except _TooLarge:
+                over = True
+                raise
+
         if _TRACE_KINDS and ctx.kind in _TRACE_KINDS:
             rx, tx = _trace(scope, ctx, rx, tx)
         try:
@@ -301,6 +315,9 @@ class PublicMcpEndpoint:
                 inner = {**scope, "path": "/mcp", "raw_path": b"/mcp"}
             await self.mcp.public_app(ctx)(inner, rx, tx)  # reduced
         except* _TooLarge:  # chunked bodies without a Content-Length (the SDK wraps in a group)
+            pass
+        if over:
+            await refused.too_large(g.hub_app.state, ctx, cap)
             if not started:
                 await JSONResponse({"error": "payload_too_large"}, 413)(scope, receive, send)
 

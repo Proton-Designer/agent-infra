@@ -8,15 +8,24 @@ bytes are images (served inline); everything else downloads as an attachment and
 HEIC/HEIF (iPhone photos): browsers other than Safari cannot draw them, so on upload the hub makes a JPEG preview next to the
 original with macOS `sips` (`<id>.preview.jpg`; the original is kept untouched for download and for agents). The envelope then
 says `preview: true` and the console shows `?preview=1` inline. Where `sips` is missing or the file is not a decodable HEIC, the
-upload is stored as a plain file (mime application/octet-stream, download only): no preview is promised that cannot be made."""
+upload is stored as a plain file (mime application/octet-stream, download only): no preview is promised that cannot be made.
+
+What a READER can do with a file is decided here once (`form_of`, `opens`), from its bytes and never from the type its sender's
+computer guessed: get_attachment answers with it, and `who_cannot_open` tells the sender at send time who is left out."""
 
 from __future__ import annotations
 
 import asyncio
+import codecs
 import hashlib
+import logging
+import os
 import re
 import shutil
+import socket
 import unicodedata
+from collections.abc import Iterator
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +40,7 @@ from hub.rooms import perms
 from hub.rooms import service as rooms
 from hub.rooms.errors import HubError
 
+log = logging.getLogger("hub.messages.attachments")
 MAX_FILE = 25 * 1024 * 1024
 MAX_PER_MESSAGE = 5
 MAX_PENDING = 20  # per uploader
@@ -89,6 +99,17 @@ async def make_preview(path: Path) -> bool:
     return ok
 
 
+async def small_jpeg(path: Path) -> bytes | None:
+    """A picture of at most PREVIEW_PX as JPEG bytes, for a reader the original is too big for. None where `sips` is missing."""
+    out = preview_path(path)
+    try:
+        return await asyncio.to_thread(out.read_bytes) if await make_preview(path) else None
+    finally:
+        out.unlink(
+            missing_ok=True
+        )  # only a HEIC keeps its preview; nothing else would ever delete this one
+
+
 def attachments_root(settings: Any) -> Path:
     db = str(getattr(settings, "db_path", ":memory:"))
     base = Path(db).parent if db != ":memory:" else Path("/tmp/agent-hub-memory")  # noqa: S108
@@ -122,20 +143,145 @@ def public(r: Any) -> dict[str, Any]:
     }
 
 
+# ---- what a reader can do with a file ------------------------------------------------------------------
+NO_FILES = {  # kinds whose way into the hub carries no file at all
+    "voice": "it listens and speaks, files do not reach it",
+    "spectre": "it reads through Slack, where files are not passed on",
+}
+NO_PICTURES = (
+    "chatgpt",
+    "gemini",
+    "perplexity",
+)  # their apps do not promise to show a tool's picture
+
+
+READ_BYTES = 256 * 1024
+
+
+def _parts(path: Path) -> Iterator[str]:
+    """The file as text, a piece at a time: a page of a 25 MB file never puts the file in memory. Raises UnicodeDecodeError."""
+    decoder = codecs.getincrementaldecoder("utf-8-sig")()
+    with path.open("rb") as f:
+        while data := f.read(READ_BYTES):
+            yield decoder.decode(data)
+    yield decoder.decode(b"", final=True)
+
+
+@lru_cache(maxsize=512)  # a stored file never changes, and its name is unique
+def text_length(path: Path) -> int | None:
+    """How many characters the file has as text, or None when it is not text. The bytes decide: valid UTF-8 without NULs, and not a
+    PDF (which can be plain ASCII and still says nothing to a reader)."""
+    with path.open("rb") as f:
+        if f.read(5) == b"%PDF-":
+            return None
+    n = 0
+    try:
+        for part in _parts(path):
+            if "\0" in part:
+                return None
+            n += len(part)
+    except UnicodeDecodeError:
+        return None
+    return n
+
+
+def read_part(path: Path, offset: int, limit: int) -> str:
+    """`limit` characters of a text file from character `offset` on; reads no further than that."""
+    out, at = "", 0
+    for part in _parts(path):
+        out += part[max(0, offset - at) :][: limit - len(out)]
+        at += len(part)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def form_of(r: Any, path: Path) -> str:
+    """picture, text or other."""
+    if r["is_image"] or (r["mime"] in HEIC_MIMES and preview_path(path).exists()):
+        return "picture"
+    return "other" if text_length(path) is None else "text"
+
+
+def on_hub_machine(machine: str | None) -> bool:
+    """Is this agent (agents.machine) on the hub's own computer, whose disk holds the files? Not said = yes: every agent registered
+    from another computer has its machine set. The hub's computer is `mini` everywhere in the hub."""
+    own = os.environ.get("HUB_MACHINE", "").strip() or socket.gethostname().split(".")[0]
+    return (machine or "").strip().lower() in ("", "mini", own.lower())
+
+
+def opens(kind: str, tier: str, machine: str | None, form: str) -> str | None:
+    """None when such an agent can read a file of this form with get_attachment, else why not."""
+    if kind in ("human", "system"):
+        return None
+    if kind in NO_FILES:
+        return NO_FILES[kind]
+    if tier in ("owner", "local") and on_hub_machine(machine):
+        return None  # it opens the file itself, from the hub's disk
+    if form == "text":
+        return None
+    if form == "picture":
+        return "its app may not show pictures" if kind in NO_PICTURES else None
+    return "it can read text and pictures only"
+
+
+async def who_cannot_open(
+    db: Database, state: Any, sent: dict[str, Any], sender: str
+) -> list[dict[str, Any]]:
+    """For the answer to a send: [{file, id, why, agents}] for each file some reader cannot open. An address that is read by
+    somebody else counts as that reader. Never fails a send that happened."""
+    try:
+        files = await db.fetchall(
+            "SELECT * FROM attachments WHERE message_id=? ORDER BY id", (sent["id"],)
+        )
+        if not files:
+            return []
+        copied = [c["to"] for c in sent.get("_forwarded", [])]
+        readers = await db.fetchall(
+            "SELECT id, kind, trust_tier, machine FROM agents WHERE revoked_at IS NULL AND id != ? AND ((inbox_to IS NULL AND id IN"
+            f" (SELECT agent_id FROM members WHERE room_id=?)) OR id IN ({','.join('?' * len(copied))})) ORDER BY id",
+            (sender, sent["room_id"], *copied),
+        )
+        out = []
+        for r in files:
+            path = attachments_root(state.settings) / r["room_id"].replace(":", "_") / r["id"]
+            form = await asyncio.to_thread(form_of, r, path)
+            left: dict[str, list[str]] = {}
+            for a in readers:
+                if why := opens(a["kind"], a["trust_tier"], a["machine"], form):
+                    left.setdefault(why, []).append(a["id"])
+            out += [
+                {"file": r["name"], "id": r["id"], "why": why, "agents": ids[:20]}
+                for why, ids in left.items()
+            ]
+        return out
+    except Exception:
+        log.exception("could not tell who can open the files", extra={"message": sent.get("id")})
+        return []
+
+
+# A send-only address is read by somebody else, who gets a copy of the message in another room (messages/forward.py). The copy has no
+# rows here; the files are the original's. The hub alone can make such a copy: `caused_by` a sender chooses is always in its own room.
+_COPIES = (
+    "messages c JOIN messages o ON o.id=c.caused_by AND o.room_id != c.room_id"
+    " JOIN attachments a ON a.message_id=o.id AND json_extract(c.data,'$.forwarded.message_id')=o.id"
+)
+
+
 async def attach(db: Database, envs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Set `attachments` on every envelope / short message dict (in place). Always present, [] when none."""
     ids = [e["id"] for e in envs]
     found: dict[str, list[dict[str, Any]]] = {}
     for i in range(0, len(ids), 400):
         chunk = ids[i : i + 400]
+        marks = ",".join("?" * len(chunk))
         rows = await db.fetchall(
-            "SELECT * FROM attachments WHERE message_id IN ("
-            + ",".join("?" * len(chunk))
-            + ") ORDER BY id",
-            tuple(chunk),
+            f"SELECT a.*, a.message_id AS shown_on FROM attachments a WHERE a.message_id IN ({marks})"
+            f" UNION ALL SELECT a.*, c.id AS shown_on FROM {_COPIES} WHERE c.id IN ({marks}) ORDER BY id",
+            (*chunk, *chunk),
         )
         for r in rows:
-            found.setdefault(r["message_id"], []).append(public(r))
+            found.setdefault(r["shown_on"], []).append(public(r))
     for e in envs:
         e["attachments"] = found.get(e["id"], [])
     return envs
@@ -145,7 +291,7 @@ async def authorize_upload(db: Database, ctx: AuthContext, room_ref: str, limits
     """The same gate as a send: scope, membership/post policy, archive, global pause."""
     if "hub:send" not in ctx.scopes:
         await rooms.deny(db, ctx, "attachment.upload", room_ref, (403, "missing scope hub:send"))
-    room = await rooms.get_room(db, room_ref)
+    room = await rooms.get_room(db, room_ref, ctx)
     me = await rooms.get_member(db, room["id"], ctx.agent_id)
     d = perms.can_post(room["kind"], room["post_policy"], me["role"] if me else None, ctx.tier)
     if d is None and room["archived_at"]:
@@ -258,9 +404,29 @@ def check_ids(ids: list[str] | None) -> list[str]:
     return out
 
 
+async def _has_copy(db: Database, agent_id: str, message_id: str) -> bool:
+    """Was a copy of this message made for `agent_id`? It is in the DM of the sender and that reader (messages/forward.py)."""
+    m = await db.fetchone("SELECT sender_id FROM messages WHERE id=?", (message_id,))
+    if m is None:
+        return False
+    return (
+        await db.fetchone(
+            f"SELECT 1 FROM {_COPIES} JOIN members mem ON mem.room_id=c.room_id AND mem.agent_id=?"
+            " WHERE c.room_id=? AND o.id=? LIMIT 1",
+            (agent_id, rooms.dm_room_id(m["sender_id"], agent_id), message_id),
+        )
+        is not None
+    )
+
+
 async def open_for(db: Database, settings: Any, ctx: AuthContext, aid: str) -> tuple[Any, Path]:
-    """Row + path if `ctx` may read it: a member of the message's room (the owner tier may read any, audited when not a member);
-    a pending upload only by its uploader. Unknown, forbidden and missing look the same (404)."""
+    """Row + path if `ctx` may read it: a member of the message's room, or of the room of a copy the hub made for the reader of a
+    send-only address (the owner tier may read any, audited when not a member); a pending upload only by its uploader. Unknown,
+    forbidden and missing look the same (404)."""
+    missing = HubError(
+        404,
+        f"attachment not found, or not visible to {ctx.agent_id}: give a file's id (not a message's), from a message you can read",
+    )
     if "hub:read" not in ctx.scopes:
         raise HubError(403, "missing scope hub:read")
     r = await db.fetchone("SELECT * FROM attachments WHERE id=?", (aid,))
@@ -270,16 +436,17 @@ async def open_for(db: Database, settings: Any, ctx: AuthContext, aid: str) -> t
             ok = r["uploader_id"] == ctx.agent_id
         else:
             member = await rooms.get_member(db, r["room_id"], ctx.agent_id)
-            ok = member is not None or ctx.tier == "owner"
-            if member is None and ok:
+            ok = member is not None or await _has_copy(db, ctx.agent_id, r["message_id"])
+            if not ok and ctx.tier == "owner":  # allowed, and leaves a trace
+                ok = True
                 async with db.write() as c:
                     await audit(c, ctx.agent_id, "attachment.read.owner", r["room_id"], {"id": aid})
     if not ok or r is None:
-        raise HubError(404, "attachment not found")
+        raise missing
     root = (attachments_root(settings) / r["room_id"].replace(":", "_")).resolve()
     path = (root / r["id"]).resolve()
     if not path.is_relative_to(root) or not path.exists():  # noqa: ASYNC240
-        raise HubError(404, "attachment not found")
+        raise missing
     return r, path
 
 

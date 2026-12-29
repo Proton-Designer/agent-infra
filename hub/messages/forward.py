@@ -175,7 +175,7 @@ async def _copy(c: Any, seq: int, sender: str, address: str, to: str) -> dict[st
     ) as cur:
         files = await cur.fetchone()
     if files and files["n"]:
-        body += f"\n[{files['n']} attachment(s) on the original, id {m['id']}]"
+        body += f"\n[{files['n']} attachment(s)]"  # listed on this copy too (attachments.attach)
     cur = await c.execute(
         "INSERT INTO messages(id, room_id, sender_id, kind, body, data, mentions, requires_ack, hop, created_at,"
         " expires_at, chain_id, caused_by) VALUES (?,?,?,?,?,?,NULL,?,?,?,?,?,?)",
