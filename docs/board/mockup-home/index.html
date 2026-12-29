@@ -1873,7 +1873,7 @@ S.asks=[
  {id:'a1',k:'Decide',p:'renew',t:'Renew the design tool for another year?',l:'It renews today unless you act.',due:'Today'},
  {id:'a2',k:'Assign',p:'deck',t:'Who should take a message about a deck?',l:'It could be Yuen AI or Brew Grit.',due:'Friday'},
  {id:'a3',k:'Assign',p:'yuen',t:'Who should run the Yuen AI launch?',l:'Nobody owns Yuen AI yet.',due:'Dec 31'},
- {id:'a4',k:'Review',p:'rayan',t:'Are these three briefs good to use?',l:'Three briefs are ready.'},
+ {id:'a4',k:'Review',p:'comm',t:'Are these three briefs good to use?',l:'Three briefs are ready.'},
  {id:'a5',k:'Review',p:'brew',t:'Can this note go to a partner?',l:'Your note to a partner is drafted.'},
  {id:'a6',k:'Answer',p:'hub',t:'Which Claude account should Haiku use?',l:'The sorter can’t start without one.'},
  {id:'a7',k:'Do',p:'tenure',t:'Run the WorkOS sign-in test',l:'About 10 minutes at the Mac Mini.',due:'Jan 5'}];
@@ -1920,21 +1920,21 @@ const TASKS={
  hub:[['Loop limits reopen by themselves','Engineer 1','In progress',{age:'11 m'}],['Fix how a stopped team is checked','Engineer 2','In progress',{age:'19 m'}],['Choose Haiku’s account','You','Blocked',{age:'1 h'}],['Neutral name for unnamed chats','Engineer 2','Review',{age:'1 h'}],['Case cards read ids as words','Engineer 1','Review',{age:'8 m'}],['Two reviewers on risky work','Sage','Review',{age:'22 m'}],['Remove the old dashboard','Sage','In progress',{age:'40 m'}],['Release the next three fixes','Lead','Open',{age:'17 m',pri:'High'}],['Weekly self-test is out of date','Lead','Open',{age:'3 d'}],['Names in a message ring that agent','Engineer 1','Done',{age:'2 h'}],['Test runs clean up the disk','Engineer 2','Done',{age:'2 h'}],['Pin the clock to Central time','Engineer 1','Done',{age:'9 d',old:1}]],
  tenure:[['Run the WorkOS sign-in test','You','Blocked',{age:'23 h',due:'2027-01-05'}],['Full test run on PR #47','Engineer 1','In progress',{age:'29 m'}],['Web names and passwords guide','Lead','In progress',{age:'35 m'}],['Connected apps page','Engineer 2','In progress',{age:'1 h'}],['Agent keys','Engineer 2','Review',{age:'3 h'}],['Safe sign-in on the first server','Lead','Review',{age:'9 h'}],['Move old notes to the new store','Engineer 1','Open',{age:'4 d'}],['Pairing test','Engineer 2','Done',{age:'29 m'}],['Approval needs a second person','Engineer 1','Done',{age:'29 m'}]],
  lib:[['Check methods 61 to 100','Atlas','In progress',{age:'50 m'}],['Fix the 4 methods without a source','Atlas','Open',{age:'50 m'}],['Check methods 1 to 60','Atlas','Done',{age:'3 h'}]],
- rayan:[['Your review of three briefs','You','Blocked',{age:'2 h'}],['Write three briefs','Sage','Done',{age:'2 h'}],['Collect examples','Sage','Done',{age:'5 h'}]],
+ comm:[['Your review of three briefs','You','Blocked',{age:'2 h'}],['Write three briefs','Sage','Done',{age:'2 h'}],['Collect examples','Sage','Done',{age:'5 h'}]],
  brew:[['Your OK on the note','You','Blocked',{age:'4 h'}],['Draft the note','Sage','Done',{age:'4 h'}]],
  train:[['Training 1','You','Open',{age:'8 h',due:'2026-12-31'}],['Training 2','You','Open',{age:'8 h',due:'2026-12-31'}]],yuen:[],
  renew:[['Decide on the design tool','You','Blocked',{age:'7 h',due:'2026-12-29'}],['Cancel the two unused ones','Sage','Open',{age:'7 h'}],['List every subscription','Sage','Done',{age:'8 h'}]],
  none:[['Weekly security tests are overdue','Agent Hub team','Open',{age:'2 d'}],['Book the dentist','You','Open',{age:'6 h'}]]};
-const FILES={rayan:['Batch 1 starter (ZIP)','Brief 1','Brief 2','Brief 3'],brew:['Draft note'],lib:['Business library: how it scored'],hub:['Issue log guide'],tenure:['Test report']};
+const FILES={comm:['Batch 1 starter (ZIP)','Brief 1','Brief 2','Brief 3'],brew:['Draft note'],lib:['Business library: how it scored'],hub:['Issue log guide'],tenure:['Test report']};
 const DUE={yuen:'Dec 31',renew:'Today',train:'Dec 31',tenure:'Jan 5'};
-const GOAL={renew:'Every subscription is kept on purpose or canceled.',yuen:'The launch page is live and the first customers are in.',rayan:'Three automations run by themselves for a week.',lib:'Every method is checked against its source.',tenure:'All tests pass and a real sign-in works.',hub:'Every problem in the issue log is fixed at its cause.',brew:'The first note is sent and answered.'};
+const GOAL={renew:'Every subscription is kept on purpose or canceled.',yuen:'The launch page is live and the first customers are in.',comm:'Three automations run by themselves for a week.',lib:'Every method is checked against its source.',tenure:'All tests pass and a real sign-in works.',hub:'Every problem in the issue log is fixed at its cause.',brew:'The first note is sent and answered.'};
 const prog=p=>{const t=TASKS[p.id]||[];return[t.filter(x=>x[2]==='Done').length,t.length]};
 const bar=(a,b)=>`<span class="h-bar" role="img" aria-label="${a} of ${b} tasks done"><i style="width:${b?Math.round(a/b*100):0}%"></i></span>`;
 const KIND={Assign:'warn',Decide:'bad',Answer:'go',Review:'go',Do:'ok'};
 // who is on each project: name, what they are, what they are doing now
 const CREW={
  renew:[['Sage','Agent','Waiting for your answer']],
- rayan:[['Sage','Agent','Wrote the briefs, waiting for you'],['Atlas','Agent','Checks the facts in them']],
+ comm:[['Sage','Agent','Wrote the briefs, waiting for you'],['Atlas','Agent','Checks the facts in them']],
  brew:[['Sage','Agent','Drafted the note, waiting for you']],
  lib:[['Atlas','Agent','Checking methods 61 to 100']],
  hub:[['Lead','Agent Hub team','Asked you this'],['Engineer 1','Agent Hub team','Building loop limits'],['Engineer 2','Agent Hub team','Reviewing'],['Sage','Agent','Building the second reviewer']],
