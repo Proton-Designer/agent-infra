@@ -32,7 +32,13 @@ def home(tmp_path: Path) -> Path:
         "theme": "t",
         "statusLine": {"type": "command", "command": "bash ~/.claude/statusline-with-usage.sh"},
         "skipDangerousModePermissionPrompt": True,
-        "permissions": {"allow": ["Bash(ls)"], "deny": ["mcp__own"]},
+        "env": {"ANTHROPIC_API_KEY": "x"},
+        "hooks": {"Stop": []},
+        "permissions": {
+            "allow": ["Bash(ls)"],
+            "deny": ["mcp__own"],
+            "defaultMode": "bypassPermissions",
+        },
         "enabledPlugins": {"agent-hub@agent-infra": True, "other@m": True, "off@m": False},
     }
     (main / "settings.json").write_text(json.dumps(settings))
@@ -61,7 +67,8 @@ def test_the_second_account_is_set_up_and_the_first_is_untouched(home: Path):
     assert (
         got["theme"] == "t" and got["statusLine"]["command"] == f"bash {b}/statusline-with-usage.sh"
     )
-    assert "skipDangerousModePermissionPrompt" not in got and "allow" not in got["permissions"]
+    assert not {"skipDangerousModePermissionPrompt", "env", "hooks"} & set(got)
+    assert list(got["permissions"]) == ["deny"]
     assert {"mcp__own", "mcp__claude_ai_Agent_Hub__*"} <= set(got["permissions"]["deny"])
     assert (
         str(b) in (b / "statusline-with-usage.sh").read_text()
@@ -89,21 +96,58 @@ def test_a_second_run_changes_nothing(home: Path):
     ]
 
 
+def shell(home: Path, line: str, app: str, **env: str) -> str:
+    e = {"HOME": str(home), "TERM_PROGRAM": app, "PATH": f"{home.parent / 'bin'}:/usr/bin:/bin", "LOG": str(home.parent / "log2"), **env}  # fmt: skip
+    cmd = ["/bin/zsh", "-fc", f"source {home}/.zshrc; {line}"]
+    r = subprocess.run(cmd, env=e, capture_output=True, text=True, timeout=20)
+    assert r.returncode == 0, r.stderr
+    return r.stdout
+
+
 @pytest.mark.parametrize(
-    ("app", "tmux", "second"),
-    [("Apple_Terminal", "", True), ("ghostty", "", False), ("Apple_Terminal", "x", False)],
+    ("app", "env", "account"),
+    [
+        ("Apple_Terminal", {}, ".claude-b"),
+        ("ghostty", {}, ""),
+        ("Apple_Terminal", {"TMUX": "x"}, ""),
+        ("Apple_Terminal", {"CLAUDE_CONFIG_DIR": "/by/hand"}, "/by/hand"),
+    ],
 )
-def test_only_the_terminal_app_uses_it(home: Path, app: str, tmux: str, second: bool):
+def test_only_claude_in_the_terminal_app_uses_it(home: Path, app: str, env: dict, account: str):
     run(home, "--terminal")
-    r = subprocess.run(
-        ["/bin/zsh", "-fc", f'source {home}/.zshrc; printf "%s" "${{CLAUDE_CONFIG_DIR:-first}}"'],
-        env={"HOME": str(home), "TERM_PROGRAM": app, "TMUX": tmux}, capture_output=True, text=True, timeout=20,
-    )  # fmt: skip
-    assert r.stdout == (str(home / ".claude-b") if second else "first"), r.stderr
+    shell(home, "claude hello", app, **env)
+    used = (home.parent / "log2").read_text().split("|")[0]
+    assert used == (str(home / account) if account == ".claude-b" else account)
+
+
+def test_nothing_started_from_the_terminal_app_inherits_the_account(home: Path):
+    """A tmux server first started there would put every agent in it on the second account."""
+    run(home, "--terminal")
+    assert "CLAUDE_CONFIG_DIR" not in shell(home, "/usr/bin/env", "Apple_Terminal")
+
+
+def test_an_older_block_is_replaced_and_the_rest_of_the_file_kept(home: Path):
+    rc = home / ".zshrc"
+    rc.write_text("alias a=b\n\n# >>> agent-infra second account (old)\nexport CLAUDE_CONFIG_DIR=/x\n# <<< agent-infra second account\nalias c=d\n")  # fmt: skip
+    run(home, "--terminal")
+    text = rc.read_text()
+    assert "export CLAUDE_CONFIG_DIR" not in text and "alias a=b" in text and "alias c=d" in text
+    assert text.count("# >>> agent-infra second account") == 1
+    rc.write_text("# >>> agent-infra second account (cut off)\nalias keep=me\n")
+    assert run(home, "--terminal").returncode == 1 and "keep=me" in rc.read_text()
+
+
+@pytest.mark.parametrize("spelled", ["{h}/.claude", "{h}/.claude//", "{h}/./.claude", "{h}/x/../.claude", "{h}/link", "{h}/.claude/b"])  # fmt: skip
+def test_the_first_accounts_folder_is_refused_however_it_is_spelled(home: Path, spelled: str):
+    (home / "x").mkdir()
+    (home / "link").symlink_to(home / ".claude")
+    line = home / ".claude" / "statusline-with-usage.sh"
+    before = line.read_text()
+    r = run(home, "--dir", spelled.format(h=home))
+    assert r.returncode == 2 and line.read_text() == before and not (home.parent / "log").exists()
 
 
 def test_refusals(home: Path):
-    assert run(home, "--dir", str(home / ".claude")).returncode == 2
     assert run(home, "--dir", "/tmp/a;b").returncode == 2
     r = run(home, BROKEN="agent-hub@agent-infra")
     assert r.returncode == 1 and "would not be on the hub" in r.stderr
