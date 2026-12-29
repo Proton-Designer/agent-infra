@@ -2,7 +2,7 @@
 const $=i=>document.getElementById(i), esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const AGENTS=['Atlas','Sage','Spectre','Malachi','Alfred','Halford'],TEAMS=['Agent Hub team','Tenure team','ULM team'];
 let S={
- tab:'board',filter:'All',open:'',adding:false,alerts:true,
+ v:7,del:'',tab:'board',filter:'All',open:'',adding:false,alerts:true,
  sorter:true,acct:'Not chosen',showSkip:false,
  skipped:[{n:'Banter in a group chat',w:'Jokes and reactions, nothing to do.',s:'iMessage'},{n:'Store newsletter',w:'Advertising.',s:'Personal Gmail'},{n:'“Sounds good, thanks”',w:'Only a thank-you.',s:'Business Gmail'}],
  src:[
@@ -62,15 +62,15 @@ const row=p=>{const o=S.open===p.id,no=!own(p).length&&!p.done,st=p.done?'Done':
 ${pickBtn('p:'+p.id,true)}
 <button type="button" class="n-act${p.need&&!p.done&&!no&&p.state!=='Needs an owner'?' primary':''}" ${no?`data-pick="p:${p.id}"`:'data-say'}>${no?'Assign':p.done||p.state==='Needs an owner'?'Open':p.act}</button>
 <button type="button" class="n-x" data-open="${p.id}" aria-expanded="${o}" aria-label="Details of ${esc(p.name)}">${chev}</button></div>${p.learn?`<div class="n-learn"><span>Send messages like this to <b>${esc(own(p)[0])}</b> next time?</span><button type="button" data-learn="${p.id}|y">Yes</button><button type="button" class="ghost" data-learn="${p.id}|n">Only this one</button></div>`:''}${o?more(p):''}`};
-const more=p=>`<div class="n-more"><dl><dt>Domain</dt><dd><select id="dom-${p.id}" data-dom="${p.id}" aria-label="Domain of ${esc(p.name)}" style="max-width:260px">${opt([...paths(),'None'],p.dom||'None')}</select></dd>${p.why?`<dt>Why it’s here</dt><dd>${esc(p.why)}</dd>`:''}<dt>Latest result</dt><dd>${esc(p.result)}</dd>${own(p).length>1?`<dt>Leads</dt><dd>${esc(own(p)[0])}, with ${esc(own(p).slice(1).join(', '))}</dd>`:''}<dt>Found by</dt><dd>${esc(p.found)}</dd>${p.also?`<dt>Also called</dt><dd>${esc(p.also)}</dd>`:''}</dl><div class="row"><button type="button" data-done="${p.id}">${p.done?'Reopen':'Mark done'}</button><button type="button" class="ghost" data-say>History</button></div></div>`;
+const more=p=>`<div class="n-more"><dl><dt>Domain</dt><dd><select id="dom-${p.id}" data-dom="${p.id}" aria-label="Domain of ${esc(p.name)}" style="max-width:260px">${opt([...paths(),'None'],p.dom||'None')}</select></dd>${p.why?`<dt>Why it’s here</dt><dd>${esc(p.why)}</dd>`:''}<dt>Latest result</dt><dd>${esc(p.result)}</dd>${own(p).length>1?`<dt>Leads</dt><dd>${esc(own(p)[0])}, with ${esc(own(p).slice(1).join(', '))}</dd>`:''}<dt>Found by</dt><dd>${esc(p.found)}</dd>${p.also?`<dt>Also called</dt><dd>${esc(p.also)}</dd>`:''}</dl><div class="row"><button type="button" data-done="${p.id}">${p.done?'Reopen':'Mark done'}</button><button type="button" class="ghost" data-say>History</button><button type="button" class="danger n-del" id="del-${p.id}" data-del1="${p.id}">Delete</button></div>${S.del===p.id?`<div class="n-learn n-warn"><span><b>Delete ${esc(p.name)}?</b> It leaves the board. ${own(p).length&&!own(p).includes('You')?esc(own(p)[0])+' is told to stop. ':''}The original messages and files stay where they are.</span><button type="button" class="danger" data-del2="${p.id}">Delete</button><button type="button" class="ghost" id="delno" data-del1="${p.id}">Keep</button></div>`:''}</div>`;
 const group=(t,a)=>a.length?`<section><h2>${t} <span class="n-n">${a.length}</span></h2><div class="n-list">${a.map(row).join('')}</div></section>`:'';
 const sw=(on,k,l)=>`<button type="button" class="n-sw" role="switch" aria-checked="${on}" data-sw="${esc(k)}" aria-label="${esc(l)}"></button>`;
 const mineOf=f=>S.projects.filter(p=>!p.done&&(f==='All'||own(p).includes(f))).length;
-const filterBtn=()=>{const on=!['All','You'].includes(S.filter);return `<button type="button" class="n-pick n-fil${on?' on':''}" id="pk-filter" data-pick="filter" aria-haspopup="dialog" aria-expanded="false" aria-label="Show one agent or team${on?', now '+esc(S.filter):''}"><span>${on?esc(S.filter):'Agent or team'}</span>${chev}</button>`};
+const filterBtn=()=>{const on=S.filter!=='All';return `<button type="button" class="n-pick n-fil${on?' on':''}" id="pk-filter" data-pick="filter" aria-haspopup="dialog" aria-expanded="false" aria-label="Whose projects to show, now ${on?esc(S.filter):'everyone’s'}"><span>${on?'Owner: '+esc(S.filter):'All owners'}</span>${chev}</button>`};
 const skips=()=>S.skipped.length?`<section><button type="button" class="n-link n-parts" id="skipb" data-skips aria-expanded="${S.showSkip}">${chev}Skipped today: ${S.skipped.length}</button>${S.showSkip?`<p class="n-hint" style="margin:6px 0 8px">Haiku saw nothing to do in these. Bring one back if it was wrong.</p><div class="n-list">${S.skipped.map((x,i)=>`<div class="n-set"><span><strong>${esc(x.n)}</strong><small>${esc(x.w)} ${esc(x.s)}.</small></span><button type="button" data-back="${i}">Bring back</button></div>`).join('')}</div>`:''}</section>`:'';
 function board(){
  const a=S.projects.filter(p=>S.filter==='All'||own(p).includes(S.filter)),ask=p=>!p.done&&(!own(p).length||(p.need&&p.state!=='Needs an owner')),n=a.filter(ask),w=a.filter(p=>!p.done&&!ask(p)),d=a.filter(p=>p.done);
- return `<div class="n-bar"><div class="n-who"><div class="n-seg" role="group" aria-label="Show projects of">${[['All','Everyone'],['You','You']].map(([f,l])=>`<button type="button" data-filter="${f}" aria-pressed="${S.filter===f}">${l}</button>`).join('')}</div>${filterBtn()}</div><button type="button" class="primary" data-adding>${S.adding?'Cancel':'New project'}</button></div>
+ return `<div class="n-bar"><div class="n-who">${filterBtn()}</div><button type="button" class="primary" data-adding>${S.adding?'Cancel':'New project'}</button></div>
  ${S.adding?`<form class="n-list" data-form="project"><div class="n-add"><input type="text" id="np" name="name" maxlength="80" required placeholder="Project name" aria-label="Project name" autocomplete="off"><select id="npo" name="dom" aria-label="Domain">${opt(['Pick a domain',...paths()],'Pick a domain')}</select><button class="primary">Add</button></div></form>`:''}
  ${group('Needs you',n)}${group('In progress',w)}${group('Done',d)}${a.length?'':'<div class="n-list"><p class="n-empty" style="margin:0">No projects here.</p></div>'}
  ${S.filter==='All'?skips():''}
@@ -103,17 +103,18 @@ function draw(focus){
 }
 let t;const tip=document.createElement('div');tip.setAttribute('role','status');tip.style.cssText='position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:#111827;color:#fff;padding:10px 16px;border-radius:10px;font:14px/1.4 system-ui;z-index:99;display:none';document.body.append(tip);
 const say=(m='Mockup: this does nothing here.')=>{tip.textContent=m;tip.style.display='block';clearTimeout(t);t=setTimeout(()=>tip.style.display='none',2200)};
+let gone=null;const undo=m=>{say('');tip.innerHTML=esc(m)+' <button type="button" class="n-undo" data-undo>Undo</button>';clearTimeout(t);t=setTimeout(()=>{tip.style.display='none';gone=null},7000)};
 const pop=document.createElement('div');pop.className='n-pop';pop.hidden=true;pop.setAttribute('role','dialog');document.body.append(pop);
 let cur='',from='';
 const find=()=>{const q=(pop.querySelector('#fq')?.value||'').trim().toLowerCase();let n=0;pop.querySelectorAll('[data-show]').forEach(b=>{const ok=b.dataset.show.toLowerCase().includes(q);b.hidden=!ok;n+=ok});pop.querySelectorAll('.n-gl').forEach(l=>l.hidden=!!q);pop.querySelector('#fnone').hidden=n>0};
-const fill=()=>{if(cur==='filter'){pop.setAttribute('aria-label','Show one agent or team');const li=f=>`<button type="button" class="n-opt n-show" data-show="${f}" aria-pressed="${S.filter===f}"><span>${f}</span><small>${mineOf(f)||''}</small></button>`;pop.innerHTML=`<input type="text" id="fq" placeholder="Find an agent or team" aria-label="Find an agent or team" autocomplete="off"><b class="n-gl">Agents</b>${AGENTS.map(li).join('')}<b class="n-gl">Teams</b>${TEAMS.map(li).join('')}<p id="fnone" hidden>No agent or team with that name.</p>`;return}
+const fill=()=>{if(cur==='filter'){pop.setAttribute('aria-label','Whose projects to show');const li=f=>`<button type="button" class="n-opt n-show" data-show="${f}" aria-pressed="${S.filter===f}"><span>${f==='All'?'All owners':f}</span><small>${mineOf(f)||''}</small></button>`;pop.innerHTML=`<input type="text" id="fq" placeholder="Find an agent or team" aria-label="Find an agent or team" autocomplete="off">${['All','You'].map(li).join('')}<b class="n-gl">Agents</b>${AGENTS.map(li).join('')}<b class="n-gl">Teams</b>${TEAMS.map(li).join('')}<p id="fnone" hidden>No agent or team with that name.</p>`;return}
  const c=slot(cur),o=c.get(),a=o||[],shown=o||c.base();
  pop.setAttribute('aria-label','Who owns '+c.name);
  pop.innerHTML=`${c.up?`<label class="n-opt"><input type="checkbox" data-up${o?'':' checked'}><span>Same as ${esc(c.up)}<small>${esc(c.base().join(', ')||'Not decided')}</small></span></label><hr>`:''}${[['',['You']],['Agents',AGENTS],['Teams',TEAMS]].map(([g,l])=>(g?`<b class="n-gl">${g}</b>`:'')+l.map(n=>{const on=a.includes(n);return `<div class="n-opt"><label><input type="checkbox" data-who="${n}"${on?' checked':''}><span>${n}</span></label>${on&&a.length>1?(a[0]===n?'<b class="n-lead">Leads</b>':`<button type="button" class="n-link" data-lead="${n}">Make lead</button>`):''}</div>`}).join('')).join('')}<p>${o===null?c.up?'Tick someone to choose different owners here.':'Tick an agent, a team or yourself.':a.length>1?'The lead splits the work and gives you one answer.':a.length?'Tick more to share it.':c.empty==='Ask me'?'Nobody ticked: you’re asked.':'Nobody ticked: not decided yet.'}</p>`;
  const b=$(from);if(b){b.querySelector('span').textContent=label(cur,'short' in b.dataset);b.classList.toggle('none',!shown.length&&c.empty!=='Ask me')}};
 const shut=back=>{if(!cur)return;const f=from,k=cur;cur=from='';if(k.startsWith('p:')){const p=S.projects.find(x=>x.id===k.slice(2));if(p.unclear){p.learn=!!own(p).length&&!own(p).includes('You');if(own(p).length)p.line='You sent it to '+own(p).join(', ')+'.'}}if(back)$(f)?.focus({preventScroll:true});pop.hidden=true;draw(f)};
 const menu=(k,b)=>{const id='pk-'+k.replace(/[:.]/g,'-'),same=cur===k;shut();if(same)return;b=$(id);cur=k;from=id;fill();pop.style.maxHeight='';pop.hidden=false;b.setAttribute('aria-expanded','true');
- const q=b.getBoundingClientRect(),w=Math.min(Math.max(q.width,260),innerWidth-24),h=pop.offsetHeight;pop.style.width=w+'px';pop.style.left=Math.max(12,Math.min(q.right-w,innerWidth-w-12))+'px';
+ const q=b.getBoundingClientRect(),w=Math.min(Math.max(q.width,260),innerWidth-24),h=pop.offsetHeight;pop.style.width=w+'px';pop.style.left=Math.max(12,Math.min(k==='filter'?q.left:q.right-w,innerWidth-w-12))+'px';
  const bar=document.querySelector('.tabbar'),end=innerHeight-(bar&&bar.offsetHeight?bar.offsetHeight+22:12),below=end-q.bottom-6,above=q.top-18,down=below>=Math.min(h,above);
  pop.style.maxHeight=Math.max(180,down?below:above)+'px';const hh=Math.min(pop.scrollHeight+2,Math.max(180,down?below:above));pop.style.top=(down?q.bottom+6:Math.max(12,q.top-hh-6))+'px';pop.querySelector('input').focus()};
 pop.addEventListener('input',e=>{if(e.target.id==='fq')find()});
@@ -133,12 +134,15 @@ document.addEventListener('click',e=>{
  const b=e.target.closest('button,[data-open]');if(!b)return;const d=b.dataset;
  if(b.id==='bell'){S.alerts=!S.alerts;S.parts.Alerts=S.alerts?'On':'Off';draw();return say(S.alerts?'Alerts are on.':'Alerts stopped. Critical news still comes.')}
  if(d.tab)return tab(d.tab);
- if(d.open){S.open=S.open===d.open?'':d.open;return draw()}
+ if(d.open){S.del='';S.open=S.open===d.open?'':d.open;return draw()}
  if(d.filter){S.filter=d.filter;return draw()}
  if('skips' in d){S.showSkip=!S.showSkip;return draw('skipb')}
  if(d.back){const x=S.skipped.splice(+d.back,1)[0];S.projects.unshift({id:'b'+Date.now(),dom:'',name:x.n,owner:null,state:'Needs an owner',unclear:true,line:'You brought it back.',act:'Open',result:'Nothing started yet',found:x.s});return draw()}
  if(d.learn){const[i,y]=d.learn.split('|');P(i).learn=false;P(i).unclear=false;draw();return say(y==='y'?'Haiku will remember that.':'Only this one, then.')}
  if(d.src){const x=S.src[+d.src];x.on=!x.on;draw();return say(x.on?'In the real one, you’d sign in or choose chats here.':'Disconnected.')}
+ if(d.del1){S.del=S.del===d.del1?'':d.del1;return draw(S.del?'delno':'del-'+d.del1)}
+ if(d.del2){const i=S.projects.findIndex(p=>p.id===d.del2);gone=[i,S.projects.splice(i,1)[0]];S.del=S.open='';draw('pk-filter');return undo('Deleted.')}
+ if('undo' in d){if(gone)S.projects.splice(gone[0],0,gone[1]);gone=null;draw();return say('It’s back.')}
  if('adding' in d){S.adding=!S.adding;return draw(S.adding?'np':'')}
  if(d.pick)return menu(d.pick,b);
  if(d.done){const p=P(d.done);p.done=!p.done;S.open='';return draw()}
@@ -172,7 +176,7 @@ document.addEventListener('submit',e=>{e.preventDefault();const f=e.target,k=f.d
 document.querySelector('.n-tabs').addEventListener('keydown',e=>{const k=Object.keys(VIEW),d={ArrowRight:1,ArrowLeft:-1}[e.key];if(d&&e.target.dataset.tab){const x=k[(k.indexOf(S.tab)+d+3)%3];tab(x);$('tab-'+x).focus()}});
 const fromHash=()=>{const h=location.hash.slice(1);if(VIEW[h])S.tab=h};
 addEventListener('hashchange',()=>{fromHash();draw()});
-const start=d=>{if(d&&d.projects&&d.domains&&Array.isArray(d.domains[0]?.o)&&d.cats)S={...KEEP,...d};fromHash();draw()};
+const start=d=>{if(d&&d.v===7&&d.projects&&d.domains&&Array.isArray(d.domains[0]?.o)&&d.cats)S={...KEEP,...d};fromHash();draw()};
 window.claude?.hot?.snapshot?.(()=>S);
 window.claude?.hot?.ready?window.claude.hot.ready(start):start(window.claude?.hot?.data);
 }

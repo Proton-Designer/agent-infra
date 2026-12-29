@@ -15,7 +15,7 @@ one Google account, fixed rules), hub/facts/, hub/console/board_router.py + boar
 item_turns, collectors). `item_routes` routes by `area`, but nothing sets `area` yet. Keep the outbox, turns, tombstones and trust marks.
 
 ## 3. Tabs
-**Board.** Filter: Everyone / You / one menu "Agent or team" (search, number of open projects). Groups: Needs you, In progress, Done. A row has name, state, one line,
+**Board.** Filter: one owner menu (All owners, You, agents, teams; search, number of open projects). Delete with undo. Groups: Needs you, In progress, Done. A row has name, state, one line,
 owner menu, one action, details (domain, why it is here, latest result, who leads, found by). Unclear things appear in Needs you as "Unclear" with the
 best guesses; Assign gives them to one or more agents or a team. Then: "Send messages like this to X next time?" (Yes / Only this one). "Skipped today: N"
 lists what Haiku dropped, with "Bring back". New project.
