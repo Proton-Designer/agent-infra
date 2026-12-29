@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from tests.public.connector import KINDS, call, door, local, on
+from tests.public.connector import KINDS, call, door, local, on, raw
 from tests.public.test_oauth import rig
 
 __all__ = ["on", "rig"]
@@ -112,3 +112,19 @@ async def test_a_connector_without_personas_hears_nothing_of_them(rig, on):
     assert not err and "warning" not in sent
     err, said = await call(rig, tok, "get_history", room="nope")
     assert err and "persona" not in said
+
+
+async def test_a_voice_connector_has_its_three_tools_on_the_public_endpoint_too(rig):
+    from hub.mcp.voice import VOICE_TOOLS
+
+    did, tok = await door(rig, "voice")
+    _, doc, _ = await raw(rig, tok, "tools/list", {})
+    assert [t["name"] for t in doc["result"]["tools"]] == list(VOICE_TOOLS)
+    await local(rig)
+    err, sent = await call(rig, tok, "send", to_agent="tenure", text="hi")
+    assert not err and sent["seq"]
+    for tool in ("get_history", "claim_task", "leave"):
+        err, _ = await call(rig, tok, tool, room="#ops", message_id="x")
+        assert err, tool
+        row = await rig.hub.db.fetchone("SELECT detail FROM audit_log ORDER BY rowid DESC LIMIT 1")
+        assert "no such tool here" in row["detail"], tool

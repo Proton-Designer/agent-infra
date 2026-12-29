@@ -313,7 +313,7 @@ class PublicMcpEndpoint:
             inner = scope
             if self.slotted:  # the MCP app serves /mcp only: the slot is already in ctx (the identity), not in the path
                 inner = {**scope, "path": "/mcp", "raw_path": b"/mcp"}
-            await self.mcp.public_app(ctx)(inner, rx, tx)  # reduced
+            await self.mcp.app_for(ctx)(inner, rx, tx)  # reduced: no owner or local token gets here
         except* _TooLarge:  # chunked bodies without a Content-Length (the SDK wraps in a group)
             pass
         if over:

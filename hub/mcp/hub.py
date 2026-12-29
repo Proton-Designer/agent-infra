@@ -201,15 +201,15 @@ class McpHub:
             return
         scope["hub_auth"] = who  # identity from the token; tool arguments can't change it
         scope["hub_app"] = scope["app"]
-        if who.kind == voice.VOICE_KIND:  # any tier: the kind picks the small tool set
-            await self._voice_app(scope, receive, send)
-            return
-        app = self.public_app(who) if who.tier in REDUCED_TIERS else self._apps[False]
-        await app(scope, receive, send)
+        await self.app_for(who)(scope, receive, send)
 
-    def public_app(self, who: Any) -> Any:
-        """The ASGI app that serves a connector (the only one the PUBLIC endpoint has): Gemini-safe schemas for kind `gemini`,
-        the Claude variant for Claude apps, else the reduced set."""
+    def app_for(self, who: Any) -> Any:
+        """The ASGI app that serves this identity, on both endpoints: the small set for a voice agent of any tier, the full one for
+        owner and local, and for a connector Gemini-safe schemas (kind `gemini`), the Claude variant or the reduced set."""
+        if who.kind == voice.VOICE_KIND:
+            return self._voice_app
+        if who.tier not in REDUCED_TIERS:
+            return self._apps[False]
         if who.kind == GEMINI_KIND:
             return self._gemini_app
         if tools.takes_blocks(who):
