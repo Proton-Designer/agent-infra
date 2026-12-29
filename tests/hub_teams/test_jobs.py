@@ -581,9 +581,17 @@ def test_a_finished_job_leaves_one_line_of_who_queued_when_and_started_when(env)
     assert r.returncode == 0, r.stderr
     (line,) = (env.dir / "jobs" / "waits.jsonl").read_text().splitlines()
     e = json.loads(line)
-    assert (e["who"], e["lane"], e["rc"]) == ("agent-hub-eng9", "test", 0)
+    assert (e["who"], e["lane"], e["rc"], e["session"]) == ("agent-hub-eng9", "test", 0, False)
     assert before - 1 <= e["queued"] <= e["started"] <= e["ended"] <= time.time() + 1
-    assert set(e) == {"who", "lane", "queued", "started", "ended", "rc"}  # nothing of the command
+    assert set(e) == {
+        "who",
+        "lane",
+        "queued",
+        "started",
+        "ended",
+        "rc",
+        "session",
+    }  # nothing of the command
 
 
 # ---- the result it leaves for the hub's ledger (the reader is the session's hook, hub_hook.py `job_rows`) -------------------------------
@@ -660,3 +668,29 @@ def test_a_reader_that_hangs_does_not_hold_up_a_finished_job(tmp_path, monkeypat
         fcntl.flock(f.fileno(), fcntl.LOCK_EX)
         jobs._add_line(path, "{}")
     assert path.read_text() == "{}\n"
+
+
+def test_a_low_disk_holds_a_test_run_but_never_a_deploy(env):
+    disk = env.dir / "disk"
+    disk.write_text("3.2")
+    env.env.update(AGENT_JOBS_DISK_FILE=str(disk), AGENT_JOBS_MIN_FREE_GB="10")
+    held = job(env, "test", "suite", secs=0)
+    assert wait(lambda: any(q.get("why") == "holding: disk is low" for q in env.status()["heavy"]["queued"]))  # fmt: skip
+    s = env.status()
+    assert s["disk_free_gb"] == 3.2 and s["disk_hold"] == "holding: disk is low (3.2 GB free, floor 10 GB)"  # fmt: skip
+    assert s["heavy"]["queued"][0]["eta_s"] is None and lines(env) == []
+    text = env.start("status").communicate(timeout=20)[0]
+    assert "disk: holding: disk is low (3.2 GB free, floor 10 GB)" in text
+    assert job(env, "deploy", "deploy", secs=0).wait(15) == 0
+    assert lines(env) == ["start-deploy", "end-deploy"]
+    disk.write_text("40")
+    assert held.wait(15) == 0
+    assert lines(env)[2:] == ["start-suite", "end-suite"]
+    assert env.status()["disk_hold"] == ""
+
+
+def test_a_disk_that_cannot_be_read_holds_nothing(env):
+    env.env.update(AGENT_JOBS_DISK_FILE=str(env.dir / "no-such-file"), AGENT_JOBS_MIN_FREE_GB="10")
+    assert job(env, "test", "suite", secs=0).wait(15) == 0
+    s = env.status()
+    assert s["disk_free_gb"] is None and s["disk_hold"] == ""

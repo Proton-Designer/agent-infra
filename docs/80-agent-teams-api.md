@@ -167,7 +167,8 @@ Directive = {
 }
 ```
 Existing `/v1/goals` (hub:goals) keeps working unchanged on the same rows; `due_at` and `target_date` stay in sync (target_date =
-date part of due_at). `status` filter for lists: `active` (active+paused, not archived) · `completed` (done) · `archived`
+the day of due_at where Ayman is). A `due_at` that is only a date (`2027-01-15`) means the end of that day where Ayman is, on a
+directive and on a task alike; a time keeps its zone (one without a zone is UTC). It is stored and given back in UTC. `status` filter for lists: `active` (active+paused, not archived) · `completed` (done) · `archived`
 (archived_at set or dropped) · `all`.
 
 | method path | body → result |
@@ -220,12 +221,13 @@ assignee only. A task cannot be `completed` while it has an open blocker (409 `b
 | any → blocked | **422** use `block` (needs `on_kind`,`on_id`,`reason`) |
 | backlog → complete, blocked → complete/review, complete → anything | 409, and the text says what to do instead: take it up or hand it in; unblock or cancel it; put what is left on a new card (nobody reopens a finished card by hand; a new commit on its own branch does, where git moves the cards). What was sent is kept on the card |
 
-Who may: its holder, the lead, a director (`hub:teams`) and the owner make every move their row allows; the named reviewer may block the
+Who may: its holder, the lead, a director (`hub:teams`) and the owner make every move their row allows; a named reviewer may block the
 card it is to review; the poster may cancel; other members nothing (403); outsiders see no card (404). `tests/teams/test_moves.py` holds the
 whole table, (from, to, role), for REST and the tools. A move is made on the card as it was read: blocked, unblocked or given away
 meanwhile, it is refused (409).
 
-**Park = not now.** By the card's holder, its lead or the owner, with a reason (422 without). The card is a backlog card with an open
+**Park = not now.** By the card's holder, its lead or the owner, with a reason (422 without). A date without a time, here and in
+`until`, is the start of that day where Ayman is (HUB_WAKE_TIMEZONE), so the console shows the day that was given. The card is a backlog card with an open
 `task_blockers` row on the team's lead and a date. Git leaves it where it is; `claim`, `move_task(in_progress)` or **a commit made on it after
 the parking** takes it up again (not a rebase, not binding a branch). Nobody is asked about it before its date; then it is on the lead's
 backlog list, marked. Parking it again gives it another date. It is nobody's work meanwhile: not "tracked", not waiting time, not blocked in
@@ -264,7 +266,8 @@ apart from finished ones and without a cap, so finished work never pushes an old
 | `GET /v1/teams/{id}/pipeline?assignee=&stages=backlog,blocked&include_complete=0` | `{stages:{backlog:[…],in_progress:[…],blocked:[…],review:[…],complete:[…]}, counts:{backlog:n,…,complete:n}}`; `complete` is the last 20 of the last 7 days unless `include_complete=all` (then up to 200, any age); each list newest-updated first, open stages without a cap |
 | `POST /v1/teams/{id}/tasks` | `{title(1–200), details(≤15000), assignee?, directive_id?, priority?, due_at?}` → **201** PipelineTask (stage backlog; assignee gets a mention → wake) |
 | `GET /v1/tasks?team=&stage=&assignee=&limit=&include_complete=` | `{tasks:[PipelineTask]}`, open cards first, finished ones of the last 7 days (`include_complete=all`: any age); across teams without the cards of an archived team or one stopped for 7 days (team tasks visible to the caller; plus today's `claimed_by=me`, unchanged) |
-| `PUT /v1/tasks/{id}/stage` | `{stage, note?, until?}` → PipelineTask |
+| `PUT /v1/tasks/{id}/stage` | `{stage, note?, until?, reviewer?, second_reviewer?}` → PipelineTask. The two reviewers go with stage `review` (docs/20-messaging-hub.md, "A second reviewer"); a card in review carries `reviews [{reviewer, verdict, by, at}]` |
+| `POST /v1/tasks/{id}/shipped` | `{sha}` (the full id of the commit that was merged) → `{recorded, sha, line}`. For the ship tool: the lead's own ship is their review of the card (docs/20-messaging-hub.md, "Reviewed by shipping"); `recorded: false` with the reason in `line` when it does not count |
 | `POST /v1/tasks/{id}/block` | `{on_kind:"agent|team|owner", on_id, reason(1–500)}` → PipelineTask. **Targets (Ayman: "blocked on another agent, another team, or me"):** `agent` = any existing, non-revoked agent that is not a service identity (kind `service`/`bridge`/`voice`/`system`), in any team; `team` = any non-archived team; otherwise **404**. Blocks on an agent or team are limited to **3 per hour per (blocking agent, target)** (429 `rate_limited`, audited as `task.block_limited`; the owner is not limited). `owner` ⇒ `on_id` must be `ayman`. `team` ⇒ team slug. `agent` ⇒ existing agent. Also `on_kind:"card", on_id:<card id>` and `on_kind:"date", on_id:<ISO-8601>`, or `until:"card:<id>"|"date:<iso>"` beside an agent or team: the wait **ends by itself** (§5). Task must be `working`, `input_required` or `review` (there also its named reviewer may block it); a `submitted` task is moved to working first only if the caller is its assignee. 409 if already has an open blocker (re-block with another target = unblock + block). |
 | `POST /v1/tasks/{id}/unblock` | `{note?}` → PipelineTask (back to `working`, to `review` if it was blocked there, to the backlog if nobody holds it) |
 | `GET /v1/needs-you` | owner only, without the cards of archived or long-stopped teams → `{items:[{task_id,title,team_id,team_name,on_id:"ayman",reason,since,blocked_by:"<agent>"}]}` |
@@ -400,7 +403,7 @@ public MCP tool. Directive files: a directive may reference team files by id in 
 | `create_directive` | `title, definition_of_done, due_at?, details?, team?, agents?:[…]` | Directive (`hub:teams`, or `hub:directives` for a team it leads) |
 | `update_directive` | `directive_id, title?, definition_of_done?, details?, due_at?, status?, rank?` | Directive (same scope) |
 | `add_pipeline_task` | `team, title, details, assignee?, directive_id?, priority?` | `{id, stage, assignee_id}` |
-| `move_task` | `task_id, stage, note?, reviewer?, until?` (`stage` also `canceled` with a note, and `backlog` = park, with a note and `until`) | `{id, stage, state, parked_until?}` |
+| `move_task` | `task_id, stage, note?, reviewer?, second_reviewer?, until?` (`stage` also `canceled` with a note, and `backlog` = park, with a note and `until`) | `{id, stage, state, parked_until?, reviews?}` (`reviews`: with two reviewers, who has answered and who is waited for) |
 | `block_task` | `task_id, on` (`"ayman"`, an agent id, `"team:<slug>"`, `"card:<id>"` or `"date:<iso>"`), `reason, until?` | `{id, stage:"blocked", blocker, notified:[…]}` |
 | `unblock_task` | `task_id, note?` | `{id, stage}` |
 | `list_pipeline` | `team, stage?, assignee?, include_complete?` (`"all"`: finished cards older than 7 days too) | `{counts, tasks:[PipelineTask-lite], truncated:{stage:n}}`: stages in the order in_progress, blocked, review, backlog, complete, at most 25 per stage (10 for complete), so a long backlog cannot hide active work; `truncated` says how many were left out |

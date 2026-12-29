@@ -355,7 +355,8 @@ async def stale(db: Database, at: datetime) -> list[dict[str, str]]:
     cut = _iso(at - timedelta(hours=STALE_H))
     rows = await db.fetchall(
         "SELECT t.message_id AS id, t.team_id, t.assignee_id, t.state, t.updated_at,"
-        " (SELECT v.reviewer_id FROM card_reviews v WHERE v.task_id=t.message_id AND v.sha='') AS reviewer"
+        " (SELECT v.reviewer_id FROM both_card_reviews v WHERE v.task_id=t.message_id AND v.sha='' ORDER BY v.verdict IS NOT NULL, v.seat"
+        " LIMIT 1) AS reviewer"  # of two, one whose answer is missing
         " FROM tasks t JOIN teams m ON m.id=t.team_id"
         f" WHERE t.state IN ({','.join('?' * len(OPEN_STATES))}) AND t.assignee_id IS NOT NULL AND t.updated_at < ?"
         " AND m.status='running'"
@@ -436,8 +437,8 @@ async def already_live(db: Database, watched: list[str]) -> list[dict[str, str]]
     moved: the owner closes them. Not one whose reviewer asked for changes."""
     cards = await db.fetchall(
         "SELECT t.message_id AS id, t.team_id, t.assignee_id FROM tasks t JOIN teams g ON g.id=t.team_id"
-        " LEFT JOIN card_reviews v ON v.task_id=t.message_id AND v.sha=''"
-        " WHERE t.state='review' AND g.status IN ('running','paused') AND COALESCE(v.verdict,'') != 'CHANGES'"
+        " WHERE t.state='review' AND g.status IN ('running','paused') AND NOT EXISTS (SELECT 1 FROM both_card_reviews v"
+        " WHERE v.task_id=t.message_id AND v.sha='' AND v.verdict='CHANGES')"
         " AND NOT EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL)"
     )
     handed = await hygiene._handed_in(db, list(cards))  # noqa: SLF001

@@ -35,10 +35,10 @@ CHECKED = 50  # cards looked at in one pass
 
 # columns for a query over `tasks t`: what is shown on a finished card. updated_at of a finished card is when it was finished
 COLUMNS = (
-    " (SELECT json_object('by', v.verdict_by, 'at', v.verdict_at) FROM card_reviews v WHERE v.task_id=t.message_id AND v.sha=''"
-    " AND v.verdict='CHANGES' AND t.state IN ('completed','failed','canceled') AND v.verdict_at > t.updated_at) AS late_changes,"
+    " (SELECT json_object('by', v.verdict_by, 'at', v.verdict_at) FROM both_card_reviews v WHERE v.task_id=t.message_id AND v.sha=''"
+    " AND v.verdict='CHANGES' AND t.state IN ('completed','failed','canceled') AND v.verdict_at > t.updated_at ORDER BY v.verdict_at DESC LIMIT 1) AS late_changes,"
     " (SELECT json_extract(h.value,'$.tip') FROM hub_state h WHERE t.state='completed' AND h.key='shipped:' || t.message_id"
-    " AND h.updated_at >= t.updated_at AND json_extract(h.value,'$.tip') != '' AND NOT EXISTS (SELECT 1 FROM card_reviews v"
+    " AND h.updated_at >= t.updated_at AND json_extract(h.value,'$.tip') != '' AND NOT EXISTS (SELECT 1 FROM both_card_reviews v"
     " WHERE v.task_id=t.message_id AND v.sha != '' AND v.verdict IS NOT NULL AND instr(json_extract(h.value,'$.tip'), v.sha)=1)) AS unreviewed"
 )
 CHANGES_TEXT = "changes asked after it was finished"
@@ -60,17 +60,21 @@ def marks(t: dict[str, Any]) -> list[str]:
     return [t[k]["text"] for k in ("late_changes", "unreviewed") if t.get(k)]
 
 
-async def keep_in(c: Any, actor: str, task_id: str, state: str, words: str) -> None:
-    """The note, inside the caller's transaction. The same words from the same agent, sent again, are kept once."""
+async def keep_in(
+    c: Any, actor: str, task_id: str, state: str, words: str, late: bool = True
+) -> None:
+    """The note, inside the caller's transaction. The same words from the same agent, sent again, are kept once. `late`: the card was
+    finished when it came."""
     note = words.strip()[:WORDS]
     async with c.execute(
         "SELECT 1 FROM audit_log WHERE target=? AND action='task.note' AND agent_id=? AND json_extract(detail,'$.note')=?"
-        " AND json_extract(detail,'$.late')=1 LIMIT 1",
-        (task_id, actor, note),
+        " AND COALESCE(json_extract(detail,'$.late'), 0)=? LIMIT 1",
+        (task_id, actor, note, int(late)),
     ) as cur:
         if await cur.fetchone() is not None:
             return
-    await audit(c, actor, "task.note", task_id, {"state": state, "note": note, "late": True})
+    detail = {"state": state, "note": note} | ({"late": True} if late else {})
+    await audit(c, actor, "task.note", task_id, detail)
 
 
 async def keep(db: Database, actor: str, task_id: str, words: str) -> bool:
@@ -159,7 +163,7 @@ async def unreviewed(db: Database) -> list[str]:
     rows = await db.fetchall(
         "SELECT t.message_id AS id, t.updated_at AS done, b.repo, b.tip FROM tasks t JOIN card_branches b ON b.task_id=t.message_id"
         " AND b.rowid=(SELECT x.rowid FROM card_branches x WHERE x.task_id=t.message_id ORDER BY x.updated_at DESC, x.rowid DESC LIMIT 1)"
-        " WHERE t.state='completed' AND t.updated_at >= ? AND EXISTS (SELECT 1 FROM card_reviews v WHERE v.task_id=t.message_id)"
+        " WHERE t.state='completed' AND t.updated_at >= ? AND EXISTS (SELECT 1 FROM both_card_reviews v WHERE v.task_id=t.message_id)"
         " AND NOT EXISTS (SELECT 1 FROM hub_state h WHERE h.key=? || t.message_id AND h.updated_at >= t.updated_at)"
         " ORDER BY t.updated_at DESC LIMIT ?",
         (since.replace("+00:00", "Z"), SHIPPED, CHECKED),
@@ -173,7 +177,7 @@ async def unreviewed(db: Database) -> list[str]:
         if head is None or not (tip := await _tip_when(db, r, head.live or head.main)):
             continue  # not shipped, or not to be seen from here: looked at again
         said = await db.fetchall(
-            "SELECT sha, verdict FROM card_reviews WHERE task_id=? AND sha != '' AND verdict IS NOT NULL ORDER BY verdict_at DESC",
+            "SELECT sha, verdict FROM both_card_reviews WHERE task_id=? AND sha != '' AND verdict IS NOT NULL ORDER BY verdict_at DESC",
             (r["id"],),
         )
         covered = any(tip.startswith(v["sha"]) for v in said) or await approval.stands(db, r["id"])

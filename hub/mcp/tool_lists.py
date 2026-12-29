@@ -15,11 +15,11 @@ import hashlib
 import json
 import logging
 from collections.abc import Iterable
-from datetime import datetime
 from typing import Any, NamedTuple
 
 from hub.auth.deps import AuthContext
 from hub.auth.tokens import in_seconds
+from hub.console import timefmt
 from hub.db.conn import Database
 from hub.db.util import now
 from hub.mcp.core_tools import CORE
@@ -129,7 +129,7 @@ async def news(state: Any, who: AuthContext) -> dict[str, str]:
         log.exception("could not say which tools are new", extra={"agent_id": who.agent_id})
         return {}
     start = (
-        f"Added since your app last fetched its list of hub tools ({had.at[:10]})"
+        f"Added since your app last fetched its list of hub tools ({timefmt.ymd(had.at)})"
         if had
         else "Your app has not fetched its list of hub tools since the hub notes that, so it may lack"
     )
@@ -141,11 +141,6 @@ async def news(state: Any, who: AuthContext) -> dict[str, str]:
 
 
 # ---- for Ayman ---------------------------------------------------------------------------------------
-def _day(ts: str) -> str:
-    at = datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone()
-    return f"{at.day} {at:%b %H:%M}"
-
-
 async def card(state: Any, agent_id: str, kind: str, tier: str) -> dict[str, str] | None:
     """What his page says of an agent's tool list: {line, how, flag}. `flag` only when the app will not catch up by itself."""
     hub = getattr(state, "mcp", None)
@@ -166,7 +161,7 @@ async def card(state: Any, agent_id: str, kind: str, tier: str) -> dict[str, str
         line = "tool list not fetched since the hub notes it"
         by_hand = kind == "chatgpt"  # known to keep its first list; of the others nobody knows
     else:
-        line = f"tool list from {_day(had.at)}, {len(given.names) - len(new)} of {len(given.names)} tools"
+        line = f"tool list from {timefmt.at12(had.at)}, {len(given.names) - len(new)} of {len(given.names)} tools"
         by_hand = kind in BY_HAND
         if not new and had.hash != given.hash:
             line += ", some described anew since"

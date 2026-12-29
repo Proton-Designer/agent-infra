@@ -14,6 +14,7 @@ from hub import alive
 from hub.agents import label
 from hub.auth.audit import audit
 from hub.auth.tokens import in_seconds
+from hub.console import timefmt
 from hub.db.conn import Database
 from hub.db.util import now
 from hub.messages import attention, system_posts
@@ -193,7 +194,7 @@ async def _warn(c: Any, agent_id: str, until: str) -> Posts:
     who, app, _, personas = agent
     seq = await system_posts.dispatch_owner(
         c,
-        f"{who}, {app}, has not used its sign-in lately: it runs out on {until[:10]}. "
+        f"{who}, {app}, has not used its sign-in lately: it runs out on {timefmt.on12(until)}. "
         + (f"These speak through it: {personas}. " if personas else "")
         + "To keep it, have it make any Agent Hub call before then.",
         {"alert": f"oauth-expiring:{agent_id}"},

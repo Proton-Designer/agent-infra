@@ -12,6 +12,8 @@
                                                                        then follows its children. dispatch also takes --parent
     hub-card sent <member> --card <id> | --new "title" [--spec <path>] (send-to-agent.sh) a task typed into a pane is a card in
                                                                        progress; prints the id. Exit 4: the hub was not asked
+    hub-card sent <member> --review <id> | --second-review <id>        they are named the card's reviewer, or a second one beside the
+                                                                       first: then the card needs both verdicts
     hub-card verdict <card id> APPROVE|CHANGES <review file> [--sha X] (the card's named reviewer, owner): the commit judged
                                                                        is --sha, else the file's first @sha
 
@@ -452,8 +454,9 @@ def sent(to: str, flags: dict[str, str]) -> int:
         return NOT_ASKED
     body = {
         "to": to,
-        "card_id": flags.get("--card", "") or flags.get("--review", ""),
-        **({"review": True} if "--review" in flags else {}),
+        "card_id": flags.get("--card") or flags.get("--review") or flags.get("--second-review", ""),
+        **({"review": True} if flags.keys() & {"--review", "--second-review"} else {}),
+        **({"second": True} if "--second-review" in flags else {}),
         "title": flags.get("--new", ""),
         "team": flags.get("--team", ""),
     }
@@ -522,6 +525,8 @@ def verdict(card: str, value: str, review: str, sha: str = "") -> int:
     print(
         f"{got.get('verdict')} recorded for {str(got.get('sha'))[:12]}; the card is {got.get('state')}"
     )
+    if waited := got.get("waiting_for"):
+        print(f"still waited for: the verdict of {', '.join(waited)}")
     if warning := got.get("warning"):
         print(f"hub-card: {warning}", file=sys.stderr)
     return 0
@@ -566,14 +571,13 @@ def main(argv: list[str]) -> int:
         return reassign(argv[1], argv[2])
     if argv[:1] == ["sent"] and len(argv) >= 4 and len(argv) % 2 == 0:
         flags = dict(zip(argv[2::2], argv[3::2]))  # noqa: B905  (Python 3.9; the count is even)
-        if set(flags) <= {"--card", "--new", "--review", "--spec", "--team"} and (
-            len(set(flags) & {"--card", "--new", "--review"}) == 1
-        ):
+        one_of = {"--card", "--new", "--review", "--second-review"}
+        if set(flags) <= {*one_of, "--spec", "--team"} and len(set(flags) & one_of) == 1:
             return sent(argv[1], flags)
     if argv[:1] == ["verdict"] and (len(argv) == 4 or (len(argv) == 6 and argv[4] == "--sha")):
         return verdict(argv[1], argv[2], argv[3], argv[5] if len(argv) == 6 else "")
     print(
-        'usage: hub-card new "title" | bind <card id> | dispatch <assignee> "title" --spec <path> [--team <id>] [--done-when X] [--may-touch Y] [--return-format Z] [--parent <card id>] [--kind report] | parent <card id> <parent>|none | reassign <card id> <assignee> | verdict <card id> APPROVE|CHANGES <review file> [--sha X] | sent <member> --card <id>|--review <id>|--new "title" [--spec <path>]',
+        'usage: hub-card new "title" | bind <card id> | dispatch <assignee> "title" --spec <path> [--team <id>] [--done-when X] [--may-touch Y] [--return-format Z] [--parent <card id>] [--kind report] | parent <card id> <parent>|none | reassign <card id> <assignee> | verdict <card id> APPROVE|CHANGES <review file> [--sha X] | sent <member> --card <id>|--review <id>|--second-review <id>|--new "title" [--spec <path>]',
         file=sys.stderr,
     )
     return 2

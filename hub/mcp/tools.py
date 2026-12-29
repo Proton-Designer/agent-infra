@@ -38,7 +38,7 @@ from hub.mcp import compact, core_tools, tool_lists
 from hub.mcp.auth import agent_of, app_of, request_of
 from hub.mcp.output import MAX_OUTPUT_CHARS, UNTRUSTED_NOTE, cap_envelopes
 from hub.messages import attachments as files
-from hub.messages import reactions, roles
+from hub.messages import forward, reactions, roles
 from hub.messages import service as messages
 from hub.messages import stats as comms_stats
 from hub.messages.envelope import TRUST
@@ -584,6 +584,11 @@ async def send(
         return {**out, "duplicate": True}
     if left_out := await files.who_cannot_open(state.db, state, sent, who.agent_id):
         out["cannot_open"] = left_out
+    for key in ("mentioned_from_text", "not_in_room", "over_mention_limit", "mention_hint"):
+        if key in sent:
+            out[key] = sent[key]
+    if added := sent.get("mentioned_from_text"):
+        mentions = [*(mentions or []), *added]
     got = await queue.for_send(state.db, who.tier, sent, who.agent_id, mentions)
     return {**out, "delivery": got} if got else out
 
@@ -660,6 +665,7 @@ async def _read(
         room = (await rooms.get_room(state.db, room, who))["id"]
         if await rooms.get_member(state.db, str(room), who.agent_id) is None:
             raise HubError(403, "you are not a member of this room")
+    await forward.opened(state.db, who.agent_id)
     msgs = await fetch_inbox(
         state.db,
         who.agent_id,
@@ -1316,7 +1322,9 @@ async def post_task(
         assert to_agent is not None
         sent = await messages.send_dm(state.db, who, to_agent, body, **kw)
     await messages.notify_committed(state, state.db, sent, who.agent_id)
-    return {"id": sent["id"], "seq": sent["seq"], "state": "submitted"}
+    said = ("mentioned_from_text", "not_in_room", "over_mention_limit", "mention_hint")
+    told = {k: sent[k] for k in said if k in sent}
+    return {"id": sent["id"], "seq": sent["seq"], "state": "submitted", **told}
 
 
 @tool(

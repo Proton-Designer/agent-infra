@@ -26,7 +26,13 @@ from hub.console import teams_data as td
 from hub.console.compress import Compressed
 from hub.console.rules import pill_rows
 from hub.dashboard import auth
-from hub.dashboard.router import SECURITY_HEADERS, _owner_or_redirect, _still_valid, render
+from hub.dashboard.router import (
+    SECURITY_HEADERS,
+    _owner_or_redirect,
+    _still_valid,
+    do_assign,
+    render,
+)
 from hub.gates import directive_fields
 from hub.limits import get_limits
 from hub.messages import service as messages
@@ -647,11 +653,28 @@ async def loose_tasks_fragment(
 async def loose_task_drawer(
     request: Request, task_id: str, ctx: AuthContext = Depends(auth.owner)
 ) -> HTMLResponse:
-    """The read-only drawer of one loose task (opened from a row of the list or a card of the board)."""
+    """The drawer of one loose task (opened from a row of the list or a card of the board)."""
     t = await loose.loose_task(get_db(request), task_id)
     if t is None:
         raise HTTPException(404, "no such loose task")
     return render(request, "console/teams/_loose_drawer.html", t=t, td=td)
+
+
+@router.post("/work/loose/{task_id}/assign")
+async def loose_task_assign(
+    request: Request,
+    task_id: str,
+    agent_id: str = Form(default="", max_length=64),
+    ctx: AuthContext = Depends(auth.owner),
+) -> Response:
+    """Ask an idle agent of its room to take a task that waits."""
+    auth.check_csrf(request)
+    try:
+        await do_assign(request, ctx, task_id, agent_id)
+    except HTTPException as e:
+        said = e.detail.get("message") if isinstance(e.detail, dict) else e.detail
+        return _err(str(said), e.status_code)
+    return JSONResponse({"ok": True}, headers=SECURITY_HEADERS)
 
 
 @router.get("/fragments/teams-health", response_class=HTMLResponse)

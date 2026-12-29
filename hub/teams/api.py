@@ -631,10 +631,10 @@ async def move_task(
     ctx: AuthContext = Depends(current_agent),
     db: Database = Depends(get_db),
 ) -> dict[str, Any]:
-    reviewer = body.get("reviewer")
+    reviewer, second = body.get("reviewer"), body.get("second_reviewer")
     return await pipeline.move_task(
         db, _st(request), ctx, task_id, str(body.get("stage", "")), body.get("note"),
-        reviewer=str(reviewer) if reviewer else None, until=body.get("until"),
+        reviewer=str(reviewer) if reviewer else None, second_reviewer=str(second) if second else None, until=body.get("until"),
     )  # fmt: skip
 
 
@@ -656,6 +656,18 @@ async def verdict(
         body.get("note"),
         str(body.get("sha") or ""),
     )
+
+
+@router.post("/v1/tasks/{task_id}/shipped")
+async def shipped(
+    task_id: str,
+    request: Request,
+    body: dict[str, Any] = Body(...),
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    """The ship tool merged `sha` for this card and the check passed: the lead's own ship is their review of it."""
+    return await reviews.shipped(db, _st(request), ctx, task_id, str(body.get("sha") or ""))
 
 
 @router.post("/v1/tasks/{task_id}/reassign")

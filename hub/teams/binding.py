@@ -17,7 +17,7 @@ from hub.db.util import now
 from hub.rooms.errors import HubError
 from hub.rules import hygiene
 from hub.teams import common as cm
-from hub.teams import coverage, derive, late, pipeline, truth
+from hub.teams import coverage, derive, late, pipeline, reviews, truth
 
 BASES = ("main", "master", "HEAD")
 BRANCH = re.compile(r"[A-Za-z0-9._/+-]{1,120}")
@@ -113,11 +113,14 @@ async def _keep(
             (repo, branch, task_id, agent_id, sha, ts, sha if worked else "", int(carry)),
         )
         if task_id:
-            await c.execute(  # work committed after a verdict is not what was judged
-                "UPDATE card_reviews SET verdict=NULL, verdict_by=NULL, verdict_at=NULL, requested_at='' WHERE task_id=? AND sha='' AND verdict='APPROVE'"
-                " AND NOT EXISTS (SELECT 1 FROM card_commits WHERE sha=?)",
-                (task_id, sha),
-            )
+            for (
+                table
+            ) in reviews.SEATS.values():  # work committed after a verdict is not what was judged
+                await c.execute(
+                    f"UPDATE {table} SET verdict=NULL, verdict_by=NULL, verdict_at=NULL, requested_at='' WHERE task_id=? AND sha=''"  # noqa: S608
+                    " AND verdict='APPROVE' AND NOT EXISTS (SELECT 1 FROM card_commits WHERE sha=?)",
+                    (task_id, sha),
+                )
             await c.execute(
                 "INSERT INTO card_commits(sha, patch_id, task_id, at) VALUES (?,?,?,?) ON CONFLICT(sha) DO NOTHING",
                 (sha, patch if SHA.fullmatch(patch) else "", task_id, ts),
@@ -177,11 +180,11 @@ async def commit(
 ) -> dict[str, Any]:
     repo = _check(repo, branch, sha)
     quiet: dict[str, Any] = {"task_id": None, "line": ""}
+    if not cm.is_owner(ctx):
+        # who made it, whatever becomes of the report: for an "Unlinked:" card (PIPELINE-DERIVE step 8), and because a lead does not
+        # review by shipping what they wrote (hub.teams.reviews)
+        await coverage.committed_by(db, ctx.agent_id, sha)
     if branch in BASES or branch == truth.LIVE.get(repo):
-        if not cm.is_owner(
-            ctx
-        ):  # PIPELINE-DERIVE step 8: who made this commit on main, for an "Unlinked:" card
-            await coverage.committed_by(db, ctx.agent_id, sha)
         return quiet
     if none or cm.is_owner(ctx):
         return quiet

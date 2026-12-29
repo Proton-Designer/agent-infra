@@ -99,14 +99,14 @@
   });
 
   // ---- live feed (overview) and live chat (room page) over the dashboard SSE stream ----
-  // TASK-142: local-time stamps ("3:07 PM", "Mon 11:42 PM" when not today; the ISO time is the tooltip) and emoji reactions
+  // TASK-142: local-time stamps ("3:07 PM", "Mon 11:42 PM" when not today; the full date is the tooltip) and emoji reactions
   var DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
   function fmtTs(iso) {
     return window.Fmt ? window.Fmt.when(iso) : "";  // TASK-172: one formatter (fmt.js): "1:29 PM", "Yesterday 1:29 PM", "Nov 24, 1:29 PM"
   }
   function stamp(el) { var t = fmtTs(el.getAttribute("datetime")); if (t) el.textContent = t; }
   function stampAll(scope) { $$("time.ts", scope).forEach(stamp); }
-  function tsEl(iso) { var t = doc.createElement("time"); t.className = "ts"; t.setAttribute("datetime", iso || ""); t.title = iso || ""; t.textContent = fmtTs(iso); return t; }
+  function tsEl(iso) { var t = doc.createElement("time"); t.className = "ts"; t.setAttribute("datetime", iso || ""); t.title = window.Fmt ? window.Fmt.full(iso) : ""; t.textContent = fmtTs(iso); return t; }
   stampAll();
   function renderReacts(box, id, list, can) {
     box.replaceChildren();

@@ -145,9 +145,17 @@ class Hub(_Http):
         return self.request("POST", f"/v1/teams/{_seg(team)}/tasks", body)
 
     def move(
-        self, task: str, stage: str, note: str | None = None, reviewer: str | None = None
+        self,
+        task: str,
+        stage: str,
+        note: str | None = None,
+        reviewer: str | None = None,
+        second_reviewer: str | None = None,
     ) -> dict[str, Any]:
+        """With stage review: who checks the card; with a second one it needs both verdicts ("none": no second any more)."""
         body = {"stage": stage, "note": note, "reviewer": reviewer}
+        if second_reviewer:
+            body["second_reviewer"] = second_reviewer
         return self.request("PUT", f"/v1/tasks/{_seg(task)}/stage", body)
 
     def block(self, task: str, on_kind: str, on_id: str, reason: str) -> dict[str, Any]:

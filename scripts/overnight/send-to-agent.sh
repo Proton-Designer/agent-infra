@@ -2,11 +2,13 @@
 # send-to-agent.sh — send a message to a tmux Claude Code pane, never into a half-typed line.
 #
 #
-# Usage: send-to-agent.sh <tmux-target> (--card <id> | --review <id> | --new "<title>" [--spec <file>] | --no-card) "<message>" [msg-dir]
-#        send-to-agent.sh <tmux-target> (--card <id> | --review <id> | --new "<title>" [--spec <file>] | --no-card) @/abs/path/to/file.txt
+# Usage: send-to-agent.sh <tmux-target> (--card <id> | --review <id> | --second-review <id> | --new "<title>" [--spec <file>] | --no-card) "<message>" [msg-dir]
+#        send-to-agent.sh <tmux-target> (--card <id> | --review <id> | --second-review <id> | --new "<title>" [--spec <file>] | --no-card) @/abs/path/to/file.txt
 # - EVERY REVIEW REQUEST uses --review <id>: the member is named that card's reviewer and a card in progress is put in review by
 #   the request itself (CARD-TRUTH B4: the verdict is refused on a card that is not in review); a card in backlog or blocked is not
 #   moved; nothing is reassigned, and the assignee is refused as reviewer.
+#   --second-review <id> names the member beside the reviewer the card has: then it needs the verdict of both. (--review again, for
+#   somebody else, REPLACES the reviewer.)
 # - A TASK is a pipeline card: --card an existing one, --new makes one for the member whose window this is (prints the id); the
 #   card goes in progress and the message ends with "(card <id>)". --no-card is for non-task chat (answers, FYI). One of the
 #   three is required. --card sent to another member than its assignee: a card in backlog or in
@@ -27,6 +29,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --card) [ $# -ge 2 ] && [ -n "$2" ] || { echo "--card needs an id" >&2; exit 2; }; card="$2"; given=$((given+1)); shift 2 ;;
     --review) [ $# -ge 2 ] && [ -n "$2" ] || { echo "--review needs a card id" >&2; exit 2; }; card="$2"; flag="--review"; given=$((given+1)); shift 2 ;;
+    --second-review) [ $# -ge 2 ] && [ -n "$2" ] || { echo "--second-review needs a card id" >&2; exit 2; }; card="$2"; flag="--second-review"; given=$((given+1)); shift 2 ;;
     --new) [ $# -ge 2 ] && [ -n "$2" ] || { echo "--new needs a title" >&2; exit 2; }; title="$2"; given=$((given+1)); shift 2 ;;
     --spec) [ $# -ge 2 ] && [ -r "$2" ] && [ -f "$2" ] || { echo "--spec needs a readable file" >&2; exit 2; }
       specfile="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"; shift 2 ;;
@@ -55,7 +58,7 @@ fi
 # which engineers rightly distrust), else /tmp/wip
 if [ -z "${SD:-}" ]; then SD=$(ls -td "$(git rev-parse --show-toplevel 2>/dev/null || pwd)"/.claude/overnight/run-*/ 2>/dev/null | head -1); SD="${SD%/}"; fi
 if [ "$given" -ne 1 ]; then
-  echo "REFUSED: say what card this task is: --card <id>, --review <id>, --new \"<title>\", or --no-card for chat that is no task." >&2; exit 5
+  echo "REFUSED: say what card this task is: --card <id>, --review <id>, --second-review <id>, --new \"<title>\", or --no-card for chat that is no task." >&2; exit 5
 fi
 if [ -n "$specfile" ] && [ -z "$title" ]; then echo "REFUSED: --spec goes with --new" >&2; exit 5; fi
 dir="${3:-${SD:-/tmp}/wip}"

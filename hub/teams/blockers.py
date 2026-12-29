@@ -20,6 +20,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from hub.auth.deps import AuthContext
+from hub.console import timefmt
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import new_id, now
@@ -55,7 +56,8 @@ def date(value: Any, at: datetime | None = None) -> str:
     """A date a wait ends on, as it is stored."""
     at = at or datetime.now(UTC)
     try:
-        d = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+        text = str(value).strip()
+        d = timefmt.day_given(text) or datetime.fromisoformat(text.replace("Z", "+00:00"))
         d = d if d.tzinfo else d.replace(tzinfo=UTC)
         ok = at < d <= at + timedelta(days=MAX_DAYS)
     except (ValueError, OverflowError):
@@ -63,6 +65,13 @@ def date(value: Any, at: datetime | None = None) -> str:
     if not ok:
         raise HubError(422, f"the date must lie ahead, at most {MAX_DAYS} days")
     return _iso(d)
+
+
+def until_words(kind: str | None, ref: str | None) -> str:
+    """What ends a wait, for a note on the card: he reads those too."""
+    if not kind:
+        return ""
+    return f" until {timefmt.at12(ref)}" if kind == "date" else f" until {kind} {ref}"
 
 
 async def no_ring(c: Any, waits: str, for_: str) -> None:
@@ -178,7 +187,7 @@ async def park_in(
     )
     on = ("agent", lead or r["assignee_id"] or actor)
     await open_row(c, k, actor, on, reason, ("date", until), ts, told=True)
-    note = f"parked until {until[:10]}: {reason}"
+    note = f"parked until {timefmt.on12(until)}: {reason}"
     was = {"unblocked": waited} if waited and r["state"] != "submitted" else {}
     await audit(c, actor, "task.stage", k, {"from": r["state"], "to": "submitted", "note": note, "by": by} | was)  # fmt: skip
     return await dtasks._record_update(c, k, actor, "submitted", note, None)  # noqa: SLF001
@@ -348,7 +357,7 @@ async def _look(db: Database, b: Any) -> tuple[str, str, bool]:
         )
         return (f"cleared: Ayman answered ask {ref}" if x else ""), "", True
     if kind == "date" and ref <= _iso(datetime.now(UTC)):
-        return f"cleared: {ref[:16].replace('T', ' ')} UTC has come", "", True
+        return f"cleared: {timefmt.at12(ref)} has come", "", True
     if kind == "card":
         x = await db.fetchone("SELECT state FROM tasks WHERE message_id=?", (ref,))
         if x is None or x["state"] in ("canceled", "failed"):

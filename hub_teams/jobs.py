@@ -18,6 +18,9 @@ passed over until it runs again.
 A job that runs longer than its lane's limit ($AGENT_JOBS_<LANE>_LIMIT_S) is stopped (exit 124): a hung job must not hold a slot for good. A slot is an flock, so a holder that dies frees it by
 itself; waiting tickets of dead processes are dropped.
 
+Disk: no test or build job starts while the temp folder's volume has less than $AGENT_JOBS_MIN_FREE_GB (default 10) GB free: a full
+disk fails every run on the host. Deploys are not held; a disk that cannot be read holds nothing.
+
 Urgent: `--urgent` (or AGENT_JOBS_URGENT=1) puts the job at the front of its lane's queue, behind only other urgent jobs; for a card the
 owner marked urgent, or one the lead flags. A job already running is never stopped for it. An ordinary job that has waited
 $AGENT_JOBS_AGE_S (1 h) counts as urgent, so a stream of urgent ones cannot starve it.
@@ -46,9 +49,11 @@ import functools
 import json
 import os
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -66,6 +71,7 @@ HEAVY = "heavy"
 HELD = "AGENT_JOBS_HELD"  # "slot=holderpid,..." of the lanes the surrounding job tree holds
 # a caller that hides its session from the command (foundry's ship) names it here for the result record; the job never sees it
 RESULT_SESSION = "AGENT_JOBS_SESSION"
+SESSION = "CLAUDE_CODE_SESSION_ID"  # set by Claude Code in what its session runs
 URGENT = "AGENT_JOBS_URGENT"
 WORKERS = "AGENT_JOBS_WORKERS"  # worker processes this heavy job may use (pytest -n)
 POLL_S = 0.5
@@ -131,6 +137,29 @@ def memory_pressure() -> int:
         return int(r.stdout.strip())
     except (OSError, ValueError, subprocess.SubprocessError):
         return 1
+
+
+MIN_FREE_GB = 10
+
+
+def free_disk_gb() -> float | None:
+    """GB (10^9 bytes) free where test runs write their temp files; None when it cannot be read (never hold on a guess)."""
+    fake = os.environ.get("AGENT_JOBS_DISK_FILE")  # tests: a file holding the GB free
+    try:
+        if fake:
+            return float(Path(fake).read_text().strip())
+        return shutil.disk_usage(tempfile.gettempdir()).free / 1e9
+    except (OSError, ValueError):
+        return None
+
+
+def low_disk() -> str:
+    """Why the disk holds heavy jobs, or "" when it does not."""
+    floor = _setting("AGENT_JOBS_MIN_FREE_GB", MIN_FREE_GB, 0, 1000)
+    free = free_disk_gb()
+    if free is None or free >= floor:
+        return ""
+    return f"holding: disk is low ({free:.1f} GB free, floor {floor} GB)"
 
 
 def free_memory_pct() -> int:
@@ -443,6 +472,8 @@ def _wait_turn(pool: str, ticket: Path) -> tuple[int, str]:
             )
         elif pool == HEAVY and (level := memory_pressure()) >= 2:
             why = short = f"holding: memory pressure is {'critical' if level >= 4 else 'warn'}"
+        elif pool == HEAVY and (full := low_disk()):
+            why, short = full, "holding: disk is low"
         else:
             for i, name in enumerate(names):
                 if i and free_memory_pct() < _setting("AGENT_JOBS_MIN_FREE_PCT", 50, 1, 99):
@@ -509,9 +540,12 @@ def _remember(pool: str, seconds: float) -> None:
         )
 
 
-def _history(entry: dict, queued: float, started: float, ended: float, rc: int) -> None:
+def _history(
+    entry: dict, queued: float, started: float, ended: float, rc: int, session: bool
+) -> None:
     """HUB-WAIT-METRICS: one line per finished job in $STATE/waits.jsonl: who queued when, started when, ended when. The hub reads it
-    (this host only) to tell time spent waiting in the queue from time spent working. Nothing about the command beyond its lane."""
+    (this host only) to tell time spent waiting in the queue from time spent working. `session`: a Claude Code session ran it, whose hook then has something to report (hub/gates/recorder.py).
+    Nothing about the command beyond its lane."""
     try:
         with open(state_dir() / "waits.jsonl", "a") as f:
             f.write(
@@ -523,6 +557,7 @@ def _history(entry: dict, queued: float, started: float, ended: float, rc: int) 
                         "started": started,
                         "ended": ended,
                         "rc": rc,
+                        "session": session,
                     }
                 )
                 + "\n"
@@ -588,7 +623,7 @@ def _leave_result(command: list[str], rc: int, started: float, session: str = ""
     """EVIDENCE-GATES: inside Claude Code, the job's true exit is left for that session's hook to report (a background run has no
     exit code the hook can see). On this machine only, readable by this user only; nothing is sent from here. A result that
     cannot be left is said, never swallowed."""
-    sid = session or os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    sid = session or os.environ.get(SESSION, "")
     if not sid or not all(c.isalnum() or c in "-_" for c in sid) or len(sid) > 100:
         return
     try:
@@ -786,7 +821,7 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False) -> 
         reap_group(child.pid, slot)
         rc = 128 - rc if rc < 0 else rc
         _leave_result(command, rc, started, session)
-        _history(entry, queued_at, started, clock(), rc)
+        _history(entry, queued_at, started, clock(), rc, bool(session or os.environ.get(SESSION)))
         if peak:
             with contextlib.suppress(OSError):
                 (state_dir() / f"{lane}.peaks").write_text(json.dumps([*_peaks(lane), peak][-20:]))
@@ -811,7 +846,9 @@ def status() -> dict:
         slots = len(slot_names(pool))
         seen = sorted(_durations(pool))
         typical = seen[len(seen) // 2] if seen else None
-        on_hold = pool == HEAVY and memory_pressure() >= 2  # no honest estimate behind a hold
+        on_hold = pool == HEAVY and (
+            memory_pressure() >= 2 or bool(low_disk())
+        )  # no honest estimate behind a hold
         queued = []
         for i, ticket in enumerate(
             _queue(pool), 1
@@ -835,6 +872,8 @@ def status() -> dict:
         }
     out["memory_pressure"] = memory_pressure()
     out["memory_free_pct"] = free_memory_pct()
+    out["disk_free_gb"] = None if (free := free_disk_gb()) is None else round(free, 1)
+    out["disk_hold"] = low_disk()
     return out
 
 
@@ -941,6 +980,10 @@ def main(argv: list[str]) -> int:
         level = s["memory_pressure"]
         word = "critical" if level >= 4 else "warn" if level >= 2 else "normal"
         print(f"memory: {word}, {s['memory_free_pct']}% free")
+        if s["disk_hold"]:
+            print(f"disk: {s['disk_hold']}")
+        elif s["disk_free_gb"] is not None:
+            print(f"disk: {s['disk_free_gb']} GB free")
         return 0
     if len(argv) >= 1 and argv[0] in LANES:
         lane, rest, what, urgent = argv[0], argv[1:], "", False

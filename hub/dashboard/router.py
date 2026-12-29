@@ -1,6 +1,6 @@
 """Owner-only dashboard: Jinja pages, HTMX fragments, an SSE live feed, and the pause button.
 
-Read-only except pause/resume and assigning a submitted task to an idle agent (owner actions,
+Read-only except pause/resume, the connections and assigning a submitted task to an idle agent (owner actions,
 CSRF-protected the same way). Message content is untrusted peer data: Jinja autoescapes it and
 the feed script writes it with textContent. Never mount this on the public endpoint.
 """
@@ -11,7 +11,6 @@ import asyncio
 import hashlib
 import json
 import time
-from collections import defaultdict
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -43,7 +42,6 @@ from hub.oauth import service as oauth
 from hub.oauth import slots as cloud_slots
 from hub.rooms import service as rooms
 from hub.rooms.errors import HubError
-from hub.teams import cardtruth
 
 HERE = Path(__file__).parent
 templates = Jinja2Templates(directory=str(HERE / "templates"))  # autoescape on for .html
@@ -55,10 +53,6 @@ templates.env.globals["asset"] = asset
 router = APIRouter(prefix="/dashboard", tags=["dashboard"], include_in_schema=False)
 
 RECENT = 30
-TASK_STATES = ("submitted", "working", "input_required", "completed", "failed", "canceled")
-DONE_STATES = ("completed", "failed", "canceled")
-BOARD_ACTIVE_LIMIT = 100
-BOARD_DONE_LIMIT = 15
 TITLE_MAX = 120
 SECURITY_HEADERS = {
     "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; base-uri 'none'",
@@ -96,13 +90,6 @@ def _short(env_row: Any) -> dict[str, Any]:
     }
 
 
-async def agents_by_machine(db: Database) -> list[tuple[str, list[dict[str, Any]]]]:
-    groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for a in await agents.list_agents(db):
-        groups[a["machine"] or "(no machine)"].append(a)
-    return sorted(groups.items())
-
-
 def _task_title(body: str, data_json: str | None) -> str:
     """Untrusted peer text, shown autoescaped and truncated: the task title, else the first line."""
     title = ""
@@ -114,58 +101,6 @@ def _task_title(body: str, data_json: str | None) -> str:
         pass
     title = title or (body.strip().splitlines() or [""])[0]
     return title if len(title) <= TITLE_MAX else title[: TITLE_MAX - 1] + "…"
-
-
-async def task_board(db: Database) -> dict[str, Any]:
-    """Tasks by A2A state (+ the idle agents a submitted task can be dragged onto)."""
-    cols: dict[str, list[dict[str, Any]]] = {st: [] for st in TASK_STATES}
-    for st in TASK_STATES:
-        limit = BOARD_DONE_LIMIT if st in DONE_STATES else BOARD_ACTIVE_LIMIT
-        rows = await db.fetchall(
-            "SELECT t.message_id, t.state, t.assignee_id, t.updated_at, t.result_ref, m.sender_id,"
-            " m.body, m.data, m.created_at, r.id AS room_id, r.name AS room_name, a.machine AS machine"
-            " FROM tasks t JOIN messages m ON m.id = t.message_id JOIN rooms r ON r.id = m.room_id"
-            " LEFT JOIN agents a ON a.id = t.assignee_id WHERE t.state = ? AND t.updated_at >= ?"
-            " ORDER BY t.updated_at DESC LIMIT ?",
-            (st, cardtruth.done_cut() if st in DONE_STATES else "", limit),
-        )
-        for r in rows:
-            cols[st].append(
-                {
-                    "id": r["message_id"],
-                    "title": _task_title(r["body"], r["data"]),
-                    "from": r["sender_id"],
-                    "room": r["room_name"] or r["room_id"],
-                    "assignee": r["assignee_id"],
-                    "machine": r["machine"],
-                    "updated_at": r["updated_at"],
-                    "result_ref": r["result_ref"],
-                }
-            )
-    idle = [
-        a
-        for a in await agents.list_agents(db)
-        if a["presence"]["status"] == "idle" and a["id"] != "ayman"
-    ]
-    return {"columns": [(st, cols[st]) for st in TASK_STATES], "idle": idle}
-
-
-async def rooms_summary(db: Database) -> list[dict[str, Any]]:
-    rows = await db.fetchall(
-        "SELECT r.id, r.name, r.kind, r.topic,"
-        " (SELECT COUNT(*) FROM members m WHERE m.room_id = r.id) AS members,"
-        " (SELECT MAX(created_at) FROM messages x WHERE x.room_id = r.id) AS last_activity,"
-        " (SELECT COUNT(*) FROM messages x WHERE x.room_id = r.id AND x.created_at > ?) AS last_hour"
-        " FROM rooms r WHERE r.archived_at IS NULL ORDER BY last_activity DESC, r.name",
-        (_hour_ago(),),
-    )
-    return [dict(r) for r in rows]
-
-
-def _hour_ago() -> str:
-    from hub.auth.tokens import in_seconds
-
-    return in_seconds(-3600)
 
 
 async def recent_messages(db: Database) -> list[dict[str, Any]]:
@@ -219,36 +154,11 @@ async def logout(request: Request, ctx: AuthContext = Depends(auth.owner)) -> Re
     return resp
 
 
-@router.get("/classic", response_class=HTMLResponse)
-async def page(request: Request) -> Response:
-    got = await _owner_or_redirect(request)
-    if isinstance(got, Response):
-        return got
-    db = get_db(request)
-    async with db.write() as c:
-        await audit(c, got.agent_id, "dashboard.view", None, {"ip": client_ip(request)})
-    return render(
-        request,
-        "dashboard.html",
-        groups=await agents_by_machine(db),
-        board=await task_board(db),
-        rooms=await rooms_summary(db),
-        messages=list(reversed(await recent_messages(db))),
-        paused=await _paused(request),
-        now=now(),
-        oauth_enabled=request.app.state.settings.public_oauth_enabled,
-        oauth=await _oauth_view(db, allow=request.app.state.settings.oauth_auto_approve),
-    )
-
-
-@router.get("/fragments/agents", response_class=HTMLResponse)
-async def agents_fragment(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HTMLResponse:
-    return render(request, "_agents.html", groups=await agents_by_machine(get_db(request)))
-
-
-@router.get("/fragments/board", response_class=HTMLResponse)
-async def board_fragment(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HTMLResponse:
-    return render(request, "_board.html", board=await task_board(get_db(request)))
+@router.get("/classic")
+async def classic() -> Response:
+    """The first dashboard, gone. A server never sees what follows `#`, but the browser keeps it across the redirect: home.js sends
+    `#oauth-section` on to the Security page, where the connections are."""
+    return RedirectResponse("/dashboard", status_code=303)
 
 
 async def do_assign(request: Request, ctx: AuthContext, message_id: str, agent_id: str) -> None:
@@ -294,29 +204,10 @@ async def do_assign(request: Request, ctx: AuthContext, message_id: str, agent_i
         await audit(c, ctx.agent_id, "dashboard.assign", message_id, {"agent": agent_id})
 
 
-@router.post("/tasks/{message_id}/assign", response_class=HTMLResponse)
-async def assign_task(
-    message_id: str,
-    request: Request,
-    agent_id: str = Form(max_length=64),
-    ctx: AuthContext = Depends(auth.owner),
-) -> HTMLResponse:
-    auth.check_csrf(request)
-    await do_assign(request, ctx, message_id, agent_id)
-    return render(request, "_board.html", board=await task_board(get_db(request)))
-
-
-@router.get("/fragments/rooms", response_class=HTMLResponse)
-async def rooms_fragment(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HTMLResponse:
-    return render(request, "_rooms.html", rooms=await rooms_summary(get_db(request)))
-
-
 async def _set_pause(request: Request, ctx: AuthContext, paused: bool) -> HTMLResponse:
     auth.check_csrf(request)
     await Limits.set_paused(get_db(request), ctx.agent_id, paused)  # audits admin.pause/resume
-    if request.headers.get("hx-target") == "pause-tile":  # the Security page's big switch
-        return render(request, "console/_sec_pause.html", paused=await _paused(request))
-    return render(request, "_pause.html", paused=await _paused(request))
+    return render(request, "console/_sec_pause.html", paused=await _paused(request))
 
 
 @router.post("/pause", response_class=HTMLResponse)

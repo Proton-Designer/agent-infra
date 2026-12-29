@@ -23,6 +23,7 @@ from typing import Any
 from hub import alive
 from hub.auth import scopes as sc
 from hub.auth.deps import AuthContext
+from hub.console import timefmt
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import new_id
@@ -50,7 +51,7 @@ def _iso(d: datetime) -> str:
 
 
 def hhmm(ts: str) -> str:
-    return datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone().strftime("%a %H:%M")
+    return timefmt.wd12(ts)
 
 
 def _line(value: Any, what: str, limit: int) -> str:

@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from hub.auth.deps import AuthContext
+from hub.console import timefmt
 from hub.db.conn import Database
 from hub.teams import common as cm
 from hub.teams import service, waitmetrics
@@ -33,16 +34,21 @@ async def team_stats(
         " WHERE t.team_id=? AND t.state='completed' AND t.updated_at>=?",
         (tid, d28),
     )
-    linked = [r for r in rows if r["due"]]
+    linked = [(r["done_at"], str(cm.due_kept(r["due"]))) for r in rows if r["due"]]
     m = len(linked)
-    n = sum(1 for r in linked if r["done_at"] <= r["due"] or r["done_at"][:10] <= r["due"][:10])
-    late_tasks = (await db.fetchone(
-        "SELECT COUNT(*) n FROM tasks t LEFT JOIN goals g ON g.id=t.goal_id WHERE t.team_id=? AND t.state IN ('submitted','working','input_required','review')"
-        " AND COALESCE(t.due_at, g.due_at) IS NOT NULL AND COALESCE(t.due_at, g.due_at) < ?", (tid, ts)))["n"]  # fmt: skip
-    late_dirs = (await db.fetchone(
-        "SELECT COUNT(*) n FROM goals WHERE (team_id=? OR id IN (SELECT goal_id FROM goal_assignees WHERE team_id=?))"
-        " AND status IN ('active','paused') AND archived_at IS NULL AND due_at IS NOT NULL AND due_at < ?", (tid, tid, ts)))["n"]  # fmt: skip
-    late = late_tasks + late_dirs
+    # any time of the day it was due is in time: the day where Ayman is, as he reads it
+    n = sum(1 for done_at, due in linked if timefmt.ymd(done_at) <= timefmt.ymd(due))
+    open_dues = await db.fetchall(
+        "SELECT COALESCE(t.due_at, g.due_at) AS due FROM tasks t LEFT JOIN goals g ON g.id=t.goal_id WHERE t.team_id=?"
+        " AND t.state IN ('submitted','working','input_required','review') AND COALESCE(t.due_at, g.due_at) IS NOT NULL",
+        (tid,),
+    )
+    open_dues += await db.fetchall(
+        "SELECT due_at AS due FROM goals WHERE (team_id=? OR id IN (SELECT goal_id FROM goal_assignees WHERE team_id=?))"
+        " AND status IN ('active','paused') AND archived_at IS NULL AND due_at IS NOT NULL",
+        (tid, tid),
+    )
+    late = sum(1 for r in open_dues if str(cm.due_kept(r["due"])) < ts)
     # 8 weekly buckets, Monday-based UTC, ending with the current week
     monday = (t0.astimezone(UTC) - timedelta(days=t0.astimezone(UTC).weekday())).replace(
         hour=0, minute=0, second=0, microsecond=0

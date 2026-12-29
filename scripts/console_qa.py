@@ -84,7 +84,6 @@ PAGES: tuple[tuple[str, str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("rules-violations", "/dashboard/rules?item=violations", (q("violation-group"),), ()),
     ("security", "/dashboard/security", (q("toggles"),), ()),
     ("setup", "/dashboard/setup", (q("setup-intro"), q("setup")), ()),
-    ("classic", "/dashboard/classic", (), ()),
     ("activity", "/dashboard/activity", (), ()),
 )  # fmt: skip
 AGENTS = (  # id, kind, tier, machine

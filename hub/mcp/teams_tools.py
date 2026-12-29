@@ -12,7 +12,7 @@ from pydantic import Field
 from hub.mcp.tools import hub_ctx, tool
 from hub.rooms.errors import HubError
 from hub.teams import common as cm
-from hub.teams import delivery, directives, pipeline, reports, service
+from hub.teams import delivery, directives, pipeline, reports, reviews, service
 
 CAP = 60  # rows returned per list
 STAGE_ORDER = ("in_progress", "blocked", "review", "backlog", "complete")
@@ -55,6 +55,15 @@ def _lite_dir(d: dict[str, Any]) -> dict[str, Any]:
         "version",
     )
     return {k: d[k] for k in keys}
+
+
+DueAt = Annotated[
+    str | None,
+    Field(
+        max_length=40,
+        description="a date (2027-01-15: the end of that day where Ayman is), or an ISO time with its zone (without one: UTC)",
+    ),
+]
 
 
 @tool(
@@ -266,7 +275,7 @@ async def create_directive(
     ctx: Context,
     title: Annotated[str, Field(min_length=1, max_length=2000)],
     definition_of_done: Annotated[str, Field(min_length=1, max_length=2000)],
-    due_at: Annotated[str | None, Field(max_length=40)] = None,
+    due_at: DueAt = None,
     details: Annotated[str | None, Field(max_length=8000)] = None,
     team: Annotated[str | None, Field(max_length=80)] = None,
     agents: Annotated[list[str] | None, Field(max_length=20)] = None,
@@ -302,7 +311,7 @@ async def update_directive(
     title: str | None = None,
     definition_of_done: str | None = None,
     details: str | None = None,
-    due_at: Annotated[str | None, Field(max_length=40)] = None,
+    due_at: DueAt = None,
     status: Annotated[str | None, Field(max_length=20)] = None,
     rank: int | None = None,
 ) -> dict[str, Any]:
@@ -362,7 +371,7 @@ async def add_pipeline_task(
 
 
 @tool(
-    "Move a pipeline task to a stage: in_progress (take it), review (hand it in; your own card also straight from the backlog when the work is already done), complete, or back to in_progress; backlog to park it (not now: a note, and `until`=ISO date, default 14 days; the lead sees it again then); canceled with a note (the assignee, the poster or the team lead: also for work that was replaced). To block use block_task. With review, `reviewer` names who checks this card.",
+    "Move a pipeline task to a stage: in_progress (take it), review (hand it in; your own card also straight from the backlog when the work is already done), complete, or back to in_progress; backlog to park it (not now: a note, and `until`=2027-01-15 (the start of that day where Ayman is) or an ISO time with its zone, default 14 days; the lead sees it again then); canceled with a note (the assignee, the poster or the team lead: also for work that was replaced). To block use block_task. With review, `reviewer` names who checks this card, and `second_reviewer` a second one: then it needs both verdicts (`none` = no second any more).",
     public=False,
 )
 async def move_task(
@@ -371,13 +380,16 @@ async def move_task(
     stage: str,
     note: Annotated[str | None, Field(max_length=2000)] = None,
     reviewer: Annotated[str | None, Field(max_length=64)] = None,
+    second_reviewer: Annotated[str | None, Field(max_length=64)] = None,
     until: Annotated[str | None, Field(max_length=40)] = None,
 ) -> dict[str, Any]:
     who, state = hub_ctx(ctx)
     t = await pipeline.move_task(
-        state.db, state, who, task_id, stage, note, reviewer=reviewer, until=until
-    )
+        state.db, state, who, task_id, stage, note, reviewer=reviewer, second_reviewer=second_reviewer, until=until
+    )  # fmt: skip
     out = {"id": t["id"], "stage": t["stage"], "state": t["state"]}
+    if len(t.get("reviews", [])) > 1:
+        out["reviews"] = reviews.words(t["reviews"])  # who has answered, and who is waited for
     if t.get("parked"):
         out["parked_until"] = t["parked"]["until"]
     if t.get("ledger"):
@@ -392,7 +404,7 @@ async def move_task(
 
 
 @tool(
-    'Block a task on someone: `on` is "ayman", an agent id, or "team:<slug>"; or on what ends the wait by itself: "card:<id>" (it completes) or "date:<ISO>" (also as `until` beside an agent or team). They are notified once (DM + wake; Ayman: Needs-you list, a private message, a spoken line). Cannot do it honestly? Block with the reason: never weaken a check.',
+    'Block a task on someone: `on` is "ayman", an agent id, or "team:<slug>"; or on what ends the wait by itself: "card:<id>" (it completes) or "date:2027-01-15", as in move_task (also as `until` beside an agent or team). They are notified once (DM + wake; Ayman: Needs-you list, a private message, a spoken line). Cannot do it honestly? Block with the reason: never weaken a check.',
     public=False,
 )
 async def block_task(
