@@ -18,6 +18,7 @@ and after a full listing: `suspects` -> ask the source for each one directly -> 
                                             thing off, and only Ayman "acted": both silence reminders
   close(c, item_id, outcome, by, now)       done. Reminders of a call stay: an agent must not be able to silence them
   owner_acted(c, item_id, now)              Ayman did it himself: closed, and nothing more is said about it
+  owner_undid(c, item_id, now)              he took that back: open again, its reminders are planned afresh
   purge(c, now)                             retention
   get(c, item_id) -> Item | None, note(c, item_id, by, what, now)   read one; add a line to its history
   collector_on / collector_off / collector_ok
@@ -301,6 +302,12 @@ async def owner_acted(c: aiosqlite.Connection, item_id: str, now: datetime) -> N
     else:
         await close(c, item_id, OWNER_ACTED, OWNER, now)
     await cancel_queued(c, item_id, now, OWNER_ACTED)
+
+
+async def owner_undid(c: aiosqlite.Connection, item_id: str, now: datetime) -> None:
+    """He took that back (declined, then accepted). A new revision, or the reminders cancelled then would stay cancelled."""
+    await _new_revision(c, await _need(c, item_id), [], {}, now)
+    await move(c, item_id, "open", "ayman", now)
 
 
 # ---- upsert ----------------------------------------------------------------------------------

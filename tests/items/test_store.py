@@ -412,6 +412,17 @@ async def test_merge_with_another_time_withdraws_the_newer_ones_notices(db):
     assert (await item(db, a))["start_at"] == store.iso(NOW + 5 * H)
 
 
+async def test_what_he_took_back_is_open_with_a_new_revision(db):
+    a = await made(db, call())
+    row = await queue(db, a, "waiting")
+    async with db.write() as c:
+        await store.owner_acted(c, a, NOW)
+        await store.owner_undid(c, a, NOW)
+    got = await item(db, a)
+    assert (got["state"], got["outcome"], got["revision"]) == ("open", None, 2)
+    assert await outbox(db) == {row: ("canceled", 0)}
+
+
 async def test_merge_keeps_that_he_acted_on_either(db):
     a, b = await _two(db)
     row = await queue(db, a, "waiting")

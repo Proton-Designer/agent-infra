@@ -17,6 +17,7 @@
 | [phase4-public-endpoint.md](phase4-public-endpoint.md) | The public MCP endpoint (Funnel, OAuth) |
 | [hybrid-search.md](hybrid-search.md) | Embeddings and hybrid brain search |
 | [google-docs.md](google-docs.md) | Google Docs as brain notes |
+| [collectors.md](collectors.md) | The hub reads Gmail and the calendar itself: sign-in, switches, limits |
 | [email-bridge.md](email-bridge.md) | Email bridge for Spectre / Instinct |
 | [slack-bridge.md](slack-bridge.md) | Slack two-way bridge for Spectre |
 | [slack-doorbell.md](slack-doorbell.md) | Slack doorbell for Spectre |
