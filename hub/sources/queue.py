@@ -121,3 +121,27 @@ async def purge(c: aiosqlite.Connection, before: datetime) -> int:
         "DELETE FROM sort_queue WHERE state IN ('done','dropped') AND queued_at < ?", (iso(before),)
     )
     return cur.rowcount
+
+
+async def burst(c: aiosqlite.Connection, p: Pointer, now: datetime, quiet: timedelta) -> bool:
+    """`put` for a thing that changes many times in a row (a file): a change within `quiet` of the last one is part of it.
+    True: a new entry."""
+    async with c.execute(
+        "SELECT outside_id, arrived_at FROM sort_queue WHERE source_id=? AND thread_id=?"
+        " ORDER BY arrived_at DESC LIMIT 1",
+        (p.source_id, p.thread_id),
+    ) as cur:
+        last = await cur.fetchone()
+    if last is None:
+        return await put(c, p, now)
+    at = when(last["arrived_at"])
+    assert at is not None  # NOT NULL
+    if p.arrived_at <= at:  # seen already
+        return False
+    if p.arrived_at - at >= quiet:
+        return await put(c, p, now)
+    await c.execute(
+        "UPDATE sort_queue SET arrived_at=? WHERE source_id=? AND outside_id=?",
+        (iso(p.arrived_at), p.source_id, last["outside_id"]),
+    )
+    return False

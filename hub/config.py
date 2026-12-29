@@ -199,9 +199,15 @@ class Settings(BaseSettings):
         "agent-hub-collect-gmail"  # Keychain items (docs/runbooks/collectors.md)
     )
     collect_calendar_item: str = "agent-hub-collect-calendar"
+    # BOARD: the sorter and what it reads (hub/sources, docs/board/DESIGN.md). hub_state sorter_mode overrides without a restart
+    sorter: Literal["off", "shadow", "on"] = "off"
+    sorter_accounts: Annotated[list[str], NoDecode] = []  # config folders of Claude accounts
+    drive_own_accounts: Annotated[list[str], NoDecode] = []  # the hub's own service account(s)
 
     @field_validator(
         "collect_calendars",
+        "sorter_accounts",
+        "drive_own_accounts",
         "mcp_allowed_hosts",
         "wake_http_hosts",
         "wake_secret_items",
