@@ -238,6 +238,9 @@ async def test_aymans_queued_push_is_dropped_when_the_card_needs_him_no_more(hub
     monkeypatch.setattr(attention, "TZ", "America/Chicago")
     night = datetime(2026, 11, 26, 8, 30, tzinfo=UTC)  # 02:30 in Dallas
     morning = datetime(2026, 11, 26, 13, 1, tzinfo=UTC)
+    hub.app.state.wake._clock = lambda: (
+        night
+    )  # the hub's own look at them too, whatever the time is now
     team = await setup(hub, repo)
     tasks = [await card(hub, team, f"Card {n}", "in_progress") for n in range(2)]
     for task in tasks:
