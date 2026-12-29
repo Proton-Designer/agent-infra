@@ -160,7 +160,7 @@ def parse_ps(text: str) -> list[Proc]:
 def processes() -> list[Proc]:
     try:
         ps = subprocess.run(
-            ["ps", "-axo", "pid=,ppid=,rss=,command="],
+            ["ps", "-axww", "-o", "pid=,ppid=,rss=,command="],
             capture_output=True,
             text=True,
             timeout=10,
