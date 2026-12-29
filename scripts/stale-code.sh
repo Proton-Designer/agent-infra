@@ -7,6 +7,8 @@
 # The deploy time is the deploy dir's own HEAD reflog (written by every checkout there), so there is no stamp file to go wrong.
 # Env (tests): AGENT_INFRA_DATA, AGENT_INFRA_DEPLOY, AGENT_INFRA_AGENTS, LAUNCHCTL, PS.
 set -uo pipefail
+# shellcheck source=../integrations/launchd/lib.sh
+. "$(dirname "$0")/../integrations/launchd/lib.sh"
 DATA="${AGENT_INFRA_DATA:-$HOME/Library/Application Support/agent-infra}"
 DEPLOY="${AGENT_INFRA_DEPLOY:-$DATA/deploy}"
 AGENTS="${AGENT_INFRA_AGENTS:-$HOME/Library/LaunchAgents}"
@@ -18,7 +20,7 @@ long_running() {
   local pl
   for pl in "$AGENTS"/com.agent-infra.*.plist; do
     [ -f "$pl" ] && runs_deploy "$pl" || continue
-    case "$(plutil -extract KeepAlive raw -o - "$pl" 2>/dev/null)" in ""|false) continue ;; esac
+    case "$(plist_raw "$pl" KeepAlive 2>/dev/null)" in ""|false) continue ;; esac
     pl="${pl##*/com.agent-infra.}"; echo "${pl%.plist}"
   done
 }
@@ -33,7 +35,7 @@ for u in $(long_running); do
   pid="$(printf '%s\n' "$info" | sed -n 's/^[[:space:]]*pid = \([0-9][0-9]*\).*/\1/p' | head -1)"
   [ -n "$pid" ] || { echo "stale code: $u is loaded but NOT running"; bad=1; continue; }
   started="$(LC_ALL=C "${PS:-ps}" -o lstart= -p "$pid" 2>/dev/null)"
-  at="$(LC_ALL=C date -j -f '%a %b %e %T %Y' "$(echo "$started" | xargs)" +%s 2>/dev/null)" || at=""
+  at="$(epoch_of_start "$(echo "$started" | xargs)" 2>/dev/null)" || at=""
   [ -n "$at" ] || { echo "stale code: CANNOT TELL when $u (pid $pid) started"; bad=1; continue; }
   if [ "$at" -lt "$since" ]; then
     echo "stale code: $u (pid $pid) started before the deploy: it runs OLD code (scripts/prod.sh deploy restarts it)"; bad=1

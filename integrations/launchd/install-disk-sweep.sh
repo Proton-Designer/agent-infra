@@ -29,7 +29,7 @@ TXT
       DEST="$AGENTS_DIR/$L.plist"
       sed -e "s|__REPO__|$REPO|g" -e "s|__HOME__|$HOME|g" -e "s|__UV__|$UV|g" "$REPO/integrations/launchd/$L.plist" > "$DEST"
       chmod 644 "$DEST"
-      [ "${SKIP_LINT:-0}" = 1 ] || plutil -lint "$DEST" >/dev/null
+      [ "${SKIP_LINT:-0}" = 1 ] || plist_lint "$DEST" >/dev/null
       launchd_reload "$L" "$DEST" --scheduled || exit 1
       echo "installed $L"
     done

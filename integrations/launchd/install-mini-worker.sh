@@ -31,6 +31,6 @@ mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs/agent-infra"
 sed -e "s|__REPO__|$REPO|g" -e "s|__HOME__|$HOME|g" -e "s|__UV__|$UV|g" -e "s|__HUB_URL__|$HUB_URL|g" \
     "$REPO/integrations/launchd/$LABEL.plist" > "$DEST"
 chmod 644 "$DEST"
-plutil -lint "$DEST" >/dev/null
+plist_lint "$DEST" >/dev/null
 launchd_reload "$LABEL" "$DEST" || exit 1
 echo "installed $LABEL (logs: ~/Library/Logs/agent-infra/mini-worker.log)"

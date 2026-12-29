@@ -27,7 +27,7 @@ TXT
     mkdir -p "$AGENTS_DIR" "$HOME/Library/Logs/agent-infra"
     sed -e "s|__REPO__|$REPO|g" -e "s|__HOME__|$HOME|g" -e "s|__UV__|$UV|g" "$REPO/integrations/launchd/$LABEL.plist" > "$DEST"
     chmod 644 "$DEST"
-    [ "${SKIP_LINT:-0}" = 1 ] || plutil -lint "$DEST" >/dev/null
+    [ "${SKIP_LINT:-0}" = 1 ] || plist_lint "$DEST" >/dev/null
     launchd_reload "$LABEL" "$DEST" --scheduled || exit 1
     echo "installed $LABEL (03:30 daily)"
     ;;

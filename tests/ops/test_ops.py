@@ -23,6 +23,7 @@ from ops.config import (
 )
 from ops.paths import ALL_UNITS, Layout
 from ops.render import RenderError, render, validate
+from tests.launchd_lib import plist_is_valid
 
 REPO = Path(__file__).resolve().parent.parent.parent
 PATH_ENV = "/opt/homebrew/bin:/usr/bin:/bin"
@@ -89,14 +90,12 @@ def test_validate_rejects_unsafe_plists(tmp_path):
 
 
 def test_plutil_accepts_the_rendered_plists(tmp_path):
-    if subprocess.run(["which", "plutil"], capture_output=True).returncode != 0:
-        pytest.skip("plutil only on macOS")
     for unit in ALL_UNITS:
         f = tmp_path / f"{unit}.plist"
         f.write_bytes(
             render(unit, repo=REPO, uv="/usr/bin/uv", lay=lay_for(tmp_path), path_env=PATH_ENV)
         )
-        assert subprocess.run(["plutil", "-lint", str(f)], capture_output=True).returncode == 0
+        assert plist_is_valid(f)
 
 
 # ----------------------------------------------------------------------------- secrets and config
@@ -565,7 +564,8 @@ def test_install_checks_before_it_stops_anything_and_only_chmods_directories_it_
     loose = tmp_path / "loose"
     loose.mkdir()
     os.chmod(loose, 0o755)
-    script = f'die() {{ echo "$*" >&2; exit 1; }}\n{fn}\nmkdir_private "{loose}"'
+    lib = f'. "{REPO}/integrations/launchd/lib.sh"'  # prod.sh sources it: file_mode
+    script = f'{lib}\ndie() {{ echo "$*" >&2; exit 1; }}\n{fn}\nmkdir_private "{loose}"'
     r = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
     assert r.returncode == 1 and "mode 755" in r.stderr and (loose.stat().st_mode & 0o777) == 0o755
     new = tmp_path / "fresh"

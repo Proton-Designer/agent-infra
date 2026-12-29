@@ -27,6 +27,45 @@
 #   Returns 0, or 1 with one clear line on stderr: the service has been booted out and is now NOT running (step 1 already
 #   happened), plus the exact manual command. ("already" in a bootstrap error counts as success because step 2 proved the old
 #   job was gone; the loaded check in step 4 still has to hold. A bootout that fails for any reason is ignored: step 2 decides.)
+# ---- One macOS tool each, with a stand-in where that tool does not exist (Linux: a cloud container runs these scripts in the tests).
+# Where the macOS tool is there it is called exactly as before; the stand-ins do the same work for real and fail when it fails.
+
+# plist_lint <file>: 0 when the file is a readable property list.
+plist_lint() {
+  if command -v plutil >/dev/null 2>&1; then plutil -lint "$1"; return; fi
+  python3 -I -c 'import plistlib, sys; plistlib.load(open(sys.argv[1], "rb"))' "$1"
+}
+
+# plist_raw <file> <key>: a top-level value as `plutil -extract <key> raw` prints it (a dict: its keys, a list: its length); 1 when it is not there.
+plist_raw() {
+  if command -v plutil >/dev/null 2>&1; then plutil -extract "$2" raw -o - "$1"; return; fi
+  python3 -I -c '
+import plistlib, sys
+v = plistlib.load(open(sys.argv[1], "rb"))
+v = v[sys.argv[2]] if sys.argv[2] in v else sys.exit("no value at that key path: " + sys.argv[2])
+print(str(v).lower() if isinstance(v, bool) else "\n".join(sorted(v)) if isinstance(v, dict) else len(v) if isinstance(v, list) else v)' "$1" "$2"
+}
+
+# file_mode <path>: the user, group and other permission bits in octal (700).
+file_mode() {
+  local m
+  case "$OSTYPE" in darwin*) stat -f '%Lp' "$1"; return ;; esac
+  m="$(stat -c '%a' "$1")" || return 1
+  printf '%o\n' "$((8#$m & 8#777))"
+}
+
+# epoch_today_at <epoch> <hour>: the epoch of <hour>:00:00 local time on the day <epoch> falls on.
+epoch_today_at() {
+  case "$OSTYPE" in darwin*) date -j -r "$1" -v"$2"H -v0M -v0S +%s; return ;; esac
+  python3 -I -c 'import sys; from datetime import datetime as d; print(int(d.fromtimestamp(int(sys.argv[1])).replace(hour=int(sys.argv[2] or 0), minute=0, second=0, fold=0).timestamp()))' "$1" "$2"
+}
+
+# epoch_of_start <"Mon Nov 24 12:00:00 2026">: the epoch of a start time as `ps -o lstart=` prints it (C locale, local time).
+epoch_of_start() {
+  case "$OSTYPE" in darwin*) LC_ALL=C date -j -f '%a %b %e %T %Y' "$1" +%s; return ;; esac
+  python3 -I -c 'import sys, time; print(int(time.mktime(time.strptime(sys.argv[1], "%a %b %d %H:%M:%S %Y"))))' "$1"
+}
+
 # True (0) when something listens on 127.0.0.1:$1.
 launchd_port_busy() {
   if [ -n "${LAUNCHD_PORT_PROBE:-}" ]; then "$LAUNCHD_PORT_PROBE" "$1"; return; fi
