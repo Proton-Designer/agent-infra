@@ -115,20 +115,19 @@ async def line(db: Database, at: datetime | None = None) -> str:
     )
 
 
-async def settle_shown(db: Database, c: Any, at: datetime) -> int:
+# over `ladder_items`: its reader's session displayed the message
+SHOWN_SQL = (
+    "EXISTS (SELECT 1 FROM messages sm, hub_state hs, json_each(hs.value) j WHERE sm.seq=ladder_items.seq"
+    " AND hs.key='displayed:' || ladder_items.agent_id AND j.value=sm.id)"
+)
+
+
+async def settle_shown(c: Any, at: datetime) -> int:
     """End the ladder item of every message its reader proved it displayed (hub_state `displayed:<agent>`, written from the session's
-    own transcript). Returns how many items were settled. Runs inside the caller's transaction `c`."""
-    rows = await db.fetchall("SELECT key, value FROM hub_state WHERE key LIKE 'displayed:%'")
-    settled = 0
-    for r in rows:
-        agent, ids = r["key"].split(":", 1)[1], json.loads(r["value"])
-        if not ids:
-            continue
-        cur = await c.execute(
-            "UPDATE ladder_items SET done_at=?, due_at=NULL, fired=CASE WHEN fired='' THEN '1' ELSE fired || ',1' END"
-            " WHERE done_at IS NULL AND agent_id=?"
-            " AND seq IN (SELECT seq FROM messages WHERE id IN (SELECT value FROM json_each(?)))",
-            (at.isoformat(timespec="milliseconds").replace("+00:00", "Z"), agent, json.dumps(ids)),
-        )
-        settled += cur.rowcount
-    return settled
+    own transcript). Returns how many items were settled. Runs inside the caller's transaction `c`, in one statement."""
+    cur = await c.execute(
+        "UPDATE ladder_items SET done_at=?, due_at=NULL, fired=CASE WHEN fired='' THEN '1' ELSE fired || ',1' END"
+        f" WHERE done_at IS NULL AND {SHOWN_SQL}",
+        (at.isoformat(timespec="milliseconds").replace("+00:00", "Z"),),
+    )
+    return cur.rowcount
