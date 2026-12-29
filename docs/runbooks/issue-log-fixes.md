@@ -1,6 +1,6 @@
 # Issue log fixes: review and release guide
 
-Branch `sage/issue-log`, joined with `main` 39eb4614 (TYPE-ONCE and JOBS-LEASE are in). Shared root 14d4389b. "Item" = number in the Agent Hub Issue Log.
+Branch `sage/issue-log`, joined with `main` a1641a06 (TYPE-ONCE, JOBS-LEASE and PERSONA-NOTE are in). Shared root 14d4389b. "Item" = number in the Agent Hub Issue Log.
 
 ## Summary
 
@@ -19,7 +19,7 @@ Branch `sage/issue-log`, joined with `main` 39eb4614 (TYPE-ONCE and JOBS-LEASE a
 | First minutes | Agents are rung for direct mail of the last 24 h that never rang. An open unread outage that Ayman was never told of is pushed once |
 | First hour | One line for sign-ins that ran out over two days ago; a push for a last one that ran out since |
 | First pass against git | Cards finished in the last 7 days get a mark if an unreviewed commit shipped |
-| Boards and lists | Cards finished over 7 days ago disappear (shown on request) |
+| Boards and lists | Cards finished over 7 days ago are hidden, not removed (687 of 862 on the live hub): on Work, the task list has the tick box "Show finished tasks older than 7 days", and agents get them with `include_complete=all`. Nothing is deleted |
 
 **Only Ayman decides:** `HUB_DEADMAN` (rings at night), `HUB_BLOCKED_CLOCK=on`, `HUB_BRAIN_GAPS`, the always-on machines, whether the indexer reports counts (librarian passes cost usage), reconnecting apps, refreshing their tool lists.
 
@@ -125,12 +125,28 @@ Another agent tried to break the late parts, EVIDENCE and LINUX-TESTS, and start
 | Recorder notices | At most one message an hour to a lead, in the hub's own words |
 | `stale-code.sh` | Without its helpers it says it cannot tell |
 
+## After the review of 41cbf206
+
+| Finding | Fix |
+|---|---|
+| CARDS: CHANGES on a card whose holder is gone left it in progress with nobody | It goes to the backlog, the lead is told, the reviewer reads it in the answer. The daily list to the lead now names every open card without a holder outside the backlog |
+| MCP: `get_history` sent every body whole | Whole only what is for the reader (DM, @mention, Ayman's words) with its small text files; the start of the rest, as before. An app with the first tool list opens the rest with `query="id:ID"` |
+| EVIDENCE: "no report since the hand-in" was taken for a broken recorder | Only proof counts: an agent whose kind has no hooks, results the recorder lost or could not write, or a commit or agent-job over 15 minutes old that it never reported. Else a run that is not on record is refused, and the text says how to send what still waits |
+| The OAuth tests reached the live Brain on the Mini | A stand-in Brain that checks each token with the hub's own introspection. In every test the ports of this project's services on this machine are closed (`tests/no_live/sitecustomize.py`), also to a Python that a test starts with that folder on its path, and `test_isolation` fails when a new service is missing there |
+| First start: a push about `team-provisioner` | A machine's supervisor (scope `hub:provision`, no wake, has never read) is nobody's reader: no alarm, and whoever writes to it is told so. If it still shows, `hub agent inbox <id> --send-only` says it for good |
+| JOBS-LEASE: Ayman's 2 h line used up the day's budget | It neither uses up a push nor waits for one; his quiet hours still hold it |
+| A wait that ended by date or card rang members of a stopped team | It ends when the team runs again |
+| Two switch-ons of a team rule at once: 409 for the second | Both succeed |
+| A comment ending in a backslash hid the next line | Read as a shell reads it |
+
+Not changed: `read_inbox(mentions_only=true)` after a scoped wait passes over older posts of rooms heard in full. A plain read still has them; without that limit a page of old posts could hide the new ones.
+
 ## JOBS-LEASE, as joined (0a5b155d, a28dd028)
 
 Yours, with three changes for review:
 
 - `hub/machines/service.py`: the queue notice is decided and written in the transaction that stores the report, so two reports at once tell once and a failed notice is tried again.
-- Ayman's line at 2 hours has no hub-outage right any more: at night it waits for the end of quiet hours, and is dropped if the wait has ended by then (`attention._over`, `queue-wait`).
+- Ayman's line at 2 hours is no hub outage: at night it waits for the end of quiet hours, and is dropped if the wait has ended by then (`attention._over`, `queue-wait`).
 - `hub/teams/waits.py` reads 2 MB of `waits.jsonl` (was 200 KB): with a line a minute per waiting job, a day no longer fitted.
 
 ## JOIN commits
@@ -153,7 +169,7 @@ Yours, with three changes for review:
 
 ## Before the merge, on the Mini
 
-1. Bring in what `main` got after 39eb4614.
+1. Bring in what `main` got after a1641a06.
 2. `uv run pytest -m macos` (4 tests), `uv run pytest tests/scripts`, `make console-qa`.
 3. `HUB_TESTS_STRICT=1 make check`, with a browser and Docker: strict fails on a skip for want of one.
 4. Migrate a copy of the newest backup: `uv run python -m hub.db.migrate <copy>`.
@@ -181,7 +197,7 @@ Yours, with three changes for review:
 | CARDS | `schema_migrations` has 75; Done column says "last 7 days" |
 | EVIDENCE | `GET /v1/gates` (admin): `recorders` with version 0.2.19, `lost` 0; supervisor log `bin_refreshed` |
 
-Tested here on a28dd028 (only this page changed since): Linux, ordinary user, 4 workers: 7,495 passed, 32 skipped, 1 expected failure; serial 41 passed, 33 skipped (no browser). ruff, format and pyright clean. Plain `main` 14d4389b on the same machine: 71 failed.
+Tested here on Linux as an ordinary user with 4 workers, while stand-ins that answer 401 listened on the ports of the live services (as on the Mini): 45efc2e6 gave 7,537 passed, 32 skipped, 1 expected failure, 0 failed; serial 41 passed, 33 skipped (no browser). Five tests of `prod.sh status` and the done check still asked those stand-ins for /healthz: closed in the next commit, after which `tests/scripts`, `tests/public` and `test_isolation` (866 passed) reached none. ruff, format and pyright clean.
 
 Not proven here: the macOS tests, the browser tests, bash 3.2 and a copy of the live database.
 
