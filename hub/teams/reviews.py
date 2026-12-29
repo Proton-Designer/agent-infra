@@ -5,6 +5,8 @@ owner answers, never the assignee. A verdict is about one commit (card_reviews r
 current state): APPROVE of a commit that is no longer the card's tip approves nothing newer. CHANGES sends the card back to In progress (also when the work is already on main: it stays open), or to the backlog when nobody holds it any more, and its lead is told. A card with a
 reviewer is completed by git only after APPROVE (hub/rules/hygiene.py).
 
+One more thing counts as a verdict: the team's lead ships the card (`shipped`, sent by foundry/ship after the merge and the check).
+
 A verdict on a card that is finished by then is recorded and moves nothing; CHANGES is told to the team's lead (hub.teams.late). Nobody
 is asked to review a finished card."""
 
@@ -25,7 +27,7 @@ from hub.limits import get_limits
 from hub.messages import system_posts
 from hub.rooms.errors import HubError
 from hub.rules import hygiene
-from hub.teams import approval, late, truth
+from hub.teams import approval, derive, late, truth
 from hub.teams import common as cm
 
 VERDICTS = ("APPROVE", "CHANGES")
@@ -114,6 +116,24 @@ async def _judged(db: Database, task_id: str, given: str, note: str) -> tuple[st
     return (full["sha"] if said and full else said), tip
 
 
+async def _write(
+    c: Any, task_id: str, keys: list[str], named: str, value: str, by: str, ts: str
+) -> None:
+    for key in keys:
+        await c.execute(
+            "INSERT INTO card_reviews(task_id, sha, reviewer_id, requested_at, verdict, verdict_by, verdict_at)"
+            " VALUES (?,?,?,?,?,?,?) ON CONFLICT(task_id, sha) DO UPDATE SET verdict=excluded.verdict,"
+            " verdict_by=excluded.verdict_by, verdict_at=excluded.verdict_at",
+            (task_id, key, named, ts, value, by, ts),
+        )
+
+
+async def _put(c: Any, task_id: str, state: str, ts: str) -> None:
+    await c.execute(
+        "UPDATE tasks SET state=?, updated_at=? WHERE message_id=?", (state, ts, task_id)
+    )
+
+
 async def verdict(
     db: Database,
     state: Any,
@@ -190,18 +210,11 @@ async def verdict(
             moved = before != new
             if moved and new == "review":
                 said = f"{said}\n(moved to review by this verdict)"[:SAID_MAX]
-            await c.execute(
-                "UPDATE tasks SET state=?, updated_at=? WHERE message_id=?", (new, ts, task_id)
-            )
+            await _put(c, task_id, new, ts)
         named = row["reviewer_id"] if row is not None else ctx.agent_id
         # '' = the card's current state; the commit's own row is what was said about it, kept
-        for key in ([""] if current else []) + ([judged] if judged else []):
-            await c.execute(
-                "INSERT INTO card_reviews(task_id, sha, reviewer_id, requested_at, verdict, verdict_by, verdict_at)"
-                " VALUES (?,?,?,?,?,?,?) ON CONFLICT(task_id, sha) DO UPDATE SET verdict=excluded.verdict,"
-                " verdict_by=excluded.verdict_by, verdict_at=excluded.verdict_at",
-                (task_id, key, named, ts, value, ctx.agent_id, ts),
-            )
+        keys = ([""] if current else []) + ([judged] if judged else [])
+        await _write(c, task_id, keys, named, value, ctx.agent_id, ts)
         await audit(
             c, ctx.agent_id, "task.review.verdict", task_id, {"verdict": value, "sha": judged}
         )
@@ -279,3 +292,111 @@ async def _late(
         "message_id": task_id, "verdict": value, "state": before, "sha": judged,
         "warning": ". ".join(p for p in parts if p),
     }  # fmt: skip
+
+
+# ------------------------------------------------------------------------------------------------ reviewed by shipping
+FULL = re.compile(r"[0-9a-f]{40}")
+BY_SHIPPING = "reviewed by shipping"
+# is `lead` the author of a commit of the card? A commit is told by the git hook of the session that made it. The same change under
+# a new id (a rebase of somebody else's commit) is not writing it
+_WROTE = (
+    "SELECT EXISTS (SELECT 1 FROM card_commits k JOIN commit_agents a ON a.sha=k.sha AND a.agent_id=:lead WHERE k.task_id=:card"
+    " AND NOT (k.patch_id != '' AND EXISTS (SELECT 1 FROM card_commits o LEFT JOIN commit_agents w ON w.sha=o.sha WHERE"
+    " o.task_id=k.task_id AND o.patch_id=k.patch_id AND o.at <= k.at AND COALESCE(w.agent_id, '') != :lead)))"
+    # reported before the hub kept who made a commit: the branch says who was last
+    " OR EXISTS (SELECT 1 FROM card_branches b WHERE b.task_id=:card AND b.agent_id=:lead AND b.worked_tip=b.tip"
+    " AND NOT EXISTS (SELECT 1 FROM commit_agents x WHERE x.sha=b.tip)) AS wrote"
+)
+
+
+async def _went_in(db: Database, task_id: str, sha: str) -> tuple[str, str]:
+    """(the card's commit that `sha` brought to main, why there is none). git decides, in the repositories the hub knows."""
+    repo, tip, checked = await approval.newest(db, task_id)
+    if not checked:
+        return "", "its branch is in a repository the hub does not watch"
+    for where in [repo] if repo else await truth.repos(db):
+        if await truth.git(where, "merge-base", "--is-ancestor", sha, truth.trunk(where)) is None:
+            continue
+        if tip and await truth.git(where, "merge-base", "--is-ancestor", tip, sha) is None:
+            return "", f"the card's newest commit {tip[:12]} is not in what was shipped"
+        return tip or sha, ""
+    return "", f"the hub does not see {sha[:12]} on the main branch"
+
+
+async def shipped(
+    db: Database, state: Any, ctx: AuthContext, task_id: str, sha: str
+) -> dict[str, Any]:
+    """The ship tool merged `sha` for this card and its check passed. When the caller is the team's lead, that is the lead's review of
+    the card's commit in it: an APPROVE, recorded as "reviewed by shipping", so that the deploy completes the card. Who the caller is
+    comes from the token, what went in from git. It never stands in for a review of one's own work and never takes CHANGES back; when it
+    does not count, the card says so and what is missing. `line`: the same words for the tool's output."""
+    from hub.teams import pipeline
+
+    on()
+    sha = (sha or "").strip().lower()
+    if not FULL.fullmatch(sha):
+        raise HubError(422, "sha: the full id of the commit that was merged")
+    r, team = await pipeline._load(db, ctx, task_id)  # noqa: SLF001
+    cm.need_tasks(ctx)
+    await get_limits(state).guard_paused(db, ctx)
+    is_lead = await cm.is_lead(db, ctx, team)
+    judged, lacking = await _went_in(db, task_id, sha)
+    stands = await approval.stands(db, task_id)
+    me, ts, posted = ctx.agent_id, now(), None
+    out: dict[str, Any] = {"message_id": task_id, "recorded": False, "sha": judged}
+    async with db.write() as c:
+        # the card as it is now: a verdict, a block or another ship may have come while git was asked
+        async with c.execute(
+            "SELECT t.state, t.assignee_id, EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL)"
+            " AS waits, v.reviewer_id, v.verdict, v.verdict_by FROM tasks t LEFT JOIN card_reviews v ON v.task_id=t.message_id AND v.sha=''"
+            " WHERE t.message_id=?",
+            (task_id,),
+        ) as cur:
+            card = await cur.fetchone()
+        assert card is not None  # it was just read, and a card is never deleted
+        async with c.execute(_WROTE, {"card": task_id, "lead": me}) as cur:
+            wrote = bool((await cur.fetchone())["wrote"])
+        async with c.execute(
+            "SELECT 1 FROM card_reviews WHERE task_id=? AND sha=? AND verdict='APPROVE'", (task_id, judged)
+        ) as cur:  # fmt: skip
+            again = bool(judged) and await cur.fetchone() is not None
+        if card["state"] in FINISHED:
+            return {**out, "line": f"the card is already {card['state']}: nothing to record"}
+        if card["verdict"] == "APPROVE" and (stands or again):
+            return {**out, "line": f"the card has its APPROVE by {card['verdict_by']} already"}
+        if not is_lead:
+            lacking = f"{me} is not the team's lead"
+        elif card["assignee_id"] == me:
+            lacking = "the lead is the card's own assignee"
+        elif wrote:
+            lacking = "the lead wrote commits of it"
+        elif card["verdict"] == "CHANGES":
+            lacking = f"{card['verdict_by']} asked for changes, and that stands until it is handed in again"  # fmt: skip
+        elif card["waits"]:
+            lacking = "the card is blocked"
+        elif card["state"] == "submitted":
+            lacking = "the card is in the backlog, with nothing handed in"
+        if lacking and card["reviewer_id"] is None:
+            return {**out, "line": "nobody was asked to review this card: nothing to record"}
+        if lacking:
+            line = f"shipped {sha[:12]}, which is no review of this card: {lacking}. It still needs the verdict of {card['reviewer_id']}"
+            await late.keep_in(c, me, task_id, card["state"], line, late=False)
+            return {**out, "line": line}
+        said = f"{BY_SHIPPING}: the team's lead {me} merged {judged[:12]} with the ship tool"
+        out |= {"recorded": True, "line": said}
+        if card["reviewer_id"] is None:
+            # nothing waits for a review: a note, and no verdict that later work would have to renew
+            await late.keep_in(c, me, task_id, card["state"], said, late=False)
+            return out
+        if card["state"] != "review":
+            # as `verdict` does; before the row is written, because a new hand-in clears it
+            said += " (moved to review by this)"
+            await audit(c, me, "task.stage", task_id, {"from": card["state"], "to": "review", "note": said})  # fmt: skip
+        await _put(c, task_id, "review", ts)
+        await _write(c, task_id, ["", judged], card["reviewer_id"], "APPROVE", me, ts)
+        await audit(c, me, "task.review.verdict", task_id, {"verdict": "APPROVE", "sha": judged, "shipped": sha})  # fmt: skip
+        posted = await dtasks._record_update(c, task_id, me, "review", f"APPROVE: {said}", None)  # noqa: SLF001
+    await dtasks._announce(db, state.notifier, me, posted)  # noqa: SLF001
+    # what is live already (a branch that is live itself) has no deploy to wait for
+    await derive.run(db, state, task_id)
+    return out

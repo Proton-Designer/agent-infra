@@ -2,7 +2,9 @@
 one a full `make check` already passed (agent-job remembers it by git tree hash) or when the merge changed only docs (every path under docs/, adr/, research/, audit/ or board/: a *.md elsewhere is runtime).
 It only moves forward: a conflicting merge is aborted, and after a failed
 check or deploy it stops and says what is on main and what is live. Nothing is reset, forced or retried. After a full success
-the worktree whose head was shipped is removed, if removing it loses nothing."""
+the worktree whose head was shipped is removed, if removing it loses nothing.
+After the check and before the deploy it tells the hub, which records the ship as the lead's review of the card ("reviewed by shipping"),
+so that the deploy completes the card. The hub decides whether it counts; no answer from it ever stops a ship."""
 
 from __future__ import annotations
 
@@ -111,6 +113,27 @@ def _tidy(repo: str, sha: str) -> list[str]:
         return [f"worktree cleanup skipped: {str(e)[:120]}"]
 
 
+def _reviewed(card: str, sha: str) -> str:
+    """What the hub says about the ship as a review of the card. Never a failure of the ship: a hub that is older, down or refuses is
+    named, and the card then waits for its reviewer as before."""
+    try:
+        from hubkit import ApiError, Hub
+
+        try:
+            got = Hub().request("POST", f"/v1/tasks/{card}/shipped", {"sha": sha})
+            return f"card: {got['line']}"
+        except ApiError as e:
+            detail = e.detail.get("message") if isinstance(e.detail, dict) else e.detail
+            why = str(detail or f"it answered {e.status}")[:200]
+            if e.status == 404 and why == "Not Found":
+                why = "this hub does not record it yet"
+            elif e.status == 0:
+                why = "the hub did not answer"
+    except Exception as e:  # noqa: BLE001  the work is merged and checked: nothing here may stop the deploy
+        why = f"no usable answer ({type(e).__name__})"
+    return f"card: not recorded as reviewed by shipping: {why}. If a review was asked for, it still needs that verdict"
+
+
 def ship(given: dict[str, Any]) -> dict[str, Any]:
     repo, card = str(Path(given["repo"]).resolve()), given["card"]
     steps: list[str] = []
@@ -131,6 +154,7 @@ def ship(given: dict[str, Any]) -> dict[str, Any]:
             steps = [
                 f"git merge --no-ff {sha[:12]} ({title[:80]}; card: {card})",
                 " ".join(check),
+                "tell the hub: your ship is your review of the card, if you did not write it",
                 " ".join(deploy),
             ]
             return {
@@ -150,6 +174,8 @@ def ship(given: dict[str, Any]) -> dict[str, Any]:
         tree = _out(repo, "rev-parse", "HEAD^{tree}")
         for name, kind, command in (("check", "test", check), ("deploy", "deploy", deploy)):
             log = logs / f"ship-{name}.log"
+            if name == "deploy":  # before it: the deploy is what completes an approved card
+                steps.append(_reviewed(card, sha))
             if name == "check":
                 if _docs_only(repo, head):
                     steps.append(

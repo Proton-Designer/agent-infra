@@ -60,17 +60,21 @@ def marks(t: dict[str, Any]) -> list[str]:
     return [t[k]["text"] for k in ("late_changes", "unreviewed") if t.get(k)]
 
 
-async def keep_in(c: Any, actor: str, task_id: str, state: str, words: str) -> None:
-    """The note, inside the caller's transaction. The same words from the same agent, sent again, are kept once."""
+async def keep_in(
+    c: Any, actor: str, task_id: str, state: str, words: str, late: bool = True
+) -> None:
+    """The note, inside the caller's transaction. The same words from the same agent, sent again, are kept once. `late`: the card was
+    finished when it came."""
     note = words.strip()[:WORDS]
     async with c.execute(
         "SELECT 1 FROM audit_log WHERE target=? AND action='task.note' AND agent_id=? AND json_extract(detail,'$.note')=?"
-        " AND json_extract(detail,'$.late')=1 LIMIT 1",
-        (task_id, actor, note),
+        " AND COALESCE(json_extract(detail,'$.late'), 0)=? LIMIT 1",
+        (task_id, actor, note, int(late)),
     ) as cur:
         if await cur.fetchone() is not None:
             return
-    await audit(c, actor, "task.note", task_id, {"state": state, "note": note, "late": True})
+    detail = {"state": state, "note": note} | ({"late": True} if late else {})
+    await audit(c, actor, "task.note", task_id, detail)
 
 
 async def keep(db: Database, actor: str, task_id: str, words: str) -> bool:

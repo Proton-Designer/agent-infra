@@ -38,7 +38,7 @@ def _ok(repo: str, *args: str) -> bool:
         return False
 
 
-async def _newest(db: Database, task_id: str) -> tuple[str, str, bool]:
+async def newest(db: Database, task_id: str) -> tuple[str, str, bool]:
     """(repo, tip, checked) of the card's newest bound branch; ("", "", True) when it has none. Not checked: the hub does not
     know that repository, so no git ran there and the tip is only the last one it was told."""
     from hub.teams import truth  # truth reads verdicts through hygiene, which reads this
@@ -63,7 +63,7 @@ async def _newest(db: Database, task_id: str) -> tuple[str, str, bool]:
 
 
 async def current_tip(db: Database, task_id: str) -> str:
-    return (await _newest(db, task_id))[1]
+    return (await newest(db, task_id))[1]
 
 
 async def stands(db: Database, task_id: str) -> bool:
@@ -74,11 +74,11 @@ async def stands(db: Database, task_id: str) -> bool:
     if verdicts.get("") is None and approved and "" in verdicts:
         # the card's tip moved after an APPROVE (a second branch, a copy), so its current-state verdict was cleared: it still stands
         # when that tip is by now on trunk as the very change an approved commit carried (CARD-TRUTH C7)
-        repo, tip, checked = await _newest(db, task_id)
+        repo, tip, checked = await newest(db, task_id)
         return bool(tip and checked and await _landed_copy(repo, tip, approved))
     if verdicts.get("") != "APPROVE":
         return False
-    repo, tip, checked = await _newest(db, task_id)
+    repo, tip, checked = await newest(db, task_id)
     if not tip:
         return True
     if not checked:
