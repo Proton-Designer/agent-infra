@@ -14,6 +14,7 @@ import asyncio
 import logging
 import os
 import subprocess
+from dataclasses import dataclass
 
 from hub.db.conn import Database
 
@@ -66,10 +67,9 @@ async def current_tip(db: Database, task_id: str) -> str:
     return (await newest(db, task_id))[1]
 
 
-async def stands(db: Database, task_id: str) -> bool:
-    """True when the card's verdict now is APPROVE and it covers the card's current tip (a card with no branch: APPROVE is enough)."""
-    rows = await db.fetchall("SELECT sha, verdict FROM card_reviews WHERE task_id=?", (task_id,))
-    verdicts = {r["sha"]: r["verdict"] for r in rows}
+async def _covers(db: Database, task_id: str, verdicts: dict[str, str | None]) -> bool:
+    """True when this reviewer's verdict now ("" in `verdicts`, which holds what they said per commit) is APPROVE and it covers the card's
+    current tip (a card with no branch: APPROVE is enough)."""
     approved = [sha for sha, verdict in verdicts.items() if sha and verdict == "APPROVE"]
     if verdicts.get("") is None and approved and "" in verdicts:
         # the card's tip moved after an APPROVE (a second branch, a copy), so its current-state verdict was cleared: it still stands
@@ -149,16 +149,52 @@ async def _landed_copy(repo: str, tip: str, approved: list[str]) -> bool:
     return await asyncio.to_thread(_same_patch_as_approved, repo, trunk, tip, approved)
 
 
+@dataclass(frozen=True)
+class Asked:
+    """One of the card's reviewers (it has one, or two)."""
+
+    reviewer: str
+    verdict: str | None  # the one that holds for the card's tip now; None: still waited for
+    earlier: bool  # they approved a commit of the card before
+
+
+async def asked(db: Database, task_id: str) -> list[Asked]:
+    """The card's reviewers with the verdict of each that holds now. "CHANGES" holds until answered by a new hand-in; "APPROVE" only while
+    it covers the tip."""
+    rows = await db.fetchall(
+        "SELECT seat, sha, reviewer_id, verdict FROM both_card_reviews WHERE task_id=? ORDER BY seat",
+        (task_id,),
+    )
+    out = []
+    for r in rows:
+        if r["sha"]:
+            continue  # the row with no commit is the card's current state: who is asked, and what they say now
+        # an answer of somebody who was asked in this place before is not theirs
+        verdicts = {
+            v["sha"]: v["verdict"] for v in rows if (v["seat"], v["reviewer_id"]) == (r["seat"], r["reviewer_id"])
+        }  # fmt: skip
+        holds = r["verdict"]
+        if holds != "CHANGES":
+            holds = "APPROVE" if await _covers(db, task_id, verdicts) else None
+        earlier = any(sha and v == "APPROVE" for sha, v in verdicts.items())
+        out.append(Asked(r["reviewer_id"], holds, earlier))
+    return out
+
+
+def together(verdicts: list[str | None]) -> str | None:
+    """What a card's reviewers say between them: CHANGES of one is CHANGES, APPROVE takes all of them, else one is still waited for."""
+    if "CHANGES" in verdicts:
+        return "CHANGES"
+    return "APPROVE" if verdicts and all(v == "APPROVE" for v in verdicts) else None
+
+
 async def review(db: Database, task_id: str) -> tuple[bool, str | None]:
-    """(was a verdict asked for or given, the verdict that holds for the card's tip now). "CHANGES" holds until answered by a new
-    hand-in; "APPROVE" only while it covers the tip; None with asked=True: a verdict is still waited for."""
-    r = await db.fetchone("SELECT verdict FROM card_reviews WHERE task_id=? AND sha=''", (task_id,))
-    if r is None:
-        return False, None
-    if r["verdict"] == "APPROVE" and not await stands(db, task_id):
-        return True, None
-    if r["verdict"] is None and await stands(
-        db, task_id
-    ):  # C7: cleared by a moved tip, covered by an approved copy on trunk
-        return True, "APPROVE"
-    return True, r["verdict"]
+    """(was a verdict asked for or given, the verdict that holds for the card's tip now); None with asked=True: a verdict is still
+    waited for."""
+    given = [a.verdict for a in await asked(db, task_id)]
+    return bool(given), together(given)
+
+
+async def stands(db: Database, task_id: str) -> bool:
+    """Does an APPROVE, of both reviewers where the card has two, cover the card's current tip?"""
+    return (await review(db, task_id))[1] == "APPROVE"

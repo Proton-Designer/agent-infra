@@ -489,7 +489,7 @@ async def run(
 async def chase_reviewers(db: Database, state: Any, watched: dict[str, Head]) -> list[str]:
     """CARD-TRUTH A: a card whose work is LIVE but which waits for its reviewer's verdict stays in review on purpose, but nobody was
     told, and the verdict (sent as a message, or refused) was never recorded: DISK-LEAK and SUPERVISOR-MEM sat there for a day. After a
-    deploy the reviewer gets one system DM per (card, live commit): ids and the command only. Returns the cards chased."""
+    deploy the reviewer (with two: each who has not answered) gets one system DM per (card, live commit): ids and the command only. Returns the cards chased."""
     from hub.messages import system_posts  # noqa: PLC0415 (a late import: messages sit above derive)
 
     chased = []
@@ -497,34 +497,35 @@ async def chase_reviewers(db: Database, state: Any, watched: dict[str, Head]) ->
         move = await derive(db, card, watched)
         if card.blocked or move.to != "review" or "waiting for its reviewer" not in move.why:
             continue
-        row = await db.fetchone(
-            "SELECT r.reviewer_id, (SELECT substr(b.tip, 1, 12) FROM card_branches b WHERE b.task_id=r.task_id ORDER BY b.updated_at DESC,"
-            " b.rowid DESC LIMIT 1) AS tip FROM card_reviews r WHERE r.task_id=? AND r.sha='' AND r.verdict IS NULL",
-            (card.id,),
-        )
         live = move.why.split("deployed ", 1)[1][:8] if "deployed " in move.why else ""
-        key = f"chase:{card.id}:{live}"
-        if row is None or await db.fetchone("SELECT 1 FROM hub_state WHERE key=?", (key,)):
-            continue
-        text = (
-            f"Card {card.id} is live ({live}) and waits for your verdict on its commit {row['tip']}: "
-            f"`hub-card verdict {card.id} APPROVE|CHANGES <review-file>` (a verdict sent as a message is not recorded)."
-        )
-        data = {"kind": "verdict_chase", "card": card.id, "tip": row["tip"]}
-        async with db.write() as c:
-            if not await reminders.stands(c, row["reviewer_id"], data):
-                continue  # finished, blocked, answered or given to another reviewer since it was read
-            asked = await c.execute(
-                "INSERT OR IGNORE INTO hub_state(key, value, updated_at) VALUES (?,?,?)",
-                (key, "1", now()),
+        for row in await db.fetchall(  # each reviewer whose own answer is missing
+            "SELECT r.seat, r.reviewer_id, (SELECT substr(b.tip, 1, 12) FROM card_branches b WHERE b.task_id=r.task_id ORDER BY"
+            " b.updated_at DESC, b.rowid DESC LIMIT 1) AS tip FROM both_card_reviews r WHERE r.task_id=? AND r.sha='' AND r.verdict IS NULL"
+            " ORDER BY r.seat",
+            (card.id,),
+        ):
+            key = f"chase:{card.id}:{live}" + (":second" if row["seat"] == 2 else "")
+            if await db.fetchone("SELECT 1 FROM hub_state WHERE key=?", (key,)):
+                continue
+            text = (
+                f"Card {card.id} is live ({live}) and waits for your verdict on its commit {row['tip']}: "
+                f"`hub-card verdict {card.id} APPROVE|CHANGES <review-file>` (a verdict sent as a message is not recorded)."
             )
-            if asked.rowcount != 1:
-                continue  # by another pass (the hub's own and the one after a deploy are two programs)
-            room, seq = await system_posts.insert_agent(c, row["reviewer_id"], text, data)
-        notifier = getattr(state, "notifier", None)
-        if notifier is not None and seq is not None:
-            await system_posts.published(notifier, room, seq, row["reviewer_id"])
-        chased.append(card.id)
+            data = {"kind": "verdict_chase", "card": card.id, "tip": row["tip"]}
+            async with db.write() as c:
+                if not await reminders.stands(c, row["reviewer_id"], data):
+                    continue  # finished, blocked, answered or given to another reviewer since it was read
+                asked = await c.execute(
+                    "INSERT OR IGNORE INTO hub_state(key, value, updated_at) VALUES (?,?,?)",
+                    (key, "1", now()),
+                )
+                if asked.rowcount != 1:
+                    continue  # by another pass (the hub's own and the one after a deploy are two programs)
+                room, seq = await system_posts.insert_agent(c, row["reviewer_id"], text, data)
+            notifier = getattr(state, "notifier", None)
+            if notifier is not None and seq is not None:
+                await system_posts.published(notifier, room, seq, row["reviewer_id"])
+            chased = list(dict.fromkeys([*chased, card.id]))
     return chased
 
 

@@ -13,6 +13,7 @@
 {% if t.open_lines %}<div class="t-chip warn" data-open-lines>{{ t.open_lines }} open</div>{% endif %}
 {% if t.git and t.git.differs %}<div class="t-chip warn" data-git="differs" title="{{ t.git.differs.why }} (checked {{ t.git.ago }} ago)">git says {{ t.git.differs.says }}</div>{% elif t.git %}<div class="muted small" data-git="ok">checked against git {{ t.git.ago }} ago</div>{% endif %}
 {% if t.blocker %}<div class="t-chip blocker">blocked on {{ "Ayman" if t.blocker.on_id == "ayman" else t.blocker.on_id }}</div><div class="muted small">{{ t.blocker.reason }}{% if t.blocker.until %} (until {{ t.blocker.until }}){% endif %}</div>{% endif %}
+{% for x in t.reviews %}<div class="muted small" data-review>{{ x }}</div>{% endfor %}
 {% for x in t.late %}<div class="t-chip warn" data-late>{{ x }}</div>{% endfor %}
 {% if t.parked %}<div class="t-chip" data-parked>parked until {{ t.parked.until[:10] }}</div><div class="muted small">{{ t.parked.reason }}</div>{% endif %}</article>
 {% else %}<p class="muted none">Nothing here.</p>{% endfor %}</div></section>{% endfor %}</div>

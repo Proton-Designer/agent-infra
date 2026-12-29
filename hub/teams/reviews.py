@@ -1,6 +1,7 @@
 """PIPELINE-TRUTH phase C: the review is on the work card, not a card of its own.
 
-move_task(review, reviewer=...) asks; `hub-card verdict` (or update_task's `verdict`) answers. Only the named reviewer or the
+move_task(review, reviewer=...) asks; `hub-card verdict` (or update_task's `verdict`) answers. A card may have a
+second reviewer (second_reviewer=...): both are asked, it takes the APPROVE of both, and CHANGES of one sends it back. Only a named reviewer or the
 owner answers, never the assignee. A verdict is about one commit (card_reviews row card+sha; the row with sha '' is the card's
 current state): APPROVE of a commit that is no longer the card's tip approves nothing newer. CHANGES sends the card back to In progress (also when the work is already on main: it stays open), or to the backlog when nobody holds it any more, and its lead is told. A card with a
 reviewer is completed by git only after APPROVE (hub/rules/hygiene.py).
@@ -34,6 +35,11 @@ from hub.teams import common as cm
 VERDICTS = ("APPROVE", "CHANGES")
 SAID_MAX = 4000  # the reviewer's 2000 and the recorded `ran:` lines put in front: neither pushes the other out
 SHA = re.compile(r"[0-9a-f]{7,40}")
+SEATS = {
+    1: "card_reviews",
+    2: "card_second_reviews",
+}  # the card's reviewer, and the second one; read both as `both_card_reviews`
+NOBODY = "none"  # second_reviewer=none: the card has one reviewer again
 
 
 def on() -> None:
@@ -49,52 +55,143 @@ async def check_reviewer(db: Database, team_id: str, assignee: str | None, revie
         raise HubError(422, "the reviewer must be an active member of the card's team")
 
 
-async def pending(db: Database, task_id: str, reviewer: str) -> bool:
-    """This reviewer has already been asked and has not answered (an APPROVE that new work cleared was answered: ask again)."""
-    return (
-        await db.fetchone(
-            "SELECT 1 FROM card_reviews WHERE task_id=? AND sha='' AND reviewer_id=? AND verdict IS NULL AND requested_at != ''",
-            (task_id, reviewer),
-        )
-        is not None
-    )
-
-
-async def waiting_on(db: Database, task_id: str) -> str | None:
-    """The named reviewer whose verdict is still waited for."""
-    r = await db.fetchone(
-        "SELECT reviewer_id FROM card_reviews WHERE task_id=? AND sha='' AND verdict IS NULL",
+async def named(db: Database, task_id: str) -> list[Any]:
+    """The card's reviewers, one or two, each with what they say now (verdict None: waited for)."""
+    return await db.fetchall(
+        "SELECT seat, reviewer_id, requested_at, verdict, verdict_by, verdict_at FROM both_card_reviews WHERE task_id=? AND sha='' ORDER BY seat",
         (task_id,),
     )
-    return r["reviewer_id"] if r else None
 
 
-async def request(db: Database, actor: str, task_id: str, reviewer: str) -> None:
+def _pending(r: Any) -> bool:
+    """Asked, and not answered (an APPROVE that new work cleared was answered: ask again)."""
+    return r["verdict"] is None and r["requested_at"] != ""
+
+
+async def pending(db: Database, task_id: str, reviewer: str) -> bool:
+    """This reviewer has already been asked and has not answered."""
+    return any(r["reviewer_id"] == reviewer and _pending(r) for r in await named(db, task_id))
+
+
+async def waiting_on(db: Database, task_id: str) -> list[str]:
+    """The named reviewers whose verdict is still waited for."""
+    return [r["reviewer_id"] for r in await named(db, task_id) if r["verdict"] is None]
+
+
+def _seated(now: dict[int, str], reviewer: str | None, second: str | None) -> dict[int, str]:
+    """Who sits where after naming. `reviewer` alone takes the first place, as with one reviewer, and leaves the second one; somebody who
+    has a place keeps it."""
+    if second is None:
+        return now if reviewer is None or reviewer in now.values() else {**now, 1: reviewer}
+    if second == NOBODY:
+        first = reviewer or now.get(1) or now.get(2)
+        return {1: first} if first else {}
+    first = reviewer or now.get(1)
+    if first == second:
+        raise HubError(
+            422, f"{second} is the card's reviewer already: the second one is somebody else"
+        )
+    out = {seat: who for seat, who in now.items() if who in (first, second)}
+    for who in (first, second):
+        if who and who not in out.values():
+            out[next(seat for seat in SEATS if seat not in out)] = who
+    return out
+
+
+async def check_named(
+    db: Database, task_id: str, team_id: str, assignee: str | None, reviewer: str | None, second: str | None
+) -> None:  # fmt: skip
+    """Refused before anything moves."""
+    for who in (reviewer, second):
+        if who and who != NOBODY:
+            await check_reviewer(db, team_id, assignee, who)
+    if second:
+        on()
+        now = {r["seat"]: r["reviewer_id"] for r in await named(db, task_id)}
+        _seated(now, reviewer, second)
+
+
+async def request(
+    db: Database,
+    actor: str,
+    task_id: str,
+    reviewer: str | None,
+    second: str | None = None,
+    *,
+    again: bool = True,
+) -> list[str]:
+    """Name the card's reviewer, its second one (`NOBODY`: it has none any more), or both. Returns whom to ask. `again`: the card is
+    handed in with this, so it is a new question to everybody whose answer is missing; without it, asked once is asked."""
+    given = [who for who in (reviewer, second) if who and who != NOBODY]
     async with db.write() as c:
-        async with c.execute("SELECT state FROM tasks WHERE message_id=?", (task_id,)) as cur:
+        async with c.execute(
+            "SELECT state, assignee_id FROM tasks WHERE message_id=?", (task_id,)
+        ) as cur:
             row = await cur.fetchone()
         if row is not None and row["state"] in FINISHED:
             raise HubError(409, f"the card is {row['state']}: there is nothing to review on it")
-        await c.execute(
-            "INSERT INTO card_reviews(task_id, reviewer_id, requested_at) VALUES (?,?,?)"
-            " ON CONFLICT(task_id, sha) DO UPDATE SET reviewer_id=excluded.reviewer_id, requested_at=excluded.requested_at,"
-            " verdict=NULL, verdict_by=NULL, verdict_at=NULL",
-            (task_id, reviewer, now()),
-        )
-        await audit(c, actor, "task.review.request", task_id, {"reviewer": reviewer})
+        if row is not None and row["assignee_id"] in given:  # it was given to them meanwhile
+            raise HubError(409, "the assignee cannot review their own card")
+        rows = {r["reviewer_id"]: r for r in await named(db, task_id)}
+        was = {r["seat"]: who for who, r in rows.items()}
+        seats = _seated(was, reviewer, second)
+        moved = was.get(2) is not None and seats.get(1) == was[2]
+        if moved:  # the first one leaves and the second one stays, with what they said
+            await c.execute("DELETE FROM card_reviews WHERE task_id=?", (task_id,))
+            await c.execute(
+                "INSERT INTO card_reviews(task_id, sha, reviewer_id, requested_at, verdict, verdict_by, verdict_at) SELECT task_id, sha,"
+                " reviewer_id, requested_at, verdict, verdict_by, verdict_at FROM card_second_reviews WHERE task_id=?",
+                (task_id,),
+            )
+        if 2 not in seats:
+            await c.execute("DELETE FROM card_second_reviews WHERE task_id=?", (task_id,))
+        ask = []
+        for seat, who in seats.items():
+            has = rows.get(who)
+            if who not in given:
+                if again and given and has is not None and has["verdict"] is None:
+                    ask.append(who)  # the same question, to be answered now
+                continue
+            if has is not None and ((_pending(has) and not again) or (moved and has["verdict"])):
+                continue
+            await c.execute(
+                f"INSERT INTO {SEATS[seat]}(task_id, reviewer_id, requested_at) VALUES (?,?,?)"  # noqa: S608 (fixed names)
+                " ON CONFLICT(task_id, sha) DO UPDATE SET reviewer_id=excluded.reviewer_id, requested_at=excluded.requested_at,"
+                " verdict=NULL, verdict_by=NULL, verdict_at=NULL",
+                (task_id, who, now()),
+            )
+            ask.append(who)
+            await audit(c, actor, "task.review.request", task_id, {"reviewer": who})
+        if second and (gone := [who for who in was.values() if who not in seats.values()]):
+            await audit(c, actor, "task.review.request", task_id, {"no_longer": gone})
+    return ask
 
 
-def ask_line(task_id: str, title: str) -> str:
+def words(reviews: list[dict[str, Any]]) -> list[str]:
+    """What the card says of its reviewers (`reviews` as the pipeline puts them on it): who has answered, and who is waited for."""
+    out = []
+    for r in reviews:
+        who, by = r["reviewer"], r["by"]
+        if r["verdict"] is None:
+            out.append(f"waits for the review of {who}")
+        else:
+            said = "approved" if r["verdict"] == "APPROVE" else "asked for changes"
+            out.append(f"{by} {said}" + (f", for {who}" if by != who else ""))
+    return out
+
+
+def ask_line(task_id: str, title: str, other: str = "") -> str:
     return (
         f"Review card {task_id}: {title}\nVerdict on that card: `hub-card verdict {task_id} APPROVE|CHANGES <review-file>` "
         "(the file names the commit as @sha and what you re-ran). No review card of your own."
+        + (f" {other} reviews it too: the card needs both verdicts." if other else "")
     ) + (f" In the note, {evidence.RAN_HOW}." if gates.ON else "")
 
 
 async def waiting(db: Database, agent_id: str) -> list[Any]:
     """Cards in review that wait for this agent's verdict (the session-start brief)."""
     return await db.fetchall(
-        "SELECT r.task_id AS id, COALESCE(t.title, '') AS title FROM card_reviews r JOIN tasks t ON t.message_id=r.task_id"
+        "SELECT r.task_id AS id, COALESCE(t.title, '') AS title FROM both_card_reviews r JOIN tasks t ON t.message_id=r.task_id"
         " LEFT JOIN teams g ON g.id=t.team_id WHERE r.sha='' AND r.reviewer_id=? AND r.verdict IS NULL AND t.state='review'"
         " AND COALESCE(g.status, '') != 'archived'"
         " AND NOT EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL) ORDER BY r.requested_at LIMIT 5",
@@ -118,21 +215,28 @@ async def _judged(db: Database, task_id: str, given: str, note: str) -> tuple[st
 
 
 async def _write(
-    c: Any, task_id: str, keys: list[str], named: str, value: str, by: str, ts: str
+    c: Any, task_id: str, seat: int, keys: list[str], reviewer: str, value: str, by: str, ts: str
 ) -> None:
     for key in keys:
         await c.execute(
-            "INSERT INTO card_reviews(task_id, sha, reviewer_id, requested_at, verdict, verdict_by, verdict_at)"
-            " VALUES (?,?,?,?,?,?,?) ON CONFLICT(task_id, sha) DO UPDATE SET verdict=excluded.verdict,"
+            f"INSERT INTO {SEATS[seat]}(task_id, sha, reviewer_id, requested_at, verdict, verdict_by, verdict_at)"  # noqa: S608
+            " VALUES (?,?,?,?,?,?,?) ON CONFLICT(task_id, sha) DO UPDATE SET reviewer_id=excluded.reviewer_id, verdict=excluded.verdict,"
             " verdict_by=excluded.verdict_by, verdict_at=excluded.verdict_at",
-            (task_id, key, named, ts, value, by, ts),
+            (task_id, key, reviewer, ts, value, by, ts),
         )
 
 
-async def _put(c: Any, task_id: str, state: str, ts: str) -> None:
+async def _put(c: Any, task_id: str, state: str, ts: str, others: list[Any]) -> None:
+    """Put the card in `state` with a verdict. A card that comes to review clears what was said of it (it is a new hand-in); nothing new is
+    handed in here, so what the other reviewer (`others`) said of the same work stays."""
     await c.execute(
         "UPDATE tasks SET state=?, updated_at=? WHERE message_id=?", (state, ts, task_id)
     )
+    for r in others:
+        await c.execute(
+            f"UPDATE {SEATS[r['seat']]} SET verdict=?, verdict_by=?, verdict_at=? WHERE task_id=? AND sha=''",  # noqa: S608
+            (r["verdict"], r["verdict_by"], r["verdict_at"], task_id),
+        )
 
 
 async def verdict(
@@ -146,10 +250,8 @@ async def verdict(
 ) -> dict[str, Any]:
     from hub.teams import pipeline
 
-    row = await db.fetchone(
-        "SELECT reviewer_id FROM card_reviews WHERE task_id=? AND sha=''", (task_id,)
-    )
-    if row is None:
+    asked = await named(db, task_id)
+    if not asked:
         on()  # with the flag off, a card that was already asked for can still be answered: git holds it until then
     value = (value or "").strip().upper()
     if value not in VERDICTS:
@@ -161,12 +263,13 @@ async def verdict(
     cm.need_tasks(ctx)
     if r["assignee_id"] == ctx.agent_id:
         raise HubError(403, "you cannot give the verdict on your own card")
-    if not (cm.is_owner(ctx) or (row is not None and row["reviewer_id"] == ctx.agent_id)):
-        raise HubError(
-            403,
-            "only the card's named reviewer or the owner gives a verdict (the assignee names one: "
-            "move_task(review, reviewer=...))",
-        )
+    refused = HubError(
+        403,
+        "only the card's named reviewer or the owner gives a verdict (the assignee names one: "
+        "move_task(review, reviewer=...))",
+    )
+    if not (cm.is_owner(ctx) or any(x["reviewer_id"] == ctx.agent_id for x in asked)):
+        raise refused
     await get_limits(state).guard_paused(db, ctx)
     warning = ""
     own = note  # what the reviewer wrote: the commit judged is read from it, never from a recorded command's words
@@ -180,6 +283,8 @@ async def verdict(
     new = "working" if value == "CHANGES" else "review"
     said = f"{value}: {note}"[:SAID_MAX]
     posted, told, moved, to, his = None, None, False, "", ""
+    waited: list[str] = []
+    against = None
     async with db.write() as c:
         # the state as it is now: the card may have been finished while the verdict was being checked
         async with c.execute(
@@ -191,6 +296,14 @@ async def verdict(
         assert card is not None  # it was just read, and a card is never deleted
         before = card["state"]
         finished = before in FINISHED
+        asked = await named(db, task_id)
+        # Ayman's word stands for every reviewer; anybody else speaks for themselves
+        mine = [x for x in asked if cm.is_owner(ctx) or x["reviewer_id"] == ctx.agent_id]
+        if not (mine or cm.is_owner(ctx)):
+            raise refused  # somebody else was named meanwhile
+        others = [x for x in asked if x not in mine]
+        if value == "APPROVE" and current and not finished:
+            waited = [x["reviewer_id"] for x in others if x["verdict"] is None]
         holder = card["assignee_id"]  # who has it now: gone since it was handed in = nobody
         if new == "working" and not holder and not finished:
             new = "submitted"
@@ -207,15 +320,22 @@ async def verdict(
                 )
             if before == "working" and new == "review" and not current:
                 new = before  # APPROVE of an older commit than the tip: the work after it was not handed in, the card stays in progress
+            if before == "working":
+                against = next((x["verdict_by"] for x in others if x["verdict"] == "CHANGES"), None)
+            if new == "review" and against:
+                new = before  # the other reviewer sent it back: that stands until it is handed in again
+                said = f"{said[: SAID_MAX - 200]}\n({against} asked for changes, and that stands: the card stays in progress)"
             # CARD-TRUTH B4: a verdict on a card in progress puts it in review (APPROVE) itself
             moved = before != new
             if moved and new == "review":
                 said = f"{said}\n(moved to review by this verdict)"[:SAID_MAX]
-            await _put(c, task_id, new, ts)
-        named = row["reviewer_id"] if row is not None else ctx.agent_id
+            if waited:
+                said = f"{said[: SAID_MAX - 200]}\n(still waited for: the verdict of {waited[0]})"
+            await _put(c, task_id, new, ts, others)
         # '' = the card's current state; the commit's own row is what was said about it, kept
         keys = ([""] if current else []) + ([judged] if judged else [])
-        await _write(c, task_id, keys, named, value, ctx.agent_id, ts)
+        for seat, who in [(x["seat"], x["reviewer_id"]) for x in mine] or [(1, ctx.agent_id)]:
+            await _write(c, task_id, seat, keys, who, value, ctx.agent_id, ts)
         await audit(
             c, ctx.agent_id, "task.review.verdict", task_id, {"verdict": value, "sha": judged}
         )
@@ -256,9 +376,13 @@ async def verdict(
              "assignee_id": holder},
             team["id"],
         )  # fmt: skip
-    out = {"message_id": task_id, "verdict": value, "state": new, "sha": judged}
+    out: dict[str, Any] = {"message_id": task_id, "verdict": value, "state": new, "sha": judged}
+    if waited:
+        out["waiting_for"] = waited
     if stale:
         warning = f"{warning} {_older(tip, judged)}".strip()
+    if value == "APPROVE" and against:
+        warning = f"{warning} {against} asked for changes: the card stays in progress until it is handed in again.".strip()
     if new == "submitted":
         warning = f"{warning} Nobody holds this card any more: it is in the backlog, and needs somebody to make the changes.".strip()
     return {**out, "warning": warning} if warning else out
@@ -406,8 +530,7 @@ async def shipped(
         # the card as it is now: a verdict, a block or another ship may have come while git was asked
         async with c.execute(
             "SELECT t.state, t.assignee_id, EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL)"
-            " AS waits, v.reviewer_id, v.verdict, v.verdict_by FROM tasks t LEFT JOIN card_reviews v ON v.task_id=t.message_id AND v.sha=''"
-            " WHERE t.message_id=?",
+            " AS waits FROM tasks t WHERE t.message_id=?",
             (task_id,),
         ) as cur:
             card = await cur.fetchone()
@@ -415,35 +538,43 @@ async def shipped(
         async with c.execute(_WROTE, {"card": task_id, "lead": me}) as cur:
             made = await cur.fetchone()
         wrote = made is not None and bool(made["wrote"])
-        async with c.execute(
-            "SELECT 1 FROM card_reviews WHERE task_id=? AND sha=? AND verdict='APPROVE'", (task_id, judged)
-        ) as cur:  # fmt: skip
-            again = bool(judged) and await cur.fetchone() is not None
+        asked = await named(db, task_id)
+        # the lead speaks as the reviewer they are, else in the place of the card's reviewer; never for the second one, asked for beside
+        mine = next((x for x in asked if x["reviewer_id"] == me), asked[0] if asked else None)
+        others = [x for x in asked if x is not mine]
+        waited = [x["reviewer_id"] for x in others if x["verdict"] is None]
+        still = f"; still waited for: the verdict of {waited[0]}" if waited else ""
+        again = mine is not None and judged and await db.fetchone(
+            "SELECT 1 FROM both_card_reviews WHERE task_id=? AND seat=? AND sha=? AND verdict='APPROVE'",
+            (task_id, mine["seat"], judged),
+        )  # fmt: skip
+        against = next((x["verdict_by"] for x in asked if x["verdict"] == "CHANGES"), None)
         if card["state"] in FINISHED:
             return {**out, "line": f"the card is already {card['state']}: nothing to record"}
-        if card["verdict"] == "APPROVE" and (stands or again):
-            return {**out, "line": f"the card has its APPROVE by {card['verdict_by']} already"}
+        if mine is not None and mine["verdict"] == "APPROVE" and (stands or again) and not against:
+            return {**out, "line": f"the card has the APPROVE of {mine['verdict_by']} already{still}"}  # fmt: skip
         if not is_lead:
             lacking = f"{me} is not the team's lead"
         elif card["assignee_id"] == me:
             lacking = "the lead is the card's own assignee"
         elif wrote:
             lacking = WROTE
-        elif card["verdict"] == "CHANGES":
-            lacking = f"{card['verdict_by']} asked for changes, and that stands until it is handed in again"  # fmt: skip
+        elif against:
+            lacking = f"{against} asked for changes, and that stands until it is handed in again"
         elif card["waits"]:
             lacking = "the card is blocked"
         elif card["state"] == "submitted":
             lacking = "the card is in the backlog, with nothing handed in"
-        if lacking and card["reviewer_id"] is None:
+        if lacking and mine is None:
             return {**out, "line": "nobody was asked to review this card: nothing to record"}
         if lacking:
-            line = f"shipped {sha[:12]}, which is no review of this card: {lacking}. It still needs the verdict of {card['reviewer_id']}"
+            needs = [x["reviewer_id"] for x in asked if x["verdict"] != "APPROVE"] or [asked[0]["reviewer_id"]]  # fmt: skip
+            line = f"shipped {sha[:12]}, which is no review of this card: {lacking}. It still needs the verdict of {' and '.join(needs)}"
             await late.keep_in(c, me, task_id, card["state"], line, late=False)
             return {**out, "line": line}
         said = f"{BY_SHIPPING}: the team's lead {me} merged {judged[:12]} with the ship tool"
-        out |= {"recorded": True, "line": said}
-        if card["reviewer_id"] is None:
+        out |= {"recorded": True, "line": said + still}
+        if mine is None:
             # nothing waits for a review: a note, and no verdict that later work would have to renew
             await late.keep_in(c, me, task_id, card["state"], said, late=False)
             return out
@@ -451,10 +582,12 @@ async def shipped(
             # as `verdict` does; before the row is written, because a new hand-in clears it
             said += " (moved to review by this)"
             await audit(c, me, "task.stage", task_id, {"from": card["state"], "to": "review", "note": said})  # fmt: skip
-        await _put(c, task_id, "review", ts)
-        await _write(c, task_id, ["", judged], card["reviewer_id"], "APPROVE", me, ts)
+        await _put(c, task_id, "review", ts, others)
+        await _write(c, task_id, mine["seat"], ["", judged], mine["reviewer_id"], "APPROVE", me, ts)
         await audit(c, me, "task.review.verdict", task_id, {"verdict": "APPROVE", "sha": judged, "shipped": sha})  # fmt: skip
-        posted = await dtasks._record_update(c, task_id, me, "review", f"APPROVE: {said}", None)  # noqa: SLF001
+        posted = await dtasks._record_update(
+            c, task_id, me, "review", f"APPROVE: {said}{still}", None
+        )  # noqa: SLF001
     await dtasks._announce(db, state.notifier, me, posted)  # noqa: SLF001
     # what is live already (a branch that is live itself) has no deploy to wait for
     await derive.run(db, state, task_id)

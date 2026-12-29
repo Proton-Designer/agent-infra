@@ -631,10 +631,10 @@ async def move_task(
     ctx: AuthContext = Depends(current_agent),
     db: Database = Depends(get_db),
 ) -> dict[str, Any]:
-    reviewer = body.get("reviewer")
+    reviewer, second = body.get("reviewer"), body.get("second_reviewer")
     return await pipeline.move_task(
         db, _st(request), ctx, task_id, str(body.get("stage", "")), body.get("note"),
-        reviewer=str(reviewer) if reviewer else None, until=body.get("until"),
+        reviewer=str(reviewer) if reviewer else None, second_reviewer=str(second) if second else None, until=body.get("until"),
     )  # fmt: skip
 
 

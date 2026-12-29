@@ -345,7 +345,7 @@ async def archive_dead(db: Database) -> list[str]:
     rows = await db.fetchall(
         "SELECT DISTINCT t.message_id AS id, t.team_id, b.repo FROM tasks t JOIN card_branches b ON b.task_id=t.message_id"
         " JOIN messages m ON m.id=t.message_id AND m.sender_id='system'"
-        " WHERE t.state='review' AND b.branch LIKE 'unlinked-%' AND NOT EXISTS (SELECT 1 FROM card_reviews r WHERE r.task_id=t.message_id)"
+        " WHERE t.state='review' AND b.branch LIKE 'unlinked-%' AND NOT EXISTS (SELECT 1 FROM both_card_reviews r WHERE r.task_id=t.message_id)"
         " AND NOT EXISTS (SELECT 1 FROM card_branches o WHERE o.task_id=t.message_id AND o.branch NOT LIKE 'unlinked-%')"
         " AND NOT EXISTS (SELECT 1 FROM task_blockers w WHERE w.task_id=t.message_id AND w.resolved_at IS NULL)"
     )
@@ -359,7 +359,7 @@ async def archive_dead(db: Database) -> list[str]:
         async with db.write() as c:
             cur = await c.execute(  # still untouched: a verdict or a blocker that came meanwhile keeps it
                 "UPDATE tasks SET state='canceled', updated_at=? WHERE message_id=? AND state='review'"
-                " AND NOT EXISTS (SELECT 1 FROM card_reviews r WHERE r.task_id=message_id)"
+                " AND NOT EXISTS (SELECT 1 FROM both_card_reviews r WHERE r.task_id=message_id)"
                 " AND NOT EXISTS (SELECT 1 FROM task_blockers w WHERE w.task_id=message_id AND w.resolved_at IS NULL)",
                 (now(), r["id"]),
             )

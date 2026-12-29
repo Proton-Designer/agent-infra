@@ -49,7 +49,7 @@ async def main(path: str, ahead: float = 0.0) -> int:
     for r in rv:
         print(f"   {r['id']} author {r['assignee_id']} reviewer {r['reviewer'] or '(none named)'}")
     refused = await db.fetchall(
-        "SELECT r.task_id, t.state, r.reviewer_id FROM card_reviews r JOIN tasks t ON t.message_id=r.task_id"
+        "SELECT r.task_id, t.state, r.reviewer_id FROM both_card_reviews r JOIN tasks t ON t.message_id=r.task_id"
         " WHERE r.sha='' AND r.verdict IS NULL AND t.state NOT IN ('review','completed','canceled','failed')"
     )
     print(

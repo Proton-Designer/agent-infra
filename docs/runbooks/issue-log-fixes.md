@@ -160,10 +160,14 @@ Yours, with three changes for review:
 
 ## After the first round: reviews of a card
 
-Branch `sage/lead-ship`, on `main` c46b12c0. Rule: docs/20-messaging-hub.md, "Reviewed by shipping".
+Branches `sage/lead-ship`, on `main` c46b12c0, and `sage/second-reviewer`, on top of it. Rules: docs/20-messaging-hub.md, "Reviewed by shipping" and "A second reviewer".
 
 **Reviewed by shipping** (follow-up of item 19). **Cause:** the lead reads the last commit in chat and ships it, and no verdict on that commit is recorded, so the card stays in review after its deploy. **Look first:** `hub/teams/reviews.py` (`shipped`, `_went_in`, `_not_others`), `foundry/ship/run.py` (`_reviewed`). **Tests:** `tests/teams/test_shipped`, `tests/test_foundry` (ship).
 **Live:** the ship tool changed, so it is refused until a lead or Ayman runs `foundry approve ship` once. The hub now keeps who made each commit (`commit_agents`, before only for commits on `main`). Commits made before that, or where no hook ran, have no known maker: a card with one still needs a spoken verdict. No push, no setting. **Order:** any; old tool or old hub: ships as before, without the record.
+
+**Second reviewer.** **Look first:** migration `076_second_reviewer.sql`; `reviews.py` (`_seated`, `request`, `verdict`), `approval.py` (`asked`, `review`). **Tests:** `tests/teams/test_second_reviewer`.
+**Live:** nothing until somebody names one. New argument `second_reviewer` of `move_task`: apps that keep their first tool list see it after a refresh. The card and the board now show the reviewers, also for one. Changed for one reviewer too: a reviewer who was replaced no longer counts for the new one once the commit is on `main`; the lead is told after a day when somebody who asked for changes is silent on the next hand-in, and when a reviewer left the team; whoever claims a card stops being its reviewer, as after `reassign`.
+**Undo:** the second one reverts alone, the first after it; migration 076 stays. The old code then needs the first reviewer only: a card that waited for its second one completes at the next pass.
 
 **Who reads an address** (correction of UNREAD-ALARM). **Cause:** "has never read" was asked of the read cursor, and joining a room sets one, so on a used hub it was false for every agent. **Now:** an agent has read once it has asked for its messages (`read_inbox`, `/v1/inbox`, the stream, a room's history; written once per agent as `opened-inbox:<id>` in `hub_state`), once its cursor went forward, or when its cursor stands on a message from after it joined (readers from before this). A doorbell that only counts, and any other call, is not reading. This also corrects "nobody reads this address" for an identity without a wake that somebody put in a room. **Look first:** `hub/messages/forward.py` (`HAS_READ`, `opened`). **Tests:** `test_send_only_forward`, `test_unread_alarm`, `test_peek_setting`. **Live:** the two `--send-only` settings can stay.
 **A recorder's silence:** a job that no Claude Code session ran says nothing about a session's recorder, so it no longer excuses a run that is not on record (`waits.jsonl` now says `session`). Left: a commit made outside the session on purpose, then 15 minutes of waiting; it is audited.
@@ -204,7 +208,7 @@ Branch `sage/lead-ship`, on `main` c46b12c0. Rule: docs/20-messaging-hub.md, "Re
 | ALERTS | Machines page: MacBook "Asleep or away since" |
 | OAUTH | Security, Connections: "live sign-in" per connector |
 | MCP | `audit_log`: `mcp.*` rows with "arguments refused"; `hub_state` `tools_list:*` |
-| CARDS | `schema_migrations` has 75; Done column says "last 7 days" |
+| CARDS | `schema_migrations` has 75 (76 with the second reviewer); Done column says "last 7 days" |
 | EVIDENCE | `GET /v1/gates` (admin): `recorders` with version 0.2.19, `lost` 0; supervisor log `bin_refreshed` |
 
 Tested here on Linux as an ordinary user with 4 workers, while stand-ins that answer 401 listened on the ports of the live services (as on the Mini): 45efc2e6 gave 7,537 passed, 32 skipped, 1 expected failure, 0 failed; serial 41 passed, 33 skipped (no browser). Five tests of `prod.sh status` and the done check still asked those stand-ins for /healthz: closed in the next commit, after which `tests/scripts`, `tests/public` and `test_isolation` (866 passed) reached none. ruff, format and pyright clean.
