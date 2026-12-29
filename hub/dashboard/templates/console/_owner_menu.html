@@ -1,0 +1,9 @@
+{# The owner menu (hub/console/board_owners_view.menu): a button that opens a popover with a checkbox list. board-next.js places it, keeps it open across a press and gives the keyboard back. #}
+{% macro send(m, op, owner) %}hx-post="{{ m.url }}" hx-target="{{ m.target }}" hx-swap="outerHTML" hx-vals='{{ dict(m.fields, op=op, owner=owner)|tojson }}'{% endmacro %}
+{% macro owner_menu(m) %}<button type="button" class="n-pick{{ ' none' if m.none }}" id="pk-{{ m.key }}" popovertarget="om-{{ m.key }}" aria-haspopup="dialog" title="{{ m.full }}" aria-label="Who owns {{ m.name }}: {{ m.full }}" data-qa="owner-pick"><span>{{ m.label }}</span><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 3l5 5-5 5"/></svg></button>
+<div class="n-pop" id="om-{{ m.key }}" popover="auto" role="dialog" aria-label="Who owns {{ m.name }}" data-qa="owner-menu">
+{% if m.up %}<label class="n-opt" for="om-{{ m.key }}-up"><input type="checkbox" id="om-{{ m.key }}-up"{{ " checked" if m.same }} {{ send(m, "own" if m.same else "same", "") }}><span>Same as {{ m.up }}<small>{{ m.base }}</small></span></label><hr>{% endif %}
+{% for g in m.groups %}{% if g.title %}<b class="n-gl">{{ g.title }}</b>{% endif %}
+{% for value, label in g.rows %}{% set on = value in m.ticked %}<div class="n-opt"><label for="om-{{ m.key }}-{{ value }}"><input type="checkbox" id="om-{{ m.key }}-{{ value }}"{{ " checked" if on }} {{ send(m, "remove" if on else "add", value) }}><span>{{ label }}</span></label>{% if on and m.several %}{% if m.lead == value %}<b class="n-lead">Leads</b>{% else %}<button type="button" class="n-link" id="om-{{ m.key }}-lead-{{ value }}" aria-label="Make {{ label }} lead" {{ send(m, "lead", value) }}>Make lead</button>{% endif %}{% endif %}</div>{% endfor %}{% endfor %}
+<p>{{ m.hint }}</p>
+</div>{% endmacro %}
