@@ -20,8 +20,9 @@ from hub.trust import service as trust
 _NAME = re.compile(r"(?<![\w.%+\-@/\\#?&=])@([A-Za-z0-9][A-Za-z0-9._-]*+)(?![\w@/])")
 _FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
 _SPAN = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)", re.S)
-# a link names nobody: a URL with a scheme (or www., mailto:), and the target of a markdown link
-_URL = re.compile(r"\b(?:[a-z][a-z0-9+.\-]*://|www\.|mailto:)[^\s<>]*", re.I)
+# a link names nobody: a URL with a scheme (or www., mailto:), and the target of a markdown link.
+# The scheme is bounded: unbounded, "a.a.a..." was rescanned from every dot (quadratic, inside the send's write).
+_URL = re.compile(r"\b(?:[a-z][a-z0-9+.\-]{0,31}://|www\.|mailto:)[^\s<>]*", re.I)
 _TARGET = re.compile(r"\]\((?:[^()\n]|\([^()\n]*\))*\)")
 _PARAGRAPH = re.compile(r"\n[ \t]*\n")
 _TRAILING = (

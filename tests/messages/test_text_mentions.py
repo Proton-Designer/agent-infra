@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import time
 
 import pytest
 
@@ -200,3 +201,48 @@ async def test_words_from_outside_name_nobody(env, who, data):
     # the field still works: a bridge (or a relay) names who it means itself
     sent = await post(c, who, "for @carol", mentions=["bob"], **({"data": data} if data else {}))
     assert (await stored(db, sent))[0] == ["bob"]
+
+
+# every pattern of the parser, at the size limit of a message: none may grow with the square of the length
+HOSTILE = [
+    "a.",
+    "a-",
+    "a+",
+    "a://",
+    "www.",
+    "](",
+    "](((",
+    "](()",
+    "](a",
+    "`",
+    "``a",
+    "@",
+    "@a.",
+    "@a",
+    "\n ",
+    "\n\n`a",
+    "```\n",
+]
+
+
+def _fill(unit: str) -> str:
+    return "@bob " + (unit * (16384 // len(unit) + 1))[:16384]
+
+
+def _ticks() -> str:
+    """Runs of backticks, each of another length: none has a partner."""
+    return "@bob " + "".join("`" * k + "a" for k in range(1, 181))
+
+
+@pytest.mark.parametrize(
+    "body", [*(_fill(u) for u in HOSTILE), _ticks()], ids=[*map(repr, HOSTILE), "ticks"]
+)
+def test_a_long_hostile_text_is_read_quickly(body):
+    """The parse runs inside the send's write. The quadratic pattern took 0.4 s here, the slowest one now about 0.01 s:
+    the limit is far from both, and the best of three runs keeps a loaded machine out of it."""
+    took = []
+    for _ in range(3):
+        start = time.perf_counter()
+        text_mentions.names(body)
+        took.append(time.perf_counter() - start)
+    assert min(took) < 0.15
