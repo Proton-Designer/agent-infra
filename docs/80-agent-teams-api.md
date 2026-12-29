@@ -218,7 +218,7 @@ assignee only. A task cannot be `completed` while it has an open blocker (409 `b
 | blocked → in_progress | unblock (§5); a card that was blocked in review goes back to **review** by `stage=review`, and `in_progress` sends it back as well |
 | in_progress, blocked, review → backlog | **park** (below): `note` = why, `until` = ISO date (default 14 days) |
 | any → blocked | **422** use `block` (needs `on_kind`,`on_id`,`reason`) |
-| backlog → complete, blocked → complete/review, complete → anything | 409, and the text says what to do instead: take it up or hand it in; unblock or cancel it; put what is left on a new card (nobody reopens a finished card by hand; a new commit on its own branch does, where git moves the cards) |
+| backlog → complete, blocked → complete/review, complete → anything | 409, and the text says what to do instead: take it up or hand it in; unblock or cancel it; put what is left on a new card (nobody reopens a finished card by hand; a new commit on its own branch does, where git moves the cards). What was sent is kept on the card |
 
 Who may: its holder, the lead, a director (`hub:teams`) and the owner make every move their row allows; the named reviewer may block the
 card it is to review; the poster may cancel; other members nothing (403); outsiders see no card (404). `tests/teams/test_moves.py` holds the
@@ -237,6 +237,20 @@ progress and moves like one.
 **Cancel** (also for work that was replaced: `complete` would count it as finished): `move_task(stage="canceled", note)` or
 `update_task(canceled)`, from any open stage, by the assignee, the poster, the owner, a director or **the team's lead; the last two must say
 why** (422 without a note). Failing a card stays `update_task`.
+
+**What comes after a card is finished** (`hub/teams/late.py`) is recorded on it and never moves it: a note, a verdict, a hand-in, a
+block, an assignment, a commit report. A note or a verdict is accepted; anything that asks for a move still gets its 409, and what was
+sent is kept as a note on the card. **Only a commit made on it after it was finished reopens it**, where git moves the cards (not an older
+commit reported late, not binding its branch again); a parent also follows its children. A late **CHANGES** is told to the team's lead
+once, with the reviewer's words quoted as data: what is right goes on a new card that says `follows card <id>`. The card then carries
+`late_changes {by, at, text: "changes asked after it was finished"}`. If the commit that shipped is not the one that was reviewed, however
+the card was finished, it carries `unreviewed {commit, text: "shipped with a commit nobody reviewed"}` until somebody gives a verdict on that
+commit. Nobody can be asked to review a finished card.
+
+**Reminders ask the card again when they are delivered** (`hub/delivery/reminders.py`). A review request, a chase, a "forgotten" line, a daily
+list, a "blocked on you": once the card is finished, canceled, parked, answered, given to somebody else or of an archived team, the message
+rings nobody, wherever it waited (unread, quiet hours, a bundle, the usage window, the wake ladder), and whoever reads it finds
+`[hub: out of date, ...]` on its first line. A new kind of reminder about a card goes in `ASKS` there.
 
 **Finished cards leave after 7 days** (`cardtruth.DONE_DAYS`, counted from their last change): off the team board and its counts, the
 Tasks page, `GET /v1/tasks`, `list_pipeline` and `team_info`. Nothing is deleted: `include_complete=all` (REST and `list_pipeline`) and

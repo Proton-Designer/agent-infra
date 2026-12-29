@@ -128,6 +128,7 @@ async def named(db: Database) -> tuple[set[str], str]:
     # a note on a card that does not change stage is kept in the audit log only
     noted = await db.fetchall(
         "SELECT json_extract(detail,'$.note') AS note, NULL AS ref FROM audit_log WHERE action='task.note'"
+        " AND COALESCE(json_extract(detail,'$.late'), 0) = 0"  # what came too late for a finished card puts no work on it
     )
     bound = await db.fetchall("SELECT branch, tip FROM card_branches WHERE task_id IS NOT NULL")
     commits = await db.fetchall("SELECT sha FROM card_commits")
@@ -456,7 +457,7 @@ async def already_live(db: Database, watched: list[str]) -> list[dict[str, str]]
 
 
 async def sweep(db: Database, state: Any, at: datetime | None = None) -> dict[str, Any]:
-    from hub.teams import coverage, derive
+    from hub.teams import coverage, derive, late
 
     at = at or datetime.now(UTC)
     began = time.monotonic()
@@ -466,6 +467,9 @@ async def sweep(db: Database, state: Any, at: datetime | None = None) -> dict[st
         await _follow_rebases(db, repo)
         moved += await _follow_git(db, state, repo, seen)
     moved += await derive.run(db, state)  # the backstop for a hook that did not run
+    await late.unreviewed(
+        db
+    )  # what was finished since: did a review cover the commit that shipped?
     shas, said = await named(
         db
     )  # after the moves: their notes name nothing new, but a hand-in may just have arrived

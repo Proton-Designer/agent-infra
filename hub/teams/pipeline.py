@@ -14,11 +14,12 @@ from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import now
 from hub.delivery import tasks as dtasks
+from hub.delivery.reminders import FINISHED
 from hub.gates import admissions, directive_fields, evidence
 from hub.limits import get_limits
 from hub.messages import attention, system_posts
 from hub.rooms.errors import HubError
-from hub.teams import blockers, cardtruth, reviews
+from hub.teams import blockers, cardtruth, late, reviews
 from hub.teams import common as cm
 
 VOICE_MAX_AGE_S = (
@@ -48,8 +49,9 @@ def _ago(seconds: float) -> str:
 
 PIPELINE_SELECT = (
     "SELECT t.message_id, t.state, t.assignee_id, t.claimed_at, t.updated_at, t.priority, t.due_at, t.team_id, t.goal_id,"
-    " t.blocked_since, t.title, t.parent_id, m.body, m.sender_id, m.created_at AS created_at, b.id AS b_id, b.on_kind, b.on_id, b.reason, b.created_at AS b_at, b.until_kind, b.until_id, b.created_by AS b_by"
-    " FROM tasks t JOIN messages m ON m.id=t.message_id LEFT JOIN task_blockers b ON b.task_id=t.message_id AND b.resolved_at IS NULL"
+    " t.blocked_since, t.title, t.parent_id, m.body, m.sender_id, m.created_at AS created_at, b.id AS b_id, b.on_kind, b.on_id, b.reason, b.created_at AS b_at, b.until_kind, b.until_id, b.created_by AS b_by,"
+    + late.COLUMNS
+    + " FROM tasks t JOIN messages m ON m.id=t.message_id LEFT JOIN task_blockers b ON b.task_id=t.message_id AND b.resolved_at IS NULL"
 )
 
 
@@ -111,6 +113,8 @@ def _task_json(r: Any, *, lite: bool = False) -> dict[str, Any]:
         "blocker": {"on_kind": r["on_kind"], "on_id": r["on_id"], "reason": r["reason"], "since": r["b_at"],
                     "until": f"{r['until_kind']}:{r['until_id']}" if r["until_kind"] else None} if stage == "blocked" else None,
     }  # fmt: skip
+    if stage == "complete":
+        out |= late.shown(r)
     if stage == "backlog" and r["on_kind"]:
         out["parked"] = {"until": r["until_id"], "reason": r["reason"], "since": r["b_at"]}
     if r["parent_id"]:
@@ -512,6 +516,19 @@ def _refused(r: Any, cur: str, stage: str) -> HubError:
     return HubError(409, f"cannot move a task from {cur} to {stage}: {how}")
 
 
+async def _finished(
+    db: Database, state: Any, ctx: AuthContext, r: Any, what: str, words: str | None, to: str = ""
+) -> None:
+    """Somebody asks something of a card that is finished: it is written on the card (hub.teams.late), and refused."""
+    if r["state"] not in FINISHED:
+        return
+    await get_limits(state).guard_paused(db, ctx)
+    words = (words or "").strip()
+    said = f"asked after it was finished: {what}" + (f": {words}" if words else "")
+    if await late.keep(db, ctx.agent_id, r["message_id"], said):
+        raise HubError(409, f"{to or f'the card is {r["state"]}'}: {dtasks.instead(r['state'], '')}. {late.KEPT}")  # fmt: skip
+
+
 async def _cancel(
     db: Database, state: Any, ctx: AuthContext, task_id: str, note: str | None, check: Any
 ) -> dict[str, Any]:
@@ -525,6 +542,9 @@ async def _cancel(
         )  # fmt: skip
     if not (own or cm.is_owner(ctx) or (note or "").strip()):
         raise HubError(422, "say why it is canceled (what replaced it)")
+    await _finished(
+        db, state, ctx, r, "cancel it", note, f"cannot go from {r['state']} to canceled"
+    )
     await _set_state(db, state, ctx, r, "canceled", note, check=check)
     await _rollup(db, state, task_id)
     await cm.emit(
@@ -566,6 +586,12 @@ async def move_task(
         raise HubError(422, "use block_task (needs on, reason) to move a task to blocked")
     if until and stage != "backlog":
         raise HubError(422, "until goes with stage backlog (parking); block_task has its own")
+    if stage != "complete":
+        await _finished(db, state, ctx, r, f"move to {stage}", note, f"cannot move a task from complete to {stage}")  # fmt: skip
+    elif cur == "complete" and (note or "").strip():
+        await get_limits(state).guard_paused(db, ctx)
+        await late.keep(db, ctx.agent_id, task_id, note or "")
+        return await get_task(db, ctx, task_id)
     back = "review" if r["state"] == "review" else "in_progress"  # where a blocked card goes on
     if stage != cur and (cur, stage) != ("blocked", back):  # unblocking a parent is not moving it
         from hub.teams import derive  # lazy, as in _rollup
@@ -688,8 +714,7 @@ async def reassign(
     if not await cm.member_of(db, team["id"], assignee):
         raise HubError(422, "assignee must be an active team member")
     old = r["assignee_id"]
-    if r["state"] not in ("submitted", "working", "input_required", "review"):
-        raise HubError(409, "that card is finished")
+    await _finished(db, state, ctx, r, f"give it to {assignee}", None, "that card is finished")
     if old == assignee:
         return _task_json(r)
     await get_limits(state).guard_paused(db, ctx)
@@ -909,6 +934,15 @@ async def block_task(
         raise HubError(422, "on_kind must be agent, team or owner, or card or date")
     if not (1 <= len(reason.strip()) <= 500):
         raise HubError(422, "reason must be 1-500 characters")
+    await _finished(
+        db,
+        state,
+        ctx,
+        r,
+        f"block it on {on_id}",
+        reason,
+        f"cannot block a task that is {r['state']}",
+    )
     if on_kind == "agent" and on_id == "ayman":
         on_kind = "owner"  # by whatever word: a wait on him is a wait on him, with all that follows from it
     on_kind, on_id, u_kind, u_id = await blockers.target(db, ctx, r, on_kind, on_id, until)
@@ -1038,6 +1072,8 @@ async def unblock_task(
     if r["on_kind"] and r["state"] == "submitted":
         raise HubError(409, "task is parked, not blocked: move it to in_progress to take it up")
     if not r["on_kind"]:
+        if note and await _can_move(db, ctx, team, r):
+            await _finished(db, state, ctx, r, "unblock it", note, "task is not blocked")
         raise HubError(409, "task is not blocked")
     # it goes on where it was; in progress needs somebody who works on it
     back = "review" if r["state"] == "review" else "working" if r["assignee_id"] else "submitted"

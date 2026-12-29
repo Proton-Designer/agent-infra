@@ -133,6 +133,9 @@ async def _mark_merged(db: Database, card_id: str, note: str) -> bool:
     if said:
         return False
     async with db.write() as c:
+        async with c.execute("SELECT state FROM tasks WHERE message_id=?", (card_id,)) as cur:
+            if (await cur.fetchone())["state"] != "review":
+                return False  # finished or sent back since it was read
         await dtasks._record_update(c, card_id, "system", "review", note, None)
     return True
 

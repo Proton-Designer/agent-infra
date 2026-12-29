@@ -22,7 +22,7 @@ from hub.machines import service as machines
 from hub.messages import attachments as atts
 from hub.rooms.errors import HubError
 from hub.teams import common as cm
-from hub.teams import derive, directive_files, ledger, reports
+from hub.teams import derive, directive_files, late, ledger, reports
 from hub.teams import directives as dirs
 from hub.teams import files as tfiles
 from hub.teams import pipeline as pipe
@@ -529,6 +529,7 @@ class DbTeams(td.TeamsSource):
             {"id": g["id"], "title": g["title"]} if g else None,
         )
         view["ledger"] = await ledger.shown(self.db, task_id)  # TASK-243
+        view["late"] = late.marks(t)
         return view
 
     async def tasks(self, tid: str) -> list[dict[str, Any]]:
@@ -558,6 +559,7 @@ class DbTeams(td.TeamsSource):
                         "open_lines": open_lines.get(t["id"], {}).get("open", 0),
                         "blocker": t.get("blocker"),
                         "parked": t.get("parked"),
+                        "late": late.marks(t),
                         "priority": t.get("priority", "normal"),
                         "moves": list(pipe.moves(t, parent=t["id"] in above)),
                         "git": {
