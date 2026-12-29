@@ -61,6 +61,16 @@ STATE_OF = {
 }
 
 
+# stage -> the stages move_task (and block_task, for "blocked") takes a card to. The console offers exactly these.
+MOVES: dict[str, tuple[str, ...]] = {
+    "backlog": ("in_progress",),
+    "in_progress": ("blocked", "review", "complete"),
+    "blocked": ("in_progress",),
+    "review": ("in_progress", "complete"),
+    "complete": (),
+}
+
+
 def stage_of(state: str, has_open_blocker: bool) -> str:
     if state == "submitted":
         return "backlog"
@@ -111,6 +121,21 @@ async def get_task(
     return out
 
 
+async def _open_then_done(
+    db: Database, q: str, args: list[Any], include_complete: str, cap: int
+) -> list[Any]:
+    """Open cards newest first, never capped (a cap would drop the oldest, which are the ones that need a look), then the finished
+    ones: of the last DONE_DAYS, or all of them on request."""
+    if include_complete not in ("recent", "all"):
+        include_complete = "recent"  # any other value always meant the short list
+    by = " ORDER BY t.updated_at DESC"
+    rows = await db.fetchall(q + f" AND t.state IN {cardtruth.OPEN}" + by, tuple(args))
+    q += f" AND t.state NOT IN {cardtruth.OPEN}"
+    if include_complete == "recent":
+        q, args = q + " AND t.updated_at >= ?", [*args, cardtruth.done_cut()]
+    return [*rows, *await db.fetchall(q + by + " LIMIT ?", (*args, cap))]
+
+
 async def list_pipeline(
     db: Database,
     ctx: AuthContext,
@@ -128,7 +153,7 @@ async def list_pipeline(
     if assignee:
         q += " AND t.assignee_id=?"
         args.append(assignee)
-    rows = await db.fetchall(q + " ORDER BY t.updated_at DESC LIMIT 1000", tuple(args))
+    rows = await _open_then_done(db, q, args, include_complete, 1000)
     out: dict[str, list[dict[str, Any]]] = {s: [] for s in cm.STAGES}
     counts = dict.fromkeys(cm.STAGES, 0)
     for r in rows:
@@ -136,10 +161,8 @@ async def list_pipeline(
         counts[j["stage"]] += 1
         if stages and j["stage"] not in stages:
             continue
-        if len(out[j["stage"]]) < 200:
-            out[j["stage"]].append(j)
-    if include_complete != "all":
-        out["complete"] = out["complete"][:20]
+        out[j["stage"]].append(j)
+    out["complete"] = out["complete"][: 200 if include_complete == "all" else 20]
     result: dict[str, Any] = {"stages": out, "counts": counts}
     if await cardtruth.is_held(
         db, team["id"]
@@ -156,6 +179,7 @@ async def list_tasks(
     stage: str | None = None,
     assignee: str | None = None,
     limit: int = 100,
+    include_complete: str = "recent",
 ) -> list[dict[str, Any]]:
     q, args = PIPELINE_SELECT + " WHERE t.team_id IS NOT NULL", []
     if not team:  # CARD-TRUTH B5: across teams, what a long-stopped team holds is off the board (see hub.teams.cardtruth)
@@ -176,7 +200,7 @@ async def list_tasks(
     if assignee:
         q += " AND t.assignee_id=?"
         args.append(assignee)
-    rows = await db.fetchall(q + " ORDER BY t.updated_at DESC LIMIT 500", tuple(args))
+    rows = await _open_then_done(db, q, args, include_complete, 500)
     out = [_task_json(r, lite=True) for r in rows]
     if stage:
         out = [t for t in out if t["stage"] == stage]
@@ -457,10 +481,16 @@ async def move_task(
     check: dtasks.Check | None = None,
     reviewer: str | None = None,
 ) -> dict[str, Any]:
-    if stage not in cm.STAGES:
-        raise HubError(422, f"stage one of {cm.STAGES}")
     if note is not None and not isinstance(note, str):  # the REST body is free JSON
         raise HubError(422, "note must be text")
+    if stage == "canceled":  # not a stage of its own, but the word everybody tries
+        await _load(db, ctx, task_id)
+        await dtasks.update_task(
+            db, ctx, task_id, "canceled", note, None, get_limits(state), state.notifier, check=check
+        )  # fmt: skip
+        return await get_task(db, ctx, task_id)
+    if stage not in cm.STAGES:
+        raise HubError(422, f"stage one of {cm.STAGES}, or canceled")
     r, team = await _load(db, ctx, task_id)
     cm.need_tasks(ctx)
     if not await _can_move(db, ctx, team, r):
@@ -484,6 +514,16 @@ async def move_task(
         if stage != "review":
             raise HubError(422, "reviewer goes with stage review")
         await reviews.check_reviewer(db, team["id"], r["assignee_id"], reviewer)
+    if (
+        r["state"] == "input_required"
+        and not r["on_kind"]
+        and stage in ("in_progress", *MOVES[cur])
+    ):
+        # it asked for input and names nobody it waits for: shown in progress, so it moves like a card in progress
+        await _set_state(db, state, ctx, r, "working", note if cur == stage else None)
+        if cur == stage:
+            return await get_task(db, ctx, task_id)
+        r, team = await _load(db, ctx, task_id)
     if cur == stage:
         if reviewer and not await reviews.pending(db, task_id, reviewer):  # asked once is asked
             await get_limits(state).guard_paused(db, ctx)
@@ -498,7 +538,9 @@ async def move_task(
                 )
             return await get_task(db, ctx, task_id)
         return _task_json(r)
-    if cur == "blocked" and stage == "in_progress":
+    if stage not in MOVES[cur]:
+        raise HubError(409, f"cannot move a task from {cur} to {stage}")
+    if cur == "blocked":
         return await unblock_task(db, state, ctx, task_id, note, check=check)
     if (cur, stage) == ("backlog", "in_progress"):
         rule: str | None = None
@@ -520,13 +562,13 @@ async def move_task(
         await _set_state(db, state, ctx, r, "review", note)
         if reviewer:
             await _ask_review(db, state, ctx, team, r, reviewer)
-    elif (cur, stage) == ("in_progress", "complete") or (cur, stage) == ("review", "complete"):
+    elif stage == "complete":
         if r["on_kind"]:
             raise HubError(409, "task has an open blocker")
         if not cm.is_owner(ctx):  # EVIDENCE-GATES P2: Ayman's own word is evidence enough
             await evidence.on_complete(db, state.notifier, ctx.agent_id, task_id)
         await _set_state(db, state, ctx, r, "completed", note, check=check)
-    elif (cur, stage) == ("review", "in_progress"):
+    else:  # review -> in_progress
         await _set_state(db, state, ctx, r, "working", note, check=check)
         if r["assignee_id"] and r["assignee_id"] != ctx.agent_id:
             await _dm(
@@ -539,8 +581,6 @@ async def move_task(
                 + f" (task {task_id})",
                 {"kind": "task_sent_back", "task_id": task_id, "team_id": team["id"]},
             )
-    else:
-        raise HubError(409, f"cannot move a task from {cur} to {stage}")
     await _rollup(db, state, task_id)
     out = await get_task(db, ctx, task_id)
     await cm.emit(
@@ -1021,7 +1061,10 @@ async def needs_you(db: Database, ctx: AuthContext) -> list[dict[str, Any]]:
     rows = await db.fetchall(
         "SELECT b.task_id, b.reason, b.created_at AS since, b.created_by, t.title, t.team_id, tm.name AS team_name, b.on_id, m.body"
         " FROM task_blockers b JOIN tasks t ON t.message_id=b.task_id JOIN teams tm ON tm.id=t.team_id JOIN messages m ON m.id=t.message_id"
-        " WHERE b.on_kind='owner' AND b.resolved_at IS NULL ORDER BY b.created_at LIMIT 200"
+        " WHERE b.on_kind='owner' AND b.resolved_at IS NULL AND "
+        + cardtruth.HELD_SQL
+        + " ORDER BY b.created_at LIMIT 200",
+        (cardtruth.held_cut(),),
     )
     return [{"task_id": r["task_id"], "title": r["title"] or (r["body"] or "").split("\n", 1)[0][:200], "team_id": r["team_id"], "team_name": r["team_name"], "on_id": r["on_id"], "reason": r["reason"], "since": r["since"], "blocked_by": r["created_by"]} for r in rows]  # fmt: skip
 

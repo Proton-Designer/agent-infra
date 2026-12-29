@@ -29,7 +29,7 @@ from hub.db.conn import Database
 from hub.delivery import hook_presence, ladder
 from hub.messages import attention
 from hub.rooms.errors import HubError
-from hub.teams import ask_owner
+from hub.teams import ask_owner, cardtruth
 
 TEST_AGENT = re.compile(
     r"^(selftest|redteam|val-|zz-|e2e|test-|scratch|jarvis-e2e|jarvis-peer-test)|[-_](e2e|selftest|redteam|scratch)",
@@ -191,7 +191,8 @@ async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
     # 1. tasks waiting for input
     for r in await db.fetchall(
         "SELECT t.message_id, t.assignee_id, t.updated_at, m.sender_id, m.body, m.data FROM tasks t JOIN messages m ON m.id=t.message_id"
-        " WHERE t.state='input_required' ORDER BY t.updated_at DESC LIMIT 50"
+        f" WHERE t.state='input_required' AND (t.team_id IS NULL OR {cardtruth.HELD_SQL}) ORDER BY t.updated_at DESC LIMIT 50",
+        (cardtruth.held_cut(now),),
     ):
         who = r["assignee_id"] or (r["sender_id"] if r["sender_id"] != owner else None)
         title = _text(_task_title(r["body"], r["data"]))
@@ -208,7 +209,9 @@ async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
     # 2. unresolved blockers that wait on the owner
     for r in await db.fetchall(
         "SELECT b.id, b.reason, b.created_at, t.assignee_id, m.body, m.data FROM task_blockers b JOIN tasks t ON t.message_id=b.task_id"
-        " JOIN messages m ON m.id=t.message_id WHERE b.on_kind='owner' AND b.resolved_at IS NULL ORDER BY b.created_at DESC LIMIT 50"
+        " JOIN messages m ON m.id=t.message_id WHERE b.on_kind='owner' AND b.resolved_at IS NULL"
+        f" AND {cardtruth.HELD_SQL} ORDER BY b.created_at DESC LIMIT 50",
+        (cardtruth.held_cut(now),),
     ):
         who = r["assignee_id"]
         if not who:

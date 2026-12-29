@@ -557,7 +557,7 @@ class DbTeams(td.TeamsSource):
                         "open_lines": open_lines.get(t["id"], {}).get("open", 0),
                         "blocker": t.get("blocker"),
                         "priority": t.get("priority", "normal"),
-                        "moves": list(td.MOVES[st]),
+                        "moves": list(pipe.MOVES[st]),
                         "git": {
                             "ago": td.ago(_hours_since(git["at"])),
                             "differs": differs.get(t["id"]),

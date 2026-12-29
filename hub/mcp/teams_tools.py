@@ -362,7 +362,7 @@ async def add_pipeline_task(
 
 
 @tool(
-    "Move a pipeline task to a stage: in_progress (take it), review, complete, or back to in_progress. To block use block_task. With review, `reviewer` names who checks this card.",
+    "Move a pipeline task to a stage: in_progress (take it), review, complete, or back to in_progress; or canceled with a note (the assignee, the poster or the team lead: also for work that was replaced). To block use block_task. With review, `reviewer` names who checks this card.",
     public=False,
 )
 async def move_task(
@@ -466,7 +466,7 @@ async def resume_team(
 
 
 @tool(
-    "A team's pipeline (counts + tasks), optionally one `stage` or one `assignee`: a freshly compacted agent sees its queue here.",
+    'A team\'s pipeline (counts + tasks), optionally one `stage` or one `assignee`: a freshly compacted agent sees its queue here. Finished cards leave after 7 days; include_complete="all" shows older ones too.',
     read_only=True,
     public=False,
 )
@@ -475,17 +475,23 @@ async def list_pipeline(
     team: Annotated[str, Field(max_length=80)],
     stage: Annotated[str | None, Field(max_length=20)] = None,
     assignee: Annotated[str | None, Field(max_length=80)] = None,
+    include_complete: Annotated[str, Field(max_length=10)] = "recent",
 ) -> dict[str, Any]:
     who, state = hub_ctx(ctx)
     out = await pipeline.list_pipeline(
-        state.db, who, team, assignee=assignee, stages=[stage] if stage else None
+        state.db,
+        who,
+        team,
+        assignee=assignee,
+        stages=[stage] if stage else None,
+        include_complete=include_complete,
     )
     tasks: list[dict[str, Any]] = []
     truncated: dict[str, int] = {}
     # what is being worked on and what is stuck come first, so a long backlog cannot hide them
     for st in [stage] if stage else STAGE_ORDER:
         rows = out["stages"][st]
-        cap = STAGE_CAP[st]
+        cap = 100 if st == "complete" and include_complete == "all" else STAGE_CAP[st]
         tasks += rows[:cap]
         if out["counts"][st] > min(len(rows), cap):
             truncated[st] = out["counts"][st] - min(len(rows), cap)

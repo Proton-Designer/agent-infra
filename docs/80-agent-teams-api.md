@@ -216,18 +216,28 @@ assignee only. A task cannot be `completed` while it has an open blocker (409 `b
 | blocked → in_progress | unblock (§5) |
 | any → blocked | **422** use `block` (needs `on_kind`,`on_id`,`reason`) |
 | backlog → complete/review, complete → anything | 409 `bad_transition` |
-Cancel/fail stay `update_task` (canceled/failed).
+The moves are one table, `pipeline.MOVES`; the console offers exactly those. A card with `input_required` and no blocker is shown in
+progress and moves like one.
+
+**Cancel** (also for work that was replaced: `complete` would count it as finished): `move_task(stage="canceled", note)` or
+`update_task(canceled)`, from any open stage, by the assignee, the poster, the owner or **the team's lead; the lead must say why** (422
+without a note). Failing a card stays `update_task`.
+
+**Finished cards leave after 7 days** (`cardtruth.DONE_DAYS`, counted from their last change): off the team board and its counts, the
+Tasks page, `GET /v1/tasks`, `list_pipeline` and `team_info`. Nothing is deleted: `include_complete=all` (REST and `list_pipeline`) and
+"Show finished tasks older than 7 days" on the Tasks page bring them back, and a card is always there by its id. Open cards are read
+apart from finished ones and without a cap, so finished work never pushes an old open card off a list.
 
 ### REST
 | method path | body → result |
 |---|---|
-| `GET /v1/teams/{id}/pipeline?assignee=&stages=backlog,blocked&include_complete=0` | `{stages:{backlog:[…],in_progress:[…],blocked:[…],review:[…],complete:[…]}, counts:{backlog:n,…,complete:n}}`; `complete` is last 20 unless `include_complete=all`; each list newest-updated first, ≤ 200 |
+| `GET /v1/teams/{id}/pipeline?assignee=&stages=backlog,blocked&include_complete=0` | `{stages:{backlog:[…],in_progress:[…],blocked:[…],review:[…],complete:[…]}, counts:{backlog:n,…,complete:n}}`; `complete` is the last 20 of the last 7 days unless `include_complete=all` (then up to 200, any age); each list newest-updated first, open stages without a cap |
 | `POST /v1/teams/{id}/tasks` | `{title(1–200), details(≤15000), assignee?, directive_id?, priority?, due_at?}` → **201** PipelineTask (stage backlog; assignee gets a mention → wake) |
-| `GET /v1/tasks?team=&stage=&assignee=&limit=` | `{tasks:[PipelineTask]}` (team tasks visible to the caller; plus today's `claimed_by=me`, unchanged) |
+| `GET /v1/tasks?team=&stage=&assignee=&limit=&include_complete=` | `{tasks:[PipelineTask]}`, open cards first, finished ones of the last 7 days (`include_complete=all`: any age); across teams without the cards of an archived team or one stopped for 7 days (team tasks visible to the caller; plus today's `claimed_by=me`, unchanged) |
 | `PUT /v1/tasks/{id}/stage` | `{stage, note?}` → PipelineTask |
 | `POST /v1/tasks/{id}/block` | `{on_kind:"agent|team|owner", on_id, reason(1–500)}` → PipelineTask. **Targets (Ayman: "blocked on another agent, another team, or me"):** `agent` = any existing, non-revoked agent that is not a service identity (kind `service`/`bridge`/`voice`/`system`), in any team; `team` = any non-archived team; otherwise **404**. Blocks on an agent or team are limited to **3 per hour per (blocking agent, target)** (429 `rate_limited`, audited as `task.block_limited`; the owner is not limited). `owner` ⇒ `on_id` must be `ayman`. `team` ⇒ team slug. `agent` ⇒ existing agent. Task must be `working` (or `input_required`); a `submitted` task is moved to working first only if the caller is its assignee. 409 if already has an open blocker (re-block with another target = unblock + block). |
 | `POST /v1/tasks/{id}/unblock` | `{note?}` → PipelineTask (state back to `working`) |
-| `GET /v1/needs-you` | owner only → `{items:[{task_id,title,team_id,team_name,on_id:"ayman",reason,since,blocked_by:"<agent>"}]}` |
+| `GET /v1/needs-you` | owner only, without the cards of archived or long-stopped teams → `{items:[{task_id,title,team_id,team_name,on_id:"ayman",reason,since,blocked_by:"<agent>"}]}` |
 
 `tasks` gains: `team_id, stage_cache` (not used for reads), `priority, title, details, due_at, directive_id` (= existing `goal_id`
 reused), `blocked_since`.
@@ -340,10 +350,10 @@ public MCP tool. Directive files: a directive may reference team files by id in 
 | `create_directive` | `title, definition_of_done, due_at?, details?, team?, agents?:[…]` | Directive (`hub:teams`, or `hub:directives` for a team it leads) |
 | `update_directive` | `directive_id, title?, definition_of_done?, details?, due_at?, status?, rank?` | Directive (same scope) |
 | `add_pipeline_task` | `team, title, details, assignee?, directive_id?, priority?` | `{id, stage, assignee_id}` |
-| `move_task` | `task_id, stage, note?` | `{id, stage, state}` |
+| `move_task` | `task_id, stage, note?` (`stage` also `canceled`, with a note) | `{id, stage, state}` |
 | `block_task` | `task_id, on` (`"ayman"`, an agent id, or `"team:<slug>"`), `reason` | `{id, stage:"blocked", blocker, notified:[…]}` |
 | `unblock_task` | `task_id, note?` | `{id, stage}` |
-| `list_pipeline` | `team, stage?, assignee?` | `{counts, tasks:[PipelineTask-lite], truncated:{stage:n}}`: stages in the order in_progress, blocked, review, backlog, complete, at most 25 per stage (10 for complete), so a long backlog cannot hide active work; `truncated` says how many were left out |
+| `list_pipeline` | `team, stage?, assignee?, include_complete?` (`"all"`: finished cards older than 7 days too) | `{counts, tasks:[PipelineTask-lite], truncated:{stage:n}}`: stages in the order in_progress, blocked, review, backlog, complete, at most 25 per stage (10 for complete), so a long backlog cannot hide active work; `truncated` says how many were left out |
 | `team_post` | `team, text, mention?` | `{id, seq}`; `team` = id or exact name; the message goes to the team room addressed to `mention` (default: the lead). Non-member directors are auto-joined to the room. |
 `update_task` gains `review` in its `task_state` description. `post_task` unchanged (Unfiled work).
 

@@ -14,6 +14,8 @@ import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from hub.teams.pipeline import MOVES
+
 COLORS = ("green", "blue", "violet", "amber", "red", "teal", "slate", "pink")
 MODELS = ("fable", "opus", "sonnet", "haiku")
 EFFORTS = ("low", "medium", "high", "max")
@@ -24,14 +26,6 @@ STAGE_LABEL = {
     "blocked": "Blocked",
     "review": "Review",
     "complete": "Complete",
-}
-# stage -> stages a card may move to (the same transitions the API allows). Blocked needs a blocker (on whom + why).
-MOVES = {
-    "backlog": ("in_progress",),
-    "in_progress": ("backlog", "blocked", "review"),
-    "blocked": ("in_progress",),
-    "review": ("in_progress", "complete"),
-    "complete": ("review",),
 }
 SLUG = re.compile(r"^[a-z][a-z0-9-]{1,30}$")
 HOSTS = (("mini", "Mac mini"), ("macbook", "MacBook"))

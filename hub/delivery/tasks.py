@@ -205,7 +205,7 @@ async def update_task(
     *,
     check: Check | None = None,
 ) -> dict[str, Any]:
-    """Assignee moves the task along; the poster may cancel; admins may do either. `check` runs first inside the write
+    """Assignee moves the task along; the poster may cancel, and so may the lead of the card's team (saying why); admins may do either. `check` runs first inside the write
     transaction and raises to refuse (a precondition nothing can slip past)."""
     if state not in STATES:
         raise _err(422, "invalid_state", f"state must be one of {list(STATES)}")
@@ -242,11 +242,12 @@ async def update_task(
         if check:
             await check(c)
         async with c.execute(
-            "SELECT t.state, t.assignee_id, m.sender_id FROM tasks t"
-            " JOIN messages m ON m.id = t.message_id"
+            "SELECT t.state, t.assignee_id, m.sender_id, EXISTS (SELECT 1 FROM teams x JOIN team_members tm ON tm.team_id=x.id"
+            " AND tm.agent_id=x.lead_agent_id AND tm.removed_at IS NULL WHERE x.id=t.team_id AND x.lead_agent_id=?) AS leads"
+            " FROM tasks t JOIN messages m ON m.id = t.message_id"
             " JOIN members mem ON mem.room_id = m.room_id AND mem.agent_id = ?"
             " WHERE t.message_id = ?",
-            (ctx.agent_id, message_id),
+            (ctx.agent_id, ctx.agent_id, message_id),
         ) as cur:
             row = await cur.fetchone()
         if row is None:
@@ -254,8 +255,19 @@ async def update_task(
         is_admin = "admin" in ctx.scopes
         is_assignee = row["assignee_id"] == ctx.agent_id
         is_poster_cancel = row["sender_id"] == ctx.agent_id and state == "canceled"
-        if not (is_admin or is_assignee or is_poster_cancel):
-            raise _err(403, "forbidden", "only the assignee (or the poster, to cancel) may update")
+        is_lead_cancel = bool(row["leads"]) and state == "canceled"
+        if not (is_admin or is_assignee or is_poster_cancel or is_lead_cancel):
+            raise _err(
+                403,
+                "forbidden",
+                "only the assignee may update (the poster or the team's lead may cancel)",
+            )
+        if (
+            is_lead_cancel
+            and not (is_admin or is_assignee or is_poster_cancel)
+            and not (note or "").strip()
+        ):
+            raise _err(422, "note_required", "say why it is canceled (what replaced it)")
         if state == row["state"] and state in NOTABLE and (note or "").strip():
             await record_progress(c, message_id, ctx.agent_id, state, note or "", ts, result_ref)
             return {"message_id": message_id, "state": state, "noted": True}
@@ -325,6 +337,9 @@ async def my_open_tasks(
     stage: str | None = Query(default=None),
     assignee: str | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=200),
+    include_complete: str = Query(
+        default="recent", description="all: finished cards older than 7 days too"
+    ),
     ctx: AuthContext = Depends(require_scope("hub:tasks")),
     db: Database = Depends(get_db),
 ) -> dict[str, Any]:
@@ -338,7 +353,13 @@ async def my_open_tasks(
 
         return {
             "tasks": await pipeline.list_tasks(
-                db, ctx, team=team, stage=stage, assignee=assignee, limit=limit
+                db,
+                ctx,
+                team=team,
+                stage=stage,
+                assignee=assignee,
+                limit=limit,
+                include_complete=include_complete,
             )
         }
     if claimed_by != "me":

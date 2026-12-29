@@ -21,6 +21,7 @@ from hub.console import service as svc
 from hub.console.text import reveal
 from hub.db.conn import Database
 from hub.rooms.errors import HubError
+from hub.teams import cardtruth
 
 TAGS = {"review": "Review", "answer": "Answer", "do": "Do"}
 MESSAGE_MAX = 900
@@ -150,7 +151,8 @@ async def task_rows(
     from hub.dashboard.router import _task_title
 
     info, teams = await home._agent_info(db), await _teams(db)
-    sql, params = _TASKS, {"owner": owner}
+    sql = _TASKS + f" AND (t.team_id IS NULL OR {cardtruth.HELD_SQL.replace('?', ':held')})"
+    params = {"owner": owner, "held": cardtruth.held_cut(now)}
     if only:
         sql += " AND t.message_id=:only"
         params["only"] = only
@@ -159,8 +161,6 @@ async def task_rows(
         who = r["assignee_id"] or r["created_by"] or r["sender_id"]
         i = info.get(who, {})
         team = teams.get(r["team_id"] or "")
-        if team and team["status"] == "archived":
-            continue
         if who != owner and home.is_test(who, i.get("revoked", False)):
             continue
         title = home._text(r["title"] or _task_title(r["body"], r["data"]), 120)
