@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+import re
 from datetime import datetime, timedelta
 
 import pytest
@@ -278,6 +279,10 @@ async def test_the_refused_agent_is_rung_once_when_the_break_is_over(env: Env):
     assert await breaks.ring_due(db, state) == []
     got = await db.fetchall("SELECT room_id, body FROM messages WHERE body LIKE 'Your break%'")
     assert len(got) == 1 and LEAD in got[0]["room_id"] and "was not sent" in got[0]["body"]
+    # Ayman reads this DM in the console: his zone and a whole date, never the stored UTC text
+    assert re.search(
+        r"send at [A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d\d [AP]M CT was not sent", got[0]["body"]
+    ), got[0]["body"]
     assert await talk(env, 3) == (3, "")  # the ring fed nothing
 
 

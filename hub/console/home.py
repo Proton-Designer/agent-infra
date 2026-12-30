@@ -18,7 +18,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from hub import alive
+from hub import alive, machine_memory
 from hub.agents import services
 from hub.agents.label import owner_label
 from hub.auth.deps import AuthContext
@@ -743,6 +743,7 @@ HEALTH_WORDS = {
     "selftest": ("the nightly self-check is failing", "the nightly self-check is not running"),  # its FAIL is a warning
     "neo4j-agent": ("the agents' knowledge graph needs a look", "the agents' knowledge graph is down"),
     "tailscaled": ("Tailscale needs a look", "Tailscale is down"),
+    "fseventsd": (machine_memory.SAID, "the macOS file-event service is down"),
 }  # fmt: skip
 DOD_WORDS = "a definition-of-done check is failing"
 # the node row warns for more than a failed wake: (how its detail reads, the words for that state)
@@ -767,6 +768,7 @@ PANEL = {
     "hub": ("core", "Hub (messaging)"), "neo4j": ("core", "Brain graph"), "brain-indexer": ("core", "Brain indexer (Drive sync)"),
     "hub-node": ("core", "Host node (wakes, tmux)"), "mini-worker": ("core", "Helper worker"), "selftest": ("core", "Nightly self-check"),
     "neo4j-agent": ("core", "Agents' knowledge graph"), "tailscaled": ("core", "Tailscale"),
+    "fseventsd": ("core", "macOS file events"),
     "exposure": ("safety", "Exposure (nothing public)"), "backup": ("safety", "Last backup"), "dod": ("safety", "Definition-of-done checks"),
     "pipeline": ("safety", "Team pipelines"), "undeliverable": ("safety", "Messages that can be delivered"), "wakeless": ("safety", "Agents that can be woken"),
     "slack": ("bridges", "Slack (Spectre)"), "ring": ("bridges", "Slack ring (wakes Instinct)"), "email": ("bridges", "Email"),

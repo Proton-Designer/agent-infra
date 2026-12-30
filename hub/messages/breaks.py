@@ -15,6 +15,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from hub.auth.tokens import in_seconds
+from hub.console import timefmt
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import now
@@ -340,7 +341,7 @@ async def ring_due(db: Database, state: Any) -> list[str]:
             try:
                 sent = await messages.send_dm(
                     db, hub, agent,
-                    f"Your break with {other} is over. What you tried to send at {row['stopped_at']} was not sent:"
+                    f"Your break with {other} is over. What you tried to send at {timefmt.at12(row['stopped_at'])} was not sent:"
                     " send it now if it still matters, as one message.",
                     data={"break_over": row["room_id"]}, mentions=[agent], limits=get_limits(state),
                 )  # fmt: skip

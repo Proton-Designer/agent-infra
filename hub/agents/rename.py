@@ -96,7 +96,9 @@ async def rename(db: Database, actor: str | None, old: str, new: str) -> dict[st
                 raise AliasError(409, "taken", f"{new} is an agent id or an alias already")
         # a break of the loop limit names its agents in one text and in its key: it ends here, which only lets them write sooner
         await c.execute(
-            "DELETE FROM loop_breaks WHERE instr(',' || agents || ',', ?) > 0", (f",{old},",)
+            # `refused` too: in a break of three or more it may hold one who is not in `agents`
+            "DELETE FROM loop_breaks WHERE instr(',' || agents || ',', ?1) > 0 OR instr(',' || refused || ',', ?1) > 0",
+            (f",{old},",),
         )
         columns = await _columns(c)
         async with c.execute("SELECT id FROM rooms WHERE kind='dm'") as cur:
