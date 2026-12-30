@@ -157,6 +157,14 @@ def _retarget(page: HTMLResponse) -> HTMLResponse:
 
 
 # ---- the page and its panels
+def say_count(bar: dict[str, Any], count: int) -> None:
+    """The menu's badge and the pill in the top bar say what the page says (in shadow mode the hub counts the present card)."""
+    bar["needs"] = count
+    for p in bar.get("pills") or []:
+        if p.get("key") == "needs":
+            p["value"], p["warn"] = str(count), count > 0
+
+
 async def page_context(request: Request, ctx: AuthContext) -> dict[str, Any]:
     """Everything `console/home/page.html` needs besides the console's own frame."""
     from hub.console.home_page import _mentionable, latest_reply
@@ -183,7 +191,7 @@ async def page(request: Request) -> Response:
 
     chrome = await _chrome(request, got, "overview")
     data = await page_context(request, got)
-    chrome["bar"]["needs"] = data["b"]["count"]  # the menu's badge says what the page says
+    say_count(chrome["bar"], data["b"]["count"])
     return render(request, "console/home/page.html", **data, **chrome)
 
 

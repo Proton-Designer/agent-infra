@@ -49,6 +49,7 @@ class Ctx:
     rows: list[dict[str, Any]]
     choices: list[domains.Choice]
     tree: list[domains.Domain]
+    agents: dict[str, dict[str, Any]]  # names, as the present card says them
 
 
 def slug(text: str) -> str:
@@ -97,7 +98,7 @@ def day_word(d: date, today: date) -> str:
         return "tomorrow"
     if 1 < ahead < 7:
         return f"{d:%A}"
-    return f"{d:%b} {d.day}" + (f", {d.year}" if d.year != today.year else "")
+    return f"{d:%b} {d.day}" + (f", {d.year}" if abs((d - today).days) > 300 else "")
 
 
 def due(value: str | None, v: Ctx) -> dict[str, Any] | None:
@@ -157,7 +158,7 @@ async def load(
     async with db.write() as c:  # one picture; nothing is written
         choices = await domains.choices(c, now)
         tree = await domains.tree(c)
-    v = Ctx(db, state, ctx, cookie, now, ZoneInfo(timefmt.zone_of(state.settings)), h, [], [], choices, tree)  # fmt: skip
+    v = Ctx(db, state, ctx, cookie, now, ZoneInfo(timefmt.zone_of(state.settings)), h, [], [], choices, tree, await home._agent_info(db))  # fmt: skip
     v.open = list(await projects.list_projects(db))
     v.rows = await needs(v)
     return v
@@ -226,6 +227,7 @@ async def needs(v: Ctx) -> list[dict[str, Any]]:
         project = None
         deadline = None
         ask_id = ""
+        by = r["from_name"]
         if r["type"] == "task":
             project = await _project(v, goals.get(r["task_id"]), by_id)
         elif r["type"] == "ask":
@@ -233,6 +235,7 @@ async def needs(v: Ctx) -> list[dict[str, Any]]:
             project = await asks.project_of(v.db, ask_id)
             detail = await asks.details(v.db, ask_id)
             kind = KIND_WORDS.get(detail.kind, "Decide")
+            by = home.friendly_name(r["ask"]["from"], v.agents.get(r["ask"]["from"]))
             row = asked.get(ask_id)
             if row and not r["ask"].get("late"):
                 deadline = row["deadline"]
@@ -243,7 +246,7 @@ async def needs(v: Ctx) -> list[dict[str, Any]]:
         else:
             name = clean(project.name, 120) if project else ""
         members = await crew(project, v) if project else []
-        who = crew_short(members) or r["from_name"] or ("Nobody yet" if project else "")
+        who = crew_short(members) or by or ("Nobody yet" if project else "")
         when_due = due(project.due_at, v) if project and project.due_at else due(deadline, v)
         out.append(
             {
@@ -357,7 +360,7 @@ def team_cards(v: Ctx) -> list[dict[str, Any]]:
     for t in v.h["teams"]:
         if t["id"] in waiting:
             word, tone = "Waiting for you", "c-warn"
-        elif t["status"] == "active":
+        elif t["status"] == "running":
             word, tone = ("Working", "c-ok") if t["directive"] else ("Idle", "")
         else:
             word, tone = clean(t["status"], 20).capitalize(), ""
@@ -498,8 +501,7 @@ async def ask_panel(v: Ctx, key: str) -> dict[str, Any]:
     if r["type"] == "ask":
         ask = r["ask"]
         row = (await _ask_rows(v)).get(item["ask_id"])
-        asker = ask["from"]
-        out["from"] = home.friendly_name(asker, (await home._agent_info(v.db)).get(asker))
+        out["from"] = home.friendly_name(ask["from"], v.agents.get(ask["from"]))
         detail = await asks.details(v.db, item["ask_id"])
         out["details_by"] = out["from"]
         out["points"] = [clean(x, 200) for x in detail.points]

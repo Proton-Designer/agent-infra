@@ -6,7 +6,7 @@
 {% if error %}<p class="n-note bad" role="alert">{{ error }}</p>{% endif %}
 {% if sent %}<p class="n-note" role="status" data-qa="ny-sent">{{ sent }}</p>{% endif %}
 <div class="h-cols"><div class="h-mainc">
-<section aria-label="Needs you" data-qa="needs-card"><h2>Needs you <span class="n-n" data-qa="needs-count">{{ b.count }}</span></h2>
+<section id="needs" aria-label="Needs you" data-qa="needs-card"><h2>Needs you <span class="n-n" data-qa="needs-count">{{ b.count }}</span></h2>
 <div class="n-list">
 {% for r in b.needs %}<div class="h-ask" data-qa="ny-row" data-key="{{ r.key }}">
 <b class="h-tag k-{{ r.tone }}">{{ r.kind }}</b>

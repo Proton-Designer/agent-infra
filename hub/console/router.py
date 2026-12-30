@@ -60,7 +60,7 @@ async def overview_page(request: Request) -> Response:
         from hub.console import home_next_router
 
         data = await home_next_router.page_context(request, got)
-        chrome["bar"]["needs"] = data["b"]["count"]
+        home_next_router.say_count(chrome["bar"], data["b"]["count"])
         return render(request, "console/home/page.html", **data, **chrome)
     try:  # the page carries its first content; if building it fails, the page still opens and the regions fetch it themselves
         h = await home_data(request, got)
