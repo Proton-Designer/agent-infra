@@ -657,14 +657,17 @@ async def loose_tasks_fragment(
 
 
 async def _task_panel(
-    request: Request, ctx: AuthContext, task_id: str, tid: str = ""
+    request: Request, ctx: AuthContext, task_id: str, tid: str = "", pipeline_only: bool = False
 ) -> HTMLResponse:
     """WORK-PROJECTS: the one task panel. The pipeline's row knows any task (with no team too); the source adds what the team's
     records say (reviews, blocker, timeline)."""
     src = source(request, ctx)
     rich = await src.task(task_id)
     row = await loose.loose_task(get_db(request), task_id)
-    if (rich is None and row is None) or (tid and (rich or {}).get("team_id") not in (None, tid)):
+    # the Work pipeline does not list an archived team's tasks, so its drawer does not open one
+    if (row is None and (pipeline_only or rich is None)) or (
+        tid and (rich or {}).get("team_id") not in (None, tid)
+    ):
         raise HTTPException(404, detail={"code": "not_found", "message": "no such task"})
     t = {**(rich or {}), **(row or {})}
     team_id = t.get("team_id")
@@ -733,7 +736,7 @@ async def loose_task_drawer(
     request: Request, task_id: str, ctx: AuthContext = Depends(auth.owner)
 ) -> HTMLResponse:
     """A card or row of the Work pipeline."""
-    return await _task_panel(request, ctx, _ok(task_id))
+    return await _task_panel(request, ctx, _ok(task_id), pipeline_only=True)
 
 
 @router.post("/work/loose/{task_id}/assign")

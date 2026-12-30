@@ -147,4 +147,4 @@ async def test_pause_cancel_and_edit_are_one_row_and_their_forms_open_below_it(h
         assert re.search(
             rf'<div class="dpanel" id="{pid}" hidden><form', h
         )  # closed, outside the row, full width
-    assert "<details><summary" not in h.split("Manage this directive")[1]
+    assert "<details><summary" not in h.split("Manage this project")[1]

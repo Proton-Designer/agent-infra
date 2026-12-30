@@ -71,6 +71,7 @@ async def test_a_task_of_no_team_belongs_to_its_assignee(hub):
 async def test_cards_of_a_team_can_be_dragged_and_others_not(hub):
     c, t = await projects(hub)
     h = await frag(c, "?fold=0")
+    h = h[h.index('<div class="t-lboard') :]  # the board's cards, not the list's rows
     card = lambda k: h[h.index(f'data-task="{t[k]}"') :].split(">", 1)[0]  # noqa: E731
     assert (
         'draggable="true"' in card("b")

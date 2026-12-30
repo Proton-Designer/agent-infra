@@ -18,7 +18,7 @@ async def test_on_time_says_no_due_dates_and_never_100_percent_of_nothing(hub):
     c = await login(hub)
     await make_team(c)
     h = (await c.get("/dashboard/fragments/work/teams/real1/stats")).text
-    assert "No due dates" in h and "Set a due date on a task or the directive" in h
+    assert "No due dates" in h and "Set a due date on a task or the project" in h
     assert "0 of 0" not in h and "100%" not in h
     assert "AVG TIME TO FINISH" in h and "<b>-</b>" in h  # nothing finished that counts
     cards = (await c.get("/dashboard/fragments/teams-health")).text  # the Work card
