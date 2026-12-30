@@ -23,9 +23,11 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 async def meters(hub, later: timedelta = timedelta()) -> list[dict]:
-    return await plan_meter.meters(
+    """The accounts with a reading; the expected ones without are test_plans_card's."""
+    out = await plan_meter.meters(
         hub.db, hub.app.state, ZoneInfo("UTC"), datetime.now(UTC) + later
     )
+    return [m for m in out if not m["missing"]]
 
 
 def draw(plan: list[dict]) -> str:
@@ -49,7 +51,7 @@ async def test_a_stale_reading_is_still_shown_muted_with_when_it_was_taken(on: H
     assert html.count('class="pm-fill"') == 2 and "91%" in html and "97%" in html
     assert "hot" not in html and "pm-pace" not in html and "even pace" not in html
     assert "plan-projection" not in html and "unknown" not in html and "updated" not in html
-    assert 'class="pm pm-stale"' in html and 'class="pm-chip pm-last"' in html
+    assert 'class="pm-acct pm-stale"' in html and 'class="pm-chip pm-last"' in html
     assert f'Last reading <time datetime="{m["seen"]}">' in html
     assert "(2 h ago); no session reporting since" in html
 
