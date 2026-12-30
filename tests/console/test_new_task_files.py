@@ -150,3 +150,25 @@ async def test_a_task_posted_again_for_somebody_else_takes_its_files_along(hub):
     assert new[0]["room_id"] != old[0]["room_id"]
     down = await c.get(f"/dashboard/attachments/{new[0]['id']}")
     assert down.status_code == 200 and down.content == PDF
+
+
+async def test_the_task_panel_lists_the_files_and_a_hostile_name_stays_text(hub):
+    c, pid = await setup(hub)
+    bad = "<img src=x onerror=alert(1)>.txt"
+    task = (await post(c, (bad, b"words"), project=pid, title="Read it")).json()["id"]
+    [row] = await files_of(hub, task)
+    for url in (f"/dashboard/work/loose/{task}", f"/dashboard/work/tasks/{task}"):
+        panel = (await c.get(url)).text
+        assert f'href="/dashboard/attachments/{row["id"]}"' in panel, url
+        assert "<img src=x" not in panel and "&lt;img src=x" in panel
+    none = (await post(c, project=pid, title="No files")).json()["id"]
+    assert "task-files-list" not in (await c.get(f"/dashboard/work/loose/{none}")).text
+
+
+async def test_line_breaks_of_a_multipart_form_count_and_are_stored_as_one(hub):
+    c, pid = await setup(hub)
+    details = "\r\n".join(["x" * 39] * 100)  # 3,999 characters in the box, 4,098 as sent
+    r = await post(c, project=pid, title="two\r\nlines", details=details)
+    assert r.status_code == 200, r.text
+    got = await hub.db.fetchone("SELECT body, data FROM messages WHERE id=?", (r.json()["id"],))
+    assert "\r" not in got["body"] and "\\r" not in got["data"]
