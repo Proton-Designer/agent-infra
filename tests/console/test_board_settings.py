@@ -31,8 +31,6 @@ POSTS: dict[str, dict[str, Any]] = {
     "account": {"folder": ATLAS},
     "mode": {"part": "facts", "to": "shadow"},
     "keep": {"days": "30"},
-    "find": {"q": "x"},
-    "forget-name": {"phrase": "x y z"},
     "chats": {},
     "chat": {"chat_id": "x", "to": "on"},
 }
@@ -301,23 +299,12 @@ async def test_keep_for_days(hub, c):
     assert await state(hub, "board_keep_days") == "30" and 'value="30"' in await page(c)
 
 
-async def test_what_agents_know_can_be_looked_up_and_forgotten(hub, c):
-    from tests.console.test_board import HIM
-
-    await put(hub, "facts_mode", "on")
-    await facts.add_subject(hub.db, HIM, "Harbor Cafe", "venture", [], now())
-    assert "Harbor Cafe" in await press(c, "find", q="Harbor Cafe")
-    assert "Nothing goes by that name" in await press(c, "find", q="Nobody")
-    ask = await press(c, "forget-name", phrase="Harbor Cafe")
-    assert f'hx-post="{DO}forget-name"' in ask and "for good?" in ask
-    done = await press(c, "forget-name", phrase="Harbor Cafe", ct=token(ask))
-    assert said(done)[1].startswith("Forgotten")
-    assert await hub.db.fetchall("SELECT * FROM fact_subjects WHERE name='Harbor Cafe'") == []
-
-
 async def test_typed_words_come_back_escaped(hub, c):
-    text = await press(c, "find", q="<img src=x onerror=alert(1)>")
-    assert "<img src=x" not in text and "&lt;img" in text
+    """Looking a name up lives under "About you" now (test_board has look up and forget)."""
+    r = await c.post(
+        "/dashboard/board-do/find", data={"q": "<img src=x onerror=alert(1)>"}, headers=HX
+    )
+    assert r.status_code == 200 and "<img src=x" not in r.text and "&lt;img" in r.text
 
 
 async def test_the_public_host_serves_it_only_behind_the_pin(tmp_path):

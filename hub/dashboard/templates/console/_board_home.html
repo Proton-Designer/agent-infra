@@ -65,7 +65,7 @@
 
 <section class="r-card" aria-label="Advanced">
 <details{{ " open" if query or (ats|select("in", ["status", "switches", "forget"])|list) }} data-qa="board-advanced"><summary><h2>Advanced</h2></summary>
-<h3>Parts of the board</h3>
+<h3>Features</h3>
 {% if not top %}{{ note("status") }}{% endif %}
 {% if all_off %}<p class="muted">Every part is off. Nothing is read, saved or sent.</p>{% endif %}
 <p class="r-hint muted">Off: not running. Trial: it records and tells no one. On: it works for you.</p>

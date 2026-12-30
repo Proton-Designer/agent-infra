@@ -1,15 +1,12 @@
-{# The board's own questions and what is coming up. On the Board page, and on Home once the menu is six (`box` is what a press
-   swaps). Titles, subjects, questions and quotes come from outside or from agents: never mark them safe. #}
-{% set box = box|default("board-root") %}
-{% macro go(url) %}hx-post="{{ url }}" hx-target="#{{ box }}" hx-swap="outerHTML"{% endmacro %}
+{# The board's own questions and what is coming up, on the Board page (once the menu is six they are on Home). Titles,
+   subjects, questions and quotes come from outside or from agents: never mark them safe. #}
+{% macro go(url) %}hx-post="{{ url }}" hx-target="#board-root" hx-swap="outerHTML"{% endmacro %}
 {% macro note(at) %}{% if said and said.at == at %}<p class="rules-note{{ ' bad' if said.bad }}" role="{{ 'alert' if said.bad else 'status' }}" data-qa="board-said" data-at="{{ at }}">{{ said.text }}</p>{% endif %}{% endmacro %}
-{% set home = box == "home-board" %}
-{% if not home or taps or questions or (said and said.at in ["taps", "questions"]) %}
 <section class="r-card" id="b-needs" aria-labelledby="b-needs-h" data-qa="board-needs">
-<h2 id="b-needs-h">{{ "Questions for you" if home else "Needs you" }}{% if taps or questions %} <span class="badge">{{ taps|length + questions|length }}</span>{% endif %}</h2>
+<h2 id="b-needs-h">Needs you{% if taps or questions %} <span class="badge">{{ taps|length + questions|length }}</span>{% endif %}</h2>
 {{ note("taps") }}
 {{ note("questions") }}
-{% if (taps or questions) and not home %}<p class="r-hint muted">These are the board’s own questions. The “Needs you” count at the top of the screen is only for agents waiting on work.</p>{% endif %}
+{% if taps or questions %}<p class="r-hint muted">These are the board’s own questions. The “Needs you” count at the top of the screen is only for agents waiting on work.</p>{% endif %}
 {% if not facts_on and questions %}<p class="muted">Facts are not on: answers work once they are.</p>{% endif %}
 {% for t in taps %}<div class="r-live" data-qa="board-tap" data-qa-id="{{ t.id }}">
 <div class="r-name"><strong>{{ t.act }}: {{ t.about }}</strong>
@@ -28,10 +25,8 @@
 {% if not taps and not questions %}<p class="muted">Nothing needs you.</p>{% endif %}
 </section>
 
-{% endif %}
-{% if not home or items.groups or (said and said.at == "items") %}
 <section class="r-card" aria-labelledby="b-items">
-<h2 id="b-items">{{ "Reminders and follow-ups" if home else "Coming up" }} <span class="muted">next 3 days, and what has no date</span></h2>
+<h2 id="b-items">Coming up <span class="muted">next 3 days, and what has no date</span></h2>
 {{ note("items") }}
 {% for g in items.groups %}<h3 class="b-when" data-qa="board-when">{{ g.name }}</h3>
 {% for i in g.rows %}<div class="r-live b-item" data-qa="board-item" data-qa-id="{{ i.id }}">
@@ -45,4 +40,3 @@
 </div>{% endfor %}{% else %}<p class="muted">Nothing on the board.</p>{% endfor %}
 {% if items.more %}<p class="muted">Only the first {{ items.shown }} are shown.</p>{% endif %}
 </section>
-{% endif %}

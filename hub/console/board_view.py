@@ -52,7 +52,7 @@ PARTS = {
         "What you say is saved, and every agent gets the Now card.",
     ),
     "calendar": Part(
-        collect.CALENDAR_MODE_KEY, "Calendar", "Reads your calendar onto the board.",
+        collect.CALENDAR_MODE_KEY, "Calendar", "Reads your calendar onto Home.",
         "Your calendar is read every minute.",
     ),
     "gmail": Part(
@@ -80,7 +80,7 @@ SWITCHES = {
 }  # fmt: skip
 LISTS = {
     "critical": (mail.CRITICAL_KEY, "Important senders", "Their mail is told at once. One address or domain a line, like bank.example.com."),
-    "named": (mail.NAMED_KEY, "Named people", "Their mail is on the board. One address or domain a line, like pat@example.com."),
+    "named": (mail.NAMED_KEY, "Named people", "Their mail is on Home. One address or domain a line, like pat@example.com."),
     "words": (mail.WORDS_KEY, "Critical words", "A call of yours with one of these in its title is critical. One a line, like board meeting."),
 }  # fmt: skip
 ACT_WORDS = {
@@ -178,13 +178,18 @@ async def page(board: Board, now: datetime, query: str = "") -> dict[str, Any]:
     }
 
 
-async def needs(board: Board, now: datetime) -> dict[str, Any]:
-    """The page's "Needs you" and "Coming up" alone (`_board_needs.html`): Home shows them once the menu is six."""
-    taps = [_tap(t) for t in await trust.open_taps(board.db, now)]
+async def asked(board: Board, now: datetime) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The open yes-or-no taps and fact questions: rows of Home's "Needs you" once the menu is six, and part of its number."""
+    return [_tap(t) for t in await trust.open_taps(board.db, now)], await _questions(board, now)
+
+
+async def needs(board: Board, now: datetime, ahead: timedelta = AHEAD) -> dict[str, Any]:
+    """What Home takes over from the page: the questions, and the items of the coming days and without a date."""
+    taps, questions = await asked(board, now)
     return {
         "taps": taps,
-        "questions": await _questions(board, now),
-        "items": await _items(board, now, {t["subject"].partition("|")[0] for t in taps}),
+        "questions": questions,
+        "items": await _items(board, now, {t["subject"].partition("|")[0] for t in taps}, ahead),
         "facts_on": await facts.mode(board.db, board.facts) == "on",
     }
 
@@ -352,14 +357,16 @@ async def _changes(board: Board) -> list[dict[str, Any]]:
     return out
 
 
-async def _items(board: Board, now: datetime, asking: set[str]) -> dict[str, Any]:
+async def _items(
+    board: Board, now: datetime, asking: set[str], ahead: timedelta = AHEAD
+) -> dict[str, Any]:
     """By day, in his zone. `asking`: the items an open yes or no is about."""
     db = board.db
     live = f"state IN ({','.join('?' * len(store.LIVE))}) AND kind != 'system'"
     rows = await db.fetchall(
         f"SELECT * FROM items WHERE {live} AND (start_at IS NULL OR (start_at <= ? AND COALESCE(end_at, start_at) >= ?))"  # noqa: S608
         " ORDER BY start_at IS NULL, start_at, created_at DESC LIMIT ?",
-        (*store.LIVE, store.iso(now + AHEAD), store.iso(now), MAX_ROWS + 1),
+        (*store.LIVE, store.iso(now + ahead), store.iso(now), MAX_ROWS + 1),
     )
     reminders = {
         r["item_id"]: r["at"]
@@ -376,8 +383,8 @@ async def _items(board: Board, now: datetime, asking: set[str]) -> dict[str, Any
         if r["start_at"] is None:
             group = "No date"
         else:
-            ahead = (datetime.fromisoformat(r["start_at"]).astimezone(board.tz).date() - today).days
-            group = "Today" if ahead <= 0 else "Tomorrow" if ahead == 1 else "Later"
+            days = (datetime.fromisoformat(r["start_at"]).astimezone(board.tz).date() - today).days
+            group = "Today" if days <= 0 else "Tomorrow" if days == 1 else "Later"
         groups[group].append(
             {
                 "id": r["id"], "number": owners.short(r["id"]), "critical": r["severity"] == "critical",
