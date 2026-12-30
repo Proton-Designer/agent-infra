@@ -311,6 +311,11 @@ async def loose_tasks(
     for c in every:  # "new": moved, noted or created since the visit before this one
         c["new"] = bool(since) and c["updated_at"] > since
     projects = await open_projects(db)
+    listed = {p["id"] for p in projects} | {NO_PROJECT}
+    for c in every:  # a task filed under a paused-out or finished project can still be picked by it
+        if c["project_id"] not in listed and c["project"]:
+            listed.add(c["project_id"])
+            projects.append({"id": c["project_id"], "name": c["project"]})
     project = project if project == NO_PROJECT or project in {p["id"] for p in projects} else ""
     shown = [c for c in every if (show_tests or not c["test"]) and project in ("", c["project_id"])]
     teams = [

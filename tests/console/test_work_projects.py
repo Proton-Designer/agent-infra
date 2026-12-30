@@ -241,3 +241,19 @@ async def test_the_deadline_field_shows_the_day_given_and_saving_it_changes_noth
         assert field((await c.get(f"/dashboard/work/loose/{t['b']}")).text) == day
         await c.post(url, data={"due_at": day}, headers=HX)
         assert await stored() == old
+
+
+async def test_nobody_is_preselected_and_a_finished_projects_tasks_can_be_filtered(hub):
+    from tests.delivery.conftest import add_message
+
+    c, t = await projects(hub)
+    mine, _ = await add_message(hub, "ayman", body="nobody has this", kind="task", task=True)
+    panel = (await c.get(f"/dashboard/work/loose/{mine}")).text
+    who = panel[panel.index('data-qa="loose-who"') :]
+    assert '<option value="" selected disabled>choose</option>' in who[: who.index("</form>")]
+    async with hub.app.state.db.write() as w:
+        await w.execute("UPDATE goals SET status='done' WHERE id='p1'")
+    h = await frag(c)
+    assert '<option value="p1">Ship it</option>' in h
+    one = await frag(c, "?project=p1")
+    assert "card a" in one and "card b" not in one
