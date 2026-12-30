@@ -65,7 +65,9 @@ async def test_one_token_and_two_personas_are_two_senders_with_two_inboxes(tmp_p
             me = await ok(door, "whoami", persona=duet)
             assert (me["id"], me["parent_id"], me["tier"]) == ("duet-bot", DOOR, "public")
             assert (await ok(door, "whoami", persona=research))["id"] == "research"
-            assert (await ok(door, "whoami"))["id"] == DOOR  # no persona: the door, as before
+            assert (await ok(door, "whoami"))[
+                "connector_id"
+            ] == DOOR  # no persona: the door, told it is unnamed
             await ok(door, "send", to_agent="peer", text="from duet", persona=duet)
             await ok(door, "send", to_agent="peer", text="from research", persona=research)
             await ok(door, "send", to_agent="peer", text="from the door")

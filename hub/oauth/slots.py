@@ -10,7 +10,7 @@ import json
 import re
 from typing import Any
 
-from hub.agents import personas
+from hub.agents import door, personas
 from hub.agents.label import owner_label, plain
 from hub.auth.audit import audit
 from hub.config import get_settings
@@ -67,6 +67,10 @@ async def create(
         async with c.execute("SELECT 1 FROM cloud_slots WHERE slug=?", (slug,)) as cur:
             if await cur.fetchone():
                 raise SlotError(f"a cloud agent called '{slug}' already exists")
+        if why := await door.refusal(
+            c, f"cloud-{slug}"
+        ):  # DOOR-ID-NEUTRAL: the id its sign-in makes
+            raise SlotError(why)
         await c.execute(
             "INSERT INTO cloud_slots(slug, display_name, kind, created_at) VALUES (?,?,?,?)",
             (slug, name, kind, now()),
@@ -344,6 +348,7 @@ async def finish_move(db: Database, owner_id: str, slug: str, notifier: Any = No
         if slot["door_id"]:
             await _shared_mark(c, slot)
             await _keep_to_door(c, db, agent_id)
+            await personas.stays_shared(c, slot["door_id"])
             await c.execute("DELETE FROM personas WHERE agent_id=?", (agent_id,))
             named = await db.fetchone("SELECT display_name FROM agents WHERE id=?", (agent_id,))
             assert named is not None

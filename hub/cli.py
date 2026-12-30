@@ -18,6 +18,7 @@ import typer
 
 from hub.agents import alias as alias_mod
 from hub.agents import brain_defaults, personas, service
+from hub.agents import rename as rename_mod
 from hub.agents.service import AgentError
 from hub.auth import scopes as sc
 from hub.config import get_settings
@@ -921,6 +922,24 @@ def slot_list(db: str | None = DbOption) -> None:
         move = f"  [move not finished: {s['words']}]" if s["moving"] else ""
         typer.echo(f"{s['slug']:31} {s['kind']:12} {who:24} {s['url']}{move}")
     _say_no_origin(origin)
+
+
+@agent_app.command("set-id")
+def agent_set_id(
+    old: str = typer.Argument(..., metavar="OLD", help="the agent's id now"),
+    new: str = typer.Argument(..., metavar="NEW", help="the id it gets; OLD stays as an alias"),
+    db: str | None = DbOption,
+) -> None:
+    """Give an agent another id (back up first; restart the hub afterwards)."""
+
+    async def fn(d: Database) -> dict[str, Any]:
+        try:
+            return await rename_mod.rename(d, "cli", old, new)
+        except alias_mod.AliasError as e:
+            raise AgentError(e.status, e.code, e.message) from e
+
+    r = _run(db, fn)
+    typer.echo(f"renamed {r['from']} -> {r['to']}: {r['rows']} rows; {r['from']} is now an alias")
 
 
 @agent_app.command("alias")

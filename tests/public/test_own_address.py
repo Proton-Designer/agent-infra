@@ -321,7 +321,7 @@ async def test_on_the_shared_connector_the_moved_name_is_refused_and_nothing_hap
     ok, got = await tool(rig, f"/a/{slug}/mcp", new, "read_inbox")
     assert [m["content"] for m in got["messages"]] == ["for malachi"]
     assert (await tool(rig, "/mcp", a["old"], "whoami", persona="alfred"))[1]["id"] == "alfred"
-    assert (await tool(rig, "/mcp", a["old"], "whoami"))[1]["id"] == a["door"]
+    assert (await tool(rig, "/mcp", a["old"], "whoami"))[1]["connector_id"] == a["door"]
     with pytest.raises(personas.PersonaError):  # nor can the name be made again behind it
         await personas.create(rig.hub.db, "ayman", "malachi", a["door"])
 

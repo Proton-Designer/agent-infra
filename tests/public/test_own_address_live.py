@@ -16,7 +16,7 @@ from typing import Any
 import httpx
 import pytest
 
-from hub.agents import alias, brain_defaults, personas
+from hub.agents import alias, brain_defaults, personas, rename
 from hub.app import create_app
 from hub.config import get_settings
 from hub.console.agents import CUT_OFF_SQL
@@ -96,7 +96,8 @@ class Live:
                 (who,),
             )
             out[f"{who} {path}"] = {
-                "me": {k: me[k] for k in ("id", "kind", "scopes")},
+                # `connector_id`: a chat on a shared connector that names nobody, told so (DOOR-ID-NEUTRAL)
+                "me": {k: me.get(k) for k in ("id", "connector_id", "you", "kind", "scopes")},
                 "mark": mark,
                 "wrong": wrong,
                 "row": tuple(row),
@@ -259,7 +260,7 @@ async def test_alfred_malachi_and_duet_move_one_after_the_other_and_nobody_else_
             for key, (t, said) in live.ways.items():
                 if t is tok:
                     live.ways[key] = (again, said)
-            assert (await tool(rig, p, again, "whoami"))[1]["id"] == door
+            assert (await tool(rig, p, again, "whoami"))[1]["connector_id"] == door
             assert not (await tool(rig, p, again, "whoami", **s))[0]
         assert await live.inbox(path, new, **say) == ["after"]
         mark = await live.sent(path, new, f"{who} own", **say)
@@ -324,6 +325,61 @@ async def test_an_address_that_has_personas_does_not_say_it_speaks_for_nobody(li
         ok, why = await tool(live.rig, path, tok, "whoami", persona="sagee")
         assert not ok and "unknown persona" in why and "speaks for nobody else" not in why
     assert not await live.db.fetchone("SELECT 1 FROM hub_state WHERE value LIKE '%sagee%'")
+
+
+async def test_the_old_id_of_a_connector_is_not_given_out_as_a_name(live):
+    """After `hub agent set-id` the old id is an alias of the connector. A chat that says it is not told the new id as its name: that
+    id is no chat's (DOOR-ID-NEUTRAL)."""
+    tok, say = live.ways[("sage", "/a/sage/mcp")]
+    await rename.rename(live.db, "cli", "cloud-sage", "claude-chats-2")
+    ok, why = await tool(live.rig, "/a/sage/mcp", tok, "whoami", persona="cloud-sage")
+    assert not ok and "unknown persona" in why and "claude-chats-2" not in why, why
+    ok, me = await tool(live.rig, "/a/sage/mcp", tok, "whoami", **say)
+    assert ok and me["id"] == "sage"
+
+
+async def test_a_connector_is_still_a_shared_one_when_its_last_agent_has_moved(live):
+    """The other chats of the account may have the name in their memory: they go on being told that they are nobody, also after the
+    connector itself got another id."""
+    old, _ = live.ways[("malachi", "/mcp")]
+    for who in [r["agent_id"] for r in await live.db.fetchall("SELECT agent_id FROM personas WHERE door_id=? AND agent_id != 'malachi'", (MALACHIS,))]:  # fmt: skip
+        await personas.revoke(live.db, "ayman", who)
+    ok, before = await tool(live.rig, "/mcp", old, "whoami")
+    assert ok and before["connector_id"] == MALACHIS and "unnamed chat" in before["you"]
+    await move(live, "malachi")
+    await slots.finish_move(live.db, "ayman", "malachi")
+    assert not await live.db.fetchone("SELECT 1 FROM personas WHERE agent_id='malachi'")
+    ok, me = await tool(live.rig, "/mcp", old, "whoami")
+    assert ok and [me[k] for k in ("you", "connector_id")] == [
+        before[k] for k in ("you", "connector_id")
+    ]
+    await rename.rename(live.db, "cli", MALACHIS, "chatgpt-chats")
+    ok, me = await tool(live.rig, "/mcp", old, "whoami")
+    assert ok and me["connector_id"] == "chatgpt-chats" and me["you"] == before["you"], me
+    ok, got = await tool(live.rig, "/mcp", old, "send", to_agent="tenure", text="who am I")
+    assert ok and "named no persona" in got["warning"]
+
+
+async def test_a_connector_that_gets_another_id_in_the_middle_of_a_move(live):
+    """`hub agent set-id` on the connector while one of its agents has both ways in: both go on, and the move can be finished."""
+    new = await move(live, "malachi")
+    old, say = live.ways[("malachi", "/mcp")]
+    path = MOVES["malachi"][2]
+    await rename.rename(live.db, "cli", MALACHIS, "chatgpt-chats")
+    for p, tok in (("/mcp", old), (path, new)):
+        ok, me = await tool(live.rig, p, tok, "whoami", **say)
+        assert ok and me["id"] == "malachi", (p, me)
+    now = await state(live.rig, "malachi")
+    assert (now["state"], now["door_id"], bool(now["old_works"])) == (
+        "works",
+        "chatgpt-chats",
+        True,
+    )
+    await slots.finish_move(live.db, "ayman", "malachi")
+    ok, why = await tool(live.rig, "/mcp", old, "whoami", **say)
+    assert not ok and ORIGIN + path in why, why
+    ok, me = await tool(live.rig, path, new, "whoami", **say)
+    assert ok and me["id"] == "malachi"
 
 
 async def test_the_short_name_of_an_agent_does_not_send_its_own_chat_away(live):

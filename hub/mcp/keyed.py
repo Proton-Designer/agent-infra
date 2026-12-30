@@ -16,6 +16,7 @@ from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
+from hub.agents import door as door_words
 from hub.agents import personas
 from hub.console.text import clean
 from hub.db.audit import audit
@@ -72,13 +73,14 @@ async def _unnamed(
     """A call that names no persona is the connector's own, as documented. Behind a connector that has personas it is mostly a chat
     (or a scheduled run) that forgot its name, and nothing in a bare "not found" or "ok" would tell it so."""
 
-    async def said() -> str | None:
+    async def shared() -> Any:
+        """The door's own row when it is a shared one and the call did not name the door itself, else None."""
         if not personas.ON or itself:
             return None
-        row = await state.db.fetchone(
-            "SELECT 1 FROM personas WHERE door_id=? AND revoked_at IS NULL LIMIT 1",
-            (door.agent_id,),
-        )
+        return await personas.shared_door(state.db, door.agent_id)
+
+    async def said() -> str | None:
+        row = await shared()
         return (
             f"this call named no persona, so it was made as {door.agent_id}, the shared connector itself. If your Instructions "
             f"name your Agent Hub persona, pass it as `{personas.PARAM}` on every call"
@@ -92,6 +94,11 @@ async def _unnamed(
         if str(e)[:4] in ("403:", "404:") and (why := await said()):
             raise ToolError(f"{e}. Note: {why}.") from None
         raise
+    if name in door_words.ASKS and isinstance(result, dict) and (row := await shared()):
+        # DOOR-ID-NEUTRAL: the first thing such a chat reads; the id is the connector's, never "who you are"
+        if name == "whoami" and "id" in result:
+            result = {("connector_id" if k == "id" else k): v for k, v in result.items()}
+        return {"you": door_words.line(row["kind"], row["display_name"]), **result}
     if name == "send" and isinstance(result, dict) and (why := await said()):
         return {**result, "warning": f"Sent, but {why}. Answers go to that connector's inbox."}
     return result

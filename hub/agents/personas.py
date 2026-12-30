@@ -21,6 +21,7 @@ from contextvars import ContextVar
 from typing import Any
 
 from hub.agents import alias
+from hub.agents import door as door_mod
 from hub.agents import service as agents
 from hub.agents.label import NAME_MAX, owner_label
 from hub.auth import scopes as sc
@@ -34,8 +35,9 @@ PARAM = "persona"
 RETIRED = "agent_key"  # accepted for one release, only to say that keys are gone
 DOOR_TIERS = ("public", "external")  # a door is a connector: never the owner or a local agent
 # a door is a cloud CHAT app's connector (Ayman 2026-12-01: spectre, the Slack bridge, and redteam, the test harness, were offered)
-DOOR_KINDS = ("claude_app", "chatgpt", "gemini", "perplexity")
+DOOR_KINDS = door_mod.KINDS
 MAX_PER_DOOR = 30
+SHARED = "door_shared:"  # hub_state, then the connector's id at the end: `hub agent set-id` moves such a key with it
 NAME = re.compile(r"^[a-z][a-z0-9-]{1,39}$")
 # set around ONE tool call that named a persona of its door: hub.mcp.auth.agent_of answers with it
 acting: ContextVar[AuthContext | None] = ContextVar("hub_persona", default=None)
@@ -210,13 +212,22 @@ async def labels(db: Database) -> dict[str, str]:
     return {r["agent_id"]: f"persona of {r['door_id']}" for r in rows}
 
 
-async def _has_personas(db: Database, door: AuthContext) -> bool:
-    """An address of its own can also be a connector with chats behind it (/a/sage, /a/duet)."""
-    return bool(
-        await db.fetchone(
-            "SELECT 1 FROM personas WHERE door_id=? AND revoked_at IS NULL LIMIT 1",
-            (door.agent_id,),
-        )
+async def shared_door(db: Database, door_id: str) -> Any:
+    """This connector's row (kind, display_name) when chats speak through it under names of their own, else None. It stays so when the
+    last of them was revoked or moved to an address of its own (hub/oauth/slots.py `finish_move`): the other chats on it are still
+    nobody in particular, and may still have the name in the vendor's memory."""
+    return await db.fetchone(
+        "SELECT kind, display_name FROM agents a WHERE id=? AND (EXISTS (SELECT 1 FROM personas p WHERE p.door_id=a.id)"
+        " OR EXISTS (SELECT 1 FROM hub_state h WHERE h.key=? || a.id))",
+        (door_id, SHARED),
+    )
+
+
+async def stays_shared(c: Any, door_id: str) -> None:
+    ts = now()
+    await c.execute(
+        "INSERT INTO hub_state(key, value, updated_at, updated_by) VALUES (?,'1',?,'personas') ON CONFLICT(key) DO NOTHING",
+        (f"{SHARED}{door_id}", ts),
     )
 
 
@@ -229,6 +240,8 @@ async def _lives_elsewhere(db: Database, door: AuthContext, name: str) -> Person
     ):
         return None  # it does speak through this one, by its own name: this one is just not known
     if name == door.agent_id:
+        if await shared_door(db, door.agent_id):
+            return None  # the connector's old id or a short name of it: never told as a name for a chat (hub/agents/door.py)
         return PersonaError(
             401,
             "short_name",
@@ -252,7 +265,7 @@ async def _lives_elsewhere(db: Database, door: AuthContext, name: str) -> Person
     if (
         own
         and f"/a/{own[0]['slug']}/" in (door.audience or "")
-        and not await _has_personas(db, door)
+        and not await shared_door(db, door.agent_id)
     ):
         return PersonaError(
             403,
