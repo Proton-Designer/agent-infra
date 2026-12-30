@@ -18,6 +18,7 @@ from hub.delivery import tasks as dtasks
 from hub.delivery.reminders import FINISHED
 from hub.gates import admissions, directive_fields, evidence
 from hub.limits import get_limits
+from hub.messages import attachments as atts
 from hub.messages import attention, system_posts
 from hub.rooms.errors import HubError
 from hub.rooms.service import dm_room_id
@@ -278,6 +279,7 @@ async def add_task(
     priority: str | None = None,
     due_at: str | None = None,
     parent_id: str | None = None,
+    attach: atts.Attach | None = None,
 ) -> dict[str, Any]:
     from hub.messages import service as messages
 
@@ -340,9 +342,10 @@ async def add_task(
             (team["room_id"], ctx.agent_id, ts),
         )
     data = {"task": {"title": title.strip(), "spec": details, "inputs": []}}
+    files = await attach(team["room_id"]) if attach else None
     sent = await messages.send_message(
         db, ctx, team["room_id"], f"{title.strip()}\n\n{details}" if details else title.strip(),
-        data=data, kind="task", task=True, limits=get_limits(state), mentions=[assignee] if assignee else None,
+        data=data, kind="task", task=True, limits=get_limits(state), mentions=[assignee] if assignee else None, attachments=files,
     )  # fmt: skip
     async with db.write() as c:
         await c.execute(

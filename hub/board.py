@@ -15,20 +15,23 @@ Taps (money, permissions, accounts ...) are never answered this way: only in the
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, time
 from functools import partial
+from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from brain.config import BrainSettings
 from hub import alive
 from hub.auth.deps import AuthContext
 from hub.collectors import loop as collectors
 from hub.collectors.config import Config as CollectorConfig
-from hub.collectors.google import Google, RealGoogle
+from hub.collectors.google import Google, RealGoogle, Which
 from hub.config import Settings
 from hub.db.conn import Database
 from hub.delivery.wake import NtfyPush, WakePolicy
@@ -42,6 +45,7 @@ from hub.items.sender import Sender
 from hub.messages import system_posts
 from hub.owners.service import Owners, short
 from hub.rooms.errors import HubError
+from hub.sources.registry import Accounts, Sources
 from hub.trust import service as trust
 
 log = logging.getLogger("hub.board")
@@ -67,11 +71,17 @@ class Board:
     facts: service.Config
     collect: CollectorConfig
     google: Callable[[], Google]
+    accounts: Accounts
     notifier: Any = None
     _tasks: list[asyncio.Task[None]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self.sender.before_digest = self.say_facts
+
+    @property
+    def sources(self) -> Sources:
+        """What the sorter fetches words through (hub/sources)."""
+        return Sources(self.accounts, self.collect)
 
     @property
     def tz(self) -> ZoneInfo:
@@ -85,7 +95,9 @@ class Board:
             alive.start(  # a first full reading of mail and calendar takes minutes
                 "reminders",
                 1800,
-                collectors.loop(self.db, self.sender, self.google, self.collect),
+                collectors.loop(
+                    self.db, self.sender, self.google, self.collect, accounts=self.accounts
+                ),
             ),
             alive.start("your answers and owners", 600, _every(30, self.turn)),
         ]
@@ -281,6 +293,7 @@ def build(
     *,
     push: Push | None = None,
     google: Callable[[], Google] | None = None,
+    account: Callable[[Which, str], Google] | None = None,
 ) -> Board:
     tz = settings.wake_timezone
     sender = Sender(
@@ -294,6 +307,11 @@ def build(
         ),
         notifier=notifier,
     )
+    google = google or (
+        lambda: RealGoogle(
+            {"gmail": settings.collect_gmail_item, "calendar": settings.collect_calendar_item}
+        )
+    )
     return Board(
         db=db,
         sender=sender,
@@ -306,12 +324,22 @@ def build(
             tz=tz,
             hub_mail=settings.email_ring_from,
             calendars=tuple(settings.collect_calendars) or ("primary",),
+            sorter_mode=settings.sorter,
+            sorter_accounts=tuple(settings.sorter_accounts),
+            drive_own=_drive_own(settings.drive_own_accounts),
         ),
-        google=google
-        or (
-            lambda: RealGoogle(
-                {"gmail": settings.collect_gmail_item, "calendar": settings.collect_calendar_item}
-            )
-        ),
+        google=google,
+        accounts=Accounts(google, account),
         notifier=notifier,
     )
+
+
+def _drive_own(named: list[str]) -> tuple[str, ...]:
+    """The hub's own Google accounts: what they change in Drive is no news. From the settings, else the service account key."""
+    if named:
+        return tuple(a.lower() for a in named)
+    try:
+        path = Path(BrainSettings().google_sa_key_file).expanduser()
+        return (str(json.loads(path.read_text())["client_email"]).lower(),)
+    except (OSError, ValueError, KeyError, TypeError):
+        return ()  # no key here (or none that says who): then every edit is news

@@ -7,6 +7,11 @@ calendar part of an invitation that becomes an item (its UID and start, to find 
 First switch-on: the cursor is now, no old mail is looked at. Cursor too old for Google (404): everything since the last good
 pass is listed again; a mail met twice is one item by its aliases, and is counted once.
 
+What the sorter is to see (hub/sources): every new mail's id goes to the sort queue in the transaction that stores the batch,
+except of security mails and the hub's own, of which only the number of the day is kept, and of what `rules.ignored` says,
+which leaves no trace. With `items=False` the mailbox
+is read for the queue only: nothing is put on the board.
+
 Every batch moves the cursor in the transaction that stores its mails, so what stops a pass (a crash, a rate limit) costs
 nothing already done. A pass reads READS mails at most: Google allows about 300 a minute, and the sender's clock waits for the
 pass. While a list made after a lost cursor is worked off, the cursor reads "<where to go on after it>:<hash of the last mail done>".
@@ -40,6 +45,7 @@ from hub.items import plan, store
 from hub.items.plan import Notice
 from hub.items.sender import Sender, push_id
 from hub.items.store import Alias, Seen, iso, when
+from hub.sources import hand as handing
 
 log = logging.getLogger("hub.collectors")
 
@@ -54,6 +60,8 @@ PAST_CALL = timedelta(hours=24)  # how long after a call its recording may come
 NO_VERSION = datetime(1970, 1, 1, tzinfo=UTC)  # older than anything: fills blanks, changes nothing
 PEOPLE_KEY, PEOPLE_ALIAS = "collect_people", ("system", "people")
 TITLE_MAX = 200
+
+PRIVATE = ""  # in place of the id of a mail the sorter does not get (private, or it could not be judged): it is counted only
 
 
 @dataclass(frozen=True)
@@ -70,13 +78,24 @@ class Taken:
 
 
 async def run_once(
-    db: Database, sender: Sender, google: Google, now: datetime, cfg: Config
+    db: Database,
+    sender: Sender | None,
+    google: Google,
+    now: datetime,
+    cfg: Config,
+    *,
+    name: str = NAME,
+    items: bool = True,
 ) -> None:
-    """One pass. Raises GoogleError; what was stored before that stays, and the cursor does not move."""
+    """One pass over the mailbox whose cursor is in `collectors` under `name`. Raises GoogleError; what was stored before that
+    stays, and the cursor does not move. `sender` may be None only with `items=False`."""
     row = await db.fetchone(
-        "SELECT on_since, last_ok, cursor FROM collectors WHERE name=?", (NAME,)
+        "SELECT on_since, last_ok, cursor FROM collectors WHERE name=?", (name,)
     )
     if row is None or row["on_since"] is None:
+        return
+    hand = await handing.begin(db, name, cfg)
+    if hand is None:
         return
     if not row["last_ok"] or not row["cursor"]:
         new, cursor = [], str((await google.profile())["historyId"])
@@ -86,35 +105,50 @@ async def run_once(
         assert since is not None and began is not None
         new, cursor = await _new(google, row["cursor"], max(since - OVERLAP, began))
     lists = await rules.load_lists(db)
-    opened = await open_mail(db, cfg)
+    opened = items and await open_mail(db, cfg)
     for i in range(0, min(len(new), READS), BATCH):
         taken: list[Taken] = []
         people: list[str] = []
+        found: list[tuple[str, str, datetime]] = []  # for the queue: mail, conversation, time
         batch = new[i : i + BATCH]
         for message_id, _ in batch:
+            if await handing.stopped(db, hand):
+                return
             try:
-                got = await _read(google, message_id, lists, cfg, opened)
+                got, pointer = await _read(google, message_id, lists, cfg, opened, items)
             except GoogleError:
                 raise
             except Exception as e:  # noqa: BLE001  one odd mail must not hold up all others: it is counted instead
                 log.error("a mail could not be judged: %s", type(e).__name__)
-                got = True
+                got, pointer = True, (PRIVATE, PRIVATE, now)  # not queued, and counted there too
+            if pointer:
+                found.append(pointer)
             if isinstance(got, Taken):
                 taken.append(got)
             elif got:
                 people.append(message_id)
         async with db.write() as c:
-            for t in sorted(taken, key=lambda t: t.at):
-                await _keep(c, sender, t, now, cfg)
-            await _count(c, sender, people, now, cfg)
+            if await handing.stopped(db, hand):
+                return
+            if items:
+                assert sender is not None
+                for t in sorted(taken, key=lambda t: t.at):
+                    await _keep(c, sender, t, now, cfg)
+                await _count(c, sender, people, now, cfg)
+            for message_id, thread_id, at in found:
+                if message_id == PRIVATE:
+                    await handing.count_private(db, c, hand, cfg, at)
+                    continue
+                await handing.put(db, c, hand, cfg, message_id, thread_id, at, now)
             await c.execute(
                 "UPDATE collectors SET cursor=? WHERE name=? AND on_since IS NOT NULL",
-                (batch[-1][1], NAME),
+                (batch[-1][1], name),
             )
     if len(new) > READS:
         return  # not a complete pass: a hub that is far behind says so after 10 min
     async with db.write() as c:
-        await store.collector_ok(c, NAME, now, cursor)
+        if not await handing.stopped(db, hand):
+            await store.collector_ok(c, name, now, cursor)
 
 
 # ---- what is new -----------------------------------------------------------------------------
@@ -180,20 +214,31 @@ def _message(raw: dict[str, Any]) -> GmailMessage:
 
 
 async def _read(
-    google: Google, message_id: str, lists: rules.Lists, cfg: Config, opened: bool
-) -> Taken | bool:
-    """What the mail is worth: an item, True = a line in the count, False = nothing."""
+    google: Google,
+    message_id: str,
+    lists: rules.Lists,
+    cfg: Config,
+    opened: bool,
+    items: bool,
+) -> tuple[Taken | bool, tuple[str, str, datetime] | None]:
+    """What the mail is worth (an item, True = a line in the count, False = nothing), and its place in the sort queue."""
     try:
         m = _message(await google.message(message_id, False))
     except GoogleError as e:
         if e.kind == "gone":  # deleted meanwhile
-            return False
+            return False, None
         raise
     if rules.ignored(rules.labels(m)):
-        return False
+        return False, None
     verdict = rules.judge(m, lists, cfg.hub_mail)
+    came = datetime.fromtimestamp(m.internal_date_ms / 1000, UTC)
+    if verdict.what in ("security", "own"):
+        return False, (PRIVATE, PRIVATE, came)
+    pointer = (m.id, m.thread_id or m.id, came)
+    if not items:
+        return False, pointer
     if verdict.what not in rules.ITEM:
-        return verdict.what == "person"
+        return verdict.what == "person", pointer
     subject, at = rules.subject_of(m), datetime.fromtimestamp(m.internal_date_ms / 1000, UTC)
     aliases: list[Alias] = [("gmail", m.id)]
     if own_id := (m.header("Message-ID") or [""])[0].strip():
@@ -207,7 +252,7 @@ async def _read(
     elif verdict.what == "mail" and _is_invitation(m, subject):
         aliases += await _invited_to(google, m.id, cfg.tz)
     domain = (rules.sender_of(m) or "").rpartition("@")[2]
-    return Taken(
+    taken = Taken(
         m.id,
         tuple(aliases),
         at,
@@ -216,6 +261,7 @@ async def _read(
         _hash(domain),
         trip,
     )
+    return taken, pointer
 
 
 async def _body(google: Google, message_id: str) -> str:

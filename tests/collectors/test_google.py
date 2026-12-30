@@ -28,10 +28,11 @@ def secret(*scopes: str, refresh: str = "r") -> str:
     return base64.b64encode(json.dumps(info).encode()).decode()
 
 
-def test_exactly_the_two_read_only_scopes():
+def test_exactly_the_three_read_only_scopes():
     assert SCOPES == {
         "gmail": "https://www.googleapis.com/auth/gmail.readonly",
         "calendar": "https://www.googleapis.com/auth/calendar.readonly",
+        "drive": "https://www.googleapis.com/auth/drive.readonly",
     }
 
 

@@ -6,8 +6,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, Form, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
+from starlette.datastructures import FormData, UploadFile
 
 from hub.auth.deps import AuthContext, get_db
 from hub.console.compress import Compressed
@@ -15,6 +16,7 @@ from hub.console.teams_router import ID, _err, source
 from hub.dashboard import auth
 from hub.dashboard.router import SECURITY_HEADERS, render
 from hub.db.conn import Database
+from hub.messages import attachments
 from hub.rooms.errors import HubError
 from hub.teams import directives, pipeline, project_tasks
 
@@ -116,22 +118,64 @@ async def new_task_goes(
     )
 
 
+# the fields of the form, each with the most it may hold
+FIELDS = {
+    "project": 64, "title": 300, "details": 4000, "done_when": 300, "assignee": 64, "owner": 72, "priority": 8, "due": 10,
+    "start": 12, "reviewer": 64,
+}  # fmt: skip
+MAX_REQUEST = attachments.MAX_PER_MESSAGE * attachments.MAX_FILE + attachments.FRAMING
+
+
+def _files(form: FormData) -> list[UploadFile]:
+    """The files chosen; a browser sends one nameless empty part when none was. Refused here, before the task is added."""
+    out = [f for f in form.getlist("files") if isinstance(f, UploadFile) and f.filename]
+    if len(out) > attachments.MAX_PER_MESSAGE:
+        raise HubError(422, f"at most {attachments.MAX_PER_MESSAGE} files")
+    for f in out:
+        if not f.size:
+            raise HubError(422, f"{attachments.clean_name(f.filename)} is empty")
+        if f.size > attachments.MAX_FILE:
+            raise HubError(413, f"{attachments.clean_name(f.filename)} is over 25 MB")
+    return out
+
+
 @router.post("/work/tasks")
-async def create_task(
-    request: Request,
-    project: str = Form("", max_length=64),
-    title: str = Form("", max_length=300),
-    details: str = Form("", max_length=4000),
-    done_when: str = Form("", max_length=300),
-    assignee: str = Form("", max_length=64),
-    owner: str = Form("", max_length=72),
-    priority: str = Form("", max_length=8),
-    due: str = Form("", max_length=10),
-    start: str = Form("", max_length=12),
-    reviewer: str = Form("", max_length=64),
-    ctx: AuthContext = Depends(auth.owner),
-) -> Response:
+async def create_task(request: Request, ctx: AuthContext = Depends(auth.owner)) -> Response:
+    """The form is read here, not by FastAPI: the size of a request with files is checked before any of it is read."""
     auth.check_csrf(request)
+    length = request.headers.get("content-length", "")
+    if not length.isdigit():
+        return _err("Content-Length is required.", 411)
+    if int(length) > MAX_REQUEST:
+        return _err("The files are too large together.", 413)
+    async with request.form(max_files=attachments.MAX_PER_MESSAGE + 1, max_fields=20) as form:
+        # a multipart form sends each line break as CRLF: one character in the box, so one here
+        sent = {k: str(form.get(k) or "").replace("\r\n", "\n") for k in FIELDS}
+        if long := next((k for k, v in sent.items() if len(v) > FIELDS[k]), None):
+            return _err(f"{long.replace('_', ' ')} is too long")
+        try:
+            files = _files(form)
+        except HubError as e:
+            return _err(str(e.detail), e.status_code)
+        return await _create(request, ctx, files, **sent)
+
+
+async def _create(
+    request: Request,
+    ctx: AuthContext,
+    files: list[UploadFile],
+    *,
+    project: str,
+    title: str,
+    details: str,
+    done_when: str,
+    assignee: str,
+    owner: str,
+    priority: str,
+    due: str,
+    start: str,
+    reviewer: str,
+) -> Response:
     db, state = get_db(request), request.app.state
     project = project.strip()
     if not project:
@@ -164,6 +208,9 @@ async def create_task(
             due_at=due or None,
             done_when=done_when,
             reviewer=reviewer or None,
+            attach=attachments.uploads(db, request.app.state.settings, ctx, files)
+            if files
+            else None,
         )
     except HubError as e:
         said = (

@@ -18,7 +18,9 @@ from hub.db.conn import Database
 from hub.db.util import now
 from hub.delivery import tasks as dtasks
 from hub.limits import get_limits
+from hub.messages import attachments as atts
 from hub.messages.attention import _name  # `name (id)`, hub/agents/label.py
+from hub.rooms import service as rooms
 from hub.rooms.errors import HubError
 from hub.teams import assignable, directives, pipeline, reviews
 from hub.teams import common as cm
@@ -92,16 +94,21 @@ def _answer(
 
 async def _post(
     db: Database, state: Any, ctx: AuthContext, to: str | None, title: str, spec: str,
-    priority: str | None, due_at: str | None, project_id: str | None,
+    priority: str | None, due_at: str | None, project_id: str | None, attach: atts.Attach | None,
 ) -> str:  # fmt: skip
     """A task of no team: a DM to whoever it is for; his own, and one that waits for an owner, in his DM with the hub."""
     from hub.messages import service as messages
 
     other = to if to and to != ctx.agent_id else None
+    files = None
+    if attach:
+        files = await attach(
+            (await rooms.ensure_dm(db, ctx, other or "system", get_limits(state)))["id"]
+        )
     sent = await messages.send_dm(
         db, ctx, other or "system", f"{title}\n\n{spec}" if spec else title, kind="task", task=True,
         data={"task": {"title": title, "spec": spec or title, "inputs": []}},
-        mentions=[other] if other else None, limits=get_limits(state),
+        mentions=[other] if other else None, limits=get_limits(state), attachments=files,
     )  # fmt: skip
     async with db.write() as c:
         await c.execute(
@@ -116,6 +123,18 @@ async def _post(
     return sent["id"]
 
 
+async def _cannot_open(db: Database, state: Any, ctx: AuthContext, task_id: str) -> str:
+    r = await db.fetchone("SELECT room_id FROM messages WHERE id=?", (task_id,))
+    left = (
+        await atts.who_cannot_open(
+            db, state, {"id": task_id, "room_id": r["room_id"]}, ctx.agent_id
+        )
+        if r
+        else []
+    )
+    return "".join(f" Cannot open {x['file']}: {', '.join(x['agents'][:3])}." for x in left[:3])
+
+
 async def add_project_task(
     db: Database,
     state: Any,
@@ -128,6 +147,7 @@ async def add_project_task(
     due_at: str | None = None,
     done_when: str = "",
     reviewer: str | None = None,
+    attach: atts.Attach | None = None,
 ) -> dict[str, Any]:
     cm.need_tasks(ctx)
     title = cm.check_title(title).strip()
@@ -162,7 +182,7 @@ async def add_project_task(
         if reviewer and reviewer != who and reviews.truth.ON:  # refused before anything is added
             await reviews.check_reviewer(db, team["id"], who, reviewer)
         out = await pipeline.add_task(
-            db, state, ctx, team["id"], title, spec, assignee=who, directive_id=project_id, priority=priority, due_at=due_at,
+            db, state, ctx, team["id"], title, spec, assignee=who, directive_id=project_id, priority=priority, due_at=due_at, attach=attach,
         )  # fmt: skip
         task_id = out["id"]
         note = "Nobody has it yet."
@@ -181,7 +201,9 @@ async def add_project_task(
                     break
         if who is None and goal is None:
             who = OWNER
-        task_id = await _post(db, state, ctx, who, title, spec, priority, due_at, project_id)
+        task_id = await _post(
+            db, state, ctx, who, title, spec, priority, due_at, project_id, attach
+        )
         note = (
             "It waits for an owner."
             if who is None
@@ -194,6 +216,8 @@ async def add_project_task(
             await reviews.request(db, ctx, task_id, reviewer, again=False)
         else:
             note += " Nobody was named to check it: only a team's card has a checker."
+    if attach:
+        note += await _cannot_open(db, state, ctx, task_id)
     return _answer(
         task_id, project_id, due_at, team["id"] if team and not outsider else None, who, note
     )
@@ -327,13 +351,17 @@ async def _repost(
     title, spec = shorten(words, "" if spec == r["title"] else spec)
     was = (r["state"], r["assignee_id"])
     checkers = [x["reviewer_id"] for x in await reviews.named(db, task_id)]
+    has_files = await db.fetchone(
+        "SELECT 1 FROM attachments WHERE message_id=? LIMIT 1", (task_id,)
+    )
+    attach = atts.copies(db, state.settings, ctx, task_id) if has_files else None  # they go with it
     if not await _cancel(
         db, ctx, task_id, "moved: posted again for its new holder", state, was=was
     ):
         raise HubError(409, "that task changed meanwhile; look again")
     try:
         out = await add_project_task(
-            db, state, ctx, project_id, title, spec, assignee=assignee, priority=r["priority"], due_at=r["due_at"],
+            db, state, ctx, project_id, title, spec, assignee=assignee, priority=r["priority"], due_at=r["due_at"], attach=attach,
         )  # fmt: skip
     except Exception:  # not posted (a pause, a limit, not a member): back as it was, never lost
         async with db.write() as c:
@@ -427,6 +455,7 @@ async def undo_add(db: Database, state: Any, ctx: AuthContext, task_id: str) -> 
     r = await _task(db, ctx, task_id)
     if not await _cancel(db, ctx, task_id, "undone by whoever added it", state):
         raise HubError(409, "it has been started: it cannot be undone")
+    await atts.discard(db, state.settings, ctx, task_id)
     if r["assignee_id"] and r["assignee_id"] != ctx.agent_id:
         await pipeline._dm(  # noqa: SLF001
             db, state, ctx, r["assignee_id"], f"Never mind, taken back: {r['title']} (task {task_id})",

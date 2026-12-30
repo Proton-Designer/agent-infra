@@ -191,6 +191,8 @@ class Settings(BaseSettings):
         False  # event titles and places in a push (hosted ntfy.sh reads it): Ayman's decision
     )
     owners: Literal["off", "shadow", "on"] = "off"  # items that need judgement go to one agent
+    # the new Board (docs/board/DESIGN.md): off | shadow (new tabs beside the present page) | on. hub_state `board_mode` overrides
+    board: Literal["off", "shadow", "on"] = "off"
     collect_gmail: Literal["off", "shadow", "on"] = "off"
     collect_calendar: Literal["off", "shadow", "on"] = "off"
     collect_open_mail: bool = False  # may the body of a travel mail be read? Ayman's decision
@@ -199,9 +201,15 @@ class Settings(BaseSettings):
         "agent-hub-collect-gmail"  # Keychain items (docs/runbooks/collectors.md)
     )
     collect_calendar_item: str = "agent-hub-collect-calendar"
+    # BOARD: the sorter and what it reads (hub/sources, docs/board/DESIGN.md). hub_state sorter_mode overrides without a restart
+    sorter: Literal["off", "shadow", "on"] = "off"
+    sorter_accounts: Annotated[list[str], NoDecode] = []  # config folders of Claude accounts
+    drive_own_accounts: Annotated[list[str], NoDecode] = []  # the hub's own service account(s)
 
     @field_validator(
         "collect_calendars",
+        "sorter_accounts",
+        "drive_own_accounts",
         "mcp_allowed_hosts",
         "wake_http_hosts",
         "wake_secret_items",
