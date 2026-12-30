@@ -52,7 +52,7 @@
 <div id="hx-loose" class="n-list" hidden>{% for t in b.loose %}<div class="n-set"><span class="n-txt"><strong>{{ t.title }}</strong><small>{{ t.who }} · {{ t.stage }}</small></span><button type="button" class="n-act" id="lt-{{ loop.index }}" {{ task_opens(t) }} aria-label="Open {{ t.title }}">Open</button></div>{% endfor %}</div></section>{% endif %}
 {% if b.skipped.n %}<section><button type="button" class="n-link n-parts" id="f-skip" data-toggle="hx-skip" aria-expanded="false">{{ chev() }}Skipped today: {{ b.skipped.n }}</button>
 <div id="hx-skip" hidden><p class="n-hint">Haiku saw nothing to do in these.</p><div class="n-list">{% for x in b.skipped.rows %}<div class="n-set tall"><span class="n-txt"><strong>{{ x.what }}</strong><small>{{ x.why }}{% if x["from"] %} From {{ x["from"] }}.{% endif %}</small></span></div>{% endfor %}</div></div></section>{% endif %}
-{% if b.skipped.private %}<p class="n-foot">{{ b.skipped.private }} private today, not read.</p>{% endif %}
+{% if b.skipped.private %}<p class="n-foot">{{ b.skipped.private }} private or unreadable today, not read.</p>{% endif %}
 </div>
 
 <aside class="h-sidec" aria-label="At a glance">
