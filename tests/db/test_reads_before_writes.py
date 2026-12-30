@@ -43,7 +43,7 @@ READS_BEFORE_WRITES = {
     LOCK: "messages/roles.py:_deliver teams/delivery.py:send_pending teams/reports.py:send_pending",
     FIXED: """
         agents/muse.py:setup agents/passport.py:register_self agents/service.py:set_wake_for
-        console/retention.py:purge_redteam_dms gates/service.py:set_mode oauth/service.py:revoke_connection
+        console/retention.py:purge_redteam_dms messages/attachments.py:copy_over gates/service.py:set_mode oauth/service.py:revoke_connection
         teams/service.py:delete_link teams/files.py:delete_file teams/directives.py:archive_directive""",
     LATEST: """
         auth/deps.py:authenticate_token auth/router.py:introspect console/home.py:done console/home_page.py:command

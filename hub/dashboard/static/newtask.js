@@ -36,6 +36,7 @@
   });
   doc.addEventListener("change", function (e) {
     var sel = e.target, form = sel.closest ? sel.closest("form[data-newtask]") : null;
+    if (form && sel.type === "file") { Array.prototype.forEach.call(form.querySelectorAll(".dr-body > p.err"), function (e) { e.hidden = true; }); return; }
     if (!form || sel.name !== "project") return;
     var go = form.querySelector("[type=submit]"); go.disabled = true;
     if (asking) asking.abort();
@@ -59,8 +60,13 @@
     var go = form.querySelector("[type=submit]"), err = form.querySelector(".dr-body > p.err[hidden], .dr-body > p.err:last-child");
     if (go.disabled) return;
     go.disabled = true; err.hidden = true;
+    var picked = form.querySelector("input[type=file]"), files = picked ? Array.prototype.slice.call(picked.files) : [];
     function failed(m) { err.textContent = m; err.hidden = false; go.disabled = false; err.scrollIntoView({ block: "nearest" }); }
-    send(form.getAttribute("action"), new URLSearchParams(new FormData(form)).toString()).then(function (r) {
+    if (files.length > 5) { failed("At most 5 files."); return; } // before anything is sent up
+    var big = files.filter(function (f) { return f.size > 25 * 1024 * 1024; })[0];
+    if (big) { failed(big.name + " is over 25 MB."); return; }
+    // as multipart, for the files; no Content-Type of our own, the browser writes the boundary
+    fetch(form.getAttribute("action"), { method: "POST", credentials: "same-origin", headers: { "HX-Request": "true" }, body: new FormData(form) }).then(function (r) {
       return r.text().then(function (h) {
         if (!r.ok) { failed(said(h)); return; }
         var a = JSON.parse(h);
