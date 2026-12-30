@@ -21,7 +21,11 @@ Migration `082_board_sources.sql`. No new program: the hub's own collector loop 
 | `HUB_SORTER` (hub_state `sorter_mode`) | `off` | a source is read for sorting only while this is not `off` and an account is chosen |
 | `HUB_DRIVE_OWN_ACCOUNTS` | empty | whose Drive edits are no news (the hub's own service account). Empty = read from the service account's key file |
 
-**Google Cloud (Ayman):** the project of the OAuth client needs the Google Drive API enabled, beside Gmail and Calendar.
+**Google Cloud (Ayman), once for all sources,** signed in as the account that owns the project of the hub's OAuth client:
+1. console.cloud.google.com, choose that project at the top.
+2. APIs & Services > Library > search "Google Drive API" > Enable. Look there too that "Gmail API" and "Google Calendar API" say Enabled.
+3. Google Auth Platform > Audience: the publishing status must be "In production" and the user type "External" (else the Business account cannot sign in, and in "Testing" a sign-in ends after 7 days). Checked against Google's help pages on 2026-12-29; the menu names may move.
+4. If the Business account is a Google Workspace one and the sign-in says "blocked by your administrator": admin.google.com > Security > Access and data control > API controls > Manage app access, and allow the app by its client id. (From memory, not checked.)
 **Sign-ins (Ayman, on the Mini, once each, in the repo folder).** One read-only scope per token; the script refuses anything more:
 
 | Source | Command | Scope | Keychain item |
