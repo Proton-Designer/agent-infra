@@ -3,6 +3,7 @@ Fake folders and a fake `claude`: no account, Keychain or running agent is touch
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -135,3 +136,76 @@ def test_the_hubs_gate_reads_the_usage_of_the_account_the_librarian_is_on(tmp_pa
     monkeypatch.setenv("CLAUDE_ACCOUNTS_FILE", str(file))
     assert librarian_gate.quota_block(gate, now) is None
     assert accounts.folder("jarvis-orch") is None
+
+
+SECRET = "Bearer not-to-be-shown"
+
+
+def servers(box, **mine) -> None:
+    box.put(box.home / ".claude.json", {"projects": {str(box.lib): {"mcpServers": mine}}})
+
+
+def test_prepare_copies_what_is_missing_shows_names_only_and_leaves_trust_to_him(box):
+    box.ready()
+    brain = {"type": "http", "headers": {"Authorization": SECRET}}
+    servers(box, brain=brain, other={"command": "x"})
+    state = box.second / ".claude.json"
+    box.put(state, {"keep": 1, "projects": {str(box.lib): {"mcpServers": {"other": {"own": 1}}}}})
+    was = state.read_bytes()
+    r = box.run("prepare", "librarian", str(box.second))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "copied: brain" in r.stdout and SECRET not in r.stdout + r.stderr
+    now = json.loads(state.read_text())
+    assert now["keep"] == 1
+    assert now["projects"][str(box.lib)] == {"mcpServers": {"other": {"own": 1}, "brain": brain}}
+    assert "STILL TO DO: the folder is not trusted" in r.stdout
+    (backup,) = box.second.glob(".claude.json.before-prepare-*")
+    assert backup.read_bytes() == was
+    assert state.stat().st_mode & 0o777 == backup.stat().st_mode & 0o777 == 0o600
+    assert not list(box.second.glob("*.tmp"))
+    again = box.run("prepare", "librarian", str(box.second))
+    assert "nothing to copy" in again.stdout
+    assert len(list(box.second.glob(".claude.json.before-prepare-*"))) == 1
+
+
+def test_prepare_list_names_and_writes_nothing(box):
+    box.ready()
+    servers(box, extra={"headers": {"a": SECRET}})
+    box.put(box.second / ".claude.json", {"claudeAiMcpEverConnected": ["claude.ai New"]})
+    box.put(
+        box.home / ".claude.json",
+        {
+            "claudeAiMcpEverConnected": ["claude.ai Old"],
+            "projects": {str(box.orch): {"mcpServers": {"extra": {"headers": {"a": SECRET}}}}},
+        },
+    )
+    was = (box.second / ".claude.json").read_bytes()
+    r = box.run("prepare", "jarvis-orch", str(box.second), "--list")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "would copy: extra" in r.stdout and SECRET not in r.stdout
+    assert "only the second account has had: claude.ai New" in r.stdout
+    assert "it would be without: claude.ai Old" in r.stdout
+    assert "bypass-permissions" in r.stdout
+    assert (box.second / ".claude.json").read_bytes() == was
+    assert not list(box.second.glob(".claude.json.*"))
+
+
+def test_prepare_does_not_write_over_a_file_it_cannot_read(box):
+    box.ready()
+    (box.second / ".claude.json").write_text("{half")
+    r = box.run("prepare", "librarian", str(box.second))
+    assert r.returncode == 1 and "not valid JSON" in r.stdout
+    assert (box.second / ".claude.json").read_text() == "{half"
+
+
+def test_a_file_that_changed_meanwhile_is_not_replaced(tmp_path):
+    spec = importlib.util.spec_from_file_location("ca", REPO / "scripts" / "claude_account.py")
+    assert spec and spec.loader
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    state = tmp_path / ".claude.json"
+    state.write_text('{"theirs": 2}')
+    with pytest.raises(tool.Refused, match="changed while this ran"):
+        tool.swap(state, b'{"theirs": 1}', {"ours": 1})
+    assert state.read_text() == '{"theirs": 2}'
+    assert list(tmp_path.iterdir()) == [state]
