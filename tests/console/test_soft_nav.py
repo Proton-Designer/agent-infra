@@ -332,6 +332,21 @@ async def test_only_a_page_with_the_shared_content_policy_is_swapped_in(hub):
 
 
 @pytest.mark.guard
+def test_no_screen_script_refuses_to_run_again():
+    """nav.js takes a screen's listeners away when it is left and runs its scripts again on the next visit. A script that remembers
+    "I ran already" is dead from the second visit on: New task then went out as a plain form and was refused (29 Dec 2026)."""
+    once = re.compile(r"if\s*\(\s*window\.\w+\s*\)\s*\{?\s*return")
+    static = ROOT / "hub/dashboard/static"
+    # the shell's own files stay for the whole session: nav.js never runs them again
+    base = (ROOT / "hub/dashboard/templates/console/base_console.html").read_text()
+    shell = set(re.findall(r"""<script src="{{ asset\('([^']+)'\) }}"></script>""", base))
+    found = [
+        f.name for f in static.glob("*.js") if f.name not in shell and once.search(f.read_text())
+    ]
+    assert found == []
+
+
+@pytest.mark.guard
 def test_every_screen_file_is_warmed():
     """nav.js fetches these when idle; a page file missing from the list costs that screen's first visit a round trip."""
     templates = ROOT / "hub" / "dashboard" / "templates" / "console"
