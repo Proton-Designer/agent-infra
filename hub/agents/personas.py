@@ -213,7 +213,7 @@ async def labels(db: Database) -> dict[str, str]:
 
 
 async def shared_door(db: Database, door_id: str) -> Any:
-    """This connector's row (kind, display_name) when chats speak through it under names of their own, else None. It stays so when the
+    """This connector's row (kind, shown name) when chats speak through it under names of their own, else None. It stays so when the
     last of them was revoked or moved to an address of its own (hub/oauth/slots.py `finish_move`): the other chats on it are still
     nobody in particular, and may still have the name in the vendor's memory."""
     return await db.fetchone(

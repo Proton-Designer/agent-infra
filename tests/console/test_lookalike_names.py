@@ -159,7 +159,7 @@ KNOWN_READERS: dict[str, int] = {
     # inside a persona's own label.
     "agents/door.py": 2,
     "agents/rename.py": 2,
-    "mcp/keyed.py": 2,
+    "mcp/keyed.py": 1,  # hands the row of personas.shared_door to that line
     "console/rules.py": 2,  # layer tree and pickers: through owner_label
     "messages/attention.py": 2,  # owner lines: through owner_label
     "console/brain_health_router.py": 2,  # proposal authors: through owner_label
@@ -169,7 +169,8 @@ KNOWN_READERS: dict[str, int] = {
     "agents/muse.py": 1,  # MUSE-HUB: names halford at creation (create_permanent runs name_clash); a writer, not a reader
     "console/agents.py": 3,
     "console/agents_router.py": 12,  # + both rename form fields, + whose persona it is (Connection): through owner_label
-    "agents/personas.py": 9,  # doors and listing: through owner_label; create and rename write it (name_clash checked)
+    # doors and listing: through owner_label; create and rename write it (name_clash checked); shared_door reads it for the door line
+    "agents/personas.py": 10,
     "agents/personas_api.py": 2,  # the rename body only
     "console/home.py": 2,
     "delivery/unread.py": 2,  # alert names: through owner_label
