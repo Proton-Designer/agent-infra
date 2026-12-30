@@ -185,12 +185,15 @@ async def test_text_from_the_body_attachments_and_what_cannot_be_read(town: Town
     ]
     await town.turn()
     assert await town.queued(ID) == ids
-    got = {m.outside_id: m.text for m in await fetch(town)}
+    every = await fetch(town)
+    got = {m.outside_id: m.text for m in every}
     assert [got.get(i) for i in ids[:1]] == ["from the body"]
     assert got[ids[1]].startswith("w\u00f6rd \U0001f600") and len(got[ids[1]]) <= 8000
     assert [got[i] for i in ids[2:6]] == ["a photo", "a video", "a file", "2 attachments"]
-    assert got[ids[6]] == "look  here" and ids[7] not in got and len(got[ids[8]]) == 8000
+    assert got[ids[6]] == "look  here" and len(got[ids[8]]) == 8000
     assert "secretfile" not in str(got)
+    # words nobody can read: kept for him to look at, never dropped
+    assert [(m.outside_id, m.text) for m in every if m.unreadable] == [(ids[7], "")]
 
 
 async def test_edited_unsent_and_deleted_before_it_is_sorted(town: Town, places):

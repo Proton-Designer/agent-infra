@@ -543,7 +543,12 @@ class IMessage:
                 continue
             h, r = found
             _how, said = _said(r)
-            if not said:
+            if not said:  # it was said, and its words cannot be read: he is told, it is not dropped
+                out.append(
+                    Message(
+                        self.source_id, p.outside_id, p.thread_id, h.at, "", "", "", unreadable=True
+                    )
+                )
                 continue
             outgoing = r.get("mine") == 1
             sender = "me" if outgoing else line(_str(r.get("handle"), 128))

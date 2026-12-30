@@ -1,0 +1,47 @@
+/* Board > Trial, on top of board-next.css. Colours come from os.css tokens. */
+.t-mode{margin:0;font-size:14px}
+.t-windows{margin:0 0 10px;justify-self:start}.t-windows button[aria-pressed=true],.t-filter button[aria-pressed=true]{color:var(--fg)}
+.t-acc{display:table;width:100%;border-collapse:separate;border-spacing:0;background:var(--s1);border:1px solid var(--line);border-radius:var(--r);font-size:14px}
+.t-acc th,.t-acc td{padding:9px 10px;text-align:right;border-top:1px solid var(--line);vertical-align:middle}
+.t-acc th{text-transform:none;letter-spacing:0;font-size:14px;color:var(--fg)}
+.t-acc thead th{border-top:0;color:var(--muted);font-size:13px;font-weight:550}
+.t-acc th:first-child{text-align:left;overflow-wrap:anywhere;font-weight:600}
+.t-acc th small{display:block;color:var(--muted);font-weight:400;font-size:13px}
+.t-acc th.t-part{padding-left:26px;font-weight:500}
+.t-acc thead th:last-child{max-width:150px}
+.t-acc .t-swl{display:none}.t-acc .t-none{color:var(--muted);font-size:13px}
+.t-filter select{max-width:100%;min-width:0;width:auto;min-height:38px}.t-filter{margin:0 0 10px}
+.t-res{padding:13px 16px;display:grid;gap:4px;min-width:0;overflow-wrap:anywhere}
+.t-res p{margin:0}
+.t-from,.t-why{color:var(--muted);font-size:13px}
+.t-sum{font-size:15px;font-weight:600}
+.t-would{font-size:14px}
+.t-mark{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-start;margin-top:6px}
+.t-said{display:block;min-width:0;padding:8px 0;font-size:13.5px;font-weight:550}
+.t-said.ok{color:var(--ok)}.t-said.no{color:var(--warn)}
+.t-btn{min-height:36px;min-width:72px;color:var(--fg)}
+.t-more>summary{list-style:none;cursor:pointer;width:fit-content}.t-more>summary::-webkit-details-marker{display:none}
+.t-more>summary.t-btn{display:inline-flex;align-items:center;justify-content:center;padding:0 14px;border:1px solid var(--line2);border-radius:var(--r-sm);background:var(--s2);font-size:14px}
+.t-more>summary:not(.t-btn){display:inline-flex;align-items:center;min-height:36px;color:var(--accent);font-size:13px;font-weight:500}
+.t-more[open]{flex:1 1 100%}
+.t-choice{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px 0 0}
+.t-choice button{min-height:34px;font-size:13px;max-width:100%;overflow-wrap:anywhere}
+.t-choice small{flex:1 1 100%;color:var(--muted);font-size:13px}
+.t-lead{font-size:13px;color:var(--muted)}.t-break{flex:1 1 100%;height:0}
+.t-pages{margin-top:10px}
+.nb .n-ask .n-row-btns button{min-height:38px}
+@media(max-width:760px){
+.t-acc,.t-acc tbody,.t-acc tfoot{display:block}.t-acc thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.t-acc tr{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:10px 14px;border-top:1px solid var(--line);row-gap:4px}
+.t-acc tr:first-child{border-top:0}.t-acc tfoot tr{border-top:1px solid var(--line)}
+.t-acc th,.t-acc td{border:0;padding:0;text-align:left}
+.t-acc th:first-child,.t-acc th.t-part{grid-column:1/-1;padding:0}.t-acc th.t-part{padding-left:12px}
+.t-acc td[data-th]::before{content:attr(data-th);display:block;color:var(--muted);font-size:12px}
+.t-acc td.t-sw{grid-column:1/-1;display:flex;align-items:center;gap:12px;min-height:44px}
+.t-acc .t-swl{display:inline;color:var(--muted);font-size:13px}
+.t-acc td:empty{display:none}
+.t-filter .n-seg button,.t-windows button,.t-btn{min-width:44px}
+.t-windows button,.t-filter .n-seg button,.t-btn,.t-more>summary,.t-choice button,.t-pages button,.nb .n-ask .n-row-btns button{min-height:44px!important}
+.t-filter select{width:100%;min-height:44px;font-size:16px}
+.t-mode a,.n-empty a{display:inline-flex;align-items:center;min-height:44px}
+}

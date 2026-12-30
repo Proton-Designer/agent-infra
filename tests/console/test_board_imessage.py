@@ -158,7 +158,7 @@ async def test_a_reader_that_is_not_running_is_said(hub, c, mac, running):  # no
 
 
 async def test_an_older_reader_is_said_and_still_used(hub, c, mac, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(imessage, "READER_VERSION", 2)
+    monkeypatch.setattr(imessage, "READER_VERSION", imessage.READER_VERSION + 1)
     text = await press(c, "chats")
     assert "older than the hub expects" in text and len(ticks(text)) == 3
     await press(c, "chat", chat_id=CREW, to="on")

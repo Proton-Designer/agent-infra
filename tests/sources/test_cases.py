@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -12,7 +12,7 @@ from hub.collectors import config, gmail
 from hub.collectors.google import GoogleError
 from hub.collectors.loop import PURGE_EVERY
 from hub.rooms.errors import HubError
-from hub.sources import drive, hand, queue, service
+from hub.sources import drive, hand, queue, registry, service
 from hub.sources.base import Pointer
 from hub.sources.registry import keychain_item
 from tests.collectors.conftest import AIRLINE, FRIEND, STRANGER, event, local, mail
@@ -669,3 +669,20 @@ def test_the_stored_sign_ins_have_their_own_names():
     assert keychain_item("gmail", "business") == "agent-hub-collect-gmail-business"
     assert keychain_item("drive", "personal") == "agent-hub-collect-drive"
     assert FRIEND and AIRLINE  # the made-up people of tests/collectors
+
+
+async def test_one_odd_thing_is_handed_on_as_unreadable_and_a_deleted_one_is_gone(caplog):
+    at = datetime(2027, 1, 6, 15, tzinfo=UTC)
+    every = [Pointer("mail", n, f"t-{n}", at) for n in ("odd", "gone", "none")]
+
+    async def read(p: Pointer):
+        if p.outside_id == "odd":
+            raise KeyError("the words of a stranger")
+        if p.outside_id == "gone":
+            raise GoogleError("gone", "deleted")
+        return None
+
+    [m] = await registry.fetch_each("mail", every, read)
+    assert (m.outside_id, m.thread_id, m.at, m.unreadable) == ("odd", "t-odd", at, True)
+    assert (m.sender, m.title, m.text) == ("", "", "")
+    assert "stranger" not in caplog.text and "KeyError" in caplog.text

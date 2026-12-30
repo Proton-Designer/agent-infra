@@ -81,6 +81,7 @@ _ADDRESS = re.compile(r"[^\s<>()\",;:?]+@[^\s<>()\",;:?]+")
 Post = tuple[str, int]  # room, seq: what `publish` rings
 OpenTap = Callable[[aiosqlite.Connection, str, str, str, datetime], Awaitable[str]]
 UseTap = Callable[[aiosqlite.Connection, str, str, str, str, datetime], Awaitable[bool]]
+OwnersOf = Callable[[aiosqlite.Connection, store.Item], Awaitable["list[Route] | None"]]
 
 # what owners that are off still have to do: end the live turns, and follow items that were merged or purged
 _OWED = "SELECT 1 FROM item_turns WHERE ended_at IS NULL OR item_id NOT IN (SELECT id FROM items) LIMIT 1"
@@ -123,8 +124,11 @@ class Owners:
         open_tap: OpenTap = trust.open_tap,
         use_tap: UseTap = trust.use_tap,
         mode: str = "off",
+        owners_of: OwnersOf | None = None,
     ) -> None:
         self.db, self.sender, self.notifier = db, sender, notifier
+        # asked first about who takes an item (hub/projects); None from it = the lists, as without it
+        self.owners_of = owners_of
         self.open_tap, self.use_tap, self.default_mode = open_tap, use_tap, mode
 
     async def mode(self) -> str:
@@ -153,6 +157,8 @@ class Owners:
         return out
 
     async def _list(self, c: aiosqlite.Connection, item: store.Item) -> list[Route]:
+        if self.owners_of and (routes := await self.owners_of(c, item)) is not None:
+            return list(routes)
         row = await _one(c, "SELECT area FROM items WHERE id=?", (item.id,))
         area = CALLS if store.has_recording(item) else (row["area"] if row else None)
         for name in (area, "*"):
@@ -533,6 +539,25 @@ class Owners:
                 posts += await self.assign(c, item.id, {"mail"}, now, down)
         return posts
 
+    async def _to_the_project(
+        self, c: aiosqlite.Connection, now: datetime, down: set[str]
+    ) -> list[Post]:
+        """An item that became a project's while somebody else was only asked about it: the project's owner is asked instead. One
+        that accepted keeps it."""
+        posts: list[Post] = []
+        for r in await _all(
+            c,
+            "SELECT t.* FROM item_turns t JOIN project_things p ON p.item_id=t.item_id"
+            " WHERE t.ended_at IS NULL AND t.accepted_at IS NULL AND t.purpose='work' GROUP BY t.item_id, t.turn",
+        ):
+            item = await store.get(c, r["item_id"])
+            routes = await self.owners_of(c, item) if self.owners_of and item else None
+            if item is None or not routes or r["agent_id"] in {x.agent_id for x in routes}:
+                continue
+            posts.append(await self._withdraw(c, r, now))
+            posts += await self._give(c, item, json.loads(r["needs"]), now, down)
+        return posts
+
     async def _not_claimed(
         self, c: aiosqlite.Connection, item_id: str, act: str, target: str
     ) -> None:
@@ -730,6 +755,7 @@ class Owners:
             await self._seen_again(c, now)
             posts += await self._answered(c, now)
             posts += await self._first_look(c, now, down)
+            posts += await self._to_the_project(c, now, down)
             # reported while owners were not on, or taken back when they were switched off
             for r in await _all(
                 c,

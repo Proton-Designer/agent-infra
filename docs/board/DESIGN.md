@@ -91,7 +91,7 @@ claude -p --model haiku --output-format json --json-schema <schema> --system-pro
 - The messages go in on stdin, never in the arguments (`ps` shows those). The working folder is empty and new, and removed afterwards.
 - The environment is built from nothing: `PATH`, `HOME`, `LANG`, `TMPDIR`, `CLAUDE_CONFIG_DIR` (the chosen account) and `USER` (macOS finds the sign-in in the Keychain by it). So no `ANTHROPIC_*`, `CLAUDE_CODE_*` or hub variable can reach it.
 - `is_error` is read before the result (an API error still says `subtype: success`); no `structured_output` = no answer.
-- One conversation per session: a hostile message has no other conversation beside it whose answer it could sway. About 1,300 tokens and 3 s each.
+- One conversation per session: a hostile message has no other conversation beside it whose answer it could sway. About 2,300 tokens in, 180 to 500 out and 3 to 4 s each.
 - Timeout 120 s, then the process group is killed. One at a time: a lock in the hub, and a lease in `sort_batches` that survives a crash.
 - Its output, stderr included, is never logged: only the exit code, our own code word and counts.
 - `--no-session-persistence` leaves some files behind according to the docs. The lead's proof on the Mini has to look into the config folder for message text afterwards.

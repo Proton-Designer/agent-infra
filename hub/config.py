@@ -204,6 +204,7 @@ class Settings(BaseSettings):
     # BOARD: the sorter and what it reads (hub/sources, docs/board/DESIGN.md). hub_state sorter_mode overrides without a restart
     sorter: Literal["off", "shadow", "on"] = "off"
     sorter_accounts: Annotated[list[str], NoDecode] = []  # config folders of Claude accounts
+    sorter_claude: str = "claude"  # the CLI, best as an absolute path
     drive_own_accounts: Annotated[list[str], NoDecode] = []  # the hub's own service account(s)
     # the folder of the Messages reader, the one program with Full Disk Access (docs/board/MINI-SETUP.md E)
     messages_reader: str = "~/Library/Application Support/agent-infra/messages-reader"

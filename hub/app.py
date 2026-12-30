@@ -29,10 +29,12 @@ from hub.console.attachments_router import router as console_attachments_router
 from hub.console.board_owners_router import router as console_board_owners_router
 from hub.console.board_router import router as console_board_router
 from hub.console.board_settings_router import router as console_board_settings_router
+from hub.console.board_trial_router import router as console_board_trial_router
 from hub.console.brain_graph_router import router as console_brain_graph_router
 from hub.console.brain_health_router import router as console_brain_health_router
 from hub.console.cc6_router import router as console_cc6_router
 from hub.console.gates_router import router as console_gates_router
+from hub.console.home_next_router import router as console_home_next_router
 from hub.console.home_page import router as console_home_page_router
 from hub.console.home_router import router as console_home_router
 from hub.console.retention import retention_loop as chat_retention_loop
@@ -460,11 +462,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(console_board_router)  # BRAIN + BOARD: his own session only
     app.include_router(console_board_owners_router)  # the new Board's Owners tab; 404 while off
     app.include_router(console_board_settings_router)
+    app.include_router(console_board_trial_router)
     app.include_router(console_router)
     app.include_router(console_agents_router)
     app.include_router(console_cc6_router)
     app.include_router(console_setup_router)
     app.include_router(console_teams_router)
+    app.include_router(console_home_next_router)  # the new Home; 404 while the Board is off
     app.include_router(console_home_router)
     app.include_router(console_home_page_router)
     app.include_router(console_attachments_router)

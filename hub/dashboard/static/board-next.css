@@ -118,4 +118,5 @@
 .n-pop{inset:auto;margin:0;left:12px;top:12px;width:280px;max-width:calc(100vw - 24px);color:var(--fg)}
 #bn-root:has(.htmx-request) .n-pop{cursor:progress}
 .n-pop .n-opt span{overflow-wrap:anywhere;min-width:0}
-@media(max-width:760px){.n-tabs a{padding:0 11px}.n-edit summary,.n-ed button,.n-ed input,.n-cat .n-ed input,.n-cat .n-ed button{min-height:44px}.n-txt .n-edit:not([open]) summary,.n-txt .n-split{display:inline-flex;align-items:center;min-height:44px;min-width:44px}.n-cat .n-ed{flex-basis:100%;max-width:none}.n-new>summary{min-height:44px}.n-sw{min-height:28px!important;position:relative}.n-sw::before{content:"";position:absolute;inset:-9px -4px}}
+.n-bell{white-space:nowrap}
+@media(max-width:760px){.n-tabs a{padding:0 9px}.n-edit summary,.n-ed button,.n-ed input,.n-cat .n-ed input,.n-cat .n-ed button{min-height:44px}.n-txt .n-edit:not([open]) summary,.n-txt .n-split{display:inline-flex;align-items:center;min-height:44px;min-width:44px}.n-cat .n-ed{flex-basis:100%;max-width:none}.n-new>summary{min-height:44px}.n-sw{min-height:28px!important;position:relative}.n-sw::before{content:"";position:absolute;inset:-9px -4px}}

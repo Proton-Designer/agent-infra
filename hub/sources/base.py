@@ -34,6 +34,9 @@ class Message:
     title: str
     text: str
     outgoing: bool = False
+    unreadable: bool = (
+        False  # it is there, but something odd kept its words away: he is told, it is not dropped
+    )
 
     def __repr__(self) -> str:
         return f"Message({self.source_id}, {self.outside_id}, thread={self.thread_id})"
