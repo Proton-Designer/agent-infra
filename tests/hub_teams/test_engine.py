@@ -24,6 +24,12 @@ needs_tmux = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux not i
 _n = itertools.count(1)
 
 
+def quick_looks(seconds: float) -> None:
+    """The fake claude is up at once: only the pause between the launcher's two looks for its prompt (`dialogs.settle`, 1.5 s
+    for the real one) is shorter here. It still has to be seen twice in a row; every other pause is as long as asked."""
+    time.sleep(0.3 if seconds == 1.5 else seconds)
+
+
 class Rig:
     def __init__(self, tmp_path: Path):
         self.tmp = tmp_path
@@ -44,6 +50,7 @@ class Rig:
             str(wrapper),
             settle_timeout=40,
             token_cmd="echo faketoken",
+            sleep=quick_looks,
         )
         self.reg = Registry(tmp_path / "state", roots=(tmp_path,))
         self.prov = Provisioner(
