@@ -57,7 +57,7 @@
     var go = form.querySelector("[type=submit]"), err = form.querySelector(".dr-body > p.err[hidden], .dr-body > p.err:last-child");
     if (go.disabled) return;
     go.disabled = true; err.hidden = true;
-    function failed(m) { err.textContent = m; err.hidden = false; go.disabled = false; }
+    function failed(m) { err.textContent = m; err.hidden = false; go.disabled = false; err.scrollIntoView({ block: "nearest" }); }
     send(form.getAttribute("action"), new URLSearchParams(new FormData(form)).toString()).then(function (r) {
       return r.text().then(function (h) {
         if (!r.ok) { failed(said(h)); return; }
