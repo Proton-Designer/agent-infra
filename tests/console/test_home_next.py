@@ -416,6 +416,7 @@ async def test_bring_back_what_was_skipped(hub, c):
     await sorted_one(hub, "R1")
     page = await get(c, "/body")
     assert 'id="bb-R1"' in page and "Skipped today: 1" in plain(page) and EVIL not in page
+    assert "nothing to do. From" in plain(page)
     r = await c.post(f"{URL}/bring-back", data={"result": "R1"}, headers=HX)
     assert r.status_code == 200 and "Sorting is on trial" in plain(r.text)
     assert "Skipped today" not in plain(r.text)

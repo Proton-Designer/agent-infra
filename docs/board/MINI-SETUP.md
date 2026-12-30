@@ -59,16 +59,17 @@ Migration `082_board_sources.sql`. No new program: the hub's own collector loop 
 **Off again:** Disconnect in Settings: reading stops at once, and it offers to delete what was stored. The token stays in the Keychain; to end it, remove the app at myaccount.google.com/permissions and `security delete-generic-password -s <item>`.
 
 ## D: the sorter
-Migration `083_board_sorter.sql`. No LaunchAgent: the hub starts one short `claude -p --model haiku` session at a time and only while something waits. It needs parts A and C (this branch contains both).
+Migration `083_board_sorter.sql`. No LaunchAgent: the hub starts one short `claude -p --model haiku` session at a time and only while something waits. It needs parts A, B and C (this branch contains them).
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `HUB_SORTER` (hub_state `sorter_mode`) | `off` | `off`; `shadow` = the trial: it writes down what it would do; `on` = it also makes projects. Until part B is in, `on` works like `shadow` |
+| `HUB_SORTER` (hub_state `sorter_mode`) | `off` | `off`; `shadow` = the trial: it writes down what it would do; `on` = it also makes projects and alerts by category |
 | `HUB_SORTER_ACCOUNTS` | empty | comma list of Claude config folders it may use. Ayman chooses one in Board > Settings (hub_state `sorter_account`); none chosen = nothing is read or sorted. The default folder `~/.claude` may be listed: the hub then leaves `CLAUDE_CONFIG_DIR` out, as claude needs |
 | `HUB_SORTER_CLAUDE` | `claude` | the Claude Code CLI; give the absolute path (here `/Users/aymanmohammed/.local/bin/claude`), a LaunchAgent's `PATH` is short |
 
 **Sign-in:** none of its own. The chosen config folder must be signed in to a Claude plan already, for the macOS user the hub runs as. An API key is never used and never passed on.
 **Limits:** one conversation per session, about 2,300 tokens in, 180 to 500 out, and 3 to 4 s (measured on the Mini); 120 s at most, then it is killed; none while the Mini is short of memory.
+**Alerts:** only while it is `on`. A category that applies does what Board > Owners says: a push also at night, a push after the quiet hours, or a line of the digest. At most 6 pushes in 24 h from all categories together, the rest go to the digest. A mail the present rules already told of is not told again.
 **What it costs:** `sqlite3 -readonly "$DB" "SELECT substr(started_at,1,10), count(*), sum(tokens_in), sum(tokens_out), round(sum(seconds)) FROM sort_batches GROUP BY 1"`: sessions, tokens and seconds per day (UTC days).
 **Switch on:** set the two settings, restart the hub, `board_mode` = `shadow`, then in Board > Settings choose the account and set Sorting to the trial.
 **Proof:** `sqlite3 -readonly "$DB" "SELECT state, result_code, count(*) FROM sort_batches GROUP BY 1,2"` shows `done|ok|<n>`. A row `failed` with `signed_out` or `limit` says what is wrong. Look once for the text of a sorted mail under the chosen config folder: there must be none.
