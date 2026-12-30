@@ -4,14 +4,15 @@ Where a task goes: a project with a team, into that team's pipeline (nobody chos
 one or the first who can be given work; a project nobody owns, stored with nobody until an owner is set (`hand_waiting`); no
 project, to the chosen agent or to him. Teams keep their own rules (hub/teams/pipeline.py).
 
-An agent reads a task in the room or DM it was posted to, so a task with no team that changes hands is posted again to its new
-holder and the old card is canceled; a card that goes into a team is moved in place (the team sees its cards)."""
+An agent reads and works a task only in the room or DM it was posted to, so a card that goes to another team, or a waiting one
+that gets an owner, is posted again there and the old card is canceled."""
 
 from __future__ import annotations
 
 import json
 from typing import Any
 
+from hub.agents.label import plain
 from hub.auth.deps import AuthContext
 from hub.db.audit import audit
 from hub.db.conn import Database
@@ -57,6 +58,23 @@ async def _agent(db: Database, agent_id: str) -> str:
     if agent_id != OWNER and not await assignable.is_assignable(db, agent_id):
         raise HubError(422, f"{agent_id} cannot be given work")
     return agent_id
+
+
+def shorten(title: str, details: str = "") -> tuple[str, str]:
+    """A sentence is a fine thing to type: its start, cut at a word, is the title, and the whole of it then opens the details.
+    Pasted line breaks and tabs become spaces (the title rule itself, cm.check_title, stays as it is)."""
+    whole = " ".join(title.split())
+    if len(whole) <= cm.TITLE_MAX:
+        return whole, details.strip()
+    cut = whole[: cm.TITLE_MAX - 1]  # room for the cut mark
+    if " " in cut[20:]:
+        cut = cut[: cut.rindex(" ")]
+    return cut.rstrip(" ,;:.") + "…", "\n\n".join(x for x in (whole, details.strip()) if x)
+
+
+async def _name(db: Database, agent_id: str) -> str:
+    r = await db.fetchone("SELECT display_name FROM agents WHERE id=?", (agent_id,))
+    return (plain(r["display_name"]) if r else "") or agent_id
 
 
 def _answer(
@@ -152,8 +170,13 @@ async def add_project_task(
             db, state, ctx, team["id"], title, spec, assignee=who, directive_id=project_id, priority=priority, due_at=due_at,
         )  # fmt: skip
         task_id = out["id"]
-        note = f"{who} has it." if assignee else f"The {team['name']} lead has it."
-        note = note if who else "Nobody has it yet."
+        note = "Nobody has it yet."
+        if who:
+            note = (
+                f"{await _name(db, who)} has it."
+                if assignee
+                else f"The {team['name']} lead has it."
+            )
     else:
         who = await _agent(db, assignee) if assignee else None
         if who is None and goal is not None:
@@ -169,7 +192,7 @@ async def add_project_task(
             if who is None
             else "It's yours."
             if who == ctx.agent_id
-            else f"{who} has it."
+            else f"{await _name(db, who)} has it."
         )
     if reviewer and reviewer != who:
         if team and not outsider and reviews.truth.ON:
@@ -224,71 +247,121 @@ async def _changed(db: Database, state: Any, task_id: str, team_id: str | None) 
 async def set_task_project(
     db: Database, state: Any, ctx: AuthContext, task_id: str, project_id: str | None
 ) -> dict[str, Any]:
+    """The card stays itself unless somebody new must be able to work on it (another team, or an owner for a task that waited):
+    then it is posted again in their room, and the answer's `id` is the new task's."""
     r = await _task(db, ctx, task_id)
     goal = await _project(db, ctx, project_id) if project_id else None
-    team_id, _ = await _owners(db, goal) if goal else (None, [])
-    old, who = r["assignee_id"], r["assignee_id"]
-    moves = bool(team_id) and team_id != r["team_id"]
-    team = None
-    if moves:  # another team's project: a hand-over, by the rules of reassign
-        assert team_id
+    team_id, owners = await _owners(db, goal) if goal else (None, [])
+    if team_id and team_id != r["team_id"]:  # a hand-over, by the rules of reassign
         source = await cm.visible_team(db, ctx, r["team_id"]) if r["team_id"] else None
         if not (cm.sees_all(ctx) or (source and await cm.is_lead(db, ctx, source))):
             raise HubError(403, "only the team lead or the owner moves a card to another team")
         team = await cm.visible_team(db, ctx, team_id)
         await get_limits(state).guard_paused(db, ctx)
-        if not (old and await cm.member_of(db, team["id"], old)):
-            lead = team["lead_agent_id"]
-            who = lead if lead and await _exists(db, lead) else None
-    new_team = team["id"] if team else r["team_id"]
+        old = r["assignee_id"]
+        keeps = old if old and await cm.member_of(db, team["id"], old) else None
+        out = await _repost(db, state, ctx, task_id, r, project_id, keeps)
+        who = out["assignee_id"]
+        note = f"Moved to the {team['name']} team" + (
+            f"; {await _name(db, who)} has it." if who else "."
+        )
+        return {**out, "note": note}
+    if owners and not r["team_id"] and not r["assignee_id"] and r["state"] == "submitted":
+        return await _repost(db, state, ctx, task_id, r, project_id, None)
     async with db.write() as c:
         cur = await c.execute(
-            "UPDATE tasks SET goal_id=?, team_id=?, assignee_id=?, claimed_at=CASE WHEN ? THEN NULL ELSE claimed_at END, updated_at=?"
-            f" WHERE message_id=? AND state=? AND assignee_id IS ? AND state NOT IN {_ENDED}",  # noqa: S608
-            (project_id, new_team, who, who != old, now(), task_id, r["state"], old),
+            f"UPDATE tasks SET goal_id=?, updated_at=? WHERE message_id=? AND state NOT IN {_ENDED}",  # noqa: S608
+            (project_id, now(), task_id),
         )
         if cur.rowcount != 1:
-            raise HubError(409, "that task is finished, or changed meanwhile; look again")
+            raise HubError(409, "that task is finished")
+        await audit(
+            c, ctx.agent_id, "task.project", task_id, {"from": r["goal_id"], "to": project_id}
+        )
+    await _changed(db, state, task_id, r["team_id"])
+    return _answer(task_id, project_id, r["due_at"], r["team_id"], r["assignee_id"], "")
+
+
+async def _repost(
+    db: Database,
+    state: Any,
+    ctx: AuthContext,
+    task_id: str,
+    r: Any,
+    project_id: str | None,
+    assignee: str | None,
+) -> dict[str, Any]:
+    """A card is read, claimed and worked in the room it was posted in: for new hands it is cancelled and posted again there.
+    Cancelled first, so it is posted once; if posting fails it is put back as it was."""
+    if r["state"] not in ("submitted", "working"):
+        raise HubError(409, "it is waiting on a review or an answer: finish that first")
+    if await db.fetchone(
+        "SELECT 1 FROM tasks WHERE parent_id=? UNION ALL SELECT 1 FROM tasks WHERE message_id=? AND parent_id IS NOT NULL",
+        (task_id, task_id),
+    ):
+        raise HubError(409, "it is part of a larger card: move that one")
+    spec = str(((json.loads(r["data"] or "{}")).get("task") or {}).get("spec") or "")
+    title, spec = shorten(r["title"] or spec, "" if spec == r["title"] else spec)
+    was = (r["state"], r["assignee_id"])
+    if not await _cancel(
+        db, ctx, task_id, "moved: posted again for its new holder", state, was=was
+    ):
+        raise HubError(409, "that task changed meanwhile; look again")
+    try:
+        out = await add_project_task(
+            db, state, ctx, project_id, title, spec, assignee=assignee, priority=r["priority"], due_at=r["due_at"],
+        )  # fmt: skip
+    except Exception:  # not posted (a pause, a limit, not a member): back as it was, never lost
+        async with db.write() as c:
+            await c.execute(
+                "UPDATE tasks SET state=?, updated_at=? WHERE message_id=?",
+                (r["state"], now(), task_id),
+            )
+            await audit(
+                c,
+                ctx.agent_id,
+                "task.stage",
+                task_id,
+                {"from": "canceled", "to": r["state"], "note": "not moved"},
+            )
+            posted = await dtasks._record_update(
+                c, task_id, ctx.agent_id, r["state"], "not moved", None
+            )  # noqa: SLF001
+        await dtasks._announce(db, state.notifier, ctx.agent_id, posted)  # noqa: SLF001
+        raise
+    async with db.write() as c:
         await audit(
             c,
             ctx.agent_id,
             "task.project",
             task_id,
-            {"from": r["goal_id"], "to": project_id, "team": new_team},
+            {"from": r["goal_id"], "to": project_id, "now": out["id"]},
         )
-        if who != old:
-            await audit(c, ctx.agent_id, "task.reassign", task_id, {"from": old, "to": who})
-    note = ""
-    if team:
-        data = {"kind": "task_reassigned", "task_id": task_id, "team_id": team["id"]}
-        if who and who != old:
-            await pipeline._dm(
-                db, state, ctx, who, f"Yours now: {r['title']} (task {task_id})", data
-            )  # noqa: SLF001
-            if old and old != ctx.agent_id:
-                await pipeline._dm(
-                    db,
-                    state,
-                    ctx,
-                    old,
-                    f"No longer yours, now {who}: {r['title']} (task {task_id})",
-                    data,
-                )  # noqa: SLF001
-        note = f"Moved to the {team['name']} team" + (f"; {who} has it." if who else ".")
-        await _changed(db, state, task_id, r["team_id"])
-    await _changed(db, state, task_id, new_team)
-    return _answer(task_id, project_id, r["due_at"], new_team, who, note)
+    old = r["assignee_id"]
+    if old and old not in (ctx.agent_id, out["assignee_id"]):
+        await pipeline._dm(  # noqa: SLF001
+            db, state, ctx, old, f"No longer yours, moved: {r['title']} (task {task_id}, now {out['id']})",
+            {"kind": "task_canceled", "task_id": task_id},
+        )  # fmt: skip
+    await _changed(db, state, task_id, r["team_id"])
+    return out
 
 
 async def _cancel(
-    db: Database, ctx: AuthContext, task_id: str, why: str, state: Any, *, waiting: bool = False
-) -> bool:
-    """Cancel a task nobody has started. False: somebody has, or it moved. `waiting`: only while it still has nobody and no team."""
-    also = " AND assignee_id IS NULL AND team_id IS NULL" if waiting else ""
+    db: Database, ctx: AuthContext, task_id: str, why: str, state: Any,
+    *, waiting: bool = False, was: tuple[str, str | None] | None = None,
+) -> bool:  # fmt: skip
+    """Cancel a task, only as it is expected to be. False: it is not. Default: nobody has started it; `waiting`: and it has
+    nobody and no team; `was`: exactly that state and holder."""
+    where = "state=? AND assignee_id IS ?" if was else "state='submitted' AND claimed_at IS NULL"
+    if was:  # a card that became part of a larger one meanwhile stays
+        where += " AND parent_id IS NULL AND NOT EXISTS (SELECT 1 FROM tasks c WHERE c.parent_id=tasks.message_id)"
+    if waiting:
+        where += " AND assignee_id IS NULL AND team_id IS NULL"
     async with db.write() as c:
         cur = await c.execute(
-            f"UPDATE tasks SET state='canceled', updated_at=? WHERE message_id=? AND state='submitted' AND claimed_at IS NULL{also}",  # noqa: S608
-            (now(), task_id),
+            f"UPDATE tasks SET state='canceled', updated_at=? WHERE message_id=? AND {where}",  # noqa: S608
+            (now(), task_id, *(was or ())),
         )
         if cur.rowcount != 1:
             return False
@@ -297,7 +370,7 @@ async def _cancel(
             ctx.agent_id,
             "task.stage",
             task_id,
-            {"from": "submitted", "to": "canceled", "note": why},
+            {"from": was[0] if was else "submitted", "to": "canceled", "note": why},
         )
         posted = await dtasks._record_update(c, task_id, ctx.agent_id, "canceled", why, None)  # noqa: SLF001
     await dtasks._announce(db, state.notifier, ctx.agent_id, posted)  # noqa: SLF001
@@ -328,36 +401,16 @@ async def hand_waiting(db: Database, state: Any, ctx: AuthContext, project_id: s
     if not team_id and not owners:
         return []
     waiting = await db.fetchall(
-        "SELECT t.message_id AS id, t.title, t.priority, t.due_at, m.data FROM tasks t JOIN messages m ON m.id=t.message_id"
+        "SELECT t.message_id AS id, t.state, t.team_id, t.goal_id, t.assignee_id, t.title, t.priority, t.due_at, m.data FROM tasks t JOIN messages m ON m.id=t.message_id"
         " WHERE t.goal_id=? AND t.team_id IS NULL AND t.assignee_id IS NULL AND t.state='submitted' ORDER BY m.seq",
         (project_id,),
     )
     handed: list[str] = []
     for t in waiting:
-        spec = str(((json.loads(t["data"] or "{}")).get("task") or {}).get("spec") or "")
-        # canceled first, and only once: two owners set at the same moment post it once
-        why = "handed to the project's owner as a new card"
-        if not await _cancel(db, ctx, t["id"], why, state, waiting=True):
-            continue
+        # posted once: two owners set at the same moment cancel it once
         try:
-            out = await add_project_task(
-                db, state, ctx, project_id, t["title"], "" if spec == t["title"] else spec, priority=t["priority"], due_at=t["due_at"],
-            )  # fmt: skip
-        except Exception:  # not posted (a pause, a limit): it goes back to waiting, never lost
-            async with db.write() as c:
-                await c.execute(
-                    "UPDATE tasks SET state='submitted', updated_at=? WHERE message_id=?",
-                    (now(), t["id"]),
-                )
-                await audit(
-                    c,
-                    ctx.agent_id,
-                    "task.stage",
-                    t["id"],
-                    {"from": "canceled", "to": "submitted", "note": "not handed over"},
-                )
-                posted = await dtasks._record_update(c, t["id"], ctx.agent_id, "submitted", "not handed over", None)  # noqa: SLF001  # fmt: skip
-            await dtasks._announce(db, state.notifier, ctx.agent_id, posted)  # noqa: SLF001
+            out = await _repost(db, state, ctx, t["id"], t, project_id, None)
+        except Exception:  # still waiting, or taken by the other caller
             cm.log.warning("waiting task not handed over", extra={"task": t["id"]}, exc_info=True)
             continue
         handed.append(out["id"])

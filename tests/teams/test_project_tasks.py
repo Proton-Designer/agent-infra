@@ -186,9 +186,66 @@ async def test_moving_a_task_to_another_teams_project_hands_it_over(hub):  # noq
         "other-lead-1",
         second,
     )
-    assert "Other team" in out["note"]
-    out = await move(hub.db, hub.app.state, OWNER, task, None)
-    assert (out["project_id"], out["team_id"]) == (None, "other")
+    assert "Other team" in out["note"] and out["id"] != task  # posted again in their room
+    assert (await row(hub, task))["state"] == "canceled"
+    again = await move(hub.db, hub.app.state, OWNER, out["id"], None)
+    assert (again["id"], again["project_id"], again["team_id"]) == (out["id"], None, "other")
+
+
+async def test_whoever_gets_a_moved_card_can_read_claim_and_hand_it_in(hub):  # noqa: F811
+    await make_team(hub)
+    other = await make_team(hub, "other", "Other team")
+    first, second = (
+        await project(hub, {"team_id": "kg2"}),
+        await project(hub, {"team_id": "other"}, "Second"),
+    )
+    task = (await add(hub, first, assignee=E1, details="Read me.", priority="high"))["id"]
+    await pipeline.move_task(hub.db, hub.app.state, agent(E1), task, "in_progress")
+    new = (await project_tasks.set_task_project(hub.db, hub.app.state, OWNER, task, second))["id"]
+    r = await row(hub, new)
+    assert (r["assignee_id"], r["priority"], r["team_id"]) == ("other-lead-1", "high", "other")
+    read = await other.call("lead", "GET", f"/v1/rooms/{r['room_id']}/messages")
+    assert read.status_code == 200 and "Read me." in read.text, read.text
+    claimed = await other.call("lead", "POST", f"/v1/tasks/{new}/claim")
+    assert claimed.status_code == 200, claimed.text
+    for body in ({"state": "working", "note": "half way"}, {"state": "review", "note": "done"}):
+        put = await other.call("lead", "PUT", f"/v1/tasks/{new}", json=body)
+        assert put.status_code == 200, put.text
+    await refused(409, project_tasks.set_task_project(hub.db, hub.app.state, OWNER, new, first))
+
+
+async def test_a_move_that_cannot_be_posted_leaves_the_card_as_it_was(hub, monkeypatch):  # noqa: F811
+    await make_team(hub)
+    await make_team(hub, "other", "Other team")
+    first, second = (
+        await project(hub, {"team_id": "kg2"}),
+        await project(hub, {"team_id": "other"}, "Second"),
+    )
+    task = (await add(hub, first, assignee=E1))["id"]
+    await pipeline.move_task(hub.db, hub.app.state, agent(E1), task, "in_progress")
+
+    async def broken(*a, **kw):
+        raise HubError(429, "slow down")
+
+    monkeypatch.setattr(project_tasks, "add_project_task", broken)
+    await refused(429, project_tasks.set_task_project(hub.db, hub.app.state, OWNER, task, second))
+    r = await row(hub, task)
+    assert (r["state"], r["assignee_id"], r["team_id"], r["goal_id"]) == (
+        "working",
+        E1,
+        "kg2",
+        first,
+    )
+
+
+async def test_a_waiting_task_moved_to_an_owned_project_goes_to_its_owner(hub):  # noqa: F811
+    pid = await ownerless(hub)
+    await hub.make("sage", scopes=WORK)
+    owned = await project(hub, {"agent_ids": ["sage"]}, "Sage's")
+    task = (await add(hub, pid))["id"]
+    out = await project_tasks.set_task_project(hub.db, hub.app.state, OWNER, task, owned)
+    assert out["assignee_id"] == "sage" and out["id"] != task
+    assert "sage" in (await row(hub, out["id"]))["room_id"]
 
 
 async def test_the_deadline_is_set_cleared_and_not_on_a_finished_task(hub):  # noqa: F811

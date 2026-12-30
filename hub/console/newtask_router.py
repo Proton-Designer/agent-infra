@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 
+from hub.agents.label import plain
 from hub.auth.deps import AuthContext, get_db
 from hub.console.compress import Compressed
 from hub.console.teams_router import ID, _err, source
@@ -17,6 +18,8 @@ from hub.dashboard.router import SECURITY_HEADERS, render
 from hub.db.conn import Database
 from hub.rooms.errors import HubError
 from hub.teams import directives, pipeline, project_tasks
+
+NONE = "none"  # "No project", chosen; an empty value is a project not chosen yet
 
 router = APIRouter(
     prefix="/dashboard", tags=["teams"], include_in_schema=False, route_class=Compressed
@@ -43,9 +46,11 @@ async def _goes(request: Request, ctx: AuthContext, project_id: str) -> dict[str
         "others": [],
         "teams": [],
         "first": "",
+        "chosen": bool(project_id),
+        "names": {},
     }
     goal = None
-    if project_id:
+    if project_id and project_id != NONE:
         try:
             goal = await project_tasks._project(db, ctx, project_id)  # noqa: SLF001
         except HubError as e:
@@ -75,6 +80,10 @@ async def _goes(request: Request, ctx: AuthContext, project_id: str) -> dict[str
             ]
     on = {m["id"] for m in out["on"]}
     out["others"] = [a["id"] for a in everyone if a["id"] not in on]
+    out["names"] = {
+        r["id"]: plain(r["display_name"]) or r["id"]
+        for r in await db.fetchall("SELECT id, display_name FROM agents")
+    }
     return out
 
 
@@ -129,10 +138,15 @@ async def create_task(
     auth.check_csrf(request)
     db, state = get_db(request), request.app.state
     project = project.strip()
+    if not project:
+        return _err("choose a project, or No project")
+    project = "" if project == NONE else project
     if project and not ID.match(project):
         return _err("that project is not there any more", 404)
     if not title.strip():
         return _err("say what needs doing")
+    title, details = project_tasks.shorten(title, details)
+    owned = False
     try:
         if owner and project:  # "Nobody owns this project yet": he picks, then the task goes there
             kind, _, who = owner.partition(":")
@@ -141,6 +155,7 @@ async def create_task(
             await project_tasks._project(db, ctx, project)  # noqa: SLF001
             assign = {"team_id": who} if kind == "team" else {"agent_ids": [who]}
             await directives.assign_directive(db, state, ctx, project, assign)
+            owned = True
         out = await project_tasks.add_project_task(
             db,
             state,
@@ -155,7 +170,12 @@ async def create_task(
             reviewer=reviewer or None,
         )
     except HubError as e:
-        return _err(str(e.detail), e.status_code)
+        said = (
+            f"{e.detail} (The project has its new owner; the task was not added.)"
+            if owned
+            else str(e.detail)
+        )
+        return _err(said, e.status_code)
     note = out["note"]
     if start == "in_progress":  # the task is there whatever this says: never an error from here on
         if out["team_id"] and out["assignee_id"]:

@@ -28,7 +28,11 @@ async def post(c, **data):
 async def test_the_form_shows_the_project_and_who_it_goes_to(hub):
     c, pid = await setup(hub)
     plain = (await c.get("/dashboard/work/tasks/new")).text
-    assert "What needs doing?" in plain and "Goes to" not in plain and ">Me</option>" in plain
+    assert (
+        "What needs doing?" in plain
+        and "Goes to" not in plain
+        and ">Depends on the project</option>" in plain
+    )
     assert '<details data-qa="task-more">' in plain
     full = (await c.get(f"/dashboard/work/tasks/new?project={pid}&more=1")).text
     assert f'<option value="{pid}" selected>' in full and "Goes to" in full
@@ -51,6 +55,40 @@ async def test_add_then_undo_and_a_hostile_title_stays_text(hub):
     assert (await c.post(f"/dashboard/work/tasks/{got['id']}/undo", headers=HX)).status_code == 200
     again = await c.post(f"/dashboard/work/tasks/{got['id']}/undo", headers=HX)
     assert again.status_code == 409, again.text
+
+
+async def test_a_whole_sentence_is_accepted_and_the_project_must_be_chosen(hub):
+    c, pid = await setup(hub)
+    form = (await c.get("/dashboard/work/tasks/new")).text
+    assert '<option value="">Choose a project</option>' in form and "Goes to" not in form
+    assert '<option value="none">No project</option>' in form
+    none = await post(c, title="x")
+    assert none.status_code == 422 and "choose a project" in none.text
+    mine = await post(c, project="none", title="x")
+    assert mine.status_code == 200 and "It's yours." in mine.json()["said"], mine.text
+    long = (
+        "Please write the page about the new second account\nand say how to undo it, step by step"
+    )
+    got = await post(c, project=pid, title=long, details="More here.")
+    assert got.status_code == 200, got.text
+    r = await hub.db.fetchone(
+        "SELECT t.title, m.data FROM tasks t JOIN messages m ON m.id=t.message_id WHERE t.message_id=?",
+        (got.json()["id"],),
+    )
+    assert (
+        len(r["title"]) <= 60 and r["title"].endswith("…") and r["title"].startswith("Please write")
+    )
+    assert "and say how to undo it, step by step" in r["data"] and "More here." in r["data"]
+
+
+async def test_people_are_shown_by_name(hub):
+    c, pid = await setup(hub)
+    async with hub.db.write() as w:
+        await w.execute("UPDATE agents SET display_name='Lead Person' WHERE id='real1-lead-1'")
+    part = (await c.get(f"/dashboard/work/tasks/new/goes?project={pid}")).text
+    assert 'title="real1-lead-1">Lead Person<' in part
+    r = await post(c, project=pid, title="x", assignee="real1-lead-1")
+    assert "Lead Person has it." in r.json()["said"], r.text
 
 
 async def test_a_team_that_has_no_agents_yet_gets_the_task_with_nobody(hub):

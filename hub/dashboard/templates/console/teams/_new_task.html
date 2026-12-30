@@ -2,7 +2,7 @@
 <header class="dr-head"><h3>New task</h3><button type="button" class="t-x" data-close aria-label="Close">×</button></header>
 <div class="dr-body">
 <label>What needs doing? <textarea name="title" rows="2" maxlength="300" required autocomplete="off"></textarea></label>
-<label>Project <select name="project" data-qa="task-project"><option value="">No project</option>{% for p in projects %}<option value="{{ p.id }}"{% if p.id == g.project %} selected{% endif %}>{{ p.title[:80] }}</option>{% endfor %}</select></label>
+<label>Project <select name="project" data-qa="task-project" required><option value="">Choose a project</option>{% for p in projects %}<option value="{{ p.id }}"{% if p.id == g.project %} selected{% endif %}>{{ p.title[:80] }}</option>{% endfor %}<option value="none">No project</option></select></label>
 <div id="nt-goes" aria-live="polite">{% include "console/teams/_new_task_goes.html" %}</div>
 <details data-qa="task-more"{% if more %} open{% endif %}><summary>More options</summary>
 <div id="nt-who"></div>
