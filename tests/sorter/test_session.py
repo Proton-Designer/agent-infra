@@ -247,3 +247,20 @@ async def test_no_cli_at_all_is_no_fault_of_the_messages(tmp_path):
 
 def test_the_time_limit():
     assert session.TIMEOUT_S == 120 and ClaudeSorter("claude", "/a").timeout_s == 120
+
+
+async def test_the_default_folder_goes_unnamed_and_the_tokens_are_kept(fake, monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    usage = {"input_tokens": 11, "cache_read_input_tokens": 1300, "output_tokens": 370}
+    for folder, named in (
+        (str(tmp_path / ".claude"), False),
+        ("~/.claude", False),
+        ("~/.claude-b", True),
+    ):
+        sorter = fake.make(ok([answer("c1")], usage=usage))
+        sorter.config_dir = folder
+        await sorter.sort(batch())
+        env = fake.calls()[-1]["env"]
+        assert ("CLAUDE_CONFIG_DIR" in env) is named
+        assert not named or env["CLAUDE_CONFIG_DIR"] == str(tmp_path / ".claude-b")
+        assert sorter.used == (1311, 370)

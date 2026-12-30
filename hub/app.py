@@ -81,7 +81,7 @@ from hub.logging import configure_logging
 from hub.machines.api import router as machines_router
 from hub.mcp import McpHub, board_tools
 from hub.mcp import skills as mcp_skills
-from hub.messages import attention, roles, system_posts
+from hub.messages import attention, breaks, roles, system_posts
 from hub.messages.api import router as messages_router
 from hub.oauth import families as oauth_families
 from hub.oauth import identity as oauth_identity
@@ -177,6 +177,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 ),
             )
         teams_sweep = alive.start("team sweep", 900, teams_sweep_loop(app.state))
+        loop_breaks = alive.start("loop breaks", 600, breaks.loop(db, app.state))
         rules_task = alive.start("rules", 600, rules_tick.loop(app.state))
         # TASK-241: always on, so a question asked while the tool was offered still reaches its default
         asks = alive.start("questions to you", 600, ask_owner.loop(db, app.state))
@@ -400,6 +401,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             teams_sweep.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await teams_sweep
+            loop_breaks.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await loop_breaks
             if retention_task is not None:
                 retention_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):

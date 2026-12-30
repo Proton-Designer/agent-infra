@@ -27,7 +27,8 @@ async def test_a_mail_goes_from_gmail_to_a_result_and_away_again(connected: Town
     def say(batch: Any) -> list[dict[str, Any]]:
         said.append(batch)
         return [
-            answer(c.key, domain_id=first.id, summary="Asks for a deck") for c in batch.conversations
+            answer(c.key, domain_id=first.id, summary="Asks for a deck")
+            for c in batch.conversations
         ]
 
     sorting = service.Sorting(

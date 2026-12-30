@@ -263,7 +263,12 @@ class Sorting:
             batch = await self._read(work, now)
             if batch is None:
                 return True
-            raw = await self.make_sorter(work.account).sort(batch)
+            sorter, clock = self.make_sorter(work.account), asyncio.get_running_loop().time
+            began = clock()
+            try:
+                raw = await sorter.sort(batch)
+            finally:
+                await self._spent(work.id, getattr(sorter, "used", None), clock() - began)
             await self._finish(work, raw, now)
             return True
         except SorterDown as e:
@@ -415,6 +420,15 @@ class Sorting:
             await _end(c, work.id, "done", "ok", now)
             await c.execute("DELETE FROM hub_state WHERE key=?", (DOWN_KEY,))
         log.info("sorter: %d conversations sorted (%s)", stored, mode)
+
+    async def _spent(self, batch_id: str, used: tuple[int, int] | None, seconds: float) -> None:
+        """What the session cost, also when it failed: the trial shows what a day costs."""
+        tokens_in, tokens_out = used or (None, None)
+        async with self.db.write() as c:
+            await c.execute(
+                "UPDATE sort_batches SET tokens_in=?, tokens_out=?, seconds=? WHERE id=?",
+                (tokens_in, tokens_out, round(seconds, 1), batch_id),
+            )
 
     async def _down(self, work: _Work, e: SorterDown, now: datetime) -> None:
         log.warning("sorter: no answer (%s)", e.kind)

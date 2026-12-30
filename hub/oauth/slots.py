@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from hub.agents import door
 from hub.agents.label import owner_label
 from hub.auth.audit import audit
 from hub.db.conn import Database
@@ -63,6 +64,10 @@ async def create(
         async with c.execute("SELECT 1 FROM cloud_slots WHERE slug=?", (slug,)) as cur:
             if await cur.fetchone():
                 raise SlotError(f"a cloud agent called '{slug}' already exists")
+        if why := await door.refusal(
+            c, f"cloud-{slug}"
+        ):  # DOOR-ID-NEUTRAL: the id its sign-in makes
+            raise SlotError(why)
         await c.execute(
             "INSERT INTO cloud_slots(slug, display_name, kind, created_at) VALUES (?,?,?,?)",
             (slug, name, kind, now()),

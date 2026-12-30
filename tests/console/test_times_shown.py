@@ -33,15 +33,15 @@ TOOL = "a report on the command line, or an error for whoever writes the code"
 MAY = {
     KEY: """
         bridges/slack_ring.py:status,_ring cost/__init__.py:repeats delivery/wake.py:_reserve gates/admissions.py:_first_today
-        gates/service.py:check items/store.py:purge oauth/families.py:_ran_out_long_ago mcp/board_tools.py:with_card""",
+        gates/service.py:check items/store.py:purge collectors/calendar.py:pointer_of sources/queue.py:purge oauth/families.py:_ran_out_long_ago mcp/board_tools.py:with_card""",
     UTC_DAY: "console/brain_health.py:shape_health teams/waitmetrics.py:team_day",
     ZONED: """
         console/dod.py:_day console/home.py:build console/plan_meter.py:_when,projection delivery/deadman.py:_clock
         delivery/digest.py:post_daily facts/card.py:day,_build,note_text items/plan.py:_at messages/attention.py:quiet_until,collect
-        teams/pipeline.py:_in_quiet_hours""",
+        teams/pipeline.py:_in_quiet_hours sources/hand.py:day_of""",
     AGENTS: """
         bridges/slack_ring.py:ring_text delivery/email_ring.py:subject delivery/wake.py:_retry
-        gates/recorder.py:silence,sweep mcp/teams_tools.py:<module> owners/service.py:_give,_not_claimed teams/waits.py:jobs""",
+        gates/recorder.py:silence,sweep mcp/teams_tools.py:<module> messages/breaks.py:_said,ring_due owners/service.py:_give,_not_claimed teams/waits.py:jobs""",
     CLOCK: "delivery/digest.py:daily_loop delivery/unread.py:reach",
     TOOL: "cli.py:persona_list items/store.py:iso teams/derive.py:_in_time",
 }

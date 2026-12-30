@@ -11,7 +11,10 @@ CREATE TABLE sort_batches (
   messages INTEGER NOT NULL DEFAULT 0,
   results INTEGER NOT NULL DEFAULT 0,
   result_code TEXT,                    -- our own code word
-  account TEXT NOT NULL DEFAULT ''     -- the name of the Claude config folder, never anything in it
+  account TEXT NOT NULL DEFAULT '',    -- the name of the Claude config folder, never anything in it
+  tokens_in INTEGER,                   -- as the session itself reported it, cached ones included; NULL = it did not say
+  tokens_out INTEGER,
+  seconds REAL                         -- how long the session ran
 );
 CREATE INDEX sort_batches_running ON sort_batches(state, lease_until);
 

@@ -13,6 +13,7 @@ import shutil
 import signal
 import tempfile
 import weakref
+from pathlib import Path
 from typing import Any, Literal, Protocol
 
 from hub.sorter import prompt
@@ -82,10 +83,13 @@ def _lock() -> asyncio.Lock:
 class ClaudeSorter:
     def __init__(self, binary: str, config_dir: str, *, timeout_s: float = TIMEOUT_S) -> None:
         self.binary, self.config_dir, self.timeout_s = binary, config_dir, timeout_s
+        self.used: tuple[int, int] | None = None  # tokens in and out of the last session
 
     async def sort(self, batch: Batch) -> list[dict[str, Any]]:
         async with _lock():
+            self.used = None
             code, out, err = await self._run(prompt.render(batch).encode())
+        self.used = _used(_json(out))
         return _read(code, out, err)
 
     def command(self) -> list[str]:
@@ -106,8 +110,10 @@ class ClaudeSorter:
                 "HOME": os.environ.get("HOME", base),
                 "LANG": os.environ.get("LANG", "en_US.UTF-8"),
                 "TMPDIR": tmp,
-                "CLAUDE_CONFIG_DIR": self.config_dir,
             }
+            # the default folder must go unnamed: told its own default, claude says "Not logged in" (measured on the Mini)
+            if folder := _named(self.config_dir, env["HOME"]):
+                env["CLAUDE_CONFIG_DIR"] = folder
             if user := os.environ.get("USER"):  # macOS finds the sign-in in the Keychain by it
                 env["USER"] = user
             return await self._process(given, work, env)
@@ -199,6 +205,25 @@ def _json(out: bytes) -> dict[str, Any] | None:
     except (ValueError, RecursionError):
         return None
     return got if isinstance(got, dict) else None
+
+
+def _named(config_dir: str, home: str) -> str | None:
+    """The folder claude has to be told, None for the one it takes by itself."""
+    folder = Path(config_dir).expanduser()
+    return None if folder.resolve() == (Path(home) / ".claude").resolve() else str(folder)
+
+
+def _used(got: dict[str, Any] | None) -> tuple[int, int] | None:
+    usage = got.get("usage") if got else None
+    if not isinstance(usage, dict):
+        return None
+
+    def n(key: str) -> int:
+        value = usage.get(key)
+        return value if isinstance(value, int) and 0 <= value < 10**9 else 0
+
+    cached = n("cache_creation_input_tokens") + n("cache_read_input_tokens")
+    return n("input_tokens") + cached, n("output_tokens")
 
 
 def _read(code: int, out: bytes, err: bytes) -> list[dict[str, Any]]:
