@@ -94,6 +94,7 @@ def test_a_declaration_covers_a_test_its_parameters_or_a_file_and_nothing_beside
     assert platform_rules.undeclared(beside, allowed) == beside
 
 
+@pytest.mark.guard
 def test_every_declared_skip_exists_and_has_a_reason():
     entries = platform_rules.allowed_skips(platform_rules.ALLOWED.read_text())
     for entry in entries:

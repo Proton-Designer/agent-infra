@@ -122,6 +122,7 @@ def test_the_browser_formatter_stays_in_central_on_a_device_elsewhere(monkeypatc
     assert res["n"] == 8 and res["fails"] == [], res
 
 
+@pytest.mark.guard
 def test_no_24_hour_time_formatting_is_left_in_the_console_code():
     """A guard: the old display patterns (HH:MM slices, getHours padding, %H:%M for display) must not come back."""
     bad = [

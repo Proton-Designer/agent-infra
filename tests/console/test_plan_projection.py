@@ -118,6 +118,7 @@ def test_the_status_legend_folds_behind_a_key_at_phone_width_only():
     assert ".t-key:not([open]) + .t-legend { display:none; }" in phone.split("\n}\n", 1)[0]
 
 
+@pytest.mark.guard
 def test_the_plan_meter_is_on_home_only():
     pages = ROOT / "hub/dashboard/templates/console"
     included = sorted(

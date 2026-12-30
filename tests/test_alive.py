@@ -109,6 +109,7 @@ async def heard(c: httpx.AsyncClient, but: set[str], seconds: float = 20) -> set
     return missing
 
 
+@pytest.mark.guard
 async def test_every_loop_of_the_hub_reports_a_good_pass(tmp_path, monkeypatch):
     async with running(tmp_path, monkeypatch) as c:
         names = [p.name for p in c._transport.app.state.alive.parts]  # type: ignore[attr-defined]
@@ -261,6 +262,7 @@ async def test_a_stopped_hub_is_not_kept_in_memory(tmp_path):
     assert kept[0]() is None
 
 
+@pytest.mark.guard
 def test_no_loop_is_started_past_alive():
     """A new background task is started with alive.start, or is listed above with the reason why not."""
     found: dict[str, int] = {}

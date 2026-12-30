@@ -274,6 +274,7 @@ RAW = re.compile(
 )
 
 
+@pytest.mark.guard
 def test_no_write_to_teams_members_or_platforms_escapes_the_guard():
     hub = Path(__file__).resolve().parents[2] / "hub"
     escaped = []

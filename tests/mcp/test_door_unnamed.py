@@ -199,6 +199,7 @@ async def test_a_running_break_and_a_second_review_do_not_keep_the_old_id(tmp_pa
         assert named["named_by"] == NEW
 
 
+@pytest.mark.guard
 async def test_every_column_that_looks_like_it_names_an_agent_is_classified(tmp_path):
     looks = re.compile(
         r"agent|sender|owner|author|assignee|asker|uploader|door|parent|_by$|_to$|holder|reviewer|lead|actor|reporter|who"

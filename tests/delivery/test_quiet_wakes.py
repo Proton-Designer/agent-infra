@@ -10,6 +10,8 @@ from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from hub.bridges.doorbell import DoorbellCore
 from hub.db.util import now
 from hub.delivery import ladder
@@ -328,6 +330,7 @@ SENDS = re.compile(
 )
 
 
+@pytest.mark.guard
 def test_every_path_that_wakes_pushes_or_rings_asks_whether_the_agent_is_quiet():
     root = Path(__file__).resolve().parents[2]
     found: dict[tuple[str, str], str] = {}

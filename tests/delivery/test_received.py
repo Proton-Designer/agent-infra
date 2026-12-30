@@ -284,6 +284,7 @@ async def test_a_doorbells_own_cursor_never_brings_back_what_was_read(rig, how, 
     assert seq in [m["seq"] for m in everything]  # a plain read by cursor is a page of the log
 
 
+@pytest.mark.guard
 def test_no_other_module_decides_by_a_cursor_of_its_own():
     """`last_read_seq` as a bound for the rows to look at (m.seq > ...) is fine next to received_sql / read_sql. A module that
     uses it alone is a new meaning of "received"."""

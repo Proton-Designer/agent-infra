@@ -63,6 +63,7 @@ async def test_the_reader_refuses_a_plain_string():
         await Neo4jReader(None)._run("MATCH (n:Note) RETURN n")  # type: ignore[arg-type]  # noqa: SLF001
 
 
+@pytest.mark.guard
 def test_nothing_else_in_brain_mcp_reaches_neo4j():
     """Static: one function runs Cypher; the indexer's graph module is not imported; each escape hatch has one user."""
     runs, admins, metas, imports, match_text = [], [], [], [], []

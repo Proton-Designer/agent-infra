@@ -504,6 +504,7 @@ async def test_the_hubs_own_alarms_never_wait_behind_agents_and_are_still_dedupe
     assert await attention.pushes_today(on.db, NOON + timedelta(minutes=5)) == 8
 
 
+@pytest.mark.guard
 def test_every_ring_of_the_owner_goes_through_the_dispatcher():
     """A new ring (`_note`), or a new wake kept for later, is a new way to interrupt him: it must be gated, then counted here."""
     src = (HUB / "delivery" / "wake.py").read_text()
@@ -543,6 +544,7 @@ def test_every_ring_of_the_owner_goes_through_the_dispatcher():
     assert others == []
 
 
+@pytest.mark.guard
 def test_nothing_reaches_the_owner_except_through_dispatch_owner():
     """Every owner line states its class (who may write his system DM at all is test_system_posts' KNOWN_INSERTS, which no
     longer lists the digest); nothing but the gated wake dispatcher

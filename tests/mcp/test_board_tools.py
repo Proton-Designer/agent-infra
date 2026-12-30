@@ -323,6 +323,7 @@ async def test_an_item_from_the_offer_to_the_result(tmp_path, monkeypatch):
         assert {r["target"] for r in rows} == {item_id} and "robin" not in str([*map(dict, rows)])
 
 
+@pytest.mark.guard
 @pytest.mark.parametrize("name", board_tools.FACTS + board_tools.ITEMS)
 def test_every_tool_is_registered(name):
     assert name in tools.REGISTRY

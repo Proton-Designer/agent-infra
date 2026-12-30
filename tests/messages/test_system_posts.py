@@ -29,6 +29,7 @@ KNOWN_INSERTS = {
 }
 
 
+@pytest.mark.guard
 def test_no_new_way_to_insert_a_message_appears_unnoticed():
     found = Counter()
     for p in HUB.rglob("*.py"):

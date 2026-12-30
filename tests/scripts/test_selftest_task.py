@@ -71,6 +71,7 @@ async def test_the_header_gives_that_connection_envelopes_and_changes_nothing_el
                     assert got and all(isinstance(m, kind) for m in got), (extra, name, got)
 
 
+@pytest.mark.guard
 @pytest.mark.parametrize(
     "script",
     [
@@ -88,6 +89,7 @@ def test_every_script_that_reads_envelopes_over_mcp_asks_for_them(script):
     assert opened and src.count(f'"{compact.FORMAT_HEADER}": "full"') == opened
 
 
+@pytest.mark.guard
 def test_no_other_script_reads_messages_over_mcp_without_asking():
     asks = f'"{compact.FORMAT_HEADER}": "full"'
     compact_on_purpose = {"staging_smoke.py"}  # it checks the compact format itself

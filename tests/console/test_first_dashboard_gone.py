@@ -25,6 +25,7 @@ def opened(text: str) -> list[str]:
     return OPENS.findall(re.sub(r"/\*.*?\*/|(?<!:)//[^\n]*", "", text, flags=re.S))
 
 
+@pytest.mark.guard
 def test_every_live_stream_comes_from_the_shared_helper():
     found = set()
     for path in [p for kind in ("*.js", "*.html") for p in HUB.rglob(kind)]:
@@ -61,6 +62,7 @@ def test_the_scan_leaves_the_helper_and_a_comment_alone():
     )
 
 
+@pytest.mark.guard
 async def test_the_old_address_leads_to_the_new_pages_and_nothing_links_to_it(hub):
     hub.app.state.console_probe = fake_probe()
     c = await login(hub)
