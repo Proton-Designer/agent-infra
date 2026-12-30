@@ -416,6 +416,13 @@ async def update_directive(
     return await get_directive(db, ctx, did)
 
 
+async def _hand_waiting(db: Database, state: Any, ctx: AuthContext, did: str) -> None:
+    """WORK-PROJECTS W2: tasks that waited for this project to have an owner go to them."""
+    from hub.teams import project_tasks  # lazy: it reads directives
+
+    await project_tasks.hand_waiting(db, state, ctx, did)
+
+
 async def assign_waiting(
     db: Database, state: Any, ctx: AuthContext, row: Any, did: str
 ) -> dict[str, Any] | None:
@@ -470,6 +477,7 @@ async def assign_waiting(
         {"directive_id": did, "team_id": goal["team_id"]},
         goal["team_id"],
     )
+    await _hand_waiting(db, state, ctx, did)
     return {"agent": agent, "directive": did}
 
 
@@ -511,6 +519,7 @@ async def assign_directive(
     await cm.emit(
         state, db, "directive.updated", {"directive_id": did, "team_id": team_id}, team_id
     )
+    await _hand_waiting(db, state, ctx, did)
     return await get_directive(db, ctx, did)
 
 
