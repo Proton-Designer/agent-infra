@@ -353,6 +353,8 @@ async def test_the_activity_and_the_due_date_of_a_directive_show_his_day(hub, ce
             "INSERT INTO audit_log(id, at, agent_id, action, target, detail) VALUES ('x', ?, 'w1', 'directive.evening', ?, '{}')",
             (EVENING, did),
         )
+        # what the hub wrote by the real clock too: on 30 Dec 2026 that row said the very day this test must not see
+        await w.execute("UPDATE audit_log SET at=? WHERE target=?", (EVENING, did))
     page = (await c.get(f"/dashboard/work/directives/{did}")).text
     history = page.split("<h4>Activity</h4>")[1]
     assert (
