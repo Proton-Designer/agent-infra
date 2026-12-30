@@ -49,6 +49,34 @@ def names(owners: Sequence[Owner], choices: Sequence[domains.Choice]) -> list[st
     return [of.get(key_of(o)) or f"{clean(o.id, 40)} ({GONE})" for o in owners]
 
 
+def sections(
+    choices: Sequence[domains.Choice], ticked: Sequence[str] = (), extra: Sequence[Owner] = ()
+) -> list[dict[str, Any]]:
+    """Who a picker offers, the same for the owner menu and New project: You, what is ticked, the teams, then the agents team
+    by team. Rows are (key, name, able); `able` False is shown greyed. A service or a test identity only while it is ticked."""
+    by_key = {key_of(c): c for c in choices}
+    keys = [k for k, c in by_key.items() if c.listed or k in ticked] + [key_of(o) for o in extra]
+    words_of = dict(zip(keys, names([o for o in map(parse_owner, keys) if o], choices), strict=True))  # fmt: skip
+    mine = [k for k in keys if k.startswith("me:")]
+    chosen = [k for k in keys if k in ticked and k not in mine]
+    rest = [k for k in keys if k not in mine and k not in chosen]
+    in_team = {
+        k: clean(by_key[k].team, 60) if k in by_key else "" for k in rest if k.startswith("agent:")
+    }
+    parts = [("", mine), ("Ticked", chosen), ("Teams", [k for k in rest if k.startswith("team:")])]
+    parts += [
+        (t, [k for k, of in in_team.items() if of == t])
+        for t in sorted(set(in_team.values()) - {""}, key=str.lower)
+    ]
+    parts.append(("Other agents", [k for k, of in in_team.items() if not of]))
+    able = {k: by_key[k].able if k in by_key else True for k in keys}
+    return [
+        {"title": title, "rows": [(k, words_of[k], able[k]) for k in rows]}
+        for title, rows in parts
+        if rows
+    ]
+
+
 def menu(
     key: str,
     name: str,
@@ -79,31 +107,7 @@ def menu(
     ticked = [key_of(o) for o in own or ()]
     offered = {key_of(c) for c in choices}
     extra = [o for o in own or () if key_of(o) not in offered]  # gone, but he can still untick it
-    # You, what is ticked, the teams, then the agents team by team. A service or a test identity only while it is ticked
-    by_key = {key_of(c): c for c in choices}
-    keys = [k for k, c in by_key.items() if c.listed or k in ticked] + [key_of(o) for o in extra]
-    words_of = dict(zip(keys, names([o for o in map(parse_owner, keys) if o], choices), strict=True))  # fmt: skip
-    mine = [k for k in keys if k.startswith("me:")]
-    chosen = [k for k in keys if k in ticked and k not in mine]
-    rest = [k for k in keys if k not in mine and k not in chosen]
-    in_team = {
-        k: clean(by_key[k].team, 60) if k in by_key else "" for k in rest if k.startswith("agent:")
-    }
-    sections = [
-        ("", mine),
-        ("Ticked", chosen),
-        ("Teams", [k for k in rest if k.startswith("team:")]),
-    ]
-    sections += [
-        (t, [k for k, of in in_team.items() if of == t])
-        for t in sorted(set(in_team.values()) - {""}, key=str.lower)
-    ]
-    sections.append(("Other agents", [k for k, of in in_team.items() if not of]))
-    groups = [
-        {"title": title, "rows": [(k, words_of[k]) for k in rows]}
-        for title, rows in sections
-        if rows
-    ]
+    groups = sections(choices, ticked, extra)
     if own is None and up:
         hint = "Tick someone to choose different owners here."
     elif own is None or not own:
@@ -129,7 +133,7 @@ async def page(board: Board, now: datetime, opened: str = "") -> dict[str, Any]:
     async with board.db.write() as c:  # one picture of everything; nothing is written
         rows = await domains.tree(c)
         own = await domains.own_lists(c)
-        choices = await domains.choices(c, now)
+        choices = await domains.choices(c, now, outside=True)
         cats = await domains.categories(c)
         clash = await domains.clash(c)
     url = "/dashboard/board/owners/pick"

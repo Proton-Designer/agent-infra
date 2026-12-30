@@ -155,7 +155,7 @@ async def load(
     for r in [*card["rows"], *card["notices"], *card["system_items"]]:
         r["stamp"] = needs_card.stamp(cookie, r["seen"])  # his buttons send back what he was shown
     async with db.write() as c:  # one picture; nothing is written
-        choices = await domains.choices(c, now)
+        choices = await domains.choices(c, now, outside=True)
         tree = await domains.tree(c)
     v = Ctx(db, state, ctx, cookie, now, ZoneInfo(timefmt.zone_of(state.settings)), h, [], [], choices, tree, await home._agent_info(db))  # fmt: skip
     v.open = list(await projects.list_projects(db))
@@ -327,7 +327,7 @@ def filter_menu(v: Ctx, chosen: str) -> dict[str, Any]:
     for title, kind in (("", "me"), ("Agents", "agent"), ("Teams", "team")):
         rows = []
         for c in v.choices:
-            if c.kind == kind:
+            if c.kind == kind and c.able:
                 key = owners_view.key_of(c)
                 rows.append(
                     {"key": key, "name": "You" if kind == "me" else clean(c.name, 60),
@@ -749,11 +749,10 @@ async def chat_with(v: Ctx, p: Any) -> dict[str, Any] | None:
 
 def new_panel(v: Ctx, typed: dict[str, str] | None = None) -> dict[str, Any]:
     owners = [
-        {"title": title, "rows": [{"key": owners_view.key_of(c), "name": clean(c.name, 60)} for c in v.choices if c.kind == kind]}
-        for title, kind in (("Agents", "agent"), ("Teams", "team"))
-    ]  # fmt: skip
+        g for g in owners_view.sections(v.choices) if g["title"]
+    ]  # "You" stands in the template itself
     return {
         "domains": [{"id": d.id, "name": clean(d.path, 130)} for d in v.tree],
-        "owners": [g for g in owners if g["rows"]],
+        "owners": owners,
         "typed": typed or {},
     }

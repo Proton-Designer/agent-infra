@@ -17,6 +17,7 @@ from typing import Literal
 
 import aiosqlite
 
+from hub.agents import services
 from hub.auth.deps import AuthContext
 from hub.collectors import rules as mail
 from hub.db.audit import audit
@@ -82,6 +83,7 @@ class Choice:
     name: str
     listed: bool = True  # offered in an owner menu; a service or a test identity is not, unless it is already ticked
     team: str = ""  # an agent's team, for the menu's grouping
+    able: bool = True  # False: shown greyed in a picker, it cannot take tasks yet
 
 
 @dataclass(frozen=True)
@@ -242,7 +244,9 @@ async def agents_for(
     return out
 
 
-async def choices(c: aiosqlite.Connection, now: datetime | None = None) -> list[Choice]:
+async def choices(
+    c: aiosqlite.Connection, now: datetime | None = None, *, outside: bool = False
+) -> list[Choice]:
     """What the owner menu offers: You, then agents, then teams. An agent is shown by its id: a shown name can be made to look
     like another's."""
     now = now or datetime.now(UTC)
@@ -256,6 +260,18 @@ async def choices(c: aiosqlite.Connection, now: datetime | None = None) -> list[
         if await _live_agent(c, r["id"], now):
             listed = assignable.assignable_agent(dict(r), r["team"] is not None, now)
             out.append(Choice("agent", r["id"], r["id"], listed, r["team"] or ""))
+    if outside:  # for a picker to show, greyed: agents from outside own nothing, so no check of owners asks for them
+        at = now.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        out += [
+            Choice("agent", r["id"], r["id"], able=False)
+            for r in await _all(
+                c,
+                "SELECT id FROM agents WHERE revoked_at IS NULL AND trust_tier='external' AND kind NOT IN ('human','system')"
+                " AND lifecycle='permanent' AND (expires_at IS NULL OR expires_at > ?) ORDER BY id",
+                (at,),
+            )
+            if not services.is_service(r["id"])
+        ]
     teams = await _all(
         c, "SELECT id, name FROM teams WHERE status != 'archived' ORDER BY lower(name), id"
     )
