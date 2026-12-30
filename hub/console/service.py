@@ -22,6 +22,7 @@ from hub.domains.mode import board_mode
 from hub.goals import service as goals
 from hub.limits import Limits
 from hub.oauth import service as oauth
+from hub_teams import agent_homes
 
 OK, WARN, BAD, OFF = "ok", "warn", "bad", "off"
 HEALTH_TTL_S = 15.0
@@ -480,6 +481,10 @@ async def status_bar(
         pass
     if getattr(app_state, "fseventsd_big", False):  # only listed while it is too big
         items.append(_item("fseventsd", "macOS file events", WARN, "over 5 GB"))
+    if agent_homes.stopped_at(s.librarian_dir):  # written by librarian.sh
+        items.append(
+            _item("librarian-start", "Brain librarian", WARN, "stopped at a startup question")
+        )
     online = await db.fetchone(
         "SELECT COUNT(*) AS n FROM agents a JOIN presence p ON p.agent_id=a.id WHERE a.revoked_at IS NULL"
         " AND p.status IN ('idle','busy','blocked') AND (p.connected=1 OR p.heartbeat_at > ?)",
