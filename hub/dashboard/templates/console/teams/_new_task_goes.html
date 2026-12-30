@@ -1,0 +1,11 @@
+{% if g.gone %}<p class="err" role="alert">{{ g.gone }}. Choose another.</p>{% endif %}
+{% if g.project and not g.on %}<fieldset class="nt-owner"><legend>Nobody owns this project yet</legend>
+<label>Who owns it <select name="owner" data-qa="task-owner"><option value="">Nobody for now (the task waits)</option>{% if g.teams %}<optgroup label="Teams">{% for t in g.teams %}<option value="team:{{ t.id }}">{{ t.name }}</option>{% endfor %}</optgroup>{% endif %}<optgroup label="Agents">{% for a in g.others %}<option value="agent:{{ a }}">{{ a }}</option>{% endfor %}</optgroup></select></label></fieldset>
+{% elif g.project %}<section data-qa="task-goes"><h4>Goes to{% if g.team %} the {{ g.team.name }} team{% endif %}</h4>
+<ul class="nt-on">{% for m in g.on[:8] %}<li><b>{{ m.id }}</b> <span class="muted small">{{ m.doing or "nothing right now" }}</span></li>{% endfor %}{% if g.on|length > 8 %}<li class="muted small">and {{ g.on|length - 8 }} more</li>{% endif %}</ul>
+<p class="muted small">{% if g.team %}The lead gets it, unless you pick somebody under More options.{% else %}{{ g.first }} gets it, unless you pick somebody under More options.{% endif %}</p></section>{% endif %}
+<template data-who><label>Who does it <select name="assignee" data-qa="task-assignee">
+<option value="">{% if g.team %}The lead decides{% elif g.project %}{{ g.first or "Whoever owns it" }}{% else %}Me{% endif %}</option>
+{% if g.on %}<optgroup label="On this project">{% for m in g.on %}<option value="{{ m.id }}">{{ m.id }}</option>{% endfor %}</optgroup>{% endif %}
+<optgroup label="{{ "Someone else" if g.project else "Agents" }}">{% for a in g.others %}<option value="{{ a }}">{{ a }}</option>{% endfor %}</optgroup></select></label>
+{% if g.team %}<label>Who checks it <select name="reviewer" data-qa="task-reviewer"><option value="">Nobody</option>{% for m in g.on %}<option value="{{ m.id }}">{{ m.id }}</option>{% endfor %}</select></label>{% endif %}</template>
