@@ -78,4 +78,11 @@ Migration `083_board_sorter.sql`. No LaunchAgent: the hub starts one short `clau
 Not handed in yet.
 
 ## F: the trial
-Not handed in yet.
+No migration, no program, no sign-in, no setting of its own. The page is the Trial tab, `/dashboard/board/trial` (there while `board_mode` is not `off`).
+
+**Switch on:** as in section D: `board_mode` = `shadow`, choose the account in Board > Settings and set Sorting to Trial (`sorter_mode` = `shadow`). The trial makes no project, asks nobody and wakes nobody.
+**Proof:** `sqlite3 -readonly "$DB" "SELECT verdict, count(*), count(mark), sum(mark='right'), sum(landed) FROM sort_results GROUP BY 1"`: results per verdict, how many are marked and right; the last column stays `0` during the trial.
+**How long:** until each domain that matters has 20 marked results (under that, or under 90% right, switching it on asks once and says the numbers). A week is a sensible start. Results go after the "Keep for" days, marks with them.
+**Switch per domain:** in the table, "Give tasks to its owner by itself" (`domains.auto`). On: a new project from a task it is sure of, in one domain, goes to that domain's owner. Off (the default): it waits under Needs you. A part has its own switch and does not follow its domain's. A task for a project that already has an owner goes to that owner either way. It acts once Sorting is `on`.
+**After the trial:** Sorting = On. The tab stays, to check and mark what it did.
+**Off again:** a domain's switch off; or Sorting = Off (`sorter_mode` = `off`). Marks and corrections stay. A correction is the one-line summary and the domain he chose; "Not worth showing" is kept only as the mark "wrong".
