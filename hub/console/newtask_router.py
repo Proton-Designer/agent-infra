@@ -149,7 +149,8 @@ async def create_task(request: Request, ctx: AuthContext = Depends(auth.owner)) 
     if int(length) > MAX_REQUEST:
         return _err("The files are too large together.", 413)
     async with request.form(max_files=attachments.MAX_PER_MESSAGE + 1, max_fields=20) as form:
-        sent = {k: str(form.get(k) or "") for k in FIELDS}
+        # a multipart form sends each line break as CRLF: one character in the box, so one here
+        sent = {k: str(form.get(k) or "").replace("\r\n", "\n") for k in FIELDS}
         if long := next((k for k, v in sent.items() if len(v) > FIELDS[k]), None):
             return _err(f"{long.replace('_', ' ')} is too long")
         try:
