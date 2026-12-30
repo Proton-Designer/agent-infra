@@ -24,7 +24,7 @@ import re
 import shutil
 import socket
 import unicodedata
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -385,6 +385,83 @@ async def save_upload(
         preview_path(path).unlink(missing_ok=True)
         raise
     return public(row)
+
+
+Attach = Callable[
+    [str], Awaitable[list[str]]
+]  # room id -> ids of uploads that wait there for the message
+
+
+def uploads(db: Database, settings: Any, ctx: AuthContext, files: list[UploadFile]) -> Attach:
+    """For a message whose room is only known when it is posted: the files are saved there, then."""
+
+    async def into(room_id: str) -> list[str]:
+        return [(await save_upload(db, settings, ctx, {"id": room_id}, f))["id"] for f in files]
+
+    return into
+
+
+def copies(db: Database, settings: Any, ctx: AuthContext, message_id: str) -> Attach:
+    """The files of a message that is posted again elsewhere: a copy for the new one. One no longer on disk is left out."""
+
+    async def copy_over(room_id: str) -> list[str]:
+        rows = await db.fetchall(
+            "SELECT * FROM attachments WHERE message_id=? ORDER BY id", (message_id,)
+        )
+        root, out = attachments_root(settings), []
+        for r in rows:
+            src = root / r["room_id"].replace(":", "_") / r["id"]
+            if not src.is_file():
+                continue
+            aid = new_id()
+            dst = root / room_id.replace(":", "_") / aid
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            await asyncio.to_thread(shutil.copyfile, src, dst)
+            if preview_path(src).is_file():
+                await asyncio.to_thread(shutil.copyfile, preview_path(src), preview_path(dst))
+            async with db.write() as c:
+                await c.execute(
+                    "INSERT INTO attachments(id, room_id, uploader_id, name, mime, size, sha256, is_image, created_at)"
+                    " VALUES (?,?,?,?,?,?,?,?,?)",
+                    (
+                        aid,
+                        room_id,
+                        ctx.agent_id,
+                        r["name"],
+                        r["mime"],
+                        r["size"],
+                        r["sha256"],
+                        r["is_image"],
+                        now(),
+                    ),
+                )
+            out.append(aid)
+        return out
+
+    return copy_over
+
+
+async def discard(db: Database, settings: Any, ctx: AuthContext, message_id: str) -> None:
+    """A message that was taken back at once: the files its remover had put on it go, rows and bytes. Nobody else's do."""
+    async with db.write() as c:
+        async with c.execute(
+            "SELECT id, room_id FROM attachments WHERE message_id=? AND uploader_id=?",
+            (message_id, ctx.agent_id),
+        ) as cur:
+            rows = list(await cur.fetchall())
+        if not rows:
+            return
+        await c.execute(
+            "DELETE FROM attachments WHERE message_id=? AND uploader_id=?",
+            (message_id, ctx.agent_id),
+        )
+        await audit(
+            c, ctx.agent_id, "attachment.discard", message_id, {"ids": [r["id"] for r in rows]}
+        )
+    for r in rows:
+        path = attachments_root(settings) / r["room_id"].replace(":", "_") / r["id"]
+        path.unlink(missing_ok=True)
+        preview_path(path).unlink(missing_ok=True)
 
 
 async def claim(c: Any, ctx: AuthContext, room_id: str, message_id: str, ids: list[str]) -> None:
