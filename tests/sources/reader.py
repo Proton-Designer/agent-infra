@@ -3,6 +3,7 @@ folder built in (TEST_BASE), started for one test at a time, and asked over its 
 
 from __future__ import annotations
 
+import atexit
 import shutil
 import socket
 import subprocess
@@ -19,6 +20,13 @@ STRICT = ["-std=c11", "-Wall", "-Wextra", "-Werror"]
 SANITIZE = ["-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
 
 
+def _temporary(prefix: str) -> Path:
+    """A folder of this session in /tmp, removed when it ends."""
+    made = Path(tempfile.mkdtemp(prefix=prefix, dir="/tmp")).resolve()
+    atexit.register(shutil.rmtree, made, ignore_errors=True)
+    return made
+
+
 def compiler() -> str | None:
     return shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
 
@@ -27,7 +35,7 @@ def compiler() -> str | None:
 def home() -> Path:
     """The made-up home folder built into the test binaries. Short, as a socket path has to be, and with characters that a
     database URI must escape."""
-    return Path(tempfile.mkdtemp(prefix="mr ?#%20-", dir="/tmp")).resolve()
+    return _temporary("mr ?#%20-")
 
 
 @cache
@@ -35,7 +43,7 @@ def binary(sanitized: bool = False) -> Path:
     cc = compiler()
     if cc is None:
         pytest.skip("no C compiler on this machine: the Messages reader cannot be built")
-    out = Path(tempfile.mkdtemp(prefix="mr-bin-", dir="/tmp")) / "messages-reader"
+    out = _temporary("mr-bin-") / "messages-reader"
     out.parent.chmod(0o755)
     flags = [*STRICT, *(SANITIZE if sanitized else ["-O2"])]
     made = subprocess.run(
