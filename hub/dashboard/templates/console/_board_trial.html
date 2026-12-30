@@ -32,7 +32,7 @@
 <td class="t-sw">{% if r.switch %}<button type="button" class="n-sw" role="switch" id="au-{{ r.key }}" aria-checked="{{ 'true' if r.auto else 'false' }}" aria-label="Give tasks of {{ r.name }} to its owner by itself" {{ press("/dashboard/board-trial/auto", {"which": r.key, "to": "off" if r.auto else "on"}) }}></button><span class="t-swl" aria-hidden="true">Give tasks to its owner by itself</span>{% else %}<span class="t-none">No switch</span>{% endif %}</td>
 </tr>{% endfor %}</tbody>
 <tfoot><tr data-qa-id="total"><th scope="row">All</th><td data-th="Sorted">{{ total.sorted }}</td><td data-th="Marked">{{ total.marked }}</td><td data-th="Right">{{ total.right }}</td><td data-th="Share">{{ total.share }}</td><td></td></tr></tfoot>
-</table>{% else %}<div class="n-list"><p class="n-empty">No domains yet. <a href="/dashboard/board/owners">Add one under Owners</a>.</p></div>{% endif %}
+</table>{% else %}<div class="n-list"><p class="n-empty">No domains yet. <a href="/dashboard/board/owners">Add one under {{ "Agents, Who owns what" if bar and bar.menu_six else "Owners" }}</a>.</p></div>{% endif %}
 </section>
 
 <section aria-labelledby="h-results"><h2 id="h-results" tabindex="-1">What it sorted</h2>

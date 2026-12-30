@@ -41,7 +41,9 @@
   function loadPalette() {
     if (loaded) return;
     loaded = true;
-    items = PAGES.map(function (p) { return { label: p[0], href: p[1], kind: p[2] }; });
+    var six = $(".nav[data-six]");  // the menu of six is the list of pages
+    var pages = six ? $$("a", six).map(function (a) { return [a.querySelector("span").textContent, a.getAttribute("href"), "page"]; }) : PAGES;
+    items = pages.map(function (p) { return { label: p[0], href: p[1], kind: p[2] }; });
     items.push({ label: "Toggle light / dark", kind: "action", run: toggleTheme });
     fetch("/dashboard/palette.json", { credentials: "same-origin" }).then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
       if (!d) return;

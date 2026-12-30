@@ -1,5 +1,17 @@
-{# Between the present Board and the new pages beside it, and the Alerts button. Needs `tab` and `alerts_on` (hub/console/board_owners_view.tabs). #}
-<nav class="n-tabs" aria-label="Board">
-{% for key, label in [("", "Board"), ("/owners", "Owners"), ("/trial", "Trial"), ("/settings", "Settings")] %}<a href="/dashboard/board{{ key }}"{% if key == "/" ~ tab %} class="on" aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
-{% include "console/_board_bell.html" %}
+{# The tab strip and the Alerts button. `bar.menu_six` (board_mode on): Agents has two tabs, Settings the rest. Else between the
+   present Board and the new pages beside it. The Board's tabs give `tab` and `alerts_on` (hub/console/board_owners_view.tabs). #}
+{% set here = tab if tab is defined else ("about" if active == "board" else active) %}
+{% if bar and bar.menu_six %}
+{% if here in ("agents", "owners") %}
+{% set label, items = "Agents", [("agents", "Agents", "/dashboard/agents"), ("owners", "Who owns what", "/dashboard/board/owners")] %}
+{% else %}
+{% set label = "Settings" %}
+{% set items = [("settings", "Sources and sorting", "/dashboard/board/settings")] + ([("trial", "Trial", "/dashboard/board/trial")] if bar.trial_tab or here == "trial" else []) + [("rules", "Agent rules", "/dashboard/rules"), ("security", "Security", "/dashboard/security"), ("setup", "System", "/dashboard/setup"), ("about", "About you", "/dashboard/board/about")] %}
+{% endif %}
+{% else %}
+{% set label, items = "Board", [("", "Board", "/dashboard/board"), ("owners", "Owners", "/dashboard/board/owners"), ("trial", "Trial", "/dashboard/board/trial"), ("settings", "Settings", "/dashboard/board/settings")] %}
+{% endif %}
+<nav class="n-tabs" aria-label="{{ label }}">
+{% for key, words, href in items %}<a href="{{ href }}"{% if key == here %} class="on" aria-current="page"{% endif %}>{{ words }}</a>{% endfor %}
+{% if alerts_on is defined %}{% include "console/_board_bell.html" %}{% endif %}
 </nav>
