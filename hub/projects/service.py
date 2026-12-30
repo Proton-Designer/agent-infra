@@ -276,6 +276,24 @@ async def tasks(db: Database, project_id: str) -> list[Task]:
     return [_task(r) for r in rows]
 
 
+async def task_files(db: Database, project_id: str) -> list[tuple[str, str, str]]:
+    """(attachment id, file name, task title) of the files on the tasks the Tasks tab lists, newest first."""
+    rows = await db.fetchall(
+        "SELECT a.id, a.name, x.title, x.body FROM ("  # noqa: S608  a constant of this module
+        + _TASKS
+        + " AND t.goal_id=?) x JOIN attachments a ON a.message_id=x.message_id ORDER BY a.id DESC LIMIT 100",
+        (project_id,),
+    )
+    return [
+        (
+            r["id"],
+            r["name"],
+            _line(r["title"] or next(iter((r["body"] or "").splitlines()), ""), 200),
+        )
+        for r in rows
+    ]
+
+
 async def loose_tasks(db: Database) -> list[Task]:
     """Open ones with neither a project nor a team."""
     rows = await db.fetchall(

@@ -498,3 +498,34 @@ async def test_the_new_project_panel_alone_seeds_and_an_off_board_writes_nothing
         await hub.db.fetchone("SELECT name FROM domains WHERE parent_id IS NULL ORDER BY position")
     )["name"]
     assert html_lib.escape(first) in page
+
+
+async def test_the_files_tab_lists_what_the_projects_tasks_carry(hub, c, tmp_path, monkeypatch):
+    from hub.messages import attachments
+
+    monkeypatch.setattr(attachments, "attachments_root", lambda settings: tmp_path / "attachments")
+    made = await c.post(URL + "/project/new", headers=HX, data={"name": "Garden"})
+    assert made.status_code == 200, made.text
+    pid = (await hub.db.fetchone("SELECT id FROM goals WHERE title='Garden'"))["id"]
+    tab = f"{URL}/project/{pid}?tab=files"
+    assert "No files yet." in (await c.get(tab)).text
+
+    async def add(title: str, name: str) -> str:
+        r = await c.post(
+            "/dashboard/work/tasks",
+            headers=HX,
+            data={"project": pid, "title": title},
+            files=[("files", (name, b"words", "text/plain"))],
+        )
+        assert r.status_code == 200, r.text
+        return r.json()["id"]
+
+    await add("Plant the beds", "plan.txt")
+    gone = await add("Taken back", "gone.txt")
+    assert (await c.post(f"/dashboard/work/tasks/{gone}/undo", headers=HX)).status_code == 200
+    await add(EVIL, "<b>x</b>.txt")
+    page = (await c.get(tab)).text
+    assert "No files yet." not in page and "plan.txt" in page and "Plant the beds" in page
+    assert "gone.txt" not in page and "<img src=x" not in page and "<b>x</b>" not in page
+    href = re.findall(r'href="(/dashboard/attachments/[^"]+)"', page)
+    assert len(href) == 2 and (await c.get(href[-1])).content == b"words"

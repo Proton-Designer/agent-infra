@@ -610,7 +610,10 @@ async def project_panel(v: Ctx, pid: str, tab: str) -> dict[str, Any]:
                 "href": f"/dashboard/work/directives/{p.id}/files/{f['id']}",
             }
             for f in await directive_files.listing(v.db, pid)
-        ]
+        ] + [
+            {"name": clean(name, 160), "task": clean(title, 200), "href": f"/dashboard/attachments/{aid}"}
+            for aid, name, title in await projects.task_files(v.db, pid)
+        ]  # fmt: skip
     elif tab == "messages":
         out["things"] = await things(v, pid)
         out["chat"] = await chat_with(v, p)
