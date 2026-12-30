@@ -974,7 +974,7 @@ async def _earlier(
     items = [
         {
             "kind": "directive",
-            "text": f"Directive done: {d['title']}",
+            "text": f"Project done: {d['title']}",
             "at": d["at"],
             "href": "/dashboard/work",
         }

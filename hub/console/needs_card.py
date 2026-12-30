@@ -179,7 +179,7 @@ async def task_rows(
             {
                 "key": f"task:{r['id']}", "seen": _digest(r), "marks": [(f"task:{_digest(r)}", "")], "type": "task", "task_id": r["id"], "kind": kind, "tag": TAGS[kind], "title": title,
                 "why": why, "since": since, "age": svc.ago(since, now) if since else "now", "team": team,
-                "goal": f"{'Directive' if r['goal_team'] else 'Goal'} · {goal}" if goal else "", "goal_title": goal,
+                "goal": f"{'Project' if r['goal_team'] else 'Goal'} · {goal}" if goal else "", "goal_title": goal,
                 "from_name": home.friendly_name(who, i), "message": _block("\n\n".join(x for x in (reason, spec) if x)),
                 "asks": asks, "blocked": r["on_kind"] is not None, "state": r["state"],
                 "href": f"/dashboard/work/teams/{team['id']}#task-{r['id']}" if team else "/dashboard/work", "link": "Open card",
@@ -204,7 +204,7 @@ def _item_row(c: dict[str, Any], teams: dict[str, dict[str, Any]]) -> dict[str, 
         }  # fmt: skip
     if c["kind"] == "directive":
         return base | {
-            "kind": "do", "tag": TAGS["do"], "title": c["short"], "why": "A directive waits for you", "from_name": "",
+            "kind": "do", "tag": TAGS["do"], "title": c["short"], "why": "A project waits for you", "from_name": "",
             "message": c["summary"], "href": c["href"],
         }  # fmt: skip
     parts = [p for p in c["parts"] if p["type"] not in ("task", "blocker")]

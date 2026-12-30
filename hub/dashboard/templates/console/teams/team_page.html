@@ -4,8 +4,8 @@
 {% block styles %}<link rel="stylesheet" href="{{ asset('teams.css') }}">{% endblock %}
 {% block content %}
 <div class="t-page c-{{ team.color }}" data-team="{{ team.id }}">
-<nav class="t-crumb"><a href="/dashboard/work">Directives</a> › {{ team.name }}</nav>
-<section class="t-card head c-{{ team.color }}"><div class="row"><h2>{{ team.name }}</h2>{% if team.late %}<span class="t-pill p-late">⚠ {{ team.late }} late</span>{% else %}<span class="t-pill p-ok">✓ On track</span>{% endif %}{{ pill(team) }}<span class="grow"></span>{{ stack(team.members, 5) }}<a class="t-btn" href="/dashboard/agents/teams/{{ team.id }}">Edit team</a><button type="button" class="t-btn primary" data-qa="directive-new" data-drawer="/dashboard/work/directives/new?team={{ team.id }}">+ New team Directive</button></div>
+<nav class="t-crumb"><a href="/dashboard/work">Work</a> › {{ team.name }}</nav>
+<section class="t-card head c-{{ team.color }}"><div class="row"><h2>{{ team.name }}</h2>{% if team.late %}<span class="t-pill p-late">⚠ {{ team.late }} late</span>{% else %}<span class="t-pill p-ok">✓ On track</span>{% endif %}{{ pill(team) }}<span class="grow"></span>{{ stack(team.members, 5) }}<a class="t-btn" href="/dashboard/agents/teams/{{ team.id }}">Edit team</a><button type="button" class="t-btn primary" data-qa="directive-new" data-drawer="/dashboard/work/directives/new?team={{ team.id }}">+ New team project</button></div>
 <p class="muted">{{ team.focus or "No focus set for this week." }}</p><div class="muted">Lead: <b>{{ team.lead_agent_id or "—" }}</b></div></section>
 <div class="hx-region" id="stats" hx-get="/dashboard/fragments/work/teams/{{ team.id }}/stats" hx-trigger="load, refresh">{{ skel("cards", 4) }}</div>
 <div class="t-cols msg-cols"><div class="main-col">
@@ -19,8 +19,6 @@
 <h3 class="sub">Agents</h3><div class="hx-region" id="tagents" hx-get="/dashboard/fragments/work/teams/{{ team.id }}/agents" hx-trigger="load, refresh">{{ skel("cards", 3) }}</div>
 </div>
 <aside id="t-drawer" class="t-drawer" role="dialog" aria-modal="true" aria-label="Details" hidden></aside><div class="t-scrim" hidden></div>
-<div class="t-modal" id="blockdlg" hidden role="dialog" aria-modal="true" aria-label="Block this task"><form class="t-card"><h3>Blocked on…</h3>
-<label>Who <select name="on"><option value="owner:ayman">Ayman</option>{% for m in team.members %}<option value="agent:{{ m.agent_id }}">{{ m.agent_id }}</option>{% endfor %}<option value="team:{{ team.id }}">the team lead</option></select></label>
-<label>Why <input name="reason" maxlength="300" placeholder="What is it waiting for?" required></label><div class="row"><button type="button" class="t-btn" data-cancel>Cancel</button><button class="t-btn primary">Block</button></div></form></div>
+{% include "console/teams/_blockdlg.html" %}
 {% endblock %}
 {% block scripts %}<script src="{{ asset('teams_tree.js') }}"></script><script src="{{ asset('teams.js') }}"></script><script src="{{ asset('newtask.js') }}"></script><script src="{{ asset('team-messages.js') }}"></script>{% endblock %}

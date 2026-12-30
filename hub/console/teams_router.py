@@ -7,6 +7,7 @@ a hub that has no teams. Free text is rendered autoescaped; JSON bodies are pars
 from __future__ import annotations
 
 import asyncio
+import importlib
 import json
 import re
 from collections.abc import AsyncIterator
@@ -21,7 +22,7 @@ from sse_starlette.sse import EventSourceResponse
 from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
-from hub.console import loose, service, team_down, team_messages
+from hub.console import loose, service, team_down, team_messages, timefmt
 from hub.console import teams_data as td
 from hub.console.compress import Compressed
 from hub.console.rules import pill_rows
@@ -33,6 +34,7 @@ from hub.dashboard.router import (
     do_assign,
     render,
 )
+from hub.delivery import tasks as dtasks
 from hub.gates import directive_fields
 from hub.limits import get_limits
 from hub.messages import service as messages
@@ -632,6 +634,7 @@ async def loose_tasks_fragment(
     team: str = "",
     fold: str = "1",
     older: str = "",
+    project: str = "",
     ctx: AuthContext = Depends(auth.owner),
 ) -> HTMLResponse:
     """Every team's tasks and the tasks of no team: a 5-column board (stacks per team, stale ones folded) or a table, team and status
@@ -645,19 +648,186 @@ async def loose_tasks_fragment(
         fold=fold != "0",
         since=await loose.new_since(get_db(request), ctx.agent_id),
         older=older == "1",
+        project=project[:64],
     )
     return render(request, "console/teams/_loose_tasks.html", v=v, td=td)
+
+
+async def _task_panel(
+    request: Request, ctx: AuthContext, task_id: str, tid: str = "", pipeline_only: bool = False
+) -> HTMLResponse:
+    """WORK-PROJECTS: the one task panel. The pipeline's row knows any task (with no team too); the source adds what the team's
+    records say (reviews, blocker, timeline)."""
+    src = source(request, ctx)
+    rich = await src.task(task_id)
+    row = await loose.loose_task(get_db(request), task_id)
+    # the Work pipeline does not list an archived team's tasks, so its drawer does not open one
+    if (row is None and (pipeline_only or rich is None)) or (
+        tid and (rich or {}).get("team_id") not in (None, tid)
+    ):
+        raise HTTPException(404, detail={"code": "not_found", "message": "no such task"})
+    t = {**(rich or {}), **(row or {})}
+    team_id = t.get("team_id")
+    team = await src.team(team_id) if team_id and t.get("stage") != "complete" else None
+    moves = [m for m in (row or {}).get("moves", "").split(",") if m]
+    loose_edit = await _loose_controls(request, ctx, src, row) if row and not team_id else {}
+    edit = _setters() is not None and row is not None and t.get("stage") != "complete"
+    outside: list[
+        tuple[str, str]
+    ] = []  # who else can get a team's card: it is then posted again for them
+    if edit and team and (row or {}).get("state") in ("submitted", "working"):
+        inside = {m["agent_id"] for m in team["members"]}
+        outside = [p for p in await _people(src) if p[0] not in inside]
+    projects = await loose.open_projects(get_db(request)) if edit else []
+    return render(
+        request,
+        "console/teams/_task_panel.html",
+        t=t,
+        td=td,
+        team=team,
+        moves=moves,
+        edit=edit,
+        projects=projects,
+        loose_edit=loose_edit,
+        outside=outside,
+    )
+
+
+# a task of no team: the states his own update of it may set (hub/delivery/tasks.py TRANSITIONS), in the words of the panel
+STATUS_WORDS = {
+    "completed": "Done",
+    "working": "In progress",
+    "review": "Review",
+    "failed": "Failed",
+    "canceled": "Canceled",
+}
+
+
+async def _loose_controls(
+    request: Request, ctx: AuthContext, src: Any, row: dict[str, Any]
+) -> dict[str, Any]:
+    """Status and who of a task of no team, each only where its service would take it; `why` says in one line what is left out."""
+    db, state = get_db(request), row["state"]
+    if state in dtasks.FINISHED:
+        return {}
+    if not await db.fetchone(
+        "SELECT 1 FROM messages m JOIN members mem ON mem.room_id=m.room_id AND mem.agent_id=? WHERE m.id=?",
+        (ctx.agent_id, row["id"]),
+    ):
+        return {
+            "why": "You are not in the conversation this task was posted to, so it cannot be changed here."
+        }
+    allowed = dtasks.TRANSITIONS.get(state, frozenset())
+    out: dict[str, Any] = {"status": [(k, v) for k, v in STATUS_WORDS.items() if k in allowed]}
+    if state == "submitted":
+        out["why"] = "Nobody has taken it up yet, so it can only be canceled: not marked done."
+    if (w2 := _setters()) is not None and hasattr(w2, "set_task_holder"):
+        if state in ("submitted", "working"):
+            out["who"] = await _people(src)
+        else:
+            out["why"] = "It waits on a review or an answer, so who has it cannot change now."
+    return out
+
+
+async def _people(src: Any) -> list[tuple[str, str]]:
+    """Everybody a task can be given to by name: him first."""
+    agents = (await src.assignable())["agents"]
+    return [("ayman", "Ayman")] + [(a["id"], a["name"]) for a in agents if a["id"] != "ayman"]
+
+
+def _setters() -> Any:
+    """WORK-PROJECTS W2's set_task_project / set_task_due; None until that module is there (project and deadline then only show)."""
+    try:
+        return importlib.import_module("hub.teams.project_tasks")
+    except ModuleNotFoundError as e:
+        if e.name != "hub.teams.project_tasks":
+            raise
+        return None
+
+
+async def _set_on_task(
+    request: Request, ctx: AuthContext, task_id: str, name: str, value: str | None
+) -> Response:
+    auth.check_csrf(request)
+    if (w2 := _setters()) is None:
+        return _err("Changing this is not available on this hub yet.", 503)
+    try:
+        got = await getattr(w2, name)(get_db(request), request.app.state, ctx, _ok(task_id), value)
+    except HubError as e:
+        said = e.detail.get("message") if isinstance(e.detail, dict) else e.detail
+        return _err(str(said), e.status_code)
+    # a task that changes teams is posted again there: the panel goes on with the new one
+    new = str(got.get("id") or "")
+    return JSONResponse(
+        {"ok": True, "note": str(got.get("note") or ""), "moved_to": new if new != task_id else ""},
+        headers=SECURITY_HEADERS,
+    )
+
+
+@router.post("/work/tasks/{task_id}/project")
+async def task_set_project(
+    task_id: str,
+    request: Request,
+    project_id: str = Form(default="", max_length=64),
+    ctx: AuthContext = Depends(auth.owner),
+) -> Response:
+    return await _set_on_task(request, ctx, task_id, "set_task_project", project_id or None)
+
+
+@router.post("/work/tasks/{task_id}/status")
+async def task_set_status(
+    task_id: str,
+    request: Request,
+    state: str = Form(default="", max_length=20),
+    ctx: AuthContext = Depends(auth.owner),
+) -> Response:
+    """A task of no team (a team's task is moved by its pipeline's rules)."""
+    auth.check_csrf(request)
+    db, app = get_db(request), request.app.state
+    r = await db.fetchone("SELECT team_id FROM tasks WHERE message_id=?", (_ok(task_id),))
+    if r is None or r["team_id"] is not None or state not in STATUS_WORDS:
+        return _err("That change is not possible here.", 409)
+    try:
+        await dtasks.update_task(db, ctx, task_id, state, None, None, get_limits(app), app.notifier)
+    except HTTPException as e:
+        said = e.detail.get("message") if isinstance(e.detail, dict) else e.detail
+        return _err(str(said), e.status_code)
+    return JSONResponse({"ok": True}, headers=SECURITY_HEADERS)
+
+
+@router.post("/work/tasks/{task_id}/holder")
+async def task_set_holder(
+    task_id: str,
+    request: Request,
+    agent_id: str = Form(default="", max_length=64),
+    ctx: AuthContext = Depends(auth.owner),
+) -> Response:
+    return await _set_on_task(request, ctx, task_id, "set_task_holder", agent_id)
+
+
+@router.post("/work/tasks/{task_id}/due")
+async def task_set_due(
+    task_id: str,
+    request: Request,
+    due_at: str = Form(default="", max_length=40),
+    ctx: AuthContext = Depends(auth.owner),
+) -> Response:
+    auth.check_csrf(request)
+    r = await get_db(request).fetchone(
+        "SELECT due_at FROM tasks WHERE message_id=?", (_ok(task_id),)
+    )
+    # the field holds the day it is where he is: saved as it was shown, the stored instant (perhaps with a time) stays
+    if r and due_at and due_at == timefmt.ymd(r["due_at"]):
+        return JSONResponse({"ok": True, "note": "", "moved_to": ""}, headers=SECURITY_HEADERS)
+    return await _set_on_task(request, ctx, task_id, "set_task_due", due_at or None)
 
 
 @router.get("/work/loose/{task_id}", response_class=HTMLResponse)
 async def loose_task_drawer(
     request: Request, task_id: str, ctx: AuthContext = Depends(auth.owner)
 ) -> HTMLResponse:
-    """The drawer of one loose task (opened from a row of the list or a card of the board)."""
-    t = await loose.loose_task(get_db(request), task_id)
-    if t is None:
-        raise HTTPException(404, "no such loose task")
-    return render(request, "console/teams/_loose_drawer.html", t=t, td=td)
+    """A card or row of the Work pipeline."""
+    return await _task_panel(request, ctx, _ok(task_id), pipeline_only=True)
 
 
 @router.post("/work/loose/{task_id}/assign")
@@ -766,14 +936,7 @@ async def task_popup(
     task_id: str, request: Request, tid: str = "", ctx: AuthContext = Depends(auth.owner)
 ) -> HTMLResponse:
     """The task detail popup (TASK-195): a server-rendered partial loaded into a centered <dialog>."""
-    src = source(request, ctx)
-    t = await src.task(_ok(task_id))
-    if t is None or (tid and t.get("team_id") not in (None, tid)):
-        raise HTTPException(404, detail={"code": "not_found", "message": "no such task"})
-    team = (
-        await src.team(t["team_id"]) if t.get("team_id") and t.get("stage") != "complete" else None
-    )
-    return render(request, "console/teams/_task_popup.html", t=t, td=td, team=team)
+    return await _task_panel(request, ctx, _ok(task_id), tid)
 
 
 @router.post("/work/tasks/{task_id}/reassign")
@@ -784,6 +947,13 @@ async def task_reassign(
     ctx: AuthContext = Depends(auth.owner),
 ) -> Response:
     auth.check_csrf(request)
+    outsider = await get_db(request).fetchone(
+        "SELECT 1 FROM tasks t WHERE t.message_id=? AND t.team_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM team_members m"
+        " WHERE m.team_id=t.team_id AND m.agent_id=? AND m.removed_at IS NULL)",
+        (_ok(task_id), assignee),
+    )
+    if outsider and assignee and _setters() is not None:
+        return await _set_on_task(request, ctx, task_id, "set_task_holder", assignee)
     try:
         await pipeline.reassign(get_db(request), request.app.state, ctx, _ok(task_id), assignee)
     except HubError as e:
@@ -1138,6 +1308,8 @@ async def move_task(
 ) -> Response:
     """Drag / keyboard / buttons all land here: the same transitions the API allows; a refusal returns 422 + the reason so the UI rolls back."""
     auth.check_csrf(request)
+    if stage == "blocked" and not on_kind and on_id:  # the task panel names only who
+        on_kind = "owner" if on_id == "ayman" else "agent"
     src = source(request, ctx)
     if not src.writable:
         return _err("The teams service is not available on this hub yet.", 503)

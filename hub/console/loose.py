@@ -19,8 +19,8 @@ from hub.console.service import ago, trunc
 from hub.console.text import reveal
 from hub.dashboard.router import _task_title
 from hub.db.conn import Database
-from hub.teams import cardtruth, ledger
-from hub.teams.pipeline import stage_of
+from hub.teams import cardtruth, derive, ledger
+from hub.teams.pipeline import moves, stage_of
 
 STAGE_OF = {
     "submitted": "backlog",
@@ -63,7 +63,10 @@ FOLDS = (
 # "CODE: title" -> the code is a small tag and the readable title comes first
 CODE = re.compile(r"^([A-Z][A-Z0-9]*(?:[- ][A-Z0-9]+){0,3})\s*:\s+(\S.*)$", re.S)
 AVATARS = ("violet", "pink", "teal", "amber", "blue", "green")
-NO_TEAM = "none"  # the team filter's value for tasks of no team
+NO_TEAM = "none"  # the group of tasks with no team and nobody on them
+AGENT_GROUP = "agent:"  # a task of no team belongs to its assignee's group
+NO_PROJECT = "none"  # the project filter's value for tasks of no project
+OWNER_ID = "ayman"
 OPEN_STAGES = ("backlog", "in_progress", "blocked", "review")
 LABEL = {
     "backlog": "Open",
@@ -143,6 +146,19 @@ def _row(r: Any) -> dict[str, Any]:
     code, name = split_code(title)
     who = r["assignee_id"]
     done = r["state"] in TERMINAL_STATES
+    # WORK-PROJECTS: one group each: its team, else its assignee
+    if r["team_id"]:
+        group, group_name, color = (
+            r["team_id"],
+            reveal(r["team_name"] or ""),
+            r["team_color"] or "slate",
+        )
+    elif who:
+        group = AGENT_GROUP + who
+        group_name = "Ayman" if who == OWNER_ID else who
+        color = AVATARS[sum(map(ord, who)) % len(AVATARS)]
+    else:
+        group, group_name, color = NO_TEAM, "No team", "slate"
     return {
         "id": r["message_id"],
         "title": title,
@@ -155,9 +171,14 @@ def _row(r: Any) -> dict[str, Any]:
         "waiting_days": _days_since(r["wait_since"]) if r["waits_on_you"] and not done else 0,
         "changes": changes_asked(str(r["note"] or "")) and not done,
         "stage": stage_of(r["state"], bool(r["blocked"])) if r["team_id"] else STAGE_OF[r["state"]],
-        "team": r["team_id"] or NO_TEAM,
-        "team_name": reveal(r["team_name"] or "") or "No team",
-        "color": r["team_color"] or "slate",
+        "team": group,
+        "team_name": group_name or "No team",
+        "color": color,
+        "project_id": r["goal_id"] or NO_PROJECT,
+        "project": trunc(reveal(r["project"] or ""), 80),
+        "due": r["due_at"] or "",
+        "team_id": r["team_id"] or "",
+        "moves": "",
         "updated_at": r["updated_at"],
         "state": r["state"],
         "chip": CHIP.get(r["state"], ""),
@@ -179,7 +200,7 @@ def _row(r: Any) -> dict[str, Any]:
 _SELECT = (
     "SELECT t.message_id, t.state, t.assignee_id, t.updated_at, t.title, t.team_id, t.result_ref, m.sender_id, m.created_at, m.body, m.data,"
     " r.kind AS room_kind, r.name AS room_name, m.room_id, r.archived_at IS NOT NULL AS room_archived,"
-    " tm.name AS team_name, tm.color AS team_color,"
+    " tm.name AS team_name, tm.color AS team_color, t.goal_id, g.title AS project, t.due_at,"
     " EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id = t.message_id AND b.resolved_at IS NULL) AS blocked,"
     " (EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id = t.message_id AND b.resolved_at IS NULL AND b.on_kind = 'owner')"
     "  OR (t.state = 'review' AND NOT EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id = t.message_id AND b.resolved_at IS NULL)"
@@ -189,7 +210,7 @@ _SELECT = (
     " (SELECT json_extract(u.data, '$.note') FROM messages u WHERE u.thread_root = t.message_id AND u.kind = 'task_update'"
     "  ORDER BY u.seq DESC LIMIT 1) AS note"
     " FROM tasks t JOIN messages m ON m.id = t.message_id LEFT JOIN rooms r ON r.id = m.room_id"
-    " LEFT JOIN teams tm ON tm.id = t.team_id"
+    " LEFT JOIN teams tm ON tm.id = t.team_id LEFT JOIN goals g ON g.id = t.goal_id"
 )
 _LIVE = "(t.team_id IS NULL OR tm.status != 'archived')"
 
@@ -243,6 +264,16 @@ def _stamp(at: datetime) -> str:
     return at.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
+async def open_projects(db: Database) -> list[dict[str, Any]]:
+    """The projects a task can be filed under or filtered by: the same rows the Work page shows as projects."""
+    rows = await db.fetchall(
+        "SELECT id, title FROM goals g WHERE archived_at IS NULL AND status IN ('active','paused') AND (team_id IS NOT NULL"
+        " OR definition_of_done IS NOT NULL OR EXISTS (SELECT 1 FROM goal_assignees x WHERE x.goal_id=g.id))"
+        " ORDER BY rank, created_at DESC LIMIT 100"
+    )
+    return [{"id": r["id"], "name": trunc(reveal(r["title"]), 80)} for r in rows]
+
+
 async def loose_tasks(
     db: Database,
     *,
@@ -253,10 +284,12 @@ async def loose_tasks(
     fold: bool = True,
     since: str = "",
     older: bool = False,
+    project: str = "",
 ) -> dict[str, Any]:
     """Everything the Tasks section needs: the team chips with their open counts, per-stage counts (test tasks excluded unless
     shown), the open rows (newest first, filtered by `stage` when it is one of the stages), the folded Done rows, the board's columns,
-    and how many test tasks are hidden. `team` is a team id or "none" (tasks of no team); anything else means all teams. Finished tasks leave after cardtruth.DONE_DAYS; `older` brings them back."""
+    and how many test tasks are hidden. `team` is a group: a team id, "agent:<id>" or "none"; anything else means everyone. `project` is
+    a goal id or "none" (no project). Finished tasks leave after cardtruth.DONE_DAYS; `older` brings them back."""
     open_marks, done_marks = ",".join("?" * len(OPEN_STATES)), ",".join("?" * len(TERMINAL_STATES))
     # open tasks are read without a cap (an old untouched one must never fall off the list or the chip counts); only finished ones are capped
     rows = await db.fetchall(
@@ -268,24 +301,59 @@ async def loose_tasks(
         + f" WHERE {_LIVE} AND t.state IN ({done_marks}) AND t.updated_at >= ? ORDER BY t.updated_at DESC LIMIT ?",  # noqa: S608
         (*TERMINAL_STATES, "" if older else cardtruth.done_cut(), DONE_FETCH),
     )
+    every = [_row(r) for r in rows]
+    above = await derive.parents(db) if derive.ON else set()
+    for c in (
+        every
+    ):  # where the team's pipeline rules let it be dragged; a task of no team is not moved by them
+        if c["team_id"]:
+            c["moves"] = ",".join(moves(c, parent=c["id"] in above))
+    for c in every:  # "new": moved, noted or created since the visit before this one
+        c["new"] = bool(since) and c["updated_at"] > since
+    projects = await open_projects(db)
+    listed = {p["id"] for p in projects} | {NO_PROJECT}
+    for c in every:  # a task filed under a paused-out or finished project can still be picked by it
+        if c["project_id"] not in listed and c["project"]:
+            listed.add(c["project_id"])
+            projects.append({"id": c["project_id"], "name": c["project"]})
+    project = project if project == NO_PROJECT or project in {p["id"] for p in projects} else ""
+    shown = [c for c in every if (show_tests or not c["test"]) and project in ("", c["project_id"])]
     teams = [
         (r["id"], reveal(r["name"]), r["color"])
         for r in await db.fetchall(
             "SELECT id, name, color FROM teams WHERE status != 'archived' ORDER BY name, id"
         )
-    ] + [(NO_TEAM, "No team", "slate")]
+    ]
+    open_shown = [c for c in shown if c["stage"] in OPEN_STAGES]
+    # besides the teams: one chip per agent that holds open tasks without a team, always one for Ayman, and "No team" for nobody's
+    held = {
+        c["team"]: (c["team_name"], c["color"])
+        for c in open_shown
+        if c["team"].startswith(AGENT_GROUP)
+    }
+    mine = AGENT_GROUP + OWNER_ID
+    held.pop(mine, None)
+    teams += [(k, name, color) for k, (name, color) in sorted(held.items())]
+    teams.append((mine, "Ayman", AVATARS[sum(map(ord, OWNER_ID)) % len(AVATARS)]))
+    if team == NO_TEAM or any(c["team"] == NO_TEAM for c in open_shown):
+        teams.append((NO_TEAM, "No team", "slate"))
+    if team.startswith(AGENT_GROUP) and team not in {t[0] for t in teams}:
+        if done_of := next((c for c in shown if c["team"] == team), None):
+            teams.append((team, done_of["team_name"], done_of["color"]))
     team = team if team in {t[0] for t in teams} else ""
-    every = [_row(r) for r in rows]
-    for c in every:  # "new": moved, noted or created since the visit before this one
-        c["new"] = bool(since) and c["updated_at"] > since
-    shown = [c for c in every if show_tests or not c["test"]]
     team_chips = [
-        {"id": tid, "name": name, "color": color,
-         "n": sum(1 for c in shown if c["team"] == tid and c["stage"] in OPEN_STAGES)}
+        {"id": tid, "name": name, "color": color, "n": sum(1 for c in open_shown if c["team"] == tid)}
         for tid, name, color in teams
     ]  # fmt: skip
     n_all = sum(1 for c in shown if c["stage"] in OPEN_STAGES)
-    hidden = sum(1 for c in every if c["test"] and not show_tests and team in ("", c["team"]))
+    hidden = sum(
+        1
+        for c in every
+        if c["test"]
+        and not show_tests
+        and team in ("", c["team"])
+        and project in ("", c["project_id"])
+    )
     cards = [c for c in shown if team in ("", c["team"])]
     cards.sort(key=lambda c: c["updated_at"], reverse=True)
     counts = {st: sum(1 for c in cards if c["stage"] == st) for st in LABEL}
@@ -304,7 +372,11 @@ async def loose_tasks(
         "view": view if view in VIEWS else VIEWS[0],
         "stage": stage,
         "team": team,
-        "team_name": next((t["name"] for t in team_chips if t["id"] == team), "all teams"),
+        "team_name": next(
+            (t["name"] for t in team_chips if t["id"] == team), "all teams and agents"
+        ),
+        "project": project,
+        "projects": projects,
         "teams": team_chips,
         "n_all": n_all,
         "fold": fold,
@@ -346,8 +418,12 @@ async def loose_task(db: Database, task_id: str) -> dict[str, Any] | None:
     r = await db.fetchone(_SELECT + f" WHERE {_LIVE} AND t.message_id = ?", (task_id,))
     if r is None:
         return None
+    row = _row(r)
+    if row["team_id"]:
+        above = await derive.parents(db) if derive.ON else set()
+        row["moves"] = ",".join(moves(row, parent=row["id"] in above))
     return {
-        **_row(r),
+        **row,
         "spec": trunc(reveal(str(r["body"])), 4000),
         "created_at": r["created_at"],
         "updated_at": r["updated_at"],

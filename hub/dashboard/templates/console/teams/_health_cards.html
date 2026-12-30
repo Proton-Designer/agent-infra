@@ -2,4 +2,4 @@
 {% if not src.available %}<div class="t-card t-empty muted">No teams yet.</div>{% else %}<div class="t-grid health">{% for t in teams %}<a class="t-card team c-{{ t.color }}" href="/dashboard/work/teams/{{ t.id }}">
 <div class="row"><b class="name">{{ t.name }}</b>{% if t.late %}<span class="t-pill p-late">⚠ {{ t.late }} late</span>{% else %}<span class="t-pill p-ok">✓ On track</span>{% endif %}</div>
 <div class="muted">{% if t.stats.on_time_of %}On time {{ t.stats.on_time }} of {{ t.stats.on_time_of }}{% else %}No due dates{% endif %} · {{ t.stats.finished_4w }} finished in 4 weeks · {{ t.stats.capacity_used }}/{{ t.stats.capacity_total }} slots</div>
-<div class="row foot">{{ stack(t.members) }}<span class="open">Open team →</span></div></a>{% endfor %}</div>{% endif %}
+<div class="row foot">{{ stack(t.members) }}<span class="open">Open team →</span></div></a>{% endfor %}{% if src.writable %}<button type="button" class="t-card team t-newteam" data-qa="work-new-team" data-drawer="/dashboard/agents/teams/new">+ New team</button>{% endif %}</div>{% endif %}

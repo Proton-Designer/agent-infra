@@ -140,7 +140,7 @@ def test_names_are_escaped_and_the_wording() -> None:
         and "People" not in html
         and "Not in a team" in html
     )
-    assert "No agent can take a directive" in page(picker.build([], [], [], now=NOW))
+    assert "No agent can take a project" in page(picker.build([], [], [], now=NOW))
 
 
 SCRIPT = """

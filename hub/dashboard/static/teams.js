@@ -55,6 +55,17 @@
     nodeMenu.style.left = Math.max(8, Math.min(r.right - w, doc.documentElement.clientWidth - w - 8)) + window.scrollX + "px";
     var first = $("button:not([disabled])", nodeMenu); if (first) first.focus();
   }
+  try {
+    var kept = sessionStorage.getItem("t.note"); if (kept) { sessionStorage.removeItem("t.note"); toast(kept); }
+    var moved = sessionStorage.getItem("t.open");
+    if (moved) {  // the task's new card: its panel is opened again, in the drawer where the page has one
+      sessionStorage.removeItem("t.open");
+      setTimeout(function () {
+        if (drawer) openDrawer("/dashboard/work/loose/" + encodeURIComponent(moved));
+        else openTask("/dashboard/work/tasks/" + encodeURIComponent(moved));
+      }, 0);
+    }
+  } catch (no) { /* private mode */ }
   // PIPELINE-TRUTH E: the task popup's Reassign; the page is drawn again with the new owner
   doc.addEventListener("submit", function (e) {
     var form = e.target.closest ? e.target.closest("form[data-reassign]") : null;
@@ -63,6 +74,11 @@
     var err = $(".err", form); err.hidden = true;
     post(form.getAttribute("action"), new FormData(form)).then(function (r) { return r.text().then(function (h) { return [r.ok, h]; }); }).then(function (x) {
       if (!x[0]) { err.textContent = errText(x[1]); err.hidden = false; return; }
+      try {
+        var got = JSON.parse(x[1]);
+        if (got.note) sessionStorage.setItem("t.note", got.note);
+        if (got.moved_to) sessionStorage.setItem("t.open", got.moved_to);
+      } catch (no) { /* no note */ }
       location.reload();
     }).catch(function () { err.textContent = "The request did not reach the hub. Try again."; err.hidden = false; });
   });
@@ -215,7 +231,7 @@
       timer = setTimeout(function () { var k = Object.keys(pend); pend = {}; timer = null; k.forEach(function (kind) { if (MAP[kind]) refresh(MAP[kind]); }); }, 150);
     } });
   }
-  doc.body.addEventListener("htmx:afterSwap", function (e) { var t = e.target; if (t && t.id === "drows") { var c = $("[data-count]", t), n = $("#dcount"); if (n && c) n.textContent = c.getAttribute("data-count") + " Directives"; } if (t && t.id === "agent-groups") applyEveryone(); });
+  doc.body.addEventListener("htmx:afterSwap", function (e) { var t = e.target; if (t && t.id === "drows") { var c = $("[data-count]", t), n = $("#dcount"); if (n && c) n.textContent = c.getAttribute("data-count") + " Projects"; } if (t && t.id === "agent-groups") applyEveryone(); });
 
   // ---------------------------------------------------------------- team files: upload one file, refresh the list
   doc.addEventListener("change", function (e) {
@@ -605,7 +621,7 @@
     f.addEventListener("htmx:beforeSwap", function (e) {
       e.detail.shouldSwap = false; var xhr = e.detail.xhr, opt = $("#opt-row");
       if (xhr.status >= 400) { if (opt) opt.remove(); err.hidden = false; err.textContent = errText(xhr.responseText); return; }
-      closeDrawer(); toast("Directive created"); refresh("#drows,#health,#tdirs,#stats");
+      closeDrawer(); toast("Project created"); refresh("#drows,#health,#tdirs,#stats");
     });
     check();
   }
@@ -613,10 +629,13 @@
   // ---------------------------------------------------------------- Team pipeline: drag, keyboard, optimistic moves with rollback
   var STAGES = ["backlog", "in_progress", "blocked", "review", "complete"];
   var LABEL = { backlog: "Backlog", in_progress: "In progress", blocked: "Blocked", review: "Review", complete: "Complete" };
-  var board = function () { return $(".t-board"); };
+  // the team page's board and the Work page's pipeline (WORK-PROJECTS): the same cards, keys and rules
+  var CARD = ".tcard, .lcard[data-moves]", COL = ".t-board .col, .t-lboard .col";
+  var board = function () { return $(".t-board, .t-lboard"); };
+  var cardOf = function (id) { return $('.tcard[data-task="' + CSS.escape(id) + '"], .lcard[data-moves][data-task="' + CSS.escape(id) + '"]'); };
   function counts() { $$(".t-board .col").forEach(function (c) { $(".n", c).textContent = $$(".tcard", c).length; var none = $(".none", c), has = $$(".tcard", c).length; if (none) none.hidden = has > 0; }); }
   function moveCard(card, stage, extra) {
-    var tid = (board() || {}).getAttribute("data-team") || (($("[data-team]") || {}).getAttribute && $("[data-team]").getAttribute("data-team"));
+    var tid = card.getAttribute("data-tid") || (board() || {}).getAttribute("data-team") || (($("[data-team]") || {}).getAttribute && $("[data-team]").getAttribute("data-team"));
     var from = card.getAttribute("data-stage"), fromBox = card.parentNode, next = card.nextSibling;
     var dest = $('.col[data-stage="' + stage + '"] .cards', board()); if (!dest) return;
     dest.appendChild(card); card.setAttribute("data-stage", stage); card.classList.add("pending"); counts();   // optimistic
@@ -626,7 +645,7 @@
       .then(function (x) {
         card.classList.remove("pending");
         if (!x[0]) { rollback(x[1]); return; }
-        refresh("#pipeline,#stats,#tdirs,#team-needs");
+        refresh("#pipeline,#stats,#tdirs,#team-needs,#loose,#drows,#health");
       }).catch(function () { rollback("request failed"); });
     function rollback(msg) { fromBox.insertBefore(card, next); card.setAttribute("data-stage", from); card.classList.remove("pending"); card.classList.add("rollback"); setTimeout(function () { card.classList.remove("rollback"); }, 400); counts(); toast(errText(msg) || "that move was refused"); }
   }
@@ -637,7 +656,7 @@
   }
   // keep keyboard focus on the moved card across the #pipeline re-render, and trap Tab inside the blocked dialog
   doc.body.addEventListener("htmx:afterSwap", function (e) {
-    if (e.target && e.target.id === "pipeline" && lastMoved && Date.now() - lastMovedAt < 4000) { var c = $('.tcard[data-task="' + CSS.escape(lastMoved) + '"]'); if (c) c.focus(); }
+    if (e.target && (e.target.id === "pipeline" || e.target.id === "loose") && lastMoved && Date.now() - lastMovedAt < 4000) { var c = cardOf(lastMoved); if (c) c.focus(); }
   });
   doc.addEventListener("keydown", function (e) {
     var dlg = $("#blockdlg"); if (e.key !== "Tab" || !dlg || dlg.hidden) return;
@@ -648,18 +667,19 @@
   function requestMove(card, stage) {
     lastMoved = card.getAttribute("data-task") || ""; lastMovedAt = Date.now();
     var allowed = (card.getAttribute("data-moves") || "").split(",");
-    if (allowed.indexOf(stage) < 0) { toast("A task in " + LABEL[card.getAttribute("data-stage")] + " cannot move to " + LABEL[stage] + "."); return; }
+    var named = function (s) { var c = $('.t-lboard .col[data-stage="' + s + '"]'); return c ? c.getAttribute("aria-label") : LABEL[s]; };  // Work says Open and Done
+    if (allowed.indexOf(stage) < 0) { toast("A task in " + named(card.getAttribute("data-stage")) + " cannot move to " + named(stage) + "."); return; }
     if (stage === "blocked") askBlock(card); else moveCard(card, stage);
   }
-  doc.addEventListener("dragstart", function (e) { var c = e.target.closest ? e.target.closest(".tcard") : null; if (!c) return; c.classList.add("dragging"); e.dataTransfer.setData("text/plain", c.getAttribute("data-task")); e.dataTransfer.effectAllowed = "move"; });
-  doc.addEventListener("dragend", function (e) { var c = e.target.closest ? e.target.closest(".tcard") : null; if (c) c.classList.remove("dragging"); $$(".col.over").forEach(function (x) { x.classList.remove("over"); }); });
-  doc.addEventListener("dragover", function (e) { var col = e.target.closest ? e.target.closest(".t-board .col") : null; if (col) { e.preventDefault(); $$(".col.over").forEach(function (x) { if (x !== col) x.classList.remove("over"); }); col.classList.add("over"); } });
+  doc.addEventListener("dragstart", function (e) { var c = e.target.closest ? e.target.closest(CARD) : null; if (!c) return; c.classList.add("dragging"); e.dataTransfer.setData("text/plain", c.getAttribute("data-task")); e.dataTransfer.effectAllowed = "move"; });
+  doc.addEventListener("dragend", function (e) { var c = e.target.closest ? e.target.closest(CARD) : null; if (c) c.classList.remove("dragging"); $$(".col.over").forEach(function (x) { x.classList.remove("over"); }); });
+  doc.addEventListener("dragover", function (e) { var col = e.target.closest ? e.target.closest(COL) : null; if (col) { e.preventDefault(); $$(".col.over").forEach(function (x) { if (x !== col) x.classList.remove("over"); }); col.classList.add("over"); } });
   doc.addEventListener("drop", function (e) {
-    var col = e.target.closest ? e.target.closest(".t-board .col") : null; if (!col) return; e.preventDefault(); col.classList.remove("over");
-    var id = e.dataTransfer.getData("text/plain"), card = $('.tcard[data-task="' + CSS.escape(id) + '"]'); if (card && card.getAttribute("data-stage") !== col.getAttribute("data-stage")) requestMove(card, col.getAttribute("data-stage"));
+    var col = e.target.closest ? e.target.closest(COL) : null; if (!col) return; e.preventDefault(); col.classList.remove("over");
+    var id = e.dataTransfer.getData("text/plain"), card = cardOf(id); if (card && card.getAttribute("data-stage") !== col.getAttribute("data-stage")) requestMove(card, col.getAttribute("data-stage"));
   });
   doc.addEventListener("keydown", function (e) {
-    var c = e.target.closest ? e.target.closest(".tcard") : null; if (!c || (e.key !== "ArrowLeft" && e.key !== "ArrowRight")) return;
+    var c = e.target.closest ? e.target.closest(CARD) : null; if (!c || (e.key !== "ArrowLeft" && e.key !== "ArrowRight")) return;
     e.preventDefault(); var i = STAGES.indexOf(c.getAttribute("data-stage")), dir = e.key === "ArrowRight" ? 1 : -1, allowed = (c.getAttribute("data-moves") || "").split(",");
     for (var j = i + dir; j >= 0 && j < STAGES.length; j += dir) { if (allowed.indexOf(STAGES[j]) >= 0 && (STAGES[j] !== "blocked" || e.shiftKey)) { requestMove(c, STAGES[j]); c.focus(); return; } }
     toast("No stage to move to in that direction.");
