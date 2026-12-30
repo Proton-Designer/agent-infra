@@ -364,11 +364,10 @@ class Sender:
                 "UPDATE collectors SET alarm=1, alarm_at=? WHERE name=?", (iso(now), r["name"])
             )
             item_id = await _hub_item(c, store.collector_alias(r["name"]), now)
-            text = (
-                "No news from {} for 10 min. Items may be out of date; it may need a new sign-in."
-            )
+            text = "No news from {} for 10 min. Items may be out of date; it may need {}."
             source = r["name"].partition(":")[0]  # without a calendar's label
-            row = await _one(c, "SELECT label FROM sources WHERE collector=?", (r["name"],))
+            row = await _one(c, "SELECT label, kind FROM sources WHERE collector=?", (r["name"],))
+            fix = "Full Disk Access again" if row and row["kind"] == "imessage" else "a new sign-in"
             named = row["label"] if row else r["name"]  # his word for it, not its id
             waits = attention.quiet_until(now) or now
             await self.put(
@@ -377,12 +376,12 @@ class Sender:
                 Notice(
                     "alarm",
                     iso(now),
-                    text.format(named),
+                    text.format(named, fix),
                     "now",
                     False,
                     waits,
                     waits + plan.KEEP,
-                    bare=text.format(source),
+                    bare=text.format(source, fix),
                 ),
                 now,
             )

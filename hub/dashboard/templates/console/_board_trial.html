@@ -1,0 +1,68 @@
+{# Board > Trial. Summaries, reasons, senders and names are outside words or words someone typed: never mark them safe. #}
+{% macro note(at) %}{% if said and said.at == at %}<p class="n-note{{ ' bad' if said.bad }}" role="{{ 'alert' if said.bad else 'status' }}" data-qa="board-said" data-at="{{ at }}">{{ said.text }}</p>{% endif %}{% endmacro %}
+{% macro look(more) %}hx-get="/dashboard/board/trial/body" hx-target="#board-root" hx-swap="outerHTML" hx-vals='{{ dict(vals, **more)|tojson }}'{% endmacro %}
+{% macro press(url, more) %}hx-post="{{ url }}" hx-target="#board-root" hx-swap="outerHTML" hx-vals='{{ dict(vals, **more)|tojson }}'{% endmacro %}
+{% macro marker(r, to, belongs) %}{{ press("/dashboard/board-trial/mark", {"result": r.id, "to": to, "belongs": belongs}) }}{% endmacro %}
+{% macro wrong(r) %}<div class="t-choice" role="group" aria-label="What was wrong">
+<span class="t-lead">It belongs to</span>
+{% for ident, path in r.choices %}<button type="button" id="mk-{{ r.id }}-d-{{ ident }}" {{ marker(r, "wrong", ident) }}><bdi>{{ path }}</bdi></button>{% endfor %}
+<span class="t-break"></span>
+{% if r.verdict != "skip" %}<button type="button" id="mk-{{ r.id }}-noise" {{ marker(r, "wrong", "") }}>Not worth showing</button>{% endif %}
+<button type="button" id="mk-{{ r.id }}-just" {{ marker(r, "wrong", "") }}>Just wrong</button>
+{% if r.verdict != "skip" %}<small>“Not worth showing” is kept as Wrong: the sorter can’t learn it yet.</small>{% endif %}
+</div>{% endmacro %}
+<div id="board-root" class="wide nb" data-qa="board-trial"{% if focus %} data-focus="{{ focus }}"{% endif %}>
+{% include "console/_board_tabs.html" %}
+<div class="n-panel">
+<p class="t-mode" data-qa="trial-mode">{{ mode_line }}{% if no_account %} No Claude account is chosen.{% endif %} <a href="/dashboard/board/settings">Settings</a></p>
+
+<section aria-labelledby="h-accuracy"><h2 id="h-accuracy" tabindex="-1">How often it was right</h2>
+<p class="n-hint">Switched on, a new task it is sure of goes to its domain’s owner by itself. Off, it waits for you. A part has its own switch.</p>
+{{ note("accuracy") }}
+{% if ask %}<div class="n-ask" role="group" aria-label="Confirm" data-qa="board-ask">
+<strong>{{ ask.what }}</strong><span>{{ ask.line }}</span>
+<div class="n-row-btns"><button type="button" id="ask-yes" class="primary" hx-post="/dashboard/board-trial/auto" hx-target="#board-root" hx-swap="outerHTML" hx-vals='{{ ask.fields|tojson }}'>Switch on</button>
+<button type="button" id="ask-no" {{ look({}) }}>Leave it off</button></div></div>{% endif %}
+<div class="n-seg t-windows" role="group" aria-label="Which days count">{% for k, words in windows.items() %}<button type="button" id="days-{{ k or 'all' }}" aria-pressed="{{ 'true' if state.days == k else 'false' }}" {{ look({"days": k, "before": ""}) }}>{{ words }}</button>{% endfor %}</div>
+{% if rows %}<table class="t-acc" data-qa="trial-accuracy">
+<thead><tr><th scope="col">Domain</th><th scope="col">Sorted</th><th scope="col">Marked</th><th scope="col">Right</th><th scope="col">Share</th><th scope="col">Give tasks to its owner by itself</th></tr></thead>
+<tbody>{% for r in rows %}<tr data-qa-id="{{ r.key }}">
+<th scope="row"{% if r.part %} class="t-part"{% endif %}><bdi>{{ r.name }}</bdi>{% if r.switch %}<small>{% if r.owner %}<bdi>{{ r.owner }}</bdi>{% else %}No owner: you’re asked{% endif %}</small>{% endif %}</th>
+<td data-th="Sorted">{{ r.sorted }}</td><td data-th="Marked">{{ r.marked }}</td><td data-th="Right">{{ r.right }}</td><td data-th="Share">{{ r.share }}</td>
+<td class="t-sw">{% if r.switch %}<button type="button" class="n-sw" role="switch" id="au-{{ r.key }}" aria-checked="{{ 'true' if r.auto else 'false' }}" aria-label="Give tasks of {{ r.name }} to its owner by itself" {{ press("/dashboard/board-trial/auto", {"which": r.key, "to": "off" if r.auto else "on"}) }}></button><span class="t-swl" aria-hidden="true">Give tasks to its owner by itself</span>{% else %}<span class="t-none">No switch</span>{% endif %}</td>
+</tr>{% endfor %}</tbody>
+<tfoot><tr data-qa-id="total"><th scope="row">All</th><td data-th="Sorted">{{ total.sorted }}</td><td data-th="Marked">{{ total.marked }}</td><td data-th="Right">{{ total.right }}</td><td data-th="Share">{{ total.share }}</td><td></td></tr></tfoot>
+</table>{% else %}<div class="n-list"><p class="n-empty">No domains yet. <a href="/dashboard/board/owners">Add one under Owners</a>.</p></div>{% endif %}
+</section>
+
+<section aria-labelledby="h-results"><h2 id="h-results" tabindex="-1">What it sorted</h2>
+{{ note("results") }}
+<div class="n-bar t-filter">
+<div class="n-seg" role="group" aria-label="Which ones">{% for k, words in shows.items() %}<button type="button" id="show-{{ k }}" aria-pressed="{{ 'true' if state.show == k else 'false' }}" {{ look({"show": k, "before": ""}) }}>{{ words }}</button>{% endfor %}</div>
+<select id="f-domain" name="domain" aria-label="Domain" hx-get="/dashboard/board/trial/body" hx-target="#board-root" hx-swap="outerHTML" hx-vals='{{ {"show": state.show, "days": state.days}|tojson }}'>{% for k, words in filters %}<option value="{{ k }}"{{ " selected" if k == state.domain }}>{{ words }}</option>{% endfor %}</select>
+</div>
+<div class="n-list">
+{% for r in results %}<article class="t-res" data-qa="trial-result" data-qa-id="{{ r.id }}">
+<p class="t-from"><bdi>{{ r.source }}</bdi>{% if r.sender %} · <bdi>{{ r.sender }}</bdi>{% endif %} · <time datetime="{{ r.at }}">{{ r.at|w12 }}</time></p>
+<p class="t-sum"><bdi>{{ r.summary }}</bdi></p>
+<p class="t-would" data-qa="trial-would"><bdi>{{ r.would }}</bdi></p>
+<p class="t-why">{{ {"task": "A task", "context": "Worth knowing", "skip": "Skip", "unclear": "Unclear"}[r.verdict] }}, {{ "sure" if r.sure else "not sure" }}{% if r.domain %} · <bdi>{{ r.domain }}</bdi>{% endif %}{% if r.project %} · {{ "new project" if r.new else "project" }} <bdi>{{ r.project }}</bdi>{% endif %}{% if r.why %} · because <bdi>{{ r.why }}</bdi>{% endif %}</p>
+{% for name, effect in r.categories %}<p class="t-why">Counts as <bdi>{{ name }}</bdi> (set to “{{ effect }}”).{% if not r.landed %} In the trial it alerts nobody.{% endif %}</p>{% endfor %}
+<div class="t-mark">
+{% if r.mark %}<span class="t-said {{ 'ok' if r.mark == 'right' else 'no' }}" data-qa="trial-marked">You marked it {{ r.mark }}{% if r.belongs %}: it belongs to <bdi>{{ r.belongs }}</bdi>{% endif %}.</span>
+<details class="t-more"><summary id="ch-{{ r.id }}" aria-label="Change your mark">Change</summary>
+<div class="t-choice"><button type="button" id="mk-{{ r.id }}-right" {{ marker(r, "right", "") }}>Right</button><button type="button" id="mk-{{ r.id }}-clear" {{ marker(r, "clear", "") }}>Take the mark back</button></div>
+{{ wrong(r) }}</details>
+{% else %}<button type="button" class="t-btn" id="mk-{{ r.id }}-right" {{ marker(r, "right", "") }}>Right</button>
+<details class="t-more"><summary id="mk-{{ r.id }}-wrong" class="t-btn">Wrong</summary>{{ wrong(r) }}</details>{% endif %}
+</div>
+</article>{% else %}<p class="n-empty" data-qa="trial-empty">{{ empty }}</p>{% endfor %}
+</div>
+{% if older or state.before %}<div class="n-row-btns t-pages">{% if state.before %}<button type="button" id="newest" {{ look({"before": ""}) }}>Newest</button>{% endif %}{% if older %}<button type="button" id="older" {{ look({"before": older}) }}>Older</button>{% endif %}</div>{% endif %}
+</section>
+
+<section aria-labelledby="h-cost"><h2 id="h-cost">What it cost</h2>
+<p class="n-hint" data-qa="trial-cost">Today: {{ cost_today }}. Last 7 days: {{ cost_week }}. {% if waiting_n %}{{ waiting }} waiting to be sorted.{% else %}Nothing waits to be sorted.{% endif %}</p>
+</section>
+</div>
+</div>

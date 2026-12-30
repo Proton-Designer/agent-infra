@@ -478,8 +478,50 @@ async def domain(
         return _retarget(
             await _panel(request, ctx, build, status=e.status_code, error=f"Nothing changed: {_why(e)}")
         )  # fmt: skip
+    learn = await view.to_learn(await _load(request, ctx), project) if change else None
     return await _panel(
-        request, ctx, build, with_body=True, toast={"text": "Saved.", "change": change}
+        request, ctx, build, with_body=True, toast={"text": "Saved.", "change": change}, learn=learn
+    )  # fmt: skip
+
+
+@router.post("/home-next/learn", response_class=HTMLResponse)
+async def learn(
+    request: Request,
+    project: str = Form(max_length=ID),
+    result: str = Form(max_length=ID),
+    domain: str = Form(max_length=ID),
+    panel: str = Form(default="tasks", max_length=20),
+    ctx: AuthContext = Depends(_him),
+) -> HTMLResponse:
+    """ "Yes" to "Sort messages like this under X next time?": his correction for the next sessions, no message goes out."""
+    build = _project_of(project, panel)
+    try:
+        await request.app.state.board.sorting.learn(
+            ctx, result, datetime.now(UTC), domain_id=domain, project_id=project
+        )
+    except HubError as e:
+        return _retarget(
+            await _panel(request, ctx, build, status=e.status_code, error=f"Not saved: {_why(e)}")
+        )  # fmt: skip
+    return await _panel(request, ctx, build, said="Saved for the next messages.")
+
+
+@router.post("/home-next/bring-back", response_class=HTMLResponse)
+async def bring_back(
+    request: Request, result: str = Form(max_length=ID), ctx: AuthContext = Depends(_him)
+) -> HTMLResponse:
+    """A message the sorter skipped is one for him to decide after all."""
+    sorting = request.app.state.board.sorting
+    try:
+        await sorting.bring_back(ctx, result, datetime.now(UTC))
+    except HubError as e:
+        return await _body(
+            request, ctx, status=e.status_code, error=f"Nothing changed: {_why(e)}"
+        )  # fmt: skip
+    if await sorting.mode() == "on":
+        return await _body(request, ctx, sent="Brought back. It’s under Needs you.")
+    return await _body(
+        request, ctx, sent="Marked as wrong. Sorting is on trial, so nothing was made of it."
     )  # fmt: skip
 
 

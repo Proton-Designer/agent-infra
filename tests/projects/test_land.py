@@ -9,7 +9,7 @@ from hub.items import store
 from hub.owners.service import Owners
 from hub.projects import service as projects
 from tests.owners.conftest import Desk, db, desk, quiet_hours  # noqa: F401  (fixtures)
-from tests.projects.conftest import AGENT, HIM, Sorted
+from tests.projects.conftest import AGENT, HIM, sorted_as
 
 NOW = datetime(2027, 1, 6, 16, tzinfo=UTC)
 WHY, LINE = "ZEBRAQUARTZ", "PELICANFLINT"
@@ -95,7 +95,7 @@ async def test_a_project_done_or_a_domain_deleted_meanwhile(w):
 async def test_a_crash_before_the_commit_leaves_nothing(w):
     try:
         async with w.db.write() as c:
-            await projects.land(w.db, c, Sorted(), datetime.now(UTC))
+            await projects.land(w.db, c, sorted_as(), datetime.now(UTC))
             raise RuntimeError("the batch dies")
     except RuntimeError:
         pass
@@ -117,7 +117,7 @@ async def test_the_port_fits(w):
     pid = await w.create(domain_id=w.home)
     async with w.db.write() as c:
         assert await port.open_projects(c) == [projects.ProjectChoice(pid, "Taxes", w.home)]
-        out = await port.land(c, Sorted(), datetime.now(UTC))
+        out = await port.land(c, sorted_as(), datetime.now(UTC))
     assert out.project_id
 
 
@@ -140,7 +140,7 @@ async def test_a_projects_item_goes_to_the_projects_owner(desk: Desk):  # noqa: 
     )
     desk.owners = owners
     async with desk.w.db.write() as c:
-        await projects.land(desk.w.db, c, Sorted(project_id="p1", new_name=None), desk.now)
+        await projects.land(desk.w.db, c, sorted_as(project_id="p1", new_name=None), desk.now)
     [thing] = [dict(r) for r in await desk.w.db.fetchall("SELECT * FROM project_things")]
     item = thing["item_id"]
     down = await owners.known_down(desk.now)
@@ -162,7 +162,7 @@ async def test_a_projects_item_goes_to_the_projects_owner(desk: Desk):  # noqa: 
 async def test_no_owner_no_item(desk: Desk):  # noqa: F811
     await _project(desk, None)
     async with desk.w.db.write() as c:
-        await projects.land(desk.w.db, c, Sorted(project_id="p1", new_name=None), desk.now)
+        await projects.land(desk.w.db, c, sorted_as(project_id="p1", new_name=None), desk.now)
         assert await store._all(c, "SELECT * FROM items") == []
 
 
@@ -188,3 +188,91 @@ async def test_a_reopening_taken_back_stops_what_arrived_meanwhile(w):
     await projects.undo(w.db, w.state, HIM, again)
     [item] = await w.rows("SELECT state FROM items")
     assert item["state"] == "closed" and (await w.get(pid)).state == "done"
+
+
+# ---- a mail the hub's own rules know already stays one entry -----------------------------------------
+async def _mailbox(d: Desk) -> None:
+    async with d.w.db.write() as c:
+        await c.execute(
+            "INSERT INTO sources(id, kind, label, account, state, collector, created_at, updated_at)"
+            " VALUES ('mail-1','gmail','Mail','me','on','mail','','')"
+        )
+
+
+async def _landed(d: Desk, **kw) -> None:
+    async with d.w.db.write() as c:
+        await projects.land(d.w.db, c, sorted_as(**kw), d.now)
+
+
+async def test_a_mail_on_the_board_stays_one_entry_and_goes_to_the_projects_owner(desk: Desk):  # noqa: F811
+    await _mailbox(desk)
+    await _project(desk, "charlie")
+    desk.owners = Owners(
+        desk.w.db, desk.w.sender, notifier=desk, mode="on", owners_of=projects.item_owners
+    )
+    item = await desk.item("m1")
+    assert (await desk.live(item))[0] == "alpha"
+    await _landed(desk, project_id="p1", new_name=None)
+    await desk.tick()
+    assert (await desk.live(item))[0] == "charlie"
+    assert [t["result"] for t in await desk.turns(item)][0] == "withdrawn"
+    assert len(await desk.w.db.fetchall("SELECT id FROM items WHERE kind='mail'")) == 1
+    await desk.tick()
+    assert len(await desk.turns(item)) == 2
+
+
+async def test_who_accepted_a_mail_keeps_it(desk: Desk):  # noqa: F811
+    await _mailbox(desk)
+    await _project(desk, "charlie")
+    desk.owners = Owners(
+        desk.w.db, desk.w.sender, notifier=desk, mode="on", owners_of=projects.item_owners
+    )
+    item = await desk.item("m1")
+    async with desk.w.db.write() as c:
+        await c.execute(
+            "UPDATE item_turns SET accepted_at=given_at, finish_by='2099' WHERE item_id=?", (item,)
+        )
+    await _landed(desk, project_id="p1", new_name=None)
+    await desk.tick()
+    assert (await desk.live(item))[0] == "alpha"
+    assert len(await desk.w.db.fetchall("SELECT id FROM items WHERE kind='mail'")) == 1
+
+
+async def test_a_mail_of_a_project_nobody_has_goes_by_the_lists(desk: Desk):  # noqa: F811
+    await _mailbox(desk)
+    desk.owners = Owners(
+        desk.w.db, desk.w.sender, notifier=desk, mode="on", owners_of=projects.item_owners
+    )
+    item = await desk.item("m1", assign=False)
+    await _landed(desk)
+    await desk.tick()
+    assert (await desk.live(item))[0] == "alpha"
+
+
+async def test_only_an_open_mail_is_taken_never_a_call(desk: Desk):  # noqa: F811
+    await _mailbox(desk)
+    await _project(desk, "charlie")
+    await desk.item(kind="calendar", aliases=(("gmail", "m1"),), assign=False)
+    await _landed(desk, project_id="p1", new_name=None)
+    done = await desk.item("m2", assign=False)
+    async with desk.w.db.write() as c:
+        await store.close(c, done, "done", "hub", desk.now)
+    await _landed(desk, project_id="p1", new_name=None, aliases=(("mail-1", "m2"),))
+    things = await desk.w.db.fetchall(
+        "SELECT i.kind, i.state FROM project_things t JOIN items i ON i.id=t.item_id"
+    )
+    assert [tuple(t) for t in things] == [("mail", "open")] * 2
+
+
+async def test_one_that_was_asked_keeps_a_mail_while_the_projects_owner_is_down(desk: Desk):  # noqa: F811
+    await _mailbox(desk)
+    await _project(desk, "charlie")
+    desk.owners = Owners(
+        desk.w.db, desk.w.sender, notifier=desk, mode="on", owners_of=projects.item_owners
+    )
+    item = await desk.item("m1")
+    await _landed(desk, project_id="p1", new_name=None)
+    await desk.owners.tick(desk.now, {"charlie"})
+    assert (await desk.live(item))[0] == "alpha" and len(await desk.turns(item)) == 1
+    await desk.owners.tick(desk.now, set())  # it is back
+    assert (await desk.live(item))[0] == "charlie"

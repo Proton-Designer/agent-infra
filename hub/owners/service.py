@@ -539,6 +539,40 @@ class Owners:
                 posts += await self.assign(c, item.id, {"mail"}, now, down)
         return posts
 
+    async def _to_the_project(
+        self, c: aiosqlite.Connection, now: datetime, down: set[str]
+    ) -> list[Post]:
+        """An item that became a project's while somebody else was only asked about it: the project's owner is asked instead. One
+        that accepted keeps it, and so does one that was only asked while nobody of the project could take it."""
+        posts: list[Post] = []
+        for r in await _all(
+            c,
+            "SELECT t.* FROM item_turns t JOIN project_things p ON p.item_id=t.item_id"
+            " WHERE t.ended_at IS NULL AND t.accepted_at IS NULL AND t.purpose='work' GROUP BY t.item_id, t.turn",
+        ):
+            item = await store.get(c, r["item_id"])
+            routes = await self.owners_of(c, item) if self.owners_of and item else None
+            if item is None or not routes or r["agent_id"] in {x.agent_id for x in routes}:
+                continue
+            had = {
+                x["agent_id"]
+                for x in await _all(
+                    c,
+                    "SELECT agent_id FROM item_turns WHERE item_id=? AND purpose != 'shadow'"
+                    " AND COALESCE(result,'') NOT IN ('skipped_down','skipped_cannot')",
+                    (item.id,),
+                )
+            }
+            out = down | {x["agent_id"] for x in await _all(c, "SELECT agent_id FROM item_outages")}
+            needs = set(json.loads(r["needs"]))
+            if len(had) >= MAX_OWNERS or not any(
+                needs <= x.can and x.agent_id not in had | out for x in routes
+            ):
+                continue
+            posts.append(await self._withdraw(c, r, now))
+            posts += await self._give(c, item, json.loads(r["needs"]), now, down)
+        return posts
+
     async def _not_claimed(
         self, c: aiosqlite.Connection, item_id: str, act: str, target: str
     ) -> None:
@@ -736,6 +770,7 @@ class Owners:
             await self._seen_again(c, now)
             posts += await self._answered(c, now)
             posts += await self._first_look(c, now, down)
+            posts += await self._to_the_project(c, now, down)
             # reported while owners were not on, or taken back when they were switched off
             for r in await _all(
                 c,
