@@ -1,0 +1,12 @@
+{# A yes-or-no tap or a fact question, inside the request panel. Its words come from agents or from outside: never mark them safe.
+   The press is the Board's own (hub/console/board_router.py); Home answers it. #}
+{% set q = x.board %}
+{% macro go(url) %}hx-post="{{ url }}" hx-target="#hx-root" hx-swap="outerHTML" hx-disabled-elt="find button"{% endmacro %}
+{% call dhead(x.item.title) %}<small><b class="k-{{ x.item.tone }}">{{ x.item.kind }}</b></small>{% endcall %}
+<section class="h-answer" data-part="answer"><h3>Your answer</h3>
+{% if q.what == "tap" %}<p class="n-foot">Asked by {{ q.asked_by }}, in its own words. Until {{ q.expires_at|w12 }}.</p>
+<form class="h-reply" {{ go("/dashboard/board-do/tap") }}><input type="hidden" name="tap_id" value="{{ q.id }}"><button type="submit" name="answer" value="yes" class="primary" id="bq-yes">Yes</button><button type="submit" name="answer" value="no" id="bq-no">No</button></form>
+{% else %}{% if q.quote %}<blockquote class="h-quote"><small>Passed on by {{ q.by }}</small>{{ q.quote }}</blockquote>{% endif %}
+{% if not x.facts_on %}<p class="n-foot">Facts are not on: answers work once they are.</p>{% endif %}
+<form class="h-reply" {{ go("/dashboard/board-do/answer") }}><input type="hidden" name="question_id" value="{{ q.id }}"><input type="text" id="bq-typed" name="typed" maxlength="200" autocomplete="off" aria-label="Your answer" placeholder="{% if q.why == "name" %}A name you use, or new:venture, new:person, new:place, new:project{% elif q.why == "end_date" %}The last day, like 2027-03-01{% else %}Or the day it ends, like 2027-03-01{% endif %}"><button type="submit" id="bq-save">Save</button>{% if q.yes %}<button type="submit" name="answer" value="yes" class="primary" id="bq-yes">Yes</button>{% endif %}<button type="submit" name="answer" value="no" id="bq-no">No</button></form>
+{% endif %}</section>

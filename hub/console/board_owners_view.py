@@ -17,7 +17,7 @@ from hub.domains.service import Owner
 from hub.trust import service as trust
 
 EFFECT_WORDS = {
-    "night": "Alert me, even at night", "now": "Alert me right away", "board": "Put it on the board",
+    "night": "Alert me, even at night", "now": "Alert me right away", "board": "Put it on Home",
     "digest": "Save it for the summary",
 }  # fmt: skip
 CLASH_WORDS = {"first": "First one you start", "ask": "Ask me who takes it"}

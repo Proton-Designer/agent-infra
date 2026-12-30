@@ -579,12 +579,20 @@ async def top_pills(
     t = tiles(card["rows"], teams, await _online_count(db), system)
     pushes = await attention.status(db) if attention.ON else None
     count = card["count"]
-    if await board_mode(db, app_state.settings.board) == "on":  # the new Home has "Assign" rows too
+    said = pills(t, card["rows"], teams, system["healthy"], pushes)
+    if (
+        await board_mode(db, app_state.settings.board) == "on"
+    ):  # as the new Home lists them: "Assign" rows and questions too
+        from hub.console import board_view
         from hub.projects import service as projects
 
         open_ones = await projects.list_projects(db)
         count += sum(1 for p in open_ones if not p.owners and p.state == "open")
-    return count, pills(t, card["rows"], teams, system["healthy"], pushes)
+        count += sum(len(x) for x in await board_view.asked(app_state.board, now))
+        for p in said:
+            if p["key"] == "needs":
+                p["value"], p["warn"] = str(count), count > 0
+    return count, said
 
 
 # ---------------------------------------------------------------------------------------------- briefing text

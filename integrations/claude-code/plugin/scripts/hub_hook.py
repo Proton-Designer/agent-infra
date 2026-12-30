@@ -41,7 +41,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
-VERSION = "0.2.19"  # as in .claude-plugin/plugin.json (a test holds them equal): a team member runs a copy without the manifest
+VERSION = "0.2.20"  # as in .claude-plugin/plugin.json (a test holds them equal): a team member runs a copy without the manifest
 MAX_REWAKES = 8  # Claude Code overrides a Stop hook that blocks more than this many times in a row
 DOORBELL_MAX_S = 1800.0
 PROMPT_MAX = 80
@@ -3391,8 +3391,10 @@ USAGE_EVERY_S = 60.0
 
 def usage_reading(session_id: str) -> dict[str, Any] | None:
     """The 5-hour and weekly figures this session's status line last saved (statusline-sessions/<session>.json), numbers only.
-    Per session on purpose: sessions on one machine can run under different accounts."""
-    base = env("HUB_STATUSLINE_DIR") or str(Path.home() / ".claude" / "statusline-sessions")
+    Per session on purpose: sessions on one machine can run under different accounts, and each keeps them in its own config
+    folder."""
+    config = Path(env("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser()
+    base = env("HUB_STATUSLINE_DIR") or str(config / "statusline-sessions")
     try:
         d = json.loads((Path(base) / f"{session_id}.json").read_text())
         limits = d.get("rate_limits") or {}

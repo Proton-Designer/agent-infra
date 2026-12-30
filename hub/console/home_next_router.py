@@ -19,7 +19,7 @@ from fastapi.responses import HTMLResponse, Response
 from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
 from hub.console import board_owners_view as owners_view
-from hub.console import board_view, home, needs_card
+from hub.console import home, needs_card
 from hub.console import home_next_view as view
 from hub.console.compress import Compressed
 from hub.console.text import clean
@@ -131,6 +131,13 @@ def _ask_of(key: str) -> Callable[[view.Ctx], Awaitable[tuple[str, dict[str, Any
     return build
 
 
+def _item_of(item_id: str) -> Callable[[view.Ctx], Awaitable[tuple[str, dict[str, Any]]]]:
+    async def build(v: view.Ctx) -> tuple[str, dict[str, Any]]:
+        return "_item.html", view.item_panel(v, item_id)
+
+    return build
+
+
 def _project_of(pid: str, tab: str) -> Callable[[view.Ctx], Awaitable[tuple[str, dict[str, Any]]]]:
     async def build(v: view.Ctx) -> tuple[str, dict[str, Any]]:
         return "_project.html", await view.project_panel(v, pid, tab)
@@ -176,10 +183,6 @@ async def page_context(request: Request, ctx: AuthContext) -> dict[str, Any]:
     db = get_db(request)
     await _seeded(request)
     data = await _body_data(request, await _load(request, ctx))
-    if (
-        await board_mode(db, request.app.state.settings.board) == "on"
-    ):  # the Board page's questions and items live here now
-        data |= await board_view.needs(request.app.state.board, datetime.now(UTC))
     return data | {
         "mentionable": await _mentionable(db),
         "reply": await latest_reply(db, ctx.agent_id),
@@ -212,6 +215,19 @@ async def body(request: Request, ctx: AuthContext = Depends(_reader)) -> HTMLRes
 @router.get("/home-next/ask/{key}", response_class=HTMLResponse)
 async def ask_page(request: Request, key: str, ctx: AuthContext = Depends(_reader)) -> HTMLResponse:
     return await _panel(request, ctx, _ask_of(key[:KEY]))
+
+
+@router.get("/home-next/item/{item_id}", response_class=HTMLResponse)
+async def item_page(
+    request: Request, item_id: str, ctx: AuthContext = Depends(_reader)
+) -> HTMLResponse:
+    return await _panel(request, ctx, _item_of(item_id[:ID]))
+
+
+async def pressed(request: Request, said: dict[str, Any]) -> HTMLResponse:
+    """What a press of the Board's (hub/console/board_router.py, which checked who pressed) made on Home: the page again."""
+    ctx = await auth.owner(request)
+    return await _body(request, ctx, **{"error" if said["bad"] else "sent": said["text"]})
 
 
 @router.get("/home-next/project/new", response_class=HTMLResponse)

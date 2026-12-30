@@ -55,6 +55,8 @@ class Settings(BaseSettings):
     mcp_skills: bool = False
     # TASK-237 (HUB_QUOTA_AWARE): hold and shorten delivery near the plan's usage limit
     quota_aware: bool = False
+    # PLANS: the Claude accounts Home expects, "label=shown name" (label: "main", else the config folder's name). Never an address.
+    plan_accounts: Annotated[list[str], NoDecode] = ["main=Plan 1", "claude-b=Plan 2"]
     quota_lite_pct: float = 80.0  # 5-hour %: at or above this, only headers for what is not FULL
     quota_hold_pct: float = 90.0  # at or above this, new non-urgent requests wait for the reset
     reaper_interval_s: float = 60  # 0 disables the reaper loop
@@ -212,6 +214,7 @@ class Settings(BaseSettings):
     @field_validator(
         "collect_calendars",
         "sorter_accounts",
+        "plan_accounts",
         "drive_own_accounts",
         "mcp_allowed_hosts",
         "wake_http_hosts",

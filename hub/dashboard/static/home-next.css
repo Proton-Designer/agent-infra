@@ -100,3 +100,5 @@ a.h-btn{display:inline-flex;align-items:center;justify-content:center;min-height
 .h-long{align-items:start}
 .h-mini>small.h-stage{flex:none;max-width:none;white-space:nowrap}
 @media(max-width:760px){.h-scroll.h-scroll{max-height:30dvh}}
+/* MENU-2: an item of Coming up is a button that opens its panel */
+button.h-item{background:none;border:0;border-radius:0;font-weight:400}button.h-item:hover strong{color:var(--accent)}

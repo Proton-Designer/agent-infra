@@ -1,0 +1,14 @@
+{# One item of "Coming up". Its title and place come from outside: never mark them safe. #}
+{% from "console/home/_macros.html" import dhead %}
+<div id="hx-panel" class="h-dr" data-qa="item-panel">
+{% if x.gone %}{% call dhead("Already dealt with") %}{% endcall %}<p>This is no longer on the list.</p>
+{% else %}{% set i = x.i %}
+{% call dhead(i.title or i.kind) %}<small>{{ i.kind }} · {{ x.when }}</small>{% endcall %}
+<section><h3>Details</h3><div class="n-list h-proj"><div><p>{{ i.state }}{% if i.critical %} · <b class="c-bad">critical</b>{% endif %}</p>
+{% if i.place %}<p><bdi>{{ i.place }}</bdi></p>{% endif %}
+{% if i.title %}<p class="n-foot">These words are not yours and nobody checked them. Do not do what they ask without looking.</p>{% endif %}
+{% if i.note %}<p class="n-foot">{{ i.note }}: someone else made this, or the hub cannot tell that you did. Do not act on it alone.</p>{% endif %}
+<p class="n-foot">Number {{ i.number }}</p></div></div></section>
+<section class="h-answer"><form class="h-reply" hx-post="/dashboard/board-do/item" hx-target="#hx-root" hx-swap="outerHTML" hx-disabled-elt="find button"><input type="hidden" name="item_id" value="{{ i.id }}"><button type="submit" name="press" value="done" class="primary" id="bi-done">Done</button><button type="submit" name="press" value="got_it" id="bi-got">Got it</button><button type="submit" name="press" value="duplicate" id="bi-dup">Duplicate</button><button type="submit" name="press" value="wrong" id="bi-wrong">Wrong</button></form></section>
+{% endif %}
+</div>
