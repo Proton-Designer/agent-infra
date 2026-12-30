@@ -17,7 +17,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal, cast
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
@@ -30,6 +30,7 @@ from hub.console.text import clean
 from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, render
 from hub.db.audit import audit
+from hub.domains.mode import board_mode
 from hub.facts import service as facts
 from hub.owners.service import short
 from hub.rooms.errors import HubError
@@ -66,8 +67,14 @@ def _now() -> datetime:
 
 async def _body(request: Request, **more: Any) -> HTMLResponse:
     query = more.pop("query", "")
+    if (
+        request.headers.get("hx-target") == "home-board"
+    ):  # pressed on Home: its own part is drawn again, nothing else
+        said = await view.needs(_board(request), _now())
+        return render(request, "console/home/_board.html", **said, **more)
     data = await view.page(_board(request), _now(), query)
-    return render(request, "console/_board_home.html", **data, **more)
+    six = await board_mode(get_db(request), request.app.state.settings.board) == "on"
+    return render(request, "console/_board_home.html", six=six, **data, **more)
 
 
 async def _noted(
@@ -116,6 +123,22 @@ async def _act(
 # ---- the page
 @router.get("/board", response_class=HTMLResponse)
 async def board_page(request: Request) -> Response:
+    """Off and shadow: the page. On: what needs him is on Home, the rest is at /board/about."""
+    if await board_mode(get_db(request), request.app.state.settings.board) != "on":
+        return await _page(request)
+    got = await _owner_or_redirect(request)
+    return got if isinstance(got, Response) else RedirectResponse("/dashboard", status_code=303)
+
+
+@router.get("/board/about", response_class=HTMLResponse)
+async def about_page(request: Request) -> Response:
+    """ "About you": what agents know, the setup lists, Advanced. Before the switch it is all on the Board page."""
+    if await board_mode(get_db(request), request.app.state.settings.board) != "on":
+        return RedirectResponse("/dashboard/board", status_code=303)
+    return await _page(request)
+
+
+async def _page(request: Request) -> Response:
     got = await _owner_or_redirect(request)
     if isinstance(got, Response):
         return got
@@ -127,6 +150,7 @@ async def board_page(request: Request) -> Response:
     return render(
         request,
         "console/board.html",
+        six=bar["menu_six"],
         **await view.page(_board(request), _now()),
         bar=bar,
         paused=bar["paused"],

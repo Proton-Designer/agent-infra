@@ -47,6 +47,7 @@
 .n-empty{padding:16px;color:var(--muted)}
 @media(max-width:760px){
 .n-bell{padding:0 4px}.n-tabs [role=tab]{padding:0 11px}
+.n-tabs{flex-wrap:wrap}.n-tabs a{padding:0 9px;white-space:nowrap}  /* six Settings tabs: a second line, never off the screen */
 .n-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr) 44px;padding:14px 8px 14px 14px;row-gap:10px}
 .n-main{grid-column:1/3}.n-x{grid-column:3;grid-row:1;min-height:44px}
 .n-row select{grid-column:1;grid-row:2}.n-act{grid-column:2;grid-row:2}
