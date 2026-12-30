@@ -290,3 +290,39 @@ async def test_off_by_default(hub, monkeypatch):
     assert (
         await hub.client.post("/v1/cards/x/accept?content_hash=a", headers=hub.h(token))
     ).status_code == 403
+
+
+async def test_the_letters_of_a_message_id_are_not_words(hub):
+    alpha, room = await team(hub, "alpha", "w1")
+    tid = await done(hub, alpha, room, "w1")
+    named, _ = await add_message(hub, "w1", room=room, body="the result")
+    for word in ("FAJR", "DEEN"):
+        ident = "01ABCDEFGHJKMNPQRSTVWX" + word
+        async with hub.db.write() as c:
+            await c.execute("UPDATE messages SET id=? WHERE id=?", (ident, named))
+            await c.execute(
+                "UPDATE tasks SET result_ref=? WHERE message_id=?", (f"hub:message:{ident}", tid)
+            )
+        named = ident
+        got = await cards.get(hub.db, ctx("w1"), tid)
+        assert got["evidence"] == [f"hub:message:{ident}"], word
+
+
+@pytest.mark.parametrize(
+    "ref",
+    (
+        "my fajr log",
+        "hub:message:01ABCDEFGHJKMNPQRSTVWXFAJR and my fajr log",  # more than the reference
+        "see hub:message:01ABCDEFGHJKMNPQRSTVWXFAJR",
+        "hub:message:01ABCDEFGHJKMNPQRSTVWXFAJR\n",
+        "hub:message:FAJRPRAYERTRACKERNOTES",  # capitals a person wrote, no id of the hub
+        "hub:message:fajr",
+        "brain:01ABCDEFGHJKMNPQRSTVWXFAJR",
+    ),
+)
+async def test_free_text_in_a_result_reference_is_still_screened(hub, ref):
+    alpha, room = await team(hub, "alpha", "w1")
+    tid = await done(hub, alpha, room, "w1")
+    async with hub.db.write() as c:
+        await c.execute("UPDATE tasks SET result_ref=? WHERE message_id=?", (ref, tid))
+    assert await cards.sync(hub.db) == 0, ref

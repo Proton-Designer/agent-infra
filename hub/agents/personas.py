@@ -18,6 +18,7 @@ import re
 from contextvars import ContextVar
 from typing import Any
 
+from hub.agents import door as door_mod
 from hub.agents import service as agents
 from hub.agents.label import NAME_MAX, owner_label
 from hub.auth import scopes as sc
@@ -31,7 +32,7 @@ PARAM = "persona"
 RETIRED = "agent_key"  # accepted for one release, only to say that keys are gone
 DOOR_TIERS = ("public", "external")  # a door is a connector: never the owner or a local agent
 # a door is a cloud CHAT app's connector (Ayman 2026-12-01: spectre, the Slack bridge, and redteam, the test harness, were offered)
-DOOR_KINDS = ("claude_app", "chatgpt", "gemini", "perplexity")
+DOOR_KINDS = door_mod.KINDS
 MAX_PER_DOOR = 30
 NAME = re.compile(r"^[a-z][a-z0-9-]{1,39}$")
 # set around ONE tool call that named a persona of its door: hub.mcp.auth.agent_of answers with it

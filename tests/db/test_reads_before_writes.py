@@ -33,7 +33,8 @@ READS_BEFORE_WRITES = {
         teams/directive_files.py:purge teams/directives.py:assign_waiting teams/discipline.py:sweep
         teams/forgotten.py:_tell_backlog teams/ledger.py:add teams/pipeline.py:add_task,set_parent,_send_voice,notify_blocker
         teams/pipeline.py:block_task,unblock_task teams/provision.py:expire_stale,sweep_silent teams/reports.py:remind_overdue
-        teams/service.py:create_team teams/truth.py:_follow_rebases domains/service.py:ensure_seeded""",
+        messages/breaks.py:ring_due teams/service.py:create_team teams/truth.py:_follow_rebases
+        domains/service.py:ensure_seeded""",
     LOOP: """
         board.py:clean,replies bridges/email_bridge.py:flush,poll_once,_handle collectors/calendar.py:run_once
         collectors/gmail.py:run_once collectors/loop.py:_switch delivery/wake.py:on_message
