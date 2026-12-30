@@ -133,6 +133,8 @@ class Collectors:
 
     async def _switch(self, job: _Job, now: datetime) -> bool:
         """Is it to run? Tells the board when that changes."""
+        if job.which == "imessage":  # also when it is off: then the Messages reader allows nothing
+            await imessage.publish(self.db, self.cfg)
         source = await handing.row_of(self.db, job.name)
         queued = bool(source and source["state"] == "on") and (
             await config.sorter_mode(self.db, self.cfg) != "off"
@@ -181,7 +183,7 @@ class Collectors:
 
     async def _run(self, job: _Job, now: datetime) -> None:
         job.not_before = now + job.every
-        if job.which == "imessage":  # a file on the Mini, no sign-in
+        if job.which == "imessage":  # the Messages reader on the Mini, no sign-in
             try:
                 await imessage.run_once(self.db, now, self.cfg, name=job.name)
             except SourceError as e:

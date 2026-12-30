@@ -24,7 +24,7 @@ from hub.dashboard.router import _owner_or_redirect, render
 from hub.db.audit import audit
 from hub.rooms.errors import HubError
 from hub.sources import chats as picking
-from hub.sources import service
+from hub.sources import imessage, service
 
 
 async def _board_on(request: Request) -> None:
@@ -96,6 +96,7 @@ async def connect(
     async def do() -> str:
         b = board._board(request)  # noqa: SLF001
         if await service.connect(b.db, ctx, source_id, b.accounts, board._now()):  # noqa: SLF001
+            await imessage.publish(b.db, b.collect)  # the Messages reader allows what is connected
             return "Connected. It starts at now: nothing older is read."
         waiting.append(_waiting(source_id))
         return "Not signed in yet. The steps are below."
@@ -134,6 +135,7 @@ async def disconnect(
 
     async def do() -> str:
         await service.disconnect(get_db(request), ctx, source_id, board._now())  # noqa: SLF001
+        await imessage.publish(get_db(request), board._board(request).collect)  # noqa: SLF001
         offer.append(service.entry_of(source_id).label)
         return "Disconnected. Nothing more is read."
 
@@ -174,6 +176,7 @@ async def forget_source(
 
     async def do() -> str:
         n = await service.forget(get_db(request), ctx, source_id)
+        await imessage.publish(get_db(request), board._board(request).collect)  # noqa: SLF001
         return f"Deleted: {n} stored entr{'y' if n == 1 else 'ies'}."
 
     return await board._act(request, ctx, "sources", "source", source_id, do, show=_body)  # noqa: SLF001

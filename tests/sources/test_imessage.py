@@ -1,17 +1,20 @@
-"""iMessage as a source (hub/sources/imessage.py, chats.py) on a made-up chat.db built by tests/sources/chatdb.py."""
+"""iMessage as a source (hub/sources/imessage.py, chats.py): through the real Messages reader on a made-up chat.db built by
+tests/sources/chatdb.py, and against a socket that lies."""
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
 import importlib.util
+import json
 import logging
 import random
-import sqlite3
+import shutil
+import tempfile
 import traceback
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Iterator
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -23,6 +26,7 @@ from hub.sources.base import Message, SourceError
 from tests.collectors.conftest import MARK
 from tests.sources.chatdb import ChatDB, archived
 from tests.sources.conftest import AGENT, HIM, MIN, SEC, Town
+from tests.sources.reader import Places, Reader, fresh
 
 CREW = "iMessage;+;chat1001"
 OTHER = "iMessage;+;chat2002"
@@ -31,17 +35,31 @@ ID = "imessage"
 NAME = "imessage:imessage"
 
 
-def make(town: Town, tmp_path: Path, *, older: bool = False) -> ChatDB:
-    mac = ChatDB(tmp_path / "chat.db", older=older)
-    point(town, mac.path)
+@pytest.fixture
+def running() -> Iterator[Reader]:
+    """The Messages reader, built and started, on an empty made-up home folder."""
+    reader = Reader(fresh())
+    assert reader.listening, reader.first
+    yield reader
+    reader.stop()
+
+
+@pytest.fixture
+def places(running: Reader) -> Places:
+    return running.places
+
+
+def make(town: Town, places: Places, *, older: bool = False) -> ChatDB:
+    mac = ChatDB(places.db, older=older)
+    point(town, places.folder)
     mac.chat(CREW, "+15550100001", "bo@example.test", name="Crew")
     mac.chat(OTHER, "+15550100002", "+15550100003", name="Other people")
     mac.chat(ONE, "+15550100009")
     return mac
 
 
-def point(town: Town, path: Path) -> None:
-    town.cfg = replace(town.cfg, imessage_db=str(path))
+def point(town: Town, folder: Path) -> None:
+    town.cfg = replace(town.cfg, messages_reader=str(folder))
     town.collectors.cfg = town.cfg
 
 
@@ -113,8 +131,8 @@ def test_garbage_gives_nothing_and_never_raises():
 
 
 # ---- what is queued
-async def test_first_switch_on_starts_now_and_only_ticked_chats(town: Town, tmp_path, older):
-    mac = make(town, tmp_path, older=older)
+async def test_first_switch_on_starts_now_and_only_ticked_chats(town: Town, places, older):
+    mac = make(town, places, older=older)
     mac.say(CREW, mac.ago(town.now, minutes=30), "before the tick")
     await start(town)
     assert await town.queued(ID) == []
@@ -134,8 +152,8 @@ async def test_first_switch_on_starts_now_and_only_ticked_chats(town: Town, tmp_
     assert abs(got[0].at - town.now) < timedelta(seconds=2)
 
 
-async def test_what_is_not_a_message(town: Town, tmp_path, older):
-    mac = make(town, tmp_path, older=older)
+async def test_what_is_not_a_message(town: Town, places, older):
+    mac = make(town, places, older=older)
     await start(town)
     mac.say(CREW, town.now, None, item_type=1)  # someone joined
     mac.say(CREW, town.now, None, item_type=2, group_title="New name")
@@ -150,8 +168,8 @@ async def test_what_is_not_a_message(town: Town, tmp_path, older):
     assert await cursor(town) == str(mac.n)
 
 
-async def test_text_from_the_body_attachments_and_what_cannot_be_read(town: Town, tmp_path, older):
-    mac = make(town, tmp_path, older=older)
+async def test_text_from_the_body_attachments_and_what_cannot_be_read(town: Town, places, older):
+    mac = make(town, places, older=older)
     await start(town)
     long = "w\u00f6rd \U0001f600 " * 6000
     ids = [
@@ -175,8 +193,8 @@ async def test_text_from_the_body_attachments_and_what_cannot_be_read(town: Town
     assert "secretfile" not in str(got)
 
 
-async def test_edited_unsent_and_deleted_before_it_is_sorted(town: Town, tmp_path):
-    mac = make(town, tmp_path)
+async def test_edited_unsent_and_deleted_before_it_is_sorted(town: Town, places):
+    mac = make(town, places)
     await start(town)
     edited = mac.say(CREW, town.now, "at five")
     unsent = mac.say(CREW, town.now, "oops")
@@ -188,8 +206,8 @@ async def test_edited_unsent_and_deleted_before_it_is_sorted(town: Town, tmp_pat
     assert [(m.outside_id, m.text) for m in await fetch(town)] == [(edited, "at six")]
 
 
-async def test_a_message_that_gets_its_chat_a_moment_later(town: Town, tmp_path):
-    mac = make(town, tmp_path)
+async def test_a_message_that_gets_its_chat_a_moment_later(town: Town, places):
+    mac = make(town, places)
     await start(town)
     late = mac.say(CREW, town.now, "slow", join=False)
     await town.turn()
@@ -203,10 +221,10 @@ async def test_a_message_that_gets_its_chat_a_moment_later(town: Town, tmp_path)
     assert len(await town.queued(ID)) == 2
 
 
-async def test_much_at_once_comes_in_several_passes(town: Town, tmp_path, monkeypatch):
+async def test_much_at_once_comes_in_several_passes(town: Town, places, monkeypatch):
     monkeypatch.setattr(imessage, "PASS", 3)
     monkeypatch.setattr(imessage, "OVERLAP", 2)
-    mac = make(town, tmp_path)
+    mac = make(town, places)
     await start(town)
     ids = [mac.say(CREW, town.now, str(i)) for i in range(20)]
     for _ in range(12):
@@ -214,16 +232,16 @@ async def test_much_at_once_comes_in_several_passes(town: Town, tmp_path, monkey
     assert sorted(await town.queued(ID)) == ids and await cursor(town) == "20"
 
 
-async def test_nothing_is_opened_until_connected_and_sorting(town: Town, tmp_path, monkeypatch):
-    mac = make(town, tmp_path)
+async def test_nothing_is_asked_until_connected_and_sorting(town: Town, places, monkeypatch):
+    mac = make(town, places)
     opened: list[str] = []
-    real = imessage._opened  # noqa: SLF001
+    real = imessage._ask  # noqa: SLF001
 
-    def count(path: str):
-        opened.append(path)
-        return real(path)
+    async def count(folder: str, request: str):
+        opened.append(request)
+        return await real(folder, request)
 
-    monkeypatch.setattr(imessage, "_opened", count)
+    monkeypatch.setattr(imessage, "_ask", count)
     await town.later()
     assert opened == []
     await tick(town, CREW)
@@ -248,8 +266,8 @@ async def test_nothing_is_opened_until_connected_and_sorting(town: Town, tmp_pat
 
 
 # ---- the ticks
-async def test_ticking_connects_nothing_and_the_last_untick_disconnects(town: Town, tmp_path):
-    mac = make(town, tmp_path)
+async def test_ticking_connects_nothing_and_the_last_untick_disconnects(town: Town, places):
+    mac = make(town, places)
     with pytest.raises(HubError, match="choose at least one chat"):
         await service.connect(town.db, HIM, ID, town.accounts, town.now)
     assert await tick(town, CREW, ONE) == ["ticked", "ticked"]
@@ -274,8 +292,8 @@ async def test_ticking_connects_nothing_and_the_last_untick_disconnects(town: To
     )
 
 
-async def test_ticked_again_it_starts_at_that_moment(town: Town, tmp_path):
-    mac = make(town, tmp_path)
+async def test_ticked_again_it_starts_at_that_moment(town: Town, places):
+    mac = make(town, places)
     await start(town, CREW, OTHER)
     await tick(town, OTHER, on=False)
     mac.say(OTHER, town.now, "while unticked")
@@ -287,29 +305,30 @@ async def test_ticked_again_it_starts_at_that_moment(town: Town, tmp_path):
     assert await town.queued(ID) == [new]
 
 
-async def test_unticked_while_the_words_are_read(town: Town, tmp_path, monkeypatch):
-    mac = make(town, tmp_path)
+async def test_unticked_while_the_words_are_read(town: Town, places, monkeypatch):
+    mac = make(town, places)
     await start(town, CREW, OTHER)
     mac.say(CREW, town.now, "a")
     mac.say(OTHER, town.now, "b")
     await town.turn()
-    real = imessage._in_thread  # noqa: SLF001
+    real = imessage._ask  # noqa: SLF001
 
-    async def meanwhile(path, read):
-        got = await real(path, read)
-        await town.db.conn.execute("DELETE FROM source_chats WHERE chat_id=?", (OTHER,))
-        await town.db.conn.commit()
+    async def meanwhile(folder: str, request: str):
+        got = await real(folder, request)
+        if request.startswith("READ "):
+            await town.db.conn.execute("DELETE FROM source_chats WHERE chat_id=?", (OTHER,))
+            await town.db.conn.commit()
         return got
 
     async with town.db.write() as c:
         ptrs = await queue.take(c, town.now + timedelta(hours=1), MIN, MIN, 10, "b")
     source = await town.sources.build(town.db, ID)
-    monkeypatch.setattr(imessage, "_in_thread", meanwhile)
+    monkeypatch.setattr(imessage, "_ask", meanwhile)
     assert [m.thread_id for m in await source.fetch(ptrs)] == [CREW]
 
 
-async def test_only_he_ticks_and_only_chats_that_are_there(town: Town, tmp_path):
-    make(town, tmp_path)
+async def test_only_he_ticks_and_only_chats_that_are_there(town: Town, places):
+    make(town, places)
     for press in (
         chats.choose(town.db, AGENT, town.cfg, CREW, True, town.now),
         chats.picker(town.db, AGENT, town.cfg, town.now),
@@ -322,8 +341,8 @@ async def test_only_he_ticks_and_only_chats_that_are_there(town: Town, tmp_path)
     assert await town.db.fetchall("SELECT * FROM source_chats") == []
 
 
-async def test_the_picker(town: Town, tmp_path, older):
-    mac = make(town, tmp_path, older=older)
+async def test_the_picker(town: Town, places, older):
+    mac = make(town, places, older=older)
     mac.chat("iMessage;+;chat3", "+15550104567", "averyveryverylongname@example.test")
     mac.say(OTHER, mac.ago(town.now, days=1), f"{MARK}")
     mac.say(CREW, town.now, f"{MARK}")
@@ -341,20 +360,12 @@ async def test_the_picker(town: Town, tmp_path, older):
 
 
 # ---- only ticked chats, and no words anywhere
-async def test_the_words_of_an_unticked_chat_are_never_read(town: Town, tmp_path, monkeypatch):
-    """Notes every text SQLite hands to us and every body that is parsed: nothing of another chat is among them."""
-    mac = make(town, tmp_path)
-    seen: list[str] = []
-    real_body, real_opened = imessage.body_text, imessage._opened  # noqa: SLF001
-
-    @contextmanager
-    def watched(path: str):
-        with real_opened(path) as con:
-            con.text_factory = lambda b: seen.append(b.decode("utf-8", "replace")) or seen[-1]
-            yield con
-
-    monkeypatch.setattr(imessage, "_opened", watched)
-    monkeypatch.setattr(imessage, "body_text", lambda b: seen.append(repr(b)) or real_body(b))
+async def test_the_words_of_an_unticked_chat_are_never_read(town: Town, places, monkeypatch):
+    """Notes every byte that comes over the socket: nothing of another chat is in it, plain or in hex."""
+    mac = make(town, places)
+    seen: list[bytes] = []
+    real = imessage._parsed  # noqa: SLF001
+    monkeypatch.setattr(imessage, "_parsed", lambda data: seen.append(data) or real(data))
     await start(town)
     mac.say(OTHER, town.now, f"{MARK} text")
     mac.say(OTHER, town.now, None, body=archived(f"{MARK} body"))
@@ -362,9 +373,11 @@ async def test_the_words_of_an_unticked_chat_are_never_read(town: Town, tmp_path
     mac.say(CREW, town.now, None, body=archived("fine"))
     await town.turn()
     got = await fetch(town)
-    check = imessage.check(str(mac.path), await imessage.ticked(town.db, ID), 100)
+    check = await imessage.check(str(places.folder), await imessage.ticked(town.db, ID), 100)
     assert [m.text for m in got] == ["fine"] and check.read == 1 and check.body == 1
-    assert seen and MARK not in "".join(seen)
+    heard = b"".join(seen)
+    assert b"READ" not in heard and b'"body":"' in heard
+    assert MARK.encode() not in heard and MARK.encode().hex().encode() not in heard
     assert MARK not in await town.dump()
     # a pointer to a message of another chat, dressed up as one of the ticked, gives nothing
     stolen = replace((await _pointers(town))[0], outside_id="MSG-00001")
@@ -379,9 +392,9 @@ async def _pointers(town: Town):
     return got
 
 
-async def test_the_marker_is_in_no_table_log_error_or_repr(town: Town, tmp_path, caplog, capsys):
+async def test_the_marker_is_in_no_table_log_error_or_repr(town: Town, places, caplog, capsys):
     caplog.set_level(logging.DEBUG)
-    mac = make(town, tmp_path)
+    mac = make(town, places)
     await start(town)
     mac.say(CREW, town.now, f"{MARK} text")
     mac.say(CREW, town.now, None, body=archived(f"{MARK} body"), sender=f"{MARK}@example.test")
@@ -389,7 +402,7 @@ async def test_the_marker_is_in_no_table_log_error_or_repr(town: Town, tmp_path,
     await town.turn()
     got = await fetch(town)
     assert any(MARK in m.text for m in got)
-    seen = [repr(got), str(got), repr(await imessage.chats(str(mac.path)))]
+    seen = [repr(got), str(got), repr(await imessage.chats(str(places.folder)))]
     # broken bytes in the text column would make sqlite3 quote them in an error
     mac.con.execute("UPDATE message SET text=CAST(? AS TEXT)", (f"{MARK}".encode() + b"\xff\xfe",))
     seen.append(repr(await fetch(town)))
@@ -415,26 +428,20 @@ def _sha(path: Path) -> dict[str, str]:
 
 
 @pytest.mark.parametrize("closed", [False, True], ids=["messages-running", "messages-closed"])
-async def test_the_database_is_not_changed(town: Town, tmp_path, closed):
-    mac = make(town, tmp_path)
+async def test_the_database_is_not_changed(town: Town, places, closed):
+    mac = make(town, places)
     await start(town)
     mac.say(CREW, town.now, "x")
     if closed:
         mac.con.close()
     before = _sha(mac.path)
     await town.turn()
-    assert await fetch(town) and await imessage.chats(str(mac.path))
-    after = _sha(mac.path)
-    assert after["chat.db"] == before["chat.db"]
-    assert after.get("chat.db-wal", "") in (
-        before.get("chat.db-wal", ""),
-        hashlib.sha256(b"").hexdigest(),
-        "",
-    )
+    assert await fetch(town) and await imessage.chats(str(places.folder))
+    assert _sha(mac.path) == before
 
 
-async def test_a_writer_at_work_does_not_stop_a_pass(town: Town, tmp_path):
-    mac = make(town, tmp_path)
+async def test_a_writer_at_work_does_not_stop_a_pass(town: Town, places):
+    mac = make(town, places)
     await start(town)
     done = mac.say(CREW, town.now, "committed")
     mac.con.execute("BEGIN IMMEDIATE")
@@ -446,95 +453,64 @@ async def test_a_writer_at_work_does_not_stop_a_pass(town: Town, tmp_path):
     assert len(await town.queued(ID)) == 2
 
 
-async def test_a_locked_database_waits(town: Town, tmp_path, monkeypatch):
-    monkeypatch.setattr(imessage, "BUSY_S", 0.1)
-    mac = make(town, tmp_path)
+async def test_a_locked_database_waits(town: Town, places):
+    mac = make(town, places)
     await start(town)
     mac.say(CREW, town.now, "x")
     mac.con.execute("PRAGMA journal_mode=DELETE")
     mac.con.execute("BEGIN EXCLUSIVE")
     with pytest.raises(SourceError) as e:
         await imessage.run_once(town.db, town.now, town.cfg, name=NAME)
-    assert (e.value.kind, str(e.value)) == ("transient", "locked")
-    assert await town.queued(ID) == [] and await imessage.last_code(town.db) == "locked"
+    assert (e.value.kind, str(e.value)) == ("transient", "busy")
+    assert await town.queued(ID) == [] and await imessage.last_code(town.db) == "busy"
     mac.con.execute("COMMIT")
     await town.later()
     assert len(await town.queued(ID)) == 1 and await imessage.last_code(town.db) == "ok"
 
 
-@pytest.mark.parametrize(
-    ("sqlite_says", "kind", "code"),
-    [("SQLITE_AUTH", "signed_out", "no_access"), ("SQLITE_CANTOPEN", "signed_out", "no_access"),
-     ("SQLITE_PERM", "signed_out", "no_access"), ("SQLITE_BUSY", "transient", "locked"),
-     ("SQLITE_CORRUPT", "transient", "malformed"), ("SQLITE_IOERR_READ", "transient", "unreadable")],
-)  # fmt: skip
-async def test_what_sqlite_says_becomes_our_own_word(
-    tmp_path, monkeypatch, sqlite_says, kind, code
-):
-    (tmp_path / "chat.db").write_bytes(b"")
+async def test_no_database_and_no_reader(town: Town, places, running):
+    mac = make(town, places)
+    await start(town)
+    mac.con.close()
 
-    def refuse(*a: object, **k: object):
-        e = sqlite3.OperationalError(f"authorization denied {MARK}")
-        e.sqlite_errorname = sqlite_says
-        raise e
-
-    monkeypatch.setattr(sqlite3, "connect", refuse)
-    with pytest.raises(SourceError) as got:
-        await imessage.chats(str(tmp_path / "chat.db"))
-    assert (got.value.kind, got.value.code) == (kind, code)
-    assert MARK not in "".join(traceback.format_exception(got.value))
-
-
-async def test_no_file_no_permission_and_not_a_database(tmp_path, monkeypatch):
-    async def code(path: Path) -> tuple[str, str]:
+    async def code() -> tuple[str, str]:
         with pytest.raises(SourceError) as e:
-            await imessage.chats(str(path))
+            await imessage.chats(str(places.folder))
         return e.value.kind, e.value.code
 
-    assert await code(tmp_path / "none.db") == ("gone", "no_database")
-    (tmp_path / "junk.db").write_bytes(b"not a database " * 500)
-    assert await code(tmp_path / "junk.db") == ("transient", "malformed")
-    sqlite3.connect(tmp_path / "empty.db").execute("CREATE TABLE t(x)").connection.close()
-    assert await code(tmp_path / "empty.db") == ("transient", "unreadable")
-
-    def denied(*a: object, **k: object):
-        raise PermissionError(1, "Operation not permitted")
-
-    monkeypatch.setattr(imessage.os, "stat", denied)
-    assert await code(tmp_path / "junk.db") == ("signed_out", "no_access")
+    places.db.rename(places.db.with_name("moved.db"))
+    assert await code() == ("gone", "no_database")
+    running.stop()  # its socket stays behind, as after a crash
+    assert await code() == ("transient", "no_reader")
+    places.socket.unlink()
+    assert await code() == ("transient", "no_reader")
+    with pytest.raises(SourceError) as e:
+        await imessage.run_once(town.db, town.now, town.cfg, name=NAME)
+    assert e.value.code == "no_reader" and await imessage.last_code(town.db) == "no_reader"
 
 
-async def test_a_path_with_odd_characters(tmp_path):
-    folder = tmp_path / "a ?#%20 b"
-    folder.mkdir()
-    mac = ChatDB(folder / "chat.db")
-    mac.chat(CREW, "+15550100001", "+15550100002", name="Crew")
-    assert [c.name for c in await imessage.chats(str(mac.path))] == ["Crew"]
-    assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith("a")) == [folder.name]
-
-
-async def test_a_change_during_a_pass_is_taken_next_time(town: Town, tmp_path, monkeypatch):
-    mac = make(town, tmp_path)
+async def test_a_change_during_a_pass_is_taken_next_time(town: Town, places, monkeypatch):
+    mac = make(town, places)
     await start(town)
     first = mac.say(CREW, town.now, "first")
-    real = imessage._in_thread  # noqa: SLF001
+    real = imessage._new  # noqa: SLF001
     more: list[str] = []
 
-    async def meanwhile(path, read):
-        got = await real(path, read)
+    async def meanwhile(*a):
+        got = await real(*a)
         more.append(mac.say(CREW, town.now, "while it was read"))
         return got
 
-    monkeypatch.setattr(imessage, "_in_thread", meanwhile)
+    monkeypatch.setattr(imessage, "_new", meanwhile)
     await town.turn()
     assert await town.queued(ID) == [first]
-    monkeypatch.setattr(imessage, "_in_thread", real)
+    monkeypatch.setattr(imessage, "_new", real)
     await town.later()
     assert await town.queued(ID) == [first, *more]
 
 
-async def test_a_crash_between_reading_and_writing_loses_nothing(town: Town, tmp_path, monkeypatch):
-    mac = make(town, tmp_path)
+async def test_a_crash_between_reading_and_writing_loses_nothing(town: Town, places, monkeypatch):
+    mac = make(town, places)
     await start(town)
     before = await cursor(town)
     one = mac.say(CREW, town.now, "x")
@@ -552,8 +528,8 @@ async def test_a_crash_between_reading_and_writing_loses_nothing(town: Town, tmp
     assert await town.queued(ID) == [one]
 
 
-async def test_two_passes_at_once(town: Town, tmp_path):
-    mac = make(town, tmp_path)
+async def test_two_passes_at_once(town: Town, places):
+    mac = make(town, places)
     await start(town)
     ids = [mac.say(CREW, town.now, str(i)) for i in range(30)]
     await asyncio.gather(
@@ -562,37 +538,37 @@ async def test_two_passes_at_once(town: Town, tmp_path):
     assert sorted(await town.queued(ID)) == ids and await cursor(town) == "30"
 
 
-async def test_disconnected_during_a_pass(town: Town, tmp_path, monkeypatch):
-    mac = make(town, tmp_path)
+async def test_disconnected_during_a_pass(town: Town, places, monkeypatch):
+    mac = make(town, places)
     await start(town)
     mac.say(CREW, town.now, "x")
-    real = imessage._in_thread  # noqa: SLF001
+    real = imessage._new  # noqa: SLF001
 
-    async def meanwhile(path, read):
-        got = await real(path, read)
+    async def meanwhile(*a):
+        got = await real(*a)
         await town.disconnect(ID)
         return got
 
-    monkeypatch.setattr(imessage, "_in_thread", meanwhile)
+    monkeypatch.setattr(imessage, "_new", meanwhile)
     await imessage.run_once(town.db, town.now, town.cfg, name=NAME)
     assert await town.queued(ID) == [] and await cursor(town) is None
 
 
-async def test_the_loop_says_only_its_own_word_and_recovers(town: Town, tmp_path, caplog):
-    mac = make(town, tmp_path)
+async def test_the_loop_says_only_its_own_word_and_recovers(town: Town, places, caplog):
+    mac = make(town, places)
     await start(town)
-    point(town, tmp_path / "moved.db")
+    places.db.rename(places.db.with_name("moved.db"))
     await town.later()
     assert "collector imessage:imessage: gone (no_database)" in caplog.text
     assert await imessage.last_code(town.db) == "no_database"
     assert isinstance(town.collectors, Collectors)
-    point(town, mac.path)
+    places.db.with_name("moved.db").rename(places.db)
     await town.later()
-    assert await imessage.last_code(town.db) == "ok"
+    assert await imessage.last_code(town.db) == "ok" and mac.path == places.db
 
 
-async def test_forget_takes_the_ticks_and_the_queue(town: Town, tmp_path):
-    mac = make(town, tmp_path)
+async def test_forget_takes_the_ticks_and_the_queue(town: Town, places):
+    mac = make(town, places)
     await start(town)
     mac.say(CREW, town.now, "x")
     await town.turn()
@@ -602,14 +578,14 @@ async def test_forget_takes_the_ticks_and_the_queue(town: Town, tmp_path):
 
 
 # ---- the proof
-async def test_the_proof_prints_numbers_only(town: Town, tmp_path, capsys):
+async def test_the_proof_prints_numbers_only(town: Town, places, capsys):
     spec = importlib.util.spec_from_file_location(
         "check_messages", "scripts/board_check_messages.py"
     )
     assert spec and spec.loader
     script = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(script)
-    mac = make(town, tmp_path)
+    mac = make(town, places)
     await start(town)
     mac.say(CREW, town.now, f"{MARK}", sender=f"{MARK}@example.test")
     mac.say(CREW, town.now, None, body=archived(MARK))
@@ -617,7 +593,7 @@ async def test_the_proof_prints_numbers_only(town: Town, tmp_path, capsys):
     await town.turn()
     db_file = await town.db.fetchone("PRAGMA database_list")
     assert db_file
-    args = ["--hub-db", db_file["file"], "--messages", str(mac.path)]
+    args = ["--hub-db", db_file["file"], "--reader", str(places.folder)]
     capsys.readouterr()
     assert await asyncio.to_thread(script.main, args) == 0
     out = capsys.readouterr().out
@@ -625,8 +601,277 @@ async def test_the_proof_prints_numbers_only(town: Town, tmp_path, capsys):
         "chats: 3;" in out
         and "1 with plain text, 1 read from attributedBody" in out
         and "it could read it" in out
+        and "answers: yes; version 1" in out
+        and "may read Messages: yes" in out
     )
     for secret in (MARK, "Crew", "1555", "chat1001", "example"):
         assert secret.lower() not in out.lower()
-    assert await asyncio.to_thread(script.main, [*args[:3], str(tmp_path / "none.db")]) == 1
-    assert "no such file" in capsys.readouterr().out
+    mac.con.close()
+    places.db.rename(places.db.with_name("moved.db"))
+    assert await asyncio.to_thread(script.main, args) == 1
+    assert "there is no Messages database" in capsys.readouterr().out
+    assert await asyncio.to_thread(script.main, [*args[:3], str(places.folder / "none")]) == 1
+    assert "answers: no, the reader does not answer" in capsys.readouterr().out
+
+
+# ---- the allow file
+def allowed_now(places: Places) -> dict[str, int]:
+    out = {}
+    for line in places.allowed.read_text().splitlines():
+        since, _, chat_id = line.partition(" ")
+        out[chat_id] = int(since)
+    return out
+
+
+async def test_the_reader_allows_what_is_ticked_and_connected(town: Town, places):
+    make(town, places)
+    await tick(town, CREW, ONE)
+    assert allowed_now(places) == {}  # ticked, not connected
+    await town.connect(ID)
+    await town.turn()  # at the start of the pass
+    ticks = await imessage.ticked(town.db, ID)
+    assert allowed_now(places) == {i: round(at.timestamp() * 1e6) for i, at in ticks.items()}
+    assert set(ticks) == {CREW, ONE} and places.allowed.stat().st_mode & 0o777 == 0o600
+    before = places.allowed.stat().st_ino
+    await town.later()
+    assert places.allowed.stat().st_ino == before  # not written again when nothing differs
+    places.allow("1 iMessage;+;someone-else")  # changed by another hand
+    await town.later()
+    assert set(allowed_now(places)) == {CREW, ONE}
+    await tick(town, ONE, on=False)
+    assert set(allowed_now(places)) == {CREW}  # at once
+    await tick(town, ONE)
+    assert set(allowed_now(places)) == {CREW, ONE}
+    await town.disconnect(ID)
+    await town.turn()
+    assert allowed_now(places) == {}
+    assert await service.forget(town.db, HIM, ID) >= 2
+    await town.later()
+    assert allowed_now(places) == {}
+    assert sorted(p.name for p in places.folder.iterdir()) == ["allowed", "reader.sock"]
+
+
+async def test_a_folder_that_is_not_safe_is_not_written_and_nothing_is_lost(town: Town, places):
+    mac = make(town, places)
+    await start(town)
+    guid = mac.say(CREW, town.now, "x")
+    held, before = places.allowed.read_bytes(), await cursor(town)
+    places.allowed.write_bytes(b"")
+    places.folder.chmod(0o750)
+    with pytest.raises(SourceError) as e:
+        await imessage.run_once(town.db, town.now, town.cfg, name=NAME)
+    assert e.value.code == "bad_folder" and places.allowed.read_bytes() == b""
+    assert await cursor(town) == before and await town.queued(ID) == []
+    places.folder.chmod(0o700)
+    await town.later()
+    assert await town.queued(ID) == [guid] and places.allowed.read_bytes() == held
+
+
+async def test_a_link_for_the_allow_file_is_replaced_not_followed(town: Town, places):
+    make(town, places)
+    elsewhere = places.home / "elsewhere"
+    elsewhere.write_text("keep")
+    places.allowed.symlink_to(elsewhere)
+    await start(town)
+    assert elsewhere.read_text() == "keep" and not places.allowed.is_symlink()
+    assert set(allowed_now(places)) == {CREW}
+
+
+# ---- a socket that lies
+class Liar:
+    """Stands where the reader would. `answers` maps the first word of a request to bytes, or None: never answer."""
+
+    def __init__(self) -> None:
+        self.folder = Path(tempfile.mkdtemp(prefix="mr-liar-", dir="/tmp"))
+        self.folder.chmod(0o700)
+        self.asked: list[str] = []
+        self.answers: dict[str, bytes | None] = {}
+        self.endless = False
+        self.server: asyncio.Server | None = None
+
+    async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        request = (await reader.readline()).decode().strip()
+        self.asked.append(request)
+        answer = self.answers.get(request.split(" ")[0], b"")
+        try:
+            if self.endless:
+                while True:
+                    writer.write(b'{"row":1}\n' * 1000)
+                    await writer.drain()
+            if answer is None:
+                await reader.read()  # until the hub gives up
+            else:
+                writer.write(answer)
+                await writer.drain()
+        except (ConnectionError, OSError):
+            pass
+        finally:
+            writer.close()
+
+
+@pytest.fixture
+async def liar(town: Town) -> AsyncIterator[Liar]:
+    it = Liar()
+    it.server = await asyncio.start_unix_server(it.serve, str(it.folder / "reader.sock"))
+    point(town, it.folder)
+    yield it
+    it.server.close()
+    shutil.rmtree(it.folder, ignore_errors=True)
+
+
+def said(*rows: dict, **end: object) -> bytes:
+    last = {"end": True, "version": 1, "allowed": 1, "n": len(rows), "more": False, **end}
+    return "".join(json.dumps(x) + "\n" for x in (*rows, last)).encode()
+
+
+async def code_of(call) -> tuple[str, str]:
+    with pytest.raises(SourceError) as e:
+        await call
+    assert MARK not in "".join(traceback.format_exception(e.value))
+    return e.value.kind, e.value.code
+
+
+GARBAGE = {
+    "nothing": b"",
+    "no json": f"{MARK}\n".encode(),
+    "a list": b"[1]\n",
+    "half a line": b'{"end":true}',
+    "no end": b'{"row":1}\n',
+    "an end that is not true": b'{"end":1}\n',
+    "two ends": b'{"end":true}\n{"end":true}\n',
+    "an empty line": b'\n{"end":true}\n',
+    "deep nesting": b"[" * 100_000 + b"\n",
+    "broken utf-8": b'{"end":true,"a":"\xff"}\n',
+    "a word of its own": f'{{"error":"{MARK}"}}\n'.encode(),
+    "an error that is no word": b'{"error":["busy"]}\n',
+    "bad_request": b'{"error":"bad_request"}\n',
+}
+
+
+@pytest.mark.parametrize("answer", GARBAGE.values(), ids=list(GARBAGE))
+async def test_wrong_answers(liar: Liar, answer):
+    liar.answers["CHATS"] = answer
+    assert await code_of(imessage.chats(str(liar.folder))) == ("transient", "bad_answer")
+
+
+@pytest.mark.parametrize(
+    ("word", "kind"),
+    [("no_access", "signed_out"), ("no_database", "gone"), ("busy", "transient"), ("malformed", "transient")],
+)  # fmt: skip
+async def test_what_the_reader_says_becomes_the_sources_word(liar: Liar, word, kind):
+    liar.answers["CHATS"] = json.dumps({"error": word, "version": 1}).encode() + b"\n"
+    assert await code_of(imessage.chats(str(liar.folder))) == (kind, word)
+
+
+async def test_endless_and_never(liar: Liar, monkeypatch):
+    monkeypatch.setattr(imessage, "MAX_ANSWER", 200_000)
+    liar.endless = True
+    assert await code_of(imessage.chats(str(liar.folder))) == ("transient", "bad_answer")
+    liar.endless, liar.answers["CHATS"] = False, None
+    monkeypatch.setattr(imessage, "TIMEOUT_S", 0.3)
+    assert await code_of(imessage.chats(str(liar.folder))) == ("transient", "slow")
+
+
+def row_of(town: Town, guid: str, chat: str, at: datetime, row: int = 1, **more: object) -> dict:
+    date = int((at.timestamp() - imessage.EPOCH) * 1e9)
+    return {"row": row, "id": guid, "chat": chat, "date": date, "item": 0, "assoc": 0,
+            "retracted": 0, "unsent": 0, **more}  # fmt: skip
+
+
+async def lied_to(town: Town, liar: Liar) -> None:
+    """Connected, one chat ticked, and a first pass behind it."""
+    liar.answers["CHATS"] = said(
+        {"id": CREW, "name": "Crew", "style": 43, "members": 2, "handles": [], "date": None}
+    )
+    liar.answers["HEAD"] = said(head=1)
+    await tick(town, CREW)
+    await town.connect(ID)
+    await town.turn()
+    town.now += MIN
+    liar.answers["HEAD"] = said(head=50)
+
+
+async def test_the_hub_drops_what_was_not_ticked(town: Town, liar: Liar):
+    await lied_to(town, liar)
+    now = town.now
+    liar.answers["NEW"] = said(
+        row_of(town, "other", OTHER, now, 2),
+        row_of(town, "old", CREW, now - timedelta(days=1), 3),
+        row_of(town, "tapback", CREW, now, 4, assoc=2000),
+        row_of(town, "system", CREW, now, 5, item=1),
+        row_of(town, "unsent", CREW, now, 6, retracted=1),
+        {**row_of(town, "typed", CREW, now, 7), "item": "0"},
+        {**row_of(town, "nodate", CREW, now, 8), "date": "today"},
+        {**row_of(town, "huge", CREW, now, 9), "date": 10**30},
+        {"id": "bare"},
+        row_of(town, "good", CREW, now, 10),
+    )
+    await town.turn()
+    assert await town.queued(ID) == ["good"] and await cursor(town) == "50"
+    source = await town.sources.build(town.db, ID)
+    pointer = (await _pointers(town))[0]
+    for lie in (
+        row_of(town, "good", OTHER, now),  # another chat
+        row_of(town, "another", CREW, now),  # another message
+        row_of(town, "good", CREW, now - timedelta(days=1)),  # from before the tick
+    ):
+        liar.answers["READ"] = said({**lie, "text": MARK, "mine": 0, "handle": MARK})
+        assert await source.fetch([pointer]) == []
+    liar.answers["READ"] = said(
+        {**row_of(town, "good", CREW, now), "text": 5, "body": "zz", "files": 1, "attach": 7,
+         "mine": "yes", "handle": ["x"]}
+    )  # fmt: skip
+    assert [(m.text, m.sender, m.outgoing) for m in await source.fetch([pointer])] == [
+        ("a file", "", False)
+    ]
+
+
+async def test_a_reader_that_allows_something_else_loses_nothing(town: Town, liar: Liar):
+    await lied_to(town, liar)
+    before = await cursor(town)
+    for wrong in (-1, 0, 2, "1", None):
+        liar.answers["NEW"] = said(allowed=wrong)
+        assert await code_of(imessage.run_once(town.db, town.now, town.cfg, name=NAME)) == (
+            "transient",
+            "no_allow",
+        )
+    assert await cursor(town) == before
+    liar.answers["NEW"] = said(row_of(town, "good", CREW, town.now, 2))
+    await town.later()
+    assert await town.queued(ID) == ["good"]
+    source = await town.sources.build(town.db, ID)
+    liar.answers["READ"] = said(allowed=0)
+    assert await code_of(source.fetch(await _pointers(town))) == ("transient", "no_allow")
+
+
+@pytest.mark.parametrize("head", [None, -1, "5", 2**70])
+async def test_a_head_that_is_no_row_number(town: Town, liar: Liar, head):
+    await lied_to(town, liar)
+    liar.answers["HEAD"] = said(head=head)
+    assert await code_of(imessage.run_once(town.db, town.now, town.cfg, name=NAME)) == (
+        "transient",
+        "bad_answer",
+    )
+
+
+async def test_an_older_reader_still_reads_and_is_said(town: Town, liar: Liar):
+    await lied_to(town, liar)
+    liar.answers["HEAD"] = said(head=50, version=0)
+    liar.answers["NEW"] = said(row_of(town, "good", CREW, town.now, 2))
+    liar.answers["CHATS"] = said(version=0)
+    await town.turn()
+    assert await town.queued(ID) == ["good"] and await imessage.last_code(town.db) == "old_reader"
+    assert (await chats.picker(town.db, HIM, town.cfg, town.now)).old
+
+
+async def test_the_alarm_of_messages_names_full_disk_access(town: Town, places, running):
+    make(town, places)
+    await start(town)
+    running.stop()
+    for _ in range(13):
+        await town.later()
+    end = " for 10 min. Items may be out of date; it may need Full Disk Access again."
+    rows = await town.db.fetchall("SELECT text, \"full\" FROM item_outbox WHERE purpose='alarm'")
+    assert [tuple(r) for r in rows] == [
+        (f"No news from imessage{end}", f"No news from iMessage group chats{end}")
+    ]

@@ -3,9 +3,6 @@ and the known facts are the same as on the present Board page (hub/console/board
 
 from __future__ import annotations
 
-import os
-import shutil
-import sys
 from datetime import datetime
 from pathlib import PurePosixPath
 from typing import Any
@@ -28,22 +25,15 @@ def command(kind: str, account: str) -> str:
     return f"uv run python scripts/board_connect_google.py {kind} {account}"
 
 
-def programs() -> dict[str, str]:
-    """For Full Disk Access: the Python that runs the hub, and uv, which launchd starts (integrations/launchd/prod)."""
-    uv = os.environ.get("UV") or shutil.which("uv") or ""
-    return {"python": os.path.realpath(sys.executable), "uv": os.path.realpath(uv) if uv else ""}
-
-
 async def picker(
     board: Board, ctx: AuthContext, now: datetime, query: str = "", ones_open: bool = False
 ) -> dict[str, Any]:
-    """The "Choose chats" panel. It opens Messages: only after his press."""
+    """The "Choose chats" panel. It asks the Messages reader: only after his press."""
     got = await chats.picker(board.db, ctx, board.collect, now, query)
     return {
         "p": got,
         "query": query,
         "ones_open": ones_open or bool(query) or any(r.chosen for r in got.ones),
-        "programs": programs(),
     }
 
 
@@ -73,11 +63,24 @@ def _chat_words(s: service.Seen, chosen: int, code: str, sorting_on: bool) -> tu
     if s.state != "on":
         return f"Not connected: nothing is read.{' ' + how_many if chosen else ''}", False
     if code == "no_access":
-        return "The hub may not read Messages. Press Choose chats to see what to do.", True
+        return (
+            "The Messages reader may not read Messages. Press Choose chats to see what to do.",
+            True,
+        )
+    if code == "no_reader":
+        return (
+            "The Messages reader on the Mac Mini is not running. Press Choose chats to see what to do.",
+            True,
+        )
     if code == "no_database":
         return "There is no Messages database on this machine.", True
     if s.alarm:
         return "Has not worked for 10 minutes.", True
+    if code == "old_reader":
+        return (
+            "The Messages reader on the Mac Mini is older than the hub expects. Build it again.",
+            True,
+        )
     if not sorting_on:
         return f"{how_many} Read once sorting is on.", False
     return "Connected", False

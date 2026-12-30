@@ -1,33 +1,30 @@
-"""iMessage on the Mini as a source, read only: Apple's own database, ~/Library/Messages/chat.db (HUB_IMESSAGE_DB).
+"""iMessage on the Mini as a source, read only, through the Messages reader (integrations/messages-reader/reader.c).
 
-ONLY THE CHATS HE TICKED ARE READ. Every query that touches a message starts at the ticked chats (`_TICKED`, a join the SQL
-itself cannot leave out) and takes nothing older than the moment the chat was ticked. Of every other chat `chats` asks for its
-id, name, member count and last date, for the picker, and nothing else. All SQL on Apple's database is in this file.
+THE HUB NEVER OPENS APPLE'S DATABASE. macOS gives Full Disk Access per program, and the hub's Python is shared by every script
+on the Mac, so only the small reader has it. The hub asks it over the unix socket `reader.sock` in HUB_MESSAGES_READER.
 
-WHY THIS CANNOT CHANGE OR LOCK APPLE'S DATABASE. The file is opened with the URI `mode=ro` (and `PRAGMA query_only`), so
-SQLite refuses every write and never checkpoints the write-ahead log. One short read transaction per look, then the file is
-closed again; it is never kept open. Messages keeps the database in WAL mode, where a reader and the writer do not wait for one
-another; the reader only notes its place in the `-shm` file, as every reader of a WAL database has to, and while it reads (a few
-milliseconds, at most DEADLINE_S) a checkpoint cannot drop what it is still looking at. `immutable=1` is NOT used: it would
-tell SQLite the file never changes, so it would skip the locks and the write-ahead log and read old or half-written pages.
+ONLY THE CHATS HE TICKED ARE READ, twice over. The hub writes the ticked chats and the moment of each tick into the file
+`allowed` in that folder (`allow`), and the reader gives no message of any other chat and none older than the tick. The hub
+drops them too: whatever comes over the socket is outside data, checked for its shape, its size and its chat. Of every other
+chat `chats` gets the id, name, member handles, member count and last date, for the picker, and nothing else.
 
-Nothing here stores or logs a word, a name or a handle, and no error carries the database's own text: a SourceError has our
-own short code. The text of a message is read only by `fetch`, when it is sorted."""
+Nothing here stores or logs a word, a name or a handle, and no error carries what was received: a SourceError has our own
+short code. The text of a message is asked for only by `fetch`, when it is sorted, and by the proof (`check`)."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
-import sqlite3
-import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+import secrets
+import stat
+from collections import deque
+from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any
-from urllib.parse import quote
 
 import aiosqlite
 
@@ -36,19 +33,23 @@ from hub.db.conn import Database
 from hub.items import store
 from hub.items.store import iso, when
 from hub.sources import hand as handing
-from hub.sources.base import Message, Pointer, SourceError
+from hub.sources.base import ErrorKind, Message, Pointer, SourceError
 from hub.sources.text import line, plain
 
 log = logging.getLogger("hub.sources")
 
 HUB_KEY = "imessage_hub"  # hub_state: what the hub itself last got from Messages: "<code> <time>"
-BUSY_S = 1.0  # how long to wait for a lock of Messages
-DEADLINE_S = 5.0  # one look takes no longer than this
+READER_VERSION = 1  # SOURCE_VERSION of reader.c that this hub expects
+SOCKET, ALLOWED = "reader.sock", "allowed"  # the names inside the folder, fixed in the reader
+TIMEOUT_S = 20.0  # one request, the reader's own limits included
+MAX_ANSWER = 12_000_000  # bytes of one answer
 PASS = 500  # messages a pass; what is left waits for the next
 OVERLAP = 100  # row numbers looked at again: a message can get its chat a moment after its row
 LATE = timedelta(hours=1)  # ... but only a fresh one is taken from there
+PAGE = 1000  # the reader's most rows a request
 MAX_BLOB = 4_000_000
 MAX_RAW = 32_000  # characters of the plain `text` column
+MAX_ID, MAX_GUID, ALLOW_CHATS = 500, 200, 256  # as the reader has them
 EPOCH = 978_307_200  # 2001-01-01 UTC, where Apple's time starts
 GROUP_STYLE, ONE_STYLE = 43, 45
 
@@ -68,69 +69,84 @@ class Chat:
         return f"Chat(group={self.group}, members={self.members})"
 
 
-# ---- opening -------------------------------------------------------------------------------------
-def _error(e: sqlite3.Error) -> SourceError:
-    """Our own word for what SQLite said. Its text is never passed on."""
-    name = str(getattr(e, "sqlite_errorname", "") or "")
-    if name.startswith(("SQLITE_CANTOPEN", "SQLITE_AUTH", "SQLITE_PERM")):
-        return SourceError("signed_out", "no_access")  # Full Disk Access is missing
-    if name.startswith(("SQLITE_BUSY", "SQLITE_LOCKED", "SQLITE_PROTOCOL")):
-        return SourceError("transient", "locked")
-    if name.startswith(("SQLITE_CORRUPT", "SQLITE_NOTADB")):
-        return SourceError("transient", "malformed")
-    if name.startswith("SQLITE_INTERRUPT"):
-        return SourceError("transient", "slow")
-    return SourceError("transient", "unreadable")
+# ---- asking the reader -----------------------------------------------------------------------------
+# what the reader says, and what that means for the source; its words are the only ones passed on
+_SAID: dict[str, tuple[ErrorKind, str]] = {
+    "no_access": ("signed_out", "no_access"),  # Full Disk Access is missing
+    "no_database": ("gone", "no_database"),
+    "busy": ("transient", "busy"),
+    "malformed": ("transient", "malformed"),
+}
 
 
-@contextmanager
-def _opened(path: str) -> Iterator[sqlite3.Connection]:
-    file = Path(path).expanduser()
+def _bad() -> SourceError:
+    return SourceError("transient", "bad_answer")
+
+
+@dataclass(frozen=True, repr=False)
+class _Answer:
+    rows: list[dict[str, Any]]
+    end: dict[str, Any]
+
+    @property
+    def version(self) -> int:
+        return _int(self.end.get("version")) or 0
+
+
+def _parsed(data: bytes) -> _Answer:
+    """The lines of one answer: rows, then the end line, or one error line."""
+    if not data.endswith(b"\n"):
+        raise _bad()
     try:
-        os.stat(file)
-    except FileNotFoundError:
-        raise SourceError("gone", "no_database") from None
-    except PermissionError:
-        raise SourceError("signed_out", "no_access") from None
+        lines = [json.loads(x) for x in data[:-1].split(b"\n")]
+    except Exception:  # noqa: BLE001  whatever it says may quote the answer
+        raise _bad() from None
+    if not all(isinstance(x, dict) for x in lines):
+        raise _bad()
+    rows, end = lines[:-1], lines[-1]
+    if "error" in end:
+        said = end["error"]
+        raise SourceError(*_SAID[said]) if isinstance(said, str) and said in _SAID else _bad()
+    if end.get("end") is not True or any("end" in r or "error" in r for r in rows):
+        raise _bad()
+    return _Answer(rows, end)
+
+
+def _socket(folder: str) -> str:
+    return os.path.join(os.path.expanduser(folder), SOCKET)
+
+
+async def _ask(folder: str, request: str) -> _Answer:
+    """One request, one connection. Raises SourceError."""
+    data = bytearray()
+    try:
+        async with asyncio.timeout(TIMEOUT_S):
+            reader, writer = await asyncio.open_unix_connection(_socket(folder))
+            try:
+                writer.write(request.encode() + b"\n")
+                await writer.drain()
+                while chunk := await reader.read(65536):
+                    data += chunk
+                    if len(data) > MAX_ANSWER:
+                        raise _bad()
+            finally:
+                writer.close()
+    except TimeoutError:
+        raise SourceError("transient", "slow") from None
     except (OSError, ValueError):
-        raise SourceError("transient", "unreadable") from None
-    con = None
-    try:
-        uri = f"file:{quote(str(file.absolute()))}?mode=ro"
-        con = sqlite3.connect(uri, uri=True, timeout=BUSY_S, isolation_level=None)
-        # a broken byte must not become an error, which would quote the message
-        con.text_factory = lambda b: b.decode("utf-8", "replace")
-        con.execute("PRAGMA query_only=ON")
-        end = time.monotonic() + DEADLINE_S
-        con.set_progress_handler(lambda: time.monotonic() > end, 10_000)
-        con.execute("BEGIN")  # one look: every query sees the same moment
-        yield con
-    except SourceError:
-        raise
-    except sqlite3.Error as e:
-        raise _error(e) from None
-    except Exception:  # noqa: BLE001  whatever it says may quote a row
-        raise SourceError("transient", "unreadable") from None
-    finally:
-        if con is not None:
-            con.close()
+        raise SourceError("transient", "no_reader") from None
+    return _parsed(bytes(data))
 
 
-async def _in_thread[T](path: str, read: Callable[[sqlite3.Connection], T]) -> T:
-    def run() -> T:
-        with _opened(path) as con:
-            return read(con)
-
-    return await asyncio.to_thread(run)
+# ---- what came is outside data -----------------------------------------------------------------------
+def _int(value: Any) -> int | None:
+    return value if type(value) is int and -(2**63) <= value < 2**63 else None
 
 
-def _columns(con: sqlite3.Connection, table: str) -> set[str]:
-    """Which columns this macOS has. `table` is a name of this module."""
-    return {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
-
-
-def _marks(n: int) -> str:
-    return ",".join("?" * n)
+def _str(value: Any, most: int) -> str:
+    if not isinstance(value, str):
+        return ""
+    return value[:most].encode("utf-8", "replace").decode()  # no lone surrogates
 
 
 def _when(value: Any) -> datetime | None:
@@ -144,6 +160,36 @@ def _when(value: Any) -> datetime | None:
         return None
 
 
+@dataclass(frozen=True)
+class _Head:
+    """One row of NEW or READ, as far as the two are alike."""
+
+    guid: str
+    chat: str
+    at: datetime
+    row: int
+    real: bool  # not a system row ("someone joined"), not a tapback, not unsent
+
+
+def _head(r: Mapping[str, Any]) -> _Head | None:
+    guid, chat_id = _str(r.get("id"), MAX_GUID), _str(r.get("chat"), MAX_ID)
+    at, row = _when(_int(r.get("date"))), _int(r.get("row"))
+    item, assoc = _int(r.get("item")), _int(r.get("assoc"))
+    if not guid or not chat_id or at is None or row is None or item is None or assoc is None:
+        return None
+    real = (
+        item == 0 and not 1000 <= assoc <= 3999 and r.get("retracted") == 0 and r.get("unsent") == 0
+    )
+    return _Head(guid, chat_id, at, row, real)
+
+
+def _wanted(h: _Head, chosen: Mapping[str, datetime]) -> bool:
+    """A message of a ticked chat, not older than the tick. The reader has this rule too."""
+    since = chosen.get(h.chat)
+    # to the millisecond, as the tick is stored
+    return h.real and since is not None and h.at >= since - timedelta(milliseconds=1)
+
+
 # ---- the picker: of a chat that is not ticked, this and no more ------------------------------------
 def short(handle: str) -> str:
     """A number or address, short enough to stand in a list of several."""
@@ -154,54 +200,45 @@ def short(handle: str) -> str:
     return handle[:20]
 
 
-_LAST = (
-    "(SELECT m.date FROM chat_message_join j CROSS JOIN message m ON m.ROWID=j.message_id"
-    " WHERE j.chat_id=c.ROWID ORDER BY j.message_id DESC LIMIT 1)"
-)
+def _chat_of(r: Mapping[str, Any]) -> Chat | None:
+    guid = _str(r.get("id"), MAX_ID)
+    if not guid:
+        return None
+    kind, members = _int(r.get("style")), max(0, min(_int(r.get("members")) or 0, 100_000))
+    group = kind == GROUP_STYLE if kind in (GROUP_STYLE, ONE_STYLE) else members > 1
+    title, also = line(_str(r.get("name"), 480), 120), ""
+    if not title:
+        raw = r.get("handles")
+        handles = [h for x in (raw if isinstance(raw, list) else [])[:12] if (h := _str(x, 128))]
+        shown = [short(h) for h in handles[:5]] if group else handles[:1]
+        more = f" +{members - 5}" if group and members > 5 else ""
+        title = line(", ".join(shown), 120) + more or "A chat without a name"
+        also = line(" ".join(handles), 600)
+    return Chat(guid, title, group, members, _when(_int(r.get("date"))), also)
 
 
-def _chats(con: sqlite3.Connection, only: str | None = None) -> list[Chat]:
-    style = "c.style" if "style" in _columns(con, "chat") else "NULL"
-    named = "c.display_name" if "display_name" in _columns(con, "chat") else "NULL"
-    where, args = ("", ()) if only is None else (" WHERE c.guid=?", (only,))
-    rows = con.execute(
-        f"SELECT c.ROWID, c.guid, {named}, {style},"  # noqa: S608  names of this module
-        f" (SELECT COUNT(*) FROM chat_handle_join h WHERE h.chat_id=c.ROWID), {_LAST} FROM chat c{where}",
-        args,
-    ).fetchall()
-    out = []
-    for rowid, guid, name, kind, members, last in rows:
-        if not isinstance(guid, str) or not guid:
-            continue
-        group = kind == GROUP_STYLE if kind in (GROUP_STYLE, ONE_STYLE) else members > 1
-        title, also = line(str(name or ""), 120), ""
-        if not title:  # only then are its members' handles asked for
-            handles = [
-                str(r[0])
-                for r in con.execute(
-                    "SELECT h.id FROM chat_handle_join j JOIN handle h ON h.ROWID=j.handle_id"
-                    " WHERE j.chat_id=? ORDER BY h.id LIMIT 12",
-                    (rowid,),
-                )
-                if r[0]
-            ]
-            shown = [short(h) for h in handles[:5]] if group else handles[:1]
-            more = f" +{members - 5}" if group and members > 5 else ""
-            title = line(", ".join(shown), 120) + more or "A chat without a name"
-            also = line(" ".join(handles), 600)
-        out.append(Chat(guid, title, group, members, _when(last), also))
-    out.sort(key=lambda c: (c.last or datetime.min.replace(tzinfo=UTC), c.id), reverse=True)
-    return out
+@dataclass(frozen=True, repr=False)
+class Listing:
+    chats: list[Chat]  # the one with the newest message first
+    old: bool  # the installed reader is older than this hub expects
 
 
-async def chats(path: str) -> list[Chat]:
-    """Every chat, the one with the newest message first. Raises SourceError."""
-    return await _in_thread(path, _chats)
+async def listing(folder: str) -> Listing:
+    """Every chat. Raises SourceError."""
+    got = await _ask(folder, "CHATS")
+    out = {c.id: c for r in got.rows if (c := _chat_of(r)) is not None}
+    found = sorted(
+        out.values(), key=lambda c: (c.last or datetime.min.replace(tzinfo=UTC), c.id), reverse=True
+    )
+    return Listing(found, got.version < READER_VERSION)
 
 
-async def chat(path: str, chat_id: str) -> Chat | None:
-    got = await _in_thread(path, lambda con: _chats(con, chat_id))
-    return got[0] if got else None
+async def chats(folder: str) -> list[Chat]:
+    return (await listing(folder)).chats
+
+
+async def chat(folder: str, chat_id: str) -> Chat | None:
+    return next((c for c in await chats(folder) if c.id == chat_id), None)
 
 
 # ---- the text of a newer message ---------------------------------------------------------------
@@ -234,78 +271,10 @@ def body_text(blob: object) -> str | None:
         return None
 
 
-# ---- messages of ticked chats ------------------------------------------------------------------
-_SECONDS = "CASE WHEN m.date > 100000000000 THEN m.date / 1000000000.0 ELSE m.date END"
-# the only way to a message: from the ticked chats, and nothing older than the tick
-_TICKED = (
-    "WITH ticked(guid, since) AS (VALUES {})"
-    " SELECT {} FROM ticked t CROSS JOIN chat c ON c.guid = t.guid"
-    " CROSS JOIN chat_message_join j ON j.chat_id = c.ROWID"
-    " CROSS JOIN message m ON m.ROWID = j.message_id"
-)
-
-
-def _ticked(ticked: Mapping[str, datetime], fields: str, rest: str) -> tuple[str, list[Any]]:
-    values = ",".join("(?,?)" for _ in ticked)
-    args = [x for guid, since in ticked.items() for x in (guid, since.timestamp() - EPOCH)]
-    return _TICKED.format(values, fields) + rest, args
-
-
-def _is_message(columns: set[str]) -> str:
-    """SQL: not a system row ("someone joined", a new name), not a tapback, not unsent."""
-    out = [f"{_SECONDS} >= t.since"]
-    if "item_type" in columns:
-        out.append("COALESCE(m.item_type, 0) = 0")
-    if "associated_message_type" in columns:
-        out.append("COALESCE(m.associated_message_type, 0) NOT BETWEEN 1000 AND 3999")
-    if "date_retracted" in columns:
-        out.append("COALESCE(m.date_retracted, 0) = 0")
-    if {"date_edited", "is_empty"} <= columns:
-        out.append("NOT (COALESCE(m.date_edited, 0) > 0 AND COALESCE(m.is_empty, 0) = 1)")
-    return " AND ".join(out)
-
-
-@dataclass(frozen=True)
-class _New:
-    top: int  # the newest row number there is
-    cursor: int  # where the next pass starts
-    rows: list[tuple[str, str, datetime, int]]  # guid, chat, time, row number
-
-
-def _new(con: sqlite3.Connection, ticked: Mapping[str, datetime], cursor: int | None) -> _New:
-    """Ids and times of what is new. No text, no sender."""
-    top = int(con.execute("SELECT COALESCE(MAX(ROWID), 0) FROM message").fetchone()[0])
-    if cursor is None or cursor == top or not ticked:  # first look, or nothing new: cheap
-        return _New(top, top, [])
-    start = max(0, min(cursor, top) - OVERLAP)
-    sql, args = _ticked(
-        ticked,
-        "m.guid, c.guid, m.date, m.ROWID",
-        f" WHERE j.message_id > ? AND {_is_message(_columns(con, 'message'))}"
-        " ORDER BY m.ROWID LIMIT ?",
-    )
-    found = con.execute(sql, [*args, start, PASS + OVERLAP]).fetchall()
-    rows = [
-        (str(guid), str(chat_id), at, int(rowid))
-        for guid, chat_id, date, rowid in found
-        if guid and (at := _when(date)) is not None
-    ]
-    end = int(found[-1][3]) if len(found) == PASS + OVERLAP else top
-    return _New(top, end, rows)
-
-
-def _attached(con: sqlite3.Connection, rowid: int, audio: bool) -> str:
+# ---- one message -----------------------------------------------------------------------------------
+def _attached(mimes: object, audio: bool) -> str:
     """What came with a message, in two words. Never the file or its name."""
-    kinds: list[str] = []
-    if _columns(con, "attachment"):
-        kinds = [
-            str(r[0] or "")
-            for r in con.execute(
-                "SELECT a.mime_type FROM message_attachment_join j JOIN attachment a ON a.ROWID=j.attachment_id"
-                " WHERE j.message_id=? LIMIT 50",
-                (rowid,),
-            )
-        ]
+    kinds = [_str(k, 128) for k in mimes[:50]] if isinstance(mimes, list) else []
     if len(kinds) > 1:
         return f"{len(kinds)} attachments"
     mime = kinds[0] if kinds else ""
@@ -318,96 +287,177 @@ def _attached(con: sqlite3.Connection, rowid: int, audio: bool) -> str:
     return "a file"
 
 
-@dataclass(frozen=True, repr=False)
-class _Row:
-    guid: str
-    chat: str
-    at: datetime
-    mine: bool
-    sender: str
-    text: str
-    how: str  # plain | body | attached | unread
+def _said(r: Mapping[str, Any]) -> tuple[str, str]:
+    """The words, and where they came from: plain | body | attached | unread."""
+    said = _str(r.get("text"), MAX_RAW).replace("\ufffc", "").strip()
+    if said:
+        return "plain", said
+    raw, blob = r.get("body"), None
+    if isinstance(raw, str) and len(raw) <= 2 * MAX_BLOB:
+        with suppress(ValueError):
+            blob = bytes.fromhex(raw)
+    said = (body_text(blob) or "").replace("\ufffc", "").strip()
+    if said:
+        return "body", said
+    if r.get("files") == 1:
+        return "attached", _attached(r.get("attach"), r.get("audio") == 1)
+    return "unread", ""
 
-    def __repr__(self) -> str:
-        return f"_Row({self.guid})"
+
+def _asks(guid: str) -> bool:
+    """Can this id stand in a request line?"""
+    return 0 < len(guid.encode()) <= MAX_GUID and all(c > " " and c != "\x7f" for c in guid)
 
 
-def _rows(
-    con: sqlite3.Connection, ticked: Mapping[str, datetime], rest: str, more: Sequence[Any]
-) -> list[_Row]:
-    have = _columns(con, "message")
+async def _read(
+    folder: str,
+    guid: str,
+    chosen: Mapping[str, datetime],
+    expected: int,
+    chat_id: str | None = None,
+) -> tuple[_Head, dict[str, Any]] | None:
+    if not _asks(guid):
+        return None
+    got = await _ask(folder, f"READ {guid}")
+    _agrees(got, expected)
+    for r in got.rows:
+        h = _head(r)
+        if h and h.guid == guid and _wanted(h, chosen) and chat_id in (None, h.chat):
+            return h, r
+    return None
 
-    def column(name: str, expr: str = "") -> str:
-        return (expr or f"m.{name}") if name in have else "NULL"
 
-    fields = ", ".join(
-        (
-            "m.guid, c.guid, m.date, m.is_from_me, m.ROWID",
-            "(SELECT h.id FROM handle h WHERE h.ROWID = m.handle_id)",
-            f"substr(m.text, 1, {MAX_RAW})",
-            column(
-                "attributedBody",
-                f"CASE WHEN length(m.attributedBody) <= {MAX_BLOB} THEN m.attributedBody END",
-            ),
-            column("cache_has_attachments"),
-            column("is_audio_message"),
-        )
-    )
-    sql, args = _ticked(ticked, fields, f" WHERE {_is_message(have)} AND {rest}")
+def _agrees(got: _Answer, expected: int) -> None:
+    """The reader allows what the hub wrote. Else an empty answer would pass for "nothing new"."""
+    if _int(got.end.get("allowed")) != expected:
+        raise SourceError("transient", "no_allow")
+
+
+# ---- the allow file --------------------------------------------------------------------------------
+def _listed(chosen: Mapping[str, datetime]) -> list[str]:
     out = []
-    for guid, chat_id, date, mine, rowid, handle, text, blob, files, audio in con.execute(
-        sql, [*args, *more]
-    ).fetchall():
-        at = _when(date)
-        if not guid or at is None:
-            continue
-        how, said = "plain", str(text or "").replace("\ufffc", "").strip()
-        if not said:
-            how, said = "body", (body_text(blob) or "").replace("\ufffc", "").strip()
-        if not said:
-            how, said = (
-                ("attached", _attached(con, rowid, bool(audio))) if files else ("unread", "")
-            )
-        out.append(
-            _Row(str(guid), str(chat_id), at, bool(mine), str(handle or ""), said, how)
-        )  # fmt: skip
-    return out
+    for chat_id, since in chosen.items():
+        raw = chat_id.encode("utf-8", "replace")
+        if 0 < len(raw) <= MAX_ID and all(c >= " " and c != "\x7f" for c in chat_id):
+            micros = round(since.timestamp() * 1_000_000)
+            if micros >= 0:
+                out.append(f"{micros} {chat_id}\n")
+    return sorted(out)[:ALLOW_CHATS]
 
 
-def _messages(
-    con: sqlite3.Connection,
-    source_id: str,
-    ticked: Mapping[str, datetime],
-    pointers: Sequence[Pointer],
-) -> list[Message]:
-    wanted = {p.outside_id: p for p in pointers if p.thread_id in ticked}
-    ids = list(wanted)
-    titles: dict[str, str] = {}
-    out: dict[str, Message] = {}
-    for i in range(0, len(ids), 500):
-        part = ids[i : i + 500]
-        for r in _rows(con, ticked, f"m.guid IN ({_marks(len(part))})", part):
-            p = wanted[r.guid]
-            if r.chat != p.thread_id or not r.text:
-                continue
-            if r.chat not in titles:
-                found = _chats(con, r.chat)
-                titles[r.chat] = found[0].name if found else ""
-            sender = "me" if r.mine else line(r.sender)
-            out[r.guid] = Message(
-                source_id,
-                p.outside_id,
-                p.thread_id,
-                r.at,
-                sender,
-                titles[r.chat],
-                plain(r.text),
-                r.mine,
-            )
-    return [out[i] for i in ids if i in out]
+def _current(path: str) -> bytes | None:
+    """The allow file as it stands, only when it is as the reader wants it."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if (
+            not stat.S_ISREG(st.st_mode)
+            or st.st_uid != os.getuid()
+            or stat.S_IMODE(st.st_mode) != 0o600
+        ):
+            return None
+        return os.read(fd, 200_000)
+    finally:
+        os.close(fd)
+
+
+def write_allowed(folder: str, chosen: Mapping[str, datetime]) -> int:
+    """Makes the allow file say `chosen`, atomically, mode 0600, if it differs. Returns how many chats it allows.
+    Only into a folder of the user's own with mode 0700. Raises SourceError."""
+    where = os.path.expanduser(folder)
+    try:
+        st = os.lstat(where)
+    except FileNotFoundError:
+        raise SourceError("transient", "no_reader") from None
+    except (OSError, ValueError):
+        raise SourceError("transient", "bad_folder") from None
+    if (
+        not stat.S_ISDIR(st.st_mode)
+        or st.st_uid != os.getuid()
+        or stat.S_IMODE(st.st_mode) != 0o700
+    ):
+        raise SourceError("transient", "bad_folder")
+    lines = _listed(chosen)
+    content = "".join(lines).encode()
+    target = os.path.join(where, ALLOWED)
+    if _current(target) == content:
+        return len(lines)
+    new = os.path.join(where, f".{ALLOWED}.{secrets.token_hex(8)}")
+    try:
+        fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            os.fchmod(f.fileno(), 0o600)
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(new, target)
+    except OSError:
+        with suppress(OSError):
+            os.unlink(new)
+        raise SourceError("transient", "bad_folder") from None
+    return len(lines)
+
+
+async def allow(db: Database, cfg: Config) -> int:
+    """The ticks of a CONNECTED source into the allow file; none when it is off. Read and written inside one write of
+    the database, so that an older look never overwrites a newer one. Returns how many are allowed. Raises SourceError."""
+    async with db.write() as c:
+        async with c.execute(
+            "SELECT t.chat_id, t.since FROM source_chats t JOIN sources s ON s.id = t.source_id"
+            " WHERE s.kind='imessage' AND s.state='on'"
+        ) as cur:
+            rows = await cur.fetchall()
+        chosen = {r["chat_id"]: at for r in rows if (at := when(r["since"])) is not None}
+        return write_allowed(cfg.messages_reader, chosen)
+
+
+async def publish(db: Database, cfg: Config) -> None:
+    """`allow` after a press or at a turn of the loop: a failure is said and does not stop the caller. The next pass
+    refuses to read until the file is right."""
+    try:
+        await allow(db, cfg)
+    except SourceError as e:
+        if e.code != "no_reader":  # not installed: there is nothing to keep right
+            log.warning("messages reader: the list of allowed chats was not written (%s)", e.code)
 
 
 # ---- the hub's side ----------------------------------------------------------------------------
+@dataclass(frozen=True)
+class _New:
+    top: int  # the newest row number there is
+    cursor: int  # where the next pass starts
+    rows: list[_Head]
+    old: bool  # the installed reader is older than this hub expects
+
+
+async def _new(
+    folder: str, chosen: Mapping[str, datetime], cursor: int | None, expected: int
+) -> _New:
+    """Ids and times of what is new. No text, no sender."""
+    got = await _ask(folder, "HEAD")
+    top, old = _int(got.end.get("head")), got.version < READER_VERSION
+    if top is None or top < 0:
+        raise _bad()
+    if cursor is None or cursor == top or not chosen:  # first look, or nothing new: cheap
+        return _New(top, top, [], old)
+    start = max(0, min(cursor, top) - OVERLAP)
+    limit = min(PASS + OVERLAP, PAGE)
+    got = await _ask(folder, f"NEW {start} {limit}")
+    _agrees(got, expected)
+    raw = got.rows[:limit]
+    heads = [h for r in raw if (h := _head(r)) is not None]
+    end = top
+    if len(raw) >= limit or got.end.get("more") is True:
+        last = _int(raw[-1].get("row")) if raw else None
+        if last is None:
+            raise _bad()
+        end = max(start, min(last, top))
+    return _New(top, end, [h for h in heads if h.row > start and _wanted(h, chosen)], old)
+
+
 async def ticked(db: Database, source_id: str) -> dict[str, datetime]:
     """The chats he ticked, and since when."""
     rows = await db.fetchall(
@@ -442,9 +492,10 @@ async def run_once(db: Database, now: datetime, cfg: Config, *, name: str) -> No
         return
     kept = str(row["cursor"] or "") if row["last_ok"] else ""
     cursor = int(kept) if kept.isdecimal() else None  # first switch-on: from now on
-    chosen = await ticked(db, hand.source_id)
     try:
-        got = await _in_thread(cfg.imessage_db, lambda con: _new(con, chosen, cursor))
+        chosen = await ticked(db, hand.source_id)
+        expected = await allow(db, cfg)
+        got = await _new(cfg.messages_reader, chosen, cursor, expected)
     except SourceError as e:
         async with db.write() as c:
             await note(c, e.code, now)
@@ -453,15 +504,15 @@ async def run_once(db: Database, now: datetime, cfg: Config, *, name: str) -> No
         if await handing.stopped(db, hand):
             return
         still = await ticked(db, hand.source_id)  # one he unticked meanwhile is left out
-        for guid, chat_id, at, rowid in got.rows:
-            since = still.get(chat_id)
-            if since is None or at < since:
+        for h in got.rows:
+            since = still.get(h.chat)
+            if since is None or not _wanted(h, still):
                 continue
-            if cursor is not None and rowid <= min(cursor, got.top) and now - at > LATE:
+            if cursor is not None and h.row <= min(cursor, got.top) and now - h.at > LATE:
                 continue
-            await handing.put(db, c, hand, cfg, guid, chat_id, at, now)
+            await handing.put(db, c, hand, cfg, h.guid, h.chat, h.at, now)
         await store.collector_ok(c, name, now, str(got.cursor))
-        await note(c, "ok", now)
+        await note(c, "old_reader" if got.old else "ok", now)
 
 
 class IMessage:
@@ -474,40 +525,93 @@ class IMessage:
     async def fetch(self, pointers: Sequence[Pointer]) -> list[Message]:
         mine = [p for p in pointers if p.source_id == self.source_id]
         chosen = await ticked(self.db, self.source_id)
-        if not mine or not chosen:
+        wanted = {p.outside_id: p for p in mine if p.thread_id in chosen}
+        if not wanted:
             return []
-        got = await _in_thread(
-            self.cfg.imessage_db, lambda con: _messages(con, self.source_id, chosen, mine)
-        )
+        expected = await allow(self.db, self.cfg)
+        if not expected:  # disconnected: nothing is read
+            return []
+        folder = self.cfg.messages_reader
+        titles = {c.id: c.name for c in await chats(folder) if c.id in chosen}
+        out: list[Message] = []
+        for guid, p in wanted.items():
+            found = await _read(folder, guid, chosen, expected, p.thread_id)
+            if found is None:
+                continue
+            h, r = found
+            _how, said = _said(r)
+            if not said:
+                continue
+            outgoing = r.get("mine") == 1
+            sender = "me" if outgoing else line(_str(r.get("handle"), 128))
+            out.append(
+                Message(
+                    self.source_id,
+                    p.outside_id,
+                    p.thread_id,
+                    h.at,
+                    sender,
+                    titles.get(h.chat, ""),
+                    plain(said),
+                    outgoing,
+                )
+            )
         still = await ticked(self.db, self.source_id)
-        return [m for m in got if m.thread_id in still]
+        return [m for m in out if m.thread_id in still]
 
 
 # ---- the proof ---------------------------------------------------------------------------------
 @dataclass(frozen=True)
 class Check:
-    """Numbers and one date. Nothing else."""
+    """Numbers, a date and code words. Nothing else."""
 
+    version: int
+    db: str  # "ok" or the reader's code word
     chats: int
     newest: datetime | None
-    read: int  # of the newest messages of ticked chats that were looked at
-    plain: int
-    body: int
-    attached: int
-    unread: int
+    allowed: int  # chats the reader's allow file holds; -1: missing or not as it must be
+    read: int = 0  # of the newest messages of ticked chats that were looked at
+    plain: int = 0
+    body: int = 0
+    attached: int = 0
+    unread: int = 0
 
 
-def check(path: str, chosen: Mapping[str, datetime], n: int) -> Check:
-    """For scripts/board_check_messages.py. Raises SourceError."""
-    with _opened(path) as con:
-        count = int(con.execute("SELECT COUNT(*) FROM chat").fetchone()[0])
-        row = con.execute("SELECT date FROM message ORDER BY ROWID DESC LIMIT 1").fetchone()
-        rows = _rows(con, chosen, "1 ORDER BY m.ROWID DESC LIMIT ?", [n]) if chosen else []
-    how = [r.how for r in rows]
+async def check(folder: str, chosen: Mapping[str, datetime], n: int) -> Check:
+    """For scripts/board_check_messages.py. Writes nothing: the reader gives what its allow file allows. Raises SourceError."""
+    got = await _ask(folder, "CHECK")
+    db = got.end.get("db")
+    base = Check(
+        got.version,
+        db if isinstance(db, str) and (db == "ok" or db in _SAID) else "bad_answer",
+        _int(got.end.get("chats")) or 0,
+        _when(_int(got.end.get("newest"))),
+        a if (a := _int(got.end.get("allowed"))) is not None else -1,
+    )
+    if base.db != "ok" or not chosen or base.allowed <= 0:
+        return base
+    newest: deque[_Head] = deque(maxlen=n)
+    after = 0
+    for _ in range(1000):  # a million messages since the ticks at most
+        page = await _ask(folder, f"NEW {after} {PAGE}")
+        heads = [h for r in page.rows[:PAGE] if (h := _head(r)) is not None]
+        newest.extend(h for h in heads if _wanted(h, chosen))
+        last = max((h.row for h in heads), default=after)
+        if (len(page.rows) < PAGE and page.end.get("more") is not True) or last <= after:
+            break
+        after = last
+    how: list[str] = []
+    for h in newest:
+        found = await _read(folder, h.guid, chosen, base.allowed, h.chat)
+        if found is not None:
+            how.append(_said(found[1])[0])
     return Check(
-        count,
-        _when(row[0]) if row else None,
-        len(rows),
+        base.version,
+        base.db,
+        base.chats,
+        base.newest,
+        base.allowed,
+        len(how),
         how.count("plain"),
         how.count("body"),
         how.count("attached"),

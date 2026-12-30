@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""Read-only proof for Board part E (docs/board/MINI-SETUP.md). Prints numbers and dates, never a name, a number, an address
-or a word of a message.
+"""Read-only proof for Board part E (docs/board/MINI-SETUP.md). Prints numbers, dates and code words, never a name, a number,
+an address or a word of a message.
 
-    uv run python scripts/board_check_messages.py --hub-db "$DB" [--messages PATH] [-n 200]
+    uv run python scripts/board_check_messages.py --hub-db "$DB" [--reader FOLDER] [-n 200]
 
-IT PROVES THE PERMISSION OF THE PROGRAM THAT RUNS IT, which on macOS is the Terminal (or ssh) you type it in. The hub is another
-program, started by launchd, with a permission of its own: what the HUB last got is printed under "the hub's own answer", read
-from hub.db. Exit 0 when both are well."""
+It talks to the Messages reader over its socket, as the hub does; it never opens Apple's database, so it needs no permission
+of its own and may be run from any Terminal or over ssh. What the HUB last got is printed first, from hub.db. Exit 0 when both
+are well."""
 
 from __future__ import annotations
 
 import argparse
+import asyncio
 import sqlite3
 import sys
 from datetime import datetime
@@ -26,10 +27,18 @@ from hub.sources import imessage
 from hub.sources.base import SourceError
 
 WHY = {
-    "no_access": "no permission (Full Disk Access)",
-    "no_database": "there is no such file",
-    "locked": "it was locked: run it again",
+    "no_access": "no permission (Full Disk Access for the reader)",
+    "no_database": "there is no Messages database",
+    "busy": "it was busy: run it again",
+    "malformed": "the database is not as expected",
+    "no_reader": "the reader does not answer",
+    "slow": "the reader took too long",
+    "bad_answer": "the reader's answer could not be understood",
+    "no_allow": "the reader's list of allowed chats is not what the hub wrote",
+    "bad_folder": "the reader's folder is not a folder of yours with mode 0700",
+    "old_reader": "it could read it, with a reader older than the hub expects",
 }
+WELL = ("ok", "old_reader")
 
 
 def said(at: datetime | None) -> str:
@@ -37,7 +46,7 @@ def said(at: datetime | None) -> str:
 
 
 def hub_side(path: Path) -> tuple[dict[str, datetime], bool]:
-    """Prints what the hub last got. Returns the ticked chats and whether the hub is well."""
+    """Prints what the hub last got. Returns the ticked chats of a connected source and whether the hub is well."""
     print("The hub's own answer (from hub.db):")
     if not path.is_file():
         print("  hub database: not found (give --hub-db)")
@@ -63,20 +72,48 @@ def hub_side(path: Path) -> tuple[dict[str, datetime], bool]:
         con.close()
     code, _, at = (got[0] if got else "").partition(" ")
     print(f"  source: {source[0] if source else 'never connected'}; chats ticked: {len(ticked)}")
-    print(f"  last time the hub opened Messages: {said(when(at)) if at else 'never'}"
+    print(f"  last time the hub asked for Messages: {said(when(at)) if at else 'never'}"
           f"{'' if not code else ' -> ' + ('it could read it' if code == 'ok' else WHY.get(code, code))}")  # fmt: skip
     if run:
         print(f"  last complete pass: {said(when(run[0]))}; alarm: {'YES' if run[1] else 'no'}")
     else:
         print("  last complete pass: none (passes run only while connected and sorting is not off)")
-    return ticked, code == "ok" and not (run and run[1])
+    on = bool(source and source[0] == "on")
+    return ticked if on else {}, code in WELL and not (run and run[1])
+
+
+def reader_side(folder: str, ticked: dict[str, datetime], n: int) -> bool:
+    print("The Messages reader:")
+    try:
+        got = asyncio.run(imessage.check(folder, ticked, n))
+    except SourceError as e:
+        print(f"  answers: no, {WHY.get(e.code, e.code)}")
+        return False
+    old = got.version < imessage.READER_VERSION
+    print(f"  answers: yes; version {got.version}"
+          f"{f' (OLD: the hub expects {imessage.READER_VERSION}, build it again)' if old else ''}")  # fmt: skip
+    if got.db != "ok":
+        print(f"  may read Messages: no, {WHY.get(got.db, got.db)}")
+        return False
+    print("  may read Messages: yes")
+    print(f"  chats: {got.chats}; newest message: {said(got.newest)}")
+    if got.allowed < 0:
+        print("  its list of allowed chats: missing or not as it must be, so it gives no message")
+    else:
+        print(f"  its list of allowed chats: {got.allowed}")
+    if not ticked or got.allowed <= 0:
+        print("  no chat is ticked and connected: no message was read")
+    else:
+        print(f"  newest {got.read} messages of the ticked chats since they were ticked: {got.plain} with plain text,"
+              f" {got.body} read from attributedBody, {got.attached} only an attachment, {got.unread} not readable")  # fmt: skip
+    return not old
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=(__doc__ or "").partition("\n")[0])
     settings = Settings()
     ap.add_argument("--hub-db", default=settings.db_path, help="the hub's database")
-    ap.add_argument("--messages", default=settings.imessage_db, help="Apple's chat.db")
+    ap.add_argument("--reader", default=settings.messages_reader, help="the reader's folder")
     ap.add_argument("-n", type=int, default=200, help="newest messages of ticked chats to try")
     a = ap.parse_args(argv)
     try:
@@ -84,20 +121,8 @@ def main(argv: list[str] | None = None) -> int:
     except sqlite3.Error:
         print("  the hub database could not be read")
         ticked, hub_well = {}, False
-    print("This program (its own permission, NOT the hub's):")
-    try:
-        got = imessage.check(a.messages, ticked, max(1, min(a.n, 10_000)))
-    except SourceError as e:
-        print(f"  opens Messages: no, {WHY.get(e.code, e.code)}")
-        return 1
-    print("  opens Messages: yes")
-    print(f"  chats: {got.chats}; newest message: {said(got.newest)}")
-    if not ticked:
-        print("  no chat is ticked: no message was read")
-    else:
-        print(f"  newest {got.read} messages of the ticked chats since they were ticked: {got.plain} with plain text,"
-              f" {got.body} read from attributedBody, {got.attached} only an attachment, {got.unread} not readable")  # fmt: skip
-    return 0 if hub_well else 1
+    reader_well = reader_side(a.reader, ticked, max(1, min(a.n, 10_000)))
+    return 0 if hub_well and reader_well else 1
 
 
 if __name__ == "__main__":

@@ -38,6 +38,7 @@ class Picker:
     chosen: int
     on: bool
     problem: str = ""  # our code when Messages cannot be read: then the lists hold only the ticked ones, by their stored name
+    old: bool = False  # the reader works but is older than the hub expects
 
 
 async def _stored(db: Database) -> dict[str, str]:
@@ -50,16 +51,17 @@ async def _stored(db: Database) -> dict[str, str]:
 async def picker(
     db: Database, ctx: AuthContext, cfg: Config, now: datetime, query: str = ""
 ) -> Picker:
-    """Opens Messages: only when he asks for it."""
+    """Asks the Messages reader: only when he asks for it."""
     service._him(ctx)  # noqa: SLF001
     ticked = await _stored(db)
-    problem = ""
+    problem, old = "", False
     try:
-        found = await imessage.chats(cfg.imessage_db)
+        got = await imessage.listing(cfg.messages_reader)
+        found, old = got.chats, got.old
     except SourceError as e:
         found, problem = [], e.code
     async with db.write() as c:
-        await imessage.note(c, problem or "ok", now)
+        await imessage.note(c, problem or ("old_reader" if old else "ok"), now)
     row = await db.fetchone("SELECT state FROM sources WHERE id=?", (SOURCE,))
     known = {c.id for c in found}
     # a ticked one that is gone (or unreadable now) can still be unticked
@@ -77,7 +79,7 @@ async def picker(
         else:
             over[n] += 1
     return Picker(
-        split[0], split[1], over[0], over[1], len(ticked), bool(row and row["state"] == "on"), problem
+        split[0], split[1], over[0], over[1], len(ticked), bool(row and row["state"] == "on"), problem, old
     )  # fmt: skip
 
 
@@ -91,11 +93,24 @@ async def choose(
 ) -> str:
     """ "ticked", "unticked" or "disconnected" (he unticked the last one of a connected source)."""
     service._him(ctx)  # noqa: SLF001
+    did = await _choose(db, ctx, cfg, chat_id, on, now)
+    await imessage.publish(db, cfg)  # the reader allows what is ticked now
+    return did
+
+
+async def _choose(
+    db: Database,
+    ctx: AuthContext,
+    cfg: Config,
+    chat_id: str,
+    on: bool,
+    now: datetime,
+) -> str:
     e = service.entry_of(SOURCE)
     found = None
     if on:  # the chat and its name from Messages itself, never from the form
         try:
-            found = await imessage.chat(cfg.imessage_db, chat_id)
+            found = await imessage.chat(cfg.messages_reader, chat_id)
         except SourceError:
             raise HubError(409, "Messages cannot be read right now") from None
         if found is None:

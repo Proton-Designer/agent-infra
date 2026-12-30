@@ -327,7 +327,7 @@ def build(
             sorter_mode=settings.sorter,
             sorter_accounts=tuple(settings.sorter_accounts),
             drive_own=_drive_own(settings.drive_own_accounts),
-            imessage_db=settings.imessage_db,
+            messages_reader=settings.messages_reader,
         ),
         google=google,
         accounts=Accounts(google, account),
