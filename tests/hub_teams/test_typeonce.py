@@ -287,3 +287,12 @@ def test_the_install_step_replaces_every_installed_copy_that_types(tmp_path):
         assert os.access(tmp_path / name, os.X_OK)
     typing = [n for n in names if "typeonce" not in (tmp_path / n).read_text()]
     assert typing == []
+
+
+def test_a_lower_case_key_hint_is_a_dialog():
+    """Claude Code 2.1.358 writes the bypass question's hint in lower case."""
+    from hub_teams import dialogs
+
+    pane = "  ❯ No, exit\n    Yes, I accept\n\n  enter to confirm · esc to cancel"
+    assert dialogs.showing_dialog(pane)
+    assert not dialogs.showing_dialog(pane + "\n─────\n❯ \n─────\n  ⏵⏵ bypass permissions on")

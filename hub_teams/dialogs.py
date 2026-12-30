@@ -16,7 +16,8 @@ import time
 from collections.abc import Callable
 
 MODE_FOOTERS = ("bypass permissions on", "accept edits on", "shift+tab to cycle", "? for shortcuts")
-KEY_HINT = re.compile(r"^(Enter to [a-z]+|Esc to [a-z ]+|Space to select)\b")
+# any case: Claude Code 2.1.358 writes some hints in lower case
+KEY_HINT = re.compile(r"^(Enter to [a-z]+|Esc to [a-z ]+|Space to select)\b", re.I)
 CHOOSE_HINT = re.compile(r"^(Enter to confirm|Esc to (cancel|dismiss|resume))( · Esc to \w+)?$")
 SUMMARY, FULL, NEVER = (
     "Resume from summary (instant, recommended)",
