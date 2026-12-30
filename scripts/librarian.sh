@@ -10,10 +10,11 @@
 # The session runs in ~/.agent-infra/librarian (instructions installed there by integrations/launchd/install-librarian.sh, OUTSIDE
 # the repo so the build CLAUDE.md does not load). tmux starts claude WITHOUT a shell, so ~/.zshenv is not read: PATH (with ~/.local/bin),
 # HOME, USER, HUB_URL, HUB_MACHINE, HUB_REPO and the fixed identity (HUB_FIXED_AGENT / HUB_FIXED_TOKEN_ITEM, read by the agent-hub
-# plugin's SessionStart hook) are passed explicitly. CLAUDE_CONFIG_DIR is never set (it loses the Keychain login). A previous
+# plugin's SessionStart hook) are passed explicitly. CLAUDE_CONFIG_DIR is not set for ~/.claude (setting it there loses the Keychain
+# login); it is set only when scripts/claude_account.py moved the librarian to another folder. A previous
 # conversation in that folder is continued (--continue); the first start gets a short brief. No token is ever on a command line.
 # Env overrides (tests): TMUX_BIN, CLAUDE_BIN, SECURITY, LIBRARIAN_DIR, LIBRARIAN_SESSION, LIBRARIAN_MODEL, LIBRARIAN_INTERVAL, LIBRARIAN_MAX_LOOPS,
-#   LIBRARIAN_COMPACT_PCT, LIBRARIAN_COMPACT_CMD (tests), CLAUDE_PROJECTS_DIR, HUB_URL, HUB_MACHINE, RESOLVER_SHELL, RESOLVE_DIRS.
+#   LIBRARIAN_COMPACT_PCT, LIBRARIAN_COMPACT_CMD (tests), CLAUDE_PROJECTS_DIR, CLAUDE_ACCOUNTS_FILE, HUB_URL, HUB_MACHINE, RESOLVER_SHELL, RESOLVE_DIRS.
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 SESSION="${LIBRARIAN_SESSION:-librarian}"
@@ -26,6 +27,17 @@ SECURITY="${SECURITY:-security}"
 BRIEF="You are the Brain librarian. Read CLAUDE.md in this folder and follow its startup checklist."
 
 die() { echo "librarian.sh: $*" >&2; exit "${2:-1}"; }
+
+# TWO-ACCOUNTS: the config folder of this service, if it was moved off ~/.claude (hub_teams/accounts.py reads the same file)
+ACCOUNTS="${CLAUDE_ACCOUNTS_FILE:-$HOME/.agent-infra/claude-accounts}"
+CFG="$(sed -n 's/^librarian=//p' "$ACCOUNTS" 2>/dev/null | head -1 || true)"  # no file = the default
+LOGIN_ITEM="Claude Code-credentials"
+if [ -n "$CFG" ]; then
+  [[ "$CFG" =~ ^/[A-Za-z0-9._/@+-]+$ ]] && [ -d "$CFG" ] || die "$ACCOUNTS names a folder for the librarian that is not there: $CFG" 2
+  # Claude Code names a folder's own Keychain item after a hash of the folder
+  LOGIN_ITEM="$LOGIN_ITEM-$(printf '%s' "$CFG" | shasum -a 256 | cut -c1-8)"
+  export CLAUDE_PROJECTS_DIR="${CLAUDE_PROJECTS_DIR:-$CFG/projects}"
+fi
 [[ "$SESSION" =~ ^[A-Za-z0-9_-]{1,40}$ ]] || die "LIBRARIAN_SESSION must be a plain tmux session name" 2
 [[ "$MODEL" =~ ^[A-Za-z0-9._:-]{1,60}$ ]] || die "LIBRARIAN_MODEL has characters that are not allowed" 2
 [[ "$MACHINE" =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || die "HUB_MACHINE must look like 'mini'" 2
@@ -57,7 +69,7 @@ has_conversation() { # Claude keeps conversations in ~/.claude/projects/<path wi
 # Only the item's modification date is read, never the secret.
 login_replaced() {
   local enc mdat; enc="$(printf '%s' "$DIR" | sed 's/[^A-Za-z0-9]/-/g')"
-  mdat="$("$SECURITY" find-generic-password -s "Claude Code-credentials" 2>/dev/null | sed -n 's/.*"mdat".*"\([0-9]\{14\}\)Z.*/\1/p')" || return 1
+  mdat="$("$SECURITY" find-generic-password -s "$LOGIN_ITEM" 2>/dev/null | sed -n 's/.*"mdat".*"\([0-9]\{14\}\)Z.*/\1/p')" || return 1
   [ -n "$mdat" ] || return 1
   python3 -I -B - "${CLAUDE_PROJECTS_DIR:-$HOME/.claude/projects}/$enc" "$mdat" "$STAMP" <<'PY'
 import glob, json, os, sys
@@ -126,6 +138,7 @@ start() {
   for b in "$CLAUDE" "$TMUX_CMD"; do case ":$path:" in *":$(dirname "$b"):"*) ;; *) path="$path:$(dirname "$b")" ;; esac; done
   local envs=("PATH=$path" "HOME=$HOME" "USER=$user" "LOGNAME=$user" "HUB_URL=$URL" "HUB_MACHINE=$MACHINE" "HUB_REPO=$REPO"
               "HUB_FIXED_AGENT=librarian" "HUB_FIXED_TOKEN_ITEM=$ITEM")
+  [ -z "$CFG" ] || envs+=("CLAUDE_CONFIG_DIR=$CFG")
   # CHANNEL-PLUGIN: the librarian is a plain (non-strict) session with the agent-hub plugin: where the managed settings file allows it, its hub
   # messages arrive as the allowlisted channel (no development flag, no dialog); elsewhere it stays as it was (doorbell and hooks)
   local chan=()

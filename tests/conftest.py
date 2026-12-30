@@ -60,6 +60,8 @@ def no_live_service(monkeypatch: pytest.MonkeyPatch) -> None:
 def isolated_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     # no test may see the developer's real LaunchAgents (the console's service rows look for hub-node, mini-worker, ...)
     monkeypatch.setenv("AGENT_INFRA_AGENTS", str(tmp_path / "no-LaunchAgents"))
+    # nor which Claude account this machine's services were moved to
+    monkeypatch.setenv("CLAUDE_ACCOUNTS_FILE", str(tmp_path / "no-claude-accounts"))
     # nor the real agent-job queue of this machine: a job that waits there would show up in a test's reports
     monkeypatch.setenv("AGENT_JOBS_DIR", str(tmp_path / "no-agent-jobs"))
     # ...and this machine's disk holds no job a test starts (the tests of that hold set their own floor)
