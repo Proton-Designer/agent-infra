@@ -1,0 +1,7 @@
+{% extends "console/base_console.html" %}
+{% block title %}Board · Trial · Agent Hub{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{{ asset('board-next.css') }}"><link rel="stylesheet" href="{{ asset('board-trial.css') }}">{% endblock %}
+{% block content %}
+{% include "console/_board_trial.html" %}
+{% endblock %}
+{% block scripts %}<script src="{{ asset('board-next.js') }}"></script><script src="{{ asset('board-trial.js') }}"></script>{% endblock %}
