@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI, Request, Response
 from starlette.middleware.gzip import GZipMiddleware
 
-from hub import alive, board
+from hub import alive, board, machine_memory
 from hub.agents import passport, personas
 from hub.agents.brain_hook import from_settings as brain_hook
 from hub.agents.personas_api import router as personas_router
@@ -295,6 +295,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             parts.start()
             folder = Path(settings.db_path).parent if settings.db_path != ":memory:" else Path(".")
             ground = alive.start_ground(db, folder)
+        if settings.reaper_interval_s > 0:
+            ground.append(
+                alive.start(
+                    "memory of the macOS file-event service",
+                    3 * 3600,
+                    machine_memory.loop(app.state),
+                )
+            )
         app.state.brain_notes = gaps.GraphNotes()
         if settings.brain_gaps == "on":
             ground.append(

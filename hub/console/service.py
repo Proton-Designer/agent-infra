@@ -476,6 +476,8 @@ async def status_bar(
         items += _service_items(await service_rows(db, app_state))
     except Exception:  # ops not importable / unreadable files: the rest of the bar still renders
         pass
+    if getattr(app_state, "fseventsd_big", False):  # only listed while it is too big
+        items.append(_item("fseventsd", "macOS file events", WARN, "over 5 GB"))
     online = await db.fetchone(
         "SELECT COUNT(*) AS n FROM agents a JOIN presence p ON p.agent_id=a.id WHERE a.revoked_at IS NULL"
         " AND p.status IN ('idle','busy','blocked') AND (p.connected=1 OR p.heartbeat_at > ?)",

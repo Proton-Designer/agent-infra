@@ -37,6 +37,7 @@ OTHER_TASKS = {
 }
 # what each loop does in one pass: broken, it must fall silent
 PASSES = [
+    ("memory of the macOS file-event service", "hub.machine_memory", "check"),
     ("doorbells", "hub.delivery.wake", "WakeDispatcher.tick"),
     ("doorbells", "hub.delivery.wake", "WakeDispatcher._check_lapses"),  # steps the tick catches
     ("doorbells", "hub.delivery.wake", "WakeDispatcher._release_held"),
