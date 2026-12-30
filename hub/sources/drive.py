@@ -65,7 +65,7 @@ async def run_once(db: Database, google: Google, now: datetime, cfg: Config, *, 
             for change in got.get("changes", []):
                 try:
                     found = _pointer(change, hand.source_id, hand.since, cfg)
-                except (KeyError, TypeError, ValueError) as e:
+                except Exception as e:  # noqa: BLE001  one odd change must not hold the cursor on its page for good
                     log.error("drive: a change could not be read: %s", type(e).__name__)
                     continue
                 if found and hand.source_id:

@@ -47,6 +47,27 @@ async def test_without_a_chosen_account_sorting_stays_off(db):
 
 
 # ---- Gmail -----------------------------------------------------------------------------------
+async def test_a_mail_that_cannot_be_judged_is_counted_in_every_mailbox(
+    connected: Town, monkeypatch, caplog
+):
+    judge = gmail.rules.judge
+
+    def odd(m: Any, *a: Any) -> Any:
+        if m.header("Subject") == ["Odd one"]:
+            raise RuntimeError("Odd one")
+        return judge(m, *a)
+
+    monkeypatch.setattr(gmail.rules, "judge", odd)
+    for box in (connected.google, connected.business):
+        box.deliver(mail("Odd one", STRANGER))
+        box.deliver(mail("Lunch?", STRANGER))
+    await connected.turn()
+    for source_id in (MAIL, BUSINESS):
+        assert len(await connected.queued(source_id)) == 1
+    assert await hand.private_on(connected.db, connected.now, TZ) == 2
+    assert "could not be judged: RuntimeError" in caplog.text and "Odd one" not in caplog.text
+
+
 async def test_every_new_mail_is_queued_but_those_that_leave_no_trace(connected: Town):
     g = connected.google
     kept = [
@@ -375,6 +396,18 @@ async def test_drive_leaves_out_folders_trash_removed_and_the_hubs_own_edits(con
     await connected.turn()
     assert [r["thread_id"] for r in await connected.queue("drive")] == ["new", "shared"]
     assert await connected.cursor("drive:drive") == str(len(d.changed))
+
+
+async def test_an_odd_drive_change_does_not_hold_the_cursor(connected: Town, caplog):
+    d = connected.drive
+    d.changed.append(
+        {"fileId": "odd", "file": {"modifiedTime": _iso(connected.now), "lastModifyingUser": "Secret Name"}}
+    )  # fmt: skip
+    d.edit("fine", at=connected.now)
+    await connected.turn()
+    assert [r["thread_id"] for r in await connected.queue("drive")] == ["fine"]
+    assert await connected.cursor("drive:drive") == str(len(d.changed))
+    assert "AttributeError" in caplog.text and "Secret" not in caplog.text
 
 
 async def test_a_page_token_google_no_longer_takes_starts_again_at_now(connected: Town, caplog):

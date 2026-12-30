@@ -61,7 +61,7 @@ NO_VERSION = datetime(1970, 1, 1, tzinfo=UTC)  # older than anything: fills blan
 PEOPLE_KEY, PEOPLE_ALIAS = "collect_people", ("system", "people")
 TITLE_MAX = 200
 
-PRIVATE = ""  # in place of the id of a mail that is not for the sorter: it is counted, nothing else
+PRIVATE = ""  # in place of the id of a mail the sorter does not get (private, or it could not be judged): it is counted only
 
 
 @dataclass(frozen=True)
@@ -120,7 +120,7 @@ async def run_once(
                 raise
             except Exception as e:  # noqa: BLE001  one odd mail must not hold up all others: it is counted instead
                 log.error("a mail could not be judged: %s", type(e).__name__)
-                got, pointer = True, None
+                got, pointer = True, (PRIVATE, PRIVATE, now)  # not queued, and counted there too
             if pointer:
                 found.append(pointer)
             if isinstance(got, Taken):
