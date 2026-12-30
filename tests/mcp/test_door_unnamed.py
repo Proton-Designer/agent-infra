@@ -189,6 +189,9 @@ async def test_a_running_break_and_a_second_review_do_not_keep_the_old_id(tmp_pa
                     "INSERT INTO loop_breaks(key, room_id, agents, kind, step, base) VALUES (?,'r',?,'pair',1,'')",
                     (key, agents),
                 )
+            await c.execute(  # refused, though not one of the break's agents
+                "INSERT INTO loop_breaks(key, room_id, agents, kind, step, base, refused) VALUES ('three','r','a,b,peer','hop',1,'','b,member')"
+            )
             await c.execute(
                 "INSERT INTO card_second_reviews(task_id, reviewer_id, requested_at, named_by) VALUES ('t','peer','2026-12-29','member')"
             )
