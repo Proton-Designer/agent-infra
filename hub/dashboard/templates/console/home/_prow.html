@@ -1,0 +1,3 @@
+<div class="h-row t-{{ p.tone or 'none' }}" data-qa="project-row">
+<button type="button" class="h-open h-main" id="pr-{{ p.slug }}" data-drawer="/dashboard/home-next/project/{{ p.id }}"><strong>{{ p.name }}</strong><span class="n-st"><i class="n-dot"></i><b>{{ p.state }}</b><span>{{ p.where }}{% if p.due %} · due {{ p.due.word }}{% endif %}</span></span></button>
+<span class="h-prog">{% if p.total %}{{ bar(p.done, p.total) }}<small>{{ p.done }} of {{ p.total }} tasks</small>{% else %}<small>No tasks yet</small>{% endif %}</span>{{ owner_menu(p.menu) }}<button type="button" class="n-x" id="px-{{ p.slug }}" data-drawer="/dashboard/home-next/project/{{ p.id }}" aria-label="Open {{ p.name }}">{{ chev() }}</button></div>

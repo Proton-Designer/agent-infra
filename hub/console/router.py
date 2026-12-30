@@ -18,11 +18,13 @@ from hub.console.compress import Compressed
 from hub.console.rules import pill_rows
 from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, live_row, render
+from hub.domains.mode import board_mode
 from hub.limits import get_limits
 from hub.messages import service as messages
 from hub.rooms import service as rooms
 from hub.rooms.errors import HubError
 from hub.rooms.service import dm_room_id
+from hub.trust import service as trust
 
 log = logging.getLogger(__name__)
 router = APIRouter(
@@ -53,6 +55,14 @@ async def overview_page(request: Request) -> Response:
     from hub.console.home_page import _mentionable, home_data, latest_reply
 
     chrome = await _chrome(request, got, "overview")
+    if await board_mode(db, request.app.state.settings.board) == "on" and trust.is_owner(got):
+        from hub.console import (
+            home_next_router,
+        )  # the new Home is the page (docs/board/DESIGN-B.md)
+
+        data = await home_next_router.page_context(request, got)
+        chrome["bar"]["needs"] = data["b"]["count"]
+        return render(request, "console/home/page.html", **data, **chrome)
     try:  # the page carries its first content; if building it fails, the page still opens and the regions fetch it themselves
         h = await home_data(request, got)
         reply = await latest_reply(db, got.agent_id)

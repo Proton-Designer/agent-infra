@@ -28,6 +28,7 @@ from hub.console.text import reveal
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.delivery import hook_presence, ladder
+from hub.domains.mode import board_mode
 from hub.messages import attention
 from hub.rooms.errors import HubError
 from hub.teams import ask_owner, cardtruth
@@ -577,7 +578,13 @@ async def top_pills(
     ]
     t = tiles(card["rows"], teams, await _online_count(db), system)
     pushes = await attention.status(db) if attention.ON else None
-    return card["count"], pills(t, card["rows"], teams, system["healthy"], pushes)
+    count = card["count"]
+    if await board_mode(db, app_state.settings.board) == "on":  # the new Home has "Assign" rows too
+        from hub.projects import service as projects
+
+        open_ones = await projects.list_projects(db)
+        count += sum(1 for p in open_ones if not p.owners and p.state == "open")
+    return count, pills(t, card["rows"], teams, system["healthy"], pushes)
 
 
 # ---------------------------------------------------------------------------------------------- briefing text
