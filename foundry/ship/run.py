@@ -3,6 +3,10 @@ one a full `make check` already passed (agent-job remembers it by git tree hash)
 It only moves forward: a conflicting merge is aborted, and after a failed
 check or deploy it stops and says what is on main and what is live. Nothing is reset, forced or retried. After a full success
 the worktree whose head was shipped is removed, if removing it loses nothing.
+`check: after` (low_risk.py says when it is allowed) turns the order round: merge, `make handin` and the change's own tests,
+deploy, then the full check on that tree at once. A red check puts the card back, tells the team and deploys the sha that was
+live before, once, if nothing newer went live since; main is never reset: the repair is a revert commit. One such release at a
+time: ship-after.json in the git folder holds until its check, or one of a later tree, is green.
 After the check and before the deploy it tells the hub, which records the ship as the lead's review of the card ("reviewed by shipping"),
 so that the deploy completes the card. The hub decides whether it counts; no answer from it ever stops a ship."""
 
@@ -15,7 +19,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
-import worktrees  # this folder's own file, so the approval hash covers it
+import low_risk  # this folder's own files, so the approval hash covers them
+import worktrees
 
 # the check and the deploy get neither the runner's import path (the tests could import another checkout's code) nor the
 # caller's hub token and session; the merge keeps them, for its git hooks
@@ -134,9 +139,120 @@ def _reviewed(card: str, sha: str) -> str:
     return f"card: not recorded as reviewed by shipping: {why}. If a review was asked for, it still needs that verdict"
 
 
+AFTER = "ship-after.json"  # in the git folder: the release that is live and whose full check is not green yet
+
+
+def _held(repo: str, state: Path) -> str:
+    """Why an earlier `check: after` release still holds; "" and the file gone when a full check has passed since."""
+    try:
+        got = json.loads(state.read_text())
+        head, pid, red = str(got["head"]), int(got["pid"]), bool(got.get("red"))
+    except FileNotFoundError:
+        return ""
+    except (OSError, ValueError, KeyError, TypeError):
+        return f"{state} cannot be read: look at it, then remove it"
+    if not red and _alive(pid):
+        return f"a quick release is still running ({head[:12] or 'being tested'}, pid {pid})"
+    if _green(repo, _out(repo, "rev-parse", "HEAD^{tree}")):
+        state.unlink(missing_ok=True)
+        return ""
+    what = "failed" if red else "never finished"
+    return f"the full check of {head[:12]} {what}: repair main (a revert commit) and ship that the usual way"
+
+
+def _claim(state: Path, card: str) -> None:
+    """Before the merge, and only one ship gets it."""
+    try:
+        with state.open("x") as out:
+            out.write(json.dumps({"head": "", "card": card, "pid": os.getpid()}))
+    except FileExistsError:
+        raise Stop("another quick release started just now") from None
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def _deploy_dir() -> Path:
+    """Where production runs from, as scripts/prod.sh finds it."""
+    data = os.environ.get("AGENT_INFRA_DATA") or str(
+        Path.home() / "Library/Application Support/agent-infra"
+    )
+    return Path(os.environ.get("AGENT_INFRA_DEPLOY") or f"{data}/deploy")
+
+
+def _live() -> str:
+    """The deployed commit; "" when it cannot be told."""
+    where = _deploy_dir()
+    if not (where / ".git").exists():
+        return ""
+    done = _git(str(where), "rev-parse", "HEAD")
+    return done.stdout.strip() if done.returncode == 0 else ""
+
+
+def _reviews(card: str) -> list[dict[str, Any]]:
+    try:
+        from hubkit import Hub
+
+        got = Hub().request("GET", f"/v1/tasks/{card}/reviews")
+        return [r for r in got["reviews"] if isinstance(r, dict)]
+    except Exception as e:  # noqa: BLE001  no answer is no approval
+        raise Stop(f"the hub did not say who approved the card ({type(e).__name__})") from None
+
+
+def _say_red(card: str, line: str) -> list[str]:
+    """The card goes back to work and the team is told. Each is tried; what did not go through is said."""
+    out = []
+    try:
+        from hubkit import Hub
+
+        hub = Hub()
+        try:
+            hub.move(card, "in_progress", note=line[:2000])
+            out.append("card: back to in progress")
+        except Exception as e:  # noqa: BLE001
+            out.append(f"card NOT moved back ({str(e)[:120]}): move it yourself")
+        me = hub.me()["agent_id"]
+        team = next(t["id"] for t in hub.teams() if t.get("lead_agent_id") == me)
+        hub.send(f"#team-{team}", line, mentions=[me])
+        out.append("told the team room")
+    except Exception as e:  # noqa: BLE001
+        out.append(f"nobody was told ({type(e).__name__}): tell the lead yourself")
+    return out
+
+
+def _after_red(
+    repo: str, card: str, head: str, before: str, log: Path, logs: Path
+) -> tuple[str, list[str]]:
+    """The full check failed with `head` live. Back to `before` once, only while `head` is still what runs."""
+    steps = []
+    live = _live()
+    if not before:
+        back = "NOT rolled back: the sha that was live before is not known"
+    elif live != head:
+        back = f"NOT rolled back: {live[:12] or 'something unknown'} is live now, not {head[:12]}"
+    elif _step(repo, "deploy", ["./scripts/prod.sh", "deploy", before], logs / "ship-rollback.log"):
+        back = f"rolled back: {before[:12]} is live again"
+    else:
+        back = f"ROLLBACK FAILED ({logs / 'ship-rollback.log'}): look before doing anything"
+    line = (
+        f"FULL CHECK RED after deploy: card {card}, {head[:12]} ({log}). {back}. Previous sha: {before or 'unknown'}."
+        " main still has the change: repair it with a revert commit."
+    )
+    steps += _say_red(card, line)
+    return line, steps
+
+
 def ship(given: dict[str, Any]) -> dict[str, Any]:
     repo, card = str(Path(given["repo"]).resolve()), given["card"]
     steps: list[str] = []
+    claimed: Path | None = None  # the hold to give up if nothing went live
     try:
         if _out(repo, "symbolic-ref", "--short", "HEAD") != "main":
             raise Stop("the repository is not on main")
@@ -145,11 +261,29 @@ def ship(given: dict[str, Any]) -> dict[str, Any]:
         sha = _out(repo, "rev-parse", "--verify", f"{given['sha']}^{{commit}}")
         if _git(repo, "merge-base", "--is-ancestor", sha, "HEAD").returncode == 0:
             raise Stop(f"{sha[:12]} is already on main")
+        after = given.get("check") == "after"
+        tests = list(given.get("tests") or [])
+        logs = Path(_out(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+        state = logs / AFTER
+        held = _held(repo, state)
+        # a red check holds only the next quick release: its repair ships the usual way. A running one holds every ship,
+        # since a merge would change the tree under it
+        if held and (after or "still running" in held):
+            raise Stop(held)
+        if after:
+            if why := low_risk.refused_change(repo, sha, tests) or low_risk.refused_review(
+                _reviews(card), sha
+            ):
+                raise Stop(f"check: after is not allowed: {why}")
         title = " ".join(
             (given.get("title") or _out(repo, "log", "-1", "--format=%s", sha)).split()
         )
         message = f"Merge {title}\n\ncard: {card}"
         check, deploy = ["make", "check"], ["./scripts/prod.sh", "deploy"]
+        quick = [
+            ["make", "handin"],
+            ["uv", "run", "pytest", "-q", "-p", "no:cacheprovider", *tests],
+        ]
         if not given.get("execute"):
             steps = [
                 f"git merge --no-ff {sha[:12]} ({title[:80]}; card: {card})",
@@ -157,11 +291,20 @@ def ship(given: dict[str, Any]) -> dict[str, Any]:
                 "tell the hub: your ship is your review of the card, if you did not write it",
                 " ".join(deploy),
             ]
+            if after:
+                steps[1:] = [
+                    *(" ".join(c) for c in quick),
+                    " ".join(deploy),
+                    " ".join(check) + " (red: card back, team told, the previous sha deployed)",
+                ]
             return {
                 "ok": True,
                 "line": "dry run: nothing was changed (execute: true to ship)",
                 "steps": steps,
             }
+        if after:
+            _claim(state, card)
+            claimed = state
         merged = _git(repo, "merge", "--no-ff", "-m", message, sha)
         if merged.returncode:
             _git(repo, "merge", "--abort")
@@ -170,34 +313,79 @@ def ship(given: dict[str, Any]) -> dict[str, Any]:
             )
         head = _out(repo, "rev-parse", "HEAD")
         steps.append(f"merged {sha[:12]} as {head[:12]}")
-        logs = Path(_out(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))
         tree = _out(repo, "rev-parse", "HEAD^{tree}")
-        for name, kind, command in (("check", "test", check), ("deploy", "deploy", deploy)):
-            log = logs / f"ship-{name}.log"
-            if name == "deploy":  # before it: the deploy is what completes an approved card
-                steps.append(_reviewed(card, sha))
-            if name == "check":
-                if _docs_only(repo, head):
-                    steps.append(
-                        "check skipped: the merge changed only docs (no code to lint or test)"
-                    )
-                    continue
-                if (passed := _green(repo, tree)) is not None:
-                    steps.append(
-                        f"check skipped: tree {tree[:12]} already passed a full make check ({passed})"
-                    )
-                    continue
-            if not _step(repo, kind, command, log):
-                live = (
-                    "NOT deployed"
-                    if name == "check"
-                    else "deploy FAILED: look before doing anything"
+        if after:
+            for name, command in (("handin", quick[0]), ("tests", quick[1])):
+                log = logs / f"ship-{name}.log"
+                if not _step(repo, "test", command, log):
+                    raise Stop(f"{name} failed ({log}): {head[:12]} is on main, NOT deployed")
+                steps.append(f"{name} passed")
+            before = _live()
+            if not before:
+                raise Stop(
+                    f"the live sha cannot be told, so there is nothing to go back to: {head[:12]} is on main, NOT deployed"
                 )
-                raise Stop(f"{name} failed ({log}): {head[:12]} is on main, {live}")
-            steps.append(f"{name} passed")
+            state.write_text(
+                json.dumps({"head": head, "before": before, "card": card, "pid": os.getpid()})
+            )
+            log = logs / "ship-deploy.log"
+            if not _step(repo, "deploy", deploy, log):
+                raise Stop(
+                    f"deploy failed ({log}): {head[:12]} is on main, deploy FAILED: look before doing anything"
+                )
+            claimed = None  # it is live: the hold stays until a full check is green
+            steps.append("deploy passed")
+            log = logs / "ship-check.log"
+            if _green(repo, tree) is None and not _step(repo, "test", check, log):
+                state.write_text(
+                    json.dumps(
+                        {
+                            "head": head,
+                            "before": before,
+                            "card": card,
+                            "pid": os.getpid(),
+                            "red": True,
+                        }
+                    )
+                )
+                line, said = _after_red(repo, card, head, before, log, logs)
+                steps += said
+                raise Stop(line)
+            state.unlink(missing_ok=True)
+            steps.append("check passed")
+        else:
+            for name, kind, command in (("check", "test", check), ("deploy", "deploy", deploy)):
+                log = logs / f"ship-{name}.log"
+                if name == "deploy":  # before it: the deploy is what completes an approved card
+                    steps.append(_reviewed(card, sha))
+                if name == "check":
+                    if _docs_only(repo, head):
+                        steps.append(
+                            "check skipped: the merge changed only docs (no code to lint or test)"
+                        )
+                        continue
+                    if (passed := _green(repo, tree)) is not None:
+                        steps.append(
+                            f"check skipped: tree {tree[:12]} already passed a full make check ({passed})"
+                        )
+                        continue
+                if not _step(repo, kind, command, log):
+                    live = (
+                        "NOT deployed"
+                        if name == "check"
+                        else "deploy FAILED: look before doing anything"
+                    )
+                    raise Stop(f"{name} failed ({log}): {head[:12]} is on main, {live}")
+                steps.append(f"{name} passed")
+                if name == "check":
+                    state.unlink(
+                        missing_ok=True
+                    )  # a full check of a later tree: the red one is over
         steps += _tidy(repo, sha)
         return {"ok": True, "line": f"shipped {head[:12]} for card {card}", "steps": steps}
     except Stop as e:
+        if claimed:
+            claimed.unlink(missing_ok=True)
         return {"ok": False, "line": str(e), "steps": steps}
 
 
