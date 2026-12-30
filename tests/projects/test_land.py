@@ -262,3 +262,17 @@ async def test_only_an_open_mail_is_taken_never_a_call(desk: Desk):  # noqa: F81
         "SELECT i.kind, i.state FROM project_things t JOIN items i ON i.id=t.item_id"
     )
     assert [tuple(t) for t in things] == [("mail", "open")] * 2
+
+
+async def test_one_that_was_asked_keeps_a_mail_while_the_projects_owner_is_down(desk: Desk):  # noqa: F811
+    await _mailbox(desk)
+    await _project(desk, "charlie")
+    desk.owners = Owners(
+        desk.w.db, desk.w.sender, notifier=desk, mode="on", owners_of=projects.item_owners
+    )
+    item = await desk.item("m1")
+    await _landed(desk, project_id="p1", new_name=None)
+    await desk.owners.tick(desk.now, {"charlie"})
+    assert (await desk.live(item))[0] == "alpha" and len(await desk.turns(item)) == 1
+    await desk.owners.tick(desk.now, set())  # it is back
+    assert (await desk.live(item))[0] == "charlie"

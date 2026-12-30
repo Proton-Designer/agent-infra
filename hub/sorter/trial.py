@@ -314,7 +314,7 @@ async def results(
         + (" WHERE " + " AND ".join(where) if where else "")
         + " ORDER BY r.sorted_at DESC, r.id DESC LIMIT ?"
     )
-    async with db.write() as c:  # one picture of everything; nothing is written
+    async with db.read() as c:
         rows = await _all(c, sql, (*args, limit + 1))
         more, rows = len(rows) > limit, rows[:limit]
         n = await _now(c, rows, now, owners_on)
@@ -366,7 +366,7 @@ async def accuracy(db: Database, now: datetime, days: int | None) -> Accuracy:
     """Per domain (a part by itself), plus what was unclear and what was skipped. A result counts for what the sorter chose.
     `days` None: all that is kept."""
     since = iso(now - timedelta(days=days)) if days else ""
-    async with db.write() as c:
+    async with db.read() as c:
         got = await _all(
             c,
             "SELECT CASE WHEN verdict IN ('skip','unclear') THEN verdict ELSE COALESCE(domain_id, 'none') END AS k,"
@@ -466,6 +466,6 @@ async def spent(db: Database, now: datetime, tz: str) -> Spent:
     today = now.astimezone(zone).date()
     midnight = datetime.combine(today, time(), zone)
     week = datetime.combine(today - timedelta(days=6), time(), zone)
-    async with db.write() as c:
+    async with db.read() as c:
         [q] = await _all(c, "SELECT COUNT(*) AS n FROM sort_queue WHERE state='waiting'")
         return Spent(await _spell(c, iso(midnight)), await _spell(c, iso(week)), q["n"])

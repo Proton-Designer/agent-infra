@@ -543,7 +543,7 @@ class Owners:
         self, c: aiosqlite.Connection, now: datetime, down: set[str]
     ) -> list[Post]:
         """An item that became a project's while somebody else was only asked about it: the project's owner is asked instead. One
-        that accepted keeps it."""
+        that accepted keeps it, and so does one that was only asked while nobody of the project could take it."""
         posts: list[Post] = []
         for r in await _all(
             c,
@@ -553,6 +553,21 @@ class Owners:
             item = await store.get(c, r["item_id"])
             routes = await self.owners_of(c, item) if self.owners_of and item else None
             if item is None or not routes or r["agent_id"] in {x.agent_id for x in routes}:
+                continue
+            had = {
+                x["agent_id"]
+                for x in await _all(
+                    c,
+                    "SELECT agent_id FROM item_turns WHERE item_id=? AND purpose != 'shadow'"
+                    " AND COALESCE(result,'') NOT IN ('skipped_down','skipped_cannot')",
+                    (item.id,),
+                )
+            }
+            out = down | {x["agent_id"] for x in await _all(c, "SELECT agent_id FROM item_outages")}
+            needs = set(json.loads(r["needs"]))
+            if len(had) >= MAX_OWNERS or not any(
+                needs <= x.can and x.agent_id not in had | out for x in routes
+            ):
                 continue
             posts.append(await self._withdraw(c, r, now))
             posts += await self._give(c, item, json.loads(r["needs"]), now, down)

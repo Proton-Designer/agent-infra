@@ -143,3 +143,17 @@ async def test_a_correction_never_leads_to_what_is_gone(house: House):
     await house.turn(6 * MIN)
     [x] = house.sorter.batches[-1].corrections
     assert (x["domain_id"], x["project_id"]) == (None, None)
+
+
+async def test_what_rings_for_less_cannot_use_up_the_night(house: House):
+    kinds(house, "now")
+    for n in range(alerts.MAX_A_DAY + 1):
+        await house.arrive(f"m{n}")
+        await house.turn(6 * MIN)
+    kinds(house, "night")
+    await house.arrive("urgent")
+    await house.turn(6 * MIN)
+    assert [(n["class"], n["critical"]) for n in await notices(house)][-2:] == [
+        ("digest", 0),
+        ("now", 1),
+    ]

@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import signal
+import subprocess
 import sys
 import time
 from datetime import UTC, datetime, timedelta
@@ -78,11 +79,19 @@ def batch(text: str = f"please send {WORD}") -> Batch:
 
 
 def alive(pid: int) -> bool:
+    """`ps`, because macOS has no /proc: there a look into it would call every process dead."""
+    r = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+    return bool(r.stdout.strip()) and not r.stdout.strip().startswith("Z")
+
+
+def test_the_look_at_a_process_tells_the_two_apart():
+    p = subprocess.Popen(["sleep", "60"])
     try:
-        with open(f"/proc/{pid}/stat") as f:
-            return f.read().rsplit(")", 1)[1].split()[0] != "Z"
-    except OSError:
-        return False
+        assert alive(p.pid)
+    finally:
+        p.kill()
+        p.wait()
+    assert not alive(p.pid)
 
 
 async def test_how_it_is_started(fake, monkeypatch):

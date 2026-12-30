@@ -3,7 +3,8 @@ night = a push at once, also at night; now = a push, after the quiet hours; dige
 more than its place on the board. Only while the sorter is on; the strongest effect counts, once.
 
 The words are the sorter's own one line, never the message's. Where pushes carry no titles, not even the name of the category
-leaves the Mini. Who writes to him can cause a push, so there are only so many a day: the rest are lines of the digest."""
+leaves the Mini. Who writes to him can cause a push, so there are only so many a day: the rest are lines of the digest. The night ones are counted by themselves: what rings for less
+cannot use them up."""
 
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ from hub.messages import attention
 from hub.sorter.ports import Category, Sorted
 
 STRENGTH = {"digest": 1, "now": 2, "night": 3}
-MAX_A_DAY = 6  # pushes in 24 h, all categories together
+MAX_A_DAY = 6  # pushes in 24 h: of the night ones, and of the others
 BARE = "A message you want to hear about, on the hub"
 PREFIX = "sorted|"
 
@@ -55,8 +56,8 @@ async def tell(
     if effect != "digest":
         async with c.execute(
             "SELECT COUNT(*) FROM item_outbox o JOIN item_aliases a ON a.item_id=o.item_id AND a.source='system'"
-            " WHERE a.outside_id LIKE ? AND o.class='now' AND o.state != 'canceled' AND o.send_at > ?",
-            (f"{PREFIX}%", iso(now - timedelta(days=1))),
+            " WHERE a.outside_id LIKE ? AND o.class='now' AND o.critical=? AND o.state != 'canceled' AND o.send_at > ?",
+            (f"{PREFIX}%", int(effect == "night"), iso(now - timedelta(days=1))),
         ) as cur:
             row = await cur.fetchone()
         if row and row[0] >= MAX_A_DAY:

@@ -109,7 +109,7 @@ async def page(board: Board, now: datetime, state: State, keep: str = "") -> dic
         owners_on=await board.owners.mode() == "on",
     )
     spent = await trial.spent(board.db, now, board.facts.tz)
-    async with board.db.write() as c:  # one picture; nothing is written
+    async with board.db.read() as c:
         tree = await domains.tree(c)
         choices = await domains.choices(c, now)
     of = {d.id: d for d in tree}

@@ -143,7 +143,7 @@ async def auto(
         note = {"at": "accuracy", "bad": bad, "text": text}
         return await _body(request, state, said=note, **more)
 
-    async with db.write() as c:
+    async with db.read() as c:
         this = next((d for d in await domains.tree(c) if d.id == which), None)
     if this is None:
         return await said("Nothing changed: it is no longer there.", True, focus="h-accuracy")

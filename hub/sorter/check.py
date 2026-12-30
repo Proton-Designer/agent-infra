@@ -31,18 +31,40 @@ _LINK = re.compile(
     re.I,
 )
 _WORD = re.compile(r"\w+")
-# a one-time code: 4 to 8 digits near a word for one. Amounts, times, parts of a date and longer numbers are none.
+# One-time codes. In any place: 6 to 8 digits in a row, and capitals and digits mixed up (A7F3K9). Near a word for a code or for
+# signing in also: 4 or 5 digits, digits in groups (48 19 20), any letters and digits, digits as words. Amounts with their
+# currency, times, dates and longer numbers are none.
 _CODE_WORD = re.compile(
-    r"\b(?:(?:pass|pin|zip)?codes?|otps?|pins?|tans?|2fa|mfa|pass(?:word|phrase)s?|verif\w*|authenticat\w*|one[- ]time|"
-    r"c[oó]digos?|kennw\w*|passw\w*)\b",
+    r"\b(?:(?:pass|pin|zip)?codes?|otps?|pins?|tans?|2fa|mfa|two[- ]factor|pass(?:word|phrase|key)s?|passw\w*|verif\w*|"
+    r"authenticat\w*|authori[sz]\w*|one[- ]time|log(?:s|ged|ging)?(?: \w+)?[ -]?(?:in|on)|logins?|"
+    r"sign(?:s|ed|ing)?(?: \w+)?[ -]?(?:in|on|up)|signins?|unlock\w*|activat\w*|confirm\w*|security|token|"
+    r"c[oó]digos?|kennw\w*|anmeld\w*|connexion)\b",
     re.I,
 )
-_CODE = re.compile(
-    r"(?<![\w$€£¥+.,/:-])(?:[A-Za-z]{1,3}-)?(?:\d{4,8}|\d{2,4}[ -]\d{2,4})(?![\w%€$£¥]|[.,/:-]\d| ?(?:usd|eur|dollars?|euros?)\b)",
+_AFTER = r"(?![\w%€$£¥]|[.,/:-]\d| ?(?:usd|eur|dollars?|euros?|bucks)\b)"
+_BEFORE = r"(?<![\w$€£¥+])(?<!\d[.,/:-])(?<!(?:usd|eur) )"
+_ANYWHERE = re.compile(
+    rf"{_BEFORE}(?:[A-Z]{{1,3}}-)?\d{{6,8}}{_AFTER}"
+    r"|(?<![\w-])(?=[A-Z\d]*[A-Z]\d+[A-Z])(?=(?:[A-Z]*\d){2})[A-Z\d]{5,12}(?![\w-])"
+)
+_NEAR = re.compile(
+    rf"{_BEFORE}(?:[A-Za-z]{{1,3}}-)?\d{{4,8}}{_AFTER}"
+    rf"|{_BEFORE}\d{{1,4}}(?:[ -]\d{{1,4}}){{1,7}}{_AFTER}"
+    r"|(?<![\w-])(?=[A-Za-z]*\d)(?=\d*[A-Za-z])[A-Za-z\d]{4,12}(?![\w-])"
+    r"|\b(?:(?:zero|oh|one|two|three|four|five|six|seven|eight|nine)[ ,-]+){3,}"
+    r"(?:zero|oh|one|two|three|four|five|six|seven|eight|nine)\b",
     re.I,
 )
 _MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
-_YEAR = re.compile(rf"\b(?:{_MONTH}(?: \d{{1,2}}(?:st|nd|rd|th)?,?)?|\d{{1,2}}\.) $", re.I)
+_DATE_BEFORE = re.compile(rf"\b(?:{_MONTH}(?: \d{{1,2}}(?:st|nd|rd|th)?,?)?|\d{{1,2}}\.) $", re.I)
+_DATE = re.compile(
+    r"(?:19|20)\d\d-(?:0?[1-9]|1[0-2])-(?:0?[1-9]|[12]\d|3[01])"  # 2027-01-14
+    r"|(?:0?[1-9]|[12]\d|3[01])[ -](?:0?[1-9]|1[0-2])[ -](?:19|20)\d\d"
+    r"|(?:0?[1-9]|1[0-2])[ -](?:0?[1-9]|[12]\d|3[01])[ -](?:19|20)\d\d"
+    r"|\d{1,2}(?:st|nd|rd|th|am|pm|h)",
+    re.I,
+)
+LEFT_OUT = "(number left out)"
 CODE_NEAR = 40  # characters
 
 
@@ -79,15 +101,24 @@ class Seen:
 
 
 def without_codes(text: str) -> str:
-    """Takes out a number that looks like a one-time code. In doubt it goes: the message itself still has it."""
-    words = [m.span() for m in _CODE_WORD.finditer(text)]
+    """Takes out what looks like a one-time code. In doubt it goes: the message itself still has it."""
 
     def one(m: re.Match[str]) -> str:
+        said, before = m[0], text[: m.start()]
+        if _DATE.fullmatch(said):
+            return said
+        after_month = _DATE_BEFORE.search(before)
+        if after_month and re.fullmatch(r"(?:\d{1,2} )?(?:19|20)\d\d", said):
+            return said
+        if said[0].isdigit() and " " in said or "-" in said:
+            if not 4 <= sum(ch.isdigit() for ch in said) <= 8:
+                return said
+        words = [w.span() for w in _CODE_WORD.finditer(text)]
         near = any(a < m.end() + CODE_NEAR and b > m.start() - CODE_NEAR for a, b in words)
-        year = re.fullmatch(r"(?:19|20)\d\d", m[0]) and _YEAR.search(text[: m.start()])
-        return m[0] if not near or year else "(number left out)"
+        return LEFT_OUT if near else said
 
-    return _CODE.sub(one, text)
+    text = _ANYWHERE.sub(LEFT_OUT, text)
+    return _NEAR.sub(one, text)
 
 
 def line(value: str, limit: int, seen: Seen, instead: str) -> str:
