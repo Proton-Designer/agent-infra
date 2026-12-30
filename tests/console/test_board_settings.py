@@ -184,6 +184,47 @@ async def test_connect_shows_the_command_and_sees_the_sign_in_by_itself(hub, c, 
     assert [r["target"] for r in rows] == ["gmail-business"]
 
 
+async def disconnected(c: httpx.AsyncClient, source_id: str) -> str:
+    ask = await press(c, "disconnect", source_id=source_id)
+    return await press(c, "disconnect", source_id=source_id, ct=token(ask)) if 'name="ct"' in ask and "Also delete" not in ask else ask  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("sid", "key", "part", "stops"),
+    [
+        ("gmail-personal", "collect_gmail_mode", "gmail", "mail and flight news"),
+        ("calendar", "collect_calendar_mode", "calendar", "calls and flights"),
+    ],
+)
+async def test_what_a_part_reads_is_asked_about_before_it_stops(hub, c, sid, key, part, stops):
+    def of_part(text: str) -> str:
+        return text.split(f'data-qa="board-part" data-qa-id="{part}"')[1].split('data-qa="board-part"')[0]  # fmt: skip
+
+    await put(hub, key, "on")
+    assert "Disconnected under" not in of_part(await page(c))
+    for ct in ("", "forged"):
+        ask = await press(c, "disconnect", source_id=sid, ct=ct)
+        assert "Disconnect " in ask and stops in ask and "Keep it" in ask
+        assert await source(hub, sid) is None  # nothing stopped yet
+    done = await press(c, "disconnect", source_id=sid, ct=token(ask))
+    assert said(done)[1] == "Disconnected. Nothing more is read."
+    assert await source(hub, sid) == "off" and "Disconnected under" in of_part(await page(c))
+
+
+async def test_a_sign_in_panel_from_before_a_disconnect_connects_nothing(hub, c, googles):
+    def drawn(text: str) -> str:
+        return re.search(r'name="drawn" value="([^"]*)"', text).group(1)  # type: ignore[union-attr]
+
+    mine = drawn(await press(c, "connect", source_id="gmail-business"))
+    await press(c, "disconnect", source_id="gmail-business")  # in another tab
+    googles[keychain_item("gmail", "business")].token = {"gmail": "g2"}
+    for old in (mine, "off|2020-01-01T00:00:00.000Z"):
+        late = await press(c, "signin", source_id="gmail-business", drawn=old)
+        assert "meanwhile" in said(late)[1] and 'hx-trigger="every 5s"' not in late
+        assert await source(hub, "gmail-business") == "off"
+    assert said(await press(c, "connect", source_id="gmail-business"))[1].startswith("Connected")
+
+
 async def test_disconnect_then_offers_to_delete_what_was_stored(hub, c, googles):
     googles[""].token = {"gmail": "g1", "calendar": "c1"}
     assert said(await press(c, "connect", source_id="gmail-personal"))[1].startswith("Connected")
@@ -192,7 +233,7 @@ async def test_disconnect_then_offers_to_delete_what_was_stored(hub, c, googles)
             "INSERT INTO sort_queue(source_id, outside_id, thread_id, arrived_at, queued_at)"
             " VALUES ('gmail-personal','m1','t','2027-01-01T00:00:00.000Z','2027-01-01T00:00:00.000Z')"
         )
-    offer = await press(c, "disconnect", source_id="gmail-personal")
+    offer = await disconnected(c, "gmail-personal")
     assert "Also delete what was stored from Personal Gmail?" in offer and "Keep it" in offer
     assert said(offer)[1] == "Disconnected. Nothing more is read."
     assert await source(hub, "gmail-personal") == "off"

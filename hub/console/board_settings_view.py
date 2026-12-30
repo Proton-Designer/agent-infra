@@ -86,6 +86,20 @@ def _chat_words(s: service.Seen, chosen: int, code: str, sorting_on: bool) -> tu
     return "Connected", False
 
 
+STOPS = {
+    "gmail": "The mail and flight news on your Board stop too, and their alerts.",
+    "calendar": "The calls and flights on your Board stop too, and the reminders before them.",
+}
+
+
+async def stops_with(board: Board, ctx: AuthContext, source_id: str) -> str:
+    """What else ends when this source is disconnected; "" when no part of the board reads it."""
+    for s in await service.sources(board.db, ctx, board.accounts, board.collect):
+        if s.entry.id == source_id and s.part and s.state != "off":
+            return STOPS[s.entry.kind]
+    return ""
+
+
 def _state_words(s: service.Seen, sorting_on: bool, mail_part: bool) -> tuple[str, bool]:
     """One sentence on how it stands, and whether something is wrong."""
     if s.state == "on":

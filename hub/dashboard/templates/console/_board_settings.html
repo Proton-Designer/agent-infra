@@ -21,7 +21,7 @@
 <p>On the Mac Mini, in the hub’s folder, run this and allow the one permission Google shows:</p>
 <p><code class="n-cmd">{{ waiting.command }}</code></p>
 <p class="n-hint">This page sees by itself when the sign-in is there, and connects.</p>
-<form hx-post="{{ at_url }}signin" hx-trigger="every 5s" hx-target="#board-root" hx-swap="outerHTML"><input type="hidden" name="source_id" value="{{ waiting.id }}"></form>
+<form hx-post="{{ at_url }}signin" hx-trigger="every 5s" hx-target="#board-root" hx-swap="outerHTML"><input type="hidden" name="source_id" value="{{ waiting.id }}"><input type="hidden" name="drawn" value="{{ waiting.drawn }}"></form>
 </div>{% endif %}
 {% for g in groups %}<h3 class="n-g">{{ g.name }}</h3>
 <div class="n-list">{% for s in g.rows %}

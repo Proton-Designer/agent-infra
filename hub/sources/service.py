@@ -47,6 +47,7 @@ class Seen:
     waiting: int  # pointers not yet sorted
     stored: int  # everything `forget` would take from the queue and the chats
     read_by_part: bool  # never connected, but the Mail or Calendar part reads it
+    part: bool = False  # the Mail or Calendar part is on and reads this one, connected or not
 
 
 def _him(ctx: AuthContext) -> None:
@@ -101,6 +102,7 @@ async def sources(db: Database, ctx: AuthContext, accounts: Accounts, cfg: Confi
                 waiting,
                 total,
                 row is None and present and modes[e.kind] != "off",
+                present and modes[e.kind] != "off",
             )
         )
     return out
@@ -118,14 +120,35 @@ async def _upsert(
     )  # fmt: skip
 
 
+class Stale(HubError):
+    """Something was pressed on this source after the sign-in panel was drawn."""
+
+    def __init__(self) -> None:
+        super().__init__(409, "it was changed meanwhile, press Connect again")
+
+
+async def drawn(db: Database, source_id: str) -> str:
+    """How the source stands, for a sign-in panel: `connect` takes the panel's word only while it still stands so."""
+    row = await db.fetchone("SELECT state, updated_at FROM sources WHERE id=?", (source_id,))
+    return f"{row['state']}|{row['updated_at']}" if row else ""
+
+
 async def connect(
-    db: Database, ctx: AuthContext, source_id: str, accounts: Accounts, now: datetime
+    db: Database,
+    ctx: AuthContext,
+    source_id: str,
+    accounts: Accounts,
+    now: datetime,
+    *,
+    panel: str | None = None,  # `drawn` when the waiting panel was made; None = he pressed Connect
 ) -> bool:
-    """False: there is no sign-in for it yet, and nothing changed."""
+    """False: there is no sign-in for it yet, and nothing changed. Raises Stale for a panel left open over a Disconnect."""
     _him(ctx)
     e = entry_of(source_id)
     if e.needs:
         raise HubError(409, f"{e.label}: {e.needs.lower()}")
+    if panel is not None and panel != await drawn(db, e.id):
+        raise Stale
     if e.kind != "imessage" and not await accounts.of(e.kind, e.account).signed_in(e.kind):  # pyright: ignore[reportArgumentType]
         return False
     async with db.write() as c:
@@ -133,8 +156,10 @@ async def connect(
             async with c.execute("SELECT 1 FROM source_chats WHERE source_id=?", (e.id,)) as cur:
                 if await cur.fetchone() is None:
                     raise HubError(409, "choose at least one chat first")
-        async with c.execute("SELECT state FROM sources WHERE id=?", (e.id,)) as cur:
+        async with c.execute("SELECT state, updated_at FROM sources WHERE id=?", (e.id,)) as cur:
             row = await cur.fetchone()
+        if panel is not None and panel != (f"{row['state']}|{row['updated_at']}" if row else ""):
+            raise Stale
         if row is None or row["state"] != "on":
             await _upsert(c, e, "on", json.dumps({"since": iso(now)}), now)
             await audit(c, ctx.agent_id, "board.source_connect", e.id)
