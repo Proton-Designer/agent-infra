@@ -24,9 +24,9 @@ def draw(plan: list[dict]) -> str:
 
 
 def test_the_names_come_from_one_setting(monkeypatch):
-    assert Settings(_env_file=None).plan_accounts == ["main=Plan 1", "claude-b=Plan 2"]
+    assert Settings(_env_file=None).plan_accounts == ["main=Plan 1", "claude-b=Plan 2"]  # type: ignore[call-arg]
     monkeypatch.setenv("HUB_PLAN_ACCOUNTS", "main=Atlas, claude-b=Sage")
-    assert Settings(_env_file=None).plan_accounts == ["main=Atlas", "claude-b=Sage"]
+    assert Settings(_env_file=None).plan_accounts == ["main=Atlas", "claude-b=Sage"]  # type: ignore[call-arg]
 
 
 @pytest.mark.asyncio
