@@ -15,8 +15,10 @@ from typing import Any
 
 from hub.agents import services
 from hub.auth.deps import AuthContext
+from hub.collectors import config as collect
 from hub.console.text import reveal
 from hub.db.conn import Database
+from hub.domains.mode import board_mode
 from hub.goals import service as goals
 from hub.limits import Limits
 from hub.oauth import service as oauth
@@ -494,7 +496,12 @@ async def status_bar(
     system = await home.system_panel(db, app_state, items)
     n_needs, pills = await home.top_pills(db, app_state, owner_id, system, datetime.now(UTC))
     unread = sum(e["n"] for e in (await unread_dms(db, owner_id))["real"])
+    board = getattr(app_state, "board", None)
+    menu_six = await board_mode(db, s.board) == "on"  # the console's menu (base_console.html)
+    trial = bool(menu_six and board and await collect.sorter_mode(db, board.collect) != "off")
     return {
+        "menu_six": menu_six,
+        "trial_tab": trial,
         "items": items, "needs": n_needs, "paused": paused, "unread": unread,
         "system": system, "pills": pills,
     }  # fmt: skip

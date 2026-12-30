@@ -19,7 +19,7 @@ from fastapi.responses import HTMLResponse, Response
 from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
 from hub.console import board_owners_view as owners_view
-from hub.console import home, needs_card
+from hub.console import board_view, home, needs_card
 from hub.console import home_next_view as view
 from hub.console.compress import Compressed
 from hub.console.text import clean
@@ -176,6 +176,10 @@ async def page_context(request: Request, ctx: AuthContext) -> dict[str, Any]:
     db = get_db(request)
     await _seeded(request)
     data = await _body_data(request, await _load(request, ctx))
+    if (
+        await board_mode(db, request.app.state.settings.board) == "on"
+    ):  # the Board page's questions and items live here now
+        data |= await board_view.needs(request.app.state.board, datetime.now(UTC))
     return data | {
         "mentionable": await _mentionable(db),
         "reply": await latest_reply(db, ctx.agent_id),

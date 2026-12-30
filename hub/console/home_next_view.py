@@ -23,6 +23,7 @@ from hub.domains.service import Owner
 from hub.projects import asks
 from hub.projects import service as projects
 from hub.teams import directive_files
+from hub.trust import service as trust
 
 URL = "/dashboard/home-next"
 TONES = {"Assign": "warn", "Decide": "bad", "Answer": "go", "Review": "go", "Do": "ok"}
@@ -394,6 +395,8 @@ async def body(v: Ctx, *, owner: str = "") -> dict[str, Any]:
         "date": f"{local:%A}, {local:%B} {local.day}",
         "greeting": f"{hello}, Ayman",
         "needs": v.rows,
+        "asked_above": bool(await trust.open_taps(v.db, v.now))
+        or bool(await v.db.fetchone("SELECT 1 FROM fact_questions WHERE closed_at IS NULL")),
         # an unanswered question is never swept away with the rest: it has its own Dismiss
         "dismissable": [
             r["row"]

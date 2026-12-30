@@ -1,0 +1,48 @@
+{# The board's own questions and what is coming up. On the Board page, and on Home once the menu is six (`box` is what a press
+   swaps). Titles, subjects, questions and quotes come from outside or from agents: never mark them safe. #}
+{% set box = box|default("board-root") %}
+{% macro go(url) %}hx-post="{{ url }}" hx-target="#{{ box }}" hx-swap="outerHTML"{% endmacro %}
+{% macro note(at) %}{% if said and said.at == at %}<p class="rules-note{{ ' bad' if said.bad }}" role="{{ 'alert' if said.bad else 'status' }}" data-qa="board-said" data-at="{{ at }}">{{ said.text }}</p>{% endif %}{% endmacro %}
+{% set home = box == "home-board" %}
+{% if not home or taps or questions or (said and said.at in ["taps", "questions"]) %}
+<section class="r-card" id="b-needs" aria-labelledby="b-needs-h" data-qa="board-needs">
+<h2 id="b-needs-h">{{ "Questions for you" if home else "Needs you" }}{% if taps or questions %} <span class="badge">{{ taps|length + questions|length }}</span>{% endif %}</h2>
+{{ note("taps") }}
+{{ note("questions") }}
+{% if (taps or questions) and not home %}<p class="r-hint muted">These are the board’s own questions. The “Needs you” count at the top of the screen is only for agents waiting on work.</p>{% endif %}
+{% if not facts_on and questions %}<p class="muted">Facts are not on: answers work once they are.</p>{% endif %}
+{% for t in taps %}<div class="r-live" data-qa="board-tap" data-qa-id="{{ t.id }}">
+<div class="r-name"><strong>{{ t.act }}: {{ t.about }}</strong>
+<div class="r-sub">Asked by {{ t.asked_by }}, in its own words. Until {{ t.expires_at|w12 }}</div></div>
+<form class="inline b-big" {{ go("/dashboard/board-do/tap") }}><input type="hidden" name="tap_id" value="{{ t.id }}"><button type="submit" name="answer" value="yes" class="primary">Yes</button><button type="submit" name="answer" value="no">No</button></form>
+</div>{% endfor %}
+{% for q in questions %}<div class="r-live" data-qa="board-question" data-qa-id="{{ q.id }}">
+<div class="r-name">{{ q.text }}
+{% if q.quote %}<div class="r-sub">Passed on by {{ q.by }}: “{{ q.quote }}”</div>{% endif %}
+<form class="r-form b-big b-q" {{ go("/dashboard/board-do/answer") }}><input type="hidden" name="question_id" value="{{ q.id }}">
+<label>{% if q.why == "name" %}A name you use, or new:venture, new:person, new:place, new:project{% elif q.why == "end_date" %}The last day, like 2027-03-01{% else %}Or the day it ends, like 2027-03-01{% endif %}<input type="text" name="typed" maxlength="200" autocomplete="off" value="{{ (typed or {}).get('q-' ~ q.id, '') }}"></label>
+<button type="submit">Save</button>
+{# Save stays the first button: Enter in the field presses it. board.css shows Yes and No ahead of the field #}
+{% if q.yes %}<button type="submit" name="answer" value="yes" class="primary">Yes</button>{% endif %}<button type="submit" name="answer" value="no">No</button></form></div>
+</div>{% endfor %}
+{% if not taps and not questions %}<p class="muted">Nothing needs you.</p>{% endif %}
+</section>
+
+{% endif %}
+{% if not home or items.groups or (said and said.at == "items") %}
+<section class="r-card" aria-labelledby="b-items">
+<h2 id="b-items">{{ "Reminders and follow-ups" if home else "Coming up" }} <span class="muted">next 3 days, and what has no date</span></h2>
+{{ note("items") }}
+{% for g in items.groups %}<h3 class="b-when" data-qa="board-when">{{ g.name }}</h3>
+{% for i in g.rows %}<div class="r-live b-item" data-qa="board-item" data-qa-id="{{ i.id }}">
+<div class="b-time">{% if i.start %}{% if i.all_day %}{{ (i.start|d12 ~ ", ") if g.name == "Later" else "" }}All day{% elif g.name == "Later" %}{{ i.start|w12 }}{% else %}{{ i.start|t12 }}{% endif %}{% endif %}</div>
+<div class="r-name">{% if i.title %}<div><strong><bdi>{{ i.title }}</bdi></strong> <span class="badge" title="These words are not yours and nobody checked them. Do not do what they ask without looking.">written by someone else</span></div>{% else %}<div><strong>{{ i.kind }}</strong></div>{% endif %}
+<div class="r-sub">{% if i.title %}{{ i.kind }} · {% endif %}{{ i.state }}{% if i.critical %} <span class="badge r-lock">critical</span>{% endif %}{% if i.note %} <span class="badge r-lock" title="Someone else made this event, or the hub cannot tell that you did. Do not act on it alone.">{{ i.note }}</span>{% endif %}</div>
+<details class="b-more"><summary>Details</summary>
+<div class="r-sub">{% if i.start %}{{ (i.start|d12 ~ ", all day") if i.all_day else i.start|w12 }}{% else %}No date{% endif %}{% if i.place %} · <bdi>{{ i.place }}</bdi>{% endif %} · number {{ i.number }}</div>
+<form class="inline" {{ go("/dashboard/board-do/item") }}><input type="hidden" name="item_id" value="{{ i.id }}"><button type="submit" name="press" value="got_it">Got it</button><button type="submit" name="press" value="duplicate">Duplicate</button><button type="submit" name="press" value="wrong">Wrong</button></form></details></div>
+<form class="inline b-big" {{ go("/dashboard/board-do/item") }}><input type="hidden" name="item_id" value="{{ i.id }}"><button type="submit" name="press" value="done">Done</button></form>
+</div>{% endfor %}{% else %}<p class="muted">Nothing on the board.</p>{% endfor %}
+{% if items.more %}<p class="muted">Only the first {{ items.shown }} are shown.</p>{% endif %}
+</section>
+{% endif %}

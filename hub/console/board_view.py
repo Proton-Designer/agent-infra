@@ -178,6 +178,17 @@ async def page(board: Board, now: datetime, query: str = "") -> dict[str, Any]:
     }
 
 
+async def needs(board: Board, now: datetime) -> dict[str, Any]:
+    """The page's "Needs you" and "Coming up" alone (`_board_needs.html`): Home shows them once the menu is six."""
+    taps = [_tap(t) for t in await trust.open_taps(board.db, now)]
+    return {
+        "taps": taps,
+        "questions": await _questions(board, now),
+        "items": await _items(board, now, {t["subject"].partition("|")[0] for t in taps}),
+        "facts_on": await facts.mode(board.db, board.facts) == "on",
+    }
+
+
 def _summary(status: dict[str, Any], items: dict[str, Any], needs: int) -> dict[str, Any]:
     """The one line at the top, and why something he expects is not happening."""
     modes = {p["id"]: p["mode"] for p in status["parts"]}
@@ -270,7 +281,7 @@ async def _status(board: Board, now: datetime) -> dict[str, Any]:
             continue
         r = rows.get(name)
         if name in off:
-            why[part].append("Disconnected under Board > Settings > Sources: nothing is read.")
+            why[part].append("Disconnected under Sources in Settings: nothing is read.")
             continue
         if of[part] == "shadow" and sending:
             why[part].append("Rests: in shadow it only runs while alerts are not on.")

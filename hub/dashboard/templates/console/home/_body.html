@@ -13,7 +13,7 @@
 <button type="button" class="h-open" id="ask-{{ r.id }}" data-drawer="/dashboard/home-next/ask/{{ r.key|urlencode }}" data-qa="ny-open"><strong>{{ r.title }}</strong><span>{% if r.project_name %}<b>{{ r.project_name }}</b>{% endif %}{% if r.who %}{% if r.project_name %} · {% endif %}{{ r.who }}{% endif %}{% if r.due %} · <span class="{{ 'c-bad' if r.due.now }}">Due {{ r.due.word }}</span>{% endif %}</span></button>
 {% if r.kind == "Assign" %}{{ owner_menu(r.menu) }}{% else %}<button type="button" class="n-act primary" id="act-{{ r.id }}" data-drawer="/dashboard/home-next/ask/{{ r.key|urlencode }}" aria-label="{{ r.button }}: {{ r.title }}">{{ r.button }}</button>{% endif %}
 </div>
-{% else %}<p class="n-empty">Nothing is waiting for you.</p>{% endfor %}
+{% else %}<p class="n-empty">Nothing {{ "else " if b.asked_above }}is waiting for you.</p>{% endfor %}
 </div>
 <div class="h-quiet">
 {% if b.dismissable|length > 1 %}{{ dismiss_all(b.dismissable, "rows") }}{% endif %}
