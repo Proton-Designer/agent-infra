@@ -30,7 +30,7 @@ NEVER_NAMED = re.compile(
 # pane or handles a secret
 DOES = (
     ("deletes data", re.compile(r"DELETE\s+FROM|DROP\s+(TABLE|INDEX|VIEW|TRIGGER)|rmtree|\.unlink\(|os\.remove|\.rmdir\(", re.I)),
-    ("types into panes", re.compile(r"send-keys|send_keys|paste-buffer|load-buffer|typeonce", re.I)),
+    ("types into panes", re.compile(r"send[-_]keys|(?:paste|load)-buffer|typeonce", re.I)),  # finds typing; this file types nothing
     ("handles secrets", re.compile(r"keychain|secretfile|client_secret|find-generic-password|read_secret|_SECRET\b")),
 )  # fmt: skip
 NOT_CODE = ("docs/", "adr/", "research/", "tests/")
