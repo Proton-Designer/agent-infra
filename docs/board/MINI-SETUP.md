@@ -28,7 +28,7 @@ Migration `081_board_projects.sql`: a project is a row of `goals`; the new table
 **Off again:** `board_mode` = `off`: the present Home is back at once. Projects made meanwhile stay as goals and show under Work.
 
 Good to know:
-- "New task" shows only once `/dashboard/work/tasks/new` exists (the lead's engineers build it); then it needs no change here.
+- "New task" opens the same form as the Work page (`/dashboard/work/tasks/new`).
 - An item of a project goes to that project's owners through hub/owners, so an owner is asked only while `HUB_OWNERS` is on. With it off or in shadow, a new message in a project is listed there and wakes nobody.
 - `ask_owner` takes optional `points`, `effects`, `otherwise`, `look`, `steps`, `links` and `kind`. A question without them still opens. The agents' instructions do not mention them yet.
 

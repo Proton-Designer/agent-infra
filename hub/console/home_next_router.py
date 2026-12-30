@@ -79,16 +79,11 @@ async def _load(request: Request, ctx: AuthContext) -> view.Ctx:
     )  # fmt: skip
 
 
-def new_task_exists(request: Request) -> bool:
-    return any(getattr(r, "path", "") == view.NEW_TASK_PATH for r in request.app.routes)
-
-
 async def _body_data(request: Request, v: view.Ctx) -> dict[str, Any]:
     owner = request.headers.get("x-home-owner", "")[:KEY]
     return {
         "b": await view.body(v, owner=owner),
         "show_hidden": request.headers.get("x-home-hidden") == "1",
-        "new_task": new_task_exists(request),
     }
 
 
@@ -122,7 +117,7 @@ async def _panel(
         extra = await _body_data(request, v)
     page = render(
         request, "console/home/_panel.html", panel=f"console/home/{name}", x=x,
-        with_body=with_body, **(extra or {"new_task": new_task_exists(request)}), **more,
+        with_body=with_body, **extra, **more,
     )  # fmt: skip
     page.status_code = status
     return page

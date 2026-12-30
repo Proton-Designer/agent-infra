@@ -25,9 +25,6 @@ from hub.projects import service as projects
 from hub.teams import directive_files
 
 URL = "/dashboard/home-next"
-NEW_TASK_PATH = (
-    "/dashboard/work/tasks/new"  # the lead's engineers build it: offered only where it exists
-)
 TONES = {"Assign": "warn", "Decide": "bad", "Answer": "go", "Review": "go", "Do": "ok"}
 KIND_WORDS = {"decide": "Decide", "answer": "Answer", "review": "Review", "do": "Do"}
 TABS = (("tasks", "Tasks"), ("files", "Files"), ("messages", "Messages"), ("history", "History"))

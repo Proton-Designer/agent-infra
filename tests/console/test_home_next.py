@@ -211,15 +211,16 @@ async def test_nobody_but_his_own_session_gets_in_or_presses(hub, c):
 async def test_an_empty_hub_says_so(hub, c):
     page = await get(c, "/body")
     assert "Nothing is waiting for you." in page and "No projects here." in page
-    assert rows(page) == [] and "New project" in page and "New task" not in page
+    assert rows(page) == [] and "New project" in page and "New task" in page
 
 
-async def test_new_task_only_where_its_route_exists(hub, c):
-    async def there() -> str:
-        return ""
-
-    hub.app.add_api_route("/dashboard/work/tasks/new", there)
-    assert 'data-drawer="/dashboard/work/tasks/new"' in await get(c, "/body")
+async def test_new_task_opens_the_form_and_its_script_is_on_the_page(hub, c):
+    """Without the script the form would post as a plain page: no files, no words when it is refused."""
+    page = await get(c)
+    link = re.search(r'id="newt" data-drawer="([^"]+)"', page)
+    assert link and "/dashboard/static/newtask.js" in page[page.index("home-next.js") :]
+    form = await c.get(link[1], headers=HX)
+    assert form.status_code == 200 and "data-newtask" in form.text
 
 
 async def test_a_question_is_the_title_and_the_panel_reads_in_order(hub, c):
