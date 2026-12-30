@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from hub.auth.deps import AuthContext
+from hub.auth.tokens import in_seconds
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import now
@@ -19,6 +20,7 @@ from hub.gates import admissions, directive_fields, evidence
 from hub.limits import get_limits
 from hub.messages import attention, system_posts
 from hub.rooms.errors import HubError
+from hub.rooms.service import dm_room_id
 from hub.teams import blockers, cardtruth, late, reviews
 from hub.teams import common as cm
 
@@ -769,6 +771,25 @@ async def reassign(
 
 
 # --------------------------------------------------------------------------------------- blockers
+# PAIR-LIMIT-PROGRESS: what the hub sends for a card is outside the loop limits, this many times an hour per card and recipient.
+# Past that it is an ordinary message: it goes if the two are not looping, and is held (the sender rung later) if they are.
+CARD_DMS_PER_HOUR = 6
+
+
+async def _card_dms_lately(db: Database, sender: str, to: str, data: dict[str, Any]) -> int:
+    row = await db.fetchone(
+        "SELECT COUNT(*) AS n FROM messages WHERE room_id=? AND sender_id=? AND card_event=1 AND created_at > ?"
+        " AND COALESCE(json_extract(data,'$.task_id'), json_extract(data,'$.card')) IS ?",
+        (
+            dm_room_id(sender, to),
+            sender,
+            in_seconds(-3600),
+            data.get("task_id") or data.get("card"),
+        ),
+    )
+    return row["n"] if row else 0
+
+
 async def _dm(
     db: Database, state: Any, ctx: AuthContext, to: str, text: str, data: dict[str, Any]
 ) -> bool:
@@ -778,7 +799,14 @@ async def _dm(
     try:
         if to == ctx.agent_id:
             return False
-        sent = await messages.send_dm(db, ctx, to, text, data=data, limits=get_limits(state))
+        try:
+            free = await _card_dms_lately(db, ctx.agent_id, to, data) < CARD_DMS_PER_HOUR
+        except Exception:  # not counted: then it is an ordinary message, never an unlimited one
+            cm.log.warning("card DMs not counted", extra={"to": to}, exc_info=True)
+            free = False
+        sent = await messages.send_dm(
+            db, ctx, to, text, data=data, limits=get_limits(state), card_event=free
+        )
         await messages.notify_committed(state, db, sent, ctx.agent_id)
         return True
     except Exception as e:
