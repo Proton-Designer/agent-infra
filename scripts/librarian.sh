@@ -193,6 +193,7 @@ case "${1:-}" in
   compact) resolve; running && compact_step || echo "librarian: not running" ;;
   stop)
     resolve
+    rm -f "$DIR/.startup-question"
     if running; then tmx kill-session -t "=$SESSION"; echo "librarian: stopped"; else echo "librarian: not running"; fi ;;
   status)
     resolve

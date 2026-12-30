@@ -128,6 +128,8 @@ def test_check_and_use_name_the_one_command_and_stop_no_more_once_it_is_given(tm
         assert "the launch sets that" in r.stdout
     assert "the launch answers it" in r.stdout
     assert "agent homes: approved today" in box.run("status").stdout
+    moved = box.run("check", "librarian", str(box.second), LIBRARIAN_DIR=str(tmp_path))
+    assert "covers only the folders the code names" in moved.stdout and moved.returncode == 1
     assert box.run("revoke-agents").returncode == 0 and not given(box.home).exists()
     assert box.run("check", "librarian", str(box.second)).returncode == 1
 
@@ -187,6 +189,9 @@ def test_a_session_stopped_at_a_question_is_named_by_status_and_noted_for_the_hu
     assert r.returncode == 1 and "stopped at a startup question (Claude in Chrome)" in r.stdout
     assert agent_homes.stopped_at(rig.dir) == "Claude in Chrome"
     assert "startup question" in rig.lib("ensure").stdout
+    rig.lib("stop")
+    assert not agent_homes.stopped_at(rig.dir)
+    rig.lib("ensure")
     pane.write_text("some words\n❯ \n  ? for shortcuts\n")
     r = rig.lib("status")
     assert r.returncode == 0 and "running" in r.stdout and not agent_homes.stopped_at(rig.dir)

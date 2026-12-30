@@ -98,7 +98,10 @@ def check(service: str, folder: Path) -> tuple[list[str], list[str]]:
     mine = (load(state_file(MAIN)).get("projects") or {}).get(str(cwd)) or {}
     theirs = (load(state_file(folder)).get("projects") or {}).get(str(cwd)) or {}
     covered = accounts.covers(service, cwd)
+    again = f"cd {cwd} && CLAUDE_CONFIG_DIR={folder} claude"
     once = f"run {APPROVE} once, in your own terminal (it covers every service, on every account)"
+    if accounts.approved() and not covered:  # e.g. a folder set by the environment
+        once = f"your approval covers only the folders the code names, not this one: {again}, accept, leave"
     if not theirs.get("hasTrustDialogAccepted"):
         if covered:
             note.append("the folder is not trusted there yet: the launch sets that (your approval)")
