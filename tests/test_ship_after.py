@@ -203,6 +203,7 @@ def test_no_rollback_over_a_newer_release(world, hub, tmp_path):
         f"check:\n\tgit -C {live} checkout -q --detach {newer} && false\nhandin:\n\ttrue\n"
     )
     git(world, "commit", "-qam", "red, and something else goes live")
+    git(live, "checkout", "-q", "--detach", git(world, "rev-parse", "HEAD"))  # main is all live
     newer_live = newer
     got = quick(world, sha)
     assert "NOT rolled back" in got["line"] and len(deploys(tmp_path)) == 1, got
@@ -224,3 +225,20 @@ def test_one_quick_release_at_a_time(world, hub, tmp_path):
 def test_every_never_path_is_refused_even_if_its_folder_were_allowed():
     for never in low_risk.NEVER:
         assert low_risk.refused_path(never + ("x.py" if never.endswith("/") else "")), never
+
+
+def test_main_must_be_what_is_live_or_more_than_the_judged_change_would_go_out(
+    world, hub, tmp_path
+):
+    (world / "hub" / "auth").mkdir(parents=True)
+    (world / "hub" / "auth" / "a.py").write_text("x = 1\n")
+    git(world, "add", "hub/auth/a.py")
+    git(world, "commit", "-qm", "on main, never deployed")
+    sha = change(world, {"hub/console/a.py": "x = 1\n"})
+    approved(hub, sha)
+    before = git(world, "rev-parse", "HEAD")
+    for execute in (False, True):
+        got = quick(world, sha, execute=execute)
+        assert not got["ok"] and "more than this change would go out" in got["line"], got
+    assert git(world, "rev-parse", "HEAD") == before and not deploys(tmp_path)
+    assert not state(world).exists()

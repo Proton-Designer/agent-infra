@@ -4,7 +4,8 @@ It only moves forward: a conflicting merge is aborted, and after a failed
 check or deploy it stops and says what is on main and what is live. Nothing is reset, forced or retried. After a full success
 the worktree whose head was shipped is removed, if removing it loses nothing.
 `check: after` (low_risk.py says when it is allowed) turns the order round: merge, `make handin` and the change's own tests,
-deploy, then the full check on that tree at once. A red check puts the card back, tells the team and deploys the sha that was
+deploy, then the full check on that tree at once. It needs main to be exactly what is live, since a deploy takes all of main and
+only this change is judged. A red check puts the card back, tells the team and deploys the sha that was
 live before, once, if nothing newer went live since; main is never reset: the repair is a revert commit. One such release at a
 time: ship-after.json in the git folder holds until its check, or one of a later tree, is green.
 After the check and before the deploy it tells the hub, which records the ship as the lead's review of the card ("reviewed by shipping"),
@@ -271,6 +272,13 @@ def ship(given: dict[str, Any]) -> dict[str, Any]:
         if held and (after or "still running" in held):
             raise Stop(held)
         if after:
+            # a deploy takes all of main: anything there that is not live would go out with this change, judged by nobody
+            live, main = _live(), _out(repo, "rev-parse", "HEAD")
+            if live != main:
+                raise Stop(
+                    f"check: after is not allowed: main is {main[:12]} and {live[:12] or 'something unknown'} is live,"
+                    " so more than this change would go out: ship the usual way"
+                )
             if why := low_risk.refused_change(repo, sha, tests) or low_risk.refused_review(
                 _reviews(card), sha
             ):
@@ -320,16 +328,18 @@ def ship(given: dict[str, Any]) -> dict[str, Any]:
                 if not _step(repo, "test", command, log):
                     raise Stop(f"{name} failed ({log}): {head[:12]} is on main, NOT deployed")
                 steps.append(f"{name} passed")
-            before = _live()
-            if not before:
+            before = _live()  # asked again: the tests take a while
+            if before != _out(repo, "rev-parse", f"{head}^1"):
                 raise Stop(
-                    f"the live sha cannot be told, so there is nothing to go back to: {head[:12]} is on main, NOT deployed"
+                    f"what is live changed meanwhile ({before[:12] or 'unknown'}): {head[:12]} is on main, NOT deployed"
                 )
             state.write_text(
                 json.dumps({"head": head, "before": before, "card": card, "pid": os.getpid()})
             )
             log = logs / "ship-deploy.log"
-            if not _step(repo, "deploy", deploy, log):
+            if not _step(
+                repo, "deploy", [*deploy, head], log
+            ):  # exactly this, not whatever main is by now
                 raise Stop(
                     f"deploy failed ({log}): {head[:12]} is on main, deploy FAILED: look before doing anything"
                 )
