@@ -92,3 +92,5 @@ a.h-btn{display:inline-flex;align-items:center;justify-content:center;min-height
 .h-toast{bottom:calc(84px + env(safe-area-inset-bottom));width:max-content}
 }
 .h-drawer [hidden]{display:none!important}
+/* MENU-2: an item of Coming up is a button that opens its panel */
+button.h-item{background:none;border:0;border-radius:0;font-weight:400}button.h-item:hover strong{color:var(--accent)}

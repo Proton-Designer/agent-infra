@@ -395,7 +395,9 @@ async def history(db: Database, project_id: str) -> list[Event]:
     return sorted(out, key=lambda e: e.at, reverse=True)[:100]
 
 
-async def upcoming(db: Database, now: datetime, days: int = 7, limit: int = 5) -> list[dict]:
+async def upcoming(
+    db: Database, now: datetime, days: int = 7, limit: int = 5, *, items: bool = True
+) -> list[dict]:
     """What has a start in the coming days, and the deadlines of open projects: {title, at, all_day}. Titles are data."""
     since, until = _iso(now), _iso(now + timedelta(days=days))
     today = _iso(now - timedelta(days=1))  # a day that has begun is still coming up
@@ -404,7 +406,7 @@ async def upcoming(db: Database, now: datetime, days: int = 7, limit: int = 5) -
         for r in await db.fetchall(
             "SELECT title, start_at, all_day FROM items WHERE kind IN ('calendar','flight') AND state != 'cancelled'"
             " AND start_at <= ? AND (start_at >= ? OR (all_day=1 AND start_at > ?)) ORDER BY start_at LIMIT ?",
-            (until, since, today, limit),
+            (until, since, today, limit if items else 0),
         )
     ]
     for p in await list_projects(db):
