@@ -38,7 +38,7 @@ MAY = {
     ZONED: """
         console/dod.py:_day console/home.py:build console/plan_meter.py:_when,projection delivery/deadman.py:_clock
         delivery/digest.py:post_daily facts/card.py:day,_build,note_text items/plan.py:_at messages/attention.py:quiet_until,collect
-        teams/pipeline.py:_in_quiet_hours""",
+        console/home_next_view.py:body,day_word,when teams/pipeline.py:_in_quiet_hours""",
     AGENTS: """
         bridges/slack_ring.py:ring_text delivery/email_ring.py:subject delivery/wake.py:_retry
         gates/recorder.py:silence,sweep mcp/teams_tools.py:<module> owners/service.py:_give,_not_claimed teams/waits.py:jobs""",
@@ -199,6 +199,8 @@ TEXT_ALREADY = {  # these are words made with timefmt, not times
     "_plan_meter.html": ("{{ m.seen_at }}",),
     "_brain_proposals.html": ("{{ r.since }}",),
     "_brain_findings.html": ("{{ r.since }}",),
+    "_ask.html": ("{{ x.at }}",),
+    "_project.html": ("{{ x.deadline }}",),
 }
 
 

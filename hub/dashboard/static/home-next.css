@@ -50,7 +50,7 @@ a.h-btn{display:inline-flex;align-items:center;justify-content:center;min-height
 .h-toast form{margin:0}.h-undo{background:none;border:0;color:inherit;font-weight:700;text-decoration:underline;min-height:44px;min-width:44px;padding:0 6px}.h-undo:hover{background:none}
 
 /* the panels, in the drawer of teams.css */
-.h-drawer{width:min(520px,100vw);border-left:1px solid var(--line2);overflow-y:auto;overscroll-behavior:contain}
+.h-drawer{width:min(520px,100vw);border-left:1px solid var(--line2);overflow-y:auto}
 .h-dr{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;align-content:start;padding:18px 20px calc(28px + env(safe-area-inset-bottom));min-width:0;overflow-wrap:anywhere}
 .h-dhead{display:flex;justify-content:space-between;gap:12px;align-items:start}.h-dhead h2{font-size:20px;margin:0;line-height:1.3}.h-dhead small{color:var(--muted);font-size:13px}.h-dhead small b{font-weight:600}
 .h-dhead .h-ic{flex:none}
