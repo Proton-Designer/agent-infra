@@ -39,7 +39,7 @@ from hub.messages import attention, system_posts
 from hub.rooms.errors import HubError
 from hub.sorter import check, prompt
 from hub.sorter.ports import Batch, Conversation, Message, Pointer, Ports, Sorted
-from hub.sorter.session import ClaudeSorter, Sorter, SorterDown
+from hub.sorter.session import ClaudeSorter, Sorter, SorterDown, born, end_left
 from hub_teams.jobs import memory_pressure
 
 log = logging.getLogger("hub.sorter")
@@ -48,6 +48,7 @@ MODES = ("off", "shadow", "on")
 MODE_KEY, ACCOUNT_KEY = "sorter_mode", "sorter_account"
 QUIET_KEY, EXAMPLES_KEY, KEEP_KEY = "sorter_quiet_min", "sorter_examples", "board_keep_days"
 DOWN_KEY, ALERT_KEY = "sorter_down", "sorter_alert"
+PROCESS_KEY = "sorter_process"  # the session that is running: its process id and when it began
 QUIET_MIN, EXAMPLES, KEEP_DAYS = 5, 20, 90
 LONGEST = timedelta(minutes=30)
 TICK_S = 30
@@ -84,7 +85,7 @@ class Config:
     tz: str = "America/Chicago"
     binary: str = "claude"
     # of one session. One: a hostile message then has no other conversation beside it whose answer it could sway. That costs
-    # about 1,300 tokens and 3 s a conversation (measured on the Mini, 29 Dec 2026)
+    # about 2,300 tokens in, 180 to 500 out and 3 to 4 s a conversation (measured on the Mini, 29 Dec 2026)
     conversations: int = 1
 
 
@@ -139,9 +140,12 @@ class Sorting:
         memory_high: Callable[[], Awaitable[bool]] = pressure_high,
     ) -> None:
         self.db, self.ports, self.sender, self.cfg = db, ports, sender, cfg
-        self.make_sorter = make_sorter or (lambda account: ClaudeSorter(cfg.binary, account))
+        self.make_sorter = make_sorter or (
+            lambda account: ClaudeSorter(cfg.binary, account, began=self._began)
+        )
         self.memory_high = memory_high
         self._cleaned: date | None = None
+        self._looked = False  # for a session that an earlier hub left behind
 
     # ---- settings --------------------------------------------------------------------------------
     async def mode(self, c: aiosqlite.Connection | None = None) -> str:
@@ -168,7 +172,30 @@ class Sorting:
             return default
 
     # ---- the turn --------------------------------------------------------------------------------
+    async def _began(self, pid: int) -> None:
+        """Kept until the session is over: if the hub is killed meanwhile, the next one can end it."""
+        if at := await born(pid):
+            async with self.db.write() as c:
+                await _keep(c, PROCESS_KEY, json.dumps({"pid": pid, "began": at}), datetime.now(UTC))  # fmt: skip
+
+    async def _over(self) -> None:
+        if await self._state(PROCESS_KEY) is not None:
+            async with self.db.write() as c:
+                await c.execute("DELETE FROM hub_state WHERE key=?", (PROCESS_KEY,))
+
+    async def _left_behind(self) -> None:
+        """Once, at the first turn: only the recorded process, and only if it is still the one that was recorded."""
+        if self._looked:
+            return
+        self._looked = True
+        old = _loads(await self._state(PROCESS_KEY), {})
+        pid, began = old.get("pid"), old.get("began")
+        if isinstance(pid, int) and isinstance(began, str) and await end_left(pid, began):
+            log.warning("sorter: ended a session an earlier hub left running")
+        await self._over()
+
     async def turn(self, now: datetime) -> None:
+        await self._left_behind()
         if await self.mode() == "off":
             await self.clean(now)
             return
@@ -268,6 +295,7 @@ class Sorting:
             try:
                 raw = await sorter.sort(batch)
             finally:
+                await self._over()
                 await self._spent(work.id, getattr(sorter, "used", None), clock() - began)
             await self._finish(work, raw, now)
             return True
@@ -468,6 +496,8 @@ class Sorting:
         except Exception as e:  # noqa: BLE001
             log.warning("sorter: the test session failed too: %s", type(e).__name__)
             return False
+        finally:
+            await self._over()
         return True
 
     # ---- the one alert ---------------------------------------------------------------------------

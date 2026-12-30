@@ -68,7 +68,7 @@ Migration `083_board_sorter.sql`. No LaunchAgent: the hub starts one short `clau
 | `HUB_SORTER_CLAUDE` | `claude` | the Claude Code CLI; give the absolute path (here `/Users/aymanmohammed/.local/bin/claude`), a LaunchAgent's `PATH` is short |
 
 **Sign-in:** none of its own. The chosen config folder must be signed in to a Claude plan already, for the macOS user the hub runs as. An API key is never used and never passed on.
-**Limits:** one conversation per session, about 1,300 tokens and 3 s; 120 s at most, then it is killed; none while the Mini is short of memory.
+**Limits:** one conversation per session, about 2,300 tokens in, 180 to 500 out, and 3 to 4 s (measured on the Mini); 120 s at most, then it is killed; none while the Mini is short of memory.
 **What it costs:** `sqlite3 -readonly "$DB" "SELECT substr(started_at,1,10), count(*), sum(tokens_in), sum(tokens_out), round(sum(seconds)) FROM sort_batches GROUP BY 1"`: sessions, tokens and seconds per day (UTC days).
 **Switch on:** set the two settings, restart the hub, `board_mode` = `shadow`, then in Board > Settings choose the account and set Sorting to the trial.
 **Proof:** `sqlite3 -readonly "$DB" "SELECT state, result_code, count(*) FROM sort_batches GROUP BY 1,2"` shows `done|ok|<n>`. A row `failed` with `signed_out` or `limit` says what is wrong. Look once for the text of a sorted mail under the chosen config folder: there must be none.

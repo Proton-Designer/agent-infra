@@ -202,13 +202,23 @@ def test_a_long_run_of_the_message_is_not_kept():
     assert s.verdict == "unclear" and s.new_name is None
     s = one(answer("c1", why="it says 'the door code is nine'"), batch(text))
     assert "door code" in s.why  # a few words may be quoted
-    other = one(answer("c1", summary=text), batch("something else", text))
-    assert other.summary == check.NEUTRAL_SUMMARY  # nor those of another conversation
+    copy = answer("c1", summary=text)
+    other = one(copy, batch("something else", text))
+    assert other.summary == other.why == copy["why"]  # nor those of another conversation
 
 
 def test_a_run_without_spaces_is_not_kept_either():
     text = "秘密" * 80
-    assert one(answer("c1", summary=text[:70]), batch(text)).summary == check.NEUTRAL_SUMMARY
+    copy = answer("c1", summary=text[:70])
+    assert one(copy, batch(text)).summary == copy["why"]
+    assert one(copy | {"why": text[:70]}, batch(text)).summary == check.NEUTRAL_SUMMARY
+
+
+def test_a_short_message_that_is_only_repeated_is_summed_up_by_the_reason():
+    text = "The midterm moved to Thursday at 10, room 204."
+    s = one(answer("c1", summary=text, why="An exam date changed"), batch(text))
+    assert (s.summary, s.why, s.verdict) == ("An exam date changed", "An exam date changed", "task")
+    assert "own words" in prompt.SYSTEM and "short" in prompt.SYSTEM
 
 
 def test_one_conversation_cannot_answer_for_another():

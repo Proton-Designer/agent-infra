@@ -13,6 +13,7 @@ import shutil
 import signal
 import tempfile
 import weakref
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
@@ -80,9 +81,43 @@ def _lock() -> asyncio.Lock:
     return _locks.setdefault(asyncio.get_running_loop(), asyncio.Lock())
 
 
+async def born(pid: int) -> str | None:
+    """When a process that leads its own group began, as `ps` says it. None: there is no such process."""
+    try:
+        ps = await asyncio.create_subprocess_exec(
+            "ps", "-o", "pgid=,lstart=", "-p", str(pid),
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, stdin=asyncio.subprocess.DEVNULL,
+            env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LC_ALL": "C", "TZ": "UTC"},
+        )  # fmt: skip
+        out, _ = await asyncio.wait_for(ps.communicate(), 5)
+    except (OSError, TimeoutError):
+        return None
+    group, _, began = " ".join(out.decode("ascii", "replace").split()).partition(" ")
+    return began if group == str(pid) and began else None
+
+
+async def end_left(pid: int, began: str) -> bool:
+    """Ends a session a hub that died left behind: this very process and its group, never one that only has its number now."""
+    if pid <= 1 or not began or await born(pid) != began:
+        return False
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        return False
+    return True
+
+
 class ClaudeSorter:
-    def __init__(self, binary: str, config_dir: str, *, timeout_s: float = TIMEOUT_S) -> None:
+    def __init__(
+        self,
+        binary: str,
+        config_dir: str,
+        *,
+        timeout_s: float = TIMEOUT_S,
+        began: Callable[[int], Awaitable[None]] | None = None,  # told the process id of a session
+    ) -> None:
         self.binary, self.config_dir, self.timeout_s = binary, config_dir, timeout_s
+        self.began = began
         self.used: tuple[int, int] | None = None  # tokens in and out of the last session
 
     async def sort(self, batch: Batch) -> list[dict[str, Any]]:
@@ -148,6 +183,8 @@ class ClaudeSorter:
         ]
         late = False
         try:
+            if self.began is not None:
+                await self.began(proc.pid)
             until = asyncio.get_running_loop().time() + self.timeout_s
             # not proc.wait(): that also waits for the pipes, which a child of the CLI may hold open
             while proc.returncode is None and not flood.is_set():
