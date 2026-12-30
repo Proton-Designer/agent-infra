@@ -16,8 +16,13 @@ import time
 from collections.abc import Callable
 
 MODE_FOOTERS = ("bypass permissions on", "accept edits on", "shift+tab to cycle", "? for shortcuts")
-KEY_HINT = re.compile(r"^(Enter to [a-z]+|Esc to [a-z ]+|Space to select)\b")
-CHOOSE_HINT = re.compile(r"^(Enter to confirm|Esc to (cancel|dismiss|resume))( · Esc to \w+)?$")
+# any case: Claude Code 2.1.358 writes some hints in lower case
+KEY_HINT = re.compile(
+    r"^(?!esc to interrupt)(Enter to [a-z]+|Esc to [a-z ]+|Space to select)\b", re.I
+)
+CHOOSE_HINT = re.compile(
+    r"^(Enter to confirm|Esc to (cancel|dismiss|resume))( · Esc to \w+)?$", re.I
+)
 SUMMARY, FULL, NEVER = (
     "Resume from summary (instant, recommended)",
     "Resume full session as-is",
@@ -144,7 +149,7 @@ def dialog_kind(pane: str) -> tuple[str, str]:
         return "", ""
     lines = _lines(pane)[-KIND_LOOK_BACK:]
     hint = next(x for x in reversed(lines[-3:]) if KEY_HINT.match(x))
-    if hint.startswith("Enter to select"):
+    if hint.lower().startswith("enter to select"):
         if any(row in x for x in lines for row in QUESTION_ROWS):
             return "question", ""
     elif any(x.endswith("Yes, I trust this folder") for x in lines[-4:]):

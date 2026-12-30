@@ -287,3 +287,34 @@ def test_the_install_step_replaces_every_installed_copy_that_types(tmp_path):
         assert os.access(tmp_path / name, os.X_OK)
     typing = [n for n in names if "typeonce" not in (tmp_path / n).read_text()]
     assert typing == []
+
+
+def test_a_lower_case_key_hint_is_a_dialog():
+    """Claude Code 2.1.358 writes the bypass question's hint in lower case."""
+    from hub_teams import dialogs
+
+    pane = "  ❯ No, exit\n    Yes, I accept\n\n  enter to confirm · esc to cancel"
+    assert dialogs.showing_dialog(pane)
+    assert not dialogs.showing_dialog(pane + "\n─────\n❯ \n─────\n  ⏵⏵ bypass permissions on")
+
+
+def test_a_busy_line_is_not_a_dialog():
+    from hub_teams import dialogs
+
+    assert not dialogs.showing_dialog("✻ Working…\n─────\n❯ \n─────\n  esc to interrupt")
+
+
+def test_the_development_question_is_answered_in_either_case():
+    from hub_teams import dialogs
+
+    pane = "  WARNING: Loading development channels\n  Channels: server:hub\n\n  ❯ 1. I am using this for local development\n    2. Exit\n\n  Enter to confirm · Esc to cancel"
+    for p in (pane, pane.replace("Enter to", "enter to").replace("Esc to", "esc to")):
+        pressed: list[str] = []
+        assert dialogs.answer_once(p, pressed.append, lambda _s: None) and pressed == ["Enter"]
+
+
+def test_a_lower_case_question_keeps_its_kind():
+    from hub_teams import dialogs
+
+    pane = f"  Which one?\n  ❯ 1. Staging\n    2. {dialogs.QUESTION_ROWS[0]}\n\n  enter to select · esc to cancel"
+    assert dialogs.dialog_kind(pane) == ("question", "")
