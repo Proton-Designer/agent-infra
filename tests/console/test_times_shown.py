@@ -41,7 +41,7 @@ MAY = {
         teams/pipeline.py:_in_quiet_hours""",
     AGENTS: """
         bridges/slack_ring.py:ring_text delivery/email_ring.py:subject delivery/wake.py:_retry
-        gates/recorder.py:silence,sweep mcp/teams_tools.py:<module> messages/breaks.py:_said,ring_due owners/service.py:_give,_not_claimed teams/waits.py:jobs""",
+        gates/recorder.py:silence,sweep mcp/teams_tools.py:<module> messages/breaks.py:_said owners/service.py:_give,_not_claimed teams/waits.py:jobs""",
     CLOCK: "delivery/digest.py:daily_loop delivery/unread.py:reach",
     TOOL: "cli.py:persona_list items/store.py:iso teams/derive.py:_in_time",
 }
