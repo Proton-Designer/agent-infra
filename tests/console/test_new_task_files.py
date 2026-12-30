@@ -163,3 +163,12 @@ async def test_the_task_panel_lists_the_files_and_a_hostile_name_stays_text(hub)
         assert "<img src=x" not in panel and "&lt;img src=x" in panel
     none = (await post(c, project=pid, title="No files")).json()["id"]
     assert "task-files-list" not in (await c.get(f"/dashboard/work/loose/{none}")).text
+
+
+async def test_line_breaks_of_a_multipart_form_count_and_are_stored_as_one(hub):
+    c, pid = await setup(hub)
+    details = "\r\n".join(["x" * 39] * 100)  # 3,999 characters in the box, 4,098 as sent
+    r = await post(c, project=pid, title="two\r\nlines", details=details)
+    assert r.status_code == 200, r.text
+    got = await hub.db.fetchone("SELECT body, data FROM messages WHERE id=?", (r.json()["id"],))
+    assert "\r" not in got["body"] and "\\r" not in got["data"]
