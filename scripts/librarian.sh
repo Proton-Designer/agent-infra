@@ -30,7 +30,7 @@ die() { echo "librarian.sh: $*" >&2; exit "${2:-1}"; }
 
 # TWO-ACCOUNTS: the config folder of this service, if it was moved off ~/.claude (hub_teams/accounts.py reads the same file)
 ACCOUNTS="${CLAUDE_ACCOUNTS_FILE:-$HOME/.agent-infra/claude-accounts}"
-CFG="$(sed -n 's/^librarian=//p' "$ACCOUNTS" 2>/dev/null | head -1)"
+CFG="$(sed -n 's/^librarian=//p' "$ACCOUNTS" 2>/dev/null | head -1 || true)"  # no file = the default
 LOGIN_ITEM="Claude Code-credentials"
 if [ -n "$CFG" ]; then
   [[ "$CFG" =~ ^/[A-Za-z0-9._/@+-]+$ ]] && [ -d "$CFG" ] || die "$ACCOUNTS names a folder for the librarian that is not there: $CFG" 2
