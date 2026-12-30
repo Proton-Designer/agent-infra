@@ -1,0 +1,10 @@
+{% extends "console/base_console.html" %}
+{% block title %}Board · Owners · Agent Hub{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{{ asset('board-next.css') }}">{% endblock %}
+{% block content %}
+<div class="wide nb" data-qa="board-owners">
+{% include "console/_board_tabs.html" %}
+{% include "console/_board_owners.html" %}
+</div>
+{% endblock %}
+{% block scripts %}<script src="{{ asset('board-next.js') }}"></script>{% endblock %}

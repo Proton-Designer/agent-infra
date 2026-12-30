@@ -118,7 +118,14 @@ async def save_list(
     db: Database, ctx: AuthContext, name: str, text: str, now: datetime
 ) -> list[str]:
     """The whole list, or the line that is wrong and nothing saved."""
-    key, title, _ = LISTS[name]
+    key = LISTS[name][0]
+    out = check_list(name, text)
+    await set_state(db, ctx, key, json.dumps(out), "board.list", now, entries=len(out))
+    return out
+
+
+def check_list(name: str, text: str) -> list[str]:
+    """What the list would hold, or a refusal that names the wrong line."""
     out: list[str] = []
     for line in text.splitlines():
         entry = " ".join(line.split()).lower().removeprefix("@")
@@ -133,7 +140,6 @@ async def save_list(
     out = sorted(set(out))
     if len(out) > MAX_ENTRIES:
         raise HubError(422, f"at most {MAX_ENTRIES} entries")
-    await set_state(db, ctx, key, json.dumps(out), "board.list", now, entries=len(out))
     return out
 
 
@@ -256,10 +262,16 @@ async def _status(board: Board, now: datetime) -> dict[str, Any]:
     if of["trust"] == "off":
         why["trust"].append("No agent can ask you for a yes or no.")
     rows = {r["name"]: r for r in await db.fetchall("SELECT * FROM collectors")}
+    off = {
+        r["collector"] for r in await db.fetchall("SELECT collector FROM sources WHERE state='off'")
+    }
     for part, name in (("calendar", "calendar"), ("gmail", "mail")):
         if of[part] == "off":
             continue
         r = rows.get(name)
+        if name in off:
+            why[part].append("Disconnected under Board > Settings > Sources: nothing is read.")
+            continue
         if of[part] == "shadow" and sending:
             why[part].append("Rests: in shadow it only runs while alerts are not on.")
         elif r is None or not r["on_since"]:

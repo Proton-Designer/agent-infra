@@ -1,4 +1,4 @@
-"""Settings of the collectors. hub_state overrides the first three without a restart."""
+"""Settings of the collectors and the sources. hub_state overrides the modes and `open_matched_mail` without a restart."""
 
 from __future__ import annotations
 
@@ -9,6 +9,8 @@ from hub.db.conn import Database
 MODES = ("off", "shadow", "on")
 GMAIL_MODE_KEY, CALENDAR_MODE_KEY = "collect_gmail_mode", "collect_calendar_mode"
 OPEN_KEY = "open_matched_mail"  # on | off
+SORTER_KEY, ACCOUNT_KEY = "sorter_mode", "sorter_account"  # which Claude account sorts
+KEEP_KEY, KEEP_DAYS = "board_keep_days", 90
 
 
 @dataclass(frozen=True)
@@ -19,6 +21,9 @@ class Config:
     tz: str = "America/Chicago"
     hub_mail: str = ""  # the address the hub's own mail comes from
     calendars: tuple[str, ...] = ("primary",)
+    sorter_mode: str = "off"  # the setting; `sorter_mode()` below says what counts
+    sorter_accounts: tuple[str, ...] = ()  # config folders of Claude accounts he may choose from
+    drive_own: tuple[str, ...] = ()  # the hub's own Google accounts: their edits are no news
 
 
 async def _state(db: Database, key: str) -> str | None:
@@ -36,3 +41,23 @@ async def mode(db: Database, key: str, default: str) -> str:
 async def open_mail(db: Database, cfg: Config) -> bool:
     value = await _state(db, OPEN_KEY)
     return value == "on" if value in ("on", "off") else cfg.open_matched_mail
+
+
+async def sorter_account(db: Database, cfg: Config) -> str:
+    """The Claude account he chose, if the hub still offers it ("" = none)."""
+    value = await _state(db, ACCOUNT_KEY)
+    return value if value is not None and value in cfg.sorter_accounts else ""
+
+
+async def sorter_mode(db: Database, cfg: Config) -> str:
+    """off | shadow | on. Off as long as no account is chosen: then nothing is queued and no source is read for it."""
+    if not await sorter_account(db, cfg):
+        return "off"
+    return await mode(db, SORTER_KEY, cfg.sorter_mode)
+
+
+async def keep_days(db: Database) -> int:
+    value = await _state(db, KEEP_KEY)
+    if value and value.isascii() and value.isdigit() and 1 <= int(value[:5]) <= 3650:
+        return int(value)
+    return KEEP_DAYS

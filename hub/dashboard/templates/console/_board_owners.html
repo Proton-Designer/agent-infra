@@ -1,0 +1,68 @@
+{# Owners tab body. Names of domains, teams and categories are words someone typed: never mark them safe. #}
+{% from "console/_owner_menu.html" import owner_menu %}
+{% macro go(url) %}hx-post="{{ url }}" hx-target="#bn-root" hx-swap="outerHTML"{% endmacro %}
+{% macro note(at) %}{% if said and said.at == at %}<p class="n-note{{ ' bad' if said.bad }}" role="{{ 'alert' if said.bad else 'status' }}" data-qa="board-said" data-at="{{ at }}">{{ said.text }}</p>{% endif %}
+{% if ask and ask.at == at %}<div class="n-ask" role="group" aria-label="Confirm" data-qa="board-ask">
+<strong>{{ ask.what }}</strong>
+<ul>{% for line in ask.lines %}<li>{{ line }}</li>{% endfor %}</ul>
+<div class="n-row-btns"><form {{ go(ask.action) }}>{% for k, v in ask.fields %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}<button type="submit" id="ask-yes" class="{{ 'danger' if ask.danger else 'primary' }}">{{ ask.button }}</button></form>
+<a class="btn" id="ask-no" href="/dashboard/board/owners">Keep</a></div>
+</div>{% endif %}{% endmacro %}
+{% macro editor(d, opened_id, part) %}<details class="n-edit" id="ed-{{ d.id }}"{% if (typed or {}).get("name-" ~ d.id) is not none %} open{% endif %}><summary id="edsum-{{ d.id }}" aria-label="Edit {{ d.name }}">Edit</summary>
+<form class="n-ed" {{ go("/dashboard/board/owners/edit") }}><input type="hidden" name="domain" value="{{ d.id }}"><input type="hidden" name="opened" value="{{ opened_id }}">
+<input type="text" id="name-{{ d.id }}" name="name" maxlength="60" required value="{{ (typed or {}).get('name-' ~ d.id, d.raw.name) }}" aria-label="Name of {{ d.name }}" autocomplete="off">
+<input type="text" id="what-{{ d.id }}" name="what" maxlength="200" value="{{ (typed or {}).get('what-' ~ d.id, d.raw.description) }}" placeholder="What counts as {{ d.name }}" aria-label="What counts as {{ d.name }}" autocomplete="off">
+<button type="submit" id="save-{{ d.id }}">Save</button>
+<button type="button" class="danger" id="rm-{{ d.id }}" {{ go("/dashboard/board/owners/remove") }} hx-vals='{{ {"domain": d.id}|tojson }}'>Remove…</button></form></details>{% endmacro %}
+<div id="bn-root" class="n-panel" data-qa="owners-body">
+
+<section aria-labelledby="h-domains"><h2 id="h-domains" tabindex="-1">Who owns what</h2>
+<p class="n-hint">Haiku works out which domain something belongs to. The agents or team you tick here get it. Your descriptions help it choose.</p>
+{{ note("domains") }}
+<div class="n-list">
+{% for d in domains %}{% set has = d.parts|length %}<div class="n-set tall" data-qa="domain" data-qa-id="{{ d.id }}"><div class="n-txt"><strong><bdi>{{ d.name }}</bdi></strong>
+<small><bdi>{{ d.what or "Say what counts as this." }}</bdi></small>
+{{ editor(d, d.id if has else "", false) }}
+{% if has %}<button type="button" class="n-link n-parts" id="tg-{{ d.id }}" data-toggle="sub-{{ d.id }}" aria-controls="sub-{{ d.id }}" aria-expanded="{{ 'true' if opened == d.id else 'false' }}"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 3l5 5-5 5"/></svg>{{ has }} part{{ "s" if has > 1 }}<span class="n-who-names">: {{ d.who }}</span></button>{% else %}<button type="button" class="n-link n-split" id="tg-{{ d.id }}" data-toggle="sub-{{ d.id }}" aria-controls="sub-{{ d.id }}" aria-expanded="{{ 'true' if opened == d.id else 'false' }}">Split into parts</button>{% endif %}</div>
+<div class="n-own">{% if has %}<small>Anything not in a part</small>{% endif %}{{ owner_menu(d.menu) }}</div></div>
+<div class="n-sub" id="sub-{{ d.id }}"{{ " hidden" if opened != d.id }}>
+{% for p in d.parts %}<div class="n-set tall" data-qa="part" data-qa-id="{{ p.id }}"><div class="n-txt"><strong><bdi>{{ p.name }}</bdi></strong>
+<small><bdi>{{ p.what or "Say what counts as this." }}</bdi></small>
+{{ editor(p, d.id, true) }}</div>
+<div class="n-own">{{ owner_menu(p.menu) }}</div></div>{% endfor %}
+<form class="n-add" {{ go("/dashboard/board/owners/domain") }}><input type="hidden" name="parent" value="{{ d.id }}"><input type="text" id="pt-{{ d.id }}" name="name" maxlength="60" required placeholder="Add a part of {{ d.name }}" aria-label="Add a part of {{ d.name }}" autocomplete="off" value="{{ (typed or {}).get('new-' ~ d.id, '') }}"><button type="submit" id="ptb-{{ d.id }}">Add</button></form>
+</div>
+{% endfor %}
+<div class="n-set tall" data-qa="rest"><div class="n-txt"><strong>Haiku isn’t sure</strong><small>It fits no domain, or could fit two.</small></div><div class="n-own">{{ owner_menu(rest) }}</div></div>
+<form class="n-add" {{ go("/dashboard/board/owners/domain") }}><input type="text" id="new-domain" name="name" maxlength="60" required placeholder="Add a domain" aria-label="Add a domain" autocomplete="off" value="{{ (typed or {}).get('new-domain', '') }}"><button type="submit" id="new-domain-b">Add</button></form>
+</div>
+<p class="n-hint n-after">A part’s owner beats the domain’s. An owner you pick for one project beats both.</p></section>
+
+<section aria-labelledby="h-clash"><h2 id="h-clash" tabindex="-1">When two agents find the same thing</h2>
+{{ note("clash") }}
+<div class="n-list"><div class="n-set tall"><div class="n-txt"><strong>If nobody owns it yet</strong><small>The other is told it’s taken.</small></div>
+<select id="clash" name="value" aria-label="If nobody owns it yet" {{ go("/dashboard/board/owners/clash") }}>{% for k, v in clash_words.items() %}<option value="{{ k }}"{{ " selected" if k == clash }}>{{ v }}</option>{% endfor %}</select></div></div></section>
+
+<section aria-labelledby="h-speak"><h2 id="h-speak" tabindex="-1">Who may speak for you</h2>
+<p class="n-hint">When one of these says you said something, it’s saved without asking you.</p>
+{{ note("speakers") }}
+<div class="n-list">{% for s in speakers %}<div class="n-set" data-qa="speaker" data-qa-id="{{ s.id }}"><strong>{{ s.id }}</strong>
+<button type="button" class="n-sw" role="switch" id="sp-{{ s.id }}" aria-checked="{{ 'true' if s.on else 'false' }}" aria-label="{{ s.id }} may speak for you" {{ go("/dashboard/board/owners/speaker") }} hx-vals='{{ {"agent": s.id, "to": "off" if s.on else "on"}|tojson }}'></button></div>
+{% else %}<p class="n-empty">No agents yet.</p>{% endfor %}</div></section>
+
+<section aria-labelledby="h-cats"><h2 id="h-cats" tabindex="-1">What counts as important</h2>
+{{ note("categories") }}
+<div class="n-list">
+{% for c in categories %}<div class="n-cat" data-qa="category" data-qa-id="{{ c.id }}"><div class="n-set tall"><div class="n-txt"><strong><bdi>{{ c.name }}</bdi></strong>
+<small><bdi>{{ c.what or "Words, senders or topics." }}</bdi>{% if not c.builtin %} <button type="button" class="n-link" id="drop-{{ c.id }}" aria-label="Remove {{ c.name }}" {{ go("/dashboard/board/owners/drop") }} hx-vals='{{ {"category": c.id}|tojson }}'>Remove</button>{% endif %}</small></div>
+<select id="ef-{{ c.id }}" name="value" aria-label="What happens for {{ c.name }}" {{ go("/dashboard/board/owners/effect") }} hx-vals='{{ {"category": c.id}|tojson }}'>{% for k, v in effects.items() %}<option value="{{ k }}"{{ " selected" if k == c.effect }}>{{ v }}</option>{% endfor %}</select></div>
+<div class="n-chips">{% for v in c["values"] %}<button type="button" id="ch-{{ c.id }}-{{ loop.index }}" aria-label="Remove {{ v.text }}" {{ go("/dashboard/board/owners/entry") }} hx-vals='{{ {"category": c.id, "op": "remove", "name": v.raw}|tojson }}'><bdi>{{ v.text }}</bdi> ×</button>{% endfor %}
+<form class="n-ed" id="addf-{{ c.id }}" {{ go("/dashboard/board/owners/entry") }}><input type="hidden" name="category" value="{{ c.id }}"><input type="hidden" name="op" value="add"><input type="text" id="en-{{ c.id }}" name="name" maxlength="{{ 254 if c.builtin else 80 }}" required aria-label="Add to {{ c.name }}" placeholder="Add one" autocomplete="off" autocapitalize="off" value="{{ (typed or {}).get('entry-' ~ c.id, '') }}"><button type="submit" id="enb-{{ c.id }}">Add</button></form></div></div>
+{% endfor %}
+<details class="n-new" id="newcat"{% if (typed or {}).get("cat-name") is not none %} open{% endif %}><summary id="newcat-sum">Add a category</summary>
+<form class="n-newcat" {{ go("/dashboard/board/owners/category") }}><label>Name<input type="text" id="cat-name" name="name" maxlength="60" required placeholder="Like Deadlines" autocomplete="off" value="{{ (typed or {}).get('cat-name', '') }}"></label>
+<label>What to look for<input type="text" id="cat-what" name="what" maxlength="200" placeholder="Like exams, due dates, final notices" autocomplete="off" value="{{ (typed or {}).get('cat-what', '') }}"></label>
+<label>What happens<select id="cat-effect" name="effect">{% for k, v in effects.items() %}<option value="{{ k }}"{{ " selected" if k == (typed or {}).get('cat-effect', 'now') }}>{{ v }}</option>{% endfor %}</select></label>
+<div class="n-row-btns"><button type="submit" id="cat-add" class="primary">Add category</button></div></form></details>
+</div></section>
+</div>

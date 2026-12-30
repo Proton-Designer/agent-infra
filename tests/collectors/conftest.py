@@ -110,7 +110,14 @@ class FakeGoogle:
     history_id: int = 1000
     oldest_history: int = 0
     page_size: int = 3
-    token: dict[Which, str] = field(default_factory=lambda: {"gmail": "g1", "calendar": "c1"})
+    token: dict[Which, str] = field(
+        default_factory=lambda: {"gmail": "g1", "calendar": "c1", "drive": "d1"}
+    )
+    # Drive: what changed, in order; the page token is a position in it
+    files: dict[str, dict[str, Any]] = field(default_factory=dict)
+    texts: dict[str, str] = field(default_factory=dict)
+    changed: list[dict[str, Any]] = field(default_factory=list)
+    oldest_change: int = 0
     dead: set[str] = field(default_factory=set)  # tokens Google refuses
     fail: dict[str, GoogleError] = field(default_factory=dict)  # by method
     fail_page: int = 0  # `events` fails from this page on
@@ -182,6 +189,57 @@ class FakeGoogle:
             self.opened.append(message_id)
             return found
         return {**found, "payload": {"headers": found["payload"]["headers"]}}
+
+    async def signed_in(self, which: Which) -> bool:
+        return bool(self.token.get(which))
+
+    # ---- Drive ---------------------------------------------------------------------------------
+    def edit(self, file_id: str, at: datetime | None = None, **more: Any) -> dict[str, Any]:
+        """A file as the Drive API gives it, changed now (or `at`); more: name=, mimeType=, trashed=, sharedWithMeTime= ..."""
+        stamp = store.iso(at or self.now)
+        known = self.files.get(file_id) or {
+            "id": file_id,
+            "name": f"File {file_id}",
+            "mimeType": "application/vnd.google-apps.document",
+            "createdTime": stamp,
+            "lastModifyingUser": {"emailAddress": "robin@bluekite.example", "displayName": "Robin"},
+        }
+        file = {**known, "modifiedTime": stamp, **more}
+        self.files[file_id] = file
+        self.changed.append({"fileId": file_id, "removed": False, "file": dict(file)})
+        return file
+
+    async def start_page_token(self) -> str:
+        self._call("drive", "start_page_token")
+        return str(len(self.changed))
+
+    async def changes(self, page_token: str) -> dict[str, Any]:
+        self._call("drive", "changes")
+        at = int(page_token)
+        if at < self.oldest_change:
+            raise GoogleError("gone", "http_404")
+        out: dict[str, Any] = {"changes": self.changed[at : at + self.page_size]}
+        if at + self.page_size < len(self.changed):
+            out["nextPageToken"] = str(at + self.page_size)
+        else:
+            out["newStartPageToken"] = str(len(self.changed))
+        return out
+
+    async def file(self, file_id: str) -> dict[str, Any]:
+        self._call("drive", "file")
+        if file_id not in self.files:
+            raise GoogleError("gone", "http_404")
+        return self.files[file_id]
+
+    async def export(self, file_id: str, limit: int) -> str:
+        self._call("drive", "export")
+        self.opened.append(file_id)
+        return self.texts.get(file_id, "")[:limit]
+
+    async def download(self, file_id: str, limit: int) -> str:
+        self._call("drive", "download")
+        self.opened.append(file_id)
+        return self.texts.get(file_id, "")[:limit]
 
     async def events(
         self, calendar_id: str, since: datetime, until: datetime, page: str | None

@@ -1,0 +1,86 @@
+{# Board > Settings. Source names are the hub's own; known facts and card text are his or agents' words: never mark them safe. #}
+{% macro go(url) %}hx-post="{{ url }}" hx-target="#board-root" hx-swap="outerHTML"{% endmacro %}
+{% set at_url = "/dashboard/board-settings/" %}
+{% macro note(at) %}{% if said and said.at == at %}<p class="rules-note{{ ' bad' if said.bad }}" role="{{ 'alert' if said.bad else 'status' }}" data-qa="board-said" data-at="{{ at }}">{{ said.text }}</p>{% endif %}
+{% if ask and ask.at == at %}<div class="r-card r-ask" role="group" aria-label="Confirm" data-qa="board-ask">
+<h3>{{ ask.what }}</h3>
+<ul class="r-changes">{% for line in ask.lines %}<li>{{ line }}</li>{% endfor %}</ul>
+<div class="row"><form {{ go(ask.action) }}>{% for k, v in ask.fields %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}<button type="submit" class="{{ 'danger' if ask.danger else 'primary' }}">{{ ask.button }}</button></form>
+<a class="btn" href="/dashboard/board/settings">{{ ask.keep or "Cancel" }}</a></div>
+</div>{% endif %}{% endmacro %}
+<div id="board-root" class="wide rules nb" data-qa="board-settings">
+{% include "console/_board_tabs.html" %}
+<div class="n-panel">
+
+<section aria-labelledby="s-sources" data-qa="settings-sources">
+<h2 id="s-sources">Sources</h2>
+<p class="n-hint">The hub reads each source once and shares what matters, so agents don’t each have to check it.</p>
+{{ note("sources") }}
+{% if waiting %}<div class="r-card r-ask" data-qa="settings-signin" aria-live="polite">
+<h3>Sign in to {{ waiting.name }}</h3>
+<p>On the Mac Mini, in the hub’s folder, run this and allow the one permission Google shows:</p>
+<p><code class="n-cmd">{{ waiting.command }}</code></p>
+<p class="n-hint">This page sees by itself when the sign-in is there, and connects.</p>
+<form hx-post="{{ at_url }}signin" hx-trigger="every 5s" hx-target="#board-root" hx-swap="outerHTML"><input type="hidden" name="source_id" value="{{ waiting.id }}"><input type="hidden" name="drawn" value="{{ waiting.drawn }}"></form>
+</div>{% endif %}
+{% for g in groups %}<h3 class="n-g">{{ g.name }}</h3>
+<div class="n-list">{% for s in g.rows %}
+<div class="n-set{{ ' dim' if s.later or s.needs }}" data-qa="settings-source" data-qa-id="{{ s.id }}">
+<span><strong>{{ s.name }}</strong><small>{{ s.does }}{% if s.words %} {% if s.words == "Connected" %}<b class="n-on">Connected</b>{% if s.last_ok %}, last read {{ s.last_ok|w12 }}{% endif %}{% elif s.bad %}<b class="n-bad">{{ s.words }}</b>{% else %}{{ s.words }}{% endif %}{% endif %}{% if s.waiting %} {{ s.waiting }} waiting to be sorted.{% endif %}</small></span>
+{% if s.later %}<small>Not planned yet</small>{% elif s.needs %}<small>{{ s.needs }}</small>{% else %}<div class="n-act">
+{% if s.state != "on" %}<form {{ go(at_url ~ "connect") }}><input type="hidden" name="source_id" value="{{ s.id }}"><button type="submit" class="primary" aria-label="Connect {{ s.name }}">Connect</button></form>{% endif %}
+{% if s.reads %}<form {{ go(at_url ~ "disconnect") }}><input type="hidden" name="source_id" value="{{ s.id }}"><button type="submit" aria-label="Disconnect {{ s.name }}">Disconnect</button></form>{% endif %}
+{% if s.stored %}<form {{ go(at_url ~ "forget") }}><input type="hidden" name="source_id" value="{{ s.id }}"><button type="submit" class="danger" aria-label="Delete what was stored from {{ s.name }}">Delete stored…</button></form>{% endif %}
+</div>{% endif %}
+</div>{% endfor %}</div>{% endfor %}
+</section>
+
+<section aria-labelledby="s-sorting" data-qa="settings-sorting">
+<h2 id="s-sorting">Sorting</h2>
+{{ note("sorting") }}
+<div class="n-list">
+<div class="n-set tall"><span><strong>Haiku sorts new messages</strong><small>Drops banter, finds what needs doing and picks the domain. It can’t send or change anything. Trial records what it would do and tells no one.</small>
+{% if sorting.wanted != "off" and not sorting.account %}<small><b class="n-bad">Not running: choose a Claude account.</b></small>{% endif %}</span>
+<div class="n-seg" role="group" aria-label="Sorting">{% for m in ("off", "shadow", "on") %}{% if m == sorting.mode %}<button type="button" aria-pressed="true">{{ words[m]|capitalize }}</button>{% else %}<form {{ go(at_url ~ "sorting") }}><input type="hidden" name="to" value="{{ m }}"><button type="submit" aria-pressed="false">{{ words[m]|capitalize }}</button></form>{% endif %}{% endfor %}</div></div>
+<div class="n-set tall"><span><strong>Claude account</strong><small>Sorting counts toward this account’s plan limits.{% if not sorting.accounts %} No account is offered yet: list their config folders in HUB_SORTER_ACCOUNTS.{% endif %}</small></span>
+<form class="n-pickrow" {{ go(at_url ~ "account") }}><select name="folder" aria-label="Claude account for sorting"><option value="">Not chosen</option>{% for a in sorting.accounts %}<option value="{{ a.value }}"{{ " selected" if a.value == sorting.account }}>{{ a.name }}</option>{% endfor %}</select><button type="submit">Save</button></form></div>
+</div>
+</section>
+
+<section aria-labelledby="s-parts" data-qa="settings-parts">
+<h2 id="s-parts">Parts of the board</h2>
+<p class="n-hint">Trial records what it would do and tells no one.</p>
+{{ note("status") }}
+<div class="n-list">{% for p in parts %}
+<div class="n-set tall" data-qa="board-part" data-qa-id="{{ p.id }}"><span><strong>{{ p.name }}</strong><small>{{ p.does }} On: {{ p.on }}</small>
+{% if p.reads and p.mode != "off" %}<small>Last read {{ p.last_ok|w12 if p.last_ok else "never" }}</small>{% endif %}
+{% for w in p.why %}<small>{{ w[:1]|upper }}{{ w[1:] }}</small>{% endfor %}</span>
+<div class="n-seg" role="group" aria-label="{{ p.name }}">{% for m in ("off", "shadow", "on") %}{% if m == p.mode %}<button type="button" aria-pressed="true">{{ words[m]|capitalize }}</button>{% else %}<form {{ go(at_url ~ "mode") }}><input type="hidden" name="part" value="{{ p.id }}"><input type="hidden" name="to" value="{{ m }}"><button type="submit" aria-pressed="false" aria-label="Set {{ p.name }} to {{ words[m] }}">{{ words[m]|capitalize }}{{ "…" if m == "on" }}</button></form>{% endif %}{% endfor %}</div></div>{% endfor %}</div>
+</section>
+
+<section aria-labelledby="s-privacy" data-qa="settings-privacy">
+<h2 id="s-privacy">Privacy</h2>
+{{ note("switches") }}{{ note("privacy") }}
+<div class="n-list">{% for s in switches %}
+<div class="n-set" data-qa="board-switch" data-qa-id="{{ s.id }}"><span><strong>{{ s.name }}</strong><small>{{ s.does }}</small></span>
+<form {{ go(at_url ~ "mode") }}><input type="hidden" name="part" value="{{ s.id }}"><input type="hidden" name="to" value="{{ 'off' if s.on else 'on' }}"><button type="submit" class="n-sw" role="switch" aria-checked="{{ 'true' if s.on else 'false' }}" aria-label="{{ s.name }}"></button></form></div>{% endfor %}
+<div class="n-set tall"><span><strong id="s-keep">Keep for</strong><small>Summaries, senders and ids of what was sorted are deleted after this many days, unless the project is still open. No text of a mail or file is ever kept.</small></span>
+<form class="n-pickrow" {{ go(at_url ~ "keep") }}><input type="number" name="days" min="1" max="3650" required value="{{ keep_days }}" aria-label="Days to keep"><span>days</span><button type="submit">Save</button></form></div>
+</div>
+</section>
+
+<section aria-labelledby="s-facts" data-qa="settings-facts">
+<h2 id="s-facts">What agents know about you</h2>
+{% if not facts_on %}<p class="n-hint">Facts are not on: no agent gets it.</p>{% endif %}
+<div class="n-list">
+<div class="n-set tall"><span><strong>Saved facts</strong>{% for k in known %}<small data-qa="board-known"><bdi>{{ k.text }}</bdi>{% if k.doubt %} (not confirmed lately){% endif %} Said {{ k.said_at|d12 }}.</small>{% else %}<small>None yet</small>{% endfor %}</span></div>
+<details class="n-more"><summary>See what agents are sent</summary>
+{% if card %}<div class="r-text" data-qa="board-card">{{ card.text }}</div><p class="n-hint">Built {{ card.built_at|w12 }}</p>{% else %}<p class="n-hint">No card has been built yet.</p>{% endif %}</details>
+<form class="n-add" {{ go(at_url ~ "find") }}><input type="search" name="q" maxlength="80" autocomplete="off" required value="{{ query }}" placeholder="Look up a name" aria-label="Look up a project, person or place"><button type="submit">Look up</button></form>
+<form class="n-add" {{ go(at_url ~ "forget-name") }}><input type="text" name="phrase" maxlength="80" autocomplete="off" required value="{{ (typed or {}).get('forget', '') }}" placeholder="Name to forget" aria-label="Forget a name and everything about it"><button type="submit" class="danger">Forget…</button></form>
+</div>
+{% for f in found %}<div class="r-text" data-qa="board-found">{{ f.text }}</div>{% else %}{% if query %}<p class="n-hint" data-qa="board-found">Nothing goes by that name.</p>{% endif %}{% endfor %}
+{{ note("forget") }}
+</section>
+</div>
+</div>
