@@ -92,5 +92,13 @@ a.h-btn{display:inline-flex;align-items:center;justify-content:center;min-height
 .h-toast{bottom:calc(84px + env(safe-area-inset-bottom));width:max-content}
 }
 .h-drawer [hidden]{display:none!important}
+.h-scroll.h-scroll{max-height:min(50dvh,460px);overflow-y:auto}
+.h-dr .h-foot{position:sticky;bottom:0;background:var(--s1);padding-bottom:12px;margin-bottom:-12px;z-index:1}
+.h-more>summary,.h-done>summary{cursor:pointer;color:var(--muted);font-size:14px;min-height:44px;display:flex;align-items:center;gap:6px}
+.h-more>summary::before,.h-done>summary::before{content:"▸"}.h-more[open]>summary::before,.h-done[open]>summary::before{content:"▾"}
+.h-done>summary{padding:0 14px}
+.h-long{align-items:start}
+.h-mini>small.h-stage{flex:none;max-width:none;white-space:nowrap}
+@media(max-width:760px){.h-scroll.h-scroll{max-height:30dvh}}
 /* MENU-2: an item of Coming up is a button that opens its panel */
 button.h-item{background:none;border:0;border-radius:0;font-weight:400}button.h-item:hover strong{color:var(--accent)}
