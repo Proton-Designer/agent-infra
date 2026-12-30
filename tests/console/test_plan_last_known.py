@@ -24,9 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 async def meters(hub, later: timedelta = timedelta()) -> list[dict]:
     """The accounts with a reading; the expected ones without are test_plans_card's."""
-    out = await plan_meter.meters(
-        hub.db, hub.app.state, ZoneInfo("UTC"), datetime.now(UTC) + later
-    )
+    out = await plan_meter.meters(hub.db, hub.app.state, ZoneInfo("UTC"), datetime.now(UTC) + later)
     return [m for m in out if not m["missing"]]
 
 
