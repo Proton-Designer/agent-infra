@@ -7,6 +7,9 @@ an event that was merely moved out of the window is stored with its new time.
 Not items: what he declined, and the calendar's own blocks (focus time, out of office, working location, birthdays). An event he
 declines later is closed as his own act, without a notice; accepted again, it counts again.
 
+For the sorter (hub/sources) a new or changed event is also put on the sort queue: one date of a series that was neither moved
+nor renamed counts as the series. With `items=False` the calendar is read for that only.
+
 Critical by the hub's rules only: travel, an organizer on the critical list, and, in an event that is his own or that he said yes
 to, a guest on that list or one of his critical words in the title. A stranger's invitation called "Flight AB1234" is not travel."""
 
@@ -30,6 +33,8 @@ from hub.db.conn import Database
 from hub.items import store
 from hub.items.sender import Sender
 from hub.items.store import Seen, iso, when
+from hub.sources import hand as handing
+from hub.sources.hand import Hand
 
 log = logging.getLogger("hub.collectors")
 
@@ -56,13 +61,24 @@ class Listed:
 
 
 async def run_once(
-    db: Database, sender: Sender, google: Google, now: datetime, cfg: Config
+    db: Database,
+    sender: Sender | None,
+    google: Google,
+    now: datetime,
+    cfg: Config,
+    *,
+    name: str = NAME,
+    items: bool = True,
 ) -> None:
-    """One pass over every calendar. One that fails does not stop the others; the pass then counts as failed."""
+    """One pass over every calendar of one account. One that fails does not stop the others; the pass then counts as failed.
+    `sender` may be None only with `items=False`."""
     row = await db.fetchone(
-        "SELECT on_since, last_ok, cursor FROM collectors WHERE name=?", (NAME,)
+        "SELECT on_since, last_ok, cursor FROM collectors WHERE name=?", (name,)
     )
     if row is None or row["on_since"] is None:
+        return
+    hand = await handing.begin(db, name, cfg)
+    if hand is None:
         return
     far_at = when(row["cursor"]) if row["last_ok"] else None
     far = far_at is None or now - far_at >= FAR_EVERY
@@ -70,33 +86,50 @@ async def run_once(
     failed: GoogleError | None = None
     for calendar_id in cfg.calendars:
         try:
-            await _one(
-                db, sender, google, calendar_id, now + (FAR if far else NEAR), lists, now, cfg
-            )
+            until = now + (FAR if far else NEAR)
+            await _one(db, sender, google, calendar_id, until, lists, now, cfg, hand, items)
         except GoogleError as e:
             failed = failed or e
     if failed:
         raise failed
     async with db.write() as c:
-        await store.collector_ok(c, NAME, now, cursor=iso(now) if far else None)
+        if not await handing.stopped(db, hand):
+            await store.collector_ok(c, name, now, cursor=iso(now) if far else None)
 
 
 async def _one(
     db: Database,
-    sender: Sender,
+    sender: Sender | None,
     google: Google,
     calendar_id: str,
     until: datetime,
     lists: rules.Lists,
     now: datetime,
     cfg: Config,
+    hand: Hand,
+    items: bool,
 ) -> None:
+    if await handing.stopped(db, hand):  # disconnected: not one calendar more
+        return
     got = await _list(google, calendar_id, now - BACK, until)
+    # another account's "primary" is another calendar: nothing of one is called off by the other
+    if hand.name != NAME:
+        key = f"{hand.name}/{got.key}"
+        got = replace(got, key=key, listing=replace(got.listing, calendar_id=key))
+    if not items:
+        async with db.write() as c:
+            if not await handing.stopped(db, hand):
+                for event in got.events:
+                    await _queue(db, c, hand, cfg, got.key, event, lists, now)
+        return
+    assert sender is not None
     async with db.write() as c:
         missing = (await store.suspects(c, got.listing))[:ASKED]
     gone: list[str] = []
     moved: list[Event] = []
     for event_id in missing:
+        if await handing.stopped(db, hand):
+            return
         event = await _ask(google, calendar_id, event_id)
         if event is None:
             gone.append(event_id)
@@ -104,6 +137,10 @@ async def _one(
             moved.append(event)
     listing = got.listing
     async with db.write() as c:
+        if await handing.stopped(db, hand):
+            return
+        for event in [*got.events, *moved]:
+            await _queue(db, c, hand, cfg, got.key, event, lists, now)
         for event in [*got.events, *moved]:
             try:
                 seen = seen_of(event, got.key, got.alert, lists, cfg.tz)
@@ -131,6 +168,45 @@ async def _one(
             await sender.plan(c, result, now)
         for result in await store.cancel_missing(c, listing, gone, now):
             await sender.plan(c, result, now)
+
+
+# ---- for the sorter --------------------------------------------------------------------------
+def pointer_of(key: str, event: Event, tz: str) -> tuple[str, str]:
+    """(outside id, thread id). The outside id holds a hash of what the event says, so a change is news and a listing is not."""
+    start, end = event["start"], event.get("end") or event["start"]
+    series = event.get("recurringEventId")
+    stays = series and _time(start, tz) == _time(event.get("originalStartTime") or start, tz)
+    if stays:  # an ordinary date of a series: the clock time, not the day
+        at = _time(start, tz).astimezone(ZoneInfo(_zone(start, tz)))
+        times = f"{at:%H:%M} {_time(end, tz) - _time(start, tz)}"
+    else:
+        times = f"{_time(start, tz).isoformat()} {_time(end, tz).isoformat()}"
+    said = "\n".join([str(event.get(k) or "") for k in ("summary", "location", "description")])
+    seen = hashlib.sha256(f"{times}\n{said}".encode("utf-8", "replace")).hexdigest()[:16]
+    return f"{key}/{series if stays else event['id']}@{seen}", f"{key}/{series or event['id']}"
+
+
+async def _queue(
+    db: Database,
+    c: aiosqlite.Connection,
+    hand: Hand,
+    cfg: Config,
+    key: str,
+    event: Event,
+    lists: rules.Lists,
+    now: datetime,
+) -> None:
+    try:
+        if event.get("eventType") in _BLOCKS or "start" not in event or _declined(event):
+            return
+        changed = when(event.get("updated"))
+        if changed is None:
+            return
+        outside_id, thread_id = pointer_of(key, event, cfg.tz)
+    except (KeyError, TypeError, ValueError) as e:
+        log.error("an event could not be read: %s", type(e).__name__)
+        return
+    await handing.put(db, c, hand, cfg, outside_id, thread_id, changed, now)
 
 
 # ---- asking ----------------------------------------------------------------------------------

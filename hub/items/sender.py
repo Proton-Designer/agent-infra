@@ -368,6 +368,8 @@ class Sender:
                 "No news from {} for 10 min. Items may be out of date; it may need a new sign-in."
             )
             source = r["name"].partition(":")[0]  # without a calendar's label
+            row = await _one(c, "SELECT label FROM sources WHERE collector=?", (r["name"],))
+            named = row["label"] if row else r["name"]  # his word for it, not its id
             waits = attention.quiet_until(now) or now
             await self.put(
                 c,
@@ -375,7 +377,7 @@ class Sender:
                 Notice(
                     "alarm",
                     iso(now),
-                    text.format(r["name"]),
+                    text.format(named),
                     "now",
                     False,
                     waits,

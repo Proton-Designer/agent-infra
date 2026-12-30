@@ -434,6 +434,10 @@ def apply_op(
         return list(base if own is None else own)
     if owner is None:
         raise HubError(422, "choose who")
+    if op == "remove" and own is None:
+        return (
+            None  # a stale page: nobody is chosen on the row itself, so there is nobody to take off
+        )
     now = list(own or ())
     if op == "add":
         return now if owner in now else [*now, owner]

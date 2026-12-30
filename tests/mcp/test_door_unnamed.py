@@ -161,6 +161,25 @@ async def test_a_door_whose_id_is_also_a_stored_word_keeps_the_word(tmp_path):
         assert (await db.fetchone(roles))["n"] == before
 
 
+async def test_a_team_with_the_doors_id_keeps_its_domains(tmp_path):
+    async with env_with(tmp_path, "member") as env:
+        db = env.app.state.db
+        ts = "2026-12-29T00:00:00.000Z"
+        async with db.write() as c:
+            await c.execute(
+                "INSERT INTO domains(id, name, position, created_at, updated_at) VALUES ('d','Business',0,?,?)",
+                (ts, ts),
+            )
+            for n, kind in enumerate(("agent", "team")):
+                await c.execute(
+                    "INSERT INTO domain_owners(domain_id, position, owner_kind, owner_id) VALUES ('d',?,?,'member')",
+                    (n, kind),
+                )
+        await rename(db, "cli", "member", NEW)
+        rows = await db.fetchall("SELECT owner_kind, owner_id FROM domain_owners ORDER BY position")
+        assert [tuple(r) for r in rows] == [("agent", NEW), ("team", "member")]
+
+
 async def test_a_running_break_and_a_second_review_do_not_keep_the_old_id(tmp_path):
     async with env_with(tmp_path, "member") as env:
         db = env.app.state.db
