@@ -69,7 +69,7 @@
 .n-row .n-pick{background:transparent;font-size:13px;min-height:34px}.n-sub .n-pick{background:var(--s1)}
 .n-pick.none{border-color:var(--warn);color:var(--warn)}.n-pick[aria-expanded=true]{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
 .n-set>.n-pick{justify-self:stretch!important}
-.n-pop{position:fixed;z-index:90;background:var(--s1);border:1px solid var(--line2);border-radius:var(--r);box-shadow:var(--shadow-lg);padding:6px;max-height:calc(100dvh - 24px);overflow-y:auto}.n-pop[hidden]{display:none}
+.n-pop{position:fixed;z-index:90;background:var(--s1);border:1px solid var(--line2);border-radius:var(--r);box-shadow:var(--shadow-lg);padding:6px;max-height:calc(100dvh - 24px);overflow-y:auto;overscroll-behavior:contain;visibility:hidden}.n-pop[hidden]{display:none}
 .n-opt{display:flex;align-items:center;gap:10px;min-height:38px;padding:0 10px;border-radius:var(--r-sm);cursor:pointer}.n-opt:hover{background:var(--s2)}
 .n-opt label{flex:1;display:flex;align-items:center;gap:10px;min-height:38px;cursor:pointer;margin:0;flex-direction:row;color:var(--fg);font-size:14px}.n-opt span{font-size:14px;color:var(--fg)}.n-opt small{display:block;color:var(--muted);font-size:13px}
 .n-opt input{flex:none;margin:0}.n-lead{font-size:13px;color:var(--ok);font-weight:550}.n-pop .n-link{font-size:13px;min-height:32px;color:var(--accent);background:none;border:0;padding:0}
@@ -120,3 +120,4 @@
 .n-pop .n-opt span{overflow-wrap:anywhere;min-width:0}
 .n-bell{white-space:nowrap}
 @media(max-width:760px){.n-tabs a{padding:0 9px}.n-edit summary,.n-ed button,.n-ed input,.n-cat .n-ed input,.n-cat .n-ed button{min-height:44px}.n-txt .n-edit:not([open]) summary,.n-txt .n-split{display:inline-flex;align-items:center;min-height:44px;min-width:44px}.n-cat .n-ed{flex-basis:100%;max-width:none}.n-new>summary{min-height:44px}.n-sw{min-height:28px!important;position:relative}.n-sw::before{content:"";position:absolute;inset:-9px -4px}}
+.n-find{position:sticky;top:-6px;z-index:1;background:var(--s1);margin:-6px -6px 4px;padding:8px 8px 4px}.n-pop .n-find input,.n-pop>input[data-find]{width:100%;min-height:44px;font-size:16px;margin:0}

@@ -79,12 +79,31 @@ def menu(
     ticked = [key_of(o) for o in own or ()]
     offered = {key_of(c) for c in choices}
     extra = [o for o in own or () if key_of(o) not in offered]  # gone, but he can still untick it
-    groups = []
-    for title, kind in (("", "me"), ("Agents", "agent"), ("Teams", "team")):
-        rows = [(key_of(c), clean(c.name, 60)) for c in choices if c.kind == kind]
-        rows += [(key_of(o), names([o], choices)[0]) for o in extra if o.kind == kind]
-        if rows:
-            groups.append({"title": title, "rows": rows})
+    # You, what is ticked, the teams, then the agents team by team. A service or a test identity only while it is ticked
+    by_key = {key_of(c): c for c in choices}
+    keys = [k for k, c in by_key.items() if c.listed or k in ticked] + [key_of(o) for o in extra]
+    words_of = dict(zip(keys, names([o for o in map(parse_owner, keys) if o], choices), strict=True))  # fmt: skip
+    mine = [k for k in keys if k.startswith("me:")]
+    chosen = [k for k in keys if k in ticked and k not in mine]
+    rest = [k for k in keys if k not in mine and k not in chosen]
+    in_team = {
+        k: clean(by_key[k].team, 60) if k in by_key else "" for k in rest if k.startswith("agent:")
+    }
+    sections = [
+        ("", mine),
+        ("Ticked", chosen),
+        ("Teams", [k for k in rest if k.startswith("team:")]),
+    ]
+    sections += [
+        (t, [k for k, of in in_team.items() if of == t])
+        for t in sorted(set(in_team.values()) - {""}, key=str.lower)
+    ]
+    sections.append(("Other agents", [k for k, of in in_team.items() if not of]))
+    groups = [
+        {"title": title, "rows": [(k, words_of[k]) for k in rows]}
+        for title, rows in sections
+        if rows
+    ]
     if own is None and up:
         hint = "Tick someone to choose different owners here."
     elif own is None or not own:

@@ -17,22 +17,28 @@
 <dt>Working on it</dt><dd>{{ x.working }}</dd>
 <dt><label for="hx-domain">Domain</label></dt><dd><select id="hx-domain" name="domain" hx-post="/dashboard/home-next/domain" hx-vals='{{ {"project": x.id, "panel": x.tab}|tojson }}' hx-trigger="change" hx-target="#hx-panel" hx-swap="outerHTML">{% for d in x.domains %}<option value="{{ d.id }}"{{ " selected" if d.id == x.domain_id }}>{{ d.name }}</option>{% endfor %}<option value=""{{ " selected" if not x.domain_id }}>None</option></select></dd>
 <dt>Deadline</dt><dd>{{ x.deadline }}</dd>
+</dl>
+<details class="h-more" id="hx-more"><summary>Details</summary><dl class="h-dl h-long">
 <dt>Done when</dt><dd>{{ x.done_when }}</dd>
 <dt>Why it’s here</dt><dd>{{ x.why }}</dd>
 {% if x.summary %}<dt>About</dt><dd>{{ x.summary }}{% if x.summary_by %} <small class="n-foot">Written by {{ x.summary_by }}.</small>{% endif %}</dd>{% endif %}
-</dl>
+</dl></details>
 <div class="n-tabs h-sub" role="tablist">{% for k, label in x.tabs %}<button type="button" role="tab" id="dt-{{ k }}" aria-selected="{{ 'true' if x.tab == k else 'false' }}" hx-get="{{ base }}?tab={{ k }}" hx-target="#hx-panel" hx-swap="outerHTML">{{ label }}</button>{% endfor %}</div>
-{% if x.tab == "tasks" %}<div class="n-list">{% for t in x.tasks %}<button type="button" class="h-mini" id="pt-{{ loop.index }}" {{ task_opens(t) }}><span><strong>{{ t.title }}</strong><small>{{ t.who }}</small></span><small class="{{ 'c-ok' if t.stage == 'Done' else ('c-warn' if t.stage == 'Blocked' else '') }}">{{ t.stage }}</small></button>{% else %}<p class="n-empty">{{ "The owner adds the tasks." if x.lead else "Tasks appear once somebody owns it." }}</p>{% endfor %}
-<form class="n-add" hx-post="/dashboard/home-next/task" hx-target="#hx-panel" hx-swap="outerHTML" hx-disabled-elt="find button"><input type="hidden" name="project" value="{{ x.id }}"><input type="text" id="hx-task" name="title" maxlength="200" required placeholder="Add a task" aria-label="Add a task" autocomplete="off" value="{{ typed|default('') }}"><button type="submit" id="hx-addtask">Add</button></form></div>
+{% if x.tab == "tasks" %}<div class="n-list"><form class="n-add" hx-post="/dashboard/home-next/task" hx-target="#hx-panel" hx-swap="outerHTML" hx-disabled-elt="find button"><input type="hidden" name="project" value="{{ x.id }}"><input type="text" id="hx-task" name="title" maxlength="200" required placeholder="Add a task" aria-label="Add a task" autocomplete="off" value="{{ typed|default('') }}"><button type="submit" id="hx-addtask">Add</button></form></div>
 <button type="button" class="n-link" id="hx-newtask" hx-get="/dashboard/work/tasks/new?project={{ x.id }}" hx-target="#t-drawer" hx-swap="innerHTML">Add one with more options</button>
-{% elif x.tab == "files" %}<div class="n-list">{% for f in x.files %}<div class="n-set"><span class="n-txt"><strong><bdi>{{ f.name }}</bdi></strong>{% if f.task %}<small><bdi>{{ f.task }}</bdi></small>{% endif %}</span><a class="h-btn" href="{{ f.href }}" download aria-label="Open {{ f.name }}">Open</a></div>{% else %}<p class="n-empty">No files yet.</p>{% endfor %}</div>
-{% elif x.tab == "messages" %}<div class="n-list">
+{% macro row(t, id) %}<button type="button" class="h-mini" id="{{ id }}" {{ task_opens(t) }}><span><strong>{{ t.title }}</strong><small>{{ t.who }}</small></span><small class="h-stage {{ 'c-ok' if t.stage == 'Done' else ('c-warn' if t.stage == 'Blocked' else '') }}">{{ t.stage }}</small></button>{% endmacro %}
+{% set open = x.tasks|rejectattr("stage", "equalto", "Done")|list %}{% set done = x.tasks|selectattr("stage", "equalto", "Done")|list %}
+<div class="n-list h-scroll" tabindex="0" role="region" aria-label="Tasks">{% for t in open %}{{ row(t, "pt-" ~ loop.index) }}{% else %}<p class="n-empty">{{ "No open tasks." if done else ("The owner adds the tasks." if x.lead else "Tasks appear once somebody owns it.") }}</p>{% endfor %}
+{% if done %}<details class="h-done" id="hx-done"><summary>Done: {{ done|length }}</summary>{% for t in done %}{{ row(t, "pd-" ~ loop.index) }}{% endfor %}</details>{% endif %}</div>
+{% elif x.tab == "files" %}<div class="n-list h-scroll" tabindex="0" role="region" aria-label="Files">{% for f in x.files %}<div class="n-set"><span class="n-txt"><strong><bdi>{{ f.name }}</bdi></strong>{% if f.task %}<small><bdi>{{ f.task }}</bdi></small>{% endif %}</span><a class="h-btn" href="{{ f.href }}" download aria-label="Open {{ f.name }}">Open</a></div>{% else %}<p class="n-empty">No files yet.</p>{% endfor %}</div>
+{% elif x.tab == "messages" %}<div class="n-list h-scroll" tabindex="0" role="region" aria-label="Messages">
 {% for m in x.things %}<div class="h-mv"><small>{{ m.when }}</small><span>{{ m.line }}</span></div>{% endfor %}
 {% if x.chat %}{% for m in x.chat.lines %}<div class="h-mv"><small>{{ m.who }} · {{ m.when }}</small><span>{{ m.text }}</span></div>{% endfor %}{% endif %}
 {% if not x.things and not (x.chat and x.chat.lines) %}<p class="n-empty">No messages yet.</p>{% endif %}
-{% if x.lead %}<form class="n-add" hx-post="/dashboard/home-next/message" hx-target="#hx-panel" hx-swap="outerHTML" hx-disabled-elt="find button"><input type="hidden" name="project" value="{{ x.id }}"><input type="text" id="hx-msg" name="text" maxlength="2000" required placeholder="Message {{ x.lead }}" aria-label="Message the owner" autocomplete="off" value="{{ typed|default('') }}"><button type="submit" id="hx-msgsend">Send</button></form>{% endif %}</div>
+</div>
+{% if x.lead %}<div class="n-list"><form class="n-add" hx-post="/dashboard/home-next/message" hx-target="#hx-panel" hx-swap="outerHTML" hx-disabled-elt="find button"><input type="hidden" name="project" value="{{ x.id }}"><input type="text" id="hx-msg" name="text" maxlength="2000" required placeholder="Message {{ x.lead }}" aria-label="Message the owner" autocomplete="off" value="{{ typed|default('') }}"><button type="submit" id="hx-msgsend">Send</button></form></div>{% endif %}
 {% if x.chat and x.chat.href %}<a href="{{ x.chat.href }}">Open the whole chat with {{ x.chat.name }}</a>{% endif %}
-{% else %}<div class="n-list">{% for e in x.history %}<div class="h-mini"><span><strong>{{ e.text }}</strong><small>{{ e.by }} · {{ e.when }}</small></span></div>{% else %}<p class="n-empty">Nothing yet.</p>{% endfor %}</div>{% endif %}
+{% else %}<div class="n-list h-scroll" tabindex="0" role="region" aria-label="History">{% for e in x.history %}<div class="h-mini"><span><strong>{{ e.text }}</strong><small>{{ e.by }} · {{ e.when }}</small></span></div>{% else %}<p class="n-empty">Nothing yet.</p>{% endfor %}</div>{% endif %}
 <div class="h-tools h-foot">
 <form hx-post="/dashboard/home-next/done-project" hx-target="#hx-root" hx-swap="outerHTML" hx-disabled-elt="find button"><input type="hidden" name="project" value="{{ x.id }}"><input type="hidden" name="to" value="{{ 'open' if x.is_done else 'done' }}"><button type="submit" id="hx-markdone">{{ "Reopen" if x.is_done else "Mark done" }}</button></form>
 <button type="button" class="danger n-del" id="hx-del" data-sure="open" aria-expanded="false">Delete</button></div>

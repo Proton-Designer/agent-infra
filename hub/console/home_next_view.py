@@ -586,9 +586,9 @@ async def project_panel(v: Ctx, pid: str, tab: str) -> dict[str, Any]:
         "menu": owner_menu(f"pp-{p.id}", p, v, target="#hx-panel", panel=tab),
         "working": crew_short(members) or "Nobody yet", "crew": members, "domain_id": p.domain_id or "",
         "domains": paths, "deadline": day_word(due_at[0], today).capitalize() if due_at else "None",
-        "done_when": clean(p.done_when, 600) or "Not set",
-        "why": clean(p.why, 200) or ("You started it." if found in ("", "ayman") else f"From {clean(found, 60)}."),
-        "summary": clean(p.summary, 600),
+        "done_when": clean(p.done_when, 2000) or "Not set",
+        "why": clean(p.why_full, 2000) or ("You started it." if found in ("", "ayman") else f"From {clean(found, 60)}."),
+        "summary": clean(p.summary_full, 2000),
         "summary_by": _said_by(p.summary_by),
         "stop": names[0] if names and p.owners[0].kind != "me" else "", "lead": names[0] if names else "",
     }  # fmt: skip

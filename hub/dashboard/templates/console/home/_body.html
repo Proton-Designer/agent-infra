@@ -36,10 +36,10 @@
 <section aria-label="Projects"><div class="n-bar h-pbar"><h2>Projects <span class="n-n">{{ b.projects|length }}</span></h2><div class="h-tools">
 <button type="button" class="n-pick n-fil{{ ' on' if b.filter.chosen }}" id="pk-filter" popovertarget="om-filter" aria-haspopup="dialog" aria-label="Whose projects to show, now {{ b.filter.name or 'everyone’s' }}"><span>{{ "Owner: " ~ b.filter.name if b.filter.chosen else "All owners" }}</span>{{ chev() }}</button>
 <div class="n-pop" id="om-filter" popover="auto" role="dialog" aria-label="Whose projects to show">
-<input type="text" id="hx-find" placeholder="Find an agent or team" aria-label="Find an agent or team" autocomplete="off">
+<input type="text" id="hx-find" data-find placeholder="Find an agent or team" aria-label="Find an agent or team" autocomplete="off">
 <button type="button" class="n-opt n-show" id="ow-all" data-show="" aria-pressed="{{ 'false' if b.filter.chosen else 'true' }}"><span>All owners</span><small>{{ b.filter.all or "" }}</small></button>
 {% for g in b.filter.groups %}{% if g.title %}<b class="n-gl">{{ g.title }}</b>{% endif %}{% for o in g.rows %}<button type="button" class="n-opt n-show" id="ow-{{ loop.index }}-{{ g.title or 'me' }}" data-show="{{ o.key }}" data-name="{{ o.name|lower }}" aria-pressed="{{ 'true' if b.filter.chosen == o.key else 'false' }}"><span>{{ o.name }}</span><small>{{ o.n or "" }}</small></button>{% endfor %}{% endfor %}
-<p id="hx-none" hidden>No agent or team with that name.</p>
+<p id="hx-none" data-nobody hidden>Nobody by that name.</p>
 </div>
 <button type="button" class="primary" id="newp" data-drawer="/dashboard/home-next/project/new">New project</button>
 <button type="button" id="newt" data-drawer="/dashboard/work/tasks/new">New task</button>

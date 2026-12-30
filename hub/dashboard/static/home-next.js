@@ -113,13 +113,6 @@
     if (hidden && root) { root.setAttribute("data-hidden", hidden.getAttribute("data-hidden-toggle")); refresh(); }
   });
 
-  doc.addEventListener("input", function (e) {
-    if (e.target.id !== "hx-find") return;
-    var q = e.target.value.trim().toLowerCase(), box = e.target.closest("[popover]"), found = 0;
-    all("[data-name]", box).forEach(function (b) { var on = b.getAttribute("data-name").indexOf(q) >= 0; b.hidden = !on; if (on) found++; });
-    $("#hx-none", box).hidden = !(q && !found);
-  });
-
   doc.addEventListener("keydown", function (e) {
     var d = drawer();
     if (!d || d.hidden) return;
