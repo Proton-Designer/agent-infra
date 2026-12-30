@@ -29,6 +29,10 @@ CHAIN_IDLE_RESET_S = max(60, int(os.environ.get("HUB_CHAIN_IDLE_RESET_S", "1800"
 PAIR_LIMIT = max(
     0, int(os.environ.get("HUB_COMMS_V2_PAIR_LIMIT", "0"))
 )  # 0 = off; the spec suggests 20
+# PAIR-LIMIT-PROGRESS: only messages this recent (and newer than the last progress) count; whatever they finish, a chain of two
+# stops at PAIR_CEILING messages in 24 h
+PAIR_WINDOW_S = max(60, int(os.environ.get("HUB_PAIR_WINDOW_S", "3600")))
+PAIR_CEILING = max(1, int(os.environ.get("HUB_PAIR_CEILING", "100")))
 SCOPED_WAIT = os.environ.get("HUB_COMMS_V2_SCOPED_WAIT", "") in ("1", "true", "on")
 
 

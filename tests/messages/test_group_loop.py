@@ -65,10 +65,8 @@ async def test_mention_ping_pong_is_blocked_at_the_limit_for_every_kind(tmp_path
         assert hops == [0, 1, 2, 3, 4, 5] and refused == 6, (hops, refused)
         assert (await post(c, rid, a, b)).status_code == 409  # it stays shut, either way round
         assert (await post(c, rid, b, a)).status_code == 409
-        said = await db.fetchall(
-            "SELECT body FROM messages WHERE room_id='dm:ayman:system' AND body LIKE '%@mentioning%'"
-        )
-        assert len(said) == 1  # told once
+        # PAIR-LIMIT-PROGRESS D (Ayman, 2026-12-29): the chain is on a break of its own accord; he is told nothing
+        assert not await db.fetchall("SELECT 1 FROM messages WHERE room_id='dm:ayman:system'")
         chain = await db.fetchall(
             "SELECT id, chain_id, caused_by FROM messages WHERE room_id=? AND sender_id != 'system' ORDER BY seq",
             (rid,),
