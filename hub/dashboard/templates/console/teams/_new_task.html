@@ -1,0 +1,15 @@
+<form class="t-wiz" id="ntform" action="/dashboard/work/tasks" method="post" data-newtask data-qa="new-task-form">
+<header class="dr-head"><h3>New task</h3><button type="button" class="t-x" data-close aria-label="Close">×</button></header>
+<div class="dr-body">
+<label>What needs doing? <textarea name="title" rows="2" maxlength="300" required autocomplete="off"></textarea></label>
+<label>Project <select name="project" data-qa="task-project" required><option value="">Choose a project</option>{% for p in projects %}<option value="{{ p.id }}"{% if p.id == g.project %} selected{% endif %}>{{ p.title[:80] }}</option>{% endfor %}<option value="none">No project</option></select></label>
+<div id="nt-goes" aria-live="polite">{% include "console/teams/_new_task_goes.html" %}</div>
+<details data-qa="task-more"{% if more %} open{% endif %}><summary>More options</summary>
+<div id="nt-who"></div>
+<div class="two"><label>Deadline <input type="date" name="due"></label><label>Priority <select name="priority"><option value="">Normal</option><option value="high">High</option><option value="low">Low</option></select></label></div>
+<label>Start in <select name="start"><option value="">Open</option><option value="in_progress">In progress</option></select></label>
+<label>Done when <input name="done_when" maxlength="300" placeholder="How will you know it’s finished?"></label>
+<label>Details <textarea name="details" rows="4" maxlength="4000"></textarea></label>
+</details>
+<p class="err" role="alert" hidden></p></div>
+<footer class="dr-foot"><span class="grow"></span><button type="button" class="t-btn" data-close>Cancel</button><button class="t-btn primary" type="submit">Add task</button></footer></form>

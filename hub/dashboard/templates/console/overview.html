@@ -12,9 +12,11 @@
 <button class="primary" aria-label="Send"><svg class="ic" aria-hidden="true"><use href="#os-send"/></svg></button>
 </form>
 </div>
+<div class="row hm-new"><button type="button" class="t-btn" data-qa="home-new-task" data-drawer="/dashboard/work/tasks/new">+ New task</button></div>
 <div id="hm-reply" class="hx-region" hx-get="/dashboard/fragments/home/reply" hx-trigger="{% if not h %}load, {% endif %}refresh, every 8s" hx-swap="innerHTML">{% if h %}{% with error = None %}{% include "console/_home_reply.html" %}{% endwith %}{% endif %}</div>
 <div id="hm-cards-region" class="hx-region" hx-get="/dashboard/fragments/home" hx-trigger="{% if not h %}load, {% endif %}refresh, every 30s" hx-select="#hm-cards" hx-swap="innerHTML">{% if h %}{% with show_hidden = False, sent = "", error = "", notes_open = False %}{% include "console/_home_cards.html" %}{% endwith %}{% else %}<div class="hm-cards hm-skel" aria-busy="true">{{ skel("cards", 2) }}</div>{% endif %}</div>
 <details class="hm-card hm-digestcard" id="hm-digest"><summary class="hm-label">STANDUP DIGEST</summary><div id="hm-digest-body" hx-get="/dashboard/fragments/digest" hx-trigger="toggle once from:#hm-digest, refresh"><p class="hm-sub">Loading…</p></div></details>
 </div>
+<aside id="t-drawer" class="t-drawer" role="dialog" aria-modal="true" aria-label="Details" hidden></aside><div class="t-scrim" hidden></div>
 {% endblock %}
-{% block scripts %}<script src="{{ asset('teams_tree.js') }}"></script><script src="{{ asset('teams.js') }}"></script><script src="{{ asset('home.js') }}"></script>{% endblock %}
+{% block scripts %}<script src="{{ asset('teams_tree.js') }}"></script><script src="{{ asset('teams.js') }}"></script><script src="{{ asset('newtask.js') }}"></script><script src="{{ asset('home.js') }}"></script>{% endblock %}

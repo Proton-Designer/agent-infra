@@ -334,3 +334,14 @@ details[data-remember] .fold-hint::before { content:"Show"; } details[data-remem
 .dmanage button[aria-expanded="true"] { border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-soft); }
 .dpanel { margin-top:10px; } .dpanel[hidden] { display:none; } .dpanel form { display:flex; flex-direction:column; gap:10px; }
 .dpanel textarea, .dpanel input:not([type=checkbox]):not([type=hidden]), .dpanel button { box-sizing:border-box; max-width:100%; }
+
+/* WORK-PROJECTS W2: New task */
+.nt-on { list-style: none; margin: 4px 0; padding: 0; }
+.nt-on li { overflow-wrap: anywhere; padding: 2px 0; }
+.nt-owner { border: 0; margin: 0; padding: 0; min-width: 0; }
+#ntform select { max-width: 100%; min-width: 0; }
+.toast.nt-toast { display: flex; gap: 12px; align-items: center; max-width: min(92vw, 520px); }
+/* under More options the same gap as above it: these rows are not the drawer body's own children */
+#ntform details > * { margin-top: 18px; } #ntform details > summary { margin-top: 0; }
+#nt-who { display: flex; flex-direction: column; gap: 18px; } #nt-who:empty { display: none; }
+#ntform .two { row-gap: 18px; }
