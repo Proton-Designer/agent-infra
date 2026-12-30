@@ -9,6 +9,8 @@
   function drawer() { return $("#t-drawer"); }
   function openNow(el) { try { return el.matches(":popover-open"); } catch (e) { return false; } }
   function mine(url) { return (url || "").indexOf("/dashboard/home-next") === 0; }
+  /* a press of the Board's made in a panel of this page (tap, question, item) is answered with this page: it says the same about itself */
+  function fromHere(url) { return mine(url) || (url || "").indexOf("/dashboard/board-do/") === 0; }
 
   /* something is open or half written on the page: the 30 s refresh waits for the next turn */
   function busy() {
@@ -25,7 +27,7 @@
   });
 
   doc.addEventListener("htmx:configRequest", function (e) {
-    if (!mine(e.detail.path)) return;
+    if (!fromHere(e.detail.path)) return;
     var root = $("#hx-root"), d = drawer();
     if (root) {
       e.detail.headers["X-Home-Owner"] = root.getAttribute("data-owner") || "";
@@ -111,13 +113,6 @@
     }
     var hidden = t.closest("[data-hidden-toggle]");
     if (hidden && root) { root.setAttribute("data-hidden", hidden.getAttribute("data-hidden-toggle")); refresh(); }
-  });
-
-  doc.addEventListener("input", function (e) {
-    if (e.target.id !== "hx-find") return;
-    var q = e.target.value.trim().toLowerCase(), box = e.target.closest("[popover]"), found = 0;
-    all("[data-name]", box).forEach(function (b) { var on = b.getAttribute("data-name").indexOf(q) >= 0; b.hidden = !on; if (on) found++; });
-    $("#hx-none", box).hidden = !(q && !found);
   });
 
   doc.addEventListener("keydown", function (e) {

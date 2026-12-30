@@ -355,11 +355,10 @@ async def test_the_activity_and_the_due_date_of_a_directive_show_his_day(hub, ce
         )
     page = (await c.get(f"/dashboard/work/directives/{did}")).text
     history = page.split("<h4>Activity</h4>")[1]
-    assert (
-        "Today · directive.evening" in history
-        and "Dec 30" not in history
-        and "Tomorrow" not in history
-    )
+    # only the row of that evening: the hub's own rows carry the real clock, which said "Dec 30" on 30 Dec 2026
+    rows = [row for row in history.split("</div>") if "directive.evening" in row]
+    assert len(rows) == 1 and "Today · directive.evening" in rows[0]
+    assert "Dec 30" not in rows[0] and "Tomorrow" not in rows[0]
     assert "<dt>Due</dt><dd>Jan 15, 2027</dd>" in page
 
 

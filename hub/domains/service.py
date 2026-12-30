@@ -25,6 +25,7 @@ from hub.db.util import new_id
 from hub.domains.mode import board_mode
 from hub.invisible import is_invisible
 from hub.rooms.errors import HubError
+from hub.teams import assignable
 from hub.trust import service as trust
 
 ME = "ayman"
@@ -79,6 +80,8 @@ class Choice:
     kind: Literal["agent", "team", "me"]
     id: str
     name: str
+    listed: bool = True  # offered in an owner menu; a service or a test identity is not, unless it is already ticked
+    team: str = ""  # an agent's team, for the menu's grouping
 
 
 @dataclass(frozen=True)
@@ -244,9 +247,15 @@ async def choices(c: aiosqlite.Connection, now: datetime | None = None) -> list[
     like another's."""
     now = now or datetime.now(UTC)
     out = [Choice("me", ME, "You")]
-    for r in await _all(c, "SELECT id FROM agents WHERE revoked_at IS NULL ORDER BY id"):
+    for r in await _all(
+        c,
+        f"SELECT {assignable.COLUMNS}, (SELECT t.name FROM team_members m JOIN teams t ON t.id=m.team_id"  # noqa: S608
+        " WHERE m.agent_id=a.id AND m.removed_at IS NULL AND t.status!='archived' ORDER BY lower(t.name) LIMIT 1) AS team"
+        " FROM agents a WHERE a.revoked_at IS NULL ORDER BY a.id",
+    ):
         if await _live_agent(c, r["id"], now):
-            out.append(Choice("agent", r["id"], r["id"]))
+            listed = assignable.assignable_agent(dict(r), r["team"] is not None, now)
+            out.append(Choice("agent", r["id"], r["id"], listed, r["team"] or ""))
     teams = await _all(
         c, "SELECT id, name FROM teams WHERE status != 'archived' ORDER BY lower(name), id"
     )

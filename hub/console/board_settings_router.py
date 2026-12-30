@@ -49,8 +49,7 @@ async def _ctx(request: Request) -> AuthContext:
 
 
 async def _body(request: Request, **more: Any) -> HTMLResponse:
-    query = more.pop("query", "")
-    data = await view.page(board._board(request), await _ctx(request), board._now(), query)  # noqa: SLF001
+    data = await view.page(board._board(request), await _ctx(request), board._now())  # noqa: SLF001
     return render(request, "console/_board_settings.html", **data, **more)
 
 
@@ -334,23 +333,3 @@ async def keep(
         return f"Saved: kept for {int(said)} days."
 
     return await board._act(request, ctx, "privacy", "keep", None, do, show=_body)  # noqa: SLF001
-
-
-@router.post("/board-settings/find", response_class=HTMLResponse)
-async def find(
-    request: Request,
-    q: str = Form(default="", max_length=TEXT),
-    ctx: AuthContext = Depends(board._him),  # noqa: SLF001
-) -> HTMLResponse:
-    await board._noted(request, ctx, "find", None, True)  # noqa: SLF001
-    return await _body(request, query=" ".join(q.split())[: board.facts.MAX_NAME])
-
-
-@router.post("/board-settings/forget-name", response_class=HTMLResponse)
-async def forget_name(
-    request: Request,
-    phrase: str = Form(default="", max_length=TEXT),
-    ct: str = Form(default="", max_length=WORD),
-    ctx: AuthContext = Depends(board._him),  # noqa: SLF001
-) -> HTMLResponse:
-    return await board.forget_name(request, ctx, phrase, ct, show=_body, action=AT + "forget-name")

@@ -11,6 +11,7 @@ import shutil
 import sqlite3
 import tempfile
 import threading
+import time
 from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -50,6 +51,21 @@ class Gateway:
     def close(self) -> None:
         self.server.shutdown()
         self.server.server_close()
+
+
+def _again(tmp: Path, db: Path, port: int, api: httpx.Client) -> Any:
+    """Our hub back on the SAME port (the page knows no other). While it was down, a test running beside this one may have
+    taken the port: ours then exits at once, so it is started again; `start_hub_free` cannot help, it picks a new port."""
+    for _ in range(5):
+        proc = qa.start_hub(tmp, db, port)
+        qa.wait_for(lambda p=proc: p.poll() is not None or _up(api), READY_S, "the hub to be back", every=0.2)  # fmt: skip
+        time.sleep(0.3)
+        if proc.poll() is None:
+            return proc
+        time.sleep(1.0)
+    raise AssertionError(
+        f"the hub did not come back on port {port}: {(tmp / 'hub.log').read_text()[-500:]}"
+    )
 
 
 def test_the_open_dm_survives_a_hub_restart_and_your_own_send_needs_no_stream() -> None:
@@ -112,8 +128,7 @@ def test_the_open_dm_survives_a_hub_restart_and_your_own_send_needs_no_stream() 
         state("reconnecting…")
         gateway.close()
         gateway = None
-        hub = qa.start_hub(tmp, db, port)
-        qa.wait_for(lambda: _up(api), READY_S, "the hub to be back", every=0.2)
+        hub = _again(tmp, db, port, api)
 
         say(
             "said while the page was cut off"
@@ -201,8 +216,7 @@ def _live_page(width: int, height: int, mobile: bool) -> Iterator[Any]:
                 while_down()
             finally:
                 gateway.close()
-            hubs.append(qa.start_hub(tmp, db, port))
-            qa.wait_for(lambda: _up(api), READY_S, "the hub to be back", every=0.2)
+            hubs.append(_again(tmp, db, port, api))
             state("live")
 
         yield SimpleNamespace(page=page, base=base, db=db, room=room, say=say, state=state, restart=restart)  # fmt: skip

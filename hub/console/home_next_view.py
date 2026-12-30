@@ -15,15 +15,15 @@ from zoneinfo import ZoneInfo
 
 from hub.auth.deps import AuthContext
 from hub.console import board_owners_view as owners_view
-from hub.console import home, needs_card, timefmt
+from hub.console import board_view, home, needs_card, timefmt
 from hub.console.text import clean, reveal
 from hub.db.conn import Database
 from hub.domains import service as domains
+from hub.domains.mode import board_mode
 from hub.domains.service import Owner
 from hub.projects import asks
 from hub.projects import service as projects
 from hub.teams import directive_files
-from hub.trust import service as trust
 
 URL = "/dashboard/home-next"
 TONES = {"Assign": "warn", "Decide": "bad", "Answer": "go", "Review": "go", "Do": "ok"}
@@ -48,6 +48,7 @@ class Ctx:
     choices: list[domains.Choice]
     tree: list[domains.Domain]
     agents: dict[str, dict[str, Any]]  # names, as the present card says them
+    board: dict[str, Any] | None = None  # the Board's questions and items, once the menu is six
 
 
 def slug(text: str) -> str:
@@ -158,6 +159,8 @@ async def load(
         tree = await domains.tree(c)
     v = Ctx(db, state, ctx, cookie, now, ZoneInfo(timefmt.zone_of(state.settings)), h, [], [], choices, tree, await home._agent_info(db))  # fmt: skip
     v.open = list(await projects.list_projects(db))
+    if await board_mode(db, state.settings.board) == "on":
+        v.board = await board_view.needs(state.board, now, timedelta(days=7))
     v.rows = await needs(v)
     return v
 
@@ -253,6 +256,7 @@ async def needs(v: Ctx) -> list[dict[str, Any]]:
                 "row": r, "ask_id": ask_id, "button": "See steps" if kind == "Do" else kind,
             }
         )  # fmt: skip
+    out += _board_rows(v)
     for p in v.open:
         if p.owners or p.state != "open":
             continue
@@ -267,6 +271,24 @@ async def needs(v: Ctx) -> list[dict[str, Any]]:
         )  # fmt: skip
     out.sort(key=lambda r: r["since"] or "9999")  # oldest first
     return out
+
+
+def _board_rows(v: Ctx) -> list[dict[str, Any]]:
+    """The Board's yes-or-no taps and fact questions, as rows like the others."""
+    if v.board is None:
+        return []
+    found = [
+        ("tap", "Decide", t, f"{t['act']}: {t['about']}", clean(t["asked_by"], 60), t["asked_at"], due(t["expires_at"], v))
+        for t in v.board["taps"]
+    ] + [("question", "Answer", q, q["text"], q["by"], "", None) for q in v.board["questions"]]  # fmt: skip
+    return [
+        {
+            "key": f"{what}:{x['id']}", "id": slug(f"{what}:{x['id']}"), "kind": kind, "tone": TONES[kind], "title": title,
+            "project": None, "project_name": "", "who": who, "due": until, "since": since, "row": None, "ask_id": "",
+            "button": kind, "board": {"what": what, **x},
+        }
+        for what, kind, x, title, who, since, until in found
+    ]  # fmt: skip
 
 
 async def _project(v: Ctx, pid: str | None, known: dict[str, Any]) -> Any:
@@ -369,18 +391,50 @@ def team_cards(v: Ctx) -> list[dict[str, Any]]:
     return out
 
 
-async def coming(v: Ctx) -> list[dict[str, str]]:
-    out = []
-    today = v.now.astimezone(v.zone).date()
-    for e in await projects.upcoming(v.db, v.now):
-        got = _local(e["at"], v.zone)
-        if not got:
+def _when_word(at: str, all_day: bool, v: Ctx) -> str:
+    got = _local(at, v.zone)
+    if not got:
+        return ""
+    word = day_word(got[0], v.now.astimezone(v.zone).date()).capitalize()
+    return f"{word}, {timefmt.clock(got[1])}" if got[1] is not None and not all_day else word
+
+
+def _board_items(v: Ctx) -> list[dict[str, Any]]:
+    return [i for g in v.board["items"]["groups"] for i in g["rows"]] if v.board else []
+
+
+async def coming(v: Ctx) -> list[dict[str, Any]]:
+    """Deadlines and what has a start, soonest first. Once the menu is six also the Board's items, each with its panel;
+    what has no date comes last."""
+    found = [
+        {"id": "", "title": clean(e["title"], 120), "at": e["at"], "all_day": e["all_day"], "critical": False}
+        for e in await projects.upcoming(v.db, v.now, items=v.board is None)
+    ]  # fmt: skip
+    found += [
+        {"id": i["id"], "title": i["title"] or i["kind"], "at": i["start"] or "", "all_day": i["all_day"], "critical": i["critical"]}
+        for i in _board_items(v)
+    ]  # fmt: skip
+    found.sort(key=lambda e: (not e["at"], e["at"]))
+    out: list[dict[str, Any]] = []
+    for e in found:
+        word = _when_word(e["at"], e["all_day"], v)
+        if e["at"] and not word:
             continue
-        word = day_word(got[0], today).capitalize()
-        if got[1] is not None and not e["all_day"]:
-            word = f"{word}, {timefmt.clock(got[1])}"
-        out.append({"title": clean(e["title"], 120), "when": word})
+        label = not e["at"] and not any(not x["at"] for x in out)  # said once, above the first
+        out.append({**e, "when": word, "label": "No date" if label else ""})
     return out
+
+
+def item_panel(v: Ctx, item_id: str) -> dict[str, Any]:
+    """`_item.html`: one item of "Coming up" with what he can press. `gone` when it is no longer there."""
+    i = next((i for i in _board_items(v) if i["id"] == item_id), None)
+    if i is None:
+        return {"gone": True}
+    return {
+        "gone": False,
+        "i": i,
+        "when": _when_word(i["start"] or "", i["all_day"], v) or "No date",
+    }
 
 
 async def body(v: Ctx, *, owner: str = "") -> dict[str, Any]:
@@ -395,8 +449,6 @@ async def body(v: Ctx, *, owner: str = "") -> dict[str, Any]:
         "date": f"{local:%A}, {local:%B} {local.day}",
         "greeting": f"{hello}, Ayman",
         "needs": v.rows,
-        "asked_above": bool(await trust.open_taps(v.db, v.now))
-        or bool(await v.db.fetchone("SELECT 1 FROM fact_questions WHERE closed_at IS NULL")),
         # an unanswered question is never swept away with the rest: it has its own Dismiss
         "dismissable": [
             r["row"]
@@ -466,6 +518,13 @@ async def ask_panel(v: Ctx, key: str) -> dict[str, Any]:
     item = next((r for r in v.rows if r["key"] == key), None)
     if item is None:
         return {"gone": True}
+    if item.get("board"):
+        return {
+            "gone": False,
+            "item": item,
+            "board": item["board"],
+            "facts_on": bool(v.board and v.board["facts_on"]),
+        }
     r, p = item["row"], item["project"]
     out: dict[str, Any] = {
         "gone": False, "item": item, "row": r, "project": _project_card(p, v) if p else None,
@@ -589,9 +648,9 @@ async def project_panel(v: Ctx, pid: str, tab: str) -> dict[str, Any]:
         "menu": owner_menu(f"pp-{p.id}", p, v, target="#hx-panel", panel=tab),
         "working": crew_short(members) or "Nobody yet", "crew": members, "domain_id": p.domain_id or "",
         "domains": paths, "deadline": day_word(due_at[0], today).capitalize() if due_at else "None",
-        "done_when": clean(p.done_when, 600) or "Not set",
-        "why": clean(p.why, 200) or ("You started it." if found in ("", "ayman") else f"From {clean(found, 60)}."),
-        "summary": clean(p.summary, 600),
+        "done_when": clean(p.done_when, 2000) or "Not set",
+        "why": clean(p.why_full, 2000) or ("You started it." if found in ("", "ayman") else f"From {clean(found, 60)}."),
+        "summary": clean(p.summary_full, 2000),
         "summary_by": _said_by(p.summary_by),
         "stop": names[0] if names and p.owners[0].kind != "me" else "", "lead": names[0] if names else "",
     }  # fmt: skip

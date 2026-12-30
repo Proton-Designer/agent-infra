@@ -5,10 +5,11 @@ from __future__ import annotations
 
 import re
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from hub.facts import service as facts
 from hub.trust import service as trust
 from tests.console.test_board_settings import put
 from tests.console.test_console import HX, login
@@ -71,29 +72,86 @@ async def test_the_trial_tab_shows_only_while_the_sorter_is_not_off(hub):
     assert _tabs((await c.get("/dashboard/rules")).text)["/dashboard/board/trial"] == "Trial"
 
 
-async def test_home_has_the_old_pages_questions_and_a_press_redraws_them(hub):
+async def _seed(hub) -> str:
+    """One tap, one fact question, one call today and one item without a date. The id of the call."""
+    now = datetime.now(UTC)
+    soon, call, someday = (now + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%S.000Z"), "01QAITEM000000000000000001", "01QAITEM000000000000000002"  # fmt: skip
+    async with hub.db.write() as db:
+        await trust.open_tap(db, trust.MONEY, "the hosting plan", "sage", now)
+        await db.execute(
+            "INSERT INTO fact_questions(id, topic, why, statement, created_at) VALUES (?,?,'name',?,?)",
+            ("01QAQUESTION00000000000001", "name:kite", '{"subject": "Blue Kite", "near": []}', facts.iso(now)),
+        )  # fmt: skip
+        for item, title, start in ((call, "Call with the accountant", soon), (someday, "Renew the passport", None)):  # fmt: skip
+            await db.execute(
+                "INSERT INTO items(id, kind, state, title, start_at, created_at, updated_at) VALUES (?,'calendar','open',?,?,?,?)",
+                (item, title, start, soon, soon),
+            )  # fmt: skip
+    return call
+
+
+def _numbers(page: str) -> set[str]:
+    """Every place a page says how many things wait for him."""
+    found = re.findall(r'id="(?:nav-needs|tab-needs)"[^>]*>(\d+)<', page)
+    found += re.findall(r'<b id="pill-needs">(\d+)</b>', page)
+    found += re.findall(r'data-qa="needs-count">(\d+)<', page)
+    assert len(found) >= 3, found
+    return set(found)
+
+
+async def test_on_taps_and_questions_are_rows_and_one_number_is_said_everywhere(hub):
     await put(hub, "board_mode", "on")
     await put(hub, trust.MODE_KEY, "on")
+    await _seed(hub)
     c = await login(hub)
     home = (await c.get("/dashboard")).text
-    assert 'id="home-board"' in home and 'data-qa="board-needs"' not in home
-    async with hub.db.write() as db:
-        await trust.open_tap(db, trust.MONEY, "the hosting plan", "sage", datetime.now(UTC))
-    home = (await c.get("/dashboard")).text
+    rows = re.findall(r'data-qa="ny-row" data-key="([^"]+)"', home)
+    assert sorted(k.split(":")[0] for k in rows) == ["question", "tap"]
+    assert 'id="home-board"' not in home and "Questions for you" not in home
+    for path in [
+        "/dashboard",
+        "/dashboard/work",
+        "/dashboard/channels",
+        *AGENTS_TABS,
+        *SETTINGS_TABS,
+    ]:
+        assert _numbers((await c.get(path)).text) == {"2"}, path
+    tap = next(k for k in rows if k.startswith("tap:"))
+    panel = (await c.get(f"/dashboard/home-next/ask/{tap}", headers=HX)).text
     assert (
-        "Questions for you" in home
-        and 'data-qa="board-tap"' in home
-        and "Nothing else is waiting for you." in home
+        "action" not in panel and "/dashboard/board-do/tap" in panel and "the hosting plan" in panel
     )
-    about = (await c.get("/dashboard/board/about")).text
-    assert 'data-qa="board-needs"' not in about and "What agents know about you" in about
     r = await c.post(
-        "/dashboard/board-do/item",
-        data={"item_id": "0" * 26, "press": "done"},
-        headers=HX | {"HX-Target": "home-board"},
-    )
-    assert r.status_code == 200 and 'id="board-root"' not in r.text
-    assert 'id="home-board"' in r.text and "it is no longer there" in r.text
+        "/dashboard/board-do/tap", data={"tap_id": tap.split(":", 1)[1], "answer": "yes"}, headers=HX | {"HX-Target": "hx-root"},
+    )  # fmt: skip
+    assert r.status_code == 200 and 'id="hx-root"' in r.text and "You said yes" in r.text
+    assert _numbers((await c.get("/dashboard/work")).text) == {"1"}
+
+
+async def test_on_an_item_stands_once_in_coming_up_and_opens_a_panel(hub):
+    await put(hub, "board_mode", "on")
+    call = await _seed(hub)
+    c = await login(hub)
+    home = (await c.get("/dashboard")).text
+    assert home.count("Call with the accountant") == 1
+    coming = home.split('data-qa="coming"')[1].split("</section>")[0]
+    assert coming.index("Call with the accountant") < coming.index("No date") < coming.index("Renew the passport")  # fmt: skip
+    panel = (await c.get(f"/dashboard/home-next/item/{call}", headers=HX)).text
+    assert all(f'value="{x}"' in panel for x in ("done", "got_it", "duplicate", "wrong"))
+    r = await c.post(
+        "/dashboard/board-do/item", data={"item_id": call, "press": "done"}, headers=HX | {"HX-Target": "hx-root"},
+    )  # fmt: skip
+    assert r.status_code == 200 and 'id="hx-root"' in r.text and "is closed" in r.text
+    assert "Call with the accountant" not in r.text
+
+
+async def test_on_what_agents_know_is_under_about_you_only(hub):
+    await put(hub, "board_mode", "on")
+    c = await login(hub)
+    settings = (await c.get("/dashboard/board/settings")).text
+    assert "What agents know about you" not in settings and ">Features</h2>" in settings
+    about = (await c.get("/dashboard/board/about")).text
+    assert "What agents know about you" in about and 'data-qa="board-needs"' not in about
 
 
 @pytest.mark.parametrize("mode", ["off", "shadow"])
@@ -106,4 +164,3 @@ async def test_off_and_shadow_keep_the_old_menu(hub, mode):
     assert (await c.get("/dashboard/board")).status_code == 200
     about = await c.get("/dashboard/board/about")
     assert (about.status_code, about.headers["location"]) == (303, "/dashboard/board")
-    assert 'id="home-board"' not in (await c.get("/dashboard")).text

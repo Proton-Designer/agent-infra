@@ -68,10 +68,11 @@ def _now() -> datetime:
 async def _body(request: Request, **more: Any) -> HTMLResponse:
     query = more.pop("query", "")
     if (
-        request.headers.get("hx-target") == "home-board"
-    ):  # pressed on Home: its own part is drawn again, nothing else
-        said = await view.needs(_board(request), _now())
-        return render(request, "console/home/_board.html", **said, **more)
+        request.headers.get("hx-target") == "hx-root"
+    ):  # pressed in a panel of Home: Home is drawn again
+        from hub.console import home_next_router  # it imports this module's view
+
+        return await home_next_router.pressed(request, more["said"])
     data = await view.page(_board(request), _now(), query)
     six = await board_mode(get_db(request), request.app.state.settings.board) == "on"
     return render(request, "console/_board_home.html", six=six, **data, **more)

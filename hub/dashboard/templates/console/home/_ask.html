@@ -4,6 +4,7 @@
 {% from "console/_owner_menu.html" import owner_menu %}
 <div id="hx-panel" class="h-dr" data-qa="ask-panel">
 {% if x.gone %}{% call dhead("Already dealt with") %}{% endcall %}<p>This is no longer waiting for you.</p>
+{% elif x.board %}{% include "console/home/_asked.html" %}
 {% else %}{% set it = x.item %}{% set r = x.row %}
 {% call dhead(it.title) %}<small><b class="k-{{ it.tone }}">{{ it.kind }}</b>{% if x.from %} · from {{ x.from }}{% endif %}{% if x.at %} · {{ x.at }}{% endif %}{% if it.due %} · due {{ it.due.word }}{% endif %}</small>{% endcall %}
 {% if error %}<p class="n-note bad" role="alert" data-qa="panel-error">{{ error }}</p>{% endif %}

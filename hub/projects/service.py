@@ -79,6 +79,8 @@ class Project:
     created_at: str
     tasks_done: int
     tasks_total: int
+    why_full: str = ""  # the whole of `why` and `summary`, for the project's own panel; lists show the short ones
+    summary_full: str = ""
 
 
 @dataclass(frozen=True)
@@ -223,6 +225,8 @@ async def _projects(db: Database, rows: Sequence[Any]) -> list[Project]:
                 created_at=r["created_at"],
                 tasks_done=done.get(r["id"], (0, 0))[0],
                 tasks_total=done.get(r["id"], (0, 0))[1],
+                why_full=_line(r["why"], MAX_DONE_WHEN),
+                summary_full=_line(summary, MAX_DONE_WHEN),
             )
         )
     return out
@@ -395,7 +399,9 @@ async def history(db: Database, project_id: str) -> list[Event]:
     return sorted(out, key=lambda e: e.at, reverse=True)[:100]
 
 
-async def upcoming(db: Database, now: datetime, days: int = 7, limit: int = 5) -> list[dict]:
+async def upcoming(
+    db: Database, now: datetime, days: int = 7, limit: int = 5, *, items: bool = True
+) -> list[dict]:
     """What has a start in the coming days, and the deadlines of open projects: {title, at, all_day}. Titles are data."""
     since, until = _iso(now), _iso(now + timedelta(days=days))
     today = _iso(now - timedelta(days=1))  # a day that has begun is still coming up
@@ -404,7 +410,7 @@ async def upcoming(db: Database, now: datetime, days: int = 7, limit: int = 5) -
         for r in await db.fetchall(
             "SELECT title, start_at, all_day FROM items WHERE kind IN ('calendar','flight') AND state != 'cancelled'"
             " AND start_at <= ? AND (start_at >= ? OR (all_day=1 AND start_at > ?)) ORDER BY start_at LIMIT ?",
-            (until, since, today, limit),
+            (until, since, today, limit if items else 0),
         )
     ]
     for p in await list_projects(db):
