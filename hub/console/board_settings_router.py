@@ -74,9 +74,14 @@ async def settings_page(request: Request) -> Response:
 
 
 # ---- sources
-def _waiting(source_id: str) -> dict[str, str]:
+async def _waiting(db: Any, source_id: str) -> dict[str, str]:
     e = service.entry_of(source_id)
-    return {"id": e.id, "name": e.label, "command": view.command(e.kind, e.account)}
+    return {
+        "id": e.id,
+        "name": e.label,
+        "command": view.command(e.kind, e.account),
+        "drawn": await service.drawn(db, e.id),
+    }
 
 
 @router.post("/board-settings/connect", response_class=HTMLResponse)
@@ -91,7 +96,7 @@ async def connect(
         b = board._board(request)  # noqa: SLF001
         if await service.connect(b.db, ctx, source_id, b.accounts, board._now()):  # noqa: SLF001
             return "Connected. It starts at now: nothing older is read."
-        waiting.append(_waiting(source_id))
+        waiting.append(await _waiting(b.db, source_id))
         return "Not signed in yet. The steps are below."
 
     async def show(req: Request, **more: Any) -> HTMLResponse:
@@ -104,12 +109,19 @@ async def connect(
 async def signin(
     request: Request,
     source_id: str = Form(max_length=ID),
+    drawn: str = Form(default="", max_length=ID),
     ctx: AuthContext = Depends(board._him),  # noqa: SLF001
 ) -> Response:
-    """The waiting panel asks every few seconds. 204 (nothing changes on screen) until the sign-in is there; then it connects."""
+    """The waiting panel asks every few seconds. 204 (nothing changes on screen) until the sign-in is there; then it connects.
+    A panel from before another press on that source connects nothing and goes away."""
     b = board._board(request)  # noqa: SLF001
     try:
-        done = await service.connect(b.db, ctx, source_id, b.accounts, board._now())  # noqa: SLF001
+        done = await service.connect(
+            b.db, ctx, source_id, b.accounts, board._now(), panel=drawn  # noqa: SLF001
+        )  # fmt: skip
+    except service.Stale:
+        text = "This source was connected or disconnected meanwhile: here is how it stands now."
+        return await _body(request, said={"at": "sources", "bad": False, "text": text})
     except HubError:
         done = False
     if not done:
@@ -122,8 +134,21 @@ async def signin(
 async def disconnect(
     request: Request,
     source_id: str = Form(max_length=ID),
+    ct: str = Form(default="", max_length=WORD),
     ctx: AuthContext = Depends(board._him),  # noqa: SLF001
 ) -> HTMLResponse:
+    """One that a part of the board reads is asked about first: what the part tells him stops with it."""
+    b = board._board(request)  # noqa: SLF001
+    if stops := await view.stops_with(b, ctx, source_id):
+        label = service.entry_of(source_id).label
+        ask: dict[str, Any] = {
+            "at": "sources", "what": f"Disconnect {label}?", "lines": [stops, "Connect starts it again, from that moment on."],
+            "button": "Disconnect", "danger": True, "keep": "Keep it", "action": AT + "disconnect",
+            "fields": [("source_id", source_id)],
+        }  # fmt: skip
+        page = await board._confirmed(request, ctx, "board-source-off", source_id, ask, ct, _body)  # noqa: SLF001
+        if page is not None:
+            return page
     offer: list[str] = []
 
     async def do() -> str:
