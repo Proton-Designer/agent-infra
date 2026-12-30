@@ -121,7 +121,9 @@ async def test_without_the_new_board_there_is_no_such_page(hub, googles):
             assert (await mine.post(DO + path, data=data, headers=HX)).status_code == 404, path
     await put(hub, "board_mode", "on")
     assert (await mine.get(PAGE)).status_code == 200
-    assert (await mine.get("/dashboard/board")).status_code == 200  # the present page stays
+    old = await mine.get("/dashboard/board")  # MENU: the present page is now Home and "About you"
+    assert (old.status_code, old.headers["location"]) == (303, "/dashboard")
+    assert (await mine.get("/dashboard/board/about")).status_code == 200
 
 
 async def test_only_his_own_session_and_a_press_needs_the_header(hub, c):
