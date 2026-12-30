@@ -55,6 +55,7 @@ PASSES = [
     ("unread alarm", "hub.delivery.unread", "reach"),
     ("usage limits", "hub.delivery.quota", "release"),
     ("messages to roles", "hub.messages.roles", "sweep"),
+    ("loop breaks", "hub.messages.breaks", "ring_due"),
     ("alerts to you", "hub.messages.attention", "collect"),
     ("dismissed notices", "hub.console.home", "forget_recovered"),
     ("board against git", "hub.teams.truth", "sweep"),

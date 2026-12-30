@@ -51,20 +51,31 @@ class StopIncomplete(RuntimeError):
     """A Stop left something of the team running: the team must not be called stopped."""
 
 
-def list_processes() -> list[tuple[int, str]]:
-    """(pid, command line) of every process on this machine."""
+class NotChecked(StopIncomplete):
+    """`ps` could not say what is still running, so nothing may be called stopped."""
+
+
+def list_processes() -> list[tuple[int, str]] | None:
+    """(pid, command line) of every process on this machine; None when `ps` did not say (it failed, timed out, or printed no process:
+    a machine that runs this code has some). None is "not known", never "nothing runs"."""
     try:
-        out = subprocess.run(
-            ["ps", "-axww", "-o", "pid=,command="], capture_output=True, text=True, timeout=20
-        ).stdout
+        r = subprocess.run(
+            ["ps", "-axww", "-o", "pid=,command="],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=20,
+        )
     except (OSError, subprocess.TimeoutExpired):
-        return []
+        return None
+    if r.returncode != 0:
+        return None
     rows = []
-    for line in out.splitlines():
+    for line in r.stdout.splitlines():
         pid, _, cmd = line.strip().partition(" ")
         if pid.isdigit():
             rows.append((int(pid), cmd.strip()))
-    return rows
+    return rows or None
 
 
 def repo_root() -> Path:
@@ -533,7 +544,7 @@ class TeamLauncher:
             False  # the hub's HUB_PIPELINE_TRUTH: only then are git hooks installed
         )
         self._sleep = sleep
-        self.procs: Callable[[], list[tuple[int, str]]] = list_processes
+        self.procs: Callable[[], list[tuple[int, str]] | None] = list_processes
         self.kill: Callable[[int, int], None] = os.kill
         self.clock: Callable[[], float] = time.monotonic
 
@@ -674,7 +685,8 @@ class TeamLauncher:
     ) -> list[tuple[int, str]]:
         """Processes of this team (or of the given members) still alive on this machine: any whose command line names a member's
         session id (claude) or runs its launch.sh by its exact path. A process that merely names a file in a member folder (an
-        editor, rsync, git) is NOT the team's. (pid, command), the supervisor's own process never among them."""
+        editor, rsync, git) is NOT the team's. (pid, command), the supervisor's own process never among them. Raises NotChecked when
+        `ps` does not say, twice."""
         keys = [
             k
             for m in (members if members is not None else spec.members)
@@ -682,9 +694,14 @@ class TeamLauncher:
             if k
         ]
         me = os.getpid()
-        return [
-            (pid, cmd) for pid, cmd in self.procs() if pid != me and any(k in cmd for k in keys)
-        ]
+        rows = self.procs()
+        if rows is None:
+            rows = self.procs()  # once more: a loaded machine can time one `ps` out
+        if rows is None:
+            raise NotChecked(
+                f"{spec.slug}: could not check what is still running (`ps` failed twice), so nothing is called stopped"
+            )
+        return [(pid, cmd) for pid, cmd in rows if pid != me and any(k in cmd for k in keys)]
 
     def _end_processes(self, spec: TeamSpec, members: list[Member] | None) -> list[tuple[int, str]]:
         """TERM then KILL by pid whatever of the team (or the given members) is still running; what remains after the grace."""

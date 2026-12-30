@@ -10,7 +10,7 @@ from typing import Any
 
 import aiosqlite
 
-from hub.agents import alias, label, passport, services
+from hub.agents import alias, door, label, passport, services
 from hub.auth import scopes as sc
 from hub.auth.audit import audit
 from hub.auth.tokens import in_seconds, issue_token
@@ -276,6 +276,10 @@ async def create_permanent(
     wake = checked_wake(wake, tier=tier, admin=True, policy=wake_policy)  # route needs `admin`
     out = _checked_scopes(tier, scopes)
     async with nullcontext(inside) if inside is not None else db.write() as c:
+        # DOOR-ID-NEUTRAL: a connector made by hand (a sign-in passes `inside`, and its slot was checked when it was named)
+        if inside is None and tier in ("public", "external") and kind in door.KINDS:
+            if why := await door.refusal(c, id):
+                raise AgentError(409, "name_clash", why)
         created = await _insert_agent(
             c,
             id=id,
