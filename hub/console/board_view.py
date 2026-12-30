@@ -118,7 +118,14 @@ async def save_list(
     db: Database, ctx: AuthContext, name: str, text: str, now: datetime
 ) -> list[str]:
     """The whole list, or the line that is wrong and nothing saved."""
-    key, title, _ = LISTS[name]
+    key = LISTS[name][0]
+    out = check_list(name, text)
+    await set_state(db, ctx, key, json.dumps(out), "board.list", now, entries=len(out))
+    return out
+
+
+def check_list(name: str, text: str) -> list[str]:
+    """What the list would hold, or a refusal that names the wrong line."""
     out: list[str] = []
     for line in text.splitlines():
         entry = " ".join(line.split()).lower().removeprefix("@")
@@ -133,7 +140,6 @@ async def save_list(
     out = sorted(set(out))
     if len(out) > MAX_ENTRIES:
         raise HubError(422, f"at most {MAX_ENTRIES} entries")
-    await set_state(db, ctx, key, json.dumps(out), "board.list", now, entries=len(out))
     return out
 
 

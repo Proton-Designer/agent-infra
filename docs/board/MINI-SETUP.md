@@ -4,11 +4,21 @@ No part needs a new program or LaunchAgent unless its section says so. `DB` belo
 
 A switch in `hub_state` works without a restart and wins over the setting:
 ```sh
-sqlite3 "$DB" "INSERT INTO hub_state(key,value,updated_at,updated_by) VALUES ('board_mode','shadow',strftime('%Y-%m-%dT%H:%M:%fZ','now'),'ayman') ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at"
+sqlite3 "$DB" "INSERT INTO hub_state(key,value,updated_at,updated_by) VALUES ('board_mode','shadow',strftime('%Y-%m-%dT%H:%M:%fZ','now'),'lead') ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at"
 ```
 
 ## A: who owns what
-Not handed in yet.
+Migration `080_board_domains.sql`. No program, no sign-in, no file permission.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `HUB_BOARD` (hub_state `board_mode`) | `off` | `off`: the new pages answer 404 and nothing changes. `shadow`: "Who owns what" is at `/dashboard/board/owners` beside the present Board. `on`: the new page takes over |
+
+**Switch on:** `board_mode` = `shadow`, then open `/dashboard/board/owners` once (that writes the first domains) and set the owners.
+**Proof:** `sqlite3 -readonly "$DB" "SELECT count(*) FROM domains"` gives a number above 0 once the page was opened. "no such table" = the migration did not run.
+**Off again:** `board_mode` = `off`. What was set stays stored.
+
+Good to know: what a category "does" (alert, board, digest) is stored and shown, but nothing acts on it before projects and the sorter are joined.
 
 ## B: Home and projects
 Not handed in yet.
@@ -30,7 +40,8 @@ Migration `082_board_sources.sql`. No new program: the hub's own collector loop 
 
 | Source | Command | Scope | Keychain item |
 |---|---|---|---|
-| Personal Gmail, Calendar | already signed in for the collectors | `gmail.readonly`, `calendar.readonly` | `agent-hub-collect-gmail`, `agent-hub-collect-calendar` |
+| Personal Gmail | `uv run python scripts/board_connect_google.py gmail personal` | `gmail.readonly` | `agent-hub-collect-gmail` |
+| Personal Calendar | `uv run python scripts/board_connect_google.py calendar personal` | `calendar.readonly` | `agent-hub-collect-calendar` |
 | Business Gmail | `uv run python scripts/board_connect_google.py gmail business` | `gmail.readonly` | `agent-hub-collect-gmail-business` |
 | Google Drive | `uv run python scripts/board_connect_google.py drive personal` | `drive.readonly` | `agent-hub-collect-drive` |
 

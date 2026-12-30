@@ -79,7 +79,7 @@
 <script src="{{ asset('receipts.js') }}"></script>
 <script src="{{ asset('machines.js') }}"></script>
 {# the other screens' own files: nav.js fetches them when the page is idle, so a first visit does not wait for them #}
-<template id="screen-scripts" data-warm="{% for f in "teams.css home.css plan.css agents.css register.css rooms-list.css chat-split.css rules.css board.css board-settings.css cc6.css security.css brain-viz.css brain-health.css teams_tree.js teams.js home.js agents.js rooms-list.js chat-split.js loose.js team-messages.js rules.js board.js".split() %}{{ asset(f) }} {% endfor %}"></template>
+<template id="screen-scripts" data-warm="{% for f in "teams.css home.css plan.css agents.css register.css rooms-list.css chat-split.css rules.css board.css board-next.css board-settings.css cc6.css security.css brain-viz.css brain-health.css teams_tree.js teams.js home.js agents.js rooms-list.js chat-split.js loose.js team-messages.js rules.js board.js board-next.js".split() %}{{ asset(f) }} {% endfor %}"></template>
 {% block scripts %}{% endblock %}
 </body>
 </html>

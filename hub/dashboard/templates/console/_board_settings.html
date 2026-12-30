@@ -9,7 +9,7 @@
 <a class="btn" href="/dashboard/board/settings">{{ ask.keep or "Cancel" }}</a></div>
 </div>{% endif %}{% endmacro %}
 <div id="board-root" class="wide rules nb" data-qa="board-settings">
-{% include ["console/_board_tabs.html", "_board_tabs.html"] ignore missing %}
+{% include "console/_board_tabs.html" %}
 <div class="n-panel">
 
 <section aria-labelledby="s-sources" data-qa="settings-sources">
