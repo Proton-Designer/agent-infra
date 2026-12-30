@@ -54,7 +54,7 @@ Migration `082_board_sources.sql`. No new program: the hub's own collector loop 
 | Business Gmail | `uv run python scripts/board_connect_google.py gmail business` | `gmail.readonly` | `agent-hub-collect-gmail-business` |
 | Google Drive | `uv run python scripts/board_connect_google.py drive personal` | `drive.readonly` | `agent-hub-collect-drive` |
 
-**Switch on:** Board > Settings (`/dashboard/board/settings`), Connect. It shows the command while the sign-in is missing, and connects by itself afterwards.
+**Switch on:** Settings > Sources and sorting (`/dashboard/board/settings`), Connect. It shows the command while the sign-in is missing, and connects by itself afterwards.
 **Proof:** `sqlite3 -readonly "$DB" "SELECT s.id, s.state, c.last_ok, c.alarm FROM sources s LEFT JOIN collectors c ON c.name=s.collector"` shows `on`, a `last_ok` of the last minutes (UTC) and `0` for each connected source.
 **Off again:** Disconnect in Settings: reading stops at once, and it offers to delete what was stored. The token stays in the Keychain; to end it, remove the app at myaccount.google.com/permissions and `security delete-generic-password -s <item>`.
 
@@ -64,14 +64,14 @@ Migration `083_board_sorter.sql`. No LaunchAgent: the hub starts one short `clau
 | Setting | Default | Meaning |
 |---|---|---|
 | `HUB_SORTER` (hub_state `sorter_mode`) | `off` | `off`; `shadow` = the trial: it writes down what it would do; `on` = it also makes projects and alerts by category |
-| `HUB_SORTER_ACCOUNTS` | empty | comma list of Claude config folders it may use. Ayman chooses one in Board > Settings (hub_state `sorter_account`); none chosen = nothing is read or sorted. The default folder `~/.claude` may be listed: the hub then leaves `CLAUDE_CONFIG_DIR` out, as claude needs |
+| `HUB_SORTER_ACCOUNTS` | empty | comma list of Claude config folders it may use. Ayman chooses one in Settings > Sources and sorting (hub_state `sorter_account`); none chosen = nothing is read or sorted. The default folder `~/.claude` may be listed: the hub then leaves `CLAUDE_CONFIG_DIR` out, as claude needs |
 | `HUB_SORTER_CLAUDE` | `claude` | the Claude Code CLI; give the absolute path (here `/Users/aymanmohammed/.local/bin/claude`), a LaunchAgent's `PATH` is short |
 
 **Sign-in:** none of its own. The chosen config folder must be signed in to a Claude plan already, for the macOS user the hub runs as. An API key is never used and never passed on.
 **Limits:** one conversation per session, about 2,300 tokens in, 180 to 500 out, and 3 to 4 s (measured on the Mini); 120 s at most, then it is killed; none while the Mini is short of memory.
-**Alerts:** only while it is `on`. A category that applies does what Board > Owners says: a push also at night, a push after the quiet hours, or a line of the digest. At most 6 pushes in 24 h from the categories that also ring at night, and at most 6 from the others together; the rest go to the digest. A mail the present rules already told of is not told again.
+**Alerts:** only while it is `on`. A category that applies does what the owners page (Who owns what) says: a push also at night, a push after the quiet hours, or a line of the digest. At most 6 pushes in 24 h from the categories that also ring at night, and at most 6 from the others together; the rest go to the digest. A mail the present rules already told of is not told again.
 **What it costs:** `sqlite3 -readonly "$DB" "SELECT substr(started_at,1,10), count(*), sum(tokens_in), sum(tokens_out), round(sum(seconds)) FROM sort_batches GROUP BY 1"`: sessions, tokens and seconds per day (UTC days).
-**Switch on:** set the two settings, restart the hub, `board_mode` = `shadow`, then in Board > Settings choose the account and set Sorting to the trial.
+**Switch on:** set the two settings, restart the hub, `board_mode` = `shadow`, then in Settings > Sources and sorting choose the account and set Sorting to the trial.
 **Proof:** `sqlite3 -readonly "$DB" "SELECT state, result_code, count(*) FROM sort_batches GROUP BY 1,2"` shows `done|ok|<n>`. A row `failed` with `signed_out` or `limit` says what is wrong. Look once for the text of a sorted mail under the chosen config folder: there must be none.
 **Off again:** `sorter_mode` = `off`. The present collectors go on as before. "Delete stored" in Settings takes the results of a source too.
 
@@ -159,7 +159,7 @@ then take `messages-reader` off the Full Disk Access list.
 ## F: the trial
 No migration, no program, no sign-in, no setting of its own. The page is the Trial tab, `/dashboard/board/trial` (there while `board_mode` is not `off`).
 
-**Switch on:** as in section D: `board_mode` = `shadow`, choose the account in Board > Settings and set Sorting to Trial (`sorter_mode` = `shadow`). The trial makes no project, asks nobody and wakes nobody.
+**Switch on:** as in section D: `board_mode` = `shadow`, choose the account in Settings > Sources and sorting and set Sorting to Trial (`sorter_mode` = `shadow`). The trial makes no project, asks nobody and wakes nobody.
 **Proof:** `sqlite3 -readonly "$DB" "SELECT verdict, count(*), count(mark), sum(mark='right'), sum(landed) FROM sort_results GROUP BY 1"`: results per verdict, how many are marked and right; the last column stays `0` during the trial.
 **How long:** until each domain that matters has 20 marked results (under that, or under 90% right, switching it on asks once and says the numbers). A week is a sensible start. Results go after the "Keep for" days, marks with them.
 **Switch per domain:** in the table, "Give tasks to its owner by itself" (`domains.auto`). On: a new project from a task it is sure of, in one domain, goes to that domain's owner. Off (the default): it waits under Needs you. A part has its own switch and does not follow its domain's. A task for a project that already has an owner goes to that owner either way. It acts once Sorting is `on`.
