@@ -112,7 +112,9 @@ async def test_while_the_board_is_off_there_is_nothing_and_nothing_is_written(hu
 
 async def test_the_present_board_is_as_it_was(hub, c):
     r = await c.get("/dashboard/board")
-    assert r.status_code == 200 and 'id="board-root"' in r.text and "board-next" not in r.text
+    # the files that any page may fetch ahead while idle are listed in a <template>: not part of this page
+    page = re.sub(r"<template id=\"screen-scripts\".*?</template>", "", r.text)
+    assert r.status_code == 200 and 'id="board-root"' in page and "board-next" not in page
 
 
 async def test_only_his_own_session_gets_in_and_a_press_needs_the_header(hub, c):
