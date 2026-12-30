@@ -2,6 +2,9 @@
 .pm { background:var(--s1); border:1px solid var(--line); border-radius:12px; padding:12px 18px; margin:0 0 14px; min-width:0; }
 .pm-head { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:6px; }
 .pm-label { margin:0; font-size:11px; font-weight:600; letter-spacing:.08em; color:var(--muted); }
+.pm-acct + .pm-acct { border-top:1px solid var(--line); margin-top:10px; padding-top:8px; }
+.pm-title { margin:0; font-size:14px; font-weight:600; }
+.pm-miss { margin:0; font-size:12.5px; color:var(--muted); }
 .pm-fresh { margin-left:auto; font-size:12px; color:var(--muted); }
 .pm-chip { font-size:11px; font-weight:600; padding:1px 8px; border-radius:999px; background:var(--s3); color:var(--muted); }
 .pm-chip.pm-normal { background:var(--ok-soft); color:var(--ok); }

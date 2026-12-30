@@ -125,7 +125,8 @@ async def test_rest_and_console(on: Hub):  # noqa: F811
     assert r["enabled"] is True and r["state"] == "CONSERVE" and r["seven_day"]["pace_ratio"] == 1.2
     from hub.console import plan_meter
 
-    [m] = await plan_meter.meters(on.db, on.app.state, __import__("zoneinfo").ZoneInfo("UTC"))
+    m, other = await plan_meter.meters(on.db, on.app.state, __import__("zoneinfo").ZoneInfo("UTC"))
+    assert other["missing"] and other["name"] == "Plan 2"
     assert m["chip"] == "Conserve" and m["week"]["pace"] == "10 points over even pace"
     assert (
         m["week"]["projection"]["text"].startswith("On pace for >100%") and "spark" not in m["week"]

@@ -1,5 +1,5 @@
-"""PLAN-METER on the console: what hub.delivery.plan says, worded for a person. Empty while quota-aware delivery is off or
-nothing has ever been reported. With no fresh reading it says the last one and when it was taken (PLAN-LAST-KNOWN); a window
+"""PLAN-METER on the console: what hub.delivery.plan says, worded for a person. Empty while quota-aware delivery is off. Every
+account of `plan_accounts` has its place, with or without a reading; another one is shown while it reports. With no fresh reading it says the last one and when it was taken (PLAN-LAST-KNOWN); a window
 that has reset since then has no figure."""
 
 from __future__ import annotations
@@ -81,10 +81,22 @@ async def meters(
     now = now or datetime.now(UTC)
     recent = now - timedelta(hours=OTHER_HOURS)
     out = []
-    for account in await plan.accounts(db):
+    names = dict(
+        (label.strip(), name.strip() or label.strip())
+        for label, _, name in (x.partition("=") for x in app_state.settings.plan_accounts)
+    )
+    reported = await plan.accounts(db)
+    for account in [*names, *(a for a in reported if a not in names)]:
+        name = reveal(names.get(account, account))
+        if account not in reported:
+            out.append(
+                {"account": reveal(account), "name": name, "missing": True, "stale": False,
+                 "signin": account != plan.DEFAULT_ACCOUNT}
+            )  # fmt: skip
+            continue
         u = await plan.usage(db, account, now)
         seen = u["captured_at"]
-        if account != plan.DEFAULT_ACCOUNT and (
+        if account not in names and (
             seen is None or datetime.fromisoformat(seen.replace("Z", "+00:00")) < recent
         ):
             continue
@@ -96,11 +108,17 @@ async def meters(
             stale = bool(shown["five_hour"] or shown["seven_day"])
         five, week = _figure(shown["five_hour"], zone, now), _figure(shown["seven_day"], zone, now)
         if week and not stale:  # pace and projection speak of now: not from an old figure
-            week["pace"] = _pace(week["ahead_points"])
-            week["projection"] = projection(week["used_pct"], week["resets_at"], zone, now)
+            points = week[
+                "ahead_points"
+            ]  # words only where they say something: ahead of pace, or a week that will not last
+            week["pace"] = _pace(points) if points is not None and points > 0 else ""
+            said = projection(week["used_pct"], week["resets_at"], zone, now)
+            week["projection"] = said if said["hot"] else None
         out.append(
             {
                 "account": reveal(account),
+                "name": name,
+                "missing": False,
                 "state": u["state"],
                 "stale": stale,
                 "chip": "Last known" if stale else CHIP[u["state"]],
@@ -112,4 +130,4 @@ async def meters(
                 "week": week,
             }
         )  # fmt: skip
-    return sorted(out, key=lambda m: m["account"] != plan.DEFAULT_ACCOUNT)
+    return out
