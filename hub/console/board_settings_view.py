@@ -1,4 +1,4 @@
-"""What the Settings tab of the Board shows (hub/console/board_settings_router.py). Reads only. The parts, the privacy switches
+"""What the Settings tab of the Board shows (hub/console/board_settings_router.py). Reads only. The parts and the privacy switches
 are the same as on the present Board page (hub/console/board_view.py)."""
 
 from __future__ import annotations
