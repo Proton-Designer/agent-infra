@@ -31,9 +31,9 @@ Perplexity are not part of this, and nothing changes for them.
    it for you on the Mini: `scripts/prod.sh hub slot create --agent <agent id>`. The other steps only you can do.)
 2. **Add it in the app** as a *second* connector: see the section of the app. Leave the old one in the app.
 3. **Approve.** The app opens a page that waits, with a 6-character code. Console > Security > Connections shows the same code and the name
-      of the agent. Same code, right agent: **Approve**; it asks once more with the code it is for, so compare that one. The first sign-in
-   always waits for you, also for apps that are let in by themselves
-   elsewhere. If it says "Another app than expected", deny it: it is another vendor's app, or one the hub does not know.
+      of the agent. Same code, right agent: **Approve**; it asks once more with the code it is for, so compare that one. Every
+   new sign-in on this address waits for you, not only the first, also from apps that are let in without a press elsewhere. If one waits
+   that you did not start, **Deny** it. If it says "Another app than expected", deny it: it is another vendor's app, or one the hub does not know.
 4. **In that agent's chat only**: use the new connector, stop using the old one. Leave the line about its persona in its Instructions: it
    stays right. It has to name the id (`alfred`, `malachi`, `duet-persona`); a short name such as `duet` is answered with the id to use.
 5. **Ask it there**: "Call whoami on the Agent Hub". The agent's page changes by itself, within seconds, to **New connection works**.
@@ -58,10 +58,13 @@ unchanged. So leave the Brain connectors as they are, for all three. (Only an ag
 loses its old Brain address in step 6: it first needs the Brain address shown on its page.)
 
 **What the address does not do.** Any chat of the same account that uses the new connector *is* that agent. Use it in that one chat only.
-And for Malachi and Duet, once you have approved the first sign-in, a later one from ChatGPT or claude.ai is let in without a press (you get
-a message each time): "connected: … as malachi" when you did not connect anything means somebody else knows the address. Then press
-**Revoke agent** on its page (it ends the agent for good; there is no button yet that ends one sign-in only). With `HUB_OAUTH_AUTO_APPROVE=`
-(empty) each one waits for you. Alfred's always wait: Gemini is never let in by itself.
+
+**Nobody else gets in through it.** The address is no secret: it follows from the agent's name. So every new sign-in on it waits for your **Approve**,
+for good, whichever app and account asks. What is signed in stays signed in: the app renews it without you. You only press again when you
+add the connector anew, or when its sign-in has ended (after 30 days without use, for example). The page of the agent says when one waits.
+If you approved one by mistake, press **Revoke agent** on its page (it ends the agent for good; there is no button yet that ends one
+sign-in only), or, before step 6, **Close the new address**.
+This is about the new address: until step 6 the old connector takes the agent's name as it does today.
 
 ## Malachi (ChatGPT)
 
@@ -150,11 +153,10 @@ Labels from Anthropic's pages, read 29 Dec 2026 [6]. Custom connectors belong to
 - What a persona sent while both ways were open keeps the shared connector's mark: the hub does not claim that it was the agent's own chat.
 - Keep `HUB_OAUTH_SPLIT_SHARED` off until the moves of plain connectors are finished: it retires by itself (and the hub refuses to start
   one).
-- After the first sign-in, later ones of allow-listed apps (`HUB_OAUTH_AUTO_APPROVE`, by default claude.ai and ChatGPT) are let in without a
-  press, with a
-    push to Ayman, as at every address. Another vendor's app than the address was made for always waits for him. All users of such an app
-  share one client id, so whoever knows the address could sign in. An empty
-  `HUB_OAUTH_AUTO_APPROVE=` makes each one wait for him.
+- Every new sign-in on an address made with `create_for` waits for Ayman (`cloud_slots.owner_approves`, migration 078; `slots.needs_owner`),
+  its Brain address included: all users of an allow-listed app share one client id, so the hub cannot tell his account from a stranger's.
+  A refresh goes on without him. Addresses made with `slot create <name>`, `/a/duet` and the shared `/mcp` are as before: there an app of
+  `HUB_OAUTH_AUTO_APPROVE` is let in without a press, with a message to him.
 
 ## Sources (read 29 Dec 2026)
 

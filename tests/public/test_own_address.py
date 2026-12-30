@@ -278,7 +278,7 @@ async def test_claude_with_one_client_id_for_every_connector_and_device(auto_rig
     rig, a = auto_rig, await shape(auto_rig, "claude_app")
     laptop_old = await sign(rig, "claude_app")
     slug, phone = await moved(rig, a)
-    laptop = await sign(rig, "claude_app", f"/a/{slug}/mcp")
+    laptop = await sign(rig, "claude_app", f"/a/{slug}/mcp", approve=True)
     for tok in (a["old"], laptop_old):
         assert (await tool(rig, "/mcp", tok, "whoami"))[1]["id"] == a["id"]
     # the device that proved it signs out: what the other one has not shown yet is not taken for shown
@@ -401,7 +401,7 @@ async def test_a_sign_in_that_ends_in_the_middle_leaves_the_old_way_and_alarms_n
     assert await owner_lines(rig) == []
     assert await rig.hub.db.fetchall(CUT_OFF_SQL) == []
     # and the other way round: the shared connector goes, its own address still works
-    back = await sign(rig, "chatgpt", f"/a/{slug}/mcp")
+    back = await sign(rig, "chatgpt", f"/a/{slug}/mcp", approve=True)
     await rig.client.post("/oauth/revoke", data={"token": a["old"]["refresh_token"]})
     assert {r["agent_id"] for r in await rig.hub.db.fetchall(CUT_OFF_SQL)} == {a["door"], "alfred"}
     who = await rig.hub.db.fetchone("SELECT * FROM agents WHERE id='malachi'")
@@ -621,7 +621,8 @@ async def test_a_line_about_a_sign_in_that_ran_out_knows_the_old_way_still_works
 
 # ---------------------------------------------------------------- found by the second pair of eyes
 async def test_another_vendors_app_never_signs_in_on_an_address_by_itself(auto_rig):
-    """Not only the first time: after that claude.ai, allow-listed too, was let in on ChatGPT's agent without a press."""
+    """Not only the first time: after that claude.ai, allow-listed too, was let in on ChatGPT's agent without a press. It is said to be
+    another app; its own app waits as well, and is not called that."""
     rig, a = auto_rig, await shape(auto_rig, "chatgpt")
     slug, _ = await moved(rig, a, retire=True)
     r = await rig.client.get(
@@ -635,7 +636,15 @@ async def test_another_vendors_app_never_signs_in_on_an_address_by_itself(auto_r
     assert asked["wrong_app"]
     with pytest.raises(service.OAuthError):
         await service.auto_approve(rig.hub.db, asked["id"], "claude_app")
-    await sign(rig, "chatgpt", f"/a/{slug}/mcp")  # its own app is, as before
+    await service.deny(rig.hub.db, "ayman", asked["id"])
+    await rig.client.get(
+        "/oauth/authorize",
+        params=rig.params(
+            client_id=CHATGPT, redirect_uri=CHATGPT_CB, resource=f"{ORIGIN}/a/{slug}/mcp"
+        ),
+    )
+    [asked] = await service.pending(rig.hub.db)
+    assert not asked["wrong_app"]
 
 
 async def test_a_persona_does_not_take_its_connectors_deen_along(auto_rig, monkeypatch):

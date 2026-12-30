@@ -3,6 +3,7 @@
 {% set s = own.slot %}{% set url = "/dashboard/agents/" ~ (agent_id|urlencode) ~ "/own" %}
 <section class="dc" id="own-address" data-qa="own-address" data-state="{{ s.state if s else "shared" }}"{% if s and s.moving and not ct and not own_error %} hx-get="{{ url }}" hx-trigger="every 5s" hx-swap="outerHTML"{% endif %}><h4>Connection</h4>
 {% if own_error %}<p class="err" role="alert">{{ own_error }}</p>{% endif %}
+{% if s and s.waiting and s.state not in ("waiting", "revoked") %}<p data-qa="own-address-again">Another sign-in on this address is waiting for your approval. If you did not just connect it in the app, deny it. <a class="btn" href="/dashboard/security#oauth-section">Look at the sign-in</a></p>{% endif %}
 {% if not s %}
 <p>{% if own.door %}Speaks through the shared connector {{ own.door }}: any chat that has it switched on can use this agent's name.{% else %}Speaks through the plain connector address: every chat that has it switched on is this agent.{% endif %}</p>
 <button type="button" hx-post="{{ url }}" hx-target="#own-address" hx-swap="outerHTML" data-qa="own-address-new">Give it its own address</button>

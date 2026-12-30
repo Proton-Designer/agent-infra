@@ -448,10 +448,95 @@ async def test_the_brain_address_added_first_is_not_a_sign_in_that_ended(live):
     await slots.create_for(live.db, "ayman", "malachi")
     await live.sign("chatgpt", "/a/malachi/brain/mcp", approve=True)
     assert (await state(live.rig, "malachi"))["state"] == "made"
-    new = await live.sign("chatgpt", "/a/malachi/mcp")
+    new = await live.sign("chatgpt", "/a/malachi/mcp", approve=True)
     assert (await state(live.rig, "malachi"))["state"] == "signed_in"
     await live.rig.client.post("/oauth/revoke", data={"token": new["refresh_token"]})
     assert (await state(live.rig, "malachi"))["state"] == "ended"
+
+
+async def asks(live: Live, kind: str, path: str) -> dict[str, Any]:
+    """A sign-in as anybody with an account at the same app would start it: all of them share one client id. It must wait."""
+    client, cb = live.clients[kind]
+    r = await live.rig.client.get(
+        "/oauth/authorize", params=live.rig.params(client_id=client, redirect_uri=cb, resource=ORIGIN + path)
+    )  # fmt: skip
+    assert "Waiting for approval" in r.text, r.text
+    asked = (await service.pending(live.db))[-1]
+    rid, secret = (r.text.split(f'data-{k}="')[1].split('"')[0] for k in ("id", "secret"))
+    assert rid == asked["id"]
+    out = (await live.rig.client.post("/oauth/poll", json={"id": rid, "secret": secret})).json()
+    assert out["status"] == "pending" and "redirect" not in out
+    return asked
+
+
+@pytest.mark.parametrize("who", ["malachi", "duet-persona"])
+@pytest.mark.parametrize("retire", [False, True])
+@pytest.mark.parametrize("brain", ["", "brain/"])
+async def test_every_new_sign_in_on_a_moved_agents_address_waits_for_him(live, who, retire, brain):
+    """The address follows from the agent's id and the allow-list names the app, not the person: a stranger's account with the same
+    app is never let in, before or after the move is finished, at the hub's address or the Brain's. A refresh is no sign-in."""
+    _, kind, path = MOVES[who]
+    new = await move(live, who, retire=retire)
+    asked = await asks(live, kind, path.replace("mcp", brain + "mcp"))
+    assert who in asked["speaks_as"] and not asked["wrong_app"]
+    with pytest.raises(service.OAuthError):  # nor by the service itself, whoever calls it
+        await service.auto_approve(live.db, asked["id"], kind)
+    page = (await live.rig.private.get(f"/dashboard/agents/{who}/own")).text
+    assert ("Another sign-in on this address is waiting" in page) is (not brain), page
+    panel = (await live.rig.private.get("/dashboard/fragments/oauth")).text
+    assert "Every new sign-in on this address waits for your approval" in panel
+    r = await refresh(live.rig, new, new["client"])  # the one that is signed in goes on, unasked
+    assert r.status_code == 200
+    assert (await tool(live.rig, path, r.json(), "whoami", persona=who))[0]
+    assert len(await service.pending(live.db)) == 1
+    await service.deny(live.db, "ayman", asked["id"])
+    assert (await tool(live.rig, path, r.json(), "whoami", persona=who))[0]
+
+
+async def test_the_brain_address_approved_first_lets_no_hub_sign_in_through(live):
+    for who in ("malachi", "duet-persona"):
+        _, kind, path = MOVES[who]
+        await slots.create_for(live.db, "ayman", who)
+        await live.sign(kind, path.replace("/mcp", "/brain/mcp"), approve=True)
+        await asks(live, kind, path)
+
+
+async def test_an_address_that_was_closed_and_made_again_asks_again(live):
+    await move(live, "malachi")
+    await slots.close(live.db, "ayman", "malachi")
+    await move(live, "malachi")
+    await asks(live, "chatgpt", "/a/malachi/mcp")
+
+
+async def test_the_other_addresses_let_the_allowed_apps_in_as_before(live):
+    """The shared one, Duet's old one and one made for a new agent: what they do is not changed here."""
+    made = (await slots.create(live.db, "ayman", "Research", "claude_app"))["slug"]
+    for path in ("/mcp", "/a/duet/mcp", f"/a/{made}/mcp", f"/a/{made}/mcp"):
+        assert (await live.sign("claude_app", path))["access_token"], path
+    assert await service.pending(live.db) == []
+
+
+async def test_the_first_press_never_retires_also_when_it_starts_to_work_in_between(
+    live, monkeypatch
+):
+    rig, base = live.rig, "/dashboard/agents/malachi"
+    new = await move(live, "malachi", call=False)
+    real = slots.listing
+
+    async def listing(*a: Any, **kw: Any) -> Any:
+        got = await real(*a, **kw)
+        await tool(rig, "/a/malachi/mcp", new, "whoami", persona="malachi")  # right after the look
+        return got
+
+    monkeypatch.setattr(slots, "listing", listing)
+    r = await rig.private.post(base + "/own/retire", headers=HX)
+    monkeypatch.undo()
+    assert r.status_code == 200 and "not yet" in r.text, r.text
+    assert (await state(rig, "malachi"))["state"] == "works"  # and the old way in is still there
+    old, say = live.ways[("malachi", "/mcp")]
+    assert (await tool(rig, "/mcp", old, "whoami", **say))[0]
+    assert "Yes, retire it" in (await rig.private.post(base + "/own/retire", headers=HX)).text
+    assert (await state(rig, "malachi"))["state"] == "works"
 
 
 async def test_an_app_nobody_knows_on_an_address_made_for_chatgpt_is_said_to_be_another_one(live):
@@ -630,7 +715,7 @@ async def test_the_brain_goes_on_for_the_connector_and_gives_the_moved_agent_no_
     rig = live.rig
     theirs = await live.sign("claude_app", "/a/duet/brain/mcp")
     await move(live, "duet-persona", retire=True)
-    own = await live.sign("claude_app", "/a/duet-persona/brain/mcp")
+    own = await live.sign("claude_app", "/a/duet-persona/brain/mcp", approve=True)
     svc = await local(rig, "brainy")
     async with live.db.write() as c:
         await c.execute("UPDATE agents SET scopes='[\"auth:introspect\"]' WHERE id='brainy'")

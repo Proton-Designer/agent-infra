@@ -165,7 +165,7 @@ async def create_for(db: Database, owner_id: str, agent_id: str) -> dict[str, An
                 break
             slug = f"{stem}-{n}"
         await c.execute(
-            "INSERT INTO cloud_slots(slug, display_name, kind, agent_id, created_at) VALUES (?,?,?,?,?)",
+            "INSERT INTO cloud_slots(slug, display_name, kind, agent_id, created_at, owner_approves) VALUES (?,?,?,?,?,1)",
             (slug, name[:60], agent["kind"], agent_id, now()),
         )
         if agent["door_id"]:
@@ -178,9 +178,15 @@ async def create_for(db: Database, owner_id: str, agent_id: str) -> dict[str, An
 
 def needs_owner(slot: dict[str, Any] | None, kind: str) -> bool:
     """A sign-in on an agent's address that is the owner's to approve, allow-listed app or not, because whoever signs in there gets
-    that agent's mail and speaks in its name: the first one of an agent that was here before, and any from another vendor's app
-    (`kind`) than the address was made for."""
-    return bool(slot and slot["agent_id"] and (not slot["bound_at"] or slot["kind"] != kind))
+    that agent's mail and speaks in its name. On an address made for an agent that was here before (`create_for`): every one, for good.
+    The allow-list names the app, not the person, and the address follows from the agent's id, so a stranger's account with the same
+    app could ask there. (A refresh is no sign-in: it goes on without him.) On the other addresses: one from another vendor's app
+    (`kind`) than the address was made for, and the first one where the agent was put in beforehand."""
+    return bool(
+        slot
+        and slot["agent_id"]
+        and (slot["owner_approves"] or not slot["bound_at"] or slot["kind"] != kind)
+    )
 
 
 async def called(
@@ -229,7 +235,7 @@ async def called(
 _ON_SLOT = "resource LIKE '%/a/' || s.slug || '/mcp'"
 _LIVE = families.LIVE.replace("?", ":now")
 _LISTING = (
-    "SELECT s.slug, s.display_name, s.kind, s.agent_id, s.created_at, s.bound_at, a.revoked_at,"
+    "SELECT s.slug, s.display_name, s.kind, s.agent_id, s.created_at, s.bound_at, s.owner_approves, a.revoked_at,"
     " (SELECT MAX(t.last_used_at) FROM tokens t WHERE t.agent_id = s.agent_id AND t.audience LIKE :own) AS last_used,"
     " (SELECT COUNT(*) FROM oauth_grants g WHERE g.agent_id = s.agent_id AND g.slot = '') AS legacy_grants,"
     " (SELECT group_concat(g.client_name, ', ') FROM oauth_grants g WHERE g.slot = s.slug) AS apps,"
@@ -333,6 +339,13 @@ async def _shared_mark(c: Any, slot: dict[str, Any]) -> None:
         )
 
 
+def not_yet(slot: dict[str, Any]) -> str:
+    """Why the old way in cannot be retired now; '' when it can."""
+    if not slot["moving"]:
+        return "there is no move to finish: this address is its only connection"
+    return "" if slot["state"] == "works" else f"not yet: {slot['words']}. {slot['old_words']}"
+
+
 async def finish_move(db: Database, owner_id: str, slug: str, notifier: Any = None) -> int:
     """Retire the old way in of a slot's agent. Refused until the agent has called through its own address. Never automatic.
 
@@ -342,8 +355,8 @@ async def finish_move(db: Database, owner_id: str, slug: str, notifier: Any = No
     Returns the number of detached grants (a persona: 1)."""
     async with db.write() as c:
         slot = await _moving(db, slug)
-        if slot["state"] != "works":
-            raise SlotError(f"not yet: {slot['words']}. {slot['old_words']}")
+        if why := not_yet(slot):
+            raise SlotError(why)
         agent_id = slot["agent_id"]
         if slot["door_id"]:
             await _shared_mark(c, slot)

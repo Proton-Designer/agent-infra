@@ -258,11 +258,13 @@ async def own_address_step(
         )
     slug = found[0]["slug"]
     if step == "retire":
-        if confirm != "yes" and found[0]["state"] == "works":
+        if confirm != "yes":  # the first press never retires, also when it works from now on
+            if why := slots.not_yet(found[0]):
+                return await _own_section(request, agent_id, why)
             return await _own_section(
                 request, agent_id, ct=step2.mint("retire", agent_id, ctx.agent_id)
             )
-        if confirm == "yes" and (v := step2.verdict(ct, "retire", agent_id, ctx.agent_id)) != "ok":
+        if (v := step2.verdict(ct, "retire", agent_id, ctx.agent_id)) != "ok":
             await step2.denied(db, request, ctx.agent_id, "retire", agent_id, v)
             return await _own_section(request, agent_id, "that question had run out: press again")
     try:
