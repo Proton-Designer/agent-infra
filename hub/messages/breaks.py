@@ -376,9 +376,12 @@ async def digest_line(db: Database, since: str) -> str:
 async def loop(db: Database, state: Any, every_s: float = 30.0) -> None:
     import asyncio
 
+    from hub import alive
+
     while True:
         await asyncio.sleep(every_s)
         try:
             await ring_due(db, state)
+            alive.beat()  # one agent who cannot be rung is no failed pass (ring_due logs it and goes on)
         except Exception:
             log.exception("break sweep failed")

@@ -161,6 +161,25 @@ async def test_a_door_whose_id_is_also_a_stored_word_keeps_the_word(tmp_path):
         assert (await db.fetchone(roles))["n"] == before
 
 
+async def test_a_running_break_and_a_second_review_do_not_keep_the_old_id(tmp_path):
+    async with env_with(tmp_path, "member") as env:
+        db = env.app.state.db
+        async with db.write() as c:
+            for key, agents in (("one", "member,peer"), ("two", "member-2,peer")):
+                await c.execute(
+                    "INSERT INTO loop_breaks(key, room_id, agents, kind, step, base) VALUES (?,'r',?,'pair',1,'')",
+                    (key, agents),
+                )
+            await c.execute(
+                "INSERT INTO card_second_reviews(task_id, reviewer_id, requested_at, named_by) VALUES ('t','peer','2026-12-29','member')"
+            )
+        await rename(db, "cli", "member", NEW)
+        left = [r["key"] for r in await db.fetchall("SELECT key FROM loop_breaks")]
+        assert left == ["two"]  # another agent whose name only begins the same keeps its break
+        named = await db.fetchone("SELECT named_by FROM card_second_reviews")
+        assert named["named_by"] == NEW
+
+
 async def test_every_column_that_looks_like_it_names_an_agent_is_classified(tmp_path):
     looks = re.compile(
         r"agent|sender|owner|author|assignee|asker|uploader|door|parent|_by$|_to$|holder|reviewer|lead|actor|reporter|who"
@@ -168,6 +187,7 @@ async def test_every_column_that_looks_like_it_names_an_agent_is_classified(tmp_
     not_ids = {  # reviewed: a name, a kind, a flag, a count or a message id
         ("agents", "agent_card"), ("agents", "agent_type"), ("messages", "caused_by"), ("goals", "authors"),
         ("facts", "valid_to"), ("fact_history", "valid_to"),
+        ("loop_breaks", "agents"),  # "a,b": rename() ends the breaks that name the agent
         # "by" a date: deadlines
         ("facts", "check_by"), ("items", "accept_by"), ("items", "finish_by"), ("item_turns", "accept_by"), ("item_turns", "finish_by"),
     }  # fmt: skip

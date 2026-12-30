@@ -28,6 +28,7 @@ ID_COLUMNS = frozenset(
         ("rooms", "id"),
         ("task_blockers", "on_id"),
         ("attention_items", "source"),
+        ("card_second_reviews", "named_by"),
     }
 )
 JSON_LISTS = (("messages", "mentions"), ("messages", "cc"), ("goals", "authors"))
@@ -87,6 +88,10 @@ async def rename(db: Database, actor: str | None, old: str, new: str) -> dict[st
         ) as cur:  # fmt: skip
             if await cur.fetchone() is not None:
                 raise AliasError(409, "taken", f"{new} is an agent id or an alias already")
+        # a break of the loop limit names its agents in one text and in its key: it ends here, which only lets them write sooner
+        await c.execute(
+            "DELETE FROM loop_breaks WHERE instr(',' || agents || ',', ?) > 0", (f",{old},",)
+        )
         columns = await _columns(c)
         async with c.execute("SELECT id FROM rooms WHERE kind='dm'") as cur:
             rooms = [r["id"] for r in await cur.fetchall()]
