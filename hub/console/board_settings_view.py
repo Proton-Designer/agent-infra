@@ -1,5 +1,5 @@
 """What the Settings tab of the Board shows (hub/console/board_settings_router.py). Reads only. The parts, the privacy switches
-and the known facts are the same as on the present Board page (hub/console/board_view.py)."""
+are the same as on the present Board page (hub/console/board_view.py)."""
 
 from __future__ import annotations
 
@@ -117,7 +117,7 @@ def _state_words(s: service.Seen, sorting_on: bool, mail_part: bool) -> tuple[st
     return "Not connected.", False
 
 
-async def page(board: Board, ctx: AuthContext, now: datetime, query: str = "") -> dict[str, Any]:
+async def page(board: Board, ctx: AuthContext, now: datetime) -> dict[str, Any]:
     seen = await service.sources(board.db, ctx, board.accounts, board.collect)
     status = await board_view._status(board, now)  # noqa: SLF001  the same parts as on the Board page
     sort = await sorting(board)
@@ -165,8 +165,4 @@ async def page(board: Board, ctx: AuthContext, now: datetime, query: str = "") -
         "keep_days": await config.keep_days(board.db),
         "words": board_view.MODE_WORDS,
         "facts_on": status["facts_on"],
-        "known": await board_view._known(board, now),  # noqa: SLF001
-        "card": await board.db.fetchone("SELECT text, built_at FROM fact_cards"),
-        "query": query,
-        "found": await board_view._found(board.db, query, now) if query else [],  # noqa: SLF001
     }
