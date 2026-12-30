@@ -1,0 +1,16 @@
+{% from "console/home/_macros.html" import dhead %}
+<div id="hx-panel" class="h-dr" data-qa="new-project">
+{% call dhead("New project") %}{% endcall %}
+{% if error %}<p class="n-note bad" role="alert" data-qa="panel-error">{{ error }}</p>{% endif %}
+{% set t = x.typed %}
+<form class="h-form" hx-post="/dashboard/home-next/project/new" hx-target="#hx-root" hx-swap="outerHTML" hx-disabled-elt="find button[type=submit]">
+<label for="np-name">What do you want done?<textarea id="np-name" name="name" rows="3" maxlength="2000" required>{{ t.name }}</textarea></label>
+<label for="np-domain">Domain<select id="np-domain" name="domain"><option value="">Not decided</option>{% for d in x.domains %}<option value="{{ d.id }}"{{ " selected" if t.domain == d.id }}>{{ d.name }}</option>{% endfor %}</select></label>
+<label for="np-owner">Owner<select id="np-owner" name="owner"><option value="">Whoever owns the domain</option><option value="me:ayman"{{ " selected" if t.owner == "me:ayman" }}>You</option>{% for g in x.owners %}<optgroup label="{{ g.title }}">{% for o in g.rows %}<option value="{{ o.key }}"{{ " selected" if t.owner == o.key }}>{{ o.name }}</option>{% endfor %}</optgroup>{% endfor %}</select></label>
+<p class="n-hint">Does nobody fit? <a href="/dashboard/agents">Create a team</a></p>
+<details class="h-more"><summary>Deadline, done when</summary>
+<label for="np-due">Deadline<input type="date" id="np-due" name="due" value="{{ t.due }}"></label>
+<label for="np-when">Done when<input type="text" id="np-when" name="done_when" maxlength="300" placeholder="How will you know it’s finished?" autocomplete="off" value="{{ t.done_when }}"></label></details>
+<div class="h-tools"><button type="submit" class="primary" id="np-go">Start project</button><button type="button" class="ghost" data-close>Cancel</button></div>
+</form>
+</div>

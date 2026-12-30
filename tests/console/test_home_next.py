@@ -1,0 +1,400 @@
+"""BOARD B: the new Home: off / shadow / on, his own session only, every kind of row and what its panel says, hostile words."""
+
+from __future__ import annotations
+
+import html as html_lib
+import json
+import re
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from urllib.parse import quote
+
+import httpx
+import pytest
+from fastapi.routing import APIRoute
+
+from hub.agents import service as agents
+from hub.auth.deps import AuthContext
+from hub.domains import service as domains
+from hub.projects import asks
+from hub.teams import ask_owner
+from tests.console.test_console import HX, client, login
+from tests.delivery.conftest import add_message
+
+URL = "/dashboard/home-next"
+EVIL = "<img src=x onerror=alert(1)>\"'"
+PRESSES: dict[str, dict[str, Any]] = {
+    "act": {"task_id": "x", "action": "done"},
+    "answer": {"ask_id": "x", "choice": "0"},
+    "reply": {"key": "ask:x", "text": "hi"},
+    "snooze": {"key": "ops:x", "until": "1h"},
+    "done": {"key": "ops:x"},
+    "dismiss-all": {},
+    "give": {"project": "x", "owner": "agent:atlas"},
+    "owners": {"project": "x", "op": "add", "owner": "agent:atlas"},
+    "domain": {"project": "x", "domain": ""},
+    "done-project": {"project": "x", "to": "done"},
+    "delete": {"project": "x"},
+    "undo": {"change": "x"},
+    "task": {"project": "x", "title": "t"},
+    "message": {"project": "x", "text": "t"},
+    "project/new": {"name": "Garden"},
+}
+READS = ("", "/body", "/project/new", "/project/x", "/ask/ask%3Ax")
+
+
+def now() -> datetime:
+    return datetime.now(UTC)
+
+
+def iso(at: datetime) -> str:
+    return at.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+@pytest.fixture
+async def c(hub, monkeypatch):
+    monkeypatch.setattr(ask_owner, "ON", True)
+    hub.app.state.settings.board = "shadow"
+    hub.tok = {"atlas": await hub.make("atlas"), "sage": await hub.make("sage")}
+    await domains.ensure_seeded(hub.db, "shadow", now())
+    mine = await login(hub)
+    yield mine
+    await mine.aclose()
+
+
+async def project(
+    hub,
+    pid: str,
+    name: str,
+    *,
+    owners: tuple[str, ...] = (),
+    domain: str = "",
+    done_when: str = "",
+    due: str | None = None,
+    summary: str = "",
+    found_by: str = "ayman",
+    unclear: bool = False,
+    status: str = "active",
+) -> str:
+    """A project as the tables hold it."""
+    at = iso(now())
+    async with hub.db.write() as c:
+        await c.execute(
+            "INSERT INTO goals(id, title, status, definition_of_done, due_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
+            (pid, name, status, done_when, due, at, at),
+        )
+        dom = None
+        if domain:
+            cur = await c.execute("SELECT id FROM domains WHERE name=?", (domain,))
+            dom = (await cur.fetchone())["id"]
+        await c.execute(
+            "INSERT INTO project_info(goal_id, domain_id, mine, unclear, summary, summary_by, found_by, updated_at)"
+            " VALUES (?,?,?,?,?,?,?,?)",
+            (pid, dom, int("me" in owners), int(unclear), summary, "sorter", found_by, at),
+        )
+        for o in owners:
+            if o != "me":
+                await c.execute("INSERT INTO goal_assignees(goal_id, agent_id) VALUES (?,?)", (pid, o))  # fmt: skip
+    return pid
+
+
+async def question(hub, asker: str = "sage", text: str = "Renew the tool?", **details: Any) -> str:
+    ctx = AuthContext(asker, "sdk_worker", "local", "permanent", None, frozenset({"hub:send", "hub:read"}), "t")  # fmt: skip
+    got = await ask_owner.create(hub.db, hub.app.state, ctx, text, ["Let it renew", "Cancel it"], "Let it renew", 600)  # fmt: skip
+    if details:
+        await asks.save(hub.db, got["ask_id"], **details)
+    return got["ask_id"]
+
+
+async def get(c: httpx.AsyncClient, path: str = "", **headers: str) -> str:
+    r = await c.get(URL + path, headers={**HX, **headers})
+    assert r.status_code == 200, r.text
+    assert "style=" not in r.text
+    return r.text
+
+
+def body_of(page: str) -> str:
+    return page[page.index('id="hx-root"') :]
+
+
+def plain(page: str) -> str:
+    return " ".join(html_lib.unescape(re.sub(r"<[^>]+>", " ", page)).split())
+
+
+def rows(page: str) -> list[str]:
+    return re.findall(r'data-qa="ny-row" data-key="([^"]+)"', page)
+
+
+async def panel(c, key: str) -> str:
+    return await get(c, f"/ask/{quote(key, safe='')}")
+
+
+def parts(page: str) -> list[str]:
+    return re.findall(r'data-part="([a-z]+)"', page)
+
+
+def hidden(page: str, **want: str) -> dict[str, str]:
+    """The hidden fields of the first form of `page` that holds them with these values."""
+    for form in re.findall(r"<form\b.*?</form>", page, re.S):
+        got = dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)"', form))
+        if all(got.get(k) == v for k, v in want.items()):
+            return {k: html_lib.unescape(v) for k, v in got.items()}
+    raise AssertionError(f"no such form: {want}")
+
+
+# ---- off, shadow, on
+async def test_off_every_route_is_404_and_home_is_as_before(hub):
+    mine = await login(hub)
+    try:
+        hub.app.state.settings.board = "off"
+        for path in READS:
+            assert (await mine.get(URL + path, headers=HX)).status_code == 404, path
+        for path, data in PRESSES.items():
+            r = await mine.post(f"{URL}/{path}", data=data, headers=HX)
+            assert r.status_code == 404, path
+        before = (await mine.get("/dashboard")).text
+        assert 'data-qa="home-cards"' in before and 'home-next.js"></script>' not in before
+        assert "hx-root" not in before
+    finally:
+        await mine.aclose()
+
+
+async def test_shadow_is_beside_the_present_home_and_on_takes_its_place(hub, c):
+    old = (await c.get("/dashboard")).text
+    assert 'data-qa="home-cards"' in old and 'id="hx-root"' not in old
+    page = (await c.get(URL)).text
+    assert 'id="hx-root"' in page and "Good " in page and "home-next.js" in page
+    assert "style=" not in page and "<script>" not in page
+    hub.app.state.settings.board = "on"
+    on = (await c.get("/dashboard")).text
+    assert 'id="hx-root"' in on and 'data-qa="home-cards"' not in on
+    assert (await c.get(URL)).status_code == 200
+
+
+async def test_every_press_is_listed_here():
+    from hub.console import home_next_router
+
+    posts = {
+        r.path.removeprefix(f"{URL}/")
+        for r in home_next_router.router.routes
+        if isinstance(r, APIRoute) and "POST" in (r.methods or set())
+    }
+    assert posts == set(PRESSES)
+
+
+# ---- who may
+async def test_nobody_but_his_own_session_gets_in_or_presses(hub, c):
+    visitor = client(hub.app)
+    other = await agents.create_permanent(
+        hub.db, "test", id="adm", kind="sdk_worker", tier="owner", scopes=["admin", "hub:read"], allow_owner=True
+    )  # fmt: skip
+    adm = client(hub.app)
+    try:
+        assert (await adm.post("/dashboard/login", data={"token": other.token})).status_code == 303
+        for path in READS:
+            assert (await visitor.get(URL + path, headers=HX)).status_code in (303, 401), path
+            assert (await adm.get(URL + path, headers=HX)).status_code == 403, path
+        for path, data in PRESSES.items():
+            assert (await visitor.post(f"{URL}/{path}", data=data, headers=HX)).status_code == 401
+            r = await adm.post(f"{URL}/{path}", data=data, headers=HX)
+            assert r.status_code == 403, path
+            # his session, but not from this page
+            assert (await c.post(f"{URL}/{path}", data=data)).status_code == 403, path
+            r = await c.post(f"{URL}/{path}", data=data, headers={**HX, "Origin": "https://evil.example"})  # fmt: skip
+            assert r.status_code == 403, path
+    finally:
+        await visitor.aclose()
+        await adm.aclose()
+
+
+# ---- the page
+async def test_an_empty_hub_says_so(hub, c):
+    page = await get(c, "/body")
+    assert "Nothing is waiting for you." in page and "No projects here." in page
+    assert rows(page) == [] and "New project" in page and "New task" not in page
+
+
+async def test_new_task_only_where_its_route_exists(hub, c):
+    async def there() -> str:
+        return ""
+
+    hub.app.add_api_route("/dashboard/work/tasks/new", there)
+    assert 'data-drawer="/dashboard/work/tasks/new"' in await get(c, "/body")
+
+
+async def test_a_question_is_the_title_and_the_panel_reads_in_order(hub, c):
+    await project(hub, "P1", "Subscription clean-up", owners=("sage",), domain="Personal",
+                  done_when="Every subscription is kept on purpose.", due=iso(now() + timedelta(hours=1)),
+                  summary="Going through what you pay for")  # fmt: skip
+    ask = await question(
+        hub, kind="decide", points=["You last opened it in October."], effects=["Kept a year.", "Stops today."],
+        otherwise="It renews today.", look=["The renewal email"], steps=["Open it", "Read it"],
+        links=["https://example.com/bill", "/dashboard/work"],
+    )  # fmt: skip
+    page = await get(c, "/body")
+    key = f"ask:{ask}"
+    assert key in rows(page)
+    row = plain(page.split(f'data-key="{key}"')[1].split('data-qa="ny-row"')[0].split("</div>")[0])
+    assert "Renew the tool?" in row and "Subscription clean-up" in row and "sage" in row and "Due " in row  # fmt: skip
+    assert "Decide" in row
+    p = await panel(c, key)
+    assert parts(p) == ["project", "crew", "know", "look", "steps", "answer"]
+    text = plain(p)
+    for want in (
+        "Subscription clean-up", "Personal", "Every subscription is kept on purpose.", "Going through what you pay for",
+        "Written by Haiku, the sorter", "You last opened it in October.",
+        "As sage", "The renewal email", "Open it", "Let it renew", "Kept a year.", "Cancel it", "Stops today.",
+        "If you do nothing: It renews today.", "applies at",
+    ):  # fmt: skip
+        assert want in text, want
+    assert 'aria-label="Ask something, or answer in your own words"' in p
+    assert 'href="https://example.com/bill"' in p and 'href="/dashboard/work"' in p
+    assert "Open the project" in text
+
+
+async def test_an_old_question_opens_with_what_the_hub_knows(hub, c):
+    ask = await question(hub)
+    p = await panel(c, f"ask:{ask}")
+    text = plain(p)
+    assert parts(p) == ["project", "crew", "answer"]
+    assert "Not part of a project." in text and "Asked you this" in text
+    assert "Let it renew" in text and "Cancel it" in text and "If you do nothing:" in text
+    assert 'name="text"' in p  # a free answer, always
+
+
+async def test_a_task_that_waits_is_a_row_with_its_forms(hub, c):
+    from tests.console.test_needs_card import card_task, setup
+
+    await setup(hub)
+    review = await card_task(hub, "Three briefs", state="review", poster="ayman")
+    answer = await card_task(hub, "Name", reason="1. Which name? \n2. Which day?")
+    do = await card_task(hub, "Sign in", reason="Sign in once on the Mac.")
+    page = await get(c, "/body")
+    assert {f"task:{review}", f"task:{answer}", f"task:{do}"} <= set(rows(page))
+    text = plain(page)
+    assert "Is “Three briefs” ready?" in text and "See steps" in text
+    for mid, want, buttons in (
+        (review, "Your answer", ("approve", "changes")),
+        (answer, "Which day?", ("answer",)),
+        (do, "When you’re done", ("done",)),
+    ):
+        p = await panel(c, f"task:{mid}")
+        assert want in plain(p), want
+        assert re.findall(r'name="action" value="(\w+)"', p) == list(buttons)
+        assert re.search(r'<textarea[^>]*name="note"', p) and "Snooze" in p and "Dismiss" in p
+
+
+async def test_an_agents_messages_are_a_row(hub, c):
+    from tests.console.test_calm import dm
+
+    await hub.make("pal")
+    await dm(hub, "pal", 2, make=False)
+    page = await get(c, "/body")
+    assert "agent:pal" in rows(page)
+    p = await panel(c, "agent:pal")
+    assert parts(p) == ["project", "crew", "know", "answer"] and 'name="text"' in p
+
+
+async def test_a_project_without_an_owner_waits_to_be_assigned(hub, c):
+    async with hub.db.write() as cx:
+        cur = await cx.execute("SELECT id FROM domains WHERE name='Personal'")
+        personal = (await cur.fetchone())["id"]
+    await domains.change_owners(hub.db, owner_ctx(), personal, "add", domains.Owner("agent", "atlas"), now())  # fmt: skip
+    await project(hub, "P2", "Book the dentist", domain="Personal", found_by="sorter")
+    page = await get(c, "/body")
+    assert "assign:P2" in rows(page) and "Who should take “Book the dentist”?" in plain(page)
+    assert "Needs an owner" in plain(page)
+    p = await panel(c, "assign:P2")
+    text = plain(p)
+    assert "Who should take it?" in text and "Owns Personal." in text and "Nobody starts on it." in text  # fmt: skip
+    assert hidden(p, project="P2", owner="agent:atlas")
+    assert 'id="om-pa-P2"' in p  # then the menu
+    assert p.index('value="agent:atlas"') < p.index('id="om-pa-P2"')
+
+
+def owner_ctx() -> AuthContext:
+    return AuthContext("ayman", "human", "owner", "permanent", None, frozenset({"hub:read", "hub:send", "admin"}), "t")  # fmt: skip
+
+
+async def test_an_unclear_project_is_only_in_needs_you(hub, c):
+    await project(hub, "P3", "A deck due Friday", unclear=True, summary="Could be one of two.")
+    page = await get(c, "/body")
+    assert "assign:P3" in rows(page) and "No project yet" in plain(page)
+    assert 'id="pr-P3"' not in page
+
+
+async def test_projects_done_tasks_filter_and_coming_up(hub, c):
+    await project(hub, "A1", "Alpha", owners=("atlas",), due=iso(now() + timedelta(days=2)))
+    await project(hub, "B1", "Beta", owners=("sage",))
+    await project(hub, "C1", "Gamma", owners=("sage",), status="done")
+    mid, _ = await add_message(hub, "ayman", kind="task", task=True, body="Book the flights")
+    assert mid
+    page = await get(c, "/body")
+    text = plain(page)
+    assert "Alpha" in text and "Beta" in text and "Done: 1" in text
+    assert "Tasks without a project: 1" in text and "Book the flights" in text
+    assert "Coming up" in text
+    mine = await get(c, "/body", **{"X-Home-Owner": "agent:sage"})
+    assert 'id="pr-B1"' in mine and 'id="pr-A1"' not in mine and "Owner: sage" in plain(mine)
+    nobody = await get(c, "/body", **{"X-Home-Owner": "agent:nobody"})
+    assert "All owners" in nobody and 'id="pr-A1"' in nobody
+
+
+async def test_hostile_words_are_data(hub, c):
+    big = EVIL + "\u202e" + "x" * 20000
+    await project(hub, "E1", EVIL, owners=("sage",), summary=EVIL, done_when=big, due="2027-01-05")
+    await project(hub, "E2", EVIL + "\u200b")
+    ask = await question(hub, text=EVIL, points=[EVIL], look=[EVIL], steps=[EVIL], otherwise=EVIL,
+                         effects=[EVIL, "ok"])  # fmt: skip
+    async with hub.db.write() as cx:  # what an earlier or a broken writer could have left
+        await cx.execute(
+            "UPDATE ask_details SET links=? WHERE ask_id=?",
+            (
+                json.dumps(
+                    [
+                        "javascript:alert(1)",
+                        "http://evil.example",
+                        "//evil.example",
+                        "/dashboard/../x",
+                        'https://a.example/"><script>',
+                    ]
+                ),
+                ask,
+            ),  # fmt: skip
+        )
+    await hub.make("pal")
+    await add_message(hub, "system", room="room-ops", kind="system", body=EVIL + " notice " * 1500)
+    pages = [
+        await get(c, "/body"), await panel(c, f"ask:{ask}"), await panel(c, "assign:E2"),
+        await get(c, "/project/E1"), await get(c, "/project/E1?tab=messages"),
+        await get(c, "/project/E1?tab=history"), await get(c, "/project/E1?tab=files"),
+    ]  # fmt: skip
+    for page in pages:
+        assert "<img" not in page and "<script" not in page and "\u202e" not in page
+        for href in re.findall(r'href="([^"]*)"', page):
+            assert href.startswith(("/dashboard", "https://", "#", "/os/")), href
+        assert len(page) < 120_000
+
+
+async def test_the_project_panel_and_its_tabs(hub, c):
+    await project(hub, "P1", "Alpha", owners=("sage",), domain="Personal", done_when="It works.")
+    p = await get(c, "/project/P1")
+    text = plain(p)
+    for want in ("Alpha", "No tasks yet", "Owner", "Working on it", "Domain", "Deadline", "Done when", "It works.",
+                 "Why it’s here", "Tasks", "Files", "Messages", "History", "Mark done", "Delete", "Keep",
+                 "sage is told to stop."):  # fmt: skip
+        assert want in text, want
+    assert re.search(r'<div id="hx-sure"[^>]* hidden>', p)  # it asks once, shut until Delete
+    for tab, want in (("files", "No files yet."), ("messages", "Message sage"), ("history", "Nothing yet.")):  # fmt: skip
+        got = await get(c, f"/project/P1?tab={tab}")
+        assert want in got or want in plain(got), tab
+    assert "no longer there" in await get(c, "/project/nope")
+    assert "no longer waiting" in await get(c, "/ask/task%3Anope")
+
+
+async def test_the_new_project_panel(hub, c):
+    p = await get(c, "/project/new")
+    text = plain(p)
+    for want in ("What do you want done?", "Domain", "Personal", "Business › Tenure", "Whoever owns the domain",
+                 "sage", "Start project", "Cancel"):  # fmt: skip
+        assert want in text, want

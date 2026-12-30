@@ -21,7 +21,16 @@ Migration `080_board_domains.sql`. No program, no sign-in, no file permission.
 Good to know: what a category "does" (alert, board, digest) is stored and shown, but nothing acts on it before projects and the sorter are joined.
 
 ## B: Home and projects
-Not handed in yet.
+Migration `081_board_projects.sql`: a project is a row of `goals`; the new tables hold only what goals lack. No program, no sign-in, no file permission, no setting of its own.
+
+**Switch on:** `board_mode` = `shadow` (section A): the new Home is at `/dashboard/home-next` beside the present one. `on`: it is `/dashboard`.
+**Proof:** open `/dashboard/home-next`: its "Needs you" count is the present card's rows plus one "Assign" row for each open project without an owner.
+**Off again:** `board_mode` = `off`: the present Home is back at once. Projects made meanwhile stay as goals and show under Work.
+
+Good to know:
+- "New task" shows only once `/dashboard/work/tasks/new` exists (the lead's engineers build it); then it needs no change here.
+- An item of a project goes to that project's owners through hub/owners, so an owner is asked only while `HUB_OWNERS` is on. With it off or in shadow, a new message in a project is listed there and wakes nobody.
+- `ask_owner` takes optional `points`, `effects`, `otherwise`, `look`, `steps`, `links` and `kind`. A question without them still opens. The agents' instructions do not mention them yet.
 
 ## C: sources
 Migration `082_board_sources.sql`. No new program: the hub's own collector loop reads the sources.

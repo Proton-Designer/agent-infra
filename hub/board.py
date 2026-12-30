@@ -46,6 +46,7 @@ from hub.items.sender import Config as SenderConfig
 from hub.items.sender import Sender
 from hub.messages import system_posts
 from hub.owners.service import Owners, short
+from hub.projects import service as projects
 from hub.rooms.errors import HubError
 from hub.sorter import ports as sorter_ports
 from hub.sorter import service as sorter
@@ -338,7 +339,9 @@ def build(
     return Board(
         db=db,
         sender=sender,
-        owners=Owners(db, sender, notifier=notifier, mode=settings.owners),
+        owners=Owners(
+            db, sender, notifier=notifier, mode=settings.owners, owners_of=projects.item_owners
+        ),
         facts=service.Config(mode=settings.facts, tz=tz, is_outside=trust.is_outside),
         collect=collect,
         google=google,
@@ -347,7 +350,7 @@ def build(
             db,
             sorter_ports.Ports(
                 domains=domains,
-                projects=sorter_ports.NoProjects(),
+                projects=projects.SorterProjects(db),
                 sources=Sources(accounts, collect),
                 queue=sort_queue,
             ),
