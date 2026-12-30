@@ -3,6 +3,7 @@ is not named as allowed is refused: a new top-level folder, or a new part of hub
 
 from __future__ import annotations
 
+import ast
 import re
 import subprocess
 
@@ -26,11 +27,9 @@ NEVER = (
 NEVER_NAMED = re.compile(
     r"auth|oauth|public|trust|limit|gate|secret|token|password|passport|retention|migration", re.I
 )
-# judged on the functions a change touches, not on the whole file: one DELETE in the 1100 lines of home.py sent every two-line
-# change of Home the slow way (Ayman, 2026-12-30)
-DELETES = (
-    ("deletes data", re.compile(r"DELETE\s+FROM|DROP\s+(TABLE|INDEX|VIEW|TRIGGER)|rmtree|\.unlink\(|os\.remove|\.rmdir\(", re.I)),
-)  # fmt: skip
+# judged on the code that deletes and the constants and helpers of the same file it uses, not on the whole file: one DELETE in the
+# 1100 lines of home.py sent every two-line change of Home the slow way (Ayman, 2026-12-30). A changed caller is the reviewer's
+DELETES = re.compile(r"DELETE\s+FROM|DROP\s+(TABLE|INDEX|VIEW|TRIGGER)|rmtree|\.unlink\(|os\.remove|\.rmdir\(", re.I)  # fmt: skip
 # a code file that does one of these is refused wherever it lies and however small the change: it types into a pane or handles
 # a secret
 DOES = (
@@ -60,11 +59,64 @@ def _git(repo: str, *args: str) -> str:
     return done.stdout if done.returncode == 0 else ""
 
 
-def _touched(repo: str, base: str, sha: str, path: str) -> str:
-    """The changed lines, old and new, with the whole function around each and at least 15 lines either side."""
-    return _git(
-        repo, "diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--text", "-W", "-U15", base, sha, "--", path
-    )  # fmt: skip
+def _units(source: str) -> list[tuple[str, set[str], set[str], bool, bool]]:
+    """A module in pieces: each function, method and other statement as (content, names it binds, names it reads, is it a
+    function, does it delete)."""
+    todo, units = list(ast.parse(source).body), []
+    while todo:
+        node = todo.pop()
+        if isinstance(node, ast.ClassDef):
+            todo += node.body
+            node.body = []  # what is left is the class line itself
+        parts = list(ast.walk(node))
+        binds = {n.id for n in parts if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load)}
+        reads = {n.id for n in parts if isinstance(n, ast.Name)} | {
+            n.attr for n in parts if isinstance(n, ast.Attribute)
+        }
+        function = isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+        if function:
+            binds = {name for n in parts if isinstance(n, ast.Global) for name in n.names}
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            binds.add(node.name)
+        for n in parts:
+            if isinstance(n, ast.Import | ast.ImportFrom):
+                binds |= {(a.asname or a.name).split(".")[0] for a in n.names}
+        # the text as written, and each string as Python joins it from its pieces
+        texts = (
+            [] if isinstance(node, ast.ClassDef) else [ast.get_source_segment(source, node) or ""]
+        )
+        texts += [
+            n.value for n in parts if isinstance(n, ast.Constant) and isinstance(n.value, str)
+        ]
+        deletes = any(DELETES.search(t) for t in texts)
+        units.append((ast.dump(node), binds, reads, function, deletes))
+    return units
+
+
+def _deleting(source: str) -> tuple[set[str], set[str]]:
+    """(everything in the file, the part that decides what is deleted). The part: what deletes, whoever reads a deleting text
+    or import, and then every constant and helper of this file those read, however far."""
+    units = _units(source)
+    part = [u for u in units if u[4]]
+    carried = {name for u in part if not u[3] for name in u[1]}
+    part += [u for u in units if u not in part and u[2] & carried]
+    grew = True
+    while grew:
+        needed = {name for u in part for name in u[2]}
+        more = [u for u in units if u not in part and u[1] & needed]
+        part += more
+        grew = bool(more)
+    return {u[0] for u in units}, {u[0] for u in part}
+
+
+def _changes_a_delete(path: str, old: str, new: str) -> bool:
+    if not DELETES.search(old + new) and not path.endswith(".py"):
+        return False
+    try:
+        (was, was_part), (now, now_part) = _deleting(old), _deleting(new)
+    except (SyntaxError, ValueError):
+        return True  # it deletes, or is Python that cannot be read: the whole file counts
+    return not (was_part <= now and now_part <= was)
 
 
 def refused_change(repo: str, sha: str, tests: list[str]) -> str:
@@ -84,12 +136,10 @@ def refused_change(repo: str, sha: str, tests: list[str]) -> str:
             for what, found in DOES:
                 if found.search(whole):
                     return f"{path} {what}"
-            touched = _touched(repo, base, sha, path)
-            if not touched:
-                return f"the change of {path} cannot be read"
-            for what, found in DELETES:
-                if found.search(touched):
-                    return f"{path} {what} where it was changed"
+            if _changes_a_delete(
+                path, _git(repo, "show", f"{base}:{path}"), _git(repo, "show", f"{sha}:{path}")
+            ):
+                return f"{path} changes what deletes data"
     for row in _git(repo, "diff", "--numstat", "--no-renames", "-z", base, sha).split("\0"):
         if not row:
             continue
