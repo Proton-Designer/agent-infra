@@ -26,6 +26,7 @@ from hub.console.text import clean
 from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, render
 from hub.db.audit import audit
+from hub.domains import service as domains
 from hub.domains.mode import board_mode
 from hub.limits import get_limits
 from hub.messages import service as messages
@@ -160,11 +161,20 @@ def say_count(bar: dict[str, Any], count: int) -> None:
             p["value"], p["warn"] = str(count), count > 0
 
 
+async def _seeded(request: Request) -> None:
+    """The domain pickers of this page have something to pick: the same seeding as Board > Owners (nothing while the board is
+    off, and never a second time)."""
+    await domains.ensure_seeded(
+        get_db(request), request.app.state.settings.board, datetime.now(UTC)
+    )
+
+
 async def page_context(request: Request, ctx: AuthContext) -> dict[str, Any]:
     """Everything `console/home/page.html` needs besides the console's own frame."""
     from hub.console.home_page import _mentionable, latest_reply
 
     db = get_db(request)
+    await _seeded(request)
     data = await _body_data(request, await _load(request, ctx))
     return data | {
         "mentionable": await _mentionable(db),
@@ -202,6 +212,7 @@ async def ask_page(request: Request, key: str, ctx: AuthContext = Depends(_reade
 
 @router.get("/home-next/project/new", response_class=HTMLResponse)
 async def new_page(request: Request, ctx: AuthContext = Depends(_reader)) -> HTMLResponse:
+    await _seeded(request)
     return await _panel(request, ctx, _new_of({}))
 
 

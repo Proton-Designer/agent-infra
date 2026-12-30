@@ -456,3 +456,45 @@ async def test_his_own_project_asks_nothing(hub, c):
 async def _tree(hub) -> list[domains.Domain]:
     async with hub.db.write() as w:
         return await domains.tree(w)
+
+
+async def unseed(hub) -> None:
+    """As the live hub is: no domains, and never seeded (the fixture seeds)."""
+    async with hub.db.write() as w:
+        for table in ("domain_owners", "board_categories"):
+            await w.execute(f"DELETE FROM {table}")  # noqa: S608
+        await w.execute("DELETE FROM domains WHERE parent_id IS NOT NULL")
+        await w.execute("DELETE FROM domains")
+        await w.execute("DELETE FROM hub_state WHERE key=?", (domains.SEEDED_KEY,))
+
+
+async def test_the_domain_pickers_are_filled_without_a_visit_to_owners(hub, c):
+    async def count() -> int:
+        return len(await hub.db.fetchall("SELECT id FROM domains WHERE parent_id IS NULL"))
+
+    await unseed(hub)
+    assert await count() == 0
+    for url in ("", "/project/new"):
+        assert (await c.get(URL + url)).status_code == 200, url
+        assert await count() == 5, url
+        async with hub.db.write() as w:  # as if he deleted one: it does not come back
+            await w.execute(
+                "DELETE FROM domains WHERE id=(SELECT id FROM domains WHERE parent_id IS NULL LIMIT 1)"
+            )
+        assert (await c.get(URL + url)).status_code == 200
+        assert await count() == 4, url
+        await unseed(hub)  # a hub that never seeded, for the next way in
+
+
+async def test_the_new_project_panel_alone_seeds_and_an_off_board_writes_nothing(hub, c):
+    await unseed(hub)
+    hub.app.state.settings.board = "off"
+    assert (await c.get(URL + "/project/new")).status_code == 404
+    assert await hub.db.fetchall("SELECT id FROM domains") == []
+    hub.app.state.settings.board = "shadow"
+    page = (await c.get(URL + "/project/new")).text
+    assert await hub.db.fetchone("SELECT 1 FROM domains WHERE parent_id IS NULL")
+    first = (
+        await hub.db.fetchone("SELECT name FROM domains WHERE parent_id IS NULL ORDER BY position")
+    )["name"]
+    assert html_lib.escape(first) in page
