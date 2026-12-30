@@ -1,13 +1,21 @@
 .PHONY: check handin quick fmt run console-qa
 # pytest workers: agent-job tells a heavy job its share of the core budget (10 of 12 cores in all); outside agent-job, 5
 WORKERS ?= $(or $(AGENT_JOBS_WORKERS),5)
+# the serial stage: tests that drive a real browser run a few side by side (each has its own hub, port and profile), then
+# every other serial test, the ones that assert a wall-clock promise, runs alone as before
+BROWSER_WORKERS ?= 4
+# the longest first (109 s alone), so it does not start late and run on by itself
+SLOWEST = tests/console/test_segmented.py
+BROWSER_TESTS = $(SLOWEST) $(filter-out $(SLOWEST),$(BROWSER_FILES))
+BROWSER_FILES = $(shell grep -rlE --include='test_*.py' 'tests\.console\.browser_page|import browser_page|\bq\.find_browser.' tests | grep -v test_browser_tests_are_serial)
 
 check:
 	uv run ruff check .
 	uv run ruff format --check .
 	uv run pyright
 	uv run pytest -q -n $(WORKERS) --dist load -m 'not serial'
-	uv run pytest -q -m serial
+	uv run pytest -q -n $(BROWSER_WORKERS) --dist load --maxschedchunk=1 -m serial $(BROWSER_TESTS)
+	uv run pytest -q -m serial $(addprefix --ignore=,$(BROWSER_TESTS))
 	@python3 hub_teams/jobs.py pass record || true
 
 # before every hand-in, under 2 minutes: every whole-repo guard test (marked `guard`), and lint, format and types of
