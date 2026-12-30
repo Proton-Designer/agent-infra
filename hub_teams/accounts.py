@@ -1,6 +1,11 @@
 """TWO-ACCOUNTS: which Claude config folder an always-on service runs under. One file, one line per service,
 `service=/full/folder`; no line, no file = the default (~/.claude), as before. Written by scripts/claude_account.py, read by
-scripts/librarian.sh, the hub's librarian gate and Jarvis. Standard library only (the script loads this file on its own)."""
+scripts/librarian.sh, the hub's librarian gate and Jarvis. Standard library only (the script loads this file on its own).
+
+AGENT-HOMES: also the one approval Ayman gives for his always-on agents (scripts/claude_account.py approve-agents). It covers
+every service in SERVICES that starts in a folder, at the home named HERE (never one from the environment); a new service is
+covered by the review of the change that adds it. The file records his yes; it is not a lock: any program running as him could
+write it."""
 
 from __future__ import annotations
 
@@ -10,6 +15,34 @@ from pathlib import Path
 
 SERVICES = ("librarian", "jarvis-orch", "jarvis-haiku", "jarvis-nightly")
 _FOLDER = re.compile(r"/[A-Za-z0-9._/@+-]+")
+# every service is in exactly one of HOMES and HEADLESS (tests/hub_teams/test_agent_homes.py)
+HOMES = {
+    "librarian": ".agent-infra/librarian",
+    "jarvis-orch": "Jarvis/orchestrator",
+}  # under the user's home
+HEADLESS = {
+    "jarvis-haiku": "claude -p (Jarvis haiku_brain.py): asks nothing",
+    "jarvis-nightly": "claude -p (Jarvis consolidate.sh): asks nothing",
+}
+BYPASS = ("jarvis-orch",)  # already runs in bypass mode; no other service is switched to it
+
+
+def approval_file() -> Path:
+    return Path.home() / ".agent-infra" / "agents-approved"
+
+
+def approved() -> bool:
+    try:
+        return approval_file().read_text().startswith("approved ")
+    except (OSError, ValueError):
+        return False
+
+
+def covers(service: str, home: Path | str) -> bool:
+    """The approval is there and `home` really is the folder the code names for `service` (a link elsewhere is not)."""
+    if service not in HOMES or not approved():
+        return False
+    return os.path.realpath(home) == os.path.join(os.path.realpath(Path.home()), HOMES[service])
 
 
 def path() -> Path:

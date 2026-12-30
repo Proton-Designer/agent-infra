@@ -49,7 +49,7 @@ class Box:
         mine = {"hasTrustDialogAccepted": True, "mcpServers": {"brain": {}}}
         self.put(self.second / ".claude.json", {"projects": {str(self.lib): mine}})
 
-    def run(self, *args: str) -> subprocess.CompletedProcess[str]:
+    def run(self, *args: str, **extra: str) -> subprocess.CompletedProcess[str]:
         env = {
             k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "LIBRARIAN", "ORCH"))
         }
@@ -57,7 +57,7 @@ class Box:
             "HOME": str(self.home),
             "CLAUDE_BIN": str(self.claude),
             "CLAUDE_ACCOUNT_NO_RESTART": "1",
-        }
+        } | extra
         return subprocess.run(
             [sys.executable, str(REPO / "scripts" / "claude_account.py"), *args],
             env=env, capture_output=True, text=True, timeout=60,
