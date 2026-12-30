@@ -96,7 +96,6 @@ async def connect(
     async def do() -> str:
         b = board._board(request)  # noqa: SLF001
         if await service.connect(b.db, ctx, source_id, b.accounts, board._now()):  # noqa: SLF001
-            await imessage.publish(b.db, b.collect)  # the Messages reader allows what is connected
             return "Connected. It starts at now: nothing older is read."
         waiting.append(await _waiting(b.db, source_id))
         return "Not signed in yet. The steps are below."
@@ -155,7 +154,6 @@ async def disconnect(
 
     async def do() -> str:
         await service.disconnect(get_db(request), ctx, source_id, board._now())  # noqa: SLF001
-        await imessage.publish(get_db(request), board._board(request).collect)  # noqa: SLF001
         offer.append(service.entry_of(source_id).label)
         return "Disconnected. Nothing more is read."
 
@@ -172,7 +170,7 @@ def _delete_question(ctx: AuthContext, source_id: str, label: str) -> dict[str, 
     return {
         "at": "sources", "what": f"Also delete what was stored from {label}?",
         "lines": [
-            "The list of what waited to be sorted, and what was noted about it, goes. What is on your Board stays.",
+            "The list of what waited to be sorted, and what was noted about it, goes. What is on Home stays.",
             "The sign-in stays in the Keychain of the Mini until you remove it there.",
         ],
         "button": "Delete it", "danger": True, "keep": "Keep it",
@@ -243,9 +241,9 @@ async def chat(
     async def do() -> str:
         did = await picking.choose(b.db, ctx, b.collect, chat_id, to == "on", board._now())  # noqa: SLF001
         return {
-            "ticked": "Chosen. It is read from now on: nothing older.",
-            "unticked": "Not read any more.",
-            "disconnected": "No chat is chosen: disconnected. Nothing more is read.",
+            "ticked": "Chosen. It is read once you run the command below: nothing older than that.",
+            "unticked": "The hub does not read it any more. The command below takes it off the reader's list too.",
+            "disconnected": "No chat is chosen: disconnected. The hub reads nothing more. The command below empties the reader's list too.",
         }[did]
 
     show = partial(_with_picker, query=_search(q), ones_open=bool(ones))

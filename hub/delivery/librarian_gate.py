@@ -17,7 +17,7 @@ from typing import Any
 
 from hub.console import timefmt
 from hub.db.conn import Database
-from hub_teams import librarian_gate_log, policies
+from hub_teams import accounts, librarian_gate_log, policies
 
 log = logging.getLogger("hub.librarian")
 FIVE_HOUR_MAX = 60.0
@@ -34,7 +34,9 @@ class Gate:
 
 
 def quota_block(gate: Gate, now: datetime) -> str | None:
-    u = policies.read_usage(gate.usage_file)
+    # TWO-ACCOUNTS: moved to another account, the librarian spends that one's quota: its figures are in that folder
+    moved = accounts.folder("librarian")
+    u = policies.read_usage(moved / "usage-state.json" if moved else gate.usage_file)
     if u is None or u.five_hour_pct is None or u.weekly_pct is None:
         return "no usage data"
     if now.timestamp() - u.captured_at > gate.stale_s:

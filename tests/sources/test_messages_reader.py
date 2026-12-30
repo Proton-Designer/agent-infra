@@ -9,7 +9,6 @@ import os
 import pwd
 import random
 import re
-import shutil
 import socket
 import sqlite3
 import subprocess
@@ -25,7 +24,17 @@ import pytest
 
 from hub.sources import imessage
 from tests.sources.chatdb import ChatDB, archived
-from tests.sources.reader import SOURCE, Places, Reader, binary, connect, fresh, raw
+from tests.sources.reader import (
+    FOLDER,
+    SOURCE,
+    Places,
+    Reader,
+    binary,
+    compiler,
+    connect,
+    fresh,
+    raw,
+)
 
 CREW, OTHER, ONE = "iMessage;+;chat1", "iMessage;+;chat2", "iMessage;-;+15550100009"
 SECRET = "KINGFISHER-never-given"
@@ -99,8 +108,10 @@ def snapshot(folder: Path, *, shm: bool = False) -> dict[str, str]:
 
 def every_request(places: Places, guids: list[str]) -> bytes:
     out = [
-        raw(places, f"{r}\n".encode()) for r in ("CHECK", "HEAD", "CHATS", "NEW 0 1000", "NEW 1 1")
+        raw(places, f"{r}\n".encode())
+        for r in ("CHECK", "HEAD", "CHATS", "LIST", "NEW 0 1000", "NEW 1 1")
     ]
+    out += [raw(places, f"NAME {c}\n".encode()) for c in (CREW, OTHER, ONE)]
     out += [raw(places, f"READ {g}\n".encode()) for g in guids]
     return b"".join(out)
 
@@ -111,7 +122,7 @@ def test_it_says_its_version(places):
         [str(binary(True)), "--version"], capture_output=True, text=True, timeout=30
     )
     source = SOURCE.read_text()
-    version = re.search(r"#define SOURCE_VERSION (\d+)", source)
+    version = re.search(r"#define SOURCE_VERSION (\d+)", (FOLDER / "locked.h").read_text())
     assert version and said.stdout.strip() == version[1] == str(imessage.READER_VERSION)
     assert "getenv" not in source  # its paths come from the password database alone
     bad = subprocess.run([str(binary(True)), "--base=/tmp"], capture_output=True, timeout=30)
@@ -120,7 +131,6 @@ def test_it_says_its_version(places):
 
 def test_the_socket_is_the_users_alone(places, reader):
     assert places.socket.stat().st_mode & 0o777 == 0o600
-    assert places.folder.stat().st_mode & 0o777 == 0o700
 
 
 def test_the_requests(places, reader, older):
@@ -131,7 +141,7 @@ def test_the_requests(places, reader, older):
     places.allow(ticked(CREW))
     rows, end = ask(places, "CHECK")
     assert rows == [] and end == {
-        "end": True, "version": 2, "allowed": 1, "db": "ok", "chats": 3, "newest": mac.apple(NOW),
+        "end": True, "version": 3, "allowed": 1, "db": "ok", "chats": 3, "newest": mac.apple(NOW),
     }  # fmt: skip
     assert ask(places, "HEAD")[1]["head"] == 3
     rows, end = ask(places, "CHATS")
@@ -232,53 +242,114 @@ def test_a_malformed_allow_file_allows_nothing(places, reader, content):
     assert ask(places, "CHECK")[1]["allowed"] == -1
 
 
-def test_an_allow_file_that_is_missing_or_not_a_plain_file_of_his(places, reader):
-    mac = make(places)
-    guid = mac.say(CREW, NOW, "x")
+def none(places: Places) -> None:
+    """Nothing is allowed, and the reader says so."""
+    assert ids(places) == [] and ask(places, "CHECK")[1]["allowed"] == -1
+    assert ask(places, "READ MSG-00001")[0] == [] and ask(places, "LIST")[0] == []
 
-    def none() -> None:
-        assert ids(places) == [] and ask(places, "CHECK")[1]["allowed"] == -1
 
-    none()
+def test_a_list_that_is_missing_or_that_others_could_write(places, reader):
+    guid = make(places).say(CREW, NOW, "x")
+    none(places)
     elsewhere = places.home / "elsewhere"
+    elsewhere.unlink(missing_ok=True)
     elsewhere.write_text(ticked(CREW) + "\n")
-    elsewhere.chmod(0o600)
+    elsewhere.chmod(0o644)
     places.allowed.symlink_to(elsewhere)
-    none()
+    none(places)
+    places.allowed.unlink()
+    os.link(elsewhere, places.allowed)  # a second name, in a folder that is not root's alone
+    none(places)
+    elsewhere.unlink()
+    assert ids(places) == [guid]
     places.allowed.unlink()
     places.allowed.mkdir()
-    none()
+    none(places)
     places.allowed.rmdir()
-    os.mkfifo(places.allowed, 0o600)
-    none()  # and does not wait for a writer of the pipe
+    os.mkfifo(places.allowed, 0o644)
+    none(places)  # and does not wait for a writer of the pipe
     places.allowed.unlink()
-    for mode in (0o640, 0o604, 0o620):
+    for mode in (0o664, 0o646, 0o622):
         places.allow(ticked(CREW), mode=mode)
-        none()
+        none(places)
     # read anew at every request
     places.allow(ticked(CREW))
     assert ids(places) == [guid]
     places.allow()
     assert ids(places) == [] and ask(places, "CHECK")[1]["allowed"] == 0
+
+
+@pytest.mark.parametrize("step", ["", "Library", "Library/agent-infra-messages"])
+def test_every_folder_above_the_list_has_to_be_roots_alone(places, reader, step):
+    guid = make(places).say(CREW, NOW, "x")
     places.allow(ticked(CREW))
+    folder = places.home / step
+    for mode in (0o775, 0o757, 0o777):
+        folder.chmod(mode)
+        none(places)
+    folder.chmod(0o755)
     assert ids(places) == [guid]
-    places.folder.chmod(0o750)
-    none()
-    places.folder.chmod(0o700)
-    assert ids(places) == [guid]
+    if step:
+        aside = folder.with_name("aside")
+        folder.rename(aside)
+        folder.symlink_to(aside)
+        try:
+            if (
+                step == "Library"
+            ):  # by the socket under its real name; the database is behind the link too
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                    s.connect(str(aside / "agent-infra-messages" / "reader.sock"))
+                    s.sendall(b"NEW 0 1000\n")
+                    assert b'"n":0' in s.recv(65536)
+            else:
+                none(places)
+        finally:
+            folder.unlink()
+            aside.rename(folder)
+        assert ids(places) == [guid]
+
+
+def test_a_list_that_is_not_roots_allows_nothing(places):
+    """Built for another user in the place of root: every folder and file here is then somebody else's."""
+    make(places).say(CREW, NOW, "x")
+    places.allow(ticked(CREW))
+    running = Reader(places, sanitized=True, root=os.getuid() + 1)
+    try:
+        assert running.listening
+        none(places)
+    finally:
+        running.stop()
 
 
 @ROOT_ONLY
-def test_an_allow_file_of_another_user_allows_nothing(places, reader):
+def test_a_list_of_another_user_in_roots_folder_allows_nothing(places, reader):
     make(places).say(CREW, NOW, "x")
     places.allow(ticked(CREW))
     os.chown(places.allowed, pwd.getpwnam("nobody").pw_uid, -1)
-    assert ids(places) == [] and ask(places, "CHECK")[1]["allowed"] == -1
+    none(places)
+
+
+def test_the_list_and_one_name(places, reader):
+    mac = make(places)
+    mac.con.close()
+    places.allow(ticked(CREW), "5 iMessage;+;gone")
+    rows, end = ask(places, "LIST")
+    assert rows == [
+        {"id": CREW, "since": micros(NOW - timedelta(minutes=5))},
+        {"id": "iMessage;+;gone", "since": 5},
+    ] and (end["allowed"], end["n"]) == (2, 2)
+    [row], end = ask(places, f"NAME {CREW}")
+    assert bytes.fromhex(row["name"]) == b"Crew" and row["members"] == 2 and end["n"] == 1
+    assert [bytes.fromhex(h) for h in row["handles"]] == [b"+15550100001", b"bo@example.test"]
+    [row], _ = ask(places, f"NAME {ONE}")
+    assert row["name"] == "" and row["members"] == 1
+    assert ask(places, "NAME nobody' OR 1=1 --")[0] == []
+    assert ask(places, "NAME " + "a" * 500)[0] == []
 
 
 @ROOT_ONLY
 def test_another_user_is_not_answered(places):
-    """The reader runs as nobody; root can reach its socket past the file modes and is still turned away."""
+    """The reader runs as nobody. Root may ask, like allow-chats does, a third one is turned away."""
     nobody = pwd.getpwnam("nobody")
     for p in (places.home, *places.home.rglob("*")):
         os.chown(p, nobody.pw_uid, nobody.pw_gid)
@@ -287,8 +358,10 @@ def test_another_user_is_not_answered(places):
     )
     try:
         assert running.listening, running.first
-        assert raw(places, b"CHATS\n") == b""
+        assert b'"end":true' in raw(places, b"CHECK\n")
         assert b'"end":true' in as_user(places, nobody, b"CHECK\n")
+        places.socket.chmod(0o666)
+        assert as_user(places, pwd.getpwnam("daemon"), b"CHATS\n") == b""
     finally:
         running.stop()
         os.chown(places.home, 0, 0)
@@ -315,50 +388,22 @@ def as_user(places: Places, user: pwd.struct_passwd, request: bytes) -> bytes:
     return out
 
 
-# ---- the folder and the socket
-@pytest.mark.parametrize("mode", [0o755, 0o710, 0o701, 0o500, 0o600])
-def test_a_folder_of_the_wrong_mode_is_refused(places, mode):
-    places.folder.chmod(mode)
-    running = Reader(places, sanitized=True)
-    assert running.first == "messages-reader: bad_folder\n" and running.process.wait(30) == 1
-    places.folder.chmod(0o700)
-    assert not places.socket.exists()
-
-
-def test_no_folder_or_a_link_for_one_is_refused(places):
-    places.folder.rmdir()
-    running = Reader(places, sanitized=True)
-    assert "bad_folder" in running.first and running.process.wait(30) == 1
-    real = places.home / "real"
-    shutil.rmtree(real, ignore_errors=True)
-    real.mkdir(mode=0o700)
-    places.folder.symlink_to(real)
-    running = Reader(places, sanitized=True)
-    assert "bad_folder" in running.first and running.process.wait(30) == 1
-    assert list(real.iterdir()) == []
-
-
-def test_a_socket_left_behind_is_taken_over_and_a_live_one_is_not(places):
-    first = Reader(places, sanitized=True)
-    assert first.listening
-    second = Reader(places, sanitized=True)
-    assert "no_socket" in second.first and second.process.wait(30) == 1
-    assert ask(places, "CHATS")[1]["error"] == "no_database"
-    first.stop()
-    assert places.socket.exists()
-    third = Reader(places, sanitized=True)
-    assert third.listening and ask(places, "CHECK")[1]["db"] == "no_database"
-    third.stop()
-    places.socket.unlink()
-    places.socket.write_text("not a socket")
-    fourth = Reader(places, sanitized=True)
-    assert "no_socket" in fourth.first and fourth.process.wait(30) == 1
-    assert places.socket.read_text() == "not a socket"
+def test_the_real_one_does_not_run_as_root(tmp_path):
+    source = SOURCE.read_text()
+    assert "getuid() == 0 || geteuid() == 0" in source and "not_as_root" in source
+    if not ROOT:
+        return
+    out = tmp_path / "real"
+    cc = compiler()
+    assert cc
+    subprocess.run([cc, "-o", str(out), str(SOURCE), "-lsqlite3"], check=True, timeout=120)
+    r = subprocess.run([str(out)], capture_output=True, text=True, timeout=30)
+    assert (r.returncode, r.stderr) == (1, "messages-reader: not_as_root\n")
 
 
 # ---- hostile requests
 JUNK = [
-    b"", b" ", b"chats", b"CHATS ", b" CHATS", b"CHATS extra", b"HEAD 1", b"CHECK;", b"NEW", b"NEW ", b"NEW 1",
+    b"", b" ", b"chats", b"CHATS ", b" CHATS", b"CHATS extra", b"HEAD 1", b"CHECK;", b"LIST 1", b"NAME", b"NAME ", b"NAME a\tb", b"NAME " + b"a" * 501, b"NEW", b"NEW ", b"NEW 1",
     b"NEW -1 10", b"NEW 1 -10", b"NEW +1 10", b"NEW 1 0", b"NEW 1 1001", b"NEW 1 10 10", b"NEW 1  10", b"NEW 0x1 10",
     b"NEW 1e3 10", b"NEW " + b"9" * 19 + b" 10", b"NEW 1 " + b"9" * 30, b"READ", b"READ ", b"READ a b",
     b"READ x' OR 1=1", b"READ a\tb", b"READ \x7f", b"READ " + b"a" * 201, b"DROP TABLE message", b"SELECT 1",
@@ -372,7 +417,7 @@ def test_junk_is_a_bad_request(places, reader):
     places.allow(ticked(CREW))
     for request in JUNK:
         got = raw(places, request + b"\n")
-        assert got in (b'{"error":"bad_request","version":2}\n', b""), (request[:40], got[:100])
+        assert got in (b'{"error":"bad_request","version":3}\n', b""), (request[:40], got[:100])
     assert ask(places, f"NEW {'9' * 18} 1000")[0] == []  # huge but a number
     assert ids(places) == ["MSG-00001"]
     assert reader.process.poll() is None
@@ -556,13 +601,13 @@ def test_a_database_that_may_not_be_read(places):
     if user:
         for p in (places.home, *places.home.rglob("*")):
             os.chown(p, user.pw_uid, user.pw_gid)
-        popen = {"user": user.pw_uid, "group": user.pw_gid, "extra_groups": []}
+        popen = {"root": user.pw_uid, "user": user.pw_uid, "group": user.pw_gid, "extra_groups": []}
     places.db.chmod(0)
     running = Reader(places, sanitized=True, **popen)
     try:
         assert running.listening, running.first
         got = as_user(places, user, b"HEAD\n") if user else raw(places, b"HEAD\n")
-        assert got == b'{"error":"no_access","version":2}\n'
+        assert got == b'{"error":"no_access","version":3}\n'
         check = as_user(places, user, b"CHECK\n") if user else raw(places, b"CHECK\n")
         assert b'"db":"no_access"' in check
     finally:
@@ -669,7 +714,7 @@ def test_a_folder_that_cannot_be_written_is_read_all_the_same(places, state):
     if user:
         for p in (places.home, *places.home.rglob("*")):
             os.chown(p, user.pw_uid, user.pw_gid)
-        popen = {"user": user.pw_uid, "group": user.pw_gid, "extra_groups": []}
+        popen = {"root": user.pw_uid, "user": user.pw_uid, "group": user.pw_gid, "extra_groups": []}
     before = snapshot(places.messages, shm=True)
     places.messages.chmod(0o500)
     running = Reader(places, sanitized=True, **popen)

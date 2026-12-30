@@ -1,21 +1,25 @@
 """The Messages reader (integrations/messages-reader/reader.c) for tests: compiled once per session with a made-up home
-folder built in (TEST_BASE), started for one test at a time, and asked over its socket."""
+folder built in (TEST_BASE, which also stands for "/"), started for one test at a time, and asked over its socket. Root is
+played by the user who runs the tests (TEST_ROOT_UID)."""
 
 from __future__ import annotations
 
 import atexit
+import os
 import shutil
 import socket
 import subprocess
 import tempfile
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import datetime
 from functools import cache
 from pathlib import Path
 
 import pytest
 
-SOURCE = Path(__file__).resolve().parents[2] / "integrations" / "messages-reader" / "reader.c"
+FOLDER = Path(__file__).resolve().parents[2] / "integrations" / "messages-reader"
+SOURCE = FOLDER / "reader.c"
 STRICT = ["-std=c11", "-Wall", "-Wextra", "-Werror"]
 SANITIZE = ["-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
 
@@ -39,7 +43,7 @@ def home() -> Path:
 
 
 @cache
-def binary(sanitized: bool = False) -> Path:
+def binary(sanitized: bool = False, source: str = "reader.c", root: int | None = None) -> Path:
     cc = compiler()
     if cc is None:
         pytest.skip("no C compiler on this machine: the Messages reader cannot be built")
@@ -47,7 +51,8 @@ def binary(sanitized: bool = False) -> Path:
     out.parent.chmod(0o755)
     flags = [*STRICT, *(SANITIZE if sanitized else ["-O2"])]
     made = subprocess.run(
-        [cc, *flags, f'-DTEST_BASE="{home()}"', "-o", str(out), str(SOURCE), "-lsqlite3"],
+        [cc, *flags, f'-DTEST_BASE="{home()}"', f"-DTEST_ROOT_UID={os.getuid() if root is None else root}",
+         "-o", str(out), str(FOLDER / source), "-lsqlite3"],
         capture_output=True, text=True, timeout=180,
     )  # fmt: skip
     assert made.returncode == 0, made.stderr
@@ -68,7 +73,11 @@ class Places:
 
     @property
     def folder(self) -> Path:
-        return self.home / "Library" / "Application Support" / "agent-infra" / "messages-reader"
+        return self.home / "Library" / "agent-infra-messages"
+
+    @property
+    def wish(self) -> Path:
+        return self.home / "Library" / "Application Support" / "agent-infra" / "messages-wish"
 
     @property
     def socket(self) -> Path:
@@ -78,16 +87,26 @@ class Places:
     def allowed(self) -> Path:
         return self.folder / "allowed"
 
-    def allow(self, *lines: str, raw: bytes | None = None, mode: int = 0o600) -> None:
+    def allow(self, *lines: str, raw: bytes | None = None, mode: int = 0o644) -> None:
         self.allowed.unlink(missing_ok=True)
         self.allowed.write_bytes(
             raw if raw is not None else "".join(f"{x}\n" for x in lines).encode()
         )
         self.allowed.chmod(mode)
 
+    def approve(self, at: datetime) -> None:
+        """What he does with allow-chats: the wish becomes the list, a new chat from now on."""
+        had = {}
+        if self.allowed.exists():
+            for x in self.allowed.read_text().splitlines():
+                since, _, chat_id = x.partition(" ")
+                had[chat_id] = since
+        wished = self.wish.read_text().splitlines() if self.wish.exists() else []
+        self.allow(*(f"{had.get(i, round(at.timestamp() * 1e6))} {i}" for i in wished))
+
 
 def fresh() -> Places:
-    """An empty Messages folder and an empty folder of the reader, mode 0700."""
+    """An empty Messages folder and an empty folder of the reader, both as on the Mac."""
     places = Places(home())
     if (places.home / "Library").exists():
         for path in (places.messages, places.folder):
@@ -96,17 +115,20 @@ def fresh() -> Places:
         shutil.rmtree(places.home / "Library")
     places.messages.mkdir(parents=True)
     places.folder.mkdir(parents=True)
-    places.folder.chmod(0o700)
+    for path in (places.home, places.home / "Library", places.folder):
+        path.chmod(0o755)
     return places
 
 
 class Reader:
     """One running reader."""
 
-    def __init__(self, places: Places, *, sanitized: bool = False, **popen: object) -> None:
+    def __init__(
+        self, places: Places, *, sanitized: bool = False, root: int | None = None, **popen: object
+    ) -> None:
         self.places, self.sanitized = places, sanitized
         self.process = subprocess.Popen(  # pyright: ignore[reportCallIssue]
-            [str(binary(sanitized))], stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, **popen,  # pyright: ignore[reportArgumentType]
+            [str(binary(sanitized, root=root))], stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, **popen,  # pyright: ignore[reportArgumentType]
         )  # fmt: skip
         assert self.process.stderr
         self.first = self.process.stderr.readline().decode()

@@ -32,9 +32,14 @@ def test_prefixed_variables_are_cleared_but_live_test_variables_survive():
     assert not [
         k
         for k in os.environ
-        if (k.startswith(("HUB_", "BRAIN_")) and k != "BRAIN_GOOGLE_SA_KEY_FILE")
+        if (
+            k.startswith(("HUB_", "BRAIN_"))
+            and k not in ("BRAIN_GOOGLE_SA_KEY_FILE", "HUB_MESSAGES_WISH")
+        )
         or (k.startswith("NEO4J_") and not k.startswith("NEO4J_TEST_"))
     ]  # the SA key path is pointed at a missing file so a real key is never picked up
+    # and what he ticked is written into the test's own folder, never over the real file in his home
+    assert not os.environ["HUB_MESSAGES_WISH"].startswith(os.path.expanduser("~/Library"))
     assert os.environ["BRAIN_GOOGLE_SA_KEY_FILE"].startswith("/nonexistent/")
 
 

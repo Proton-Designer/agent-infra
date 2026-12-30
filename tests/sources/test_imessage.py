@@ -59,12 +59,18 @@ def make(town: Town, places: Places, *, older: bool = False) -> ChatDB:
 
 
 def point(town: Town, folder: Path) -> None:
-    town.cfg = replace(town.cfg, messages_reader=str(folder))
+    wish = Places(folder.parents[1]).wish if folder.name == "agent-infra-messages" else folder / "w"
+    town.cfg = replace(town.cfg, messages_reader=str(folder), messages_wish=str(wish))
     town.collectors.cfg = town.cfg
 
 
 async def tick(town: Town, *ids: str, on: bool = True) -> list[str]:
-    return [await chats.choose(town.db, HIM, town.cfg, i, on, town.now) for i in ids]
+    """Ticked on the page, and allow-chats run."""
+    did = [await chats.choose(town.db, HIM, town.cfg, i, on, town.now) for i in ids]
+    folder = Path(town.cfg.messages_reader)
+    if folder.name == "agent-infra-messages":
+        Places(folder.parents[1]).approve(town.now)
+    return did
 
 
 async def start(town: Town, *ids: str) -> None:
@@ -623,7 +629,7 @@ async def test_the_proof_prints_numbers_only(town: Town, places, capsys):
         "chats: 3;" in out
         and "1 with plain text, 1 read from attributedBody" in out
         and "it could read it" in out
-        and "answers: yes; version 2" in out
+        and "answers: yes; version 3" in out
         and "may read Messages: yes" in out
     )
     for secret in (MARK, "Crew", "1555", "chat1001", "example"):
@@ -636,67 +642,112 @@ async def test_the_proof_prints_numbers_only(town: Town, places, capsys):
     assert "answers: no, the reader does not answer" in capsys.readouterr().out
 
 
-# ---- the allow file
-def allowed_now(places: Places) -> dict[str, int]:
-    out = {}
-    for line in places.allowed.read_text().splitlines():
-        since, _, chat_id = line.partition(" ")
-        out[chat_id] = int(since)
-    return out
+# ---- the wish and the list
+def wished(places: Places) -> list[str]:
+    return places.wish.read_text().splitlines()
 
 
-async def test_the_reader_allows_what_is_ticked_and_connected(town: Town, places):
-    make(town, places)
-    await tick(town, CREW, ONE)
-    assert allowed_now(places) == {}  # ticked, not connected
-    await town.connect(ID)
-    await town.turn()  # at the start of the pass
-    ticks = await imessage.ticked(town.db, ID)
-    assert allowed_now(places) == {i: round(at.timestamp() * 1e6) for i, at in ticks.items()}
-    assert set(ticks) == {CREW, ONE} and places.allowed.stat().st_mode & 0o777 == 0o600
-    before = places.allowed.stat().st_ino
-    await town.later()
-    assert places.allowed.stat().st_ino == before  # not written again when nothing differs
-    places.allow("1 iMessage;+;someone-else")  # changed by another hand
-    await town.later()
-    assert set(allowed_now(places)) == {CREW, ONE}
-    await tick(town, ONE, on=False)
-    assert set(allowed_now(places)) == {CREW}  # at once
-    await tick(town, ONE)
-    assert set(allowed_now(places)) == {CREW, ONE}
-    await town.disconnect(ID)
-    await town.turn()
-    assert allowed_now(places) == {}
-    assert await service.forget(town.db, HIM, ID) >= 2
-    await town.later()
-    assert allowed_now(places) == {}
-    assert sorted(p.name for p in places.folder.iterdir()) == ["allowed", "reader.sock"]
+async def press(town: Town, *ids: str, on: bool = True) -> None:
+    """Ticked on the page; allow-chats not run."""
+    for i in ids:
+        await chats.choose(town.db, HIM, town.cfg, i, on, town.now)
 
 
-async def test_a_folder_that_is_not_safe_is_not_written_and_nothing_is_lost(town: Town, places):
+async def test_a_tick_is_a_wish_until_he_allows_it(town: Town, places):
     mac = make(town, places)
-    await start(town)
-    guid = mac.say(CREW, town.now, "x")
-    held, before = places.allowed.read_bytes(), await cursor(town)
-    places.allowed.write_bytes(b"")
-    places.folder.chmod(0o750)
-    with pytest.raises(SourceError) as e:
-        await imessage.run_once(town.db, town.now, town.cfg, name=NAME)
-    assert e.value.code == "bad_folder" and places.allowed.read_bytes() == b""
-    assert await cursor(town) == before and await town.queued(ID) == []
-    places.folder.chmod(0o700)
+    places.allow()
+    await press(town, CREW, ONE)
+    assert wished(places) == sorted([CREW, ONE])  # ids alone: no time, no name
+    assert places.wish.stat().st_mode & 0o777 == 0o600 and places.allowed.read_text() == ""
+    await town.connect(ID)
+    await town.turn()
+    assert await imessage.last_code(town.db) == "waits"
+    town.now += MIN
+    mac.say(CREW, town.now, "ticked, not allowed yet")
     await town.later()
-    assert await town.queued(ID) == [guid] and places.allowed.read_bytes() == held
+    assert await town.queued(ID) == []
+    before = await cursor(town)
+    places.approve(town.now + SEC)
+    new = mac.say(CREW, town.now + 2 * SEC, "allowed")
+    await town.later()
+    assert await town.queued(ID) == [new] and await imessage.last_code(town.db) == "ok"
+    assert before is not None and [m.text for m in await fetch(town)] == ["allowed"]
+
+    # unticked: at once for the hub, for the reader with the next allow-chats
+    await press(town, ONE, on=False)
+    assert wished(places) == [CREW] and ONE in places.allowed.read_text()
+    mac.say(ONE, town.now, "no more")
+    await town.later()
+    assert await town.queued(ID) == [new] and await imessage.last_code(town.db) == "waits"
 
 
-async def test_a_link_for_the_allow_file_is_replaced_not_followed(town: Town, places):
+async def test_the_hub_writes_the_wish_and_never_the_list(town: Town, places):
+    make(town, places)
+    places.allow("1 iMessage;+;someone-else")
+    held = places.allowed.read_bytes()
+    await press(town, CREW)
+    await town.connect(ID)
+    await town.turn()
+    before = places.wish.stat().st_ino
+    await town.later()
+    assert places.wish.stat().st_ino == before  # not written again when nothing differs
+    places.wish.write_text("changed by another hand\n")
+    await town.later()
+    assert wished(places) == [CREW]
+    await town.disconnect(ID)  # a pause: what he chose stays chosen
+    await town.turn()
+    assert wished(places) == [CREW]
+    assert await service.forget(town.db, HIM, ID) >= 1
+    await town.later()
+    assert wished(places) == [] and places.allowed.read_bytes() == held
+    assert sorted(p.name for p in places.folder.iterdir()) == ["allowed", "reader.sock"]
+    assert [p.name for p in places.wish.parent.iterdir()] == ["messages-wish"]
+
+
+async def test_a_hub_where_nothing_was_ever_chosen_leaves_the_wish_alone(town: Town, places):
+    make(town, places)
+    places.wish.parent.mkdir(parents=True)
+    places.wish.write_text("of another hub\n")
+    await town.turn()
+    assert wished(places) == ["of another hub"]
+
+
+async def test_nothing_is_written_where_no_wish_is_wanted(town: Town, places, caplog):
+    make(town, places)
+    town.cfg = replace(town.cfg, messages_wish="")
+    await press(town, CREW)
+    assert not places.wish.exists()
+    blocked = places.home / "a-file"
+    blocked.write_text("")
+    town.cfg = replace(town.cfg, messages_wish=str(blocked / "wish"))
+    await press(town, ONE)  # a failure is said and stops nothing
+    assert "no_wish" in caplog.text and "1555" not in caplog.text
+
+
+async def test_a_link_for_the_wish_is_replaced_not_followed(town: Town, places):
     make(town, places)
     elsewhere = places.home / "elsewhere"
     elsewhere.write_text("keep")
-    places.allowed.symlink_to(elsewhere)
+    places.wish.parent.mkdir(parents=True)
+    places.wish.symlink_to(elsewhere)
+    await press(town, CREW)
+    assert elsewhere.read_text() == "keep" and not places.wish.is_symlink()
+    assert wished(places) == [CREW]
+
+
+async def test_a_list_that_does_not_count_loses_nothing(town: Town, places):
+    mac = make(town, places)
     await start(town)
-    assert elsewhere.read_text() == "keep" and not places.allowed.is_symlink()
-    assert set(allowed_now(places)) == {CREW}
+    guid = mac.say(CREW, town.now, "x")
+    before = await cursor(town)
+    places.folder.chmod(0o775)
+    with pytest.raises(SourceError) as e:
+        await imessage.run_once(town.db, town.now, town.cfg, name=NAME)
+    assert e.value.code == "no_allow" and await cursor(town) == before
+    assert (await chats.picker(town.db, HIM, town.cfg, town.now)).list_bad
+    places.folder.chmod(0o755)
+    await town.later()
+    assert await town.queued(ID) == [guid]
 
 
 # ---- a socket that lies
@@ -742,7 +793,7 @@ async def liar(town: Town) -> AsyncIterator[Liar]:
 
 
 def said(*rows: dict, **end: object) -> bytes:
-    last = {"end": True, "version": 2, "allowed": 1, "n": len(rows), "more": False, **end}
+    last = {"end": True, "version": 3, "allowed": 1, "n": len(rows), "more": False, **end}
     return "".join(json.dumps(x) + "\n" for x in (*rows, last)).encode()
 
 
@@ -781,7 +832,7 @@ async def test_wrong_answers(liar: Liar, answer):
     [("no_access", "signed_out"), ("no_database", "gone"), ("busy", "transient"), ("malformed", "transient")],
 )  # fmt: skip
 async def test_what_the_reader_says_becomes_the_sources_word(liar: Liar, word, kind):
-    liar.answers["CHATS"] = json.dumps({"error": word, "version": 2}).encode() + b"\n"
+    liar.answers["CHATS"] = json.dumps({"error": word, "version": 3}).encode() + b"\n"
     assert await code_of(imessage.chats(str(liar.folder))) == (kind, word)
 
 
@@ -806,6 +857,7 @@ async def lied_to(town: Town, liar: Liar) -> None:
         {"id": CREW, "name": "Crew", "style": 43, "members": 2, "handles": [], "date": None}
     )
     liar.answers["HEAD"] = said(head=1)
+    liar.answers["LIST"] = said({"id": CREW, "since": 1})
     await tick(town, CREW)
     await town.connect(ID)
     await town.turn()
@@ -848,21 +900,30 @@ async def test_the_hub_drops_what_was_not_ticked(town: Town, liar: Liar):
     ]
 
 
-async def test_a_reader_that_allows_something_else_loses_nothing(town: Town, liar: Liar):
+async def test_a_reader_without_a_list_loses_nothing(town: Town, liar: Liar):
     await lied_to(town, liar)
-    before = await cursor(town)
-    for wrong in (-1, 0, 2, "1", None):
-        liar.answers["NEW"] = said(allowed=wrong)
-        assert await code_of(imessage.run_once(town.db, town.now, town.cfg, name=NAME)) == (
-            "transient",
-            "no_allow",
-        )
-    assert await cursor(town) == before
+    before, good = await cursor(town), liar.answers["LIST"]
+
+    async def code() -> str:
+        return (await code_of(imessage.run_once(town.db, town.now, town.cfg, name=NAME)))[1]
+
+    liar.answers["LIST"] = said(allowed=-1)
+    assert await code() == "no_allow"
+    for lie in (
+        {"id": CREW},
+        {"id": 5, "since": 1},
+        {"id": CREW, "since": -1},
+        {"id": CREW, "since": 2**62},
+    ):
+        liar.answers["LIST"] = said(lie)
+        assert await code() == "bad_answer"
+    liar.answers["LIST"], liar.answers["NEW"] = good, said(allowed=-1)
+    assert await code() == "no_allow" and await cursor(town) == before
     liar.answers["NEW"] = said(row_of(town, "good", CREW, town.now, 2))
     await town.later()
     assert await town.queued(ID) == ["good"]
     source = await town.sources.build(town.db, ID)
-    liar.answers["READ"] = said(allowed=0)
+    liar.answers["READ"] = said(allowed=-1)
     assert await code_of(source.fetch(await _pointers(town))) == ("transient", "no_allow")
 
 
