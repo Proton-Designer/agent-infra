@@ -214,7 +214,7 @@ def _item_row(c: dict[str, Any], teams: dict[str, dict[str, Any]]) -> dict[str, 
     n = c["count"] - (len(c["parts"]) - len(parts))
     return base | {
         "kind": "answer", "tag": TAGS["answer"], "title": home._text(said, 120),
-        "why": f"{c['name']}" + (f" · {n} items" if n > 1 else ""), "from_name": c["name"],
+        "why": f"{c['name']}" + (f" · {n} items" if n > 1 else ""), "from_name": c["name"], "sent_at": parts[-1]["at"],
         "message": "\n".join(p["text"] for p in parts[-5:]), "href": c["href"], "link": "Open chat",
     }  # fmt: skip
 

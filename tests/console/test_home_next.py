@@ -15,6 +15,7 @@ from fastapi.routing import APIRoute
 
 from hub.agents import service as agents
 from hub.auth.deps import AuthContext
+from hub.console import timefmt
 from hub.domains import service as domains
 from hub.projects import asks
 from hub.teams import ask_owner
@@ -317,6 +318,73 @@ async def test_a_project_without_an_owner_waits_to_be_assigned(hub, c):
 
 def owner_ctx() -> AuthContext:
     return AuthContext("ayman", "human", "owner", "permanent", None, frozenset({"hub:read", "hub:send", "admin"}), "t")  # fmt: skip
+
+
+async def test_every_row_says_when_it_was_sent_with_date_and_12_hour_time(hub, c):
+    """His ask of 30 Dec 2026: the date and the time on every row, in his zone, also when it was today."""
+    today = datetime.now(UTC).replace(second=0, microsecond=0)
+    await project(hub, "P8", "Book the dentist")
+    await project(hub, "P9", "Fix the gate")
+    ask = await question(hub)
+    async with hub.db.write() as cx:
+        await cx.execute("UPDATE goals SET created_at='2026-07-04T02:05:00.000Z' WHERE id='P8'")
+        await cx.execute("UPDATE goals SET created_at=? WHERE id='P9'", (iso(today),))
+        await cx.execute("UPDATE owner_asks SET created_at='2026-01-05T18:30:00.000Z' WHERE id=?", (ask,))  # fmt: skip
+    page = await get(c, "/body")
+    found = {
+        key: plain(page.split(f'data-key="{key}"')[1].split("</button>")[0])
+        for key in ("assign:P8", "assign:P9", f"ask:{ask}")
+    }
+    assert re.search(
+        r"Sent Jul 3(, 2026)?, 9:05 PM CT", found["assign:P8"]
+    )  # his evening, not UTC's next day
+    assert re.search(r"Sent Jan 5(, 2026)?, 12:30 PM CT", found[f"ask:{ask}"])
+    assert f"Sent {timefmt.at12(iso(today))}" in found["assign:P9"]  # today has its date too
+    assert page.count('data-qa="ny-sent-at"') == len(rows(page))
+
+
+async def test_sent_is_the_time_of_what_the_row_shows(hub, c):
+    """Review of eng1: not an older item of the same agent, not a later note on the card, and a project row has a time too."""
+    from tests.console.test_calm import dm
+    from tests.console.test_needs_card import card_task, setup
+
+    async def update(mid: str, state: str, at: str, **more: Any) -> None:
+        up, _ = await add_message(hub, "eng-a", room="room-tm", body=f"task {state}", kind="task_update")  # fmt: skip
+        data = json.dumps({"task": mid, "state": state, **more})
+        async with hub.db.write() as cx:
+            await cx.execute("UPDATE messages SET thread_root=?, data=?, created_at=? WHERE id=?", (mid, data, at, up))  # fmt: skip
+
+    await setup(hub)
+    review = await card_task(hub, "Three briefs", state="review", poster="ayman")
+    await update(review, "review", "2026-02-01T18:00:00.000Z")  # an earlier round
+    await update(review, "working", "2026-02-02T18:00:00.000Z")
+    await update(review, "review", "2026-02-03T18:00:00.000Z")
+    await update(
+        review, "review", "2026-02-04T18:00:00.000Z", note="reassigned"
+    )  # nothing new for him
+    do = await card_task(hub, "Sign in", reason="Sign in once on the Mac.")
+    room = await dm(hub, "eng-a", 2, make=False)
+    await project(hub, "G1", "Asks", owners=("sage",))
+    await project(hub, "G2", "Hands in", owners=("sage",))
+    async with hub.db.write() as cx:
+        await cx.execute("UPDATE task_blockers SET created_at='2026-03-01T18:00:00.000Z' WHERE task_id=?", (do,))  # fmt: skip
+        await cx.execute("UPDATE messages SET created_at='2026-03-05T18:00:00.000Z' WHERE room_id=?", (room,))  # fmt: skip
+        await cx.execute("UPDATE messages SET created_at='2026-03-06T18:00:00.000Z' WHERE seq=(SELECT MAX(seq) FROM messages WHERE room_id=?)", (room,))  # fmt: skip
+        await cx.execute("INSERT INTO goal_questions(id, goal_id, version, asked_by, questions, asked_at) VALUES ('q1','G1',1,'sage','[]','2026-04-01T17:00:00.000Z')")  # fmt: skip
+        await cx.execute("INSERT INTO goal_reports(id, goal_id, version, reporter, items, summary, at) VALUES ('r1','G2',1,'sage','[]','s','2026-04-02T17:00:00.000Z')")  # fmt: skip
+    page = await get(c, "/body")
+    sent = {
+        key: re.search(r"Sent (\w+ \d+)(?:, \d+)?, 12:00 PM CT", plain(page.split(f'data-key="{key}"')[1].split("</button>")[0]))
+        for key in rows(page)
+    }  # fmt: skip
+    days = {key.rsplit(":", 1)[0] if key.startswith("directive") else key: m and m[1] for key, m in sent.items()}  # fmt: skip
+    assert days[f"task:{review}"] == "Feb 3"
+    assert days[f"task:{do}"] == "Mar 1"
+    assert (
+        days["agent:eng-a"] == "Mar 6"
+    )  # the newest message is the title; the blocker of 1 March has its own row
+    assert (days["directive:G1"], days["directive:G2"]) == ("Apr 1", "Apr 2")
+    assert page.count('data-qa="ny-sent-at"') == len(rows(page))
 
 
 async def test_an_unclear_project_is_only_in_needs_you(hub, c):

@@ -14,7 +14,7 @@
 .h-ask .n-pick{min-height:34px;font-size:13px}
 .h-open{display:block;width:100%;min-width:0;min-height:44px;padding:0;border:0;background:none;text-align:left;font-weight:400;border-radius:var(--r-sm);white-space:normal;overflow-wrap:anywhere}
 .h-open:hover{background:none}.h-open strong{display:block;font-weight:600;font-size:15px;color:var(--fg)}.h-open:hover strong{color:var(--accent)}
-.h-open>span{display:block;margin-top:3px;font-size:13.5px;line-height:1.4;color:var(--muted)}.h-open>span b{font-weight:550;color:var(--fg)}
+.h-open>span{display:block;margin-top:3px;font-size:13.5px;line-height:1.4;color:var(--muted)}.h-open>span b{font-weight:550;color:var(--fg)}.h-open>.h-sent{font-size:13px}
 .c-bad{color:var(--bad)!important}.hx .c-ok{color:var(--ok)!important}.hx .c-warn,.h-drawer .c-warn{color:var(--warn)!important}.h-drawer .c-ok{color:var(--ok)!important}
 
 .h-row{display:grid;grid-template-columns:minmax(0,1fr) 110px 156px 32px;gap:14px;align-items:center;padding:12px 8px 12px 14px}

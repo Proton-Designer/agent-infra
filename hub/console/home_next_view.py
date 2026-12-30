@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 
 from hub.auth.deps import AuthContext
 from hub.console import board_owners_view as owners_view
-from hub.console import board_view, home, needs_card, timefmt
+from hub.console import board_view, home, needs_card, needs_sent, timefmt
 from hub.console.text import clean, reveal
 from hub.db.conn import Database
 from hub.domains import service as domains
@@ -270,6 +270,12 @@ async def needs(v: Ctx) -> list[dict[str, Any]]:
             }
         )  # fmt: skip
     out.sort(key=lambda r: r["since"] or "9999")  # oldest first
+    for r in out:
+        if r["row"]:
+            at = await needs_sent.of(v.db, r["row"])
+        else:  # a fact question has no "since" (it keeps its place, last), but it has a time
+            at = r["since"] or r.get("board", {}).get("asked_at")
+        r["sent"] = timefmt.at12(at)
     return out
 
 
