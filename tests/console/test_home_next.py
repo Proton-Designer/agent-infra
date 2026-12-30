@@ -177,7 +177,7 @@ async def test_every_press_is_listed_here():
     posts = {
         r.path.removeprefix(f"{URL}/")
         for r in home_next_router.router.routes
-        if isinstance(r, APIRoute) and "POST" in r.methods
+        if isinstance(r, APIRoute) and "POST" in (r.methods or set())
     }
     assert posts == set(PRESSES)
 

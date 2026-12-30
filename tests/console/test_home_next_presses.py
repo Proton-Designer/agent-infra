@@ -1,5 +1,7 @@
 """BOARD B: every press of the new Home does what it says, once, on what he saw, and says why when it does not."""
 
+# ruff: noqa: F811 (the `c` fixture is imported and then named by each test)
+
 from __future__ import annotations
 
 import html as html_lib
@@ -27,9 +29,13 @@ PANEL = {**HX, "X-Home-Panel": "1"}
 
 
 async def press(
-    c: httpx.AsyncClient, path: str, data: dict[str, Any], status: int = 200, **headers: str
+    c: httpx.AsyncClient,
+    path: str,
+    data: dict[str, Any],
+    status: int = 200,
+    headers: dict[str, str] | None = None,
 ) -> httpx.Response:
-    r = await c.post(f"{URL}/{path}", data=data, headers={**HX, **headers})
+    r = await c.post(f"{URL}/{path}", data=data, headers=headers or HX)
     assert r.status_code == status, (path, r.status_code, plain(r.text)[:600])
     assert "style=" not in r.text
     return r
@@ -72,13 +78,13 @@ async def test_the_task_buttons_act_on_what_he_saw(hub, c):
     old = hidden(await panel(c, f"task:{do}"), task_id=do)
 
     ok = hidden(await panel(c, f"task:{review}"), task_id=review)
-    r = await press(c, "act", ok | {"action": "approve", "note": ""}, **{"X-Home-Panel": "1"})
+    r = await press(c, "act", ok | {"action": "approve", "note": ""}, headers=PANEL)
     assert f"task:{review}" not in rows(r.text)
 
     async with hub.db.write() as cx:  # the task says something else now
         await cx.execute("UPDATE task_blockers SET reason='Another step.' WHERE task_id=?", (do,))
         await cx.execute("UPDATE tasks SET updated_at='2099-01-01T00:00:00.000Z' WHERE message_id=?", (do,))  # fmt: skip
-    r = await press(c, "act", old | {"action": "done", "note": "did it"}, 409, **{"X-Home-Panel": "1"})  # fmt: skip
+    r = await press(c, "act", old | {"action": "done", "note": "did it"}, 409, headers=PANEL)  # fmt: skip
     assert in_panel(r) and "Not done:" in plain(r.text) and "Another step." in plain(r.text)
     assert f"task:{do}" in rows(await get(c, "/body"))
 
@@ -87,11 +93,11 @@ async def test_one_tap_answers_the_question(hub, c):
     ask = await question(hub)
     p = await panel(c, f"ask:{ask}")
     assert hidden(p, ask_id=ask)
-    r = await press(c, "answer", {"ask_id": ask, "choice": "1"}, **{"X-Home-Panel": "1"})
+    r = await press(c, "answer", {"ask_id": ask, "choice": "1"}, headers=PANEL)
     assert "Answer sent." in plain(r.text) and f"ask:{ask}" not in rows(r.text)
     row = await hub.db.fetchone("SELECT answered_at FROM owner_asks WHERE id=?", (ask,))
     assert row["answered_at"]
-    r = await press(c, "answer", {"ask_id": ask, "choice": "0"}, 409, **{"X-Home-Panel": "1"})
+    r = await press(c, "answer", {"ask_id": ask, "choice": "0"}, 409, headers=PANEL)
     assert in_panel(r)
 
 
@@ -99,7 +105,7 @@ async def test_his_own_words_leave_the_question_open(hub, c):
     ask = await question(hub)
     key = f"ask:{ask}"
     form = seen_of(await panel(c, key), key)
-    r = await press(c, "reply", form | {"text": "What does it cost?"}, **{"X-Home-Panel": "1"})
+    r = await press(c, "reply", form | {"text": "What does it cost?"}, headers=PANEL)
     assert "Sent." in plain(r.text)
     row = await hub.db.fetchone("SELECT answered_at FROM owner_asks WHERE id=?", (ask,))
     assert row["answered_at"] is None and key in rows(await get(c, "/body"))
