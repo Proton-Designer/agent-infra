@@ -6,7 +6,7 @@
 <form class="h-form" hx-post="/dashboard/home-next/project/new" hx-target="#hx-root" hx-swap="outerHTML" hx-disabled-elt="find button[type=submit]">
 <label for="np-name">What do you want done?<textarea id="np-name" name="name" rows="3" maxlength="2000" required>{{ t.name }}</textarea></label>
 <label for="np-domain">Domain<select id="np-domain" name="domain"><option value="">Not decided</option>{% for d in x.domains %}<option value="{{ d.id }}"{{ " selected" if t.domain == d.id }}>{{ d.name }}</option>{% endfor %}</select></label>
-<label for="np-owner">Owner<select id="np-owner" name="owner"><option value="">Whoever owns the domain</option><option value="me:ayman"{{ " selected" if t.owner == "me:ayman" }}>You</option>{% for g in x.owners %}<optgroup label="{{ g.title }}">{% for o in g.rows %}<option value="{{ o.key }}"{{ " selected" if t.owner == o.key }}>{{ o.name }}</option>{% endfor %}</optgroup>{% endfor %}</select></label>
+<label for="np-owner">Owner<select id="np-owner" name="owner"><option value="">Whoever owns the domain</option><option value="me:ayman"{{ " selected" if t.owner == "me:ayman" }}>You</option>{% for g in x.owners %}<optgroup label="{{ g.title }}">{% for key, name, able in g.rows %}<option value="{{ key }}"{{ " selected" if t.owner == key }}{{ " disabled" if not able }}>{{ name }}{{ " (cannot take tasks yet)" if not able }}</option>{% endfor %}</optgroup>{% endfor %}</select></label>
 <p class="n-hint">Does nobody fit? <a href="/dashboard/agents">Create a team</a></p>
 <details class="h-more"><summary>Deadline, done when</summary>
 <label for="np-due">Deadline<input type="date" id="np-due" name="due" value="{{ t.due }}"></label>

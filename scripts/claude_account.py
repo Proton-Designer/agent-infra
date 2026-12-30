@@ -5,6 +5,8 @@
   scripts/claude_account.py check SERVICE FOLDER            the preflight alone: changes nothing
   scripts/claude_account.py use SERVICE FOLDER [--idle]     preflight, write the line, restart the service
   scripts/claude_account.py back SERVICE [--idle]           the default again, restart the service
+  scripts/claude_account.py prepare SERVICE FOLDER [--list] copy the MCP servers of the service's folder that FOLDER
+                                                            lacks (--list: name them, write nothing)
 
 Services: librarian, jarvis-orch (needs --idle: only while Ayman is not talking to it), jarvis-haiku, jarvis-nightly. The sorter
 chooses its account in Settings, Sources and sorting. Prints no address, id or token; signs in nowhere."""
@@ -16,6 +18,8 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -104,6 +108,125 @@ def check(service: str, folder: Path) -> tuple[list[str], list[str]]:
     return stop, note
 
 
+class Refused(Exception):
+    """Why nothing was written. Never carries anything read from a file."""
+
+
+def read_state(file: Path) -> tuple[bytes | None, dict]:
+    """(the bytes, the content). Unlike load(), a file that cannot be read stops us: writing over it would lose it."""
+    try:
+        raw = file.read_bytes()
+    except FileNotFoundError:
+        return None, {}
+    except OSError:
+        raise Refused(f"{file} cannot be read") from None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        raise Refused(f"{file} is not valid JSON") from None
+    if not isinstance(data, dict):
+        raise Refused(f"{file} is not what Claude Code writes")
+    return raw, data
+
+
+def private_temp(beside: Path, data: bytes) -> Path:
+    """A new file next to `beside`, mode 600 from the start."""
+    fd, name = tempfile.mkstemp(prefix=".claude.json.", suffix=".tmp", dir=beside.parent)
+    with os.fdopen(fd, "wb") as out:
+        out.write(data)
+        out.flush()
+        os.fsync(out.fileno())
+    return Path(name)
+
+
+def swap(file: Path, before: bytes | None, data: dict) -> Path | None:
+    """Replace `file` in one step if it still holds `before` (Claude Code writes it too). Returns the backup."""
+    new = private_temp(file, (json.dumps(data, indent=2) + "\n").encode())
+    backup = None
+    try:
+        if before is not None:
+            backup = file.with_name(f"{file.name}.before-prepare-{time.strftime('%Y%m%d-%H%M%S')}")
+            private_temp(file, before).replace(backup)
+        if read_state(file)[0] != before:
+            if backup:
+                backup.unlink()
+            raise Refused(
+                f"{file} changed while this ran (a claude session in that folder?): run it again"
+            )
+        new.replace(file)
+    finally:
+        new.unlink(missing_ok=True)
+    return backup
+
+
+def project(data: dict, cwd: Path, file: Path) -> dict:
+    """The entry for `cwd`, made if missing."""
+    projects = data.setdefault("projects", {})
+    entry = projects.setdefault(str(cwd), {}) if isinstance(projects, dict) else None
+    if not isinstance(entry, dict) or not isinstance(entry.setdefault("mcpServers", {}), dict):
+        raise Refused(f"{file} is not what Claude Code writes")
+    return entry
+
+
+def connectors(folder: Path) -> set[str]:
+    names = load(state_file(folder)).get("claudeAiMcpEverConnected")
+    return {x for x in names if isinstance(x, str)} if isinstance(names, list) else set()
+
+
+def prepare(service: str, folder: Path, listing: bool) -> int:
+    """Names only on the screen: a server entry can hold an auth header."""
+    cwd = CWD.get(service)
+    if cwd is None:
+        print(f"{service}: has no folder of its own, so there is nothing to copy")
+        return 0
+    if not folder.is_dir():
+        print(
+            f"NOT READY: {folder} does not exist (scripts/setup-account.sh --dir {folder} makes it)"
+        )
+        return 1
+    if folder.resolve() == MAIN.resolve():
+        print("that is the first account: there is nothing to copy")
+        return 2
+    target = state_file(folder).resolve()
+    try:
+        source = state_file(MAIN)
+        mine = project(read_state(source)[1], cwd, source)["mcpServers"]
+        before, data = read_state(target)
+        theirs = project(data, cwd, target)["mcpServers"]
+        add = sorted(set(mine) - set(theirs))
+        kept = sorted(set(mine) & set(theirs))
+        if kept:
+            print("already there, left as they are:", ", ".join(kept))
+        if not add:
+            print("nothing to copy")
+        elif listing:
+            print("would copy:", ", ".join(add))
+        else:
+            theirs.update({name: mine[name] for name in add})
+            backup = swap(target, before, data)
+            print("copied:", ", ".join(add))
+            if backup:
+                print("the file as it was:", backup)
+    except Refused as why:
+        print("NOT DONE:", why)
+        return 1
+    if service == "jarvis-orch":
+        first, second = connectors(MAIN), connectors(folder)
+        print(
+            "claude.ai connectors only the second account has had:",
+            ", ".join(sorted(second - first)) or "none",
+        )
+        print(
+            "claude.ai connectors it would be without:", ", ".join(sorted(first - second)) or "none"
+        )
+    stop, note = check(service, folder)
+    for x in note:
+        print("note:", x)
+    for x in stop:
+        print("STILL TO DO:", x)
+    return 0
+
+
 def write(service: str, folder: Path | None) -> None:
     file = accounts.path()
     try:
@@ -139,17 +262,22 @@ def restart(service: str) -> None:
 
 def main(argv: list[str]) -> int:
     idle = "--idle" in argv
-    args = [a for a in argv if a != "--idle"]
+    listing = "--list" in argv
+    args = [a for a in argv if a not in ("--idle", "--list")]
     cmd, rest = (args[0] if args else ""), args[1:]
     if cmd == "status" and not rest:
         for s in accounts.SERVICES:
             print(f"{s}: {accounts.folder(s) or '~/.claude (default)'}")
         return 0
-    if cmd not in ("check", "use", "back") or not rest or rest[0] not in accounts.SERVICES:
+    if (
+        cmd not in ("check", "use", "back", "prepare")
+        or not rest
+        or rest[0] not in accounts.SERVICES
+    ):
         print(__doc__)
         return 2
     service = rest[0]
-    if cmd != "check" and service == "jarvis-orch" and not idle:
+    if cmd in ("use", "back") and service == "jarvis-orch" and not idle:
         print("jarvis-orch moves only while Ayman is not talking to it: add --idle when that is so")
         return 1
     if cmd == "back":
@@ -164,6 +292,8 @@ def main(argv: list[str]) -> int:
     if not folder.is_absolute() or not accounts._FOLDER.fullmatch(str(folder)):
         print("the folder must be a full path of plain characters")
         return 2
+    if cmd == "prepare":
+        return prepare(service, folder, listing)
     stop, note = check(service, folder)
     for x in note:
         print("note:", x)

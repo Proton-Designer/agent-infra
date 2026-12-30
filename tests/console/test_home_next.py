@@ -529,3 +529,22 @@ async def test_the_files_tab_lists_what_the_projects_tasks_carry(hub, c, tmp_pat
     assert "gone.txt" not in page and "<img src=x" not in page and "<b>x</b>" not in page
     href = re.findall(r'href="(/dashboard/attachments/[^"]+)"', page)
     assert len(href) == 2 and (await c.get(href[-1])).content == b"words"
+
+
+async def test_both_owner_pickers_offer_the_same_people_and_grey_the_ones_from_outside(hub):
+    for name in ("builder", "redteam"):
+        await hub.make(name)
+    await hub.make("spectre", tier="external")
+    c = await login(hub)
+    async with hub.db.write() as db:
+        await db.execute(
+            "INSERT OR REPLACE INTO hub_state(key, value, updated_at) VALUES ('board_mode','on','')"
+        )
+    new = (await c.get("/dashboard/home-next/project/new")).text
+    assert 'value="agent:builder"' in new and "agent:redteam" not in new
+    assert 'value="agent:spectre" disabled>spectre (cannot take tasks yet)' in new
+    async with hub.db.write() as db:
+        offered = {x.id for x in await domains.choices(db, datetime.now(UTC))}
+    assert "builder" in offered and "spectre" not in offered  # no check of owners takes it
+    menu = (await c.get("/dashboard/board/owners")).text
+    assert "cannot take tasks yet" in menu and "agent:redteam" not in menu
