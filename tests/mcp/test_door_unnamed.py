@@ -185,6 +185,7 @@ async def test_every_column_that_looks_like_it_names_an_agent_is_classified(tmp_
         r"agent|sender|owner|author|assignee|asker|uploader|door|parent|_by$|_to$|holder|reviewer|lead|actor|reporter|who"
     )
     not_ids = {  # reviewed: a name, a kind, a flag, a count or a message id
+        ("cloud_slots", "owner_approves"),  # a flag
         ("agents", "agent_card"), ("agents", "agent_type"), ("messages", "caused_by"), ("goals", "authors"),
         ("facts", "valid_to"), ("fact_history", "valid_to"),
         ("loop_breaks", "agents"),  # "a,b": rename() ends the breaks that name the agent
