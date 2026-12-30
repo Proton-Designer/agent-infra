@@ -133,7 +133,7 @@ class Collectors:
 
     async def _switch(self, job: _Job, now: datetime) -> bool:
         """Is it to run? Tells the board when that changes."""
-        if job.which == "imessage":  # also when it is off: then the Messages reader allows nothing
+        if job.which == "imessage":  # also when it is off: the ticks, for allow-chats
             await imessage.publish(self.db, self.cfg)
         source = await handing.row_of(self.db, job.name)
         queued = bool(source and source["state"] == "on") and (

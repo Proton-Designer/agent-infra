@@ -7,6 +7,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator
 from dataclasses import replace
+from datetime import UTC, datetime
 
 import pytest
 
@@ -28,7 +29,7 @@ from tests.sources.chatdb import ChatDB
 from tests.sources.reader import Places, Reader, fresh
 
 CREW, EVIL, ONE = "iMessage;+;chat1", "iMessage;+;chat2", "iMessage;-;+15550100009"
-BIN = "~/Library/Application Support/agent-infra/bin/messages-reader"
+BIN = "/Library/agent-infra-messages/messages-reader"
 NASTY = "<img src=x onerror=alert(1)>\"'><script>x</script>"
 
 
@@ -47,12 +48,15 @@ def places(running: Reader) -> Places:
 
 @pytest.fixture
 async def mac(hub, places, c) -> ChatDB:  # noqa: F811
+    places.allow()  # as installed: a list, and nothing on it
     made = ChatDB(places.db)
     made.chat(CREW, "+15550100001", "bo@example.test", name="Crew")
     made.chat(EVIL, "<b>@example.test", "+15550100002", name=NASTY)
     made.chat(ONE, "+15550100009")
     board = hub.app.state.board
-    board.collect = replace(board.collect, messages_reader=str(places.folder))
+    board.collect = replace(
+        board.collect, messages_reader=str(places.folder), messages_wish=str(places.wish)
+    )
     return made
 
 
@@ -78,7 +82,10 @@ async def test_choose_search_connect_and_untick(hub, c, mac):  # noqa: F811
     assert "Connect iMessage" not in text and await source(hub, "imessage") is None
 
     text = await press(c, "chat", chat_id=CREW, to="on", q="")
-    assert said(text) == ("chats", "Chosen. It is read from now on: nothing older.")
+    assert said(text) == (
+        "chats",
+        "Chosen. It is read once you run the command below: nothing older than that.",
+    )
     assert ticks(text)["Crew"] == "true" and "Connect iMessage group chats" in text
     assert await source(hub, "imessage") == "off"
     assert "1 chat chosen." in row(await page(c), "imessage")
@@ -166,25 +173,30 @@ async def test_an_older_reader_is_said_and_still_used(hub, c, mac, monkeypatch):
     assert "older than the hub expects" in row(await page(c), "imessage")
 
 
-async def test_the_readers_list_follows_the_presses(hub, c, mac, places):  # noqa: F811
-    def chats_allowed() -> list[str]:
-        if not places.allowed.exists():
-            return []
-        return [x.partition(" ")[2] for x in places.allowed.read_text().splitlines()]
+async def test_the_page_writes_a_wish_and_says_what_to_run(hub, c, mac, places):  # noqa: F811
+    places.allow()
+    now = datetime.now(UTC)
+    assert "allow-chats" not in await press(c, "chats")
+    text = await press(c, "chat", chat_id=CREW, to="on")
+    assert "Your choice waits for you: 1 to add." in text and "Not read yet" in text
+    assert "sudo -k /Library/agent-infra-messages/allow-chats" in text
+    await press(c, "connect", source_id="imessage")
+    assert "waits for your command" in row(await page(c), "imessage")
+    assert places.wish.read_text() == f"{CREW}\n" and places.allowed.read_text() == ""
+    places.approve(now)
+    text = await press(c, "chats")
+    assert "waits for you" not in text and "Not read yet" not in text
+    assert "waits for your command" not in row(await page(c), "imessage")
 
-    await press(c, "chat", chat_id=CREW, to="on")
-    assert chats_allowed() == []  # not connected yet
-    await press(c, "connect", source_id="imessage")
-    assert chats_allowed() == [CREW]
     await press(c, "chat", chat_id=ONE, to="on")
-    assert sorted(chats_allowed()) == sorted([CREW, ONE])
-    offer = await press(c, "disconnect", source_id="imessage")
-    assert chats_allowed() == [] and places.allowed.stat().st_mode & 0o777 == 0o600
-    await press(c, "connect", source_id="imessage")
-    assert len(chats_allowed()) == 2
-    await press(c, "disconnect", source_id="imessage")
-    ct = re.search(r'name="ct" value="([^"]+)"', offer)
-    assert ct
-    places.allow("1 " + CREW)  # left there by another hand
-    await press(c, "forget", source_id="imessage", ct=ct[1])
-    assert chats_allowed() == []
+    text = await press(c, "chat", chat_id=CREW, to="off")
+    assert "1 to add, 1 to remove" in text and "Still on the reader" in text
+    places.folder.chmod(0o775)  # no longer root's alone
+    text = await press(c, "chats")
+    assert "no list that counts" in text
+    assert "no list of chats that counts" in row(await page(c), "imessage")
+
+
+async def test_the_page_says_what_other_programs_can_see(c, mac):  # noqa: F811
+    text = await press(c, "chats")
+    assert "can read the chats on the reader's list, and the names and numbers of all chats" in text

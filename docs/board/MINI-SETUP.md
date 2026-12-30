@@ -78,58 +78,83 @@ Migration `083_board_sorter.sql`. No LaunchAgent: the hub starts one short `clau
 ## E: iMessage
 No migration. macOS gives **Full Disk Access per program**, and the hub runs on a Python that every script on the Mac shares, so the
 hub gets none and never opens Messages. A small program of its own does: `integrations/messages-reader/reader.c`, the **Messages
-reader**. It reads Apple's database (read only) and answers the hub over a socket only your user can open. The hub asks every 30 s.
+reader**. It runs as Ayman, never as root, reads Apple's database (read only) and answers over a socket. The hub asks every 30 s.
 Messages has to be signed in on the Mini.
 
-**What the permission covers.** Full Disk Access is given to exactly one file, the reader. Nothing else on the Mac gets it: not
-Python, not `uv`, not Terminal.
+**The lock.** The reader gives only the chats on its own list, and only messages from after a chat came onto it. The list, the
+programs and the socket are in `/Library/agent-infra-messages`, which belongs to root: no program that runs as Ayman can change it,
+the hub included. Ticking a chat in Settings writes a wish. One command takes it over:
 
-**What it does not cover.** The reader answers every program that runs **as you**, and the hub tells it which chats are ticked
-through a file that every such program can write. So other software running under your account cannot use Full Disk Access, but
-it could ask the reader for the list of chats (names, numbers, dates) and, by writing that file, for the messages of any chat.
-It can get nothing else through the reader: no other file, nothing written.
+    sudo -k /Library/agent-infra-messages/allow-chats
+
+It asks for the Mac password, shows by name which chats would be added and removed, and writes the list after a typed `yes`. `-k`
+makes sudo ask for the password every time and not remember it. The names come from Messages, not from the wish.
+
+**What stays open. Ayman has to know this:**
+- Every program that runs as Ayman, agents too, can read the **chats on the list**, and the **names, numbers and dates of all
+  chats** (Settings needs those to offer the choice).
+- Any program of his can write the wish. So **read what the command shows** before the `yes`, also when you changed nothing.
+- The lock holds against a program that writes files or asks the reader. A program that controls his Terminal could paint over what
+  is shown, or stand in for `sudo` and catch the password. With the password it has the whole Mac, not only Messages.
+- Other user accounts of the Mac could read the ids on the list (for a one-to-one chat that is the number), no message.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `HUB_MESSAGES_READER` | `~/Library/Application Support/agent-infra/messages-reader` | the reader's folder; leave it |
+| `HUB_MESSAGES_READER` | `/Library/agent-infra-messages` | where the hub looks for the socket; leave it |
+| `HUB_MESSAGES_WISH` | `~/Library/Application Support/agent-infra/messages-wish` | where the hub writes what is ticked; leave it: the command looks there alone |
 | `HUB_SORTER` (hub_state `sorter_mode`) | `off` | as in C: messages are read for sorting only while this is not `off` and an account is chosen |
 
-**Once, on the Mini, in the deploy checkout** (no deploy script does any of this):
-1. Build: `integrations/messages-reader/build.sh`. It installs `~/Library/Application Support/agent-infra/bin/messages-reader`.
-2. Start: `integrations/launchd/install-messages-reader.sh --load` (LaunchAgent `com.agent-infra.messages-reader`).
-3. **Ayman:** System Settings > Privacy & Security > Full Disk Access: press +, then Command-Shift-G, paste
-   `~/Library/Application Support/agent-infra/bin/messages-reader`, add it, switch it on. Add nothing else.
-4. Restart it: `launchctl kickstart -k gui/$(id -u)/com.agent-infra.messages-reader`
-5. Proof: `uv run python scripts/board_check_messages.py --hub-db "$DB"`. A good answer (numbers, dates and code words only):
+**Before (the lead).** In the deploy checkout, at the reviewed commit: `integrations/messages-reader/install.sh` changes nothing and
+prints the install command with the SHA-256 of `install.sh`. Compare it with the reviewed commit
+(`git show <commit>:integrations/messages-reader/install.sh | shasum -a 256`, on another machine if possible) and give Ayman that
+command. It copies the file to a folder of root's first and stops when it is not the reviewed one; the copy checks every other file
+the same way. So a file changed between the review and the password is not installed.
+
+**Ayman, once, in Terminal on the Mini:**
+1. Paste the install command from the lead and give the Mac password. It ends with "Installed (version 3)".
+2. System Settings > Privacy & Security > Full Disk Access: press +, then Command-Shift-G, paste
+   `/Library/agent-infra-messages/messages-reader`, add it, switch it on. Add nothing else: not Terminal, not Python.
+3. `sudo launchctl kickstart -k system/com.agent-infra.messages-reader`
+4. Settings > Sources and sorting, iMessage group chats: Choose chats, tick them, press Connect.
+5. `sudo -k /Library/agent-infra-messages/allow-chats`, read what it shows, type `yes`. **Again after every change of the ticks.**
+
+**Proof** (needs no permission, works over ssh): `uv run python scripts/board_check_messages.py --hub-db "$DB"`. A good answer
+(numbers, dates and code words only):
 ```
 The hub's own answer (from hub.db):
   source: on; chats ticked: 2
   last time the hub asked for Messages: 2027-01-05 10:04 Chicago -> it could read it
   last complete pass: 2027-01-05 10:04 Chicago; alarm: no
 The Messages reader:
-  answers: yes; version 2
+  answers: yes; version 3
   may read Messages: yes
   chats: 41; newest message: 2027-01-05 09:58 Chicago
   its list of allowed chats: 2
   newest 12 messages of the ticked chats since they were ticked: 3 with plain text, 9 read from attributedBody, 0 only an attachment, 0 not readable
 ```
-Before anything is ticked and connected it ends with `no chat is ticked and connected: no message was read`; what matters then is
-`may read Messages: yes`. The script needs no permission of its own, so it works over ssh. Many `not readable` would mean the text
-parser does not fit this macOS. While sorting is off no pass runs: then "the hub asked" is from the last Choose chats.
+After steps 1 to 3 it ends with `no chat is ticked, connected and allowed: no message was read`; what matters then is
+`may read Messages: yes`. Many `not readable` would mean the text parser does not fit this macOS. While sorting is off no pass runs:
+then "the hub asked" is from the last Choose chats.
 
-**Not proven on a Mac.** Whether macOS counts the access for this program alone when launchd starts it has not been tried: the lead
-tests that first. So have the build, the ad-hoc signature with the hardened runtime, and the reader against a real `chat.db`. If
-step 5 says `may read Messages: no` after steps 3 and 4, stop and tell the lead: do not give the access to Python, `uv` or a shell.
+**Not proven on a Mac (the lead tests these first):**
+- the build with the hardened runtime and the ad-hoc signature, and the reader against a real `chat.db`;
+- that launchd makes the socket in root's folder with Ayman as its owner and hands it to a daemon that runs as Ayman;
+- that Full Disk Access counts for this program alone when launchd starts it as a system daemon with `UserName`, also after a restart
+  of the Mac, and that the same program started from a shell gets none;
+- that `/`, `/Library` and `/Library/LaunchDaemons` are root's and not writable by a group (the install says so if not);
+- that no program without Full Disk Access can move `~/Library/Messages` or `~/Library` aside and put a made-up database there: it
+  could give a chat a false name in what the command shows;
+- that `allow-chats` works under `sudo` in Terminal: password each time, the wish read as Ayman, the question.
+If `may read Messages` stays `no` after step 3, stop: do not give the access to Python, `uv` or a shell.
 
-**When to build again.** Only when `reader.c` changed: the hub and the proof then say the reader is older than expected.
-`integrations/messages-reader/build.sh --replace`, then **give Full Disk Access again** (remove the old entry with -, add the file as
-in step 3) and restart it (step 4). macOS ties the permission to the exact binary; without `--replace` the script refuses to
-overwrite it. A macOS update can also ask for it again.
+**When to install again.** Only when a file in `integrations/messages-reader` changed: the hub and the proof then say the reader is
+older than expected. The install command with `--replace` in place of the last `""`; the list stays. macOS ties the permission to the
+exact binary, so **Full Disk Access has to be given again** (remove the old entry with -, then steps 2 and 3). A macOS update can also
+ask for it again.
 
-**Switch on:** Board > Settings, iMessage group chats: Choose chats, tick them, press Connect.
-**Off again:** Disconnect in Settings (or untick the last chat): the reader's list is emptied and reading stops at once; Delete stored
-removes the ticks and what waited. **Remove:** `integrations/launchd/install-messages-reader.sh --uninstall`, delete
-`~/Library/Application Support/agent-infra/bin/messages-reader`, and remove it from the Full Disk Access list.
+**Off again:** Disconnect in Settings: the hub stops at once, the ticks and the reader's list stay. To close a chat for other
+programs too, untick it (or press Delete stored for all) and run step 5. **Remove:** `sudo -k /Library/agent-infra-messages/uninstall`,
+then take `messages-reader` off the Full Disk Access list.
 
 ## F: the trial
 No migration, no program, no sign-in, no setting of its own. The page is the Trial tab, `/dashboard/board/trial` (there while `board_mode` is not `off`).

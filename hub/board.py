@@ -334,6 +334,7 @@ def build(
         sorter_accounts=tuple(settings.sorter_accounts),
         drive_own=_drive_own(settings.drive_own_accounts),
         messages_reader=settings.messages_reader,
+        messages_wish=settings.messages_wish,
     )
     accounts = Accounts(google, account)
     sources_service.on_forget(sorter.forget_source)

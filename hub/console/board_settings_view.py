@@ -13,6 +13,8 @@ from hub.collectors import config
 from hub.console import board_owners_view, board_view
 from hub.sources import chats, imessage, service
 
+ALLOW_COMMAND = "sudo -k /Library/agent-infra-messages/allow-chats"  # its place is built in
+
 GROUPS = ("Email", "Calendar and files", "Messages", "Later")
 SORTING = {
     "on": "Haiku reads what is new in your connected sources and makes projects from it.",
@@ -32,6 +34,7 @@ async def picker(
     got = await chats.picker(board.db, ctx, board.collect, now, query)
     return {
         "p": got,
+        "command": ALLOW_COMMAND,
         "query": query,
         "ones_open": ones_open or bool(query) or any(r.chosen for r in got.ones),
     }
@@ -74,11 +77,18 @@ def _chat_words(s: service.Seen, chosen: int, code: str, sorting_on: bool) -> tu
         )
     if code == "no_database":
         return "There is no Messages database on this machine.", True
+    if code == "no_allow":
+        return "The Messages reader has no list of chats that counts. Press Choose chats.", True
     if s.alarm:
         return "Has not worked for 10 minutes.", True
+    if code == "waits":
+        return (
+            f"{how_many} A change waits for your command on the Mac Mini. Press Choose chats.",
+            True,
+        )
     if code == "old_reader":
         return (
-            "The Messages reader on the Mac Mini is older than the hub expects. Build it again.",
+            "The Messages reader on the Mac Mini is older than the hub expects. Install it again.",
             True,
         )
     if not sorting_on:
@@ -87,8 +97,8 @@ def _chat_words(s: service.Seen, chosen: int, code: str, sorting_on: bool) -> tu
 
 
 STOPS = {
-    "gmail": "The mail and flight news on your Board stop too, and their alerts.",
-    "calendar": "The calls and flights on your Board stop too, and the reminders before them.",
+    "gmail": "The mail and flight news on Home stop too, and their alerts.",
+    "calendar": "The calls and flights on Home stop too, and the reminders before them.",
 }
 
 
