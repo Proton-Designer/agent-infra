@@ -29,7 +29,7 @@ Answer once for every conversation key, and only for those keys. Judge each conv
 
 verdict: "task" = somebody has to do something. "context" = worth knowing for a project, nothing to do. "skip" = does not matter (advertising, automatic noise). "unclear" = it fits no domain, or two domains fit, or you are not sure what it is. When in doubt, never skip.
 domain_id: an id from "domains", or null. project_id: an id from "projects" that the conversation belongs to, or null. new_project: a short name, only for a task or context that belongs to no listed project, else null. categories: ids from "categories" that apply. guesses: up to 3 domain ids, the likeliest first, when unclear. sure: false unless you are confident.
-summary: one line in your own words, what it is about. why: at most 12 words, why you chose this; quote at most a few words. No links, no codes, no passwords in either.
+summary: one line in your own words, what it is about: other words than the message uses, also when the message is short; a summary that repeats a longer phrase of it is thrown away. why: at most 12 words, why you chose this; quote at most a few words. No links, no codes, no passwords in either.
 "corrections" are Ayman's own earlier corrections: follow them."""
 
 _ID = {"type": ["string", "null"]}

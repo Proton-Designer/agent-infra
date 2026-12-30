@@ -5,9 +5,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import signal
 import sys
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -264,3 +265,49 @@ async def test_the_default_folder_goes_unnamed_and_the_tokens_are_kept(fake, mon
         assert ("CLAUDE_CONFIG_DIR" in env) is named
         assert not named or env["CLAUDE_CONFIG_DIR"] == str(tmp_path / ".claude-b")
         assert sorter.used == (1311, 370)
+
+
+async def test_what_a_killed_hub_left_behind_is_ended_and_nothing_else(house):
+    async def sleeper() -> asyncio.subprocess.Process:
+        return await asyncio.create_subprocess_exec("sleep", "60", start_new_session=True)
+
+    left, other = await sleeper(), await sleeper()
+    try:
+        # the hub before noted its session and was killed
+        await house.sorting._began(left.pid)
+        house.restart()
+        await house.turn()
+        assert await asyncio.wait_for(left.wait(), 5) == -signal.SIGKILL
+        assert await house.rows("SELECT * FROM hub_state WHERE key='sorter_process'") == []
+        # the number belongs to somebody else by now
+        house.restart()
+        noted = json.dumps({"pid": other.pid, "began": "Mon Jan 1 00:00:00 2024"})
+        await house.state("sorter_process", noted)
+        await house.turn()
+        for odd in ("{}", "no json", '{"pid": 1, "began": "x"}', '{"pid": -1, "began": ""}'):
+            house.restart()
+            await house.state("sorter_process", odd)
+            await house.turn()
+        assert other.returncode is None and alive(other.pid)
+    finally:
+        for p in (left, other):
+            if p.returncode is None:
+                p.kill()
+                await p.wait()
+
+
+async def test_a_running_session_is_noted_and_the_note_goes_with_it(fake, house):
+    noted: list[int] = []
+
+    async def began(pid: int) -> None:
+        await house.sorting._began(pid)
+        [row] = await house.rows("SELECT value FROM hub_state WHERE key='sorter_process'")
+        noted.append(json.loads(row["value"])["pid"])
+
+    sorter = fake.make("time.sleep(0.5)\n" + ok([answer("c1")]))
+    sorter.began = began
+    house.sorting.make_sorter = lambda account: sorter
+    await house.arrive("m1")
+    await house.turn(timedelta(minutes=30))
+    assert noted and [r["verdict"] for r in await house.results()] == ["task"]
+    assert await house.rows("SELECT * FROM hub_state WHERE key='sorter_process'") == []

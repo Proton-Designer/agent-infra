@@ -151,6 +151,8 @@ def _one(a: dict[str, Any], conv: Conversation, batch: Batch, seen: Seen) -> Sor
         name = line(name, prompt.NAME_MAX, seen, "") or None
     summary = line(a["summary"], prompt.SUMMARY_MAX, seen, NEUTRAL_SUMMARY) or NEUTRAL_SUMMARY
     why = line(a["why"], prompt.WHY_MAX, seen, NEUTRAL_WHY)
+    if summary == NEUTRAL_SUMMARY and why and why != NEUTRAL_WHY:
+        summary = why  # says more of it than "not summed up", and passed the same check
     # a task needs a place: a domain, and a project or a name for one
     homeless = verdict in ("task", "context") and (
         (project is None and name is None) or (project is None and domain is None)
