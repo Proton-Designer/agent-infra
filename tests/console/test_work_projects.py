@@ -87,7 +87,7 @@ async def test_one_panel_for_the_drawer_and_the_popup(hub):
     popup = (await c.get(f"/dashboard/work/tasks/{t['a']}")).text
     for page in (drawer, popup):
         assert 'data-qa="task-status"' in page and 'data-qa="task-reassign"' in page
-        assert "Ship it" in page and "Jan 5" in page and "Blocked on Ayman" in page
+        assert "Ship it" in page and "2027-01-05" in page and "Blocked on Ayman" in page
     solo = (await c.get(f"/dashboard/work/loose/{t['solo']}")).text
     assert 'data-qa="task-status"' not in solo and "LOOSE TASK" in solo and "No project" in solo
 
@@ -170,3 +170,44 @@ async def test_a_task_of_no_team_gets_status_and_who(hub, monkeypatch):
     assert 'data-qa="loose-who"' in (await c.get(f"/dashboard/work/loose/{other}")).text
     r = await c.post(f"/dashboard/work/tasks/{other}/holder", data={"agent_id": "w1"}, headers=HX)
     assert r.json()["moved_to"] == "NEWID" and calls == [(other, "w1")]
+
+
+async def test_who_for_real_through_w2s_holder(hub):
+    from tests.console.test_console import HX
+    from tests.delivery.conftest import add_message
+
+    c, t = await projects(hub)
+    db = hub.app.state.db
+    mine, _ = await add_message(hub, "ayman", body="an errand", kind="task", task=True)
+    async with db.write() as w:
+        await w.execute("UPDATE tasks SET title='an errand' WHERE message_id=?", (mine,))
+    assert 'data-qa="loose-who"' in (await c.get(f"/dashboard/work/loose/{mine}")).text
+    r = await c.post(f"/dashboard/work/tasks/{mine}/holder", data={"agent_id": "w1"}, headers=HX)
+    assert r.status_code == 200, r.text
+    new = r.json()["moved_to"] or mine
+    assert (await db.fetchone("SELECT assignee_id FROM tasks WHERE message_id=?", (new,)))[
+        "assignee_id"
+    ] == "w1"
+
+    await db.fetchone("SELECT 1")
+    async with db.write() as w:
+        await w.execute(
+            "UPDATE tasks SET state='working', title='card b' WHERE message_id=?", (t["b"],)
+        )  # as the pipeline makes it
+    panel = (await c.get(f"/dashboard/work/loose/{t['b']}")).text
+    assert "Outside the team" in panel and '<option value="ayman"' in panel
+    r = await c.post(
+        f"/dashboard/work/tasks/{t['b']}/reassign", data={"assignee": "ayman"}, headers=HX
+    )
+    assert r.status_code == 200, r.text
+    new = r.json()["moved_to"]
+    assert (
+        new
+        and (await db.fetchone("SELECT assignee_id FROM tasks WHERE message_id=?", (new,)))[
+            "assignee_id"
+        ]
+        == "ayman"
+    )
+    assert (await db.fetchone("SELECT state FROM tasks WHERE message_id=?", (t["b"],)))[
+        "state"
+    ] == "canceled"

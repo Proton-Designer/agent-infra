@@ -343,3 +343,9 @@ details[data-remember] .fold-hint::before { content:"Show"; } details[data-remem
 @media (max-width:900px) { #drows { grid-template-columns:minmax(0,1fr); } }
 .lcard .w-in { display:block; color:var(--muted, var(--fg2)); font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .t-loosef select { max-width:100%; }
+/* WORK-PROJECTS W2: New task */
+.nt-on { list-style: none; margin: 4px 0; padding: 0; }
+.nt-on li { overflow-wrap: anywhere; padding: 2px 0; }
+.nt-owner { border: 0; margin: 0; padding: 0; min-width: 0; }
+#ntform select { max-width: 100%; min-width: 0; }
+.toast.nt-toast { display: flex; gap: 12px; align-items: center; max-width: min(92vw, 520px); }

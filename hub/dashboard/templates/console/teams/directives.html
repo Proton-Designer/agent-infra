@@ -5,7 +5,7 @@
 {% block content %}
 <div class="t-page">
 <header class="t-hero" data-qa="work-directives"><div><div class="eyebrow">WORK</div><h2>Projects</h2><p class="muted">Every project and task, across all your teams and agents.</p></div>
-<div class="row">{% if new_task %}<button type="button" class="t-btn primary" data-qa="work-new-task" data-drawer="/dashboard/work/tasks/new?more=1">New task</button>{% endif %}<button type="button" class="t-btn{{ '' if new_task else ' primary' }}" data-drawer="/dashboard/work/directives/new"><svg class="ic" aria-hidden="true"><use href="#os-work"/></svg> New project</button></div></header>
+<div class="row"><button type="button" class="t-btn" data-qa="task-new" data-drawer="/dashboard/work/tasks/new?more=1">New task</button><button type="button" class="t-btn primary" data-drawer="/dashboard/work/directives/new"><svg class="ic" aria-hidden="true"><use href="#os-work"/></svg> New project</button></div></header>
 <h3 class="sub">Teams <span class="muted right">A card opens the team's control panel</span></h3>
 <div class="hx-region" id="health" data-qa="work-teams" hx-get="/dashboard/fragments/teams-health" hx-trigger="refresh">{% include "console/teams/_health_cards.html" %}</div>
 <form class="t-filters" id="dfilters" hx-get="/dashboard/fragments/directives" hx-target="#drows" hx-swap="innerHTML" hx-trigger="change, input delay:250ms from:#dq">
@@ -19,4 +19,4 @@
 <aside id="t-drawer" class="t-drawer" role="dialog" aria-modal="true" aria-label="Details" hidden></aside><div class="t-scrim" hidden></div>
 {% include "console/teams/_blockdlg.html" %}
 {% endblock %}
-{% block scripts %}<script src="{{ asset('teams_tree.js') }}"></script><script src="{{ asset('teams.js') }}"></script><script src="{{ asset('loose.js') }}"></script>{% endblock %}
+{% block scripts %}<script src="{{ asset('teams_tree.js') }}"></script><script src="{{ asset('teams.js') }}"></script><script src="{{ asset('newtask.js') }}"></script><script src="{{ asset('loose.js') }}"></script>{% endblock %}

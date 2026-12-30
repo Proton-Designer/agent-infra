@@ -600,10 +600,6 @@ async def directives_page(request: Request) -> Response:
         teams=await src.teams(),
         rows=await src.directives(status="active", team="", agent="", q=""),
         assignable=await src.assignable(),
-        # WORK-PROJECTS: the form is its own module's; the button shows once its route is there
-        new_task=any(
-            getattr(r, "path", "") == "/dashboard/work/tasks/new" for r in request.app.routes
-        ),
         **await chrome(request, got, "work"),
     )
 
@@ -676,6 +672,12 @@ async def _task_panel(
     moves = [m for m in (row or {}).get("moves", "").split(",") if m]
     loose_edit = await _loose_controls(request, ctx, src, row) if row and not team_id else {}
     edit = _setters() is not None and row is not None and t.get("stage") != "complete"
+    outside: list[
+        tuple[str, str]
+    ] = []  # who else can get a team's card: it is then posted again for them
+    if edit and team and (row or {}).get("state") in ("submitted", "working"):
+        inside = {m["agent_id"] for m in team["members"]}
+        outside = [p for p in await _people(src) if p[0] not in inside]
     projects = await loose.open_projects(get_db(request)) if edit else []
     return render(
         request,
@@ -687,6 +689,7 @@ async def _task_panel(
         edit=edit,
         projects=projects,
         loose_edit=loose_edit,
+        outside=outside,
     )
 
 
@@ -720,13 +723,16 @@ async def _loose_controls(
         out["why"] = "Nobody has taken it up yet, so it can only be canceled: not marked done."
     if (w2 := _setters()) is not None and hasattr(w2, "set_task_holder"):
         if state in ("submitted", "working"):
-            people = (await src.assignable())["agents"]
-            out["who"] = [("ayman", "Ayman")] + [
-                (a["id"], a["name"]) for a in people if a["id"] != "ayman"
-            ]
+            out["who"] = await _people(src)
         else:
             out["why"] = "It waits on a review or an answer, so who has it cannot change now."
     return out
+
+
+async def _people(src: Any) -> list[tuple[str, str]]:
+    """Everybody a task can be given to by name: him first."""
+    agents = (await src.assignable())["agents"]
+    return [("ayman", "Ayman")] + [(a["id"], a["name"]) for a in agents if a["id"] != "ayman"]
 
 
 def _setters() -> Any:
@@ -934,6 +940,13 @@ async def task_reassign(
     ctx: AuthContext = Depends(auth.owner),
 ) -> Response:
     auth.check_csrf(request)
+    outsider = await get_db(request).fetchone(
+        "SELECT 1 FROM tasks t WHERE t.message_id=? AND t.team_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM team_members m"
+        " WHERE m.team_id=t.team_id AND m.agent_id=? AND m.removed_at IS NULL)",
+        (_ok(task_id), assignee),
+    )
+    if outsider and assignee and _setters() is not None:
+        return await _set_on_task(request, ctx, task_id, "set_task_holder", assignee)
     try:
         await pipeline.reassign(get_db(request), request.app.state, ctx, _ok(task_id), assignee)
     except HubError as e:

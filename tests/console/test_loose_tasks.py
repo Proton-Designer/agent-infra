@@ -61,7 +61,8 @@ async def test_old_board_urls_redirect_to_directives_and_the_old_post_routes_are
         "location"
     ] == "/dashboard/work"  # /work then asks for the login
     assert (await anon.get("/dashboard/work")).status_code == 303
-    for path in ("/dashboard/work/goals", "/dashboard/work/tasks", "/dashboard/work/tasks/x/state"):
+    # POST /dashboard/work/tasks is a route again: the New task form (WORK-PROJECTS W2, tests/console/test_new_task.py)
+    for path in ("/dashboard/work/goals", "/dashboard/work/tasks/x/state"):
         assert (
             await c.post(path, headers=HX, data={"title": "x", "state": "working"})
         ).status_code in (404, 405), path
