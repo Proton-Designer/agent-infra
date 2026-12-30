@@ -3,10 +3,12 @@
  * macOS gives Full Disk Access per program. The hub runs on a Python that every script of the Mac shares, so the hub does not
  * get it: this small program does, and it hands out over a unix socket only what the hub is meant to see.
  *
- * WHAT IT DOES. Listens on `reader.sock` in ~/Library/Application Support/agent-infra/messages-reader/ (a folder of mode 0700
- * that is the user's own; anything else and it refuses). Only the same user id may connect. One connection is one request
- * line, answered with JSON lines and closed:
+ * WHAT IT DOES. Answers on /Library/agent-infra-messages/reader.sock. The folder is root's and launchd opens the socket there,
+ * so no other program can stand in its place. It runs as the user, never as root. Only that user and root may connect. One
+ * connection is one request line, answered with JSON lines and closed:
  *     CHATS                        every chat: id, name, member handles, member count, last date. No message.
+ *     NAME <chat id>               the same for one chat, with its fields in hex: for allow-chats, which runs as root
+ *     LIST                         the ids of the allowed chats and since when. Asks no database.
  *     HEAD                         the newest row id of `message`
  *     NEW <after_row_id> <limit>   ids, dates and kind columns of newer messages of ALLOWED chats. No text, no sender.
  *     READ <guid>                  one message of an ALLOWED chat: sender, text, attributedBody in hex, attachment kinds
@@ -14,10 +16,9 @@
  * The last line of an answer is {"end":true,...}, or the answer is one line {"error":"code"}. The codes are no_access,
  * no_database, busy, malformed, bad_request. SQLite's own text never leaves this program, and only code words are logged.
  *
- * WHAT IS ALLOWED. The file `allowed` in the same folder, written by the hub: one line per chat, "<tick time in microseconds
- * since 1970> <chat id>". It is read again at every request. Missing, not a regular file of the user's own with mode 0600,
- * too big, too many lines or anything else unexpected: nothing is allowed. NEW and READ join the allowed chats into the SQL
- * itself and take nothing older than that chat's tick.
+ * WHAT IS ALLOWED. The list of locked.h, which only root can write: allow-chats does, after it showed the user the change. It
+ * is read again at every request. NEW and READ join the allowed chats into the SQL itself and take nothing older than the
+ * moment at which a chat was allowed.
  *
  * HOW THE DATABASE IS LEFT ALONE. It is opened with mode=ro, readonly_shm=1 and PRAGMA query_only: SQLite cannot write
  * chat.db or its write-ahead log, and does not write the -shm index either. A database in WAL mode whose -wal is gone (closed
@@ -25,40 +26,29 @@
  * writer appeared or the file changed while it was read. A -wal with content but no -shm is answered "busy": reading it
  * would need a new file beside the database. None of this needs the folder to be writable.
  *
- * THE BASE FOLDER is the home folder of getpwuid(getuid()), never anything from the environment or from a request. Tests
- * alone set it, at compile time, with -DTEST_BASE="...".
+ * THE HOME FOLDER is that of getpwuid(getuid()), never anything from the environment or from a request.
  *
  * No heap of its own; every buffer is fixed. C11, libc and the system's libsqlite3 only. */
 
-#define _GNU_SOURCE 1     /* Linux: struct ucred */
-#define _DARWIN_C_SOURCE 1 /* macOS: getpeereid, st_mtimespec */
+#include "locked.h"
 
-#include <errno.h>
-#include <fcntl.h>
 #include <poll.h>
 #include <pwd.h>
 #include <signal.h>
 #include <sqlite3.h>
 #include <stdint.h>
-#include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 #include <sys/socket.h>
-#include <sys/stat.h>
-#include <sys/types.h>
 #include <sys/un.h>
 #include <time.h>
-#include <unistd.h>
-
-#define SOURCE_VERSION 2 /* raise it whenever this file changes: the hub says when the installed program is older */
+#if defined(__APPLE__) && !defined(TEST_BASE)
+#include <launch.h>
+#endif
 
 #define APPLE_EPOCH 978307200.0 /* 2001-01-01 UTC */
 #define REQUEST_MAX 512
 #define ANSWER_MAX (10u << 20)
 #define TAIL_ROOM 256 /* kept free by the rows, so that the last line always fits */
-#define ALLOW_MAX 65536
-#define ALLOW_CHATS 256
-#define CHAT_ID_MAX 500
 #define GUID_MAX 200
 #define NEW_MAX 1000
 #define CHATS_MAX 5000
@@ -78,7 +68,7 @@
 /* seconds since 2001, whether Apple wrote nanoseconds or (old systems) seconds */
 #define SECONDS "(CASE WHEN m.date > 100000000000 THEN m.date / 1000000000.0 ELSE m.date END)"
 
-static char db_path[PATHS], wal_path[PATHS], shm_path[PATHS], folder_path[PATHS], sock_path[PATHS];
+static char db_path[PATHS], wal_path[PATHS], shm_path[PATHS];
 
 /* ---- logging: code words only ------------------------------------------------------------------ */
 static void say(const char *code) { fprintf(stderr, "messages-reader: %s\n", code); }
@@ -104,29 +94,6 @@ static void put_int(long long v) {
     char b[32];
     int n = snprintf(b, sizeof b, "%lld", v);
     if (n > 0 && (size_t)n < sizeof b) put_bytes(b, (size_t)n);
-}
-
-/* how many bytes the UTF-8 character at s takes; 0 when it is not one */
-static size_t utf8_len(const unsigned char *s, size_t n) {
-    unsigned char c = s[0], lo = 0x80, hi = 0xBF;
-    size_t len;
-    if (c >= 0xC2 && c <= 0xDF) {
-        len = 2;
-    } else if (c >= 0xE0 && c <= 0xEF) {
-        len = 3;
-        if (c == 0xE0) lo = 0xA0;
-        if (c == 0xED) hi = 0x9F;
-    } else if (c >= 0xF0 && c <= 0xF4) {
-        len = 4;
-        if (c == 0xF0) lo = 0x90;
-        if (c == 0xF4) hi = 0x8F;
-    } else {
-        return 0;
-    }
-    if (n < len || s[1] < lo || s[1] > hi) return 0;
-    for (size_t i = 2; i < len; i++)
-        if (s[i] < 0x80 || s[i] > 0xBF) return 0;
-    return len;
 }
 
 /* a JSON string for any bytes: what is not UTF-8 becomes U+FFFD */
@@ -191,84 +158,17 @@ static void put_column_int(sqlite3_stmt *st, int col) {
         put_int(sqlite3_column_int64(st, col));
 }
 
-/* ---- the folder and the allow file ------------------------------------------------------------- */
-/* a descriptor of the socket's folder, only when it is a folder of the user's own with mode 0700 */
-static int open_folder(void) {
-    int fd = open(folder_path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    if (fd < 0) return -1;
-    struct stat st;
-    if (fstat(fd, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != getuid() || (st.st_mode & 0777) != 0700) {
-        close(fd);
-        return -1;
-    }
-    return fd;
-}
-
-struct chat_allowed {
-    char id[CHAT_ID_MAX + 1];
-    long long since_us;
-};
+/* ---- the allowed chats -------------------------------------------------------------------------- */
 static struct chat_allowed allowed[ALLOW_CHATS];
 static int n_allowed; /* 0 = nothing */
 
-static int parse_allowed(const char *buf, size_t len) {
-    int n = 0;
-    size_t at = 0;
-    while (at < len) {
-        const char *end = memchr(buf + at, '\n', len - at);
-        if (end == NULL || n >= ALLOW_CHATS) return -1;
-        size_t stop = (size_t)(end - buf), i = at;
-        long long since = 0;
-        while (i < stop && i - at < 18 && buf[i] >= '0' && buf[i] <= '9') since = since * 10 + (buf[i++] - '0');
-        if (i == at || i >= stop || buf[i] != ' ') return -1;
-        i++;
-        size_t id_len = stop - i;
-        if (id_len == 0 || id_len > CHAT_ID_MAX) return -1;
-        for (size_t k = i; k < stop; k++)
-            if ((unsigned char)buf[k] < 0x20 || buf[k] == 0x7F) return -1;
-        memcpy(allowed[n].id, buf + i, id_len);
-        allowed[n].id[id_len] = '\0';
-        allowed[n].since_us = since;
-        for (int k = 0; k < n; k++)
-            if (strcmp(allowed[k].id, allowed[n].id) == 0) return -1;
-        n++;
-        at = stop + 1;
-    }
-    return n;
-}
-
-/* reads the file anew. Returns how many chats it allows, -1 when it is missing or not as it must be (then: none) */
+/* reads the list anew. How many chats it allows, -1 when it is missing or not as it must be (then: none) */
 static int read_allowed(void) {
-    static char buf[ALLOW_MAX + 1];
     n_allowed = 0;
-    int dir = open_folder();
+    int dir = open_locked();
     if (dir < 0) return -1;
-    int fd = openat(dir, "allowed", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    int n = read_locked(dir, allowed);
     close(dir);
-    if (fd < 0) return -1;
-    struct stat st;
-    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != getuid() || (st.st_mode & 077) != 0 ||
-        st.st_size > ALLOW_MAX) {
-        close(fd);
-        return -1;
-    }
-    size_t len = 0;
-    for (;;) {
-        ssize_t got = read(fd, buf + len, sizeof buf - len);
-        if (got < 0 && errno == EINTR) continue;
-        if (got < 0) {
-            close(fd);
-            return -1;
-        }
-        if (got == 0) break;
-        len += (size_t)got;
-        if (len >= sizeof buf) {
-            close(fd);
-            return -1;
-        }
-    }
-    close(fd);
-    int n = parse_allowed(buf, len);
     if (n > 0) n_allowed = n;
     return n;
 }
@@ -512,9 +412,10 @@ static int put_head(sqlite3_stmt *st) {
 }
 
 struct request {
-    char kind; /* C CHATS, H HEAD, N NEW, R READ, K CHECK */
+    char kind; /* C CHATS, 1 NAME, L LIST, H HEAD, N NEW, R READ, K CHECK */
     long long after, limit;
     char guid[GUID_MAX + 1];
+    char chat[CHAT_ID_MAX + 1];
 };
 
 static int one_number(sqlite3 *db, const char *query, long long *value, int *null) {
@@ -590,6 +491,53 @@ static int do_chats(sqlite3 *db, const struct columns *c, int *count, int *more)
             break;
         }
         (*count)++;
+    }
+    if (rc == SQLITE_DONE) rc = SQLITE_OK;
+    sqlite3_finalize(st);
+    sqlite3_finalize(who);
+    return rc;
+}
+
+/* a text column in hex, "" for NULL or an empty one */
+static int put_column_hex(sqlite3_stmt *st, int col, size_t max) {
+    const unsigned char *s = sqlite3_column_text(st, col);
+    int n = sqlite3_column_bytes(st, col);
+    if (s == NULL && sqlite3_column_type(st, col) != SQLITE_NULL) return 0;
+    put_hex(s, n < 0 ? 0 : (size_t)n > max ? max : (size_t)n);
+    return 1;
+}
+
+/* {"name":"<hex>","members":<n>,"handles":["<hex>",...]}: plain enough for a program without a JSON parser */
+static int do_name(sqlite3 *db, const struct columns *c, const char *chat, int *count) {
+    size_t len = 0;
+    if (!append(&len, "SELECT c.ROWID, ") || !append(&len, c->name ? "c.display_name, " : "NULL, ") ||
+        !append(&len, "(SELECT COUNT(*) FROM chat_handle_join h WHERE h.chat_id = c.ROWID) FROM chat c WHERE c.guid = ?1"))
+        return SQLITE_TOOBIG;
+    sqlite3_stmt *st = NULL, *who = NULL;
+    int rc = sqlite3_prepare_v2(db, sql, -1, &st, NULL);
+    if (rc == SQLITE_OK) rc = sqlite3_bind_text(st, 1, chat, -1, SQLITE_STATIC);
+    if (rc == SQLITE_OK) rc = sqlite3_step(st);
+    if (rc == SQLITE_ROW) {
+        *count = 1;
+        put("{\"name\":");
+        rc = put_column_hex(st, 1, NAME_BYTES) ? SQLITE_OK : SQLITE_NOMEM;
+        put(",\"members\":");
+        put_column_int(st, 2);
+        put(",\"handles\":[");
+        if (rc == SQLITE_OK)
+            rc = sqlite3_prepare_v2(db,
+                                    "SELECT h.id FROM chat_handle_join j JOIN handle h ON h.ROWID = j.handle_id"
+                                    " WHERE j.chat_id = ?1 ORDER BY h.id LIMIT ?2",
+                                    -1, &who, NULL);
+        if (rc == SQLITE_OK) rc = sqlite3_bind_int64(who, 1, sqlite3_column_int64(st, 0));
+        if (rc == SQLITE_OK) rc = sqlite3_bind_int(who, 2, HANDLES_MAX);
+        int n = 0;
+        while (rc == SQLITE_OK && (rc = sqlite3_step(who)) == SQLITE_ROW) {
+            rc = SQLITE_OK;
+            if (n++) put(",");
+            if (!put_column_hex(who, 0, HANDLE_BYTES)) rc = SQLITE_NOMEM;
+        }
+        put("]}\n");
     }
     if (rc == SQLITE_DONE) rc = SQLITE_OK;
     sqlite3_finalize(st);
@@ -734,11 +682,29 @@ static void end_start(int rows_allowed) {
     put_int(rows_allowed);
 }
 
+static void answer_list(int allowed_now) {
+    for (int i = 0; i < n_allowed; i++) {
+        put("{\"id\":");
+        put_string((const unsigned char *)allowed[i].id, strlen(allowed[i].id));
+        put(",\"since\":");
+        put_int(allowed[i].since_us);
+        put("}\n");
+    }
+    end_start(allowed_now);
+    put(",\"n\":");
+    put_int(n_allowed);
+    put(",\"more\":false}\n");
+}
+
 static void answer(const struct request *r) {
     out_len = 0;
     out_full = 0;
     out_end = sizeof out - TAIL_ROOM;
     int allowed_now = read_allowed();
+    if (r->kind == 'L') {
+        answer_list(allowed_now);
+        return;
+    }
     struct database d;
     const char *fail = db_open(&d);
     int rc = SQLITE_OK, count = 0, more = 0, null_date = 1, null_n = 1;
@@ -751,6 +717,9 @@ static void answer(const struct request *r) {
             switch (r->kind) {
             case 'C':
                 rc = do_chats(d.db, &c, &count, &more);
+                break;
+            case '1':
+                rc = do_name(d.db, &c, r->chat, &count);
                 break;
             case 'N':
                 rc = do_new(d.db, &c, r, &count, &more);
@@ -824,6 +793,16 @@ static int parse(const char *line, struct request *r) {
     memset(r, 0, sizeof *r);
     if (strcmp(line, "CHATS") == 0) {
         r->kind = 'C';
+    } else if (strcmp(line, "LIST") == 0) {
+        r->kind = 'L';
+    } else if (strncmp(line, "NAME ", 5) == 0) {
+        const char *g = line + 5;
+        size_t n = strlen(g);
+        if (n == 0 || n > CHAT_ID_MAX) return 0;
+        for (size_t i = 0; i < n; i++)
+            if ((unsigned char)g[i] < 0x20 || g[i] == 0x7F) return 0;
+        memcpy(r->chat, g, n + 1);
+        r->kind = '1';
     } else if (strcmp(line, "HEAD") == 0) {
         r->kind = 'H';
     } else if (strcmp(line, "CHECK") == 0) {
@@ -905,17 +884,20 @@ static void serve(int fd) {
     }
 }
 
+/* the user himself, or root (allow-chats) */
+static int may_ask(uid_t uid) { return uid == getuid() || uid == 0; }
+
 static int same_user(int fd) {
 #ifdef __linux__
     struct ucred who;
     socklen_t n = sizeof who;
     if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &who, &n) != 0 || n != sizeof who) return 0;
-    return who.uid == getuid();
+    return may_ask(who.uid);
 #else
     uid_t uid;
     gid_t gid;
     if (getpeereid(fd, &uid, &gid) != 0) return 0;
-    return uid == getuid();
+    return may_ask(uid);
 #endif
 }
 
@@ -934,38 +916,39 @@ static int set_paths(void) {
     const char *home = pw->pw_dir;
 #endif
     return path_of(db_path, home, "/Library/Messages/chat.db") && path_of(wal_path, db_path, "-wal") &&
-           path_of(shm_path, db_path, "-shm") &&
-           path_of(folder_path, home, "/Library/Application Support/agent-infra/messages-reader") &&
-           path_of(sock_path, folder_path, "/reader.sock");
+           path_of(shm_path, db_path, "-shm");
 }
 
+#if defined(__APPLE__) && !defined(TEST_BASE)
+/* launchd made it, as root, in root's folder: "Reader" under Sockets in the plist */
+static int listen_socket(void) {
+    int *fds = NULL;
+    size_t n = 0;
+    if (launch_activate_socket("Reader", &fds, &n) != 0) return -1;
+    int fd = n == 1 ? fds[0] : -1;
+    free(fds);
+    if (fd >= 0 && fcntl(fd, F_SETFD, FD_CLOEXEC) != 0) return -1;
+    return fd;
+}
+#else
+/* where there is no launchd: tests */
 static int listen_socket(void) {
     struct sockaddr_un at;
     memset(&at, 0, sizeof at);
     at.sun_family = AF_UNIX;
-    if (strlen(sock_path) >= sizeof at.sun_path) return -1;
-    memcpy(at.sun_path, sock_path, strlen(sock_path) + 1);
+    if (sizeof SOCKET_PATH > sizeof at.sun_path) return -1;
+    memcpy(at.sun_path, SOCKET_PATH, sizeof SOCKET_PATH);
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) return -1;
-    struct stat st;
-    if (lstat(sock_path, &st) == 0) {
-        /* one left behind is taken over; one that answers, or is not our socket, is left alone */
-        int probe = socket(AF_UNIX, SOCK_STREAM, 0);
-        int alive = probe < 0 || connect(probe, (struct sockaddr *)&at, sizeof at) == 0;
-        if (probe >= 0) close(probe);
-        if (alive || !S_ISSOCK(st.st_mode) || st.st_uid != getuid() || unlink(sock_path) != 0) {
-            close(fd);
-            return -1;
-        }
-    }
+    unlink(SOCKET_PATH);
     umask(0177);
-    if (bind(fd, (struct sockaddr *)&at, sizeof at) != 0 || chmod(sock_path, 0600) != 0 || listen(fd, 64) != 0 ||
-        fcntl(fd, F_SETFD, FD_CLOEXEC) != 0) {
+    if (bind(fd, (struct sockaddr *)&at, sizeof at) != 0 || listen(fd, 64) != 0 || fcntl(fd, F_SETFD, FD_CLOEXEC) != 0) {
         close(fd);
         return -1;
     }
     return fd;
 }
+#endif
 
 int main(int argc, char **argv) {
     if (argc == 2 && strcmp(argv[1], "--version") == 0) {
@@ -976,16 +959,16 @@ int main(int argc, char **argv) {
         say("bad_request");
         return 2;
     }
+#ifndef TEST_BASE
+    if (getuid() == 0 || geteuid() == 0) {
+        say("not_as_root");
+        return 1;
+    }
+#endif
     if (signal(SIGPIPE, SIG_IGN) == SIG_ERR || !set_paths()) {
         say("failed");
         return 1;
     }
-    int dir = open_folder();
-    if (dir < 0) {
-        say("bad_folder");
-        return 1;
-    }
-    close(dir);
     int server = listen_socket();
     if (server < 0) {
         say("no_socket");

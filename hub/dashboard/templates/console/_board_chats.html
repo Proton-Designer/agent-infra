@@ -2,23 +2,27 @@
 {% set p = picker.p %}
 <div class="r-card n-chats" role="group" aria-labelledby="s-chats" data-qa="settings-chats">
 <div class="n-chathead"><h3 id="s-chats">Choose chats</h3><a class="btn" href="/dashboard/board/settings">Close</a></div>
-<p class="n-hint">Only the chats you tick are read, from the moment you tick them. Nothing older. Of the others only the name, the number of people and the date of the last message are looked up, for this list.</p>
+<p class="n-hint">Tick the chats, then run one command on the Mac Mini: only then are they read, and nothing from before that moment. Of the others only the name, the number of people and the date of the last message are looked up, for this list.</p>
+<details class="n-more" data-qa="chats-open"><summary>What other programs can see</summary>
+<p class="n-hint">Every program that runs under your account on the Mac Mini, your agents too, can read the chats on the reader's list, and the names and numbers of all chats. It cannot read any other chat, and it cannot change the list: that takes your Mac password. Read what the command shows before you type yes, also when you did not change anything here.</p></details>
 {{ note("chats") }}
 {% if p.problem == "no_access" %}<div data-qa="chats-no-access">
 <p><b class="n-bad">The Messages reader may not read Messages.</b> On the Mac Mini, give Full Disk Access to one program, the Messages reader. Nothing else gets it.</p>
 <ol class="n-steps"><li>Open System Settings &gt; Privacy &amp; Security &gt; Full Disk Access.</li>
-<li>Press +, then Command-Shift-G, paste this path and add it. Switch it on.<br><code class="n-cmd">~/Library/Application Support/agent-infra/bin/messages-reader</code></li>
-<li>Restart the reader (<code class="n-cmd">launchctl kickstart -k gui/$(id -u)/com.agent-infra.messages-reader</code>) and press Choose chats again.</li></ol>
+<li>Press +, then Command-Shift-G, paste this path and add it. Switch it on.<br><code class="n-cmd">/Library/agent-infra-messages/messages-reader</code></li>
+<li>Restart the reader (<code class="n-cmd">sudo launchctl kickstart -k system/com.agent-infra.messages-reader</code>) and press Choose chats again.</li></ol>
 </div>
-{% elif p.problem == "no_reader" %}<p data-qa="chats-problem"><b class="n-bad">The Messages reader on the Mac Mini is not running.</b> Build it and start it as docs/board/MINI-SETUP.md, part E, says, then press Search.</p>
+{% elif p.problem == "no_reader" %}<p data-qa="chats-problem"><b class="n-bad">The Messages reader on the Mac Mini is not running.</b> Install it as docs/board/MINI-SETUP.md, part E, says, then press Search.</p>
 {% elif p.problem == "no_database" %}<p data-qa="chats-problem"><b class="n-bad">There is no Messages database on this machine.</b> Messages has to be signed in on the Mac Mini.</p>
 {% elif p.problem %}<p data-qa="chats-problem"><b class="n-bad">Messages could not be read just now.</b> Press Search to try again.</p>{% endif %}
-{% if p.old %}<p data-qa="chats-old-reader"><b class="n-bad">The Messages reader on the Mac Mini is older than the hub expects.</b> Build it again (docs/board/MINI-SETUP.md, part E). Full Disk Access then has to be given again.</p>{% endif %}
+{% if p.old %}<p data-qa="chats-old-reader"><b class="n-bad">The Messages reader on the Mac Mini is older than the hub expects.</b> Install it again (docs/board/MINI-SETUP.md, part E). Full Disk Access then has to be given again.</p>{% endif %}
+{% if p.to_add or p.to_remove or p.list_bad %}<div data-qa="chats-waits"><p><b class="n-bad">{% if p.list_bad %}The reader has no list that counts, so it gives no chat.{% else %}Your choice waits for you:{% if p.to_add %} {{ p.to_add }} to add{% endif %}{% if p.to_add and p.to_remove %},{% endif %}{% if p.to_remove %} {{ p.to_remove }} to remove{% endif %}.{% endif %}</b> When you are done here, run this in Terminal on the Mac Mini. It shows the change by name and asks for a yes:</p>
+<p><code class="n-cmd">{{ picker.command }}</code></p></div>{% endif %}
 <p data-qa="chats-count">{{ p.chosen }} chat{{ "" if p.chosen == 1 else "s" }} chosen.{% if p.on %} <b class="n-on">Connected.</b>{% elif p.chosen %} Press Connect to start reading {{ "it" if p.chosen == 1 else "them" }}.{% endif %}</p>
 {% if p.chosen and not p.on %}<form {{ go(at_url ~ "connect") }}><input type="hidden" name="source_id" value="imessage"><button type="submit" class="primary">Connect iMessage group chats</button></form>{% endif %}
 <form class="n-add" role="search" {{ go(at_url ~ "chats") }}><input type="search" id="chat-search" name="q" maxlength="80" autocomplete="off" value="{{ picker.query }}" placeholder="Search by name or number" aria-label="Search chats"><button type="submit">Search</button></form>
 {% macro rows(list, ones) %}<div class="n-list">{% for r in list %}
-<div class="n-set" data-qa="chat-row"><span><strong><bdi>{{ r.chat.name }}</bdi></strong><small>{% if r.chat.members %}{{ r.chat.members }} other {{ "person" if r.chat.members == 1 else "people" }}. {% endif %}{% if r.chat.last %}Last message {{ r.chat.last.isoformat()|d12 }}.{% elif not p.problem %}No message.{% endif %}</small></span>
+<div class="n-set" data-qa="chat-row"><span><strong><bdi>{{ r.chat.name }}</bdi></strong><small>{% if r.chat.members %}{{ r.chat.members }} other {{ "person" if r.chat.members == 1 else "people" }}. {% endif %}{% if r.chat.last %}Last message {{ r.chat.last.isoformat()|d12 }}.{% elif not p.problem %}No message.{% endif %}{% if r.waits %} <b>{{ "Not read yet: the command adds it." if r.chosen else "Still on the reader's list: the command removes it." }}</b>{% endif %}</small></span>
 <form {{ go(at_url ~ "chat") }}><input type="hidden" name="chat_id" value="{{ r.chat.id }}"><input type="hidden" name="to" value="{{ 'off' if r.chosen else 'on' }}"><input type="hidden" name="q" value="{{ picker.query }}">{% if ones %}<input type="hidden" name="ones" value="1">{% endif %}<button type="submit" id="chat-{{ ones and 'o' or 'g' }}-{{ loop.index }}" class="n-tick" role="checkbox" aria-checked="{{ 'true' if r.chosen else 'false' }}" aria-label="Read {{ r.chat.name }}">{{ "Chosen" if r.chosen else "Choose" }}</button></form></div>
 {% else %}<div class="n-set"><span><small>{{ "Nothing goes by that." if picker.query else "None." }}</small></span></div>{% endfor %}</div>{% endmacro %}
 <h4 class="n-g">Group chats</h4>

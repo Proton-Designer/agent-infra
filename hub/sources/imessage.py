@@ -3,10 +3,12 @@
 THE HUB NEVER OPENS APPLE'S DATABASE. macOS gives Full Disk Access per program, and the hub's Python is shared by every script
 on the Mac, so only the small reader has it. The hub asks it over the unix socket `reader.sock` in HUB_MESSAGES_READER.
 
-ONLY THE CHATS HE TICKED ARE READ, twice over. The hub writes the ticked chats and the moment of each tick into the file
-`allowed` in that folder (`allow`), and the reader gives no message of any other chat and none older than the tick. The hub
-drops them too: whatever comes over the socket is outside data, checked for its shape, its size and its chat. Of every other
-chat `chats` gets the id, name, member handles, member count and last date, for the picker, and nothing else.
+ONLY THE CHATS HE TICKED ARE READ, twice over. The reader has its own list of allowed chats, which only root can write: the
+hub cannot, and no other program of his either. The hub writes what he ticked into a file (`publish`, a WISH and no more), and he
+runs one command with sudo that shows the change by name and takes it over (integrations/messages-reader/allow.c). The reader
+gives no message of any other chat and none from before that moment. The hub drops them too: whatever comes over the socket is
+outside data, checked for its shape, its size and its chat. Of every other chat `chats` gets the id, name, member handles,
+member count and last date, for the picker, and nothing else.
 
 Nothing here stores or logs a word, a name or a handle, and no error carries what was received: a SourceError has our own
 short code. The text of a message is asked for only by `fetch`, when it is sorted, and by the proof (`check`)."""
@@ -39,8 +41,8 @@ from hub.sources.text import line, plain
 log = logging.getLogger("hub.sources")
 
 HUB_KEY = "imessage_hub"  # hub_state: what the hub itself last got from Messages: "<code> <time>"
-READER_VERSION = 2  # SOURCE_VERSION of reader.c that this hub expects
-SOCKET, ALLOWED = "reader.sock", "allowed"  # the names inside the folder, fixed in the reader
+READER_VERSION = 3  # SOURCE_VERSION of reader.c that this hub expects
+SOCKET = "reader.sock"  # its name in the folder, fixed in the reader
 TIMEOUT_S = 20.0  # one request, the reader's own limits included
 MAX_ANSWER = 12_000_000  # bytes of one answer
 PASS = 500  # messages a pass; what is left waits for the next
@@ -310,16 +312,12 @@ def _asks(guid: str) -> bool:
 
 
 async def _read(
-    folder: str,
-    guid: str,
-    chosen: Mapping[str, datetime],
-    expected: int,
-    chat_id: str | None = None,
+    folder: str, guid: str, chosen: Mapping[str, datetime], chat_id: str | None = None
 ) -> tuple[_Head, dict[str, Any]] | None:
     if not _asks(guid):
         return None
     got = await _ask(folder, f"READ {guid}")
-    _agrees(got, expected)
+    _listed(got)
     for r in got.rows:
         h = _head(r)
         if h and h.guid == guid and _wanted(h, chosen) and chat_id in (None, h.chat):
@@ -327,69 +325,62 @@ async def _read(
     return None
 
 
-def _agrees(got: _Answer, expected: int) -> None:
-    """The reader allows what the hub wrote. Else an empty answer would pass for "nothing new"."""
-    if _int(got.end.get("allowed")) != expected:
+def _listed(got: _Answer) -> None:
+    """The reader has a list that counts, be it an empty one. Else its empty answer would pass for "nothing new"."""
+    if (_int(got.end.get("allowed")) or 0) < 0:
         raise SourceError("transient", "no_allow")
 
 
-# ---- the allow file --------------------------------------------------------------------------------
-def _listed(chosen: Mapping[str, datetime]) -> list[str]:
+async def allowed(folder: str) -> dict[str, datetime]:
+    """The chats the reader may read, and from when. Raises SourceError."""
+    got = await _ask(folder, "LIST")
+    _listed(got)
+    out = {}
+    for r in got.rows[:ALLOW_CHATS]:
+        chat_id, micros = _str(r.get("id"), MAX_ID), _int(r.get("since"))
+        if not chat_id or micros is None or micros < 0:
+            raise _bad()
+        try:
+            out[chat_id] = datetime.fromtimestamp(micros / 1_000_000, UTC)
+        except (ValueError, OverflowError, OSError):
+            raise _bad() from None
+    return out
+
+
+# ---- the wish --------------------------------------------------------------------------------------
+def _lines(chosen: Mapping[str, Any]) -> bytes:
     out = []
-    for chat_id, since in chosen.items():
+    for chat_id in chosen:
         raw = chat_id.encode("utf-8", "replace")
         if 0 < len(raw) <= MAX_ID and all(c >= " " and c != "\x7f" for c in chat_id):
-            micros = round(since.timestamp() * 1_000_000)
-            if micros >= 0:
-                out.append(f"{micros} {chat_id}\n")
-    return sorted(out)[:ALLOW_CHATS]
+            out.append(raw + b"\n")
+    return b"".join(sorted(out)[:ALLOW_CHATS])
 
 
 def _current(path: str) -> bytes | None:
-    """The allow file as it stands, only when it is as the reader wants it."""
+    """The wish as it stands, only when it is a plain file."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
         return None
     try:
-        st = os.fstat(fd)
-        if (
-            not stat.S_ISREG(st.st_mode)
-            or st.st_uid != os.getuid()
-            or stat.S_IMODE(st.st_mode) != 0o600
-        ):
-            return None
-        return os.read(fd, 200_000)
+        return os.read(fd, 200_000) if stat.S_ISREG(os.fstat(fd).st_mode) else None
     finally:
         os.close(fd)
 
 
-def write_allowed(folder: str, chosen: Mapping[str, datetime]) -> int:
-    """Makes the allow file say `chosen`, atomically, mode 0600, if it differs. Returns how many chats it allows.
-    Only into a folder of the user's own with mode 0700. Raises SourceError."""
-    where = os.path.expanduser(folder)
+def write_wish(path: str, chosen: Mapping[str, Any]) -> None:
+    """Makes the wish say `chosen`, ids alone, atomically, mode 0600, if it differs. Raises SourceError."""
+    target = os.path.expanduser(path)
+    content = _lines(chosen)
+    now = _current(target)
+    if now == content or (now is None and not content and not os.path.lexists(target)):
+        return
+    new = f"{target}.{secrets.token_hex(8)}"
     try:
-        st = os.lstat(where)
-    except FileNotFoundError:
-        raise SourceError("transient", "no_reader") from None
-    except (OSError, ValueError):
-        raise SourceError("transient", "bad_folder") from None
-    if (
-        not stat.S_ISDIR(st.st_mode)
-        or st.st_uid != os.getuid()
-        or stat.S_IMODE(st.st_mode) != 0o700
-    ):
-        raise SourceError("transient", "bad_folder")
-    lines = _listed(chosen)
-    content = "".join(lines).encode()
-    target = os.path.join(where, ALLOWED)
-    if _current(target) == content:
-        return len(lines)
-    new = os.path.join(where, f".{ALLOWED}.{secrets.token_hex(8)}")
-    try:
+        os.makedirs(os.path.dirname(target), mode=0o700, exist_ok=True)
         fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "wb") as f:
-            os.fchmod(f.fileno(), 0o600)
             f.write(content)
             f.flush()
             os.fsync(f.fileno())
@@ -397,31 +388,33 @@ def write_allowed(folder: str, chosen: Mapping[str, datetime]) -> int:
     except OSError:
         with suppress(OSError):
             os.unlink(new)
-        raise SourceError("transient", "bad_folder") from None
-    return len(lines)
-
-
-async def allow(db: Database, cfg: Config) -> int:
-    """The ticks of a CONNECTED source into the allow file; none when it is off. Read and written inside one write of
-    the database, so that an older look never overwrites a newer one. Returns how many are allowed. Raises SourceError."""
-    async with db.write() as c:
-        async with c.execute(
-            "SELECT t.chat_id, t.since FROM source_chats t JOIN sources s ON s.id = t.source_id"
-            " WHERE s.kind='imessage' AND s.state='on'"
-        ) as cur:
-            rows = await cur.fetchall()
-        chosen = {r["chat_id"]: at for r in rows if (at := when(r["since"])) is not None}
-        return write_allowed(cfg.messages_reader, chosen)
+        raise SourceError("transient", "no_wish") from None
 
 
 async def publish(db: Database, cfg: Config) -> None:
-    """`allow` after a press or at a turn of the loop: a failure is said and does not stop the caller. The next pass
-    refuses to read until the file is right."""
+    """His ticks into the wish, after a press and at a turn of the loop. Read and written inside one write of the database, so
+    that an older look never overwrites a newer one. A failure is said and does not stop the caller: nothing is read by it."""
+    if not cfg.messages_wish:
+        return
     try:
-        await allow(db, cfg)
+        async with db.write() as c:
+            async with c.execute("SELECT 1 FROM sources WHERE kind='imessage'") as cur:
+                if (
+                    await cur.fetchone() is None
+                ):  # never chosen here: a second hub on the machine leaves the real one's alone
+                    return
+            async with c.execute(
+                "SELECT t.chat_id FROM source_chats t JOIN sources s ON s.id = t.source_id WHERE s.kind='imessage'"
+            ) as cur:
+                chosen = {r["chat_id"]: None for r in await cur.fetchall()}
+            write_wish(cfg.messages_wish, chosen)
     except SourceError as e:
-        if e.code != "no_reader":  # not installed: there is nothing to keep right
-            log.warning("messages reader: the list of allowed chats was not written (%s)", e.code)
+        log.warning("messages reader: the choice of chats was not written (%s)", e.code)
+
+
+async def _connected(db: Database, source_id: str) -> bool:
+    row = await db.fetchone("SELECT state FROM sources WHERE id=?", (source_id,))
+    return bool(row and row["state"] == "on")
 
 
 # ---- the hub's side ----------------------------------------------------------------------------
@@ -433,9 +426,7 @@ class _New:
     old: bool  # the installed reader is older than this hub expects
 
 
-async def _new(
-    folder: str, chosen: Mapping[str, datetime], cursor: int | None, expected: int
-) -> _New:
+async def _new(folder: str, chosen: Mapping[str, datetime], cursor: int | None) -> _New:
     """Ids and times of what is new. No text, no sender."""
     got = await _ask(folder, "HEAD")
     top, old = _int(got.end.get("head")), got.version < READER_VERSION
@@ -447,7 +438,7 @@ async def _new(
     start = max(0, min(cursor, top) - OVERLAP)
     limit = min(PASS + OVERLAP, PAGE)
     got = await _ask(folder, f"NEW {start} {limit}")
-    _agrees(got, expected)
+    _listed(got)
     raw = got.rows[:limit]
     heads = [h for r in raw if (h := _head(r)) is not None]
     end = top
@@ -476,6 +467,11 @@ async def note(c: aiosqlite.Connection, code: str, now: datetime) -> None:
     )
 
 
+def code_of(old: bool, waits: bool) -> str:
+    """`waits`: what he ticked and what the reader may read are not the same: allow-chats has to be run."""
+    return "old_reader" if old else "waits" if waits else "ok"
+
+
 async def last_code(db: Database) -> str:
     row = await db.fetchone("SELECT value FROM hub_state WHERE key=?", (HUB_KEY,))
     return row["value"].partition(" ")[0] if row else ""
@@ -496,8 +492,9 @@ async def run_once(db: Database, now: datetime, cfg: Config, *, name: str) -> No
     last = when(row["last_ok"]) or now
     try:
         chosen = await ticked(db, hand.source_id)
-        expected = await allow(db, cfg)
-        got = await _new(cfg.messages_reader, chosen, cursor, expected)
+        # before the messages: one allowed in between is only said to wait once too often
+        may = await allowed(cfg.messages_reader)
+        got = await _new(cfg.messages_reader, chosen, cursor)
     except SourceError as e:
         async with db.write() as c:
             await note(c, e.code, now)
@@ -515,7 +512,7 @@ async def run_once(db: Database, now: datetime, cfg: Config, *, name: str) -> No
                 continue
             await handing.put(db, c, hand, cfg, h.guid, h.chat, h.at, now)
         await store.collector_ok(c, name, now, str(got.cursor))
-        await note(c, "old_reader" if got.old else "ok", now)
+        await note(c, code_of(got.old, set(may) != set(still)), now)
 
 
 class IMessage:
@@ -531,14 +528,13 @@ class IMessage:
         wanted = {p.outside_id: p for p in mine if p.thread_id in chosen}
         if not wanted:
             return []
-        expected = await allow(self.db, self.cfg)
-        if not expected:  # disconnected: nothing is read
+        if not await _connected(self.db, self.source_id):  # nothing is read
             return []
         folder = self.cfg.messages_reader
         titles = {c.id: c.name for c in await chats(folder) if c.id in chosen}
         out: list[Message] = []
         for guid, p in wanted.items():
-            found = await _read(folder, guid, chosen, expected, p.thread_id)
+            found = await _read(folder, guid, chosen, p.thread_id)
             if found is None:
                 continue
             h, r = found
@@ -577,7 +573,7 @@ class Check:
     db: str  # "ok" or the reader's code word
     chats: int
     newest: datetime | None
-    allowed: int  # chats the reader's allow file holds; -1: missing or not as it must be
+    allowed: int  # chats on the reader's list; -1: missing or not as it must be
     read: int = 0  # of the newest messages of ticked chats that were looked at
     plain: int = 0
     body: int = 0
@@ -586,7 +582,7 @@ class Check:
 
 
 async def check(folder: str, chosen: Mapping[str, datetime], n: int) -> Check:
-    """For scripts/board_check_messages.py. Writes nothing: the reader gives what its allow file allows. Raises SourceError."""
+    """For scripts/board_check_messages.py. Writes nothing: the reader gives what its list allows. Raises SourceError."""
     got = await _ask(folder, "CHECK")
     db = got.end.get("db")
     base = Check(
@@ -610,7 +606,7 @@ async def check(folder: str, chosen: Mapping[str, datetime], n: int) -> Check:
         after = last
     how: list[str] = []
     for h in newest:
-        found = await _read(folder, h.guid, chosen, base.allowed, h.chat)
+        found = await _read(folder, h.guid, chosen, h.chat)
         if found is not None:
             how.append(_said(found[1])[0])
     return Check(

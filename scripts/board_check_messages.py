@@ -34,11 +34,11 @@ WHY = {
     "no_reader": "the reader does not answer",
     "slow": "the reader took too long",
     "bad_answer": "the reader's answer could not be understood",
-    "no_allow": "the reader's list of allowed chats is not what the hub wrote",
-    "bad_folder": "the reader's folder is not a folder of yours with mode 0700",
+    "no_allow": "the reader has no list of allowed chats that counts",
+    "waits": "it could read it; what is ticked and what the reader may read differ: run allow-chats",
     "old_reader": "it could read it, with a reader older than the hub expects",
 }
-WELL = ("ok", "old_reader")
+WELL = ("ok", "old_reader", "waits")
 
 
 def said(at: datetime | None) -> str:
@@ -91,18 +91,18 @@ def reader_side(folder: str, ticked: dict[str, datetime], n: int) -> bool:
         return False
     old = got.version < imessage.READER_VERSION
     print(f"  answers: yes; version {got.version}"
-          f"{f' (OLD: the hub expects {imessage.READER_VERSION}, build it again)' if old else ''}")  # fmt: skip
+          f"{f' (OLD: the hub expects {imessage.READER_VERSION}, install it again)' if old else ''}")  # fmt: skip
     if got.db != "ok":
         print(f"  may read Messages: no, {WHY.get(got.db, got.db)}")
         return False
     print("  may read Messages: yes")
     print(f"  chats: {got.chats}; newest message: {said(got.newest)}")
     if got.allowed < 0:
-        print("  its list of allowed chats: missing or not as it must be, so it gives no message")
+        print("  its list of allowed chats: missing or not root's alone, so it gives no message")
     else:
         print(f"  its list of allowed chats: {got.allowed}")
     if not ticked or got.allowed <= 0:
-        print("  no chat is ticked and connected: no message was read")
+        print("  no chat is ticked, connected and allowed: no message was read")
     else:
         print(f"  newest {got.read} messages of the ticked chats since they were ticked: {got.plain} with plain text,"
               f" {got.body} read from attributedBody, {got.attached} only an attachment, {got.unread} not readable")  # fmt: skip

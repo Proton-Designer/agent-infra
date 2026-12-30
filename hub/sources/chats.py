@@ -1,8 +1,10 @@
 """Which iMessage chats are read: his ticks (table `source_chats`). His session only. Audited with counts, never with a chat's
 id or name: the id of a one-to-one chat holds the other one's number.
 
-A tick stores the chat's id, its name and the moment: nothing older is ever read. Unticking takes it off the list and drops
-what of it still waits to be sorted; unticking the last one disconnects."""
+A tick stores the chat's id, its name and the moment: nothing older is ever read. It is a wish: the reader gives a chat only
+after he ran allow-chats with sudo (hub/sources/imessage.py). Unticking is at once for the hub, which reads it no more, and
+drops what of it still waits to be sorted; the reader's own list changes with the next allow-chats. Unticking the last one
+disconnects."""
 
 from __future__ import annotations
 
@@ -27,6 +29,7 @@ SHOWN = 100  # per group of the picker; search finds the rest
 class Row:
     chat: imessage.Chat
     chosen: bool
+    waits: bool = False  # the reader's list says otherwise until he runs allow-chats
 
 
 @dataclass(frozen=True)
@@ -39,6 +42,9 @@ class Picker:
     on: bool
     problem: str = ""  # our code when Messages cannot be read: then the lists hold only the ticked ones, by their stored name
     old: bool = False  # the reader works but is older than the hub expects
+    to_add: int = 0  # ticked, and not on the reader's list yet
+    to_remove: int = 0  # on the reader's list, and not ticked
+    list_bad: bool = False  # the reader has no list that counts
 
 
 async def _stored(db: Database) -> dict[str, str]:
@@ -60,8 +66,19 @@ async def picker(
         found, old = got.chats, got.old
     except SourceError as e:
         found, problem = [], e.code
+    may: set[str] | None = None  # what the reader may read; None: it could not say
+    list_bad = False
+    if not problem:
+        try:
+            may = set(await imessage.allowed(cfg.messages_reader))
+        except SourceError as e:
+            list_bad = e.code == "no_allow"
+            may = set() if list_bad else None
+    adds = ticked.keys() - may if may is not None else set()
+    removes = may - ticked.keys() if may is not None else set()
+    code = problem or ("no_allow" if list_bad else imessage.code_of(old, bool(adds or removes)))
     async with db.write() as c:
-        await imessage.note(c, problem or ("old_reader" if old else "ok"), now)
+        await imessage.note(c, code, now)
     row = await db.fetchone("SELECT state FROM sources WHERE id=?", (SOURCE,))
     known = {c.id for c in found}
     # a ticked one that is gone (or unreadable now) can still be unticked
@@ -74,12 +91,15 @@ async def picker(
     for c in found:
         n = 0 if c.group else 1
         chosen = c.id in ticked
-        if chosen or sum(not r.chosen for r in split[n]) < SHOWN:  # a ticked one is always there
-            split[n].append(Row(c, chosen))
+        if (
+            chosen or c.id in removes or sum(not r.chosen for r in split[n]) < SHOWN
+        ):  # a ticked one is always there
+            split[n].append(Row(c, chosen, c.id in adds or c.id in removes))
         else:
             over[n] += 1
     return Picker(
-        split[0], split[1], over[0], over[1], len(ticked), bool(row and row["state"] == "on"), problem, old
+        split[0], split[1], over[0], over[1], len(ticked), bool(row and row["state"] == "on"), problem, old,
+        len(adds), len(removes), list_bad,
     )  # fmt: skip
 
 
@@ -94,7 +114,7 @@ async def choose(
     """ "ticked", "unticked" or "disconnected" (he unticked the last one of a connected source)."""
     service._him(ctx)  # noqa: SLF001
     did = await _choose(db, ctx, cfg, chat_id, on, now)
-    await imessage.publish(db, cfg)  # the reader allows what is ticked now
+    await imessage.publish(db, cfg)  # for allow-chats
     return did
 
 

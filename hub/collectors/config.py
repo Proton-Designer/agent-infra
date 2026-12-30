@@ -24,7 +24,10 @@ class Config:
     sorter_mode: str = "off"  # the setting; `sorter_mode()` below says what counts
     sorter_accounts: tuple[str, ...] = ()  # config folders of Claude accounts he may choose from
     drive_own: tuple[str, ...] = ()  # the hub's own Google accounts: their edits are no news
-    messages_reader: str = "~/Library/Application Support/agent-infra/messages-reader"  # the reader's folder (hub/sources/imessage.py)
+    messages_reader: str = (
+        "/Library/agent-infra-messages"  # the reader's folder, root's (hub/sources/imessage.py)
+    )
+    messages_wish: str = ""  # the file for the ticks, for allow-chats; empty: none is written
 
 
 async def _state(db: Database, key: str) -> str | None:

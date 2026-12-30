@@ -207,7 +207,9 @@ class Settings(BaseSettings):
     sorter_claude: str = "claude"  # the CLI, best as an absolute path
     drive_own_accounts: Annotated[list[str], NoDecode] = []  # the hub's own service account(s)
     # the folder of the Messages reader, the one program with Full Disk Access (docs/board/MINI-SETUP.md E)
-    messages_reader: str = "~/Library/Application Support/agent-infra/messages-reader"
+    messages_reader: str = "/Library/agent-infra-messages"
+    # what he ticked, for the command that he runs with sudo: it looks at this place and no other
+    messages_wish: str = "~/Library/Application Support/agent-infra/messages-wish"
 
     @field_validator(
         "collect_calendars",

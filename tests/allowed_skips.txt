@@ -4,5 +4,5 @@
 tests/brain/test_embed_live.py  # vector search against a disposable Neo4j that somebody points NEO4J_TEST_URI at; test_graph_live.py starts its own
 tests/brain/test_mcp_access.py::test_cypher_read_allows_reads[MATCH (n) WHERE n.title CONTAINS 'set up' RETURN count(n)]  # records a known limit: a keyword inside a string is refused too
 tests/scripts/test_console_qa.py::test_live_tour  # a tour of the whole console on request only: CONSOLE_QA_LIVE=1 or `make console-qa`
-tests/sources/test_messages_reader.py::test_an_allow_file_of_another_user_allows_nothing  # only root can give a file to another user; runs where the suite runs as root (the cloud containers)
+tests/sources/test_messages_reader.py::test_a_list_of_another_user_in_roots_folder_allows_nothing  # only root can give a file to another user; runs where the suite runs as root (the cloud containers)
 tests/sources/test_messages_reader.py::test_another_user_is_not_answered  # only root can start the reader as another user and still reach its 0600 socket; runs where the suite runs as root
