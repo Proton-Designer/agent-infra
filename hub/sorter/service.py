@@ -122,6 +122,7 @@ class _Probe:
     title: str = "A test"
     text: str = "This is a test of the sorter. It does not matter."
     outgoing: bool = False
+    unreadable: bool = False
 
 
 async def pressure_high() -> bool:
@@ -588,11 +589,15 @@ class Sorting:
                 raise HubError(422, "no such owner")
             example_id = new_id()
             kind, who = owner or (None, None)
+            if project_id is None and domain_id in (None, r["domain_id"]):
+                project_id = r[
+                    "project_id"
+                ]  # not that of another domain: it belongs to the old one
             await c.execute(
                 "INSERT INTO sort_examples(id, result_id, source_id, about, domain_id, project_id, owner_kind,"
                 " owner_id, at) VALUES (?,?,?,?,?,?,?,?,?)",
                 (example_id, result_id, r["source_id"], r["summary"], domain_id or r["domain_id"],
-                 project_id or r["project_id"], kind, who, iso(now)),
+                 project_id, kind, who, iso(now)),
             )  # fmt: skip
             if (domain_id and domain_id != r["domain_id"]) or (
                 project_id and project_id != r["project_id"]

@@ -9,7 +9,7 @@ from hub.items import store
 from hub.owners.service import Owners
 from hub.projects import service as projects
 from tests.owners.conftest import Desk, db, desk, quiet_hours  # noqa: F401  (fixtures)
-from tests.projects.conftest import AGENT, HIM, Sorted
+from tests.projects.conftest import AGENT, HIM, sorted_as
 
 NOW = datetime(2027, 1, 6, 16, tzinfo=UTC)
 WHY, LINE = "ZEBRAQUARTZ", "PELICANFLINT"
@@ -95,7 +95,7 @@ async def test_a_project_done_or_a_domain_deleted_meanwhile(w):
 async def test_a_crash_before_the_commit_leaves_nothing(w):
     try:
         async with w.db.write() as c:
-            await projects.land(w.db, c, Sorted(), datetime.now(UTC))
+            await projects.land(w.db, c, sorted_as(), datetime.now(UTC))
             raise RuntimeError("the batch dies")
     except RuntimeError:
         pass
@@ -117,7 +117,7 @@ async def test_the_port_fits(w):
     pid = await w.create(domain_id=w.home)
     async with w.db.write() as c:
         assert await port.open_projects(c) == [projects.ProjectChoice(pid, "Taxes", w.home)]
-        out = await port.land(c, Sorted(), datetime.now(UTC))
+        out = await port.land(c, sorted_as(), datetime.now(UTC))
     assert out.project_id
 
 
@@ -140,7 +140,7 @@ async def test_a_projects_item_goes_to_the_projects_owner(desk: Desk):  # noqa: 
     )
     desk.owners = owners
     async with desk.w.db.write() as c:
-        await projects.land(desk.w.db, c, Sorted(project_id="p1", new_name=None), desk.now)
+        await projects.land(desk.w.db, c, sorted_as(project_id="p1", new_name=None), desk.now)
     [thing] = [dict(r) for r in await desk.w.db.fetchall("SELECT * FROM project_things")]
     item = thing["item_id"]
     down = await owners.known_down(desk.now)
@@ -162,7 +162,7 @@ async def test_a_projects_item_goes_to_the_projects_owner(desk: Desk):  # noqa: 
 async def test_no_owner_no_item(desk: Desk):  # noqa: F811
     await _project(desk, None)
     async with desk.w.db.write() as c:
-        await projects.land(desk.w.db, c, Sorted(project_id="p1", new_name=None), desk.now)
+        await projects.land(desk.w.db, c, sorted_as(project_id="p1", new_name=None), desk.now)
         assert await store._all(c, "SELECT * FROM items") == []
 
 

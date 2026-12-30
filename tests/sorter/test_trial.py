@@ -20,7 +20,7 @@ from hub.sorter import service, trial
 from tests.at_once import at_once
 from tests.delivery import conftest as delivery
 from tests.projects import conftest as projects_world
-from tests.projects.conftest import AGENT, HIM, ME, SAGE, Sorted, World
+from tests.projects.conftest import AGENT, HIM, ME, SAGE, World, sorted_as
 
 hub, w = delivery.hub, projects_world.w  # fixtures
 
@@ -34,7 +34,7 @@ NOT_HIM = (
 
 async def record(world: World, *, ago: timedelta = timedelta(), **kw: Any) -> str:
     """A result as hub/sorter/service._record leaves it in the trial."""
-    s = Sorted(**kw)
+    s = sorted_as(**kw)
     result_id, at = new_id(), iso(NOW - ago)
     async with world.db.write() as c:
         await c.execute(
@@ -132,7 +132,7 @@ async def test_one_that_landed_is_told_in_the_past(w):
     await domains.set_auto(w.db, HIM, w.work, True, NOW)
     first = await record(w, domain_id=w.work)
     async with w.db.write() as c:
-        pid = (await projects.land(w.db, c, Sorted(domain_id=w.work), NOW)).project_id
+        pid = (await projects.land(w.db, c, sorted_as(domain_id=w.work), NOW)).project_id
         await c.execute("UPDATE sort_results SET landed=1, project_id=? WHERE id=?", (pid, first))
     r = await one(w, first)
     assert r.would == "Started the project “Renew the lease”. It is with atlas now."

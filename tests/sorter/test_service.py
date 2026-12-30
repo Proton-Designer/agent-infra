@@ -346,7 +346,7 @@ async def test_his_correction_is_shown_to_the_next_session(house: House):
     await house.turn(6 * MIN)
     batch = house.sorter.batches[-1]
     assert batch.corrections == (
-        {"about": "A client asks something", "domain_id": "school", "project_id": "new-1"},
+        {"about": "A client asks something", "domain_id": "school", "project_id": None},
     )
     [conv] = batch.conversations
     assert [b["summary"] for b in conv.before] == ["A client asks something"]

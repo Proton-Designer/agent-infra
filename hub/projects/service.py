@@ -14,7 +14,7 @@ import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal, Protocol, get_args
+from typing import Any, Literal, get_args
 
 import aiosqlite
 
@@ -30,6 +30,7 @@ from hub.limits import get_limits
 from hub.messages import roles
 from hub.owners.service import Route
 from hub.rooms.errors import HubError
+from hub.sorter.ports import Landed, ProjectChoice, Sorted
 from hub.teams import common as cm
 from hub.teams import delivery, pipeline
 from hub.trust import service as trust
@@ -104,40 +105,6 @@ class Event:
     at: str
     by: str
     text: str
-
-
-# ---- the sorter's port (hub/sorter/ports.py): the same shapes, so it fits without an import either way
-@dataclass(frozen=True)
-class ProjectChoice:
-    id: str
-    name: str
-    domain_id: str | None = None
-
-
-@dataclass(frozen=True)
-class Landed:
-    project_id: str | None = None
-
-
-class Sorted(Protocol):
-    @property
-    def verdict(self) -> str: ...
-    @property
-    def domain_id(self) -> str | None: ...
-    @property
-    def project_id(self) -> str | None: ...
-    @property
-    def new_name(self) -> str | None: ...
-    @property
-    def summary(self) -> str: ...
-    @property
-    def sure(self) -> bool: ...
-    @property
-    def aliases(self) -> Sequence[tuple[str, str]]: ...
-    @property
-    def guesses(self) -> Sequence[str]: ...
-    @property
-    def at(self) -> datetime: ...
 
 
 def _iso(at: datetime) -> str:

@@ -63,6 +63,7 @@ class Message:
     title: str
     text: str
     outgoing: bool = False
+    unreadable: bool = False
 
     def __repr__(self) -> str:
         return f"Message({self.source_id}, {self.outside_id})"

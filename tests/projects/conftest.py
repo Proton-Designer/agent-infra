@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -12,6 +12,7 @@ from hub.auth import scopes as sc
 from hub.auth.deps import AuthContext
 from hub.domains import service as domains
 from hub.projects import service as projects
+from hub.sorter.ports import Sorted
 from tests.delivery.conftest import hub  # noqa: F401
 
 HIM = AuthContext("ayman", "human", "owner", "permanent", None, sc.ALL_SCOPES, "console")
@@ -20,20 +21,23 @@ SAGE = domains.Owner("agent", "sage")
 ME = domains.Owner("me", "ayman")
 
 
-@dataclass(frozen=True)
-class Sorted:
-    verdict: str = "task"
-    domain_id: str | None = None
-    project_id: str | None = None
-    new_name: str | None = "Renew the lease"
-    summary: str = "The landlord asks to renew"
-    why: str = "asks to renew"
-    sure: bool = True
-    categories: tuple[str, ...] = ()
-    aliases: tuple[tuple[str, str], ...] = (("mail-1", "m1"),)
-    sources: tuple[str, ...] = ("mail-1",)
-    guesses: tuple[str, ...] = ()
-    at: datetime = datetime(2027, 1, 6, 15, tzinfo=UTC)
+def sorted_as(**said: Any) -> Sorted:
+    """What the sorter hands over."""
+    usual = Sorted(
+        verdict="task",
+        domain_id=None,
+        project_id=None,
+        new_name="Renew the lease",
+        summary="The landlord asks to renew",
+        why="asks to renew",
+        sure=True,
+        categories=(),
+        aliases=(("mail-1", "m1"),),
+        sources=("mail-1",),
+        guesses=(),
+        at=datetime(2027, 1, 6, 15, tzinfo=UTC),
+    )
+    return replace(usual, **said)
 
 
 @dataclass
@@ -54,7 +58,7 @@ class World:
 
     async def land(self, **kw: Any) -> str | None:
         async with self.db.write() as c:
-            out = await projects.land(self.db, c, Sorted(**kw), datetime.now(UTC))
+            out = await projects.land(self.db, c, sorted_as(**kw), datetime.now(UTC))
         return out.project_id
 
     async def create(self, name: str = "Taxes", **kw: Any) -> str:

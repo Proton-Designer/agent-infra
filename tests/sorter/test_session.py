@@ -109,7 +109,10 @@ async def test_how_it_is_started(fake, monkeypatch):
                  "--no-chrome", "--no-session-persistence"):  # fmt: skip
         assert flag in argv
     assert "--bare" not in argv
-    assert set(call["env"]) == {"PATH", "HOME", "LANG", "TMPDIR", "CLAUDE_CONFIG_DIR", "USER"}
+    given = set(call["env"])
+    if sys.platform == "darwin":  # macOS itself adds this one to every child
+        given.discard("__CF_USER_TEXT_ENCODING")
+    assert given == {"PATH", "HOME", "LANG", "TMPDIR", "CLAUDE_CONFIG_DIR", "USER"}
     assert call["env"]["CLAUDE_CONFIG_DIR"] == "/accounts/sorting"
     assert WORD in call["stdin"] and WORD not in json.dumps([argv, call["env"]])
     assert call["here"] == [] and call["cwd"] != str(Path.cwd())

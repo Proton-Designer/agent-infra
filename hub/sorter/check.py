@@ -18,6 +18,7 @@ RUN_CHARS = 60  # the same for text without spaces between words
 NEUTRAL_SUMMARY = "A message, not summed up"
 NEUTRAL_WHY = "No reason given in other words"
 NOT_SORTED = "A message the sorter could not sort"
+UNREAD = "A message that could not be read"
 GUESSES_MAX = 3
 READ = 4 * prompt.MESSAGE_MAX
 _FIELDS = frozenset(prompt.SCHEMA["properties"]["answers"]["items"]["required"])
@@ -30,6 +31,19 @@ _LINK = re.compile(
     re.I,
 )
 _WORD = re.compile(r"\w+")
+# a one-time code: 4 to 8 digits near a word for one. Amounts, times, parts of a date and longer numbers are none.
+_CODE_WORD = re.compile(
+    r"\b(?:(?:pass|pin|zip)?codes?|otps?|pins?|tans?|2fa|mfa|pass(?:word|phrase)s?|verif\w*|authenticat\w*|one[- ]time|"
+    r"c[oó]digos?|kennw\w*|passw\w*)\b",
+    re.I,
+)
+_CODE = re.compile(
+    r"(?<![\w$€£¥+.,/:-])(?:[A-Za-z]{1,3}-)?(?:\d{4,8}|\d{2,4}[ -]\d{2,4})(?![\w%€$£¥]|[.,/:-]\d| ?(?:usd|eur|dollars?|euros?)\b)",
+    re.I,
+)
+_MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
+_YEAR = re.compile(rf"\b(?:{_MONTH}(?: \d{{1,2}}(?:st|nd|rd|th)?,?)?|\d{{1,2}}\.) $", re.I)
+CODE_NEAR = 40  # characters
 
 
 def _words(text: str) -> list[str]:
@@ -64,12 +78,24 @@ class Seen:
         )
 
 
+def without_codes(text: str) -> str:
+    """Takes out a number that looks like a one-time code. In doubt it goes: the message itself still has it."""
+    words = [m.span() for m in _CODE_WORD.finditer(text)]
+
+    def one(m: re.Match[str]) -> str:
+        near = any(a < m.end() + CODE_NEAR and b > m.start() - CODE_NEAR for a, b in words)
+        year = re.fullmatch(r"(?:19|20)\d\d", m[0]) and _YEAR.search(text[: m.start()])
+        return m[0] if not near or year else "(number left out)"
+
+    return _CODE.sub(one, text)
+
+
 def line(value: str, limit: int, seen: Seen, instead: str) -> str:
     out = clean(value[: 4 * limit], 4 * limit)
     out = " ".join(_LINK.sub(" ", out).split())
     if seen.copies(out):
         return instead
-    return clean(out, limit)
+    return clean(without_codes(out), limit)
 
 
 def sender(conv: Conversation) -> str:
@@ -108,7 +134,11 @@ def _sorted(
 
 
 def unsorted(conv: Conversation) -> Sorted:
-    return _sorted(conv)
+    return _sorted(conv, summary=UNREAD if _unread(conv) else NOT_SORTED)
+
+
+def _unread(conv: Conversation) -> bool:
+    return all(m.unreadable for m in conv.messages)
 
 
 def _shaped(a: dict[str, Any]) -> bool:
@@ -159,6 +189,11 @@ def _one(a: dict[str, Any], conv: Conversation, batch: Batch, seen: Seen) -> Sor
     )
     # never a skip in doubt, nor of what one of his categories applies to
     doubtful = verdict == "skip" and (not a["sure"] or bool(categories))
+    # what could not be read may be the part that matters
+    if any(m.unreadable for m in conv.messages):
+        wrong = True
+        if _unread(conv):
+            name, summary, why = None, UNREAD, ""
     if wrong or homeless or doubtful:
         verdict = "unclear"
     if verdict == "unclear":

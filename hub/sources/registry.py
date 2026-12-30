@@ -165,7 +165,7 @@ async def fetch_each(
             raise SourceError(cast(ErrorKind, e.kind), str(e)) from None
         except Exception as e:  # noqa: BLE001  one odd thing must not hold up the others; its words are in no log
             log.error("%s: one thing could not be read: %s", name, type(e).__name__)
-            continue
+            got = Message(p.source_id, p.outside_id, p.thread_id, p.arrived_at, "", "", "", unreadable=True)  # fmt: skip
         if got is not None:
             out.append(got)
     return out
