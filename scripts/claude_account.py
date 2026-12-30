@@ -14,7 +14,8 @@ Services: librarian, jarvis-orch (needs --idle: only while Ayman is not talking 
 chooses its account in Settings, Sources and sorting. Prints no address, id or token; signs in nowhere.
 
 The approval (hub_teams/accounts.py) lets the launch trust the home the code names for each service, on whichever account it
-runs, and answers the bypass question for jarvis-orch only. No agent, hook or hub message may give it. What it cannot enforce:
+runs, and lets jarvis-orch be moved although its bypass question is unanswered there. Jarvis's own supervisor trusts its folder
+and answers bypass with or without the approval, so revoke-agents does not stop that. No agent, hook or hub message may give it. What it cannot enforce:
 any program running as Ayman could write the same file; refusing a non-terminal or a Claude Code shell only stops mistakes."""
 
 from __future__ import annotations
@@ -40,6 +41,11 @@ HOME = Path.home()
 MAIN = HOME / ".claude"
 CLAUDE = os.environ.get("CLAUDE_BIN") or "claude"
 APPROVE = "scripts/claude_account.py approve-agents"
+# said before his yes and after taking it back: the approval does not gate the orchestrator's launch
+JARVIS = (
+    "its supervisor trusts its folder and answers the bypass question at launch with or without this approval;\n"
+    "  the approval only gates moving it to another account (claude_account.py use)"
+)
 # the folder the service's session starts in (folder trust and project MCP servers are kept per account, by this path)
 CWD = {
     "librarian": Path(os.environ.get("LIBRARIAN_DIR") or HOME / accounts.HOMES["librarian"]),
@@ -255,9 +261,10 @@ def approve() -> int:
     for service, home in accounts.HOMES.items():
         print(f"  - {service} starts trusted in {HOME / home}")
     print(
-        f"  - the bypass-permissions question is answered for {', '.join(accounts.BYPASS)} only (it runs that way today)"
+        f"  - the bypass-permissions question no longer stops a move of {', '.join(accounts.BYPASS)} only"
     )
     print("  - an always-on service added later is covered too, once its code has passed review")
+    print(f"jarvis-orch: {JARVIS}")
     print(
         "Nothing else: not your home folder, not another folder, no service is switched to bypass mode."
     )
@@ -281,6 +288,7 @@ def approve() -> int:
 def revoke() -> int:
     accounts.approval_file().unlink(missing_ok=True)
     print("taken back; a folder already trusted stays trusted (Claude Code's own setting)")
+    print(f"jarvis-orch: {JARVIS}")
     return 0
 
 

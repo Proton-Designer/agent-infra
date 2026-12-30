@@ -8,16 +8,26 @@ import os
 import pty
 import subprocess
 import sys
+import textwrap
 from pathlib import Path
 
 import pytest
 
 from hub_teams import accounts, agent_homes
+from tests.hub_teams import test_identity as kept
 from tests.scripts.test_claude_account import REPO, Box
 from tests.scripts.test_librarian import Rig
 
 SCRIPT = str(REPO / "scripts" / "claude_account.py")
 HINT = "\n Enter to confirm · Esc to cancel\n"
+# the screen that stopped the librarian, word for word (Claude Code 2.1.358, 30 Dec 2026)
+CHROME = """  Claude in Chrome extension detected
+  Claude will use your Chrome browser by default — navigating sites, filling forms, and capturing screenshots in your existing session.
+  This session is in Auto mode, which checks routine browser actions — you are only prompted when it is unsure. Turn browser tools off for future sessions with /chrome.
+  ❯ No, keep browser tools off
+    Yes, use my browser
+  enter to confirm · esc to keep browser tools off
+"""
 
 
 def approve(home: Path, say: str, **extra: str) -> tuple[int, str]:
@@ -91,6 +101,7 @@ def test_only_his_typed_yes_on_a_terminal_writes_the_approval(tmp_path):
         "not your home",
     ):
         assert words in out, out
+    assert "with or without this approval" in out, out
     assert given(tmp_path).read_text().startswith("approved ")
     assert given(tmp_path).stat().st_mode & 0o777 == 0o600
 
@@ -130,7 +141,9 @@ def test_check_and_use_name_the_one_command_and_stop_no_more_once_it_is_given(tm
     assert "agent homes: approved today" in box.run("status").stdout
     moved = box.run("check", "librarian", str(box.second), LIBRARIAN_DIR=str(tmp_path))
     assert "covers only the folders the code names" in moved.stdout and moved.returncode == 1
-    assert box.run("revoke-agents").returncode == 0 and not given(box.home).exists()
+    back = box.run("revoke-agents")
+    assert back.returncode == 0 and not given(box.home).exists()
+    assert "with or without this approval" in back.stdout
     assert box.run("check", "librarian", str(box.second)).returncode == 1
 
 
@@ -181,10 +194,7 @@ def test_a_busy_config_waits_for_the_next_check_instead_of_starting_untrusted(ri
 def test_a_session_stopped_at_a_question_is_named_by_status_and_noted_for_the_hub(rig):
     rig.lib("ensure")
     pane = rig.ft / "pane"
-    pane.write_text(
-        "Claude in Chrome extension detected\n❯ 1. Yes, use my browser\n  2. No, keep browser tools off"
-        + HINT
-    )
+    pane.write_text(CHROME)
     r = rig.lib("status")
     assert r.returncode == 1 and "stopped at a startup question (Claude in Chrome)" in r.stdout
     assert agent_homes.stopped_at(rig.dir) == "Claude in Chrome"
@@ -197,11 +207,39 @@ def test_a_session_stopped_at_a_question_is_named_by_status_and_noted_for_the_hu
     assert r.returncode == 0 and "running" in r.stdout and not agent_homes.stopped_at(rig.dir)
 
 
+def wrapped(screen: str, width: int) -> str:
+    """As a narrower pane shows it."""
+    return "\n".join(
+        part for line in screen.splitlines() for part in textwrap.wrap(line, width) or [""]
+    )
+
+
+def test_the_real_dialogs_are_named_also_in_a_narrow_pane():
+    ask = agent_homes.startup_question
+    assert ask(CHROME) == ask(wrapped(CHROME, 80)) == "Claude in Chrome"
+    for width in (40, 20, 12):  # whatever it is called there, it is not silent
+        assert ask(wrapped(CHROME, width)) != "", width
+    # the texts the launcher's tests keep (captured or as Claude Code writes them)
+    assert ask(kept.TRUST) == "folder trust"
+    assert ask(kept.BYPASS) == "bypass permissions"
+    assert ask(kept.MCP) == "new MCP servers"
+    assert ask(kept.CHANNELS) == "development channels"
+    assert ask(kept.RESUME) == ask(kept.QUOTA) == "not one we know"
+    # the Jarvis repo's form of the MCP checklist (test_orch.py MCP_DIALOG)
+    jarvis = "  3 new MCP servers found in this project\n  ❯ [✔] hub\n       Enable selected\n Space to select · Esc to reject all"
+    assert ask(jarvis) == "new MCP servers"
+
+
 def test_only_a_pane_that_ends_in_a_question_counts():
     ask = agent_homes.startup_question
-    assert ask("Do you trust?\n❯ No, exit\n  Yes, I trust this folder" + HINT) == "folder trust"
     assert ask("Something new\n❯ 1. A\n  2. B" + HINT) == "not one we know"
-    assert ask("he wrote: Yes, I accept. Enter to confirm\n────\n❯ \n  ? for shortcuts\n") == ""
+    assert ask(CHROME + kept.INPUT_BOX) == ""  # quoted in a transcript
+    assert (
+        ask(
+            "Which one?\n❯ 1. Staging\n  2. Production\n Enter to select · ↑/↓ to navigate · Esc to cancel\n"
+        )
+        == ""
+    )
     assert (
         ask("Bash command\n Do you want to proceed?\n❯ 1. Yes\n Esc to cancel · Tab to amend\n")
         == ""
