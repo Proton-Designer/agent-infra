@@ -667,7 +667,8 @@
   function requestMove(card, stage) {
     lastMoved = card.getAttribute("data-task") || ""; lastMovedAt = Date.now();
     var allowed = (card.getAttribute("data-moves") || "").split(",");
-    if (allowed.indexOf(stage) < 0) { toast("A task in " + LABEL[card.getAttribute("data-stage")] + " cannot move to " + LABEL[stage] + "."); return; }
+    var named = function (s) { var c = $('.t-lboard .col[data-stage="' + s + '"]'); return c ? c.getAttribute("aria-label") : LABEL[s]; };  // Work says Open and Done
+    if (allowed.indexOf(stage) < 0) { toast("A task in " + named(card.getAttribute("data-stage")) + " cannot move to " + named(stage) + "."); return; }
     if (stage === "blocked") askBlock(card); else moveCard(card, stage);
   }
   doc.addEventListener("dragstart", function (e) { var c = e.target.closest ? e.target.closest(CARD) : null; if (!c) return; c.classList.add("dragging"); e.dataTransfer.setData("text/plain", c.getAttribute("data-task")); e.dataTransfer.effectAllowed = "move"; });
