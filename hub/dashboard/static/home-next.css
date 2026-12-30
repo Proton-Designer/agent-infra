@@ -68,6 +68,7 @@ a.h-btn{display:inline-flex;align-items:center;justify-content:center;min-height
 .h-lab,.h-qf label{font-size:13.5px;color:var(--muted)}
 .h-late{padding:10px 14px;background:var(--warn-soft);border-radius:var(--r-sm)}
 .h-else{display:grid;grid-template-columns:minmax(0,1fr) 180px;gap:12px;align-items:center;margin-top:10px;font-size:14px}
+.h-dl dt label{font:inherit;color:inherit;margin:0;display:inline}
 .h-dl{display:grid;grid-template-columns:104px minmax(0,1fr);gap:10px 14px;margin:0;align-items:center;font-size:14px}.h-dl dt{color:var(--muted)}.h-dl dd{margin:0;min-width:0}.h-dl select{width:100%;max-width:100%;font-size:16px}
 .h-sub{overflow-x:auto;scrollbar-width:none}.h-sub [role=tab]{flex:none;padding:0 12px}
 .h-drawer .n-list{min-width:0}.h-drawer .n-set{padding:10px 14px;min-height:52px}.h-drawer .n-add input{min-height:44px;font-size:16px}
@@ -90,3 +91,4 @@ a.h-btn{display:inline-flex;align-items:center;justify-content:center;min-height
 .h-else{grid-template-columns:minmax(0,1fr)}.h-dl{gap:8px 12px}.h-mv{grid-template-columns:minmax(0,1fr);gap:2px}
 .h-toast{bottom:calc(84px + env(safe-area-inset-bottom));width:max-content}
 }
+.h-drawer [hidden]{display:none!important}

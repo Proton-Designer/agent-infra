@@ -66,7 +66,9 @@
     var d = drawer();
     toastClock();
     if (!d || !e.target || !(e.target === d || d.contains(e.target) || e.target.id === "hx-panel")) return;
+    var fresh = !inPanel;
     setTimeout(function () {
+      if (fresh) d.scrollTop = 0;  /* teams.js focuses the first field, which may be far down */
       var at = inPanel && doc.getElementById(inPanel);
       if (at && d.contains(at)) at.focus({ preventScroll: true });
       else if (!d.contains(doc.activeElement) || /^(INPUT|TEXTAREA)$/.test(doc.activeElement.tagName)) {
