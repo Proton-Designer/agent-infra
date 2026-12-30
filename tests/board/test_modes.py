@@ -8,6 +8,7 @@ from collections import Counter
 from pathlib import Path
 
 import aiosqlite
+import pytest
 
 from hub.db import migrate
 from hub.db.conn import Database
@@ -59,6 +60,7 @@ async def messages(h: House) -> list[tuple[str, str]]:
     ]
 
 
+@pytest.mark.guard
 async def test_the_list_of_new_tables_is_whole():
     """What the tests below look at is what the four migrations make."""
     made = set()

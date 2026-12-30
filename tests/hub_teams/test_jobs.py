@@ -273,6 +273,7 @@ def test_stopping_the_outer_job_stops_the_nested_one_and_a_left_over_marker_stil
     assert lines(env) == ["start-in", "stale"]
 
 
+@pytest.mark.guard
 def test_the_image_copies_every_first_party_package_the_hub_imports():
     root = JOBS.parent.parent
     first_party = {p.parent.name for p in root.glob("*/__init__.py")}

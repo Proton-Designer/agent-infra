@@ -40,6 +40,7 @@ async def test_every_page_links_its_files_by_content_hash(hub):
             assert v == assets.version(assets.STATIC / name), (path, link)
 
 
+@pytest.mark.guard
 def test_no_template_links_a_static_file_without_its_hash():
     bare = [p.name for p in TEMPLATES.rglob("*.html") if '"/dashboard/static/' in p.read_text()]
     assert bare == []
@@ -63,6 +64,7 @@ def test_the_hash_follows_the_content(tmp_path):
     assert assets.version(f) != first
 
 
+@pytest.mark.guard
 def test_page_stylesheets_are_in_the_head():
     """A stylesheet at the end of the body drew Home unstyled for a moment on every visit."""
     for p in (TEMPLATES / "console").rglob("*.html"):

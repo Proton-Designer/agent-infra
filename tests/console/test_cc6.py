@@ -397,6 +397,7 @@ async def test_toggles_are_two_step_audited_owner_only_and_only_for_configured_p
     ).status_code == 200
 
 
+@pytest.mark.guard
 async def test_every_cc6_route_is_owner_only_and_never_on_the_public_app(hub, tmp_path):
     tok = await hub.make("w1")
     anon, other = client(hub.app), client(hub.app, cookies={"hub_session": tok})

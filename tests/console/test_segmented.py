@@ -18,6 +18,7 @@ pytestmark = pytest.mark.serial  # a real browser
 STATIC = Path(__file__).resolve().parents[2] / "hub" / "dashboard" / "static"
 
 
+@pytest.mark.guard
 def test_the_control_is_styled_in_one_place():
     # a second sheet restyling the control is how "Online Offline" lost its room: whichever screen was visited last won
     own = re.compile(

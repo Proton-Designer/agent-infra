@@ -99,6 +99,7 @@ def _sources():
             yield where, path
 
 
+@pytest.mark.guard
 def test_no_text_anywhere_in_the_hub_sends_an_agent_only_to_a_younger_tool():
     found = [
         (where, d)

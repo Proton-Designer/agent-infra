@@ -238,6 +238,7 @@ def test_a_line_the_supervisor_could_not_type_is_owed_and_typed_later(tmp_path):
     assert typed == ["Resume, m1"] * 3 and not (tmp_path / "OWED-m1.txt").exists()
 
 
+@pytest.mark.guard
 def test_nothing_else_types_into_a_pane():
     """A new caller of send-keys -l or a typed Enter goes through hub_teams/typeonce.py instead."""
     root = Path(__file__).resolve().parents[2]

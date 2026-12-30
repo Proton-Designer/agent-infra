@@ -153,6 +153,7 @@ def in_python() -> dict[str, list[str]]:
     return out
 
 
+@pytest.mark.guard
 def test_no_time_is_cut_or_formatted_outside_the_one_helper():
     found, may = in_python(), listed()
     new = {k: v for k, v in found.items() if k not in may}
@@ -160,6 +161,7 @@ def test_no_time_is_cut_or_formatted_outside_the_one_helper():
     assert not (gone := set(may) - set(found)), f"no longer there, take it off the list: {gone}"
 
 
+@pytest.mark.guard
 @pytest.mark.parametrize(
     "bad",
     [
@@ -218,6 +220,7 @@ def raw_times(name: str, text: str) -> list[str]:
     return out
 
 
+@pytest.mark.guard
 def test_no_template_prints_a_stored_time():
     found = {
         p.name: got
@@ -254,6 +257,7 @@ def shown_raw(text: str) -> list[str]:
     return [m[0] for scan in (SHOWN, VIEWERS) for m in scan.finditer(text)]
 
 
+@pytest.mark.guard
 def test_no_script_shows_a_stored_time():
     found = {
         p.name: shown_raw(p.read_text(encoding="utf-8"))

@@ -48,6 +48,7 @@ def markers_in_the_source() -> set[str]:
     return (found - {"data"}) | {"data:", "data="} - {"id:"}
 
 
+@pytest.mark.guard
 def test_every_marker_is_explained_in_the_legend_of_the_result_that_shows_it():
     assert markers_in_the_source() - {"id:"} == set(compact.MARKERS)
     got = compact.result(everything())
@@ -62,6 +63,7 @@ def test_every_marker_is_explained_in_the_legend_of_the_result_that_shows_it():
     assert plain["legend"] == compact.LEGEND  # nothing to explain costs nothing
 
 
+@pytest.mark.guard
 @pytest.mark.parametrize("who", READERS)
 def test_each_tool_the_legend_and_the_instructions_name_is_offered(who):
     told = compact.result(everything())["legend"] + compact.RULE
@@ -85,6 +87,7 @@ def test_a_file_shows_its_name_type_size_and_id_and_the_name_cannot_pose_as_anyt
     assert " att:file(" in head("")
 
 
+@pytest.mark.guard
 @pytest.mark.parametrize("who", SETS)
 def test_no_tool_set_speaks_of_what_its_callers_do_not_have(who):
     server = SETS[who]

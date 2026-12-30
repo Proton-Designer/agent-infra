@@ -281,6 +281,7 @@ def test_non_object_requests_are_refused(junk, bins):
     assert reject(junk, bins) == "bad_request"
 
 
+@pytest.mark.guard
 def test_nothing_in_this_package_uses_a_shell_or_eval():
     root = Path(actions.__file__).parent
     for py in root.glob("*.py"):

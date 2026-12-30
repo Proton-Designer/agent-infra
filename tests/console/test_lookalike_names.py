@@ -122,6 +122,7 @@ async def test_the_agents_cards_and_the_chat_list_show_the_verified_id(hub):
     assert all(p["name"] != "Jarvis" for p in picked)
 
 
+@pytest.mark.guard
 def test_no_template_prints_a_display_name_raw():
     bad = []
     for p in (HUB / "dashboard" / "templates").rglob("*.html"):
@@ -136,6 +137,7 @@ def test_no_template_prints_a_display_name_raw():
 
 # Every place in the code that reads a display name. A new one fails here on purpose: show it through hub/agents/label.py
 # (owner_label, or plain + shown_id), then count it.
+@pytest.mark.guard
 def test_no_new_reader_of_display_name_appears_unnoticed():
     found = Counter()
     for folder in (

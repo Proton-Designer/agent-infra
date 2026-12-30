@@ -701,6 +701,7 @@ WRITERS = {
 }
 
 
+@pytest.mark.guard
 def test_the_writers_of_a_cards_state_are_known():
     root = Path(__file__).resolve().parents[2]
     found: dict[str, int] = {}

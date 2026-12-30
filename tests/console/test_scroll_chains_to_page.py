@@ -3,9 +3,12 @@ has nothing (more) to scroll. `overscroll-behavior: contain` on a box stops that
 
 from pathlib import Path
 
+import pytest
+
 STATIC = Path(__file__).resolve().parents[2] / "hub" / "dashboard" / "static"
 
 
+@pytest.mark.guard
 def test_no_console_scroll_box_traps_the_wheel():
     trapped = [
         f"{css.name}:{n}"

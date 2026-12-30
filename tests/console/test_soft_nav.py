@@ -331,6 +331,7 @@ async def test_only_a_page_with_the_shared_content_policy_is_swapped_in(hub):
         assert other == ('<meta name="own-load">' in r.text), path
 
 
+@pytest.mark.guard
 def test_every_screen_file_is_warmed():
     """nav.js fetches these when idle; a page file missing from the list costs that screen's first visit a round trip."""
     templates = ROOT / "hub" / "dashboard" / "templates" / "console"

@@ -172,6 +172,7 @@ INSTALLERS = [
 ]
 
 
+@pytest.mark.guard
 @pytest.mark.parametrize("name", INSTALLERS)
 def test_every_installer_sources_the_lib_and_calls_launchd_reload(name):
     s = (ROOT / "integrations" / "launchd" / name).read_text()

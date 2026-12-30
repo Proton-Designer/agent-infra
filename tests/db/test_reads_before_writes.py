@@ -8,6 +8,8 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 
 # how a function on the list is kept right
@@ -98,6 +100,7 @@ def reads_before_writes(function: ast.AsyncFunctionDef) -> bool:
     return any(read < write for read in reads for write in writes)
 
 
+@pytest.mark.guard
 def test_every_function_that_reads_before_it_writes_says_how_that_is_safe():
     found = {
         f"{path.relative_to(ROOT / 'hub').as_posix()}:{node.name}"

@@ -370,6 +370,7 @@ async def test_every_route_is_owner_only_and_posts_are_csrf_protected(hub):
     ).status_code == 200  # nothing happened to w1
 
 
+@pytest.mark.guard
 async def test_no_agents_route_exists_on_the_public_app(tmp_path):
     from hub.app import create_app
     from hub.config import Settings
