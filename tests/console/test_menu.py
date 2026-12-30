@@ -4,6 +4,7 @@ Board page's questions on Home; off and shadow keep the old menu."""
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
@@ -63,6 +64,9 @@ async def test_the_trial_tab_shows_only_while_the_sorter_is_not_off(hub):
     await put(hub, "board_mode", "on")
     c = await login(hub)
     assert "/dashboard/board/trial" not in _tabs((await c.get("/dashboard/rules")).text)
+    board = hub.app.state.board
+    board.collect = replace(board.collect, sorter_accounts=("/claude/atlas",))
+    await put(hub, "sorter_account", "/claude/atlas")
     await put(hub, "sorter_mode", "shadow")
     assert _tabs((await c.get("/dashboard/rules")).text)["/dashboard/board/trial"] == "Trial"
 
