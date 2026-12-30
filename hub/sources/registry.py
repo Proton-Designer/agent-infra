@@ -22,6 +22,7 @@ from hub.sources.base import ErrorKind, Message, Pointer, Source, SourceError
 from hub.sources.calendar import Calendar
 from hub.sources.drive import Drive
 from hub.sources.gmail import Gmail
+from hub.sources.imessage import IMessage
 
 log = logging.getLogger("hub.sources")
 
@@ -53,7 +54,7 @@ CATALOGUE = (
     Entry("gmail-business", "gmail", "business", "Business Gmail", "New mail in your Google Workspace account.", "Email"),
     Entry("calendar", "calendar", PERSONAL, "Google Calendar", "Calls, flights and changes to them.", "Calendar and files"),
     Entry("drive", "drive", PERSONAL, "Google Drive", "New files, files shared with you, and edits.", "Calendar and files"),
-    Entry("imessage", "imessage", "", "iMessage group chats", "Only the chats you choose.", "Messages", "Needs part E"),
+    Entry("imessage", "imessage", "", "iMessage group chats", "Only the chats you choose.", "Messages"),
     Entry("school-outlook", "", "", "School Outlook", "Your school has to allow it first.", "Later"),
     Entry("work-outlook", "", "", "Work Outlook", "Your company has to allow it first.", "Later"),
     Entry("instagram", "", "", "Instagram group chats", "Instagram doesn\u2019t offer a way to read these yet.", "Later"),
@@ -97,7 +98,9 @@ def _real(which: Which, item: str) -> Google:
 
 
 def build(db: Database, row: Any, accounts: Accounts, cfg: Config) -> Source:
-    """The source of one row of `sources`. iMessage comes with part E."""
+    """The source of one row of `sources`."""
+    if row["kind"] == "imessage":  # no Google account: the file on the Mini
+        return _WhileOn(db, row["collector"], IMessage(db, row["id"], row["collector"], cfg))
     kinds: dict[str, type[Gmail | Calendar | Drive]] = {
         "gmail": Gmail,
         "calendar": Calendar,

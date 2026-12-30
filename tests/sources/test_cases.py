@@ -273,7 +273,7 @@ async def test_only_he_connects_disconnects_and_forgets(town: Town):
         with pytest.raises(HubError) as e:
             await press
         assert e.value.status_code == 403
-    with pytest.raises(HubError, match="needs part e"):
+    with pytest.raises(HubError, match="choose at least one chat"):
         await service.connect(town.db, HIM, "imessage", town.accounts, town.now)
     with pytest.raises(HubError, match="no such source"):
         await service.connect(town.db, HIM, "school-outlook", town.accounts, town.now)

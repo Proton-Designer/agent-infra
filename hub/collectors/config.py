@@ -24,6 +24,9 @@ class Config:
     sorter_mode: str = "off"  # the setting; `sorter_mode()` below says what counts
     sorter_accounts: tuple[str, ...] = ()  # config folders of Claude accounts he may choose from
     drive_own: tuple[str, ...] = ()  # the hub's own Google accounts: their edits are no news
+    imessage_db: str = (
+        "~/Library/Messages/chat.db"  # Apple's database, opened read only (hub/sources/imessage.py)
+    )
 
 
 async def _state(db: Database, key: str) -> str | None:

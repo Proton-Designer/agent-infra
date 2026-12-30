@@ -32,8 +32,9 @@ from hub.db.conn import Database
 from hub.items import store
 from hub.items.sender import Sender
 from hub.items.store import iso
-from hub.sources import drive, queue
+from hub.sources import drive, imessage, queue
 from hub.sources import hand as handing
+from hub.sources.base import SourceError
 from hub.sources.registry import PERSONAL, Accounts
 
 log = logging.getLogger("hub.collectors")
@@ -43,7 +44,7 @@ JITTER = timedelta(seconds=5)  # a turn that comes a little early still counts
 SLOWER = (60, 120, 240, 300)  # seconds, one rate limit after the other
 PURGE_EVERY = timedelta(days=1)
 KEEP_EVENTS = timedelta(days=45)  # longer than the calendar looks ahead
-EVERY = {"gmail": 30, "calendar": 60, "drive": 60}  # seconds
+EVERY = {"gmail": 30, "calendar": 60, "drive": 60, "imessage": 30}  # seconds
 
 
 @dataclass
@@ -137,7 +138,7 @@ class Collectors:
             await config.sorter_mode(self.db, self.cfg) != "off"
         )
         items = False
-        if job.which != "drive":
+        if job.which not in ("drive", "imessage"):
             mode = await self._part(job)
             resting = mode == "shadow" and await self.sender.mode() == "on"
             if resting and not job.resting:
@@ -180,6 +181,12 @@ class Collectors:
 
     async def _run(self, job: _Job, now: datetime) -> None:
         job.not_before = now + job.every
+        if job.which == "imessage":  # a file on the Mini, no sign-in
+            try:
+                await imessage.run_once(self.db, now, self.cfg, name=job.name)
+            except SourceError as e:
+                log.warning("collector %s: %s (%s)", job.name, e.kind, e.code)
+            return
         if job.present:
             google = self._google = self._google or self._make()
         else:

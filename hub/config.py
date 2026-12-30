@@ -203,6 +203,7 @@ class Settings(BaseSettings):
     sorter: Literal["off", "shadow", "on"] = "off"
     sorter_accounts: Annotated[list[str], NoDecode] = []  # config folders of Claude accounts
     drive_own_accounts: Annotated[list[str], NoDecode] = []  # the hub's own service account(s)
+    imessage_db: str = "~/Library/Messages/chat.db"  # read only; needs Full Disk Access (docs/board/MINI-SETUP.md E)
 
     @field_validator(
         "collect_calendars",
