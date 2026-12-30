@@ -3,7 +3,7 @@
 {% if oauth.pending %}
 <h3>Waiting for approval</h3>
 {% for p in oauth.pending %}
-<form class="card" hx-post="/dashboard/oauth/{{ p.id }}/approve" hx-target="#oauth-panel" hx-swap="outerHTML">
+<form class="card" hx-post="/dashboard/oauth/{{ p.id }}/approve"{% if p.speaks_as %} hx-confirm="Approve code {{ p.code }}? Whoever has the page with this code open will speak as {{ p.speaks_as }}." hx-disinherit="hx-confirm"{% endif %} hx-target="#oauth-panel" hx-swap="outerHTML">
 <div><b>{{ p.host or p.client_name }}</b> wants to connect <span class="muted">(redirects to <b>{{ p.redirect_host }}</b>)</span>{% if p.registered %} <span class="badge danger">self-registered (unverified)</span>{% endif %}</div>
 <div>Name it claims: {{ p.client_name }} <span class="muted">(self-declared: not proof of who it is)</span></div>
 <div>Approval code <code>{{ p.code }}</code> <span class="muted">a confusion check against the page the connector opened, NOT authentication</span></div>
@@ -12,15 +12,17 @@
 Redirect URIs before: {{ p.old_uris|join(", ") or "(none)" }} → now: {{ p.new_uris|join(", ") }}
 <label><input type="checkbox" name="confirm_changed" value="yes"> I checked the change and still trust this client</label></div>
 {% endif %}
+{% if p.speaks_as %}<div data-qa="oauth-speaks-as">Signs in on the address of <b>{{ p.speaks_as }}</b>: whoever is behind this request will read that agent's messages and write in its name. It keeps what it may do now: {{ p.keeps|join(", ") }}.</div>
+{% endif %}{% if p.wrong_app %}<div class="danger" data-qa="oauth-wrong-app"><b>Another app than expected:</b> this address was made for {{ p.slot_kind }}. If you did not start this sign-in there on purpose, deny it.</div>{% endif %}
 <div class="muted">asked for: {{ p.scope_requested or "(nothing specific)" }} · resource {{ p.resource }} · all redirect URIs: {{ p.new_uris|join(", ") }}</div>
-<div>
+{% if not p.speaks_as %}<div>
 {% for s in ["hub:read", "hub:send", "hub:tasks", "brain:read"] %}
 <label><input type="checkbox" name="scope" value="{{ s }}"{% if s == "hub:read" %} checked{% endif %}> {{ s }}</label>
 {% endfor %}
 </div>
 <div><label>Brain domains (comma separated, optional) <input name="domains" placeholder="projects,reference"></label>
-<label>Kind <select name="kind">{% for k in oauth.kinds %}<option>{{ k }}</option>{% endfor %}</select></label></div>
-<button>Approve as public agent</button>
+<label>Kind <select name="kind">{% for k in oauth.kinds %}<option>{{ k }}</option>{% endfor %}</select></label></div>{% endif %}
+<button>{% if p.speaks_as %}Approve{% else %}Approve as public agent{% endif %}</button>
 <button class="danger" type="button" hx-post="/dashboard/oauth/{{ p.id }}/deny" hx-target="#oauth-panel" hx-swap="outerHTML">Deny</button>
 </form>
 {% endfor %}
@@ -39,10 +41,16 @@ Whatever signs in on any of them speaks as this agent{% if s.mixed %}, including
 <div class="card">
 <b>{{ x.label }}</b> <span class="badge">{{ x.kind }}</span> <span class="muted">{{ x.slug }}</span>
 · {% if x.agent_id %}agent <code>{{ x.agent_id }}</code>{% if not x.active %} <span class="badge">revoked</span>{% endif %}{% else %}<span class="muted">not signed in yet</span>{% endif %}
-· <span class="muted">last used {{ x.last_used or "never" }}</span>
+· <span class="muted">last used {{ x.last_used|ctime if x.last_used else "never" }}</span>
 <div><code>{{ x.url }}</code> <button type="button" class="copy" data-copy="{{ x.url }}" aria-label="Copy the connector URL">Copy URL</button></div>
-{% if x.legacy_grants %}<div class="muted">This agent is still reachable through the old shared /mcp connector.
-<button class="danger" hx-post="/dashboard/oauth/slots/{{ x.slug }}/finish-move" hx-confirm="Detach {{ x.label }} from the old /mcp connector? Its old connector stops working." hx-target="#oauth-panel" hx-swap="outerHTML">Finish move</button></div>{% endif %}
+{% if x.owner_approves and x.state != "revoked" %}<div class="muted">Every new sign-in on this address waits for your approval.</div>{% endif %}
+{% if x.moving %}<div data-qa="slot-move" data-state="{{ x.state }}">Move to this address: <b>{{ x.words }}</b>.
+<span class="muted">{{ x.old_words }} The old one: {% if x.door_id %}a persona of <code>{{ x.door_id }}</code>{% else %}the shared /mcp connector{% endif %}.</span>
+{% if x.apps %}<span class="muted">Signed in here from: {{ x.apps }}.</span>{% endif %}
+{% if x.behind %}<span class="muted">Also speak through it: {{ x.behind }}. Move them first, each on its own page.</span>{% endif %}
+{% if x.other %}<span class="danger">A chat that calls itself {{ x.other }} tried to use this connector: switch it off in that chat.</span>{% endif %}
+{% if x.behind %}{% elif x.state == "works" %}<button class="danger" hx-post="/dashboard/oauth/slots/{{ x.slug }}/finish-move" hx-confirm="Retire the old way in of {{ x.label }}? From then on it is reached through this address only." hx-target="#oauth-panel" hx-swap="outerHTML">Finish move</button>{% else %}<span class="muted">Finish move appears here once the agent has called through this address.</span>{% endif %}
+<button hx-post="/dashboard/oauth/slots/{{ x.slug }}/close" hx-confirm="Close {{ x.url }}? {% if x.behind %}Chats that use it as {{ x.behind }} stop until they use the old connection. {% endif %}{% if x.old_works %}{{ x.label }} goes on through the old connection as before.{% else %}{{ x.old_words }} {{ x.label }} is then cut off until its old connector is connected again.{% endif %}" hx-target="#oauth-panel" hx-swap="outerHTML">Close this address</button></div>{% endif %}
 </div>
 {% else %}
 <p class="muted">No cloud agent addresses yet.</p>
@@ -61,7 +69,7 @@ Whatever signs in on any of them speaks as this agent{% if s.mixed %}, including
 <div>{{ c.sign_ins|length }} live sign-in{{ "" if c.sign_ins|length == 1 else "s" }} · last hub tool call: {{ c.last_call|ctime if c.last_call else "none in the last 30 days" }} <span class="muted">(token refreshes and empty inbox checks do not count)</span></div>
 {% if c.sign_ins %}<ul>{% for s in c.sign_ins %}<li><code>{{ s.path }}</code> signed in {{ s.since|ctime }} · {% if s.refreshed %}last refreshed {{ s.refreshed|ctime }}{% else %}not refreshed yet{% endif %}</li>{% endfor %}</ul>
 {% else %}<div class="danger">No live sign-in: reconnect it in its app.</div>{% endif %}
-<button class="danger" hx-post="/dashboard/oauth/connections/{{ c.agent_id }}/revoke" hx-confirm="Revoke {{ c.client_name }}?" hx-target="#oauth-panel" hx-swap="outerHTML">Revoke</button>
+<button class="danger" hx-post="/dashboard/oauth/connections/{{ c.agent_id }}/revoke" hx-confirm="Revoke {{ c.client_name }}? This ends the agent {{ c.agent_id }} at once{% if c.agent_id in oauth.moving %}, on its old connection and on its new address{% endif %}{% if c.ends %}, and with it: {{ c.ends|join(", ") }}{% endif %}. It cannot be undone.{% if c.agent_id in oauth.moving %} To take back only the new address, press Cancel and use Close this address.{% endif %}" hx-target="#oauth-panel" hx-swap="outerHTML">Revoke</button>
 {% if c.auto_listed %}<div class="muted">auto-approved app: to block it, remove it from HUB_OAUTH_AUTO_APPROVE (revoking only ends its current tokens: it is approved again the next time it connects)</div>{% endif %}
 {% else %}<span class="badge">revoked</span>{% if c.auto_listed %}<div class="muted">auto-approved app: it will be approved again when it connects. To block it, remove it from HUB_OAUTH_AUTO_APPROVE.</div>{% endif %}{% endif %}
 </div>

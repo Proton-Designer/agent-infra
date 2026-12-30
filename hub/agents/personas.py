@@ -9,7 +9,9 @@ connector (the "door"): a child agent (parent = the door) with its own inbox, pr
 - An unknown, revoked or other-door persona is an error. The call never falls back to the door.
 - The child never has more than the door has right now, is never the owner, and shares the door's rate budgets.
 - It is always labelled "<name> · persona of <door>".
-- It separates the owner's own chats. It is not a wall: any chat behind the same connector can name any of its personas."""
+- It separates the owner's own chats. It is not a wall: any chat behind the same connector can name any of its personas. The wall is
+  an address of its own (hub/oauth/slots.py `create_for`): once the owner has retired the old way in, the persona's row here is gone,
+  the agent is an ordinary one, and its name on the shared connector is refused with where it lives now."""
 
 from __future__ import annotations
 
@@ -18,6 +20,7 @@ import re
 from contextvars import ContextVar
 from typing import Any
 
+from hub.agents import alias
 from hub.agents import door as door_mod
 from hub.agents import service as agents
 from hub.agents.label import NAME_MAX, owner_label
@@ -34,6 +37,7 @@ DOOR_TIERS = ("public", "external")  # a door is a connector: never the owner or
 # a door is a cloud CHAT app's connector (Ayman 2026-12-01: spectre, the Slack bridge, and redteam, the test harness, were offered)
 DOOR_KINDS = door_mod.KINDS
 MAX_PER_DOOR = 30
+SHARED = "door_shared:"  # hub_state, then the connector's id at the end: `hub agent set-id` moves such a key with it
 NAME = re.compile(r"^[a-z][a-z0-9-]{1,39}$")
 # set around ONE tool call that named a persona of its door: hub.mcp.auth.agent_of answers with it
 acting: ContextVar[AuthContext | None] = ContextVar("hub_persona", default=None)
@@ -64,6 +68,11 @@ def labelled(shown: str, door_id: str) -> str:
     if len(suffix) > NAME_MAX - 12:
         suffix = " · persona"
     return shown[: NAME_MAX - len(suffix)].rstrip() + suffix
+
+
+def unlabelled(full: str) -> str:
+    """The name in what `labelled` made: what the agent is called once it is nobody's persona."""
+    return full.rpartition(" · persona")[0] or full
 
 
 async def doors(db: Database) -> list[dict[str, Any]]:
@@ -203,8 +212,76 @@ async def labels(db: Database) -> dict[str, str]:
     return {r["agent_id"]: f"persona of {r['door_id']}" for r in rows}
 
 
+async def shared_door(db: Database, door_id: str) -> Any:
+    """This connector's row (kind, shown name) when chats speak through it under names of their own, else None. It stays so when the
+    last of them was revoked or moved to an address of its own (hub/oauth/slots.py `finish_move`): the other chats on it are still
+    nobody in particular, and may still have the name in the vendor's memory."""
+    return await db.fetchone(
+        "SELECT kind, display_name FROM agents a WHERE id=? AND (EXISTS (SELECT 1 FROM personas p WHERE p.door_id=a.id)"
+        " OR EXISTS (SELECT 1 FROM hub_state h WHERE h.key=? || a.id))",
+        (door_id, SHARED),
+    )
+
+
+async def stays_shared(c: Any, door_id: str) -> None:
+    ts = now()
+    await c.execute(
+        "INSERT INTO hub_state(key, value, updated_at, updated_by) VALUES (?,'1',?,'personas') ON CONFLICT(key) DO NOTHING",
+        (f"{SHARED}{door_id}", ts),
+    )
+
+
+async def _lives_elsewhere(db: Database, door: AuthContext, name: str) -> PersonaError | None:
+    """`name` cannot be used through this connector: does the hub know which one it needs? A short name (hub/agents/alias.py) is
+    never a persona, but it says whose chat this is: Duet's own chat must not be told to switch Duet's connector off."""
+    said, name = name, await alias.resolve(db, name)
+    if said != name and await db.fetchone(
+        "SELECT 1 FROM personas WHERE agent_id=? AND door_id=?", (name, door.agent_id)
+    ):
+        return None  # it does speak through this one, by its own name: this one is just not known
+    if name == door.agent_id:
+        if await shared_door(db, door.agent_id):
+            return None  # the connector's old id or a short name of it: never told as a name for a chat (hub/agents/door.py)
+        return PersonaError(
+            401,
+            "short_name",
+            f'that is only a short name of this agent: pass {PARAM}: "{name}" (the line in your Instructions)',
+        )
+    own = await db.fetchall(
+        "SELECT s.slug, s.agent_id FROM cloud_slots s JOIN agents a ON a.id=s.agent_id"
+        " WHERE s.agent_id IN (?,?) AND a.revoked_at IS NULL",
+        (name, door.agent_id),
+    )
+    origin = "/".join((door.audience or "").split("/")[:3])
+    for r in own:
+        if r["agent_id"] == name:
+            return PersonaError(
+                403,
+                "moved",
+                f"{name} has a connection of its own now, {origin}/a/{r['slug']}/mcp, and does not speak through this one: nothing "
+                f"was done. If this chat is {name}, use the connector with that address here and switch this one off (Ayman does "
+                "that in the app)",
+            )
+    if (
+        own
+        and f"/a/{own[0]['slug']}/" in (door.audience or "")
+        and not await shared_door(db, door.agent_id)
+    ):
+        return PersonaError(
+            403,
+            "wrong_connector",
+            f"this connector is {door.agent_id}'s own and speaks for nobody else: nothing was done. {door.agent_id}'s own "
+            f'chat passes {PARAM}: "{door.agent_id}". If this chat is {name}, switch '
+            f"this connector off here and use {name}'s (Ayman does that in the app)",
+        )
+    return None
+
+
 async def resolve(db: Database, door: AuthContext, name: str) -> AuthContext:
     """Who a call through `door` naming `name` is. Raises PersonaError: there is no fallback."""
+    name = name.strip().lower()[:64]
+    if name == door.agent_id:
+        return door  # its own name: the line in a chat's Instructions stays right after the chat got its own connection
     if not ON:
         raise PersonaError(
             403, "personas_off", "personas are switched off on the hub: nothing was done"
@@ -212,8 +289,12 @@ async def resolve(db: Database, door: AuthContext, name: str) -> AuthContext:
     row = await db.fetchone(
         "SELECT p.agent_id, p.door_id, p.revoked_at AS gone, a.revoked_at, a.expires_at, a.kind, a.scopes"
         " FROM personas p JOIN agents a ON a.id=p.agent_id WHERE p.agent_id=?",
-        (name.strip().lower()[:64],),
+        (name,),
     )
+    if (row is None or row["door_id"] != door.agent_id) and (
+        why := await _lives_elsewhere(db, door, name)
+    ):
+        raise why
     if row is None:
         raise PersonaError(
             401, "unknown_persona", "unknown persona: check the line in your Instructions"

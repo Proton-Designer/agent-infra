@@ -115,6 +115,7 @@ def folder_is_copied(p: Path) -> bool:
     )  # installed into the overnight-session skill
 
 
+@pytest.mark.guard
 def test_no_script_calls_a_macos_form_past_the_helpers():
     found = [
         f"{p.relative_to(ROOT)}:{n}: {line.strip()}"
@@ -128,6 +129,7 @@ def test_no_script_calls_a_macos_form_past_the_helpers():
     assert found == [], "use the helper in integrations/launchd/lib.sh"
 
 
+@pytest.mark.guard
 def test_every_ps_that_reads_command_lines_asks_for_the_whole_line():
     """Without -ww `ps` cuts to $COLUMNS when that is in its environment, and a process whose name comes later is not found."""
     cut = []

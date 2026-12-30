@@ -10,7 +10,7 @@ from pydantic import BaseModel
 
 from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, get_db, require_scope
-from hub.auth.tokens import hash_token
+from hub.auth.tokens import hash_token, persona_barred_sql
 from hub.db.conn import Database
 from hub.db.util import now
 
@@ -33,7 +33,7 @@ async def introspect(
 ) -> dict[str, Any]:
     row = await db.fetchone(
         "SELECT a.id, a.trust_tier, a.scopes, a.kind, t.audience, t.expires_at AS t_exp, t.revoked_at AS t_rev,"
-        " a.expires_at AS a_exp, a.revoked_at AS a_rev, (SELECT 1 FROM personas p WHERE p.agent_id = a.id) AS is_persona FROM tokens t"
+        f" a.expires_at AS a_exp, a.revoked_at AS a_rev, {persona_barred_sql('a.id', 't.audience')} AS is_persona FROM tokens t"
         " JOIN agents a ON a.id = t.agent_id WHERE t.hash = ?",
         (hash_token(body.token),),
     )

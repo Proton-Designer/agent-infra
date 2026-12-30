@@ -674,6 +674,7 @@ async def test_floors_lock_reach_and_an_archived_target(hub, fake):
     ) in fake.calls
 
 
+@pytest.mark.guard
 async def test_owner_only_and_csrf_on_every_change(hub, fake):
     anon = client(hub.app)
     for path in (

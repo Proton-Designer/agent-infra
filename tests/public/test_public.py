@@ -101,6 +101,7 @@ def names(res):
 
 
 # ---------------------------------------------------------------- routes
+@pytest.mark.guard
 async def test_only_the_documented_paths_exist(rig):
     tok = await rig.agent("pub", "public")
     for path in ["/", "/healthz", "/readyz", "/docs", "/openapi.json", "/v1/agents", "/v1/goals", "/v1/goals/x",

@@ -193,6 +193,13 @@ class Database:
         finally:
             self._idle.put_nowait(reader)
 
+    @asynccontextmanager
+    async def read(self) -> AsyncIterator[aiosqlite.Connection]:
+        """For several reads by functions that take a connection: committed rows only, and nobody who writes waits for it. Not
+        one snapshot: each statement sees what is committed when it runs. No other read of this Database inside it."""
+        async with self._reading() as conn:
+            yield conn
+
     async def fetchall(self, sql: str, params: tuple | dict = ()) -> list[aiosqlite.Row]:
         async with self._reading() as conn, conn.execute(sql, params) as cur:
             return list(await cur.fetchall())

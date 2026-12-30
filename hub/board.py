@@ -6,6 +6,7 @@ default, hub_state overrides without a restart), so the loops always run and do 
   every 20 s   trust sweep, facts sweep (what time has changed, what he says on the hub), his replies
   every 30 s   collectors (Gmail, calendar), then the sender; owners
   8:00, 18:00  what the facts part has to say joins the board's one digest: the sender asks for it right before it looks
+  every 30 s   the sorter: what the sources brought, one Claude session at a time (hub/sorter)
   03:30        cleanup
 
 His replies. In any message of his own on the hub, on a line of its own, with the number a digest or notice gave:
@@ -35,6 +36,7 @@ from hub.collectors.google import Google, RealGoogle, Which
 from hub.config import Settings
 from hub.db.conn import Database
 from hub.delivery.wake import NtfyPush, WakePolicy
+from hub.domains import service as domains
 from hub.facts import digest, nightly, service, watch
 from hub.facts.words import own_words
 from hub.items import plan, store
@@ -44,7 +46,12 @@ from hub.items.sender import Config as SenderConfig
 from hub.items.sender import Sender
 from hub.messages import system_posts
 from hub.owners.service import Owners, short
+from hub.projects import service as projects
 from hub.rooms.errors import HubError
+from hub.sorter import ports as sorter_ports
+from hub.sorter import service as sorter
+from hub.sources import queue as sort_queue
+from hub.sources import service as sources_service
 from hub.sources.registry import Accounts, Sources
 from hub.trust import service as trust
 
@@ -72,6 +79,7 @@ class Board:
     collect: CollectorConfig
     google: Callable[[], Google]
     accounts: Accounts
+    sorting: sorter.Sorting
     notifier: Any = None
     _tasks: list[asyncio.Task[None]] = field(default_factory=list)
 
@@ -100,6 +108,9 @@ class Board:
                 ),
             ),
             alive.start("your answers and owners", 600, _every(30, self.turn)),
+            alive.start(
+                "sorting", 1800, sorter.loop(self.sorting)
+            ),  # a turn may be several sessions
         ]
 
     async def stop(self) -> None:
@@ -312,24 +323,46 @@ def build(
             {"gmail": settings.collect_gmail_item, "calendar": settings.collect_calendar_item}
         )
     )
+    collect = CollectorConfig(
+        gmail_mode=settings.collect_gmail,
+        calendar_mode=settings.collect_calendar,
+        open_matched_mail=settings.collect_open_mail,
+        tz=tz,
+        hub_mail=settings.email_ring_from,
+        calendars=tuple(settings.collect_calendars) or ("primary",),
+        sorter_mode=settings.sorter,
+        sorter_accounts=tuple(settings.sorter_accounts),
+        drive_own=_drive_own(settings.drive_own_accounts),
+        messages_reader=settings.messages_reader,
+    )
+    accounts = Accounts(google, account)
+    sources_service.on_forget(sorter.forget_source)
     return Board(
         db=db,
         sender=sender,
-        owners=Owners(db, sender, notifier=notifier, mode=settings.owners),
-        facts=service.Config(mode=settings.facts, tz=tz, is_outside=trust.is_outside),
-        collect=CollectorConfig(
-            gmail_mode=settings.collect_gmail,
-            calendar_mode=settings.collect_calendar,
-            open_matched_mail=settings.collect_open_mail,
-            tz=tz,
-            hub_mail=settings.email_ring_from,
-            calendars=tuple(settings.collect_calendars) or ("primary",),
-            sorter_mode=settings.sorter,
-            sorter_accounts=tuple(settings.sorter_accounts),
-            drive_own=_drive_own(settings.drive_own_accounts),
+        owners=Owners(
+            db, sender, notifier=notifier, mode=settings.owners, owners_of=projects.item_owners
         ),
+        facts=service.Config(mode=settings.facts, tz=tz, is_outside=trust.is_outside),
+        collect=collect,
         google=google,
-        accounts=Accounts(google, account),
+        accounts=accounts,
+        sorting=sorter.Sorting(
+            db,
+            sorter_ports.Ports(
+                domains=domains,
+                projects=projects.SorterProjects(db),
+                sources=Sources(accounts, collect),
+                queue=sort_queue,
+            ),
+            sender,
+            sorter.Config(
+                mode=settings.sorter,
+                accounts=tuple(settings.sorter_accounts),
+                tz=tz,
+                binary=settings.sorter_claude,
+            ),
+        ),
         notifier=notifier,
     )
 

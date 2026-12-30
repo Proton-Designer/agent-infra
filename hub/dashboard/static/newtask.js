@@ -1,5 +1,6 @@
 // WORK-PROJECTS W2: the New task drawer. teams.js opens and closes it; this sends it, keeps "Goes to" right for the chosen
-// project and offers Undo. No inline script (CSP); text is only ever written with textContent. A page swap may load this again.
+// project and offers Undo. No inline script (CSP); text is only ever written with textContent. nav.js runs this again on every
+// visit and takes its listeners away on leaving: never guard against a second run.
 (function () {
   "use strict";
   var doc = document, asking = null;
@@ -28,8 +29,6 @@
     }
     doc.body.appendChild(d); setTimeout(function () { d.remove(); }, 12000);
   }
-  if (window.__newtask) return;
-  window.__newtask = true;
   doc.addEventListener("htmx:afterSwap", function (e) {
     var f = e.target.querySelector ? e.target.querySelector("form[data-newtask]") : null;
     if (f) place(f);

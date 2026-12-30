@@ -248,6 +248,7 @@ async def _owner_ctx(hub):
     )
 
 
+@pytest.mark.guard
 async def test_no_console_route_exists_on_the_public_app(tmp_path):
 
     from starlette.responses import PlainTextResponse
@@ -399,6 +400,7 @@ def _htmx_eval_uses(root=None) -> list[tuple[str, str]]:
     return bad
 
 
+@pytest.mark.guard
 async def test_templates_use_nothing_htmx_would_eval_and_the_login_post_carries_a_real_origin(hub):
     """Found in the browser (TASK-056): htmx config has allowEval=false, so hx-trigger filters / hx-on / js: values
     throw and the poll dies; and Referrer-Policy: no-referrer made browsers send `Origin: null` on the login POST, which
@@ -435,6 +437,7 @@ async def test_agents_page_and_drawer_reveal_hidden_characters(hub):
         assert "[hidden U+202E]" in html, path
 
 
+@pytest.mark.guard
 async def test_the_template_scan_catches_single_quoted_attributes(tmp_path):
     (tmp_path / "a.html").write_text("<div hx-trigger='every 2s [x==1]' hx-vals='js:{a:1}'>")
     (tmp_path / "b.html").write_text("<div hx-trigger='every 8s' hx-vals='{\"a\":1}'>")

@@ -8,6 +8,8 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 
 # how a function on the list is kept right
@@ -28,6 +30,7 @@ READS_BEFORE_WRITES = {
         messages/roles.py:sweep oauth/service.py:poll,redeem_code,refresh oauth/identity.py:split_shared os/pin.py:check owners/service.py:tick
         items/sender.py:tick,_look_up,_withdraw
         rooms/service.py:ensure_dm rules/hygiene.py:_mark_merged,apply_refs rules/service.py:refresh_notices
+        sorter/service.py:_fetch,_read,_reclaim,_take,clean
         teams/ask_owner.py:answer,deliver teams/binding.py:commit teams/blocked_clock.py:sweep
         teams/coverage.py:_expire,archive_dead teams/delivery.py:sweep,_tick,_ping,opened_message teams/derive.py:_park,chase_reviewers
         teams/directive_files.py:purge teams/directives.py:assign_waiting teams/discipline.py:sweep
@@ -38,7 +41,7 @@ READS_BEFORE_WRITES = {
     LOOP: """
         board.py:clean,replies bridges/email_bridge.py:flush,poll_once,_handle collectors/calendar.py:run_once
         collectors/gmail.py:run_once collectors/loop.py:_switch delivery/wake.py:on_message
-        sources/drive.py:run_once
+        sources/drive.py:run_once sources/imessage.py:run_once
         teams/coverage.py:_dead_twice,switched_on teams/truth.py:sweep db/migrate.py:migrate""",
     LOCK: "messages/roles.py:_deliver teams/delivery.py:send_pending teams/reports.py:send_pending",
     FIXED: """
@@ -100,6 +103,7 @@ def reads_before_writes(function: ast.AsyncFunctionDef) -> bool:
     return any(read < write for read in reads for write in writes)
 
 
+@pytest.mark.guard
 def test_every_function_that_reads_before_it_writes_says_how_that_is_safe():
     found = {
         f"{path.relative_to(ROOT / 'hub').as_posix()}:{node.name}"

@@ -79,8 +79,13 @@ def approve_scopes(
     explicit = any(sc.split_domain_scope(s) for s in scopes)
     if "brain:read" in scopes and (auto or not explicit):
         return target(scopes, agent_id, st)
-    deen_ok = agent_id in st.brain_deen_agents
-    return sorted({_migrated(s) for s in scopes if deen_ok or not _is_deen(s)})
+    return sorted({_migrated(s) for s in without_deen(scopes, agent_id, st)})
+
+
+def without_deen(scopes: list[str], agent_id: str, settings: Settings | None = None) -> list[str]:
+    """The same scopes, minus deen unless this very agent is allow-listed for it."""
+    deen_ok = agent_id in (settings or get_settings()).brain_deen_agents
+    return [s for s in scopes if deen_ok or not _is_deen(s)]
 
 
 async def apply(

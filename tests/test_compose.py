@@ -5,6 +5,7 @@ secrets in the file, Neo4j sized per docs/10 §7."""
 import re
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,6 +31,7 @@ def test_images_are_pinned_not_latest():
     assert re.fullmatch(r"neo4j:\d{4}\.\d+\.\d+", SERVICES["neo4j"]["image"])  # exact patch
 
 
+@pytest.mark.guard
 def test_every_service_restarts_and_has_a_memory_limit_and_healthcheck():
     for name, svc in SERVICES.items():
         assert svc["restart"] == "unless-stopped", name
@@ -102,6 +104,7 @@ def test_dockerfile_ships_the_brain_package_and_runs_unprivileged():
     assert not re.search(r"(?im)^FROM\s+\S+:latest", text)
 
 
+@pytest.mark.guard
 def test_every_env_var_compose_uses_is_documented_in_env_example():
     example = (ROOT / ".env.example").read_text()
     for var in (

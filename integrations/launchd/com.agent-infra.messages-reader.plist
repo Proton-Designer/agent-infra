@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The Messages reader (integrations/messages-reader/reader.c), the one program with Full Disk Access. launchd starts the
+     binary itself, never through a shell, uv or the hub, so that the permission is this program's alone. It takes no
+     arguments and reads nothing from the environment. Install: integrations/launchd/install-messages-reader.sh -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.agent-infra.messages-reader</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__HOME__/Library/Application Support/agent-infra/bin/messages-reader</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>30</integer>
+  <key>ProcessType</key><string>Background</string>
+  <key>Umask</key><integer>63</integer>
+  <key>StandardOutPath</key><string>__HOME__/Library/Logs/agent-infra/messages-reader.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/Library/Logs/agent-infra/messages-reader.log</string>
+</dict>
+</plist>

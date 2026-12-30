@@ -1,0 +1,64 @@
+{# Everything under the command bar of the new Home. Redrawn by each press and every 30 s (home-next.js holds the refresh back while
+   something is open). Peer text is autoescaped; every control has a stable id so that the keyboard keeps its place. #}
+{% from "console/home/_macros.html" import bar, chev, task_opens, snooze, dismiss, dismiss_all %}
+{% from "console/_owner_menu.html" import owner_menu %}
+<div id="hx-root" class="h-root" data-owner="{{ b.owner }}" data-hidden="{{ 1 if show_hidden else '' }}" hx-get="/dashboard/home-next/body" hx-trigger="refresh, every 30s" hx-swap="outerHTML"{% if oob %} hx-swap-oob="true"{% endif %}>
+{% if error %}<p class="n-note bad" role="alert">{{ error }}</p>{% endif %}
+{% if sent %}<p class="n-note" role="status" data-qa="ny-sent">{{ sent }}</p>{% endif %}
+<div class="h-cols"><div class="h-mainc">
+<section id="needs" aria-label="Needs you" data-qa="needs-card"><h2>Needs you <span class="n-n" data-qa="needs-count">{{ b.count }}</span></h2>
+<div class="n-list">
+{% for r in b.needs %}<div class="h-ask" data-qa="ny-row" data-key="{{ r.key }}">
+<b class="h-tag k-{{ r.tone }}">{{ r.kind }}</b>
+<button type="button" class="h-open" id="ask-{{ r.id }}" data-drawer="/dashboard/home-next/ask/{{ r.key|urlencode }}" data-qa="ny-open"><strong>{{ r.title }}</strong><span>{% if r.project_name %}<b>{{ r.project_name }}</b>{% endif %}{% if r.who %}{% if r.project_name %} · {% endif %}{{ r.who }}{% endif %}{% if r.due %} · <span class="{{ 'c-bad' if r.due.now }}">Due {{ r.due.word }}</span>{% endif %}</span></button>
+{% if r.kind == "Assign" %}{{ owner_menu(r.menu) }}{% else %}<button type="button" class="n-act primary" id="act-{{ r.id }}" data-drawer="/dashboard/home-next/ask/{{ r.key|urlencode }}" aria-label="{{ r.button }}: {{ r.title }}">{{ r.button }}</button>{% endif %}
+</div>
+{% else %}<p class="n-empty">Nothing is waiting for you.</p>{% endfor %}
+</div>
+<div class="h-quiet">
+{% if b.dismissable|length > 1 %}{{ dismiss_all(b.dismissable, "rows") }}{% endif %}
+{% if b.card.snoozed %}<span>{{ b.card.snoozed }} snoozed</span>{% endif %}
+{% if b.hidden.count %}{% if show_hidden %}<button type="button" class="n-link" id="hx-hidden" data-hidden-toggle="">Hide the {{ b.hidden.count }} test and system events again</button>{% else %}<button type="button" class="n-link" id="hx-hidden" data-hidden-toggle="1">{{ b.hidden.count }} test/system events hidden</button>{% endif %}{% endif %}
+{% if b.setup %}<a href="{{ b.setup.href }}">Setup: {{ b.setup.steps_left }} step{{ "s" if b.setup.steps_left != 1 }} left</a>{% endif %}
+<a href="/dashboard/activity">All activity</a>
+</div>
+{% if show_hidden and b.hidden["items"] %}<ul class="h-hid">{% for x in b.hidden["items"] %}<li>{{ x.title }}{% if x.count > 1 %} ×{{ x.count }}{% endif %}</li>{% endfor %}</ul>{% endif %}
+{% if b.card.system_items %}<section class="h-sys" id="system">
+<button type="button" class="n-link n-parts" id="f-system" data-toggle="hx-system" aria-expanded="false">{{ chev() }}{{ b.card.system_items|length }} system item{{ "s need" if b.card.system_items|length != 1 else " needs" }} a look</button>
+<div id="hx-system" class="n-list" hidden><div class="h-line">{{ dismiss_all(b.card.system_items, "system") }}<a href="/dashboard/security">View</a></div>
+{% for n in b.card.system_items %}<div class="h-line" data-qa="ny-system"><span>{{ n.text }}</span>{{ snooze(n, "sys-" ~ loop.index) }}{{ dismiss(n, "sys-" ~ loop.index) }}</div>{% endfor %}</div></section>{% endif %}
+{% if b.card.notices %}<section>
+<button type="button" class="n-link n-parts" id="f-notes" data-toggle="hx-notes" aria-expanded="false">{{ chev() }}{{ b.card.notices|length }} notice{{ "s" if b.card.notices|length != 1 }}</button>
+<div id="hx-notes" class="n-list" hidden><div class="h-line">{{ dismiss_all(b.card.notices, "notes") }}</div>
+{% for n in b.card.notices %}<div class="h-line" data-qa="ny-notice"><details class="h-note"><summary id="nt-{{ loop.index }}">{{ n.preview }}</summary><div>{{ n.text }}</div></details><span class="h-age">{{ n.age }}</span>{{ snooze(n, "note-" ~ loop.index) }}{{ dismiss(n, "note-" ~ loop.index, qa="ny-notice-done") }}</div>{% endfor %}</div></section>{% endif %}
+</section>
+
+<section aria-label="Projects"><div class="n-bar h-pbar"><h2>Projects <span class="n-n">{{ b.projects|length }}</span></h2><div class="h-tools">
+<button type="button" class="n-pick n-fil{{ ' on' if b.filter.chosen }}" id="pk-filter" popovertarget="om-filter" aria-haspopup="dialog" aria-label="Whose projects to show, now {{ b.filter.name or 'everyone’s' }}"><span>{{ "Owner: " ~ b.filter.name if b.filter.chosen else "All owners" }}</span>{{ chev() }}</button>
+<div class="n-pop" id="om-filter" popover="auto" role="dialog" aria-label="Whose projects to show">
+<input type="text" id="hx-find" placeholder="Find an agent or team" aria-label="Find an agent or team" autocomplete="off">
+<button type="button" class="n-opt n-show" id="ow-all" data-show="" aria-pressed="{{ 'false' if b.filter.chosen else 'true' }}"><span>All owners</span><small>{{ b.filter.all or "" }}</small></button>
+{% for g in b.filter.groups %}{% if g.title %}<b class="n-gl">{{ g.title }}</b>{% endif %}{% for o in g.rows %}<button type="button" class="n-opt n-show" id="ow-{{ loop.index }}-{{ g.title or 'me' }}" data-show="{{ o.key }}" data-name="{{ o.name|lower }}" aria-pressed="{{ 'true' if b.filter.chosen == o.key else 'false' }}"><span>{{ o.name }}</span><small>{{ o.n or "" }}</small></button>{% endfor %}{% endfor %}
+<p id="hx-none" hidden>No agent or team with that name.</p>
+</div>
+<button type="button" class="primary" id="newp" data-drawer="/dashboard/home-next/project/new">New project</button>
+<button type="button" id="newt" data-drawer="/dashboard/work/tasks/new">New task</button>
+</div></div>
+<div class="n-list">{% for p in b.projects %}{% include "console/home/_prow.html" %}{% else %}<p class="n-empty">No projects here.</p>{% endfor %}</div></section>
+
+{% if b.done %}<section><button type="button" class="n-link n-parts" id="f-done" data-toggle="hx-done" aria-expanded="false">{{ chev() }}Done: {{ b.done|length }}</button>
+<div id="hx-done" class="n-list" hidden>{% for p in b.done %}{% include "console/home/_prow.html" %}{% endfor %}</div></section>{% endif %}
+{% if b.loose %}<section><button type="button" class="n-link n-parts" id="f-loose" data-toggle="hx-loose" aria-expanded="false">{{ chev() }}Tasks without a project: {{ b.loose|length }}</button>
+<div id="hx-loose" class="n-list" hidden>{% for t in b.loose %}<div class="n-set"><span class="n-txt"><strong>{{ t.title }}</strong><small>{{ t.who }} · {{ t.stage }}</small></span><button type="button" class="n-act" id="lt-{{ loop.index }}" {{ task_opens(t) }} aria-label="Open {{ t.title }}">Open</button></div>{% endfor %}</div></section>{% endif %}
+{% if b.skipped.n %}<section><button type="button" class="n-link n-parts" id="f-skip" data-toggle="hx-skip" aria-expanded="false">{{ chev() }}Skipped today: {{ b.skipped.n }}</button>
+<div id="hx-skip" hidden><p class="n-hint">Haiku saw nothing to do in these.</p><div class="n-list">{% for x in b.skipped.rows %}<div class="n-set tall"><span class="n-txt"><strong>{{ x.what }}</strong><small>{% if x.why %}{{ x.why }}{{ "." if x.why[-1] not in ".!?…" }} {% endif %}{% if x["from"] %}From {{ x["from"] }}.{% endif %}</small></span><form hx-post="/dashboard/home-next/bring-back" hx-target="#hx-root" hx-swap="outerHTML" hx-disabled-elt="find button"><input type="hidden" name="result" value="{{ x.id }}"><button type="submit" class="n-act" id="bb-{{ x.id }}" aria-label="Bring back: {{ x.what }}">Bring back</button></form></div>{% endfor %}</div></div></section>{% endif %}
+{% if b.skipped.private %}<p class="n-foot">{{ b.skipped.private }} private or unreadable today, not read.</p>{% endif %}
+</div>
+
+<aside class="h-sidec" aria-label="At a glance">
+<section><h2>Teams</h2><div class="n-list">{% for t in b.teams %}<a class="h-mini" id="tm-{{ loop.index }}" href="{{ t.href }}"><span><strong>{{ t.name }}</strong><small>{{ t.project }}</small></span><small class="{{ t.tone }}">{{ t.word }}</small></a>{% else %}<a class="h-mini" id="tm-none" href="/dashboard/agents"><span><strong>No teams yet</strong><small>New team</small></span></a>{% endfor %}</div></section>
+{% if b.coming %}<section><h2>Coming up</h2><div class="n-list">{% for e in b.coming %}<div class="h-mini"><span><strong>{{ e.title }}</strong><small>{{ e.when }}</small></span></div>{% endfor %}</div></section>{% endif %}
+{% if b.plan %}<section class="h-plans">{% with plan = b.plan %}{% include "console/_plan_meter.html" %}{% endwith %}</section>{% endif %}
+</aside></div>
+{% if toast %}<div class="h-toast" id="hx-toast" role="status"><span>{{ toast.text }}</span>{% if toast.change %}<form hx-post="/dashboard/home-next/undo" hx-target="#hx-root" hx-swap="outerHTML" hx-disabled-elt="find button"><input type="hidden" name="change" value="{{ toast.change }}"><button type="submit" id="hx-undo" class="h-undo">Undo</button></form>{% endif %}</div>{% endif %}
+</div>

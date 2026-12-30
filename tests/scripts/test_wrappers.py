@@ -59,6 +59,7 @@ OTHER = {
 }
 
 
+@pytest.mark.guard
 def test_every_python_wrapper_is_either_tested_here_or_listed_as_other():
     """A new scripts/*.sh that runs python must be added to WRAPPERS (or consciously to OTHER)."""
     shells = {p.name for p in SCRIPTS.glob("*.sh") if re.search(r"\bpython3?\b", p.read_text())}
@@ -127,6 +128,7 @@ def scripts_importing_the_repo() -> list[Path]:
     return out
 
 
+@pytest.mark.guard
 @pytest.mark.parametrize("path", scripts_importing_the_repo(), ids=lambda p: p.name)
 def test_a_script_that_imports_repo_packages_puts_the_repo_on_sys_path(path):
     src = path.read_text()
@@ -135,6 +137,7 @@ def test_a_script_that_imports_repo_packages_puts_the_repo_on_sys_path(path):
     )
 
 
+@pytest.mark.guard
 def test_the_guard_can_fail():
     """Positive control for the AST guard: a synthetic script with a lazy `import hub` and no sys.path line is flagged."""
     src = "def f():\n    from hub.mcp import tools\n"

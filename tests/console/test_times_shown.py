@@ -38,7 +38,7 @@ MAY = {
     ZONED: """
         console/dod.py:_day console/home.py:build console/plan_meter.py:_when,projection delivery/deadman.py:_clock
         delivery/digest.py:post_daily facts/card.py:day,_build,note_text items/plan.py:_at messages/attention.py:quiet_until,collect
-        teams/pipeline.py:_in_quiet_hours sources/hand.py:day_of""",
+         console/home_next_view.py:body,day_word,when teams/pipeline.py:_in_quiet_hours sources/hand.py:day_of""",
     AGENTS: """
         bridges/slack_ring.py:ring_text delivery/email_ring.py:subject delivery/wake.py:_retry
         gates/recorder.py:silence,sweep mcp/teams_tools.py:<module> messages/breaks.py:_said,ring_due owners/service.py:_give,_not_claimed teams/waits.py:jobs""",
@@ -153,6 +153,7 @@ def in_python() -> dict[str, list[str]]:
     return out
 
 
+@pytest.mark.guard
 def test_no_time_is_cut_or_formatted_outside_the_one_helper():
     found, may = in_python(), listed()
     new = {k: v for k, v in found.items() if k not in may}
@@ -160,6 +161,7 @@ def test_no_time_is_cut_or_formatted_outside_the_one_helper():
     assert not (gone := set(may) - set(found)), f"no longer there, take it off the list: {gone}"
 
 
+@pytest.mark.guard
 @pytest.mark.parametrize(
     "bad",
     [
@@ -199,6 +201,8 @@ TEXT_ALREADY = {  # these are words made with timefmt, not times
     "_plan_meter.html": ("{{ m.seen_at }}",),
     "_brain_proposals.html": ("{{ r.since }}",),
     "_brain_findings.html": ("{{ r.since }}",),
+    "_ask.html": ("{{ x.at }}",),
+    "_project.html": ("{{ x.deadline }}",),
 }
 
 
@@ -218,6 +222,7 @@ def raw_times(name: str, text: str) -> list[str]:
     return out
 
 
+@pytest.mark.guard
 def test_no_template_prints_a_stored_time():
     found = {
         p.name: got
@@ -254,6 +259,7 @@ def shown_raw(text: str) -> list[str]:
     return [m[0] for scan in (SHOWN, VIEWERS) for m in scan.finditer(text)]
 
 
+@pytest.mark.guard
 def test_no_script_shows_a_stored_time():
     found = {
         p.name: shown_raw(p.read_text(encoding="utf-8"))

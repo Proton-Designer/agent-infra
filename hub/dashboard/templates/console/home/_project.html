@@ -1,0 +1,42 @@
+{# The project panel. Names, summaries and lines from outside are autoescaped. #}
+{% from "console/home/_macros.html" import bar, dhead, task_opens %}
+{% from "console/_owner_menu.html" import owner_menu %}
+<div id="hx-panel" class="h-dr" data-qa="project-panel">
+{% if x.gone %}{% call dhead("Not there") %}{% endcall %}<p>This project is no longer there.</p>
+{% else %}{% set base = "/dashboard/home-next/project/" ~ x.id %}
+{% call dhead(x.name) %}<small>{{ x.done ~ " of " ~ x.total ~ " tasks done" if x.total else "No tasks yet" }}</small>{% endcall %}
+{% if error %}<p class="n-note bad" role="alert" data-qa="panel-error">{{ error }}</p>{% endif %}
+{% if said %}<p class="n-note" role="status">{{ said }}</p>{% endif %}
+{% if learn %}<div class="n-learn" role="group" aria-label="Next time" data-qa="learn"><span>Sort messages like this under <b>{{ learn.name }}</b> next time?</span>
+<form hx-post="/dashboard/home-next/learn" hx-target="#hx-panel" hx-swap="outerHTML" hx-disabled-elt="find button"><input type="hidden" name="project" value="{{ x.id }}"><input type="hidden" name="result" value="{{ learn.result }}"><input type="hidden" name="domain" value="{{ learn.domain }}"><input type="hidden" name="panel" value="{{ x.tab }}"><button type="submit" class="primary" id="hx-learn">Yes</button></form>
+<button type="button" id="hx-once" hx-get="/dashboard/home-next/project/{{ x.id }}?tab={{ x.tab }}" hx-target="#hx-panel" hx-swap="outerHTML">Only this one</button></div>{% endif %}
+{% if x.total %}{{ bar(x.done, x.total) }}{% endif %}
+{% for w in x.waiting %}<div class="n-learn"><span><b>Waiting for you:</b> {{ w.title }}</span><button type="button" class="primary" id="wa-{{ w.id }}" hx-get="/dashboard/home-next/ask/{{ w.key|urlencode }}" hx-target="#t-drawer" hx-swap="innerHTML">{{ w.button }}</button></div>{% endfor %}
+<dl class="h-dl">
+<dt>Owner</dt><dd>{{ owner_menu(x.menu) }}</dd>
+<dt>Working on it</dt><dd>{{ x.working }}</dd>
+<dt><label for="hx-domain">Domain</label></dt><dd><select id="hx-domain" name="domain" hx-post="/dashboard/home-next/domain" hx-vals='{{ {"project": x.id, "panel": x.tab}|tojson }}' hx-trigger="change" hx-target="#hx-panel" hx-swap="outerHTML">{% for d in x.domains %}<option value="{{ d.id }}"{{ " selected" if d.id == x.domain_id }}>{{ d.name }}</option>{% endfor %}<option value=""{{ " selected" if not x.domain_id }}>None</option></select></dd>
+<dt>Deadline</dt><dd>{{ x.deadline }}</dd>
+<dt>Done when</dt><dd>{{ x.done_when }}</dd>
+<dt>Why it’s here</dt><dd>{{ x.why }}</dd>
+{% if x.summary %}<dt>About</dt><dd>{{ x.summary }}{% if x.summary_by %} <small class="n-foot">Written by {{ x.summary_by }}.</small>{% endif %}</dd>{% endif %}
+</dl>
+<div class="n-tabs h-sub" role="tablist">{% for k, label in x.tabs %}<button type="button" role="tab" id="dt-{{ k }}" aria-selected="{{ 'true' if x.tab == k else 'false' }}" hx-get="{{ base }}?tab={{ k }}" hx-target="#hx-panel" hx-swap="outerHTML">{{ label }}</button>{% endfor %}</div>
+{% if x.tab == "tasks" %}<div class="n-list">{% for t in x.tasks %}<button type="button" class="h-mini" id="pt-{{ loop.index }}" {{ task_opens(t) }}><span><strong>{{ t.title }}</strong><small>{{ t.who }}</small></span><small class="{{ 'c-ok' if t.stage == 'Done' else ('c-warn' if t.stage == 'Blocked' else '') }}">{{ t.stage }}</small></button>{% else %}<p class="n-empty">{{ "The owner adds the tasks." if x.lead else "Tasks appear once somebody owns it." }}</p>{% endfor %}
+<form class="n-add" hx-post="/dashboard/home-next/task" hx-target="#hx-panel" hx-swap="outerHTML" hx-disabled-elt="find button"><input type="hidden" name="project" value="{{ x.id }}"><input type="text" id="hx-task" name="title" maxlength="200" required placeholder="Add a task" aria-label="Add a task" autocomplete="off" value="{{ typed|default('') }}"><button type="submit" id="hx-addtask">Add</button></form></div>
+<button type="button" class="n-link" id="hx-newtask" hx-get="/dashboard/work/tasks/new?project={{ x.id }}" hx-target="#t-drawer" hx-swap="innerHTML">Add one with more options</button>
+{% elif x.tab == "files" %}<div class="n-list">{% for f in x.files %}<div class="n-set"><span class="n-txt"><strong><bdi>{{ f.name }}</bdi></strong>{% if f.task %}<small><bdi>{{ f.task }}</bdi></small>{% endif %}</span><a class="h-btn" href="{{ f.href }}" download aria-label="Open {{ f.name }}">Open</a></div>{% else %}<p class="n-empty">No files yet.</p>{% endfor %}</div>
+{% elif x.tab == "messages" %}<div class="n-list">
+{% for m in x.things %}<div class="h-mv"><small>{{ m.when }}</small><span>{{ m.line }}</span></div>{% endfor %}
+{% if x.chat %}{% for m in x.chat.lines %}<div class="h-mv"><small>{{ m.who }} · {{ m.when }}</small><span>{{ m.text }}</span></div>{% endfor %}{% endif %}
+{% if not x.things and not (x.chat and x.chat.lines) %}<p class="n-empty">No messages yet.</p>{% endif %}
+{% if x.lead %}<form class="n-add" hx-post="/dashboard/home-next/message" hx-target="#hx-panel" hx-swap="outerHTML" hx-disabled-elt="find button"><input type="hidden" name="project" value="{{ x.id }}"><input type="text" id="hx-msg" name="text" maxlength="2000" required placeholder="Message {{ x.lead }}" aria-label="Message the owner" autocomplete="off" value="{{ typed|default('') }}"><button type="submit" id="hx-msgsend">Send</button></form>{% endif %}</div>
+{% if x.chat and x.chat.href %}<a href="{{ x.chat.href }}">Open the whole chat with {{ x.chat.name }}</a>{% endif %}
+{% else %}<div class="n-list">{% for e in x.history %}<div class="h-mini"><span><strong>{{ e.text }}</strong><small>{{ e.by }} · {{ e.when }}</small></span></div>{% else %}<p class="n-empty">Nothing yet.</p>{% endfor %}</div>{% endif %}
+<div class="h-tools h-foot">
+<form hx-post="/dashboard/home-next/done-project" hx-target="#hx-root" hx-swap="outerHTML" hx-disabled-elt="find button"><input type="hidden" name="project" value="{{ x.id }}"><input type="hidden" name="to" value="{{ 'open' if x.is_done else 'done' }}"><button type="submit" id="hx-markdone">{{ "Reopen" if x.is_done else "Mark done" }}</button></form>
+<button type="button" class="danger n-del" id="hx-del" data-sure="open" aria-expanded="false">Delete</button></div>
+<div id="hx-sure" class="n-learn n-warn" hidden><span><b>Delete this project?</b> {% if x.stop %}{{ x.stop }} is told to stop. {% endif %}The original messages and files stay where they are.</span>
+<form hx-post="/dashboard/home-next/delete" hx-target="#hx-root" hx-swap="outerHTML" hx-disabled-elt="find button"><input type="hidden" name="project" value="{{ x.id }}"><button type="submit" class="danger" id="hx-del2">Delete</button></form><button type="button" class="ghost" id="hx-keep" data-sure="keep">Keep</button></div>
+{% endif %}
+</div>

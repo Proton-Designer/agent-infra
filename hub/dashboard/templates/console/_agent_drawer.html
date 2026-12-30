@@ -26,6 +26,7 @@
 {% if c.task_full %}<dt>Doing</dt><dd>{{ c.task_full }}</dd>{% endif %}
 {% if c.linked_task %}<dt>Hub task</dt><dd>{{ c.linked_task.title }} <span class="muted">({{ c.linked_task.state }})</span></dd>{% endif %}
 </dl></section>{% endif %}
+{% if own is not none %}{% with agent_id = d.id %}{% include "console/_agent_own.html" %}{% endwith %}{% endif %}
 {% if d.kind in ("claude_app", "chatgpt", "gemini", "perplexity") and not d.protected %}<section class="dc" data-qa="drawer-rename"><h4>Shown name</h4>
 {% if rename_error %}<p class="err" role="alert">{{ rename_error }}</p>{% endif %}
 <form class="ad-give" hx-post="/dashboard/agents/{{ d.id|urlencode }}/rename" hx-target="closest [data-agent-host]" hx-swap="innerHTML"><input name="display_name" required maxlength="60" value="{{ d.head.name or "" }}" aria-label="Shown name" autocomplete="off"><button type="submit">Rename</button></form>
@@ -69,7 +70,7 @@
 {% if d.protected %}<p class="muted">This identity cannot be revoked here; rotate its token with <code>hub token rotate</code> on the Mini.</p>
 {% else %}
 <div id="drawer-actions" class="actions" data-qa="agent-actions">
-{% if d.persona_of %}<p class="muted">A {{ d.persona_of }}: it has no token of its own (it speaks through its connector's token).</p>{% else %}<button class="danger" data-qa="agent-rotate" hx-post="/dashboard/agents/{{ d.id|urlencode }}/rotate" hx-target="#drawer-actions" hx-swap="innerHTML">Rotate token…</button>{% endif %}
+{% if d.persona_of %}<p class="muted">A {{ d.persona_of }}: it has no token of its own to rotate (it speaks through its connector's sign-in).</p>{% else %}<button class="danger" data-qa="agent-rotate" hx-post="/dashboard/agents/{{ d.id|urlencode }}/rotate" hx-target="#drawer-actions" hx-swap="innerHTML">Rotate token…</button>{% endif %}
 <button class="danger" hx-post="/dashboard/agents/{{ d.id|urlencode }}/revoke" hx-target="#drawer-actions" hx-swap="innerHTML">Revoke agent…</button>
 </div>{% endif %}
 </section>

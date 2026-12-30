@@ -13,6 +13,7 @@ from fastapi.responses import HTMLResponse, Response
 
 from hub.agents import personas
 from hub.agents import service as agents
+from hub.agents.label import owner_label
 from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
@@ -23,9 +24,10 @@ from hub.console.compress import Compressed
 from hub.console.rules import pill_rows
 from hub.console.teams_router import source
 from hub.dashboard import auth
-from hub.dashboard.router import _owner_or_redirect, render
+from hub.dashboard.router import _owner_or_redirect, _public_origin, render
 from hub.mcp import tool_lists
 from hub.messages import forward, roles
+from hub.oauth import families, slots
 from hub.rooms.errors import HubError
 
 router = APIRouter(
@@ -58,6 +60,7 @@ async def _drawer(request: Request, agent_id: str, **extra: object) -> HTMLRespo
     if held is not None:  # suggestions for "Give role": the roles that exist and it does not hold
         known = await get_db(request).fetchall("SELECT name FROM roles ORDER BY name")
         extra["role_options"] = [r["name"] for r in known if r["name"] not in held]
+    extra["own"] = await _own(request, d["id"], d["kind"], d["tier"])
     extra["tool_list"] = await tool_lists.card(request.app.state, agent_id, d["kind"], d["tier"])
     reads = await forward.settings(get_db(request), agent_id)
     live = await get_db(request).fetchall(
@@ -172,6 +175,105 @@ async def drawer(
     async with get_db(request).write() as c:  # message snippets are shown: the view is audited
         await audit(c, ctx.agent_id, "console.agent_view", agent_id, {"ip": client_ip(request)})
     return await _drawer(request, agent_id)
+
+
+async def _own(request: Request, agent_id: str, kind: str, tier: str) -> dict[str, object] | None:
+    """What an agent's page says of its connection: shared, being moved to an address of its own, or on it. None: not a cloud chat."""
+    origin = _public_origin(request)
+    if not origin or kind not in slots.KINDS or tier != "public":
+        return None
+    db = get_db(request)
+    found = await slots.listing(db, origin, agent_id=agent_id)
+    door = await db.fetchone(
+        "SELECT p.door_id, d.display_name FROM personas p JOIN agents d ON d.id=p.door_id"
+        " WHERE p.agent_id=? AND p.revoked_at IS NULL",
+        (agent_id,),
+    )
+    if not (found or door) and not await db.fetchone(
+        "SELECT 1 FROM oauth_grants WHERE agent_id=?", (agent_id,)
+    ):
+        return None  # it has never signed in through an app
+    return {
+        "slot": found[0] if found else None,
+        "door": owner_label(door["door_id"], door["display_name"]) if door else "",
+        "app": families.vendor(kind)[0],
+        "brain": bool(request.app.state.settings.public_brain_url),
+    }
+
+
+async def _own_section(
+    request: Request, agent_id: str, error: str | None = None, ct: str = ""
+) -> HTMLResponse:
+    a = await agents.get_agent(get_db(request), agent_id)
+    if a is None:
+        raise HTTPException(404, detail={"code": "not_found", "message": "no such agent"})
+    own = await _own(request, a["id"], a["kind"], a["trust_tier"])
+    if own is None:
+        raise HTTPException(404, detail={"code": "not_found", "message": "not a cloud chat"})
+    return render(
+        request, "console/_agent_own.html", agent_id=a["id"], own=own, own_error=error, ct=ct
+    )
+
+
+@router.get("/agents/{agent_id}/own", response_class=HTMLResponse)
+async def own_address(
+    agent_id: str, request: Request, ctx: AuthContext = Depends(auth.owner)
+) -> HTMLResponse:
+    """The section by itself: the open page asks for it while a move is under way, so it says by itself when the new address works."""
+    return await _own_section(request, _id(agent_id))
+
+
+@router.post("/agents/{agent_id}/own", response_class=HTMLResponse)
+async def own_address_new(
+    agent_id: str, request: Request, ctx: AuthContext = Depends(auth.owner)
+) -> HTMLResponse:
+    """OWN-ADDRESS, step one: the agent gets a connector address of its own beside the way it speaks today."""
+    auth.check_csrf(request)
+    agent_id, error = _id(agent_id), None
+    try:
+        await slots.create_for(get_db(request), ctx.agent_id, agent_id)
+    except slots.SlotError as e:
+        error = str(e)
+    return await _own_section(request, agent_id, error)
+
+
+@router.post("/agents/{agent_id}/own/{step}", response_class=HTMLResponse)
+async def own_address_step(
+    agent_id: str,
+    step: str,
+    request: Request,
+    confirm: str = Form(default="", max_length=5),
+    ct: str = Form(default="", max_length=80),
+    ctx: AuthContext = Depends(auth.owner),
+) -> HTMLResponse:
+    """OWN-ADDRESS, the other two: `close` the new address again, or `retire` the old way in (asked twice, as revoking is)."""
+    auth.check_csrf(request)
+    agent_id, db = _id(agent_id), get_db(request)
+    found = await slots.listing(db, "", agent_id=agent_id)
+    if step not in ("close", "retire"):
+        raise HTTPException(404, detail={"code": "not_found", "message": "no such step"})
+    if not found:  # a second tab, or the Security page
+        return await _own_section(
+            request, agent_id, "that address is no longer there: it was closed"
+        )
+    slug = found[0]["slug"]
+    if step == "retire":
+        if confirm != "yes":  # the first press never retires, also when it works from now on
+            if why := slots.not_yet(found[0]):
+                return await _own_section(request, agent_id, why)
+            return await _own_section(
+                request, agent_id, ct=step2.mint("retire", agent_id, ctx.agent_id)
+            )
+        if (v := step2.verdict(ct, "retire", agent_id, ctx.agent_id)) != "ok":
+            await step2.denied(db, request, ctx.agent_id, "retire", agent_id, v)
+            return await _own_section(request, agent_id, "that question had run out: press again")
+    try:
+        await (slots.finish_move if step == "retire" else slots.close)(
+            db, ctx.agent_id, slug, request.app.state.notifier
+        )
+    except slots.SlotError as e:
+        return await _own_section(request, agent_id, str(e))
+    return await _own_section(request, agent_id)
 
 
 @router.post("/agents/{agent_id}/roles", response_class=HTMLResponse)
@@ -368,7 +470,7 @@ async def register_local(request: Request, ctx: AuthContext = Depends(auth.owner
 
 @router.get("/agents/register/cloud", response_class=HTMLResponse)
 async def register_cloud(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HTMLResponse:
-    from hub.dashboard.router import _oauth_view, _public_origin
+    from hub.dashboard.router import _oauth_view
 
     st = request.app.state
     origin = _public_origin(request)

@@ -73,6 +73,12 @@ async def sources(db: Database, ctx: AuthContext, accounts: Accounts, cfg: Confi
             " FROM sort_queue GROUP BY source_id"
         )
     }
+    chosen = {
+        r["source_id"]: r["n"]
+        for r in await db.fetchall(
+            "SELECT source_id, COUNT(*) AS n FROM source_chats GROUP BY source_id"
+        )
+    }
     modes = {
         "gmail": await config.mode(db, config.GMAIL_MODE_KEY, cfg.gmail_mode),
         "calendar": await config.mode(db, config.CALENDAR_MODE_KEY, cfg.calendar_mode),
@@ -80,10 +86,11 @@ async def sources(db: Database, ctx: AuthContext, accounts: Accounts, cfg: Confi
     out = []
     for e in CATALOGUE:
         row, run = rows.get(e.id), runs.get(e.collector) if e.kind else None
-        signed = bool(e.kind and not e.needs) and await accounts.of(e.kind, e.account).signed_in(
-            e.kind  # pyright: ignore[reportArgumentType]
-        )
+        signed = e.kind == "imessage"  # nothing to sign in to
+        if e.kind and not e.needs and not signed:
+            signed = await accounts.of(e.kind, e.account).signed_in(e.kind)  # pyright: ignore[reportArgumentType]
         waiting, total = counts.get(e.id, (0, 0))
+        total += chosen.get(e.id, 0)
         present = e.collector in ("mail", "calendar") if e.kind else False
         out.append(
             Seen(
@@ -142,9 +149,13 @@ async def connect(
         raise HubError(409, f"{e.label}: {e.needs.lower()}")
     if panel is not None and panel != await drawn(db, e.id):
         raise Stale
-    if not await accounts.of(e.kind, e.account).signed_in(e.kind):  # pyright: ignore[reportArgumentType]
+    if e.kind != "imessage" and not await accounts.of(e.kind, e.account).signed_in(e.kind):  # pyright: ignore[reportArgumentType]
         return False
     async with db.write() as c:
+        if e.kind == "imessage":
+            async with c.execute("SELECT 1 FROM source_chats WHERE source_id=?", (e.id,)) as cur:
+                if await cur.fetchone() is None:
+                    raise HubError(409, "choose at least one chat first")
         async with c.execute("SELECT state, updated_at FROM sources WHERE id=?", (e.id,)) as cur:
             row = await cur.fetchone()
         if panel is not None and panel != (f"{row['state']}|{row['updated_at']}" if row else ""):
@@ -159,13 +170,16 @@ async def disconnect(db: Database, ctx: AuthContext, source_id: str, now: dateti
     _him(ctx)
     e = entry_of(source_id)
     async with db.write() as c:
-        await _upsert(c, e, "off", "{}", now)
-        await store.collector_off(c, e.collector)
-        # connected again it starts at that moment: what came meanwhile is not read
-        await c.execute(
-            "UPDATE collectors SET cursor=NULL, last_ok=NULL WHERE name=?", (e.collector,)
-        )
-        await audit(c, ctx.agent_id, "board.source_disconnect", e.id)
+        await off(c, ctx, e, now)
+
+
+async def off(c: aiosqlite.Connection, ctx: AuthContext, e: Entry, now: datetime) -> None:
+    """Inside the caller's write transaction."""
+    await _upsert(c, e, "off", "{}", now)
+    await store.collector_off(c, e.collector)
+    # connected again it starts at that moment: what came meanwhile is not read
+    await c.execute("UPDATE collectors SET cursor=NULL, last_ok=NULL WHERE name=?", (e.collector,))
+    await audit(c, ctx.agent_id, "board.source_disconnect", e.id)
 
 
 async def forget(db: Database, ctx: AuthContext, source_id: str) -> int:

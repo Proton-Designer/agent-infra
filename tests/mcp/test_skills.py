@@ -18,6 +18,7 @@ NAMES = ["hub-directive-brief", "hub-handoff", "hub-standup"]  # offered over MC
 PLUGIN_ONLY = ["hub-batch"]  # needs a shell and the checkout: of no use to a cloud connector
 
 
+@pytest.mark.guard
 def test_every_plugin_skill_is_well_formed_and_small():
     found = skills.load()
     assert [s["frontmatter"]["name"] for s in found] == sorted(NAMES + PLUGIN_ONLY)

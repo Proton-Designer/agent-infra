@@ -44,11 +44,13 @@ def via_label(client_id: str | None, slots_csv: str | None) -> str:
     it, so it must never look like a named agent."""
     host = urlsplit(client_id or "").hostname or "a registered app"
     slots = (slots_csv or "").split(",")
-    named = sorted(s for s in slots if s)
+    named = sorted(
+        {s for s in slots if s}
+    )  # Gemini is another client each time it is added: one address, several grants
     if not named:
         return f"{host} shared connector (any chat on the account)"
     own = ", ".join(f"/a/{s}" for s in named)
-    return f"{host} {own}" if len(named) == len(slots) else f"{host} {own} AND the shared connector"
+    return f"{host} {own}" if "" not in slots else f"{host} {own} AND the shared connector"
 
 
 def to_envelope(row: Any) -> dict[str, Any]:

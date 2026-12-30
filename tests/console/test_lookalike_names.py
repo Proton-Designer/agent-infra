@@ -122,6 +122,7 @@ async def test_the_agents_cards_and_the_chat_list_show_the_verified_id(hub):
     assert all(p["name"] != "Jarvis" for p in picked)
 
 
+@pytest.mark.guard
 def test_no_template_prints_a_display_name_raw():
     bad = []
     for p in (HUB / "dashboard" / "templates").rglob("*.html"):
@@ -136,6 +137,7 @@ def test_no_template_prints_a_display_name_raw():
 
 # Every place in the code that reads a display name. A new one fails here on purpose: show it through hub/agents/label.py
 # (owner_label, or plain + shown_id), then count it.
+@pytest.mark.guard
 def test_no_new_reader_of_display_name_appears_unnoticed():
     found = Counter()
     for folder in (
@@ -159,7 +161,7 @@ KNOWN_READERS: dict[str, int] = {
     # inside a persona's own label.
     "agents/door.py": 2,
     "agents/rename.py": 2,
-    "mcp/keyed.py": 2,
+    "mcp/keyed.py": 1,  # hands the row of personas.shared_door to that line
     "console/rules.py": 2,  # layer tree and pickers: through owner_label
     "messages/attention.py": 2,  # owner lines: through owner_label
     "console/brain_health_router.py": 2,  # proposal authors: through owner_label
@@ -168,8 +170,9 @@ KNOWN_READERS: dict[str, int] = {
     "agents/service.py": 24,  # + rename_connector: writes the shown name after name_clash, audits from/to
     "agents/muse.py": 1,  # MUSE-HUB: names halford at creation (create_permanent runs name_clash); a writer, not a reader
     "console/agents.py": 3,
-    "console/agents_router.py": 10,  # + the persona rename form field, + the connector rename form field
-    "agents/personas.py": 9,  # doors and listing: through owner_label; create and rename write it (name_clash checked)
+    "console/agents_router.py": 12,  # + both rename form fields, + whose persona it is (Connection): through owner_label
+    # doors and listing: through owner_label; create and rename write it (name_clash checked); shared_door reads it for the door line
+    "agents/personas.py": 10,
     "agents/personas_api.py": 2,  # the rename body only
     "console/home.py": 2,
     "delivery/unread.py": 2,  # alert names: through owner_label
@@ -183,8 +186,8 @@ KNOWN_READERS: dict[str, int] = {
     "mcp/tools.py": 3,
     "oauth/families.py": 2,  # the disconnected and running-out lines: through owner_label (moved here from service.py)
     "oauth/identity.py": 2,
-    "oauth/service.py": 4,
-    "oauth/slots.py": 4,
+    "oauth/service.py": 6,  # + whose address a sign-in asks for: through owner_label
+    "oauth/slots.py": 11,  # listing: through owner_label; create_for and finish_move carry the name over (personas.unlabelled)
     "teams/identities.py": 2,
     "teams/service.py": 2,  # a renamed member: compared and rewritten, never shown
 }
