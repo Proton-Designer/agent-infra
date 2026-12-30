@@ -21,7 +21,7 @@
     var left = Math.max(12, Math.min(q.right - geo.w, vw - geo.w - 12));
     // above its button it hangs by its lower edge, so a search that shortens it leaves it in place
     var edge = geo.down ? "top:" + (q.bottom + 6) + "px;bottom:auto" : "top:auto;bottom:" + Math.max(12, Math.min(window.innerHeight - q.top + 6, window.innerHeight - 12 - pop.offsetHeight)) + "px";
-    put(pop, "visibility:visible;width:" + geo.w + "px;max-height:" + geo.room + "px;left:" + left + "px;" + edge);
+    put(pop, "opacity:1;width:" + geo.w + "px;max-height:" + geo.room + "px;left:" + left + "px;" + edge);
   }
   function place(pop) {
     var b = button(pop); if (!b) return;
@@ -29,8 +29,7 @@
     var w = Math.min(Math.max(q.width, 260), vw - 24), bar = document.querySelector(".tabbar");
     var end = vh - (bar && bar.offsetHeight ? bar.offsetHeight + 22 : 12);
     var at = pop.scrollTop;
-    // visible also while measuring: a menu hidden for that moment loses the focus inside it
-    put(pop, "visibility:visible;width:" + w + "px;max-height:none");
+    put(pop, "width:" + w + "px;max-height:none");
     var h = pop.scrollHeight + 2, below = end - q.bottom - 6, above = q.top - 18;
     var down = below >= Math.min(h, above), room = Math.max(180, down ? below : above);
     geo = { id: pop.id, w: w, room: room, down: down };
@@ -65,7 +64,7 @@
       menu = pop.id;
       place(pop);
       var first = firstIn(pop);
-      if (!again && first) first.focus({ preventScroll: true });
+      if (!again && first && !pop.contains(document.activeElement)) first.focus({ preventScroll: true });
     } else if (pop.isConnected) {
       if (menu === pop.id) menu = "";
       typed[pop.id] = "";
