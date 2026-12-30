@@ -12,13 +12,13 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from hub.agents.label import plain
 from hub.auth.deps import AuthContext
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import now
 from hub.delivery import tasks as dtasks
 from hub.limits import get_limits
+from hub.messages.attention import _name  # `name (id)`, hub/agents/label.py
 from hub.rooms.errors import HubError
 from hub.teams import assignable, directives, pipeline, reviews
 from hub.teams import common as cm
@@ -70,11 +70,6 @@ def shorten(title: str, details: str = "") -> tuple[str, str]:
     if " " in cut[20:]:
         cut = cut[: cut.rindex(" ")]
     return cut.rstrip(" ,;:.") + "…", "\n\n".join(x for x in (whole, details.strip()) if x)
-
-
-async def _name(db: Database, agent_id: str) -> str:
-    r = await db.fetchone("SELECT display_name FROM agents WHERE id=?", (agent_id,))
-    return (plain(r["display_name"]) if r else "") or agent_id
 
 
 def _answer(
@@ -207,7 +202,7 @@ async def add_project_task(
 async def _task(db: Database, ctx: AuthContext, task_id: str) -> Any:
     """The task, for someone who may change it: him, the team's lead or a director, its holder, whoever posted it."""
     r = await db.fetchone(
-        "SELECT t.state, t.team_id, t.goal_id, t.assignee_id, t.due_at, t.title, t.priority, t.claimed_at, m.sender_id, m.data"
+        "SELECT t.state, t.team_id, t.goal_id, t.assignee_id, t.due_at, t.title, t.priority, t.claimed_at, m.sender_id, m.data, m.body"
         " FROM tasks t JOIN messages m ON m.id=t.message_id WHERE t.message_id=?",
         (task_id,),
     )
@@ -260,14 +255,15 @@ async def set_task_project(
         await get_limits(state).guard_paused(db, ctx)
         old = r["assignee_id"]
         keeps = old if old and await cm.member_of(db, team["id"], old) else None
-        out = await _repost(db, state, ctx, task_id, r, project_id, keeps)
+        out, dropped = await _repost(db, state, ctx, task_id, r, project_id, keeps)
         who = out["assignee_id"]
         note = f"Moved to the {team['name']} team" + (
             f"; {await _name(db, who)} has it." if who else "."
         )
-        return {**out, "note": note}
+        return {**out, "note": f"{note} {dropped}".strip()}
     if owners and not r["team_id"] and not r["assignee_id"] and r["state"] == "submitted":
-        return await _repost(db, state, ctx, task_id, r, project_id, None)
+        out, dropped = await _repost(db, state, ctx, task_id, r, project_id, None)
+        return {**out, "note": f"{out['note']} {dropped}".strip()}
     async with db.write() as c:
         cur = await c.execute(
             f"UPDATE tasks SET goal_id=?, updated_at=? WHERE message_id=? AND state NOT IN {_ENDED}",  # noqa: S608
@@ -295,13 +291,15 @@ async def set_task_holder(
         if r["team_id"] and await cm.member_of(db, r["team_id"], agent_id):
             await pipeline.reassign(db, state, ctx, task_id, agent_id)
         else:
+            if r["team_id"] and not cm.sees_all(ctx):
+                team = await cm.visible_team(db, ctx, r["team_id"])
+                if not await cm.is_lead(db, ctx, team):
+                    raise HubError(403, "only the team lead or the owner reassigns a card")
             await get_limits(state).guard_paused(db, ctx)
-            out = await _repost(db, state, ctx, task_id, r, r["goal_id"], agent_id)
+            out, dropped = await _repost(db, state, ctx, task_id, r, r["goal_id"], agent_id)
             mine = agent_id == ctx.agent_id
-            return {
-                **out,
-                "note": "It's yours." if mine else f"{await _name(db, agent_id)} has it.",
-            }
+            note = "It's yours." if mine else f"{await _name(db, agent_id)} has it."
+            return {**out, "note": f"{note} {dropped}".strip()}
         note = f"{await _name(db, agent_id)} has it."
     return _answer(task_id, r["goal_id"], r["due_at"], r["team_id"], agent_id, note)
 
@@ -314,7 +312,7 @@ async def _repost(
     r: Any,
     project_id: str | None,
     assignee: str | None,
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], str]:
     """A card is read, claimed and worked in the room it was posted in: for new hands it is cancelled and posted again there.
     Cancelled first, so it is posted once; if posting fails it is put back as it was."""
     if r["state"] not in ("submitted", "working"):
@@ -325,8 +323,10 @@ async def _repost(
     ):
         raise HubError(409, "it is part of a larger card: move that one")
     spec = str(((json.loads(r["data"] or "{}")).get("task") or {}).get("spec") or "")
-    title, spec = shorten(r["title"] or spec, "" if spec == r["title"] else spec)
+    words = r["title"] or spec or str(r["body"] or "")
+    title, spec = shorten(words, "" if spec == r["title"] else spec)
     was = (r["state"], r["assignee_id"])
+    checkers = [x["reviewer_id"] for x in await reviews.named(db, task_id)]
     if not await _cancel(
         db, ctx, task_id, "moved: posted again for its new holder", state, was=was
     ):
@@ -361,6 +361,7 @@ async def _repost(
             task_id,
             {"from": r["goal_id"], "to": project_id, "now": out["id"]},
         )
+    dropped = await _keep_checkers(db, ctx, out, checkers) if checkers else ""
     old = r["assignee_id"]
     if old and old not in (ctx.agent_id, out["assignee_id"]):
         await pipeline._dm(  # noqa: SLF001
@@ -368,7 +369,27 @@ async def _repost(
             {"kind": "task_canceled", "task_id": task_id},
         )  # fmt: skip
     await _changed(db, state, task_id, r["team_id"])
-    return out
+    return out, dropped
+
+
+async def _keep_checkers(
+    db: Database, ctx: AuthContext, out: dict[str, Any], checkers: list[str]
+) -> str:
+    """Name the old card's reviewers on the new one, where the new team still allows it. Never an error: the task has moved."""
+    kept: list[str] = []
+    for who in checkers:
+        try:
+            if not (out["team_id"] and reviews.truth.ON):
+                break
+            await reviews.check_reviewer(db, out["team_id"], out["assignee_id"], who)
+            await reviews.request(
+                db, ctx, out["id"], *([who] if not kept else [kept[0], who]), again=False
+            )
+            kept.append(who)
+        except HubError:
+            continue
+    dropped = [await _name(db, who) for who in checkers if who not in kept]
+    return f"Its checker was dropped: {', '.join(dropped)}." if dropped else ""
 
 
 async def _cancel(
@@ -425,7 +446,7 @@ async def hand_waiting(db: Database, state: Any, ctx: AuthContext, project_id: s
     if not team_id and not owners:
         return []
     waiting = await db.fetchall(
-        "SELECT t.message_id AS id, t.state, t.team_id, t.goal_id, t.assignee_id, t.title, t.priority, t.due_at, m.data FROM tasks t JOIN messages m ON m.id=t.message_id"
+        "SELECT t.message_id AS id, t.state, t.team_id, t.goal_id, t.assignee_id, t.title, t.priority, t.due_at, m.data, m.body FROM tasks t JOIN messages m ON m.id=t.message_id"
         " WHERE t.goal_id=? AND t.team_id IS NULL AND t.assignee_id IS NULL AND t.state='submitted' ORDER BY m.seq",
         (project_id,),
     )
@@ -433,7 +454,7 @@ async def hand_waiting(db: Database, state: Any, ctx: AuthContext, project_id: s
     for t in waiting:
         # posted once: two owners set at the same moment cancel it once
         try:
-            out = await _repost(db, state, ctx, t["id"], t, project_id, None)
+            out, _ = await _repost(db, state, ctx, t["id"], t, project_id, None)
         except Exception:  # still waiting, or taken by the other caller
             cm.log.warning("waiting task not handed over", extra={"task": t["id"]}, exc_info=True)
             continue

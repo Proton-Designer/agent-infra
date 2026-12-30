@@ -86,9 +86,9 @@ async def test_people_are_shown_by_name(hub):
     async with hub.db.write() as w:
         await w.execute("UPDATE agents SET display_name='Lead Person' WHERE id='real1-lead-1'")
     part = (await c.get(f"/dashboard/work/tasks/new/goes?project={pid}")).text
-    assert 'title="real1-lead-1">Lead Person<' in part
+    assert 'title="real1-lead-1">Lead Person (real1-lead-1)<' in part
     r = await post(c, project=pid, title="x", assignee="real1-lead-1")
-    assert "Lead Person has it." in r.json()["said"], r.text
+    assert "Lead Person (real1-lead-1) has it." in r.json()["said"], r.text
 
 
 async def test_a_team_that_has_no_agents_yet_gets_the_task_with_nobody(hub):

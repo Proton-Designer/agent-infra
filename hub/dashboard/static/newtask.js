@@ -2,7 +2,7 @@
 // project and offers Undo. No inline script (CSP); text is only ever written with textContent. A page swap may load this again.
 (function () {
   "use strict";
-  var doc = document;
+  var doc = document, asking = null;
   function place(form) { // "Who does it" and "Who checks it" belong to the project: take them from the fragment's template
     var t = form.querySelector("template[data-who]"), box = form.querySelector("#nt-who");
     if (t && box) box.replaceChildren(t.content.cloneNode(true));
@@ -38,13 +38,15 @@
     var sel = e.target, form = sel.closest ? sel.closest("form[data-newtask]") : null;
     if (!form || sel.name !== "project") return;
     var go = form.querySelector("[type=submit]"); go.disabled = true;
-    fetch("/dashboard/work/tasks/new/goes?project=" + encodeURIComponent(sel.value), { credentials: "same-origin", headers: { "HX-Request": "true" } })
+    if (asking) asking.abort();
+    var mine = asking = new AbortController();
+    fetch("/dashboard/work/tasks/new/goes?project=" + encodeURIComponent(sel.value), { credentials: "same-origin", headers: { "HX-Request": "true" }, signal: mine.signal })
       .then(function (r) { if (!r.ok) throw new Error("refused"); return r.text(); })
       .then(function (html) { // our own server's autoescaped fragment
         var d = new DOMParser().parseFromString(html, "text/html"), box = form.querySelector("#nt-goes");
         box.replaceChildren.apply(box, Array.prototype.slice.call(d.head.childNodes).concat(Array.prototype.slice.call(d.body.childNodes)));
         place(form); go.disabled = false;
-      }).catch(function () { go.disabled = false; });
+      }).catch(function () { if (!mine.signal.aborted) go.disabled = false; });
   });
   doc.addEventListener("keydown", function (e) { // Enter adds, Shift+Enter is a new line in "What needs doing?"
     if (e.key !== "Enter" || e.shiftKey || !e.target.matches || !e.target.matches("form[data-newtask] textarea[name=title]")) return;
