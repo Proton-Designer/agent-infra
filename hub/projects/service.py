@@ -14,7 +14,7 @@ import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, get_args
 
 import aiosqlite
 
@@ -230,7 +230,8 @@ async def _projects(db: Database, rows: Sequence[Any]) -> list[Project]:
     out = []
     for r in rows:
         summary, by = r["summary"] or "", r["summary_by"] or ""
-        if not summary and r["details"]:  # an older directive: the first line of what it says
+        if not summary and r["details"] and r["found_by"] != SORTER:
+            # an older directive or his own: the first line of what it says
             summary = next(iter(r["details"].splitlines()), "")
             by = delivery.written_by(r)["details"] or ""
         mine = r["mine"] or 0
@@ -330,13 +331,14 @@ async def crew(db: Database, project: Project) -> list[Member]:
                 (o.id,),
             ):
                 seats.append((m["agent_id"], name))
+    open_tasks = [t for t in await tasks(db, project.id) if t.stage != "Done"]
     out = []
     seen: set[str] = set()
     for agent, what in seats:
         if agent in seen:
             continue
         seen.add(agent)
-        mine = [t for t in await tasks(db, project.id) if t.who == agent and t.stage != "Done"]
+        mine = [t for t in open_tasks if t.who == agent]
         asked = await db.fetchone(
             "SELECT 1 FROM owner_asks WHERE asker_id=? AND answered_at IS NULL AND deadline > ?"
             " AND COALESCE(reply_message_id, '') != 'hook'",
@@ -383,7 +385,6 @@ _DID = {
     "done": "Marked done",
     "reopen": "Reopened",
     "delete": "Deleted",
-    "found": "The sorter made it from new messages",
 }
 
 
@@ -714,6 +715,8 @@ async def change_owners(
 ) -> str:
     """One press in the owner menu, worked out inside the write."""
     await _him(db, ctx, "owners", project_id)
+    if op not in get_args(domains.Op):
+        raise HubError(422, "no such choice")
 
     async def decide(c: aiosqlite.Connection, row: Any, current: list[Owner]) -> Any:
         base = await domains.owners_of(c, row["domain_id"]) if row["domain_id"] else ()
@@ -859,6 +862,8 @@ async def undo(
             stopped = was["status"] != "active" or was["archived_at"]
             await delivery.queue(db, c, gid, ctx, "stop" if stopped else "content")
         await _reopen_items(c, was["items"], change_id, now)
+        if was["status"] == "done":  # a reopening taken back: what arrived meanwhile stops too
+            await _close_items(c, gid, now)
         await c.execute(
             "UPDATE project_changes SET undone_at=? WHERE id=?", (_iso(now), change_id)
         )  # fmt: skip

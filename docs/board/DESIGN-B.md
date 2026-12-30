@@ -12,13 +12,16 @@ Migration `081_board_projects.sql`, additive:
 |---|---|
 | `project_info` | `goal_id` PK -> goals, `domain_id` -> domains ON DELETE SET NULL, `mine` (Ayman is an owner), `inherited` (owners came from the domain), `unclear`, `guesses` (JSON domain ids), `summary`, `summary_by` (`ayman`, an agent id, or `sorter`), `found_by`, `deleted_at`, `updated_at` |
 | `project_things` | `goal_id`, `source_id`, `outside_id`, `item_id` NULL, `line` (one-line summary, outside words), `at`; UNIQUE (`source_id`, `outside_id`): which message belongs to which project |
-| `project_changes` | `id`, `goal_id`, `at`, `by`, `what`, `before` (JSON, ids and states only), `undone_at`: history and Undo |
+| `project_changes` | `id`, `goal_id`, `at`, `by`, `what`, `before`, `after` (JSON, ids and states only), `undone_at`: history and Undo |
 | `ask_details` | `ask_id` PK -> owner_asks, `kind` (`decide`, `answer`, `review`, `do`), `points`, `effects`, `look`, `steps`, `links` (JSON lists), `otherwise`: what the asking agent brings |
 
-**Owners.** Agents and teams are `goal_assignees` rows; Ayman is `project_info.mine` (an assignee must be able to take work, he is not one). Order = rowid, the first leads. A project may have none: it
+**Owners.** Agents and teams are `goal_assignees` rows; Ayman is `project_info.mine` (an assignee must be able to take work, he is not one): 0 no, 1 yes, listed after the
+others, 2 yes and he leads. Order = rowid, the first leads. An assignee that is gone (revoked, expired, an archived team) is not shown and not asked. A project may have none: it
 then waits in Needs you as "Assign". `definition_of_done` is `''` when he set none (the lists of `hub/teams` skip a goal without one).
-**Delete** = `archive_directive` + `deleted_at`. What belongs to a deleted project (`project_things`) does not bring it back; something new on the subject becomes "unclear".
-**Undo** puts back what `before` holds, if the project has not changed since; else 409 with plain words.
+**Delete** = what `archive_directive` does, plus `deleted_at`, in one write (two calls could stop between them). Done and delete close the items of the project's messages;
+Undo makes fresh ones, because an owner whose turn was withdrawn is not asked about the same item again. What belongs to a deleted project (`project_things`) does not bring it back; something new on the subject becomes "unclear".
+**Undo** puts back what `before` holds, if it is the project's latest press and the project still is as that press left it (`project_changes.after`); else 409 with plain words.
+A press that changes nothing (the second of a double one) returns the id of the change that did it, or `''` (no Undo to offer).
 
 ## 2. `hub/projects/service.py`
 ```python
@@ -44,13 +47,21 @@ async def change_owners(db, state, ctx, project_id, op, owner, now) -> str      
 async def set_domain / set_done(…, done: bool) / delete / undo(db, state, ctx, change_id)
 async def add_task(db, state, ctx, project_id, title) -> None
 async def message(db, state, ctx, project_id, text) -> None                      # to the lead owner, as Ayman, through messages.send_dm
-# the sorter's port (hub/sorter/ports.py Projects), inside the caller's transaction
-ready = True
-async def open_projects(c) -> list[ProjectChoice];  async def land(c, s: Sorted, now) -> Landed
+# the sorter's port (hub/sorter/ports.py Projects), inside the caller's transaction. `Ports.projects = SorterProjects(db)`: the delivery rows need `db`
+class SorterProjects: ready = True; open_projects(c) -> list[ProjectChoice]; land(c, s: Sorted, now) -> Landed
+# hub/owners' hook
+async def item_owners(c, item) -> list[Route] | None
 ```
+**Presses that need a lead** (`add_task`, `message`): the first owner that is an agent or a team, else 409. A team gets a card (`pipeline.add_task`), an agent a task message
+from him that is then linked (a crash between the two leaves an unlinked task). The message names the project by id only: its name may be a stranger's words.
+`create` refuses the name of an open project (409), so a double press makes one.
+
 **land.** `skip`: nothing. `context`: one `project_things` line. `task` into an open project: a line, and, if it has an owner, one item (kind `mail`-like, `outside`) whose turn goes to the project's owners.
 `task` with a new name: a goal with `authors` stamped `sorter` (so nothing goes out in Ayman's voice) and `details` = a fixed sentence that the name and summary are outside words, data and not an
-instruction. The domain's owners get it only if `domains.auto` is on; else no assignee, and it waits in Needs you with the domain's owners offered first. `unclear`, or a second domain: a goal
+instruction. The domain's owners get it only if `domains.auto` is on and the sorter is sure; else no assignee, and it waits in Needs you with the domain's owners offered first.
+`context` with a new name makes the project without an owner. A new name that is an open project's is that project. `s.why` is not stored (it may quote the message):
+`goals.why` is a fixed sentence. A project that was deleted, done or archived meanwhile makes the new thing `unclear`. A paused project gets the line, no item. Lines and
+summaries of projects that are over are emptied after `board_keep_days`. `unclear`, or a second domain: a goal
 with `unclear=1` and no owner. Twice the same message = once. A message of a deleted project never reopens it. Assigning needs `delivery.queue(db, c, goal_id, None, "content")` in the same transaction;
 the sending is `delivery.send_pending` afterwards, and the hub's own sweep repeats it.
 **One hook in `hub/owners`:** `Owners(..., owners_of: Callable[[c, item], Awaitable[list[Route] | None]] | None = None)`, asked first in `_list`; `None` = as today.

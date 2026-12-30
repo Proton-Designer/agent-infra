@@ -178,3 +178,13 @@ async def test_undo_gives_the_owner_a_fresh_turn(w):
         "SELECT i.id, i.state FROM project_things t JOIN items i ON i.id=t.item_id"
     )
     assert after["id"] != before["item_id"] and after["state"] == "open"
+
+
+async def test_a_reopening_taken_back_stops_what_arrived_meanwhile(w):
+    pid = await w.create(owners=[AGENT])
+    await projects.set_done(w.db, w.state, HIM, pid, True)
+    again = await projects.set_done(w.db, w.state, HIM, pid, False)
+    await w.land(project_id=pid, new_name=None)
+    await projects.undo(w.db, w.state, HIM, again)
+    [item] = await w.rows("SELECT state FROM items")
+    assert item["state"] == "closed" and (await w.get(pid)).state == "done"
