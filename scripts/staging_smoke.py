@@ -288,8 +288,8 @@ async def breakers(c: Ctx) -> None:
     told = [m for m in await system_dm(c) if "Loop breaker" in m.get("content", "")]
     ops = (await c.call("ayman", "GET", "/v1/rooms/%23ops/messages?limit=20")).text
     record(
-        "the breaker notice reaches Ayman privately",
-        bool(told) and f"{p}:{q}" not in ops,
+        "a loop break asks Ayman nothing and is posted nowhere",
+        not told and f"{p}:{q}" not in ops,
         f"{len(told)} in the owner-only room",
     )
     await c.call("ayman", "POST", f"/v1/rooms/dm:{p}:{q}/messages", json={"body": "go on"})

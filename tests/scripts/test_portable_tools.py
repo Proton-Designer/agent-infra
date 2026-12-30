@@ -151,11 +151,11 @@ def test_a_long_command_line_is_read_whole_with_a_narrow_terminal_in_the_environ
     )
     try:
         end = time.time() + 10
-        while time.time() < end and "THE-END" not in dict(launcher.list_processes()).get(
+        while time.time() < end and "THE-END" not in dict(launcher.list_processes() or []).get(
             child.pid, ""
         ):
             time.sleep(0.05)
-        assert dict(launcher.list_processes())[child.pid].endswith("THE-END")
+        assert dict(launcher.list_processes() or [])[child.pid].endswith("THE-END")
         assert standdown._ps(child.pid)[1].endswith("THE-END")  # noqa: SLF001
         assert next(p.cmd for p in health.processes() if p.pid == child.pid).endswith("THE-END")
     finally:
