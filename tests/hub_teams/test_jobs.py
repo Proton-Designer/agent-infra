@@ -22,6 +22,14 @@ from hub_teams import blocked, charter, jobs, launcher
 JOBS = Path(jobs.__file__)
 
 
+def swap(path: Path, text: str) -> None:
+    """Change a file that a running job reads: in one step. write_text empties it first, and a job that looks just then reads
+    "no level known", which holds nothing: it ran, and never said what the test waited for."""
+    new = path.with_name(path.name + ".new")
+    new.write_text(text)
+    os.replace(new, path)
+
+
 @pytest.fixture
 def env(tmp_path):
     p = tmp_path / "pressure"
@@ -175,10 +183,10 @@ def test_heavy_jobs_hold_while_memory_pressure_is_high_and_a_deploy_does_not(env
     assert wait(lambda: "holding: memory pressure is warn" in "".join(said))
     assert not wait(lambda: lines(env), timeout=1.5)
     assert job(env, "deploy", "urgent", secs=0).wait(15) == 0
-    env.pressure.write_text("4")
+    swap(env.pressure, "4")
     assert wait(lambda: "critical" in "".join(said))
     assert lines(env) == ["start-urgent", "end-urgent"]  # still held
-    env.pressure.write_text("1")
+    swap(env.pressure, "1")
     assert p.wait(15) == 0
     assert lines(env) == ["start-urgent", "end-urgent", "start-held", "end-held"]
 
@@ -290,7 +298,7 @@ def test_the_image_copies_every_first_party_package_the_hub_imports():
 
 def test_a_second_test_runs_beside_the_first_only_while_memory_allows_and_order_holds(env):
     env.env["AGENT_JOBS_TEST_SLOTS"] = "2"
-    env.free.write_text("20")  # little memory: the first slot only
+    swap(env.free, "20")  # little memory: the first slot only
     a = job(env, "test", "a", secs=3)
     assert wait(lambda: lines(env) == ["start-a"])
     b = job(env, "build", "b", secs=3)
@@ -299,7 +307,7 @@ def test_a_second_test_runs_beside_the_first_only_while_memory_allows_and_order_
     assert wait(lambda: len(env.status()["heavy"]["queued"]) == 2)
     time.sleep(1.0)
     assert lines(env) == ["start-a"]
-    env.free.write_text("80")
+    swap(env.free, "80")
     assert wait(lambda: "start-b" in lines(env))  # b, not c: first come, first served
     now = env.status()
     assert [e["slot"] for e in now["heavy"]["slots"]] == ["heavy", "heavy-2"] and now["heavy"][
@@ -684,7 +692,7 @@ def test_a_low_disk_holds_a_test_run_but_never_a_deploy(env):
     assert "disk: holding: disk is low (3.2 GB free, floor 10 GB)" in text
     assert job(env, "deploy", "deploy", secs=0).wait(15) == 0
     assert lines(env) == ["start-deploy", "end-deploy"]
-    disk.write_text("40")
+    swap(disk, "40")
     assert held.wait(15) == 0
     assert lines(env)[2:] == ["start-suite", "end-suite"]
     assert env.status()["disk_hold"] == ""
