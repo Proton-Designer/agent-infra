@@ -146,9 +146,11 @@ class Sorting:
     # ---- settings --------------------------------------------------------------------------------
     async def mode(self, c: aiosqlite.Connection | None = None) -> str:
         value = await (_state(c, MODE_KEY) if c else self._state(MODE_KEY))
-        if value in MODES:
-            return value
-        return self.cfg.mode if self.cfg.mode in MODES else "off"
+        if value not in MODES:
+            value = self.cfg.mode if self.cfg.mode in MODES else "off"
+        if value == "on" and not getattr(self.ports.projects, "ready", True):
+            return "shadow"  # nowhere to land yet: it only writes down what it would do
+        return value
 
     async def account(self) -> str | None:
         value = await self._state(ACCOUNT_KEY)

@@ -33,6 +33,7 @@ OTHER_TASKS = {
     "bridges/start.py": 1,  # only waits for the bridges, which are watched
     "mcp/hub.py": 2,  # the session managers of a tool set, entered before the hub serves
     "console/brain_graph.py": 1,  # runs while a page is open
+    "sorter/session.py": 3,  # one sorter session and its two pipes, awaited or killed before `sort` returns
 }
 # what each loop does in one pass: broken, it must fall silent
 PASSES = [
@@ -64,6 +65,7 @@ PASSES = [
     ("your answers and owners", "hub.board", "Board.replies"),
     ("your answers and owners", "hub.board", "Board.owners_turn"),
     ("your answers and owners", "hub.board", "Board.clean"),
+    ("sorting", "hub.sorter.service", "Sorting.turn"),
     ("off-site alarm", "hub.delivery.deadman", "DeadMan.step"),
     ("connector sign-ins", "hub.oauth.families", "sweep"),
 ]

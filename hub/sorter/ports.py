@@ -13,6 +13,7 @@ from typing import Any, Literal, Protocol
 import aiosqlite
 
 from hub.db.conn import Database
+from hub.sources.base import Pointer
 
 Verdict = Literal["task", "context", "skip", "unclear"]
 VERDICTS: tuple[Verdict, ...] = ("task", "context", "skip", "unclear")
@@ -92,16 +93,20 @@ class Projects(Protocol):
     async def land(self, c: aiosqlite.Connection, s: Sorted, now: datetime) -> Landed: ...
 
 
+class NoProjects:
+    """Until projects exist (part B): nothing to choose from and nowhere to land. With it `on` works like the trial."""
+
+    ready = False
+
+    async def open_projects(self, c: aiosqlite.Connection) -> Sequence[ProjectChoice]:
+        return ()
+
+    async def land(self, c: aiosqlite.Connection, s: Sorted, now: datetime) -> Landed:
+        raise RuntimeError("no projects yet")
+
+
 # ---- C: hub/sources ---------------------------------------------------------------------------
 # The shapes of hub/sources/base.py; `queue` and `registry.Sources` there are what `Queue` and `Sources` describe.
-@dataclass(frozen=True)
-class Pointer:
-    source_id: str
-    outside_id: str
-    thread_id: str
-    arrived_at: datetime
-
-
 class Message(Protocol):
     """In memory only."""
 

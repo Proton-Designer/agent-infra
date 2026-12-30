@@ -10,7 +10,7 @@ from typing import Any
 from hub.auth.deps import AuthContext
 from hub.board import Board
 from hub.collectors import config
-from hub.console import board_view
+from hub.console import board_owners_view, board_view
 from hub.sources import service
 
 GROUPS = ("Email", "Calendar and files", "Messages", "Later")
@@ -93,6 +93,7 @@ async def page(board: Board, ctx: AuthContext, now: datetime, query: str = "") -
         )
     settings = await board_view._settings(board)  # noqa: SLF001
     return {
+        **await board_owners_view.tabs(board, now, "settings"),
         "groups": [{"name": name, "rows": rows} for name, rows in groups.items() if rows],
         "sorting": sort,
         "parts": status["parts"],

@@ -4,7 +4,6 @@ Ayman's own console session only, like the Board page, whose presses, two-step q
 
 from __future__ import annotations
 
-import os
 from typing import Any
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
@@ -21,17 +20,14 @@ from hub.console.compress import Compressed
 from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, render
 from hub.db.audit import audit
+from hub.domains.mode import board_mode
 from hub.rooms.errors import HubError
 from hub.sources import service
 
 
 async def _board_on(request: Request) -> None:
     """The one place this tab asks whether the new Board exists (`board_mode`, over HUB_BOARD)."""
-    row = await get_db(request).fetchone("SELECT value FROM hub_state WHERE key='board_mode'")
-    mode = row["value"] if row else None
-    if mode not in config.MODES:
-        mode = getattr(request.app.state.settings, "board", os.environ.get("HUB_BOARD", "off"))
-    if mode not in ("shadow", "on"):
+    if await board_mode(get_db(request), request.app.state.settings.board) == "off":
         raise HTTPException(404, detail={"code": "not_found", "message": "not found"})
 
 
