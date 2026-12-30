@@ -37,6 +37,7 @@ from hub.dashboard.router import (
 from hub.delivery import tasks as dtasks
 from hub.gates import directive_fields
 from hub.limits import get_limits
+from hub.messages import attachments as atts
 from hub.messages import service as messages
 from hub.rooms.errors import HubError
 from hub.teams import pipeline, truth
@@ -679,6 +680,7 @@ async def _task_panel(
         inside = {m["agent_id"] for m in team["members"]}
         outside = [p for p in await _people(src) if p[0] not in inside]
     projects = await loose.open_projects(get_db(request)) if edit else []
+    files = (await atts.attach(get_db(request), [{"id": task_id}]))[0]["attachments"]
     return render(
         request,
         "console/teams/_task_panel.html",
@@ -690,6 +692,7 @@ async def _task_panel(
         projects=projects,
         loose_edit=loose_edit,
         outside=outside,
+        files=files,
     )
 
 
