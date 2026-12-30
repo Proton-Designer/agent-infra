@@ -108,7 +108,7 @@ def test_a_small_approved_change_is_live_before_the_full_check(world, hub, tmp_p
         ({"foundry/ship/run.py": "x\n"}, "under foundry/"),
         ({"scripts/x.sh": "x\n"}, "under scripts/"),
         ({"hub/console/trust_page.py": "x\n"}, "named after trust"),
-        ({"hub/console/a.py": 'q = "DELETE FROM t"\n'}, "deletes data"),
+        ({"hub/console/a.py": 'q = "DELETE FROM t"\n'}, "changes what deletes data"),
         ({"hub/console/a.py": "tmux('send-keys')\n"}, "types into panes"),
         ({"hub/console/a.py": "secretfile.read()\n"}, "handles secrets"),
         ({"hub/console/a.py": "x = 1\n" * 151}, "151 changed lines"),
@@ -122,6 +122,58 @@ def test_what_is_refused_stops_before_the_merge(world, hub, tmp_path, files, sai
     assert not got["ok"] and said in got["line"], got
     assert git(world, "rev-parse", "HEAD") == before and not deploys(tmp_path)
     assert not state(world).exists()
+
+
+DELETING = '''KEEP = 90
+SHOWN = 5
+SQL = "DELETE " "FROM u"
+
+
+def limit():
+    return KEEP
+
+
+def purge(db):
+    db.run("""
+DELETE FROM t
+WHERE age > ?
+""", limit())
+
+
+def by_text(db):
+    db.run(SQL)
+
+
+def show(x):
+    return x[:SHOWN]
+'''
+
+
+@pytest.mark.parametrize(
+    "old,new,ok",
+    [
+        ("x[:SHOWN]", "x[SHOWN:]", True),  # a function that has nothing to do with it
+        ("SHOWN = 5", "SHOWN = 6", True),
+        ("WHERE age > ?", "WHERE age < ?", False),  # flush left in the SQL
+        ("KEEP = 90", "KEEP = 0", False),  # a constant, reached through a helper
+        ("return KEEP", "return 0", False),
+        ("db.run(SQL)", "db.run(SQL + x)", False),  # the text is elsewhere
+        ('"DELETE " "FROM u"', '"DELETE " "FROM v"', False),  # in two pieces
+        ("return x[:SHOWN]", 'return x.run("DELETE FROM v")', False),
+        ("SHOWN = 5", "SHOWN = 5\nKEEP = 0", False),  # set a second time
+        ("return x[:SHOWN]", "return x[:SHOWN", False),  # not Python any more
+    ],
+)
+def test_a_delete_counts_with_what_it_depends_on_not_with_its_whole_file(world, hub, old, new, ok):
+    assert DELETING.count(old) == 1
+    git(world, "switch", "-q", "main")
+    (world / "hub/console").mkdir(parents=True, exist_ok=True)
+    (world / "hub/console/a.py").write_text(DELETING)
+    git(world, "add", "hub/console/a.py")
+    git(world, "commit", "-qm", "a file that deletes")
+    sha = change(world, {"hub/console/a.py": DELETING.replace(old, new)})
+    got = low_risk.refused_change(str(world), sha, [TEST])
+    assert got == ("" if ok else "hub/console/a.py changes what deletes data")
 
 
 def test_tests_do_not_count_as_lines_and_must_be_named_and_there(world, hub):

@@ -143,10 +143,11 @@ Team `{spec.slug}` · host `{spec.host}` · home `{spec.home_dir}` · tmux sessi
 {WORKFLOW_RULES}
 
 ## Work rules
-- One task in flight. Move it through the pipeline stages honestly: backlog, in progress, blocked, review, complete.
+- One card building and one testing at a time. Move each through the pipeline stages honestly: backlog, in progress, blocked, review, complete.
 - Review by risk: low risk = one review by someone else; high risk (migrations, permissions, process launching, money, deletion) = code
   review plus an independent verification, and the lead reads the diff. Never review your own work.
-- Run the project's full checks before every commit and before asking for review. Say what you did NOT do.
+- Before asking for review: lint, types and the tests your change touches. The full check runs once, when the work ships, not at every
+  commit. Say what you did NOT do.
 - **Commits are authored as Ayman Mohammed (the machine's git identity) with NO AI/Co-Authored-By/Claude-Session trailers.** Commit on a
   task branch, never directly on the default branch. Never force-push, `reset --hard`, or `--no-verify`.
 - Keep long command output out of your context: redirect to a file and read the tail.
