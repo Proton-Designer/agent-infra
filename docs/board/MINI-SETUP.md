@@ -38,7 +38,44 @@ Migration `082_board_sources.sql`. No new program: the hub's own collector loop 
 Not handed in yet.
 
 ## E: iMessage
-Not handed in yet.
+No migration, no new program: the hub's own collector loop looks at Apple's database every 30 s, read only (`hub/sources/imessage.py`).
+Only the chats ticked in Settings are read, from the moment of the tick. Messages has to be signed in on the Mini.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `HUB_IMESSAGE_DB` | `~/Library/Messages/chat.db` | leave it |
+| `HUB_SORTER` (hub_state `sorter_mode`) | `off` | as in C: messages are read for sorting only while this is not `off` and an account is chosen |
+
+**Permission (Ayman, once): Full Disk Access, for the program of the HUB.** launchd starts the hub as `uv run ... python -m ops run hub`
+(`integrations/launchd/prod/service.plist.tmpl`), and in the end the deploy folder's `.venv` Python opens the file.
+1. Find that Python (Board > Settings > Choose chats shows the same path while permission is missing):
+   `"$HOME/Library/Application Support/agent-infra/deploy/.venv/bin/python" -c 'import os,sys;print(os.path.realpath(sys.executable))'`
+2. System Settings > Privacy & Security > Full Disk Access: press +, then Command-Shift-G, paste the path, add it, switch it on.
+3. `scripts/prod.sh restart hub`, then press Choose chats. If it still says the hub may not read Messages, add `uv` the same way
+   (`readlink -f "$(command -v uv)"`, or the path the page shows) and restart again: macOS often counts a background program's
+   access to the program launchd started. **Not tried on a Mac**: which of the two it needs is for the first run to show.
+
+Full Disk Access goes to a program, not to the hub: whatever else that Python (or `uv` under launchd) runs can read the same files.
+A newer Python has a new path and needs the permission again.
+
+**Switch on:** Board > Settings, iMessage group chats: Choose chats, tick them, press Connect.
+**Proof:** `uv run python scripts/board_check_messages.py --hub-db "$DB"`. It prints numbers and dates only. A good answer:
+```
+The hub's own answer (from hub.db):
+  source: on; chats ticked: 2
+  last time the hub opened Messages: 2027-01-05 10:04 Chicago -> it could read it
+  last complete pass: 2027-01-05 10:04 Chicago; alarm: no
+This program (its own permission, NOT the hub's):
+  opens Messages: yes
+  chats: 41; newest message: 2027-01-05 09:58 Chicago
+  newest 12 messages of the ticked chats since they were ticked: 3 with plain text, 9 read from attributedBody, 0 only an attachment, 0 not readable
+```
+The second half is about the Terminal it runs in, which has its own permission: the lead's terminal cannot read Messages, so there it
+ends with `opens Messages: no, no permission (Full Disk Access)` and exit 1, while the first half still shows the hub's answer. The
+counts of the second half need a Terminal with Full Disk Access; many `not readable` there would mean the text parser does not fit
+this macOS. While sorting is off no pass runs: then "the hub opened" is from the last Choose chats.
+**Off again:** Disconnect in Settings (or untick the last chat): reading stops at once; Delete stored removes the ticks and what waited.
+To take the permission back, remove the programs from the Full Disk Access list.
 
 ## F: the trial
 Not handed in yet.
