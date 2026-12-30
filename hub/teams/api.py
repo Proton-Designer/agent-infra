@@ -658,6 +658,14 @@ async def verdict(
     )
 
 
+@router.get("/v1/tasks/{task_id}/reviews")
+async def card_reviews(
+    task_id: str, ctx: AuthContext = Depends(current_agent), db: Database = Depends(get_db)
+) -> dict[str, Any]:
+    """Who was asked to check the card and what each said, per commit (sha "" = what stands now). The ship tool reads it."""
+    return {"reviews": await reviews.verdicts(db, ctx, task_id)}
+
+
 @router.post("/v1/tasks/{task_id}/shipped")
 async def shipped(
     task_id: str,

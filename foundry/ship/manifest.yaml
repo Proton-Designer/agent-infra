@@ -1,6 +1,6 @@
 name: ship
 description: >-
-  Lead only, to ship reviewed work: merge <sha> into main with its card trailer, run make check, deploy; stops at the first failure. The hub records your ship as your review of the card (not for a card you wrote). execute false (the default) only says what it would do.
+  Lead only, to ship reviewed work: merge <sha> into main with its card trailer, run make check, deploy; stops at the first failure. The hub records your ship as your review of the card (not for a card you wrote). execute false (the default) only says what it would do. check after (small low-risk changes only, tests named): deploy first, full check at once, rolled back when red.
 owner: lead
 side_effect: irreversible
 timeout_s: 5400
@@ -16,6 +16,8 @@ input:
     sha: {type: string, pattern: "^[0-9a-f]{7,40}$"}
     title: {type: string, maxLength: 200}
     execute: {type: boolean}
+    check: {type: string, enum: [before, after]}
+    tests: {type: array, maxItems: 20, items: {type: string, maxLength: 200}}
 output:
   type: object
   required: [ok, line, steps]
