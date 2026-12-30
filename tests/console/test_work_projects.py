@@ -125,3 +125,48 @@ async def test_project_and_deadline_are_edited_through_w2s_functions(hub, monkey
     r = await c.post(url + "due", data={"due_at": "2020-01-01"}, headers=HX)
     assert r.status_code == 422 and "that date is in the past" in r.text
     assert (await c.post(url + "project", data={})).status_code in (400, 403)  # no CSRF header
+
+
+async def test_a_task_of_no_team_gets_status_and_who(hub, monkeypatch):
+    from types import SimpleNamespace
+
+    from hub.console import teams_router
+    from tests.console.test_console import HX
+    from tests.delivery.conftest import add_message
+
+    c, t = await projects(hub)
+    monkeypatch.setattr(teams_router, "_setters", lambda: None)
+    db = hub.app.state.db
+    mine, _ = await add_message(hub, "ayman", body="my own errand", kind="task", task=True)
+    url = f"/dashboard/work/loose/{mine}"
+    panel = (await c.get(url)).text
+    assert 'data-qa="loose-status"' in panel and 'value="canceled"' in panel
+    assert 'value="completed"' not in panel and "can only be canceled" in panel
+    assert 'data-qa="loose-who"' not in panel
+
+    post = f"/dashboard/work/tasks/{mine}/"
+    r = await c.post(post + "status", data={"state": "completed"}, headers=HX)
+    assert r.status_code == 409 and "take it up first" in r.text  # the service's own rule and words
+    assert (await c.post(post + "status", data={"state": "canceled"})).status_code in (400, 403)
+    r = await c.post(
+        f"/dashboard/work/tasks/{t['a']}/status", data={"state": "canceled"}, headers=HX
+    )
+    assert r.status_code == 409  # a team's task is not changed this way
+    r = await c.post(post + "status", data={"state": "canceled"}, headers=HX)
+    assert r.status_code == 200, r.text
+    assert (await db.fetchone("SELECT state FROM tasks WHERE message_id=?", (mine,)))[
+        "state"
+    ] == "canceled"
+    assert 'data-qa="loose-status"' not in (await c.get(url)).text
+
+    calls = []
+
+    async def hold(db_, state, ctx, task_id, who):
+        calls.append((task_id, who))
+        return {"id": "NEWID", "note": "w1 has it."}
+
+    monkeypatch.setattr(teams_router, "_setters", lambda: SimpleNamespace(set_task_holder=hold))
+    other, _ = await add_message(hub, "ayman", body="second errand", kind="task", task=True)
+    assert 'data-qa="loose-who"' in (await c.get(f"/dashboard/work/loose/{other}")).text
+    r = await c.post(f"/dashboard/work/tasks/{other}/holder", data={"agent_id": "w1"}, headers=HX)
+    assert r.json()["moved_to"] == "NEWID" and calls == [(other, "w1")]

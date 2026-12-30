@@ -34,6 +34,7 @@ from hub.dashboard.router import (
     do_assign,
     render,
 )
+from hub.delivery import tasks as dtasks
 from hub.gates import directive_fields
 from hub.limits import get_limits
 from hub.messages import service as messages
@@ -673,6 +674,7 @@ async def _task_panel(
     team_id = t.get("team_id")
     team = await src.team(team_id) if team_id and t.get("stage") != "complete" else None
     moves = [m for m in (row or {}).get("moves", "").split(",") if m]
+    loose_edit = await _loose_controls(request, ctx, src, row) if row and not team_id else {}
     edit = _setters() is not None and row is not None and t.get("stage") != "complete"
     projects = await loose.open_projects(get_db(request)) if edit else []
     return render(
@@ -684,7 +686,47 @@ async def _task_panel(
         moves=moves,
         edit=edit,
         projects=projects,
+        loose_edit=loose_edit,
     )
+
+
+# a task of no team: the states his own update of it may set (hub/delivery/tasks.py TRANSITIONS), in the words of the panel
+STATUS_WORDS = {
+    "completed": "Done",
+    "working": "In progress",
+    "review": "Review",
+    "failed": "Failed",
+    "canceled": "Canceled",
+}
+
+
+async def _loose_controls(
+    request: Request, ctx: AuthContext, src: Any, row: dict[str, Any]
+) -> dict[str, Any]:
+    """Status and who of a task of no team, each only where its service would take it; `why` says in one line what is left out."""
+    db, state = get_db(request), row["state"]
+    if state in dtasks.FINISHED:
+        return {}
+    if not await db.fetchone(
+        "SELECT 1 FROM messages m JOIN members mem ON mem.room_id=m.room_id AND mem.agent_id=? WHERE m.id=?",
+        (ctx.agent_id, row["id"]),
+    ):
+        return {
+            "why": "You are not in the conversation this task was posted to, so it cannot be changed here."
+        }
+    allowed = dtasks.TRANSITIONS.get(state, frozenset())
+    out: dict[str, Any] = {"status": [(k, v) for k, v in STATUS_WORDS.items() if k in allowed]}
+    if state == "submitted":
+        out["why"] = "Nobody has taken it up yet, so it can only be canceled: not marked done."
+    if (w2 := _setters()) is not None and hasattr(w2, "set_task_holder"):
+        if state in ("submitted", "working"):
+            people = (await src.assignable())["agents"]
+            out["who"] = [("ayman", "Ayman")] + [
+                (a["id"], a["name"]) for a in people if a["id"] != "ayman"
+            ]
+        else:
+            out["why"] = "It waits on a review or an answer, so who has it cannot change now."
+    return out
 
 
 def _setters() -> Any:
@@ -724,6 +766,37 @@ async def task_set_project(
     ctx: AuthContext = Depends(auth.owner),
 ) -> Response:
     return await _set_on_task(request, ctx, task_id, "set_task_project", project_id or None)
+
+
+@router.post("/work/tasks/{task_id}/status")
+async def task_set_status(
+    task_id: str,
+    request: Request,
+    state: str = Form(default="", max_length=20),
+    ctx: AuthContext = Depends(auth.owner),
+) -> Response:
+    """A task of no team (a team's task is moved by its pipeline's rules)."""
+    auth.check_csrf(request)
+    db, app = get_db(request), request.app.state
+    r = await db.fetchone("SELECT team_id FROM tasks WHERE message_id=?", (_ok(task_id),))
+    if r is None or r["team_id"] is not None or state not in STATUS_WORDS:
+        return _err("That change is not possible here.", 409)
+    try:
+        await dtasks.update_task(db, ctx, task_id, state, None, None, get_limits(app), app.notifier)
+    except HTTPException as e:
+        said = e.detail.get("message") if isinstance(e.detail, dict) else e.detail
+        return _err(str(said), e.status_code)
+    return JSONResponse({"ok": True}, headers=SECURITY_HEADERS)
+
+
+@router.post("/work/tasks/{task_id}/holder")
+async def task_set_holder(
+    task_id: str,
+    request: Request,
+    agent_id: str = Form(default="", max_length=64),
+    ctx: AuthContext = Depends(auth.owner),
+) -> Response:
+    return await _set_on_task(request, ctx, task_id, "set_task_holder", agent_id)
 
 
 @router.post("/work/tasks/{task_id}/due")
