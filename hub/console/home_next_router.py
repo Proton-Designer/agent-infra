@@ -424,7 +424,7 @@ async def _names(request: Request, pid: str) -> str:
     from hub.domains import service as domains
 
     async with get_db(request).write() as c:
-        choices = await domains.choices(c, datetime.now(UTC))
+        choices = await domains.choices(c, datetime.now(UTC), outside=True)
     names = [
         "You" if o.kind == "me" else n
         for o, n in zip(v_project.owners, owners_view.names(v_project.owners, choices), strict=True)
