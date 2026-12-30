@@ -274,3 +274,49 @@ async def test_undo_takes_it_back_only_while_nobody_has_started(hub):  # noqa: F
     started = (await add(hub, pid, assignee=E1))["id"]
     await pipeline.move_task(hub.db, hub.app.state, agent(E1), started, "in_progress")
     await refused(409, project_tasks.undo_add(hub.db, hub.app.state, OWNER, started))
+
+
+async def test_a_member_of_the_cards_team_takes_the_same_card(hub):  # noqa: F811
+    await make_team(hub)
+    pid = await project(hub, {"team_id": "kg2"})
+    task = (await add(hub, pid, assignee=E1))["id"]
+    give = project_tasks.set_task_holder
+    out = await give(hub.db, hub.app.state, OWNER, task, "kg2-engineer-2")
+    assert (out["id"], out["assignee_id"], out["team_id"]) == (task, "kg2-engineer-2", "kg2")
+    assert (await give(hub.db, hub.app.state, OWNER, task, "kg2-engineer-2"))[
+        "note"
+    ] == ""  # no change
+    await refused(
+        403, give(hub.db, hub.app.state, agent("kg2-engineer-2"), task, E1)
+    )  # lead or him
+
+
+async def test_somebody_outside_the_team_or_he_gets_it_posted_again(hub):  # noqa: F811
+    await make_team(hub)
+    await hub.make("helper", scopes=WORK)
+    pid = await project(hub, {"team_id": "kg2"})
+    task = (await add(hub, pid, assignee=E1, details="Read me."))["id"]
+    give = project_tasks.set_task_holder
+    out = await give(hub.db, hub.app.state, OWNER, task, "helper")
+    r = await row(hub, out["id"])
+    assert out["id"] != task and (r["assignee_id"], r["team_id"], r["goal_id"]) == (
+        "helper",
+        None,
+        pid,
+    )
+    assert "helper" in r["room_id"] and "Read me." in r["data"] and out["note"] == "helper has it."
+    mine = await give(hub.db, hub.app.state, OWNER, out["id"], "ayman")
+    assert (mine["assignee_id"], mine["note"]) == ("ayman", "It's yours.")
+    assert (await row(hub, out["id"]))["state"] == "canceled"
+
+
+async def test_a_holder_that_cannot_be_given_work_leaves_it_where_it_is(hub):  # noqa: F811
+    await make_team(hub)
+    pid = await project(hub, {"team_id": "kg2"})
+    task = (await add(hub, pid, assignee=E1))["id"]
+    give = project_tasks.set_task_holder
+    await refused(422, give(hub.db, hub.app.state, OWNER, task, "nobody-here"))
+    r = await row(hub, task)
+    assert (r["state"], r["assignee_id"]) == ("submitted", E1)
+    await pipeline.move_task(hub.db, hub.app.state, OWNER, task, "canceled")
+    await refused(409, give(hub.db, hub.app.state, OWNER, task, "ayman"))

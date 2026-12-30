@@ -282,6 +282,30 @@ async def set_task_project(
     return _answer(task_id, project_id, r["due_at"], r["team_id"], r["assignee_id"], "")
 
 
+async def set_task_holder(
+    db: Database, state: Any, ctx: AuthContext, task_id: str, agent_id: str
+) -> dict[str, Any]:
+    """Give a task to somebody else (`ayman` too). A member of the card's team already sees it: the pipeline's reassign, the same
+    card. Anybody else gets it posted again where they can work on it, so the answer's `id` may be a new task's."""
+    r = await _task(db, ctx, task_id)
+    if r["state"] in _ENDED:
+        raise HubError(409, "that task is finished")
+    note = ""
+    if agent_id != r["assignee_id"]:
+        if r["team_id"] and await cm.member_of(db, r["team_id"], agent_id):
+            await pipeline.reassign(db, state, ctx, task_id, agent_id)
+        else:
+            await get_limits(state).guard_paused(db, ctx)
+            out = await _repost(db, state, ctx, task_id, r, r["goal_id"], agent_id)
+            mine = agent_id == ctx.agent_id
+            return {
+                **out,
+                "note": "It's yours." if mine else f"{await _name(db, agent_id)} has it.",
+            }
+        note = f"{await _name(db, agent_id)} has it."
+    return _answer(task_id, r["goal_id"], r["due_at"], r["team_id"], agent_id, note)
+
+
 async def _repost(
     db: Database,
     state: Any,
