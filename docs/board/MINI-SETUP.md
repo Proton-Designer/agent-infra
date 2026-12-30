@@ -42,44 +42,60 @@ Migration `082_board_sources.sql`. No new program: the hub's own collector loop 
 Not handed in yet.
 
 ## E: iMessage
-No migration, no new program: the hub's own collector loop looks at Apple's database every 30 s, read only (`hub/sources/imessage.py`).
-Only the chats ticked in Settings are read, from the moment of the tick. Messages has to be signed in on the Mini.
+No migration. macOS gives **Full Disk Access per program**, and the hub runs on a Python that every script on the Mac shares, so the
+hub gets none and never opens Messages. A small program of its own does: `integrations/messages-reader/reader.c`, the **Messages
+reader**. It reads Apple's database (read only) and answers the hub over a socket only your user can open. The hub asks every 30 s.
+Messages has to be signed in on the Mini.
+
+**What the permission covers.** Full Disk Access is given to exactly one file, the reader. Nothing else on the Mac gets it: not
+Python, not `uv`, not Terminal.
+
+**What it does not cover.** The reader answers every program that runs **as you**, and the hub tells it which chats are ticked
+through a file that every such program can write. So other software running under your account cannot use Full Disk Access, but
+it could ask the reader for the list of chats (names, numbers, dates) and, by writing that file, for the messages of any chat.
+It can get nothing else through the reader: no other file, nothing written.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `HUB_IMESSAGE_DB` | `~/Library/Messages/chat.db` | leave it |
+| `HUB_MESSAGES_READER` | `~/Library/Application Support/agent-infra/messages-reader` | the reader's folder; leave it |
 | `HUB_SORTER` (hub_state `sorter_mode`) | `off` | as in C: messages are read for sorting only while this is not `off` and an account is chosen |
 
-**Permission (Ayman, once): Full Disk Access, for the program of the HUB.** launchd starts the hub as `uv run ... python -m ops run hub`
-(`integrations/launchd/prod/service.plist.tmpl`), and in the end the deploy folder's `.venv` Python opens the file.
-1. Find that Python (Board > Settings > Choose chats shows the same path while permission is missing):
-   `"$HOME/Library/Application Support/agent-infra/deploy/.venv/bin/python" -c 'import os,sys;print(os.path.realpath(sys.executable))'`
-2. System Settings > Privacy & Security > Full Disk Access: press +, then Command-Shift-G, paste the path, add it, switch it on.
-3. `scripts/prod.sh restart hub`, then press Choose chats. If it still says the hub may not read Messages, add `uv` the same way
-   (`readlink -f "$(command -v uv)"`, or the path the page shows) and restart again: macOS often counts a background program's
-   access to the program launchd started. **Not tried on a Mac**: which of the two it needs is for the first run to show.
-
-Full Disk Access goes to a program, not to the hub: whatever else that Python (or `uv` under launchd) runs can read the same files.
-A newer Python has a new path and needs the permission again.
-
-**Switch on:** Board > Settings, iMessage group chats: Choose chats, tick them, press Connect.
-**Proof:** `uv run python scripts/board_check_messages.py --hub-db "$DB"`. It prints numbers and dates only. A good answer:
+**Once, on the Mini, in the deploy checkout** (no deploy script does any of this):
+1. Build: `integrations/messages-reader/build.sh`. It installs `~/Library/Application Support/agent-infra/bin/messages-reader`.
+2. Start: `integrations/launchd/install-messages-reader.sh --load` (LaunchAgent `com.agent-infra.messages-reader`).
+3. **Ayman:** System Settings > Privacy & Security > Full Disk Access: press +, then Command-Shift-G, paste
+   `~/Library/Application Support/agent-infra/bin/messages-reader`, add it, switch it on. Add nothing else.
+4. Restart it: `launchctl kickstart -k gui/$(id -u)/com.agent-infra.messages-reader`
+5. Proof: `uv run python scripts/board_check_messages.py --hub-db "$DB"`. A good answer (numbers, dates and code words only):
 ```
 The hub's own answer (from hub.db):
   source: on; chats ticked: 2
-  last time the hub opened Messages: 2027-01-05 10:04 Chicago -> it could read it
+  last time the hub asked for Messages: 2027-01-05 10:04 Chicago -> it could read it
   last complete pass: 2027-01-05 10:04 Chicago; alarm: no
-This program (its own permission, NOT the hub's):
-  opens Messages: yes
+The Messages reader:
+  answers: yes; version 1
+  may read Messages: yes
   chats: 41; newest message: 2027-01-05 09:58 Chicago
+  its list of allowed chats: 2
   newest 12 messages of the ticked chats since they were ticked: 3 with plain text, 9 read from attributedBody, 0 only an attachment, 0 not readable
 ```
-The second half is about the Terminal it runs in, which has its own permission: the lead's terminal cannot read Messages, so there it
-ends with `opens Messages: no, no permission (Full Disk Access)` and exit 1, while the first half still shows the hub's answer. The
-counts of the second half need a Terminal with Full Disk Access; many `not readable` there would mean the text parser does not fit
-this macOS. While sorting is off no pass runs: then "the hub opened" is from the last Choose chats.
-**Off again:** Disconnect in Settings (or untick the last chat): reading stops at once; Delete stored removes the ticks and what waited.
-To take the permission back, remove the programs from the Full Disk Access list.
+Before anything is ticked and connected it ends with `no chat is ticked and connected: no message was read`; what matters then is
+`may read Messages: yes`. The script needs no permission of its own, so it works over ssh. Many `not readable` would mean the text
+parser does not fit this macOS. While sorting is off no pass runs: then "the hub asked" is from the last Choose chats.
+
+**Not proven on a Mac.** Whether macOS counts the access for this program alone when launchd starts it has not been tried: the lead
+tests that first. So have the build, the ad-hoc signature with the hardened runtime, and the reader against a real `chat.db`. If
+step 5 says `may read Messages: no` after steps 3 and 4, stop and tell the lead: do not give the access to Python, `uv` or a shell.
+
+**When to build again.** Only when `reader.c` changed: the hub and the proof then say the reader is older than expected.
+`integrations/messages-reader/build.sh --replace`, then **give Full Disk Access again** (remove the old entry with -, add the file as
+in step 3) and restart it (step 4). macOS ties the permission to the exact binary; without `--replace` the script refuses to
+overwrite it. A macOS update can also ask for it again.
+
+**Switch on:** Board > Settings, iMessage group chats: Choose chats, tick them, press Connect.
+**Off again:** Disconnect in Settings (or untick the last chat): the reader's list is emptied and reading stops at once; Delete stored
+removes the ticks and what waited. **Remove:** `integrations/launchd/install-messages-reader.sh --uninstall`, delete
+`~/Library/Application Support/agent-infra/bin/messages-reader`, and remove it from the Full Disk Access list.
 
 ## F: the trial
 Not handed in yet.
