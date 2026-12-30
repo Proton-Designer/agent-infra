@@ -124,6 +124,36 @@ def test_what_is_refused_stops_before_the_merge(world, hub, tmp_path, files, sai
     assert not state(world).exists()
 
 
+LONG = "def clean(db):\n    a = 1\n" + "    a += 1\n" * 40 + '    db.run("DELETE FROM t")\n'
+FAR = "\n\ndef show(x):\n" + "    x += 1\n" * 40 + "    return x\n"
+
+
+@pytest.mark.parametrize(
+    "old,new,said",
+    [
+        ("return x", "return x + 1", ""),  # another function of a file that deletes
+        (
+            "a = 1",
+            "a = 2",
+            "deletes data where",
+        ),  # the deleting function, 40 lines above the DELETE
+        ('    db.run("DELETE FROM t")\n', "", "deletes data where"),  # taking a delete away
+        ("return x", 'return x.run("DELETE FROM u")', "deletes data where"),  # adding one
+    ],
+)
+def test_a_delete_counts_only_in_the_function_that_changed(world, hub, old, new, said):
+    whole = LONG + FAR
+    assert whole.count(old) == 1
+    git(world, "switch", "-q", "main")
+    (world / "hub/console").mkdir(parents=True, exist_ok=True)
+    (world / "hub/console/a.py").write_text(whole)
+    git(world, "add", "hub/console/a.py")
+    git(world, "commit", "-qm", "a file that deletes")
+    sha = change(world, {"hub/console/a.py": whole.replace(old, new)})
+    got = low_risk.refused_change(str(world), sha, [TEST])
+    assert (said in got) if said else got == "", got
+
+
 def test_tests_do_not_count_as_lines_and_must_be_named_and_there(world, hub):
     sha = change(world, {"hub/console/a.py": "x = 1\n" * 150, "tests/test_big.py": "y = 1\n" * 500})
     approved(hub, sha)

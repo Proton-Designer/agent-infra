@@ -26,10 +26,14 @@ NEVER = (
 NEVER_NAMED = re.compile(
     r"auth|oauth|public|trust|limit|gate|secret|token|password|passport|retention|migration", re.I
 )
-# a code file that does one of these is refused wherever it lies and however small the change: it deletes data, types into a
-# pane or handles a secret
-DOES = (
+# judged on the functions a change touches, not on the whole file: one DELETE in the 1100 lines of home.py sent every two-line
+# change of Home the slow way (Ayman, 2026-12-30)
+DELETES = (
     ("deletes data", re.compile(r"DELETE\s+FROM|DROP\s+(TABLE|INDEX|VIEW|TRIGGER)|rmtree|\.unlink\(|os\.remove|\.rmdir\(", re.I)),
+)  # fmt: skip
+# a code file that does one of these is refused wherever it lies and however small the change: it types into a pane or handles
+# a secret
+DOES = (
     ("types into panes", re.compile(r"send[-_]keys|(?:paste|load)-buffer|typeonce", re.I)),  # finds typing; this file types nothing
     ("handles secrets", re.compile(r"keychain|secretfile|client_secret|find-generic-password|read_secret|_SECRET\b")),
 )  # fmt: skip
@@ -56,6 +60,13 @@ def _git(repo: str, *args: str) -> str:
     return done.stdout if done.returncode == 0 else ""
 
 
+def _touched(repo: str, base: str, sha: str, path: str) -> str:
+    """The changed lines, old and new, with the whole function around each and at least 15 lines either side."""
+    return _git(
+        repo, "diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--text", "-W", "-U15", base, sha, "--", path
+    )  # fmt: skip
+
+
 def refused_change(repo: str, sha: str, tests: list[str]) -> str:
     """The rules that git answers, before anything is merged: "" when they all hold."""
     base = _git(repo, "merge-base", "HEAD", sha).strip()
@@ -73,6 +84,12 @@ def refused_change(repo: str, sha: str, tests: list[str]) -> str:
             for what, found in DOES:
                 if found.search(whole):
                     return f"{path} {what}"
+            touched = _touched(repo, base, sha, path)
+            if not touched:
+                return f"the change of {path} cannot be read"
+            for what, found in DELETES:
+                if found.search(touched):
+                    return f"{path} {what} where it was changed"
     for row in _git(repo, "diff", "--numstat", "--no-renames", "-z", base, sha).split("\0"):
         if not row:
             continue
