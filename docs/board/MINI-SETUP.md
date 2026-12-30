@@ -82,20 +82,25 @@ reader**. It runs as Ayman, never as root, reads Apple's database (read only) an
 Messages has to be signed in on the Mini.
 
 **The lock.** The reader gives only the chats on its own list, and only messages from after a chat came onto it. The list, the
-programs and the socket are in `/Library/agent-infra-messages`, which belongs to root: no program that runs as Ayman can change it,
-the hub included. Ticking a chat in Settings writes a wish. One command takes it over:
+programs and the sockets are in `/Library/agent-infra-messages`, which belongs to root: no program that runs as Ayman can write
+there, the hub included. A second program of root's, `chats.c` (**chats-helper**), changes the list for the console: in Settings
+Ayman ticks chats, presses Save and types the **Messages password**. The hub only passes both on over a socket. The helper checks
+the password itself, against a salted slow hash in a file only root can read, and writes the list. Taking a chat off needs no
+password. Wrong passwords are counted in root's folder: from the third on the next try waits 30 s, twice as long each time, at most
+15 minutes, and a restart changes nothing. The password is changed in the console with the old one; a forgotten one is replaced by
+running the install command again.
 
-    sudo -k /Library/agent-infra-messages/allow-chats
-
-It asks for the Mac password, shows by name which chats would be added and removed, and writes the list after a typed `yes`. `-k`
-makes sudo ask for the password every time and not remember it. The names come from Messages, not from the wish.
+`sudo -k /Library/agent-infra-messages/allow-chats` stays as a fallback when the helper does not work: it brings the reader's list
+to what is ticked, showing the change by name and asking for a typed `yes`.
 
 **What stays open. Ayman has to know this:**
 - Every program that runs as Ayman, agents too, can read the **chats on the list**, and the **names, numbers and dates of all
   chats** (Settings needs those to offer the choice).
-- Any program of his can write the wish. So **read what the command shows** before the `yes`, also when you changed nothing.
-- The lock holds against a program that writes files or asks the reader. A program that controls his Terminal could paint over what
-  is shown, or stand in for `sudo` and catch the password. With the password it has the whole Mac, not only Messages.
+- **The hub runs as Ayman and sees the password as it passes**, so a program that changes the running hub, or that controls the
+  browser he types it in, could catch it and add any chat. That is weaker than typing a password in Terminal; Ayman accepts a
+  console password.
+- A program of his can take chats off the list (it reads less then), and can use up password tries so that he has to wait.
+- Any program of his can write the wish that `allow-chats` reads. So if that fallback is used, **read what it shows** before the `yes`.
 - Other user accounts of the Mac could read the ids on the list (for a one-to-one chat that is the number), no message.
 
 | Setting | Default | Meaning |
@@ -115,8 +120,12 @@ the same way. So a file changed between the review and the password is not insta
 2. System Settings > Privacy & Security > Full Disk Access: press +, then Command-Shift-G, paste
    `/Library/agent-infra-messages/messages-reader`, add it, switch it on. Add nothing else: not Terminal, not Python.
 3. `sudo launchctl kickstart -k system/com.agent-infra.messages-reader`
-4. Settings > Sources and sorting, iMessage group chats: Choose chats, tick them, press Connect.
-5. `sudo -k /Library/agent-infra-messages/allow-chats`, read what it shows, type `yes`. **Again after every change of the ticks.**
+4. Settings > Sources and sorting, iMessage group chats: Choose chats, tick them, type the Messages password, press Save.
+   Every later change is made there too.
+
+**Where the reader is installed already** (version 3): the same install command, without `--replace`. It leaves `messages-reader`
+as it is, so Full Disk Access stays, adds the helper beside it and asks for the Messages password (typed twice, not shown). Skip
+steps 2 and 3. Until then the panel says one sentence and shows that command.
 
 **Proof** (needs no permission, works over ssh): `uv run python scripts/board_check_messages.py --hub-db "$DB"`. A good answer
 (numbers, dates and code words only):
@@ -144,7 +153,8 @@ then "the hub asked" is from the last Choose chats.
 - that `/`, `/Library` and `/Library/LaunchDaemons` are root's and not writable by a group (the install says so if not);
 - that no program without Full Disk Access can move `~/Library/Messages` or `~/Library` aside and put a made-up database there: it
   could give a chat a false name in what the command shows;
-- that `allow-chats` works under `sudo` in Terminal: password each time, the wish read as Ayman, the question.
+- that `allow-chats` works under `sudo` in Terminal: password each time, the wish read as Ayman, the question;
+- that launchd starts `chats-helper` as root on the first connection to its socket, and that it may ask the reader for a name.
 If `may read Messages` stays `no` after step 3, stop: do not give the access to Python, `uv` or a shell.
 
 **When to install again.** Only when a file in `integrations/messages-reader` changed: the hub and the proof then say the reader is
@@ -153,7 +163,7 @@ exact binary, so **Full Disk Access has to be given again** (remove the old entr
 ask for it again.
 
 **Off again:** Disconnect in Settings: the hub stops at once, the ticks and the reader's list stay. To close a chat for other
-programs too, untick it (or press Delete stored for all) and run step 5. **Remove:** `sudo -k /Library/agent-infra-messages/uninstall`,
+programs too, untick it and press Save (or press Delete stored for all). **Remove:** `sudo -k /Library/agent-infra-messages/uninstall`,
 then take `messages-reader` off the Full Disk Access list.
 
 ## F: the trial

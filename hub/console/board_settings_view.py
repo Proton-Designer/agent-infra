@@ -11,9 +11,7 @@ from hub.auth.deps import AuthContext
 from hub.board import Board
 from hub.collectors import config
 from hub.console import board_owners_view, board_view
-from hub.sources import chats, imessage, service
-
-ALLOW_COMMAND = "sudo -k /Library/agent-infra-messages/allow-chats"  # its place is built in
+from hub.sources import chats, chats_helper, imessage, service
 
 GROUPS = ("Email", "Calendar and files", "Messages", "Later")
 SORTING = {
@@ -28,13 +26,18 @@ def command(kind: str, account: str) -> str:
 
 
 async def picker(
-    board: Board, ctx: AuthContext, now: datetime, query: str = "", ones_open: bool = False
+    board: Board,
+    ctx: AuthContext,
+    now: datetime,
+    query: str = "",
+    ones_open: bool = False,
+    pressed: tuple[set[str], set[str]] | None = None,
 ) -> dict[str, Any]:
     """The "Choose chats" panel. It asks the Messages reader: only after his press."""
-    got = await chats.picker(board.db, ctx, board.collect, now, query)
+    got = await chats.picker(board.db, ctx, board.collect, now, query, pressed)
     return {
         "p": got,
-        "command": ALLOW_COMMAND,
+        "install": "" if got.helper else chats_helper.install_command(),
         "query": query,
         "ones_open": ones_open or bool(query) or any(r.chosen for r in got.ones),
     }
@@ -83,7 +86,7 @@ def _chat_words(s: service.Seen, chosen: int, code: str, sorting_on: bool) -> tu
         return "Has not worked for 10 minutes.", True
     if code == "waits":
         return (
-            f"{how_many} A change waits for your command on the Mac Mini. Press Choose chats.",
+            f"{how_many} The reader's list differs from your choice. Press Choose chats, then Save.",
             True,
         )
     if code == "old_reader":

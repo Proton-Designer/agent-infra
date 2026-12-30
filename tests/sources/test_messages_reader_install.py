@@ -4,13 +4,19 @@ the tests for root, and codesign and launchctl are fakes."""
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import os
 import plistlib
+import pty
 import pwd
 import re
+import select
 import shutil
 import subprocess
+import sys
+import termios
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -21,13 +27,14 @@ from tests.sources.reader import FOLDER, compiler
 
 ROOT = Path(__file__).resolve().parents[2]
 LABEL = "com.agent-infra.messages-reader"
-SOURCES = ("locked.h", "reader.c", "allow.c", "uninstall.sh")
+SOURCES = ("locked.h", "list.h", "reader.c", "allow.c", "chats.c", "uninstall.sh")
+CHATS = "com.agent-infra.messages-chats"
 FAKE_LAUNCHCTL = """#!/bin/sh
 echo "$@" >> "@LOG@"
 case "$1" in
-  bootstrap) touch "@LOG@.loaded" ;;
-  bootout) [ -e "@LOG@.stubborn" ] || rm -f "@LOG@.loaded" ;;
-  print) [ -e "@LOG@.loaded" ] || exit 1; echo "state = running" ;;
+  bootstrap) n="${3##*/}"; touch "@LOG@.loaded.${n%.plist}" ;;
+  bootout) [ -e "@LOG@.stubborn" ] || rm -f "@LOG@.loaded.${2#system/}" ;;
+  print) [ -e "@LOG@.loaded.${2#system/}" ] || exit 1; echo "state = running" ;;
 esac
 """
 
@@ -43,6 +50,7 @@ class Mac:
     repo: Path
     log: Path
     path: str
+    typed: tuple[str, ...] = ("a long password", "a long password")  # at the password question
 
     @property
     def place(self) -> Path:
@@ -57,10 +65,40 @@ class Mac:
         return self.repo / "install.sh"
 
     def run(self, cmd: list[str], **env: str) -> subprocess.CompletedProcess[str]:
+        """On a terminal of its own, so that the password question never reaches the one the tests run in."""
         base = {"PATH": self.path, "SUDO_UID": str(the_user()), "HOME": "/nonexistent"}
-        return subprocess.run(
-            cmd, capture_output=True, text=True, timeout=180, env=base | env, cwd="/"
-        )
+        master, slave = pty.openpty()
+        name, over = os.ttyname(slave), threading.Event()
+
+        def terminal() -> None:
+            os.setsid()
+            fcntl.ioctl(os.open(name, os.O_RDWR), termios.TIOCSCTTY, 0)
+
+        def answer() -> None:
+            out, asked = b"", 0
+            while not over.is_set():
+                if not select.select([master], [], [], 0.1)[0]:
+                    continue
+                try:
+                    out += os.read(master, 4096)
+                except OSError:
+                    return
+                if out.count(b"Messages password: ") + out.count(b"The same again: ") > asked:
+                    line = self.typed[asked] if asked < len(self.typed) else "\x04"
+                    asked += 1
+                    os.write(master, (line + "\n" if line != "\x04" else line).encode())
+
+        typist = threading.Thread(target=answer)
+        typist.start()
+        try:
+            return subprocess.run(
+                cmd, capture_output=True, text=True, timeout=180, env=base | env, cwd="/", preexec_fn=terminal
+            )  # fmt: skip
+        finally:
+            over.set()
+            typist.join()
+            os.close(master)
+            os.close(slave)
 
     def command(self) -> str:
         """What install.sh prints for him, without the sudo."""
@@ -115,6 +153,13 @@ def mac(tmp_path: Path) -> Mac:
             ("GONE_S=25\n", "GONE_S=1\n"),
         ):
             text = text.replace(old, new)
+        # the programs are built for the made-up "/", with the user of the tests as root
+        text = text.replace(
+            "-fPIE\n",
+            f"""-fPIE '-DTEST_BASE="{top}"' -DTEST_ROOT_UID={os.getuid()}"""
+            + ("" if sys.platform == "darwin" else " -lcrypto")
+            + "\n",
+        )
         (repo / name).write_text(text)
     made = Mac(top, repo, log, path)
     made.seal()
@@ -127,8 +172,8 @@ def test_the_sums_in_install_sh_are_those_of_the_files():
     for name in SOURCES:
         sum_ = hashlib.sha256((FOLDER / name).read_bytes()).hexdigest()
         assert f"\n{sum_}  {name}\n" in text, f"{name} changed: run sums.sh"
-    included = {x for n in ("reader.c", "allow.c", "locked.h") for x in re.findall(r'#include "(.*?)"', (FOLDER / n).read_text())}  # fmt: skip
-    assert included == {"locked.h"}
+    included = {x for n in ("reader.c", "allow.c", "chats.c", "locked.h", "list.h") for x in re.findall(r'#include "(.*?)"', (FOLDER / n).read_text())}  # fmt: skip
+    assert included == {"locked.h", "list.h"}
 
 
 def test_printing_changes_nothing(mac: Mac):
@@ -140,9 +185,19 @@ def test_printing_changes_nothing(mac: Mac):
 def test_install_makes_everything_roots_alone(mac: Mac):
     r = mac.go()
     assert r.returncode == 0, r.stderr
-    assert mac.made() == ["allow-chats", "allowed", "messages-reader", "reader.log", "uninstall"]
+    everything = ["allow-chats", "allowed", "chats-helper", "chats.log", "messages-reader", "password", "reader.log", "uninstall"]  # fmt: skip
+    assert mac.made() == everything
     modes = {p.name: p.stat().st_mode & 0o777 for p in mac.place.iterdir()}
-    assert modes == {"allow-chats": 0o755, "allowed": 0o644, "messages-reader": 0o755, "reader.log": 0o644, "uninstall": 0o755}  # fmt: skip
+    assert modes == {"allow-chats": 0o755, "allowed": 0o644, "chats-helper": 0o755, "chats.log": 0o644, "messages-reader": 0o755, "password": 0o600, "reader.log": 0o644, "uninstall": 0o755}  # fmt: skip
+    assert "a long password" not in (mac.place / "password").read_text() + r.stdout + r.stderr
+    chats = plistlib.loads((mac.plist.parent / f"{CHATS}.plist").read_bytes())
+    # root's own program: no other user name, and a socket that only he may open
+    assert (
+        chats["ProgramArguments"] == [str(mac.place / "chats-helper")] and "UserName" not in chats
+    )
+    assert chats["Sockets"] == {
+        "Chats": {"SockPathName": str(mac.place / "chats.sock"), "SockPathOwner": the_user(), "SockPathMode": 0o600}
+    }  # fmt: skip
     assert mac.place.stat().st_mode & 0o777 == 0o755 and (mac.place / "allowed").read_bytes() == b""
     for path in (mac.place, mac.plist, *mac.place.iterdir()):
         assert path.stat().st_uid == (the_user() if path.name == "reader.log" else os.getuid())
@@ -165,20 +220,48 @@ def test_install_makes_everything_roots_alone(mac: Mac):
     assert list((mac.top.parent / "var-root").iterdir()) == []  # its copies are gone
 
 
-def test_a_second_time_only_when_asked_and_the_list_stays(mac: Mac):
+def test_an_installed_reader_is_left_as_it_is(mac: Mac):
+    """It holds Full Disk Access: only --replace goes over it."""
     assert mac.go().returncode == 0
     (mac.place / "allowed").write_text("5 chat\n")
-    first = (mac.place / "messages-reader").stat().st_ino
-    again = mac.go()
-    assert again.returncode == 1 and "loses Full Disk Access" in again.stderr
-    assert (mac.place / "messages-reader").stat().st_ino == first
+    reader = mac.place / "messages-reader"
+    was = (
+        reader.stat().st_ino,
+        reader.stat().st_mtime_ns,
+        reader.read_bytes(),
+        mac.plist.read_bytes(),
+    )
+    password = (mac.place / "password").read_text()
+    Path(mac.log).write_text("")
+    mac.typed = ("another password", "another password")  # a forgotten one is replaced so
+    r = mac.go()
+    assert r.returncode == 0, r.stderr
+    assert "Full Disk Access stays" in r.stdout and "give Full Disk Access" not in r.stdout
+    assert (reader.stat().st_ino, reader.stat().st_mtime_ns, reader.read_bytes(), mac.plist.read_bytes()) == was  # fmt: skip
+    calls = Path(mac.log).read_text()
+    assert f"bootout system/{LABEL}" not in calls and f"--identifier {LABEL}" not in calls
+    assert (mac.place / "password").read_text() != password
+    assert (mac.place / "allowed").read_text() == "5 chat\n"
     command = mac.command()
     assert command.endswith(' ""')
     assert mac.go(command.removesuffix(' ""') + " --force").returncode == 1
     r = mac.go(command.removesuffix(' ""') + " --replace")
     assert r.returncode == 0, r.stderr
-    assert (mac.place / "messages-reader").stat().st_ino != first
+    assert reader.stat().st_ino != was[0] and "give Full Disk Access" in r.stdout
     assert (mac.place / "allowed").read_text() == "5 chat\n"
+
+
+def test_without_a_password_nothing_changes(mac: Mac):
+    mac.typed = ()
+    r = mac.go()
+    assert r.returncode == 1 and "no password was set" in r.stderr
+    assert mac.made() == [] and not mac.plist.exists()
+    mac.typed = ("a long password", "a long password")
+    assert mac.go().returncode == 0
+    held = {p.name: p.stat().st_ino for p in mac.place.iterdir()}
+    mac.typed = ()
+    assert mac.go().returncode == 1
+    assert {p.name: p.stat().st_ino for p in mac.place.iterdir()} == held
 
 
 @pytest.mark.parametrize("name", ["install.sh", *SOURCES])
@@ -285,7 +368,7 @@ def test_no_deploy_script_builds_or_installs_it():
 def test_the_way_the_hub_wrote_the_list_itself_is_gone():
     for old in ("build.sh", "../launchd/install-messages-reader.sh", f"../launchd/{LABEL}.plist"):
         assert not (FOLDER / old).exists()
-    for name in ("reader.c", "allow.c", "locked.h"):
+    for name in ("reader.c", "allow.c", "chats.c", "locked.h", "list.h"):
         text = (FOLDER / name).read_text()
         assert "agent-infra/messages-reader" not in text
     assert "open(" not in re.sub(r'"[^"]*"|/\*.*?\*/', "", (FOLDER / "reader.c").read_text(), flags=re.S).split("static const char *db_open")[0]  # fmt: skip

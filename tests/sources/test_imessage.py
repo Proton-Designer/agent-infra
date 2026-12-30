@@ -19,9 +19,10 @@ from pathlib import Path
 
 import pytest
 
+from hub.auth.deps import AuthContext
 from hub.collectors.loop import Collectors
 from hub.rooms.errors import HubError
-from hub.sources import chats, imessage, queue, service
+from hub.sources import chats, chats_helper, imessage, queue, service
 from hub.sources.base import Message, SourceError
 from tests.collectors.conftest import MARK
 from tests.sources.chatdb import ChatDB, archived
@@ -64,9 +65,26 @@ def point(town: Town, folder: Path) -> None:
     town.collectors.cfg = town.cfg
 
 
+async def choose(town: Town, chat_id: str, on: bool, ctx: AuthContext | None = None) -> str:
+    """One box changed and saved. The stand-in for chats-helper leaves the reader's list alone (tests/sources/test_chats_helper.py
+    has the real one), so that a tick and the list can differ here."""
+
+    async def stand_in(folder: str, password: str, ids: list[str]) -> chats_helper.Changed:
+        return chats_helper.Changed([], [], [])
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(chats_helper, "set_list", stand_in)
+        said = await chats.save(
+            town.db, ctx or HIM, town.cfg, {chat_id}, {chat_id} if on else set(), "", town.now
+        )
+    if "disconnected" in said:
+        return "disconnected"
+    return "ticked" if on else "unticked"
+
+
 async def tick(town: Town, *ids: str, on: bool = True) -> list[str]:
-    """Ticked on the page, and allow-chats run."""
-    did = [await chats.choose(town.db, HIM, town.cfg, i, on, town.now) for i in ids]
+    """Ticked and saved, and the reader's list the same."""
+    did = [await choose(town, i, on) for i in ids]
     folder = Path(town.cfg.messages_reader)
     if folder.name == "agent-infra-messages":
         Places(folder.parents[1]).approve(town.now)
@@ -358,14 +376,13 @@ async def test_unticked_while_the_words_are_read(town: Town, places, monkeypatch
 async def test_only_he_ticks_and_only_chats_that_are_there(town: Town, places):
     make(town, places)
     for press in (
-        chats.choose(town.db, AGENT, town.cfg, CREW, True, town.now),
+        choose(town, CREW, True, AGENT),
         chats.picker(town.db, AGENT, town.cfg, town.now),
     ):
         with pytest.raises(HubError) as e:
             await press
         assert e.value.status_code == 403
-    with pytest.raises(HubError, match="not there"):
-        await tick(town, "iMessage;+;nothing' OR 1=1 --")
+    await tick(town, "iMessage;+;nothing' OR 1=1 --")  # left out, never stored
     assert await town.db.fetchall("SELECT * FROM source_chats") == []
 
 
@@ -650,7 +667,7 @@ def wished(places: Places) -> list[str]:
 async def press(town: Town, *ids: str, on: bool = True) -> None:
     """Ticked on the page; allow-chats not run."""
     for i in ids:
-        await chats.choose(town.db, HIM, town.cfg, i, on, town.now)
+        await choose(town, i, on)
 
 
 async def test_a_tick_is_a_wish_until_he_allows_it(town: Town, places):

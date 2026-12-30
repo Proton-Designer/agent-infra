@@ -49,7 +49,10 @@
 .n-chats .n-add { padding:10px 0; }
 .n-chats .n-more { padding:8px 0; }
 .n-steps { padding-left:20px; margin:0 0 10px; }
-.n-tick { min-width:92px; }
-.n-tick[aria-checked="true"] { border-color:var(--ok); color:var(--ok); font-weight:550; }
-.n-tick[aria-checked="true"]::before { content:"\2713\00a0"; }
-@media (max-width:760px) { .nb .n-chats button, .nb .n-chats .btn, .nb .n-chats input[type="search"] { min-height:44px; } }
+.n-chat { cursor:pointer; }
+.n-chat input[type="checkbox"] { width:24px; height:24px; accent-color:var(--ok); }
+.n-save { display:flex; gap:8px; flex-wrap:wrap; padding:12px 0; }
+.n-save input { flex:1 1 200px; min-width:0; }
+.n-pass { display:flex; flex-direction:column; gap:8px; align-items:flex-start; padding:8px 0; }
+.n-pass input { display:block; }
+@media (max-width:760px) { .nb .n-chats button, .nb .n-chats .btn, .nb .n-chats input[type="search"], .nb .n-chats input[type="password"] { min-height:44px; } }

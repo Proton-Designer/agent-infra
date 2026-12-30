@@ -4,8 +4,9 @@ THE HUB NEVER OPENS APPLE'S DATABASE. macOS gives Full Disk Access per program, 
 on the Mac, so only the small reader has it. The hub asks it over the unix socket `reader.sock` in HUB_MESSAGES_READER.
 
 ONLY THE CHATS HE TICKED ARE READ, twice over. The reader has its own list of allowed chats, which only root can write: the
-hub cannot, and no other program of his either. The hub writes what he ticked into a file (`publish`, a WISH and no more), and he
-runs one command with sudo that shows the change by name and takes it over (integrations/messages-reader/allow.c). The reader
+hub cannot, and no other program of his either. A second program of root's, chats-helper (hub/sources/chats_helper.py), writes
+it for the console after checking the Messages password. The hub also writes what he ticked into a file (`publish`, a WISH and
+no more) for the fallback, allow-chats, which shows the change by name and takes it over with sudo. The reader
 gives no message of any other chat and none from before that moment. The hub drops them too: whatever comes over the socket is
 outside data, checked for its shape, its size and its chat. Of every other chat `chats` gets the id, name, member handles,
 member count and last date, for the picker, and nothing else.
@@ -468,7 +469,7 @@ async def note(c: aiosqlite.Connection, code: str, now: datetime) -> None:
 
 
 def code_of(old: bool, waits: bool) -> str:
-    """`waits`: what he ticked and what the reader may read are not the same: allow-chats has to be run."""
+    """`waits`: what he ticked and what the reader may read are not the same: Save brings them into line."""
     return "old_reader" if old else "waits" if waits else "ok"
 
 
