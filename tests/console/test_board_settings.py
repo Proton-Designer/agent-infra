@@ -33,6 +33,8 @@ POSTS: dict[str, dict[str, Any]] = {
     "keep": {"days": "30"},
     "find": {"q": "x"},
     "forget-name": {"phrase": "x y z"},
+    "chats": {},
+    "chat": {"chat_id": "x", "to": "on"},
 }
 
 
@@ -155,7 +157,7 @@ async def test_the_page_as_it_is_first(hub, c):
     for group in ("Email", "Calendar and files", "Messages", "Later"):
         assert f'<h3 class="n-g">{group}</h3>' in body
     assert "Not connected." in row(body, "gmail-business")
-    assert "Needs part E" in row(body, "imessage") and "Connect" not in row(body, "imessage")
+    assert "Choose chats" in row(body, "imessage") and ">Connect<" not in row(body, "imessage")
     assert "Not planned yet" in row(body, "school-outlook") and "dim" in body
     assert "Not chosen" in body and ">atlas</option>" in body and ">sage</option>" in body
     assert body.count('data-qa="board-part"') == 6 and body.count('data-qa="board-switch"') == 2
@@ -207,7 +209,7 @@ async def test_an_unknown_source_is_said_not_done(hub, c):
         assert said(await press(c, what, source_id="school-outlook"))[1].startswith(
             "Nothing changed"
         )
-    assert "needs part e" in said(await press(c, "connect", source_id="imessage"))[1]
+    assert "choose at least one chat" in said(await press(c, "connect", source_id="imessage"))[1]
     assert await hub.db.fetchall("SELECT * FROM sources") == []
 
 

@@ -3,6 +3,9 @@ and the known facts are the same as on the present Board page (hub/console/board
 
 from __future__ import annotations
 
+import os
+import shutil
+import sys
 from datetime import datetime
 from pathlib import PurePosixPath
 from typing import Any
@@ -11,7 +14,7 @@ from hub.auth.deps import AuthContext
 from hub.board import Board
 from hub.collectors import config
 from hub.console import board_view
-from hub.sources import service
+from hub.sources import chats, imessage, service
 
 GROUPS = ("Email", "Calendar and files", "Messages", "Later")
 SORTING = {
@@ -23,6 +26,25 @@ SORTING = {
 def command(kind: str, account: str) -> str:
     """What he runs on the Mini to sign in."""
     return f"uv run python scripts/board_connect_google.py {kind} {account}"
+
+
+def programs() -> dict[str, str]:
+    """For Full Disk Access: the Python that runs the hub, and uv, which launchd starts (integrations/launchd/prod)."""
+    uv = os.environ.get("UV") or shutil.which("uv") or ""
+    return {"python": os.path.realpath(sys.executable), "uv": os.path.realpath(uv) if uv else ""}
+
+
+async def picker(
+    board: Board, ctx: AuthContext, now: datetime, query: str = "", ones_open: bool = False
+) -> dict[str, Any]:
+    """The "Choose chats" panel. It opens Messages: only after his press."""
+    got = await chats.picker(board.db, ctx, board.collect, now, query)
+    return {
+        "p": got,
+        "query": query,
+        "ones_open": ones_open or bool(query) or any(r.chosen for r in got.ones),
+        "programs": programs(),
+    }
 
 
 def accounts(board: Board) -> list[dict[str, str]]:
@@ -44,6 +66,21 @@ async def sorting(board: Board) -> dict[str, Any]:
         "account": account,
         "accounts": accounts(board),
     }
+
+
+def _chat_words(s: service.Seen, chosen: int, code: str, sorting_on: bool) -> tuple[str, bool]:
+    how_many = f"{chosen} chat{'' if chosen == 1 else 's'} chosen."
+    if s.state != "on":
+        return f"Not connected: nothing is read.{' ' + how_many if chosen else ''}", False
+    if code == "no_access":
+        return "The hub may not read Messages. Press Choose chats to see what to do.", True
+    if code == "no_database":
+        return "There is no Messages database on this machine.", True
+    if s.alarm:
+        return "Has not worked for 10 minutes.", True
+    if not sorting_on:
+        return f"{how_many} Read once sorting is on.", False
+    return "Connected", False
 
 
 def _state_words(s: service.Seen, sorting_on: bool, mail_part: bool) -> tuple[str, bool]:
@@ -68,11 +105,18 @@ async def page(board: Board, ctx: AuthContext, now: datetime, query: str = "") -
     status = await board_view._status(board, now)  # noqa: SLF001  the same parts as on the Board page
     sort = await sorting(board)
     modes = {p["id"]: p["mode"] for p in status["parts"]}
+    row = await board.db.fetchone(
+        "SELECT COUNT(*) AS n FROM source_chats WHERE source_id=?", (chats.SOURCE,)
+    )
+    chosen = row["n"] if row else 0
+    code = await imessage.last_code(board.db)
     groups: dict[str, list[dict[str, Any]]] = {g: [] for g in GROUPS}
     for s in seen:
         e = s.entry
         words, bad = "", False
-        if e.kind and not e.needs:
+        if e.kind == "imessage":
+            words, bad = _chat_words(s, chosen, code, sort["mode"] != "off")
+        elif e.kind and not e.needs:
             part = modes.get({"gmail": "gmail", "calendar": "calendar"}.get(e.kind, ""), "off")
             words, bad = _state_words(s, sort["mode"] != "off", part != "off")
         groups[e.group].append(
@@ -82,6 +126,8 @@ async def page(board: Board, ctx: AuthContext, now: datetime, query: str = "") -
                 "does": e.does,
                 "later": not e.kind,
                 "needs": e.needs,
+                "pick": e.kind == "imessage",
+                "can_connect": e.kind != "imessage" or chosen > 0,
                 "state": s.state,
                 "words": words,
                 "bad": bad,

@@ -5,6 +5,7 @@ Ayman's own console session only, like the Board page, whose presses, two-step q
 from __future__ import annotations
 
 import os
+from functools import partial
 from typing import Any
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
@@ -22,6 +23,7 @@ from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, render
 from hub.db.audit import audit
 from hub.rooms.errors import HubError
+from hub.sources import chats as picking
 from hub.sources import service
 
 
@@ -175,6 +177,56 @@ async def forget_source(
         return f"Deleted: {n} stored entr{'y' if n == 1 else 'ies'}."
 
     return await board._act(request, ctx, "sources", "source", source_id, do, show=_body)  # noqa: SLF001
+
+
+# ---- iMessage: which chats (hub/sources/chats.py). Posts, so that no chat's id or search is in an access log
+CHAT_ID = 200
+
+
+async def _with_picker(request: Request, query: str, ones_open: bool, **more: Any) -> HTMLResponse:
+    picker = await view.picker(
+        board._board(request), await _ctx(request), board._now(), query, ones_open  # noqa: SLF001
+    )  # fmt: skip
+    return await _body(request, picker=picker, **more)
+
+
+def _search(q: str) -> str:
+    return " ".join(q.split())[:80]
+
+
+@router.post("/board-settings/chats", response_class=HTMLResponse)
+async def chats(
+    request: Request,
+    q: str = Form(default="", max_length=TEXT),
+    ctx: AuthContext = Depends(board._him),  # noqa: SLF001
+) -> HTMLResponse:
+    await board._noted(request, ctx, "chats", "imessage", True)  # noqa: SLF001
+    return await _with_picker(request, _search(q), False)
+
+
+@router.post("/board-settings/chat", response_class=HTMLResponse)
+async def chat(
+    request: Request,
+    chat_id: str = Form(max_length=CHAT_ID),
+    to: str = Form(max_length=ID),
+    q: str = Form(default="", max_length=TEXT),
+    ones: str = Form(default="", max_length=ID),
+    ctx: AuthContext = Depends(board._him),  # noqa: SLF001
+) -> HTMLResponse:
+    if to not in ("on", "off"):
+        raise HTTPException(400, detail={"code": "bad_mode", "message": "on or off"})
+    b = board._board(request)  # noqa: SLF001
+
+    async def do() -> str:
+        did = await picking.choose(b.db, ctx, b.collect, chat_id, to == "on", board._now())  # noqa: SLF001
+        return {
+            "ticked": "Chosen. It is read from now on: nothing older.",
+            "unticked": "Not read any more.",
+            "disconnected": "No chat is chosen: disconnected. Nothing more is read.",
+        }[did]
+
+    show = partial(_with_picker, query=_search(q), ones_open=bool(ones))
+    return await board._act(request, ctx, "chats", "chat", "imessage", do, show=show)  # noqa: SLF001
 
 
 # ---- sorting
