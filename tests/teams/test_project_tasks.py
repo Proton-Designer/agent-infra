@@ -9,7 +9,7 @@ import pytest
 from hub.auth import scopes as sc
 from hub.auth.deps import AuthContext
 from hub.rooms.errors import HubError
-from hub.teams import directives, pipeline, project_tasks
+from hub.teams import directives, pipeline, project_tasks, reviews
 from tests.teams.conftest import WORK, hub, make_team  # noqa: F401
 
 pytestmark = pytest.mark.asyncio
@@ -320,3 +320,56 @@ async def test_a_holder_that_cannot_be_given_work_leaves_it_where_it_is(hub):  #
     assert (r["state"], r["assignee_id"]) == ("submitted", E1)
     await pipeline.move_task(hub.db, hub.app.state, OWNER, task, "canceled")
     await refused(409, give(hub.db, hub.app.state, OWNER, task, "ayman"))
+
+
+async def test_holding_a_card_is_not_enough_to_hand_it_outside_the_team(hub):  # noqa: F811
+    await make_team(hub)
+    await hub.make("helper", scopes=WORK)
+    task = (await add(hub, await project(hub, {"team_id": "kg2"}), assignee=E1))["id"]
+    async with hub.db.write() as c:
+        await c.execute("UPDATE tasks SET goal_id=NULL WHERE message_id=?", (task,))
+    await refused(
+        403, project_tasks.set_task_holder(hub.db, hub.app.state, agent(E1), task, "helper")
+    )
+    assert (await row(hub, task))["state"] == "submitted"
+
+
+async def test_a_task_that_is_only_a_message_takes_its_title_from_it(hub):  # noqa: F811
+    for name in ("sage", "duet"):
+        await hub.make(name, scopes=WORK)
+    task = (await add(hub, None, assignee="sage"))["id"]
+    async with hub.db.write() as c:
+        await c.execute("UPDATE tasks SET title=NULL WHERE message_id=?", (task,))
+        await c.execute(
+            "UPDATE messages SET data=NULL, body='Water the plants\nthe ones upstairs' WHERE id=?",
+            (task,),
+        )
+    out = await project_tasks.set_task_holder(hub.db, hub.app.state, OWNER, task, "duet")
+    assert (await row(hub, out["id"]))["title"] == "Water the plants the ones upstairs"
+
+
+async def test_a_moved_card_keeps_its_checker_or_says_it_was_dropped(hub, monkeypatch):  # noqa: F811
+    await make_team(hub)
+    await make_team(hub, "other", "Other team")
+    monkeypatch.setattr(reviews.truth, "ON", True)
+    mine = await project(hub, {"team_id": "kg2"})
+    theirs = await project(hub, {"team_id": "other"}, "Second")
+    checker = "kg2-engineer-2"
+    task = (await add(hub, mine, assignee=E1, reviewer=checker))["id"]
+    out = await project_tasks.set_task_project(hub.db, hub.app.state, OWNER, task, theirs)
+    assert f"checker was dropped: {checker}" in out["note"]
+    seat = dict(  # the same move with a checker who sits in both teams
+        await hub.db.fetchone(
+            "SELECT * FROM team_members WHERE team_id='kg2' AND agent_id=?", (checker,)
+        )
+    )
+    seat |= {"team_id": "other", "position": 9, "parent_agent_id": "other-lead-1"}
+    async with hub.db.write() as c:
+        await c.execute(
+            f"INSERT INTO team_members({', '.join(seat)}) VALUES ({', '.join('?' * len(seat))})",
+            tuple(seat.values()),
+        )
+    task = (await add(hub, mine, assignee=E1, reviewer=checker))["id"]
+    out = await project_tasks.set_task_project(hub.db, hub.app.state, OWNER, task, theirs)
+    assert "dropped" not in out["note"]
+    assert [x["reviewer_id"] for x in await reviews.named(hub.db, out["id"])] == [checker]

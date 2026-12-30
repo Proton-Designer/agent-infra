@@ -9,7 +9,6 @@ from typing import Any
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 
-from hub.agents.label import plain
 from hub.auth.deps import AuthContext, get_db
 from hub.console.compress import Compressed
 from hub.console.teams_router import ID, _err, source
@@ -80,10 +79,7 @@ async def _goes(request: Request, ctx: AuthContext, project_id: str) -> dict[str
             ]
     on = {m["id"] for m in out["on"]}
     out["others"] = [a["id"] for a in everyone if a["id"] not in on]
-    out["names"] = {
-        r["id"]: plain(r["display_name"]) or r["id"]
-        for r in await db.fetchall("SELECT id, display_name FROM agents")
-    }
+    out["names"] = {a["id"]: a["name"] for a in everyone}  # `name (id)`
     return out
 
 
