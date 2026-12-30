@@ -15,6 +15,7 @@ from fastapi.routing import APIRoute
 
 from hub.agents import service as agents
 from hub.auth.deps import AuthContext
+from hub.console import timefmt
 from hub.domains import service as domains
 from hub.projects import asks
 from hub.teams import ask_owner
@@ -317,6 +318,29 @@ async def test_a_project_without_an_owner_waits_to_be_assigned(hub, c):
 
 def owner_ctx() -> AuthContext:
     return AuthContext("ayman", "human", "owner", "permanent", None, frozenset({"hub:read", "hub:send", "admin"}), "t")  # fmt: skip
+
+
+async def test_every_row_says_when_it_was_sent_with_date_and_12_hour_time(hub, c):
+    """His ask of 30 Dec 2026: the date and the time on every row, in his zone, also when it was today."""
+    today = datetime.now(UTC).replace(second=0, microsecond=0)
+    await project(hub, "P8", "Book the dentist")
+    await project(hub, "P9", "Fix the gate")
+    ask = await question(hub)
+    async with hub.db.write() as cx:
+        await cx.execute("UPDATE goals SET created_at='2026-07-04T02:05:00.000Z' WHERE id='P8'")
+        await cx.execute("UPDATE goals SET created_at=? WHERE id='P9'", (iso(today),))
+        await cx.execute("UPDATE owner_asks SET created_at='2026-01-05T18:30:00.000Z' WHERE id=?", (ask,))  # fmt: skip
+    page = await get(c, "/body")
+    found = {
+        key: plain(page.split(f'data-key="{key}"')[1].split("</button>")[0])
+        for key in ("assign:P8", "assign:P9", f"ask:{ask}")
+    }
+    assert re.search(
+        r"Sent Jul 3(, 2026)?, 9:05 PM CT", found["assign:P8"]
+    )  # his evening, not UTC's next day
+    assert re.search(r"Sent Jan 5(, 2026)?, 12:30 PM CT", found[f"ask:{ask}"])
+    assert f"Sent {timefmt.at12(iso(today))}" in found["assign:P9"]  # today has its date too
+    assert page.count('data-qa="ny-sent-at"') == len(rows(page))
 
 
 async def test_an_unclear_project_is_only_in_needs_you(hub, c):

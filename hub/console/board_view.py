@@ -339,7 +339,7 @@ async def _questions(board: Board, now: datetime) -> list[dict[str, Any]]:
         yes = r["why"] != "end_date" and (r["why"] != "name" or len(kept.get("near") or []) == 1)
         out.append(
             {"id": r["id"], "why": r["why"], "text": clean(text, LINE * 2), "quote": clean(quote, facts.MAX_QUOTE),
-             "by": clean(by, 80), "yes": yes}
+             "by": clean(by, 80), "yes": yes, "asked_at": r["created_at"]}
         )  # fmt: skip
     return out
 

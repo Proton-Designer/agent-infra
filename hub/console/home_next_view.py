@@ -270,6 +270,8 @@ async def needs(v: Ctx) -> list[dict[str, Any]]:
             }
         )  # fmt: skip
     out.sort(key=lambda r: r["since"] or "9999")  # oldest first
+    for r in out:  # a fact question has no "since" (it keeps its place, last), but it has a time
+        r["sent"] = timefmt.at12(r["since"] or r.get("board", {}).get("asked_at"))
     return out
 
 
