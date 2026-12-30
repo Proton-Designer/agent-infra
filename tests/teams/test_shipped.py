@@ -547,3 +547,15 @@ async def test_when_git_does_not_say_it_is_no_review(hub, repo, tmp_path, monkey
     monkeypatch.setattr(authorship, "_out", lambda *a, **k: None)
     got = await shipped(team, task, tip)
     assert not got["recorded"] and "git does not say" in got["line"]
+
+
+async def test_the_reviews_of_a_card_are_readable_per_commit(hub, repo, tmp_path, monkeypatch):
+    """What the ship tool asks before a quick release: who said APPROVE for which commit, and what stands now."""
+    team, _, task, tip = await built(hub, repo, tmp_path, monkeypatch)
+    assert (await give(team, task, "e2", "APPROVE", tip)).status_code == 200
+    got = (await team.call("lead", "GET", f"/v1/tasks/{task}/reviews")).json()["reviews"]
+    assert {(r["sha"], r["reviewer"], r["verdict"]) for r in got} == {
+        ("", E2, "APPROVE"),
+        (tip, E2, "APPROVE"),
+    }
+    assert (await team.call("lead", "GET", f"/v1/tasks/{'0' * 26}/reviews")).status_code == 404
