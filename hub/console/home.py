@@ -180,7 +180,7 @@ async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
     def add(
         c: dict[str, Any], typ: str, text: str, ref: str, at: str | None, n: int = 1, mark: str = ""
     ) -> None:
-        c["parts"].append({"type": typ, "text": text, "ref": ref})
+        c["parts"].append({"type": typ, "text": text, "ref": ref, "at": at})
         c["marks"].append((f"{typ}:{ref}", mark or at or ""))  # what a Dismiss covers
         c["count"] += n
         if at:
