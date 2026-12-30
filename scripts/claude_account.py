@@ -7,9 +7,15 @@
   scripts/claude_account.py back SERVICE [--idle]           the default again, restart the service
   scripts/claude_account.py prepare SERVICE FOLDER [--list] copy the MCP servers of the service's folder that FOLDER
                                                             lacks (--list: name them, write nothing)
+  scripts/claude_account.py approve-agents                  Ayman's one yes for his always-on agents' homes (his own terminal)
+  scripts/claude_account.py revoke-agents                   take that yes back
 
 Services: librarian, jarvis-orch (needs --idle: only while Ayman is not talking to it), jarvis-haiku, jarvis-nightly. The sorter
-chooses its account in Settings, Sources and sorting. Prints no address, id or token; signs in nowhere."""
+chooses its account in Settings, Sources and sorting. Prints no address, id or token; signs in nowhere.
+
+The approval (hub_teams/accounts.py) lets the launch trust the home the code names for each service, on whichever account it
+runs, and answers the bypass question for jarvis-orch only. No agent, hook or hub message may give it. What it cannot enforce:
+any program running as Ayman could write the same file; refusing a non-terminal or a Claude Code shell only stops mistakes."""
 
 from __future__ import annotations
 
@@ -33,10 +39,11 @@ _spec.loader.exec_module(accounts)
 HOME = Path.home()
 MAIN = HOME / ".claude"
 CLAUDE = os.environ.get("CLAUDE_BIN") or "claude"
+APPROVE = "scripts/claude_account.py approve-agents"
 # the folder the service's session starts in (folder trust and project MCP servers are kept per account, by this path)
 CWD = {
-    "librarian": Path(os.environ.get("LIBRARIAN_DIR") or HOME / ".agent-infra" / "librarian"),
-    "jarvis-orch": Path(os.environ.get("ORCH_HOME") or HOME / "Jarvis" / "orchestrator"),
+    "librarian": Path(os.environ.get("LIBRARIAN_DIR") or HOME / accounts.HOMES["librarian"]),
+    "jarvis-orch": Path(os.environ.get("ORCH_HOME") or HOME / accounts.HOMES["jarvis-orch"]),
 }
 RESTART = {
     "librarian": [[str(REPO / "scripts" / "librarian.sh"), "stop"]],  # the watchdog starts it again within a minute
@@ -90,18 +97,25 @@ def check(service: str, folder: Path) -> tuple[list[str], list[str]]:
         )
     mine = (load(state_file(MAIN)).get("projects") or {}).get(str(cwd)) or {}
     theirs = (load(state_file(folder)).get("projects") or {}).get(str(cwd)) or {}
-    again = f"cd {cwd} && CLAUDE_CONFIG_DIR={folder} claude"
+    covered = accounts.covers(service, cwd)
+    once = f"run {APPROVE} once, in your own terminal (it covers every service, on every account)"
     if not theirs.get("hasTrustDialogAccepted"):
-        stop.append(f"the folder is not trusted there: {again}, accept, leave")
+        if covered:
+            note.append("the folder is not trusted there yet: the launch sets that (your approval)")
+        else:
+            stop.append(f"the folder is not trusted there: {once}")
     for name in sorted(set(mine.get("mcpServers") or {}) - set(theirs.get("mcpServers") or {})):
         stop.append(
             f"MCP server '{name}' of that folder is only in the first account: add it there (claude mcp add, in {cwd}, with CLAUDE_CONFIG_DIR={folder})"
         )
     if service == "jarvis-orch":
         if not settings.get("skipDangerousModePermissionPrompt"):
-            stop.append(
-                f"the bypass-permissions question was never answered there: CLAUDE_CONFIG_DIR={folder} claude --permission-mode bypassPermissions, accept, leave"
-            )
+            if covered and service in accounts.BYPASS:
+                note.append(
+                    "the bypass-permissions question was never answered there: the launch answers it (your approval)"
+                )
+            else:
+                stop.append(f"the bypass-permissions question was never answered there: {once}")
         note.append(
             "--chrome works only if the Chrome extension is signed in to the same account as the session"
         )
@@ -227,6 +241,46 @@ def prepare(service: str, folder: Path, listing: bool) -> int:
     return 0
 
 
+def approve() -> int:
+    """Ayman's yes, typed by him. See the file header for what this can and cannot enforce."""
+    if os.environ.get("CLAUDECODE") or not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print(
+            "NOT DONE: only Ayman gives this, typing in his own terminal (not an agent, hook or script)"
+        )
+        return 1
+    print("From now on, without asking you again, on whichever Claude account each one runs:")
+    for service, home in accounts.HOMES.items():
+        print(f"  - {service} starts trusted in {HOME / home}")
+    print(
+        f"  - the bypass-permissions question is answered for {', '.join(accounts.BYPASS)} only (it runs that way today)"
+    )
+    print("  - an always-on service added later is covered too, once its code has passed review")
+    print(
+        "Nothing else: not your home folder, not another folder, no service is switched to bypass mode."
+    )
+    print(
+        "Team homes are trusted at launch already. Take it back with: scripts/claude_account.py revoke-agents"
+    )
+    try:
+        answer = input("Type yes to approve: ")
+    except (EOFError, KeyboardInterrupt):
+        answer = ""
+    if answer.strip() != "yes":
+        print("NOT DONE: nothing was written")
+        return 1
+    file = accounts.approval_file()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    private_temp(file, f"approved {time.strftime('%Y-%m-%d %H:%M %Z')}\n".encode()).replace(file)
+    print("approved")
+    return 0
+
+
+def revoke() -> int:
+    accounts.approval_file().unlink(missing_ok=True)
+    print("taken back; a folder already trusted stays trusted (Claude Code's own setting)")
+    return 0
+
+
 def write(service: str, folder: Path | None) -> None:
     file = accounts.path()
     try:
@@ -268,7 +322,13 @@ def main(argv: list[str]) -> int:
     if cmd == "status" and not rest:
         for s in accounts.SERVICES:
             print(f"{s}: {accounts.folder(s) or '~/.claude (default)'}")
+        given = accounts.approval_file().read_text().strip() if accounts.approved() else ""
+        print(f"agent homes: {given or f'no approval ({APPROVE})'}")
         return 0
+    if cmd == "approve-agents" and not rest:
+        return approve()
+    if cmd == "revoke-agents" and not rest:
+        return revoke()
     if (
         cmd not in ("check", "use", "back", "prepare")
         or not rest

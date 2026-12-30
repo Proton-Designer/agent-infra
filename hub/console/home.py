@@ -752,6 +752,7 @@ HEALTH_WORDS = {
     "neo4j-agent": ("the agents' knowledge graph needs a look", "the agents' knowledge graph is down"),
     "tailscaled": ("Tailscale needs a look", "Tailscale is down"),
     "fseventsd": (machine_memory.SAID, "the macOS file-event service is down"),
+    "librarian-start": ("the Brain librarian is stopped at a startup question; see scripts/librarian.sh status on the Mini", "the Brain librarian is down"),
 }  # fmt: skip
 DOD_WORDS = "a definition-of-done check is failing"
 # the node row warns for more than a failed wake: (how its detail reads, the words for that state)
@@ -776,7 +777,7 @@ PANEL = {
     "hub": ("core", "Hub (messaging)"), "neo4j": ("core", "Brain graph"), "brain-indexer": ("core", "Brain indexer (Drive sync)"),
     "hub-node": ("core", "Host node (wakes, tmux)"), "mini-worker": ("core", "Helper worker"), "selftest": ("core", "Nightly self-check"),
     "neo4j-agent": ("core", "Agents' knowledge graph"), "tailscaled": ("core", "Tailscale"),
-    "fseventsd": ("core", "macOS file events"),
+    "fseventsd": ("core", "macOS file events"), "librarian-start": ("core", "Brain librarian"),
     "exposure": ("safety", "Exposure (nothing public)"), "backup": ("safety", "Last backup"), "dod": ("safety", "Definition-of-done checks"),
     "pipeline": ("safety", "Team pipelines"), "undeliverable": ("safety", "Messages that can be delivered"), "wakeless": ("safety", "Agents that can be woken"),
     "slack": ("bridges", "Slack (Spectre)"), "ring": ("bridges", "Slack ring (wakes Instinct)"), "email": ("bridges", "Email"),

@@ -7,6 +7,9 @@
 #   scripts/librarian.sh compact    one step of the managed compaction (TASK-168; `ensure` runs it every tick): at >= LIBRARIAN_COMPACT_PCT (55) context,
 #                                   when idle: checkpoint to the Drive state note, /compact, re-read CLAUDE.md + the state note. 0 = off
 #   scripts/librarian.sh watch      forever: ensure, sleep LIBRARIAN_INTERVAL (60 s); the LaunchAgent runs this
+# AGENT-HOMES: with Ayman's approval (scripts/claude_account.py approve-agents) the folder is trusted before each start, in the
+# config of the account it runs under. It never asks for a browser (--no-chrome). A session stopped at a startup question is named
+# by `status` and listed by the hub.
 # The session runs in ~/.agent-infra/librarian (instructions installed there by integrations/launchd/install-librarian.sh, OUTSIDE
 # the repo so the build CLAUDE.md does not load). tmux starts claude WITHOUT a shell, so ~/.zshenv is not read: PATH (with ~/.local/bin),
 # HOME, USER, HUB_URL, HUB_MACHINE, HUB_REPO and the fixed identity (HUB_FIXED_AGENT / HUB_FIXED_TOKEN_ITEM, read by the agent-hub
@@ -129,6 +132,10 @@ compact_step() {
   fi
 }
 
+# AGENT-HOMES (hub_teams/agent_homes.py): nothing here answers a question, it only trusts the approved home and names what is stuck
+homes() { PYTHONPATH="$REPO" "$REPO/.venv/bin/python" -B -m hub_teams.agent_homes "$@"; }
+stuck() { tmx capture-pane -p -t "=$SESSION:" 2>/dev/null | homes look "$DIR" 2>/dev/null || true; }
+
 start() {
   resolve claude
   if running; then echo "librarian: already running (tmux session $SESSION)"; return 0; fi
@@ -139,19 +146,25 @@ start() {
   local envs=("PATH=$path" "HOME=$HOME" "USER=$user" "LOGNAME=$user" "HUB_URL=$URL" "HUB_MACHINE=$MACHINE" "HUB_REPO=$REPO"
               "HUB_FIXED_AGENT=librarian" "HUB_FIXED_TOKEN_ITEM=$ITEM")
   [ -z "$CFG" ] || envs+=("CLAUDE_CONFIG_DIR=$CFG")
+  rm -f "$DIR/.startup-question"
+  if [ -f "$HOME/.agent-infra/agents-approved" ]; then
+    local t=0; homes trust librarian "$DIR" "${CFG:-$HOME}/.claude.json" || t=$?
+    [ "$t" != 3 ] || { echo "librarian: Claude's config is busy: starting at the next check"; return 0; }
+  fi
   # CHANNEL-PLUGIN: the librarian is a plain (non-strict) session with the agent-hub plugin: where the managed settings file allows it, its hub
   # messages arrive as the allowlisted channel (no development flag, no dialog); elsewhere it stays as it was (doorbell and hooks)
   local chan=()
+  local flags=(--no-chrome)  # it needs no browser; a new account would otherwise ask at every start
   if python3 -B "$REPO/scripts/managed_channel_ok.py" >/dev/null 2>&1; then chan=(--channels plugin:agent-hub@agent-infra); envs+=("HUB_CHANNEL_PUSH=1"); fi
   local rc=0; stamp_stale || rc=$?  # 0 stale, 1 fine, 2 no stamp (an older install: continue, do not guess)
   if has_conversation && [ "$rc" != 0 ] && ! login_replaced; then
     [ "$rc" = 2 ] && mark_fresh
-    tmx new-session -d -s "$SESSION" -c "$DIR" -x 200 -y 50 env "${envs[@]}" "$CLAUDE" ${chan[@]+"${chan[@]}"} --model "$MODEL" --continue \
+    tmx new-session -d -s "$SESSION" -c "$DIR" -x 200 -y 50 env "${envs[@]}" "$CLAUDE" "${flags[@]}" ${chan[@]+"${chan[@]}"} --model "$MODEL" --continue \
       || { running && { echo "librarian: already running (started meanwhile)"; return 0; }; die "tmux could not start the session"; }
     echo "librarian: started (continuing the previous conversation)"
   else
     # `--` before the positional prompt: flags such as --allowedTools are variadic
-    tmx new-session -d -s "$SESSION" -c "$DIR" -x 200 -y 50 env "${envs[@]}" "$CLAUDE" ${chan[@]+"${chan[@]}"} --model "$MODEL" -- "$BRIEF" \
+    tmx new-session -d -s "$SESSION" -c "$DIR" -x 200 -y 50 env "${envs[@]}" "$CLAUDE" "${flags[@]}" ${chan[@]+"${chan[@]}"} --model "$MODEL" -- "$BRIEF" \
       || { running && { echo "librarian: already running (started meanwhile)"; return 0; }; die "tmux could not start the session"; }
     mark_fresh
     echo "librarian: started (new conversation)"
@@ -172,7 +185,8 @@ case "${1:-}" in
         2) mark_fresh; compact_step; exit 0 ;;  # a session that predates the stamp: adopt it as of now
         0) echo "librarian: the conversation is from before the daily refresh: ending it for a fresh one"
            tmx kill-session -t "=$SESSION" ;;
-        *) compact_step; exit 0 ;;
+        *) q="$(stuck)"; [ -z "$q" ] || { echo "librarian: stopped at a startup question ($q)"; exit 0; }
+           compact_step; exit 0 ;;
       esac
     fi
     start ;;
@@ -185,7 +199,10 @@ case "${1:-}" in
     tok="missing (Keychain item $ITEM / $MACHINE)"; has_token && tok="present"
     conv="none yet"; has_conversation && conv="yes (will --continue)"
     stamp_stale && conv="stale (a fresh one starts at the next ensure)"
-    if running; then echo "librarian: running (tmux session $SESSION); conversation: $conv; token: $tok"
+    if running; then
+      q="$(stuck)"
+      [ -z "$q" ] || { echo "librarian: stopped at a startup question ($q): tmux attach -t $SESSION"; exit 1; }
+      echo "librarian: running (tmux session $SESSION); conversation: $conv; token: $tok"
     else echo "librarian: NOT running; conversation: $conv; token: $tok"; exit 1; fi ;;
   watch)
     n=0

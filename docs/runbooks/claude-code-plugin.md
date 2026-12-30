@@ -108,3 +108,12 @@ plugins, the Agent Hub's included. From then on `claude` typed in Apple's Termin
 `~/.claude`, also a tmux session opened from Terminal (the account is given to that one command and never exported). Then open a new
 Terminal window, run `claude` and sign in with the other account. Usage is counted per account (label `claude-b`). To undo it, delete the
 marked block in `~/.zshrc`. To run something else on the second account, set `CLAUDE_CONFIG_DIR=~/.claude-b` for it by hand.
+
+## One approval for the always-on agents (AGENT-HOMES)
+Ayman runs `scripts/claude_account.py approve-agents` once, in his own terminal, and types `yes`. From then on each always-on agent
+starts trusted in the folder the code names for it (`hub_teams/accounts.py` `HOMES`), on whichever account it runs, also one added
+later once its code has passed review; the bypass-permissions question is answered for `jarvis-orch` only (the Jarvis supervisor does
+that). A folder set by an environment variable is not covered. `status` shows it; `revoke-agents` takes it back (folders already
+trusted stay so). What it cannot enforce: it is a file (`~/.agent-infra/agents-approved`) that any program running as him could write.
+The librarian always starts with `--no-chrome`. If it stops at a startup question anyway, `scripts/librarian.sh status` and the
+console's System list say so.

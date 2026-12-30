@@ -42,6 +42,8 @@ case "$cmd" in
     [ -f "$FT/fail_new" ] && { echo "no server" >&2; exit 1; }
     name=""; while [ $# -gt 0 ]; do [ "$1" = "-s" ] && name="$2"; shift; done
     echo "${FAKE_TMUX_LIVES:-1000}" > "$FT/sessions/$name"; exit 0 ;;
+  capture-pane)
+    cat "$FT/pane" 2>/dev/null; exit 0 ;;
   kill-session)
     n="$(match "$(target "$@")")"; [ -n "$n" ] && rm -f "$FT/sessions/$n"; exit 0 ;;
 esac
@@ -153,7 +155,9 @@ def test_ensure_starts_the_session_once_with_a_complete_environment_and_is_idemp
         and env["HUB_FIXED_TOKEN_ITEM"] == "agent-hub-librarian"
     )
     assert "CLAUDE_CONFIG_DIR" not in line  # setting it loses the Keychain login
-    assert f"{rig.claude} --model sonnet -- " in line  # `--` before the positional brief
+    assert (
+        f"{rig.claude} --no-chrome --model sonnet -- " in line
+    )  # `--` before the positional brief
     assert "ahk_" not in line and "token" not in line.replace("HUB_FIXED_TOKEN_ITEM", "")
     again = rig.lib("ensure")
     assert again.returncode == 0 and len(rig.starts()) == 1  # idempotent
@@ -520,7 +524,8 @@ def test_where_the_managed_file_allows_it_the_librarian_starts_with_the_plugin_c
     (line,) = rig.starts()
     assert (
         "HUB_CHANNEL_PUSH=1" in line
-        and f"{rig.claude} --channels plugin:agent-hub@agent-infra --model sonnet -- " in line
+        and f"{rig.claude} --no-chrome --channels plugin:agent-hub@agent-infra --model sonnet -- "
+        in line
     )
     assert "dangerously" not in line
 

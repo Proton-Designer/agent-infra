@@ -72,6 +72,7 @@ class Settings(BaseSettings):
     librarian_pass_when_idle: bool = False
     # TASK-227: HUB_LIBRARIAN_GATE=1 replaces the timer: a pass only with work, quota headroom, Ayman idle 1 h and no pass running
     librarian_gate: bool = False
+    librarian_dir: str = "~/.agent-infra/librarian"  # AGENT-HOMES: a startup question it is stopped at is listed in System
     librarian_usage_file: str = "~/.claude/usage-state.json"  # written by the statusline
     librarian_usage_stale_s: float = 3600  # older usage data = skip
     librarian_gate_log: str = (
