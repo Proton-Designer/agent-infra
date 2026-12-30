@@ -458,8 +458,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(console_brain_health_router)
     app.include_router(console_rules_router)
     app.include_router(console_board_router)  # BRAIN + BOARD: his own session only
-    app.include_router(console_board_settings_router)
     app.include_router(console_board_owners_router)  # the new Board's Owners tab; 404 while off
+    app.include_router(console_board_settings_router)
     app.include_router(console_router)
     app.include_router(console_agents_router)
     app.include_router(console_cc6_router)

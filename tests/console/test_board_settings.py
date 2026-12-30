@@ -154,6 +154,9 @@ async def test_the_page_as_it_is_first(hub, c):
     assert "style=" not in body and "<script" not in body
     for group in ("Email", "Calendar and files", "Messages", "Later"):
         assert f'<h3 class="n-g">{group}</h3>' in body
+    tabs = body.split('<nav class="n-tabs"')[1].split("</nav>")[0]
+    assert '<a href="/dashboard/board/settings" class="on" aria-current="page">Settings</a>' in tabs
+    assert '<a href="/dashboard/board/owners">Owners</a>' in tabs
     assert "Not connected." in row(body, "gmail-business")
     assert "Needs part E" in row(body, "imessage") and "Connect" not in row(body, "imessage")
     assert "Not planned yet" in row(body, "school-outlook") and "dim" in body

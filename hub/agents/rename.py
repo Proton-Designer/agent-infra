@@ -31,6 +31,8 @@ ID_COLUMNS = frozenset(
         ("card_second_reviews", "named_by"),
     }
 )
+# a column that holds an agent's id only in some rows: which ones
+ONLY = {("domain_owners", "owner_id"): " AND owner_kind='agent'"}
 JSON_LISTS = (("messages", "mentions"), ("messages", "cc"), ("goals", "authors"))
 
 
@@ -56,7 +58,11 @@ async def _columns(c: Any) -> list[tuple[str, str]]:
 async def _move(c: Any, columns: list[tuple[str, str]], old: str, new: str) -> int:
     moved = 0
     for table, col in columns:  # names from the schema itself
-        cur = await c.execute(f'UPDATE "{table}" SET "{col}"=? WHERE "{col}"=?', (new, old))  # noqa: S608
+        only = ONLY.get((table, col), "")
+        cur = await c.execute(
+            f'UPDATE "{table}" SET "{col}"=? WHERE "{col}"=?{only}',  # noqa: S608
+            (new, old),
+        )
         moved += cur.rowcount
     return moved
 
@@ -126,8 +132,9 @@ async def rename(db: Database, actor: str | None, old: str, new: str) -> dict[st
         for table, col in columns:
             for value in (old, *moved_rooms):
                 async with c.execute(
-                    f'SELECT 1 FROM "{table}" WHERE "{col}"=? LIMIT 1', (value,)
-                ) as cur:  # noqa: S608
+                    f'SELECT 1 FROM "{table}" WHERE "{col}"=?{ONLY.get((table, col), "")} LIMIT 1',  # noqa: S608
+                    (value,),
+                ) as cur:
                     if await cur.fetchone() is not None:
                         left.append(f"{table}.{col}")
         async with c.execute("PRAGMA foreign_key_check") as cur:

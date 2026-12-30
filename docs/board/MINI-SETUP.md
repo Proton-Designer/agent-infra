@@ -4,7 +4,7 @@ No part needs a new program or LaunchAgent unless its section says so. `DB` belo
 
 A switch in `hub_state` works without a restart and wins over the setting:
 ```sh
-sqlite3 "$DB" "INSERT INTO hub_state(key,value,updated_at,updated_by) VALUES ('board_mode','shadow',strftime('%Y-%m-%dT%H:%M:%fZ','now'),'ayman') ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at"
+sqlite3 "$DB" "INSERT INTO hub_state(key,value,updated_at,updated_by) VALUES ('board_mode','shadow',strftime('%Y-%m-%dT%H:%M:%fZ','now'),'lead') ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at"
 ```
 
 ## A: who owns what
@@ -40,7 +40,8 @@ Migration `082_board_sources.sql`. No new program: the hub's own collector loop 
 
 | Source | Command | Scope | Keychain item |
 |---|---|---|---|
-| Personal Gmail, Calendar | already signed in for the collectors | `gmail.readonly`, `calendar.readonly` | `agent-hub-collect-gmail`, `agent-hub-collect-calendar` |
+| Personal Gmail | `uv run python scripts/board_connect_google.py gmail personal` | `gmail.readonly` | `agent-hub-collect-gmail` |
+| Personal Calendar | `uv run python scripts/board_connect_google.py calendar personal` | `calendar.readonly` | `agent-hub-collect-calendar` |
 | Business Gmail | `uv run python scripts/board_connect_google.py gmail business` | `gmail.readonly` | `agent-hub-collect-gmail-business` |
 | Google Drive | `uv run python scripts/board_connect_google.py drive personal` | `drive.readonly` | `agent-hub-collect-drive` |
 
