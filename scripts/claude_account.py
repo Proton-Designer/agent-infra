@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""TWO-ACCOUNTS: move one always-on service to another Claude config folder, or back.
+
+  scripts/claude_account.py status
+  scripts/claude_account.py check SERVICE FOLDER            the preflight alone: changes nothing
+  scripts/claude_account.py use SERVICE FOLDER [--idle]     preflight, write the line, restart the service
+  scripts/claude_account.py back SERVICE [--idle]           the default again, restart the service
+
+Services: librarian, jarvis-orch (needs --idle: only while Ayman is not talking to it), jarvis-haiku, jarvis-nightly. The sorter
+chooses its account in Settings, Sources and sorting. Prints no address, id or token; signs in nowhere."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+_spec = importlib.util.spec_from_file_location(
+    "claude_accounts", REPO / "hub_teams" / "accounts.py"
+)
+assert _spec and _spec.loader
+accounts = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(accounts)
+
+HOME = Path.home()
+MAIN = HOME / ".claude"
+CLAUDE = os.environ.get("CLAUDE_BIN") or "claude"
+# the folder the service's session starts in (folder trust and project MCP servers are kept per account, by this path)
+CWD = {
+    "librarian": Path(os.environ.get("LIBRARIAN_DIR") or HOME / ".agent-infra" / "librarian"),
+    "jarvis-orch": Path(os.environ.get("ORCH_HOME") or HOME / "Jarvis" / "orchestrator"),
+}
+RESTART = {
+    "librarian": [[str(REPO / "scripts" / "librarian.sh"), "stop"]],  # the watchdog starts it again within a minute
+    "jarvis-orch": [["tmux", "kill-session", "-t", "=jarvis-orch"], ["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/com.jarvis.orchestrator"]],
+}  # fmt: skip
+
+
+def load(file: Path) -> dict:
+    try:
+        return json.loads(file.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def signed_in(folder: Path) -> dict:
+    """`claude auth status` for that folder (it spends nothing)."""
+    env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CONFIG_DIR"}
+    if folder != MAIN:
+        env["CLAUDE_CONFIG_DIR"] = str(folder)
+    try:
+        out = subprocess.run(
+            [CLAUDE, "auth", "status"], env=env, capture_output=True, text=True, timeout=60
+        ).stdout
+        return json.loads(out)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {}
+
+
+def state_file(folder: Path) -> Path:
+    return HOME / ".claude.json" if folder == MAIN else folder / ".claude.json"
+
+
+def check(service: str, folder: Path) -> tuple[list[str], list[str]]:
+    """(what stands in the way, what to know)."""
+    stop: list[str] = []
+    note: list[str] = []
+    if not folder.is_dir():
+        return [f"{folder} does not exist (scripts/setup-account.sh --dir {folder} makes it)"], note
+    status = signed_in(folder)
+    if not status.get("loggedIn"):
+        return [f"{folder} is not signed in: CLAUDE_CONFIG_DIR={folder} claude, then /login"], note
+    if status.get("email") and status.get("email") == signed_in(MAIN).get("email"):
+        note.append("it is signed in to the SAME account as ~/.claude")
+    cwd = CWD.get(service)
+    if cwd is None:
+        return stop, note
+    settings = load(folder / "settings.json")
+    if not (settings.get("enabledPlugins") or {}).get("agent-hub@agent-infra"):
+        stop.append(
+            f"the agent-hub plugin is not on there: scripts/setup-account.sh --dir {folder}"
+        )
+    mine = (load(state_file(MAIN)).get("projects") or {}).get(str(cwd)) or {}
+    theirs = (load(state_file(folder)).get("projects") or {}).get(str(cwd)) or {}
+    again = f"cd {cwd} && CLAUDE_CONFIG_DIR={folder} claude"
+    if not theirs.get("hasTrustDialogAccepted"):
+        stop.append(f"the folder is not trusted there: {again}, accept, leave")
+    for name in sorted(set(mine.get("mcpServers") or {}) - set(theirs.get("mcpServers") or {})):
+        stop.append(
+            f"MCP server '{name}' of that folder is only in the first account: add it there (claude mcp add, in {cwd}, with CLAUDE_CONFIG_DIR={folder})"
+        )
+    if service == "jarvis-orch":
+        if not settings.get("skipDangerousModePermissionPrompt"):
+            stop.append(
+                f"the bypass-permissions question was never answered there: CLAUDE_CONFIG_DIR={folder} claude --permission-mode bypassPermissions, accept, leave"
+            )
+        note.append(
+            "--chrome works only if the Chrome extension is signed in to the same account as the session"
+        )
+    return stop, note
+
+
+def write(service: str, folder: Path | None) -> None:
+    file = accounts.path()
+    try:
+        lines = file.read_text().splitlines()
+    except OSError:
+        lines = []
+    lines = [x for x in lines if x.partition("=")[0].strip() != service]
+    if folder is not None:
+        lines.append(f"{service}={folder}")
+    file.parent.mkdir(parents=True, exist_ok=True)
+    new = file.with_suffix(".new")
+    new.write_text("".join(x + "\n" for x in lines))
+    new.replace(file)
+
+
+def restart(service: str) -> None:
+    if (
+        service == "librarian"
+    ):  # its old conversation in the folder it goes to is from before: start a fresh one (its state note carries over)
+        stamp = CWD[service] / ".conversation-started"
+        if stamp.parent.is_dir():
+            stamp.write_text("0\n")
+    for cmd in RESTART.get(service, []):
+        if os.environ.get("CLAUDE_ACCOUNT_NO_RESTART"):
+            print("would run:", " ".join(cmd))
+        else:
+            subprocess.run(cmd, check=False, timeout=120)
+    if service == "jarvis-haiku":
+        print("the next warm session uses it; the running one finishes its turns")
+    if service == "jarvis-nightly":
+        print("the next nightly run uses it")
+
+
+def main(argv: list[str]) -> int:
+    idle = "--idle" in argv
+    args = [a for a in argv if a != "--idle"]
+    cmd, rest = (args[0] if args else ""), args[1:]
+    if cmd == "status" and not rest:
+        for s in accounts.SERVICES:
+            print(f"{s}: {accounts.folder(s) or '~/.claude (default)'}")
+        return 0
+    if cmd not in ("check", "use", "back") or not rest or rest[0] not in accounts.SERVICES:
+        print(__doc__)
+        return 2
+    service = rest[0]
+    if cmd != "check" and service == "jarvis-orch" and not idle:
+        print("jarvis-orch moves only while Ayman is not talking to it: add --idle when that is so")
+        return 1
+    if cmd == "back":
+        write(service, None)
+        restart(service)
+        print(f"{service}: back to ~/.claude")
+        return 0
+    if len(rest) != 2:
+        print(__doc__)
+        return 2
+    folder = Path(rest[1]).expanduser()
+    if not folder.is_absolute() or not accounts._FOLDER.fullmatch(str(folder)):
+        print("the folder must be a full path of plain characters")
+        return 2
+    stop, note = check(service, folder)
+    for x in note:
+        print("note:", x)
+    for x in stop:
+        print("NOT READY:", x)
+    if stop:
+        return 1
+    if cmd == "use":
+        write(service, None if folder == MAIN else folder)
+        restart(service)
+        print(f"{service}: now {folder}")
+    else:
+        print(f"{service}: ready for {folder}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
