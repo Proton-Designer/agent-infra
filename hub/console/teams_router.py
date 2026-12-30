@@ -22,7 +22,7 @@ from sse_starlette.sse import EventSourceResponse
 from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
-from hub.console import loose, service, team_down, team_messages
+from hub.console import loose, service, team_down, team_messages, timefmt
 from hub.console import teams_data as td
 from hub.console.compress import Compressed
 from hub.console.rules import pill_rows
@@ -812,6 +812,13 @@ async def task_set_due(
     due_at: str = Form(default="", max_length=40),
     ctx: AuthContext = Depends(auth.owner),
 ) -> Response:
+    auth.check_csrf(request)
+    r = await get_db(request).fetchone(
+        "SELECT due_at FROM tasks WHERE message_id=?", (_ok(task_id),)
+    )
+    # the field holds the day it is where he is: saved as it was shown, the stored instant (perhaps with a time) stays
+    if r and due_at and due_at == timefmt.ymd(r["due_at"]):
+        return JSONResponse({"ok": True, "note": "", "moved_to": ""}, headers=SECURITY_HEADERS)
     return await _set_on_task(request, ctx, task_id, "set_task_due", due_at or None)
 
 

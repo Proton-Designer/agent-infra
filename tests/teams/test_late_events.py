@@ -379,7 +379,7 @@ async def test_the_marks_are_on_the_cards_page(hub, repo, tmp_path, monkeypatch)
     from hub.console import teams_data as td
     from hub.dashboard.router import templates
 
-    page = templates.env.get_template("console/teams/_task_popup.html").render(t=view, td=td, team=None)  # fmt: skip
+    page = templates.env.get_template("console/teams/_task_panel.html").render(t=view, td=td, team=None)  # fmt: skip
     assert "Changes asked after it was finished" in page
 
 

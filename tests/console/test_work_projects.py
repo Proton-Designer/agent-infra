@@ -211,3 +211,33 @@ async def test_who_for_real_through_w2s_holder(hub):
     assert (await db.fetchone("SELECT state FROM tasks WHERE message_id=?", (t["b"],)))[
         "state"
     ] == "canceled"
+
+
+@pytest.mark.parametrize(
+    "day", ["2027-01-15", "2027-07-15", "2026-12-31"], ids=["winter", "summer", "year-end"]
+)
+async def test_the_deadline_field_shows_the_day_given_and_saving_it_changes_nothing(hub, day):
+    from tests.console.test_console import HX
+
+    c, t = await projects(hub)
+    db = hub.app.state.db
+    url = f"/dashboard/work/tasks/{t['b']}/due"
+    field = lambda page: page[page.index('name="due_at" value="') + 21 :][:10]  # noqa: E731
+
+    async def stored():
+        return (await db.fetchone("SELECT due_at FROM tasks WHERE message_id=?", (t["b"],)))[
+            "due_at"
+        ]
+
+    r = await c.post(url, data={"due_at": day}, headers=HX)
+    assert r.status_code == 200, r.text
+    first = await stored()
+    assert field((await c.get(f"/dashboard/work/loose/{t['b']}")).text) == day
+    assert (await c.post(url, data={"due_at": day}, headers=HX)).status_code == 200
+    assert await stored() == first
+    for old in (day, f"{day}T18:30:00.000Z"):  # an old bare date; a time of that day
+        async with db.write() as w:
+            await w.execute("UPDATE tasks SET due_at=? WHERE message_id=?", (old, t["b"]))
+        assert field((await c.get(f"/dashboard/work/loose/{t['b']}")).text) == day
+        await c.post(url, data={"due_at": day}, headers=HX)
+        assert await stored() == old
