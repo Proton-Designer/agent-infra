@@ -44,6 +44,7 @@ from hub.items.sender import Config as SenderConfig
 from hub.items.sender import Sender
 from hub.messages import system_posts
 from hub.owners.service import Owners, short
+from hub.projects import service as projects
 from hub.rooms.errors import HubError
 from hub.sources.registry import Accounts, Sources
 from hub.trust import service as trust
@@ -315,7 +316,9 @@ def build(
     return Board(
         db=db,
         sender=sender,
-        owners=Owners(db, sender, notifier=notifier, mode=settings.owners),
+        owners=Owners(
+            db, sender, notifier=notifier, mode=settings.owners, owners_of=projects.item_owners
+        ),
         facts=service.Config(mode=settings.facts, tz=tz, is_outside=trust.is_outside),
         collect=CollectorConfig(
             gmail_mode=settings.collect_gmail,

@@ -81,6 +81,7 @@ _ADDRESS = re.compile(r"[^\s<>()\",;:?]+@[^\s<>()\",;:?]+")
 Post = tuple[str, int]  # room, seq: what `publish` rings
 OpenTap = Callable[[aiosqlite.Connection, str, str, str, datetime], Awaitable[str]]
 UseTap = Callable[[aiosqlite.Connection, str, str, str, str, datetime], Awaitable[bool]]
+OwnersOf = Callable[[aiosqlite.Connection, store.Item], Awaitable["list[Route] | None"]]
 
 # what owners that are off still have to do: end the live turns, and follow items that were merged or purged
 _OWED = "SELECT 1 FROM item_turns WHERE ended_at IS NULL OR item_id NOT IN (SELECT id FROM items) LIMIT 1"
@@ -123,8 +124,11 @@ class Owners:
         open_tap: OpenTap = trust.open_tap,
         use_tap: UseTap = trust.use_tap,
         mode: str = "off",
+        owners_of: OwnersOf | None = None,
     ) -> None:
         self.db, self.sender, self.notifier = db, sender, notifier
+        # asked first about who takes an item (hub/projects); None from it = the lists, as without it
+        self.owners_of = owners_of
         self.open_tap, self.use_tap, self.default_mode = open_tap, use_tap, mode
 
     async def mode(self) -> str:
@@ -153,6 +157,8 @@ class Owners:
         return out
 
     async def _list(self, c: aiosqlite.Connection, item: store.Item) -> list[Route]:
+        if self.owners_of and (routes := await self.owners_of(c, item)) is not None:
+            return list(routes)
         row = await _one(c, "SELECT area FROM items WHERE id=?", (item.id,))
         area = CALLS if store.has_recording(item) else (row["area"] if row else None)
         for name in (area, "*"):

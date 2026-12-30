@@ -1,0 +1,52 @@
+{# The request panel, in the order Ayman reads it: the project, who works on it, what he needs to know, what to look at or the
+   steps, then the answer. Everything an agent or an outside source wrote is autoescaped here. #}
+{% from "console/home/_macros.html" import bar, dhead, snooze, dismiss %}
+{% from "console/_owner_menu.html" import owner_menu %}
+<div id="hx-panel" class="h-dr" data-qa="ask-panel">
+{% if x.gone %}{% call dhead("Already dealt with") %}{% endcall %}<p>This is no longer waiting for you.</p>
+{% else %}{% set it = x.item %}{% set r = x.row %}
+{% call dhead(it.title) %}<small><b class="k-{{ it.tone }}">{{ it.kind }}</b>{% if x.from %} · from {{ x.from }}{% endif %}{% if x.at %} · {{ x.at }}{% endif %}{% if it.due %} · due {{ it.due.word }}{% endif %}</small>{% endcall %}
+{% if error %}<p class="n-note bad" role="alert" data-qa="panel-error">{{ error }}</p>{% endif %}
+{% if said %}<p class="n-note" role="status">{{ said }}</p>{% endif %}
+<section data-part="project"><h3>The project</h3>{% if x.project %}{% set p = x.project %}<div class="n-list h-proj"><div><strong>{{ p.name }}</strong><small>{{ p.domain }}</small></div>
+{% if p.summary %}<p>{{ p.summary }}{% if p.summary_by %} <small>Written by {{ p.summary_by }}.</small>{% endif %}</p>{% endif %}
+{% if p.done_when %}<p><b>Done when:</b> {{ p.done_when }}</p>{% endif %}
+{% if p.total %}<div class="h-prog">{{ bar(p.done, p.total) }}<small>{{ p.done }} of {{ p.total }} tasks done</small></div>{% endif %}
+{% if p.link %}<button type="button" class="n-link" id="hx-openp" hx-get="/dashboard/home-next/project/{{ p.id }}" hx-target="#t-drawer" hx-swap="innerHTML">Open the project</button>{% endif %}</div>
+{% else %}<div class="n-list h-proj"><p>Not part of a project.</p></div>{% endif %}</section>
+<section data-part="crew"><h3>Who’s working on it</h3><div class="n-list">{% for m in x.crew %}<div class="h-mini"><span><strong>{{ m.name }}</strong><small>{{ m.what }}</small></span><small class="{{ 'c-warn' if m.waiting }}">{{ m.doing }}</small></div>{% else %}<p class="n-empty">Nobody yet. It starts when you pick an owner.</p>{% endfor %}</div></section>
+{% if x.points or x.quote or x.links %}<section data-part="know"><h3>What you need to know</h3>
+{% if x.quote %}<blockquote class="h-quote"><small>From {{ x.quote["from"] }}</small>{{ x.quote.text }}</blockquote>{% endif %}
+{% if x.points %}<ul class="h-so">{% for s in x.points %}<li>{{ s }}</li>{% endfor %}</ul>{% endif %}
+{% if x.details_by and (x.points or x.links) %}<p class="n-foot">As {{ x.details_by }} wrote it.</p>{% endif %}
+{% if x.links %}<div class="h-see">{% for l in x.links %}{% if l.href %}<a href="{{ l.href }}" rel="noopener noreferrer" referrerpolicy="no-referrer"{% if l.href.startswith("https:") %} target="_blank"{% endif %}>{{ l.label }}</a>{% else %}<span>{{ l.label }}</span>{% endif %}{% endfor %}</div>{% endif %}
+</section>{% endif %}
+{% if x.look %}<section data-part="look"><h3>What to look at</h3><ul class="h-so">{% for l in x.look %}<li>{{ l }}</li>{% endfor %}</ul></section>{% endif %}
+{% if x.steps %}<section data-part="steps"><h3>Steps</h3><ol class="h-so">{% for s in x.steps %}<li>{{ s }}</li>{% endfor %}</ol></section>{% endif %}
+<section class="h-answer" data-part="answer"><h3>{{ "Who should take it?" if it.kind == "Assign" else ("When you’re done" if it.kind == "Do" else "Your answer") }}</h3>
+{% if it.kind == "Assign" %}
+<div class="h-choices">{% for g in x.choices %}<form hx-post="/dashboard/home-next/give" hx-target="#hx-root" hx-swap="outerHTML" hx-disabled-elt="find button"><input type="hidden" name="project" value="{{ it.project.id }}"><input type="hidden" name="owner" value="{{ g.key }}"><button type="submit" id="give-{{ loop.index }}"><strong>{{ g.name }}</strong><small>{{ g.why }}</small></button></form>{% endfor %}</div>
+<div class="h-else"><span>Someone else, or several</span>{{ owner_menu(x.menu) }}</div>
+<p class="n-hint"><b>If you do nothing:</b> {{ x.otherwise }}</p>
+{% elif r.type == "task" %}
+<form class="h-task" hx-post="/dashboard/home-next/act" hx-target="#hx-root" hx-swap="outerHTML" hx-disabled-elt="find button">
+<input type="hidden" name="key" value="{{ r.key }}"><input type="hidden" name="task_id" value="{{ r.task_id }}"><input type="hidden" name="seen" value="{{ r.stamp }}">
+{% if r.kind == "answer" and r.asks %}<div class="h-qf">{% for a in r.asks %}<label for="a{{ loop.index }}">{{ a }}</label><input type="text" id="a{{ loop.index }}" name="a{{ loop.index }}" maxlength="400" data-qa="ny-ask">{% endfor %}</div>{% endif %}
+<label class="h-lab" for="hx-note">{{ "Answer in your own words" if r.kind == "answer" else "Add a note in your own words (optional)" }}</label>
+<textarea id="hx-note" name="note" maxlength="2000" rows="3"></textarea>
+<div class="h-choices">{% for c in x.choices %}<button type="submit" name="action" value="{{ c.action }}" id="ch-{{ c.action }}"><strong>{{ c.name }}</strong><small>{{ c.why }}</small></button>{% endfor %}</div>
+</form>
+<p class="n-hint"><b>If you do nothing:</b> {{ x.otherwise }}</p>
+{% elif r.type == "ask" %}
+{% if x.late %}<p class="h-late" role="status">{{ x.late }}</p>
+{% else %}<div class="h-choices">{% for c in x.choices %}<form hx-post="/dashboard/home-next/answer" hx-target="#hx-root" hx-swap="outerHTML" hx-disabled-elt="find button"><input type="hidden" name="key" value="{{ r.key }}"><input type="hidden" name="ask_id" value="{{ r.ask.id }}"><input type="hidden" name="choice" value="{{ c.n }}"><button type="submit" id="ch-{{ c.n }}"><strong>{{ c.name }}</strong><small>{{ c.why }}</small></button></form>{% endfor %}</div>
+<p class="n-hint"><b>If you do nothing:</b> {{ x.otherwise }}</p>
+<form class="h-reply" hx-post="/dashboard/home-next/reply" hx-target="#hx-panel" hx-swap="outerHTML" hx-disabled-elt="find button"><input type="hidden" name="key" value="{{ r.key }}"><input type="hidden" name="seen" value="{{ r.stamp }}"><input type="text" id="hx-free" name="text" maxlength="2000" required placeholder="Ask something, or answer in your own words" aria-label="Ask something, or answer in your own words" autocomplete="off" value="{{ typed|default('') }}"><button type="submit" id="hx-send">Send</button></form>{% endif %}
+{% else %}
+{% if r.type == "agent" or (r.type == "directive" and it.project) %}<form class="h-reply" hx-post="/dashboard/home-next/reply" hx-target="#hx-root" hx-swap="outerHTML" hx-disabled-elt="find button"><input type="hidden" name="key" value="{{ r.key }}"><input type="hidden" name="seen" value="{{ r.stamp }}"><input type="text" id="hx-free" name="text" maxlength="2000" required placeholder="Answer in your own words" aria-label="Answer in your own words" autocomplete="off" value="{{ typed|default('') }}"><button type="submit" id="hx-send">Send</button></form>{% endif %}
+<p class="n-hint"><b>If you do nothing:</b> {{ x.otherwise }}</p>
+{% endif %}
+</section>
+{% if r %}<div class="h-tools h-foot">{% if r.href %}<a class="h-btn" href="{{ r.href }}">{{ r.link }}</a>{% endif %}{{ snooze(r, "p") }}{{ dismiss(r, "p") }}</div>{% endif %}
+{% endif %}
+</div>

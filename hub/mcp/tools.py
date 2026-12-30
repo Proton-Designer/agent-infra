@@ -14,7 +14,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from functools import wraps
 from pathlib import Path
-from typing import Annotated, Any, TypedDict
+from typing import Annotated, Any, Literal, TypedDict
 
 from fastapi import HTTPException
 from mcp.server.mcpserver import Context
@@ -43,6 +43,7 @@ from hub.messages import service as messages
 from hub.messages import stats as comms_stats
 from hub.messages.envelope import TRUST
 from hub.oauth import identity as oauth_identity
+from hub.projects import asks as ask_details
 from hub.rooms import service as rooms
 from hub.rooms.errors import HubError
 from hub.rules import service as rules
@@ -1217,11 +1218,35 @@ async def ask_owner(
     ],
     deadline_minutes: Annotated[int, Field(ge=1, le=10080, description="at most 7 days")],
     card: Annotated[str | None, Field(max_length=80)] = None,
+    points: Annotated[
+        list[str] | None, Field(max_length=6, description="what he needs to know, <= 200 each")
+    ] = None,
+    effects: Annotated[
+        list[str] | None,
+        Field(max_length=5, description="what each option does, in their order, <= 140 each"),
+    ] = None,
+    otherwise: Annotated[
+        str | None, Field(max_length=200, description="what happens if he does nothing")
+    ] = None,
+    look: Annotated[list[str] | None, Field(max_length=6, description="what to look at")] = None,
+    steps: Annotated[list[str] | None, Field(max_length=10, description="what he does")] = None,
+    links: Annotated[
+        list[str] | None, Field(max_length=6, description="https, or a path under /dashboard/")
+    ] = None,
+    kind: Annotated[Literal["decide", "answer", "review", "do"] | None, Field()] = None,
 ) -> dict[str, Any]:
     who, state = hub_ctx(ctx)
-    return await ask_owners.create(
+    brought = {"points": points, "effects": effects, "otherwise": otherwise, "look": look,
+               "steps": steps, "links": links, "kind": kind}  # fmt: skip
+    brought = {k: v for k, v in brought.items() if v}
+    if brought:  # refused before the question exists, or a second try would ask him twice
+        ask_details.check(options, **brought)
+    out = await ask_owners.create(
         state.db, state, who, question, options, default, deadline_minutes, card=card
     )
+    if brought:
+        await ask_details.save(state.db, out["ask_id"], **brought)
+    return out
 
 
 @tool("Acknowledge a message that asked for it (requires_ack). Idempotent.", adds=True)
