@@ -107,7 +107,7 @@ async def test_project_and_deadline_are_edited_through_w2s_functions(hub, monkey
 
     async def ok(db, state, ctx, task_id, value):
         calls.append((task_id, value))
-        return {"note": "Handed to w1."}
+        return {"id": "NEWID" if value is None else task_id, "note": "Handed to w1."}
 
     async def no(db, state, ctx, task_id, value):
         raise HubError(422, "that date is in the past")

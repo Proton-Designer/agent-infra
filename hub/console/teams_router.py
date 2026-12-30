@@ -708,7 +708,12 @@ async def _set_on_task(
     except HubError as e:
         said = e.detail.get("message") if isinstance(e.detail, dict) else e.detail
         return _err(str(said), e.status_code)
-    return JSONResponse({"ok": True, "note": str(got.get("note") or "")}, headers=SECURITY_HEADERS)
+    # a task that changes teams is posted again there: the panel goes on with the new one
+    new = str(got.get("id") or "")
+    return JSONResponse(
+        {"ok": True, "note": str(got.get("note") or ""), "moved_to": new if new != task_id else ""},
+        headers=SECURITY_HEADERS,
+    )
 
 
 @router.post("/work/tasks/{task_id}/project")

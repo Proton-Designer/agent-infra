@@ -55,7 +55,17 @@
     nodeMenu.style.left = Math.max(8, Math.min(r.right - w, doc.documentElement.clientWidth - w - 8)) + window.scrollX + "px";
     var first = $("button:not([disabled])", nodeMenu); if (first) first.focus();
   }
-  try { var kept = sessionStorage.getItem("t.note"); if (kept) { sessionStorage.removeItem("t.note"); toast(kept); } } catch (no) { /* private mode */ }
+  try {
+    var kept = sessionStorage.getItem("t.note"); if (kept) { sessionStorage.removeItem("t.note"); toast(kept); }
+    var moved = sessionStorage.getItem("t.open");
+    if (moved) {  // the task's new card: its panel is opened again, in the drawer where the page has one
+      sessionStorage.removeItem("t.open");
+      setTimeout(function () {
+        if (drawer) openDrawer("/dashboard/work/loose/" + encodeURIComponent(moved));
+        else openTask("/dashboard/work/tasks/" + encodeURIComponent(moved));
+      }, 0);
+    }
+  } catch (no) { /* private mode */ }
   // PIPELINE-TRUTH E: the task popup's Reassign; the page is drawn again with the new owner
   doc.addEventListener("submit", function (e) {
     var form = e.target.closest ? e.target.closest("form[data-reassign]") : null;
@@ -64,7 +74,11 @@
     var err = $(".err", form); err.hidden = true;
     post(form.getAttribute("action"), new FormData(form)).then(function (r) { return r.text().then(function (h) { return [r.ok, h]; }); }).then(function (x) {
       if (!x[0]) { err.textContent = errText(x[1]); err.hidden = false; return; }
-      try { var note = JSON.parse(x[1]).note; if (note) sessionStorage.setItem("t.note", note); } catch (no) { /* no note */ }
+      try {
+        var got = JSON.parse(x[1]);
+        if (got.note) sessionStorage.setItem("t.note", got.note);
+        if (got.moved_to) sessionStorage.setItem("t.open", got.moved_to);
+      } catch (no) { /* no note */ }
       location.reload();
     }).catch(function () { err.textContent = "The request did not reach the hub. Try again."; err.hidden = false; });
   });
