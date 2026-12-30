@@ -30,6 +30,8 @@ Every hub agent has an ID card (a "passport"): who it is, how long it lives, who
 **Cloud-agent slots.** One slot is one connector address (`/a/<slug>/mcp`) and one identity (`cloud-<slug>`, made at its first
 sign-in). Add one in the console (Security > Connections) or on the Mini: `scripts/prod.sh hub slot create "<name>" [--kind claude_app|chatgpt|gemini|perplexity]`
 prints the connector URL to paste into the app; `scripts/prod.sh hub slot list` shows every slot and who is bound to it.
+An agent that is already here (a persona, or the agent of a plain connector) gets an address with `--agent <id>` or on its page, and
+keeps everything: [own-connections.md](own-connections.md).
 
 ## 4. REST (token with `hub:read`)
 ```

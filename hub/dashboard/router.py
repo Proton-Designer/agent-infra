@@ -351,7 +351,18 @@ def oauth_signature(
         [
             [(p["id"], bool(p["changed"])) for p in pending],
             [(c["agent_id"], bool(c["active"]), c["scopes"]) for c in connections],
-            [(x["slug"], x["agent_id"], x["active"], x["legacy_grants"]) for x in slots_ or []],
+            [
+                (
+                    x["slug"],
+                    x["agent_id"],
+                    x["active"],
+                    x["legacy_grants"],
+                    x.get("state"),
+                    x.get("other"),
+                    x.get("old_works"),
+                )
+                for x in slots_ or []
+            ],
         ],
         sort_keys=True,
     )
@@ -369,8 +380,11 @@ async def _oauth_view(
     pending, connections = await oauth.pending(db), await oauth.connections(db)
     slots_list = await cloud_slots.listing(db, origin) if origin else []
     shared = await oauth_identity.multiply_bound(db)  # TASK-222
+    asks = {x["slug"] for x in slots_list if x["owner_approves"]}  # never let in without him
     for c in connections:  # TASK-095: a revoked allow-listed app is re-approved on its next connect: the panel says how to block it
-        c["auto_listed"] = oauth.auto_kind(c["client_id"], allow) is not None
+        c["auto_listed"] = (
+            c["slot"] not in asks and oauth.auto_kind(c["client_id"], allow) is not None
+        )
     sig = oauth_signature(pending, connections, slots_list)
     if connections and sig != known_sig:
         called = await oauth_families.last_calls(db)
@@ -381,6 +395,7 @@ async def _oauth_view(
         "connections": connections,
         "kinds": oauth.CLIENT_KINDS,
         "slots": slots_list,
+        "moving": {x["agent_id"] for x in slots_list if x["moving"]},
         "shared": shared,
         "slot_kinds": cloud_slots.KINDS,
         "error": error,
@@ -486,6 +501,19 @@ async def oauth_slot_finish_move(
         await cloud_slots.finish_move(
             get_db(request), ctx.agent_id, slug, request.app.state.notifier
         )
+    except cloud_slots.SlotError as e:
+        return await _oauth_panel(request, str(e))
+    return await _oauth_panel(request)
+
+
+@router.post("/oauth/slots/{slug}/close", response_class=HTMLResponse)
+async def oauth_slot_close(
+    slug: str, request: Request, ctx: AuthContext = Depends(auth.owner)
+) -> HTMLResponse:
+    """The way back from a move that is not finished: the new address goes, the old connection stays as it is."""
+    auth.check_csrf(request)
+    try:
+        await cloud_slots.close(get_db(request), ctx.agent_id, slug, request.app.state.notifier)
     except cloud_slots.SlotError as e:
         return await _oauth_panel(request, str(e))
     return await _oauth_panel(request)

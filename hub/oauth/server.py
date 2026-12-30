@@ -135,11 +135,11 @@ def oauth_routes(
         }
         return JSONResponse(doc, headers={"Cache-Control": "public, max-age=300"})
 
-    async def auto_approve(rid: str, client_id: str) -> bool:
+    async def auto_approve(rid: str, client_id: str, resource: str) -> bool:
         """TASK-095: approve the parked request when the client is on the allow-list (HUB_OAUTH_AUTO_APPROVE). One audit row
         (oauth.auto_approve, written by the service) and one #ops line per approval. Any failure falls back to the panel."""
         kind = service.auto_kind(client_id, gate.s.oauth_auto_approve)
-        if kind is None:
+        if kind is None or slots.needs_owner(await slots.get(db, slots.slug_of(resource)), kind):
             return False
         try:
             res = await service.auto_approve(db, rid, kind)
@@ -210,7 +210,7 @@ def oauth_routes(
             )  # fmt: skip
         except service.OAuthError as e:
             return back(e.error, e.description)
-        auto = await auto_approve(rid, client_id)
+        auto = await auto_approve(rid, client_id, resource)
         nonce = secrets.token_urlsafe(16)
         if auto:  # an allow-listed app (TASK-095): no dashboard step; the first poll below returns the code
             intro = (

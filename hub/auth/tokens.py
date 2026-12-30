@@ -38,18 +38,36 @@ PERSONA_RULE = (
 )
 
 
+def persona_barred_sql(agent: str, audience: str) -> str:
+    """SQL for PERSONA-TOKEN: 1 when `agent` is a persona and `audience` (the resource a token is for) is not an address the owner gave
+    that very persona (hub/oauth/slots.py). Such an address is the one way in a persona has besides its connector, so a move can be
+    tried out while the old way still works. A token without an audience is always barred."""
+    return (
+        f"(SELECT 1 FROM personas p WHERE p.agent_id = {agent} AND NOT EXISTS (SELECT 1 FROM cloud_slots s"
+        f" WHERE s.agent_id = p.agent_id AND ({audience} LIKE '%/a/' || s.slug || '/mcp'"
+        f" OR {audience} LIKE '%/a/' || s.slug || '/brain/mcp')))"
+    )
+
+
 async def issue_token(
-    conn: aiosqlite.Connection, agent_id: str, expires_at: str | None
+    conn: aiosqlite.Connection,
+    agent_id: str,
+    expires_at: str | None,
+    audience: str | None = None,
 ) -> tuple[str, str]:
     """Insert a token row inside the caller's write transaction. Returns (token_id, plaintext). Refuses a persona, whatever path asks
     (rotate, a dashboard login token, OAuth, the CLI): the one place every token is made."""
-    async with conn.execute("SELECT 1 FROM personas WHERE agent_id=?", (agent_id,)) as cur:
-        if await cur.fetchone() is not None:
-            raise PersonaToken(PERSONA_RULE)
+    async with conn.execute(
+        f"SELECT {persona_barred_sql(':agent', ':audience')} AS barred",
+        {"agent": agent_id, "audience": audience},
+    ) as cur:
+        row = await cur.fetchone()
+    if row is not None and row[0]:
+        raise PersonaToken(PERSONA_RULE)
     token = generate_token()
     token_id = new_id()
     await conn.execute(
-        "INSERT INTO tokens(id, agent_id, hash, created_at, expires_at) VALUES (?,?,?,?,?)",
-        (token_id, agent_id, hash_token(token), now(), expires_at),
+        "INSERT INTO tokens(id, agent_id, hash, created_at, expires_at, audience) VALUES (?,?,?,?,?,?)",
+        (token_id, agent_id, hash_token(token), now(), expires_at, audience),
     )
     return token_id, token

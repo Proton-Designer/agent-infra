@@ -85,6 +85,7 @@ agent can hold several (hub and Brain address, a second device or account, a rec
 | disconnected | the app signs out with its refresh token (RFC 7009); its access token stops at once |
 | expired | not used for 30 days. An hourly check finds it; nobody has to try the token |
 | superseded | "Finish move" closed the old shared address |
+| closed | you closed an agent's new address before the move was finished |
 | revoked | you revoked the agent in the dashboard |
 
 - A token of a sign-in that is already over is refused with a plain 400 and changes nothing.
@@ -105,7 +106,8 @@ agent can hold several (hub and Brain address, a second device or account, a rec
   after 30 days without use, or sign out in that app.
 - A client that registered itself keeps its registration for a year after its last use, and always while a sign-in of it lives. If its
   row is gone it must register again: it is never let in without its secret.
-- "Finish move" is safe while the old connector is still switched on in the app: its refused refreshes cannot cut the new address.
+- "Finish move" (on an agent's page: "Retire the old way in") is refused until the agent has made a tool call through its own address. It is safe while the old connector is still switched on in the app: its refused refreshes cannot cut the new address.
+  While a move is open, an agent counts as disconnected only when both ways in are gone. The move: [own-connections.md](own-connections.md).
 
 ### Live smoke test (TASK-066)
 `HUB_TOKEN_ADMIN=<owner token> scripts/oauth-smoke.sh [--base https://<host>] [--keep]`, run on the Mini, proves the connector path without Ayman connecting anything: discovery, a test client `oauth-smoke-<marker>`, authorize with PKCE, approval through the private dashboard route (what the Security page does), token, then over the PUBLIC `/mcp`: tools/list (public-tier tools only), whoami (tier public, only the approved scopes) and one DM to ayman, then revoke and a 401 check. There is no Dynamic Client Registration (clients are Client ID Metadata Documents): by default the script seeds the test client into the hub's client cache (`--db`, default the production hub.db), which skips only the document fetch; pass `--client-id https://host/client.json` with a document you host to exercise the real fetch. Exit 0 pass, 1 a check failed, 2 setup. Nothing secret is printed. Without `--keep` it revokes the connection and removes the seeded client.

@@ -72,6 +72,13 @@ async def mk(rig, name: str, kind="claude_app") -> str:
     return (await slots.create(rig.hub.db, "ayman", name, kind))["slug"]
 
 
+async def whoami(rig, path: str, tok: dict) -> None:
+    """A real tool call, which is what shows that a new address works."""
+    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "whoami", "arguments": {}}}  # fmt: skip
+    r = await rig.client.post(path, json=call, headers=bearer(tok))
+    assert r.status_code == 200 and '"isError":true' not in r.text, r.text
+
+
 async def status(rig, path: str, tok: dict) -> int:
     return (await rig.client.post(path, json=INIT, headers=bearer(tok))).status_code
 
@@ -249,6 +256,7 @@ async def test_the_duet_slot_reuses_the_existing_agent_and_finish_move_gives_pla
     )
     assert ai["agent_id"] == DUET_AGENT
     # Finish move: only the old grant goes; the slot keeps working; /mcp tokens end
+    await whoami(rig, "/a/duet/mcp", new)
     assert await slots.finish_move(rig.hub.db, "ayman", "duet") == 1
     assert (
         await rig.hub.db.fetchone(
@@ -389,6 +397,9 @@ async def test_console_adds_a_cloud_agent_shows_its_url_and_finish_move(auto_rig
     assert (
         "Finish move" in page and f"{ORIGIN}/a/duet/mcp" in page
     )  # the legacy /mcp grant is still attached
+    r = await rig.private.post("/dashboard/oauth/slots/duet/finish-move", headers=h)
+    assert "not yet" in r.text  # nobody has called through the new address
+    await whoami(rig, "/a/duet/mcp", await signin(rig, f"{ORIGIN}/a/duet/mcp"))
     r = await rig.private.post("/dashboard/oauth/slots/duet/finish-move", headers=h)
     assert r.status_code == 200 and "Finish move" not in r.text
     assert (

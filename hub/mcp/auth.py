@@ -8,6 +8,7 @@ from starlette.requests import Request
 
 from hub.agents import personas
 from hub.auth.deps import AuthContext, current_agent
+from hub.db.conn import Database
 from hub.rooms.errors import HubError
 
 
@@ -30,6 +31,22 @@ def agent_of(ctx: Any) -> AuthContext:
         raise HubError(401, "unauthenticated")
     # CHAT-PERSONAS: inside one call that named a persona, that child (hub/mcp/keyed.py checked it against this very token)
     return personas.acting.get() or auth
+
+
+async def still_in(ctx: Any, db: Database) -> None:
+    """For a call that waits: it may outlive its right. The sign-in was ended, or the owner retired this way in of the persona
+    (hub/oauth/slots.py `finish_move`) meanwhile: what arrives after that is not for this chat, and must not be marked read by it."""
+    door, who = request_of(ctx).scope["hub_auth"], agent_of(ctx)
+    if not await db.fetchone(
+        "SELECT 1 FROM tokens t JOIN agents a ON a.id=t.agent_id WHERE t.id=? AND t.revoked_at IS NULL AND a.revoked_at IS NULL",
+        (door.token_id,),
+    ):
+        raise HubError(401, "this sign-in was ended while the call was waiting")
+    if who.agent_id != door.agent_id:
+        try:
+            await personas.resolve(db, door, who.agent_id)
+        except personas.PersonaError as e:
+            raise HubError(e.status, e.message) from None
 
 
 async def authenticate(scope: dict[str, Any]) -> AuthContext:
