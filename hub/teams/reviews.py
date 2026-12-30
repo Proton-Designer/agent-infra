@@ -232,6 +232,26 @@ async def request(
     return ask
 
 
+async def verdicts(db: Database, ctx: AuthContext, task_id: str) -> list[dict[str, Any]]:
+    """Every row of a card the caller may see: {"sha", "reviewer", "verdict", "by"}."""
+    from hub.teams import pipeline
+
+    await pipeline._load(db, ctx, task_id)  # noqa: SLF001  404 for a card that is not the caller's to see
+    rows = await db.fetchall(
+        "SELECT sha, reviewer_id, verdict, verdict_by FROM both_card_reviews WHERE task_id=? ORDER BY seat, sha",
+        (task_id,),
+    )
+    return [
+        {
+            "sha": r["sha"],
+            "reviewer": r["reviewer_id"],
+            "verdict": r["verdict"],
+            "by": r["verdict_by"],
+        }
+        for r in rows
+    ]
+
+
 def words(reviews: list[dict[str, Any]]) -> list[str]:
     """What the card says of its reviewers (`reviews` as the pipeline puts them on it): who has answered, and who is waited for."""
     out = []
