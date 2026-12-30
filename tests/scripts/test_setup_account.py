@@ -137,7 +137,7 @@ def test_an_older_block_is_replaced_and_the_rest_of_the_file_kept(home: Path):
     assert run(home, "--terminal").returncode == 1 and "keep=me" in rc.read_text()
 
 
-@pytest.mark.parametrize("spelled", ["{h}/.claude", "{h}/.claude//", "{h}/./.claude", "{h}/x/../.claude", "{h}/link", "{h}/.claude/b"])  # fmt: skip
+@pytest.mark.parametrize("spelled", ["{h}/.claude", "{h}/.claude//", "{h}/./.claude", "{h}/x/../.claude", "{h}/missing/../.claude", "{h}/missing/..", "{h}/link", "{h}/.claude/b"])  # fmt: skip
 def test_the_first_accounts_folder_is_refused_however_it_is_spelled(home: Path, spelled: str):
     (home / "x").mkdir()
     (home / "link").symlink_to(home / ".claude")

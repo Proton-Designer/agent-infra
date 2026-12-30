@@ -19,6 +19,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 [[ "$DIR" =~ ^/[A-Za-z0-9._/-]+$ ]] || { echo "the folder must be a full path of plain characters" >&2; exit 2; }
+case "$DIR/" in */../*) echo "the folder must be named without .." >&2; exit 2 ;; esac   # x/.. may not exist yet, and mkdir -p would make it
 # compared as folders, not as text: //, .., another case or a link can all name the first one
 up="$DIR"
 while [ "$up" != / ]; do
