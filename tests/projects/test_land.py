@@ -188,3 +188,77 @@ async def test_a_reopening_taken_back_stops_what_arrived_meanwhile(w):
     await projects.undo(w.db, w.state, HIM, again)
     [item] = await w.rows("SELECT state FROM items")
     assert item["state"] == "closed" and (await w.get(pid)).state == "done"
+
+
+# ---- a mail the hub's own rules know already stays one entry -----------------------------------------
+async def _mailbox(d: Desk) -> None:
+    async with d.w.db.write() as c:
+        await c.execute(
+            "INSERT INTO sources(id, kind, label, account, state, collector, created_at, updated_at)"
+            " VALUES ('mail-1','gmail','Mail','me','on','mail','','')"
+        )
+
+
+async def _landed(d: Desk, **kw) -> None:
+    async with d.w.db.write() as c:
+        await projects.land(d.w.db, c, sorted_as(**kw), d.now)
+
+
+async def test_a_mail_on_the_board_stays_one_entry_and_goes_to_the_projects_owner(desk: Desk):  # noqa: F811
+    await _mailbox(desk)
+    await _project(desk, "charlie")
+    desk.owners = Owners(
+        desk.w.db, desk.w.sender, notifier=desk, mode="on", owners_of=projects.item_owners
+    )
+    item = await desk.item("m1")
+    assert (await desk.live(item))[0] == "alpha"
+    await _landed(desk, project_id="p1", new_name=None)
+    await desk.tick()
+    assert (await desk.live(item))[0] == "charlie"
+    assert [t["result"] for t in await desk.turns(item)][0] == "withdrawn"
+    assert len(await desk.w.db.fetchall("SELECT id FROM items WHERE kind='mail'")) == 1
+    await desk.tick()
+    assert len(await desk.turns(item)) == 2
+
+
+async def test_who_accepted_a_mail_keeps_it(desk: Desk):  # noqa: F811
+    await _mailbox(desk)
+    await _project(desk, "charlie")
+    desk.owners = Owners(
+        desk.w.db, desk.w.sender, notifier=desk, mode="on", owners_of=projects.item_owners
+    )
+    item = await desk.item("m1")
+    async with desk.w.db.write() as c:
+        await c.execute(
+            "UPDATE item_turns SET accepted_at=given_at, finish_by='2099' WHERE item_id=?", (item,)
+        )
+    await _landed(desk, project_id="p1", new_name=None)
+    await desk.tick()
+    assert (await desk.live(item))[0] == "alpha"
+    assert len(await desk.w.db.fetchall("SELECT id FROM items WHERE kind='mail'")) == 1
+
+
+async def test_a_mail_of_a_project_nobody_has_goes_by_the_lists(desk: Desk):  # noqa: F811
+    await _mailbox(desk)
+    desk.owners = Owners(
+        desk.w.db, desk.w.sender, notifier=desk, mode="on", owners_of=projects.item_owners
+    )
+    item = await desk.item("m1", assign=False)
+    await _landed(desk)
+    await desk.tick()
+    assert (await desk.live(item))[0] == "alpha"
+
+
+async def test_only_an_open_mail_is_taken_never_a_call(desk: Desk):  # noqa: F811
+    await _mailbox(desk)
+    await _project(desk, "charlie")
+    await desk.item(kind="calendar", aliases=(("gmail", "m1"),), assign=False)
+    await _landed(desk, project_id="p1", new_name=None)
+    done = await desk.item("m2", assign=False)
+    async with desk.w.db.write() as c:
+        await store.close(c, done, "done", "hub", desk.now)
+    await _landed(desk, project_id="p1", new_name=None, aliases=(("mail-1", "m2"),))
+    things = await desk.w.db.fetchall(
+        "SELECT i.kind, i.state FROM project_things t JOIN items i ON i.id=t.item_id"
+    )
+    assert [tuple(t) for t in things] == [("mail", "open")] * 2

@@ -338,12 +338,12 @@ async def skipped(v: Ctx) -> dict[str, Any]:
         )
         n = got["n"] if got else 0
         for r in await v.db.fetchall(
-            "SELECT summary, why, sender FROM sort_results WHERE verdict='skip' AND sorted_at >= ?"
+            "SELECT id, summary, why, sender FROM sort_results WHERE verdict='skip' AND sorted_at >= ?"
             " ORDER BY sorted_at DESC LIMIT 20",
             (cut,),
         ):
             rows.append(
-                {"what": clean(r["summary"], 160), "why": clean(r["why"], 120), "from": clean(r["sender"], 120)}
+                {"id": r["id"], "what": clean(r["summary"], 160), "why": clean(r["why"], 120), "from": clean(r["sender"], 120)}
             )  # fmt: skip
     if await _exists(v.db, "source_private"):
         got = await v.db.fetchone(
@@ -637,6 +637,22 @@ async def things(v: Ctx, pid: str) -> list[dict[str, str]]:
         "SELECT line, at FROM project_things WHERE goal_id=? ORDER BY at DESC LIMIT 20", (pid,)
     )
     return [{"line": clean(r["line"], 200), "when": when(r["at"], v)} for r in rows]
+
+
+async def to_learn(v: Ctx, pid: str) -> dict[str, str] | None:
+    """After he chose the domain of a project the sorter found: the result it came from, if that said something else."""
+    p = await projects.get(v.db, pid)
+    where = domain_of(p.domain_id, v) if p else None
+    if p is None or where is None or p.found_by != projects.SORTER:
+        return None
+    r = await v.db.fetchone(
+        "SELECT id, domain_id, verdict FROM sort_results WHERE project_id=? AND landed=1"
+        " ORDER BY sorted_at DESC, id DESC LIMIT 1",
+        (pid,),
+    )
+    if r is None or (r["domain_id"] == where.id and r["verdict"] != "unclear"):
+        return None
+    return {"result": r["id"], "domain": where.id, "name": clean(where.path, 130)}
 
 
 async def chat_with(v: Ctx, p: Any) -> dict[str, Any] | None:

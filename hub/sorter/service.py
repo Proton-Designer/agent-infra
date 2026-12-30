@@ -37,8 +37,16 @@ from hub.items.sender import Sender
 from hub.items.store import iso, when
 from hub.messages import attention, system_posts
 from hub.rooms.errors import HubError
-from hub.sorter import check, prompt
-from hub.sorter.ports import Batch, Conversation, Message, Pointer, Ports, Sorted
+from hub.sorter import alerts, check, prompt
+from hub.sorter.ports import (
+    Batch,
+    Conversation,
+    Message,
+    Pointer,
+    Ports,
+    ProjectChoice,
+    Sorted,
+)
 from hub.sorter.session import ClaudeSorter, Sorter, SorterDown, born, end_left
 from hub_teams.jobs import memory_pressure
 
@@ -390,10 +398,18 @@ class Sorting:
     async def _batch(
         self, c: aiosqlite.Connection, work: _Work, corrections: tuple[dict[str, Any], ...] = ()
     ) -> Batch:
+        domains = tuple(await self.ports.domains.tree(c))
+        projects = tuple(await self.ports.projects.open_projects(c))
+        # an answer that names what is gone by now would only be thrown away: a correction must not lead there
+        there = {"domain_id": {d.id for d in domains}, "project_id": {p.id for p in projects}}
+        corrections = tuple(
+            {k: None if k in there and v not in there[k] else v for k, v in x.items()}
+            for x in corrections
+        )
         return Batch(
             conversations=tuple(work.conversations),
-            domains=tuple(await self.ports.domains.tree(c)),
-            projects=tuple(await self.ports.projects.open_projects(c)),
+            domains=domains,
+            projects=projects,
             categories=tuple(await self.ports.domains.categories(c)),
             corrections=corrections,
         )
@@ -435,13 +451,19 @@ class Sorting:
                 named = (s.domain_id, s.new_name.casefold()) if s.new_name else None
                 if named and named in made:
                     s = replace(s, project_id=made[named], new_name=None)
+                thread = _pointers_of(work, conv)[0].thread_id
+                if s.verdict == "unclear" and s.project_id is None:
+                    # one more message he has to decide about belongs to the question that is already open
+                    waiting = await self._waiting(c, conv.source_id, thread, batch.projects)
+                    s = replace(s, project_id=waiting)
                 landed, project = False, s.project_id
                 if mode == "on" and s.verdict != "skip":
                     out = await self.ports.projects.land(c, s, now)
                     landed, project = True, out.project_id or s.project_id
                     if named and project:
                         made[named] = project
-                thread = _pointers_of(work, conv)[0].thread_id
+                if mode == "on":
+                    await alerts.tell(c, self.sender, s, batch.categories, now)
                 await _record(c, work.id, conv, thread, s, project, landed, now)
                 stored += 1
             await self.ports.queue.done(c, work.id)
@@ -449,6 +471,23 @@ class Sorting:
             await _end(c, work.id, "done", "ok", now)
             await c.execute("DELETE FROM hub_state WHERE key=?", (DOWN_KEY,))
         log.info("sorter: %d conversations sorted (%s)", stored, mode)
+
+    async def _waiting(
+        self,
+        c: aiosqlite.Connection,
+        source_id: str,
+        thread_id: str,
+        projects: Sequence[ProjectChoice],
+    ) -> str | None:
+        """The project this conversation went to before, while that one still waits for him."""
+        unclear = {p.id for p in projects if p.unclear}
+        rows = await _all(
+            c,
+            "SELECT project_id FROM sort_results WHERE source_id=? AND thread_id=? AND landed=1"
+            " ORDER BY sorted_at DESC, id DESC LIMIT 10",
+            (source_id, thread_id),
+        )
+        return next((r["project_id"] for r in rows if r["project_id"] in unclear), None)
 
     async def _spent(self, batch_id: str, used: tuple[int, int] | None, seconds: float) -> None:
         """What the session cost, also when it failed: the trial shows what a day costs."""
@@ -593,6 +632,8 @@ class Sorting:
                 project_id = r[
                     "project_id"
                 ]  # not that of another domain: it belongs to the old one
+            # his last word on one result is the one that counts, and pressing twice keeps one
+            await c.execute("UPDATE sort_examples SET active=0 WHERE result_id=?", (result_id,))
             await c.execute(
                 "INSERT INTO sort_examples(id, result_id, source_id, about, domain_id, project_id, owner_kind,"
                 " owner_id, at) VALUES (?,?,?,?,?,?,?,?,?)",

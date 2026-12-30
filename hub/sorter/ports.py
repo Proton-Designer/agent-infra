@@ -40,6 +40,8 @@ class Category(Protocol):
     def effect(self) -> str: ...
     @property
     def values(self) -> Sequence[str]: ...
+    @property
+    def builtin(self) -> str | None: ...
 
 
 class Choice(Protocol):
@@ -63,6 +65,7 @@ class ProjectChoice:
     id: str
     name: str
     domain_id: str | None = None
+    unclear: bool = False  # it still waits for Ayman to say what it is
 
 
 @dataclass(frozen=True)

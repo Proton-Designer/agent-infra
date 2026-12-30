@@ -33,6 +33,8 @@ PRESSES: dict[str, dict[str, Any]] = {
     "give": {"project": "x", "owner": "agent:atlas"},
     "owners": {"project": "x", "op": "add", "owner": "agent:atlas"},
     "domain": {"project": "x", "domain": ""},
+    "learn": {"project": "x", "result": "x", "domain": "x"},
+    "bring-back": {"result": "x"},
     "done-project": {"project": "x", "to": "done"},
     "delete": {"project": "x"},
     "undo": {"change": "x"},
@@ -398,3 +400,57 @@ async def test_the_new_project_panel(hub, c):
     for want in ("What do you want done?", "Domain", "Personal", "Business › Tenure", "Whoever owns the domain",
                  "sage", "Start project", "Cancel"):  # fmt: skip
         assert want in text, want
+
+
+async def sorted_one(hub, rid: str, **kw: Any) -> None:
+    row = {"id": rid, "batch_id": "b", "source_id": "s", "thread_id": "t", "outside_ids": '["m1"]', "verdict": "skip",
+           "summary": "An advert", "why": "nothing to do", "sure": 1, "at": iso(now()), "sorted_at": iso(now()),
+           "sender": EVIL} | kw  # fmt: skip
+    async with hub.db.write() as c:
+        await c.execute(
+            f"INSERT INTO sort_results({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", tuple(row.values())
+        )  # fmt: skip
+
+
+async def test_bring_back_what_was_skipped(hub, c):
+    await sorted_one(hub, "R1")
+    page = await get(c, "/body")
+    assert 'id="bb-R1"' in page and "Skipped today: 1" in plain(page) and EVIL not in page
+    r = await c.post(f"{URL}/bring-back", data={"result": "R1"}, headers=HX)
+    assert r.status_code == 200 and "Sorting is on trial" in plain(r.text)
+    assert "Skipped today" not in plain(r.text)
+    again = await c.post(f"{URL}/bring-back", data={"result": "R1"}, headers=HX)
+    assert again.status_code == 409 and "it was not skipped" in plain(again.text)
+
+
+async def test_the_same_next_time(hub, c):
+    await project(hub, "P1", "Lease")
+    async with hub.db.write() as w:
+        await w.execute("UPDATE project_info SET found_by='sorter' WHERE goal_id='P1'")
+    await sorted_one(hub, "R1", verdict="task", project_id="P1", landed=1)
+    [personal] = [d.id for d in await _tree(hub) if d.path == "Personal"]
+    r = await c.post(f"{URL}/domain", data={"project": "P1", "domain": personal}, headers=HX)
+    assert r.status_code == 200 and "Sort messages like this under Personal next time?" in plain(
+        r.text
+    )
+    assert await hub.db.fetchall("SELECT * FROM sort_examples") == []  # only when he says so
+    assert "next time?" not in plain(await get(c, "/project/P1"))
+    for _ in range(2):
+        r = await c.post(
+            f"{URL}/learn", data={"project": "P1", "result": "R1", "domain": personal}, headers=HX
+        )
+        assert r.status_code == 200 and "Saved for the next messages." in plain(r.text)
+    [x] = await hub.db.fetchall("SELECT * FROM sort_examples WHERE active=1")
+    assert (x["domain_id"], x["project_id"]) == (personal, "P1")
+
+
+async def test_his_own_project_asks_nothing(hub, c):
+    await project(hub, "P1", "Lease")
+    [personal] = [d.id for d in await _tree(hub) if d.path == "Personal"]
+    r = await c.post(f"{URL}/domain", data={"project": "P1", "domain": personal}, headers=HX)
+    assert "next time?" not in plain(r.text)
+
+
+async def _tree(hub) -> list[domains.Domain]:
+    async with hub.db.write() as w:
+        return await domains.tree(w)

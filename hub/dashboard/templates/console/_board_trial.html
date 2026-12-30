@@ -47,7 +47,7 @@
 <p class="t-sum"><bdi>{{ r.summary }}</bdi></p>
 <p class="t-would" data-qa="trial-would"><bdi>{{ r.would }}</bdi></p>
 <p class="t-why">{{ {"task": "A task", "context": "Worth knowing", "skip": "Skip", "unclear": "Unclear"}[r.verdict] }}, {{ "sure" if r.sure else "not sure" }}{% if r.domain %} · <bdi>{{ r.domain }}</bdi>{% endif %}{% if r.project %} · {{ "new project" if r.new else "project" }} <bdi>{{ r.project }}</bdi>{% endif %}{% if r.why %} · because <bdi>{{ r.why }}</bdi>{% endif %}</p>
-{% for name, effect in r.categories %}<p class="t-why">Counts as <bdi>{{ name }}</bdi> (set to “{{ effect }}”). Nothing acts on that yet.</p>{% endfor %}
+{% for name, effect in r.categories %}<p class="t-why">Counts as <bdi>{{ name }}</bdi> (set to “{{ effect }}”).{% if not r.landed %} In the trial it alerts nobody.{% endif %}</p>{% endfor %}
 <div class="t-mark">
 {% if r.mark %}<span class="t-said {{ 'ok' if r.mark == 'right' else 'no' }}" data-qa="trial-marked">You marked it {{ r.mark }}{% if r.belongs %}: it belongs to <bdi>{{ r.belongs }}</bdi>{% endif %}.</span>
 <details class="t-more"><summary id="ch-{{ r.id }}" aria-label="Change your mark">Change</summary>

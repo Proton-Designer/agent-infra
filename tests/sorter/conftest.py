@@ -45,6 +45,7 @@ class Category:
     what: str = ""
     effect: str = "board"
     values: tuple[str, ...] = ()
+    builtin: str | None = None
 
 
 @dataclass(frozen=True)

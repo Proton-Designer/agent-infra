@@ -523,12 +523,40 @@ async def _item(
     )
     item_id = (await store.upsert(c, seen, now)).item_id
     if item_id:
-        for s, o in aliases:
-            await c.execute(
-                "UPDATE project_things SET item_id=? WHERE source_id=? AND outside_id=?",
-                (item_id, s, o),
-            )
+        await _belongs(c, item_id, aliases)
     return item_id
+
+
+async def _belongs(
+    c: aiosqlite.Connection, item_id: str, aliases: Sequence[tuple[str, str]]
+) -> None:
+    for s, o in aliases:
+        await c.execute(
+            "UPDATE project_things SET item_id=? WHERE source_id=? AND outside_id=?",
+            (item_id, s, o),
+        )
+
+
+async def _known_mail(c: aiosqlite.Connection, aliases: Sequence[tuple[str, str]]) -> str | None:
+    """A mail the hub's own rules put on the board already stays one entry, with one turn: it is the project's from now on, and
+    hub/owners asks the project's owner about it. Only a mail's own entry: never a call or flight a mail told of."""
+    found: dict[tuple[str, str], str] = {}
+    for alias in aliases:
+        row = await _one(
+            c,
+            "SELECT i.id FROM item_aliases a JOIN items i ON i.id=a.item_id JOIN sources s ON s.id=? AND s.kind='gmail'"
+            " WHERE a.source='gmail' AND a.outside_id=? AND i.kind IN ('mail','forwarded')"
+            " AND i.state IN ('open','assigned','owned')",
+            alias,
+        )
+        if row:
+            found[alias] = row["id"]
+    if not found:
+        return None
+    first = next(iter(found.values()))
+    for alias in aliases:
+        await _belongs(c, found.get(alias, first), [alias])
+    return first
 
 
 async def _reopen_items(
@@ -929,6 +957,10 @@ async def item_owners(c: aiosqlite.Connection, item: store.Item) -> list[Route] 
     if not await _one(c, _SELECT + _OPEN + " AND g.id=?", (thing["goal_id"],)):
         return []
     agents = await _agents(c, thing["goal_id"])
+    if not agents and await _one(
+        c, "SELECT 1 FROM item_aliases WHERE item_id=? AND source='gmail'", (item.id,)
+    ):
+        return None  # a mail of his lists that no agent has through the project: as before
     return [Route(a, frozenset({"mail", "calendar"})) for a in agents]
 
 
@@ -943,7 +975,10 @@ async def _agents(c: aiosqlite.Connection, project_id: str) -> list[str]:
 # ---- the sorter's port (hub/sorter/ports.py Projects), inside the caller's transaction -----------
 async def open_projects(c: aiosqlite.Connection) -> list[ProjectChoice]:
     rows = await _all(c, _SELECT + _OPEN + " ORDER BY g.updated_at DESC, g.id DESC LIMIT 1000")
-    return [ProjectChoice(r["id"], _line(r["title"], 60), r["domain_id"]) for r in rows]
+    return [
+        ProjectChoice(r["id"], _line(r["title"], 60), r["domain_id"], bool(r["unclear"]))
+        for r in rows
+    ]
 
 
 async def _forget(c: aiosqlite.Connection, now: datetime) -> None:
@@ -1033,13 +1068,14 @@ async def land(db: Database, c: aiosqlite.Connection, s: Sorted, now: datetime) 
             "INSERT INTO project_things(goal_id, source_id, outside_id, line, at) VALUES (?,?,?,?,?)",
             (gid, source_id, outside_id, summary, _iso(s.at)),
         )
+    known_mail = await _known_mail(c, new)
     if target is None:
         if await _assigned(c, gid):
             await delivery.queue(
                 db, c, gid, None, "content"
             )  # as `system`: these are not his words
     elif s.verdict == "task" and target["status"] == "active" and not unclear:
-        if await _agents(c, gid):
+        if known_mail is None and await _agents(c, gid):
             await _item(c, summary, new, now)
     return Landed(gid)
 

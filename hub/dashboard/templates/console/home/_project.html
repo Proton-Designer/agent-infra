@@ -7,6 +7,9 @@
 {% call dhead(x.name) %}<small>{{ x.done ~ " of " ~ x.total ~ " tasks done" if x.total else "No tasks yet" }}</small>{% endcall %}
 {% if error %}<p class="n-note bad" role="alert" data-qa="panel-error">{{ error }}</p>{% endif %}
 {% if said %}<p class="n-note" role="status">{{ said }}</p>{% endif %}
+{% if learn %}<div class="n-learn" role="group" aria-label="Next time" data-qa="learn"><span>Sort messages like this under <b>{{ learn.name }}</b> next time?</span>
+<form hx-post="/dashboard/home-next/learn" hx-target="#hx-panel" hx-swap="outerHTML" hx-disabled-elt="find button"><input type="hidden" name="project" value="{{ x.id }}"><input type="hidden" name="result" value="{{ learn.result }}"><input type="hidden" name="domain" value="{{ learn.domain }}"><input type="hidden" name="panel" value="{{ x.tab }}"><button type="submit" class="primary" id="hx-learn">Yes</button></form>
+<button type="button" id="hx-once" hx-get="/dashboard/home-next/project/{{ x.id }}?tab={{ x.tab }}" hx-target="#hx-panel" hx-swap="outerHTML">Only this one</button></div>{% endif %}
 {% if x.total %}{{ bar(x.done, x.total) }}{% endif %}
 {% for w in x.waiting %}<div class="n-learn"><span><b>Waiting for you:</b> {{ w.title }}</span><button type="button" class="primary" id="wa-{{ w.id }}" hx-get="/dashboard/home-next/ask/{{ w.key|urlencode }}" hx-target="#t-drawer" hx-swap="innerHTML">{{ w.button }}</button></div>{% endfor %}
 <dl class="h-dl">

@@ -221,7 +221,7 @@ async def test_every_outside_word_is_escaped_and_cut(hub, c, work):
     for text in (page, await press(c, "mark", result=shown, to="wrong", belongs=work)):
         assert "<img src=x" not in text and "‮" not in text
         assert "&lt;img" in text and "[hidden U+202E]" in text
-    assert "Counts as" in words(row(page, shown)) and "Nothing acts on that yet." in row(
+    assert "Counts as" in words(row(page, shown)) and "In the trial it alerts nobody." in row(
         page, shown
     )
     assert other in page
