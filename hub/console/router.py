@@ -56,9 +56,8 @@ async def overview_page(request: Request) -> Response:
 
     chrome = await _chrome(request, got, "overview")
     if await board_mode(db, request.app.state.settings.board) == "on" and trust.is_owner(got):
-        from hub.console import (
-            home_next_router,
-        )  # the new Home is the page (docs/board/DESIGN-B.md)
+        # the new Home is the page (docs/board/DESIGN-B.md)
+        from hub.console import home_next_router
 
         data = await home_next_router.page_context(request, got)
         chrome["bar"]["needs"] = data["b"]["count"]

@@ -11,6 +11,7 @@ from urllib.parse import quote
 
 import httpx
 import pytest
+from fastapi.routing import APIRoute
 
 from hub.agents import service as agents
 from hub.auth.deps import AuthContext
@@ -176,8 +177,8 @@ async def test_every_press_is_listed_here():
     posts = {
         r.path.removeprefix(f"{URL}/")
         for r in home_next_router.router.routes
-        if "POST" in r.methods
-    }  # type: ignore[attr-defined]
+        if isinstance(r, APIRoute) and "POST" in r.methods
+    }
     assert posts == set(PRESSES)
 
 
