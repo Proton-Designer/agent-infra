@@ -20,7 +20,7 @@ LATEST = "it writes a record, or a value of which the latest is right: twice or 
 READS_BEFORE_WRITES = {
     AGAIN: """
         agents/brain_defaults.py:sync agents/passport.py:backfill auth/rotation.py:check_rotation
-        console/service.py:mark_test_dms_read delivery/ladder.py:_fast_track,sweep,_rearm,collect_doorbells
+        console/service.py:mark_test_dms_read collectors/loop.py:_purge delivery/ladder.py:_fast_track,sweep,_rearm,collect_doorbells
         delivery/librarian.py:check_librarian delivery/presence.py:sweep_stale delivery/quota.py:release
         delivery/reaper.py:reap_once delivery/tasks.py:_update delivery/wake.py:_take facts/card.py:serve
         facts/service.py:settle facts/watch.py:sweep gates/recorder.py:sweep,_tell mcp/tool_lists.py:news
@@ -33,10 +33,12 @@ READS_BEFORE_WRITES = {
         teams/directive_files.py:purge teams/directives.py:assign_waiting teams/discipline.py:sweep
         teams/forgotten.py:_tell_backlog teams/ledger.py:add teams/pipeline.py:add_task,set_parent,_send_voice,notify_blocker
         teams/pipeline.py:block_task,unblock_task teams/provision.py:expire_stale,sweep_silent teams/reports.py:remind_overdue
-        teams/service.py:create_team teams/truth.py:_follow_rebases domains/service.py:ensure_seeded""",
+        messages/breaks.py:ring_due teams/service.py:create_team teams/truth.py:_follow_rebases
+        domains/service.py:ensure_seeded""",
     LOOP: """
         board.py:clean,replies bridges/email_bridge.py:flush,poll_once,_handle collectors/calendar.py:run_once
         collectors/gmail.py:run_once collectors/loop.py:_switch delivery/wake.py:on_message
+        sources/drive.py:run_once
         teams/coverage.py:_dead_twice,switched_on teams/truth.py:sweep db/migrate.py:migrate""",
     LOCK: "messages/roles.py:_deliver teams/delivery.py:send_pending teams/reports.py:send_pending",
     FIXED: """

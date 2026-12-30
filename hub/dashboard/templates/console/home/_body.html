@@ -1,6 +1,6 @@
 {# Everything under the command bar of the new Home. Redrawn by each press and every 30 s (home-next.js holds the refresh back while
    something is open). Peer text is autoescaped; every control has a stable id so that the keyboard keeps its place. #}
-{% from "console/home/_macros.html" import bar, chev, snooze, dismiss, dismiss_all %}
+{% from "console/home/_macros.html" import bar, chev, task_opens, snooze, dismiss, dismiss_all %}
 {% from "console/_owner_menu.html" import owner_menu %}
 <div id="hx-root" class="h-root" data-owner="{{ b.owner }}" data-hidden="{{ 1 if show_hidden else '' }}" hx-get="/dashboard/home-next/body" hx-trigger="refresh, every 30s" hx-swap="outerHTML"{% if oob %} hx-swap-oob="true"{% endif %}>
 {% if error %}<p class="n-note bad" role="alert">{{ error }}</p>{% endif %}
@@ -49,7 +49,7 @@
 {% if b.done %}<section><button type="button" class="n-link n-parts" id="f-done" data-toggle="hx-done" aria-expanded="false">{{ chev() }}Done: {{ b.done|length }}</button>
 <div id="hx-done" class="n-list" hidden>{% for p in b.done %}{% include "console/home/_prow.html" %}{% endfor %}</div></section>{% endif %}
 {% if b.loose %}<section><button type="button" class="n-link n-parts" id="f-loose" data-toggle="hx-loose" aria-expanded="false">{{ chev() }}Tasks without a project: {{ b.loose|length }}</button>
-<div id="hx-loose" class="n-list" hidden>{% for t in b.loose %}<div class="n-set"><span class="n-txt"><strong>{{ t.title }}</strong><small>{{ t.who }} · {{ t.stage }}</small></span><a class="h-btn" id="lt-{{ loop.index }}" href="/dashboard/work">Open</a></div>{% endfor %}</div></section>{% endif %}
+<div id="hx-loose" class="n-list" hidden>{% for t in b.loose %}<div class="n-set"><span class="n-txt"><strong>{{ t.title }}</strong><small>{{ t.who }} · {{ t.stage }}</small></span><button type="button" class="n-act" id="lt-{{ loop.index }}" {{ task_opens(t) }} aria-label="Open {{ t.title }}">Open</button></div>{% endfor %}</div></section>{% endif %}
 {% if b.skipped.n %}<section><button type="button" class="n-link n-parts" id="f-skip" data-toggle="hx-skip" aria-expanded="false">{{ chev() }}Skipped today: {{ b.skipped.n }}</button>
 <div id="hx-skip" hidden><p class="n-hint">Haiku saw nothing to do in these.</p><div class="n-list">{% for x in b.skipped.rows %}<div class="n-set tall"><span class="n-txt"><strong>{{ x.what }}</strong><small>{{ x.why }}{% if x["from"] %} From {{ x["from"] }}.{% endif %}</small></span></div>{% endfor %}</div></div></section>{% endif %}
 {% if b.skipped.private %}<p class="n-foot">{{ b.skipped.private }} private today, not read.</p>{% endif %}

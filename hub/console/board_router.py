@@ -88,6 +88,7 @@ async def _act(
     do: Callable[[], Awaitable[str]],
     typed: dict[str, str] | None = None,
     top: bool = False,  # said beside the button in the summary bar, not where the parts are
+    show: Callable[..., Awaitable[HTMLResponse]] | None = None,  # the page that says it (Settings)
     **detail: Any,
 ) -> HTMLResponse:
     """Do it, write down that it was tried, and show the page with what came of it at `at`."""
@@ -109,7 +110,7 @@ async def _act(
         "text": text if ok else f"Nothing changed: {text}.",
         "top": top,
     }
-    return await _body(request, said=said, typed=(typed or {}) if not ok else {})
+    return await (show or _body)(request, said=said, typed=(typed or {}) if not ok else {})
 
 
 # ---- the page
@@ -136,7 +137,13 @@ async def board_page(request: Request) -> Response:
 
 # ---- two steps
 async def _confirmed(
-    request: Request, ctx: AuthContext, action: str, subject: str, ask: dict[str, Any], ct: str
+    request: Request,
+    ctx: AuthContext,
+    action: str,
+    subject: str,
+    ask: dict[str, Any],
+    ct: str,
+    show: Callable[..., Awaitable[HTMLResponse]] | None = None,
 ) -> HTMLResponse | None:
     """None = he has pressed yes on exactly this question. Otherwise the answer: the question, or that it was already done."""
     got = confirm.verdict(ct, action, subject, ctx.agent_id) if ct else "none"
@@ -144,15 +151,16 @@ async def _confirmed(
         return None
     if ct:
         await confirm.denied(get_db(request), request, ctx.agent_id, action, "board", got)
+    show = show or _body
     if got == "used":
-        return await _body(
+        return await show(
             request, said={"at": ask["at"], "bad": True, "text": "That was already done."}
         )
     ask["fields"] = [*ask["fields"], ("ct", confirm.mint(action, subject, ctx.agent_id))]
     said = None
     if ct:
         said = {"at": ask["at"], "bad": True, "text": "Nothing changed: that question ran out or its answer changed. Look again."}  # fmt: skip
-    return await _body(request, ask=ask, said=said)
+    return await show(request, ask=ask, said=said)
 
 
 @router.post("/board-do/mode", response_class=HTMLResponse)
@@ -163,6 +171,19 @@ async def set_mode(
     ct: str = Form(default="", max_length=WORD),
     ctx: AuthContext = Depends(_him),
 ) -> HTMLResponse:
+    return await switch(request, ctx, part, to, ct)
+
+
+async def switch(
+    request: Request,
+    ctx: AuthContext,
+    part: str,
+    to: str,
+    ct: str,
+    *,
+    show: Callable[..., Awaitable[HTMLResponse]] | None = None,
+    action: str = "/dashboard/board-do/mode",
+) -> HTMLResponse:
     """A part of the board (off, shadow, on) or a switch (off, on)."""
     p, modes, at = view.PARTS.get(part), trust.MODES, "status"
     if p is None:
@@ -172,9 +193,9 @@ async def set_mode(
     if to == "on":
         ask = {
             "at": at, "what": f"Switch on: {p.name}?", "lines": [p.on], "button": "Switch on",
-            "action": "/dashboard/board-do/mode", "fields": [("part", part), ("to", to)],
+            "action": action, "fields": [("part", part), ("to", to)],
         }  # fmt: skip
-        page = await _confirmed(request, ctx, "board-on", part, ask, ct)
+        page = await _confirmed(request, ctx, "board-on", part, ask, ct, show)
         if page is not None:
             await _noted(request, ctx, "mode_ask", p.key, True, to=to)
             return page
@@ -183,7 +204,7 @@ async def set_mode(
         await view.set_state(get_db(request), ctx, p.key, to, "board.state", _now(), to=to)
         return f"{p.name}: {view.MODE_WORDS[to]}."
 
-    return await _act(request, ctx, at, "mode", p.key, do, to=to)
+    return await _act(request, ctx, at, "mode", p.key, do, show=show, to=to)
 
 
 @router.post("/board-do/alerts", response_class=HTMLResponse)
@@ -289,6 +310,18 @@ async def forget(
     ct: str = Form(default="", max_length=WORD),
     ctx: AuthContext = Depends(_him),
 ) -> HTMLResponse:
+    return await forget_name(request, ctx, phrase, ct)
+
+
+async def forget_name(
+    request: Request,
+    ctx: AuthContext,
+    phrase: str,
+    ct: str,
+    *,
+    show: Callable[..., Awaitable[HTMLResponse]] | None = None,
+    action: str = "/dashboard/board-do/forget",
+) -> HTMLResponse:
     b, phrase, typed = _board(request), " ".join(phrase.split()), {"forget": phrase}
     lines: list[str] = []
 
@@ -301,15 +334,15 @@ async def forget(
     try:
         await look()
     except HubError:
-        return await _act(request, ctx, "forget", "forget", None, look, typed)
+        return await _act(request, ctx, "forget", "forget", None, look, typed, show=show)
     # bound to what he is shown: if more would go by now, he is asked again
     subject = hashlib.sha256(json.dumps([phrase, lines]).encode()).hexdigest()
     ask = {
         "at": "forget", "what": f"Forget “{clean(phrase, facts.MAX_NAME)}” for good?",
         "lines": [*lines, "This cannot be undone."], "button": "Forget it", "danger": True,
-        "action": "/dashboard/board-do/forget", "fields": [("phrase", phrase)],
+        "action": action, "fields": [("phrase", phrase)],
     }  # fmt: skip
-    page = await _confirmed(request, ctx, "board-forget", subject, ask, ct)
+    page = await _confirmed(request, ctx, "board-forget", subject, ask, ct, show)
     if page is not None:
         await _noted(request, ctx, "forget_ask", None, True)
         return page
@@ -319,7 +352,7 @@ async def forget(
         gone = sum(n for k, n in counts.items() if k != "names_left")
         return f"Forgotten: {gone} entries are gone."
 
-    return await _act(request, ctx, "forget", "forget", None, do, typed)
+    return await _act(request, ctx, "forget", "forget", None, do, typed, show=show)
 
 
 # ---- items

@@ -133,6 +133,15 @@ def test_the_new_home_in_a_browser() -> None:
         wait(f"{OPEN} === 'om-pa-P2'", "its menu")
         page.click("[id='om-pa-P2-agent:pal']")
         wait("!!document.querySelector('#t-drawer [data-qa=project-panel]') && !document.querySelector('[data-key=\"assign:P2\"]')", "given")  # fmt: skip
+
+        # an agent's task added there opens in the side panel
+        page.js("document.getElementById('hx-task').value = 'Call the dentist'; 1")
+        page.click("#hx-addtask")
+        wait("!!document.getElementById('pt-1')", "the task")
+        page.click("#pt-1")
+        wait("document.getElementById('t-drawer').textContent.includes('LOOSE TASK') && document.getElementById('t-drawer').textContent.includes('Call the dentist')", "opened")  # fmt: skip
+        key(page, "Escape")
+        wait("document.getElementById('t-drawer').hidden", "closed")
         assert not page.problems, page.problems
     finally:
         qa.stop(browser)

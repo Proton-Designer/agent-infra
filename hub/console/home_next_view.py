@@ -409,7 +409,13 @@ async def body(v: Ctx, *, owner: str = "") -> dict[str, Any]:
         "projects": [project_row(p, v) for p in shown if p.state != "done" and not loose(p)],
         "done": [project_row(p, v) for p in done if not owner or _owned_by(p, owner)],
         "loose": [
-            {"id": t.id, "title": clean(t.title, 160), "who": _who(t.who), "stage": t.stage}
+            {
+                "id": t.id,
+                "title": clean(t.title, 160),
+                "who": _who(t.who),
+                "stage": t.stage,
+                "team": t.team,
+            }
             for t in await projects.loose_tasks(v.db)
         ],
         "filter": filt,
@@ -591,7 +597,13 @@ async def project_panel(v: Ctx, pid: str, tab: str) -> dict[str, Any]:
     }  # fmt: skip
     if tab == "tasks":
         out["tasks"] = [
-            {"title": clean(t.title, 200), "who": _who(t.who), "stage": t.stage}
+            {
+                "id": t.id,
+                "title": clean(t.title, 200),
+                "who": _who(t.who),
+                "stage": t.stage,
+                "team": t.team,
+            }
             for t in await projects.tasks(v.db, pid)
         ]
     elif tab == "files":

@@ -424,14 +424,11 @@ async def give(
     """One of the offered owners of a project that has none. Somebody else gave it away meanwhile: nothing changes."""
     db, key = get_db(request), f"assign:{project}"
     try:
-        found = await projects.get(db, project)
         who = owners_view.parse_owner(owner)
-        if found is None or who is None:
+        if who is None:
             raise HubError(404, "it is no longer there")
-        if found.owners:
-            raise HubError(409, needs_card.CHANGED)
         change = await projects.change_owners(
-            db, request.app.state, ctx, project, "add", who, datetime.now(UTC)
+            db, request.app.state, ctx, project, "add", who, datetime.now(UTC), if_free=True
         )
     except HubError as e:
         return _retarget(

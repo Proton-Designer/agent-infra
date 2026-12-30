@@ -1,5 +1,5 @@
 {# The project panel. Names, summaries and lines from outside are autoescaped. #}
-{% from "console/home/_macros.html" import bar, dhead %}
+{% from "console/home/_macros.html" import bar, dhead, task_opens %}
 {% from "console/_owner_menu.html" import owner_menu %}
 <div id="hx-panel" class="h-dr" data-qa="project-panel">
 {% if x.gone %}{% call dhead("Not there") %}{% endcall %}<p>This project is no longer there.</p>
@@ -19,7 +19,7 @@
 {% if x.summary %}<dt>About</dt><dd>{{ x.summary }}{% if x.summary_by %} <small class="n-foot">Written by {{ x.summary_by }}.</small>{% endif %}</dd>{% endif %}
 </dl>
 <div class="n-tabs h-sub" role="tablist">{% for k, label in x.tabs %}<button type="button" role="tab" id="dt-{{ k }}" aria-selected="{{ 'true' if x.tab == k else 'false' }}" hx-get="{{ base }}?tab={{ k }}" hx-target="#hx-panel" hx-swap="outerHTML">{{ label }}</button>{% endfor %}</div>
-{% if x.tab == "tasks" %}<div class="n-list">{% for t in x.tasks %}<div class="h-mini"><span><strong>{{ t.title }}</strong><small>{{ t.who }}</small></span><small class="{{ 'c-ok' if t.stage == 'Done' else ('c-warn' if t.stage == 'Blocked' else '') }}">{{ t.stage }}</small></div>{% else %}<p class="n-empty">{{ "The owner adds the tasks." if x.lead else "Tasks appear once somebody owns it." }}</p>{% endfor %}
+{% if x.tab == "tasks" %}<div class="n-list">{% for t in x.tasks %}<button type="button" class="h-mini" id="pt-{{ loop.index }}" {{ task_opens(t) }}><span><strong>{{ t.title }}</strong><small>{{ t.who }}</small></span><small class="{{ 'c-ok' if t.stage == 'Done' else ('c-warn' if t.stage == 'Blocked' else '') }}">{{ t.stage }}</small></button>{% else %}<p class="n-empty">{{ "The owner adds the tasks." if x.lead else "Tasks appear once somebody owns it." }}</p>{% endfor %}
 <form class="n-add" hx-post="/dashboard/home-next/task" hx-target="#hx-panel" hx-swap="outerHTML" hx-disabled-elt="find button"><input type="hidden" name="project" value="{{ x.id }}"><input type="text" id="hx-task" name="title" maxlength="200" required placeholder="Add a task" aria-label="Add a task" autocomplete="off" value="{{ typed|default('') }}"><button type="submit" id="hx-addtask">Add</button></form></div>
 {% if new_task %}<button type="button" class="n-link" id="hx-newtask" hx-get="/dashboard/work/tasks/new?project={{ x.id }}" hx-target="#t-drawer" hx-swap="innerHTML">Add one with more options</button>{% endif %}
 {% elif x.tab == "files" %}<div class="n-list">{% for f in x.files %}<div class="n-set"><span class="n-txt"><strong>{{ f.name }}</strong></span><a class="h-btn" href="{{ f.href }}" download aria-label="Open {{ f.name }}">Open</a></div>{% else %}<p class="n-empty">No files yet.</p>{% endfor %}</div>

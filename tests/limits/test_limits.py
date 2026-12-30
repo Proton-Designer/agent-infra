@@ -88,7 +88,9 @@ async def test_hop_breaker_blocks_and_alerts_once(tmp_path):
         assert [h for s, h in hops if s == 201] == [0, 1, 2, 3, 4, 5]
         assert all(s == 409 for s, _ in hops[6:])
         alerts = await db.fetchall("SELECT body FROM messages WHERE room_id='dm:ayman:system'")
-        assert len(alerts) == 1  # exactly one alert despite 6 refused replies
+        assert (
+            alerts == []
+        )  # PAIR-LIMIT-PROGRESS D (Ayman, 2026-12-29): a break, and he is told nothing
         # same agent re-posting at the limit does not slip past the breaker
         assert (await _send(c, rid, "bob", "again", thread_root=top)).status_code == 409
         # a human reply resets the chain
@@ -197,7 +199,7 @@ async def test_unthreaded_dm_ping_pong_trips_breaker_and_alerts_once(tmp_path):
         assert [h for s, h in results if s == 201] == [0, 1, 2, 3, 4, 5]
         assert all(s == 409 for s, _ in results[6:])
         alerts = await db.fetchall("SELECT body FROM messages WHERE room_id='dm:ayman:system'")
-        assert len(alerts) == 1 and "hop 6" in alerts[0]["body"]
+        assert alerts == []  # PAIR-LIMIT-PROGRESS D: he is told nothing
 
 
 async def test_unthreaded_channel_posts_are_not_a_chain_but_dm_ping_pong_is(tmp_path):
@@ -237,12 +239,17 @@ async def test_thread_chain_resets_on_human_reply_and_retrips_with_new_alert(tmp
                 await c.post(u, json={"body": f"x{i}", "thread_root": top}, headers=as_(who[i % 2]))
 
         await ping_pong("alice")
-        assert len(await db.fetchall("SELECT 1 FROM messages WHERE room_id='dm:ayman:system'")) == 1
+        assert not await db.fetchall(
+            "SELECT 1 FROM messages WHERE room_id='dm:ayman:system'"
+        )  # D: told nothing
         await c.post(u, json={"body": "human", "thread_root": top}, headers=as_("ayman"))
         ok = await c.post(u, json={"body": "ok", "thread_root": top}, headers=as_("alice"))
         assert ok.json()["hop"] == 0
-        await ping_pong("bob")  # trips again: a new chain, so a second alert
-        assert len(await db.fetchall("SELECT 1 FROM messages WHERE room_id='dm:ayman:system'")) == 2
+        await ping_pong("bob")  # trips again: a new chain, so a break of its own
+        steps = await db.fetchall(
+            "SELECT json_extract(detail, '$.step') AS s FROM audit_log WHERE action='limit.break'"
+        )
+        assert [r["s"] for r in steps] == [1, 1]  # the person cleared the steps in between
 
 
 async def test_valid_token_still_works_after_15_bad_ones_from_same_ip(tmp_path):

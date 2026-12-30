@@ -15,6 +15,7 @@
     var root = $("#hx-root"), d = drawer();
     if (!root) return false;
     if (d && !d.hidden) return true;
+    if ($("dialog[open]")) return true;  /* a task */
     if ($("#hx-toast", root) || $(".htmx-request", root)) return true;
     if (all(".n-pop", root).some(openNow)) return true;
     return !!$("details[open]", root);

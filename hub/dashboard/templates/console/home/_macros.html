@@ -1,4 +1,6 @@
 {# Shared by the body of the new Home and its panels. All words of agents and outside sources are autoescaped. #}
+{# where a task opens: a team's in its window, one of an agent alone in the side panel #}
+{% macro task_opens(t) %}{% if t.team %}data-task-popup="/dashboard/work/tasks/{{ t.id }}"{% else %}data-drawer="/dashboard/work/loose/{{ t.id }}"{% endif %} aria-haspopup="dialog"{% endmacro %}
 {% macro bar(done, total) %}<svg class="h-bar" role="img" aria-label="{{ done }} of {{ total }} tasks done"><rect class="h-track" width="100%" height="100%" rx="3"/><rect class="h-fill" width="{{ (100 * done / total)|round|int if total else 0 }}%" height="100%" rx="3"/></svg>{% endmacro %}
 {% macro chev() %}<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 3l5 5-5 5"/></svg>{% endmacro %}
 {% macro dclose() %}<button type="button" class="ghost h-ic" id="hx-close" data-close aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>{% endmacro %}

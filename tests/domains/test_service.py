@@ -149,6 +149,10 @@ async def test_presses_work_out_the_new_list(db):
     assert await press(part, "lead", ATLAS) == (ATLAS, SAGE)
     assert await press(part, "remove", ATLAS) == (SAGE,)
     assert await press(part, "same") == (SAGE,)
+    # an untick from a page that is out of date: the part stays "same as", it does not end up with nobody
+    assert await press(part, "remove", SAGE) == (SAGE,)
+    async with db.write() as c:
+        assert part not in await d.own_lists(c)
     assert await press(part, "add", ATLAS) == (ATLAS,)  # ticking on "same as" chooses others
     for i, op, who in ((top, "same", None), (top, "lead", ME), (top, "add", None)):
         with pytest.raises(HubError):

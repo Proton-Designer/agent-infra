@@ -96,6 +96,7 @@ class Task:
     who: str
     stage: str  # Open | In progress | Blocked | Review | Done
     at: str
+    team: str = ""  # its team's id; "" = a task of one agent
 
 
 @dataclass(frozen=True)
@@ -287,7 +288,7 @@ _STAGE = {
     "complete": "Done",
 }
 _TASKS = (
-    "SELECT t.message_id, t.title, substr(m.body, 1, 200) AS body, t.state, t.assignee_id, t.updated_at,"
+    "SELECT t.message_id, t.title, substr(m.body, 1, 200) AS body, t.state, t.assignee_id, t.updated_at, t.team_id,"
     " EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL) AS blk"
     " FROM tasks t JOIN messages m ON m.id=t.message_id WHERE t.state NOT IN ('canceled','failed')"
 )
@@ -297,7 +298,7 @@ def _task(r: Any) -> Task:
     title = r["title"] or next(iter((r["body"] or "").splitlines()), "")
     stage = _STAGE[pipeline.stage_of(r["state"], bool(r["blk"]))]
     return Task(
-        r["message_id"], _line(title, 200), r["assignee_id"] or "", stage, r["updated_at"]
+        r["message_id"], _line(title, 200), r["assignee_id"] or "", stage, r["updated_at"], r["team_id"] or ""
     )  # fmt: skip
 
 
@@ -712,6 +713,8 @@ async def change_owners(
     op: domains.Op,
     owner: Owner | None,
     now: datetime,
+    *,
+    if_free: bool = False,  # only while nobody has it: "Give" was offered for a project without an owner
 ) -> str:
     """One press in the owner menu, worked out inside the write."""
     await _him(db, ctx, "owners", project_id)
@@ -719,6 +722,8 @@ async def change_owners(
         raise HubError(422, "no such choice")
 
     async def decide(c: aiosqlite.Connection, row: Any, current: list[Owner]) -> Any:
+        if if_free and current:
+            raise HubError(409, "somebody has it already")
         base = await domains.owners_of(c, row["domain_id"]) if row["domain_id"] else ()
         offered = {Owner(x.kind, x.id) for x in await domains.choices(c, now)}
         base = tuple(o for o in base if o in offered or o in current)

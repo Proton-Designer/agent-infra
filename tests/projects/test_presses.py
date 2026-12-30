@@ -97,6 +97,19 @@ async def test_a_project_of_the_sorter_never_speaks_as_him_also_after_he_assigns
     assert set(delivery.written_by(goal).values()) == {"sorter"}
 
 
+async def test_give_is_only_for_a_project_that_nobody_has(w):
+    pid = await w.create()
+    both = await asyncio.gather(
+        *(
+            projects.change_owners(w.db, w.state, HIM, pid, "add", o, NOW, if_free=True)
+            for o in (AGENT, SAGE)
+        ),
+        return_exceptions=True,
+    )
+    assert [isinstance(x, HubError) and x.status_code for x in both].count(409) == 1
+    assert len((await w.get(pid)).owners) == 1
+
+
 async def test_owner_presses(w):
     pid = await w.create(domain_id=w.work)
     await projects.change_owners(w.db, w.state, HIM, pid, "add", ME, NOW)
