@@ -39,7 +39,16 @@ TXT
     echo "installed $LABEL (version $("$BIN" --version))."
     ;;
   --uninstall)
-    "$LAUNCHCTL" bootout "gui/$UID_/$LABEL" 2>/dev/null || true
+    "$LAUNCHCTL" bootout "gui/$UID_/$LABEL" >/dev/null 2>&1 || true
+    # what counts is that it is gone: one that was not loaded makes bootout fail too. A stop takes a moment.
+    end=$((SECONDS + ${LAUNCHD_GONE_S:-25}))
+    while "$LAUNCHCTL" print "gui/$UID_/$LABEL" >/dev/null 2>&1; do
+      if [ "$SECONDS" -ge "$end" ]; then
+        echo "$LABEL is still loaded, nothing was removed. Stop it: $LAUNCHCTL bootout gui/$UID_/$LABEL, then run this again." >&2
+        exit 1
+      fi
+      sleep "${LAUNCHD_POLL_S:-1}"
+    done
     rm -f "$DEST" "$FOLDER/reader.sock" "$FOLDER/allowed"
     echo "removed $LABEL. The program is still there ($BIN): remove it and its entry under Full Disk Access by hand."
     ;;

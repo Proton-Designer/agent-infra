@@ -64,7 +64,7 @@ def test_build_once_and_replace_only_when_asked(env):
     binary = support(env) / "bin" / "messages-reader"
     made = script(BUILD, env=env)
     assert made.returncode == 0, made.stderr
-    assert f"installed {binary} (version 1)" in made.stdout
+    assert f"installed {binary} (version 2)" in made.stdout
     calls = Path(env["FAKE_LOG"]).read_text()
     assert "--sign - --identifier com.agent-infra.messages-reader --options runtime" in calls
     first = binary.stat().st_ino
@@ -116,6 +116,19 @@ def test_install_and_remove(env):
     (folder / "allowed").write_text("")
     assert script(INSTALL, "--uninstall", env=env).returncode == 0
     assert not path.exists() and not (folder / "allowed").exists() and binary.exists()
+
+
+def test_uninstall_stops_when_the_program_stays(env):
+    agents = Path(env["HOME"]) / "Library" / "LaunchAgents"
+    binary = support(env) / "bin" / "messages-reader"
+    binary.parent.mkdir(parents=True)
+    executable(binary, "#!/bin/sh\necho 1\n")
+    assert script(INSTALL, "--load", env=env).returncode == 0
+    stubborn = FAKE_LAUNCHCTL.replace('rm -f "$FAKE_LOG.loaded"', "exit 5")
+    executable(Path(env["LAUNCHCTL"]), stubborn)
+    r = script(INSTALL, "--uninstall", env=env | {"LAUNCHD_GONE_S": "0", "LAUNCHD_POLL_S": "0.1"})
+    assert r.returncode == 1 and "still loaded" in r.stderr and "removed" not in r.stdout
+    assert (agents / f"{LABEL}.plist").exists()
 
 
 def test_no_deploy_script_builds_or_installs_it():

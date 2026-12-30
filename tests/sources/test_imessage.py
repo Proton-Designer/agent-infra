@@ -221,6 +221,25 @@ async def test_a_message_that_gets_its_chat_a_moment_later(town: Town, places):
     assert len(await town.queued(ID)) == 2
 
 
+async def test_a_late_chat_is_no_reason_to_lose_a_message(town: Town, places):
+    """It joins while nothing else is said, and the hub is not there for hours: it is found by the next pass."""
+    mac = make(town, places)
+    await start(town)
+    quiet = mac.say(CREW, town.now, "said last", join=False)
+    await town.later(30 * SEC)
+    (rowid,) = mac.con.execute("SELECT ROWID FROM message WHERE guid=?", (quiet,)).fetchone()
+    mac.join(CREW, rowid)
+    await town.later(30 * SEC)
+    assert await town.queued(ID) == [quiet]  # no next message was needed
+    slow = mac.say(CREW, town.now, "before the night", join=False)
+    await town.later(30 * SEC)
+    (rowid,) = mac.con.execute("SELECT ROWID FROM message WHERE guid=?", (slow,)).fetchone()
+    mac.join(CREW, rowid)
+    nxt = mac.say(CREW, town.now + 5 * 60 * MIN, "in the morning")
+    await town.later(6 * 60 * MIN)
+    assert await town.queued(ID) == [quiet, slow, nxt]
+
+
 async def test_much_at_once_comes_in_several_passes(town: Town, places, monkeypatch):
     monkeypatch.setattr(imessage, "PASS", 3)
     monkeypatch.setattr(imessage, "OVERLAP", 2)
@@ -601,7 +620,7 @@ async def test_the_proof_prints_numbers_only(town: Town, places, capsys):
         "chats: 3;" in out
         and "1 with plain text, 1 read from attributedBody" in out
         and "it could read it" in out
-        and "answers: yes; version 1" in out
+        and "answers: yes; version 2" in out
         and "may read Messages: yes" in out
     )
     for secret in (MARK, "Crew", "1555", "chat1001", "example"):
@@ -720,7 +739,7 @@ async def liar(town: Town) -> AsyncIterator[Liar]:
 
 
 def said(*rows: dict, **end: object) -> bytes:
-    last = {"end": True, "version": 1, "allowed": 1, "n": len(rows), "more": False, **end}
+    last = {"end": True, "version": 2, "allowed": 1, "n": len(rows), "more": False, **end}
     return "".join(json.dumps(x) + "\n" for x in (*rows, last)).encode()
 
 
@@ -759,7 +778,7 @@ async def test_wrong_answers(liar: Liar, answer):
     [("no_access", "signed_out"), ("no_database", "gone"), ("busy", "transient"), ("malformed", "transient")],
 )  # fmt: skip
 async def test_what_the_reader_says_becomes_the_sources_word(liar: Liar, word, kind):
-    liar.answers["CHATS"] = json.dumps({"error": word, "version": 1}).encode() + b"\n"
+    liar.answers["CHATS"] = json.dumps({"error": word, "version": 2}).encode() + b"\n"
     assert await code_of(imessage.chats(str(liar.folder))) == (kind, word)
 
 

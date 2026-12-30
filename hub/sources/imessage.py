@@ -39,13 +39,13 @@ from hub.sources.text import line, plain
 log = logging.getLogger("hub.sources")
 
 HUB_KEY = "imessage_hub"  # hub_state: what the hub itself last got from Messages: "<code> <time>"
-READER_VERSION = 1  # SOURCE_VERSION of reader.c that this hub expects
+READER_VERSION = 2  # SOURCE_VERSION of reader.c that this hub expects
 SOCKET, ALLOWED = "reader.sock", "allowed"  # the names inside the folder, fixed in the reader
 TIMEOUT_S = 20.0  # one request, the reader's own limits included
 MAX_ANSWER = 12_000_000  # bytes of one answer
 PASS = 500  # messages a pass; what is left waits for the next
 OVERLAP = 100  # row numbers looked at again: a message can get its chat a moment after its row
-LATE = timedelta(hours=1)  # ... but only a fresh one is taken from there
+LATE = timedelta(hours=1)  # ... but only one that was fresh at the last pass is taken from there
 PAGE = 1000  # the reader's most rows a request
 MAX_BLOB = 4_000_000
 MAX_RAW = 32_000  # characters of the plain `text` column
@@ -441,7 +441,8 @@ async def _new(
     top, old = _int(got.end.get("head")), got.version < READER_VERSION
     if top is None or top < 0:
         raise _bad()
-    if cursor is None or cursor == top or not chosen:  # first look, or nothing new: cheap
+    # looked at also when no row is newer: the last one may have got its chat since
+    if cursor is None or not chosen:
         return _New(top, top, [], old)
     start = max(0, min(cursor, top) - OVERLAP)
     limit = min(PASS + OVERLAP, PAGE)
@@ -492,6 +493,7 @@ async def run_once(db: Database, now: datetime, cfg: Config, *, name: str) -> No
         return
     kept = str(row["cursor"] or "") if row["last_ok"] else ""
     cursor = int(kept) if kept.isdecimal() else None  # first switch-on: from now on
+    last = when(row["last_ok"]) or now
     try:
         chosen = await ticked(db, hand.source_id)
         expected = await allow(db, cfg)
@@ -508,7 +510,8 @@ async def run_once(db: Database, now: datetime, cfg: Config, *, name: str) -> No
             since = still.get(h.chat)
             if since is None or not _wanted(h, still):
                 continue
-            if cursor is not None and h.row <= min(cursor, got.top) and now - h.at > LATE:
+            # from the last pass on, not from now: a night without a pass must not make a message old that joined just after it
+            if cursor is not None and h.row <= min(cursor, got.top) and h.at < last - LATE:
                 continue
             await handing.put(db, c, hand, cfg, h.guid, h.chat, h.at, now)
         await store.collector_ok(c, name, now, str(got.cursor))

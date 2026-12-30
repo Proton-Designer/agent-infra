@@ -84,7 +84,7 @@ The hub's own answer (from hub.db):
   last time the hub asked for Messages: 2027-01-05 10:04 Chicago -> it could read it
   last complete pass: 2027-01-05 10:04 Chicago; alarm: no
 The Messages reader:
-  answers: yes; version 1
+  answers: yes; version 2
   may read Messages: yes
   chats: 41; newest message: 2027-01-05 09:58 Chicago
   its list of allowed chats: 2

@@ -131,7 +131,7 @@ def test_the_requests(places, reader, older):
     places.allow(ticked(CREW))
     rows, end = ask(places, "CHECK")
     assert rows == [] and end == {
-        "end": True, "version": 1, "allowed": 1, "db": "ok", "chats": 3, "newest": mac.apple(NOW),
+        "end": True, "version": 2, "allowed": 1, "db": "ok", "chats": 3, "newest": mac.apple(NOW),
     }  # fmt: skip
     assert ask(places, "HEAD")[1]["head"] == 3
     rows, end = ask(places, "CHATS")
@@ -372,7 +372,7 @@ def test_junk_is_a_bad_request(places, reader):
     places.allow(ticked(CREW))
     for request in JUNK:
         got = raw(places, request + b"\n")
-        assert got in (b'{"error":"bad_request","version":1}\n', b""), (request[:40], got[:100])
+        assert got in (b'{"error":"bad_request","version":2}\n', b""), (request[:40], got[:100])
     assert ask(places, f"NEW {'9' * 18} 1000")[0] == []  # huge but a number
     assert ids(places) == ["MSG-00001"]
     assert reader.process.poll() is None
@@ -505,6 +505,20 @@ def test_very_many_chats_are_cut_at_a_limit(places, reader):
     assert len(rows) == 5000 and end["more"] is True
 
 
+def test_an_answer_that_is_full_still_has_its_last_line(places, reader):
+    """Rows of many sizes up to the limit: the end line never falls out, or the hub would call the whole answer broken."""
+    mac = make(places)
+    mac.con.execute("BEGIN")
+    for i in range(4500):
+        mac.con.execute(
+            "INSERT INTO chat(guid, style, display_name) VALUES (?, 43, ?)",
+            (f"c{i:05d}" + "x" * (i % 7), "\x01" * 480),
+        )
+    mac.con.execute("COMMIT")
+    rows, end = ask(places, "CHATS")
+    assert 3000 < len(rows) < 4500 and end["more"] is True and end["end"] is True
+
+
 # ---- the database
 def test_the_database_that_is_not_as_it_should_be(places, reader):
     def both(code: str) -> None:
@@ -548,7 +562,7 @@ def test_a_database_that_may_not_be_read(places):
     try:
         assert running.listening, running.first
         got = as_user(places, user, b"HEAD\n") if user else raw(places, b"HEAD\n")
-        assert got == b'{"error":"no_access","version":1}\n'
+        assert got == b'{"error":"no_access","version":2}\n'
         check = as_user(places, user, b"CHECK\n") if user else raw(places, b"CHECK\n")
         assert b'"db":"no_access"' in check
     finally:

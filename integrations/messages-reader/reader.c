@@ -50,12 +50,12 @@
 #include <time.h>
 #include <unistd.h>
 
-#define SOURCE_VERSION 1 /* raise it whenever this file changes: the hub says when the installed program is older */
+#define SOURCE_VERSION 2 /* raise it whenever this file changes: the hub says when the installed program is older */
 
 #define APPLE_EPOCH 978307200.0 /* 2001-01-01 UTC */
 #define REQUEST_MAX 512
 #define ANSWER_MAX (10u << 20)
-#define TAIL_ROOM 256
+#define TAIL_ROOM 256 /* kept free by the rows, so that the last line always fits */
 #define ALLOW_MAX 65536
 #define ALLOW_CHATS 256
 #define CHAT_ID_MAX 500
@@ -87,9 +87,10 @@ static void say(const char *code) { fprintf(stderr, "messages-reader: %s\n", cod
 static char out[ANSWER_MAX];
 static size_t out_len;
 static int out_full;
+static size_t out_end = ANSWER_MAX - TAIL_ROOM;
 
 static void put_bytes(const void *p, size_t n) {
-    if (out_full || n > sizeof out - TAIL_ROOM - out_len) {
+    if (out_full || n > out_end - out_len) {
         out_full = 1;
         return;
     }
@@ -716,6 +717,7 @@ static void error_answer(const char *code) {
     }
     out_len = 0;
     out_full = 0;
+    out_end = sizeof out;
     put("{\"error\":\"");
     put(code);
     put("\",\"version\":");
@@ -725,6 +727,7 @@ static void error_answer(const char *code) {
 
 static void end_start(int rows_allowed) {
     out_full = 0;
+    out_end = sizeof out;
     put("{\"end\":true,\"version\":");
     put_int(SOURCE_VERSION);
     put(",\"allowed\":");
@@ -734,6 +737,7 @@ static void end_start(int rows_allowed) {
 static void answer(const struct request *r) {
     out_len = 0;
     out_full = 0;
+    out_end = sizeof out - TAIL_ROOM;
     int allowed_now = read_allowed();
     struct database d;
     const char *fail = db_open(&d);
