@@ -9,6 +9,12 @@ from pathlib import Path
 import pytest
 
 
+def on_server(folder: str, *command: str) -> list[str]:
+    """A tmux command for the server of this folder and no other. By its socket: with TMUX_TMPDIR alone tmux takes the shared server
+    when the folder is gone, and a `kill-server` there ends every running team."""
+    return ["tmux", "-S", str(Path(folder) / f"tmux-{os.getuid()}" / "default"), *command]
+
+
 @pytest.fixture
 def own_server(monkeypatch):
     """Every `tmux` of this test goes to a server of its own. On the shared one the real teams live, and between two tests of the other
@@ -20,6 +26,5 @@ def own_server(monkeypatch):
     monkeypatch.setenv("TMUX_TMPDIR", folder)
     monkeypatch.delenv("TMUX", raising=False)  # else tmux goes to the server this shell sits in
     yield
-    env = {k: v for k, v in os.environ.items() if k != "TMUX"} | {"TMUX_TMPDIR": folder}
-    subprocess.run(["tmux", "kill-server"], capture_output=True, env=env)
+    subprocess.run(on_server(folder, "kill-server"), capture_output=True)
     shutil.rmtree(folder, ignore_errors=True)

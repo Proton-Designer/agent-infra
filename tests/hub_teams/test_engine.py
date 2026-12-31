@@ -18,6 +18,7 @@ from hub_teams.registry import Registry
 from hub_teams.secrets import FakeStore
 from hub_teams.supervisor import CHECKPOINT, TeamSupervisor
 from hub_teams.tmuxio import Tmux
+from tests.hub_teams.conftest import on_server
 from tests.hub_teams.fakes import FakeHub, hub_payload
 
 HERE = Path(__file__).parent
@@ -140,6 +141,13 @@ def rig(tmp_path, own_server):
     r = Rig(tmp_path)
     yield r
     r.stop()
+
+
+@needs_tmux
+def test_a_command_for_a_server_that_is_gone_reaches_no_other(tmp_path):
+    """Asked with a command that only reads: the real teams run on the shared server, and `kill-server` is sent the same way."""
+    asked = subprocess.run(on_server(str(tmp_path / "gone"), "list-sessions"), capture_output=True)
+    assert asked.returncode != 0 and asked.stdout == b""
 
 
 @needs_tmux
