@@ -143,6 +143,12 @@ def test_the_chat_tab_in_a_browser() -> None:
                 f"document.querySelector('.cp')?.dataset.room === '{rooms['sam']}'", "another chat"
             )
             assert page.js(f"{BOX}.value") == ""
+            # the panel keeps no empty style="": htmx would copy it on the next Back, and the browser refuses that (NIGHT-16)
+            wait("!document.getElementById('cpane').hasAttribute('style')", "no style left")
+            if not mobile:  # Back and forward between the two: a refused style is a page problem, asserted at the end
+                for way, who in (("back", "pal"), ("forward", "sam")):
+                    page.js(f"history.{way}(); 1")
+                    wait(f"document.querySelector('.cp')?.dataset.room === '{rooms[who]}'", way)
             assert half in page.js(f"document.querySelector('.crow[data-id=\"{rooms['pal']}\"] .cdraft').textContent")  # fmt: skip
             if mobile:
                 page.js("document.querySelector('[data-cp-back]').click(); 1")
