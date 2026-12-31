@@ -86,8 +86,10 @@ def test_the_chat_tab_in_a_browser() -> None:
 
         for width, height, mobile in ((1280, 900, False), (390, 844, True)):
             page.size(width, height, mobile)
+            page.send("Emulation.setTouchEmulationEnabled", enabled=mobile, maxTouchPoints=5)
             page.goto(f"{base}/dashboard/channels", 1.0)
             shot(f"{width}-list")
+            assert page.js("Composer.touch()") is mobile
             page.click(f'.crow[data-id="{rooms["pal"]}"] .crl')
             wait(
                 f"document.querySelector('.cp')?.dataset.room === '{rooms['pal']}' && {LINES}.length >= 49",
