@@ -428,6 +428,14 @@ class Neo4jGraph:
 
         return await self._read(work)
 
+    async def business_notes(self) -> list[dict[str, Any]]:
+        """Read-only: what brain/company.py decides over."""
+
+        async def work(tx: Any) -> list[dict[str, Any]]:
+            return [dict(r) async for r in await tx.run(q.BUSINESS_NOTES)]
+
+        return await self._read(work)
+
     async def clear_all(self) -> None:
         async with self._driver.session(database=self._database) as session:
             result = await session.run(
