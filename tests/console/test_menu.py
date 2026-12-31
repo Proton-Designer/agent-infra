@@ -20,7 +20,7 @@ SIX = [
 ]  # fmt: skip
 AGENTS_TABS = {"/dashboard/agents": "Agents", "/dashboard/board/owners": "Who owns what"}
 SETTINGS_TABS = {
-    "/dashboard/board/settings": "Sources and sorting", "/dashboard/rules": "Agent rules",
+    "/dashboard/board/settings": "Source Ingestion", "/dashboard/rules": "Agent rules",
     "/dashboard/security": "Security", "/dashboard/setup": "System", "/dashboard/board/about": "About you",
 }  # fmt: skip
 
@@ -164,3 +164,11 @@ async def test_off_and_shadow_keep_the_old_menu(hub, mode):
     assert (await c.get("/dashboard/board")).status_code == 200
     about = await c.get("/dashboard/board/about")
     assert (about.status_code, about.headers["location"]) == (303, "/dashboard/board")
+
+
+async def test_the_old_settings_address_opens_source_ingestion(hub):  # item 10
+    await put(hub, "board_mode", "on")
+    c = await login(hub)
+    page = await c.get("/dashboard/board/settings")
+    assert page.status_code == 200
+    assert "Source Ingestion" in page.text and "Sources and sorting" not in page.text

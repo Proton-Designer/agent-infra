@@ -1,4 +1,4 @@
-/* Settings > Sources and sorting: rows, and the dialogs. Everything is under .set, so it wins over board-next.css (loaded after it while
+/* Settings > Source Ingestion: rows, and the dialogs. Everything is under .set, so it wins over board-next.css (loaded after it while
    the menu has six entries) and touches no other page. Colours come from os.css tokens. */
 .set { gap:22px; }
 .set form, .set p, .set h2, .set h3, .set h4 { margin:0; } .set-dlg .set-ask h2 { margin:0; }
