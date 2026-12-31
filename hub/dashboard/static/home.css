@@ -14,6 +14,8 @@
 .hm > .hm-top { order:0; } .hm .pm { order:1; margin:0; } .hm > #hm-reply { order:2; } .hm .hm-grid, .hm > .hm-digestcard, .hm .hm-cards.hm-skel { order:3; }
 .hm-reply { display:flex; gap:14px; align-items:baseline; border:1px solid var(--line2); border-radius:12px; padding:10px 14px; background:var(--s1); font-size:13px; }
 .hm-reply.err { color:var(--bad); font-weight:600; } .hm-rtxt { flex:1 1 0; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; } .hm-reply .hm-link { flex:none; }
+/* a phone: the reply itself, two lines of it, above the link (one cut line showed only the sender's name) */
+@media (max-width:760px) { .hm-reply { flex-direction:column; align-items:flex-start; gap:6px; } .hm-rtxt { flex:none; max-width:100%; white-space:normal; display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; } }
 .hm-grid { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:16px; align-items:start; }
 .hm-card { border:1px solid var(--line2); background:var(--s1); border-radius:14px; padding:16px 18px; display:flex; flex-direction:column; gap:10px; min-width:0; }
 .hm-needs { padding:0; gap:0; } .hm-label { margin:0; font-size:12px; font-weight:600; letter-spacing:.04em; color:var(--muted); }
