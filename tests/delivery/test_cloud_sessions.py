@@ -8,8 +8,10 @@ from datetime import timedelta
 
 import httpx
 
+from hub.rules import service as rules
 from hub.teams import cloud
 from tests.delivery.conftest import hub  # noqa: F401
+from tests.delivery.test_quiet_wakes import quiet
 from tests.delivery.test_wake import ROUTINE_URL, rig  # noqa: F401
 
 SID = "session_01HJKLMNOPQRSTUVWXYZ"
@@ -78,3 +80,13 @@ async def test_with_the_switch_off_a_card_is_not_started(rig):  # noqa: F811
     await saved_task(rig, "rt", posts)
     assert await cloud.start_card(rig.d.db, rig.d, "c1", "abcdef1", rig.clock()) == "cloud_off"
     assert not posts
+
+
+async def test_an_agent_that_is_to_be_left_alone_is_not_started_in_the_cloud(rig):  # noqa: F811
+    posts: list = []
+    await saved_task(rig, "rt", posts)
+    rule = await quiet(rig.d.db, "rt")
+    assert (await rig.d.fire_cloud("rt", "card c1 at commit abcdef1")).error == "quiet_rule"
+    assert not posts
+    await rules.delete_rule(rig.d.db, "ayman", rule)
+    assert (await rig.d.fire_cloud("rt", "card c1 at commit abcdef1")).ok and len(posts) == 1

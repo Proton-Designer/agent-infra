@@ -2356,6 +2356,10 @@ class WakeDispatcher:
 
     async def fire_cloud(self, agent_id: str, text: str) -> Sent:
         """One start of this agent's saved task, for hub.teams.cloud. `text` is ids only (ADR 0008)."""
+        if await rules.is_quiet(
+            self.db, agent_id
+        ):  # refused, not kept: whoever asked is told, and can ask again
+            return Sent(False, "quiet_rule")
         row = await self.db.fetchone(
             "SELECT wake FROM agents WHERE id=? AND revoked_at IS NULL", (agent_id,)
         )
