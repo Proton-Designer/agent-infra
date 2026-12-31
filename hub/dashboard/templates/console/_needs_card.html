@@ -45,8 +45,6 @@
 <div class="ny-flat"></div>
 {% if not card.count %}<div class="hm-clear">Nothing needs you right now.</div>{% endif %}
 <div class="hm-quiet">
-{% if h.needs.hidden.count %}{% if show_hidden %}<details open class="hm-hid"><summary>{{ h.needs.hidden.count }} test/system events hidden</summary><ul>{% for x in h.needs.hidden["items"] %}<li><span class="hm-chip off">{{ x.kind }}</span> {{ x.title }}{% if x.count > 1 %} <b>×{{ x.count }}</b>{% endif %}</li>{% endfor %}</ul><button type="button" class="hm-link" hx-get="/dashboard/fragments/home" hx-target="#hm-cards" hx-select="#hm-cards" hx-swap="outerHTML">Hide them again</button></details>
-{% else %}<button type="button" class="hm-link" hx-get="/dashboard/fragments/home?hidden=1" hx-target="#hm-cards" hx-select="#hm-cards" hx-swap="outerHTML">{{ h.needs.hidden.count }} test/system events hidden</button>{% endif %}{% endif %}
 {% if card.snoozed %}<span class="hm-note">{{ card.snoozed }} snoozed</span>{% endif %}
 {% if h.needs.setup %}<a class="hm-note" href="{{ h.needs.setup.href }}">Setup: {{ h.needs.setup.steps_left }} step{{ "s" if h.needs.setup.steps_left != 1 }} left</a>{% endif %}
 </div>

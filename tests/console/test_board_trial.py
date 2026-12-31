@@ -32,6 +32,8 @@ EVIL = "<img src=x onerror=alert(1)>\"'‮"
 POSTS: dict[str, dict[str, Any]] = {
     "mark": {"result": "x", "to": "right"},
     "auto": {"which": "x", "to": "on"},
+    "forget": {"id": "x"},
+    "rules": {"text": "x"},
 }
 COUNTED = ("sort_results", "sort_examples", "domains", "hub_state", "audit_log")
 
@@ -257,6 +259,31 @@ async def test_marking_changing_and_taking_back(hub, c, work):
     assert said(page) == ("results", "Nothing changed: it is no longer there.")
     page = await press(c, "mark", result=first, to="wrong", belongs="gone")
     assert said(page) == ("results", "Nothing changed: that domain is no longer there.")
+
+
+async def test_what_it_learned_is_listed_and_forgotten(hub, c, work):
+    home = await one(hub, "SELECT id FROM domains WHERE name='Personal'")
+    first = await result(hub, domain_id=work, summary=EVIL)
+    await press(c, "mark", result=first, to="wrong", belongs=home)
+    noise = await result(hub, domain_id=work, summary="A weekly offer")
+    page = await press(c, "mark", result=noise, to="noise")
+    assert EVIL not in page
+    part = page.split('data-qa="trial-learned"')[1].split("</section>")[0]
+    assert "Goes under Personal" in words(part) and "Not worth showing A weekly offer" in words(part)  # fmt: skip
+    assert "0 of 2" in words(part)
+    ident = await one(hub, "SELECT id FROM sort_examples WHERE verdict='skip'")
+    page = await press(c, "forget", id=ident)
+    assert said(page) == ("learned", "Forgotten.") and f'id="fg-{ident}"' not in page
+    assert said(await press(c, "forget", id=ident))[1] == "Nothing changed: it is no longer there."
+
+
+async def test_the_rules_are_kept_and_a_long_text_is_not_lost(hub, c, work):
+    page = await press(c, "rules", text="Flights go to <b>Personal</b>.")
+    assert said(page) == ("rules", "Saved.") and "Flights go to &lt;b&gt;" in page
+    assert "Flights go to &lt;b&gt;" in (await c.get(URL)).text
+    page = await press(c, "rules", text="y" * 1501)
+    assert said(page)[1] == "Not saved: at most 1,500 characters." and "y" * 1501 in page
+    assert "Flights" in await one(hub, "SELECT value FROM hub_state WHERE key='sorter_rules'")
 
 
 async def test_two_presses_at_once_store_one_correction(hub, c, work):

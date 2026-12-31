@@ -45,7 +45,9 @@ async def latest_reply(db: Any, owner_id: str) -> dict[str, Any] | None:
     cut = home_since(REPLY_WINDOW_H)
     cmd = await db.fetchone(
         "SELECT m.room_id, m.seq, m.created_at FROM messages m JOIN rooms r ON r.id=m.room_id AND r.kind='dm'"
-        " WHERE m.sender_id=? AND m.created_at > ? ORDER BY m.seq DESC LIMIT 1",
+        # a task given or taken back is one of Ayman's messages too, but nobody owes an answer to it here
+        " WHERE m.sender_id=? AND m.created_at > ? AND m.kind='text' AND COALESCE(json_extract(m.data, '$.kind'), '')=''"
+        " ORDER BY m.seq DESC LIMIT 1",
         (owner_id, cut),
     )
     if cmd is None:

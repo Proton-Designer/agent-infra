@@ -45,3 +45,4 @@
 .t-filter select{width:100%;min-height:44px;font-size:16px}
 .t-mode a,.n-empty a{display:inline-flex;align-items:center;min-height:44px}
 }
+.t-rules{display:grid;gap:6px;margin-top:14px}.t-rules label{font-weight:600}.t-rules p{margin:0}.t-rules textarea{width:100%;font-size:16px;line-height:1.4;padding:10px 12px;resize:vertical}.t-week{white-space:nowrap}

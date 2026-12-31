@@ -188,6 +188,8 @@ class Conversation:
     source_id: str = ""
     where: str = field(default="", repr=False)  # the source's label, and the chat's name
     before: tuple[dict[str, Any], ...] = field(default=(), repr=False)  # how this thread was sorted
+    # where this sender's messages went: {verdict, domain_id, times, confirmed}
+    sender_before: tuple[dict[str, Any], ...] = field(default=(), repr=False)
 
 
 @dataclass(frozen=True)
@@ -197,3 +199,4 @@ class Batch:
     projects: tuple[ProjectChoice, ...] = field(default=(), repr=False)
     categories: tuple[Category, ...] = field(default=(), repr=False)
     corrections: tuple[dict[str, Any], ...] = field(default=(), repr=False)
+    rules: str = field(default="", repr=False)  # Ayman's own, in their words

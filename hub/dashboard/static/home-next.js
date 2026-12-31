@@ -31,7 +31,6 @@
     var root = $("#hx-root"), d = drawer();
     if (root) {
       e.detail.headers["X-Home-Owner"] = root.getAttribute("data-owner") || "";
-      e.detail.headers["X-Home-Hidden"] = root.getAttribute("data-hidden") || "";
     }
     if (d && d.contains(e.detail.elt)) e.detail.headers["X-Home-Panel"] = "1";
   });
@@ -111,8 +110,6 @@
       refresh();
       return;
     }
-    var hidden = t.closest("[data-hidden-toggle]");
-    if (hidden && root) { root.setAttribute("data-hidden", hidden.getAttribute("data-hidden-toggle")); refresh(); }
   });
 
   doc.addEventListener("keydown", function (e) {
@@ -131,6 +128,69 @@
     else if (e.shiftKey && doc.activeElement === first) { e.preventDefault(); end.focus(); }
     else if (!e.shiftKey && doc.activeElement === end) { e.preventDefault(); first.focus(); }
   }, true);
+
+  /* the scratch pad: Enter adds, Shift+Enter is a new line; a redraw waits while something in it is open or being changed */
+  function padBusy() {
+    var list = $("#pad-list");
+    if (!list) return false;
+    return !!(all(".n-pop", list).some(openNow) || $("form.h-padform:not([hidden])", list) || $("details[open]", list) ||
+      $(".htmx-request", list) || (doc.activeElement && doc.activeElement.id === "pad-delay"));
+  }
+  function byItself(d) { var c = d.requestConfig; return c && c.verb === "get" && c.elt && c.elt.id === "pad-list"; }
+  doc.addEventListener("htmx:beforeRequest", function (e) {
+    if (byItself(e.detail) && padBusy()) { e.preventDefault(); return; }
+    /* chosen: the menu is done, and is not opened again on what is drawn anew */
+    var c = e.detail.requestConfig, pop = c && c.elt && c.elt.closest && c.elt.closest(".h-padpop");
+    if (pop && pop.hidePopover && openNow(pop)) pop.hidePopover();
+  });
+  doc.addEventListener("htmx:beforeSwap", function (e) {
+    var x = e.detail.xhr, c = e.detail.requestConfig;
+    if (byItself(e.detail) && padBusy()) { e.detail.shouldSwap = false; return; }
+    if (x && c && (c.path || "").indexOf("/dashboard/home-next/pad") === 0 && x.status >= 400 && x.responseText.indexOf('id="pad-list"') >= 0) { e.detail.shouldSwap = true; e.detail.isError = false; }
+  });
+  doc.addEventListener("htmx:afterRequest", function (e) {
+    var c = e.detail.requestConfig, box = $("#pad-text");
+    if (!c || !c.elt || c.elt.id !== "pad-form" || !e.detail.xhr || e.detail.xhr.status !== 200 || !box) return;
+    box.value = ""; box.focus({ preventScroll: true });
+  });
+  doc.addEventListener("keydown", function (e) {
+    var t = e.target;
+    if (e.key !== "Enter" || e.shiftKey || e.isComposing || !t || t.tagName !== "TEXTAREA" || !t.form || !t.form.classList.contains("h-padform")) return;
+    e.preventDefault();
+    if (t.value.trim()) t.form.requestSubmit();
+  });
+  doc.addEventListener("click", function (e) {
+    var b = e.target.closest && e.target.closest("[data-pad-edit]");
+    if (!b) return;
+    var f = doc.getElementById(b.getAttribute("data-pad-edit"));
+    f.hidden = !f.hidden;
+    b.setAttribute("aria-expanded", f.hidden ? "false" : "true");
+    var t = $("textarea", f);
+    if (!f.hidden) { t.focus(); t.setSelectionRange(t.value.length, t.value.length); }
+    else t.value = t.defaultValue;
+    /* it does not go out while it is being changed; closed again, its time starts anew */
+    htmx.ajax("POST", "/dashboard/home-next/pad/note", { source: b, target: b, swap: "none", values: { id: $("[name=id]", f).value, "do": f.hidden ? "close" : "open" } });
+  });
+  /* any other press on the pad draws the list anew: an edit that is open stays, with what was typed. When its note went out
+     meanwhile, the words go into the box above, so that nothing is lost */
+  var edits = [];  /* a form with a field named "id" has that field as f.id */
+  doc.addEventListener("htmx:beforeSwap", function (e) {
+    var c = e.detail.requestConfig, t = e.detail.target;
+    if (!t || t.id !== "pad-list" || !e.detail.shouldSwap) return;
+    edits = all("form.h-padform:not([hidden])", t).filter(function (f) { return !(c && c.elt === f && e.detail.xhr.status < 400); })
+      .map(function (f) { var x = $("textarea", f); return { id: f.getAttribute("id"), text: x.value, was: x.defaultValue, on: doc.activeElement === x }; });
+  });
+  doc.addEventListener("htmx:afterSettle", function () {  /* not afterSwap: settling writes the new `hidden` over it */
+    if (!edits.length || !$("#pad-list")) return;
+    var kept = edits; edits = [];
+    kept.forEach(function (k) {
+      var f = doc.getElementById(k.id), box = $("#pad-text");
+      if (!f) { if (box && k.text !== k.was && !box.value) { box.value = k.text; box.focus(); } return; }
+      var x = $("textarea", f), b = $('[data-pad-edit="' + k.id + '"]');
+      f.hidden = false; x.value = k.text; if (b) b.setAttribute("aria-expanded", "true");
+      if (k.on) x.focus({ preventScroll: true });
+    });
+  });
 
   toastClock();
 })();

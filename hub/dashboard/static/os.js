@@ -1,24 +1,10 @@
-// Agent OS console behaviour (TASK-104): theme toggle, "More" sheet, command palette (Cmd/Ctrl-K), live chat / activity feed.
+// Agent OS console behaviour (TASK-104): "More" sheet, live chat / activity feed.
 // No inline script (CSP default-src 'self'); message text is untrusted and only ever written with textContent.
 (function () {
   "use strict";
   var doc = document, root = doc.documentElement;
   function $(s, c) { return (c || doc).querySelector(s); }
   function $$(s, c) { return Array.prototype.slice.call((c || doc).querySelectorAll(s)); }
-
-  // ---- theme ----
-  function currentTheme() {
-    var t = root.getAttribute("data-theme");
-    if (t) return t;
-    return window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
-  }
-  function setTheme(t) {
-    root.setAttribute("data-theme", t);
-    try { localStorage.setItem("os-theme", t); } catch (e) {}
-    var m = $("meta[name=theme-color]");
-    if (m) m.setAttribute("content", t === "light" ? "#f5f6fa" : "#0b0d12");
-  }
-  function toggleTheme() { setTheme(currentTheme() === "light" ? "dark" : "light"); }
 
   // ---- sheet ----
   function sheet(open) { doc.body.classList.toggle("sheet-open", !!open); }
@@ -31,73 +17,11 @@
     setTimeout(function () { t.remove(); }, 2400);
   }
 
-  // ---- command palette ----
-  var palette = null, items = [], shown = [], sel = 0, loaded = false;
-  var PAGES = [
-    ["Overview", "/dashboard", "page"], ["Chat", "/dashboard/channels", "page"], ["Agents", "/dashboard/agents", "page"],
-    ["Work", "/dashboard/work", "page"], ["Brain", "/dashboard/brain", "page"], ["Security & connections", "/dashboard/security", "page"],
-    ["Setup", "/dashboard/setup", "page"]
-  ];
-  function loadPalette() {
-    if (loaded) return;
-    loaded = true;
-    var six = $(".nav[data-six]");  // the menu of six is the list of pages
-    var pages = six ? $$("a", six).map(function (a) { return [a.querySelector("span").textContent, a.getAttribute("href"), "page"]; }) : PAGES;
-    items = pages.map(function (p) { return { label: p[0], href: p[1], kind: p[2] }; });
-    items.push({ label: "Toggle light / dark", kind: "action", run: toggleTheme });
-    fetch("/dashboard/palette.json", { credentials: "same-origin" }).then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
-      if (!d) return;
-      (d.agents || []).forEach(function (a) {
-        items.push({ label: "Agent " + a.id, href: "/dashboard/agents", kind: "agent" });
-        items.push({ label: "DM " + a.id, href: "/dashboard/dm/" + encodeURIComponent(a.id), kind: "dm" });
-      });
-      (d.rooms || []).forEach(function (r) { items.push({ label: "Room " + r.label, href: "/dashboard/channels/" + encodeURIComponent(r.id), kind: "room" }); });
-      render();
-    }).catch(function () {});
-  }
-  function score(label, q) {
-    label = label.toLowerCase(); if (!q) return 1;
-    var i = label.indexOf(q); if (i >= 0) return 100 - i;
-    var j = 0; for (var k = 0; k < label.length && j < q.length; k++) if (label[k] === q[j]) j++;
-    return j === q.length ? 10 : 0;
-  }
-  function render() {
-    if (!palette) return;
-    var q = $("input", palette).value.trim().toLowerCase();
-    shown = items.map(function (it) { return { it: it, s: score(it.label, q) }; }).filter(function (x) { return x.s > 0; })
-      .sort(function (a, b) { return b.s - a.s; }).slice(0, 40).map(function (x) { return x.it; });
-    sel = Math.min(sel, Math.max(0, shown.length - 1));
-    var ul = $("ul", palette); ul.replaceChildren();
-    if (!shown.length) { var e = doc.createElement("li"); e.className = "empty"; e.textContent = "Nothing matches."; ul.appendChild(e); return; }
-    shown.forEach(function (it, i) {
-      var li = doc.createElement("li"); if (i === sel) li.className = "sel";
-      var el = doc.createElement(it.href ? "a" : "button"); if (it.href) el.href = it.href; else el.type = "button";
-      var span = doc.createElement("span"); span.textContent = it.label; el.appendChild(span);
-      var h = doc.createElement("span"); h.className = "hint"; h.textContent = it.kind; el.appendChild(h);
-      el.addEventListener("click", function (ev) { if (!it.href) { ev.preventDefault(); it.run(); } palette.close(); });
-      li.appendChild(el); ul.appendChild(li);
-    });
-  }
-  function openPalette() {
-    palette = palette || $("#palette"); if (!palette || !palette.showModal) return;
-    sheet(false); loadPalette(); $("input", palette).value = ""; sel = 0; render();
-    if (!palette.open) palette.showModal();
-    $("input", palette).focus();
-  }
-  doc.addEventListener("keydown", function (e) {
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); openPalette(); return; }
-    if (e.key === "Escape") sheet(false);
-    if (palette && palette.open) {
-      if (e.key === "ArrowDown") { e.preventDefault(); sel = Math.min(sel + 1, shown.length - 1); render(); }
-      else if (e.key === "ArrowUp") { e.preventDefault(); sel = Math.max(sel - 1, 0); render(); }
-      else if (e.key === "Enter") { e.preventDefault(); var it = shown[sel]; if (it) { if (it.href) window.location.href = it.href; else it.run(); palette.close(); } }
-    }
-  });
-  doc.addEventListener("input", function (e) { if (palette && palette.open && e.target.closest(".palette")) { sel = 0; render(); } });
+  doc.addEventListener("keydown", function (e) { if (e.key === "Escape") sheet(false); });
   doc.addEventListener("click", function (e) {
-    var t = e.target.closest("[data-act]"); if (!t) { if (palette && palette.open && e.target === palette) palette.close(); return; }
+    var t = e.target.closest("[data-act]"); if (!t) return;
     var a = t.getAttribute("data-act");
-    if (a === "theme") toggleTheme(); else if (a === "palette") openPalette(); else if (a === "more") sheet(true); else if (a === "sheet-close") sheet(false);
+    if (a === "theme") window.HubTheme.next(); else if (a === "palette") { sheet(false); window.HubSearch.open(); } else if (a === "more") sheet(true); else if (a === "sheet-close") sheet(false);
   });
 
   // ---- live feed (overview) and live chat (room page) over the dashboard SSE stream ----
@@ -236,9 +160,16 @@
   window.addEventListener("resize", function () { if (missed) catchUp(); });  // a wider window shows the conversation
   startFeed();
   doc.addEventListener("hub:enter", function () { stampAll(); startFeed(); });
-  // the tab strip of Settings and Agents is one line on a phone: the open tab is scrolled into sight, also after a redraw
+  // the tab strip of Settings and Agents is one line on a phone. The next screen draws it anew: it is put back where he had swiped it, so
+  // the tab under his finger does not jump away (NIGHT-1 item 7); the open tab is then scrolled into sight if it is not.
+  var swiped = {};
+  function note(strip) { if (strip && strip.matches && strip.matches("nav.n-tabs")) swiped[strip.getAttribute("aria-label")] = strip.scrollLeft; }
+  doc.addEventListener("scroll", function (e) { note(e.target); }, true);
+  // a tap can come before the scroll is reported, and before anything else sees the tap the screen is still the old one
+  doc.addEventListener("click", function (e) { note(e.target.closest && e.target.closest("nav.n-tabs")); }, true);
   function tabInSight() {
     var strip = $("nav.n-tabs"), on = strip && strip.querySelector("a.on"); if (!on || strip.scrollWidth <= strip.clientWidth) return;
+    var was = swiped[strip.getAttribute("aria-label")]; if (was !== undefined) strip.scrollLeft = was;
     var bell = strip.querySelector(".n-bell"), room = strip.clientWidth - (bell ? bell.offsetWidth + 14 : 0), left = on.offsetLeft - strip.offsetLeft;
     if (left < strip.scrollLeft || left + on.offsetWidth > strip.scrollLeft + room) strip.scrollLeft = left - Math.max(0, (room - on.offsetWidth) / 2);
   }

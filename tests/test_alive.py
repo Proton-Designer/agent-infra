@@ -68,6 +68,7 @@ PASSES = [
     ("your answers and owners", "hub.board", "Board.owners_turn"),
     ("your answers and owners", "hub.board", "Board.clean"),
     ("sorting", "hub.sorter.service", "Sorting.turn"),
+    ("scratch pad", "hub.scratch.service", "Pad.turn"),
     ("off-site alarm", "hub.delivery.deadman", "DeadMan.step"),
     ("connector sign-ins", "hub.oauth.families", "sweep"),
 ]

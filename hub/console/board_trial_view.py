@@ -11,9 +11,10 @@ from typing import Any
 from hub.board import Board
 from hub.console import board_owners_view as owners_view
 from hub.console import board_settings_view as settings_view
+from hub.console import timefmt
 from hub.console.text import clean
 from hub.domains import service as domains
-from hub.sorter import trial
+from hub.sorter import learning, trial
 
 WINDOWS = {"7": "Last 7 days", "30": "Last 30 days", "": "All kept"}
 SHOW_WORDS = {"open": "To check", "marked": "Checked", "all": "All"}
@@ -157,6 +158,17 @@ async def page(board: Board, now: datetime, state: State, keep: str = "") -> dic
             }
         )
 
+    learned = []
+    for x in await learning.learned(board.db):
+        d = of.get(x.domain_id or "")
+        goes = f"Goes under {clean(d.path, 130)}" if d else "Under no domain"
+        goes = {"skip": "Not worth showing", "keep": "Never skip"}.get(x.verdict or "", goes)
+        learned.append({"id": x.id, "goes": goes, "about": clean(x.about, 160), "sender": clean(x.sender, 120), "at": x.at})  # fmt: skip
+    weeks = [
+        {"name": timefmt.md12(w.monday), "right": w.right, "marked": w.marked}
+        for w in await learning.weeks(board.db, now, board.facts.tz)
+    ]  # fmt: skip
+
     empty = EMPTY[state.show]
     if state.domain or state.before:
         empty = "Nothing here."
@@ -173,6 +185,9 @@ async def page(board: Board, now: datetime, state: State, keep: str = "") -> dic
         "shows": SHOW_WORDS,
         "filters": [("", "All domains"), *paths, (trial.UNCLEAR, "Unclear"), (trial.SKIP, "Skipped")],
         "results": out,
+        "learned": learned,
+        "weeks": weeks,
+        "rules": await learning.rules(board.db),
         "older": got.older,
         "empty": empty,
         "cost_today": _spell(spent.today),

@@ -7,9 +7,8 @@
 <span class="t-lead">It belongs to</span>
 {% for ident, path in r.choices %}<button type="button" id="mk-{{ r.id }}-d-{{ ident }}" {{ marker(r, "wrong", ident) }}><bdi>{{ path }}</bdi></button>{% endfor %}
 <span class="t-break"></span>
-{% if r.verdict != "skip" %}<button type="button" id="mk-{{ r.id }}-noise" {{ marker(r, "wrong", "") }}>Not worth showing</button>{% endif %}
+{% if r.verdict != "skip" %}<button type="button" id="mk-{{ r.id }}-noise" {{ marker(r, "noise", "") }}>Not worth showing</button>{% endif %}
 <button type="button" id="mk-{{ r.id }}-just" {{ marker(r, "wrong", "") }}>Just wrong</button>
-{% if r.verdict != "skip" %}<small>“Not worth showing” is kept as Wrong: the sorter can’t learn it yet.</small>{% endif %}
 </div>{% endmacro %}
 <div id="board-root" class="wide nb" data-qa="board-trial"{% if focus %} data-focus="{{ focus }}"{% endif %}>
 {% include "console/_board_tabs.html" %}
@@ -33,6 +32,19 @@
 </tr>{% endfor %}</tbody>
 <tfoot><tr data-qa-id="total"><th scope="row">All</th><td data-th="Sorted">{{ total.sorted }}</td><td data-th="Marked">{{ total.marked }}</td><td data-th="Right">{{ total.right }}</td><td data-th="Share">{{ total.share }}</td><td></td></tr></tfoot>
 </table></div>{% else %}<div class="n-list"><p class="n-empty">No domains yet. <a href="/dashboard/board/owners">Add one under {{ "Agents, Who owns what" if bar and bar.menu_six else "Owners" }}</a>.</p></div>{% endif %}
+</section>
+
+<section aria-labelledby="h-learned" data-qa="trial-learned"><h2 id="h-learned" tabindex="-1">What it learned from you</h2>
+<p class="n-hint">It learns when you mark something wrong here, bring something back, or move a project it filed. Forget what is no longer true.</p>
+{{ note("learned") }}
+<div class="n-list n-scroll">{% for r in learned %}<div class="n-set" data-qa="learned" data-qa-id="{{ r.id }}"><span class="n-txt"><strong><bdi>{{ r.goes }}</bdi></strong><small><bdi>{{ r.about }}</bdi>{% if r.sender %} · <bdi>{{ r.sender }}</bdi>{% endif %} · <time datetime="{{ r.at }}">{{ r.at|w12 }}</time></small></span>
+<button type="button" class="n-act" id="fg-{{ r.id }}" aria-label="Forget: {{ r.about|truncate(80) }}" {{ press("/dashboard/board-trial/forget", {"id": r.id}) }}>Forget</button></div>
+{% else %}<p class="n-empty">Nothing yet.</p>{% endfor %}</div>
+{% if weeks %}<p class="n-hint" data-qa="trial-weeks">Right, week by week: {% for w in weeks %}<span class="t-week">{{ w.name }}: <b>{{ w.right }} of {{ w.marked }}</b></span>{% if not loop.last %} · {% endif %}{% endfor %}</p>{% endif %}
+<form class="t-rules" hx-post="/dashboard/board-trial/rules" hx-target="#board-root" hx-swap="outerHTML" hx-vals='{{ vals|tojson }}' hx-disabled-elt="find button"><label for="t-rules">Your rules</label>
+<p class="n-hint" id="t-rules-h">In your own words, one per line. Haiku follows them for messages and for your scratch pad.</p>
+<textarea id="t-rules" name="text" rows="4" maxlength="1500" aria-describedby="t-rules-h" placeholder="Anything about flights goes to Personal.">{{ rules }}</textarea>
+{{ note("rules") }}<div class="n-row-btns"><button type="submit" class="primary" id="t-rules-save">Save rules</button></div></form>
 </section>
 
 <section aria-labelledby="h-results"><h2 id="h-results" tabindex="-1">What it sorted</h2>

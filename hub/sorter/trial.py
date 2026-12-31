@@ -1,8 +1,8 @@
 """The trial and the accuracy of the sorter (docs/board/SPEC.md, part F): what it did or would do, his marks, what it cost.
 
 `would` follows `hub/projects/service.land` and `_place` over the owners and settings of now. It writes nothing but his marks
-and the corrections made of them. A correction holds what `sort_examples` can: the one-line summary and a domain. There is no
-column for a verdict, so "not worth showing" is only the mark "wrong".
+and the corrections made of them. A correction holds the one-line summary and a domain, or "skip" for what is not worth
+showing (hub/sorter/learning.py uses them).
 
 Everything in a row is outside words; the page cleans and escapes it (hub/console/board_trial_view.py)."""
 
@@ -402,13 +402,15 @@ async def mark(
     now: datetime,
     *,
     domain_id: str | None = None,
+    skip: bool = False,
 ) -> None:
     """Right, wrong, or None = take the mark back. Wrong with a domain is also a correction for the next sessions, as
     `Sorting.learn` writes one; it is written here so that mark and correction are one write: stopped in between, neither is
-    there, and pressing twice keeps one."""
+    there, and pressing twice keeps one. `skip`: messages like it are not worth showing."""
     if ctx.agent_id != system_posts.OWNER or ctx.kind != "human":  # as hub/sorter/service._only_him
         raise HubError(403, "only Ayman can do this")
-    wanted = domain_id if right is False else None
+    wanted = domain_id if right is False and not skip else None
+    verdict = "skip" if skip and right is False else None
     async with db.write() as c:
         rows = await _all(c, "SELECT * FROM sort_results WHERE id=?", (result_id,))
         if not rows:
@@ -418,20 +420,36 @@ async def mark(
             raise HubError(422, "that domain is no longer there")
         had = await _all(
             c,
-            "SELECT id, domain_id FROM sort_examples WHERE result_id=? AND active=1",
+            "SELECT id, domain_id, verdict FROM sort_examples WHERE result_id=? AND active=1",
             (result_id,),
         )
-        kept = next((e["id"] for e in had if wanted and e["domain_id"] == wanted), None)
+        kept = next(
+            (
+                e["id"]
+                for e in had
+                if (wanted or verdict) and (e["domain_id"], e["verdict"]) == (wanted, verdict)
+            ),
+            None,
+        )
         for e in had:
             if e["id"] != kept:
                 await c.execute("UPDATE sort_examples SET active=0 WHERE id=?", (e["id"],))
-        if wanted and kept is None:
+        if (wanted or verdict) and kept is None:
             # its project is kept only when the domain stands: a project of the wrong one would teach the mistake
-            project = r["project_id"] if wanted == r["domain_id"] else None
+            project = r["project_id"] if wanted and wanted == r["domain_id"] else None
             await c.execute(
-                "INSERT INTO sort_examples(id, result_id, source_id, about, domain_id, project_id, at)"
-                " VALUES (?,?,?,?,?,?,?)",
-                (new_id(), result_id, r["source_id"], r["summary"], wanted, project, iso(now)),
+                "INSERT INTO sort_examples(id, result_id, source_id, about, domain_id, project_id, verdict, at)"
+                " VALUES (?,?,?,?,?,?,?,?)",
+                (
+                    new_id(),
+                    result_id,
+                    r["source_id"],
+                    r["summary"],
+                    wanted,
+                    project,
+                    verdict,
+                    iso(now),
+                ),
             )
             await audit(c, ctx.agent_id, "sorter.learn", result_id)
         word = None if right is None else "right" if right else "wrong"

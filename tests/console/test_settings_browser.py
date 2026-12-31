@@ -158,7 +158,7 @@ async def test_choosing_chats(tmp_path):
         focused(p, "choose-chats")
         assert not p.js(DLG) and in_sight(p, "#src-imessage .rules-note")
         assert ask(s.ticked()) == {"Tenure", "100K MRR"}
-        assert "Sources and sorting" in p.js(
+        assert "Source Ingestion" in p.js(
             "document.querySelector('.n-tabs').textContent"
         )  # the same tabs as before the press
 

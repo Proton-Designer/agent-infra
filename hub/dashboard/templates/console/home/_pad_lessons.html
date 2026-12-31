@@ -1,0 +1,8 @@
+{% from "console/home/_macros.html" import dhead %}
+<div id="hx-panel" class="h-dr" data-qa="pad-lessons">
+{% call dhead("What Haiku learned from you") %}{% endcall %}
+<p class="n-hint">Each time you answer or move a task, Haiku follows that for similar notes. Forget one that is no longer true.</p>
+<div class="n-list n-scroll">{% for r in rows %}<div class="n-set"><span class="n-txt"><strong>{{ r.name }}</strong><small>{{ r.about }}{% if r.was_name %}<br>Haiku had chosen {{ r.was_name }}.{% endif %}</small></span>
+<form hx-post="/dashboard/home-next/pad/forget" hx-target="#hx-panel" hx-swap="outerHTML" hx-disabled-elt="find button"><input type="hidden" name="id" value="{{ r.id }}"><button type="submit" class="n-act" id="pf-{{ r.id }}" aria-label="Forget: {{ r.about|truncate(80) }}">Forget</button></form></div>
+{% else %}<p class="n-empty">Nothing yet.</p>{% endfor %}</div>
+</div>

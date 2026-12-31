@@ -432,6 +432,18 @@ async def needs_count(db: Database, app_state: Any, owner: str) -> int:
 
 
 # ---------------------------------------------------------------------------------------------- the build
+async def hidden_events(db: Database, app_state: Any, owner: str) -> dict[str, Any]:
+    """The test and system traffic Home keeps off "Needs you": Settings, System lists it (NIGHT-1 item 13)."""
+    _items, _snoozed, g = await _needs_items(db, app_state, owner, datetime.now(UTC))
+    hid = g["hidden"]
+    return {
+        "count": hid["test"] + hid["system"],
+        "test": hid["test"],
+        "system": hid["system"],
+        "items": hid["items"][:60],
+    }
+
+
 async def build(
     db: Database,
     app_state: Any,
@@ -531,18 +543,21 @@ def _s(n: int, word: str) -> str:
     return f"{n} {word}{'' if n == 1 else 's'}"
 
 
+def needs_tip(waiting: int, oldest: str = "") -> str:
+    """The sentence behind the Needs-you number: always made from the number that is shown."""
+    if not waiting:
+        return "Nothing is waiting on you."
+    tip = f"{_s(waiting, 'thing')} waiting on you: questions, approvals and sign-ups."
+    return tip + (f" Oldest: {oldest}." if oldest else "")
+
+
 def pills(t: dict[str, Any], rows: list[dict[str, Any]], teams: list[dict[str, Any]], healthy: int,
           pushes: dict[str, Any] | None) -> list[dict[str, Any]]:  # fmt: skip
     """HOME-LAYOUT-A: the four counts in the top bar of every page, each with a sentence that explains it. `t` = tiles()."""
     waiting, total = t["needs"]["n"], t["teams"]["n"]
     running = sum(1 for x in teams if x["status"] == "running")
     dated = [r for r in rows if r.get("since")]
-    if waiting:
-        need = f"{_s(waiting, 'thing')} waiting on you: questions, approvals and sign-ups."
-        if dated:
-            need += f" Oldest: {min(dated, key=lambda r: r['since'])['age']}."
-    else:
-        need = "Nothing is waiting on you."
+    need = needs_tip(waiting, min(dated, key=lambda r: r["since"])["age"] if dated else "")
     team = (
         f"{running} of {_s(total, 'team')} running. Paused and stopped teams are not counted as running."
         if total else "No teams yet."
@@ -576,10 +591,7 @@ async def top_pills(
         {"status": r["status"]}
         for r in await db.fetchall("SELECT status FROM teams WHERE status != 'archived'")
     ]
-    t = tiles(card["rows"], teams, await _online_count(db), system)
-    pushes = await attention.status(db) if attention.ON else None
     count = card["count"]
-    said = pills(t, card["rows"], teams, system["healthy"], pushes)
     if (
         await board_mode(db, app_state.settings.board) == "on"
     ):  # as the new Home lists them: "Assign" rows and questions too
@@ -589,10 +601,10 @@ async def top_pills(
         open_ones = await projects.list_projects(db)
         count += sum(1 for p in open_ones if not p.owners and p.state == "open")
         count += sum(len(x) for x in await board_view.asked(app_state.board, now))
-        for p in said:
-            if p["key"] == "needs":
-                p["value"], p["warn"] = str(count), count > 0
-    return count, said
+    t = tiles(card["rows"], teams, await _online_count(db), system)
+    t["needs"]["n"] = count
+    pushes = await attention.status(db) if attention.ON else None
+    return count, pills(t, card["rows"], teams, system["healthy"], pushes)
 
 
 # ---------------------------------------------------------------------------------------------- briefing text

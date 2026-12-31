@@ -1,0 +1,32 @@
+{# Where the notes of the scratch pad are. Every control has a stable id: the keyboard keeps its place when this is redrawn. #}
+{% from "console/home/_macros.html" import task_opens %}
+{% macro press(url, id, fields, word, cls="n-link", label="") %}<form hx-post="/dashboard/home-next/pad/{{ url }}" hx-target="#pad-list" hx-swap="outerHTML" hx-disabled-elt="find button">{% for k, v in fields.items() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}<button type="submit" class="{{ cls }}" id="{{ id }}"{% if label %} aria-label="{{ label }}"{% endif %}>{{ word }}</button></form>{% endmacro %}
+{% macro everyone(r) %}<button type="button" class="n-link" id="pm-{{ r.id }}" popovertarget="pp-{{ r.id }}" aria-haspopup="dialog">{{ "Someone else" if r.state == "ask" else "Move" }}</button>
+<div class="n-pop h-padpop" id="pp-{{ r.id }}" popover="auto" role="dialog" aria-label="Who gets {{ r.title }}">
+{% for w in pad.who %}{% if w.key != r.chosen %}{{ press("route", "pw-" ~ r.id ~ "-" ~ loop.index, {"id": r.id, "to": w.key}, w.name, "n-opt") }}{% endif %}{% endfor %}
+</div>{% endmacro %}
+<div id="pad-list" hx-get="/dashboard/home-next/pad" hx-trigger="refresh, every {{ '5s' if pad.notes|selectattr('state', 'in', ['waiting', 'routing'])|list else '30s' }}" hx-swap="outerHTML">
+{% if pad.error %}<p class="n-note bad" role="alert" data-qa="pad-error">{{ pad.error }}</p>{% endif %}
+{% if pad.said %}<p class="n-note" role="status" data-qa="pad-said">{{ pad.said }}</p>{% endif %}
+{% if pad.notes %}<div class="n-list n-scroll">
+{% for n in pad.notes %}<article class="h-padrow" data-qa="pad-row" data-key="{{ n.id }}" data-state="{{ n.state }}">
+<div class="h-padtop">{% if n.long %}<details class="h-note"><summary id="pt-{{ n.id }}">{{ n.short }}</summary><div>{{ n.text }}</div></details>{% else %}<p class="h-padtext">{{ n.text }}</p>{% endif %}
+<b class="h-tag{{ ' k-' ~ n.tone if n.tone }}" data-qa="pad-state">{{ n.word }}</b></div>
+{% for r in n.routes %}<div class="h-padroute" data-qa="pad-route">
+{% if r.state == "ask" %}<span><strong>{{ r.title }}</strong><small>Who should get this?{% if r.why %} {{ r.why }}{% endif %}</small></span>
+<span class="h-tools">{% for key, name in r.guesses %}{{ press("route", "pg-" ~ r.id ~ "-" ~ loop.index, {"id": r.id, "to": key}, name, "n-act" ~ (" primary" if loop.first else ""), "Give it to " ~ name) }}{% endfor %}{{ everyone(r) }}{{ press("route", "pb-" ~ r.id, {"id": r.id, "to": "back"}, "Edit") }}</span>
+{% else %}<span><strong>{{ r.name or "Nobody" }}</strong><small>{{ r.title }}{% if r.project %} · {{ r.project }}{% endif %}{% if r.stage %} · {{ r.stage }}{% endif %}{% if r.why %}<br>{{ r.why }}{% endif %}</small></span>
+<span class="h-tools">{% if r.task %}<button type="button" class="n-link" id="po-{{ r.id }}" {{ task_opens({"id": r.task, "team": r.chosen.startswith("team:")}) }}>Open task</button>{% endif %}{% if r.movable %}{{ everyone(r) }}{{ press("route", "pb-" ~ r.id, {"id": r.id, "to": "back"}, "Take back") }}{% endif %}</span>{% endif %}
+</div>{% endfor %}
+{% if n.state in ["waiting", "held", "kept"] %}<div class="h-tools h-padacts">
+{% if n.state != "kept" %}<button type="button" class="n-link" id="pe-{{ n.id }}" data-pad-edit="px-{{ n.id }}" aria-expanded="false">Edit</button>{% endif %}
+{{ press("note", "ps-" ~ n.id, {"id": n.id, "do": "send"}, "Send now") }}
+{% if n.state == "waiting" %}{{ press("note", "ph-" ~ n.id, {"id": n.id, "do": "hold"}, "Hold") }}{% endif %}
+{{ press("note", "pr-" ~ n.id, {"id": n.id, "do": "remove"}, "Delete") }}</div>
+{% if n.state != "kept" %}<form id="px-{{ n.id }}" class="h-padform" hidden hx-post="/dashboard/home-next/pad/note" hx-target="#pad-list" hx-swap="outerHTML" hx-disabled-elt="find button"><input type="hidden" name="id" value="{{ n.id }}"><input type="hidden" name="do" value="edit"><textarea name="text" id="pxt-{{ n.id }}" rows="2" maxlength="{{ pad.max }}" aria-label="Change the note" required>{{ n.text }}</textarea><button type="submit" class="primary" id="pxs-{{ n.id }}">Save</button></form>{% endif %}
+{% elif n.state == "sent" %}<div class="h-tools h-padacts">{{ press("note", "pr-" ~ n.id, {"id": n.id, "do": "remove"}, "Clear", label="Clear from the pad, the task stays") }}</div>{% endif %}
+</article>{% endfor %}</div>{% endif %}
+<div class="h-quiet"><span>Goes out after</span><form hx-post="/dashboard/home-next/pad/delay" hx-target="#pad-list" hx-swap="outerHTML" hx-trigger="change"><select name="minutes" id="pad-delay" aria-label="How long a note waits before it goes out">{% for m in pad.delays %}<option value="{{ m }}"{{ " selected" if m == pad.delay }}>{{ "at once" if m == 0 else m ~ " min" }}</option>{% endfor %}</select></form>
+{% if pad.score.all >= 5 %}<span data-qa="pad-score">Haiku chose right {{ pad.score.good }} of {{ pad.score.all }} times this month</span>{% endif %}
+{% if pad.lessons %}<button type="button" class="n-link" id="pad-lessons" data-drawer="/dashboard/home-next/pad/lessons">What it learned: {{ pad.lessons }}</button>{% endif %}</div>
+</div>

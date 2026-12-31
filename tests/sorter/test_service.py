@@ -584,3 +584,10 @@ def test_the_settings(monkeypatch):
     monkeypatch.delenv("HUB_SORTER")
     monkeypatch.delenv("HUB_SORTER_ACCOUNTS")
     assert (Settings().sorter, Settings().sorter_accounts) == ("off", [])
+
+
+@pytest.mark.parametrize(("level", "waits"), [(1, False), (2, False), (4, True)])
+async def test_only_critical_memory_holds_a_session_back(level, waits, tmp_path, monkeypatch):
+    (tmp_path / "level").write_text(str(level))
+    monkeypatch.setenv("AGENT_JOBS_PRESSURE_FILE", str(tmp_path / "level"))
+    assert await service.pressure_high() is waits
