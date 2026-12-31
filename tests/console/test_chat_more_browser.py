@@ -118,12 +118,13 @@ def test_the_chat_tab_in_a_browser() -> None:
             )
             assert page.js(LINES) == list(range(N))  # all of them, once, in order
 
-            # half a thought stays with its chat
+            # half a thought stays with its chat (its own words in each round: the first round's message is still in the chat)
+            half = f"half a thought {width}"
             page.js(f"{BOX}.focus()")
-            page.send("Input.insertText", text="half a thought")
+            page.send("Input.insertText", text=half)
             if mobile:
                 key(page, "Enter")
-                assert page.js(f"{BOX}.value").startswith("half a thought\n")  # not sent
+                assert page.js(f"{BOX}.value").startswith(half + "\n")  # not sent
                 page.js("document.querySelector('[data-cp-back]').click(); 1")
                 assert (
                     page.js("document.querySelector('.tabbar').getBoundingClientRect().height") > 0
@@ -133,17 +134,15 @@ def test_the_chat_tab_in_a_browser() -> None:
                 f"document.querySelector('.cp')?.dataset.room === '{rooms['sam']}'", "another chat"
             )
             assert page.js(f"{BOX}.value") == ""
-            assert "half a thought" in page.js(f"document.querySelector('.crow[data-id=\"{rooms['pal']}\"] .cdraft').textContent")  # fmt: skip
+            assert half in page.js(f"document.querySelector('.crow[data-id=\"{rooms['pal']}\"] .cdraft').textContent")  # fmt: skip
             if mobile:
                 page.js("document.querySelector('[data-cp-back]').click(); 1")
                 shot(f"{width}-draft")
             page.goto(f"{base}/dashboard/channels/{rooms['pal']}", 1.0)
-            wait(
-                f"({BOX} || {{value: ''}}).value.startsWith('half a thought')", "it is still there"
-            )
+            wait(f"({BOX} || {{value: ''}}).value.startsWith('{half}')", "it is still there")
             # straight to the arrow, the box was never touched: it must not move away under the press
             page.click("#post-form .cmp-send")
-            wait(f"[...{FEED}.querySelectorAll('.mtext')].at(-1).textContent.includes('half a thought')", "sent")  # fmt: skip
+            wait(f"[...{FEED}.querySelectorAll('.mtext')].at(-1).textContent.includes('{half}')", "sent")  # fmt: skip
             assert page.js(f"{BOX}.value") == "" and page.js(f"localStorage.getItem('draft.{rooms['pal']}')") is None  # fmt: skip
 
             if mobile:
