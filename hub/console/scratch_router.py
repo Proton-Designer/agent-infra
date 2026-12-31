@@ -123,6 +123,8 @@ async def note(
     pad, now = request.app.state.pad, datetime.now(UTC)
     if do == "edit":
         return await _answer(request, pad.edit(ctx, id, text, now))
+    if do in ("open", "close"):
+        return await _answer(request, pad.editing(ctx, id, do == "open", now))
     work = {"hold": pad.hold, "send": pad.send_now, "remove": pad.remove}.get(do)
     if work is None:
         return HTMLResponse("no such action", 422)

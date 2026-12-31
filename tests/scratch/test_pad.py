@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
@@ -12,6 +13,7 @@ from hub.rooms.errors import HubError
 from hub.scratch import router
 from hub.scratch.router import Lesson, Question, Who
 from hub.sorter.session import SorterDown
+from hub.teams import pipeline
 from tests.scratch.conftest import HIM, answer
 
 NOW = datetime(2026, 12, 31, 9, tzinfo=UTC)
@@ -188,7 +190,6 @@ async def test_a_hub_that_died_while_handing_out_makes_no_second_task(pad):
     ):  # as if it had died after the task was made and before it was written down
         await c.execute("UPDATE scratch_routes SET state='new', task_id=NULL")
         await c.execute("UPDATE scratch_notes SET state='routing'")
-    pad._recovered = False  # noqa: SLF001  the next hub
     await pad.turn(LATER)
     n = await one(pad)
     assert n.state == "sent" and n.routes[0].task_id and len(await tasks(pad)) == 1
@@ -250,3 +251,98 @@ def test_an_answer_that_is_no_answer_is_one_question():
         (r,) = router.check(raw, q)
         assert r.to is None and r.part == "Buy milk"
     assert replace(r, title="x").guesses == ()
+
+
+# ---- what the review found ---------------------------------------------------------------------------
+async def states(pad) -> tuple[list[str], list[str]]:
+    n = await pad.db.fetchall("SELECT state FROM scratch_notes ORDER BY created_at, id")
+    r = await pad.db.fetchall("SELECT state FROM scratch_routes ORDER BY at, id")
+    return [x["state"] for x in n], [x["state"] for x in r]
+
+
+async def first_route(pad) -> str:
+    return (await pad.db.fetchone("SELECT id FROM scratch_routes ORDER BY at, id LIMIT 1"))["id"]
+
+
+async def test_edit_pressed_twice_on_a_question_makes_one_note(pad):
+    pad.haiku.says = [answer(to="team:build", sure=False), answer(title="The other part", to="team:build", sure=False)]  # fmt: skip
+    await pad.add(HIM, "do both things", NOW)
+    await pad.turn(LATER)
+    route = await first_route(pad)
+    got = await asyncio.gather(*(pad.take_back(HIM, route, LATER) for _ in range(2)), return_exceptions=True)  # fmt: skip
+    assert sum(isinstance(g, HubError) for g in got) == 1
+    assert len((await states(pad))[0]) == 2  # the old note and one new one
+
+
+async def boom(*a, **k):
+    raise RuntimeError("the database is locked")
+
+
+async def test_what_broke_while_handing_out_goes_out_at_the_next_turn(pad, monkeypatch):
+    await pad.add(HIM, "fix the page", NOW)
+    with monkeypatch.context() as m:
+        m.setattr(pipeline, "add_task", boom)
+        with pytest.raises(RuntimeError):
+            await pad.turn(LATER)
+    await pad.turn(LATER + timedelta(minutes=1))
+    assert await states(pad) == (["sent"], ["sent"])
+    assert len(await tasks(pad)) == 1
+
+
+async def test_what_breaks_every_time_becomes_a_question(pad, monkeypatch):
+    await pad.add(HIM, "fix the page", NOW)
+    monkeypatch.setattr(pipeline, "add_task", boom)
+    with pytest.raises(RuntimeError):
+        await pad.turn(LATER)
+    for n in range(4):
+        await pad.turn(LATER + timedelta(minutes=n + 1))
+    assert await states(pad) == (["ask"], ["ask"])
+
+
+async def test_a_move_that_broke_is_finished_by_the_loop(pad, monkeypatch):
+    await pad.add(HIM, "fix the page", NOW)
+    await pad.turn(LATER)
+    with monkeypatch.context() as m:
+        m.setattr(pad, "_give", boom)
+        with pytest.raises(RuntimeError):
+            await pad.choose(HIM, await first_route(pad), "agent:solo", LATER)
+    assert (await states(pad))[1] == ["new"]
+    await pad.turn(LATER)
+    assert (await states(pad))[1] == ["sent"]
+    assert [who for _, who, _ in await tasks(pad)] == ["solo"]
+
+
+async def test_the_loop_leaves_a_move_alone_that_is_under_way(pad, monkeypatch):
+    await pad.add(HIM, "fix the page", NOW)
+    await pad.turn(LATER)
+    real = pad._give  # noqa: SLF001
+
+    async def slow(route, now):
+        await pad.turn(LATER)  # the loop comes by before the task is made
+        await real(route, now)
+
+    monkeypatch.setattr(pad, "_give", slow)
+    await pad.choose(HIM, await first_route(pad), "agent:solo", LATER)
+    assert len(await tasks(pad)) == 1
+
+
+async def test_a_note_does_not_go_out_while_it_is_being_changed(pad):
+    note = await pad.add(HIM, "old words", NOW)
+    await pad.editing(HIM, note, True, NOW + timedelta(minutes=2))
+    await pad.turn(LATER + timedelta(minutes=20))
+    assert not pad.haiku.asked
+    await pad.edit(HIM, note, "new words", LATER + timedelta(minutes=20))
+    await pad.turn(LATER + timedelta(minutes=23))
+    assert [q.note for q in pad.haiku.asked] == ["new words"]
+
+
+async def test_a_closed_edit_starts_the_time_again_and_a_left_one_goes_out_at_last(pad):
+    note = await pad.add(HIM, "words", NOW)
+    await pad.editing(HIM, note, True, NOW)
+    await pad.editing(HIM, note, False, NOW + timedelta(minutes=5))
+    await pad.turn(NOW + timedelta(minutes=8))
+    assert len(pad.haiku.asked) == 1
+    left = await pad.add(HIM, "left", NOW)
+    await pad.editing(HIM, left, True, NOW)
+    await pad.turn(NOW + timedelta(minutes=30))
+    assert len(pad.haiku.asked) == 2
