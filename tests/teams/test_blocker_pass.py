@@ -5,7 +5,10 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 from hub.console import blocker_pass as bp
+from hub.console import needs_card
+from hub.dashboard.auth import COOKIE
 from hub.teams import blocked_clock
+from tests.console.test_console import HX, login
 from tests.delivery.conftest import hub  # noqa: F401
 from tests.teams.test_blockers import AYMAN, told
 from tests.teams.test_card_lists import move, stage_of
@@ -151,3 +154,29 @@ async def test_a_note_that_says_waiting_gets_one_question(hub, repo):  # noqa: F
     assert await bp.says_waiting(hub.db, hub.app.state, now) == [k]
     assert await bp.says_waiting(hub.db, hub.app.state, now + timedelta(minutes=5)) == []
     assert len(await told(hub, E1, "blocker_unblocked_wait")) == 1
+
+
+async def test_home_groups_what_waits_and_not_needed_ends_it(hub, repo, monkeypatch):  # noqa: F811
+    hub.app.state.settings.board = "shadow"
+    t, cards = await plant(hub, repo, [PLANTED[0][0], PLANTED[4][0], PLANTED[5][0]])
+    c = await login(hub)
+    before = (await c.get("/dashboard/home-next/body")).text
+    assert (
+        "When you have time" not in before and 'data-qa="ny-group"' not in before
+    )  # shadow or nothing: as before
+    said = await c.post("/dashboard/setup/blockers", data={"mode": "on"}, headers=HX)
+    assert said.status_code == 200 and await bp.mode(hub.db) == "on"
+    for _ in range(3):
+        await bp.turn(hub.db, hub.app.state)
+    page = (await c.get("/dashboard/home-next/body")).text
+    assert ">Sign-ins</h3>" in page and "When you have time (1)" in page
+    assert "Being tried first: 1" in page and PLANTED[5][0][:40] not in page
+    assert PLANTED[0][0] in (await c.get("/dashboard/setup")).text
+    row = next(
+        r
+        for r in await needs_card.task_rows(hub.db, "ayman", datetime.now(UTC))
+        if r["task_id"] == cards[PLANTED[0][0]]
+    )
+    key = str(c.cookies.get(COOKIE, ""))
+    await needs_card.act(hub.db, hub.app.state, AYMAN, row["task_id"], "not_needed", {"seen": needs_card.stamp(key, row["seen"])}, datetime.now(UTC), key)  # fmt: skip
+    assert await stage_of(t, cards[PLANTED[0][0]]) == "in_progress"

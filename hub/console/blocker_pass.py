@@ -471,3 +471,51 @@ def start(db: Database, state: Any) -> None:
     task = asyncio.create_task(one())
     _running.add(task)
     task.add_done_callback(_running.discard)
+
+
+# ---- what the console shows ------------------------------------------------------------------------
+async def shown(db: Database) -> dict[str, dict[str, Any]]:
+    """By blocker id, for Needs you. Empty unless the mode is on: off and shadow change nothing he sees."""
+    if await mode(db) != "on":
+        return {}
+    rows = await db.fetchall(
+        "SELECT p.* FROM blocker_passes p JOIN task_blockers b ON b.id=p.blocker_id WHERE b.resolved_at IS NULL"
+    )
+    return {
+        r["blocker_id"]: {
+            "group": GROUP_OF.get(r["kind"], "decide"), "level": r["level"], "minutes": r["minutes"],
+            "state": r["state"], "tried": r["tried_note"] or "",
+        }
+        for r in rows
+    }  # fmt: skip
+
+
+def sections(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """(headed groups in the order he reads them, the rows that can wait). With no pass on any row: one group, no heading."""
+    if not any(r.get("passed") for r in rows):
+        return [{"title": "", "rows": rows}], []
+    later = [r for r in rows if r.get("passed") and r["passed"]["level"] == "whenever"]
+    rest = [r for r in rows if r not in later]
+    now = [r for r in rest if r.get("passed") and r["passed"]["level"] == "now"]
+    out = [{"title": "Now", "rows": now}]
+    for key, title in GROUPS:
+        out.append(
+            {
+                "title": title,
+                "rows": [
+                    r
+                    for r in rest
+                    if r not in now and (r.get("passed") or {}).get("group", "decide") == key
+                ],
+            }
+        )
+    return [g for g in out if g["rows"]], later
+
+
+async def listed(db: Database, limit: int = 20) -> list[dict[str, Any]]:
+    rows = await db.fetchall(
+        "SELECT p.kind, p.level, p.who, p.state, p.read_by, p.tried_note, b.reason FROM blocker_passes p"
+        " JOIN task_blockers b ON b.id=p.blocker_id ORDER BY p.at DESC LIMIT ?",
+        (limit,),
+    )
+    return [dict(r) | {"reason": clean(r["reason"], 160)} for r in rows]

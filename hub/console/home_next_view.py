@@ -14,8 +14,8 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from hub.auth.deps import AuthContext
+from hub.console import blocker_pass, board_view, home, needs_card, needs_sent, timefmt
 from hub.console import board_owners_view as owners_view
-from hub.console import board_view, home, needs_card, needs_sent, timefmt
 from hub.console.text import clean, reveal
 from hub.db.conn import Database
 from hub.domains import service as domains
@@ -253,7 +253,7 @@ async def needs(v: Ctx) -> list[dict[str, Any]]:
             {
                 "key": r["key"], "id": slug(r["key"]), "kind": kind, "tone": TONES[kind], "title": _question(r),
                 "project": project, "project_name": name, "who": who, "due": when_due, "since": r["since"],
-                "row": r, "ask_id": ask_id, "button": "See steps" if kind == "Do" else kind,
+                "row": r, "ask_id": ask_id, "button": "See steps" if kind == "Do" else kind, "passed": r.get("passed"),
             }
         )  # fmt: skip
     out += _board_rows(v)
@@ -455,6 +455,11 @@ async def body(v: Ctx, *, owner: str = "") -> dict[str, Any]:
         "date": f"{local:%A}, {local:%B} {local.day}",
         "greeting": f"{hello}, Ayman",
         "needs": v.rows,
+        "sections": blocker_pass.sections(v.rows)[0],
+        "later": blocker_pass.sections(v.rows)[1],
+        "being_tried": sum(
+            1 for x in (await blocker_pass.shown(v.db)).values() if x["state"] == "trying"
+        ),
         # an unanswered question is never swept away with the rest: it has its own Dismiss
         "dismissable": [
             r["row"]
@@ -617,6 +622,16 @@ async def ask_panel(v: Ctx, key: str) -> dict[str, Any]:
                 {"action": "done", "name": "I did it", "why": "They go on with the task."}
             ]  # fmt: skip
             out["otherwise"] = "The task waits until you do it."
+        if r.get("passed") and r["blocked"]:
+            out["choices"].append(
+                {
+                    "action": "not_needed",
+                    "name": "Not needed",
+                    "why": "The wait ends and they are told.",
+                }
+            )
+            if r["passed"]["tried"]:
+                out["points"] = [*out.get("points", []), clean(r["passed"]["tried"], 200)]
         if not p and not out["crew"]:
             out["crew"] = [
                 {"name": r["from_name"], "what": "", "doing": "Waiting for you", "waiting": True}

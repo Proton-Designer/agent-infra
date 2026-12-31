@@ -7,13 +7,18 @@
 {% if sent %}<p class="n-note" role="status" data-qa="ny-sent">{{ sent }}</p>{% endif %}
 <div class="h-cols"><div class="h-mainc">
 <section id="needs" aria-label="Needs you" data-qa="needs-card"><h2>Needs you <span class="n-n" data-qa="needs-count">{{ b.count }}</span></h2>
-<div class="n-list n-scroll">
-{% for r in b.needs %}<div class="h-ask" data-qa="ny-row" data-key="{{ r.key }}">
+{% macro nrow(r) %}<div class="h-ask" data-qa="ny-row" data-key="{{ r.key }}">
 <b class="h-tag k-{{ r.tone }}">{{ r.kind }}</b>
-<button type="button" class="h-open" id="ask-{{ r.id }}" data-drawer="/dashboard/home-next/ask/{{ r.key|urlencode }}" data-qa="ny-open"><strong>{{ r.title }}</strong><span>{% if r.project_name %}<b>{{ r.project_name }}</b>{% endif %}{% if r.who %}{% if r.project_name %} · {% endif %}{{ r.who }}{% endif %}{% if r.due %} · <span class="{{ 'c-bad' if r.due.now }}">Due {{ r.due.word }}</span>{% endif %}</span>{% if r.sent %}<span class="h-sent" data-qa="ny-sent-at">Sent {{ r.sent }}</span>{% endif %}</button>
+<button type="button" class="h-open" id="ask-{{ r.id }}" data-drawer="/dashboard/home-next/ask/{{ r.key|urlencode }}" data-qa="ny-open"><strong>{{ r.title }}</strong><span>{% if r.project_name %}<b>{{ r.project_name }}</b>{% endif %}{% if r.who %}{% if r.project_name %} · {% endif %}{{ r.who }}{% endif %}{% if r.passed and r.passed.minutes %} · about {{ r.passed.minutes }} min{% endif %}{% if r.due %} · <span class="{{ 'c-bad' if r.due.now }}">Due {{ r.due.word }}</span>{% endif %}</span>{% if r.sent %}<span class="h-sent" data-qa="ny-sent-at">Sent {{ r.sent }}</span>{% endif %}</button>
 {% if r.kind == "Assign" %}{{ owner_menu(r.menu) }}{% else %}<button type="button" class="n-act primary" id="act-{{ r.id }}" data-drawer="/dashboard/home-next/ask/{{ r.key|urlencode }}" aria-label="{{ r.button }}: {{ r.title }}">{{ r.button }}</button>{% endif %}
-</div>
-{% else %}<p class="n-empty">Nothing is waiting for you.</p>{% endfor %}
+</div>{% endmacro %}
+<div class="n-list n-scroll">
+{% for s in b.sections %}{% if s.title %}<h3 data-qa="ny-group">{{ s.title }}</h3>{% endif %}
+{% for r in s.rows %}{{ nrow(r) }}{% endfor %}{% endfor %}
+{% if not b.needs %}<p class="n-empty">Nothing is waiting for you.</p>{% endif %}
+{% if b.later %}<button type="button" class="n-link n-parts" id="f-later" data-toggle="hx-later" aria-expanded="false">{{ chev() }}When you have time ({{ b.later|length }})</button>
+<div id="hx-later" hidden>{% for r in b.later %}{{ nrow(r) }}{% endfor %}</div>{% endif %}
+{% if b.being_tried %}<p class="n-empty" data-qa="ny-trying">Being tried first: {{ b.being_tried }}</p>{% endif %}
 </div>
 <div class="h-quiet">
 {% if b.dismissable|length > 1 %}{{ dismiss_all(b.dismissable, "rows") }}{% endif %}

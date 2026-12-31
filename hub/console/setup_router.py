@@ -1,14 +1,16 @@
-"""Setup page (TASK-057). Owner cookie; read-only (no state-changing route); PRIVATE app only."""
+"""Setup page (TASK-057). Owner cookie; its one state-changing route is the blocker pass switch (NIGHT-4); PRIVATE app only."""
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Request
+from datetime import UTC, datetime
+
+from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse, Response
 
 from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
-from hub.console import service, setup
+from hub.console import blocker_pass, service, setup
 from hub.console.compress import Compressed
 from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, render
@@ -34,7 +36,22 @@ async def setup_page(request: Request) -> Response:
         bar=bar,
         paused=bar["paused"],
         active="setup",
+        blockers=await _blockers(request),
     )
+
+
+async def _blockers(request: Request) -> dict[str, object]:
+    db = get_db(request)
+    return {"mode": await blocker_pass.mode(db), "rows": await blocker_pass.listed(db)}
+
+
+@router.post("/setup/blockers", response_class=HTMLResponse)
+async def blocker_mode(
+    request: Request, mode: str = Form(max_length=10), ctx: AuthContext = Depends(auth.owner)
+) -> HTMLResponse:
+    auth.check_csrf(request)
+    await blocker_pass.set_mode(get_db(request), ctx, mode, datetime.now(UTC))
+    return render(request, "console/_blocker_mode.html", blockers=await _blockers(request))
 
 
 @router.get("/fragments/setup", response_class=HTMLResponse)
