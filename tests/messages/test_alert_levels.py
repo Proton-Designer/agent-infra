@@ -56,3 +56,9 @@ async def test_settings_shows_the_levels_and_switches(hub):  # noqa: F811
     assert said.status_code == 200 and await attention.level_mode(hub.db) == "on"
     assert (await c.post("/dashboard/setup/alerts", data={"mode": "on"})).status_code == 403
     assert await attention.level_of(hub.db, "needs-you:none", datetime.now(UTC)) == "today"
+
+
+async def test_the_list_says_what_each_alert_is_in_words(on):  # noqa: F811
+    await item(on, attention.INTERRUPT, "input:1")
+    page = (await (await login(on)).get("/dashboard/setup")).text
+    assert "<b>question for you</b>" in page and "<b>input</b>" not in page
