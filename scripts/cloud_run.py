@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 import pty
@@ -46,6 +47,7 @@ SCRIPT = r"""#!/bin/bash
 # cloud-run: made by scripts/cloud_run.py; run it as it is
 SHA=__SHA__; TOPIC=__TOPIC__; CMD=__CMD__; LIMIT=__LIMIT__
 export SHA TOPIC CMD UV_SYSTEM_CERTS=1
+export SCRIPT=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1]).read().strip().encode()).hexdigest())' "$0")
 cd "$(git rev-parse --show-toplevel)" || exit 9
 git fetch -q origin "$SHA" && git worktree add -q --detach /tmp/run "$SHA" && cd /tmp/run || exit 9
 command -v uv >/dev/null || python3 -m pip install -q uv
@@ -58,6 +60,7 @@ import json, os, platform, re
 log = re.sub(r"\x1b\[[0-9;]*m", "", open("/tmp/run.log", errors="replace").read()).splitlines()
 json.dump({
     "topic": os.environ["TOPIC"], "sha": os.environ["SHA"], "tree": os.environ["TREE"], "command": os.environ["CMD"],
+    "script": os.environ["SCRIPT"],
     "exit": int(os.environ["CODE"]), "seconds": int(os.environ["SECS"]), "machine": f"{platform.platform()} {os.cpu_count()} cpus",
     "counts": [x.strip("= ") for x in log if re.search(r"\d+ (passed|failed|error)", x) and " in " in x][-10:],
     "failed": sorted({x[:300] for x in log if re.match(r"(FAILED|ERROR) ", x)})[:200],
@@ -184,11 +187,19 @@ def parts(sha: str, n: int) -> list[str]:
     return cmds
 
 
-def task(sha: str, topic: str, cmd: str, minutes: int) -> str:
+def script_for(sha: str, topic: str, cmd: str, minutes: int) -> str:
     script = SCRIPT
     for k, v in (("SHA", sha), ("TOPIC", topic), ("LIMIT", str(minutes * 60)), ("CMD", cmd)):
         script = script.replace(f"__{k}__", shlex.quote(v), 1)
-    return TASK.format(topic=topic, minutes=minutes, script=script)
+    return script
+
+
+def fingerprint(script: str) -> str:
+    return hashlib.sha256(script.strip().encode()).hexdigest()
+
+
+def task(sha: str, topic: str, cmd: str, minutes: int) -> str:
+    return TASK.format(topic=topic, minutes=minutes, script=script_for(sha, topic, cmd, minutes))
 
 
 def launch(text: str, model: str) -> str:
@@ -247,6 +258,7 @@ def start(a: argparse.Namespace) -> int:
         for name, cmd in zip(names, cmds, strict=True):
             session = launch(task(sha, name, cmd, a.minutes), a.model)
             row = {"topic": name, "sha": sha, "cmd": cmd, "session": session, "at": now}
+            row["script"] = fingerprint(script_for(sha, name, cmd, a.minutes))
             rows.append(row | ({"group": a.topic, "of": len(cmds)} if a.split else {}))
             save(rows)  # after each: a later one that is refused does not lose the ones that run
             print(f"started {name}: {sha[:12]} in https://claude.ai/code/{session}")
@@ -280,6 +292,13 @@ def one(topic: str, rows: list[dict[str, Any]], done: set[str], raw_json: bool) 
     mine = next((x for x in rows if x["topic"] == topic), None)
     if mine and mine["sha"] != r.get("sha"):
         raise Refused(f"the report is about {r.get('sha')}, asked was {mine['sha']}")
+    # the session writes the script down again before it runs it: a test file lost on the way would look like a pass
+    if mine and (
+        mine["cmd"] != r.get("command") or mine.get("script", r.get("script")) != r.get("script")
+    ):
+        raise Refused(
+            f"{topic} did not run what was asked (its script was changed): start it again"
+        )
     print(raw if raw_json else short(r))
     return 0 if r.get("exit") == 0 else 1
 

@@ -102,14 +102,21 @@ def test_the_caps_count_what_runs_and_what_was_started():
         cr.check_caps(many, {r["topic"] for r in many}, now)
 
 
-def run_script(repo: Path, sha: str, topic: str, cmd: str) -> str:
+def run_script(
+    repo: Path, sha: str, topic: str, cmd: str, change=lambda s: s, code: int = 0
+) -> str:
     """The script exactly as the cloud session gets it, with its /tmp paths moved into the test's folder."""
-    text = cr.task(sha, topic, cmd, 2)
-    script = text.split("```bash\n", 1)[1].rsplit("```", 1)[0].replace("/tmp/", f"{repo}/{topic}-")
+    text = cr.task(sha, topic, cmd, 60)
+    script = change(text.split("```bash\n", 1)[1].rsplit("```", 1)[0])
+    kept = repo / f"{topic}.sh"
+    kept.write_text(script)  # what is fingerprinted: the text as it arrived
+    script = script.replace("/tmp/", f"{repo}/{topic}-").replace('"$0"', f'"{kept}"')
     clone = repo / f"clone-{topic}"
     git(repo, "clone", "-q", str(repo / "remote.git"), str(clone))
     uv = repo / "bin/uv"
-    uv.write_text("#!/bin/sh\nexit 0\n")
+    uv.write_text(
+        f"#!/bin/sh\n[ \"$2\" = pytest ] || exit 0\necho '3 passed in 1.0s'\nexit {code}\n"
+    )
     uv.chmod(0o755)
     if not any((Path(p) / "timeout").exists() for p in os.environ["PATH"].split(":")):
         t = repo / "bin/timeout"  # macOS has none
@@ -122,9 +129,10 @@ def run_script(repo: Path, sha: str, topic: str, cmd: str) -> str:
 def test_the_report_of_a_failed_run_comes_back_without_a_checkout(repo, capsys):
     work = repo / "work"
     sha = git(work, "rev-parse", "HEAD")
-    assert cr.main(["start", sha, "t1"]) == 0
     says = "FAILED tests/x.py::test_a - assert 1 == 2"
-    out = run_script(repo, sha, "t1", f"echo '{says}'; echo '= 1 failed, 9 passed in 3.2s ='; exit 1")  # fmt: skip
+    cmd = f"echo '{says}'; echo '= 1 failed, 9 passed in 3.2s ='; exit 1"
+    assert cr.main(["start", sha, "t1", "--cmd", cmd]) == 0
+    out = run_script(repo, sha, "t1", cmd)
     assert "REPORT PUSHED, exit 1" in out, out
     before = git(work, "status", "--short"), git(work, "rev-parse", "HEAD")
     capsys.readouterr()
@@ -140,7 +148,7 @@ def test_the_report_of_a_failed_run_comes_back_without_a_checkout(repo, capsys):
 
 def test_a_passed_run_is_exit_0_and_a_report_about_another_commit_is_refused(repo, capsys):
     sha = git(repo / "work", "rev-parse", "HEAD")
-    assert cr.main(["start", sha, "t2"]) == 0
+    assert cr.main(["start", sha, "t2", "--cmd", "echo '9 passed in 1.0s'"]) == 0
     assert "exit 0" in run_script(repo, sha, "t2", "echo '9 passed in 1.0s'")
     assert cr.main(["result", "t2"]) == 0
     cr.save([{**cr.load()[0], "sha": "0" * 40}])
@@ -167,11 +175,11 @@ def test_a_split_check_holds_every_test_file_once_and_is_read_as_one(repo, capsy
     assert cr.main(["start", sha, "big", "--split", "3"]) == 0
     assert [r["topic"] for r in cr.load()] == ["big-p1", "big-p2", "big-p3"]
     assert cr.main(["start", sha, "big"]) == 2  # the name is taken by the group
-    run_script(repo, sha, "big-p1", "echo '3 passed in 1.0s'")
+    run_script(repo, sha, "big-p1", cmds[0])
     capsys.readouterr()
     assert cr.main(["result", "big"]) == 3 and "big-p2: no report yet" in capsys.readouterr().out
-    for t, code in (("big-p2", 1), ("big-p3", 0)):
-        run_script(repo, sha, t, f"echo '3 passed in 1.0s'; exit {code}")
+    for i, code in ((1, 1), (2, 0)):
+        run_script(repo, sha, f"big-p{i + 1}", cmds[i], code=code)
     assert cr.main(["result", "big"]) == 1
     cr.save([r for r in cr.load() if r["topic"] != "big-p2"])
     assert cr.main(["result", "big"]) == 1 and "never started" in capsys.readouterr().out
@@ -191,6 +199,20 @@ def test_this_repositorys_own_browser_tests_are_the_ones_left_out(monkeypatch):
     left_out = {w.removeprefix("--ignore=") for w in cr.parts("HEAD", 2)[-1].replace(";", " ").split() if w.startswith("--ignore=")}  # fmt: skip
     changed = set(git(ROOT, "status", "--porcelain", "--", "tests").split())
     assert left_out ^ wanted <= changed
+
+
+@pytest.mark.parametrize("lost", ["tests/test_b.py ", "rm -rf /tmp/report && "])
+def test_a_script_that_changed_on_the_way_is_never_a_pass(repo, capsys, lost):
+    """The session retypes the script: a test file that is lost in it must not end as a green check."""
+    sha, cmd = git(repo / "work", "rev-parse", "HEAD"), "echo tests/test_a.py tests/test_b.py tests/test_c.py"  # fmt: skip
+    assert cr.main(["start", sha, "t3", "--cmd", cmd]) == 0
+
+    def lose(script: str) -> str:
+        assert lost in script
+        return script.replace(lost, "", 1)
+
+    assert "exit 0" in run_script(repo, sha, "t3", cmd, lose)
+    assert cr.main(["result", "t3"]) == 2 and "did not run what was asked" in capsys.readouterr().err  # fmt: skip
 
 
 def test_a_report_that_cannot_be_read_is_not_a_failed_run(repo, capsys):
