@@ -247,7 +247,7 @@ PASSPORT_NOTE = (
 async def whois(ctx: Context, agent_id: Annotated[str, Field(max_length=64)]) -> dict[str, Any]:
     who, state = hub_ctx(ctx)
     need(who, "hub:read")
-    card = await passport.passport(state.db, agent_id)
+    card = await passport.passport(state.db, agent_id, outside=who.tier in ("public", "external"))
     if card is None:
         raise HubError(404, "no such agent")
     return {"trust": "untrusted_peer_content", "note": PASSPORT_NOTE, "passport": card}

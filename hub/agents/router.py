@@ -323,7 +323,7 @@ async def get_passport(
     ctx: AuthContext = Depends(require_scope("hub:read")),
     db: Database = Depends(get_db),
 ) -> dict[str, Any]:
-    card = await passport.passport(db, agent_id)
+    card = await passport.passport(db, agent_id, outside=ctx.tier in ("public", "external"))
     if card is None:
         raise HTTPException(404, detail={"code": "not_found", "message": "no such agent"})
     return card

@@ -287,7 +287,8 @@ def _reachability(r: Any) -> str | None:
     )
 
 
-async def passport(db: Database, agent_id: str) -> dict[str, Any] | None:
+async def passport(db: Database, agent_id: str, outside: bool = False) -> dict[str, Any] | None:
+    """`outside` (a public or external caller): no words typed by the owner or taken from a team, only the agent's own or its type's."""
     agent_id = await alias.resolve(db, agent_id)
     r = await db.fetchone(
         "SELECT a.id, a.display_name, a.kind, a.lifecycle, a.parent_id, a.machine, a.trust_tier, a.created_at, a.expires_at,"
@@ -313,8 +314,8 @@ async def passport(db: Database, agent_id: str) -> dict[str, Any] | None:
         state = "expired"
     else:
         state = "active"
-    typed = profile.registered_purpose(r["agent_card"])
-    team = None if r["purpose"] or typed else await profile.team_purpose(db, r["id"])
+    typed = None if outside else profile.registered_purpose(r["agent_card"])
+    team = None if outside or r["purpose"] or typed else await profile.team_purpose(db, r["id"])
     written = [
         (r["purpose"], "declared"),
         (typed, "registration"),

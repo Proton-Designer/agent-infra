@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import httpx2
+
 from hub.agents import profile
 from hub.db.util import now
 from tests.mcp.conftest import Env, parse, with_env
@@ -67,6 +69,37 @@ async def test_a_team_member_gets_its_purpose_from_its_role_and_its_own_words_wi
         await a.call_tool("register_self", {"purpose": "fixes parsers"})
         card = parse(await b.call_tool("whois", {"agent_id": "alice"}))["passport"]
         assert card["purpose"] == "fixes parsers" and card["purpose_source"] == "declared"
+
+
+@with_env
+async def test_an_outside_connector_reads_no_team_and_no_typed_purpose(env: Env):
+    await env.agent("alice")
+    await env.agent("carol")
+    await env.agent("cloud", kind="chatgpt", tier="public")
+    db = env.app.state.db
+    await add_team(db, "alice", "PRIVATE-TEAM-PURPOSE")
+    async with db.write() as c:
+        await c.execute(
+            """UPDATE agents SET agent_card='{"purpose": "PRIVATE-TYPED"}' WHERE id='carol'"""
+        )
+    async with env.session("cloud") as s:
+        for who in ("alice", "carol"):
+            out = parse(await s.call_tool("whois", {"agent_id": who}))
+            assert "PRIVATE" not in str(out) and out["passport"]["purpose_source"] == "template"
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=env.app), base_url="http://127.0.0.1:8700"
+    ) as c:
+        for who, token, sees in (
+            ("alice", "cloud", False),
+            ("alice", "carol", True),
+            ("carol", "cloud", False),
+            ("carol", "alice", True),
+        ):
+            r = await c.get(
+                f"/v1/agents/{who}/passport",
+                headers={"authorization": f"Bearer {env.tokens[token]}"},
+            )
+            assert r.status_code == 200 and ("PRIVATE" in r.text) is sees, (who, token, r.text)
 
 
 @with_env
