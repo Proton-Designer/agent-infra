@@ -172,6 +172,14 @@ async def test_command_bar_sends_to_jarvis_by_default_and_to_at_agents_and_shows
         and "Ledger checked" in reply
         and "Open the conversation" in reply
     )
+    await add_message(
+        hub,
+        "spectre",
+        room="dm:ayman:spectre",
+        body="## Report\n**23:30**: `hub.db` and __init__ are fine",
+    )
+    reply = (await c.get("/dashboard/fragments/home/reply")).text
+    assert "Report\n23:30: hub.db and __init__ are fine" in reply and "**" not in reply
     for body, msg in (
         ("@nobody hi", "No agent called @nobody"),
         ("@spectre", "Add a message after @spectre"),
