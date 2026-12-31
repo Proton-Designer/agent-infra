@@ -26,7 +26,6 @@ from hub.db.util import now as now_iso
 from hub.rules.schedule import Window
 from hub.rules.service import platform_of
 
-TZ = "America/Chicago"
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 DAY_NAMES: dict[str, str] = dict(
     zip(DAYS, ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"), strict=True)
@@ -392,7 +391,7 @@ def schedule_line(s: Mapping[str, Any], who: Mapping[str, Any]) -> str:
     when = days_text(list(s.get("days") or []))
     if when == "Every day" and end <= start:
         when = "Every night"
-    tz = "" if s.get("tz", TZ) == TZ else f" ({s.get('tz')})"
+    tz = "" if s.get("tz", timefmt.zone_name()) == timefmt.zone_name() else f" ({s.get('tz')})"
     off = "" if s.get("enabled") else " · off"
     return f"{when} {clock(start)} – {clock(end)}{tz} · {target_label(s.get('target', 'all'), who)}{off}"
 
@@ -402,14 +401,14 @@ def when_text(ts: str | None) -> str:
 
 
 def until_of(raw: str, now: datetime | None = None) -> str | None:
-    """The 'until' box: a local (America/Chicago) date-time, or empty. Returns UTC ISO."""
+    """The 'until' box: a date-time in the console's zone (HUB_WAKE_TIMEZONE), or empty. Returns UTC ISO."""
     if not raw.strip():
         return None
     try:
         local = datetime.fromisoformat(raw.strip())
     except ValueError as e:
         raise ApiError(422, "Enter the end as a date and time.") from e
-    at = local.replace(tzinfo=local.tzinfo or ZoneInfo(TZ)).astimezone(UTC)
+    at = local.replace(tzinfo=local.tzinfo or ZoneInfo(timefmt.zone_name())).astimezone(UTC)
     now = now or datetime.now(UTC)
     if at <= now:
         raise ApiError(422, "The end time is in the past.")
@@ -756,7 +755,7 @@ async def page(request: Request, db: Database, item: str = "", layer: str = "") 
         "n_violations": len(seen),
         "violation_groups": violation_groups(seen, cat, who) if item == "violations" else [],
         "owner_note": OWNER_NOTE,
-        "tz": TZ,
+        "tz": timefmt.zone_name(),
         "layer": "",
     }
     if item in ids:
@@ -1038,7 +1037,7 @@ async def schedule_removal(
 def _contains(window: Mapping[str, Any]) -> bool:
     days = frozenset(DAYS.index(d) for d in window.get("days") or [] if d in DAYS)
     try:
-        got = Window(days, window["start"], window["end"], window.get("tz") or TZ)
+        got = Window(days, window["start"], window["end"], window.get("tz") or timefmt.zone_name())
     except ValueError:
         return False
     return got.contains(datetime.now(UTC))

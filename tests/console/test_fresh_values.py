@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from hub.console import agents, home_next_router, home_next_view
+from hub.console import agents, home_next_router, home_next_view, rules
 from hub.console.home import needs_tip
 
 
@@ -34,3 +34,8 @@ def test_a_project_with_nothing_left_to_do_is_not_said_to_be_working():
 
     assert word(16, 16) == "All tasks done"
     assert word(101, 132) == word(0, 0) == "Working"
+
+
+def test_a_rules_end_time_is_read_in_the_hubs_zone(monkeypatch):
+    monkeypatch.setenv("HUB_WAKE_TIMEZONE", "Asia/Kolkata")
+    assert rules.until_of("2027-01-01T09:30", datetime(2026, 12, 31, tzinfo=UTC)).startswith("2027-01-01T04:00")
