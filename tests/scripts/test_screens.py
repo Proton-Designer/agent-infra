@@ -85,3 +85,18 @@ def test_the_hint_shows_until_the_state_has_passed(tmp_path):
     assert screens.hint(root, "HEAD") == ""
     (root / "hub/console/lonely.py").write_text("Y = 4\n")
     assert screens.hint(root, "HEAD") != ""
+
+
+def test_a_test_that_opens_home_by_its_bare_address_is_picked(tmp_path):
+    root = repo(tmp_path)
+    home = {
+        "hub/console/home_router.py": ROUTER + '@router.get("")\ndef h():\n    return render("console/_home.html")\n',
+        f"{T}/_home.html": '<p data-qa="home-line">x</p>',
+        "tests/console/test_bare.py": BROWSER + 'page.goto(f"{base}/dashboard", 1.0)\n',
+        "tests/console/test_asked.py": BROWSER + "page.goto(f'{base}/dashboard/?tab=1')\n",
+        "tests/console/test_line.py": BROWSER + "page.click('[data-qa=home-line]')\n",
+    }  # fmt: skip
+    for name, text in home.items():
+        (root / name).write_text(text)
+    # /dashboard/pad and /dashboard/shown go on: they are not Home
+    assert picked(root, f"{T}/_home.html") == names("asked", "bare", "line", "sweep")

@@ -133,6 +133,10 @@ def _names_it(text: str, names: set[str], routes: set[str], ids: set[str]) -> bo
         return True
     for route in routes:
         still = route.split("{")[0]
+        if route.rstrip("/") == "/dashboard":  # Home: the bare address, not one that goes on
+            if re.search(r"""/dashboard/?(?=["'?])""", text):
+                return True
+            continue
         if len(still.rstrip("/")) <= len("/dashboard"):
             continue  # every dashboard address starts so: it says nothing
         end = r"(?![\w-])" if still == route else ""
