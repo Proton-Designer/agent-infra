@@ -3,6 +3,7 @@ client standing for the person, and a small program that draws Claude Code's inp
 
 from __future__ import annotations
 
+import itertools
 import os
 import pty
 import random
@@ -150,6 +151,8 @@ def test_a_key_after_the_look_refuses_the_send_and_leaves_nothing_behind(pane):
 
 def test_random_typing_against_constant_rings_merges_nothing(pane):
     rng, his, stop = random.Random(13), [], threading.Event()
+    # every kind of pause comes round: picked at random, 25 s now and then held no pause long enough for a ring, and nothing was tested
+    pauses = itertools.cycle((0.0, 3.5, 0.2, 4.0, 1.0))
 
     def person() -> None:
         while not stop.is_set():
@@ -162,7 +165,7 @@ def test_random_typing_against_constant_rings_merges_nothing(pane):
                 time.sleep(rng.choice((0.0, 0.01, 0.05, 0.3)))
             pane.keys("\r")
             his.append(line.rstrip())
-            stop.wait(rng.choice((0.0, 0.2, 1.0, 3.5, 4.0)))
+            stop.wait(next(pauses))
 
     typing = threading.Thread(target=person)
     typing.start()
