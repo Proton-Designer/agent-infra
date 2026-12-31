@@ -363,8 +363,14 @@ async def settle(db: Database, state: Any, at: datetime) -> None:
                     "attempt done, wait not ended",
                     extra={"task": r["task_id"], "why": str(e.detail)[:200]},
                 )
-                continue
-            to = "solved"
+                if r["attempt_until"] > _iso(at):
+                    continue  # tried again next minute, until the attempt's time is up
+                to, note = (
+                    "tried",
+                    f"{r['who']} finished its try but the wait could not be ended (card {r['attempt_task']})",
+                )
+            else:
+                to = "solved"
         elif r["resolved_at"]:
             to = "solved"
         elif (

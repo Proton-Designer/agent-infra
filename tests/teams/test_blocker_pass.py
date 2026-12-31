@@ -7,7 +7,8 @@ from datetime import UTC, datetime, timedelta
 from hub.console import blocker_pass as bp
 from hub.console import needs_card
 from hub.dashboard.auth import COOKIE
-from hub.teams import blocked_clock
+from hub.rooms.errors import HubError
+from hub.teams import blocked_clock, pipeline
 from tests.console.test_console import HX, login
 from tests.delivery.conftest import hub  # noqa: F401
 from tests.teams.test_blockers import AYMAN, told
@@ -180,3 +181,25 @@ async def test_home_groups_what_waits_and_not_needed_ends_it(hub, repo, monkeypa
     key = str(c.cookies.get(COOKIE, ""))
     await needs_card.act(hub.db, hub.app.state, AYMAN, row["task_id"], "not_needed", {"seen": needs_card.stamp(key, row["seen"])}, datetime.now(UTC), key)  # fmt: skip
     assert await stage_of(t, cards[PLANTED[0][0]]) == "in_progress"
+
+
+async def test_an_attempt_whose_wait_cannot_be_ended_comes_back_to_him(hub, repo, monkeypatch):  # noqa: F811
+    reason = PLANTED[5][0]
+    await plant(hub, repo, [reason])
+    now = datetime.now(UTC)
+    await bp.set_mode(hub.db, AYMAN, "on", now)
+    await bp.turn(hub.db, hub.app.state)
+    async with hub.db.write() as c:
+        await c.execute(
+            "UPDATE tasks SET state='completed' WHERE message_id=?",
+            ((await passes(hub))[reason]["attempt_task"],),
+        )
+
+    async def refused(*_a, **_k):
+        raise HubError(409, "no")
+
+    monkeypatch.setattr(pipeline, "unblock_task", refused)
+    await bp.settle(hub.db, hub.app.state, now)
+    assert (await passes(hub))[reason]["state"] == "trying"
+    await bp.settle(hub.db, hub.app.state, now + timedelta(hours=3))
+    assert (await passes(hub))[reason]["state"] == "tried"
