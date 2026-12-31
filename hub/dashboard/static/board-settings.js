@@ -1,4 +1,4 @@
-/* Settings > Sources and sorting. The server draws the page again after every press (htmx); this keeps what the redraw would lose: the
+/* Settings > Source Ingestion. The server draws the page again after every press (htmx); this keeps what the redraw would lose: the
    keyboard's place, open Manage panels, unsaved ticks. It opens the two dialogs, filters the chats as he types and says what Save would
    do. nav.js runs it again on every visit and takes the listeners away on leaving. Nothing typed as a password is kept anywhere. */
 (function () {

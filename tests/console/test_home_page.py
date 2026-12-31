@@ -111,9 +111,11 @@ async def test_a_waiting_agent_is_one_card_with_actions_and_snooze_and_done_work
         and ">Dismiss<" in frag
         and "Open chat" in frag
     )
-    assert "test/system events hidden" in frag and "redteam" not in frag.split("hm-quiet")[0]
-    shown = (await c.get("/dashboard/fragments/home?hidden=1")).text
-    assert "redteam" in shown and "Hide them again" in shown
+    # NIGHT-1 item 13: test and system traffic is not a control on Home any more; Settings, System lists it
+    assert "events hidden" not in frag and "redteam" not in frag
+    system = (await c.get("/dashboard/setup")).text
+    kept = system[system.index('data-qa="kept-events"') :]
+    assert "redteam" in kept and "kept off “Needs you” on Home" in kept
     seen = re.search(
         r'name="key" value="agent:real1-lead-1"><input type="hidden" name="seen" value="([0-9a-f]+)"',
         frag,
