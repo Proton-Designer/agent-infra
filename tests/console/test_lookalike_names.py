@@ -180,6 +180,7 @@ KNOWN_READERS: dict[str, int] = {
     "console/register.py": 4,
     "console/rooms_view.py": 3,
     "console/router.py": 2,
+    "console/search.py": 1,  # NIGHT-1 item 25: what was typed is matched against it; only the agent id is shown
     "console/security.py": 1,
     "console/teams_data.py": 1,
     "console/teams_db.py": 5,
