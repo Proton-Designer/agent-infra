@@ -249,7 +249,9 @@ async def _known(board: Board, now: datetime) -> list[dict[str, Any]]:
             until = f" until {now_card.last_day(f.until, board.tz)}" if f.until else ""
             text = f"Away: {f.value}{until}."
         out.append(
-            {"text": clean(text, LINE), "said_at": facts.iso(f.said_at), "doubt": bool(f.unconfirmed_since)}
+            {"text": clean(text, LINE), "said_at": facts.iso(f.said_at), "doubt": bool(f.unconfirmed_since),
+             "subject": f.subject, "attribute": f.attribute, "value": f.value,
+             "until": f.until.astimezone(board.tz).date().isoformat() if f.until else "", "row": f"fact-{len(out)}"}
         )  # fmt: skip
     return out
 

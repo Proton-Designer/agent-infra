@@ -909,6 +909,22 @@ async def settle(db: Database, now: datetime, tz: str = "UTC") -> None:
 
 
 # ---- taking back
+async def end(
+    db: Database, ctx: AuthContext, subject: str, attribute: str, now: datetime, tz: str = "UTC"
+) -> None:
+    """One thing about him is no longer true (the About page's Remove). Unlike `forget` it is filed and can be undone."""
+    _only_owner(ctx)
+    async with db.write() as c:
+        found = await _subject(c, subject)
+        row = await _current(c, found["id"], attribute) if found else None
+        if found is None or row is None:
+            raise HubError(404, "it is no longer there")
+        await _retire(c, row, "ended", now, now)
+        await _changed(c, found["id"], attribute, row, None, now)
+        await audit(c, ctx.agent_id, "fact.ended", row["id"], {})
+        await card.refresh(c, now, ZoneInfo(tz))
+
+
 async def undo(
     db: Database, ctx: AuthContext, change_id: str, now: datetime, tz: str = "UTC"
 ) -> dict[str, Any]:

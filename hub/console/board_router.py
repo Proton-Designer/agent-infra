@@ -318,6 +318,39 @@ async def undo(
     return await _act(request, ctx, "changes", "undo", change_id, do)
 
 
+@router.post("/board-do/fact", response_class=HTMLResponse)
+async def fact(
+    request: Request,
+    subject: str = Form(max_length=TEXT),
+    attribute: Literal["status", "home", "location"] = Form(),
+    to: Literal["change", "remove"] = Form(),
+    value: str = Form(default="", max_length=TEXT),
+    at: str = Form(default="facts", max_length=WORD),
+    ctx: AuthContext = Depends(_him),
+) -> HTMLResponse:
+    """NIGHT item 26: one thing agents know, changed or removed where it stands. Both can be undone under "Saved lately"."""
+
+    async def do() -> str:
+        await _facts_on(request)
+        b = _board(request)
+        if to == "remove":
+            await facts.end(b.db, ctx, subject, attribute, _now(), b.facts.tz)
+            return "Removed. Undo it under Saved lately."
+        said = " ".join(value.split())
+        if not said:
+            raise HubError(422, "say what it is now")
+        category = facts.OF_HIM.get(attribute, facts.Category.VENTURE)
+        out = await facts.remember(
+            b.db, ctx, facts.Remember(subject, attribute, said, category, origin="his_words", quote=said), _now(), b.facts
+        )  # fmt: skip
+        if out.result not in ("saved", "confirmed", "scheduled"):
+            raise HubError(409, out.why or "it was not saved")
+        return "Saved."
+
+    where = "facts" if to == "remove" else at
+    return await _act(request, ctx, where, "fact", attribute, do)
+
+
 @router.post("/board-do/find", response_class=HTMLResponse)
 async def find(
     request: Request,
@@ -415,14 +448,22 @@ async def item(
 async def save_list(
     request: Request,
     name: Literal["critical", "named", "words"] = Form(),
-    entries: str = Form(default="", max_length=TEXT),
+    entries: list[str] = Form(default=[]),
+    add: str = Form(default="", max_length=TEXT),
     ctx: AuthContext = Depends(_him),
 ) -> HTMLResponse:
+    # one field of lines (the text box), or one field per entry and the new one
+    text = "\n".join([*entries, *([add] if add.strip() else [])])
+    if len(text) > TEXT:
+        return HTMLResponse("too long", 422)
+
     async def do() -> str:
-        kept = await view.save_list(get_db(request), ctx, name, entries, _now())
+        kept = await view.save_list(get_db(request), ctx, name, text, _now())
         return f"Saved, {len(kept)} on the list."
 
-    return await _act(request, ctx, f"list-{name}", "list", name, do, {name: entries})
+    return await _act(
+        request, ctx, f"list-{name}", "list", name, do, {name: text, f"add-{name}": add}
+    )
 
 
 @router.post("/board-do/speakers", response_class=HTMLResponse)
