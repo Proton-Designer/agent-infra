@@ -33,6 +33,7 @@ OTHER_TASKS = {
     "bridges/start.py": 1,  # only waits for the bridges, which are watched
     "mcp/hub.py": 2,  # the session managers of a tool set, entered before the hub serves
     "console/brain_graph.py": 1,  # runs while a page is open
+    "console/blocker_pass.py": 1,  # one pass, then it ends; the teams sweep that starts it is watched
     "sorter/session.py": 3,  # one sorter session and its two pipes, awaited or killed before `sort` returns
 }
 # what each loop does in one pass: broken, it must fall silent

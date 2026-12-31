@@ -214,6 +214,8 @@ async def test_every_column_that_looks_like_it_names_an_agent_is_classified(tmp_
         ("loop_breaks", "agents"),  # "a,b": rename() ends the breaks that name the agent
         ("domains", "own_owners"), ("domain_owners", "owner_kind"), ("sort_examples", "owner_kind"),  # a flag, a kind; owner_id moves with the others
         ("project_info", "summary_by"), ("project_info", "found_by"),  # 'ayman' or 'sorter', never an agent that can be renamed
+        ("blocker_passes", "read_by"),  # 'haiku' or 'words'
+        ("blocker_passes", "who"),  # whom a past attempt went to, a record; the attempt is a task, whose assignee is renamed
         # "by" a date: deadlines
         ("facts", "check_by"), ("items", "accept_by"), ("items", "finish_by"), ("item_turns", "accept_by"), ("item_turns", "finish_by"),
     }  # fmt: skip
