@@ -492,6 +492,8 @@ async def _set_state(
             raise HubError(409, "the card was blocked or unblocked meanwhile; look again")
         if row["assignee_id"] != r["assignee_id"]:
             raise HubError(409, "the card was given to somebody else meanwhile; look again")
+        if lead := await blockers.lead_decides(c, ctx, r["message_id"]):
+            raise HubError(409, blockers.decided_by(lead))
         waited = await blockers.close(c, r["message_id"], ctx.agent_id, ts)
         handed_in = dtasks.hands_in(cur_state, new, r["assignee_id"] == ctx.agent_id)
         # it asked for input and names nobody it waits for: shown in progress, so it moves like a card in progress
@@ -777,9 +779,15 @@ async def reassign(
         await audit(c, ctx.agent_id, "task.reassign", task_id, {"from": old, "to": assignee})
         posted = await dtasks._record_update(c, task_id, ctx.agent_id, r["state"], note, None)  # noqa: SLF001
     await dtasks._announce(db, state.notifier, ctx.agent_id, posted)  # noqa: SLF001
+    was = stage = stage_of(r["state"], r["on_kind"] is not None)
+    # NIGHT-13: giving a "same defect twice" card to somebody is the lead's decision about it: the block ends with it
+    if str(r["reason"] or "").startswith(blockers.SAME_TWICE) and (cm.is_owner(ctx) or await cm.is_lead(db, ctx, team)):  # fmt: skip
+        await unblock_task(
+            db, state, ctx, task_id, f"given to {assignee}", quiet=True, only=r["b_id"]
+        )
+        stage = "in_progress"
     title = _task_json(r, lite=True)["title"]
     data = {"kind": "task_reassigned", "task_id": task_id, "team_id": team["id"]}
-    stage = stage_of(r["state"], r["on_kind"] is not None)
     await _dm(db, state, ctx, assignee, f"Yours now ({stage}): {title} (task {task_id})", data)
     if old and old != ctx.agent_id:
         await _dm(
@@ -787,7 +795,7 @@ async def reassign(
         )
     await cm.emit(
         state, db, "task.stage",
-        {"task_id": task_id, "team_id": team["id"], "stage": stage, "from_stage": stage, "assignee_id": assignee},
+        {"task_id": task_id, "team_id": team["id"], "stage": stage, "from_stage": was, "assignee_id": assignee},
         team["id"],
     )  # fmt: skip
     return await get_task(db, ctx, task_id)
@@ -1173,6 +1181,8 @@ async def unblock_task(
     async with db.write() as c:
         if check:
             await check(c)
+        if lead := await blockers.lead_decides(c, ctx, task_id):
+            raise HubError(409, blockers.decided_by(lead))
         cur = await c.execute(
             "UPDATE task_blockers SET resolved_at=?, resolved_by=? WHERE id=? AND resolved_at IS NULL",
             (ts, ctx.agent_id, r["b_id"]),  # the one that was read: this caller may end that one

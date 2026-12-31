@@ -365,6 +365,10 @@ async def _update(
         if blocked and state in ("review", "completed") and row["state"] != "submitted":
             raise _err(409, "blocked", "task has an open blocker; unblock it first")
         if blocked:  # leaving input_required (or ending) closes the blocker
+            from hub.teams import blockers  # lazy, as `late` above
+
+            if lead := await blockers.lead_decides(c, ctx, message_id):
+                raise _err(409, "blocked", blockers.decided_by(lead))
             await c.execute(
                 "UPDATE task_blockers SET resolved_at=?, resolved_by=? WHERE task_id=? AND resolved_at IS NULL",
                 (ts, ctx.agent_id, message_id),

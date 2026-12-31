@@ -3,10 +3,12 @@
 
 from __future__ import annotations
 
+import pytest
+
 from hub.teams import reviews
 from hub_teams.assets import hub_card
 from tests.delivery.conftest import hub  # noqa: F401
-from tests.teams.test_blockers import told
+from tests.teams.test_blockers import E2, told
 from tests.teams.test_card_lists import stage_of
 from tests.teams.test_reviews import LEAD, say, stage
 from tests.teams.test_truth import E1, card, repo, setup  # noqa: F401
@@ -92,6 +94,61 @@ async def test_a_leads_own_card_only_says_it_on_its_chip(hub, repo):
         got = await back(t, k, note, who="e1")
     assert got["state"] == "working" and await stage_of(t, k) == "in_progress"
     assert (await shown(t, k))["same_twice"]["text"] == "same defect twice: the list is cut at ten"
+    assert await told(hub, LEAD, "same_defect") == []
+
+
+async def stuck(hub, repo):
+    t = await setup(hub, repo)
+    k = await card(hub, t, "Stuck", "in_progress")
+    await hand_in(t, k)
+    await back(t, k, "cut")
+    await hand_in(t, k)
+    await back(t, k, SAME)
+    assert await stage_of(t, k) == "blocked"
+    return t, k
+
+
+async def test_the_holder_cannot_end_it_by_any_way(hub, repo):
+    t, k = await stuck(hub, repo)
+    ways = [
+        await stage(t, k, "in_progress"),
+        await stage(t, k, "backlog", note="later"),
+        await stage(t, k, "canceled", note="drop it"),
+        await t.call("e1", "POST", f"/v1/tasks/{k}/unblock", json={"note": "me"}),
+        await t.call("e1", "PUT", f"/v1/tasks/{k}", json={"state": "working"}),
+    ]
+    for r in ways:
+        assert (
+            r.status_code == 409 and f"same defect twice: {LEAD} decides; it is with them" in r.text
+        ), r.text
+    assert await stage_of(t, k) == "blocked"
+    r = await t.call("lead", "PUT", f"/v1/tasks/{k}/stage", json={"stage": "in_progress"})
+    assert r.status_code == 200 and await stage_of(t, k) == "in_progress", r.text
+
+
+async def test_the_lead_giving_it_to_somebody_ends_it(hub, repo):
+    t, k = await stuck(hub, repo)
+    r = await t.call("lead", "POST", f"/v1/tasks/{k}/reassign", json={"assignee": E2})
+    assert r.status_code == 200, r.text
+    assert await stage_of(t, k) == "in_progress" and (await shown(t, k))["assignee_id"] == E2
+
+
+async def test_with_the_lead_gone_it_is_not_stuck(hub, repo):
+    t, k = await stuck(hub, repo)
+    async with hub.db.write() as c:
+        await c.execute("UPDATE agents SET revoked_at='2026-01-01T00:00:00Z' WHERE id=?", (LEAD,))
+    r = await stage(t, k, "in_progress")
+    assert r.status_code == 200 and await stage_of(t, k) == "in_progress", r.text
+
+
+@pytest.mark.parametrize("line", ["same: none", "same: No.", "- same: n/a", "same: -"])
+async def test_a_line_that_says_there_is_none_is_no_defect(hub, repo, line):
+    t = await setup(hub, repo)
+    k = await card(hub, t, "None", "in_progress")
+    await hand_in(t, k)
+    await back(t, k, "cut")
+    await hand_in(t, k)
+    assert (await back(t, k, f"a new fault\n{line}"))["state"] == "working"
     assert await told(hub, LEAD, "same_defect") == []
 
 

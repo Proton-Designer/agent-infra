@@ -85,6 +85,27 @@ async def no_ring(c: Any, waits: str, for_: str) -> None:
             raise HubError(409, "that card already waits for this one (or is this one)")
 
 
+# NIGHT-13: how the reason of a "same defect twice" block begins. A heir's copy begins with why the lead is gone, so it is no longer one
+SAME_TWICE = "same defect twice: "
+
+
+def decided_by(lead: str) -> str:
+    return f"same defect twice: {lead} decides; it is with them"
+
+
+async def lead_decides(c: Any, ctx: AuthContext, task_id: str) -> str:
+    """The team's lead, when the card's open block is a "same defect twice" one that this caller may not end: only that lead and Ayman
+    do. "" otherwise, and when the lead is gone: nothing stays stuck for good. Inside the caller's transaction."""
+    async with c.execute(
+        "SELECT m.lead_agent_id AS lead FROM task_blockers b JOIN tasks t ON t.message_id=b.task_id JOIN teams m ON m.id=t.team_id"
+        " JOIN agents a ON a.id=m.lead_agent_id AND a.revoked_at IS NULL"
+        " WHERE b.task_id=? AND b.resolved_at IS NULL AND instr(b.reason, ?)=1",
+        (task_id, SAME_TWICE),
+    ) as cur:
+        row = await cur.fetchone()
+    return "" if row is None or ctx.agent_id == row["lead"] or cm.is_owner(ctx) else row["lead"]
+
+
 async def alive(db: Database, agent_id: str | None) -> bool:
     return bool(agent_id) and bool(
         await db.fetchone("SELECT 1 FROM agents WHERE id=? AND revoked_at IS NULL", (agent_id,))
@@ -241,6 +262,8 @@ async def park(
     async with db.write() as c:
         if check:
             await check(c)
+        if lead := await lead_decides(c, ctx, r["message_id"]):
+            raise HubError(409, decided_by(lead))
         posted = await park_in(
             c, r, team["lead_agent_id"], ctx.agent_id, reason, when, waits=r["b_id"]
         )

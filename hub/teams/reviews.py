@@ -42,6 +42,7 @@ SEATS = {
     1: "card_reviews",
     2: "card_second_reviews",
 }  # the card's reviewer, and the second one; read both as `both_card_reviews`
+NO_DEFECT = ("none", "no", "n/a", "na", "-")  # "same: none" says there is no such defect
 NOBODY = "none"  # second_reviewer=none: the card has one reviewer again
 
 
@@ -330,7 +331,8 @@ async def _put(c: Any, task_id: str, state: str, ts: str, others: list[Any]) -> 
 
 def defects(note: str) -> str:
     """The defects the reviewer names as there before, each once. ("<...>" is the format being quoted, not a defect.)"""
-    return "; ".join(dict.fromkeys(x.strip() for x in SAME.findall(note)))[:300]
+    said = (x.strip() for x in SAME.findall(note))
+    return "; ".join(dict.fromkeys(x for x in said if x.rstrip(".").lower() not in NO_DEFECT))[:300]
 
 
 async def _again(c: Any, task_id: str, reviewer: str, judged: str, handed_in: bool) -> bool:
@@ -452,7 +454,7 @@ async def verdict(
                 said = f"{head}\n{said.removeprefix(f'{value}: ')}"[:SAID_MAX]
             await _put(c, task_id, new, ts, others)
             if stuck:
-                why = f"same defect twice: {same}"
+                why = f"{blockers.SAME_TWICE}{same}"
                 await c.execute(
                     "UPDATE tasks SET blocked_since=? WHERE message_id=?", (ts, task_id)
                 )
