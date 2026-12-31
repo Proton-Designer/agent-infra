@@ -35,7 +35,7 @@ ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.daysep { align-self:stretch;
 ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.daysep::before, ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.daysep::after { content:""; flex:1; height:1px; background:var(--line); }
 ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.newdiv { color:var(--accent); } ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.newdiv::before, ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.newdiv::after { background:color-mix(in srgb,var(--accent) 45%,transparent); }
 /* quotes (replies) */
-ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .quote { border-left:3px solid var(--accent); padding:1px 8px; margin:2px 0 3px; font-size:12px; color:var(--muted); background:none; max-height:2.6em; overflow:hidden; }
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .quote { border-left:3px solid var(--accent); padding:1px 8px; margin:2px 0 3px; font-size:12px; color:var(--muted); background:none; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
 /* reactions: small pills under the text; the row disappears when empty */
 ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .reacts { display:flex; flex-wrap:wrap; gap:4px; margin:4px 0 0; }
 ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .reacts:empty { display:none; }

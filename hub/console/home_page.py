@@ -3,7 +3,6 @@ this module renders it (HTML fragments the page refreshes over the existing SSE)
 
 from __future__ import annotations
 
-import re
 from datetime import UTC, datetime
 from typing import Any
 
@@ -16,6 +15,7 @@ from hub.auth.limiter import client_ip
 from hub.console import home, needs_card, service
 from hub.console.compress import Compressed
 from hub.console.home_cmd import CommandError, parse_command
+from hub.console.text import MARKS
 from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, render
 from hub.limits import get_limits
@@ -28,8 +28,6 @@ router = APIRouter(
 )
 REPLY_MAX = 700
 REPLY_WINDOW_H = 12
-# the banner is one cut line of plain text: Markdown marks would show as typed (`__` stays, names use it)
-MARKS = re.compile(r"\*\*|`|^#{1,6}\s+", re.MULTILINE)
 
 
 async def _mentionable(db: Any) -> list[dict[str, Any]]:
