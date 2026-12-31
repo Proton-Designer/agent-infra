@@ -1,0 +1,3 @@
+{# messages found by the search box of the chat list: each opens its chat at that message #}
+{% if hits %}<h3 class="cg-h">In messages</h3><ul class="n-list n-scroll ch-list" tabindex="0" aria-label="Messages found">{% for h in hits %}
+<li><a class="ch-row" data-qa="chat-hit" href="{{ h.href }}" hx-get="/dashboard/chat/pane/{{ h.room|urlencode }}?m={{ h.id|urlencode }}" hx-target="#cpane" hx-swap="innerHTML" hx-push-url="{{ h.href }}"><span class="ch-top"><b>{{ h.chat }}</b><time datetime="{{ h.sent_at }}">{{ h.sent_at|ctime }}</time></span><span class="ch-text">{{ h.from }}: {{ h.text }}</span></a></li>{% endfor %}</ul>{% endif %}

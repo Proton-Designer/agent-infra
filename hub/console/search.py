@@ -24,6 +24,34 @@ def _clip(s: Any, n: int = 90) -> str:
     return s if len(s) <= n else s[: n - 1] + "…"
 
 
+async def said(db: Database, owner: str, query: str, limit: int) -> list[dict[str, Any]]:
+    """The newest messages that hold every word (or its beginning), each with the address that opens its chat at that message."""
+    q = " ".join(query.split())[:80]
+    words = re.findall(r"\w+", q)[:8]
+    if not words or len(q) < 3:  # shorter would match most of what was ever said
+        return []
+    names = {r["id"]: r["label"] for r in await channels.rooms_list(db, owner)}
+    rows = await db.fetchall(
+        "SELECT m.id, m.room_id, m.sender_id, m.body, m.created_at, r.name FROM messages_fts f JOIN messages m ON m.seq = f.rowid"
+        " JOIN rooms r ON r.id = m.room_id WHERE messages_fts MATCH ? AND r.archived_at IS NULL"
+        " AND m.kind IN ('text','task','handoff') ORDER BY f.rowid DESC LIMIT ?",
+        (" ".join(f'"{w}"*' for w in words), limit),
+    )
+    out = []
+    for r in rows:
+        text = " ".join(str(reveal(r["body"])).split())
+        at = min((i for w in words if (i := text.casefold().find(w.casefold())) >= 0), default=0)
+        cut = max(0, at - 30)  # the words found are in sight, not cut off at the end
+        out.append(
+            {
+                "id": r["id"], "room": r["room_id"], "chat": names.get(r["room_id"]) or r["name"] or r["room_id"], "from": r["sender_id"],
+                "text": ("…" if cut else "") + _clip(text[cut:]), "sent_at": r["created_at"],
+                "href": f"/dashboard/channels/{quote(r['room_id'])}?m={quote(r['id'])}",
+            }
+        )  # fmt: skip
+    return out
+
+
 async def find(db: Database, owner: str, query: str) -> list[dict[str, Any]]:
     """[{kind, label, hint, href?, drawer?}] in the order the groups are shown. Nothing for an empty question."""
     q = " ".join(query.split())[:80]
@@ -60,14 +88,6 @@ async def find(db: Database, owner: str, query: str) -> list[dict[str, Any]]:
     rooms = [r for r in await channels.rooms_list(db, owner) if low in str(r["label"]).casefold()]
     for r in rooms[:EACH]:
         add("Chats", r["label"], "chat", href="/dashboard/channels/" + quote(r["id"]))
-    words = re.findall(r"\w+", q)[:8]
-    if words and len(q) >= 3:  # shorter would match most of what was ever said
-        match = " ".join(f'"{w}"*' for w in words)
-        for r in await db.fetchall(
-            "SELECT m.room_id, m.sender_id, m.body, r.name FROM messages_fts f JOIN messages m ON m.seq = f.rowid"
-            " JOIN rooms r ON r.id = m.room_id WHERE messages_fts MATCH ? AND r.archived_at IS NULL"
-            " AND m.kind IN ('text','task','handoff') ORDER BY f.rowid DESC LIMIT ?",
-            (match, EACH),
-        ):
-            add("Messages", r["body"], r["sender_id"], href="/dashboard/channels/" + quote(r["room_id"]))  # fmt: skip
+    for r in await said(db, owner, q, EACH):
+        add("Messages", r["text"], r["from"], href=r["href"])
     return out

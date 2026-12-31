@@ -34,7 +34,6 @@
     if (!e.target || e.target.id !== "cpane") return;
     var cp = $(".cp", pane); if (cp) mark(cp.getAttribute("data-room"));
     root.setAttribute("data-view", "pane"); root.setAttribute("data-landing", "0");
-    var feed = $("#feed", pane); if (feed) feed.scrollTop = feed.scrollHeight;
   });
   // the phone back button: list again, address bar back to /dashboard/channels
   doc.addEventListener("click", function (e) {

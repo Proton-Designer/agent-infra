@@ -16,6 +16,17 @@
   function isImage(mime) { return /^image\/(png|jpe?g|gif|webp|avif|bmp)$/i.test(mime || ""); }
   function toast(msg) { var t = doc.getElementById("toast"); if (t) { t.textContent = msg; t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(function () { t.hidden = true; }, 3500); } }
 
+  // a phone or tablet without a keyboard: the return key writes a new line there
+  function touch() { return !!(window.matchMedia && window.matchMedia("(hover:none) and (pointer:coarse)").matches); }
+  // what was typed and not sent stays with its conversation (this browser only), over a reload or a look at another chat
+  function draft(id, text) {
+    try {
+      if (text === undefined) return localStorage.getItem("draft." + id) || "";
+      if (text.trim()) localStorage.setItem("draft." + id, text); else localStorage.removeItem("draft." + id);
+    } catch (e) { /* private mode: not kept */ }
+    return "";
+  }
+
   var DICTATE = true;  // voice dictation (TASK-165 deploy 2): the mic shows only where the browser has speech recognition
   var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 
@@ -46,7 +57,7 @@
     if (send) { send.classList.add("cmp-send"); right.appendChild(send); }
     row.appendChild(right); box.appendChild(strip); box.appendChild(row);
     var pop = el("ul", "cmp-pop"); pop.setAttribute("role", "listbox"); pop.setAttribute("aria-label", "Mention someone"); pop.hidden = true; field.appendChild(pop);
-    var hint = el("div", "cmp-hint muted small", "Enter to send · Shift+Enter for a new line" + (cands.length ? " · @ to mention" : "")); box.insertAdjacentElement("afterend", hint);
+    var hint = el("div", "cmp-hint muted small", touch() ? "" : "Enter to send · Shift+Enter for a new line" + (cands.length ? " · @ to mention" : "")); box.insertAdjacentElement("afterend", hint);
     ta.rows = 1;
 
     // ---- auto-grow (1 line -> about 8) and the mention highlight behind the text
@@ -73,6 +84,13 @@
       if (send) { send.disabled = busy || !has; if (busy) send.setAttribute("data-busy", "1"); else send.removeAttribute("data-busy"); }
     }
     function refresh() { grow(); paint(); sync(); }
+    var key = form.id === "post-form" ? form.getAttribute("data-attach-target") || (form.getAttribute("data-attach-dm") ? "to:" + form.getAttribute("data-attach-dm") : "") : "";
+    if (key) {
+      if (form.hasAttribute("data-sent")) draft(key, "");
+      else if (!ta.value) ta.value = draft(key);
+      ta.addEventListener("input", function () { draft(key, ta.value); });
+      form.addEventListener("htmx:afterRequest", function (e) { var x = e.detail && e.detail.xhr; if (e.detail.successful && x && x.getResponseHeader("HX-Redirect")) draft(key, ""); });  // the first message of a DM
+    }
     ta.addEventListener("input", function () { refresh(); suggest(); });
     ta.addEventListener("scroll", function () { mirror.scrollTop = ta.scrollTop; }, { passive: true });
     ta.addEventListener("focus", function () { box.classList.add("focus"); });
@@ -148,6 +166,7 @@
     // Enter sends, Shift+Enter is a newline (#post-form and #lib-form have their own older handler in os.js / brain-viz.js)
     if (form.id !== "post-form" && form.id !== "lib-form") ta.addEventListener("keydown", function (e) {
       if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229) return;
+      if (touch() && !e.metaKey && !e.ctrlKey) return;
       e.preventDefault(); if (send && send.disabled) return;
       if (form.requestSubmit) form.requestSubmit(); else if (send) send.click();
     });
@@ -215,5 +234,5 @@
     });
     return box;
   }
-  window.Composer = { renderAtts: renderAtts, init: init, scan: scan, dictationAvailable: !!SR };
+  window.Composer = { draft: draft, touch: touch, renderAtts: renderAtts, init: init, scan: scan, dictationAvailable: !!SR };
 })();
