@@ -22,7 +22,7 @@ from hub.messages.reserved import directive_sql
 
 ON = os.environ.get("HUB_ADMISSION", "") in ("1", "true", "on")
 OWNER = "ayman"
-STARTS = 80  # characters of a shortened message that are shown
+STARTS = 60  # characters of a shortened message that are shown: as many as the compact format shows (compact.GIST_MAX)
 KEEP_WHOLE = 160  # body + data bytes: this little costs less than the header and the get_message that would replace it
 
 # SQL over `m` (messages), `r` (rooms) and `mem` (my membership); :me is the reader. Fixed text only.

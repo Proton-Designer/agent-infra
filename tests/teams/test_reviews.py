@@ -86,7 +86,7 @@ async def test_the_holder_reads_a_verdict_once_and_everybody_else_as_before(hub,
 
     async def got(who):
         r = await team.call(who, "GET", "/v1/inbox?wait=0&limit=50")
-        return [m for m in r.json()["messages"] if "CHANGES" in m["content"]]
+        return [m for m in r.json()["messages"] if "CHANGES" in m["content"] + m.get("start", "")]
 
     room, dm = await got("e1")
     assert text.strip() in dm["content"] and dm["data"]["kind"] == "task_verdict"

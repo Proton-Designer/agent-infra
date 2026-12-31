@@ -208,4 +208,4 @@ def test_a_tiny_message_with_data_is_not_cut_to_a_header():
     head, start = line.split("\n")
     assert f" body:{long['body_bytes']} " in head and start.startswith("| APPROVE: read the diff")
     assert "get_message" not in line and "get_history" in compact.legend([line])
-    assert len(line) < 260
+    assert len(line) < 260 and admission.STARTS == compact.GIST_MAX
