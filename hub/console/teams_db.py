@@ -927,6 +927,7 @@ class DbTeams(td.TeamsSource):
             "home_dir": _expand_home(spec.get("home_dir")),
             "policies": nested_policies(spec.get("policies") or {}),
             "members": members,
+            "first_job": spec.get("first_job"),
         }
 
     async def create_team(self, spec: dict[str, Any]) -> dict[str, Any]:
