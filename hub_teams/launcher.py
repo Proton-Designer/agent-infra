@@ -382,16 +382,13 @@ fi
 """
 
 
-# LEAD-REMOTE-CONTROL: (team, lead) pairs Ayman reaches from the Claude app, on every launch without a member setting
-REMOTE_CONTROL_LEADS = frozenset({"agent-hub"})
-
-
 def remote_control_block(spec: TeamSpec, m: Member) -> str:
-    """Shell that sets RC to `--remote-control "<team> <member>"` when the member opted in (its setting, else the default above).
+    """Shell that sets RC to `--remote-control "<team> <member>"` when the member has it on: its own setting, else every
+    team's lead (LEAD-REMOTE-CONTROL: Ayman reaches each lead from the Claude app) and nobody else.
     TEAM_REMOTE_CONTROL=1 or 0 overrides it for one launch."""
     on = m.remote_control
     if on is None:
-        on = m.is_lead and spec.slug in REMOTE_CONTROL_LEADS
+        on = m.is_lead
     name = shlex.quote(f"{spec.slug} {m.agent_id}")
     return f"""RC=()
 if [ "${{TEAM_REMOTE_CONTROL:-{int(on)}}}" = 1 ]; then RC=(--remote-control {name}); fi

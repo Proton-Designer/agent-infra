@@ -127,7 +127,7 @@ class Member:
         False  # adopted teams: added from the console, so the host starts, stops and revokes it
     )
     remote_control: bool | None = (
-        None  # start with Claude Code Remote Control; None = remote_control_on's default
+        None  # start with Claude Code Remote Control; None = on for a team's lead only
     )
 
     @property
