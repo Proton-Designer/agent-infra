@@ -48,7 +48,7 @@ async def test_messages_are_found_by_their_words_and_odd_input_is_harmless(hub):
     for q in ("zeppelin rep", 'zeppelin" OR "x', "NEAR(", "*", "a:b"):
         await ask(c, q)
     got = await ask(c, "zeppelin rep")
-    assert got["Messages"][0]["href"] == "/dashboard/channels/room-general"
+    assert got["Messages"][0]["href"] == "/dashboard/channels/room-general?m=m1"
 
 
 async def test_search_is_the_owners_only(hub):

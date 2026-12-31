@@ -18,6 +18,8 @@ from tests.console.test_console import client
 from tests.console.test_home_next import c  # noqa: F401
 from tests.scratch.conftest import pad  # noqa: F401  a team "build" with a lead, and an agent of its own
 
+pytestmark = pytest.mark.serial  # a real browser
+
 URL = "/dashboard/home-next/map.json"
 
 
@@ -44,7 +46,6 @@ async def test_only_his_session(hub, c):  # noqa: F811
     assert (await client(hub.app).get(URL)).status_code in (401, 403)
 
 
-@pytest.mark.serial  # a real browser
 def test_the_map_in_a_browser() -> None:
     exe = find_browser()
     if not exe:
