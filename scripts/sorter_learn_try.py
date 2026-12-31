@@ -8,10 +8,13 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import sys
 from collections import namedtuple
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from hub.sorter import check
 from hub.sorter.likeness import words
