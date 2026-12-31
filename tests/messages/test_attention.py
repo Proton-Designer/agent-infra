@@ -577,7 +577,7 @@ def test_nothing_reaches_the_owner_except_through_dispatch_owner():
     )
     assert scripts == ["heartbeat.sh", "watchdog.sh"]
     assert (
-        'echo "$now $name" >>"$DATA/heartbeat/alerts"'
+        'echo "$now ${name%%-*}" >>"$DATA/heartbeat/alerts"'
         in (HUB.parent / "scripts" / "watchdog.sh").read_text()
     )
     assert (

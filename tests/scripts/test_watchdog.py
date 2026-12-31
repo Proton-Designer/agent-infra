@@ -187,6 +187,18 @@ def test_a_slow_but_healthy_service_is_never_restarted(rig):
     assert rig.did() == []
 
 
+def test_the_hub_can_read_what_the_alarm_about_any_service_leaves(rig):
+    from hub.messages.attention import _HEARTBEAT
+
+    for service in rig.services.values():
+        service.hangs = True
+    for _ in range(20):
+        rig.run()
+    lines = (rig.data / "heartbeat" / "alerts").read_text().splitlines()
+    assert len(lines) == len(rig.services) == len(rig.ntfy.posts)
+    assert all(_HEARTBEAT.match(x) for x in lines), lines
+
+
 def test_a_repeated_hang_gets_two_restarts_an_hour_then_one_alert(rig):
     rig.services["hub"].hangs = True
     said = [rig.run().stderr for _ in range(20)]
