@@ -109,13 +109,11 @@ def test_the_chat_tab_in_a_browser() -> None:
                 f"{FEED}.querySelector('[data-id=\"{seen[0]}\"]').getBoundingClientRect().top"
             )
             assert abs(now - seen[1]) <= 2, (seen, now)
-            for _ in range(4):
-                page.js(f"{FEED}.scrollTop = 0; 1")
-                wait(
-                    "!document.querySelector('.more-b') || document.querySelector('.more-b').textContent !== 'Loading…'",
-                    "loaded",
-                )
-            wait(f"{LINES}[0] === 0 && !document.querySelector('.more-b')", "the first message")
+            # scrolling up is enough: each stretch comes by itself, until there is no more
+            wait(
+                f"({FEED}.scrollTop = 0, {LINES}[0] === 0 && !document.querySelector('.more-b'))",
+                "the first message",
+            )
             assert page.js(LINES) == list(range(N))  # all of them, once, in order
 
             # half a thought stays with its chat

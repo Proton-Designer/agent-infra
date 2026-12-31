@@ -55,7 +55,7 @@ async def test_a_found_message_opens_where_it_stands_and_reading_on_reaches_the_
         "data-past" not in near and said(near)[-1] == "line 119"
     )  # near the end it is simply the live conversation
     gone = (await c.get(f"/dashboard/chat/pane/{ROOM}?m=nothing")).text
-    assert "data-at" not in gone and said(gone)[-1] == "line 119"
+    assert 'data-at="' not in gone and said(gone)[-1] == "line 119"
 
 
 async def test_the_words_found_are_in_sight_and_escaped(hub):

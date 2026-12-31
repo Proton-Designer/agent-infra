@@ -116,3 +116,4 @@
   .kb-up .page > section.cs[data-view="pane"] { position:fixed; left:0; right:0; top:var(--vvt,0px); height:var(--vvh,100dvh); z-index:55; } .kb-up #cpane .cp-chat > .post { padding-bottom:6px; }
   .cp-pin { min-height:44px; } .cl-ic { width:44px; height:44px; } .cl-mi { min-height:44px; display:flex; align-items:center; }
 }
+@media (hover:hover) and (min-width:801px) { .crow:hover .ctime, .crow:has(.cmenu:focus-visible) .ctime { visibility:hidden; } }  /* its menu button stands there */
