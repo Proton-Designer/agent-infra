@@ -179,14 +179,19 @@ async def _seeded(request: Request) -> None:
 async def page_context(request: Request, ctx: AuthContext) -> dict[str, Any]:
     """Everything `console/home/page.html` needs besides the console's own frame."""
     from hub.console.home_page import _mentionable, latest_reply
+    from hub.console.scratch_router import pad_data
 
     db = get_db(request)
     await _seeded(request)
     data = await _body_data(request, await _load(request, ctx))
-    return data | {
-        "mentionable": await _mentionable(db),
-        "reply": await latest_reply(db, ctx.agent_id),
-    }
+    return (
+        data
+        | await pad_data(request)
+        | {
+            "mentionable": await _mentionable(db),
+            "reply": await latest_reply(db, ctx.agent_id),
+        }
+    )
 
 
 @router.get("/home-next", response_class=HTMLResponse)

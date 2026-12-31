@@ -1,0 +1,252 @@
+"""NIGHT-3, item 1: a note waits, goes out once, says where it went, and what Ayman changes is remembered."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from hub.auth.deps import AuthContext
+from hub.rooms.errors import HubError
+from hub.scratch import router
+from hub.scratch.router import Lesson, Question, Who
+from hub.sorter.session import SorterDown
+from tests.scratch.conftest import HIM, answer
+
+NOW = datetime(2026, 12, 31, 9, tzinfo=UTC)
+LATER = NOW + timedelta(minutes=3)
+
+
+async def tasks(pad, state: str = "submitted") -> list[tuple[str, str, str]]:
+    rows = await pad.db.fetchall(
+        "SELECT t.title, t.assignee_id, m.body FROM tasks t JOIN messages m ON m.id=t.message_id WHERE t.state=? ORDER BY m.seq",
+        (state,),
+    )
+    return [(r["title"], r["assignee_id"], r["body"]) for r in rows]
+
+
+async def one(pad, now=LATER):
+    return (await pad.notes(now))[0]
+
+
+async def test_a_note_waits_its_time_and_then_becomes_a_card_of_the_teams_lead(pad):
+    await pad.add(HIM, "the settings page jumps", NOW)
+    await pad.turn(LATER - timedelta(seconds=1))
+    assert (await one(pad)).state == "waiting" and not pad.haiku.asked
+    await pad.turn(LATER)
+    n = await one(pad)
+    assert (
+        n.state == "sent" and n.routes[0].name == "Build" and n.routes[0].stage == "Not started yet"
+    )
+    ((title, who, body),) = await tasks(pad)
+    assert (title, who) == ("Fix the settings page", "build-lead")
+    assert "the settings page jumps" in body and "Haiku chose you" in body
+    await pad.turn(LATER + timedelta(minutes=9))
+    assert len(await tasks(pad)) == 1
+
+
+async def test_an_edit_starts_the_time_again_and_the_new_words_go_out(pad):
+    note = await pad.add(HIM, "old words", NOW)
+    await pad.edit(HIM, note, "new words", NOW + timedelta(minutes=2))
+    await pad.turn(LATER)
+    assert (await one(pad)).state == "waiting"
+    await pad.turn(NOW + timedelta(minutes=5))
+    assert pad.haiku.asked[0].note == "new words"
+    with pytest.raises(HubError, match="already gone out"):
+        await pad.edit(HIM, note, "too late", LATER)
+
+
+async def test_held_stays_until_it_is_sent_and_a_deleted_one_never_goes(pad):
+    held, gone = await pad.add(HIM, "held", NOW), await pad.add(HIM, "gone", NOW)
+    await pad.hold(HIM, held, NOW)
+    await pad.remove(HIM, gone, NOW)
+    for _ in range(3):
+        await pad.turn(LATER + timedelta(days=1))
+    assert not pad.haiku.asked
+    await pad.send_now(HIM, held, LATER)
+    await pad.turn(LATER)
+    assert [q.note for q in pad.haiku.asked] == ["held"]
+
+
+async def test_one_note_can_be_several_tasks_for_different_people(pad):
+    pad.haiku.says = [
+        answer(part="fix the page"),
+        answer(title="Call the bank", part="call the bank", to="me"),
+        answer(title="Tidy the notes", part="not in the note", to="agent:solo"),
+    ]
+    await pad.add(HIM, "fix the page and call the bank", NOW)
+    await pad.turn(LATER)
+    got = await tasks(pad)
+    assert {(t, w) for t, w, _ in got} == {
+        ("Fix the settings page", "build-lead"), ("Call the bank", "ayman"), ("Tidy the notes", "solo"),
+    }  # fmt: skip
+    bodies = {t: b for t, _, b in got}
+    assert "\n\nfix the page\n" in bodies["Fix the settings page"]
+    assert (
+        "\n\nfix the page and call the bank\n" in bodies["Tidy the notes"]
+    )  # words that are not in it are not taken
+
+
+@pytest.mark.parametrize(
+    "says", [{"sure": False}, {"to": "team:nobody"}, {"to": None, "guesses": ["team:build", "x"]}]
+)
+async def test_not_sure_or_not_on_the_list_is_a_question_and_makes_nothing(pad, says):
+    pad.haiku.says = [answer(**says)]
+    await pad.add(HIM, "something", NOW)
+    await pad.turn(LATER)
+    assert (await one(pad)).state == "ask" and not await tasks(pad)
+
+
+async def test_an_answer_makes_the_task_and_is_shown_to_haiku_the_next_time(pad):
+    pad.haiku.says = [answer(sure=False)]
+    await pad.add(HIM, "write a tweet about the launch", NOW)
+    await pad.turn(LATER)
+    assert await pad.choose(HIM, (await one(pad)).routes[0].id, "agent:solo", LATER) == "solo"
+    assert [(w) for _, w, _ in await tasks(pad)] == ["solo"]
+    assert (await one(pad)).state == "sent"
+    await pad.add(HIM, "another tweet", LATER)
+    await pad.turn(LATER + timedelta(minutes=3))
+    lesson = pad.haiku.asked[1].lessons[0]
+    assert lesson.chosen == "agent:solo" and "tweet" in lesson.about
+
+
+async def test_moving_a_task_takes_it_from_the_first_one_and_counts_as_a_mistake(pad):
+    await pad.add(HIM, "tidy the notes", NOW)
+    await pad.turn(LATER)
+    assert await pad.score(LATER) == (1, 1)
+    route = (await one(pad)).routes[0]
+    await pad.choose(HIM, route.id, "agent:solo", LATER)
+    assert [w for _, w, _ in await tasks(pad)] == ["solo"]
+    assert [w for _, w, _ in await tasks(pad, "canceled")] == ["build-lead"]
+    assert await pad.score(LATER) == (0, 1)
+    assert "Ayman chose you" in (await tasks(pad))[0][2]
+
+
+async def test_a_task_that_was_started_is_not_moved(pad):
+    await pad.add(HIM, "tidy the notes", NOW)
+    await pad.turn(LATER)
+    route = (await one(pad)).routes[0]
+    async with pad.db.write() as c:
+        await c.execute(
+            "UPDATE tasks SET state='working', claimed_at='x' WHERE message_id=?", (route.task_id,)
+        )
+    with pytest.raises(HubError, match="has been started"):
+        await pad.choose(HIM, route.id, "agent:solo", LATER)
+    assert not await pad.lessons()
+
+
+async def test_take_back_brings_the_note_back_and_only_its_own_part_of_a_bigger_one(pad):
+    note = await pad.add(HIM, "tidy the notes", NOW)
+    await pad.turn(LATER)
+    await pad.take_back(HIM, (await one(pad)).routes[0].id, LATER)
+    n = await one(pad)
+    assert (n.id, n.state, n.routes) == (note, "held", ()) and not await tasks(pad)
+    pad.haiku.says = [
+        answer(part="fix it"),
+        answer(title="Call the bank", part="call the bank", to="me"),
+    ]
+    await pad.edit(HIM, note, "fix it, call the bank", LATER)
+    await pad.send_now(HIM, note, LATER)
+    await pad.turn(LATER)
+    bank = next(
+        r
+        for r in next(x for x in await pad.notes(LATER) if x.id == note).routes
+        if r.chosen == "me"
+    )
+    await pad.take_back(HIM, bank.id, LATER)
+    got = {(x.text, x.state) for x in await pad.notes(LATER)}
+    assert got == {("fix it, call the bank", "sent"), ("call the bank", "held")}
+
+
+async def test_when_haiku_is_away_the_note_waits_and_says_why_then_goes(pad):
+    pad.haiku.fails = SorterDown("limit")
+    await pad.add(HIM, "x y z", NOW)
+    await pad.turn(LATER)
+    n = await one(pad)
+    assert n.state == "waiting" and "plan's limit" in n.said and n.send_at > LATER
+    pad.haiku.fails = None
+    await pad.turn(n.send_at)
+    assert (await one(pad)).state == "sent"
+
+
+async def test_no_answer_four_times_is_a_question_not_an_endless_wait(pad):
+    pad.haiku.fails = SorterDown("crash")
+    await pad.add(HIM, "x y z", NOW)
+    at = LATER
+    for _ in range(4):
+        await pad.turn(at)
+        at += timedelta(hours=1)
+    assert (await one(pad)).state == "ask" and len(pad.haiku.asked) == 4
+
+
+async def test_a_hub_that_died_while_handing_out_makes_no_second_task(pad):
+    await pad.add(HIM, "x y z", NOW)
+    await pad.turn(LATER)
+    async with (
+        pad.db.write() as c
+    ):  # as if it had died after the task was made and before it was written down
+        await c.execute("UPDATE scratch_routes SET state='new', task_id=NULL")
+        await c.execute("UPDATE scratch_notes SET state='routing'")
+    pad._recovered = False  # noqa: SLF001  the next hub
+    await pad.turn(LATER)
+    n = await one(pad)
+    assert n.state == "sent" and n.routes[0].task_id and len(await tasks(pad)) == 1
+
+
+async def test_a_hub_that_died_before_an_answer_asks_again(pad):
+    await pad.add(HIM, "x y z", NOW)
+    async with pad.db.write() as c:
+        await c.execute("UPDATE scratch_notes SET state='routing'")
+    await pad.turn(LATER)
+    assert (await one(pad)).state == "sent"
+
+
+async def test_a_plain_note_is_kept_and_makes_nothing(pad):
+    pad.haiku.says = [answer(kind="note")]
+    await pad.add(HIM, "nice sky", NOW)
+    await pad.turn(LATER)
+    assert (await one(pad)).state == "kept" and not await tasks(pad)
+
+
+async def test_only_ayman(pad):
+    agent = AuthContext("solo", "claude_code", "owner", "permanent", None, HIM.scopes, "t")
+    with pytest.raises(HubError, match="only Ayman"):
+        await pad.add(agent, "x", NOW)
+
+
+async def test_a_refused_team_becomes_a_question_with_the_reason(pad):
+    async with pad.db.write() as c:
+        await c.execute("UPDATE teams SET room_id=NULL")
+    await pad.add(HIM, "x y z", NOW)
+    await pad.turn(LATER)
+    n = await one(pad)
+    assert n.state == "ask" and "no room" in n.routes[0].why
+
+
+async def test_without_a_chosen_account_the_last_of_the_list_is_used(pad):
+    assert await pad.account() == "/b"
+    async with pad.db.write() as c:
+        await c.execute(
+            "INSERT INTO hub_state(key, value, updated_at) VALUES ('sorter_account','/a','x')"
+        )
+    assert await pad.account() == "/a"
+
+
+def test_an_old_lesson_that_fits_is_found_behind_many_newer_ones():
+    old = Lesson("Write tweets about the launch", "agent:solo")
+    newer = [Lesson(f"Repair engine number {n}", "team:build") for n in range(50)]
+    assert router.nearest("a tweet for the new launch", [*newer, old])[0] == old
+
+
+def test_an_answer_that_is_no_answer_is_one_question():
+    q = Question("Buy milk", (Who("me", "You"),))
+    for raw in (
+        [],
+        ["x"],
+        [{"title": ""}],
+        [{"title": 5, "to": 7, "guesses": "me", "sure": "yes"}],
+    ):
+        (r,) = router.check(raw, q)
+        assert r.to is None and r.part == "Buy milk"
+    assert replace(r, title="x").guesses == ()

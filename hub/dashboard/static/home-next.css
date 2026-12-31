@@ -102,3 +102,15 @@ a.h-btn{display:inline-flex;align-items:center;justify-content:center;min-height
 @media(max-width:760px){.h-scroll.h-scroll{max-height:30dvh}}
 /* MENU-2: an item of Coming up is a button that opens its panel */
 button.h-item{background:none;border:0;border-radius:0;font-weight:400}button.h-item:hover strong{color:var(--accent)}
+
+/* the scratch pad */
+.h-padbox{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0}.h-padbox .n-bar{gap:4px 14px;flex-wrap:wrap;align-items:baseline}.h-padbox h2{margin:0!important}
+.h-padform{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:end;margin:0}.h-padform[hidden]{display:none}
+.h-padform textarea{width:100%;min-height:44px;max-height:240px;resize:none;font-size:16px;line-height:1.4;padding:10px 12px;field-sizing:content}.h-padform button{min-height:44px;min-width:76px}
+.h-padrow{padding:12px 14px;display:grid;gap:6px;min-width:0}.h-padrow+.h-padrow{border-top:1px solid var(--line)}
+.h-padtop{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:14px;align-items:start}.h-padtext{margin:0;overflow-wrap:anywhere;white-space:pre-wrap}.h-padtop .h-tag{max-width:260px;text-align:right}
+.h-padroute{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 14px;align-items:center;padding:8px 12px;background:var(--s2);border-radius:var(--r-sm)}
+.h-padroute strong{display:block;font-weight:600;overflow-wrap:anywhere}.h-padroute small{display:block;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
+.h-padroute form,.h-padacts form{margin:0}.h-padroute .n-act{width:auto;padding:0 12px}.h-padacts{gap:4px 16px}.h-padacts .n-link,.h-padroute .n-link{font-size:13px;min-height:32px;display:inline-flex;align-items:center}
+.h-padpop form{margin:0}.hx .h-padpop .n-opt{width:100%;min-height:36px;padding:6px 10px;border:0;background:none;box-shadow:none;font-weight:400;font-size:14px;text-align:left;justify-content:flex-start}.hx .h-padpop .n-opt:hover,.hx .h-padpop .n-opt:focus-visible{background:var(--s3)}#pad-delay{width:auto;min-height:32px;font-size:13px;padding:2px 26px 2px 8px}
+@media (max-width:760px){.h-padtop,.h-padroute{grid-template-columns:minmax(0,1fr)}.h-padtop .h-tag{text-align:left}.h-padacts .n-link,.h-padroute .n-link,#pad-delay{min-height:44px}#pad-delay{font-size:16px}.hx .h-padpop .n-opt{min-height:44px}}
