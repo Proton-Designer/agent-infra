@@ -141,3 +141,36 @@
     if (first) first.focus();
   }, true);
 })();
+
+/* A question of this screen is a dialog: opened when the page brought one, closed by Escape, beside it and Cancel (nothing was
+   written yet). The keyboard goes back to what was pressed. */
+(function () {
+  "use strict";
+  var from = "", doc = document;
+  function key(el) {  // a name for what was pressed that also holds after the redraw
+    var f = el && el.closest("form, a, summary"), r = el && el.closest("[data-rule], [data-schedule]");
+    return f ? [r ? r.getAttribute("data-rule") || r.getAttribute("data-schedule") : "", f.getAttribute("hx-post") || f.className] : "";
+  }
+  function back() {
+    if (!from) return;
+    var want = from.join("|"), all = doc.querySelectorAll("#rules-root form[hx-post] button[type=submit], #rules-root summary");
+    for (var i = 0; i < all.length; i++) if (all[i].getClientRects().length && key(all[i]) && key(all[i]).join("|") === want) return all[i].focus({ preventScroll: true });
+  }
+  function show() {
+    var d = doc.querySelector("#rules-root dialog[data-open]"); if (!d || d.open) return;
+    d.showModal(); var b = d.querySelector("button[type=submit]"); if (b) b.focus();
+  }
+  function shut(d) { d.close(); d.removeAttribute("data-open"); back(); }
+  show();
+  doc.addEventListener("htmx:beforeRequest", function (e) { var f = e.detail.elt; if (f.closest && f.closest("#rules-root") && !f.closest("dialog")) from = key(f.querySelector("button[type=submit]") || f); });
+  doc.addEventListener("htmx:afterSettle", function () {
+    if (doc.querySelector("#rules-root dialog[data-open]")) return show();
+    if (from && (!doc.activeElement || doc.activeElement === doc.body)) back();
+  });
+  doc.addEventListener("click", function (e) {
+    var d = e.target.closest && e.target.closest("#rules-root dialog"); if (!d) return;
+    if (e.target.closest("[data-close]")) { e.preventDefault(); e.stopPropagation(); return shut(d); }
+    if (e.target === d) { var r = d.getBoundingClientRect(); if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) shut(d); }
+  }, true);
+  doc.addEventListener("cancel", function (e) { if (e.target.closest && e.target.closest("#rules-root")) { e.preventDefault(); shut(e.target); } }, true);
+})();

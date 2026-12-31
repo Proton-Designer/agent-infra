@@ -100,6 +100,9 @@ nav.n-tabs .n-bell{position:sticky;right:0;flex:none;padding:0 2px 0 8px;border-
 .nb{overflow-anchor:none}
 .n-tabs a{display:inline-flex;align-items:center;min-height:44px;padding:0 14px;font-size:15px;color:var(--muted);border-bottom:2px solid transparent;text-decoration:none}
 .n-tabs a.on{color:var(--fg);border-color:var(--accent)}
+/* every tab of Settings has the same width and the strip the same place, so going from tab to tab moves nothing but the content */
+html:has(nav.n-tabs){scrollbar-gutter:stable}nav.n-tabs{grid-column:1/-1;min-width:0}nav.n-tabs a{white-space:nowrap}
+.page:has(>nav.n-tabs[aria-label=Settings]){max-width:1028px}
 .n-bell{display:inline-flex;gap:6px;min-height:44px}
 .nb h2{display:block;margin:0 0 8px}.nb h2:focus{outline:0}
 .n-txt{min-width:0;overflow-wrap:anywhere}.n-txt strong{display:block}.n-set>.n-txt{justify-self:start}
