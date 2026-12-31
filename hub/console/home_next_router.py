@@ -165,7 +165,8 @@ def say_count(bar: dict[str, Any], count: int) -> None:
     bar["needs"] = count
     for p in bar.get("pills") or []:
         if p.get("key") == "needs":
-            p["value"], p["warn"] = str(count), count > 0
+            if p["value"] != str(count):
+                p["value"], p["warn"], p["tip"] = str(count), count > 0, home.needs_tip(count)
 
 
 async def _seeded(request: Request) -> None:
