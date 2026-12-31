@@ -103,13 +103,16 @@ async def _teach(
     domain_id: str | None = None,
     project_id: str | None = None,
     verdict: str | None = None,
+    moved: bool = False,
+    replaced: str | None = None,
+    mark_before: str | None = None,
 ) -> None:
     await c.execute("UPDATE sort_examples SET active=0 WHERE result_id=? AND active=1", (r["id"],))
     await c.execute(
-        "INSERT INTO sort_examples(id, result_id, source_id, about, domain_id, project_id, verdict, at)"
-        " VALUES (?,?,?,?,?,?,?,?)",
-        (new_id(), r["id"], r["source_id"], r["summary"], domain_id, project_id, verdict, iso(now)),
-    )
+        "INSERT INTO sort_examples(id, result_id, source_id, about, domain_id, project_id, verdict, at, moved, replaced, mark_before)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        (new_id(), r["id"], r["source_id"], r["summary"], domain_id, project_id, verdict, iso(now), int(moved), replaced, mark_before),
+    )  # fmt: skip
 
 
 async def keep(c: aiosqlite.Connection, r: Any, now: datetime) -> None:
@@ -117,16 +120,19 @@ async def keep(c: aiosqlite.Connection, r: Any, now: datetime) -> None:
     await _teach(c, r, now, domain_id=r["domain_id"], verdict="keep")
 
 
-async def follow(db: Database, ctx: AuthContext, project_id: str, now: datetime) -> str:
-    """After a project the sorter found changed its domain, or that was undone: what it was made of now teaches the domain it is
-    in. Back where the sorter had put it, the correction goes again. The domain's path when something is learned, else ""."""
+async def follow(
+    db: Database, ctx: AuthContext, project_id: str, was: str | None, now: datetime
+) -> str:
+    """After a change or an undo of a project the sorter found, which was in the domain `was`: when it is in another one now, what it
+    was made of teaches that domain. Back where the sorter had put it, what the move taught goes again and what it had replaced
+    counts again; a correction he made himself is never ended here. The domain's path when something is learned, else ""."""
     _only_him(ctx)
     async with db.write() as c:
         p = await _one(
             c, "SELECT domain_id, found_by FROM project_info WHERE goal_id=?", (project_id,)
         )
         tree = {d.id: d.path for d in await domains.tree(c)}
-        if p is None or p["found_by"] != "sorter":
+        if p is None or p["found_by"] != "sorter" or p["domain_id"] == was:
             return ""
         to = p["domain_id"] if p["domain_id"] in tree else None
         async with c.execute(
@@ -138,20 +144,24 @@ async def follow(db: Database, ctx: AuthContext, project_id: str, now: datetime)
         for r in rows:
             had = await _one(
                 c,
-                "SELECT domain_id FROM sort_examples WHERE result_id=? AND active=1",
+                "SELECT id, domain_id, moved, replaced, mark_before FROM sort_examples WHERE result_id=? AND active=1",
                 (r["id"],),
             )
+            by_move = had is not None and bool(had["moved"])
             if to is None or (to == r["domain_id"] and r["verdict"] != "unclear"):
-                if had is not None:
+                if had is not None and by_move:
+                    await c.execute("UPDATE sort_examples SET active=0 WHERE id=?", (had["id"],))
                     await c.execute(
-                        "UPDATE sort_examples SET active=0 WHERE result_id=? AND active=1",
-                        (r["id"],),
+                        "UPDATE sort_examples SET active=1 WHERE id=?", (had["replaced"],)
                     )
-                    await _mark(c, r["id"], None, now)
+                    await _mark(c, r["id"], had["mark_before"], now)
                 continue
             learned = True
             if had is None or had["domain_id"] != to:
-                await _teach(c, r, now, domain_id=to, project_id=project_id)
+                before = (had["replaced"], had["mark_before"]) if had is not None and by_move else (had and had["id"], r["mark"])  # fmt: skip
+                await _teach(
+                    c, r, now, domain_id=to, project_id=project_id, moved=True, replaced=before[0], mark_before=before[1],
+                )  # fmt: skip
                 await _mark(c, r["id"], "wrong", now)
         if learned:
             await audit(c, ctx.agent_id, "sorter.learn", project_id, {"by": "move"})

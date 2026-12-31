@@ -26,6 +26,7 @@ from hub.console.text import clean
 from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, render
 from hub.db.audit import audit
+from hub.db.conn import Database
 from hub.domains import service as domains
 from hub.domains.mode import board_mode
 from hub.limits import get_limits
@@ -502,6 +503,11 @@ async def owners(
     return _retarget(page) if error else page
 
 
+async def _domain_of(db: Database, project: str) -> str | None:
+    row = await db.fetchone("SELECT domain_id FROM project_info WHERE goal_id=?", (project,))
+    return row["domain_id"] if row else None
+
+
 @router.post("/home-next/domain", response_class=HTMLResponse)
 async def domain(
     request: Request,
@@ -512,13 +518,14 @@ async def domain(
 ) -> HTMLResponse:
     db = get_db(request)
     build = _project_of(project, panel)
+    was = await _domain_of(db, project)
     try:
         change = await projects.set_domain(db, request.app.state, ctx, project, domain or None)
     except HubError as e:
         return _retarget(
             await _panel(request, ctx, build, status=e.status_code, error=f"Nothing changed: {_why(e)}")
         )  # fmt: skip
-    now_under = await learning.follow(db, ctx, project, datetime.now(UTC)) if change else ""
+    now_under = await learning.follow(db, ctx, project, was, datetime.now(UTC)) if change else ""
     text = (
         f"Saved. Messages like this go under {clean(now_under, 130)} from now on."
         if now_under
@@ -596,9 +603,12 @@ async def delete(
 async def undo(
     request: Request, change: str = Form(max_length=ID), ctx: AuthContext = Depends(_him)
 ) -> HTMLResponse:
+    db = get_db(request)
     try:
-        project = await projects.undo(get_db(request), request.app.state, ctx, change)
-        await learning.follow(get_db(request), ctx, project, datetime.now(UTC))
+        row = await db.fetchone("SELECT goal_id FROM project_changes WHERE id=?", (change,))
+        was = await _domain_of(db, row["goal_id"]) if row else None
+        project = await projects.undo(db, request.app.state, ctx, change)
+        await learning.follow(db, ctx, project, was, datetime.now(UTC))
     except HubError as e:
         return await _body(request, ctx, status=e.status_code, error=f"Not undone: {_why(e)}")
     return await _body(request, ctx, sent="Undone.")
