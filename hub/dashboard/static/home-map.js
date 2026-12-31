@@ -100,7 +100,7 @@
         var p = place([o.w[0] + Math.cos(b) * r, o.w[1] + Math.sin(b) * r * 0.55, o.w[2] + Math.sin(b) * r]);
         dot(p, 2.3 * p.k, m.state === "off" ? C.muted : m.state === "busy" ? C.ok : C.accent, m.state === "off" ? 0.4 : 0.95, m.state === "busy" ? 4 : 0);
       });
-      if (o.kind === "team" && !phone) { g.globalAlpha = lit ? 1 : 0.62 * Math.min(1, o.s.k); g.fillStyle = C.fg; g.font = "500 12px " + getComputedStyle(doc.body).fontFamily; g.textAlign = "center"; g.fillText(o.name, o.s.x, o.s.z > 0 ? o.s.y - 22 * o.s.k : o.s.y + 30 * o.s.k); }  // behind the hub: above it, not across it
+      if (o.kind === "team" && !phone) { g.globalAlpha = lit ? 1 : 0.62 * Math.min(1, o.s.k); g.fillStyle = C.fg; g.font = "500 12px " + getComputedStyle(doc.body).fontFamily; g.textAlign = "center"; g.fillText(o.name, o.s.x, o.s.y < hub.y ? o.s.y - 22 * o.s.k : o.s.y + 30 * o.s.k); }  // away from the hub, never across it
     }
     back.forEach(node);
     ball.forEach(function (b) { var p = place([b[0] * 0.3 * breath, b[1] * 0.3 * breath, b[2] * 0.3 * breath]); dot(p, 1.25 * p.k, C.accent, p.z < 0 ? 0.95 : 0.22); });
