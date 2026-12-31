@@ -268,7 +268,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             settings.sorter_accounts,
             lambda a: ClaudeChooser(settings.sorter_claude, a),
             settings.wake_timezone,
-            shown=settings.board != "off",  # it is shown on the new Home only
+            visible=settings.board != "off",  # it is shown on the new Home only
         )
         quota.configure(settings.quota_lite_pct, settings.quota_hold_pct)
         quota_task: asyncio.Task[None] | None = None
