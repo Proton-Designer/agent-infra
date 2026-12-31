@@ -18,7 +18,7 @@ from hub.dashboard.router import SECURITY_HEADERS, render
 from hub.db.conn import Database
 from hub.messages import attachments
 from hub.rooms.errors import HubError
-from hub.teams import directives, pipeline, project_tasks
+from hub.teams import blockers, directives, pipeline, project_tasks
 
 NONE = "none"  # "No project", chosen; an empty value is a project not chosen yet
 
@@ -212,6 +212,15 @@ async def _create(
     title, details = project_tasks.shorten(title, details)
     owned = False
     try:
+        waits = None
+        if after.strip():  # looked up before anything is written: a mistyped title changes nothing
+            found = await _named_card(db, after.strip())
+            if found is None:
+                return _err("Starts after: no open card of that title; pick one from the list")
+            waits = f"live:{found}" if after_live else found
+            if owner.startswith("agent:"):
+                return _err("only a team's card can start after another card: pick a team")
+            await blockers.check_after(db, ctx, waits)
         if owner and project:  # "Nobody owns this project yet": he picks, then the task goes there
             kind, _, who = owner.partition(":")
             if kind not in ("team", "agent") or not ID.match(who):
@@ -220,12 +229,6 @@ async def _create(
             assign = {"team_id": who} if kind == "team" else {"agent_ids": [who]}
             await directives.assign_directive(db, state, ctx, project, assign)
             owned = True
-        waits = None
-        if after.strip():
-            found = await _named_card(db, after.strip())
-            if found is None:
-                return _err("Starts after: no open card of that title; pick one from the list")
-            waits = f"live:{found}" if after_live else found
         out = await project_tasks.add_project_task(
             db,
             state,
@@ -252,7 +255,7 @@ async def _create(
         return _err(said, e.status_code)
     note = out["note"]
     if waits:
-        note += " It starts by itself when that card is met."
+        note += f" It starts by itself when that card is {'live' if after_live else 'done'}."
     elif (
         start == "in_progress"
     ):  # the task is there whatever this says: never an error from here on

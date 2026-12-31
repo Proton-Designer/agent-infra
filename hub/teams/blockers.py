@@ -92,7 +92,14 @@ async def alive(db: Database, agent_id: str | None) -> bool:
 
 
 async def target(
-    db: Database, ctx: AuthContext, r: Any, on_kind: str, on_id: str, until: Any
+    db: Database,
+    ctx: AuthContext,
+    r: Any,
+    on_kind: str,
+    on_id: str,
+    until: Any,
+    *,
+    written: bool = False,
 ) -> tuple[str, str, str | None, str | None]:
     """(on_kind, on_id, until_kind, until_id) of what a caller asked to block the card `r` on. on_kind `card` and `date` are short for
     "that card's holder, until it completes" and "nobody, until that date"."""
@@ -117,13 +124,14 @@ async def target(
         raise HubError(422, "until is card:<id>, live:<id> or date:<ISO-8601>")
     live, kind = kind == "live", "card"
     other = await pipeline.get_task(db, ctx, ref, lite=True)  # 404 for a card the caller cannot see
-    if live and await is_live(db, ref):
+    # `written`: the waiting card exists already, so a wait that is over by now is written all the same and the next look ends it
+    if live and not written and await is_live(db, ref):
         raise HubError(409, "that card is already live: there is nothing to wait for")
-    if live and other["state"] in ("canceled", "failed"):
+    if live and not written and other["state"] in ("canceled", "failed"):
         raise HubError(409, f"that card is {other['state']}: it will not be live")
     if live:
         ref += LIVE
-    elif other["stage"] == "complete":
+    elif other["stage"] == "complete" and not written:
         raise HubError(409, f"that card is already {other['state']}: there is nothing to wait for")
     if on_kind != "card":
         return on_kind, on_id, kind, ref
@@ -417,7 +425,7 @@ async def wait_new(db: Database, state: Any, ctx: AuthContext, task_id: str, aft
     """A card that was just written and starts after another: blocked at once, with nobody to ring. `after` is <card> or live:<card>."""
     live = after.startswith("live:")
     ref = after.removeprefix("live:").removeprefix("card:")
-    on_kind, on_id, kind, until = await target(db, ctx, None, "card", ref, f"live:{ref}" if live else None)  # fmt: skip
+    on_kind, on_id, kind, until = await target(db, ctx, None, "card", ref, f"live:{ref}" if live else None, written=True)  # fmt: skip
     ts = now()
     async with db.write() as c:
         await no_ring(c, task_id, str(until))

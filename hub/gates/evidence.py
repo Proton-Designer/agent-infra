@@ -287,11 +287,14 @@ def _of_the_card(row: Any, commits: set[str], trees: dict[str, str]) -> bool:
 
 async def handin_line(db: Database, agent_id: str | None, task_id: str) -> str:
     """For a handed-in card: did its holder run `make handin` on its newest commit? It only says; it never blocks."""
-    from hub.teams import approval
+    from hub.teams import approval, truth
 
-    tip = await approval.current_tip(db, task_id)
+    repo, tip, _ = await approval.newest(db, task_id)
     if not agent_id or not tip:
         return ""
+    makefile = await truth.git(repo, "show", f"{tip}:Makefile")
+    if not re.search(r"^handin\s*:", makefile or "", re.MULTILINE):
+        return ""  # nothing to run in that repository
     _, trees = await _card_commits(db, task_id)
     last: int | None = None
     for row in await db.fetchall(

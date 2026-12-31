@@ -107,3 +107,16 @@ def test_a_review_request_is_recorded_as_one(tmp_path):
     assert typed == "look at it (card 01CARD)\n" and asked == "sent eng2 --review 01CARD\n"
     done, _, _ = run(tmp_path, "--review", "01CARD", "--no-card", "x")
     assert done.returncode == 5
+
+
+def test_a_task_that_waits_is_not_typed_and_its_words_are_on_the_card(tmp_path):
+    done, typed, asked = run(tmp_path, "--new", "Fix it", "--after", "01A", "then tidy up")
+    assert done.returncode == 0 and typed == "", done
+    assert "CARD 01CARD waits; the hub opens it and tells eng2" in done.stdout
+    assert asked == "sent eng2 --new Fix it --after 01A --details then tidy up\n"
+
+
+@pytest.mark.parametrize("code", [1, 2, 4])
+def test_a_task_that_waits_is_never_typed_when_its_card_was_not_made(tmp_path, code):
+    done, typed, _ = run(tmp_path, "--new", "Fix it", "--when-live", "01A", "go", card_exit=code)
+    assert done.returncode != 0 and typed == "", done

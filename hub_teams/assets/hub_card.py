@@ -473,6 +473,10 @@ def sent(to: str, flags: dict[str, str]) -> int:
         body["details"] = "\n".join([f"Spec: {spec}", *(f"{k}: {v}" for k, v in fields.items())])
     if after := _after(flags):
         body["after"] = after
+    if said := flags.get(
+        "--details", ""
+    ):  # a card that waits: the message is not typed, so it is here
+        body["details"] = "\n".join(x for x in (body.get("details", ""), said) if x)
     status, got = call("/v1/pipeline/dispatch", body, tok, CLI_TIMEOUT_S)
     if status == 200:
         print(got.get("task_id", ""))
@@ -585,7 +589,7 @@ def main(argv: list[str]) -> int:
     if argv[:1] == ["sent"] and len(argv) >= 4 and len(argv) % 2 == 0:
         flags = dict(zip(argv[2::2], argv[3::2]))  # noqa: B905  (Python 3.9; the count is even)
         one_of = {"--card", "--new", "--review", "--second-review"}
-        later = {"--after", "--when-live"} if "--new" in flags else set()
+        later = {"--after", "--when-live", "--details"} if "--new" in flags else set()
         if set(flags) <= {*one_of, "--spec", "--team", *later} and len(set(flags) & one_of) == 1:
             return sent(argv[1], flags)
     if argv[:1] == ["verdict"] and (len(argv) == 4 or (len(argv) == 6 and argv[4] == "--sha")):
