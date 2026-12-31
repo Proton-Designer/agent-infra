@@ -14,6 +14,7 @@ from hub.console import blocker_pass, service, setup
 from hub.console.compress import Compressed
 from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, render
+from hub.messages import attention
 
 router = APIRouter(
     prefix="/dashboard", tags=["console"], include_in_schema=False, route_class=Compressed
@@ -37,7 +38,27 @@ async def setup_page(request: Request) -> Response:
         paused=bar["paused"],
         active="setup",
         blockers=await _blockers(request),
+        alerts=await _alerts(request),
     )
+
+
+async def _alerts(request: Request) -> dict[str, object]:
+    db = get_db(request)
+    return {
+        "mode": await attention.level_mode(db),
+        "rows": await attention.recent(db),
+        "levels": attention.LEVEL_WORDS,
+    }
+
+
+@router.post("/setup/alerts", response_class=HTMLResponse)
+async def alert_mode(
+    request: Request, mode: str = Form(max_length=10), ctx: AuthContext = Depends(auth.owner)
+) -> HTMLResponse:
+    auth.check_csrf(request)
+    if mode in attention.MODES:
+        await attention.set_level_mode(get_db(request), mode, ctx.agent_id, datetime.now(UTC))
+    return render(request, "console/_alert_levels.html", alerts=await _alerts(request))
 
 
 async def _blockers(request: Request) -> dict[str, object]:
