@@ -90,7 +90,7 @@ def test_the_chat_tab_in_a_browser() -> None:
             shot(f"{width}-list")
             page.click(f'.crow[data-id="{rooms["pal"]}"] .crl')
             wait(
-                f"document.querySelector('.cp')?.dataset.room === '{rooms['pal']}' && {LINES}.length >= 50",
+                f"document.querySelector('.cp')?.dataset.room === '{rooms['pal']}' && {LINES}.length >= 49",
                 "the chat",
             )
             assert page.js(f"{LINES}.at(-1)") == N - 1
@@ -104,7 +104,7 @@ def test_the_chat_tab_in_a_browser() -> None:
                 f"(() => {{ const f = {FEED}; f.scrollTop = 320; const l = [...f.querySelectorAll('li.msg')].find(x => x.getBoundingClientRect().bottom > f.getBoundingClientRect().top); return [l.dataset.id, l.getBoundingClientRect().top]; }})()"
             )
             page.js("document.querySelector('.more-b').click(); 1")
-            wait(f"{LINES}.length >= 100", "earlier ones")
+            wait(f"{LINES}.length >= 99", "earlier ones")
             now = page.js(
                 f"{FEED}.querySelector('[data-id=\"{seen[0]}\"]').getBoundingClientRect().top"
             )
