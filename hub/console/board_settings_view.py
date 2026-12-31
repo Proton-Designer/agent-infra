@@ -30,7 +30,6 @@ async def picker(
     ctx: AuthContext,
     now: datetime,
     query: str = "",
-    ones_open: bool = False,
     pressed: tuple[set[str], set[str]] | None = None,
 ) -> dict[str, Any]:
     """The "Choose chats" panel. It asks the Messages reader: only after his press."""
@@ -44,7 +43,12 @@ async def picker(
         "p": got,
         "install": "" if got.helper else chats_helper.install_command(),
         "query": query,
-        "ones_open": ones_open or bool(query) or any(r.chosen for r in got.ones),
+        "was": {  # ticked and saved: the page counts what differs from it
+            r["chat_id"]
+            for r in await board.db.fetchall(
+                "SELECT chat_id FROM source_chats WHERE source_id=?", (chats.SOURCE,)
+            )
+        },
     }
 
 
@@ -69,39 +73,31 @@ async def sorting(board: Board) -> dict[str, Any]:
     }
 
 
-def _chat_words(s: service.Seen, chosen: int, code: str, sorting_on: bool) -> tuple[str, bool]:
+Words = tuple[
+    str, str, str
+]  # how it stands in a word or two, what that means, and its colour: ok | bad | ""
+UNTIL_SORTING = "Nothing is read until sorting is on."
+
+
+def _chat_words(s: service.Seen, chosen: int, code: str, sorting_on: bool) -> Words:
     how_many = f"{chosen} chat{'' if chosen == 1 else 's'} chosen."
     if s.state != "on":
-        return f"Not connected: nothing is read.{' ' + how_many if chosen else ''}", False
-    if code == "no_access":
-        return (
-            "The Messages reader may not read Messages. Press Choose chats to see what to do.",
-            True,
-        )
-    if code == "no_reader":
-        return (
-            "The Messages reader on the Mac Mini is not running. Press Choose chats to see what to do.",
-            True,
-        )
-    if code == "no_database":
-        return "There is no Messages database on this machine.", True
-    if code == "no_allow":
-        return "The Messages reader has no list of chats that counts. Press Choose chats.", True
+        return "Not connected.", how_many if chosen else "", ""
+    wrong = {
+        "no_access": "The Messages reader may not read Messages.",
+        "no_reader": "The Messages reader on the Mac Mini is not running.",
+        "no_database": "There is no Messages database on this machine.",
+        "no_allow": "The Messages reader has no list of chats that counts.",
+    }
+    if code in wrong:
+        return "Not working.", f"{wrong[code]} Choose chats shows what to do.", "bad"
     if s.alarm:
-        return "Has not worked for 10 minutes.", True
+        return "Not working.", "Nothing could be read for 10 minutes.", "bad"
     if code == "waits":
-        return (
-            f"{how_many} The reader's list differs from your choice. Press Choose chats, then Save.",
-            True,
-        )
+        return "Not saved.", f"{how_many} The reader's list differs from your choice.", "bad"
     if code == "old_reader":
-        return (
-            "The Messages reader on the Mac Mini is older than the hub expects. Install it again.",
-            True,
-        )
-    if not sorting_on:
-        return f"{how_many} Read once sorting is on.", False
-    return "Connected", False
+        return "Old reader.", "The Messages reader on the Mac Mini is older than the hub expects.", "bad"  # fmt: skip
+    return "Connected.", how_many if sorting_on else f"{how_many} {UNTIL_SORTING}", "ok"
 
 
 STOPS = {
@@ -118,21 +114,20 @@ async def stops_with(board: Board, ctx: AuthContext, source_id: str) -> str:
     return ""
 
 
-def _state_words(s: service.Seen, sorting_on: bool, mail_part: bool) -> tuple[str, bool]:
-    """One sentence on how it stands, and whether something is wrong."""
+def _state_words(s: service.Seen, sorting_on: bool, mail_part: bool) -> Words:
     if s.state == "on":
         if not s.signed_in:
-            return "Needs a new sign-in: the stored one is gone.", True
+            return "Signed out.", "The stored sign-in is gone.", "bad"
         if s.alarm:
-            return "Has not worked for 10 minutes. It may need a new sign-in.", True
+            return "Not working.", "Nothing could be read for 10 minutes. It may need a new sign-in.", "bad"  # fmt: skip
         if not s.last_ok and not sorting_on and not mail_part:
-            return "Read once sorting is on.", False
-        return "Connected", False
+            return "Connected.", UNTIL_SORTING, "ok"
+        return "Connected.", "", "ok"
     if s.read_by_part:
-        return "Read for the board already. Connect it to have it sorted too.", False
+        return "Read for the board.", "Connect it to have it sorted too.", "ok"
     if s.state == "off":
-        return "Disconnected: nothing is read.", False
-    return "Not connected.", False
+        return "Disconnected.", "Nothing is read.", ""
+    return "Not connected.", "", ""
 
 
 async def page(board: Board, ctx: AuthContext, now: datetime) -> dict[str, Any]:
@@ -148,12 +143,12 @@ async def page(board: Board, ctx: AuthContext, now: datetime) -> dict[str, Any]:
     groups: dict[str, list[dict[str, Any]]] = {g: [] for g in GROUPS}
     for s in seen:
         e = s.entry
-        words, bad = "", False
+        head, words, tone = "", "", ""
         if e.kind == "imessage":
-            words, bad = _chat_words(s, chosen, code, sort["mode"] != "off")
+            head, words, tone = _chat_words(s, chosen, code, sort["mode"] != "off")
         elif e.kind and not e.needs:
             part = modes.get({"gmail": "gmail", "calendar": "calendar"}.get(e.kind, ""), "off")
-            words, bad = _state_words(s, sort["mode"] != "off", part != "off")
+            head, words, tone = _state_words(s, sort["mode"] != "off", part != "off")
         groups[e.group].append(
             {
                 "id": e.id,
@@ -164,8 +159,10 @@ async def page(board: Board, ctx: AuthContext, now: datetime) -> dict[str, Any]:
                 "pick": e.kind == "imessage",
                 "can_connect": e.kind != "imessage" or chosen > 0,
                 "state": s.state,
+                "head": head,
                 "words": words,
-                "bad": bad,
+                "tone": tone,
+                "again": s.state == "on" and tone == "bad" and e.kind != "imessage",
                 "last_ok": s.last_ok if s.state == "on" else None,
                 "waiting": s.waiting,
                 "reads": s.state == "on" or s.read_by_part,
@@ -173,7 +170,12 @@ async def page(board: Board, ctx: AuthContext, now: datetime) -> dict[str, Any]:
             }
         )
     settings = await board_view._settings(board)  # noqa: SLF001
+    rows = [r for g in groups.values() for r in g]
+    bad = [{"at": f"src-{r['id']}", "name": r["name"]} for r in rows if r["tone"] == "bad"]
+    if sort["wanted"] != "off" and not sort["account"]:
+        bad.append({"at": "sort-account", "name": "Sorting"})
     return {
+        "glance": {"on": sum(r["state"] == "on" and r["tone"] == "ok" for r in rows), "bad": bad},
         **await board_owners_view.tabs(board, now, "settings"),
         "groups": [{"name": name, "rows": rows} for name, rows in groups.items() if rows],
         "sorting": sort,

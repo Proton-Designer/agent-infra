@@ -23,7 +23,7 @@ from hub.sources.base import SourceError
 
 SOURCE = "imessage"
 MOST = 100  # chats that may be ticked
-SHOWN = 100  # per group of the picker; search finds the rest
+SHOWN = 1000  # per group of the picker, which filters them as he types; search finds the rest
 
 
 @dataclass(frozen=True)
