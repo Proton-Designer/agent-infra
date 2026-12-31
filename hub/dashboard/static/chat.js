@@ -154,7 +154,8 @@
   // CHAT-SEND-JUMP: every move the code makes is instant. The feeds are `scroll-behavior:smooth` (for the reader's own Jump pill), so a plain
   // `scrollTop = scrollHeight` ANIMATED: a feed that had just been replaced started at the top and visibly scrolled down ("up, then down"),
   // and a row that arrived while an animation ran was measured mid-flight and not followed.
-  function toBottom(ul) { ul.style.scrollBehavior = "auto"; ul.scrollTop = ul.scrollHeight; ul.style.scrollBehavior = ""; ul.__stick = true; }
+  function toBottom(ul) { ul.style.scrollBehavior = "auto"; ul.scrollTop = ul.scrollHeight; calm(ul); ul.__stick = true; }
+  var fresh = [];  // texts just drawn: measured together, once (pass)
   function enhanceOne(ul, li) {
     if (li.__chat) return; li.__chat = true;
     if (li.classList.contains("empty")) return;
@@ -171,8 +172,7 @@
     if (sys) return;
     // avatar (first line of a group only; CSS hides it on continuation lines)
     var av = el("span", "av", initials(from)); av.setAttribute("aria-hidden", "true"); av.style.setProperty("--h", hue(from)); li.insertBefore(av, body);
-    // a message shows whole; only a really long one gets its own scroll (chat.css, .mtext.long)
-    if (txt) requestAnimationFrame(function () { if (txt.scrollHeight > LONG_PX) txt.classList.add("long"); });
+    if (txt) fresh.push(txt);
     // actions: react, reply, copy; id only here (hover/focus), copyable
     var id = li.getAttribute("data-id"), bar = el("div", "mact"); bar.setAttribute("role", "toolbar"); bar.setAttribute("aria-label", "Message actions");
     if (id && doc.getElementById("picker")) { var r = el("button", "act", "☺"); r.type = "button"; r.setAttribute("data-pick", id); r.title = "React"; r.setAttribute("aria-label", "Add a reaction"); bar.appendChild(r); }
@@ -192,7 +192,7 @@
   function relayout(ul) {
     var prev = null, prevDay = "";
     Array.prototype.forEach.call(ul.children, function (li) {
-      if (li.classList.contains("daysep")) { li.remove(); return; }
+      if (li.classList.contains("daysep") && !li.classList.contains("newdiv")) { li.remove(); return; }
     });
     Array.prototype.forEach.call(ul.querySelectorAll(":scope > li.msg"), function (li) {
       var d = when(li), day = d ? dayKey(d) : "";
@@ -205,9 +205,12 @@
   }
   function jumpPill(ul) {
     var host = ul.parentNode, pill = host.querySelector(".jump"); if (pill) return pill;
-    pill = el("button", "jump", "↓ Jump to latest"); pill.type = "button"; pill.hidden = true; pill.addEventListener("click", function () { ul.scrollTop = ul.scrollHeight; pill.hidden = true; pill.__n = 0; });
+    pill = el("button", "jump", "↓ Jump to latest"); pill.type = "button"; pill.hidden = true; pill.addEventListener("click", function () {
+      if (ul.hasAttribute("data-past")) { ul.dispatchEvent(new CustomEvent("chat:latest", { bubbles: true })); return; }
+      ul.scrollTop = ul.scrollHeight; pill.hidden = true; pill.__n = 0;
+    });
     host.style.position = host.style.position || "relative"; ul.insertAdjacentElement("afterend", pill);
-    ul.addEventListener("scroll", function () { ul.__stick = atBottom(ul); if (ul.__stick) { pill.hidden = true; pill.__n = 0; } }, { passive: true });
+    ul.addEventListener("scroll", function () { ul.__stick = atBottom(ul); if (ul.__stick && !ul.hasAttribute("data-past")) { pill.hidden = true; pill.__n = 0; } }, { passive: true });
     return pill;
   }
   function enhance(ul) {
@@ -221,17 +224,51 @@
       // message would always read "scrolled up"); ul.__stick is kept by the scroll listener and by toBottom
       var added = false, stick = ul.__stick !== false;
       muts.forEach(function (mu) { Array.prototype.forEach.call(mu.addedNodes, function (n) { if (n.nodeType === 1 && n.matches("li.msg")) added = true; }); });
-      if (!added) return;
+      if (!added || ul.__quiet) { ul.__quiet = false; return; }  // rows put in by Chat.insert: already drawn, and nothing moves
       var mine = ul.lastElementChild && ul.lastElementChild.classList.contains("me");
       pass(ul, true);
       if (stick || mine) toBottom(ul); else { pill.__n = (pill.__n || 0) + 1; pill.textContent = "↓ " + pill.__n + " new · Jump to latest"; pill.hidden = false; }
     }).observe(ul, { childList: true });
-    toBottom(ul); first = false;
+    place(ul); first = false;
+  }
+  // an empty style="" would be copied by htmx to the next feed, and the browser reports that as a blocked inline style
+  function calm(ul) { ul.style.scrollBehavior = ""; if (!ul.getAttribute("style")) ul.removeAttribute("style"); }
+  // where a conversation opens: at the message that was looked for, at the first new one if it would be out of sight above, else at the end
+  function place(ul) {
+    var at = ul.getAttribute("data-at"), li = at && ul.querySelector(':scope > li[data-id="' + at + '"]'), nd = ul.querySelector(":scope > .newdiv"), pill = jumpPill(ul);
+    toBottom(ul);
+    var top = ul.getBoundingClientRect().top;
+    function up(by) { ul.style.scrollBehavior = "auto"; ul.scrollTop += by; calm(ul); }
+    if (li) { up(li.getBoundingClientRect().top - top - Math.max(20, (ul.clientHeight - li.offsetHeight) / 2)); li.classList.add("found"); }
+    else if (nd && nd.getBoundingClientRect().top < top) up(nd.getBoundingClientRect().top - top - 8);
+    ul.__stick = atBottom(ul) && !ul.hasAttribute("data-past");
+    pill.hidden = ul.__stick; if (!pill.hidden) pill.textContent = "\u2193 Jump to latest";
+  }
+  // change the feed without moving what the reader looks at
+  function keep(ul, change) {
+    var top = ul.getBoundingClientRect().top, seen = null, y = 0;
+    Array.prototype.some.call(ul.querySelectorAll(":scope > li.msg"), function (li) { var r = li.getBoundingClientRect(); if (r.bottom > top) { seen = li; y = r.top; return true; } return false; });
+    change();
+    if (seen && seen.isConnected) { ul.style.scrollBehavior = "auto"; ul.scrollTop += seen.getBoundingClientRect().top - y; calm(ul); }
+    ul.__stick = atBottom(ul) && !ul.hasAttribute("data-past");
+  }
+  function insert(ul, rows, before) {
+    if (!rows.length) return;
+    keep(ul, function () { ul.__quiet = true; rows.forEach(function (li) { ul.insertBefore(li, before); }); pass(ul); });
+  }
+  // a page left open for days does not grow for ever: the oldest rows go while the reader is at the end, and can be fetched again
+  function trim(ul) {
+    var rows = ul.querySelectorAll(":scope > li.msg"), n = rows.length - 300; if (n < 50 || !atBottom(ul)) return;
+    for (var i = 0; i < n; i++) rows[i].remove();
+    if (ul.id === "feed" && !ul.querySelector(':scope > li[data-more="before"]')) {
+      var li = el("li", "more-li"), b = el("button", "more-b", "Earlier messages"); li.setAttribute("data-more", "before"); b.type = "button"; li.appendChild(b); ul.insertBefore(li, ul.firstChild);
+    }
   }
   function pass(ul) {
     Array.prototype.forEach.call(ul.querySelectorAll(":scope > li.msg"), function (li) { enhanceOne(ul, li); });
+    // a message shows whole; only a really long one gets its own scroll (chat.css, .mtext.long)
+    fresh.splice(0).filter(function (t) { return t.scrollHeight > LONG_PX; }).forEach(function (t) { t.classList.add("long"); });
     relayout(ul);
-    var nm = ul.querySelector(".newdiv"); if (nm && !nm.__ok) nm.__ok = true;
   }
   function scan(root) { Array.prototype.forEach.call((root || doc).querySelectorAll("ul.bubbles[data-chat]"), enhance); }
   doc.addEventListener("DOMContentLoaded", function () { scan(); });
@@ -243,7 +280,8 @@
   var kept = new WeakMap();
   doc.addEventListener("htmx:beforeSwap", function (e) {
     var host = e.detail && e.detail.target, feed = host && host.querySelector ? host.querySelector("ul.bubbles[data-chat]") : null;
-    if (!feed) return;
+    // one nobody sees has no place to keep: on the phone the newest chat stands behind the list, and a tap on it opens it at its end
+    if (!feed || !feed.clientHeight) return;
     kept.set(host, { feed: feed, room: feed.getAttribute("data-room"), pill: host.querySelector(".jump"), y: window.scrollY, top: feed.scrollTop, stick: feed.__stick !== false && atBottom(feed) });
     host.style.minHeight = host.offsetHeight + "px";
   });
@@ -251,12 +289,12 @@
     var host = e.detail && e.detail.target, k = host && kept.get(host);
     if (k) {
       var fresh = host.querySelector("ul.bubbles[data-chat]");
-      if (fresh && fresh !== k.feed && fresh.getAttribute("data-room") === k.room) {
+      if (fresh && fresh !== k.feed && fresh.getAttribute("data-room") === k.room && !fresh.hasAttribute("data-at") && !k.feed.hasAttribute("data-past")) {
         var have = {};
         Array.prototype.forEach.call(k.feed.querySelectorAll(":scope > li[data-id]"), function (li) { have[li.getAttribute("data-id")] = true; });
         var add = Array.prototype.filter.call(fresh.querySelectorAll(":scope > li.msg[data-id]"), function (li) { return !have[li.getAttribute("data-id")]; });
         fresh.replaceWith(k.feed);   // an element that was out of the page forgets its scroll position: put it back, instantly
-        k.feed.style.scrollBehavior = "auto"; k.feed.scrollTop = k.top; k.feed.style.scrollBehavior = ""; k.feed.__stick = k.stick;
+        k.feed.style.scrollBehavior = "auto"; k.feed.scrollTop = k.top; calm(k.feed); k.feed.__stick = k.stick;
         if (k.pill) k.feed.insertAdjacentElement("afterend", k.pill);
         var empty = k.feed.querySelector(":scope > li.empty"); if (empty && add.length) empty.remove();
         add.forEach(function (li) { k.feed.appendChild(li); });
@@ -267,5 +305,12 @@
     }
     scan(e.target && e.target.parentNode ? e.target.parentNode : doc);
   });
-  window.Chat = { bubble: bubble, enhance: enhance, scan: scan, render: render, idKind: idKind };
+  // touch: a tap on a message shows its buttons (react, reply, copy), the next tap puts them away
+  doc.addEventListener("click", function (e) {
+    var li = e.target.closest && e.target.closest("ul.bubbles li.msg"); if (e.target.closest && e.target.closest("a,button,summary,input,textarea,.picker")) return;
+    var was = li && li.classList.contains("acts");
+    Array.prototype.forEach.call(doc.querySelectorAll("ul.bubbles li.msg.acts"), function (o) { o.classList.remove("acts"); });
+    if (li && !was && !String(window.getSelection && window.getSelection()) && window.matchMedia("(hover:none), (max-width:800px)").matches) li.classList.add("acts");
+  });
+  window.Chat = { place: place, keep: keep, insert: insert, trim: trim, bottom: toBottom, bubble: bubble, enhance: enhance, scan: scan, render: render, idKind: idKind };
 })();

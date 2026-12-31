@@ -10,6 +10,7 @@ from typing import Any
 
 import typer
 
+from brain import company
 from brain.auth import (
     AuthError,
     check_credentials,
@@ -231,6 +232,27 @@ def counts() -> None:
         graph = load_graph(settings)
         try:
             typer.echo(json.dumps(await graph.counts()))
+        finally:
+            await graph.close()
+
+    try:
+        asyncio.run(go())
+    except IndexerError as e:
+        raise _fail(str(e)) from e
+
+
+@app.command("company-pointers")
+def company_pointers_cmd() -> None:
+    """Print, as JSON, pointers to the notes that may be offered to the company brain (item 30). Reads the graph only; sends
+    nothing. Off unless BRAIN_COMPANY_LINK is on."""
+    settings = get_settings()
+    if not settings.company_link:
+        raise _fail(company.OFF)
+
+    async def go() -> None:
+        graph = load_graph(settings)
+        try:
+            typer.echo(json.dumps(company.pointers(await graph.business_notes()), indent=2))
         finally:
             await graph.close()
 

@@ -38,7 +38,7 @@
   function drawer(url) { var b = doc.createElement("button"); b.type = "button"; b.hidden = true; b.setAttribute("data-drawer", url); doc.body.appendChild(b); b.click(); b.remove(); }
   function open(it) {
     keep(it);
-    if (box.open) box.close();
+    if (box && box.open) box.close();
     if (it.theme) { window.HubTheme.set(it.theme); return; }
     if (it.out) { window.open(it.out, "_blank", "noopener"); return; }
     if (it.drawer) {
@@ -95,6 +95,11 @@
     }, 120);
   }
 
+  // NIGHT-1 item 37: a button whose form lives on another page (New project on Home opens on Work)
+  doc.addEventListener("click", function (e) {
+    var b = e.target.closest && e.target.closest("[data-go-drawer]");
+    if (b) open({ theme: "", page: b.getAttribute("data-go-page"), drawer: b.getAttribute("data-go-drawer"), label: b.textContent.trim(), kind: "Actions" });
+  });
   window.HubSearch = {
     open: function () {
       box = box || $("#palette"); if (!box || !box.showModal) return;

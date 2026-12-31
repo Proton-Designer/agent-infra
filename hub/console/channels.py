@@ -9,6 +9,7 @@ from typing import Any
 
 from hub.agents import services
 from hub.console.service import ago
+from hub.console.text import reveal
 from hub.db.conn import Database
 from hub.messages import reactions
 from hub.messages.envelope import ENVELOPE_SELECT
@@ -191,8 +192,69 @@ async def mark_room_read(db: Database, room_id: str, viewer: str, up_to_seq: int
         )
 
 
-async def room_detail(db: Database, room_id: str, viewer: str = "ayman") -> dict[str, Any] | None:
+async def stretch(
+    db: Database, room_id: str, before: int = 0, after: int = 0, limit: int = FEED_LIMIT
+) -> dict[str, Any]:
+    """A stretch of one conversation, oldest first: the newest messages, those before a number, or those after one; and whether
+    there is more on either side. A reply names what it answers, also when that message lies outside the stretch."""
     from hub.dashboard.router import _short
+
+    if after:
+        rows = await db.fetchall(
+            ENVELOPE_SELECT + " WHERE m.room_id=? AND m.seq > ? ORDER BY m.seq LIMIT ?",
+            (room_id, after, limit),
+        )
+    else:
+        rows = await db.fetchall(
+            ENVELOPE_SELECT + " WHERE m.room_id=? AND m.seq < ? ORDER BY m.seq DESC LIMIT ?",
+            (room_id, before or 2**62, limit),
+        )
+        rows = list(reversed(rows))
+    shown = await reactions.attach(db, [_short(r) for r in rows])
+    known = {m["id"]: (m["from"], m["content"]) for m in shown}
+    roots = {m["thread_root"] for m in shown if m.get("thread_root")} - set(known)
+    if roots:
+        for r in await db.fetchall(
+            f"SELECT id, sender_id, body FROM messages WHERE room_id=? AND id IN ({','.join('?' * len(roots))})",
+            (room_id, *roots),
+        ):
+            known[r["id"]] = (r["sender_id"], str(reveal(r["body"])))
+    for m in shown:
+        root = known.get(m["thread_root"]) if m.get("thread_root") else None
+        m["reply_to"] = {"from": root[0], "snippet": root[1][:90]} if root else None
+
+    async def more(side: str, seq: int) -> bool:
+        return bool(
+            await db.fetchone(
+                f"SELECT 1 FROM messages WHERE room_id=? AND seq {side} ? LIMIT 1", (room_id, seq)
+            )
+        )
+
+    return {
+        "messages": shown,
+        "older": bool(shown) and await more("<", shown[0]["seq"]),
+        "newer": bool(shown) and await more(">", shown[-1]["seq"]),
+    }
+
+
+async def around(db: Database, room_id: str, message_id: str) -> dict[str, Any] | None:
+    """The stretch a found message stands in. None: no such message in this room."""
+    m = await db.fetchone(
+        "SELECT seq FROM messages WHERE id=? AND room_id=?", (message_id, room_id)
+    )
+    if m is None:
+        return None
+    first = await db.fetchone(
+        "SELECT MIN(seq) AS s FROM (SELECT seq FROM messages WHERE room_id=? AND seq <= ? ORDER BY seq DESC LIMIT 16)",
+        (room_id, m["seq"]),
+    )
+    got = await stretch(db, room_id, after=(first["s"] if first else m["seq"]) - 1)
+    return got if got["newer"] else await stretch(db, room_id)  # near the end: simply the newest
+
+
+async def room_detail(
+    db: Database, room_id: str, viewer: str = "ayman", at: str = ""
+) -> dict[str, Any] | None:
 
     room = await db.fetchone("SELECT id, name, kind, topic FROM rooms WHERE id=?", (room_id,))
     if room is None:
@@ -203,14 +265,15 @@ async def room_detail(db: Database, room_id: str, viewer: str = "ayman") -> dict
         " AND (a.expires_at IS NULL OR a.expires_at > strftime('%Y-%m-%dT%H:%M:%fZ','now')) ORDER BY m.agent_id",
         (room_id,),
     )
-    msgs = await db.fetchall(
-        ENVELOPE_SELECT + " WHERE m.room_id=? ORDER BY m.seq DESC LIMIT ?", (room_id, FEED_LIMIT)
+    part = (await around(db, room_id, at) if at else None) or await stretch(db, room_id)
+    seen = await db.fetchone(
+        "SELECT last_read_seq FROM members WHERE room_id=? AND agent_id=?", (room_id, viewer)
     )
-    shown = await reactions.attach(db, [_short(r) for r in reversed(msgs)])
-    by_id = {m["id"]: m for m in shown}
-    for m in shown:  # a reply names what it answers (when that message is in the window)
-        root = by_id.get(m["thread_root"]) if m.get("thread_root") else None
-        m["reply_to"] = {"from": root["from"], "snippet": root["content"][:90]} if root else None
+    news = [
+        m
+        for m in part["messages"]
+        if seen and m["seq"] > seen["last_read_seq"] and m["from"] != viewer
+    ]
     member_ids = {m["agent_id"] for m in members}
     from hub.agents.alias import aliases_of
 
@@ -234,5 +297,7 @@ async def room_detail(db: Database, room_id: str, viewer: str = "ayman") -> dict
         "id": room["id"], "name": room["name"] or room["id"], "kind": room["kind"], "topic": room["topic"],
         "members": [dict(m) for m in members],
         "i_am_member": any(m["agent_id"] == viewer for m in members),
-        "messages": shown, "invitable": invitable, "mentionable": mentionable,
+        "messages": part["messages"], "older": part["older"], "newer": part["newer"],
+        "at": at if any(m["id"] == at for m in part["messages"]) else "",
+        "first_new": news[0]["id"] if news else "", "invitable": invitable, "mentionable": mentionable,
     }  # fmt: skip

@@ -10,8 +10,10 @@
 {% if not pane.dm %}<details class="cp-members"><summary>{{ room.members|length }} member{{ "s" if room.members|length != 1 }}</summary><div class="members">{% for m in room.members %}<span class="chip off" title="{{ m.kind }} · {{ m.trust_tier }}">{{ m.agent_id }}{% if m.role != "member" %} ({{ m.role }}){% endif %}</span> {% endfor %}</div></details>{% endif %}
 {% if not pane.archived %}<button type="button" class="cp-pin" hx-post="/dashboard/chat/pin/{{ room.id }}" hx-vals='{"on":"{{ 0 if pane.pinned else 1 }}"}' hx-swap="none">{{ "Unpin" if pane.pinned else "Pin" }}</button>{% endif %}</header>
 <div class="chat cp-chat">
-<ul id="feed" data-qa="feed" class="bubbles imsg{% if pane.dm %} dm{% endif %}" data-room="{{ room.id }}" data-chat{% if room.i_am_member %} data-can-reply{% endif %}>
-{% for m in room.messages %}{{ chat.msg(m, room.i_am_member) }}{% else %}<li class="empty sys">No messages yet. Say something below, or @mention an agent to wake it.</li>{% endfor %}
+<ul id="feed" data-qa="feed" class="bubbles imsg{% if pane.dm %} dm{% endif %}" data-room="{{ room.id }}" data-chat{% if room.i_am_member %} data-can-reply{% endif %}{% if room.at %} data-at="{{ room.at }}"{% endif %}{% if room.newer %} data-past{% endif %}>
+{% if room.older %}<li class="more-li" data-more="before"><button type="button" class="more-b">Earlier messages</button></li>{% endif %}
+{% for m in room.messages %}{% if m.id == room.first_new %}<li class="daysep newdiv" role="separator">New messages</li>{% endif %}{{ chat.msg(m, room.i_am_member) }}{% else %}<li class="empty sys">No messages yet. Say something below, or @mention an agent to wake it.</li>{% endfor %}
+{% if room.newer %}<li class="more-li" data-more="after"><button type="button" class="more-b">Later messages</button></li>{% endif %}
 </ul>
 {% include "console/_post.html" %}
 </div>{{ rx.picker() }}

@@ -81,7 +81,8 @@
     var old = ul.querySelector(":scope > li.wk"); if (old) old.remove();
     var w = data.working || [], last = mine[mine.length - 1];
     if (w.length && last) { ul.appendChild(typing(w)); }
-    if (stick) ul.scrollTop = ul.scrollHeight;
+    // at once, as every move the code makes: a glide still running pushed the text of who had begun to read up
+    if (stick) { if (window.Chat && window.Chat.bottom) window.Chat.bottom(ul); else ul.scrollTop = ul.scrollHeight; }
     var live = w.length || (data.messages && Object.keys(data.messages).some(function (k) { var m = data.messages[k]; return m.replied < m.total; }));
     ul.__live = !!live;
   }
@@ -90,7 +91,10 @@
     ul.__busy = true;
     fetch("/dashboard/receipts?room=" + encodeURIComponent(room), { credentials: "same-origin", headers: { Accept: "application/json" } })
       .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (d) { if (d && doc.contains(ul)) apply(ul, d); })
+      .then(function (d) { if (!d || !doc.contains(ul)) return;
+        if (stuck(ul) || !window.Chat || !window.Chat.keep) apply(ul, d);
+        else window.Chat.keep(ul, function () { apply(ul, d); });  // read further up: the lines they add above do not push the text away
+      })
       .catch(function () { /* quiet: the next event retries */ })
       .then(function () { ul.__busy = false; if (ul.__again) { ul.__again = false; refresh(ul); } });
   }
