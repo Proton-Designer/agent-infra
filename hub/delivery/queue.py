@@ -33,6 +33,22 @@ MIN_TURNS, RECENT_TURNS, KEEP_TURNS = 3, 10, 40
 ROOM_RECIPIENTS = 20
 QUEUE_KINDS = ("text", "task", "handoff")
 BUSY_STATES = ("busy", "compacting")
+
+
+def host_state_sql(agent: str, said: str, fresh: str) -> str:
+    """The status of a member as its own host last saw its session: 'busy'; idle, or what it `said` of itself when that is blocked or
+    away; 'offline' when the host said nothing newer than `fresh`, does not see it (down) or sees it without its identity. A session
+    in a long turn sends no heartbeat, but its host looks at it every 30 s: the evidence `availability` goes by. The arguments are
+    SQL (columns, a parameter), never values."""
+    busy = ",".join(f"'{s}'" for s in BUSY_STATES)
+    return (
+        f"COALESCE((SELECT CASE WHEN hs.state IN ({busy}) THEN 'busy'"  # noqa: S608 (fixed text)
+        f" WHEN {said} IN ('blocked', 'away') THEN {said} ELSE 'idle' END FROM team_member_state hs"
+        f" WHERE hs.agent_id = {agent} AND hs.reported_at > {fresh} AND hs.state != 'down' AND hs.identity = 'ok'"
+        " ORDER BY hs.reported_at DESC LIMIT 1), 'offline')"
+    )
+
+
 PRESENCE_TIERS = frozenset(
     {"owner", "local"}
 )  # who may learn whether another agent is there (docs/50 §3)
