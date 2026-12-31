@@ -81,7 +81,11 @@ async def test_the_badge_and_the_chat_list_show_one_number(hub):  # noqa: F811
     await add_message(hub, "w1", room=g, body="@ayman look", mentions=["ayman"])
     assert await console_service.unread_for_him(hub.db, "ayman") == {r: 1, g: 1}
     view = await chat.chat_view(hub.db, "ayman")
-    assert (view["unread"], view["between"]) == (2, 3)
+    assert (view["his"], view["between"], view["unread"]) == (
+        2,
+        3,
+        5,
+    )  # unread: everything, as before
     page = (await (await login(hub)).get("/dashboard/channels")).text
     assert 'data-qa="cl-unread">2<' in page and "3 between agents" in page
     assert '<b class="badge-n quiet" title="unread messages">2</b>' in page

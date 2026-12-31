@@ -73,7 +73,7 @@ async def chat_view(db: Database, owner_id: str, open_id: str = "") -> dict[str,
     return {
         "pinned": pinned, "tiles": pinned[:PINNED_SHOWN] if len(pinned) <= PINNED_SHOWN else pinned[: PINNED_SHOWN - 1],
         "more": max(0, len(pinned) - (PINNED_SHOWN - 1)) if len(pinned) > PINNED_SHOWN else 0,
-        "groups": groups, "folds": folds, "unread": sum(his.values()), "between": between, "open": chosen, "default": default,
+        "groups": groups, "folds": folds, "unread": v["unread"], "his": sum(his.values()), "between": between, "open": chosen, "default": default,
         "rows": by_id, "n_recent": len(recents),
     }  # fmt: skip
 
