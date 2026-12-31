@@ -96,6 +96,7 @@ def install_bin(spec: TeamSpec) -> Path:
         (RULES_HOOK_SRC, RULES_HOOK_SRC.name),
         (JOBS_SRC, "agent-job"),
         (ASSETS / "hub_card.py", "hub-card"),
+        (ASSETS / "team_log.py", "team-log"),
     ):
         dst = b / name
         data = src.read_bytes()
