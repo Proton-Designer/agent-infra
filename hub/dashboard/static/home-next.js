@@ -168,7 +168,31 @@
     var f = doc.getElementById(b.getAttribute("data-pad-edit"));
     f.hidden = !f.hidden;
     b.setAttribute("aria-expanded", f.hidden ? "false" : "true");
-    if (!f.hidden) { var t = $("textarea", f); t.focus(); t.setSelectionRange(t.value.length, t.value.length); }
+    var t = $("textarea", f);
+    if (!f.hidden) { t.focus(); t.setSelectionRange(t.value.length, t.value.length); }
+    else t.value = t.defaultValue;
+    /* it does not go out while it is being changed; closed again, its time starts anew */
+    htmx.ajax("POST", "/dashboard/home-next/pad/note", { source: b, target: b, swap: "none", values: { id: $("[name=id]", f).value, "do": f.hidden ? "close" : "open" } });
+  });
+  /* any other press on the pad draws the list anew: an edit that is open stays, with what was typed. When its note went out
+     meanwhile, the words go into the box above, so that nothing is lost */
+  var edits = [];  /* a form with a field named "id" has that field as f.id */
+  doc.addEventListener("htmx:beforeSwap", function (e) {
+    var c = e.detail.requestConfig, t = e.detail.target;
+    if (!t || t.id !== "pad-list" || !e.detail.shouldSwap) return;
+    edits = all("form.h-padform:not([hidden])", t).filter(function (f) { return !(c && c.elt === f && e.detail.xhr.status < 400); })
+      .map(function (f) { var x = $("textarea", f); return { id: f.getAttribute("id"), text: x.value, was: x.defaultValue, on: doc.activeElement === x }; });
+  });
+  doc.addEventListener("htmx:afterSettle", function () {  /* not afterSwap: settling writes the new `hidden` over it */
+    if (!edits.length || !$("#pad-list")) return;
+    var kept = edits; edits = [];
+    kept.forEach(function (k) {
+      var f = doc.getElementById(k.id), box = $("#pad-text");
+      if (!f) { if (box && k.text !== k.was && !box.value) { box.value = k.text; box.focus(); } return; }
+      var x = $("textarea", f), b = $('[data-pad-edit="' + k.id + '"]');
+      f.hidden = false; x.value = k.text; if (b) b.setAttribute("aria-expanded", "true");
+      if (k.on) x.focus({ preventScroll: true });
+    });
   });
 
   toastClock();
