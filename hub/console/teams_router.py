@@ -155,12 +155,15 @@ async def teams_grid(request: Request, ctx: AuthContext = Depends(auth.owner)) -
 
 
 @router.get("/agents/teams/new", response_class=HTMLResponse)
-async def wizard(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HTMLResponse:
+async def wizard(
+    request: Request, solo: bool = False, ctx: AuthContext = Depends(auth.owner)
+) -> HTMLResponse:
     src = source(request, ctx)
     return render(
         request,
         "console/teams/_wizard.html",
         src=src,
+        solo=solo,
         td=td,
         colors=td.COLORS,
         hosts=await src.hosts(),

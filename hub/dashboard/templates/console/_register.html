@@ -1,10 +1,16 @@
 <div class="t-wiz reg" id="reg">
-<header class="dr-head"><div><div class="eyebrow">AGENTS</div><h3>Register an agent</h3></div><button type="button" class="t-x" data-close aria-label="Close">×</button></header>
+<header class="dr-head"><div><div class="eyebrow">AGENTS</div><h3>Add an agent</h3></div><button type="button" class="t-x" data-close aria-label="Close">×</button></header>
 <div class="dr-body" id="reg-body">
-<p class="muted">What are you connecting to the hub?</p>
+<p class="muted">What do you want to add?</p>
+{% if teams %}<button type="button" class="t-card reg-choice" data-qa="add-solo" data-drawer="/dashboard/agents/teams/new?solo=1">
+<span class="reg-ic" aria-hidden="true"><svg class="ic"><use href="#os-agents"/></svg></span>
+<span><b>One agent on a Mac</b><span class="muted small">Give it a name. The hub sets it up and starts it; no Terminal.</span></span></button>
+<button type="button" class="t-card reg-choice" data-qa="add-team" data-drawer="/dashboard/agents/teams/new">
+<span class="reg-ic" aria-hidden="true"><svg class="ic"><use href="#os-agents"/></svg></span>
+<span><b>A team</b><span class="muted small">A lead and engineers, set up and started for you.</span></span></button>{% endif %}
 <button type="button" class="t-card reg-choice" hx-get="/dashboard/agents/register/local" hx-target="#reg-body" hx-swap="innerHTML">
 <span class="reg-ic" aria-hidden="true"><svg class="ic"><use href="#os-agents"/></svg></span>
-<span><b>Local agent</b><span class="muted small">Claude Code or a script running on one of your Macs. You get an identity and a token to put in its config.</span></span></button>
+<span><b>Local agent you start yourself</b><span class="muted small">A script or another Claude Code setup. You get an identity and a token to put in its config.</span></span></button>
 <button type="button" class="t-card reg-choice" hx-get="/dashboard/agents/register/cloud" hx-target="#reg-body" hx-swap="innerHTML">
 <span class="reg-ic" aria-hidden="true"><svg class="ic"><use href="#os-brain"/></svg></span>
 <span><b>Cloud assistant</b><span class="muted small">claude.ai, ChatGPT, Gemini or Perplexity. It connects over OAuth and you approve it here: no token to copy.</span></span></button>

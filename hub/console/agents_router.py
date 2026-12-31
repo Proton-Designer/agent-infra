@@ -459,8 +459,13 @@ def _reg(request: Request, name: str, **kw: object) -> HTMLResponse:
 
 
 @router.get("/agents/register", response_class=HTMLResponse)
-async def register_drawer(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HTMLResponse:
-    return _reg(request, "console/_register.html", step="choose", f=None, error="")
+async def register_drawer(
+    request: Request, ctx: AuthContext = Depends(auth.owner)
+) -> HTMLResponse:
+    from hub.console.teams_router import source
+
+    teams = source(request, ctx).available
+    return _reg(request, "console/_register.html", step="choose", f=None, error="", teams=teams)
 
 
 @router.get("/agents/register/local", response_class=HTMLResponse)
