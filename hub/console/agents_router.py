@@ -19,7 +19,7 @@ from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
 from hub.console import agents as view
 from hub.console import confirm as step2
-from hub.console import register, service
+from hub.console import register, repairs, service
 from hub.console.compress import Compressed
 from hub.console.rules import pill_rows
 from hub.console.teams_router import source
@@ -84,6 +84,7 @@ async def agents_page(request: Request) -> Response:
         "console/agents.html",
         cards=await tool_lists.flag(request.app.state, await view.agent_cards(db)),
         src=source(request, got),
+        repairs=await repairs.listed(db, source(request, got)),
         teams=await source(request, got).teams() if source(request, got).available else [],
         team_of=(await source(request, got).everyone_extra()).get("team_of", {}),
         chat=await _personas_data(request),
@@ -459,11 +460,7 @@ def _reg(request: Request, name: str, **kw: object) -> HTMLResponse:
 
 
 @router.get("/agents/register", response_class=HTMLResponse)
-async def register_drawer(
-    request: Request, ctx: AuthContext = Depends(auth.owner)
-) -> HTMLResponse:
-    from hub.console.teams_router import source
-
+async def register_drawer(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HTMLResponse:
     teams = source(request, ctx).available
     return _reg(request, "console/_register.html", step="choose", f=None, error="", teams=teams)
 

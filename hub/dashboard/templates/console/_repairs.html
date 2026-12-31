@@ -1,0 +1,7 @@
+{# Item 31. Names are untrusted text: never mark them safe. #}
+{% if repairs %}<section class="wide t-card" data-qa="repairs"><h2>Needs repair <span class="muted">{{ repairs|length }}</span></h2>
+<div class="rp-list" tabindex="0">{% for r in repairs %}<div class="rp-row" data-qa="repair-row">
+<div class="rp-say"><b>{{ r.name }}</b> <span class="muted">· {{ r.team }}</span><br><span class="muted small">{{ r.wrong }}</span><p class="err small" role="status" data-rp-said hidden></p></div>
+<div class="rp-acts">{% if r.fix in ("start", "restart") %}<button type="button" class="t-btn primary" data-repair="/dashboard/agents/teams/{{ r.team_id }}/member/resume?node={{ r.agent_id|urlencode }}">{{ "Start again" if r.fix == "start" else "Restart" }}</button>{% endif %}
+{% if r.fix %}<button type="button" class="t-btn" data-drawer="/dashboard/agents/teams/{{ r.team_id }}/member/remove?node={{ r.agent_id|urlencode }}">Retire…</button>{% else %}<a class="t-btn" href="/dashboard/agents/teams/{{ r.team_id|urlencode }}">Open team</a>{% endif %}</div>
+</div>{% endfor %}</div></section>{% endif %}

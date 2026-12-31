@@ -40,3 +40,10 @@
 .t-quick{flex-wrap:wrap;gap:8px}
 .t-quick .t-btn{min-height:44px}
 .t-more>summary{cursor:pointer;min-height:44px;display:flex;align-items:center}
+
+/* Item 31: what needs repair; about seven rows, then it scrolls. */
+.rp-list{max-height:28rem;overflow-y:auto}
+.rp-row{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;justify-content:space-between;padding:10px 0;border-top:1px solid var(--t-line)}
+.rp-say{min-width:0;flex:1 1 14rem;overflow-wrap:anywhere}
+.rp-acts{display:flex;gap:8px}
+.rp-acts .t-btn{min-height:44px}
