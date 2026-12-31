@@ -156,7 +156,8 @@
   canvas.addEventListener("pointercancel", function () { drag = null; canvas.classList.remove("drag"); });
   canvas.addEventListener("pointerleave", function () { over = null; if (still.matches) draw(1); });
 
-  var watch = window.ResizeObserver ? new ResizeObserver(function () { if (!off()) { size(); wake(); } }) : null; if (watch) watch.observe(box);
+  // a new size empties the canvas: drawn again at once, or it would blink
+  var watch = window.ResizeObserver ? new ResizeObserver(function () { if (!off()) { size(); draw(last / 1000); wake(); } }) : null; if (watch) watch.observe(box);
   var eye = window.IntersectionObserver ? new IntersectionObserver(function (x) { seen = x[x.length - 1].isIntersecting; if (seen) wake(); }) : null; if (eye) eye.observe(box);
   function back() { if (!doc.hidden) { load(); wake(); } }
   function theme() { colours(); wake(); }
