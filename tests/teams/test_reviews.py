@@ -94,6 +94,12 @@ async def test_the_holder_reads_a_verdict_once_and_everybody_else_as_before(hub,
     assert "CHANGES: reran the tests" in room["content"] and room["id"] in room["content"]
     [other] = await got("e2")
     assert other["lite"] and "It starts: task working: CHANGES" in other["content"]
+    # who opens the update whole and is not the holder: the text once, never again in its data
+    async with hub.db.write() as c:
+        await c.execute("UPDATE members SET last_read_seq=0 WHERE agent_id='kg2-engineer-2'")
+    r = await team.call("e2", "GET", "/v1/inbox?wait=0&limit=50&all=true")
+    whole = [m for m in r.json()["messages"] if text.strip() in m["content"]]
+    assert whole and all("note" not in (m["data"] or {}) for m in whole)
     # the card keeps every word
     kept = await hub.db.fetchone("SELECT body FROM messages WHERE id=?", (room["id"],))
     assert text.strip() in kept["body"]

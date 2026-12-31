@@ -94,13 +94,12 @@ async def project(
         params,
     )
     full = {row["seq"] for row in rows}
-    return [
-        e
-        if e.get("trust") == "owner_verified"
-        else header_only(e, once=True)
-        if told_directly(e, agent_id)
-        else e
-        if e["seq"] in full
-        else header_only(e)
-        for e in envs
-    ]
+    out = []
+    for e in envs:
+        if e.get("trust") == "owner_verified":
+            out.append(e)
+        elif told_directly(e, agent_id):
+            out.append(header_only(e, once=True))
+        else:
+            out.append(e if e["seq"] in full else header_only(e))
+    return out
