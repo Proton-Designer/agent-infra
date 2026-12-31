@@ -28,7 +28,7 @@ async def test_needs_repair_names_the_fault_and_offers_one_button(hub):  # noqa:
     assert "You stopped it." in page and "Start again" in page and "Stopped by you (1)" in page
     faults = page.split('data-qa="repairs"')[1].split('data-qa="stopped-by-you"')[0]
     assert "You stopped it." not in faults  # stopped on purpose is no fault
-    lead = faults.split("kg2-lead-1")[1].split('data-qa="repair-row"')[0]
+    lead = next(x for x in faults.split('data-qa="repair-row"')[1:] if "kg2-lead-1" in x)
     assert "Open team" in lead and "Retire" not in lead
     await c.post("/dashboard/agents/teams/kg2/stop", headers=HX)
     await host(t, (await runs(t))[-1][0])
