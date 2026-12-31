@@ -3,7 +3,8 @@ added or removed without retyping the list."""
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from html.parser import HTMLParser
 
 import pytest
 
@@ -22,6 +23,111 @@ async def press(c, what: str, **data) -> str:
     assert r.status_code == 200, r.text
     assert 'id="board-root"' in r.text and "style=" not in r.text and "<script" not in r.text
     return r.text
+
+
+class Forms(HTMLParser):
+    """What each of the page's forms would send: its fields as they stand, and its buttons."""
+
+    def __init__(self, page: str) -> None:
+        super().__init__()
+        self.forms: list[dict] = []
+        self.form: dict | None = None
+        self.select = ""
+        self.feed(page)
+
+    def handle_starttag(self, tag, attrs):
+        a = {k: v or "" for k, v in attrs}
+        if tag == "form":
+            self.form = {"to": a.get("hx-post", ""), "data": {}, "buttons": []}
+            self.forms.append(self.form)
+        if self.form is None:
+            return
+        if tag == "input" and a.get("name") and a.get("type") not in ("checkbox", "radio"):
+            had = self.form["data"].get(a["name"])
+            many = a["name"] == "entries" and had is not None
+            self.form["data"][a["name"]] = (
+                [*([had] if isinstance(had, str) else had or []), a.get("value", "")]
+                if many
+                else a.get("value", "")
+            )
+        elif tag == "select":
+            self.select = a["name"]
+        elif tag == "option" and (self.select not in self.form["data"] or "selected" in a):
+            self.form["data"][self.select] = a.get("value", "")
+        elif tag == "button":
+            self.form["buttons"].append(a)
+
+    def handle_endtag(self, tag):
+        if tag == "form":
+            self.form = None
+
+
+def form(page: str, what: str, to: str, **holds) -> dict:
+    """The fields of the one form that posts to `what` and holds these values; `to`: the button pressed."""
+    found = [
+        f for f in Forms(page).forms
+        if f["to"].endswith("/board-do/" + what) and all(f["data"].get(k) == v for k, v in holds.items())
+        and (not to or f["data"].get("to") == to or any(b.get("value") == to for b in f["buttons"]))
+    ]  # fmt: skip
+    assert len(found) == 1, (what, to, holds, found)
+    data = dict(found[0]["data"])
+    for b in found[0]["buttons"]:
+        if to and b.get("value") == to:
+            data[b["name"]] = to
+    return data
+
+
+async def test_the_rows_own_forms_change_remove_and_keep_the_end_date(hub):
+    await put(hub, "board_mode", "on")
+    await put(hub, facts.MODE_KEY, "on")
+    cfg = facts.Config(mode="on", tz="America/Chicago")
+    now = datetime.now(UTC)
+    await facts.add_subject(hub.db, HIM, "Blue Kite", "venture", [], now)
+    for req in (
+        facts.Remember("Blue Kite", "status", "live", facts.Category.VENTURE),
+        facts.Remember(
+            facts.OWNER,
+            "location",
+            "Lisbon",
+            facts.Category.TEMPORARY,
+            valid_to=now + timedelta(days=9),
+        ),
+    ):
+        assert (await facts.remember(hub.db, HIM, req, now, cfg)).result == "saved"
+    c = await login(hub)
+    page = (await c.get("/dashboard/board/about")).text
+    change = form(page, "fact", "change", attribute="status")
+    said = await press(c, "fact", **change | {"value": "paused"})
+    assert "Blue Kite is paused." in said
+    away = form(page, "fact", "change", attribute="location")
+    assert away["until"] and away["value"] == "Lisbon"
+    said = await press(c, "fact", **away | {"value": "Porto"})
+    assert "Away: Porto until " in said  # the end date is still there
+    assert form(said, "fact", "change", attribute="location")["until"] == away["until"]
+    said = await press(c, "fact", **form(said, "fact", "remove", attribute="status"))
+    assert (
+        "Blue Kite is paused."
+        not in said.split('data-qa="board-facts"')[1].split("Saved lately")[0]
+    )
+    await press(c, "list", name="named", entries="dana@kite.example")
+    page = (await c.get("/dashboard/board/about")).text
+    add = next(
+        f["data"]
+        for f in Forms(page).forms
+        if f["to"].endswith("/list") and f["data"].get("name") == "named" and "add" in f["data"]
+    )
+    said = await press(c, "list", **add | {"add": "lee@kite.example"})
+    assert (
+        'aria-label="Remove lee@kite.example"' in said
+        and 'aria-label="Remove dana@kite.example"' in said
+    )
+    page = (await c.get("/dashboard/board/about")).text
+    drop = next(
+        f["data"] for f in Forms(page).forms
+        if any(b.get("aria-label") == "Remove dana@kite.example" for b in f["buttons"])
+    )  # fmt: skip
+    said = await press(c, "list", **drop)
+    assert 'aria-label="Remove lee@kite.example"' in said and "Remove dana@kite.example" not in said
 
 
 async def test_a_thing_is_changed_removed_and_brought_back_where_it_stands(hub):

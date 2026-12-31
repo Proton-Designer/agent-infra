@@ -13,7 +13,8 @@ import hashlib
 import json
 import sqlite3
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
+from zoneinfo import ZoneInfo
 from typing import Any, Literal, cast
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
@@ -326,6 +327,8 @@ async def fact(
     to: Literal["change", "remove"] = Form(),
     value: str = Form(default="", max_length=TEXT),
     at: str = Form(default="facts", max_length=WORD),
+    until: str = Form(default="", max_length=10),
+    had_until: str = Form(default="", max_length=10),
     ctx: AuthContext = Depends(_him),
 ) -> HTMLResponse:
     """NIGHT item 26: one thing agents know, changed or removed where it stands. Both can be undone under "Saved lately"."""
@@ -340,8 +343,19 @@ async def fact(
         if not said:
             raise HubError(422, "say what it is now")
         category = facts.OF_HIM.get(attribute, facts.Category.VENTURE)
+        ends = None
+        if until:  # the last day he is away: it ends at the midnight after it
+            try:
+                day = date.fromisoformat(until) + timedelta(days=1)
+            except ValueError:
+                raise HubError(422, "that is not a date") from None
+            ends = datetime(day.year, day.month, day.day, tzinfo=ZoneInfo(b.facts.tz))
+            if ends <= _now():
+                raise HubError(422, "that day has passed")
+        elif had_until:  # he cleared the date: a save alone would keep the old end
+            await facts.end(b.db, ctx, subject, attribute, _now(), b.facts.tz)
         out = await facts.remember(
-            b.db, ctx, facts.Remember(subject, attribute, said, category, origin="his_words", quote=said), _now(), b.facts
+            b.db, ctx, facts.Remember(subject, attribute, said, category, origin="his_words", quote=said, valid_to=ends), _now(), b.facts
         )  # fmt: skip
         if out.result not in ("saved", "confirmed", "scheduled"):
             raise HubError(409, out.why or "it was not saved")

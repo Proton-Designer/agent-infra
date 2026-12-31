@@ -251,7 +251,7 @@ async def _known(board: Board, now: datetime) -> list[dict[str, Any]]:
         out.append(
             {"text": clean(text, LINE), "said_at": facts.iso(f.said_at), "doubt": bool(f.unconfirmed_since),
              "subject": f.subject, "attribute": f.attribute, "value": f.value,
-             "until": f.until.astimezone(board.tz).date().isoformat() if f.until else "", "row": f"fact-{len(out)}"}
+             "until": (f.until - timedelta(microseconds=1)).astimezone(board.tz).date().isoformat() if f.until else "", "row": f"fact-{len(out)}"}
         )  # fmt: skip
     return out
 
