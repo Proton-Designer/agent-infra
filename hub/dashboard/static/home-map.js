@@ -25,11 +25,13 @@
   function colours() {
     var s = getComputedStyle(doc.documentElement);
     ["accent", "ok", "info", "muted", "warn", "fg"].forEach(function (k) { C[k] = s.getPropertyValue("--" + k).trim(); });
+    // a glow fades into the same colour without any of it: "transparent" is black without any, which greys a light page
+    C.none = {}; ["accent", "ok", "info", "muted", "warn", "fg"].forEach(function (k) { g.fillStyle = "#000"; g.fillStyle = C[k]; var h = g.fillStyle; C.none[C[k]] = h.charAt(0) === "#" ? h + "00" : h.replace(/[\d.]+\)$/, "0)"); });
   }
   function size() {
     var r = box.getBoundingClientRect(), d = Math.min(2, window.devicePixelRatio || 1);
     W = r.width; H = r.height; phone = W < 700; canvas.width = Math.round(W * d); canvas.height = Math.round(H * d);
-    g.setTransform(d, 0, 0, d, 0, 0); R = phone ? Math.min(W * 0.4, 150) : Math.min(H * 0.74, W * 0.27); colours();
+    g.setTransform(d, 0, 0, d, 0, 0); R = phone ? Math.min(W * 0.31, 130) : Math.min(H * 0.62, W * 0.25); colours();
   }
 
   /* the hub itself: points spread evenly over a ball */
@@ -40,9 +42,9 @@
   /* x, y, z around the hub -> a place on the canvas; k: how near it is */
   function place(p) {
     var ca = Math.cos(turn), sa = Math.sin(turn), x = p[0] * ca - p[2] * sa, z = p[0] * sa + p[2] * ca;
-    var ct = Math.cos(tilt), st = Math.sin(tilt), y = p[1] * ct - z * st; z = p[1] * st + z * ct;
+    var lean = phone ? tilt * 0.6 : tilt, ct = Math.cos(lean), st = Math.sin(lean), y = p[1] * ct - z * st; z = p[1] * st + z * ct;
     var k = 2.9 / (2.9 + z);
-    return { x: (phone ? W / 2 : W * 0.69) + x * R * k, y: (phone ? H * 0.47 : H / 2) + y * R * k, k: k, z: z };
+    return { x: (phone ? W / 2 : W * 0.69) + x * R * k, y: (phone ? H * 0.58 : H * 0.53) + y * R * k, k: k, z: z };
   }
 
   function build(d) {
@@ -68,7 +70,7 @@
 
   function dot(p, size, colour, alpha, glow) {
     if (glow) {
-      var s = size * glow, f = g.createRadialGradient(p.x, p.y, 0, p.x, p.y, s); f.addColorStop(0, colour); f.addColorStop(1, "transparent");
+      var s = size * glow, f = g.createRadialGradient(p.x, p.y, 0, p.x, p.y, s); f.addColorStop(0, colour); f.addColorStop(1, C.none[colour] || "transparent");
       g.globalAlpha = alpha * 0.34; g.fillStyle = f; g.beginPath(); g.arc(p.x, p.y, s, 0, 7); g.fill();
     }
     g.globalAlpha = alpha; g.fillStyle = colour; g.beginPath(); g.arc(p.x, p.y, size, 0, 7); g.fill();
@@ -98,7 +100,7 @@
         var p = place([o.w[0] + Math.cos(b) * r, o.w[1] + Math.sin(b) * r * 0.55, o.w[2] + Math.sin(b) * r]);
         dot(p, 2.3 * p.k, m.state === "off" ? C.muted : m.state === "busy" ? C.ok : C.accent, m.state === "off" ? 0.4 : 0.95, m.state === "busy" ? 4 : 0);
       });
-      if (o.kind === "team" && !phone) { g.globalAlpha = lit ? 1 : 0.62 * Math.min(1, o.s.k); g.fillStyle = C.fg; g.font = "500 12px " + getComputedStyle(doc.body).fontFamily; g.textAlign = "center"; g.fillText(o.name, o.s.x, o.s.y + 30 * o.s.k); }
+      if (o.kind === "team" && !phone) { g.globalAlpha = lit ? 1 : 0.62 * Math.min(1, o.s.k); g.fillStyle = C.fg; g.font = "500 12px " + getComputedStyle(doc.body).fontFamily; g.textAlign = "center"; g.fillText(o.name, o.s.x, o.s.z > 0 ? o.s.y - 22 * o.s.k : o.s.y + 30 * o.s.k); }  // behind the hub: above it, not across it
     }
     back.forEach(node);
     ball.forEach(function (b) { var p = place([b[0] * 0.3 * breath, b[1] * 0.3 * breath, b[2] * 0.3 * breath]); dot(p, 1.25 * p.k, C.accent, p.z < 0 ? 0.95 : 0.22); });
