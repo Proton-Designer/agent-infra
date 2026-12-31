@@ -37,6 +37,7 @@ from hub.console.gates_router import router as console_gates_router
 from hub.console.home_next_router import router as console_home_next_router
 from hub.console.home_page import router as console_home_page_router
 from hub.console.home_router import router as console_home_router
+from hub.console.map_router import router as console_map_router
 from hub.console.news_router import router as console_news_router
 from hub.console.newtask_router import router as console_newtask_router
 from hub.console.retention import retention_loop as chat_retention_loop
@@ -498,6 +499,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(console_board_trial_router)
     app.include_router(console_scratch_router)
     app.include_router(console_news_router)
+    app.include_router(console_map_router)
     app.include_router(console_router)
     app.include_router(console_agents_router)
     app.include_router(console_cc6_router)

@@ -1,0 +1,107 @@
+"""Item 12: what the live map is told (names, states, counts; no words), and the map in a real browser, laptop and phone."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import sqlite3
+import tempfile
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from hub.console.map_router import live_map
+from tests.console.browser_page import find_browser
+from tests.console.test_chat_follow import qa
+from tests.console.test_console import client
+from tests.console.test_home_next import c  # noqa: F401
+from tests.scratch.conftest import pad  # noqa: F401  a team "build" with a lead, and an agent of its own
+
+URL = "/dashboard/home-next/map.json"
+
+
+async def test_names_states_and_counts_and_no_words(pad):  # noqa: F811
+    now = datetime.now(UTC)
+    at = now.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    old = (now - timedelta(hours=1)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    async with pad.db.write() as w:
+        for n, (who, when) in enumerate((("ayman", at), ("ayman", at), ("ayman", old), ("build-lead", at))):  # fmt: skip
+            await w.execute(
+                "INSERT INTO messages(id, room_id, sender_id, kind, body, created_at) VALUES (?,'r-build',?,'text','a secret word',?)",
+                (f"m{n}", who, when),
+            )
+    got = await live_map(pad.db, now)
+    [team] = got["teams"]
+    assert (team["name"], [m["id"] for m in team["members"]]) == ("Build", ["build-lead"])
+    # his two messages went to the team; what its own lead said in its room went nowhere else
+    assert got["ways"] == [{"from": "hub", "to": "team:build", "n": 2}] and got["messages"] == 2
+    assert "secret" not in str(got)
+
+
+async def test_only_his_session(hub, c):  # noqa: F811
+    assert (await c.get(URL)).status_code == 200
+    assert (await client(hub.app).get(URL)).status_code in (401, 403)
+
+
+@pytest.mark.serial  # a real browser
+def test_the_map_in_a_browser() -> None:
+    exe = find_browser()
+    if not exe:
+        pytest.skip("no browser")
+    tmp = Path(tempfile.mkdtemp(prefix="map-")).resolve()
+    shots = os.environ.get("BOARD_SHOTS")
+    hub = browser = None
+    try:
+        db = tmp / "hub.db"
+        owner = qa.hub_cli(tmp, db, "init")
+        names = ["alfred", "malachi", "sage", "jarvis", "librarian", "spectre", *(f"eng{n}" for n in range(9))]  # fmt: skip
+        for name in names:
+            qa.hub_cli(tmp, db, "agent", "create", name, "--kind", "sdk_worker", "--tier", "local")
+        at = datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        con = sqlite3.connect(db)
+        with con:
+            con.execute("INSERT INTO hub_state(key, value, updated_at) VALUES ('board_mode','shadow','')")  # fmt: skip
+            for i, name in enumerate(("Agent Hub", "Agent Hub 2", "Tenure")):
+                con.execute("INSERT INTO rooms(id, name, kind, created_by, created_at) VALUES (?,?,'group','ayman',?)", (f"r{i}", f"team-{i}", at))  # fmt: skip
+                con.execute("INSERT INTO teams(id, name, host, status, room_id, home_dir, created_at, updated_at) VALUES (?,?,'mini',?,?,'/tmp/x',?,?)", (f"t{i}", name, "running" if i < 2 else "stopped", f"r{i}", at, at))  # fmt: skip
+                for k in range(3):
+                    con.execute("INSERT INTO team_members(team_id, agent_id, role_title, role_key, position, added_at) VALUES (?,?,'Engineer','engineer',?,?)", (f"t{i}", f"eng{i * 3 + k}", k, at))  # fmt: skip
+                    con.execute("INSERT INTO messages(id, room_id, sender_id, kind, body, created_at) VALUES (?,?,'ayman','text','x',?)", (f"m{i}{k}", f"r{i}", at))  # fmt: skip
+            columns = {r[1] for r in con.execute("PRAGMA table_info(presence)")}
+            for name in names:
+                row = {"agent_id": name, "status": "online", "heartbeat_at": at, "updated_at": at}
+                row = {k: v for k, v in row.items() if k in columns}
+                con.execute(f"INSERT OR REPLACE INTO presence({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", tuple(row.values()))  # noqa: S608  # fmt: skip
+        con.close()
+        hub, port = qa.start_hub_free(tmp, db)
+        base = f"http://127.0.0.1:{port}"
+        browser = qa.start_browser(exe, tmp, 0)
+        page = qa.Page(qa.browser_port(tmp, browser))
+        page.origin = base
+        qa.login(page, base, owner)
+        for width, height, mobile in ((1280, 900, False), (390, 844, True)):
+            page.size(width, height, mobile)
+            for theme in ("dark", "light"):
+                page.js(f"localStorage.setItem('os-theme', '{theme}'); 1")
+                page.goto(f"{base}/dashboard/home-next", 1.0)
+                qa.until(page, "document.querySelectorAll('.h-maplist a').length >= 3", "the teams")
+                # something is drawn, and it moves
+                sum_ = "(() => { const c = document.querySelector('#h-map canvas'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let s = 0; for (let i = 3; i < d.length; i += 41 * 4) s += d[i]; return s })()"
+                first = page.js(sum_)
+                assert first > 0
+                qa.until(page, f"{sum_} !== {first}", "it moves")
+                assert page.js("document.documentElement.scrollWidth") <= width
+                if shots:
+                    page.shot(Path(shots) / f"map-{width}-{theme}.png")
+            page.click("#h-mapbtn")
+            qa.until(page, "document.getElementById('h-map').classList.contains('off')", "hidden")
+            page.goto(f"{base}/dashboard/home-next", 1.0)
+            assert page.js("document.getElementById('h-map').classList.contains('off')")
+            assert page.js("document.querySelector('.h-hello form').getBoundingClientRect().width") > 200  # fmt: skip
+            page.click("#h-mapbtn")
+        assert not page.problems, page.problems
+    finally:
+        qa.stop(browser)
+        qa.stop(hub)
+        shutil.rmtree(tmp, ignore_errors=True)
