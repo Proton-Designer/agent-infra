@@ -54,6 +54,8 @@ PIPELINE_SELECT = (
     "SELECT t.message_id, t.state, t.assignee_id, t.claimed_at, t.updated_at, t.priority, t.due_at, t.team_id, t.goal_id,"
     " t.blocked_since, t.title, t.parent_id, m.body, m.sender_id, m.created_at AS created_at, b.id AS b_id, b.on_kind, b.on_id, b.reason, b.created_at AS b_at, b.until_kind, b.until_id, b.created_by AS b_by, b.until_live,"
     " (SELECT w.title FROM tasks w WHERE b.until_kind='card' AND w.message_id=b.until_id) AS until_title,"
+    + " (SELECT CASE WHEN json_extract(a.detail,'$.same_twice') THEN json_extract(a.detail,'$.same') END FROM audit_log a"
+    " WHERE a.target=t.message_id AND a.action='task.review.verdict' ORDER BY a.rowid DESC LIMIT 1) AS same_twice,"
     + late.COLUMNS
     + ", (SELECT json_group_array(json_object('reviewer', v.reviewer_id, 'verdict', v.verdict, 'by', v.verdict_by, 'at', v.verdict_at))"
     " FROM both_card_reviews v WHERE v.task_id=t.message_id AND v.sha='') AS reviews"
@@ -120,6 +122,10 @@ def _task_json(r: Any, *, lite: bool = False) -> dict[str, Any]:
                     "until": f"{'live' if r['until_live'] else r['until_kind']}:{r['until_id']}" if r["until_kind"] else None,
                     "starts_after": (f"Starts after “{r['until_title']}”" + (" is live" if r["until_live"] else " is done")) if r["until_title"] else None} if stage == "blocked" else None,
     }  # fmt: skip
+    if (
+        stage == "in_progress" and r["same_twice"]
+    ):  # nobody to send it to (the lead's own card): the chip says it
+        out["same_twice"] = {"text": f"same defect twice: {r['same_twice']}"}
     if stage == "complete":
         out |= late.shown(r)
     if stage == "backlog" and r["on_kind"]:

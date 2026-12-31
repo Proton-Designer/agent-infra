@@ -24,6 +24,7 @@ PIPELINE_RULE = (
     "mirror every board move to the hub (`scripts/team-task.sh add|stage|block|done` if your harness is file-based). "
     "A review is not a task of its own: open NO card for it (no 'Review ...' card); the card's reviewer answers on the work card "
     "(`hub-card verdict <card> APPROVE|CHANGES <review-file>`). "
+    "Sending a card back for a defect that was there the round before, give each one a line `same: <the defect>` in that file: the card then goes to the lead, not to a third try. "
     "The hub notices an active member with no open task, says so at your next session start, and shows the gap on the team page and on Ayman's Home."
 )
 # TEAM-WORKFLOW (Ayman approved "all the necessary improvements", 2026-12-03, from a review of 36 h of ULM work: 15 h busy, 16 h waiting
