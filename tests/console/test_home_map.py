@@ -66,7 +66,7 @@ def test_the_map_in_a_browser() -> None:
                 con.execute("INSERT INTO rooms(id, name, kind, created_by, created_at) VALUES (?,?,'group','ayman',?)", (f"r{i}", f"team-{i}", at))  # fmt: skip
                 con.execute("INSERT INTO teams(id, name, host, status, room_id, home_dir, created_at, updated_at) VALUES (?,?,'mini',?,?,'/tmp/x',?,?)", (f"t{i}", name, "running" if i < 2 else "stopped", f"r{i}", at, at))  # fmt: skip
                 for k in range(3):
-                    con.execute("INSERT INTO team_members(team_id, agent_id, role_title, role_key, position, added_at) VALUES (?,?,'Engineer','engineer',?,?)", (f"t{i}", f"eng{i * 3 + k}", k, at))  # fmt: skip
+                    con.execute("INSERT INTO team_members(team_id, agent_id, role_title, role_key, model, position, added_at) VALUES (?,?,'Engineer','engineer','sonnet',?,?)", (f"t{i}", f"eng{i * 3 + k}", k, at))  # fmt: skip
                     con.execute("INSERT INTO messages(id, room_id, sender_id, kind, body, created_at) VALUES (?,?,'ayman','text','x',?)", (f"m{i}{k}", f"r{i}", at))  # fmt: skip
             columns = {r[1] for r in con.execute("PRAGMA table_info(presence)")}
             for name in names:
