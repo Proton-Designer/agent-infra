@@ -11,7 +11,7 @@
   scripts/claude_account.py revoke-agents                   take that yes back
 
 Services: librarian, jarvis-orch (needs --idle: only while Ayman is not talking to it), jarvis-haiku, jarvis-nightly. The sorter
-chooses its account in Settings, Sources and sorting. Prints no address, id or token; signs in nowhere.
+chooses its account in Settings, Source Ingestion. Prints no address, id or token; signs in nowhere.
 
 The approval (hub_teams/accounts.py) lets the launch trust the home the code names for each service, on whichever account it
 runs, and lets jarvis-orch be moved although its bypass question is unanswered there. Jarvis's own supervisor trusts its folder

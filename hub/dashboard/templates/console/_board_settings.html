@@ -1,4 +1,4 @@
-{# Settings > Sources and sorting. Each thing is one row: its name, how it stands, what can be done; what came of a press is said in that
+{# Settings > Source Ingestion. Each thing is one row: its name, how it stands, what can be done; what came of a press is said in that
    row. Questions and "Choose chats" are dialogs (board-settings.js). Source names are the hub's own; chat names are outside words:
    never mark them safe. #}
 {% macro go(url, lock="button") %}hx-post="{{ url }}" hx-target="#board-root" hx-swap="outerHTML" hx-disabled-elt="find {{ lock }}"{% endmacro %}

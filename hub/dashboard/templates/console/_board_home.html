@@ -6,7 +6,7 @@
 <ul class="r-changes">{% for line in ask.lines %}<li>{{ line }}</li>{% endfor %}</ul>
 <div class="set-btns"><a class="btn" data-close href="/dashboard/board{{ '/about' if six }}">Cancel</a><form {{ go(ask.action) }}>{% for k, v in ask.fields %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}<button type="submit" class="{{ 'danger' if ask.danger else 'primary' }}">{{ ask.button }}</button></form></div>
 </div></dialog>{% endif %}{% endmacro %}
-{% set features = '<a href="/dashboard/board/settings">Sources and sorting</a>'|safe if six else "Advanced" %}
+{% set features = '<a href="/dashboard/board/settings">Source Ingestion</a>'|safe if six else "Advanced" %}
 {% macro state(id) %}{% for c in checks if c.id == id %} <span class="b-state{{ ' done' if c.done }}">{{ "done" if c.done else "to do" }}</span>{% endfor %}{% endmacro %}
 {% macro opened(at) %}{% if (said and said.at == at) or (ask and ask.at == at) %} open{% endif %}{% endmacro %}
 {% set top = said and said.top %}

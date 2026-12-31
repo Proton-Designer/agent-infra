@@ -104,7 +104,24 @@ def test_the_scratch_pad_in_a_browser(monkeypatch: pytest.MonkeyPatch) -> None:
             page.click("[data-pad-edit]")
             page.js("htmx.trigger('#pad-list', 'refresh'); 1")
             assert page.js("!!document.querySelector('#pad-list form.h-padform:not([hidden])')")
-            page.click("[data-pad-edit]")
+            # what is typed in it survives another press, and the note does not go out meanwhile
+            page.send("Input.insertText", text=" and a plug")
+            wait("!document.querySelector('.htmx-request')", "the clock is stopped")
+            page.js(
+                "document.querySelector('#pad-delay').dispatchEvent(new Event('change', {bubbles: true})); 1"
+            )
+            wait(
+                "document.querySelector('[data-qa=pad-state]').textContent.includes('30 min')",
+                "it waits for the edit",
+            )
+            wait(
+                "(document.querySelector('#pad-list form.h-padform:not([hidden]) textarea') || {value: ''}).value.endsWith(' and a plug')",
+                "the edit is still open",
+            )
+            page.click("#pad-list form.h-padform:not([hidden]) button")
+            wait(
+                "document.querySelector('.h-padtext').textContent.endsWith(' and a plug')", "saved"
+            )
 
             page.click("#pad-list [id^=ps-]")
             wait("document.querySelector('[data-qa=pad-row]').dataset.state !== 'waiting' && document.querySelector('[data-qa=pad-row]').dataset.state !== 'routing'", "handed out")  # fmt: skip

@@ -16,7 +16,7 @@ from hub.domains import service as domains
 from hub.items.store import iso
 from hub.projects import service as projects
 from hub.rooms.errors import HubError
-from hub.sorter import service, trial
+from hub.sorter import learning, trial
 from tests.at_once import at_once
 from tests.delivery import conftest as delivery
 from tests.projects import conftest as projects_world
@@ -284,8 +284,7 @@ async def test_only_him_and_only_what_is_there(w, caplog):
 async def test_the_next_session_is_shown_the_correction(w):
     row = await record(w, domain_id=w.work, summary="A payslip")
     await trial.mark(w.db, HIM, row, False, datetime.now(UTC), domain_id=w.home)
-    sorting: service.Sorting = w.state.board.sorting
-    got = await sorting._corrections({"mail-1"})  # noqa: SLF001
+    got = await learning.corrections(w.db, [], 20)
     assert got == ({"about": "A payslip", "domain_id": w.home, "project_id": None},)
 
 

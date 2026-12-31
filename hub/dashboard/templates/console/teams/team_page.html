@@ -6,7 +6,7 @@
 <div class="t-page c-{{ team.color }}" data-team="{{ team.id }}">
 <nav class="t-crumb"><a href="/dashboard/work">Work</a> › {{ team.name }}</nav>
 <section class="t-card head c-{{ team.color }}"><div class="row"><h2>{{ team.name }}</h2>{% if team.late %}<span class="t-pill p-late">⚠ {{ team.late }} late</span>{% else %}<span class="t-pill p-ok">✓ On track</span>{% endif %}{{ pill(team) }}<span class="grow"></span>{{ stack(team.members, 5) }}<a class="t-btn" href="/dashboard/agents/teams/{{ team.id }}">Edit team</a><button type="button" class="t-btn primary" data-qa="directive-new" data-drawer="/dashboard/work/directives/new?team={{ team.id }}">+ New team project</button></div>
-<p class="muted">{{ team.focus or "No focus set for this week." }}</p><div class="muted">Lead: <b>{{ team.lead_agent_id or "—" }}</b></div></section>
+{% include "console/teams/_focus.html" %}<div class="muted">Lead: <b>{{ team.lead_agent_id or "—" }}</b></div></section>
 <div class="hx-region" id="stats" hx-get="/dashboard/fragments/work/teams/{{ team.id }}/stats" hx-trigger="load, refresh">{{ skel("cards", 4) }}</div>
 <div class="t-cols msg-cols"><div class="main-col">
 <section class="t-card"><div class="hx-region" id="msgs" hx-get="/dashboard/fragments/work/teams/{{ team.id }}/messages" hx-trigger="load">{{ skel("rows", 3) }}</div></section>

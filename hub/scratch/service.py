@@ -44,6 +44,8 @@ DELAY_KEY, DELAY_MIN, DELAYS = "scratch_delay_min", 3, (0, 1, 3, 10, 30)
 NOTE_MAX, OPEN_MAX, TICK_S = 4_000, 200, 5
 WAITS_S = (60, 300, 900, 1800)  # one failure after the other
 TRIES = 4  # then it is a question to Ayman instead of a longer wait
+GIVE_TRIES = 3  # a task that breaks this often becomes a question
+EDITING = timedelta(minutes=30)
 # the note was written in Ayman's own console session: what is made of it is made with the rights of that session
 HIM = AuthContext(system_posts.OWNER, "human", "owner", "permanent", None, ALL_SCOPES, "scratch")
 WHY = {
@@ -108,7 +110,8 @@ class Pad:
         busy: Callable[[], Awaitable[bool]] = pressure_high,
     ) -> None:
         self.db, self.state, self.accounts, self.make, self.busy = db, state, tuple(accounts), make, busy  # fmt: skip
-        self._recovered = False
+        self._moving: set[str] = set()  # routes a press is handing out right now
+        self._failed: dict[str, int] = {}  # route -> how often handing it out broke
 
     # ---- settings --------------------------------------------------------------------------------
     async def delay(self) -> int:
@@ -177,6 +180,12 @@ class Pad:
             (_text(text), iso(now), send), ("waiting", "held"), "edit",
         )  # fmt: skip
 
+    async def editing(self, ctx: AuthContext, note_id: str, open_: bool, now: datetime) -> None:
+        """The edit box was opened: the note does not go out under it. Closed: the time starts again. Half an hour at most, so
+        that a page that was simply left does not keep a note for ever."""
+        wait = EDITING if open_ else timedelta(minutes=await self.delay())
+        await self._change(ctx, note_id, "send_at=?", (iso(now + wait),), ("waiting", "held"), "editing")  # fmt: skip
+
     async def hold(self, ctx: AuthContext, note_id: str, now: datetime) -> None:
         await self._change(ctx, note_id, "state='held', changed_at=?, said=''", (iso(now),), ("waiting",), "hold")  # fmt: skip
 
@@ -204,7 +213,7 @@ class Pad:
             return
         account = await self.account()
         if account is None or await self.busy():
-            await self._wait(row["id"], now, NO_ACCOUNT if account is None else BUSY, 60)
+            await self._wait(row["id"], now, NO_ACCOUNT if account is None else BUSY, 60, changed=row["changed_at"])  # fmt: skip
             return
         async with self.db.write() as c:
             cur = await c.execute(
@@ -231,38 +240,68 @@ class Pad:
             raise
         await self._hand_out(row["id"], routes, now)
 
-    async def _wait(self, note_id: str, now: datetime, said: str, seconds: int, tries: int = 0) -> None:  # fmt: skip
+    async def _wait(
+        self,
+        note_id: str,
+        now: datetime,
+        said: str,
+        seconds: int,
+        tries: int = 0,
+        *,
+        changed: str = "",
+    ) -> None:
+        """`changed`: only if the note was not edited since."""
         async with self.db.write() as c:
             await c.execute(
                 "UPDATE scratch_notes SET state='waiting', send_at=?, said=?, attempts=? WHERE id=? AND state IN"
-                " ('waiting','routing')",
-                (iso(now + timedelta(seconds=seconds)), said, tries, note_id),
+                " ('waiting','routing') AND (?='' OR changed_at=?)",
+                (iso(now + timedelta(seconds=seconds)), said, tries, note_id, changed, changed),
             )
 
     async def _recover(self, now: datetime) -> None:
-        """Once, after a start: a note the last hub was busy with."""
-        if self._recovered:
-            return
-        self._recovered = True
+        """What an earlier turn, a press or the last hub did not finish. Turns do not overlap, so at the start of one nobody is
+        busy with a `routing` note; a route a press is handing out right now is in `_moving`."""
         for r in await self.db.fetchall("SELECT id FROM scratch_notes WHERE state='routing'"):
-            routes = await self.db.fetchall(
-                "SELECT * FROM scratch_routes WHERE note_id=? AND state='new'", (r["id"],)
-            )
-            if not routes and not await self.db.fetchone(
-                "SELECT 1 FROM scratch_routes WHERE note_id=?", (r["id"],)
-            ):
-                await self._wait(r["id"], now, "", 0)
+            if await self.db.fetchone("SELECT 1 FROM scratch_routes WHERE note_id=?", (r["id"],)):
                 continue
-            for x in routes:
-                made = await self.db.fetchone(
-                    "SELECT m.id FROM tasks t JOIN messages m ON m.id=t.message_id WHERE instr(m.body, ?) > 0",
-                    (_mark(x["id"]),),
-                )
-                if made:
-                    await self._sent(x["id"], made["id"])
-                else:
+            await self._wait(r["id"], now, "", 0)
+        for x in await self.db.fetchall("SELECT id, note_id FROM scratch_routes WHERE state='new'"):
+            if x["id"] in self._moving:
+                continue
+            made = await self.db.fetchone(
+                "SELECT m.id FROM tasks t JOIN messages m ON m.id=t.message_id WHERE instr(m.body, ?) > 0"
+                " AND t.state NOT IN ('canceled','failed')",  # not the one it was moved away from
+                (_mark(x["id"]),),
+            )
+            if made:
+                await self._sent(x["id"], made["id"])
+            elif self._failed.get(x["id"], 0) >= GIVE_TRIES:
+                await self._ask(x["id"], "It could not be handed out: something went wrong on the hub.")  # fmt: skip
+            else:
+                try:
                     await self._give(x["id"], now)
+                except Exception as e:  # noqa: BLE001  the others still go; this one becomes a question at last
+                    self._failed[x["id"]] = self._failed.get(x["id"], 0) + 1
+                    log.error("scratch pad: a task was not handed out: %s", type(e).__name__)
+        for r in await self.db.fetchall(
+            "SELECT id FROM scratch_notes n WHERE state='routing' AND EXISTS (SELECT 1 FROM scratch_routes r WHERE r.note_id=n.id)"
+            " AND NOT EXISTS (SELECT 1 FROM scratch_routes r WHERE r.note_id=n.id AND r.state='new')"
+        ):
             await self._settle(r["id"], now)
+
+    async def _ask(self, route_id: str, why: str) -> None:
+        async with self.db.write() as c:
+            await c.execute(
+                "UPDATE scratch_routes SET state='ask', why=? WHERE id=? AND state='new'",
+                (why[:200], route_id),
+            )
+            async with c.execute("SELECT note_id FROM scratch_routes WHERE id=?", (route_id,)) as cur:  # fmt: skip
+                row = await cur.fetchone()
+            if row:
+                await c.execute(
+                    "UPDATE scratch_notes SET state='ask' WHERE id=? AND state='sent'",
+                    (row["note_id"],),
+                )
 
     async def question(self, text: str) -> Question:
         async with self.db.write() as c:
@@ -361,11 +400,7 @@ class Pad:
                     assignee=target if kind == "agent" else HIM.agent_id,
                 )  # fmt: skip
         except HubError as e:
-            async with self.db.write() as c:
-                await c.execute(
-                    "UPDATE scratch_routes SET state='ask', why=? WHERE id=? AND state='new'",
-                    (f"It could not go there: {e.detail}"[:200], route_id),
-                )
+            await self._ask(route_id, f"It could not go there: {e.detail}")
             return
         await self._sent(route_id, out["id"])
 
@@ -404,6 +439,15 @@ class Pad:
             return names[to]
         if r["task_id"]:
             await project_tasks.undo_add(self.db, self.state, ctx, r["task_id"])  # 409 once started
+        self._moving.add(route_id)  # before it is `new`: the loop leaves it alone
+        try:
+            await self._move(ctx, r, to, now)
+        finally:
+            self._moving.discard(route_id)
+        return names[to]
+
+    async def _move(self, ctx: AuthContext, r: aiosqlite.Row, to: str, now: datetime) -> None:
+        route_id = r["id"]
         async with self.db.write() as c:
             cur = await c.execute(
                 "UPDATE scratch_routes SET chosen=?, by='ayman', state='new', task_id=NULL, why='You chose this.', at=?"
@@ -420,7 +464,6 @@ class Pad:
             await audit(c, ctx.agent_id, "scratch.choose", route_id, {"to": to})
         await self._give(route_id, now)
         await self._settle(r["note_id"], now)
-        return names[to]
 
     async def take_back(self, ctx: AuthContext, route_id: str, now: datetime) -> None:
         """The task is withdrawn and the note comes back to the pad, held, to be written anew."""
@@ -432,7 +475,12 @@ class Pad:
         elif r["state"] != "ask":
             raise HubError(409, "this one was already changed")
         async with self.db.write() as c:
-            await c.execute("UPDATE scratch_routes SET state='undone', task_id=NULL WHERE id=?", (route_id,))  # fmt: skip
+            cur = await c.execute(
+                "UPDATE scratch_routes SET state='undone', task_id=NULL WHERE id=? AND state=?",
+                (route_id, r["state"]),
+            )
+            if cur.rowcount != 1:  # pressed twice, or given to somebody a moment ago
+                raise HubError(409, "this one was already changed")
             async with c.execute(
                 "SELECT COUNT(*) AS n FROM scratch_routes WHERE note_id=? AND state!='undone'", (r["note_id"],)
             ) as cur:  # fmt: skip
@@ -459,7 +507,7 @@ class Pad:
         return r
 
     # ---- what the page shows ---------------------------------------------------------------------
-    async def notes(self, now: datetime, limit: int = 60) -> list[Note]:
+    async def notes(self, now: datetime, limit: int = 260) -> list[Note]:
         """Everything still open, and what went out in the last two days."""
         rows = await self.db.fetchall(
             "SELECT * FROM scratch_notes WHERE state IN ('waiting','held','routing','ask','kept')"

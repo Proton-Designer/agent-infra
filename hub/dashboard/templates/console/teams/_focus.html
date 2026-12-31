@@ -1,0 +1,3 @@
+<div id="t-focus"><p class="muted">{{ team.focus or "No focus set for this week." }}</p>
+<details{% if error %} open{% endif %}><summary class="muted">Change focus</summary>
+<form method="post" hx-post="/dashboard/work/teams/{{ team.id }}/focus" hx-target="#t-focus" hx-swap="outerHTML"><input name="focus" maxlength="500" aria-label="This week's focus" value="{{ typed if typed else (team.focus or '') }}"> <button type="submit" class="t-btn">Save</button>{% if error %} <span role="alert">{{ error }}</span>{% endif %}</form></details></div>
