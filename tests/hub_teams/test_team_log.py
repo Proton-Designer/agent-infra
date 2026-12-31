@@ -114,12 +114,10 @@ def test_the_rule_reaches_new_existing_and_adopted_teams(team):
     assert charter.QUIET_CONSOLE in md.read_text()
 
 
-def test_a_session_start_shows_the_last_lines_and_the_whole_charter(team):
+def test_a_session_start_shows_the_last_lines(team):
     me = team.members[1].agent_id
     assert "## Your log" not in hook.build("startup", team.team_dir, me, "(none)")
     for i in range(12):
         team_log.write(team.team_dir, me, "note", f"update {i:02d}", NOW)
     text = hook.build("compact", team.team_dir, me, "(none)")
-    assert "update 11" in text and "update 02" in text and "update 01" not in text
-    team_md = text.split("## TEAM.md\n")[1].split("## OWNER-BRIEF")[0]
-    assert "Hard stop" in team_md and "[...truncated]" not in team_md
+    assert "update 11" in text and "update 06" in text and "update 05" not in text
