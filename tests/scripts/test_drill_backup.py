@@ -299,3 +299,31 @@ def test_console_backup_chip_finds_backups_where_ops_writes_them(rig):
         os.utime(rig.backups / n, (future, future))
     again = service.newest_backup(str(rig.hub_db))
     assert again is not None and abs(again - p.stat().st_mtime) < 1
+
+
+def damage(path: Path, table: str) -> None:
+    """Scribble over the table's first page, as a bad disk block would."""
+    con = sqlite3.connect(path)
+    con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    page = con.execute("PRAGMA page_size").fetchone()[0]
+    root = con.execute("SELECT rootpage FROM sqlite_master WHERE name=?", (table,)).fetchone()[0]
+    con.close()
+    with path.open("r+b") as f:
+        f.seek((root - 1) * page)
+        f.write(b"\x5a" * page)
+
+
+def test_damage_in_the_live_db_that_no_row_count_touches_fails_the_drill(rig):
+    con = sqlite3.connect(rig.hub_db)
+    con.execute("CREATE TABLE zz_uncounted(x TEXT)")
+    con.execute("INSERT INTO zz_uncounted VALUES ('x')")
+    con.commit()
+    con.close()
+    good = take(rig)
+    assert by(run(rig))["live"][0] == "PASS"
+    damage(rig.hub_db, "zz_uncounted")
+    got = by(run(rig))
+    status, detail = got["live"]
+    assert status == "FAIL", got
+    assert "damaged" in detail and good.name in detail and "production.md" in detail
+    assert got["integrity"][0] == "PASS"  # the backup itself is fine: it is what to restore from
