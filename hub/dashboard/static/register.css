@@ -35,3 +35,15 @@
 #t-drawer { max-width:100vw; } .reg, .reg .dr-body, .reg-form, .reg-cloud, .reg-done, .reg-cloud > *, .reg-cloud #oauth-panel, .reg-cloud #oauth-poll { min-width:0; max-width:100%; box-sizing:border-box; }
 .reg-cloud code, .reg-cloud .card, .reg-cloud .card * { overflow-wrap:anywhere; }
 .reg-cloud input, .reg-cloud select { max-width:100%; box-sizing:border-box; }
+
+/* Item 31: who the new team is, on the first screen; the rest folded. */
+.t-quick{flex-wrap:wrap;gap:8px}
+.t-quick .t-btn{min-height:44px}
+.t-more>summary{cursor:pointer;min-height:44px;display:flex;align-items:center}
+
+/* Item 31: what needs repair; about seven rows, then it scrolls. */
+.rp-list{max-height:28rem;overflow-y:auto}
+.rp-row{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;justify-content:space-between;padding:10px 0;border-top:1px solid var(--t-line)}
+.rp-say{min-width:0;flex:1 1 14rem;overflow-wrap:anywhere}
+.rp-acts{display:flex;gap:8px}
+.rp-acts .t-btn{min-height:44px}

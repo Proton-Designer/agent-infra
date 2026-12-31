@@ -1,0 +1,11 @@
+{# Item 31. Names are untrusted text: never mark them safe. A member stopped by hand is no fault: folded, not counted. #}
+{% set faults = repairs|rejectattr("fix", "equalto", "start")|list %}{% set stopped = repairs|selectattr("fix", "equalto", "start")|list %}
+{% macro row(r) %}<div class="rp-row" data-qa="repair-row">
+<div class="rp-say"><b>{{ r.name }}</b> <span class="muted">· {{ r.team }}</span><br><span class="muted small">{{ r.wrong }}</span><p class="muted small" role="status" data-rp-said hidden></p></div>
+<div class="rp-acts">{% if r.fix in ("start", "restart") %}<button type="button" class="t-btn primary" data-repair="/dashboard/agents/teams/{{ r.team_id }}/member/resume?node={{ r.agent_id|urlencode }}">{{ "Start again" if r.fix == "start" else "Restart" }}</button>{% endif %}
+{% if r.lead %}<a class="t-btn" href="/dashboard/agents/teams/{{ r.team_id|urlencode }}">Open team</a>{% else %}<button type="button" class="t-btn" data-drawer="/dashboard/agents/teams/{{ r.team_id }}/member/remove?node={{ r.agent_id|urlencode }}">Retire…</button>{% endif %}</div>
+</div>{% endmacro %}
+{% if faults %}<section class="wide t-card" data-qa="repairs"><h2>Needs repair <span class="muted">{{ faults|length }}</span></h2>
+<div class="rp-list" tabindex="0">{% for r in faults %}{{ row(r) }}{% endfor %}</div></section>{% endif %}
+{% if stopped %}<details class="wide t-card t-more" data-qa="stopped-by-you"><summary>Stopped by you ({{ stopped|length }})</summary>
+<div class="rp-list" tabindex="0">{% for r in stopped %}{{ row(r) }}{% endfor %}</div></details>{% endif %}
