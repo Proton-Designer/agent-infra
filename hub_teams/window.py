@@ -39,8 +39,8 @@ def watched(tmux: str, session: str) -> bool:
 
 
 def ghostty(tmux: str, session: str) -> list[str]:
-    # -g: it opens behind whatever he is doing
-    return [OPEN, "-g", "-na", "Ghostty.app", "--args", "--window-save-state=never",
+    # never -g (behind other apps): Ghostty makes its first window only once it comes to the front (tried on the Mini)
+    return [OPEN, "-na", "Ghostty.app", "--args", "--window-save-state=never",
             "--quit-after-last-window-closed=true", "-e", tmux, "attach", "-t", f"={session}"]  # fmt: skip
 
 

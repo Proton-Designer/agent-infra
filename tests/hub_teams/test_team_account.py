@@ -138,6 +138,7 @@ def test_ghostty_for_the_first_account_terminal_for_the_second(home, monkeypatch
     window.show(first)
     window.show(second)
     assert "Ghostty.app" in ran[0] and ran[0][-1] == "=team-acct-team"
+    assert "-g" not in ran[0]  # Ghostty opened behind other apps shows no window
     assert ran[1][:4] == ["/usr/bin/open", "-g", "-a", "Terminal"]
     f = Path(ran[1][4])
     assert os.access(f, os.X_OK)
