@@ -9,7 +9,7 @@
   var list = doc.createElement("nav"), say = doc.getElementById("h-mapsay");
   var OFF = "os-map-off", still = window.matchMedia("(prefers-reduced-motion: reduce)");
   var W = 0, H = 0, R = 1, D = null, nodes = [], at = {}, sparks = [], C = {}, phone = false;
-  var turn = 0.4, tilt = -0.38, speed = 0.05, drag = null, over = null, picked = null, last = 0, seen = true, raf = 0, timer = 0, gone = false, shape = "";
+  var turn = 0.4, tilt = -0.38, speed = 0.05, drag = null, over = null, picked = null, drift = 0, last = 0, seen = true, raf = 0, timer = 0, gone = false, shape = "";
 
   canvas.setAttribute("aria-hidden", "true"); tip.className = "h-maptip"; tip.hidden = true;
   tip.addEventListener("click", function () { if (picked) location.assign(picked.href); });
@@ -91,7 +91,7 @@
     dust.forEach(function (d) { var p = place(d); dot(p, 0.8 * p.k, C.fg, 0.16 * p.k); });
     ring(0.86, 0.16); ring(1.32, 0.08);
     var breath = 1 + Math.sin(t * 0.9) * 0.02;
-    nodes.forEach(function (o) { o.w = where(o, t); o.s = place(o.w); });
+    nodes.forEach(function (o) { o.w = where(o, drift); o.s = place(o.w); });
     var hub = place([0, 0, 0]); dot(hub, 10, C.accent, 0.9, 9);
     var back = nodes.filter(function (o) { return o.s.z > 0; }), front = nodes.filter(function (o) { return o.s.z <= 0; });
     var font = getComputedStyle(doc.body).fontFamily, taken = [];
@@ -146,7 +146,7 @@
   function frame(ms) {
     raf = 0; if (gone || off() || !seen || doc.hidden) return;
     if (ms - last >= 32) {
-      var dt = Math.min(0.1, (ms - last) / 1000); last = ms; if (!drag && !over) turn += speed * dt;
+      var dt = Math.min(0.1, (ms - last) / 1000); last = ms; if (!drag && !over) { turn += speed * dt; drift += dt; }  // what he points at or tapped holds still, and its name with it
       send(ms / 1000); draw(ms / 1000);
     }
     raf = requestAnimationFrame(frame);
