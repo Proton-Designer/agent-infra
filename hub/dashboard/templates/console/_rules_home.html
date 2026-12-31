@@ -1,6 +1,6 @@
 {# RULES-B: the Rules screen. A list on the left (presets, then Always on, Exceptions, Violations), the selected item on the right.
    Every name, note and detail is untrusted text: never mark it safe. #}
-<div id="rules-root" data-qa="rules-home" class="wide rules r-b">
+<div id="rules-root" data-own-notes data-qa="rules-home" class="wide rules r-b">
 {% if note %}<p class="rules-note{{ ' bad' if bad }}" role="{{ 'alert' if bad else 'status' }}">{{ note }}</p>{% endif %}
 {% if down %}<section class="r-card"><p class="muted">{{ down }}</p></section>{% else %}
 <header class="r-top"><span class="r-state" data-qa="rules-state">{{ in_force }} in force</span></header>

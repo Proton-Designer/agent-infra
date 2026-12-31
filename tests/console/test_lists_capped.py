@@ -98,6 +98,16 @@ def test_no_endless_list_and_words_beside_the_button(monkeypatch) -> None:
             "at": True,
             "open": True,  # nothing lies over the field
         }
+
+        # a refusal htmx would draw nowhere (a name longer than the hub takes: 422): said at the form, the words kept
+        page.goto(base + "/dashboard/board/owners", 0.8)
+        page.js(
+            "const t = document.getElementById('new-domain'); t.removeAttribute('maxlength'); t.value = 'x'.repeat(5000); t.focus(); t.form.requestSubmit()"
+        )
+        qa.until(
+            page, "!!document.querySelector('form [data-near], [data-near] + form')", "the refusal"
+        )
+        assert page.js("document.getElementById('new-domain').value.length") == 5000
     finally:
         qa.stop(browser)
         qa.stop(hub)
