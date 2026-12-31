@@ -158,9 +158,11 @@ async def follow(
                 continue
             learned = True
             if had is None or had["domain_id"] != to:
-                before = (had["replaced"], had["mark_before"]) if had is not None and by_move else (had and had["id"], r["mark"])  # fmt: skip
+                replaced, mark = (had["id"] if had is not None else None), r["mark"]
+                if had is not None and by_move:  # moved on: what counted before the first move
+                    replaced, mark = had["replaced"], had["mark_before"]
                 await _teach(
-                    c, r, now, domain_id=to, project_id=project_id, moved=True, replaced=before[0], mark_before=before[1],
+                    c, r, now, domain_id=to, project_id=project_id, moved=True, replaced=replaced, mark_before=mark,
                 )  # fmt: skip
                 await _mark(c, r["id"], "wrong", now)
         if learned:
