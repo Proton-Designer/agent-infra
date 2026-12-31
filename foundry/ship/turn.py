@@ -246,7 +246,7 @@ def take(
         elif (holder and not mine) or (not holder and line and line[0]["who"] != who):
             entry = next((w for w in line if w["who"] == who), None)
             if entry is None:
-                entry = {"who": who}
+                entry = dict[str, Any](who=who)
                 line.append(entry)
             entry.update(card=card, sha=sha, session=session)
             refused = (

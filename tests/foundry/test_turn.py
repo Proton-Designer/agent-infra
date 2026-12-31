@@ -12,10 +12,9 @@ from typing import Any
 
 import pytest
 
-SHIP = Path(__file__).resolve().parents[2] / "foundry" / "ship"
-sys.path.insert(0, str(SHIP))
-import turn  # noqa: E402
+from foundry.ship import turn
 
+SHIP = Path(__file__).resolve().parents[2] / "foundry" / "ship"
 CARD = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
 SHA = "a" * 40
 
