@@ -34,3 +34,12 @@ def test_readable_messages_in_a_browser() -> None:
         pytest.skip("no Chromium-family browser installed")
     res = run_page(b, READABLE)
     assert res["n"] >= 55 and res["fails"] == [], res
+
+
+def test_a_message_shows_whole_and_only_a_really_long_one_scrolls_in_its_bubble() -> None:
+    b = find_browser()
+    if not b:
+        pytest.skip("no Chromium-family browser installed")
+    for size in ("1280,900", "500,844"):
+        res = run_page(b, PAGE.parent / "message_height_test.html", f"--window-size={size}")
+        assert res["n"] >= 10 and res["fails"] == [], (size, res)
