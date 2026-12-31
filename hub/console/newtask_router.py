@@ -103,6 +103,7 @@ async def new_task(
         "console/teams/_new_task.html",
         projects=await _projects(request, ctx),
         more=more == "1",
+        cards=await _open_cards(get_db(request)),
         g=await _goes(request, ctx, project),
     )
 
@@ -118,10 +119,31 @@ async def new_task_goes(
     )
 
 
+async def _open_cards(db: Any) -> list[dict[str, str]]:
+    """Team cards something can start after: not finished, newest first. The id's end tells two of one title apart."""
+    rows = await db.fetchall(
+        "SELECT message_id, title FROM tasks WHERE team_id IS NOT NULL AND title IS NOT NULL"
+        " AND state NOT IN ('completed','failed','canceled') ORDER BY updated_at DESC LIMIT 200"
+    )
+    return [
+        {"id": r["message_id"], "pick": f"{r['title'][:80]} · {r['message_id'][-6:]}"} for r in rows
+    ]
+
+
+async def _named_card(db: Any, typed: str) -> str | None:
+    """A pick from the list, a whole card id, or the exact title of one open card."""
+    cards = await _open_cards(db)
+    hits = [c["id"] for c in cards if typed in (c["pick"], c["id"])]
+    hits = hits or [
+        c["id"] for c in cards if c["pick"].rsplit(" · ", 1)[0].casefold() == typed.casefold()
+    ]
+    return hits[0] if len(hits) == 1 else None
+
+
 # the fields of the form, each with the most it may hold
 FIELDS = {
     "project": 64, "title": 300, "details": 4000, "done_when": 300, "assignee": 64, "owner": 72, "priority": 8, "due": 10,
-    "start": 12, "reviewer": 64,
+    "start": 12, "reviewer": 64, "after": 300, "after_live": 1,
 }  # fmt: skip
 MAX_REQUEST = attachments.MAX_PER_MESSAGE * attachments.MAX_FILE + attachments.FRAMING
 
@@ -175,6 +197,8 @@ async def _create(
     due: str,
     start: str,
     reviewer: str,
+    after: str,
+    after_live: str,
 ) -> Response:
     db, state = get_db(request), request.app.state
     project = project.strip()
@@ -196,6 +220,12 @@ async def _create(
             assign = {"team_id": who} if kind == "team" else {"agent_ids": [who]}
             await directives.assign_directive(db, state, ctx, project, assign)
             owned = True
+        waits = None
+        if after.strip():
+            found = await _named_card(db, after.strip())
+            if found is None:
+                return _err("Starts after: no open card of that title; pick one from the list")
+            waits = f"live:{found}" if after_live else found
         out = await project_tasks.add_project_task(
             db,
             state,
@@ -208,6 +238,7 @@ async def _create(
             due_at=due or None,
             done_when=done_when,
             reviewer=reviewer or None,
+            after=waits,
             attach=attachments.uploads(db, request.app.state.settings, ctx, files)
             if files
             else None,
@@ -220,7 +251,11 @@ async def _create(
         )
         return _err(said, e.status_code)
     note = out["note"]
-    if start == "in_progress":  # the task is there whatever this says: never an error from here on
+    if waits:
+        note += " It starts by itself when that card is met."
+    elif (
+        start == "in_progress"
+    ):  # the task is there whatever this says: never an error from here on
         if out["team_id"] and out["assignee_id"]:
             try:
                 await pipeline.move_task(db, state, ctx, out["id"], "in_progress")

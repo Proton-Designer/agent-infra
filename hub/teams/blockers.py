@@ -33,6 +33,7 @@ from hub.teams import common as cm
 log = logging.getLogger("hub.blockers")
 
 PARK_DAYS = 14
+LIVE = "@live"  # on a card id, between `target` and `open_row`: the wait ends when that card is live, not merely complete
 MAX_DAYS = 366
 REASON_MAX = 500
 LISTED = 10  # cards named in one message
@@ -71,12 +72,15 @@ def until_words(kind: str | None, ref: str | None) -> str:
     """What ends a wait, for a note on the card: he reads those too."""
     if not kind:
         return ""
-    return f" until {timefmt.at12(ref)}" if kind == "date" else f" until {kind} {ref}"
+    if kind == "date":
+        return f" until {timefmt.at12(ref)}"
+    bare = str(ref).removesuffix(LIVE)
+    return f" until {kind} {bare}" + (" is live" if bare != ref else "")
 
 
 async def no_ring(c: Any, waits: str, for_: str) -> None:
     """Refuse that the card `waits` waits for the card `for_`, inside the caller's transaction."""
-    async with c.execute(_RING, (for_, waits)) as cur:
+    async with c.execute(_RING, (for_.removesuffix(LIVE), waits)) as cur:
         if await cur.fetchone() is not None:
             raise HubError(409, "that card already waits for this one (or is this one)")
 
@@ -95,9 +99,9 @@ async def target(
     from hub.teams import pipeline
 
     if on_kind in ("card", "date"):
-        if until is not None:
+        if until is not None and not (on_kind == "card" and until == f"live:{on_id}"):
             raise HubError(422, "a card or a date is itself what ends the wait: leave until out")
-        until = f"{on_kind}:{on_id}"
+        until = until or f"{on_kind}:{on_id}"
     elif on_kind == "ask":
         raise HubError(422, OWNER_ENDS)
     if until is None:
@@ -109,10 +113,17 @@ async def target(
         ref = date(ref)
         me = r["assignee_id"] or ctx.agent_id
         return ("agent", me, kind, ref) if on_kind == "date" else (on_kind, on_id, kind, ref)
-    if kind != "card":
-        raise HubError(422, "until is card:<id> or date:<ISO-8601>")
+    if kind not in ("card", "live"):
+        raise HubError(422, "until is card:<id>, live:<id> or date:<ISO-8601>")
+    live, kind = kind == "live", "card"
     other = await pipeline.get_task(db, ctx, ref, lite=True)  # 404 for a card the caller cannot see
-    if other["stage"] == "complete":
+    if live and await is_live(db, ref):
+        raise HubError(409, "that card is already live: there is nothing to wait for")
+    if live and other["state"] in ("canceled", "failed"):
+        raise HubError(409, f"that card is {other['state']}: it will not be live")
+    if live:
+        ref += LIVE
+    elif other["stage"] == "complete":
         raise HubError(409, f"that card is already {other['state']}: there is nothing to wait for")
     if on_kind != "card":
         return on_kind, on_id, kind, ref
@@ -151,10 +162,13 @@ async def open_row(
 ) -> str:
     """`told`: nobody is to be notified of it (they know, or it is nobody's turn)."""
     bid = new_id()
+    kind, ref = until
+    live = bool(ref) and str(ref).endswith(LIVE)
     await c.execute(
         "INSERT INTO task_blockers(id, task_id, on_kind, on_id, reason, created_by, created_at, notified_at, voice_notified_at,"
-        " until_kind, until_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-        (bid, task_id, *on, reason[:REASON_MAX], actor, ts, ts if told else None, ts if told else None, *until),
+        " until_kind, until_id, until_live) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        (bid, task_id, *on, reason[:REASON_MAX], actor, ts, ts if told else None, ts if told else None, kind,
+         str(ref).removesuffix(LIVE) if live else ref, int(live)),
     )  # fmt: skip
     return bid
 
@@ -362,11 +376,13 @@ async def _look(db: Database, b: Any) -> tuple[str, str, bool]:
         return (f"cleared: Ayman answered ask {ref}" if x else ""), "", True
     if kind == "date" and ref <= _iso(datetime.now(UTC)):
         return f"cleared: {timefmt.at12(ref)} has come", "", True
+    if kind == "card" and b["until_live"] and await is_live(db, ref):
+        return f"cleared: card {ref} is live", "", True
     if kind == "card":
         x = await db.fetchone("SELECT state FROM tasks WHERE message_id=?", (ref,))
         if x is None or x["state"] in ("canceled", "failed"):
             return "", f"card {ref} was {x['state'] if x else 'removed'}, not finished", False
-        if x["state"] == "completed":
+        if x["state"] == "completed" and not b["until_live"]:
             return f"cleared: card {ref} is complete", "", True
     if b["on_kind"] == "agent" and not await alive(db, b["on_id"]):
         return "", f"{b['on_id']} is gone (revoked or expired)", True
@@ -375,6 +391,52 @@ async def _look(db: Database, b: Any) -> tuple[str, str, bool]:
     ):
         return "", f"team {b['on_id']} is archived", True
     return "", "", True
+
+
+async def is_live(db: Database, card: str) -> bool:
+    """A card with work on a branch of its own: that work is in what is live (the same test that completes cards). A card with none:
+    it is complete. While a deploy is being checked, what is live is not known: not yet."""
+    from hub.teams import derive, truth  # derive moves cards through this module
+
+    x = await db.fetchone("SELECT state FROM tasks WHERE message_id=?", (card,))
+    if x is None or x["state"] in ("canceled", "failed"):
+        return False
+    r = await db.fetchone(
+        "SELECT repo, tip, worked_tip FROM card_branches WHERE task_id=? ORDER BY updated_at DESC, rowid DESC LIMIT 1",
+        (card,),
+    )
+    if r is None or r["worked_tip"] != r["tip"] or r["repo"] not in await truth.repos(db):
+        return x["state"] == "completed"
+    head = await derive.heads(r["repo"], False)
+    if head is None:
+        return False
+    return await derive.landed(r["repo"], r["tip"], head.live or head.main)
+
+
+async def wait_new(db: Database, state: Any, ctx: AuthContext, task_id: str, after: str) -> None:
+    """A card that was just written and starts after another: blocked at once, with nobody to ring. `after` is <card> or live:<card>."""
+    live = after.startswith("live:")
+    ref = after.removeprefix("live:").removeprefix("card:")
+    on_kind, on_id, kind, until = await target(db, ctx, None, "card", ref, f"live:{ref}" if live else None)  # fmt: skip
+    ts = now()
+    async with db.write() as c:
+        await no_ring(c, task_id, str(until))
+        # the card could be claimed from the moment it was posted: it waits all the same, but not one that ended or was blocked since
+        cur = await c.execute(
+            "UPDATE tasks SET state='input_required', updated_at=?, blocked_since=? WHERE message_id=? AND state IN ('submitted','working')",
+            (ts, ts, task_id),
+        )
+        if cur.rowcount != 1:
+            return
+        await open_row(c, task_id, ctx.agent_id, (on_kind, on_id), f"starts after card {ref}" + (" is live" if live else ""), (kind, until), ts, told=True)  # fmt: skip
+        await audit(c, ctx.agent_id, "task.block", task_id, {"on_kind": on_kind, "on_id": on_id, "until": f"{kind}:{until}"})  # fmt: skip
+
+
+async def check_after(db: Database, ctx: AuthContext, after: str) -> None:
+    """Refuse a card that cannot wait for `after`, before the card exists."""
+    live = after.startswith("live:")
+    ref = after.removeprefix("live:").removeprefix("card:")
+    await target(db, ctx, None, "card", ref, f"live:{ref}" if live else None)
 
 
 async def _end(db: Database, state: Any, b: Any, why: str) -> None:
@@ -403,6 +465,7 @@ async def _pass_on(
 ) -> list[str]:
     """The cards stay blocked, on `heir` from now on, who is told of all of them in one message: one agent that goes can leave many."""
     done, lines = [], []
+    told: list[tuple[str, str, Any]] = []
     async with db.write() as c:
         for b, gone, keep in cards:
             ts, k = now(), b["task_id"]
@@ -412,13 +475,28 @@ async def _pass_on(
             )
             if cur.rowcount != 1:
                 continue  # it ended meanwhile
-            until = (b["until_kind"], b["until_id"]) if keep else (None, None)
+            until = (
+                (b["until_kind"], f"{b['until_id']}{LIVE if b['until_live'] else ''}")
+                if keep and b["until_kind"]
+                else (None, None)
+            )
             reason = f"{gone}; it said: {b['reason']}"
             await open_row(c, k, "system", ("agent", heir), reason, until, ts, told=True)
             await audit(c, "system", "task.block", k, {"on_kind": "agent", "on_id": heir, "was": b["on_id"]})  # fmt: skip
             rest = f" It still ends by itself with {until[0]} {until[1]}." if until[0] else ""
             done.append(k)
             lines.append(f"card {k} is blocked, and {gone}.{rest}")
+            holder = b["assignee_id"]
+            if b["until_kind"] == "card" and not keep and holder and holder != heir:
+                said = f"Card {k} stays blocked: {gone}. It does not start by itself; {heir} decides what happens to it."
+                told.append(
+                    (
+                        holder,
+                        *await system_posts.insert_agent(
+                            c, holder, said, {"kind": "blocker_given_up", "cards": [k]}
+                        ),
+                    )
+                )
         if not done:
             return []
         more = len(lines) - LISTED
@@ -436,4 +514,7 @@ async def _pass_on(
     notifier = getattr(state, "notifier", None)
     if notifier is not None and seq is not None:
         await notifier.publish(room, seq, [heir])
+        for who, their_room, their_seq in told:
+            if their_seq is not None:
+                await notifier.publish(their_room, their_seq, [who])
     return done

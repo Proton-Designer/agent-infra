@@ -371,6 +371,12 @@ def parent(card: str, above: str) -> int:
     return 0
 
 
+def _after(flags: dict[str, str]) -> str:
+    """`--after <card>`: it starts when that card is done; `--when-live <card>`: when it is live."""
+    live = flags.get("--when-live", "")
+    return f"live:{live}" if live else flags.get("--after", "")
+
+
 def dispatch(
     assignee: str,
     title: str,
@@ -379,6 +385,7 @@ def dispatch(
     given: dict[str, str] | None = None,
     above: str = "",
     kind: str = "",
+    after: str = "",
 ) -> int:
     """A task given to a member IS a card: the hub wakes them with it; its details are where the spec is."""
     tok = token()
@@ -420,6 +427,7 @@ def dispatch(
         "details": details,
         "assignee": assignee,
         **({"parent_id": above} if above else {}),
+        **({"after": after} if after else {}),
     }
     status, got = call(f"/v1/teams/{urllib.parse.quote(team)}/tasks", body, tok, CLI_TIMEOUT_S)
     if status not in (200, 201):
@@ -463,6 +471,8 @@ def sent(to: str, flags: dict[str, str]) -> int:
     if spec := flags.get("--spec", ""):
         fields = spec_fields(spec, {})
         body["details"] = "\n".join([f"Spec: {spec}", *(f"{k}: {v}" for k, v in fields.items())])
+    if after := _after(flags):
+        body["after"] = after
     status, got = call("/v1/pipeline/dispatch", body, tok, CLI_TIMEOUT_S)
     if status == 200:
         print(got.get("task_id", ""))
@@ -552,6 +562,8 @@ def main(argv: list[str]) -> int:
             "--team",
             "--parent",
             "--kind",
+            "--after",
+            "--when-live",
             *("--" + n.replace("_", "-") for n in FIELDS),
         }
         if "--spec" in flags and set(flags) <= known:
@@ -564,6 +576,7 @@ def main(argv: list[str]) -> int:
                 given,
                 flags.get("--parent", ""),
                 flags.get("--kind", ""),
+                _after(flags),
             )
     if len(argv) == 3 and argv[0] == "parent":
         return parent(argv[1], argv[2])
@@ -572,12 +585,13 @@ def main(argv: list[str]) -> int:
     if argv[:1] == ["sent"] and len(argv) >= 4 and len(argv) % 2 == 0:
         flags = dict(zip(argv[2::2], argv[3::2]))  # noqa: B905  (Python 3.9; the count is even)
         one_of = {"--card", "--new", "--review", "--second-review"}
-        if set(flags) <= {*one_of, "--spec", "--team"} and len(set(flags) & one_of) == 1:
+        later = {"--after", "--when-live"} if "--new" in flags else set()
+        if set(flags) <= {*one_of, "--spec", "--team", *later} and len(set(flags) & one_of) == 1:
             return sent(argv[1], flags)
     if argv[:1] == ["verdict"] and (len(argv) == 4 or (len(argv) == 6 and argv[4] == "--sha")):
         return verdict(argv[1], argv[2], argv[3], argv[5] if len(argv) == 6 else "")
     print(
-        'usage: hub-card new "title" | bind <card id> | dispatch <assignee> "title" --spec <path> [--team <id>] [--done-when X] [--may-touch Y] [--return-format Z] [--parent <card id>] [--kind report] | parent <card id> <parent>|none | reassign <card id> <assignee> | verdict <card id> APPROVE|CHANGES <review file> [--sha X] | sent <member> --card <id>|--review <id>|--second-review <id>|--new "title" [--spec <path>]',
+        'usage: hub-card new "title" | bind <card id> | dispatch <assignee> "title" --spec <path> [--team <id>] [--done-when X] [--may-touch Y] [--return-format Z] [--parent <card id>] [--kind report] [--after <card id> | --when-live <card id>] | parent <card id> <parent>|none | reassign <card id> <assignee> | verdict <card id> APPROVE|CHANGES <review file> [--sha X] | sent <member> --card <id>|--review <id>|--second-review <id>|--new "title" [--spec <path>]',
         file=sys.stderr,
     )
     return 2

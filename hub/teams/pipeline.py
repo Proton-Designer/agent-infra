@@ -52,7 +52,8 @@ def _ago(seconds: float) -> str:
 
 PIPELINE_SELECT = (
     "SELECT t.message_id, t.state, t.assignee_id, t.claimed_at, t.updated_at, t.priority, t.due_at, t.team_id, t.goal_id,"
-    " t.blocked_since, t.title, t.parent_id, m.body, m.sender_id, m.created_at AS created_at, b.id AS b_id, b.on_kind, b.on_id, b.reason, b.created_at AS b_at, b.until_kind, b.until_id, b.created_by AS b_by,"
+    " t.blocked_since, t.title, t.parent_id, m.body, m.sender_id, m.created_at AS created_at, b.id AS b_id, b.on_kind, b.on_id, b.reason, b.created_at AS b_at, b.until_kind, b.until_id, b.created_by AS b_by, b.until_live,"
+    " (SELECT w.title FROM tasks w WHERE b.until_kind='card' AND w.message_id=b.until_id) AS until_title,"
     + late.COLUMNS
     + ", (SELECT json_group_array(json_object('reviewer', v.reviewer_id, 'verdict', v.verdict, 'by', v.verdict_by, 'at', v.verdict_at))"
     " FROM both_card_reviews v WHERE v.task_id=t.message_id AND v.sha='') AS reviews"
@@ -116,7 +117,8 @@ def _task_json(r: Any, *, lite: bool = False) -> dict[str, Any]:
         "created_by": r["sender_id"], "created_at": r["created_at"], "updated_at": r["updated_at"],
         "age_s": max(0, int((datetime.now(UTC) - created).total_seconds())),
         "blocker": {"on_kind": r["on_kind"], "on_id": r["on_id"], "reason": r["reason"], "since": r["b_at"],
-                    "until": f"{r['until_kind']}:{r['until_id']}" if r["until_kind"] else None} if stage == "blocked" else None,
+                    "until": f"{'live' if r['until_live'] else r['until_kind']}:{r['until_id']}" if r["until_kind"] else None,
+                    "starts_after": (f"Starts after “{r['until_title']}”" + (" is live" if r["until_live"] else " is done")) if r["until_title"] else None} if stage == "blocked" else None,
     }  # fmt: skip
     if stage == "complete":
         out |= late.shown(r)
@@ -150,6 +152,11 @@ async def get_task(
 
     if pointer := await ledger.for_task(db, task_id):
         out["ledger"] = pointer  # TASK-243: read this, not the thread
+    if not lite and r["state"] == "review":
+        from hub.gates import evidence  # lazy: the gates read the pipeline
+
+        if line := await evidence.handin_line(db, r["assignee_id"], task_id):
+            out["handin"] = line
     return out
 
 
@@ -280,7 +287,9 @@ async def add_task(
     due_at: str | None = None,
     parent_id: str | None = None,
     attach: atts.Attach | None = None,
+    after: str | None = None,
 ) -> dict[str, Any]:
+    """`after` (<card> or live:<card>): it starts when that card is complete, or live. Until then it shows as blocked, nobody is rung."""
     from hub.messages import service as messages
 
     team = await cm.visible_team(db, ctx, team_ref)
@@ -324,6 +333,9 @@ async def add_task(
         raise HubError(409, "team has no room yet")
     if not await cm.member_of(db, team["id"], ctx.agent_id) and not cm.sees_all(ctx):
         raise HubError(403, "not a member")
+    after = (after or "").strip() or None
+    if after:
+        await blockers.check_after(db, ctx, after)  # refused before the card exists
     link_note = ""
     if (
         directive_id is None
@@ -345,7 +357,7 @@ async def add_task(
     files = await attach(team["room_id"]) if attach else None
     sent = await messages.send_message(
         db, ctx, team["room_id"], f"{title.strip()}\n\n{details}" if details else title.strip(),
-        data=data, kind="task", task=True, limits=get_limits(state), mentions=[assignee] if assignee else None, attachments=files,
+        data=data, kind="task", task=True, limits=get_limits(state), mentions=[assignee] if assignee and not after else None, attachments=files,
     )  # fmt: skip
     async with db.write() as c:
         await c.execute(
@@ -357,6 +369,8 @@ async def add_task(
         await audit(
             c, ctx.agent_id, "task.add", sent["id"], {"team": team["id"], "assignee": assignee}
         )
+    if after:
+        await blockers.wait_new(db, state, ctx, sent["id"], after)
     await messages.notify_committed(state, db, sent, ctx.agent_id)
     await cm.emit(
         state,
@@ -365,7 +379,7 @@ async def add_task(
         {
             "task_id": sent["id"],
             "team_id": team["id"],
-            "stage": "backlog",
+            "stage": "blocked" if after else "backlog",
             "from_stage": None,
             "assignee_id": assignee,
         },

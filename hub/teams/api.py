@@ -605,7 +605,7 @@ async def add_task(
     return await pipeline.add_task(
         db, _st(request), ctx, team, str(body.get("title", "")), str(body.get("details") or ""), assignee=body.get("assignee"),
         directive_id=body.get("directive_id"), priority=body.get("priority"), due_at=body.get("due_at"),
-        parent_id=body.get("parent_id"),
+        parent_id=body.get("parent_id"), after=body.get("after"),
     )  # fmt: skip
 
 

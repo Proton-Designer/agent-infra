@@ -14,6 +14,7 @@
 {% else %}<p class="muted small">No agent of this room is idle right now, so nobody can be asked to take it.</p>{% endif %}
 {% if t.asked %}<p class="small" role="status" data-qa="loose-asked">You asked {{ t.asked.agent }} to take it, {{ t.asked.at|w12 }}.</p>{% endif %}{% endif %}
 {% for x in t.reviews %}<p class="tp-review">{{ x[:1]|upper }}{{ x[1:] }}</p>{% endfor %}
+{% if t.handin %}<p class="small" data-qa="task-handin">{{ t.handin }}</p>{% endif %}
 {% for x in t.late %}<p class="tp-late"><b>{{ x[:1]|upper }}{{ x[1:] }}</b></p>{% endfor %}
 {% if t.parked %}<p class="tp-parked"><b>Parked until {{ t.parked.until|d12 }}</b>: {{ t.parked.reason }}</p>{% endif %}
 {% if edit %}<section><h4>Project</h4><form class="row" data-reassign action="/dashboard/work/tasks/{{ t.id }}/project" data-qa="task-project"><select name="project_id" aria-label="Project"><option value="">No project</option>{% for p in projects %}<option value="{{ p.id }}"{% if p.id == t.project_id %} selected{% endif %}>{{ p.name }}</option>{% endfor %}{% if t.project_id and t.project_id != 'none' and t.project_id not in projects|map(attribute='id') %}<option value="{{ t.project_id }}" selected>{{ t.project }}</option>{% endif %}</select><button type="submit" class="t-btn">Change</button><span class="err" role="alert" hidden></span></form>{% if t.directive %}<p class="small"><a href="#" data-drawer="/dashboard/work/directives/{{ t.directive.id }}" data-tp-close>Open {{ t.directive.title }}</a></p>{% endif %}</section>

@@ -344,6 +344,13 @@ async def add_pipeline_task(
     assignee: Annotated[str | None, Field(max_length=80)] = None,
     directive_id: Annotated[str | None, Field(max_length=80)] = None,
     priority: Annotated[str | None, Field(max_length=10)] = None,
+    after: Annotated[
+        str | None,
+        Field(
+            max_length=80,
+            description="a card id: start when that card is done; live:<id>: when it is live",
+        ),
+    ] = None,
 ) -> dict[str, Any]:
     who, state = hub_ctx(ctx)
     t = await pipeline.add_task(
@@ -356,6 +363,7 @@ async def add_pipeline_task(
         assignee=assignee,
         directive_id=directive_id,
         priority=priority,
+        after=after,
     )
     out = {
         "id": t["id"],

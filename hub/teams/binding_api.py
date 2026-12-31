@@ -134,6 +134,7 @@ class Dispatch(BaseModel):
     team: str = Field(default="", max_length=80)
     review: bool = False  # the send asks the member to review card_id
     second: bool = False  # with `review`: beside the reviewer it has, not in their place
+    after: str = Field(default="", max_length=80)  # a new card: <id> or live:<id> it starts after
 
 
 async def _ask(db: Database, state: Any, ctx: AuthContext, body: Dispatch) -> dict[str, Any]:
@@ -275,9 +276,19 @@ async def dispatch(
         if who is None:
             raise HubError(422, f"no one member of {team['id']} is called {body.to}")
         made = await pipeline.add_task(
-            db, state, ctx, team["id"], body.title, body.details, assignee=who
+            db,
+            state,
+            ctx,
+            team["id"],
+            body.title,
+            body.details,
+            assignee=who,
+            after=body.after or None,
         )
         task_id, line = made["id"], str(made.get("warning") or "")
-        await pipeline.move_task(db, state, ctx, task_id, "in_progress")
-        stage = "in_progress"
+        if body.after:  # it waits: opening it is the hub's job, when what it waits for is met
+            line, stage = "it waits for that card and opens by itself", "blocked"
+        else:
+            await pipeline.move_task(db, state, ctx, task_id, "in_progress")
+            stage = "in_progress"
     return {"task_id": task_id, "stage": stage, "assignee_id": who, "line": line}

@@ -285,6 +285,29 @@ def _of_the_card(row: Any, commits: set[str], trees: dict[str, str]) -> bool:
     return row["head"] in commits
 
 
+async def handin_line(db: Database, agent_id: str | None, task_id: str) -> str:
+    """For a handed-in card: did its holder run `make handin` on its newest commit? It only says; it never blocks."""
+    from hub.teams import approval
+
+    tip = await approval.current_tip(db, task_id)
+    if not agent_id or not tip:
+        return ""
+    _, trees = await _card_commits(db, task_id)
+    last: int | None = None
+    for row in await db.fetchall(
+        "SELECT cmd, exit_code, head FROM evidence WHERE agent_id=? AND kind='cmd' AND cmd LIKE '%make handin%' ORDER BY at",
+        (agent_id,),
+    ):
+        if (
+            row["exit_code"] is not None
+            and _of_the_card(row, {tip}, trees)
+            and ran(row["cmd"], "make handin")
+        ):
+            last = row["exit_code"]
+    said = "not run" if last is None else "green" if last == 0 else "red"
+    return f"make handin on {tip[:12]}: {said}"
+
+
 async def reruns(db: Database, reviewer_id: str, task_id: str) -> list[str]:
     """The `ran:` lines of a verdict, taken from the ledger: each check the reviewer ran for this card since the hand-in, its
     last result. A run that nothing ties to the card (their own build, another review) is not one, nor is one of a round this
