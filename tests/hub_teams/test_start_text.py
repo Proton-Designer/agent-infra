@@ -27,7 +27,10 @@ def grown(spec, agent: str) -> None:
     """Files as they are in a team that has worked for weeks (Tenure, 31 Dec 2026: a plan of 170 KB, a brief of 9 KB)."""
     d = spec.team_dir
     old = "\n".join(f"## UPDATE {n}\nold line {n} ä→ü" for n in range(8000))
-    (d / f"RESUME_PLAN-{agent}.md").write_text(f"## UPDATE newest\nNEXT STEP: merge card 7\n{old}")
+    # members differ: the newest on top, or at the bottom
+    (d / f"RESUME_PLAN-{agent}.md").write_text(
+        f"## UPDATE newest\nNEXT STEP: merge card 7\n{old}\n## Newest state, replaces the above\nNEXT STEP: ship card 9\n"
+    )
     orders = "\n".join(f"- order {n}: something he said in autumn" for n in range(300))
     (d / "OWNER-BRIEF.md").write_text(
         f"# OWNER-BRIEF\n{orders}\n- NEWEST ORDER: no security work\n"
@@ -54,6 +57,7 @@ def test_the_text_is_shown_whole_with_plan_tasks_and_newest_order(team, imported
     for kept in (
         me,
         "NEXT STEP: merge card 7",
+        "NEXT STEP: ship card 9",
         "TASK ONE",
         "NEWEST ORDER",
         "LAST UPDATE",
@@ -103,10 +107,12 @@ def test_a_brain_index_never_pushes_the_text_over_the_limit(
     assert len(text) < SHOWN_WHOLE
 
 
-@pytest.mark.parametrize("newest_last", [True, False])
-def test_a_cut_keeps_whole_lines_and_never_breaks_a_character(newest_last):
+@pytest.mark.parametrize("keep", ["head", "tail", "both"])
+def test_a_cut_keeps_whole_lines_and_never_breaks_a_character(keep):
     text = "\n".join(f"{n} ä→" for n in range(500))
-    got = hook.cut(text, 300, "the file", newest_last)
-    lines = [x for x in got.splitlines() if "left out" not in x]
-    assert set(lines) <= set(text.splitlines()) and hook.size("\n".join(lines)) <= 300
-    assert lines[-1 if newest_last else 0] == text.splitlines()[-1 if newest_last else 0]
+    got = hook.cut(text, 300, "the file", keep)
+    lines, whole = [x for x in got.splitlines() if "left out" not in x], text.splitlines()
+    assert set(lines) <= set(whole) and hook.size("\n".join(lines)) <= 300
+    assert (lines[0] == whole[0]) is (keep != "tail")
+    assert (lines[-1] == whole[-1]) is (keep != "head")
+    assert hook.size(hook.cut(text, 0, "the file", keep)) < 60  # no room: only the note

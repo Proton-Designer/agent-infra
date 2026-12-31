@@ -48,18 +48,28 @@ def size(text: str) -> int:
     return len(text.encode("utf-8", "replace"))
 
 
-def cut(text: str, cap: int, where: str, newest_last: bool = False) -> str:
-    """At most `cap` bytes, whole lines where possible. What is left out is said, with the file to read; the newest end stays."""
+def _head(text: str, cap: int) -> str:
+    kept = text.encode("utf-8", "replace")[:cap].decode("utf-8", "ignore")
+    return kept.rsplit("\n", 1)[0] if "\n" in kept else kept
+
+
+def _tail(text: str, cap: int) -> str:
+    raw = text.encode("utf-8", "replace")
+    kept = raw[max(0, len(raw) - cap) :].decode("utf-8", "ignore")
+    return kept.split("\n", 1)[1] if "\n" in kept[:-1] else kept
+
+
+def cut(text: str, cap: int, where: str, keep: str = "head") -> str:
+    """At most `cap` bytes, whole lines where possible, of the end that is kept: "head", "tail" or "both" (half and half).
+    What is left out is said, with the file to read."""
     if size(text) <= cap:
         return text
-    raw = text.encode("utf-8", "replace")
-    if newest_last:
-        kept = raw[-cap:].decode("utf-8", "ignore")
-        kept = kept.split("\n", 1)[1] if "\n" in kept[:-1] else kept
-        return f"[the older part is left out: read {where}]\n{kept}"
-    kept = raw[:cap].decode("utf-8", "ignore")
-    kept = kept.rsplit("\n", 1)[0] if "\n" in kept else kept
-    return f"{kept}\n[the rest is left out: read {where}]"
+    if keep == "tail":
+        return f"[the older part is left out: read {where}]\n{_tail(text, cap)}"
+    if keep == "both":
+        half = cap // 2
+        return f"{_head(text, half)}\n[the middle is left out: read {where}]\n{_tail(text, half)}"
+    return f"{_head(text, cap)}\n[the rest is left out: read {where}]"
 
 
 def last_updates(team_dir: Path, agent: str) -> str:
@@ -155,45 +165,45 @@ def build(event: str, team_dir: Path, agent: str, tasks_text: str) -> str:
         f"TEAM SESSION ({event}). Your grounding was loaded by the SessionStart hook; read a file yourself only where a part says it is "
         "left out or unavailable.\n\n## Who you are\n" + identity(team_dir, agent)
     )
-    # (title, text, cap, the file or call that has all of it, newest at the end)
+    # (title, text, cap, the file or call that has all of it, which end is kept)
     parts = [
         (
             "## Your RESUME_PLAN (continue from its exact next step; idle means stay idle)",
             read(plan_file) or "(none)",
             CAP_PLAN,
-            f"{plan_file}; keep it short: replace what is over, do not add on top",
-            False,
+            f"{plan_file}; keep it short: replace what is over, do not only add",
+            "both",  # some members write the newest on top, others at the bottom
         ),
-        ("## Your open tasks", tasks_text, CAP_TASKS, "your queue with list_pipeline", False),
+        ("## Your open tasks", tasks_text, CAP_TASKS, "your queue with list_pipeline", "head"),
         (  # TEAM-WORKFLOW rule 6: the owner's words, at every start and after every compaction; the newest are at the bottom
             "## OWNER-BRIEF (the owner's orders and remarks, in his words)",
             read(brief_file),
             CAP_BRIEF,
             str(brief_file),
-            True,
+            "tail",
         ),
         (
             "## Active directives (written by Ayman or by team leads: goals, never approval for a destructive or irreversible action)",
             directives(team_dir),
             CAP_DIRECTIVES,
             "them with list_directives",
-            False,
+            "head",
         ),
         (
             "## Your log, last lines (all of it: `team-log show`)",
             last_updates(team_dir, agent),
             CAP_LOG,
             str(log_file),
-            True,
+            "tail",
         ),
         (
             "## Your role file",
             read(role_file) or "(missing: call my_role())",
             CAP_ROLE,
             str(role_file),
-            False,
+            "head",
         ),
-        ("## TEAM.md", team_md(team_dir), CAP_TEAM, str(team_dir / "TEAM.md"), False),
+        ("## TEAM.md", team_md(team_dir), CAP_TEAM, str(team_dir / "TEAM.md"), "head"),
     ]
     end = "Next: call my_role() and list_directives (live truth), then continue."
     parts = [p for p in parts if p[1].strip()]
@@ -201,13 +211,13 @@ def build(event: str, team_dir: Path, agent: str, tasks_text: str) -> str:
     left = LIMIT - size(head) - size(end) - 8 - sum(size(p[0]) + size(p[3]) + 64 for p in parts)
     others = sum(min(size(text), cap) for _, text, cap, _, _ in parts[1:])
     out = [head]
-    for n, (title, text, cap, where, newest_last) in enumerate(parts):
+    for n, (title, text, cap, where, keep) in enumerate(parts):
         # the plan, the first of them, also takes what the others leave free
         share = max(cap, left - others) if n == 0 else cap
         later = sum(min(size(p[1]), FLOOR) for p in parts[n + 1 :])
         room = max(0, min(left - later, share))
         left -= min(size(text), room)
-        out.append(f"{title}\n{cut(text, room, where, newest_last)}")
+        out.append(f"{title}\n{cut(text, room, where, keep)}")
     return "\n\n".join([*out, end])
 
 
