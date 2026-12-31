@@ -27,7 +27,7 @@ TEXT = (
 )
 N = 170
 FEED = "document.getElementById('feed')"
-LINES = f"[...{FEED}.querySelectorAll('.mtext')].map(e => +e.textContent.match(/#(\\d+)$/)?.[1])"
+LINES = f"[...{FEED}.querySelectorAll('.mtext')].map(e => +e.textContent.match(/#(\\d+)$/)?.[1]).filter(n => !isNaN(n))"  # what this test itself sent has no number
 BOX = "document.querySelector('#post-form textarea')"
 
 
@@ -163,6 +163,7 @@ def test_the_chat_tab_in_a_browser() -> None:
             page.send("Input.insertText", text="pineapple")
             wait("document.querySelectorAll('#cl-hits .ch-row').length === 4", "found")
             assert page.js("document.querySelector('.rl-none').hidden")
+            assert page.js("[...document.querySelectorAll('#cl-hits .ch-row b')].map(b => b.textContent).sort()") == sorted(people)  # fmt: skip
             shot(f"{width}-found")
             page.js("[...document.querySelectorAll('#cl-hits .ch-row')].find(a => a.textContent.includes('sam')).click(); 1")  # fmt: skip
             wait("!!document.querySelector('#feed li.found')", "opened at it")
