@@ -9,9 +9,10 @@
   var list = doc.createElement("nav"), say = doc.getElementById("h-mapsay");
   var OFF = "os-map-off", still = window.matchMedia("(prefers-reduced-motion: reduce)");
   var W = 0, H = 0, R = 1, D = null, nodes = [], at = {}, sparks = [], C = {}, phone = false;
-  var turn = 0.4, tilt = -0.38, speed = 0.05, drag = null, over = null, last = 0, seen = true, raf = 0, timer = 0, gone = false, shape = "";
+  var turn = 0.4, tilt = -0.38, speed = 0.05, drag = null, over = null, picked = null, last = 0, seen = true, raf = 0, timer = 0, gone = false, shape = "";
 
   canvas.setAttribute("aria-hidden", "true"); tip.className = "h-maptip"; tip.hidden = true;
+  tip.addEventListener("click", function () { if (picked) location.assign(picked.href); });
   btn.type = "button"; btn.className = "h-mapbtn"; btn.id = "h-mapbtn"; list.className = "h-maplist"; list.setAttribute("aria-label", "Teams and agents");
   box.insertBefore(canvas, box.firstChild); box.appendChild(tip); box.appendChild(list); box.appendChild(btn);
 
@@ -59,6 +60,7 @@
       var a = 2 * Math.PI * i / Math.max(d.agents.length, 1) + 0.35, o = { key: "agent:" + x.id, kind: "agent", name: x.name, href: x.href, base: a, r: 1.32, h: Math.cos(a * 3) * 0.24, on: true, busy: x.state === "busy", size: 4, note: x.state === "busy" ? "at work" : "online" };
       nodes.push(o); at[o.key] = o;
     });
+    if (picked) { picked = at[picked.key] || null; over = picked; }
     if (say) say.textContent = d.online + " agents online, " + d.busy + " at work" + (d.messages ? ", " + d.messages + (d.messages === 1 ? " message" : " messages") + " in the last 10 minutes" : "");
     var now = JSON.stringify(nodes.map(function (o) { return [o.key, o.name]; }));
     if (now !== shape && !list.contains(doc.activeElement)) {
@@ -92,6 +94,18 @@
     nodes.forEach(function (o) { o.w = where(o, t); o.s = place(o.w); });
     var hub = place([0, 0, 0]); dot(hub, 10, C.accent, 0.9, 9);
     var back = nodes.filter(function (o) { return o.s.z > 0; }), front = nodes.filter(function (o) { return o.s.z <= 0; });
+    var font = getComputedStyle(doc.body).fontFamily, taken = [];
+    function name(o, lit) {  // away from the hub, never across it; on a phone inside the edge and never over another name
+      if (phone && over && over.s && !tip.hidden) return;  // the one that was tapped is named in full
+      g.font = "500 " + (phone ? 11 : 12) + "px " + font; g.textAlign = "center";
+      var text = phone && o.name.length > 18 ? o.name.slice(0, 17) + "\u2026" : o.name, half = g.measureText(text).width / 2, x = o.s.x, y = o.s.y < hub.y ? o.s.y - 22 * o.s.k : o.s.y + 30 * o.s.k;
+      if (phone) {
+        x = Math.max(half + 8, Math.min(W - half - 8, x));
+        if (taken.some(function (b) { return Math.abs(b[0] - x) < b[2] + half + 6 && Math.abs(b[1] - y) < 14; })) return;
+        taken.push([x, y, half]);
+      }
+      g.globalAlpha = lit ? 1 : (phone ? 0.8 : 0.62) * Math.min(1, o.s.k); g.fillStyle = C.fg; g.fillText(text, x, y);
+    }
     function node(o) {
       var lit = o === over, c = !o.on ? C.muted : o.kind === "team" ? C.info : o.busy ? C.ok : C.accent, a = (o.on ? 0.95 : 0.4) * Math.min(1, 0.5 + o.s.k * 0.5);
       dot(o.s, o.size * o.s.k * (lit ? 1.35 : 1), c, a, o.on ? (lit ? 6 : 4) : 0);
@@ -100,7 +114,7 @@
         var p = place([o.w[0] + Math.cos(b) * r, o.w[1] + Math.sin(b) * r * 0.55, o.w[2] + Math.sin(b) * r]);
         dot(p, 2.3 * p.k, m.state === "off" ? C.muted : m.state === "busy" ? C.ok : C.accent, m.state === "off" ? 0.4 : 0.95, m.state === "busy" ? 4 : 0);
       });
-      if (o.kind === "team" && !phone) { g.globalAlpha = lit ? 1 : 0.62 * Math.min(1, o.s.k); g.fillStyle = C.fg; g.font = "500 12px " + getComputedStyle(doc.body).fontFamily; g.textAlign = "center"; g.fillText(o.name, o.s.x, o.s.y < hub.y ? o.s.y - 22 * o.s.k : o.s.y + 30 * o.s.k); }  // away from the hub, never across it
+      if (o.kind === "team") name(o, lit);
     }
     back.forEach(node);
     ball.forEach(function (b) { var p = place([b[0] * 0.3 * breath, b[1] * 0.3 * breath, b[2] * 0.3 * breath]); dot(p, 1.25 * p.k, C.accent, p.z < 0 ? 0.95 : 0.22); });
@@ -117,7 +131,9 @@
     });
     front.forEach(node);
     g.globalAlpha = 1;
-    if (over && over.s) { tip.hidden = false; tip.textContent = over.name + " · " + over.note; tip.style.left = Math.max(70, Math.min(W - 70, over.s.x)) + "px"; tip.style.top = Math.max(40, over.s.y - 6) + "px"; } else tip.hidden = true;
+    if (over && over.s) { tip.hidden = false; tip.classList.toggle("pick", over === picked); var words = over.name + " · " + over.note + (over === picked ? " · Open" : ""); if (tip.textContent !== words) tip.textContent = words;
+      var w = tip.offsetWidth / 2 + 8; tip.style.left = Math.max(w, Math.min(W - w, over.s.x)) + "px"; tip.style.top = (over !== picked ? Math.max(40, over.s.y - 6) : over.s.y < H * 0.6 ? over.s.y + 72 : over.s.y - 6) + "px";  // a tapped one high up is named under it: the greeting stands above
+    } else tip.hidden = true;
   }
 
   function send(t) {  /* as many lights as there was talk, never a storm */
@@ -152,9 +168,14 @@
     else { over = hit(e); canvas.classList.toggle("over", !!over); }
     if (still.matches) draw(1);
   });
-  canvas.addEventListener("pointerup", function () { var d = drag; drag = null; canvas.classList.remove("drag"); if (d && d.far < 6 && d.on) location.assign(d.on.href); });
+  canvas.addEventListener("pointerup", function (e) { var d = drag; drag = null; canvas.classList.remove("drag"); if (!d || d.far >= 6) return;
+    if (e.pointerType !== "touch") { if (d.on) location.assign(d.on.href); return; }
+    // a finger cannot hover: the first tap says who it is, the next one (on it, or on its name) opens it, a tap beside it puts it away
+    if (d.on && d.on === picked) { location.assign(d.on.href); return; }
+    picked = over = d.on; if (still.matches) draw(1);
+  });
   canvas.addEventListener("pointercancel", function () { drag = null; canvas.classList.remove("drag"); });
-  canvas.addEventListener("pointerleave", function () { over = null; if (still.matches) draw(1); });
+  canvas.addEventListener("pointerleave", function (e) { if (e.pointerType === "touch") return; over = null; if (still.matches) draw(1); });
 
   // a new size empties the canvas: drawn again at once, or it would blink
   var watch = window.ResizeObserver ? new ResizeObserver(function () { if (!off()) { size(); draw(last / 1000); wake(); } }) : null; if (watch) watch.observe(box);
