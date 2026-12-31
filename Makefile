@@ -1,4 +1,4 @@
-.PHONY: check handin quick fmt run console-qa
+.PHONY: check static handin quick fmt run console-qa
 # pytest workers: agent-job tells a heavy job its share of the core budget (10 of 12 cores in all); outside agent-job, 5
 WORKERS ?= $(or $(AGENT_JOBS_WORKERS),5)
 # the serial stage: tests that drive a real browser run a few side by side (each has its own hub, port and profile), then
@@ -8,6 +8,12 @@ BROWSER_WORKERS ?= 4
 SLOWEST = tests/console/test_segmented.py
 BROWSER_TESTS = $(SLOWEST) $(filter-out $(SLOWEST),$(BROWSER_FILES))
 BROWSER_FILES = $(shell grep -rlE --include='test_*.py' 'tests\.console\.browser_page|import browser_page|\bq\.find_browser.' tests | grep -v test_browser_tests_are_serial)
+
+# what needs no test run: agent-job runs it before a full check may queue
+static:
+	uv run ruff check .
+	uv run ruff format --check .
+	uv run pyright
 
 check:
 	uv run ruff check .
