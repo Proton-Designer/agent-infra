@@ -8,6 +8,9 @@
 <div id="nt-who"></div>
 <div class="two"><label>Deadline <input type="date" name="due"></label><label>Priority <select name="priority"><option value="">Normal</option><option value="high">High</option><option value="low">Low</option></select></label></div>
 <label>Start in <select name="start"><option value="">Open</option><option value="in_progress">In progress</option></select></label>
+<label>Starts after <input name="after" list="nt-after" maxlength="300" autocomplete="off" placeholder="Search a card by its title"></label>
+<datalist id="nt-after">{% for c in cards %}<option value="{{ c.pick }}">{% endfor %}</datalist>
+<label class="opt"><input type="checkbox" name="after_live" value="1"> Only once it is live</label>
 <label>Done when <input name="done_when" maxlength="300" placeholder="How will you know it’s finished?"></label>
 <label>Details <textarea name="details" rows="4" maxlength="4000"></textarea></label>
 <label>Add files <input type="file" name="files" multiple data-qa="task-files"></label>
