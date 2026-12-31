@@ -1,24 +1,10 @@
-// Agent OS console behaviour (TASK-104): theme toggle, "More" sheet, command palette (Cmd/Ctrl-K), live chat / activity feed.
+// Agent OS console behaviour (TASK-104): "More" sheet, command palette (Cmd/Ctrl-K), live chat / activity feed.
 // No inline script (CSP default-src 'self'); message text is untrusted and only ever written with textContent.
 (function () {
   "use strict";
   var doc = document, root = doc.documentElement;
   function $(s, c) { return (c || doc).querySelector(s); }
   function $$(s, c) { return Array.prototype.slice.call((c || doc).querySelectorAll(s)); }
-
-  // ---- theme ----
-  function currentTheme() {
-    var t = root.getAttribute("data-theme");
-    if (t) return t;
-    return window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
-  }
-  function setTheme(t) {
-    root.setAttribute("data-theme", t);
-    try { localStorage.setItem("os-theme", t); } catch (e) {}
-    var m = $("meta[name=theme-color]");
-    if (m) m.setAttribute("content", t === "light" ? "#f5f6fa" : "#0b0d12");
-  }
-  function toggleTheme() { setTheme(currentTheme() === "light" ? "dark" : "light"); }
 
   // ---- sheet ----
   function sheet(open) { doc.body.classList.toggle("sheet-open", !!open); }
@@ -44,7 +30,9 @@
     var six = $(".nav[data-six]");  // the menu of six is the list of pages
     var pages = six ? $$("a", six).map(function (a) { return [a.querySelector("span").textContent, a.getAttribute("href"), "page"]; }) : PAGES;
     items = pages.map(function (p) { return { label: p[0], href: p[1], kind: p[2] }; });
-    items.push({ label: "Toggle light / dark", kind: "action", run: toggleTheme });
+    [["light", "Light"], ["dark", "Dark"], ["system", "System"]].forEach(function (t) {
+      items.push({ label: "Theme: " + t[1], kind: "action", run: function () { window.HubTheme.set(t[0]); } });
+    });
     fetch("/dashboard/palette.json", { credentials: "same-origin" }).then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
       if (!d) return;
       (d.agents || []).forEach(function (a) {
@@ -97,7 +85,7 @@
   doc.addEventListener("click", function (e) {
     var t = e.target.closest("[data-act]"); if (!t) { if (palette && palette.open && e.target === palette) palette.close(); return; }
     var a = t.getAttribute("data-act");
-    if (a === "theme") toggleTheme(); else if (a === "palette") openPalette(); else if (a === "more") sheet(true); else if (a === "sheet-close") sheet(false);
+    if (a === "theme") window.HubTheme.next(); else if (a === "palette") openPalette(); else if (a === "more") sheet(true); else if (a === "sheet-close") sheet(false);
   });
 
   // ---- live feed (overview) and live chat (room page) over the dashboard SSE stream ----
