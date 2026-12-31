@@ -134,7 +134,9 @@ class _Probe:
 
 
 async def pressure_high() -> bool:
-    return await asyncio.to_thread(memory_pressure) >= 2
+    """Only when memory is critical (4). The Mini can be at "warn" (2) for hours with plenty free, and what waits here is one small
+    session at a time: held at "warn", notes and messages would lie for half a day."""
+    return await asyncio.to_thread(memory_pressure) >= 4
 
 
 class Sorting:
