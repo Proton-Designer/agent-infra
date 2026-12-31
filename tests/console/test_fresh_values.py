@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import patch
 
 from hub.console import agents, home_next_router, home_next_view, rules
@@ -31,7 +32,7 @@ def test_a_project_with_nothing_left_to_do_is_not_said_to_be_working():
                             name="Portal", due_at=None, tasks_done=done, tasks_total=total)  # fmt: skip
         with patch.object(home_next_view, "owner_menu", lambda *a, **k: ""):
             return home_next_view.project_row(
-                p, SimpleNamespace(rows=[], zone=UTC, now=datetime.now(UTC))
+                p, cast(Any, SimpleNamespace(rows=[], zone=UTC, now=datetime.now(UTC)))
             )["state"]
 
     assert word(16, 16) == "All tasks done"
@@ -40,6 +41,5 @@ def test_a_project_with_nothing_left_to_do_is_not_said_to_be_working():
 
 def test_a_rules_end_time_is_read_in_the_hubs_zone(monkeypatch):
     monkeypatch.setenv("HUB_WAKE_TIMEZONE", "Asia/Kolkata")
-    assert rules.until_of("2027-01-01T09:30", datetime(2026, 12, 31, tzinfo=UTC)).startswith(
-        "2027-01-01T04:00"
-    )
+    at = rules.until_of("2027-01-01T09:30", datetime(2026, 12, 31, tzinfo=UTC))
+    assert at and at.startswith("2027-01-01T04:00")
