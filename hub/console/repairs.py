@@ -26,7 +26,10 @@ async def listed(db: Database, src: Any) -> list[dict[str, Any]]:
         for m in team["members"]:
             lead = m["agent_id"] == team["lead_agent_id"]
             if not m.get("agent_ready", True):
-                wrong, fix = "It has no working identity on the hub, but it is still on the roster.", "remove"
+                wrong, fix = (
+                    "It has no working identity on the hub, but it is still on the roster.",
+                    "remove",
+                )
             elif m["agent_id"] in held:
                 wrong, fix = "You stopped it.", "start"
             elif m.get("status") == "offline":
