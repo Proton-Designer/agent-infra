@@ -1818,3 +1818,22 @@ async def test_a_turn_that_died_on_the_login_is_told_and_the_next_good_turn_take
         await e.run("stop", {"session_id": "sess-aaa"})
         assert not await said()
         assert not list(e.dir.glob("signed-out-*"))
+
+
+async def test_a_team_member_says_it_too_with_its_own_token(tmp_path):
+    """SIGNED-OUT-HOLD: a provisioned member loads no plugin; its own settings call the member commands."""
+    async with live_hub(tmp_path) as hub:
+        e = await setup(tmp_path, hub)
+        made = await create_permanent(
+            hub.db, None, id="team-eng", kind="sdk_worker", tier="local", scopes=["hub:read"]
+        )
+        env = e.env(AGENT_TEAM_AGENT="team-eng", HUB_TOKEN=made.token)
+
+        async def said() -> bool:
+            row = await hub.db.fetchone("SELECT 1 FROM hub_state WHERE key='signed_out:team-eng'")
+            return row is not None
+
+        out = {"session_id": "sess-m", "error": "authentication_failed"}
+        assert (await e.run("member-login-failed", out, env=env))[0] == 0 and await said()
+        again = {"session_id": "sess-m", "stop_hook_active": True}
+        assert (await e.run("member-stop", again, env=env))[0] == 0 and not await said()

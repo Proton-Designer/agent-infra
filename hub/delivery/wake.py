@@ -1392,6 +1392,8 @@ class WakeDispatcher:
         now, well = self._now(), True
         for agent_id in [a for a, st in self._pending.items() if st.count and st.due <= now]:
             well = await self._guarded(agent_id, self._fire_due) and well
+        for agent_id in await signed_out.lapse(self.db, now):
+            well = await self._guarded(agent_id, self._ring_again) and well
         for row in await self.db.fetchall("SELECT agent_id FROM wake_held WHERE due <= ?", (now,)):
             if self._starting() and await self._somebody_sits_there(row["agent_id"]):
                 continue  # its channel is reconnecting too: typed into for nothing at every deploy
@@ -1418,6 +1420,11 @@ class WakeDispatcher:
             log.warning("wake got no result", extra={"agent_id": a.agent_id, "wake_id": wid})
         # both are looked at once a minute and fail then, while this runs every second: what is broken stays broken in between
         return well and not self._unrung_failed and len(self._failing) < alive.Rows.BAD_IN_A_ROW
+
+    async def _ring_again(self, agent_id: str) -> None:
+        """SIGNED-OUT-HOLD: the word lapsed and the ring it cost is gone: ring for what is still unread."""
+        if not await Limits.is_paused(self.db) and not await rules.hold_wake(self.db, agent_id):
+            await self.wake_unread(agent_id)
 
     def _starting(self) -> bool:
         return (

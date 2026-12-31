@@ -2140,7 +2140,10 @@ def cmd_member_stop(data: dict[str, Any]) -> int:
     when MORE is waiting than was last said, never while already continuing from a Stop hook, never for a quiet member."""
     sid = safe_session_id(data.get("session_id"))
     token = _rules_token(sid) if sid else None
-    if not token or data.get("stop_hook_active"):
+    if not token:
+        return 0
+    say_signed_in(token)
+    if data.get("stop_hook_active"):
         return 0
     if line := admission_line(data, token) or claim_line(data, token):
         print(json.dumps({"decision": "block", "reason": line}))
@@ -2843,7 +2846,8 @@ def cmd_stop_failed(data: dict[str, Any]) -> int:
     wakes instead of spending them on turns that fail."""
     if data.get("error") != "authentication_failed":
         return 0
-    token = session_token(safe_session_id(data.get("session_id")))
+    sid = safe_session_id(data.get("session_id"))
+    token = _rules_token(sid) if sid else None
     if not token:
         return 0
     try:
@@ -3687,6 +3691,7 @@ COMMANDS = {
     "member-doorbell": cmd_member_doorbell,
     "tool-failed": cmd_tool_failed,
     "stop-failed": cmd_stop_failed,
+    "member-login-failed": cmd_stop_failed,
     "model-switch": cmd_model_switch,
     "permission": cmd_beacon_only,
     "permission-ask": cmd_permission_ask,
