@@ -70,7 +70,7 @@ def test_the_map_in_a_browser() -> None:
                     con.execute("INSERT INTO messages(id, room_id, sender_id, kind, body, created_at) VALUES (?,?,'ayman','text','x',?)", (f"m{i}{k}", f"r{i}", at))  # fmt: skip
             columns = {r[1] for r in con.execute("PRAGMA table_info(presence)")}
             for name in names:
-                row = {"agent_id": name, "status": "online", "heartbeat_at": at, "updated_at": at}
+                row = {"agent_id": name, "status": "idle", "heartbeat_at": at, "updated_at": at}
                 row = {k: v for k, v in row.items() if k in columns}
                 con.execute(f"INSERT OR REPLACE INTO presence({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", tuple(row.values()))  # noqa: S608  # fmt: skip
         con.close()
