@@ -495,6 +495,9 @@ def sent(to: str, flags: dict[str, str]) -> int:
 JUDGED = re.compile(r"(?P<ref>[\w./-]*)@(?P<sha>[0-9a-f]{7,40})(?![0-9A-Za-z])")
 BASE = re.compile(r"(?:\b(?:off|base|from|main|onto)\s*)$", re.I)
 RAN = re.compile(r"^[ \t]*[-*]?[ \t]*ran[ \t]*:.*$", re.I | re.M)
+SAME = re.compile(
+    r"^[ \t]*[-*]?[ \t]*same[ \t]*:.*$", re.I | re.M
+)  # a defect that was there the round before
 NOTE_MAX = 1900
 
 
@@ -528,10 +531,9 @@ def verdict(card: str, value: str, review: str, sha: str = "") -> int:
             print(f"hub-card: which commit did you judge ({why})? pass --sha", file=sys.stderr)
             return 1
         sha = found[0]
-    # the re-run lines first: a long review is cut at the end, and the hub reads them
-    head = "\n".join(
-        [f"review file: {path.resolve()}", *(m.group(0).strip() for m in RAN.finditer(text))]
-    )
+    # the re-run and `same:` lines first: a long review is cut at the end, and the hub reads them
+    lines = [m.group(0).strip() for m in (*RAN.finditer(text), *SAME.finditer(text))]
+    head = "\n".join([f"review file: {path.resolve()}", *lines])
     body = {"verdict": value, "sha": sha, "note": f"{head}\n{text}"[:NOTE_MAX]}
     status, got = call(f"/v1/tasks/{urllib.parse.quote(card)}/verdict", body, tok, CLI_TIMEOUT_S)
     if status != 200:

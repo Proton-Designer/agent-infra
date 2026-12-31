@@ -54,6 +54,8 @@ PIPELINE_SELECT = (
     "SELECT t.message_id, t.state, t.assignee_id, t.claimed_at, t.updated_at, t.priority, t.due_at, t.team_id, t.goal_id,"
     " t.blocked_since, t.title, t.parent_id, m.body, m.sender_id, m.created_at AS created_at, b.id AS b_id, b.on_kind, b.on_id, b.reason, b.created_at AS b_at, b.until_kind, b.until_id, b.created_by AS b_by, b.until_live,"
     " (SELECT w.title FROM tasks w WHERE b.until_kind='card' AND w.message_id=b.until_id) AS until_title,"
+    + " (SELECT CASE WHEN json_extract(a.detail,'$.same_twice') THEN json_extract(a.detail,'$.same') END FROM audit_log a"
+    " WHERE a.target=t.message_id AND a.action='task.review.verdict' ORDER BY a.rowid DESC LIMIT 1) AS same_twice,"
     + late.COLUMNS
     + ", (SELECT json_group_array(json_object('reviewer', v.reviewer_id, 'verdict', v.verdict, 'by', v.verdict_by, 'at', v.verdict_at))"
     " FROM both_card_reviews v WHERE v.task_id=t.message_id AND v.sha='') AS reviews"
@@ -120,6 +122,10 @@ def _task_json(r: Any, *, lite: bool = False) -> dict[str, Any]:
                     "until": f"{'live' if r['until_live'] else r['until_kind']}:{r['until_id']}" if r["until_kind"] else None,
                     "starts_after": (f"Starts after “{r['until_title']}”" + (" is live" if r["until_live"] else " is done")) if r["until_title"] else None} if stage == "blocked" else None,
     }  # fmt: skip
+    if (
+        stage == "in_progress" and r["same_twice"]
+    ):  # nobody to send it to (the lead's own card): the chip says it
+        out["same_twice"] = {"text": f"same defect twice: {r['same_twice']}"}
     if stage == "complete":
         out |= late.shown(r)
     if stage == "backlog" and r["on_kind"]:
@@ -486,6 +492,8 @@ async def _set_state(
             raise HubError(409, "the card was blocked or unblocked meanwhile; look again")
         if row["assignee_id"] != r["assignee_id"]:
             raise HubError(409, "the card was given to somebody else meanwhile; look again")
+        if lead := await blockers.lead_decides(c, ctx, r["message_id"]):
+            raise HubError(409, blockers.decided_by(lead))
         waited = await blockers.close(c, r["message_id"], ctx.agent_id, ts)
         handed_in = dtasks.hands_in(cur_state, new, r["assignee_id"] == ctx.agent_id)
         # it asked for input and names nobody it waits for: shown in progress, so it moves like a card in progress
@@ -771,9 +779,15 @@ async def reassign(
         await audit(c, ctx.agent_id, "task.reassign", task_id, {"from": old, "to": assignee})
         posted = await dtasks._record_update(c, task_id, ctx.agent_id, r["state"], note, None)  # noqa: SLF001
     await dtasks._announce(db, state.notifier, ctx.agent_id, posted)  # noqa: SLF001
+    was = stage = stage_of(r["state"], r["on_kind"] is not None)
+    # NIGHT-13: giving a "same defect twice" card to somebody is the lead's decision about it: the block ends with it
+    if str(r["reason"] or "").startswith(blockers.SAME_TWICE) and (cm.is_owner(ctx) or await cm.is_lead(db, ctx, team)):  # fmt: skip
+        await unblock_task(
+            db, state, ctx, task_id, f"given to {assignee}", quiet=True, only=r["b_id"]
+        )
+        stage = "in_progress"
     title = _task_json(r, lite=True)["title"]
     data = {"kind": "task_reassigned", "task_id": task_id, "team_id": team["id"]}
-    stage = stage_of(r["state"], r["on_kind"] is not None)
     await _dm(db, state, ctx, assignee, f"Yours now ({stage}): {title} (task {task_id})", data)
     if old and old != ctx.agent_id:
         await _dm(
@@ -781,7 +795,7 @@ async def reassign(
         )
     await cm.emit(
         state, db, "task.stage",
-        {"task_id": task_id, "team_id": team["id"], "stage": stage, "from_stage": stage, "assignee_id": assignee},
+        {"task_id": task_id, "team_id": team["id"], "stage": stage, "from_stage": was, "assignee_id": assignee},
         team["id"],
     )  # fmt: skip
     return await get_task(db, ctx, task_id)
@@ -1167,6 +1181,8 @@ async def unblock_task(
     async with db.write() as c:
         if check:
             await check(c)
+        if lead := await blockers.lead_decides(c, ctx, task_id):
+            raise HubError(409, blockers.decided_by(lead))
         cur = await c.execute(
             "UPDATE task_blockers SET resolved_at=?, resolved_by=? WHERE id=? AND resolved_at IS NULL",
             (ts, ctx.agent_id, r["b_id"]),  # the one that was read: this caller may end that one
