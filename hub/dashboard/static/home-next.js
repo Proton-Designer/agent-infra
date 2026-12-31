@@ -31,6 +31,7 @@
     var root = $("#hx-root"), d = drawer();
     if (root) {
       e.detail.headers["X-Home-Owner"] = root.getAttribute("data-owner") || "";
+      e.detail.headers["X-Home-Part"] = root.getAttribute("data-part") || "";
     }
     if (d && d.contains(e.detail.elt)) e.detail.headers["X-Home-Panel"] = "1";
   });

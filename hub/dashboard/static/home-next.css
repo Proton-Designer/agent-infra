@@ -114,3 +114,5 @@ button.h-item{background:none;border:0;border-radius:0;font-weight:400}button.h-
 .h-padroute form,.h-padacts form{margin:0}.h-padroute .n-act{width:auto;padding:0 12px}.h-padacts{gap:4px 16px}.h-padacts .n-link,.h-padroute .n-link{font-size:13px;min-height:32px;display:inline-flex;align-items:center}
 .h-padpop form{margin:0}.hx .h-padpop .n-opt{width:100%;min-height:36px;padding:6px 10px;border:0;background:none;box-shadow:none;font-weight:400;font-size:14px;text-align:left;justify-content:flex-start}.hx .h-padpop .n-opt:hover,.hx .h-padpop .n-opt:focus-visible{background:var(--s3)}#pad-delay{width:auto;min-height:32px;font-size:13px;padding:2px 26px 2px 8px}
 @media (max-width:760px){.h-padtop,.h-padroute{grid-template-columns:minmax(0,1fr)}.h-padtop .h-tag{text-align:left}.h-padacts .n-link,.h-padroute .n-link,#pad-delay{min-height:44px}#pad-delay{font-size:16px}.hx .h-padpop .n-opt{min-height:44px}}
+/* NIGHT-1 item 37: the way to a new project from Home */
+.h-new a{min-height:44px;display:inline-flex;align-items:center;font-size:13px}
