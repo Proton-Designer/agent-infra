@@ -114,20 +114,20 @@ def test_jarvis_tile_reads_only_files(tmp_path):
     assert svc.jarvis_files(h)["text"] == "quiet"
 
 
-async def test_a_long_message_is_collapsed_with_an_expand(hub):
+async def test_a_long_message_is_in_the_page_whole_and_never_folded(hub):
     hub.app.state.console_probe = fake_probe()
     await hub.make("w1")
     await add_message(hub, "w1", body="x" * 300)
     c = await login(hub)
     page = (await c.get("/dashboard/channels/room-general")).text
-    # TASK-170: the full text is in the page (class mtext); chat.js clamps tall text and adds "Show more"
+    # Ayman, 30 Dec 2026: no "Show more". Only a really long message scrolls in its bubble (chat.css, .mtext)
     assert (
         'class="mtext"' in page
         and "x" * 300 in page
         and "<details" not in page.split('id="feed"')[1].split("</ul>")[0]
     )
     js = _static("chat.js")
-    assert "Show more" in js and 'classList.add("clamp")' in js
+    assert "Show more" not in js and "clamp" not in js
 
 
 async def test_passport_on_the_agent_card_and_in_the_detail_drawer(hub):

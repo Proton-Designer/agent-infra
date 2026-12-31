@@ -417,7 +417,7 @@ def test_the_agent_hub_lead_and_opted_in_members_start_with_remote_control(tmp_p
         assert "--remote-control" not in run(m, TEAM_REMOTE_CONTROL="0")
 
 
-def test_another_teams_lead_does_not_start_with_remote_control_unless_asked(tmp_path):
+def test_every_teams_lead_starts_with_remote_control_and_its_engineers_do_not(tmp_path):
     raw = payload(tmp_path)
     raw["team"]["id"] = "other-team"
     d = spec_dict_from_hub(raw)
@@ -425,4 +425,5 @@ def test_another_teams_lead_does_not_start_with_remote_control_unless_asked(tmp_
     s = parse_spec(d, (tmp_path.parent,))
     for m in s.members:
         sh = launcher.render_launch_sh(s, m, "http://127.0.0.1:8700")
-        assert "${TEAM_REMOTE_CONTROL:-0}" in sh
+        assert f"${{TEAM_REMOTE_CONTROL:-{int(m.is_lead)}}}" in sh
+        assert f"--remote-control 'other-team {m.agent_id}'" in sh
