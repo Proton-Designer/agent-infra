@@ -44,7 +44,6 @@
 </nav>
 <div class="side-foot">
 <div class="machines" hx-get="/dashboard/fragments/machines" hx-trigger="load, every 30s" hx-swap="innerHTML" aria-label="Machines"></div>
-<button type="button" class="ghost" data-act="palette" title="Search (Ctrl/Cmd-K)"><svg class="ic" aria-hidden="true"><use href="#os-search"/></svg><span class="label">Search</span></button>
 <div class="seg wide theme-seg" role="group" aria-label="Theme" data-qa="theme-seg"><button type="button" data-theme-set="light" aria-pressed="false">Light</button><button type="button" data-theme-set="dark" aria-pressed="false">Dark</button><button type="button" data-theme-set="system" aria-pressed="false">System</button></div>
 <button type="button" class="ghost theme-cycle" data-act="theme" title="Theme: light, dark or system"><svg class="ic" aria-hidden="true"><use href="#os-sun"/></svg><span class="label" data-theme-name>Theme</span></button>
 <button type="button" class="ghost" hx-post="/dashboard/logout" title="Sign out"><svg class="ic" aria-hidden="true"><use href="#os-logout"/></svg><span class="label">Sign out</span></button>
@@ -53,7 +52,7 @@
 <div class="main">
 <header class="top">
 <h1>{% for key, label, href, icon in nav %}{% if key == lit %}{{ label }}{% endif %}{% endfor %}</h1>
-<button type="button" class="cmdk hide-m" data-act="palette" aria-label="Open the command palette"><svg class="ic" aria-hidden="true"><use href="#os-search"/></svg>Search <span class="kbd">⌘K</span></button>
+<button type="button" class="cmdk" data-act="palette" aria-label="Search everything"><svg class="ic" aria-hidden="true"><use href="#os-search"/></svg><span class="cmdk-word">Search </span><span class="kbd">⌘K</span></button>
 <div class="mode-host" hx-get="/dashboard/fragments/rules-pill" hx-trigger="{% if mode_rows is undefined %}load, {% endif %}every 30s, rules-changed from:body" hx-swap="innerHTML">{% with rows = mode_rows|default([]) %}{% include "console/_rules_pill.html" %}{% endwith %}</div>
 <div class="status" id="statusbar" data-qa="statusbar" hx-get="/dashboard/fragments/statusbar" hx-trigger="every 15s" hx-swap="innerHTML">
 {% include "console/_statusbar.html" %}
@@ -73,18 +72,18 @@
 <div class="grab"></div>
 {% for key, label, href, icon in nav[4:] %}<a href="{{ href }}"{% if key == "brain" %} data-load="full"{% endif %}><svg class="ic" aria-hidden="true"><use href="#{{ icon }}"/></svg>{{ label }}</a>{% endfor %}
 <div class="machines in-sheet" hx-get="/dashboard/fragments/machines" hx-trigger="load, every 30s" hx-swap="innerHTML" aria-label="Machines"></div>
-<button type="button" class="row-btn" data-act="palette"><svg class="ic" aria-hidden="true"><use href="#os-search"/></svg>Search</button>
 <div class="seg wide theme-seg" role="group" aria-label="Theme" data-qa="theme-seg"><button type="button" data-theme-set="light" aria-pressed="false">Light</button><button type="button" data-theme-set="dark" aria-pressed="false">Dark</button><button type="button" data-theme-set="system" aria-pressed="false">System</button></div>
 <button type="button" class="row-btn" hx-post="/dashboard/logout"><svg class="ic" aria-hidden="true"><use href="#os-logout"/></svg>Sign out</button>
 </div>
 <aside id="mpop" class="mpop" role="dialog" aria-label="Machine details" tabindex="-1" hidden></aside>
-<dialog class="palette" id="palette" aria-label="Command palette"><input type="text" placeholder="Jump to a page, agent or room…" autocomplete="off" aria-label="Search"><ul></ul></dialog>
+<dialog class="palette" id="palette" aria-label="Command palette"><input type="text" placeholder="Search teams, tasks, chats, notes, settings…" autocomplete="off" spellcheck="false" aria-label="Search" role="combobox" aria-expanded="true" aria-controls="os-hits"><ul id="os-hits" role="listbox" aria-label="Results"></ul></dialog>
 <script src="{{ asset('htmx.min.js') }}"></script>
 <script src="{{ asset('nav.js') }}"></script>
 <script src="{{ asset('live.js') }}"></script>
 <script src="{{ asset('near.js') }}"></script>
 <script src="{{ asset('fmt.js') }}"></script>
 <script src="{{ asset('os.js') }}"></script>
+<script src="{{ asset('os-search.js') }}"></script>
 <script src="{{ asset('mentions.js') }}"></script>
 <script src="{{ asset('composer.js') }}"></script>
 <script src="{{ asset('chat.js') }}"></script>
