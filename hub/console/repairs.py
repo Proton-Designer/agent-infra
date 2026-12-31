@@ -38,8 +38,6 @@ async def listed(db: Database, src: Any) -> list[dict[str, Any]]:
                 continue
             if fix != "remove" and adopted:  # its sessions are not the hub's to start
                 fix = "remove"
-            if fix == "remove" and lead:
-                fix = ""
             out.append(
                 {
                     "team_id": team["id"],
@@ -48,6 +46,7 @@ async def listed(db: Database, src: Any) -> list[dict[str, Any]]:
                     "name": m["name"],
                     "wrong": wrong,
                     "fix": fix,
+                    "lead": lead,
                 }
             )
     return out

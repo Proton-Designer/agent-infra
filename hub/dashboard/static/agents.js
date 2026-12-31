@@ -43,15 +43,15 @@ document.addEventListener("click", function (e) {
     var b = e.target.closest ? e.target.closest("[data-repair]") : null;
     if (!b) return;
     var said = b.closest(".rp-row").querySelector("[data-rp-said]");
-    function say(t) { said.textContent = t; said.hidden = false; }
+    function say(t, bad) { said.textContent = t; said.className = (bad ? "err" : "muted") + " small"; said.hidden = false; }
     b.disabled = true; say("Asking…");
     fetch(b.getAttribute("data-repair"), { method: "POST", credentials: "same-origin", headers: { "HX-Request": "true" } })
       .then(function (r) { return r.text().then(function (h) { return [r.ok, h]; }); })
       .then(function (x) {
         if (x[0]) { say("Asked: the machine is starting it. Reload in a minute."); return; }
-        say((new DOMParser().parseFromString(x[1], "text/html").body.textContent || "").trim() || "The hub refused.");
+        say((new DOMParser().parseFromString(x[1], "text/html").body.textContent || "").trim() || "The hub refused.", true);
         b.disabled = false;
       })
-      .catch(function () { say("The request did not reach the hub. Try again."); b.disabled = false; });
+      .catch(function () { say("The request did not reach the hub. Try again.", true); b.disabled = false; });
   });
 })();
