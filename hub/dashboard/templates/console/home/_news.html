@@ -10,6 +10,6 @@
 {% for r in g.rows %}<article class="h-news"><p><a id="nl-{{ r.id }}" href="{{ r.link }}" target="_blank" rel="noopener noreferrer" title="{{ r.title }}">{{ r.line }}</a></p>
 <small>{{ r.source }}{% if r.why %} · {{ r.why }}{% endif %}</small>
 <div class="h-line">{{ press(r, "more", "More like this", "More like this", r.mark == "more") }}{{ press(r, "less", "Less like this", "Less like this", r.mark == "less") }}</div></article>{% endfor %}</section>
-{% else %}<p class="n-empty">{{ "The first list comes tomorrow after 6 AM." if on else "News is off." }}</p>{% endfor %}
+{% else %}<p class="n-empty">{{ "The first list comes after 6 AM." if on else "News is off." }}</p>{% endfor %}
 <form class="h-line" hx-post="/dashboard/home-next/news/switch" hx-target="#hx-panel" hx-swap="outerHTML" hx-disabled-elt="find button"><input type="hidden" name="to" value="{{ 'off' if on else 'on' }}"><span class="n-hint">{{ "Chosen by Haiku each morning from free public sources. Lines are made from headlines: open the link before you rely on one." if on else "Nothing is read." }}</span><button type="submit" class="n-act" id="nw-switch">{{ "Turn news off" if on else "Turn news on" }}</button></form>
 </div>
