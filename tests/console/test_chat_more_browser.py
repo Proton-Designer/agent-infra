@@ -111,6 +111,13 @@ def test_the_chat_tab_in_a_browser() -> None:
                 f"{FEED}.querySelector('[data-id=\"{seen[0]}\"]').getBoundingClientRect().top"
             )
             assert abs(now - seen[1]) <= 2, (seen, now)
+            # nor when the read receipts of what stands above are drawn, which is a moment later
+            page.js(f"{FEED}.querySelectorAll('.rcpt').forEach(r => r.remove()); 1")
+            held = f"{FEED}.querySelector('[data-id=\"{seen[0]}\"]').getBoundingClientRect().top"
+            before = page.js(held)
+            page.js("Receipts.refresh(0); 1")
+            wait(f"{FEED}.querySelectorAll('.rcpt').length > 3", "the receipts")
+            assert abs(page.js(held) - before) <= 2, (before, page.js(held))
             # scrolling up is enough: each stretch comes by itself, until there is no more
             wait(
                 f"({FEED}.scrollTop = 0, {LINES}[0] === 0 && !document.querySelector('.more-b'))",
