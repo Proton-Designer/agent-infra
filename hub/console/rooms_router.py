@@ -6,11 +6,11 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, Response
 
 from hub.auth.deps import AuthContext, get_db
-from hub.console import channels, chat, pins, rooms_view, service
+from hub.console import channels, chat, pins, rooms_view, search, service
 from hub.console.compress import Compressed
 from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, render
@@ -75,7 +75,10 @@ async def chat_fold(
 
 @router.get("/chat/pane/{room_id}", response_class=HTMLResponse)
 async def chat_pane(
-    room_id: str, request: Request, ctx: AuthContext = Depends(auth.owner)
+    room_id: str,
+    request: Request,
+    m: str = Query("", max_length=64),
+    ctx: AuthContext = Depends(auth.owner),
 ) -> HTMLResponse:
     """The open conversation alone (what a click on a chat row swaps in). Opening it reads it; audited like the room page."""
     from hub.auth.audit import audit
@@ -85,7 +88,7 @@ async def chat_pane(
     db = get_db(request)
     v = await rooms_view.build(db, ctx.agent_id, only=room_id)  # one room, not the whole list
     row = next((r for s in v["sections"] for r in s["rows"] if r["id"] == room_id), None)
-    p = await chat.pane(db, ctx.agent_id, room_id, row)
+    p = await chat.pane(db, ctx.agent_id, room_id, row, at=m)
     if p is None:
         raise HTTPException(404, detail={"code": "not_found", "message": "no such room"})
     async with db.write() as c:
@@ -93,6 +96,43 @@ async def chat_pane(
             c, ctx.agent_id, "dashboard.view", f"room:{room_id}", {"ip": client_ip(request)}
         )
     return render_(request, "console/_chat_pane.html", pane=p, landing=False)
+
+
+@router.get("/chat/more/{room_id}", response_class=HTMLResponse)
+async def chat_more(
+    room_id: str,
+    request: Request,
+    before: int = Query(0, ge=0),
+    after: int = Query(0, ge=0),
+    ctx: AuthContext = Depends(auth.owner),
+) -> HTMLResponse:
+    """NIGHT-7, item 3: the messages before (or after) those on screen. It marks nothing read: what is fetched here is older than what
+    the open conversation already read, or gets read when the newest are shown."""
+    db = get_db(request)
+    member = await db.fetchone(
+        "SELECT (SELECT 1 FROM members WHERE room_id = r.id AND agent_id = ?) AS mine FROM rooms r WHERE r.id = ?",
+        (ctx.agent_id, room_id),
+    )
+    if member is None:
+        raise HTTPException(404, detail={"code": "not_found", "message": "no such room"})
+    part = await channels.stretch(db, room_id, before=before, after=after)
+    return render(request, "console/_chat_more.html", part=part, mine=bool(member["mine"]))
+
+
+@router.get("/chat/find", response_class=HTMLResponse)
+async def chat_find(
+    request: Request, q: str = Query("", max_length=200), ctx: AuthContext = Depends(auth.owner)
+) -> HTMLResponse:
+    """Messages that hold the words typed in the search box of the chat list."""
+    hits = await search.said(get_db(request), ctx.agent_id, q, 40)
+    return render(request, "console/_chat_hits.html", hits=hits)
+
+
+@router.post("/chat/read-all")
+async def chat_read_all(request: Request, ctx: AuthContext = Depends(auth.owner)) -> Response:
+    auth.check_csrf(request)
+    await chat.read_all(get_db(request), ctx.agent_id)
+    return Response(status_code=204, headers={"HX-Redirect": "/dashboard/channels"})
 
 
 @router.post("/chat/read/{room_id}")

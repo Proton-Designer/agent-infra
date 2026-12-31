@@ -30,3 +30,9 @@
 .b-pick { flex-basis:100%; max-height:min(300px,50dvh); overflow-y:auto; border:1px solid var(--line); border-radius:var(--r-sm); padding:4px 12px; } .b-pick .r-check { min-height:40px; border:0; } .b-pick .r-check + .r-check { border-top:1px solid var(--line); }
 .board .set-ask h2 { font-size:17px; margin:0; } .board .set-ask .r-changes { color:var(--muted); }
 @media (max-width:760px) { .b-goto { min-height:44px; } }
+/* NIGHT item 26: seven rows, then the list scrolls; each thing is changed where it stands */
+.b-scroll{max-height:min(420px,55dvh);overflow-y:auto;scrollbar-width:thin}
+.b-fact{display:flex;gap:10px 16px;align-items:flex-start;justify-content:space-between;flex-wrap:wrap}.b-fact>div:first-child{flex:1 1 220px;min-width:0;overflow-wrap:anywhere}
+.b-acts{display:flex;gap:8px;align-items:flex-start;flex-wrap:wrap}.b-acts form{margin:0}.b-acts button{min-height:44px}.b-acts form.inline{width:auto}
+.board .b-acts .b-edit{margin:0;flex:0 0 auto;border:0;padding:0}.board .b-acts .b-edit[open]{flex-basis:100%;order:2}
+.board .b-acts .b-edit>summary{box-sizing:border-box;min-height:44px;display:flex;align-items:center;justify-content:center;list-style:none;cursor:pointer;padding:0 14px;border:1px solid var(--line2);border-radius:var(--r-sm);background:var(--s2);color:var(--fg);font-weight:600}.b-acts .b-edit>summary::-webkit-details-marker{display:none}.b-glance{margin:6px 0 0;font-size:13px}

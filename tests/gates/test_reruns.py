@@ -90,6 +90,17 @@ async def test_the_note_gets_the_ledger_lines_and_typed_ones_become_notes(hub):
     assert await evidence.rerun(hub.db, REVIEWER, TASK, honest) == ""
 
 
+async def test_a_red_run_of_a_round_already_sent_back_does_not_head_the_next_verdict(hub):
+    await ledger(hub, ("pytest -q tests/first.py", 1), ("pytest -q tests/second.py", 0))
+    async with hub.db.write() as c:  # CHANGES came between the two runs (at 20 s and 21 s)
+        await c.execute(
+            "INSERT INTO card_reviews(task_id, sha, reviewer_id, requested_at, verdict, verdict_by, verdict_at)"
+            " VALUES (?,?,?,?,'CHANGES',?,?)",
+            (TASK, HEAD, REVIEWER, at(10), REVIEWER, at(20)),
+        )
+    assert await evidence.reruns(hub.db, REVIEWER, TASK) == ["ran: pytest -q tests/second.py => 0"]
+
+
 async def test_with_nothing_on_record_the_note_is_as_it_was(hub):
     await ledger(hub, ("git status", 0))
     assert await evidence.fill(hub.db, REVIEWER, TASK, "ran: pytest => 0") == "ran: pytest => 0"

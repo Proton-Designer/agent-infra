@@ -212,15 +212,21 @@ async def test_nobody_but_his_own_session_gets_in_or_presses(hub, c):
 # ---- the page
 async def test_an_empty_hub_says_so(hub, c):
     page = await get(c, "/body")
-    assert "Nothing is waiting for you." in page and "No projects here." in page
+    assert "Nothing is waiting for you." in page
     assert rows(page) == [] and "New project" in page and "New task" in page
+    assert "No projects here." in await get(
+        c, "/body", **{"X-Home-Part": "work"}
+    )  # item 37: on Work
 
 
 async def test_new_task_opens_the_form_and_its_script_is_on_the_page(hub, c):
     """Without the script the form would post as a plain page: no files, no words when it is refused."""
     page = await get(c)
-    link = re.search(r'id="newt" data-drawer="([^"]+)"', page)
-    assert link and "/dashboard/static/newtask.js" in page[page.index("home-next.js") :]
+    link = re.search(r'id="go-newt" data-go-page="/dashboard/work" data-go-drawer="([^"]+)"', page)
+    work = (await c.get("/dashboard/work")).text  # item 37: the form opens there
+    assert (
+        link and "/dashboard/static/newtask.js" in work and "/dashboard/static/newtask.js" in page
+    )
     form = await c.get(link[1], headers=HX)
     assert form.status_code == 200 and "data-newtask" in form.text
 
@@ -306,7 +312,7 @@ async def test_a_project_without_an_owner_waits_to_be_assigned(hub, c):
     await project(hub, "P2", "Book the dentist", domain="Personal", found_by="sorter")
     page = await get(c, "/body")
     assert "assign:P2" in rows(page) and "Who should take “Book the dentist”?" in plain(page)
-    assert "Needs an owner" in plain(page)
+    assert "Needs an owner" in plain(await get(c, "/body", **{"X-Home-Part": "work"}))
     p = await panel(c, "assign:P2")
     text = plain(p)
     assert "Who should take it?" in text and "Owns Personal." in text and "Nobody starts on it." in text  # fmt: skip
@@ -400,13 +406,15 @@ async def test_projects_done_tasks_filter_and_coming_up(hub, c):
     mid, _ = await add_message(hub, "ayman", kind="task", task=True, body="Book the flights")
     assert mid
     page = await get(c, "/body")
-    text = plain(page)
+    text = plain(
+        await get(c, "/body", **{"X-Home-Part": "work"})
+    )  # item 37: the projects are on Work
     assert "Alpha" in text and "Beta" in text and "Done: 1" in text
     assert "Tasks without a project: 1" in text and "Book the flights" in text
-    assert "Coming up" in text
-    mine = await get(c, "/body", **{"X-Home-Owner": "agent:sage"})
+    assert "Coming up" in plain(page)
+    mine = await get(c, "/body", **{"X-Home-Owner": "agent:sage", "X-Home-Part": "work"})
     assert 'id="pr-B1"' in mine and 'id="pr-A1"' not in mine and "Owner: sage" in plain(mine)
-    nobody = await get(c, "/body", **{"X-Home-Owner": "agent:nobody"})
+    nobody = await get(c, "/body", **{"X-Home-Owner": "agent:nobody", "X-Home-Part": "work"})
     assert "All owners" in nobody and 'id="pr-A1"' in nobody
 
 

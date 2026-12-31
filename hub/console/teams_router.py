@@ -23,7 +23,15 @@ from sse_starlette.sse import EventSourceResponse
 from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
-from hub.console import loose, plan_meter, service, team_down, team_messages, timefmt
+from hub.console import (
+    home_next_router,
+    loose,
+    plan_meter,
+    service,
+    team_down,
+    team_messages,
+    timefmt,
+)
 from hub.console import teams_data as td
 from hub.console.compress import Compressed
 from hub.console.rules import pill_rows
@@ -706,6 +714,7 @@ async def directives_page(request: Request) -> Response:
         teams=await src.teams(),
         rows=await src.directives(status="active", team="", agent="", q=""),
         assignable=await src.assignable(),
+        **await home_next_router.work_context(request, ctx),
         **await chrome(request, got, "work"),
     )
 

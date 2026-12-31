@@ -316,6 +316,10 @@ async def clear(db: Database, state: Any, ask_id: str | None = None) -> list[str
     """Every wait whose end is now a fact ends; every turn of somebody who is gone passes on. `ask_id`: only the card of that question."""
     if await Limits.is_paused(db):
         return []
+    if ask_id is None:  # NIGHT-4: the second pass over waits on the owner, beside this sweep
+        from hub.console import blocker_pass
+
+        blocker_pass.start(db, state)
     rows = await db.fetchall(
         "SELECT b.*, t.state AS mine, t.assignee_id, t.team_id, m.lead_agent_id AS lead, m.status AS team_status FROM task_blockers b"
         " JOIN tasks t ON t.message_id=b.task_id JOIN teams m ON m.id=t.team_id WHERE b.resolved_at IS NULL"

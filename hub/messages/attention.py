@@ -28,6 +28,7 @@ from zoneinfo import ZoneInfo
 
 from hub import alive
 from hub.agents.label import owner_label
+from hub.db.audit import audit
 from hub.db.conn import Database
 
 log = logging.getLogger("hub.attention")
@@ -51,6 +52,41 @@ _BUDGETED = f"(IFNULL(source, '') != '@hub' OR cls != 'interrupt') AND substr(su
 RELEASE_LABEL = "held overnight"
 PROMPT_AFTER_S = 30  # the terminal shows a permission prompt within this many seconds after the question on his phone ended
 
+# NIGHT-4 (item 27): how loud each thing is, by the path that raises it (the head of its subject key). A test fails for a path
+# that is not here. Only `now` may push; a level never makes anything ring that did not ring before.
+#   now       work stands still and only he can end it, or something that affects him is broken
+#   today     needs him, other work goes on: Needs you, no push
+#   whenever  no push ever; folded on Home
+#   record    nobody has to do anything: the digest and Activity
+LEVEL_WORDS = {
+    "now": "Rings your phone (after quiet hours; at night only a dead hub).",
+    "today": "In Needs you. No ring.",
+    "whenever": "In Needs you under When you have time. Never rings.",
+    "record": "Nothing for you to do: the digest and Activity.",
+}
+LEVELS = {
+    "hubdown": "now", "alive": "now", "permission": "now", "item": "now",
+    "oauth_auto_approve": "now", "revoked": "now", "slack_peer_changed": "now",  # who got in: as loud as before
+    "needs-you": "today",  # the blocker pass says more, when there is one
+    "input": "today", "ask": "today", "stuck": "today", "unread": "today", "silent": "today", "machine": "today",
+    "overload": "today", "oauth-disconnected": "today", "directive": "today", "gate-repair": "today", "codex-auth": "today",
+    "service": "today", "ops": "today", "report": "today",
+    "quota": "record", "queue-wait": "record", "unread-clear": "record", "reply": "record", "gate-admission": "record",
+    "brain": "record", "daily_digest": "record", "doorbell_failed": "record", "doorbell_lapsed": "record",
+    "hop_limit": "record", "pair_limit": "record", "msg": "record",
+    # raised with no subject of their own, so the alert's name is the subject
+    "hub_alive": "now", "hub_down": "now", "hub_quiet": "now", "permission_wait": "now", "oauth-replay": "now",
+    "codex_auth": "today", "gate_repair": "today", "item_answer": "today", "item_turn": "today", "ladder_stuck": "today",
+    "machine_overload": "today", "oauth-expiring": "today", "oauth-ran-out": "today", "owner_ask": "today",
+    "token-rotation": "today", "unreachable": "today", "unread_alarm": "today", "unread_silent": "today",
+    "board_reply": "record", "gate_admission": "record", "item_withdrawn": "record", "librarian-pass-due": "record",
+    "queue_wait": "record", "quota_hold": "record", "rules_changed": "record", "unread_cleared": "record",
+}  # fmt: skip
+MODES = ("off", "shadow", "on")
+MODE_KEY = "alert_levels_mode"
+PASS_WAIT_S = 600  # a wait on him this young with no pass yet: its push holds for the pass
+RECHECK_S = 120
+
 ON = False
 BUDGET = 8
 PER_SOURCE = 2  # pushes a day that any one agent can cause; the rest are held for the digest
@@ -65,6 +101,33 @@ def configure(on: bool, budget: int, quiet: str, tz: str, per_source: int = 2) -
         datetime.strptime(t, "%H:%M")
     ZoneInfo(tz)
     ON, BUDGET, QUIET, TZ, PER_SOURCE = on, budget, (start, end), tz, per_source
+
+
+async def level_mode(db: Database) -> str:
+    """off | shadow (the default: nothing changes, Settings shows what would) | on."""
+    row = await db.fetchone("SELECT value FROM hub_state WHERE key=?", (MODE_KEY,))
+    return row["value"] if row and row["value"] in MODES else "shadow"
+
+
+async def level_of(db: Database, subject: str, now: datetime) -> str | None:
+    """How loud this one is. None: not known yet (a wait on him whose pass is still to come, or that an agent is trying)."""
+    head, _, rest = subject.partition(":")
+    if head == "needs-you":
+        b = await db.fetchone(
+            "SELECT b.created_at, p.level, p.state FROM task_blockers b LEFT JOIN blocker_passes p ON p.blocker_id=b.id"
+            " WHERE b.task_id=? AND b.on_kind='owner' AND b.resolved_at IS NULL",
+            (rest,),
+        )
+        if b and b["state"] == "trying":
+            return None
+        if b and b["level"]:
+            return b["level"]
+        read = await db.fetchone(
+            "SELECT 1 FROM hub_state WHERE key='blocker_pass_mode' AND value='off'"
+        )
+        if b and not read and now - _t(b["created_at"]) < timedelta(seconds=PASS_WAIT_S):
+            return None
+    return LEVELS.get(head, "today")
 
 
 def _iso(d: datetime) -> str:
@@ -404,10 +467,17 @@ async def judge(db: Database, seq: int, now: datetime | None = None) -> bool:
             await decided("digest")
             return False
         until = quiet_until(now)
-        # what may ring right now is not told by a line that still waits for the morning
-        loud = (item["source"] == HUB and cls == INTERRUPT) or (
-            until is not None and cls == QUESTION and deadline and _t(deadline) <= until
+        levels = await level_mode(db) == "on"
+        # what may ring right now is not told by a line that still waits for the morning; with levels on, only a dead hub
+        # rings at night
+        at_night = (
+            not levels
+            and until is not None
+            and cls == QUESTION
+            and deadline
+            and _t(deadline) <= until
         )
+        loud = (item["source"] == HUB and cls == INTERRUPT) or at_night
         first = await _told(db, item, now, ("pushed",) if loud else ("pushed", "queued"))
         if first is not None:
             await decided("repeat")
@@ -418,7 +488,15 @@ async def judge(db: Database, seq: int, now: datetime | None = None) -> bool:
         if item["source"] == HUB and cls == INTERRUPT:  # a real outage: rings in quiet hours too
             await decided("pushed", pushed_at=stamp)
             return True
-        if until is not None and not (cls == QUESTION and deadline and _t(deadline) <= until):
+        if levels:
+            level = await level_of(db, item["subject_key"], now)
+            if level is None:  # `release` asks again
+                await decided("queued", due_at=_iso(until or now + timedelta(seconds=RECHECK_S)))
+                return False
+            if level != "now":
+                await decided("digest")
+                return False
+        if until is not None and not at_night:
             await decided("queued", due_at=_iso(until))
             return False
         if item["source"] not in (
@@ -595,7 +673,19 @@ async def release(db: Database, now: datetime | None = None) -> bool:
             (stamp,),
         )
         open_, dropped = [], set()
-        for r in due:
+        levels = await level_mode(db) == "on"
+        for r in list(due):
+            if levels and not (r["source"] == HUB and r["cls"] == INTERRUPT):
+                level = await level_of(db, r["subject_key"], now)
+                if level is None:
+                    await c.execute(
+                        "UPDATE attention_items SET due_at=? WHERE seq=?",
+                        (_iso(now + timedelta(seconds=RECHECK_S)), r["seq"]),
+                    )
+                    continue
+                if level != "now":
+                    dropped.add(r["seq"])
+                    continue
             if await _over(db, r, now) or await _told(
                 db, r, _t(r["judged_at"]), ("pushed",), flaps=False
             ):
@@ -643,3 +733,31 @@ async def status(db: Database, now: datetime | None = None) -> dict[str, Any]:
         "quiet": quiet_until(now) is not None,
         "held": await held_today(db, now),
     }
+
+
+async def recent(db: Database, limit: int = 20) -> list[dict[str, Any]]:
+    """For Settings: the last alerts, how loud each is by the table, and what became of it. No message words."""
+    now = datetime.now(UTC)
+    rows = await db.fetchall(
+        "SELECT subject_key, cls, state, created_at, pushed_at, repeats FROM attention_items ORDER BY seq DESC LIMIT ?",
+        (limit,),
+    )
+    return [
+        dict(r) | {
+            "what": r["subject_key"].partition(":")[0].replace("_", " ").replace("-", " "),
+            "level": await level_of(db, r["subject_key"], now) or "waiting",
+        }
+        for r in rows
+    ]  # fmt: skip
+
+
+async def set_level_mode(db: Database, to: str, actor: str, now: datetime) -> None:
+    if to not in MODES:
+        raise ValueError(f"one of {MODES}")
+    async with db.write() as c:
+        await c.execute(
+            "INSERT INTO hub_state(key, value, updated_at) VALUES (?,?,?)"
+            " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            (MODE_KEY, to, _iso(now)),
+        )
+        await audit(c, actor, "alert_levels.mode", None, {"to": to})
