@@ -72,6 +72,7 @@ async def test_wizard_refusals_come_back_as_readable_text(hub):
             "slug": "bad1",
             "name": "Bad",
             "color": "teal",
+            "purpose": "only for this test",
             "host": "mini",
             "home_dir": "relative/dir",
             "members": json.dumps(MEMBERS),
@@ -86,6 +87,7 @@ async def test_wizard_refusals_come_back_as_readable_text(hub):
             "slug": "real1",
             "name": "Other",
             "color": "teal",
+            "purpose": "only for this test",
             "host": "mini",
             "home_dir": "/Users/someone/dev/other",
             "members": json.dumps(MEMBERS),
@@ -421,6 +423,7 @@ async def _post_team(c, slug, members):
             "slug": slug,
             "name": slug.title(),
             "color": "teal",
+            "purpose": "only for this test",
             "host": "mini",
             "home_dir": f"/Users/someone/dev/{slug}",
             "members": json.dumps(members),
@@ -553,7 +556,7 @@ async def test_wizard_policy_choices_all_reach_the_api_and_read_back(hub):
         "/dashboard/agents/teams",
         headers=HX,
         data={
-            "slug": "pol1", "name": "Pol One", "color": "teal", "host": "mini", "home_dir": "/Users/someone/dev/pol1",
+            "slug": "pol1", "name": "Pol One", "color": "teal", "purpose": "only for this test", "host": "mini", "home_dir": "/Users/someone/dev/pol1",
             "members": json.dumps(MEMBERS),
             "policies": json.dumps({"permission": "auto", "desktop": "lead_managers", "quiet_hours": "none"}),
         },
@@ -569,7 +572,7 @@ async def test_wizard_policy_choices_all_reach_the_api_and_read_back(hub):
         "/dashboard/agents/teams",
         headers=HX,
         data={
-            "slug": "pol2", "name": "Pol Two", "color": "teal", "host": "mini", "home_dir": "/Users/someone/dev/pol2",
+            "slug": "pol2", "name": "Pol Two", "color": "teal", "purpose": "only for this test", "host": "mini", "home_dir": "/Users/someone/dev/pol2",
             "members": json.dumps(MEMBERS), "policies": json.dumps({"permission": "yolo"}),
         },
     )  # fmt: skip
@@ -623,7 +626,7 @@ async def test_the_wizard_offers_fable_first_and_a_team_with_a_fable_member_is_m
         "/dashboard/agents/teams",
         headers=HX,
         data={
-            "slug": "fab1", "name": "Fab One", "color": "teal", "purpose": "fable member", "host": "mini",
+            "slug": "fab1", "name": "Fab One", "color": "teal", "purpose": "tries a fable member", "host": "mini",
             "home_dir": "/Users/someone/dev/fab1", "members": json.dumps(members),
         },
     )  # fmt: skip

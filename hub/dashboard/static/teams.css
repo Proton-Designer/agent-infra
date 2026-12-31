@@ -353,3 +353,6 @@ details[data-remember] .fold-hint::before { content:"Show"; } details[data-remem
 #ntform details > * { margin-top: 18px; } #ntform details > summary { margin-top: 0; }
 #nt-who { display: flex; flex-direction: column; gap: 18px; } #nt-who:empty { display: none; }
 #ntform .two { row-gap: 18px; }
+/* NEW-TEAM: the first page of the form is enough; this says what the other pages hold */
+.t-quick { display:flex; flex-direction:column; gap:4px; background:var(--t-card); border:1px solid var(--t-line); border-radius:12px; padding:12px 14px; overflow-wrap:anywhere; }
+.t-wiz section[data-pane="1"] > * + * { margin-top:14px; } .t-wiz section[data-pane="1"] > label + p { margin-top:6px; }

@@ -23,7 +23,7 @@ async def create(c, slug, **pol):
         "/dashboard/agents/teams",
         headers=HX,
         data={
-            "slug": slug, "name": slug.upper(), "color": "teal", "host": "mini",
+            "slug": slug, "name": slug.upper(), "color": "teal", "purpose": "only for this test", "host": "mini",
             "home_dir": f"/Users/someone/dev/{slug}", "members": json.dumps(MEMBERS), "policies": json.dumps(pol),
         },
     )  # fmt: skip

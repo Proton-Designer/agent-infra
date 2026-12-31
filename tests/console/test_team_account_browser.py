@@ -43,6 +43,7 @@ def test_the_picked_account_is_the_one_the_team_gets() -> None:
             page.js("document.querySelector('[data-qa=team-new]').click(); 1")
             qa.until(page, "!!document.querySelector('#wiz[data-init]')", "the form")
             page.js(f"var n = document.querySelector('#wiz input[name=name]'); n.value = '{slug}'; n.dispatchEvent(new Event('input', {{bubbles: true}})); 1")  # fmt: skip
+            page.js("var p = document.querySelector('#wiz [name=purpose]'); p.value = 'tries the second account'; p.dispatchEvent(new Event('input', {bubbles: true})); 1")  # fmt: skip
             page.click("#wiz [data-next]")
             qa.until(page, f"document.querySelector('{PICK}').offsetParent !== null", "the choice")
             assert page.js("document.querySelector('#wiz input[name=pol_claude_account]').checked")

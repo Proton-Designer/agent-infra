@@ -313,7 +313,7 @@
         });
     }
     $$("input[name=host]", f).forEach(function (r) { r.addEventListener("change", loadDirs); }); loadDirs();
-    name.addEventListener("input", function () { sync(); gate(); }); dirpick.addEventListener("change", function () { sync(); gate(); });
+    name.addEventListener("input", function () { sync(); gate(); }); ["purpose", "first_job", "first_done"].forEach(function (k) { f.elements[k].addEventListener("input", function () { gate(); }); }); dirpick.addEventListener("change", function () { sync(); gate(); });
     // ---- hierarchy (TASK-161): levels (default) and the org-chart editor. Everything is drawn by TeamsTree.layout from the parent links.
     var TT = window.TeamsTree; if (Number(f.getAttribute("data-max")) > 1) TT.MAX_MEMBERS = Number(f.getAttribute("data-max"));
     var lv = Object.assign({}, TT.LEVELS_DEFAULT), sel = null, fine = false, zoom = 1, fitMode = true;
@@ -459,24 +459,34 @@
       $("[data-reset-levels]", f).addEventListener("click", function () { lv = Object.assign({}, TT.LEVELS_DEFAULT); applyLevels(); });
       applyLevels();
     }
+    // page 1 is enough to create a team: it says what the other pages hold, and they stay one press away
+    var purpose = f.elements.purpose, job = f.elements.first_job, done = f.elements.first_done, words = Number($("#wiz-body", f).getAttribute("data-words")) || 3;
+    function quick() {
+      var c = TT.counts(members), h = $("input[name=host]:checked", f), a = $("input[name=pol_claude_account]:checked", f), perm = $("select[name=pol_permission]", f);
+      var models = MODELS.filter(function (m) { return c[m]; }).map(function (m) { return c[m] + " " + m.charAt(0).toUpperCase() + m.slice(1); }).join(", ");
+      $("[data-quick]", f).textContent = [plural(c.total, "agent") + " (" + models + ")", h ? h.getAttribute("data-name") : "", a ? a.getAttribute("data-name") : "", home.value || "a new folder in ~/dev", perm ? perm.options[perm.selectedIndex].textContent.replace(" (recommended)", "") : ""].filter(Boolean).join(" · ");
+      $("[data-first-done]", f).hidden = !job.value.trim();
+    }
     function problems() {
       var p = [];
       if (!slug.value || slug.value.length < 2) p.push("a name (2+ letters)");
+      if (purpose.value.trim().split(/\s+/).filter(Boolean).length < words) p.push("what the team is for, in a few words");
+      if (job.value.trim() && !done.value.trim()) p.push("when the first job is done");
       if (step >= 3 && !members.length) p.push("a lead"); if (members.some(function (m) { return !(m.role_title || "").trim(); })) p.push("a title for every role");
       return p;
     }
-    function gate() { var p = problems(); need.textContent = p.length ? "Still needed: " + p.join(", ") : ""; $("[data-next]", f).disabled = p.length > 0 && step === 1; }
+    function gate() { var p = problems(); need.textContent = p.length ? "Still needed: " + p.join(", ") : ""; var c = $("[data-create]", f); $("[data-next]", f).disabled = p.length > 0; c.disabled = p.length > 0 || c.hasAttribute("data-off"); if (step === 1) quick(); }
     function show(n) {
       step = Math.max(1, Math.min(5, n));
       $$("[data-pane]", f).forEach(function (s) { s.hidden = Number(s.getAttribute("data-pane")) !== step; });
       $$(".t-rail li", f).forEach(function (li) { var i = Number(li.getAttribute("data-step")); li.classList.toggle("on", i === step); li.classList.toggle("done", i < step); });
-      $("[data-back]", f).hidden = step === 1; $("[data-next]", f).hidden = step === 5; $("[data-create]", f).hidden = step !== 5;
+      $("[data-back]", f).hidden = step === 1; $("[data-next]", f).hidden = step === 5; $("[data-next]", f).textContent = step === 1 ? "Change details" : "Next"; $("[data-next]", f).classList.toggle("primary", step !== 1); $("[data-create]", f).hidden = step !== 1 && step !== 5;
       if (step === 5) review(); if (step === 3 && !fine) drawSimple(); gate();
     }
     function review() {
       var r = $("#review", f); r.replaceChildren(); var dl = el("dl");
       function row(k, v) { dl.appendChild(el("dt", null, k)); dl.appendChild(el("dd", null, v)); }
-      row("Team", (name.value || slug.value) + " (" + slug.value + ")"); row("Host", (f.elements.host.value || "")); var acc = $("input[name=pol_claude_account]:checked", f); if (acc) row("Claude account", acc.getAttribute("data-name")); row("Directory", home.value); if (dirpick.value && dirpick.value.slice(-1) !== "/") row("Note", "This folder already has a project: the team setup adds a .agent-team folder and a marked section to its CLAUDE.md (your text is kept).");
+      row("Team", (name.value || slug.value) + " (" + slug.value + ")"); row("Host", (f.elements.host.value || "")); var acc = $("input[name=pol_claude_account]:checked", f); if (acc) row("Claude account", acc.getAttribute("data-name")); row("Directory", home.value); row("For", purpose.value.trim()); if (job.value.trim()) row("First job", job.value.trim()); if (dirpick.value && dirpick.value.slice(-1) !== "/") row("Note", "This folder already has a project: the team setup adds a .agent-team folder and a marked section to its CLAUDE.md (your text is kept).");
       var c = TT.counts(members), tr = el("div", "t-tree"); dl.appendChild(el("dt", null, "Agents"));
       var dd = el("dd"); dd.appendChild(el("div", "muted small", plural(c.total, "agent") + " · " + c.fable + " Fable · " + c.opus + " Opus · " + c.sonnet + " Sonnet · " + c.haiku + " Haiku")); dd.appendChild(tr); dl.appendChild(dd);
       drawTree(tr, members, { size: { w: 104, h: 30, gx: 8, gy: 22 }, node: compactNode });
