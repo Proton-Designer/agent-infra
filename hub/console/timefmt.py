@@ -101,6 +101,11 @@ def d12(v: Any) -> str:
     return day(d.date()) if d else (str(v) if v else "")
 
 
+def md12(v: str) -> str:
+    """The date 'YYYY-MM-DD' -> 'Nov 24', also when that is today."""
+    return _month_day(date.fromisoformat(v), now().date())
+
+
 def w12(v: Any) -> str:
     """When something happened: '1:29 PM' today, 'Yesterday 1:29 PM', 'Nov 24, 1:29 PM'."""
     d = _parse(v)
