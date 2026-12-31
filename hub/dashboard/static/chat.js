@@ -280,7 +280,8 @@
   var kept = new WeakMap();
   doc.addEventListener("htmx:beforeSwap", function (e) {
     var host = e.detail && e.detail.target, feed = host && host.querySelector ? host.querySelector("ul.bubbles[data-chat]") : null;
-    if (!feed) return;
+    // one nobody sees has no place to keep: on the phone the newest chat stands behind the list, and a tap on it opens it at its end
+    if (!feed || !feed.clientHeight) return;
     kept.set(host, { feed: feed, room: feed.getAttribute("data-room"), pill: host.querySelector(".jump"), y: window.scrollY, top: feed.scrollTop, stick: feed.__stick !== false && atBottom(feed) });
     host.style.minHeight = host.offsetHeight + "px";
   });
