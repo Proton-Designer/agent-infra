@@ -38,6 +38,7 @@ from hub_teams import (
     screen,
     selfwatch,
     signins,
+    tailnet_key,
 )
 from hub_teams.api import ApiError, HubApi
 from hub_teams.provision import Provisioner
@@ -1429,11 +1430,39 @@ class TeamSupervisor:
         for label in said:
             self.log("signin_warned", account=label)
 
+    _tailkey_seen: str | None = None  # what the last look found: logged when it changes
+
+    def check_tailnet_key(
+        self, now: float, read: Callable[[], datetime | None] | None = None
+    ) -> None:
+        """TAILKEY-WARN: tell Ayman before this machine's Tailscale key ends."""
+        ends = (read or tailnet_key.read)()
+        # the first warning may be months off: the log shows from the first look whether the date can be read at all
+        seen = ends.isoformat() if ends else "unreadable"
+        if seen != self._tailkey_seen:
+            self._tailkey_seen = seen
+            left = int((ends.timestamp() - now) // 86400) if ends else None
+            self.log("tailnet_key", readable=ends is not None, days_left=left)
+        if tailnet_key.check(
+            self.reg.base / "tailkey_alert.json",
+            self.host,
+            datetime.fromtimestamp(now, UTC),
+            lambda line, data: self.api.send_dm("ayman", line, data),
+            lambda: ends,
+        ):
+            self.log("tailnet_key_warned")
+
     def start_disk_watch(self, every: float = DISK_EVERY_S) -> threading.Thread:
         """Its own thread: measuring the cause can take minutes and must delay nothing else."""
 
         def loop() -> None:
             while True:
+                try:
+                    self.check_tailnet_key(self.clock())
+                except Exception as e:  # noqa: BLE001  tried again next time
+                    self.log(
+                        "tailnet_key_check_failed", error=f"{type(e).__name__}: {str(e)[:120]}"
+                    )
                 try:
                     self.check_disk(self.clock())
                     self.check_scratch(self.clock())
