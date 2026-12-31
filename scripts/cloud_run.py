@@ -3,6 +3,7 @@
 on a git branch. It takes test load off the Mini: a cloud session has a machine of its own.
 
   scripts/cloud_run.py start <commit> <topic> [--cmd "make check"] [--model sonnet]
+  scripts/cloud_run.py start <commit> <topic> --split 3     the full check dealt out over 3 machines (no browser tests there)
   scripts/cloud_run.py list                      runs of the last day: running, reported or silent
   scripts/cloud_run.py result <topic>            the report (exit 0 = the command passed, 1 = it failed, 3 = no report yet)
   scripts/cloud_run.py ring <topic> "<text>"     one more message into that session
@@ -15,6 +16,7 @@ It uses the plan of the Claude account this shell is signed in to; the machine i
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import os
 import pty
@@ -24,10 +26,13 @@ import shlex
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-MAX_RUNNING, MAX_STARTS_PER_HOUR = 3, 10
+MAX_RUNNING, MAX_STARTS_PER_HOUR = 6, 20  # machines, for everybody on this Mac together
+MAX_SPLIT = 4
 SILENT_AFTER_S = 2 * 3600  # no report by then: the session ended or lost its machine
 KEEP_S = 7 * 86400
 STARTED_IN_S = 60
@@ -103,6 +108,15 @@ def load() -> list[dict[str, Any]]:
     return [r for r in rows if isinstance(r, dict) and time.time() - r.get("at", 0) < KEEP_S]
 
 
+@contextmanager
+def alone() -> Iterator[None]:
+    """One start at a time: two that overlap would each count without the other, and one would be forgotten."""
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    with open(STATE.with_suffix(".lock"), "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
 def save(rows: list[dict[str, Any]]) -> None:
     STATE.parent.mkdir(parents=True, exist_ok=True)
     tmp = STATE.with_suffix(".tmp")
@@ -126,12 +140,48 @@ def state_of(row: dict[str, Any], done: set[str], now: float) -> str:
     return "silent" if now - row["at"] > SILENT_AFTER_S else "running"
 
 
-def check_caps(rows: list[dict[str, Any]], done: set[str], now: float) -> None:
+def check_caps(rows: list[dict[str, Any]], done: set[str], now: float, wanted: int = 1) -> None:
     running = [r["topic"] for r in rows if state_of(r, done, now) == "running"]
-    if len(running) >= MAX_RUNNING:
-        raise Refused(f"{MAX_RUNNING} cloud runs are going ({', '.join(running)}): wait for one")
-    if sum(now - r["at"] < 3600 for r in rows) >= MAX_STARTS_PER_HOUR:
-        raise Refused(f"{MAX_STARTS_PER_HOUR} cloud runs were started in the last hour")
+    if len(running) + wanted > MAX_RUNNING:
+        raise Refused(
+            f"at most {MAX_RUNNING} cloud runs at once; going now: {', '.join(running) or 'none'}"
+        )
+    if sum(now - r["at"] < 3600 for r in rows) + wanted > MAX_STARTS_PER_HOUR:
+        raise Refused(f"at most {MAX_STARTS_PER_HOUR} cloud runs are started in an hour")
+
+
+# the Makefile's own definition of a browser test: a cloud machine has no browser, so they would only be skipped
+BROWSER = r"tests\.console\.browser_page|import browser_page|[^a-zA-Z_]q\.find_browser."
+
+
+def parts(sha: str, n: int) -> list[str]:
+    """The full check of that commit as n commands that can run side by side: every test file is in exactly one, dealt out by size.
+    The first also does lint, format and types, the last the serial tests that need no browser."""
+    listed = [x.split(None, 4) for x in git("ls-tree", "-r", "-l", sha, "tests").splitlines()]
+    size = {
+        p: int(b)
+        for *_, b, p in listed
+        if re.fullmatch(r"(test_.*|.*_test)\.py", p.rsplit("/", 1)[-1])
+    }
+    if not size:
+        raise Refused("that commit has no tests")
+    r = subprocess.run(
+        ["git", "grep", "-lE", BROWSER, sha, "--", "tests"], capture_output=True, text=True
+    )
+    named = {x.split(":", 1)[1] for x in r.stdout.splitlines()} & set(size)
+    browser = sorted(f for f in named if "test_browser_tests_are_serial" not in f)  # it reads them
+    hands: list[list[str]] = [[] for _ in range(n)]
+    held = [0] * n
+    for f in sorted(size, key=lambda f: (-size[f], f)):
+        i = held.index(min(held))
+        hands[i].append(f)
+        held[i] += size[f]
+    cmds = [f"uv run pytest -q -n 4 -m 'not serial' {shlex.join(sorted(h))}" for h in hands]
+    cmds[0] = f"uv run ruff check . && uv run ruff format --check . && uv run pyright && {cmds[0]}"
+    left_out = " ".join(f"--ignore={shlex.quote(f)}" for f in browser)
+    # both always run: a failure in the first must not hide the second
+    cmds[-1] = f"{cmds[-1]}; a=$?; uv run pytest -q -m serial {left_out}; b=$?; exit $((a | b))"
+    return cmds
 
 
 def task(sha: str, topic: str, cmd: str, minutes: int) -> str:
@@ -184,36 +234,59 @@ def start(a: argparse.Namespace) -> int:
     sha = git("rev-parse", "--verify", f"{a.commit}^{{commit}}")
     if not SHA.fullmatch(sha) or not git("branch", "-r", "--contains", sha):
         raise Refused(f"{a.commit} is not on GitHub yet: push its branch first")
-    rows, done, now = load(), reported(), time.time()
-    if a.topic in done or any(r["topic"] == a.topic for r in rows):
-        raise Refused(f"topic {a.topic} is taken: every run gets a name of its own")
-    check_caps(rows, done, now)
-    session = launch(task(sha, a.topic, a.cmd, a.minutes), a.model)
-    rows.append({"topic": a.topic, "sha": sha, "cmd": a.cmd, "session": session, "at": now})
-    save(rows)
-    print(f"started {a.topic}: {sha[:12]} in https://claude.ai/code/{session}")
+    cmds = parts(sha, a.split) if a.split else [a.cmd]
+    names = [f"{a.topic}-p{i + 1}" for i in range(a.split)] if a.split else [a.topic]
+    if not all(TOPIC.fullmatch(x) for x in names):
+        raise Refused("topic: a little shorter, for a split run")
+    with alone():
+        rows, done, now = load(), reported(), time.time()
+        taken = done | {r["topic"] for r in rows} | {r.get("group") for r in rows}
+        if {a.topic, *names} & taken:
+            raise Refused(f"topic {a.topic} is taken: every run gets a name of its own")
+        check_caps(rows, done, now, len(cmds))
+        for name, cmd in zip(names, cmds, strict=True):
+            session = launch(task(sha, name, cmd, a.minutes), a.model)
+            row = {"topic": name, "sha": sha, "cmd": cmd, "session": session, "at": now}
+            rows.append(row | ({"group": a.topic, "of": len(cmds)} if a.split else {}))
+            save(rows)  # after each: a later one that is refused does not lose the ones that run
+            print(f"started {name}: {sha[:12]} in https://claude.ai/code/{session}")
     return 0
 
 
 def result(a: argparse.Namespace) -> int:
     if not TOPIC.fullmatch(a.topic):
         raise Refused("topic: 2-40 of a-z, 0-9 and '-'")
-    if a.topic not in reported():
-        print("no report yet")
+    rows, done = load(), reported()
+    group = [r for r in rows if r.get("group") == a.topic]
+    codes = [one(r["topic"], rows, done, a.json) for r in group] or [
+        one(a.topic, rows, done, a.json)
+    ]
+    if group and len(group) < group[0]["of"]:
+        print(f"{group[0]['of'] - len(group)} of {group[0]['of']} parts were never started")
+        codes.append(1)
+    return 1 if 1 in codes else max(codes)
+
+
+def one(topic: str, rows: list[dict[str, Any]], done: set[str], raw_json: bool) -> int:
+    if topic not in done:
+        print(f"{topic}: no report yet")
         return 3
-    git("fetch", "-q", "origin", branch(a.topic))
+    git("fetch", "-q", "origin", branch(topic))
     raw = git("show", "FETCH_HEAD:cloud-run.json")
-    r = json.loads(raw)
-    mine = next((x for x in load() if x["topic"] == a.topic), None)
+    try:
+        r = json.loads(raw)
+    except ValueError:
+        raise Refused(f"the report of {topic} cannot be read") from None
+    mine = next((x for x in rows if x["topic"] == topic), None)
     if mine and mine["sha"] != r.get("sha"):
         raise Refused(f"the report is about {r.get('sha')}, asked was {mine['sha']}")
-    print(raw if a.json else short(r))
+    print(raw if raw_json else short(r))
     return 0 if r.get("exit") == 0 else 1
 
 
 def short(r: dict[str, Any]) -> str:
     out = [
-        f"{r.get('topic')}: exit {r.get('exit')} after {int(r.get('seconds') or 0) // 60} min on {str(r.get('sha'))[:12]} ({r.get('command')})",
+        f"{r.get('topic')}: exit {r.get('exit')} after {int(r.get('seconds') or 0) // 60} min on {str(r.get('sha'))[:12]} ({str(r.get('command'))[:90]})",
         *(f"  {x}" for x in r.get("counts") or []),
         *(f"  {x}" for x in r.get("failed") or []),
     ]
@@ -251,7 +324,9 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("start")
     s.add_argument("commit")
     s.add_argument("topic")
-    s.add_argument("--cmd", default="make check")
+    what = s.add_mutually_exclusive_group()
+    what.add_argument("--cmd", default="make check")
+    what.add_argument("--split", type=int, choices=range(2, MAX_SPLIT + 1), default=0)
     s.add_argument("--model", default="sonnet")
     s.add_argument("--minutes", type=int, default=60, choices=range(1, 91), metavar="1-90")
     s.set_defaults(do=start)

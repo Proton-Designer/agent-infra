@@ -91,19 +91,21 @@ def test_a_start_that_made_no_session_is_said_and_not_counted(repo, monkeypatch,
 def test_the_caps_count_what_runs_and_what_was_started():
     now = time.time()
     rows = [{"topic": f"t{i}", "at": now - 60} for i in range(cr.MAX_RUNNING)]
-    with pytest.raises(cr.Refused, match="are going"):
+    with pytest.raises(cr.Refused, match="at once"):
         cr.check_caps(rows, set(), now)
     cr.check_caps(rows, {"t0"}, now)  # one has reported
     cr.check_caps([{**r, "at": now - cr.SILENT_AFTER_S - 1} for r in rows], set(), now)
+    with pytest.raises(cr.Refused, match="at once"):  # a split run counts with all its parts
+        cr.check_caps(rows[:-2], set(), now, 3)
     many = [{"topic": f"t{i}", "at": now - 60} for i in range(cr.MAX_STARTS_PER_HOUR)]
-    with pytest.raises(cr.Refused, match="last hour"):
+    with pytest.raises(cr.Refused, match="in an hour"):
         cr.check_caps(many, {r["topic"] for r in many}, now)
 
 
 def run_script(repo: Path, sha: str, topic: str, cmd: str) -> str:
     """The script exactly as the cloud session gets it, with its /tmp paths moved into the test's folder."""
     text = cr.task(sha, topic, cmd, 2)
-    script = text.split("```bash\n", 1)[1].rsplit("```", 1)[0].replace("/tmp/", f"{repo}/cloud-")
+    script = text.split("```bash\n", 1)[1].rsplit("```", 1)[0].replace("/tmp/", f"{repo}/{topic}-")
     clone = repo / f"clone-{topic}"
     git(repo, "clone", "-q", str(repo / "remote.git"), str(clone))
     uv = repo / "bin/uv"
@@ -143,3 +145,58 @@ def test_a_passed_run_is_exit_0_and_a_report_about_another_commit_is_refused(rep
     assert cr.main(["result", "t2"]) == 0
     cr.save([{**cr.load()[0], "sha": "0" * 40}])
     assert cr.main(["result", "t2"]) == 2 and "asked was" in capsys.readouterr().err
+
+
+def test_a_split_check_holds_every_test_file_once_and_is_read_as_one(repo, capsys):
+    work = repo / "work"
+    names = [f"tests/a/test_{i}.py" for i in range(7)] + ["tests/b_test.py", "tests/helper.py"]
+    (work / "tests/a").mkdir(parents=True)
+    for i, n in enumerate(names):
+        (work / n).write_text("x = 1\n" * (i + 1))
+    (work / "tests/a/test_web.py").write_text("from tests.console.browser_page import find_browser\n")  # fmt: skip
+    git(work, "add", "-A")
+    git(work, "commit", "-q", "-m", "tests")
+    git(work, "push", "-q", "origin", "HEAD:refs/heads/main")
+    git(work, "fetch", "-q")
+    sha = git(work, "rev-parse", "HEAD")
+    cmds = cr.parts(sha, 3)
+    words = [w for c in cmds for w in c.replace(";", " ").split() if w.startswith("tests/")]
+    assert sorted(words) == sorted([*names[:-1], "tests/a/test_web.py"])
+    assert "pyright" in cmds[0] and "--ignore=tests/a/test_web.py" in cmds[2]
+    assert "helper.py" not in " ".join(cmds) and "serial" in cmds[2].split("; ", 1)[1]
+    assert cr.main(["start", sha, "big", "--split", "3"]) == 0
+    assert [r["topic"] for r in cr.load()] == ["big-p1", "big-p2", "big-p3"]
+    assert cr.main(["start", sha, "big"]) == 2  # the name is taken by the group
+    run_script(repo, sha, "big-p1", "echo '3 passed in 1.0s'")
+    capsys.readouterr()
+    assert cr.main(["result", "big"]) == 3 and "big-p2: no report yet" in capsys.readouterr().out
+    for t, code in (("big-p2", 1), ("big-p3", 0)):
+        run_script(repo, sha, t, f"echo '3 passed in 1.0s'; exit {code}")
+    assert cr.main(["result", "big"]) == 1
+    cr.save([r for r in cr.load() if r["topic"] != "big-p2"])
+    assert cr.main(["result", "big"]) == 1 and "never started" in capsys.readouterr().out
+
+
+def test_this_repositorys_own_browser_tests_are_the_ones_left_out(monkeypatch):
+    """The pattern is the Makefile's: the two lists must stay the same."""
+    monkeypatch.chdir(ROOT)
+    have = subprocess.run(["git", "rev-parse", "--verify", "HEAD"], capture_output=True, text=True)
+    if have.returncode:
+        pytest.skip("no git history here")
+    theirs = subprocess.run(
+        ["make", "-pn", "check"], capture_output=True, text=True, cwd=ROOT
+    ).stdout
+    line = next(x for x in theirs.splitlines() if "--maxschedchunk=1 -m serial" in x and "tests/" in x)  # fmt: skip
+    wanted = {w for w in line.split() if w.startswith("tests/")}
+    left_out = {w.removeprefix("--ignore=") for w in cr.parts("HEAD", 2)[-1].replace(";", " ").split() if w.startswith("--ignore=")}  # fmt: skip
+    changed = set(git(ROOT, "status", "--porcelain", "--", "tests").split())
+    assert left_out ^ wanted <= changed
+
+
+def test_a_report_that_cannot_be_read_is_not_a_failed_run(repo, capsys):
+    work = repo / "work"
+    (work / "cloud-run.json").write_text("{half")
+    git(work, "add", "cloud-run.json")
+    git(work, "commit", "-q", "-m", "x")
+    git(work, "push", "-q", "origin", "HEAD:refs/heads/claude/run-bad")
+    assert cr.main(["result", "bad"]) == 2 and "cannot be read" in capsys.readouterr().err
