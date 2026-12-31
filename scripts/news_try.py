@@ -36,7 +36,9 @@ async def main() -> None:
     with tempfile.TemporaryDirectory() as folder:
         db = await Database.open(f"{folder}/try.db")
         await migrate.migrate(db)
-        news = News(db, (a.account,), lambda x: ClaudeChooser(a.binary, x), "America/Chicago", busy=_no)
+        news = News(
+            db, (a.account,), lambda x: ClaudeChooser(a.binary, x), "America/Chicago", busy=_no
+        )
         now = datetime.now(UTC)
         print(f"{await news.collect(now)} of {len(SOURCES)} sources answered")
         for r in await db.fetchall("SELECT source, kind, COUNT(*) AS n, SUM(old) AS old FROM news_items GROUP BY 1, 2 ORDER BY 2, 1"):  # fmt: skip

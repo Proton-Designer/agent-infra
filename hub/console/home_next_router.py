@@ -82,9 +82,11 @@ async def _load(request: Request, ctx: AuthContext) -> view.Ctx:
 
 
 async def _body_data(request: Request, v: view.Ctx) -> dict[str, Any]:
+    from hub.console.news_router import side as news_side
+
     owner = request.headers.get("x-home-owner", "")[:KEY]
     return {
-        "b": await view.body(v, owner=owner),
+        "b": await view.body(v, owner=owner) | {"news": await news_side(request)},
         "show_hidden": request.headers.get("x-home-hidden") == "1",
     }
 

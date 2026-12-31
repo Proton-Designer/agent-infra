@@ -37,12 +37,12 @@ from hub.console.gates_router import router as console_gates_router
 from hub.console.home_next_router import router as console_home_next_router
 from hub.console.home_page import router as console_home_page_router
 from hub.console.home_router import router as console_home_router
+from hub.console.news_router import router as console_news_router
 from hub.console.newtask_router import router as console_newtask_router
 from hub.console.retention import retention_loop as chat_retention_loop
 from hub.console.rooms_router import router as console_rooms_router
 from hub.console.router import router as console_router
 from hub.console.rules_router import router as console_rules_router
-from hub.console.news_router import router as console_news_router
 from hub.console.scratch_router import router as console_scratch_router
 from hub.console.setup_router import router as console_setup_router
 from hub.console.teams_router import router as console_teams_router
@@ -88,6 +88,8 @@ from hub.mcp import McpHub, board_tools
 from hub.mcp import skills as mcp_skills
 from hub.messages import attention, breaks, roles, system_posts
 from hub.messages.api import router as messages_router
+from hub.news import service as news_service
+from hub.news.choose import ClaudeChooser
 from hub.oauth import families as oauth_families
 from hub.oauth import identity as oauth_identity
 from hub.os.router import router as os_router
@@ -100,8 +102,6 @@ from hub.rooms.api import router as rooms_router
 from hub.rules import service as rules
 from hub.rules import tick as rules_tick
 from hub.rules.api import router as rules_router
-from hub.news import service as news_service
-from hub.news.choose import ClaudeChooser
 from hub.scratch import service as scratch
 from hub.scratch.router import ClaudeRouter
 from hub.teams import ask_owner, blocked_clock, derive, truth
