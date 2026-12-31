@@ -2,7 +2,7 @@
 <header class="dr-head"><div><div class="eyebrow">AGENTS</div><h3>Add an agent</h3></div><button type="button" class="t-x" data-close aria-label="Close">×</button></header>
 <div class="dr-body" id="reg-body">
 <p class="muted">What do you want to add?</p>
-{% if teams %}<button type="button" class="t-card reg-choice" data-qa="add-solo" data-drawer="/dashboard/agents/teams/new?solo=1">
+{% if teams %}<button type="button" class="t-card reg-choice" data-qa="add-solo" data-add-solo data-drawer="/dashboard/agents/teams/new">
 <span class="reg-ic" aria-hidden="true"><svg class="ic"><use href="#os-agents"/></svg></span>
 <span><b>One agent on a Mac</b><span class="muted small">Give it a name. The hub sets it up and starts it; no Terminal.</span></span></button>
 <button type="button" class="t-card reg-choice" data-qa="add-team" data-drawer="/dashboard/agents/teams/new">
