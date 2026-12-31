@@ -361,7 +361,7 @@ class Pad:
         except HubError as e:
             async with self.db.write() as c:
                 await c.execute(
-                    "UPDATE scratch_routes SET state='ask', why=? WHERE id=?",
+                    "UPDATE scratch_routes SET state='ask', why=? WHERE id=? AND state='new'",
                     (f"It could not go there: {e.detail}"[:200], route_id),
                 )
             return
