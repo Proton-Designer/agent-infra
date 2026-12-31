@@ -1380,16 +1380,25 @@ class TeamSupervisor:
         said.write_text(json.dumps({"at": now}))
         self.log("scratch_over", count=len(over))
 
+    _tailkey_seen: str | None = None  # what the last look found: logged when it changes
+
     def check_tailnet_key(
         self, now: float, read: Callable[[], datetime | None] | None = None
     ) -> None:
         """TAILKEY-WARN: tell Ayman before this machine's Tailscale key ends."""
+        ends = (read or tailnet_key.read)()
+        # the first warning may be months off: the log shows from the first look whether the date can be read at all
+        seen = ends.isoformat() if ends else "unreadable"
+        if seen != self._tailkey_seen:
+            self._tailkey_seen = seen
+            left = int((ends.timestamp() - now) // 86400) if ends else None
+            self.log("tailnet_key", readable=ends is not None, days_left=left)
         if tailnet_key.check(
             self.reg.base / "tailkey_alert.json",
             self.host,
             datetime.fromtimestamp(now, UTC),
             lambda line, data: self.api.send_dm("ayman", line, data),
-            read or tailnet_key.read,
+            lambda: ends,
         ):
             self.log("tailnet_key_warned")
 

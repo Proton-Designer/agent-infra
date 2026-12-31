@@ -109,3 +109,21 @@ def test_the_supervisor_sends_it_to_ayman(tmp_path):
     sup.log = lambda *a, **kw: None
     sup.check_tailnet_key((ENDS - timedelta(days=2)).timestamp(), lambda: ENDS)
     assert sent == [("ayman", "tailscale_key")]
+
+
+def test_the_log_shows_from_the_first_look_whether_the_date_can_be_read(tmp_path):
+    """The first warning is months away: a read that never works must not wait until then to be noticed."""
+    logged: list = []
+    sup: Any = TeamSupervisor.__new__(TeamSupervisor)
+    sup.reg = SimpleNamespace(base=tmp_path)
+    sup.host = "mini"
+    sup.api = SimpleNamespace(send_dm=lambda *a: None)
+    sup.log = lambda event, **kw: logged.append((event, kw))
+    now = (ENDS - timedelta(days=100)).timestamp()
+    for ends in (None, None, ENDS, ENDS, None):
+        sup.check_tailnet_key(now, lambda: ends)
+    assert logged == [
+        ("tailnet_key", {"readable": False, "days_left": None}),
+        ("tailnet_key", {"readable": True, "days_left": 100}),
+        ("tailnet_key", {"readable": False, "days_left": None}),
+    ]

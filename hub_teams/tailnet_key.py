@@ -34,7 +34,8 @@ def read(sock: Path | None = None, binary: str = BINARY, run: Callable[..., Any]
 def text(host: str, ends: datetime, over: bool) -> str:
     day = f"{ends.astimezone():%-d %b %Y}"
     fix = (
-        "In login.tailscale.com > Machines, open this machine's menu and choose Disable key expiry."
+        "In login.tailscale.com > Machines, open this machine's menu and choose Disable key expiry"
+        " (or sign this machine in to Tailscale again, which keeps expiry on)."
     )
     if over:
         return (
