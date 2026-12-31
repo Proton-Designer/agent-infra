@@ -23,6 +23,8 @@ document.addEventListener("click", function (e) {
       if (one) one.click();
       if (title) title.textContent = "New agent";
       if (go) go.textContent = "Create agent";
+      var why = f.elements.purpose && f.elements.purpose.closest("label");
+      if (why && why.firstChild) why.firstChild.textContent = "What is this agent for? ";
     }, 0);
   });
   document.addEventListener("input", function (e) {
