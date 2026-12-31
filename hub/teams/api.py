@@ -17,9 +17,8 @@ from sse_starlette.sse import EventSourceResponse
 from hub.auth.deps import AuthContext, current_agent, get_db
 from hub.db.conn import Database
 from hub.rooms.errors import HubError
-from hub.teams import cloud
-from hub.teams import common as cm
 from hub.teams import (
+    cloud,
     delivery,
     directive_files,
     directives,
@@ -32,6 +31,7 @@ from hub.teams import (
     service,
     stats,
 )
+from hub.teams import common as cm
 
 
 async def _own_machine_only(
@@ -736,7 +736,9 @@ async def cloud_start(
     if not (cm.sees_all(ctx) or await cm.is_lead(db, ctx, team)):
         raise HubError(403, "only the team's lead or the owner starts a cloud session")
     now = datetime.now(UTC)
-    why = await cloud.start_card(db, request.app.state.wake, task_id, str(body.get("commit", "")), now)
+    why = await cloud.start_card(
+        db, request.app.state.wake, task_id, str(body.get("commit", "")), now
+    )
     if why:
         raise HubError(409, f"not started: {why}")
     return {"started": task_id, "live": len(await cloud.live(db, now))}

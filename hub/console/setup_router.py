@@ -52,7 +52,9 @@ async def _cloud(request: Request) -> dict[str, object]:
 
 
 @router.post("/setup/cloud", response_class=HTMLResponse)
-async def cloud_switch(request: Request, on: str = Form(max_length=3), ctx: AuthContext = Depends(auth.owner)) -> HTMLResponse:
+async def cloud_switch(
+    request: Request, on: str = Form(max_length=3), ctx: AuthContext = Depends(auth.owner)
+) -> HTMLResponse:
     auth.check_csrf(request)
     await cloud.set_enabled(get_db(request), on == "on", ctx.agent_id)
     return render(request, "console/_cloud.html", cloud=await _cloud(request))
