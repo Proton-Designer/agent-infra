@@ -27,7 +27,8 @@ TMUX_TEXT = "Check your hub inbox: read_inbox with mentions_only=true first"
 ALLOWED_TOOLS = "mcp__hub__*"
 PERMISSION_MODE = "dontAsk"  # anything not pre-approved is denied, never prompted
 SETTING_SOURCES = "user"  # no project/local settings or hooks from the session's cwd
-ACTIONS = ("resume", "tmux", "codex")
+ACTIONS = ("resume", "tmux", "codex", "cloud_session")
+CLOUD_SESSION = re.compile(r"^(session|cse)_[A-Za-z0-9]{8,64}$")
 TEAM_LAUNCH = "team_launch"  # docs/80 §4.5: the hub names a provision RUN id only; this machine pulls the spec from the hub
 RUN_ID = re.compile(r"^[0-9A-HJKMNP-TV-Z]{26}$")  # a ULID
 
@@ -140,6 +141,8 @@ def plan(request: Any, bins: Binaries, resolve: Resolver) -> Plan:
         raise Rejected("bad_target")
     if action == "codex":
         return _plan_codex(wake_id, request.get("agent_id"), target, bins, resolve)
+    if action == "cloud_session":
+        return _plan_cloud(wake_id, target, bins)
     if set(target) != TARGET_KEYS and set(target) != TARGET_HINT_KEYS:
         raise Rejected("bad_target")
     session = target["session_id"]
@@ -186,6 +189,21 @@ def _plan_codex(
     return Plan(
         wake_id, "codex", f"codex:{port}", commands, precheck_pane=pane, codex=(port, thread)
     )
+
+
+def _plan_cloud(wake_id: str, target: Mapping[str, Any], bins: Binaries) -> Plan:
+    """A follow-up into a running cloud session: the fixed doorbell line (ADR 0008) to a session the hub named by its id. It
+    runs as whoever is signed in on this machine; nothing of a local session is used or sent."""
+    if set(target) != {"session_id"}:
+        raise Rejected("bad_target")
+    sid = target["session_id"]
+    if not isinstance(sid, str) or not CLOUD_SESSION.fullmatch(sid):
+        raise Rejected("bad_session_id")
+    if not bins.claude:
+        raise Rejected("claude_not_found")
+    env = {"PATH": bins.path, "HOME": str(bins.home), **dict(bins.extra_env)}
+    argv = [bins.claude, "-p", PROMPT, "--cloud", sid, "--output-format", "json"]
+    return Plan(wake_id, "cloud_session", f"cloud:{sid}", [Command(argv, env, str(bins.home))])
 
 
 def _plan_team_launch(wake_id: str, target: Any, bins: Binaries) -> Plan:

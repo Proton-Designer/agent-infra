@@ -1,0 +1,6 @@
+<section id="cloud" class="t-card" data-qa="cloud-sessions"><h2>Cloud sessions</h2>
+<p class="muted">{{ cloud.cost }} At most {{ cloud.max }} at once and {{ cloud.hour }} starts an hour; none while the plan says Conserve.</p>
+<p>{% for v, label in (("off", "Off"), ("on", "On")) %}<button type="button" class="t-btn{% if (v == 'on') == cloud.on %} primary{% endif %}" aria-pressed="{{ 'true' if (v == 'on') == cloud.on else 'false' }}" hx-post="/dashboard/setup/cloud" hx-vals='{"on": "{{ v }}"}' hx-target="#cloud" hx-swap="outerHTML">{{ label }}</button> {% endfor %}</p>
+{% if cloud.blocked == "cloud_conserve" %}<p class="muted">No new session right now: the plan says Conserve.</p>{% endif %}
+<div class="n-list n-scroll">{% for s in cloud.live %}<p><b>{{ s.agent }}</b> · started {{ s.at|w12 }}{% if s.card %} · card {{ s.card }}{% endif %}</p>{% else %}<p class="muted">No cloud session is live.</p>{% endfor %}</div>
+</section>

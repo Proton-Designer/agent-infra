@@ -88,8 +88,36 @@ def reject(req, bins) -> str:
 
 
 # ---------------------------------------------------------------- the allowlist
-def test_only_resume_tmux_and_codex_exist():
-    assert ACTIONS == ("resume", "tmux", "codex")
+def test_only_resume_tmux_codex_and_the_cloud_follow_up_exist():
+    assert ACTIONS == ("resume", "tmux", "codex", "cloud_session")
+
+
+def test_a_cloud_follow_up_is_the_fixed_line_into_the_named_session(bins):
+    ask = {
+        "id": WAKE,
+        "action": "cloud_session",
+        "target": {"session_id": "session_01HJKLMNOPQRSTUVWXYZ"},
+    }
+    (cmd,) = actions.plan(
+        ask, bins, lambda *a: pytest.fail("no local session is looked up")
+    ).commands
+    assert cmd.argv == [
+        bins.claude,
+        "-p",
+        actions.PROMPT,
+        "--cloud",
+        "session_01HJKLMNOPQRSTUVWXYZ",
+        "--output-format",
+        "json",
+    ]
+    for bad in ("x", "session_1; id", "--help", "session_01HJKLMNOPQ RSTUVWXYZ"):
+        assert reject(ask | {"target": {"session_id": bad}}, bins) == "bad_session_id"
+    assert (
+        reject(
+            ask | {"target": {"session_id": "session_01HJKLMNOPQRSTUVWXYZ", "text": "do x"}}, bins
+        )
+        == "bad_target"
+    )
 
 
 @pytest.mark.parametrize(

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, Query, Request, Response
@@ -16,8 +17,8 @@ from sse_starlette.sse import EventSourceResponse
 from hub.auth.deps import AuthContext, current_agent, get_db
 from hub.db.conn import Database
 from hub.rooms.errors import HubError
-from hub.teams import common as cm
 from hub.teams import (
+    cloud,
     delivery,
     directive_files,
     directives,
@@ -30,6 +31,7 @@ from hub.teams import (
     service,
     stats,
 )
+from hub.teams import common as cm
 
 
 async def _own_machine_only(
@@ -719,6 +721,26 @@ async def unblock_task(
     db: Database = Depends(get_db),
 ) -> dict[str, Any]:
     return await pipeline.unblock_task(db, _st(request), ctx, task_id, body.get("note"))
+
+
+@router.post("/v1/tasks/{task_id}/cloud-start")
+async def cloud_start(
+    task_id: str,
+    request: Request,
+    body: dict[str, Any] = Body(...),
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    """NIGHT-8: a cloud session for this ONE card at a named commit, by the owner or the team's lead."""
+    r, team = await pipeline._load(db, ctx, task_id)  # noqa: SLF001
+    await cm.need_manage(db, ctx, team)
+    now = datetime.now(UTC)
+    why = await cloud.start_card(
+        db, request.app.state.wake, task_id, str(body.get("commit", "")), now
+    )
+    if why:
+        raise HubError(409, f"not started: {why}")
+    return {"started": task_id, "live": len(await cloud.live(db, now))}
 
 
 # ---------------------------------------------------------------------------------- provision runs
