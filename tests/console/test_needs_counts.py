@@ -1,0 +1,87 @@
+"""NIGHT-18: Needs you holds what asks him something, and the Chat badge and the chat list show one and the same number: messages
+to him or naming him."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+from hub.console import chat, needs_card
+from hub.console import service as console_service
+from tests.console.test_console import login
+from tests.delivery.conftest import add_message, hub  # noqa: F401
+
+
+async def room(hub, rid: str, *members: str, kind: str = "dm") -> str:  # noqa: F811
+    async with hub.db.write() as c:
+        await c.execute(
+            "INSERT OR IGNORE INTO rooms(id, name, kind, created_by, created_at, post_policy, invite_policy) VALUES (?,?,?,'ayman','2026-01-01T00:00:00.000Z','all','admins')",
+            (rid, None if kind == "dm" else rid, kind),
+        )  # fmt: skip
+        for m in members:
+            await c.execute("INSERT OR IGNORE INTO members(room_id, agent_id, role, joined_at, notify) VALUES (?,?,'member','2026-01-01T00:00:00.000Z','all')", (rid, m))  # fmt: skip
+    return rid
+
+
+async def dm(hub, who: str) -> str:  # noqa: F811
+    await hub.make(who)
+    return await room(hub, f"dm:ayman:{who}", "ayman", who)
+
+
+async def asking(hub) -> set[str]:  # noqa: F811
+    """Whom Needs you asks him to answer."""
+    card = await needs_card.build(hub.db, hub.app.state, "ayman", datetime.now(UTC))
+    return {r["key"].removeprefix("agent:") for r in card["rows"] if r["kind"] == "answer"}
+
+
+async def test_a_plain_answer_to_him_is_nothing_to_answer_and_anything_that_asks_stays(hub):  # noqa: F811
+    said = {
+        "quick": "Yes, I got it. I am online and idle.",
+        "asks": "Got it. Shall the lamp be green?",
+        "wants": "Got it, I need the key to go on.",
+        "tells-him": "Done, the window on your desk is open.",
+        "long": "Got it.\n\n- the lamp is green\n- the door is shut",
+    }
+    for who, text in said.items():
+        r = await dm(hub, who)
+        await add_message(hub, "ayman", room=r, body="did this arrive")
+        await add_message(hub, who, room=r, body=text)
+    r = await dm(hub, "unasked")  # nothing of his before it: it answers nothing
+    await add_message(hub, "unasked", room=r, body="The build is done.")
+    assert await asking(hub) == {"asks", "wants", "tells-him", "long", "unasked"}
+
+
+async def test_a_later_word_is_not_an_answer_and_one_question_keeps_the_row(hub):  # noqa: F811
+    r = await dm(hub, "later")
+    his, _ = await add_message(hub, "ayman", room=r, body="start it")
+    async with hub.db.write() as c:
+        await c.execute("UPDATE messages SET created_at='2026-01-01T00:00:00.000Z' WHERE id=?", (his,))  # fmt: skip
+    await add_message(hub, "later", room=r, body="The lamp is green.")
+    r = await dm(hub, "mixed")
+    await add_message(hub, "ayman", room=r, body="start it")
+    await add_message(hub, "mixed", room=r, body="Which lamp?")
+    await add_message(hub, "mixed", room=r, body="Started.")
+    r = await dm(
+        hub, "threaded"
+    )  # answered hours later, in the thread of his message: still only an answer
+    his, _ = await add_message(hub, "ayman", room=r, body="are you there")
+    reply, _ = await add_message(hub, "threaded", room=r, body="Yes, I am.")
+    async with hub.db.write() as c:
+        await c.execute("UPDATE messages SET created_at='2026-01-01T00:00:00.000Z' WHERE id=?", (his,))  # fmt: skip
+        await c.execute("UPDATE messages SET thread_root=? WHERE id=?", (his, reply))
+    assert await asking(hub) == {"later", "mixed"}
+
+
+async def test_the_badge_and_the_chat_list_show_one_number(hub):  # noqa: F811
+    r = await dm(hub, "pal")
+    await add_message(hub, "pal", room=r, body="one for you")
+    await hub.make("w1")
+    g = await room(hub, "garden", "ayman", "pal", "w1", kind="channel")
+    for n in range(3):
+        await add_message(hub, "w1", room=g, body=f"between us {n}")
+    await add_message(hub, "w1", room=g, body="@ayman look", mentions=["ayman"])
+    assert await console_service.unread_for_him(hub.db, "ayman") == {r: 1, g: 1}
+    view = await chat.chat_view(hub.db, "ayman")
+    assert (view["unread"], view["between"]) == (2, 3)
+    page = (await (await login(hub)).get("/dashboard/channels")).text
+    assert 'data-qa="cl-unread">2<' in page and "3 between agents" in page
+    assert '<b class="badge-n quiet" title="unread messages">2</b>' in page

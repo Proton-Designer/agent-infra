@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import Any
 
 from hub.console import channels, pins, rooms_view, timefmt
+from hub.console.service import unread_for_him
 from hub.db.conn import Database
 from hub.delivery import receipts
 
@@ -63,6 +64,8 @@ async def chat_view(db: Database, owner_id: str, open_id: str = "") -> dict[str,
         {"key": "a2a", "title": "Agent-to-Agent", "count": len(a2a_rows), "rows": a2a_rows, "badge": str(len(a2a_rows)), "alert": False},
         {"key": "archive", "title": "Archived", "count": len(arch_rows), "rows": arch_rows, "badge": str(len(arch_rows)), "alert": False},
     ]  # fmt: skip
+    his = await unread_for_him(db, owner_id)
+    between = sum(max(0, r["unread"] - his.get(r["id"], 0)) for k in ("agents", "a2a") for r in sec[k]["rows"])  # fmt: skip
     default = pinned[0]["id"] if pinned else (recents[0]["id"] if recents else "")
     if pinned:  # the most recent pinned chat
         default = max(pinned, key=lambda r: r["last_ts"])["id"]
@@ -70,7 +73,7 @@ async def chat_view(db: Database, owner_id: str, open_id: str = "") -> dict[str,
     return {
         "pinned": pinned, "tiles": pinned[:PINNED_SHOWN] if len(pinned) <= PINNED_SHOWN else pinned[: PINNED_SHOWN - 1],
         "more": max(0, len(pinned) - (PINNED_SHOWN - 1)) if len(pinned) > PINNED_SHOWN else 0,
-        "groups": groups, "folds": folds, "unread": v["unread"], "open": chosen, "default": default,
+        "groups": groups, "folds": folds, "unread": sum(his.values()), "between": between, "open": chosen, "default": default,
         "rows": by_id, "n_recent": len(recents),
     }  # fmt: skip
 
