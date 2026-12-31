@@ -82,6 +82,7 @@ from hub.delivery import (
     received,
     reminders,
     ring_retry,
+    signed_out,
     unread,
 )
 from hub.delivery.notify import Notifier
@@ -195,6 +196,7 @@ SKIPPED = (  # (error code, what the log says); a DM to an agent with a wake lea
     ("notify_off", "not sent: notifications are off for this room"),
     ("bad_wake", "not sent: its wake setting cannot be read"),
     ("busy", "held: it is working or at a prompt; wakes when idle if still unread"),
+    ("signed_out", "held: its Claude session is signed out; wakes when it works again"),
 )
 
 _HHMM = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
@@ -1521,6 +1523,12 @@ class WakeDispatcher:
                     agent_id, None
                 )  # nothing is kept: the quiet end looks at what is unread (wake_unread)
                 await self._skip(agent_id, "quiet_rule")
+                return
+            if await signed_out.holds(self.db, agent_id, self._now()):
+                # every ring would be one more failed turn: kept, and released by its first turn that works
+                self._pending.pop(agent_id, None)
+                await self._hold(agent_id, st, self._now() + signed_out.RECHECK_S)
+                await self._skip(agent_id, "signed_out")
                 return
             if wake.get("type") == "tmux" and await self._busy(agent_id):
                 # typing into a working pane would merge into what it is doing: kept, and sent once it is idle
