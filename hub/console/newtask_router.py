@@ -216,10 +216,10 @@ async def _create(
         if after.strip():  # looked up before anything is written: a mistyped title changes nothing
             found = await _named_card(db, after.strip())
             if found is None:
-                return _err("Starts after: no open card of that title; pick one from the list")
+                return _err("Starts after: no open task of that title; pick one from the list")
             waits = f"live:{found}" if after_live else found
             if owner.startswith("agent:"):
-                return _err("only a team's card can start after another card: pick a team")
+                return _err("only a team's task can start after another task: pick a team")
             await blockers.check_after(db, ctx, waits)
         if owner and project:  # "Nobody owns this project yet": he picks, then the task goes there
             kind, _, who = owner.partition(":")
@@ -255,7 +255,7 @@ async def _create(
         return _err(said, e.status_code)
     note = out["note"]
     if waits:
-        note += f" It starts by itself when that card is {'live' if after_live else 'done'}."
+        note += f" It starts by itself when that task is {'live' if after_live else 'done'}."
     elif (
         start == "in_progress"
     ):  # the task is there whatever this says: never an error from here on

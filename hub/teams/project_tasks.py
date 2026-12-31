@@ -177,7 +177,7 @@ async def add_project_task(
         raise HubError(422, f"{assignee} is not on this project")
     if after and not (team and not outsider):
         raise HubError(
-            422, "only a team's card can start after another card: choose a team's project"
+            422, "only a team's task can start after another task: choose a team's project"
         )
     if team and not outsider:
         lead = team["lead_agent_id"]
