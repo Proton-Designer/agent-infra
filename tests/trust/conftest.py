@@ -98,5 +98,10 @@ async def w(tmp_path) -> AsyncIterator[World]:
         world.room = r.json()["id"]
         await world.mode("on")
         await world.sweep()
+        async with db.write() as c:  # only standing assistants can be chosen (test_standing.py)
+            await c.execute(
+                "UPDATE agents SET lifecycle='permanent', kind='claude_code'"
+                " WHERE id IN ('alice','bob','carol','dave')"
+            )
         await world.list_speakers("alice", "bob", "carol", "dave")
         yield world

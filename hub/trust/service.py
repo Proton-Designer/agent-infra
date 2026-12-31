@@ -356,6 +356,26 @@ async def counts(db: Database) -> dict[str, int]:
 
 
 # ---------------------------------------------------------------- who may pass on his words
+# Standing assistants only (roadmap item 34). `lifecycle` alone does not tell: team members, services and connector doors are all
+# "permanent". Left out by what they are, so nothing has to be pruned by hand: temporary agents (sessions, subagents), members of a team
+# (they come and go with it), background services and the hosts' provisioners, and a connector's shared door, behind which any chat of
+# that app speaks: the named chats behind it (personas) and a connector address of one agent's own (a slot) are what he picks.
+_STANDING = (
+    "a.revoked_at IS NULL AND a.lifecycle='permanent' AND a.trust_tier NOT IN ('external','owner')"
+    " AND a.kind NOT IN ('human','system','sdk_worker','subagent')"
+    " AND a.id != 'team-provisioner' AND a.id NOT LIKE 'team-provisioner-%'"
+    " AND NOT EXISTS (SELECT 1 FROM team_members m WHERE m.agent_id=a.id AND m.removed_at IS NULL)"
+    " AND NOT EXISTS (SELECT 1 FROM personas k WHERE k.door_id=a.id)"
+    " AND NOT EXISTS (SELECT 1 FROM oauth_grants g WHERE g.agent_id=a.id AND g.slot='')"
+)
+
+
+async def candidates(db: Database) -> list[str]:
+    """Who can be offered as a speaker: the standing assistants, and whoever is on the list now, so that he can take them off."""
+    rows = await db.fetchall(f"SELECT a.id FROM agents a WHERE {_STANDING}")  # noqa: S608 (fixed text)
+    return sorted({r["id"] for r in rows} | set(await speakers(db)))
+
+
 def _ids(row: Any) -> list[str]:
     try:
         ids = json.loads(row["value"]) if row else []
@@ -365,24 +385,33 @@ def _ids(row: Any) -> list[str]:
 
 
 async def speakers(db: Database) -> list[str]:
-    return _ids(await db.fetchone(_STATE, (SPEAKERS_KEY,)))
+    """The ones he chose that still exist: an agent that is gone drops off by itself."""
+    ids = _ids(await db.fetchone(_STATE, (SPEAKERS_KEY,)))
+    live = {
+        r["id"]
+        for r in await db.fetchall(
+            "SELECT id FROM agents WHERE revoked_at IS NULL AND id IN (SELECT value FROM json_each(?))",
+            (json.dumps(ids),),
+        )
+    }
+    return [i for i in ids if i in live]
 
 
 async def set_speakers(db: Database, ctx: AuthContext, ids: list[str]) -> list[str]:
-    """The whole list, by the owner or an admin."""
+    """The whole list, by the owner or an admin. New on it: standing assistants only."""
     if not is_owner(ctx) and "admin" not in ctx.scopes:
         await refuse(db, ctx, "trust.speakers")
     ids = sorted(set(ids))
     async with db.write() as c:
+        kept = _ids(await _one(c, _STATE, (SPEAKERS_KEY,)))
         for i in ids:
-            a = await _one(
-                c,
-                "SELECT 1 FROM agents WHERE id=? AND revoked_at IS NULL AND trust_tier != 'external'"
-                " AND kind NOT IN ('human','system')",
-                (i,),
-            )
-            if a is None:
-                raise HubError(422, "a speaker must be a live agent that is not external")
+            may = "a.revoked_at IS NULL" if i in kept else _STANDING
+            if await _one(c, f"SELECT 1 FROM agents a WHERE a.id=? AND {may}", (i,)) is None:  # noqa: S608
+                raise HubError(
+                    422,
+                    "a speaker must be a standing assistant: not a team member, a temporary agent, a background service, an"
+                    " external agent or a connector that several chats share",
+                )
         await _put(c, SPEAKERS_KEY, json.dumps(ids), utc_now(), ctx.agent_id)
         await audit(c, ctx.agent_id, "trust.speakers", None, {"ids": ids})
     return ids

@@ -161,17 +161,14 @@ async def page(board: Board, now: datetime, opened: str = "") -> dict[str, Any]:
     rest = menu("d-rest", "things that fit no domain", own[domains.REST] or None, (), choices, url,
                 {"domain": domains.REST}, empty="Ask me")  # fmt: skip
     speaking = set(await trust.speakers(board.db))
-    speakers = await board.db.fetchall(  # the ones hub/trust takes as a speaker
-        "SELECT id FROM agents WHERE revoked_at IS NULL AND trust_tier != 'external' AND kind NOT IN ('human','system')"
-        " AND lifecycle='permanent' ORDER BY id"
-    )
+    speakers = await trust.candidates(board.db)
     return {
         "domains": out,
         "opened": opened,
         "rest": rest,
         "clash": clash,
         "clash_words": CLASH_WORDS,
-        "speakers": [{"id": r["id"], "on": r["id"] in speaking} for r in speakers],
+        "speakers": [{"id": i, "on": i in speaking} for i in speakers],
         "categories": [
             {"id": x.id, "name": clean(x.name, 60), "what": clean(x.what, 200), "effect": x.effect,
              "builtin": x.builtin, "values": [{"raw": v, "text": clean(v, 254)} for v in x.values]}

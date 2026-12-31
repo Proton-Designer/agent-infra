@@ -96,6 +96,8 @@ async def world(tmp_path: Any) -> AsyncIterator[World]:
                 "INSERT INTO agents(id, kind, lifecycle, trust_tier, contact_policy, created_at) VALUES (?,?,?,?,?,?)",
                 (a.id, a.kind, a.lifecycle, a.tier, a.contact_policy, at),
             )
+        # its speakers are standing assistants: only those can be chosen (tests/trust/test_standing.py)
+        await c.execute("UPDATE agents SET lifecycle='permanent' WHERE lifecycle='session'")
         for room in ("room", "private"):
             await c.execute(
                 "INSERT INTO rooms(id, name, kind, created_by, created_at) VALUES (?,?,'channel','ayman',?)",

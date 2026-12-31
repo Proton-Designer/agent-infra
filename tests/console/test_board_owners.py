@@ -44,6 +44,10 @@ async def c(hub):
     hub.app.state.settings.board = "shadow"
     await hub.make("atlas")
     await hub.make("sage")
+    async with (
+        hub.db.write() as w
+    ):  # assistants, not the background services `make` makes: they are offered as speakers
+        await w.execute("UPDATE agents SET kind='claude_app' WHERE id IN ('atlas','sage')")
     mine = await login(hub)
     yield mine
     await mine.aclose()
