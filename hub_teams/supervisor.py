@@ -18,6 +18,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +36,7 @@ from hub_teams import (
     policies,
     screen,
     selfwatch,
+    signins,
 )
 from hub_teams.api import ApiError, HubApi
 from hub_teams.provision import Provisioner
@@ -225,6 +227,9 @@ class TeamSupervisor:
         self.loadwatch = budget.LoadWatch()
         self.alert: dict[str, Any] | None = None
         self.mem_watch = selfwatch.SelfWatch()
+        self.account_names: dict[
+            str, str
+        ] = {}  # label -> Ayman's name for it, as the hub last said
         self._live: dict[
             str, dict[str, bool]
         ] = {}  # team -> agent id -> on the hub (last report's answer)
@@ -1378,6 +1383,22 @@ class TeamSupervisor:
         said.write_text(json.dumps({"at": now}))
         self.log("scratch_over", count=len(over))
 
+    def check_signins(
+        self, now: float, read: Callable[[str], signins.Status | None] | None = None
+    ) -> None:
+        """SIGNIN-WARN: tell Ayman before a Claude login on this machine ends, and when an account is signed out."""
+        said = signins.check(
+            self.reg.base / "signin_alert.json",
+            self.host,
+            datetime.fromtimestamp(now, UTC),
+            lambda line, data: self.api.send_dm("ayman", line, data),
+            read or (lambda label: signins.read(label, self.launcher.claude)),
+            names=self.account_names,
+            log=self.log,
+        )
+        for label in said:
+            self.log("signin_warned", account=label)
+
     def start_disk_watch(self, every: float = DISK_EVERY_S) -> threading.Thread:
         """Its own thread: measuring the cause can take minutes and must delay nothing else."""
 
@@ -1388,6 +1409,10 @@ class TeamSupervisor:
                     self.check_scratch(self.clock())
                 except Exception as e:  # noqa: BLE001  tried again next time
                     self.log("disk_check_failed", error=f"{type(e).__name__}: {str(e)[:120]}")
+                try:
+                    self.check_signins(self.clock())
+                except Exception as e:  # noqa: BLE001  tried again next time
+                    self.log("signin_check_failed", error=f"{type(e).__name__}: {str(e)[:120]}")
                 time.sleep(every)
 
         t = threading.Thread(target=loop, daemon=True, name="disk-watch")
@@ -2058,6 +2083,8 @@ class TeamSupervisor:
             self.launcher.dev_channel = out.get("team_dev_channel") is True
             self.launcher.pipeline_truth = out.get("pipeline_truth") is True
             self.launcher.autocompact_pct = int(out.get("team_autocompact_pct") or 0)
+            if isinstance(named := out.get("account_names"), dict):
+                self.account_names = {str(k): str(v) for k, v in named.items()}
             got = out.get("compact_at")
             limits = (
                 {str(a): v for a, v in got.items() if isinstance(v, int)}
