@@ -293,7 +293,7 @@
         Array.prototype.forEach.call(k.feed.querySelectorAll(":scope > li[data-id]"), function (li) { have[li.getAttribute("data-id")] = true; });
         var add = Array.prototype.filter.call(fresh.querySelectorAll(":scope > li.msg[data-id]"), function (li) { return !have[li.getAttribute("data-id")]; });
         fresh.replaceWith(k.feed);   // an element that was out of the page forgets its scroll position: put it back, instantly
-        k.feed.style.scrollBehavior = "auto"; k.feed.scrollTop = k.top; k.feed.style.scrollBehavior = ""; k.feed.__stick = k.stick;
+        k.feed.style.scrollBehavior = "auto"; k.feed.scrollTop = k.top; calm(k.feed); k.feed.__stick = k.stick;
         if (k.pill) k.feed.insertAdjacentElement("afterend", k.pill);
         var empty = k.feed.querySelector(":scope > li.empty"); if (empty && add.length) empty.remove();
         add.forEach(function (li) { k.feed.appendChild(li); });
