@@ -1,6 +1,6 @@
 {# the left pane (TASK-191, design C): title + New message, search, pinned tiles, recents (Today / Earlier), then the collapsed rows #}
 <aside class="cs-list rl" id="rooms" data-qa="rooms" aria-label="Chats">
-<div class="cl-top"><div class="cl-title"><h2>Chats{% if view.unread %} <span class="unread" title="unread in total">{{ view.unread }}</span>{% endif %}</h2>
+<div class="cl-top"><div class="cl-title"><h2>Chats{% if view.his %} <span class="unread" title="unread messages to you or naming you" data-qa="cl-unread">{{ view.his }}</span>{% endif %}{% if view.between %} <small class="muted" data-qa="cl-between">{{ view.between }} between agents</small>{% endif %}</h2>
 <div class="cl-acts"><a class="cl-ic" href="/dashboard/dm" id="new-dm" title="New message" aria-label="New message"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg></a>
 <details class="cl-more"><summary class="cl-ic" title="More" aria-label="More chat actions">⋯</summary><div class="cl-menu">
 <button type="button" id="cl-read" class="cl-mi" hx-post="/dashboard/chat/read-all" hx-swap="none">Mark all as read</button>
