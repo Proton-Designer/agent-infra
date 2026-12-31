@@ -83,11 +83,16 @@ async def read_room(db: Database, owner_id: str, room: dict[str, Any], room_id: 
 
 
 async def pane(
-    db: Database, owner_id: str, room_id: str, row: dict[str, Any] | None, mark: bool = True
+    db: Database,
+    owner_id: str,
+    room_id: str,
+    row: dict[str, Any] | None,
+    mark: bool = True,
+    at: str = "",
 ) -> dict[str, Any] | None:
     """The open conversation: the room (same dict the room page used) plus its header. None = no such room. `mark` = reading it
     clears unread (and tells the agents it was read): false when the pane is not actually shown (the phone landing shows the list)."""
-    room = await channels.room_detail(db, room_id, owner_id)
+    room = await channels.room_detail(db, room_id, owner_id, at)
     if room is None:
         return None
     if mark:
@@ -103,3 +108,14 @@ async def pane(
         "pinned": pinned,
         "archived": bool(row and (row["reason"] or row["state"] == "archived")),
     }
+
+
+async def read_all(db: Database, owner_id: str) -> int:
+    """Everything the owner has not read is read now, in every chat of theirs. The number of chats that had something new."""
+    async with db.write() as c:
+        cur = await c.execute(
+            "UPDATE members SET last_read_seq = (SELECT MAX(seq) FROM messages m WHERE m.room_id = members.room_id)"
+            " WHERE agent_id = ? AND last_read_seq < (SELECT MAX(seq) FROM messages m WHERE m.room_id = members.room_id)",
+            (owner_id,),
+        )
+        return cur.rowcount
