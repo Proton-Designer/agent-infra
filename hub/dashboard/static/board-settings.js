@@ -77,7 +77,10 @@
       var n = 0; boxes().forEach(function (b) { if (b.value in kept && b.checked !== kept[b.value]) { b.checked = kept[b.value]; n++; } });
       if (n) all(".chats-back").forEach(function (p) { p.hidden = false; });
     }
-    asked = false; tally(); filter();
+    asked = false; tally(); if (!$("chats-list")) return;
+    // his chosen ones are what he sees first, also when they are all one-to-one
+    if (!doc.querySelector("#chats-list [data-kind=g] :checked") && doc.querySelector("#chats-list [data-kind=o] :checked")) kind = "o";
+    filter();
     var find = $("chat-search"), d = $("chats-dlg");
     if (d.open && (!doc.activeElement || !d.contains(doc.activeElement) || doc.activeElement === d || doc.activeElement.id === "s-chats" || doc.activeElement.hasAttribute("data-close"))) (find && !coarse ? find : $("s-chats")).focus({ preventScroll: true });
   }

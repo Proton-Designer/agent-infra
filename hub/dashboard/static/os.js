@@ -236,6 +236,13 @@
   window.addEventListener("resize", function () { if (missed) catchUp(); });  // a wider window shows the conversation
   startFeed();
   doc.addEventListener("hub:enter", function () { stampAll(); startFeed(); });
+  // the tab strip of Settings and Agents is one line on a phone: the open tab is scrolled into sight, also after a redraw
+  function tabInSight() {
+    var strip = $("nav.n-tabs"), on = strip && strip.querySelector("a.on"); if (!on || strip.scrollWidth <= strip.clientWidth) return;
+    var bell = strip.querySelector(".n-bell"), room = strip.clientWidth - (bell ? bell.offsetWidth + 14 : 0), left = on.offsetLeft - strip.offsetLeft;
+    if (left < strip.scrollLeft || left + on.offsetWidth > strip.scrollLeft + room) strip.scrollLeft = left - Math.max(0, (room - on.offsetWidth) / 2);
+  }
+  tabInSight(); doc.addEventListener("hub:enter", tabInSight); doc.body.addEventListener("htmx:afterSwap", tabInSight);
   // the composer: keep the focus and scroll after a send; Cmd/Ctrl-Enter sends
   // composer.js rebuilds the swapped-in form after this listener (that drops the focus): wait for it, then focus, add the row and scroll in one
   // step, before anything is drawn, so the form keeps its height and the feed does not bounce

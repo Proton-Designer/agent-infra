@@ -21,6 +21,9 @@ KEYS = {"Escape": 27, "Enter": 13, "ArrowDown": 40, "ArrowUp": 38, " ": 32}
 SHOWN = "[...document.querySelectorAll('#chats-list .set-chat')].filter(l => l.getClientRects().length).map(l => l.querySelector('strong').textContent)"
 SUM = "document.getElementById('chats-sum').textContent"
 FOCUS = "document.activeElement.id"
+TAB = """(() => { const s = document.querySelector('nav.n-tabs'), b = s.getBoundingClientRect(), a = s.querySelector('a.on').getBoundingClientRect(),
+  q = (s.querySelector('.n-bell') || {getBoundingClientRect: () => ({left: b.right})}).getBoundingClientRect();
+  return b.height < 50 && b.right <= innerWidth && a.left >= b.left - 1 && a.right <= q.left + 1; })()"""
 DLG = "document.getElementById('chats-dlg').open"
 ASK = "document.getElementById('set-ask').open"
 WIDE = "[document.documentElement, document.getElementById('board-root'), document.getElementById('chats-dlg')].every(e => e.scrollWidth <= e.clientWidth + 1)"
@@ -98,6 +101,12 @@ async def test_choosing_chats(tmp_path):
         ]
         assert p.js(FOCUS) == "chat-search" and p.js("document.getElementById('chats-go').disabled")
         assert not in_sight(p, "#chats-password")  # nothing to add, nothing to type
+        # his own first, then by newest message; ticking moves nothing
+        first = ["Family", "Tenure", "100K MRR", "Wealth Nexus AI", "The Fam", "Senior Trip 2025"]
+        assert p.js(f"{SHOWN}.slice(0, 6)") == first
+        tick(p, "The Fam")
+        assert p.js(f"{SHOWN}.slice(0, 6)") == first
+        tick(p, "The Fam")
         # as he types, in both kinds, without the server; without accents and by number too
         for typed, first in (("DALL", "~// DALLAS//~"), ("محمد", "عائلة محمد 🌙"), ("elektrizitaten", "Donaudampfschiff"), ("555 000 7919", "+15550007919"), ("<img", NASTY)):  # fmt: skip
             p.js("document.getElementById('chat-search').value = ''")
@@ -155,6 +164,7 @@ async def test_choosing_chats(tmp_path):
 
         # fewer: no password is asked for
         choose(p)
+        assert p.js(f"{SHOWN}.slice(0, 4)") == ["100K MRR", "Tenure", "Family", "Wealth Nexus AI"]
         tick(p, "Tenure")
         assert p.js(SUM) == "1 chosen · 1 to remove" and not in_sight(p, "#chats-password")
         p.click("#chats-go")
@@ -309,7 +319,13 @@ async def test_sorting_days_and_a_hub_that_does_not_answer(tmp_path):
 
 async def test_on_a_phone_all_fits_and_can_be_hit(tmp_path):
     def play(p: Any, s: Stage, ask: Any) -> None:
-        assert p.js(WIDE) and p.js(SMALL) == []
+        # the tabs are one line; the open one is in sight, also the last one and after a press
+        for path in ("/dashboard/board/about", "/dashboard/setup", PAGE):
+            p.goto(s.base + path, 0.4)
+            assert p.js(TAB), path
+        p.click("#part-facts-shadow")
+        until(p, said("part-facts"), "said")
+        assert p.js(TAB) and p.js(WIDE) and p.js(SMALL) == []
         # three buttons: the name keeps its line
         p.click("#more-imessage")
         p.click("#off-imessage")

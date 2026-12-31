@@ -44,37 +44,37 @@ class Part:
 
 PARTS = {
     "trust": Part(
-        trust.MODE_KEY, "Outside words", "Marks messages that carry words from outside.",
-        "A marked message no longer counts as your word, and agents can ask here for your yes or no.",
+        trust.MODE_KEY, "Don’t trust outside text", "Text from outside, like a mail an agent passes on, never counts as your word.",
+        "An agent can no longer act on outside text as if you had said it, and agents can ask you for a yes or no.",
     ),
     "facts": Part(
-        facts.MODE_KEY, "Facts", "Keeps what you say about yourself and your ventures.",
-        "What you say is saved, and every agent gets the Now card.",
+        facts.MODE_KEY, "Remember what you say", "What you tell one agent about yourself and your ventures, all agents know.",
+        "What you say is saved, and every agent is told what is true about you now.",
     ),
     "calendar": Part(
-        collect.CALENDAR_MODE_KEY, "Calendar", "Reads your calendar onto Home.",
+        collect.CALENDAR_MODE_KEY, "Calendar on Home", "Your calls and flights show on Home.",
         "Your calendar is read every minute.",
     ),
     "gmail": Part(
-        collect.GMAIL_MODE_KEY, "Mail", "Picks the mail that matters for the board.",
+        collect.GMAIL_MODE_KEY, "Mail on Home", "Mail that matters shows on Home: trips, and the people on your lists.",
         "New mail is looked at every 30 seconds.",
     ),
     "sender": Part(
-        sender.MODE_KEY, "Alerts", "Sends reminders, changes and the digest at 8:00 and 18:00.",
-        "Your phone gets pushes from the board.",
+        sender.MODE_KEY, "Alerts", "Your phone gets reminders, changes, and a summary at 8 AM and 6 PM.",
+        "Your phone starts to get them.",
     ),
     "owners": Part(
-        owners.MODE_KEY, "Agents that act", "Gives an item to one agent at a time.",
-        "Agents on your lists are asked to deal with items.",
+        owners.MODE_KEY, "Agents take care of things", "What needs doing goes to one of your agents first, and to you when no agent does it.",
+        "The agents on your lists are asked to take care of what comes in.",
     ),
 }  # fmt: skip
 SWITCHES = {
     "titles": Part(
-        sender.TITLES_KEY, "Titles in pushes", "A push names the call, the mail or the place.",
+        sender.TITLES_KEY, "Details in phone alerts", "An alert names the call, the mail or the place. Off: it only says what kind of thing it is.",
         "Titles and names from your mail and calendar go through the push service, which can read them.",
     ),
     "open_mail": Part(
-        collect.OPEN_KEY, "Open matched mail", "The text of a travel mail is read, not only its subject.",
+        collect.OPEN_KEY, "Read travel mail in full", "Times and gates are taken from the text of a travel mail, not only from its subject. The text is not kept.",
         "The hub opens travel mail to find times and gates.",
     ),
 }  # fmt: skip
@@ -276,7 +276,7 @@ async def _status(board: Board, now: datetime) -> dict[str, Any]:
     if of["facts"] == "on" and not sending:
         why["facts"].append("Its questions and news wait here: the digest needs alerts to be on.")
     if of["trust"] == "off":
-        why["trust"].append("No agent can ask you for a yes or no.")
+        why["trust"].append("While this is off, agents cannot ask you for a yes or no.")
     rows = {r["name"]: r for r in await db.fetchall("SELECT * FROM collectors")}
     off = {
         r["collector"] for r in await db.fetchall("SELECT collector FROM sources WHERE state='off'")
@@ -289,7 +289,7 @@ async def _status(board: Board, now: datetime) -> dict[str, Any]:
             why[part].append("Disconnected under Sources in Settings: nothing is read.")
             continue
         if of[part] == "shadow" and sending:
-            why[part].append("Rests: in shadow it only runs while alerts are not on.")
+            why[part].append("Rests: on trial it only runs while alerts are not on.")
         elif r is None or not r["on_since"]:
             why[part].append("Has not started yet.")
         elif r["alarm"]:

@@ -92,7 +92,7 @@
 <p class="set-hint">Trial writes down what it would do and tells no one.</p>
 <div class="n-list">{% for p in parts %}
 <div class="set-row" id="part-{{ p.id }}" data-qa="board-part" data-qa-id="{{ p.id }}"><strong class="set-name">{{ p.name }}</strong>
-<div class="set-desc">{{ p.does }}{% if p.reads and p.mode != "off" %} Last read {{ p.last_ok|w12 if p.last_ok else "never" }}.{% endif %}{% for w in p.why %} <span class="set-why">{{ w[:1]|upper }}{{ w[1:] }}</span>{% endfor %}</div>
+<div class="set-desc">{{ p.does }}{% if p.reads %} Connect, under Sources, only adds sorting. Disconnect there stops this too.{% endif %}{% if p.reads and p.mode != "off" %} Last read {{ p.last_ok|w12 if p.last_ok else "never" }}.{% endif %}{% for w in p.why %} <span class="set-why">{{ w[:1]|upper }}{{ w[1:] }}</span>{% endfor %}</div>
 <div class="set-ctl">{{ modes(p.name, "part-" ~ p.id, p.mode, at_url ~ "mode", [("part", p.id)]) }}</div>
 {{ note("part-" ~ p.id) }}</div>{% endfor %}</div>
 </section>

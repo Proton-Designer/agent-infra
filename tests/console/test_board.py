@@ -167,14 +167,23 @@ async def test_with_every_part_off_the_page_loads_and_each_section_says_so(hub, 
 
 # ---- the parts
 async def test_off_and_shadow_are_one_press_and_on_is_two(hub, c):
-    assert said(await press(c, "mode", part="facts", to="shadow")) == ("status", "Facts: trial.")
+    assert said(await press(c, "mode", part="facts", to="shadow")) == (
+        "status",
+        "Remember what you say: trial.",
+    )
     assert await state(hub, "facts_mode") == "shadow"
     for extra in ({}, {"ct": "yes"}, {"ct": confirm.mint("board-on", "owners", "ayman")}):
         asked = await press(c, "mode", part="facts", to="on", confirm="yes", **extra)
-        assert "Switch on: Facts?" in asked and "every agent gets the Now card" in asked
+        assert (
+            "Switch on: Remember what you say?" in asked
+            and "every agent is told what is true" in asked
+        )
         assert await state(hub, "facts_mode") == "shadow"
     ct = token(asked)
-    assert said(await press(c, "mode", part="facts", to="on", ct=ct))[1] == "Facts: on."
+    assert (
+        said(await press(c, "mode", part="facts", to="on", ct=ct))[1]
+        == "Remember what you say: on."
+    )
     assert await state(hub, "facts_mode") == "on"
     await press(c, "mode", part="facts", to="off")
     assert (
@@ -238,7 +247,7 @@ async def test_the_switches_are_read_by_the_parts(hub, c):
         assert not await b.sender.titles() or part == "open_mail"
         await press(c, "mode", part=part, to="on", ct=token(await press(c, "mode", part=part, to="on")))  # fmt: skip
     assert await b.sender.titles() and await config.open_mail(hub.db, b.collect)
-    assert said(await press(c, "mode", part="titles", to="off")) == ("switches", "Titles in pushes: off.")  # fmt: skip
+    assert said(await press(c, "mode", part="titles", to="off")) == ("switches", "Details in phone alerts: off.")  # fmt: skip
     assert not await b.sender.titles()
 
 
@@ -562,7 +571,7 @@ async def test_the_top_line_says_how_it_stands_and_what_needs_him(hub, c):
     await tap(hub)
     page = (await c.get("/dashboard/board")).text
     assert "on trial" in line(page) and "1 needs your answer." in line(page)
-    assert "Mail is not connected: sign in to Google" in line(page)
+    assert "Mail on Home is not connected: sign in to Google" in line(page)
     # what he pressed up there is answered up there
     page = await press(c, "alerts", to="stop")
     assert 'data-qa="board-said"' in line(page) and "You stopped alerts" in line(page)
