@@ -161,7 +161,7 @@ def test_a_split_check_holds_every_test_file_once_and_is_read_as_one(repo, capsy
     (work / "tests/a").mkdir(parents=True)
     for i, n in enumerate(names):
         (work / n).write_text("x = 1\n" * (i + 1))
-    (work / "tests/a/test_web.py").write_text("from tests.console.browser_page import find_browser\n")  # fmt: skip
+    (work / "tests/a/test_web.py").write_text("from tests.console" + ".browser_page import find_browser\n")  # fmt: skip
     git(work, "add", "-A")
     git(work, "commit", "-q", "-m", "tests")
     git(work, "push", "-q", "origin", "HEAD:refs/heads/main")

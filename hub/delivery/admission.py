@@ -65,9 +65,9 @@ def header_only(env: dict[str, Any], once: bool = False) -> dict[str, Any]:
     size = len(body.encode())
     data = env.get("data")
     if once:  # the id too: the direct message can have been held back
-        said = f'[{_start(body)} The whole text is in your direct message from its sender, or get_message("{env["id"]}")]'
+        said = f"[{_start(body)} The whole text is in your direct message from its sender, or {opens('id', env['id'], env.get('room'))}]"
     else:
-        said = f'[{size} bytes not sent: get_message("{env["id"]}") or {opens("id", env["id"], env.get("room"))}. It starts: {_start(body)}]'
+        said = f'[{size} bytes not sent: get_message("{env["id"]}") or {opens("id", env["id"], env.get("room"))}]'
     if size + (
         0 if data is None else len(json.dumps(data, ensure_ascii=False, default=str).encode())
     ) <= max(KEEP_WHOLE, len(said.encode())):
@@ -77,6 +77,8 @@ def header_only(env: dict[str, Any], once: bool = False) -> dict[str, Any]:
         "content": said,
         "data": None,
         "lite": True,
+        # how it starts; the compact format shows only this, as it does for every message it shortens (its legend says how to open one)
+        **({} if once else {"start": _start(body)}),
         "body_bytes": size,
     }
 

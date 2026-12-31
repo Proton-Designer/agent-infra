@@ -93,7 +93,7 @@ async def test_the_holder_reads_a_verdict_once_and_everybody_else_as_before(hub,
     assert room["kind"] == "task_update" and room["lite"] and len(room["content"]) < 260
     assert "CHANGES: reran the tests" in room["content"] and room["id"] in room["content"]
     [other] = await got("e2")
-    assert other["lite"] and "It starts: task working: CHANGES" in other["content"]
+    assert other["lite"] and other["start"].startswith("task working: CHANGES")
     # who opens the update whole and is not the holder: the text once, never again in its data
     async with hub.db.write() as c:
         await c.execute("UPDATE members SET last_read_seq=0 WHERE agent_id='kg2-engineer-2'")

@@ -124,6 +124,8 @@ check() { # check NAME URL
       say "giving up on $name: $why, after $MAX_PER_HOUR restarts in an hour"
       tell "$name on the Mac Mini stays broken after $MAX_PER_HOUR restarts in an hour." ||
         { say "the alert about $name could not be sent" && return 0; }
+      # as heartbeat.sh does: the hub reads this once it is back, records the alarm and counts it against the day's push budget
+      mkdir -p "$DATA/heartbeat" && echo "$now $name" >>"$DATA/heartbeat/alerts"
     else
       say "would give up on $name and alert: $why, after $MAX_PER_HOUR restarts in an hour"
     fi

@@ -514,9 +514,9 @@ def test_every_ring_of_the_owner_goes_through_the_dispatcher():
 
     calls, later = at("await self._note("), at("await self._later(")
     assert len(calls) == 3, "a new ring path: gate it with _owner_may (or the release) and count it"
-    # 4 holds: _later, busy, _keep_waiting (an already gated wake going back to wait; no new ring), and _collect (ROOM-RING-BUNDLE:
+    # 5 holds: signed_out (SIGNED-OUT-HOLD: in _fire_due like busy, after the rules, for an agent whose own hook said so), _later, busy, _keep_waiting (an already gated wake going back to wait; no new ring), and _collect (ROOM-RING-BUNDLE:
     # a room message kept for the trailing ring, called once, checked below to be behind the gate)
-    assert len(later) == 2 and len(at("await self._hold(")) == 4, "a new kept wake: see below"
+    assert len(later) == 2 and len(at("await self._hold(")) == 5, "a new kept wake: see below"
     assert len(at("await self._collect(")) == 1
     on_message, owner_watch, release = calls
     # the room loop: ONE gate, ahead of both ways it can ring him in that pass (kept for later, or now)
@@ -575,7 +575,11 @@ def test_nothing_reaches_the_owner_except_through_dispatch_owner():
     scripts = sorted(
         p.name for p in (HUB.parent / "scripts").glob("*.sh") if "NTFY" in p.read_text()
     )
-    assert scripts == ["heartbeat.sh"]
+    assert scripts == ["heartbeat.sh", "watchdog.sh"]
+    assert (
+        'echo "$now $name" >>"$DATA/heartbeat/alerts"'
+        in (HUB.parent / "scripts" / "watchdog.sh").read_text()
+    )
     assert (
         'echo "$(date +%s) $what" >>"$STATE/alerts"'
         in (HUB.parent / "scripts" / "heartbeat.sh").read_text()

@@ -193,6 +193,9 @@ def test_a_repeated_hang_gets_two_restarts_an_hour_then_one_alert(rig):
     assert rig.did() == [restart("hub")] * 2
     assert sum("giving up on hub" in s for s in said) == 1
     assert rig.ntfy.posts == ["hub on the Mac Mini stays broken after 2 restarts in an hour."]
+    # on record for the hub, once, the way the heartbeat's alarm is: it counts against the day's pushes
+    [line] = (rig.data / "heartbeat" / "alerts").read_text().splitlines()
+    assert line.split()[0].isdigit() and line.split()[1:] == ["hub"]
     # an hour later the two no longer count
     log = rig.data / "watchdog" / "hub.restarts"
     log.write_text("".join(f"{int(x) - 3601}\n" for x in log.read_text().split()))
@@ -207,6 +210,7 @@ def test_by_default_it_only_says_what_it_would_do(rig, mode):
     for _ in range(20):
         rig.run(mode)
     assert rig.did() == [] and rig.ntfy.posts == []
+    assert not (rig.data / "heartbeat" / "alerts").exists()
     report = rig.script("report", HUB_WATCHDOG=mode).stdout
     assert report.startswith("watchdog mode: observe\n")
     assert report.count("would restart hub, because it has not answered 5 checks in a row") == 2
