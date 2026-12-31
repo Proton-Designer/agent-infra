@@ -1,11 +1,13 @@
 """Presence: status, heartbeats, live-connection tracking (docs/20 §4, §6).
 
-An agent is effectively `offline` when it has no live stream AND no heartbeat in 120 s.
+An agent is effectively `offline` when it has no live stream AND no heartbeat in 120 s AND its host does not see it
+(a team member in a long turn sends no heartbeat; its host reports it every 30 s).
 """
 
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from typing import Any
 
@@ -19,6 +21,11 @@ STALE_S = 120
 POLL_THROTTLE_S = 5.0  # an inbox long-poll loop refreshes presence at most this often
 SESSION_TTL_S = 12 * 3600
 SETTABLE = ("idle", "busy", "blocked", "away")
+# What starts a turn is not always a task: a hub message, a finished background job and the doorbell's fixed line reach a session as its
+# prompt, and the prompt hook reports a prompt's first line. Judged here, so it holds for every client, whatever its plugin version.
+NOT_A_TASK = re.compile(
+    r"\s*(?:<(?:channel|task-notification|system-reminder)\b|\[SYSTEM NOTIFICATION|Check your hub inbox: )"
+)
 # public/external identities get a reduced view: no presence events (docs/50 §3)
 PRESENCE_TIERS = frozenset({"owner", "local"})
 
@@ -102,7 +109,11 @@ class Presence:
     async def set_status(
         self, agent_id: str, status: str, task: str | None, eta: str | None
     ) -> dict[str, Any]:
-        """Also counts as a heartbeat."""
+        """Also counts as a heartbeat. A `task` that is only what woke the agent leaves the task it had."""
+        if task and NOT_A_TASK.match(task):
+            row = await self.db.fetchone("SELECT task FROM presence WHERE agent_id=?", (agent_id,))
+            before = row["task"] if row else None
+            task = None if before and NOT_A_TASK.match(before) else before
         await self._touch(agent_id, status, task, eta)
         await queue.turn(self.db, agent_id, status)  # TASK-213: how long turns take
         await self._announce(agent_id)
@@ -164,24 +175,31 @@ class Presence:
                 )
 
     async def sweep_stale(self) -> list[str]:
-        """Flip agents with no stream and no recent heartbeat to offline. Returns their ids."""
+        """Flip agents with no stream and no recent heartbeat to offline, unless their host sees them: those take the host's word
+        (busy or idle). Returns the ids that went offline."""
+        host = queue.host_state_sql("presence.agent_id", "presence.status", ":host")
         stale = (
-            "connected=0 AND status != 'offline' AND (heartbeat_at IS NULL OR heartbeat_at <= ?)"
+            "connected=0 AND status != 'offline' AND (heartbeat_at IS NULL OR heartbeat_at <= :cut)"
+            f" AND status != {host}"
         )
-        cut, ids = stale_cutoff(), []
+        at = {"cut": stale_cutoff(), "host": in_seconds(-queue.SUPERVISOR_FRESH_S)}
+        rows: list[Any] = []
         # asked on every pass: no write turn when nobody is stale
-        if await self.db.fetchone(f"SELECT 1 FROM presence WHERE {stale}", (cut,)):  # noqa: S608 (fixed text)
+        if await self.db.fetchone(f"SELECT 1 FROM presence WHERE {stale}", at):  # noqa: S608 (fixed text)
             async with self.db.write() as c:
                 # judged where it is written: one that connected a moment ago is not switched off
                 async with c.execute(
-                    f"UPDATE presence SET status='offline' WHERE {stale} RETURNING agent_id",  # noqa: S608
-                    (cut,),
+                    f"UPDATE presence SET status={host} WHERE {stale}"  # noqa: S608
+                    " RETURNING agent_id, status, task",
+                    at,
                 ) as cur:
-                    ids = [r["agent_id"] for r in await cur.fetchall()]
-            for i in ids:
-                await self.notifier.emit(
-                    "presence",
-                    {"agent_id": i, "status": "offline", "task": None, "eta": None},
-                    None,
-                )
-        return ids
+                    rows = list(await cur.fetchall())
+            for r in rows:
+                gone = r["status"] == "offline"
+                data = {
+                    **offline_event(r["agent_id"]),
+                    "status": r["status"],
+                    "task": None if gone else r["task"],
+                }
+                await self.notifier.emit("presence", data, None)
+        return [r["agent_id"] for r in rows if r["status"] == "offline"]
