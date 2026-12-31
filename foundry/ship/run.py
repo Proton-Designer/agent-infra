@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 import low_risk  # this folder's own files, so the approval hash covers them
+import turn
 import worktrees
 
 # the check and the deploy get neither the runner's import path (the tests could import another checkout's code) nor the
@@ -254,6 +255,8 @@ def ship(given: dict[str, Any]) -> dict[str, Any]:
     repo, card = str(Path(given["repo"]).resolve()), given["card"]
     steps: list[str] = []
     claimed: Path | None = None  # the hold to give up if nothing went live
+    mine: dict[str, Any] | None = None  # the turn to ship (turn.py)
+    merged_in = False
     try:
         if _out(repo, "symbolic-ref", "--short", "HEAD") != "main":
             raise Stop("the repository is not on main")
@@ -262,6 +265,13 @@ def ship(given: dict[str, Any]) -> dict[str, Any]:
         sha = _out(repo, "rev-parse", "--verify", f"{given['sha']}^{{commit}}")
         if _git(repo, "merge-base", "--is-ancestor", sha, "HEAD").returncode == 0:
             raise Stop(f"{sha[:12]} is already on main")
+        if given.get("execute"):
+            try:
+                mine = turn.take(
+                    repo, turn.who_am_i(), card, sha, "ship", take_over=given.get("take_over", "")
+                )
+            except turn.Busy as e:
+                raise Stop(str(e)) from None
         after = given.get("check") == "after"
         tests = list(given.get("tests") or [])
         logs = Path(_out(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))
@@ -305,6 +315,8 @@ def ship(given: dict[str, Any]) -> dict[str, Any]:
                     " ".join(deploy),
                     " ".join(check) + " (red: card back, team told, the previous sha deployed)",
                 ]
+            if (now := turn.peek(repo))["holder"] or now["line"]:
+                steps.insert(0, f"first, the turn: {turn.describe(now, turn.who_am_i())}")
             return {
                 "ok": True,
                 "line": "dry run: nothing was changed (execute: true to ship)",
@@ -319,6 +331,7 @@ def ship(given: dict[str, Any]) -> dict[str, Any]:
             raise Stop(
                 f"the merge did not go through and was aborted: {(merged.stdout + merged.stderr).strip()[-200:]}"
             )
+        merged_in = True
         head = _out(repo, "rev-parse", "HEAD")
         steps.append(f"merged {sha[:12]} as {head[:12]}")
         tree = _out(repo, "rev-parse", "HEAD^{tree}")
@@ -397,6 +410,14 @@ def ship(given: dict[str, Any]) -> dict[str, Any]:
         if claimed:
             claimed.unlink(missing_ok=True)
         return {"ok": False, "line": str(e), "steps": steps}
+    finally:
+        if mine:
+            try:
+                turn.done(repo, mine, restore=not merged_in)
+            except Exception as e:  # noqa: BLE001  what the ship did is the answer, whatever happens to the turn
+                steps.append(
+                    f"the turn was not handed back cleanly ({type(e).__name__}); it frees itself"
+                )
 
 
 if __name__ == "__main__":

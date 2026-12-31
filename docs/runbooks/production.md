@@ -51,6 +51,21 @@ and restarts all three, and exits 1. Migrations are forward-only: a rollback res
 team members get the deploy dir through the supervisor), Neo4j, data and secrets. `prod.sh install` refuses to run from the dev tree once a deploy dir exists.
 Running agent sessions (team members, the librarian's claude) read their MCP config at their next start.
 
+## One ship at a time (the turn)
+
+Two teams ship to one main, so `foundry run ship` with `execute` takes a turn by itself and gives it back when it ends, however
+it ends. If another agent has it you get your place in line and nothing changes; you get a hub message when it is free and it is
+kept 15 minutes for you. `python foundry/ship/turn.py show` says who has it.
+
+- Keep main still before shipping (a full check on the merged tree): `turn.py hold --card ID --sha SHA --why "full check"`. It
+  lasts 60 minutes (hold again to renew), ends with your session, and your own ship uses it. `turn.py give` drops it.
+- Crash or lost session: the turn frees itself. `turn.py wait` in the background ends when it is your turn.
+- Stuck: `take_over: "<reason>"` in ship's input (or `--take-over` on `hold`) takes a hold or passes the line. The reason is
+  written to `turn.log` beside agent-job's state (`~/.local/state/agent-jobs`). A running ship is never taken over: it is named
+  with its pid and ends with its process (the runner stops it after 5400 s).
+- A ship from before this change ignores the turn and goes ahead.
+- After this change is merged, the script's hash is new: a lead runs `foundry approve ship` once.
+
 ## Day to day
 - `scripts/prod.sh status`: launchd state, every `/healthz`, Neo4j bolt, and RSS per group against the docs/30 §5 budget (Neo4j ≤ 1536 MB, hub+brain ≈ 450 MB, helpers ≈ 400 MB; whole stack 1.5–3.5 GB; Activity Monitor → Memory sorted by "Memory" shows the same). Exit status 1 if anything is down.
 - Stale code: every deploy restarts every KeepAlive `com.agent-infra.*` job that runs from the deploy dir (hub, brain-mcp, brain-indexer, then hub-node, team-supervisor, librarian watch and any new one) and fails by name if one does not stay up. `scripts/stale-code.sh` (in `prod.sh status` and the daily self-test) flags a job that started before the deploy dir last moved. A job that is installed but not loaded is only reported.
