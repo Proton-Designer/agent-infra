@@ -79,9 +79,11 @@ class News:
         sources: Sequence[Source] = SOURCES,
         get: Get = fetch,
         busy: Callable[[], Awaitable[bool]] = pressure_high,
+        shown: bool = True,
     ) -> None:
         self.db, self.accounts, self.make, self.tz = db, tuple(accounts), make, tz
         self.sources, self.get, self.busy = tuple(sources), get, busy
+        self.shown = shown
 
     # ---- settings --------------------------------------------------------------------------------
     async def _state(self, key: str) -> str:
@@ -97,7 +99,7 @@ class News:
             )
 
     async def on(self) -> bool:
-        return await self._state(MODE_KEY) != "off"
+        return self.shown and await self._state(MODE_KEY) != "off"
 
     async def switch(self, ctx: AuthContext, on: bool, now: datetime) -> None:
         _only_him(ctx)

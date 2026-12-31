@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse
 
 from hub.auth.deps import AuthContext
+from hub.console import timefmt
 from hub.console.compress import Compressed
 from hub.console.home_next_router import _him, _on, _reader
 from hub.console.text import clean
@@ -36,7 +37,7 @@ def _name(day: str, today: str) -> str:
         d = date.fromisoformat(day)
     except ValueError:
         return day
-    return "Today" if day == today else f"{d:%a, %b} {d.day}"
+    return "Today" if day == today else f"{timefmt.WEEKDAYS[d.weekday()]}, {timefmt.md12(day)}"
 
 
 async def side(request: Request) -> dict[str, Any] | None:
