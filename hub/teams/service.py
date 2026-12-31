@@ -449,8 +449,12 @@ async def create_team(
     first = spec.get("first_job")
     if first is not None:
         try:
-            if not isinstance(first, dict):
-                raise HubError(422, "an object with title, definition_of_done and maybe details")
+            if not isinstance(first, dict) or not all(
+                isinstance(v, str | None) for v in first.values()
+            ):
+                raise HubError(
+                    422, "an object with title, definition_of_done and maybe details, all text"
+                )
             first = directives.check_text(
                 first.get("title"), first.get("definition_of_done"), first.get("details")
             )

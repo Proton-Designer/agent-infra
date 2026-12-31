@@ -68,6 +68,8 @@ async def test_a_refused_job_makes_no_team(hub):
         ({**JOB, "title": "x" * (TITLE_MAX + 1)}, "title"),
         ({**JOB, "definition_of_done": " "}, "definition_of_done"),
         ("read the plan", "object"),
+        ({**JOB, "definition_of_done": 5}, "all text"),
+        ({**JOB, "details": ["a"]}, "all text"),
     ):
         r = await hub.client.post("/v1/teams", headers=hub.h(hub.admin), json=spec(first_job=job))
         assert r.status_code == 422 and "first_job" in r.text and why in r.text, r.text
