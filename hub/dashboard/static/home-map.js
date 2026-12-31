@@ -96,7 +96,7 @@
     var back = nodes.filter(function (o) { return o.s.z > 0; }), front = nodes.filter(function (o) { return o.s.z <= 0; });
     var font = getComputedStyle(doc.body).fontFamily, taken = [];
     function name(o, lit) {  // away from the hub, never across it; on a phone inside the edge and never over another name
-      if (phone && over && over.s && !tip.hidden) return;  // the one that was tapped is named in full
+      if (phone && over && over.s) return;  // the one that was tapped is named in full
       g.font = "500 " + (phone ? 11 : 12) + "px " + font; g.textAlign = "center";
       var text = phone && o.name.length > 18 ? o.name.slice(0, 17) + "\u2026" : o.name, half = g.measureText(text).width / 2, x = o.s.x, y = o.s.y < hub.y ? o.s.y - 22 * o.s.k : o.s.y + 30 * o.s.k;
       if (phone) {

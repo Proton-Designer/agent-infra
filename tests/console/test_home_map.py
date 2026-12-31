@@ -6,6 +6,7 @@ import os
 import shutil
 import sqlite3
 import tempfile
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -55,7 +56,13 @@ def _first_tap_names_the_next_opens(page, base: str) -> None:
         x, y = left + 30 + (i * 37) % (w - 60), top + h * 0.42 + (i * 11) % (h * 0.3)
         page.send("Input.dispatchTouchEvent", type="touchStart", touchPoints=[{"x": x, "y": y}])
         page.send("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
-        if page.js(f"new Promise(d => setTimeout(() => d(!{tip}.hidden), 80))"):
+        # looked at from here, for a while: a slow machine draws late, and a second tap on the same one would open its page
+        shown = False
+        for _ in range(8):
+            time.sleep(0.05)
+            if shown := page.js(f"!{tip}.hidden"):
+                break
+        if shown:
             break
     said = page.js(f"{tip}.textContent")
     assert said.endswith(" · Open") and page.js("location.pathname") == "/dashboard/home-next", said

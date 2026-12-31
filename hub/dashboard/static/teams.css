@@ -363,3 +363,5 @@ details[data-remember] .fold-hint::before { content:"Show"; } details[data-remem
 
 /* NIGHT-1 item 37 */
 .t-asdir { margin:14px 0; } .t-asdir > summary { cursor:pointer; min-height:44px; display:flex; align-items:center; color:var(--muted); font-weight:600; font-size:13.5px; }
+/* the title of the task it waits for, as it was written */
+.t-chip[data-waits] { text-transform:none; }
