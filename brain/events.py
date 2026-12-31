@@ -1,9 +1,8 @@
-"""Optional `#brain-updates` events. Best effort, never raises.
+"""What the Brain tells the hub. Best effort, never raises.
 
-Counts only: "indexer: 3 created, 2 updated, 1 deleted". No titles, paths, drive ids or user
-names ever reach the hub from here: `#brain-updates` is readable by every hub agent (public and
-external tiers included), so an event naming a note would bypass brain-mcp's domain scoping.
-Disabled unless BRAIN_HUB_URL and a token file are configured.
+Counts only: how many notes a batch created, updated and deleted (POST /v1/brain/changes, docs/runbooks/brain-hub.md). No titles,
+paths, drive ids or user names ever go with them. Disabled unless BRAIN_HUB_URL and a token file are configured; the counts are
+sent only with BRAIN_REPORT_CHANGES=1 (off by default: they make the librarian use the plan by itself).
 """
 
 from __future__ import annotations
@@ -16,23 +15,21 @@ import httpx
 from brain.auth import AuthError, read_secret_file
 
 log = logging.getLogger("brain.events")
-ROOM = "%23brain-updates"  # '#brain-updates', URL-encoded
+MAX_COUNT = 100_000  # the hub takes no more in one request
 OPS = "%23ops"  # '#ops', URL-encoded
-
-
-def summary_text(created: int, updated: int, deleted: int) -> str | None:
-    parts = [
-        f"{n} {word}"
-        for n, word in ((created, "created"), (updated, "updated"), (deleted, "deleted"))
-        if n > 0
-    ]
-    return "indexer: " + ", ".join(parts) if parts else None
 
 
 class HubEvents:
     def __init__(
-        self, hub_url: str, token_file: str, client: httpx.AsyncClient | None = None
+        self,
+        hub_url: str,
+        token_file: str,
+        client: httpx.AsyncClient | None = None,
+        *,
+        changes: bool = True,
     ) -> None:
+        self.changes = changes
+        self._owed = {"created": 0, "updated": 0, "deleted": 0}  # not yet taken by the hub
         self.url = hub_url.rstrip("/")
         self.token_file = Path(token_file).expanduser()
         self._client = client or httpx.AsyncClient(timeout=5.0)
@@ -53,9 +50,30 @@ class HubEvents:
             log.warning("hub event failed", exc_info=False)
 
     async def batch_summary(self, created: int, updated: int, deleted: int) -> None:
-        text = summary_text(created, updated, deleted)
-        if text:
-            await self._post(ROOM, text)
+        """Counts the hub does not take are kept and sent with the next batch: a second count costs one review pass more, a
+        lost one is a pass that never comes."""
+        if not self.changes:
+            return
+        for key, n in (("created", created), ("updated", updated), ("deleted", deleted)):
+            self._owed[key] = min(self._owed[key] + n, MAX_COUNT)
+        if not any(self._owed.values()):
+            return
+        try:
+            r = await self._client.post(
+                f"{self.url}/v1/brain/changes",
+                headers={"Authorization": f"Bearer {read_secret_file(self.token_file)}"},
+                json=dict(self._owed),
+            )
+        except AuthError as e:
+            log.warning("hub token file unusable: %s", e)
+            return
+        except Exception:  # never blocks or fails indexing
+            log.warning("hub change count failed", exc_info=False)
+            return
+        if r.status_code >= 400:
+            log.warning("hub change count refused: %s", r.status_code)
+            return
+        self._owed = dict.fromkeys(self._owed, 0)
 
     async def alert(self, text: str) -> None:
         """An `#ops` alert (see brain/alerts.py): generic text only."""

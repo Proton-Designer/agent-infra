@@ -39,8 +39,8 @@ NOTES = {
     "d": note(title="Nobody", modified_time="2026-11-25T00:00:00Z"),
     "e": note(title="Alone"),
     "f": note(title="This is obsolete now", status="active", size=30_000, review_after="2026-01-01", volatility="volatile"),
-    "g": note(title="Quarterly report 2025", type="x"),
-    "h": note(title="Quarterly report 2026", type="x"),
+    "g": note(title="Quarterly report", type="x"),
+    "h": note(title="Quarterly reports", type="x"),
 }  # fmt: skip
 EDGES = [
     ("b", "DEPENDS_ON", "a", None),
@@ -175,3 +175,51 @@ async def test_the_tools_say_when_they_cannot_look_instead_of_listing_nothing(tm
     else:
         assert got["findings"] is None and "state db" in got["unavailable"]
         assert doc["findings_open"] is None and "state db" in doc["findings_unavailable"]
+
+
+# ------------------------------------------------------------------ the audit's made-up cases (items 6 and 15)
+def pair(first: str, second: str, **other) -> bool:
+    notes = {"a": note(title=first), "b": note(title=second, **other)}
+    return bool(list(detectors.near_duplicate(notes, [], NOW)))
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "other"),
+    [
+        ("Pricing strategy", "Pricing strategy", {}),
+        ("Pricing strategy", "Pricing strategies", {}),
+        ("Offer design notes", "Notes on offer design", {}),
+        ("Pricing strategy", "Pricing strategy", {"type": "concept"}),
+        ("Pricing strategy", "Pricing strategy", {"domain": "personal"}),
+        ("Onboarding checklist", "Onboarding checklst", {}),  # a typo, as before
+        ("2026-11 Journal", "Journal 2026-11", {}),  # the same month twice
+    ],
+)
+def test_the_same_thing_filed_twice_is_found(first, second, other):
+    assert pair(first, second, **other)
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("2026-11 Journal", "2026-12 Journal"),
+        ("Journal November 2026", "Journal December 2026"),
+        ("Quarterly report 2025", "Quarterly report 2026"),
+        ("Pricing strategy", "Hiring strategy"),
+        ("Status", "Statue of Liberty"),
+    ],
+)
+def test_a_dated_series_and_two_things_are_not_duplicates(first, second):
+    assert not pair(first, second)
+
+
+@pytest.mark.parametrize("status", [None, "", "draft", "active"])
+def test_a_note_that_calls_itself_superseded_is_found_whatever_it_says_of_its_status(status):
+    notes = {"a": note(status=status, summary="Superseded by the new plan")}
+    assert [f.notes for f in detectors.stale_marker(notes, [], NOW)] == [("a",)]
+
+
+@pytest.mark.parametrize("status", ["superseded", "archived"])
+def test_a_note_already_marked_as_gone_is_not_reported_again(status):
+    notes = {"a": note(status=status, summary="Superseded by the new plan")}
+    assert not list(detectors.stale_marker(notes, [], NOW))
