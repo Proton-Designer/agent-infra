@@ -24,13 +24,19 @@ def _clip(s: Any, n: int = 90) -> str:
     return s if len(s) <= n else s[: n - 1] + "…"
 
 
+def _with(label: str, owner: str) -> str:
+    """A chat of the owner's is named by the other one, as in the list: "pal", not "ayman ↔ pal"."""
+    who = label.split(" ↔ ")
+    return " ↔ ".join(x for x in who if x != owner) if owner in who and len(who) > 1 else label
+
+
 async def said(db: Database, owner: str, query: str, limit: int) -> list[dict[str, Any]]:
     """The newest messages that hold every word (or its beginning), each with the address that opens its chat at that message."""
     q = " ".join(query.split())[:80]
     words = re.findall(r"\w+", q)[:8]
     if not words or len(q) < 3:  # shorter would match most of what was ever said
         return []
-    names = {r["id"]: r["label"] for r in await channels.rooms_list(db, owner)}
+    names = {r["id"]: _with(r["label"], owner) for r in await channels.rooms_list(db, owner)}
     rows = await db.fetchall(
         "SELECT m.id, m.room_id, m.sender_id, m.body, m.created_at, r.name FROM messages_fts f JOIN messages m ON m.seq = f.rowid"
         " JOIN rooms r ON r.id = m.room_id WHERE messages_fts MATCH ? AND r.archived_at IS NULL"
@@ -44,7 +50,7 @@ async def said(db: Database, owner: str, query: str, limit: int) -> list[dict[st
         cut = max(0, at - 30)  # the words found are in sight, not cut off at the end
         out.append(
             {
-                "id": r["id"], "room": r["room_id"], "chat": names.get(r["room_id"]) or r["name"] or r["room_id"], "from": r["sender_id"],
+                "id": r["id"], "room": r["room_id"], "chat": names.get(r["room_id"]) or r["name"] or r["room_id"], "from": "You" if r["sender_id"] == owner else r["sender_id"],
                 "text": ("…" if cut else "") + _clip(text[cut:]), "sent_at": r["created_at"],
                 "href": f"/dashboard/channels/{quote(r['room_id'])}?m={quote(r['id'])}",
             }
@@ -87,7 +93,7 @@ async def find(db: Database, owner: str, query: str) -> list[dict[str, Any]]:
     low = q.casefold()
     rooms = [r for r in await channels.rooms_list(db, owner) if low in str(r["label"]).casefold()]
     for r in rooms[:EACH]:
-        add("Chats", r["label"], "chat", href="/dashboard/channels/" + quote(r["id"]))
+        add("Chats", _with(r["label"], owner), "chat", href="/dashboard/channels/" + quote(r["id"]))
     for r in await said(db, owner, q, EACH):
         add("Messages", r["text"], r["from"], href=r["href"])
     return out

@@ -190,7 +190,7 @@
     Promise.resolve().then(function () {
       var sent = $("#post-form[data-sent]"), t = $("#post-form textarea"); if (t) t.focus();
       if (sent) { try { addRow(JSON.parse(sent.getAttribute("data-sent"))); } catch (x) { /* the stream brings it */ } }
-      toBottom(); if ($('[data-qa="post-ok"]', swapped)) toast("sent");
+      toBottom(); if (!sent && $('[data-qa="post-ok"]', swapped)) toast("sent");  // the message itself says Sent when it is on screen
     });
   });
   // Enter sends, Shift+Enter is a newline; never mid-IME composition; blank text does not send. Every message composer (rooms, DMs, replies) is #post-form.
