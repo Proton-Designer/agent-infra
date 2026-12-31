@@ -13,7 +13,6 @@
 </div>
 <div id="hm-reply" class="hx-region" hx-get="/dashboard/fragments/home/reply" hx-trigger="refresh, every 8s" hx-swap="innerHTML">{% if reply %}{% with error = None %}{% include "console/_home_reply.html" %}{% endwith %}{% endif %}</div>
 {% include "console/home/_body.html" %}
-<details class="hm-card h-digest" id="hm-digest"><summary class="hm-label">STANDUP DIGEST</summary><div id="hm-digest-body" hx-get="/dashboard/fragments/digest" hx-trigger="toggle once from:#hm-digest, refresh"><p class="hm-sub">Loading…</p></div></details>
 </div>
 <aside id="t-drawer" class="t-drawer h-drawer" role="dialog" aria-modal="true" aria-label="Details" hidden></aside><div class="t-scrim" hidden></div>
 {% endblock %}

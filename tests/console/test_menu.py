@@ -172,3 +172,11 @@ async def test_the_old_settings_address_opens_source_ingestion(hub):  # item 10
     page = await c.get("/dashboard/board/settings")
     assert page.status_code == 200
     assert "Source Ingestion" in page.text and "Sources and sorting" not in page.text
+
+
+@pytest.mark.parametrize("mode", ["off", "on"])
+async def test_no_standup_digest_card_on_home(hub, mode):  # item 22
+    await put(hub, "board_mode", mode)
+    c = await login(hub)
+    assert "STANDUP DIGEST" not in (await c.get("/dashboard")).text
+    assert (await c.get("/dashboard/fragments/digest")).status_code == 200
