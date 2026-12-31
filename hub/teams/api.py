@@ -733,8 +733,7 @@ async def cloud_start(
 ) -> dict[str, Any]:
     """NIGHT-8: a cloud session for this ONE card at a named commit, by the owner or the team's lead."""
     r, team = await pipeline._load(db, ctx, task_id)  # noqa: SLF001
-    if not (cm.sees_all(ctx) or await cm.is_lead(db, ctx, team)):
-        raise HubError(403, "only the team's lead or the owner starts a cloud session")
+    await cm.need_manage(db, ctx, team)
     now = datetime.now(UTC)
     why = await cloud.start_card(
         db, request.app.state.wake, task_id, str(body.get("commit", "")), now

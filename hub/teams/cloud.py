@@ -11,6 +11,7 @@ A `routine` wake an admin set on an agent keeps working as before, inside the li
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from datetime import UTC, datetime, timedelta
@@ -27,6 +28,8 @@ NODE_KEY = "cloud_node"  # which hub-node sends follow-ups: the machine that is 
 DEFAULT_NODE = "node-mini"
 LIVE_MAX, HOUR_MAX = 3, 10
 SILENT_S = 2 * 3600
+TRY_AGAIN_S = 600.0  # a ring that a limit refused is looked at again after this
+_starting = asyncio.Lock()  # one start for a card at a time: two would each count without the other
 SESSION_ID = re.compile(r"^(session|cse)_[A-Za-z0-9]{8,64}$")
 COST = "Each cloud session uses the same Claude plan limit as the local teams. No charge for the machine."
 
@@ -187,6 +190,11 @@ async def sweep(db: Database, notifier: Any, now: datetime) -> list[str]:
 
 
 async def start_card(db: Database, dispatcher: Any, card: str, commit: str, now: datetime) -> str:
+    async with _starting:
+        return await _start_card(db, dispatcher, card, commit, now)
+
+
+async def _start_card(db: Database, dispatcher: Any, card: str, commit: str, now: datetime) -> str:
     """A cloud session for ONE card at a named commit. The text holds the two ids only (ADR 0008): the session reads the card
     from the hub and puts its result on it. "" = started; else why not, as a short code."""
     if not await enabled(db):

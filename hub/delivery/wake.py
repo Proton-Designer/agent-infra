@@ -1589,7 +1589,9 @@ class WakeDispatcher:
     ) -> None:
         """A send that did not arrive for a passing reason waits in wake_held and is judged again when due (_look_again): it goes
         while its mail is unread. Not for a type where a second ring starts a second session, unless this one surely did nothing."""
-        did_nothing = sent.error == NODE_OFFLINE or (sent.error or "").startswith("pane_")
+        did_nothing = sent.error == NODE_OFFLINE or (sent.error or "").startswith(
+            ("pane_", "cloud_")
+        )
         if not KINDS[wtype].again and not did_nothing:
             return
         wait = max(waits[min(st.fails, len(waits) - 1)], sent.wait or 0.0)
@@ -1718,7 +1720,7 @@ class WakeDispatcher:
                     )
             if wtype == "routine" and (why := await cloud.may_start(self.db, self._clock())):
                 await self._answered(wid, False, why)
-                return Sent(False, why)
+                return Sent(False, why, cloud.TRY_AGAIN_S)  # kept: it goes when a session has ended
         if wtype in NODE_TYPES:
             node_id = f"node-{machine}" if machine else None
             if node_id is None or not self.notifier.is_listening(node_id):
@@ -2356,6 +2358,8 @@ class WakeDispatcher:
 
     async def fire_cloud(self, agent_id: str, text: str) -> Sent:
         """One start of this agent's saved task, for hub.teams.cloud. `text` is ids only (ADR 0008)."""
+        if await Limits.is_paused(self.db):
+            return Sent(False, "hub_paused")
         if await rules.is_quiet(
             self.db, agent_id
         ):  # refused, not kept: whoever asked is told, and can ask again

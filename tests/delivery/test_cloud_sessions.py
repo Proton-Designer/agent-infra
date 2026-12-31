@@ -3,11 +3,13 @@ trigger; no cloud session is started."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import timedelta
 
 import httpx
 
+from hub.limits.manager import Limits
 from hub.rules import service as rules
 from hub.teams import cloud
 from tests.delivery.conftest import hub  # noqa: F401
@@ -90,3 +92,46 @@ async def test_an_agent_that_is_to_be_left_alone_is_not_started_in_the_cloud(rig
     assert not posts
     await rules.delete_rule(rig.d.db, "ayman", rule)
     assert (await rig.d.fire_cloud("rt", "card c1 at commit abcdef1")).ok and len(posts) == 1
+
+
+async def card(rig, agent: str) -> str:  # noqa: F811
+    await rig.agent("helper", {"type": "none"})  # the card's message rings nobody
+    seq = await rig.say("sender", await rig.dm("sender", "helper"))
+    row = await rig.d.db.fetchone("SELECT id FROM messages ORDER BY seq DESC LIMIT 1")
+    assert row is not None, seq
+    async with rig.d.db.write() as c:
+        await c.execute(
+            "INSERT INTO tasks(message_id, state, assignee_id, updated_at) VALUES (?,'submitted',?,'t')",
+            (row["id"], agent),
+        )
+    return row["id"]
+
+
+async def test_a_paused_hub_starts_nothing_and_two_at_once_start_one(rig):  # noqa: F811
+    posts: list = []
+    await saved_task(rig, "rt", posts)
+    task = await card(rig, "rt")
+    await cloud.set_enabled(rig.d.db, True, "ayman")
+
+    async def start() -> str:
+        return await cloud.start_card(rig.d.db, rig.d, task, "abcdef1", rig.clock())
+
+    await Limits.set_paused(rig.d.db, "ayman", True)
+    assert await start() == "hub_paused" and not posts
+    await Limits.set_paused(rig.d.db, "ayman", False)
+    assert sorted(await asyncio.gather(start(), start())) == ["", "already_started"]
+    assert len(posts) == 1
+
+
+async def test_a_ring_the_limit_refused_is_kept_until_a_session_has_ended(rig):  # noqa: F811
+    posts: list = []
+    await saved_task(rig, "rt", posts)
+    for n in range(cloud.LIVE_MAX):
+        await cloud.record_start(rig.d.db, f"a{n}", {"claude_code_session_id": SID}, rig.clock())
+    await rig.say("sender", await rig.dm("sender", "rt"))
+    await rig.d.tick()
+    assert not posts
+    rig.clock.advance(cloud.SILENT_S + cloud.TRY_AGAIN_S)
+    for _ in range(3):
+        await rig.d.tick()
+    assert len(posts) == 1
