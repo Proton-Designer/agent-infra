@@ -1,8 +1,8 @@
 """What the Brain tells the hub. Best effort, never raises.
 
 Counts only: how many notes a batch created, updated and deleted (POST /v1/brain/changes, docs/runbooks/brain-hub.md). No titles,
-paths, drive ids or user names ever go with them. Disabled unless BRAIN_HUB_URL and a token file are configured; the counts alone
-with BRAIN_REPORT_CHANGES=0.
+paths, drive ids or user names ever go with them. Disabled unless BRAIN_HUB_URL and a token file are configured; the counts are
+sent only with BRAIN_REPORT_CHANGES=1 (off by default: they make the librarian use the plan by itself).
 """
 
 from __future__ import annotations

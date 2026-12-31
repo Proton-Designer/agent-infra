@@ -46,9 +46,7 @@ class BrainSettings(BaseSettings):
     # Optional way into the hub (brain/events.py). Empty = off.
     hub_url: str = ""
     hub_token_file: str = ""
-    report_changes: bool = (
-        True  # how many notes a batch changed: what calls the librarian's review pass early
-    )
+    report_changes: bool = False  # on: how many notes a batch changed goes to the hub, which calls a librarian pass early
 
     @field_validator("oauth_client_json", "token_file", "google_sa_key_file")
     @classmethod

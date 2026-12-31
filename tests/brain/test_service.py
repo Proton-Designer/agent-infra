@@ -235,6 +235,14 @@ def test_cli_run_without_config_fails_clearly(tmp_path, monkeypatch):
     assert r.exit_code == 1 and "BRAIN_ROOT_FOLDER_ID" in r.output
 
 
+def test_change_counts_are_off_until_switched_on(monkeypatch):
+    """They call a librarian pass by themselves, which uses the plan: such a thing ships off."""
+    monkeypatch.delenv("BRAIN_REPORT_CHANGES", raising=False)
+    assert BrainSettings(_env_file=None).report_changes is False  # type: ignore[call-arg]
+    monkeypatch.setenv("BRAIN_REPORT_CHANGES", "1")
+    assert BrainSettings(_env_file=None).report_changes is True  # type: ignore[call-arg]
+
+
 async def test_change_counts_go_to_the_hub_and_are_kept_until_it_takes_them(tmp_path):
     """Item 15: the post to #brain-updates was always refused; the counts have their own route."""
     token = tmp_path / "token"
