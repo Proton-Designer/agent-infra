@@ -17,7 +17,8 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-CAP_TEAM, CAP_PLAN, CAP_ROLE, CAP_DIRECTIVES, CAP_BRIEF = 8000, 6000, 4000, 3000, 6000
+CAP_TEAM, CAP_PLAN, CAP_ROLE, CAP_DIRECTIVES, CAP_BRIEF = 10_000, 6000, 4000, 3000, 6000
+LOG_LINES, CAP_LOG = 10, 2000
 
 
 def read(p: Path, cap: int) -> str:
@@ -29,6 +30,15 @@ def read(p: Path, cap: int) -> str:
     ):  # unreadable or not UTF-8: that section is left out, never the whole hook
         return ""
     return t if len(t) <= cap else t[:cap] + "\n[...truncated]"
+
+
+def last_updates(team_dir: Path, agent: str) -> str:
+    """QUIET-CONSOLE: the newest lines of this member's own log (team-log), so an update can be given right after a compaction."""
+    try:
+        text = (team_dir / f"LOG-{agent}.md").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    return "\n".join([x for x in text.splitlines() if x.startswith("- ")][-LOG_LINES:])[-CAP_LOG:]
 
 
 RULE = (
@@ -126,6 +136,8 @@ def build(event: str, team_dir: Path, agent: str, tasks_text: str) -> str:
         "## Your RESUME_PLAN (continue from its exact next step; idle means stay idle)\n"
         + (plan or "(none)")
     )
+    if log := last_updates(team_dir, agent):
+        parts.append("## Your log, last lines (all of it: `team-log show`)\n" + log)
     parts.append("## Your open tasks\n" + tasks_text)
     parts.append(
         "## Active directives\n"
