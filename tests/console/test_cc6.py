@@ -503,3 +503,20 @@ async def test_audit_ok_filter_survives_a_non_json_detail_row(hub):
     for ok, want in (("no", ["a.fail"]), ("yes", [])):
         v = await security.audit_view(hub.db, security.audit_filters("", "", ok, ""))
         assert [r["action"] for r in v["rows"]] == want
+
+
+async def test_a_sign_in_that_renews_itself_is_never_called_expiring(hub):
+    """NIGHT-2 A3: access tokens of a connected app live for minutes and are renewed; only an end nothing renews is shown."""
+    for agent in ("app1", "two1", "soon1"):
+        await hub.make(agent)
+    async with hub.db.write() as c:
+        await c.execute("UPDATE tokens SET expires_at=strftime('%Y-%m-%dT%H:%M:%fZ','now','+20 minutes')"
+                        " WHERE agent_id IN ('app1','soon1','two1')")
+        await c.execute("INSERT INTO oauth_refresh(id,hash,family,agent_id,client_id,resource,created_at,expires_at)"
+                        " VALUES ('r1','h1','f1','app1','c','r','2026-01-01T00:00:00.000Z','2099-01-01T00:00:00.000Z')")
+        await c.execute("INSERT INTO tokens(id,agent_id,hash,created_at,expires_at) SELECT 't2',agent_id,'h2',"
+                        "created_at,'2099-01-01T00:00:00.000Z' FROM tokens WHERE agent_id='two1'")
+    rows = {r["id"]: r for r in await security.tokens_view(hub.db)}
+    assert (rows["app1"]["expires"], rows["app1"]["flag"]) == ("renews itself", "")
+    assert rows["two1"]["flag"] == ""  # its later token carries it
+    assert rows["soon1"]["flag"] == "expiring"
