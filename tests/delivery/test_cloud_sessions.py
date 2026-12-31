@@ -63,7 +63,7 @@ async def test_twenty_starts_asked_for_never_pass_the_caps(rig):  # noqa: F811
     assert started == cloud.LIVE_MAX and await cloud.may_start(db, now) == "cloud_cap"
     later = now + timedelta(seconds=cloud.SILENT_S + 1)
     assert await cloud.may_start(db, later) == ""  # silent ones no longer count
-    for n in range(cloud.HOUR_MAX):
+    for _ in range(cloud.HOUR_MAX):
         await cloud.record_start(db, "same", {}, later)
     assert await cloud.may_start(db, later) == "cloud_rate"
     async with db.write() as c:
