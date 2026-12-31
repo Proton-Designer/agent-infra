@@ -91,8 +91,10 @@ def test_the_chat_tab_in_a_browser() -> None:
             shot(f"{width}-list")
             assert page.js("Composer.touch()") is mobile
             page.click(f'.crow[data-id="{rooms["pal"]}"] .crl')
+            # the page comes with the newest chat in it, on the phone behind the list: only the tapped one, on the screen, counts
             wait(
-                f"document.querySelector('.cp')?.dataset.room === '{rooms['pal']}' && {LINES}.length >= 49",
+                f"document.getElementById('chat').dataset.landing === '0' && {FEED}.checkVisibility()"
+                f" && document.querySelector('.cp')?.dataset.room === '{rooms['pal']}' && {LINES}.length >= 49",
                 "the chat",
             )
             assert page.js(f"{LINES}.at(-1)") == N - 1
