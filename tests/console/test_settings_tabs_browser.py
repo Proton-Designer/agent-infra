@@ -57,3 +57,38 @@ async def test_rules_ask_in_a_dialog_and_answer_where_he_is(tmp_path):
         assert not p.js(OPEN) and p.js(PRESSED).startswith("Back to default")
 
     await on_stage(tmp_path, (1280, 800, False), play)
+
+
+@pytest.mark.parametrize("size", [(1280, 800, False), (390, 844, True)])
+async def test_security_system_and_about_you(tmp_path, size):
+    def play(p: Any, s: Stage, ask: Any) -> None:
+        # Security: the lists that grow scroll in their own box, and pausing still asks
+        p.goto(s.base + "/dashboard/security", 0.4)
+        assert not p.js(SIDEWAYS)
+        for box in ("#services", "#audit .sec-log"):
+            assert p.js(f"(() => {{ const b = document.querySelector('{box}'); return b.clientHeight <= 445 && getComputedStyle(b).overflowY === 'auto'; }})()"), box  # fmt: skip
+        assert p.js("document.querySelector('#pause-tile [hx-post=\"/dashboard/pause\"]').hasAttribute('hx-confirm')")  # fmt: skip
+
+        # System: an opened row stays open over the refresh
+        p.goto(s.base + "/dashboard/setup", 0.4)
+        assert not p.js(SIDEWAYS)
+        p.click(".set-fold > summary")
+        assert p.js("document.querySelector('.set-fold').open")
+        p.js(
+            "htmx.ajax('GET', '/dashboard/fragments/setup', {source: '#setup', target: '#setup', swap: 'outerHTML'})"
+        )
+        p.pump(1.0)
+        assert p.js("document.querySelector('.set-fold').open")
+
+        # About you: Forget asks in a dialog; Escape is no
+        p.goto(s.base + "/dashboard/board/about", 0.4)
+        assert not p.js(SIDEWAYS)
+        p.click("[data-qa=board-advanced] > summary")
+        p.type_text("[name=phrase]", "Blue Kite")
+        key(p, "Enter")
+        until(p, OPEN, "the question")
+        assert in_sight(p, "dialog button.danger") and p.js(PRESSED) == "Cancel"
+        key(p, "Escape")
+        assert not p.js(OPEN)
+
+    await on_stage(tmp_path, size, play)
