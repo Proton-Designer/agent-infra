@@ -121,7 +121,7 @@ def test_the_log_shows_from_the_first_look_whether_the_date_can_be_read(tmp_path
     sup.log = lambda event, **kw: logged.append((event, kw))
     now = (ENDS - timedelta(days=100)).timestamp()
     for ends in (None, None, ENDS, ENDS, None):
-        sup.check_tailnet_key(now, lambda: ends)
+        sup.check_tailnet_key(now, lambda ends=ends: ends)
     assert logged == [
         ("tailnet_key", {"readable": False, "days_left": None}),
         ("tailnet_key", {"readable": True, "days_left": 100}),
