@@ -54,7 +54,8 @@
 /* a press on its way: the button that was pressed says so */
 .set form.htmx-request button[type="submit"]:not(.n-sw)::after { content:""; width:12px; height:12px; border:2px solid currentColor; border-right-color:transparent; border-radius:50%; animation:set-turn .8s linear infinite; }
 
-/* ---- dialogs */
+/* ---- dialogs. The page behind an open one stands still */
+html:has(.set-dlg[open]) { overflow:hidden; scrollbar-gutter:stable; }
 .set-dlg { width:min(460px,calc(100vw - 24px)); max-width:none; max-height:calc(100dvh - 48px); padding:20px; border:1px solid var(--line2); border-radius:16px; background:var(--s1); color:var(--fg); box-shadow:var(--shadow-lg); overflow-wrap:anywhere; }
 .set-dlg::backdrop { background:rgba(0,0,0,.5); }
 .set-dlg h2 { font-size:17px; } .set .chats-head h2 { margin:0; } .set-dlg h2:focus { outline:0; }
@@ -73,7 +74,7 @@
 .chats-fix { display:grid; gap:8px; padding:12px 14px; border-radius:var(--r-sm); background:var(--warn-soft); font-size:13.5px; } .chats-fix button { justify-self:start; }
 .chats-back { padding:8px 12px; border-radius:var(--r-sm); background:var(--accent-soft); font-size:13px; }
 #chats-save { flex:1; min-height:0; display:flex; flex-direction:column; }
-#chats-list { flex:1 1 auto; min-height:180px; overflow-y:auto; overscroll-behavior:contain; border-top:1px solid var(--line); scrollbar-width:thin; }
+#chats-list { flex:1 1 auto; min-height:180px; overflow-y:auto; border-top:1px solid var(--line); scrollbar-width:thin; }
 #chats-list:focus { outline:0; }
 #chats-list h3 { display:none; position:sticky; top:0; z-index:1; padding:7px 20px; background:var(--s2); font-size:12px; font-weight:600; color:var(--muted); }
 #chats-list.both h3 { display:block; }

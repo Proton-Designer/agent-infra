@@ -120,6 +120,15 @@ async def test_choosing_chats(tmp_path):
         assert p.js(SHOWN) == ["Tenure", "100K MRR"]
         p.click("[data-kind=g]")
 
+        # the wheel at the end of the list: the page behind stands still, and is where it was after closing
+        behind = p.js("scrollY")
+        p.js("document.getElementById('chats-list').scrollTop = 1e6")
+        at = p.js("(() => { const r = document.getElementById('chats-list').getBoundingClientRect(); return [r.x + 100, r.y + 100]; })()")  # fmt: skip
+        for _ in range(3):
+            p.send("Input.dispatchMouseEvent", type="mouseWheel", x=at[0], y=at[1], deltaX=0, deltaY=400)  # fmt: skip
+        p.pump(0.5)
+        assert p.js("scrollY") == behind and p.js("document.documentElement.scrollHeight > innerHeight + 400")  # fmt: skip
+
         # far down, in a search, with a wrong password: nothing moves but the foot
         p.js("document.getElementById('chats-list').scrollTop = 900")
         p.type_text("#chats-password", "nope nope")
