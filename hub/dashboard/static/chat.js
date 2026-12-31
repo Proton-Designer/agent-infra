@@ -154,7 +154,7 @@
   // CHAT-SEND-JUMP: every move the code makes is instant. The feeds are `scroll-behavior:smooth` (for the reader's own Jump pill), so a plain
   // `scrollTop = scrollHeight` ANIMATED: a feed that had just been replaced started at the top and visibly scrolled down ("up, then down"),
   // and a row that arrived while an animation ran was measured mid-flight and not followed.
-  function toBottom(ul) { ul.style.scrollBehavior = "auto"; ul.scrollTop = ul.scrollHeight; ul.style.scrollBehavior = ""; ul.__stick = true; }
+  function toBottom(ul) { ul.style.scrollBehavior = "auto"; ul.scrollTop = ul.scrollHeight; calm(ul); ul.__stick = true; }
   var fresh = [];  // texts just drawn: measured together, once (pass)
   function enhanceOne(ul, li) {
     if (li.__chat) return; li.__chat = true;
@@ -231,12 +231,14 @@
     }).observe(ul, { childList: true });
     place(ul); first = false;
   }
+  // an empty style="" would be copied by htmx to the next feed, and the browser reports that as a blocked inline style
+  function calm(ul) { ul.style.scrollBehavior = ""; if (!ul.getAttribute("style")) ul.removeAttribute("style"); }
   // where a conversation opens: at the message that was looked for, at the first new one if it would be out of sight above, else at the end
   function place(ul) {
     var at = ul.getAttribute("data-at"), li = at && ul.querySelector(':scope > li[data-id="' + at + '"]'), nd = ul.querySelector(":scope > .newdiv"), pill = jumpPill(ul);
     toBottom(ul);
     var top = ul.getBoundingClientRect().top;
-    function up(by) { ul.style.scrollBehavior = "auto"; ul.scrollTop += by; ul.style.scrollBehavior = ""; }
+    function up(by) { ul.style.scrollBehavior = "auto"; ul.scrollTop += by; calm(ul); }
     if (li) { up(li.getBoundingClientRect().top - top - Math.max(20, (ul.clientHeight - li.offsetHeight) / 2)); li.classList.add("found"); }
     else if (nd && nd.getBoundingClientRect().top < top) up(nd.getBoundingClientRect().top - top - 8);
     ul.__stick = atBottom(ul) && !ul.hasAttribute("data-past");
@@ -247,7 +249,7 @@
     var top = ul.getBoundingClientRect().top, seen = null, y = 0;
     Array.prototype.some.call(ul.querySelectorAll(":scope > li.msg"), function (li) { var r = li.getBoundingClientRect(); if (r.bottom > top) { seen = li; y = r.top; return true; } return false; });
     change();
-    if (seen && seen.isConnected) { ul.style.scrollBehavior = "auto"; ul.scrollTop += seen.getBoundingClientRect().top - y; ul.style.scrollBehavior = ""; }
+    if (seen && seen.isConnected) { ul.style.scrollBehavior = "auto"; ul.scrollTop += seen.getBoundingClientRect().top - y; calm(ul); }
     ul.__stick = atBottom(ul) && !ul.hasAttribute("data-past");
   }
   function insert(ul, rows, before) {
@@ -291,7 +293,7 @@
         Array.prototype.forEach.call(k.feed.querySelectorAll(":scope > li[data-id]"), function (li) { have[li.getAttribute("data-id")] = true; });
         var add = Array.prototype.filter.call(fresh.querySelectorAll(":scope > li.msg[data-id]"), function (li) { return !have[li.getAttribute("data-id")]; });
         fresh.replaceWith(k.feed);   // an element that was out of the page forgets its scroll position: put it back, instantly
-        k.feed.style.scrollBehavior = "auto"; k.feed.scrollTop = k.top; k.feed.style.scrollBehavior = ""; k.feed.__stick = k.stick;
+        k.feed.style.scrollBehavior = "auto"; k.feed.scrollTop = k.top; calm(k.feed); k.feed.__stick = k.stick;
         if (k.pill) k.feed.insertAdjacentElement("afterend", k.pill);
         var empty = k.feed.querySelector(":scope > li.empty"); if (empty && add.length) empty.remove();
         add.forEach(function (li) { k.feed.appendChild(li); });

@@ -27,7 +27,7 @@ TEXT = (
 )
 N = 170
 FEED = "document.getElementById('feed')"
-LINES = f"[...{FEED}.querySelectorAll('.mtext')].map(e => +e.textContent.match(/#(\\d+)$/)?.[1])"
+LINES = f"[...{FEED}.querySelectorAll('.mtext')].map(e => +e.textContent.match(/#(\\d+)$/)?.[1]).filter(n => !isNaN(n))"  # what this test itself sent has no number
 BOX = "document.querySelector('#post-form textarea')"
 
 
@@ -86,11 +86,13 @@ def test_the_chat_tab_in_a_browser() -> None:
 
         for width, height, mobile in ((1280, 900, False), (390, 844, True)):
             page.size(width, height, mobile)
+            page.send("Emulation.setTouchEmulationEnabled", enabled=mobile, maxTouchPoints=5)
             page.goto(f"{base}/dashboard/channels", 1.0)
             shot(f"{width}-list")
+            assert page.js("Composer.touch()") is mobile
             page.click(f'.crow[data-id="{rooms["pal"]}"] .crl')
             wait(
-                f"document.querySelector('.cp')?.dataset.room === '{rooms['pal']}' && {LINES}.length >= 50",
+                f"document.querySelector('.cp')?.dataset.room === '{rooms['pal']}' && {LINES}.length >= 49",
                 "the chat",
             )
             assert page.js(f"{LINES}.at(-1)") == N - 1
@@ -104,11 +106,18 @@ def test_the_chat_tab_in_a_browser() -> None:
                 f"(() => {{ const f = {FEED}; f.scrollTop = 320; const l = [...f.querySelectorAll('li.msg')].find(x => x.getBoundingClientRect().bottom > f.getBoundingClientRect().top); return [l.dataset.id, l.getBoundingClientRect().top]; }})()"
             )
             page.js("document.querySelector('.more-b').click(); 1")
-            wait(f"{LINES}.length >= 100", "earlier ones")
+            wait(f"{LINES}.length >= 99", "earlier ones")
             now = page.js(
                 f"{FEED}.querySelector('[data-id=\"{seen[0]}\"]').getBoundingClientRect().top"
             )
             assert abs(now - seen[1]) <= 2, (seen, now)
+            # nor when the read receipts of what stands above are drawn, which is a moment later
+            page.js(f"{FEED}.querySelectorAll('.rcpt').forEach(r => r.remove()); 1")
+            held = f"{FEED}.querySelector('[data-id=\"{seen[0]}\"]').getBoundingClientRect().top"
+            before = page.js(held)
+            page.js("Receipts.refresh(0); 1")
+            wait(f"{FEED}.querySelectorAll('.rcpt').length > 3", "the receipts")
+            assert abs(page.js(held) - before) <= 2, (before, page.js(held))
             # scrolling up is enough: each stretch comes by itself, until there is no more
             wait(
                 f"({FEED}.scrollTop = 0, {LINES}[0] === 0 && !document.querySelector('.more-b'))",
@@ -116,12 +125,13 @@ def test_the_chat_tab_in_a_browser() -> None:
             )
             assert page.js(LINES) == list(range(N))  # all of them, once, in order
 
-            # half a thought stays with its chat
+            # half a thought stays with its chat (its own words in each round: the first round's message is still in the chat)
+            half = f"half a thought {width}"
             page.js(f"{BOX}.focus()")
-            page.send("Input.insertText", text="half a thought")
+            page.send("Input.insertText", text=half)
             if mobile:
                 key(page, "Enter")
-                assert page.js(f"{BOX}.value").startswith("half a thought\n")  # not sent
+                assert page.js(f"{BOX}.value").startswith(half + "\n")  # not sent
                 page.js("document.querySelector('[data-cp-back]').click(); 1")
                 assert (
                     page.js("document.querySelector('.tabbar').getBoundingClientRect().height") > 0
@@ -131,17 +141,15 @@ def test_the_chat_tab_in_a_browser() -> None:
                 f"document.querySelector('.cp')?.dataset.room === '{rooms['sam']}'", "another chat"
             )
             assert page.js(f"{BOX}.value") == ""
-            assert "half a thought" in page.js(f"document.querySelector('.crow[data-id=\"{rooms['pal']}\"] .cdraft').textContent")  # fmt: skip
+            assert half in page.js(f"document.querySelector('.crow[data-id=\"{rooms['pal']}\"] .cdraft').textContent")  # fmt: skip
             if mobile:
                 page.js("document.querySelector('[data-cp-back]').click(); 1")
                 shot(f"{width}-draft")
             page.goto(f"{base}/dashboard/channels/{rooms['pal']}", 1.0)
-            wait(
-                f"({BOX} || {{value: ''}}).value.startsWith('half a thought')", "it is still there"
-            )
+            wait(f"({BOX} || {{value: ''}}).value.startsWith('{half}')", "it is still there")
             # straight to the arrow, the box was never touched: it must not move away under the press
             page.click("#post-form .cmp-send")
-            wait(f"[...{FEED}.querySelectorAll('.mtext')].at(-1).textContent.includes('half a thought')", "sent")  # fmt: skip
+            wait(f"[...{FEED}.querySelectorAll('.mtext')].at(-1).textContent.includes('{half}')", "sent")  # fmt: skip
             assert page.js(f"{BOX}.value") == "" and page.js(f"localStorage.getItem('draft.{rooms['pal']}')") is None  # fmt: skip
 
             if mobile:
@@ -163,6 +171,7 @@ def test_the_chat_tab_in_a_browser() -> None:
             page.send("Input.insertText", text="pineapple")
             wait("document.querySelectorAll('#cl-hits .ch-row').length === 4", "found")
             assert page.js("document.querySelector('.rl-none').hidden")
+            assert page.js("[...document.querySelectorAll('#cl-hits .ch-row b')].map(b => b.textContent).sort()") == sorted(people)  # fmt: skip
             shot(f"{width}-found")
             page.js("[...document.querySelectorAll('#cl-hits .ch-row')].find(a => a.textContent.includes('sam')).click(); 1")  # fmt: skip
             wait("!!document.querySelector('#feed li.found')", "opened at it")

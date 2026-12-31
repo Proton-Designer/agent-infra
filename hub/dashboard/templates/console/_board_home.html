@@ -18,6 +18,7 @@
 <div class="b-sumrow"><p class="b-line"><strong>{{ summary.state.replace('The board is', 'What the hub does for you is') if six else summary.state }}</strong> {{ summary.today }} <a href="{{ '/dashboard' if six else '#b-needs' }}">{{ summary.needs }}</a></p>
 <form class="inline" {{ go("/dashboard/board-do/alerts") }}>{% if stopped %}<button type="submit" name="to" value="resume" class="primary">Resume alerts</button>{% else %}<button type="submit" name="to" value="stop" class="danger">Stop alerts</button>{% endif %}</form></div>
 {% for line in summary.problems %}<p class="b-problem">{{ line }}</p>{% endfor %}
+{% if six %}<p class="muted b-glance" data-qa="board-glance">{{ known|length }} thing{{ "s" if known|length != 1 }} agents know about you · {{ missing or "nothing" }}{{ " to fill in" if missing else " left to fill in" }}</p>{% endif %}
 </section>
 
 {% if not six %}{% include "console/_board_needs.html" %}{% endif %}
@@ -25,14 +26,19 @@
 <section class="r-card" aria-labelledby="b-facts">
 <h2 id="b-facts">What agents know about you</h2>
 {% if not facts_on %}<p class="muted">“Remember what you say” is off, so no agent gets this. Switch it on under {{ features }}.</p>{% endif %}
-{% for k in known %}<div class="r-row" data-qa="board-known"><div><bdi>{{ k.text }}</bdi>{% if k.doubt %} <span class="badge r-lock">not confirmed lately</span>{% endif %}<div class="r-sub">Said {{ k.said_at|d12 }}</div></div></div>{% else %}<p class="muted">Nothing yet.</p>{% endfor %}
-<p class="r-hint muted">To add or correct a venture, write it on its own line in any message of yours on the <a href="/dashboard/channels">hub chat</a>, like “Blue Kite is paused”. For anything else, tell an agent: it saves your words.</p>
+{{ note("facts") }}
+<div class="b-scroll" data-qa="board-facts">{% for k in known %}<div class="r-row b-fact" data-qa="board-known"><div><bdi>{{ k.text }}</bdi>{% if k.doubt %} <span class="badge r-lock">not confirmed lately</span>{% endif %}<div class="r-sub">Said {{ k.said_at|d12 }}</div>{{ note(k.row) }}</div>
+{% if facts_on %}<div class="b-acts"><details class="b-edit"{{ " open" if said and said.at == k.row and said.bad }}><summary aria-label="Change: {{ k.text }}">Change</summary>
+<form class="r-form" {{ go("/dashboard/board-do/fact") }}><input type="hidden" name="subject" value="{{ k.subject }}"><input type="hidden" name="attribute" value="{{ k.attribute }}"><input type="hidden" name="to" value="change"><input type="hidden" name="at" value="{{ k.row }}">
+{% if k.attribute == "status" %}<label>Now<select name="value">{% for v, w in [("live", "is live"), ("paused", "is paused"), ("ended", "has ended")] %}<option value="{{ v }}"{{ " selected" if v == k.value }}>{{ w }}</option>{% endfor %}</select></label>{% else %}<label>Now<input type="text" name="value" maxlength="200" required autocomplete="off" value="{{ k.value }}"></label>{% endif %}{% if k.attribute == "location" %}<label>Until (optional)<input type="date" name="until" value="{{ k.until }}"></label><input type="hidden" name="had_until" value="{{ k.until }}">{% endif %}<button type="submit" class="primary">Save</button></form></details>
+<form class="inline" {{ go("/dashboard/board-do/fact") }}><input type="hidden" name="subject" value="{{ k.subject }}"><input type="hidden" name="attribute" value="{{ k.attribute }}"><button type="submit" name="to" value="remove" aria-label="Remove: {{ k.text }}">Remove</button></form></div>{% endif %}</div>{% else %}<p class="muted">Nothing yet.</p>{% endfor %}</div>
+<p class="r-hint muted">Change or remove a thing on its row. To add a venture, write it on its own line in any message of yours on the <a href="/dashboard/channels">hub chat</a>, like “Blue Kite is paused”. For anything else, tell an agent: it saves your words.</p>
 <details{{ opened("changes") }}><summary>Saved lately</summary>
 {{ note("changes") }}
 {% if not facts_on and changes %}<p class="muted">Undo works once “Remember what you say” is on.</p>{% endif %}
-{% for ch in changes %}<div class="r-live" data-qa="board-change" data-qa-id="{{ ch.id }}"><div class="r-name">{{ ch.text }}<div class="r-sub">{{ ch.at|w12 }}</div></div>
+<div class="b-scroll">{% for ch in changes %}<div class="r-live" data-qa="board-change" data-qa-id="{{ ch.id }}"><div class="r-name">{{ ch.text }}<div class="r-sub">{{ ch.at|w12 }}</div></div>
 {% if ch.undo %}<form class="inline" {{ go("/dashboard/board-do/undo") }}><input type="hidden" name="change_id" value="{{ ch.id }}"><button type="submit">Undo</button></form>{% endif %}</div>
-{% else %}<p class="muted">Nothing saved yet.</p>{% endfor %}</details>
+{% else %}<p class="muted">Nothing saved yet.</p>{% endfor %}</div></details>
 <details><summary>Exactly what agents are sent</summary>
 {% if card %}<div class="r-text" data-qa="board-card">{{ card.text }}</div><p class="r-hint muted">Built {{ card.built_at|w12 }}</p>{% else %}<p class="muted">No card has been built yet.</p>{% endif %}</details>
 </section>
@@ -50,10 +56,14 @@
 <form class="r-form" {{ go("/dashboard/board-do/routes") }}><label>Another area<input type="text" name="area" maxlength="40" autocapitalize="off" autocomplete="off" required value="{{ typed.area if new else '' }}"></label><label class="r-wide">Agents<textarea name="lines" rows="3" autocapitalize="off" spellcheck="false">{{ typed["r-" ~ typed.area] if new else "" }}</textarea></label><button type="submit">Add</button></form></details>
 {% for l in lists %}<details{{ opened("list-" ~ l.id) }} id="setup-{{ l.id }}" data-qa="board-list" data-qa-id="{{ l.id }}"><summary>{{ l.title }} ({{ l.entries|length or "none" }}){% if six %}{{ state(l.id) }}{% endif %}</summary>
 {{ note("list-" ~ l.id) }}
-<form class="r-form" {{ go("/dashboard/board-do/list") }}><input type="hidden" name="name" value="{{ l.id }}"><label class="r-wide">{{ l.hint }}{% if six %} The same list is under Agents, Who owns what.{% endif %}<textarea name="entries" rows="5" autocapitalize="off" spellcheck="false">{{ (typed or {}).get(l.id, l.entries|join("\n")) }}</textarea></label><button type="submit">Save</button></form></details>{% endfor %}
+{% if l.entries %}<div class="b-scroll" data-qa="board-entries">{% for e in l.entries %}<div class="r-live"><div class="r-name"><bdi>{{ e }}</bdi></div>
+<form class="inline" {{ go("/dashboard/board-do/list") }}><input type="hidden" name="name" value="{{ l.id }}"><input type="hidden" name="entries" value="{{ (l.entries[:loop.index0] + l.entries[loop.index:])|join("\n") }}"><button type="submit" aria-label="Remove {{ e }}">Remove</button></form></div>{% endfor %}</div>{% endif %}
+<form class="r-form" {{ go("/dashboard/board-do/list") }}><input type="hidden" name="name" value="{{ l.id }}">{% for e in l.entries %}<input type="hidden" name="entries" value="{{ e }}">{% endfor %}<label>Add one<input type="text" name="add" maxlength="200" autocomplete="off" required value="{{ (typed or {}).get('add-' ~ l.id, '') }}"></label><button type="submit">Add</button></form>
+<details class="b-edit"><summary>Edit all as text</summary><form class="r-form" {{ go("/dashboard/board-do/list") }}><input type="hidden" name="name" value="{{ l.id }}"><label class="r-wide">{{ l.hint }}{% if six %} The same list is under Agents, Who owns what.{% endif %}<textarea name="entries" rows="5" autocapitalize="off" spellcheck="false">{{ (typed or {}).get(l.id, l.entries|join("\n")) }}</textarea></label><button type="submit">Save</button></form></details></details>{% endfor %}
 <details{{ opened("subjects") }} id="setup-subjects" data-qa="board-list" data-qa-id="subjects"><summary>Your ventures and their nicknames ({{ subjects|length or "none" }}){% if six %}{{ state("subjects") }}{% endif %}</summary>
 {{ note("subjects") }}
-{% for s in subjects %}<div class="r-live"><div class="r-name">{{ s.name }} <span class="r-sub">{{ s.kind }}{% if s.also %}, also {{ s.also|join(", ") }}{% endif %}</span></div></div>{% endfor %}
+<div class="b-scroll" data-qa="board-ventures">{% for s in subjects %}<div class="r-live"><div class="r-name">{{ s.name }} <span class="r-sub">{{ s.kind }}{% if s.also %}, also {{ s.also|join(", ") }}{% endif %}</span></div>
+<form class="inline" {{ go("/dashboard/board-do/forget") }}><input type="hidden" name="phrase" value="{{ s.name }}"><button type="submit" aria-label="Forget {{ s.name }} and everything about it">Remove…</button></form></div>{% endfor %}</div>
 <form class="r-form" {{ go("/dashboard/board-do/subject") }}><label>Name<input type="text" name="name" maxlength="80" autocomplete="off" value="{{ (typed or {}).get('name', '') }}"></label>
 <label>What it is<select name="kind">{% for k in ("venture", "person", "place", "project", "other") %}<option>{{ k }}</option>{% endfor %}</select></label>
 <label class="r-wide">Nicknames, with commas between them, like “BK, Kite Co”. For more nicknames, give the name it has already.<input type="text" name="also" autocomplete="off" value="{{ (typed or {}).get('also', '') }}"></label><button type="submit">Add</button></form></details>

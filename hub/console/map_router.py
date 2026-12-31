@@ -72,7 +72,7 @@ async def live_map(db: Database, now: datetime) -> dict[str, Any]:
     for r in await db.fetchall(
         "SELECT m.sender_id, m.room_id, COUNT(*) AS n, (SELECT x.agent_id FROM members x JOIN rooms o ON o.id=x.room_id"
         " WHERE o.kind='dm' AND x.room_id=m.room_id AND x.agent_id!=m.sender_id LIMIT 1) AS other"
-        " FROM messages m WHERE m.created_at >= ? GROUP BY 1, 2 ORDER BY n DESC LIMIT ?",
+        " FROM messages m WHERE m.seq > (SELECT MAX(seq) FROM messages) - 5000 AND m.created_at >= ? GROUP BY 1, 2 ORDER BY n DESC LIMIT ?",
         (iso(now - RECENT), WAYS_MAX),
     ):
         to = f"team:{rooms[r['room_id']]}" if r["room_id"] in rooms else node(r["other"]) if r["other"] else "hub"  # fmt: skip

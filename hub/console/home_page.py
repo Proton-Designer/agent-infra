@@ -3,6 +3,7 @@ this module renders it (HTML fragments the page refreshes over the existing SSE)
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from typing import Any
 
@@ -27,6 +28,8 @@ router = APIRouter(
 )
 REPLY_MAX = 700
 REPLY_WINDOW_H = 12
+# the banner is one cut line of plain text: Markdown marks would show as typed (`__` stays, names use it)
+MARKS = re.compile(r"\*\*|`|^#{1,6}\s+", re.MULTILINE)
 
 
 async def _mentionable(db: Any) -> list[dict[str, Any]]:
@@ -68,7 +71,7 @@ async def latest_reply(db: Any, owner_id: str) -> dict[str, Any] | None:
         "name": home.friendly_name(who, info.get(who)) if who else None,
         "href": f"/dashboard/channels/{cmd['room_id']}",
         "from": row["sender_id"] if row else (peer["agent_id"] if peer else None),
-        "text": service.trunc((row["body"] if row else "") or "", REPLY_MAX) if row else None,
+        "text": service.trunc(MARKS.sub("", row["body"] or ""), REPLY_MAX) if row else None,
         "ago": service.ago(row["created_at"]) if row else None,
         "asked_ago": service.ago(cmd["created_at"]),
     }

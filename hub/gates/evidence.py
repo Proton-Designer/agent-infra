@@ -238,7 +238,7 @@ async def _handed_in(db: Database, reviewer_id: str, task_id: str) -> str:
 async def _since_hand_in(db: Database, reviewer_id: str, task_id: str) -> list[Any]:
     """The reviewer's own commands since the work was handed in for review, oldest first."""
     return await db.fetchall(
-        "SELECT cmd, exit_code, head FROM evidence WHERE agent_id=? AND kind='cmd' AND at >= ? ORDER BY at",
+        "SELECT cmd, exit_code, head, at FROM evidence WHERE agent_id=? AND kind='cmd' AND at >= ? ORDER BY at",
         (reviewer_id, await _handed_in(db, reviewer_id, task_id)),
     )
 
@@ -287,10 +287,18 @@ def _of_the_card(row: Any, commits: set[str], trees: dict[str, str]) -> bool:
 
 async def reruns(db: Database, reviewer_id: str, task_id: str) -> list[str]:
     """The `ran:` lines of a verdict, taken from the ledger: each check the reviewer ran for this card since the hand-in, its
-    last result. A run that nothing ties to the card (their own build, another review) is not one."""
+    last result. A run that nothing ties to the card (their own build, another review) is not one, nor is one of a round this
+    reviewer has already answered with CHANGES."""
     last: dict[str, int] = {}
     commits, trees = await _card_commits(db, task_id)
+    sent_back = await db.fetchone(
+        "SELECT MAX(verdict_at) AS at FROM both_card_reviews WHERE task_id=? AND verdict_by=? AND verdict='CHANGES'",
+        (task_id, reviewer_id),
+    )
+    answered = (sent_back["at"] if sent_back else None) or ""
     for row in await _since_hand_in(db, reviewer_id, task_id):
+        if row["at"] <= answered:  # a round they already sent back: its red run says nothing now
+            continue
         if row["exit_code"] is None or not _of_the_card(
             row, commits, trees
         ):  # unfinished, or another work's

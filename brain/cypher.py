@@ -337,6 +337,12 @@ COUNTS: LiteralString = (
     "CALL () { MATCH ()-[r:SUGGESTED_LINK]->() RETURN count(r) AS suggested } "
     "RETURN notes, links, embedded, suggested"
 )
+# item 30: notes under Business, for brain/company.py to decide which may be offered (pointers only)
+BUSINESS_NOTES: LiteralString = (
+    "MATCH (n:Note) WHERE n.domain = 'business' OR n.domain STARTS WITH 'business/' "
+    "RETURN n.drive_id AS drive_id, n.title AS title, n.type AS type, n.domain AS domain, n.tags AS tags, "
+    "n.summary AS summary, toString(n.modified_time) AS modified_time"
+)
 CLEAR_ALL: LiteralString = (
     "MATCH (n) WHERE n:Note OR n:Folder OR n:Tag OR n:Stub OR n:Domain OR n:NoteKey "
     "OR n:IndexerRun OR n:BrainMeta OR n:Tombstone CALL (n) { DETACH DELETE n } IN TRANSACTIONS OF 1000 ROWS"

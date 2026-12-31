@@ -428,7 +428,11 @@ def _static_first(command: list[str]) -> int:
         return 0
     if not has or not _is_full_check(command) or memory_pressure() >= 4:
         return 0
-    rc = subprocess.run([command[0], "static"]).returncode
+    with open(
+        state_dir() / "static.lock", "w"
+    ) as one:  # one at a time: several type checks at once fill the memory
+        fcntl.flock(one, fcntl.LOCK_EX)
+        rc = subprocess.run([command[0], "static"]).returncode
     if rc:
         _say(
             "not queued: `make static` failed (above). Fix that first; the full check would stop at the same place."

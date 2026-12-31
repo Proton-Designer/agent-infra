@@ -90,7 +90,10 @@
     ul.__busy = true;
     fetch("/dashboard/receipts?room=" + encodeURIComponent(room), { credentials: "same-origin", headers: { Accept: "application/json" } })
       .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (d) { if (d && doc.contains(ul)) apply(ul, d); })
+      .then(function (d) { if (!d || !doc.contains(ul)) return;
+        if (stuck(ul) || !window.Chat || !window.Chat.keep) apply(ul, d);
+        else window.Chat.keep(ul, function () { apply(ul, d); });  // read further up: the lines they add above do not push the text away
+      })
       .catch(function () { /* quiet: the next event retries */ })
       .then(function () { ul.__busy = false; if (ul.__again) { ul.__again = false; refresh(ul); } });
   }
