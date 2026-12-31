@@ -331,3 +331,16 @@ button.copy { min-height:26px; padding:0 8px; font-size:11.5px; border-radius:6p
   .tp-tip { position:fixed; top:auto; align-self:flex-start; left:12px; right:12px; width:auto; margin-top:38px; }
   .tp { position:static; }
 }
+
+/* ---- dialogs of the Settings tabs. The page behind an open one stands still */
+html:has(.set-dlg[open]) { overflow:hidden; scrollbar-gutter:stable; }
+.set-dlg { width:min(460px,calc(100vw - 24px)); max-width:none; max-height:calc(100dvh - 48px); padding:20px; border:1px solid var(--line2); border-radius:16px; background:var(--s1); color:var(--fg); box-shadow:var(--shadow-lg); overflow-wrap:anywhere; }
+.set-dlg::backdrop { background:rgba(0,0,0,.5); }
+.set-dlg h2 { font-size:17px; } .set-dlg h2:focus { outline:0; }
+.set-dlg.small .set-ask > p { color:var(--muted); } .set-dlg.small .rules-note { color:var(--fg)!important; }
+.set-dlg.small .set-btns { justify-content:flex-end; margin-top:8px; }
+.set-btns { display:flex; flex-wrap:wrap; gap:8px; } .set-btns form { margin:0; } .set-dlg .set-ask { display:grid; gap:10px; }
+@media (max-width:760px) {
+  .set-dlg.small { margin:auto auto calc(12px + env(safe-area-inset-bottom,0px)); } .set-dlg.small .set-btns > *, .set-dlg.small .set-btns form button { flex:1; width:100%; }
+  .set-dlg button, .set-dlg .btn { min-height:44px; }
+}

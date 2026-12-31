@@ -153,7 +153,8 @@
   });
   doc.addEventListener("cancel", function (e) { if (up(e, "#board-root")) { e.preventDefault(); shut(e.target); } }, true);
   window.addEventListener("beforeunload", function (e) { if (dirty()) e.preventDefault(); });
-  if (window.visualViewport) {  // the keyboard of a phone covers the foot of a dialog that is as high as the screen
+  if (window.visualViewport && !window.__setFit) {  // once: nav.js does not take this listener away on leaving
+    window.__setFit = true;  // the keyboard of a phone covers the foot of a dialog that is as high as the screen
     var fit = function () { doc.documentElement.style.setProperty("--set-vh", window.visualViewport.height + "px"); };
     window.visualViewport.addEventListener("resize", fit); fit();
   }

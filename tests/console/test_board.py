@@ -157,7 +157,7 @@ async def test_with_every_part_off_the_page_loads_and_each_section_says_so(hub, 
     assert r.status_code == 200 and "default-src 'self'" in r.headers["content-security-policy"]
     for line in (
         "Every part is off", "Nothing needs you", "Nothing saved yet", "Nothing on the board",
-        "No card has been built yet", "Facts are not on: no agent gets it",
+        "No card has been built yet", "“Remember what you say” is off, so no agent gets this",
     ):  # fmt: skip
         assert line in r.text, line
     body = r.text.split('id="board-root"')[1].split("</main>")[0]

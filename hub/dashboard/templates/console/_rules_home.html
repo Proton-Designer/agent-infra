@@ -3,16 +3,16 @@
 <div id="rules-root" data-qa="rules-home" class="wide rules r-b">
 {% if note %}<p class="rules-note{{ ' bad' if bad }}" role="{{ 'alert' if bad else 'status' }}">{{ note }}</p>{% endif %}
 {% if down %}<section class="r-card"><p class="muted">{{ down }}</p></section>{% else %}
-<header class="r-top"><span class="r-state" data-qa="rules-state">{{ in_force }} in force</span></header>
+{% if not live_now %}<header class="r-top"><span class="r-state" data-qa="rules-state">{{ in_force }} in force</span></header>{% endif %}
 {% if bad_item %}<p class="rules-note bad" role="alert">That item does not exist any more. Showing {{ default_name }}.</p>{% endif %}
 {% if ask %}{% include "console/_rules_ask.html" %}{% endif %}
 {% if live_now %}<section class="r-card r-active" aria-label="Active now">
+<span class="r-state" data-qa="rules-state" title="{{ in_force }} in force">In force</span>
 {% for a in live_now %}<div class="r-live">
 <div><div class="r-live-name">{{ a.name }} on {{ a.target_name }}</div>
 <div class="muted">Started {{ a.started }}, {{ a.how }}{% if a.ends %} · ends {{ a.ends }}, then back to {{ default_name }}{% else %} · stays until you change it{% endif %}</div></div>
-<form hx-post="/dashboard/rules-do/deactivate" hx-target="#rules-root" hx-swap="outerHTML show:top"><input type="hidden" name="target" value="{{ a.target }}"><input type="hidden" name="item" value="{{ item }}"><button type="submit" data-qa="rules-back-to-default">Back to default…</button></form>
+<form hx-post="/dashboard/rules-do/deactivate" hx-target="#rules-root" hx-swap="outerHTML"><input type="hidden" name="target" value="{{ a.target }}"><input type="hidden" name="item" value="{{ item }}"><button type="submit" data-qa="rules-back-to-default">Back to default…</button></form>
 </div>{% endfor %}
-<p class="muted r-hint">{{ owner_note }}</p>
 </section>{% endif %}
 
 <div class="r-split">
