@@ -1,17 +1,21 @@
-<div id="setup" data-qa="setup" hx-get="/dashboard/fragments/setup" hx-trigger="every 15s" hx-swap="outerHTML">
-<p class="{{ 'ok' if view.left == 0 else 'muted' }}" role="status">{% if view.left == 0 %}Nothing left to set up.{% else %}{{ view.left }} step{{ "s" if view.left != 1 }} left.{% endif %}</p>
-{% for s in view.sections %}
-<section class="wide"><h2>{{ s.title }}{% if s.blurb %} <span class="muted">{{ s.blurb }}</span>{% endif %}</h2>
-{% for i in s['items'] %}
-<div class="card setup {{ i.state }}">
-<div><b>{{ i.label }}</b> <span class="chip {{ 'ok' if i.state == 'done' else ('warn' if i.state == 'todo' else 'off') }}">{{ {'done': 'done', 'todo': 'to do', 'optional': 'optional', 'unknown': 'unknown'}[i.state] }}</span></div>
-<div class="muted">{{ i.summary }}</div>
-{% if i.state != 'done' and i.steps %}<ol>{% for st in i.steps %}<li>{{ st }}</li>{% endfor %}</ol>{% endif %}
-{% for c in i.commands %}<div><code>{{ c }}</code></div>{% endfor %}
-{% if i.runbook %}<div class="muted">Details: <code>{{ i.runbook }}</code></div>{% endif %}
-{% if i.href and i.state != 'done' %}<a href="{{ i.href }}">Open</a>{% endif %}
-</div>
-{% endfor %}
-</section>
-{% endfor %}
+{# Settings > System: what is still to do first, then what is optional, then what is done in one line. data-steady: the refresh every 15 s
+   writes only what changed, so an opened row stays open (os.js). #}
+{% macro how(i) %}{% if i.steps %}<ol>{% for st in i.steps %}<li>{{ st }}</li>{% endfor %}</ol>{% endif %}
+{% for c in i.commands %}<div class="set-copy"><code class="n-cmd">{{ c }}</code><button type="button" data-copy="{{ c }}">Copy</button></div>{% endfor %}
+{% if i.runbook %}<p>More in <code>{{ i.runbook }}</code></p>{% endif %}
+{% if i.href %}<div class="set-btns"><a class="btn" href="{{ i.href }}">Open</a></div>{% endif %}{% endmacro %}
+{% set items = view.sections|map(attribute="items")|sum(start=[]) %}
+{% set todo, done = items|selectattr("state", "equalto", "todo")|selectattr("counted")|list, items|selectattr("state", "equalto", "done")|list %}
+{% set worth = items|selectattr("state", "equalto", "todo")|rejectattr("counted")|list %}  {# not one of the counted steps #}
+{% set other = worth + items|rejectattr("state", "in", ["todo", "done"])|list %}
+<div id="setup" class="set" data-qa="setup" data-steady hx-get="/dashboard/fragments/setup" hx-trigger="every 15s" hx-swap="outerHTML">
+<p class="set-glance" role="status"><span class="set-st {{ 'ok' if view.left == 0 else 'bad' }}">{% if view.left == 0 %}Nothing left to set up{% else %}{{ view.left }} step{{ "s" if view.left != 1 }} left{% endif %}</span></p>
+{% if todo %}<section aria-label="To do"><h2>To do</h2><div class="n-list">
+{% for i in todo %}<div class="set-row"><strong class="set-name">{{ i.label }}</strong><div class="set-desc"><span class="set-st bad">To do.</span> {{ i.summary }}</div>
+<div class="set-note"><div class="set-ask">{{ how(i) }}</div></div></div>{% endfor %}</div></section>{% endif %}
+{% if other %}<section aria-label="Optional"><h2>Optional</h2><div class="n-list">
+{% for i in other %}<details class="set-fold"><summary class="set-row"><strong class="set-name">{{ i.label }}</strong><span class="set-desc"><span class="set-st{{ ' bad' if i.state == 'todo' }}">{{ {"unknown": "Not checked.", "todo": "Worth doing."}.get(i.state, "Optional.") }}</span> {{ i.summary }}</span>{% if i.steps or i.commands or i.runbook %}<span class="set-ctl set-how">How</span>{% endif %}</summary>
+<div class="set-note"><div class="set-ask">{{ how(i) }}</div></div></details>{% endfor %}</div></section>{% endif %}
+{% if done %}<section aria-label="Done"><div class="n-list"><details class="set-later"><summary><h3 class="n-g">Done</h3> <span>{{ done|map(attribute="label")|join(", ") }}</span></summary>
+{% for i in done %}<div class="set-row"><strong class="set-name">{{ i.label }}</strong><div class="set-desc"><span class="set-st ok">Done.</span> {{ i.summary }}</div></div>{% endfor %}</details></div></section>{% endif %}
 </div>

@@ -42,7 +42,7 @@
 .set-note .set-ask h4 { font-size:14px; color:var(--fg); text-transform:none; letter-spacing:0; }
 .set-ask ol, .chats-fix ol { margin:0; padding-left:20px; display:grid; gap:8px; }
 .set-copy { display:flex; gap:8px; align-items:flex-start; margin-top:6px; }
-.set-copy .n-cmd { flex:0 1 auto; min-width:0; max-height:9em; overflow:auto; padding:7px 10px; white-space:pre-wrap; overflow-wrap:anywhere; user-select:all; }
+.set-copy button { flex:none; } .set-copy .n-cmd { flex:0 1 auto; min-width:0; max-height:9em; overflow:auto; padding:7px 10px; white-space:pre-wrap; overflow-wrap:anywhere; user-select:all; }
 .set-wait::before { content:""; display:inline-block; width:12px; height:12px; margin-right:8px; border:2px solid var(--line2); border-top-color:var(--accent); border-radius:50%; vertical-align:-1px; animation:set-turn .9s linear infinite; }
 @keyframes set-turn { to { transform:rotate(1turn); } }
 .set-pw > summary { color:var(--accent); padding:0; min-height:28px; align-content:center; }
@@ -110,3 +110,9 @@
 /* the keyboard of a phone is up: the list gets what is left, the button stays in sight */
 @media (max-width:760px) and (max-height:560px) { .chats-who { display:none; } }
 @media (prefers-reduced-motion:reduce) { .set *, .set *::before, .set *::after { transition:none!important; animation-duration:3s!important; } }
+/* System: a row that opens */
+#setup.set { display:grid; grid-template-columns:minmax(0,1fr); gap:20px; } .set-intro h2 { margin:0 0 2px; } .set-intro p { margin:0; font-size:13px; }
+.set-fold > summary { list-style:none; cursor:pointer; padding:11px 16px; color:var(--fg); } .set-fold > summary::-webkit-details-marker { display:none; } .set-fold > summary:hover { background:var(--s2); }
+.set-fold > .set-note { margin:0 16px 12px; } .set-how { color:var(--accent); font-size:13px; font-weight:550; }
+.set-how::after { content:""; width:7px; height:7px; margin-top:-3px; border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:rotate(45deg); } .set-fold[open] .set-how::after { margin-top:3px; transform:rotate(225deg); }
+.set-ask p { font-size:13px; }
