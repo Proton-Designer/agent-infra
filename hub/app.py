@@ -269,6 +269,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             settings.sorter_accounts,
             lambda a: ClaudeChooser(settings.sorter_claude, a),
             settings.wake_timezone,
+            visible=settings.board != "off",  # it is shown on the new Home only
         )
         quota.configure(settings.quota_lite_pct, settings.quota_hold_pct)
         quota_task: asyncio.Task[None] | None = None
@@ -316,10 +317,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ground = alive.start_ground(db, folder)
             # a turn is one Haiku session at most, 2 minutes when it hangs
             ground.append(alive.start("scratch pad", 900, scratch.loop(app.state.pad)))
-            if settings.board != "off":  # it is shown on the new Home only
-                ground.append(
-                    alive.start("AI news", 1800, news_service.loop(app.state.news), outside=True)
-                )
+            # a source that does not answer is skipped; a turn that fails is ours
+            ground.append(alive.start("AI news", 1800, news_service.loop(app.state.news)))
         if settings.reaper_interval_s > 0:
             ground.append(
                 alive.start(

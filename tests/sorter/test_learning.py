@@ -156,36 +156,65 @@ async def test_a_move_teaches_every_message_of_it_and_undo_takes_it_back(house: 
     await result(house, id="c", project_id="p", landed=0)  # the trial: nothing was made of it
     await project(house, "school")
     for _ in range(2):  # twice says it once
-        assert await learning.follow(house.db, HIM, "p", house.now) == "School"
+        assert await learning.follow(house.db, HIM, "p", "yuen", house.now) == "School"
     assert await active(house) == [(a, "school"), (b, "school")]
     assert len(await house.rows("SELECT * FROM sort_examples")) == 2
     assert {r["id"]: r["mark"] for r in await house.results()} == {"a": "wrong", "b": "wrong", "c": None}  # fmt: skip
     await project(house, "work")
-    assert await learning.follow(house.db, HIM, "p", house.now) == "Work"
+    assert await learning.follow(house.db, HIM, "p", "school", house.now) == "Work"
     assert await active(house) == [(a, "work"), (b, "work")]
     await project(house, "yuen")
-    assert await learning.follow(house.db, HIM, "p", house.now) == ""
+    assert await learning.follow(house.db, HIM, "p", "work", house.now) == ""
     assert await active(house) == []
     assert {r["mark"] for r in await house.results()} == {None}
+
+
+async def test_an_undo_of_something_else_leaves_his_correction(house: House, tree: None):
+    await result(house, id="a", project_id="p")
+    await project(house, "yuen")
+    await trial.mark(house.db, HIM, "a", False, house.now, domain_id="school")
+    assert (
+        await learning.follow(house.db, HIM, "p", "yuen", house.now) == ""
+    )  # its domain is what it was
+    assert await active(house) == [("a", "school")]
+    assert [r["mark"] for r in await house.results()] == ["wrong"]
+
+
+async def test_moved_away_and_back_what_he_had_said_counts_again(house: House, tree: None):
+    await result(house, id="a", project_id="p", mark="wrong")
+    async with house.db.write() as c:
+        async with c.execute("SELECT * FROM sort_results WHERE id='a'") as cur:
+            await learning.keep(c, await cur.fetchone(), house.now)
+    await result(house, id="b", project_id="p", mark="right")
+    await result(house, id="d", project_id="p")
+    await trial.mark(house.db, HIM, "d", False, house.now, domain_id="work")
+    was = "yuen"
+    for domain in ("school", "work", "yuen"):
+        await project(house, domain)
+        await learning.follow(house.db, HIM, "p", was, house.now)
+        was = domain
+    left = await house.rows("SELECT * FROM sort_examples WHERE active=1 ORDER BY result_id")
+    assert [(r["result_id"], r["domain_id"], r["verdict"]) for r in left] == [("a", "yuen", "keep"), ("d", "work", None)]  # fmt: skip
+    assert {r["id"]: r["mark"] for r in await house.results()} == {"a": "wrong", "b": "right", "d": "wrong"}  # fmt: skip
 
 
 async def test_what_teaches_nothing(house: House, tree: None):
     await result(house, id="a", project_id="p", mark="right")
     await project(house, "school", found_by="ayman")
-    assert await learning.follow(house.db, HIM, "p", house.now) == ""  # one he made himself
+    assert await learning.follow(house.db, HIM, "p", "yuen", house.now) == ""  # one he made himself
     await project(house, "gone")
-    assert await learning.follow(house.db, HIM, "p", house.now) == ""
-    assert await learning.follow(house.db, HIM, "nothing", house.now) == ""
+    assert await learning.follow(house.db, HIM, "p", "yuen", house.now) == ""
+    assert await learning.follow(house.db, HIM, "nothing", None, house.now) == ""
     assert await active(house) == []
     assert [r["mark"] for r in await house.results()] == ["right"]  # his mark stands
     with pytest.raises(HubError):
-        await learning.follow(house.db, AGENT, "p", house.now)
+        await learning.follow(house.db, AGENT, "p", "yuen", house.now)
 
 
 async def test_an_unclear_one_he_placed_teaches_even_the_guessed_domain(house: House, tree: None):
     await result(house, id="a", project_id="p", verdict="unclear", domain_id="yuen")
     await project(house, "yuen")
-    assert await learning.follow(house.db, HIM, "p", house.now) == "Yuen"
+    assert await learning.follow(house.db, HIM, "p", None, house.now) == "Yuen"
     assert await active(house) == [("a", "yuen")]
 
 
