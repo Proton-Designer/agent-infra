@@ -129,3 +129,5 @@ html:has(nav.n-tabs){scrollbar-gutter:stable}nav.n-tabs{grid-column:1/-1;min-wid
 @media(max-width:760px){.n-tabs a{padding:0 9px}.n-edit summary,.n-ed button,.n-ed input,.n-cat .n-ed input,.n-cat .n-ed button{min-height:44px}.n-txt .n-edit:not([open]) summary,.n-txt .n-split{display:inline-flex;align-items:center;min-height:44px;min-width:44px}.n-cat .n-ed{flex-basis:100%;max-width:none}.n-new>summary{min-height:44px}.n-sw{min-height:28px!important;position:relative}.n-sw::before{content:"";position:absolute;inset:-9px -4px}}
 .n-find{position:sticky;top:-6px;z-index:1;background:var(--s1);margin:-6px -6px 4px;padding:8px 8px 4px}.n-pop .n-find input,.n-pop>input[data-find]{width:100%;min-height:44px;font-size:16px;margin:0}
 .n-opt.off,.n-opt.off small{color:var(--muted)}.n-opt.off span small{display:block;font-size:12px}
+/* every agent of the hub: about seven, then it scrolls in its box */
+section[aria-labelledby=h-speak]>.n-list{max-height:min(400px,55dvh);overflow-y:auto;scrollbar-width:thin}
