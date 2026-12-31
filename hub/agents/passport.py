@@ -20,7 +20,7 @@ from typing import Any
 
 import aiosqlite
 
-from hub.agents import alias
+from hub.agents import alias, profile
 from hub.agents.label import owner_label
 from hub.auth.audit import audit
 from hub.auth.tokens import in_seconds
@@ -287,11 +287,12 @@ def _reachability(r: Any) -> str | None:
     )
 
 
-async def passport(db: Database, agent_id: str) -> dict[str, Any] | None:
+async def passport(db: Database, agent_id: str, outside: bool = False) -> dict[str, Any] | None:
+    """`outside` (a public or external caller): no words typed by the owner or taken from a team, only the agent's own or its type's."""
     agent_id = await alias.resolve(db, agent_id)
     r = await db.fetchone(
         "SELECT a.id, a.display_name, a.kind, a.lifecycle, a.parent_id, a.machine, a.trust_tier, a.created_at, a.expires_at,"
-        " a.revoked_at, a.passport_no, a.agent_type, a.purpose, a.lifetime, a.owner, a.wake, p.heartbeat_at,"
+        " a.revoked_at, a.passport_no, a.agent_type, a.purpose, a.agent_card, a.lifetime, a.owner, a.wake, p.heartbeat_at,"
         " p.connected, p.status AS pstatus"
         " FROM agents a LEFT JOIN presence p ON p.agent_id = a.id WHERE a.id=?",
         (agent_id,),
@@ -313,6 +314,15 @@ async def passport(db: Database, agent_id: str) -> dict[str, Any] | None:
         state = "expired"
     else:
         state = "active"
+    typed = None if outside else profile.registered_purpose(r["agent_card"])
+    team = None if outside or r["purpose"] or typed else await profile.team_purpose(db, r["id"])
+    written = [
+        (r["purpose"], "declared"),
+        (typed, "registration"),
+        (team, "team"),
+        ((tpl or {}).get("default_purpose"), "template"),
+    ]
+    purpose, source = next(((p, s) for p, s in written if p), (None, None))
     return {
         "agent_id": r["id"],
         "verification": r["passport_no"],
@@ -325,8 +335,9 @@ async def passport(db: Database, agent_id: str) -> dict[str, Any] | None:
         "machine": r["machine"],
         "display_name": r["display_name"],
         "label": owner_label(r["id"], r["display_name"]),
-        "purpose": r["purpose"] or ((tpl or {}).get("default_purpose") if tpl else None),
+        "purpose": purpose,
         "purpose_declared": bool(r["purpose"]),
+        "purpose_source": source,
         "created_at": r["created_at"],
         "last_seen": r["heartbeat_at"],
         "parent_id": r["parent_id"],
