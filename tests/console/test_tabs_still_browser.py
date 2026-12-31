@@ -24,7 +24,17 @@ TABS = [
 ]
 AT = """(function () {
   var f = function (s) { var r = document.querySelector(s).getBoundingClientRect(); return [Math.round(r.left), Math.round(r.top)]; };
-  return JSON.stringify([location.pathname, f('h1'), f('nav.n-tabs'), f('nav.n-tabs a')]);
+  var strip = document.querySelector('nav.n-tabs'), w = Math.round(strip.getBoundingClientRect().width);
+  return JSON.stringify([location.pathname, f('h1'), f('nav.n-tabs'), f('nav.n-tabs a'), w]);
+})()"""
+
+
+COVERED = """(function () {
+  var b = document.querySelector('.n-bell'); if (!b) return false; var r = b.getBoundingClientRect();
+  return [...document.querySelectorAll('nav.n-tabs a')].some(function (a) {
+    var s = a.closest('nav').getBoundingClientRect(), q = a.getBoundingClientRect(), left = Math.max(q.left, s.left), right = Math.min(q.right, s.right);
+    return left < right && left < r.right && r.left < right && q.top < r.bottom && r.top < q.bottom;
+  });
 })()"""
 
 
@@ -59,6 +69,11 @@ def test_no_tab_switch_moves_the_heading_or_the_tabs() -> None:
                     # he swipes the strip until the tab he wants is in sight, as far as that takes and no further
                     page.js(f"document.querySelector(\"{link}\").scrollIntoView({{block: 'nearest', inline: 'nearest'}}); 1")  # fmt: skip
                     before = page.js(AT)
+                    assert not page.js(COVERED), (
+                        width,
+                        start,
+                        "the Alerts button lies over the tabs",
+                    )
                     page.js(f'document.querySelector("{link}").click(); 1')
                     qa.until(page, f"location.pathname === '{to}' && !!document.querySelector(\"{link}.on\")", to)  # fmt: skip
                     qa.until(page, "!document.querySelector('main.page').hasAttribute('hx-disable')", "drawn")  # fmt: skip
