@@ -32,7 +32,8 @@ POSTS: dict[str, dict[str, Any]] = {
     "mode": {"part": "facts", "to": "shadow"},
     "keep": {"days": "30"},
     "chats": {},
-    "chat": {"chat_id": "x", "to": "on"},
+    "chats-save": {"shown": "x", "on": "x", "password": "not a real one"},
+    "chats-password": {"old": "x", "new": "y" * 8, "again": "y" * 8},
 }
 
 

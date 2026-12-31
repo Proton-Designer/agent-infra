@@ -5,10 +5,12 @@ played by the user who runs the tests (TEST_ROOT_UID)."""
 from __future__ import annotations
 
 import atexit
+import hashlib
 import os
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -52,7 +54,8 @@ def binary(sanitized: bool = False, source: str = "reader.c", root: int | None =
     flags = [*STRICT, *(SANITIZE if sanitized else ["-O2"])]
     made = subprocess.run(
         [cc, *flags, f'-DTEST_BASE="{home()}"', f"-DTEST_ROOT_UID={os.getuid() if root is None else root}",
-         "-o", str(out), str(FOLDER / source), "-lsqlite3"],
+         "-o", str(out), str(FOLDER / source), "-lsqlite3",
+         *(["-lcrypto"] if source == "chats.c" and sys.platform != "darwin" else [])],
         capture_output=True, text=True, timeout=180,
     )  # fmt: skip
     assert made.returncode == 0, made.stderr
@@ -93,6 +96,26 @@ class Places:
             raw if raw is not None else "".join(f"{x}\n" for x in lines).encode()
         )
         self.allowed.chmod(mode)
+
+    @property
+    def helper(self) -> Path:
+        return self.folder / "chats.sock"
+
+    @property
+    def password(self) -> Path:
+        return self.folder / "password"
+
+    @property
+    def tries(self) -> Path:
+        return self.folder / "tries"
+
+    def set_password(self, password: str, rounds: int = 1000) -> None:
+        """What install.sh's question leaves behind."""
+        salt = os.urandom(16)
+        kept = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, rounds, 32)
+        self.password.unlink(missing_ok=True)
+        self.password.write_text(f"{rounds} {salt.hex()} {kept.hex()}\n")
+        self.password.chmod(0o600)
 
     def approve(self, at: datetime) -> None:
         """What he does with allow-chats: the wish becomes the list, a new chat from now on."""
@@ -150,6 +173,19 @@ class Reader:
             )
             assert "Sanitizer" not in self.said and "runtime error" not in self.said, self.said
         return self.said
+
+
+class Helper(Reader):
+    """One running chats-helper."""
+
+    def __init__(self, places: Places, *, sanitized: bool = False) -> None:
+        self.places, self.sanitized = places, sanitized
+        self.process = subprocess.Popen(
+            [str(binary(sanitized, "chats.c"))], stderr=subprocess.PIPE, stdout=subprocess.DEVNULL
+        )
+        assert self.process.stderr
+        self.first = self.process.stderr.readline().decode()
+        self.said = ""
 
 
 def connect(places: Places, timeout: float = 30) -> socket.socket:

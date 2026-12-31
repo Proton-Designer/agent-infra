@@ -14,25 +14,20 @@
  * It takes no argument and nothing from the environment but SUDO_UID, which sudo sets. It starts no other program.
  * Exit: 0 done or nothing to do, 1 refused or answered with no, 2 wrong use. */
 
-#include "locked.h"
+#include "list.h"
 
 #include <grp.h>
 #include <pwd.h>
 #include <signal.h>
 #include <stdlib.h>
-#include <sys/socket.h>
-#include <sys/time.h>
-#include <sys/un.h>
 #include <termios.h>
 #include <time.h>
 
 #define WISH "/Library/Application Support/agent-infra/messages-wish"
 #define PATHS 1024
-#define REPLY_MAX 8192
 #define NAME_BYTES 480
 #define SHOWN 60       /* characters of a name */
 #define SHOWN_WHO 5    /* numbers or addresses of a chat */
-#define WAIT_S 20
 
 static struct chat_allowed now_list[ALLOW_CHATS], again[ALLOW_CHATS], wish[ALLOW_CHATS], next_list[ALLOW_CHATS];
 
@@ -85,7 +80,6 @@ static void show(const unsigned char *s, size_t n) {
     }
 }
 
-/* ---- asking the reader for one name --------------------------------------------------------------- */
 static int unhex(const char **p, unsigned char *to, size_t max, size_t *n) {
     static const char digits[] = "0123456789abcdef";
     const char *s = *p;
@@ -107,34 +101,6 @@ static int skip(const char **p, const char *what) {
     if (strncmp(*p, what, n) != 0) return 0;
     *p += n;
     return 1;
-}
-
-/* the answer to NAME <chat id> in `reply`, ended by NUL. 0 when there is none */
-static int ask_name(const char *chat, char *reply) {
-    char line[CHAT_ID_MAX + 16];
-    int n = snprintf(line, sizeof line, "NAME %s\n", chat);
-    struct sockaddr_un at;
-    memset(&at, 0, sizeof at);
-    at.sun_family = AF_UNIX;
-    if (n < 0 || (size_t)n >= sizeof line || sizeof SOCKET_PATH > sizeof at.sun_path) return 0;
-    memcpy(at.sun_path, SOCKET_PATH, sizeof SOCKET_PATH);
-    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (fd < 0) return 0;
-    struct timeval wait = {WAIT_S, 0};
-    size_t len = 0;
-    int good = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait) == 0 &&
-               connect(fd, (struct sockaddr *)&at, sizeof at) == 0 && send(fd, line, (size_t)n, 0) == n;
-    while (good) {
-        ssize_t got = recv(fd, reply + len, REPLY_MAX - 1 - len, 0);
-        if (got < 0 && errno == EINTR) continue;
-        if (got < 0) good = 0;
-        if (got <= 0) break;
-        len += (size_t)got;
-        if (len >= REPLY_MAX - 1) good = 0;
-    }
-    close(fd);
-    reply[len] = '\0';
-    return good && strlen(reply) == len;
 }
 
 /* prints one chat. 1 shown, 0 there is no such chat, -1 the reader did not give its name */
@@ -217,43 +183,6 @@ static int read_wish(uid_t user) {
     return len < 0 ? -1 : parse_list(buf, (size_t)len, 0, wish);
 }
 
-/* ---- writing the list ------------------------------------------------------------------------------ */
-static int same(const struct chat_allowed *a, int n, const struct chat_allowed *b, int m) {
-    if (n != m) return 0;
-    for (int i = 0; i < n; i++)
-        if (a[i].since_us != b[i].since_us || strcmp(a[i].id, b[i].id) != 0) return 0;
-    return 1;
-}
-
-static int write_list(int dir, int n) {
-    static char buf[ALLOW_CHATS * (CHAT_ID_MAX + 24)];
-    size_t len = 0;
-    for (int i = 0; i < n; i++) {
-        int w = snprintf(buf + len, sizeof buf - len, "%lld %s\n", next_list[i].since_us, next_list[i].id);
-        if (w < 0 || (size_t)w >= sizeof buf - len) return 0;
-        len += (size_t)w;
-    }
-    if (len > ALLOW_MAX) return 0;
-    unlinkat(dir, "allowed.new", 0); /* one left behind by a crash */
-    int fd = openat(dir, "allowed.new", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
-    if (fd < 0) return 0;
-    size_t at = 0;
-    while (at < len) {
-        ssize_t put = write(fd, buf + at, len - at);
-        if (put < 0 && errno == EINTR) continue;
-        if (put <= 0) break;
-        at += (size_t)put;
-    }
-    int good = at == len && fchmod(fd, 0644) == 0 && fsync(fd) == 0;
-    if (close(fd) != 0) good = 0;
-    if (good && renameat(dir, "allowed.new", dir, "allowed") == 0) {
-        fsync(dir);
-        return 1;
-    }
-    unlinkat(dir, "allowed.new", 0);
-    return 0;
-}
-
 /* only the word yes, typed on the terminal after the question */
 static int says_yes(void) {
     char said[64];
@@ -268,12 +197,6 @@ static int says_yes(void) {
     }
     close(tty);
     return yes;
-}
-
-static int find(const struct chat_allowed *list, int n, const char *id) {
-    for (int i = 0; i < n; i++)
-        if (strcmp(list[i].id, id) == 0) return i;
-    return -1;
 }
 
 int main(int argc, char **argv) {
@@ -354,7 +277,7 @@ int main(int argc, char **argv) {
     int n_again = read_locked(dir, again);
     if ((n_again < 0) != (had < 0) || (had >= 0 && !same(now_list, n_now, again, n_again)))
         return refuse("The list changed while you were reading. Run it again.");
-    if (!write_list(dir, n_next)) return refuse("The list could not be written.");
+    if (!write_list(dir, next_list, n_next)) return refuse("The list could not be written.");
     printf("Written. %d chat%s allowed.\n", n_next, n_next == 1 ? " is" : "s are");
     return 0;
 }

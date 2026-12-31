@@ -194,7 +194,10 @@ async def forget_source(
 
     async def do() -> str:
         n = await service.forget(get_db(request), ctx, source_id)
-        await imessage.publish(get_db(request), board._board(request).collect)  # noqa: SLF001
+        cfg = board._board(request).collect  # noqa: SLF001
+        await imessage.publish(get_db(request), cfg)
+        if service.entry_of(source_id).kind == "imessage":
+            await picking.empty(cfg)  # fewer chats: no password
         return f"Deleted: {n} stored entr{'y' if n == 1 else 'ies'}."
 
     return await board._act(request, ctx, "sources", "source", source_id, do, show=_body)  # noqa: SLF001
@@ -204,9 +207,15 @@ async def forget_source(
 CHAT_ID = 200
 
 
-async def _with_picker(request: Request, query: str, ones_open: bool, **more: Any) -> HTMLResponse:
+async def _with_picker(
+    request: Request,
+    query: str,
+    ones_open: bool,
+    pressed: tuple[set[str], set[str]] | None = None,
+    **more: Any,
+) -> HTMLResponse:
     picker = await view.picker(
-        board._board(request), await _ctx(request), board._now(), query, ones_open  # noqa: SLF001
+        board._board(request), await _ctx(request), board._now(), query, ones_open, pressed  # noqa: SLF001
     )  # fmt: skip
     return await _body(request, picker=picker, **more)
 
@@ -215,39 +224,68 @@ def _search(q: str) -> str:
     return " ".join(q.split())[:80]
 
 
+def _boxes(shown: list[str], on: list[str]) -> tuple[set[str], set[str]]:
+    """The chats a panel showed, and the ticked ones among them."""
+    if len(shown) > 1000 or len(on) > 1000 or any(len(i) > CHAT_ID for i in (*shown, *on)):
+        raise HTTPException(400, detail={"code": "bad_request", "message": "too much"})
+    return set(shown), set(on)
+
+
 @router.post("/board-settings/chats", response_class=HTMLResponse)
 async def chats(
     request: Request,
     q: str = Form(default="", max_length=TEXT),
+    shown: list[str] = Form(default=[]),
+    on: list[str] = Form(default=[]),
     ctx: AuthContext = Depends(board._him),  # noqa: SLF001
 ) -> HTMLResponse:
+    """Opens the panel, or searches in it: what is ticked and not saved yet comes along."""
     await board._noted(request, ctx, "chats", "imessage", True)  # noqa: SLF001
-    return await _with_picker(request, _search(q), False)
+    return await _with_picker(request, _search(q), False, _boxes(shown, on) if shown else None)
 
 
-@router.post("/board-settings/chat", response_class=HTMLResponse)
-async def chat(
+# the passwords carry no length rule here: a refusal by the framework could say the value back
+@router.post("/board-settings/chats-save", response_class=HTMLResponse)
+async def chats_save(
     request: Request,
-    chat_id: str = Form(max_length=CHAT_ID),
-    to: str = Form(max_length=ID),
+    password: str = Form(default=""),
     q: str = Form(default="", max_length=TEXT),
+    shown: list[str] = Form(default=[]),
+    on: list[str] = Form(default=[]),
     ones: str = Form(default="", max_length=ID),
     ctx: AuthContext = Depends(board._him),  # noqa: SLF001
 ) -> HTMLResponse:
-    if to not in ("on", "off"):
-        raise HTTPException(400, detail={"code": "bad_mode", "message": "on or off"})
+    b = board._board(request)  # noqa: SLF001
+    boxes = _boxes(shown, on)
+    done: list[bool] = []
+
+    async def do() -> str:
+        said = await picking.save(b.db, ctx, b.collect, *boxes, password, board._now())  # noqa: SLF001
+        done.append(True)
+        return said
+
+    async def show(req: Request, **more: Any) -> HTMLResponse:
+        # refused: the boxes stay as he left them
+        return await _with_picker(req, _search(q), bool(ones), None if done else boxes, **more)
+
+    return await board._act(request, ctx, "chats", "chats_save", "imessage", do, show=show)  # noqa: SLF001
+
+
+@router.post("/board-settings/chats-password", response_class=HTMLResponse)
+async def chats_password(
+    request: Request,
+    old: str = Form(default=""),
+    new: str = Form(default=""),
+    again: str = Form(default=""),
+    ctx: AuthContext = Depends(board._him),  # noqa: SLF001
+) -> HTMLResponse:
     b = board._board(request)  # noqa: SLF001
 
     async def do() -> str:
-        did = await picking.choose(b.db, ctx, b.collect, chat_id, to == "on", board._now())  # noqa: SLF001
-        return {
-            "ticked": "Chosen. It is read once you run the command below: nothing older than that.",
-            "unticked": "The hub does not read it any more. The command below takes it off the reader's list too.",
-            "disconnected": "No chat is chosen: disconnected. The hub reads nothing more. The command below empties the reader's list too.",
-        }[did]
+        return await picking.change_password(ctx, b.collect, old, new, again)
 
-    show = partial(_with_picker, query=_search(q), ones_open=bool(ones))
-    return await board._act(request, ctx, "chats", "chat", "imessage", do, show=show)  # noqa: SLF001
+    show = partial(_with_picker, query="", ones_open=False)
+    return await board._act(request, ctx, "chats", "chats_password", "imessage", do, show=show)  # noqa: SLF001
 
 
 # ---- sorting

@@ -35,7 +35,7 @@ WHY = {
     "slow": "the reader took too long",
     "bad_answer": "the reader's answer could not be understood",
     "no_allow": "the reader has no list of allowed chats that counts",
-    "waits": "it could read it; what is ticked and what the reader may read differ: run allow-chats",
+    "waits": "it could read it; what is ticked and what the reader may read differ: press Choose chats in Settings, then Save",
     "old_reader": "it could read it, with a reader older than the hub expects",
 }
 WELL = ("ok", "old_reader", "waits")
