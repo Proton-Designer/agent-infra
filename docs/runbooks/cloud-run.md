@@ -24,3 +24,15 @@ scripts/cloud_run.py ring <topic> "one more message"
   browser (a split check leaves those files out), and a report comes from a machine
   nobody here controls. Read [tests-on-linux.md](tests-on-linux.md) for what a green Linux run does and does not say.
 - `claude --cloud` needs a terminal, so the script gives it one; `claude -p "..." --cloud <session>` reaches a running session.
+
+## Red there, green on the Mini (31 Dec 2026)
+
+A cloud run of `main` is not all green. These are known; anything else in a report is worth a look:
+
+- `tests/scripts/test_setup_account.py`, 5 tests: there is no zsh.
+- `tests/sources/test_messages_reader_install.py`, 6 tests: Linux links in another order.
+- Now and then, when the machine is busy: two compaction tests of `tests/hub_teams/test_engine.py`, and
+  `tests/teams/test_waits.py::test_a_job_held_in_the_real_queue_is_seen_and_the_queue_is_left_as_it_was`. Run them alone before you
+  believe them.
+
+Every other red test of the first full cloud run was a real fault: seven of them, in cards that had passed on their own.
