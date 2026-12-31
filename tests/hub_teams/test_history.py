@@ -1,0 +1,112 @@
+"""MEMORY-HISTORY: every sample is kept (capped); a warning only when a figure stayed over its line for 15 minutes, once a day."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+from hub_teams import history
+from hub_teams.supervisor import TeamSupervisor
+
+GIB = history.GIB
+T0 = datetime(2027, 1, 1, tzinfo=UTC)
+
+
+def calm(at: datetime, **kw: Any) -> dict[str, Any]:
+    s = {"at": at.isoformat(), "mem_total": 16 * GIB, "swap_used": 4 * GIB, "compressor": 4 * GIB,
+         "pressure": 1, "procs": 700, "top": [{"name": "Microsoft Edge", "bytes": 4 * GIB}]}  # fmt: skip
+    return s | kw
+
+
+class Run:
+    def __init__(self, folder: Path):
+        self.folder, self.sent, self.at = folder, [], T0
+
+    def look(self, gap_s: float = 300, **kw: Any) -> bool:
+        self.at += timedelta(seconds=gap_s)
+        return history.check(self.folder, "mini", calm(self.at, **kw), self.at.timestamp(), lambda line, data: self.sent.append((line, data)))  # fmt: skip
+
+
+def test_a_line_crossed_for_15_minutes_is_said_once_a_day(tmp_path):
+    run = Run(tmp_path)
+    for _ in range(2):
+        assert not run.look(swap_used=9 * GIB)
+    assert run.look(swap_used=9 * GIB)
+    assert not run.look(swap_used=9 * GIB)
+    line, data = run.sent[0]
+    assert "mini" in line and "swap 9.0 GB" in line and "Microsoft Edge 4.0 GB" in line
+    assert data == {"kind": "memory_high", "host": "mini"}
+    assert run.look(gap_s=86400, swap_used=9 * GIB) is False  # one sample after a day's gap
+    run.look(swap_used=9 * GIB)
+    assert run.look(swap_used=9 * GIB) and len(run.sent) == 2
+
+
+def test_a_spike_or_a_figure_that_moves_from_one_to_another_says_nothing(tmp_path):
+    run = Run(tmp_path)
+    run.look(swap_used=9 * GIB)
+    run.look()
+    run.look(swap_used=9 * GIB)
+    run.look(pressure=2)
+    run.look(procs=2000)
+    assert run.sent == []
+
+
+def test_calm_again_forgets_that_it_was_said(tmp_path):
+    run = Run(tmp_path)
+    for _ in range(3):
+        run.look(compressor=7 * GIB)
+    run.look()
+    for _ in range(3):
+        run.look(compressor=7 * GIB)
+    assert len(run.sent) == 2
+
+
+def test_samples_from_before_a_stop_do_not_count(tmp_path):
+    run = Run(tmp_path)
+    run.look(pressure=4)
+    run.look(pressure=4)
+    assert not run.look(gap_s=3600, pressure=4)
+
+
+def test_the_history_is_capped_and_a_cut_line_is_passed_over(tmp_path, monkeypatch):
+    monkeypatch.setattr(history, "KEEP", 20)
+    run = Run(tmp_path)
+    for _ in range(40):
+        run.look()
+    lines = (tmp_path / history.FILE).read_text().splitlines()
+    assert 20 <= len(lines) <= 22 and json.loads(lines[-1])["at"] == run.at.isoformat()
+    with (tmp_path / history.FILE).open("a") as f:
+        f.write('{"at": "20\n')
+    assert not run.look(pressure=4)
+
+
+def test_a_sample_holds_numbers_and_names_only(tmp_path):
+    collector: Any = SimpleNamespace(
+        collect=lambda: {
+            "mem_total": 16 * GIB,
+            "memory": {"compressed": GIB},
+            "swap": {"used": 2 * GIB},
+            "disk": {"free": 3 * GIB},
+            "load": [1.5, 1, 1],
+            "pressure": 1,
+        },  # fmt: skip
+        run=lambda args: "1 100 /usr/bin/thing --secret=abc\n",
+    )
+    s = history.sample(collector, T0, count=lambda: 42)
+    assert (s["compressor"], s["swap_used"], s["disk_free"], s["load"], s["procs"]) == (GIB, 2 * GIB, 3 * GIB, 1.5, 42)  # fmt: skip
+    assert "secret" not in json.dumps(s)
+
+
+def test_the_supervisor_keeps_a_sample_of_this_machine(tmp_path):
+    sent: list = []
+    sup: Any = TeamSupervisor.__new__(TeamSupervisor)  # only what the check touches
+    sup.reg = SimpleNamespace(base=tmp_path)
+    sup.host, sup.clock = "mini", lambda: T0.timestamp()
+    sup.api = SimpleNamespace(send_dm=lambda to, line, data: sent.append(to))
+    sup.log = lambda *a, **kw: None
+    collector: Any = SimpleNamespace(collect=lambda: {}, run=lambda args: "")
+    sup.check_memory(collector)
+    assert json.loads((tmp_path / history.FILE).read_text())["at"].startswith("2027-01-01")

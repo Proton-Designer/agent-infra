@@ -18,6 +18,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,7 @@ from hub_teams import (
     charter,
     dialogs,
     guard,
+    history,
     host_metrics,
     identity,
     jobs,
@@ -1324,6 +1326,35 @@ class TeamSupervisor:
                 time.sleep(every)
 
         t = threading.Thread(target=loop, daemon=True, name="machine-metrics")
+        t.start()
+        return t
+
+    # ------------------------------------------------------------------ what builds up on this machine (MEMORY-HISTORY)
+    def check_memory(self, collector: host_metrics.Collector) -> None:
+        """One sample kept, and a warning when the machine stayed over a line."""
+        now = self.clock()
+        if history.check(
+            self.reg.base,
+            self.host,
+            history.sample(collector, datetime.fromtimestamp(now, UTC)),
+            now,
+            lambda line, data: self.api.send_dm("ayman", line, data),
+        ):
+            self.log("memory_warned", host=self.host)
+
+    def start_memory_history(self, every: float = history.EVERY_S) -> threading.Thread:
+        """Its own thread and collector: it must delay nothing, and nothing slow must delay it."""
+        col = host_metrics.Collector(host=self.host)
+
+        def loop() -> None:
+            while True:
+                try:
+                    self.check_memory(col)
+                except Exception as e:  # noqa: BLE001  tried again next time
+                    self.log("memory_check_failed", error=f"{type(e).__name__}: {str(e)[:120]}")
+                time.sleep(every)
+
+        t = threading.Thread(target=loop, daemon=True, name="memory-history")
         t.start()
         return t
 
