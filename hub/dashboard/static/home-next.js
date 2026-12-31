@@ -31,7 +31,6 @@
     var root = $("#hx-root"), d = drawer();
     if (root) {
       e.detail.headers["X-Home-Owner"] = root.getAttribute("data-owner") || "";
-      e.detail.headers["X-Home-Hidden"] = root.getAttribute("data-hidden") || "";
     }
     if (d && d.contains(e.detail.elt)) e.detail.headers["X-Home-Panel"] = "1";
   });
@@ -111,8 +110,6 @@
       refresh();
       return;
     }
-    var hidden = t.closest("[data-hidden-toggle]");
-    if (hidden && root) { root.setAttribute("data-hidden", hidden.getAttribute("data-hidden-toggle")); refresh(); }
   });
 
   doc.addEventListener("keydown", function (e) {

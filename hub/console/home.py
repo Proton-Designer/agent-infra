@@ -432,6 +432,18 @@ async def needs_count(db: Database, app_state: Any, owner: str) -> int:
 
 
 # ---------------------------------------------------------------------------------------------- the build
+async def hidden_events(db: Database, app_state: Any, owner: str) -> dict[str, Any]:
+    """The test and system traffic Home keeps off "Needs you": Settings, System lists it (NIGHT-1 item 13)."""
+    _items, _snoozed, g = await _needs_items(db, app_state, owner, datetime.now(UTC))
+    hid = g["hidden"]
+    return {
+        "count": hid["test"] + hid["system"],
+        "test": hid["test"],
+        "system": hid["system"],
+        "items": hid["items"][:60],
+    }
+
+
 async def build(
     db: Database,
     app_state: Any,

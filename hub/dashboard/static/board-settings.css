@@ -116,3 +116,5 @@
 .set-fold > .set-note { margin:0 16px 12px; } .set-how { color:var(--accent); font-size:13px; font-weight:550; }
 .set-how::after { content:""; width:7px; height:7px; margin-top:-3px; border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:rotate(45deg); } .set-fold[open] .set-how::after { margin-top:3px; transform:rotate(225deg); }
 .set-ask p { font-size:13px; }
+/* System: the test and system events kept off Home */
+.h-kept{margin:0;padding:8px 12px 8px 30px;overflow-wrap:anywhere}
