@@ -5,6 +5,7 @@ import itertools
 import json
 import os
 import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -135,10 +136,20 @@ class Rig:
 
 
 @pytest.fixture
-def rig(tmp_path):
+def rig(tmp_path, own_server):
     r = Rig(tmp_path)
     yield r
     r.stop()
+
+
+@needs_tmux
+def test_a_rigs_sessions_are_never_on_the_shared_server(rig):
+    assert rig.tmux.new_session(f"team-{rig.slug}", "lead", str(rig.tmp), "sleep 60")
+    shared = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_TMPDIR")}
+    ls = ["tmux", "list-sessions", "-F", "#{session_name}"]
+    there = subprocess.run(ls, capture_output=True, text=True, env=shared).stdout.split()
+    here = subprocess.run(ls, capture_output=True, text=True).stdout.split()
+    assert here == [f"team-{rig.slug}"] and here[0] not in there
 
 
 def wait_for(cond, timeout=25.0, step=0.3):
