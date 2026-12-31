@@ -43,6 +43,7 @@ async def member(hub, state, *, said="busy", age=10, identity: str | None = "ok"
         ("idle", "blocked", "blocked"),
         ("idle", "away", "away"),
         ("down", "busy", "offline"),
+        ("paused", "idle", "offline"),  # never offered work while its team is paused
     ],
 )
 async def test_the_host_sees_what_a_silent_member_does(hub, state, said, shown):
