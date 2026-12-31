@@ -82,6 +82,7 @@ from hub.delivery import (
     received,
     reminders,
     ring_retry,
+    signed_out,
     unread,
 )
 from hub.delivery.notify import Notifier
@@ -195,6 +196,7 @@ SKIPPED = (  # (error code, what the log says); a DM to an agent with a wake lea
     ("notify_off", "not sent: notifications are off for this room"),
     ("bad_wake", "not sent: its wake setting cannot be read"),
     ("busy", "held: it is working or at a prompt; wakes when idle if still unread"),
+    ("signed_out", "held: its Claude session is signed out; wakes when it works again"),
 )
 
 _HHMM = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
@@ -1390,6 +1392,8 @@ class WakeDispatcher:
         now, well = self._now(), True
         for agent_id in [a for a, st in self._pending.items() if st.count and st.due <= now]:
             well = await self._guarded(agent_id, self._fire_due) and well
+        for agent_id in await signed_out.lapse(self.db, now):
+            well = await self._guarded(agent_id, self._ring_again) and well
         for row in await self.db.fetchall("SELECT agent_id FROM wake_held WHERE due <= ?", (now,)):
             if self._starting() and await self._somebody_sits_there(row["agent_id"]):
                 continue  # its channel is reconnecting too: typed into for nothing at every deploy
@@ -1416,6 +1420,11 @@ class WakeDispatcher:
             log.warning("wake got no result", extra={"agent_id": a.agent_id, "wake_id": wid})
         # both are looked at once a minute and fail then, while this runs every second: what is broken stays broken in between
         return well and not self._unrung_failed and len(self._failing) < alive.Rows.BAD_IN_A_ROW
+
+    async def _ring_again(self, agent_id: str) -> None:
+        """SIGNED-OUT-HOLD: the word lapsed and the ring it cost is gone: ring for what is still unread."""
+        if not await Limits.is_paused(self.db) and not await rules.hold_wake(self.db, agent_id):
+            await self.wake_unread(agent_id)
 
     def _starting(self) -> bool:
         return (
@@ -1521,6 +1530,12 @@ class WakeDispatcher:
                     agent_id, None
                 )  # nothing is kept: the quiet end looks at what is unread (wake_unread)
                 await self._skip(agent_id, "quiet_rule")
+                return
+            if await signed_out.holds(self.db, agent_id, self._now()):
+                # every ring would be one more failed turn: kept, and released by its first turn that works
+                self._pending.pop(agent_id, None)
+                await self._hold(agent_id, st, self._now() + signed_out.RECHECK_S)
+                await self._skip(agent_id, "signed_out")
                 return
             if wake.get("type") == "tmux" and await self._busy(agent_id):
                 # typing into a working pane would merge into what it is doing: kept, and sent once it is idle
