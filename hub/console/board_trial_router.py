@@ -26,7 +26,7 @@ from hub.dashboard.router import _owner_or_redirect, render
 from hub.db.audit import audit
 from hub.domains import service as domains
 from hub.rooms.errors import HubError
-from hub.sorter import trial
+from hub.sorter import learning, trial
 
 ID, WORD, CURSOR = 64, 200, 100
 
@@ -66,9 +66,16 @@ def _sent(
 
 
 async def _body(
-    request: Request, state: view.State, *, keep: str = "", **more: Any
+    request: Request,
+    state: view.State,
+    *,
+    keep: str = "",
+    typed: str | None = None,
+    **more: Any,
 ) -> HTMLResponse:
     data = await view.page(_board(request), _now(), state, keep)
+    if typed is not None:
+        data["rules"] = typed
     return render(request, "console/_board_trial.html", **data, **more)
 
 
@@ -109,23 +116,58 @@ async def trial_body(
 async def mark(
     request: Request,
     result: str = Form(max_length=ID),
-    to: Literal["right", "wrong", "clear"] = Form(),
+    to: Literal["right", "wrong", "noise", "clear"] = Form(),
     belongs: str = Form(default="", max_length=ID),
     state: view.State = Depends(_sent),
     ctx: AuthContext = Depends(owners._him),  # noqa: SLF001
 ) -> HTMLResponse:
-    right = {"right": True, "wrong": False, "clear": None}[to]
+    right = {"right": True, "wrong": False, "noise": False, "clear": None}[to]
     try:
         await trial.mark(
-            get_db(request), ctx, result, right, _now(), domain_id=belongs or None
+            get_db(request), ctx, result, right, _now(), domain_id=belongs or None, skip=to == "noise"
         )  # fmt: skip
     except HubError as e:
-        why: Any = e.detail
-        text = str(why["message"] if isinstance(why, dict) else why)
-        said = {"at": "results", "bad": True, "text": f"Nothing changed: {text}."}
+        said = {"at": "results", "bad": True, "text": f"Nothing changed: {_why(e)}."}
         return await _body(request, state, keep=result, said=said, focus="h-results")
     focus = f"mk-{result}-right" if right is None else f"ch-{result}"
     return await _body(request, state, keep=result, focus=focus)
+
+
+def _why(e: HubError) -> str:
+    why: Any = e.detail
+    return str(why["message"] if isinstance(why, dict) else why)
+
+
+@router.post("/board-trial/forget", response_class=HTMLResponse)
+async def forget(
+    request: Request,
+    example: str = Form(alias="id", max_length=ID),
+    state: view.State = Depends(_sent),
+    ctx: AuthContext = Depends(owners._him),  # noqa: SLF001
+) -> HTMLResponse:
+    try:
+        await learning.forget(get_db(request), ctx, example)
+    except HubError as e:
+        said = {"at": "learned", "bad": True, "text": f"Nothing changed: {_why(e)}."}
+        return await _body(request, state, said=said, focus="h-learned")
+    return await _body(
+        request, state, said={"at": "learned", "text": "Forgotten."}, focus="h-learned"
+    )
+
+
+@router.post("/board-trial/rules", response_class=HTMLResponse)
+async def rules(
+    request: Request,
+    text: str = Form(default="", max_length=20_000),
+    state: view.State = Depends(_sent),
+    ctx: AuthContext = Depends(owners._him),  # noqa: SLF001
+) -> HTMLResponse:
+    try:
+        await learning.set_rules(get_db(request), ctx, text, _now())
+    except HubError as e:  # what was typed stays in the box
+        said = {"at": "rules", "bad": True, "text": f"Not saved: {_why(e)}."}
+        return await _body(request, state, said=said, typed=text, focus="t-rules")
+    return await _body(request, state, said={"at": "rules", "text": "Saved."}, focus="t-rules-save")
 
 
 @router.post("/board-trial/auto", response_class=HTMLResponse)

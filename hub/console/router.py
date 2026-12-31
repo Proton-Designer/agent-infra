@@ -6,14 +6,14 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from hub.agents.label import plain
 from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
-from hub.console import channels, chat, machines, service
+from hub.console import brain, channels, chat, machines, search, service
 from hub.console.compress import Compressed
 from hub.console.rules import pill_rows
 from hub.dashboard import auth
@@ -340,6 +340,31 @@ async def dm_post(
     return Response(
         status_code=204, headers={"HX-Redirect": f"/dashboard/channels/{sent['room_id']}"}
     )
+
+
+@router.get("/search.json")
+async def search_data(
+    request: Request, q: str = Query("", max_length=200), ctx: AuthContext = Depends(auth.owner)
+) -> JSONResponse:
+    """NIGHT-1 item 25: what the hub holds that answers the words typed in the search box, grouped."""
+    hits = await search.find(get_db(request), ctx.agent_id, q)
+    return JSONResponse({"q": q, "hits": hits}, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/search/notes.json")
+async def search_notes(
+    request: Request, q: str = Query("", max_length=200), ctx: AuthContext = Depends(auth.owner)
+) -> JSONResponse:
+    """Brain notes for the same words, asked apart so that a slow Brain holds nothing back. Titles and Drive links only."""
+    res = (
+        await brain.view_of(request.app.state).search(q) if len(q.strip()) >= 3 else {"results": []}
+    )
+    hits = [
+        {"kind": "Notes", "label": r["title"], "hint": r.get("domain") or "note", "out": r["link"]}
+        for r in res["results"]
+        if r.get("link")
+    ][:6]
+    return JSONResponse({"q": q, "hits": hits}, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/palette.json")

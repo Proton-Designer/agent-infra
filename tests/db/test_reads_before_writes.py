@@ -30,6 +30,7 @@ READS_BEFORE_WRITES = {
         messages/roles.py:sweep oauth/service.py:poll,redeem_code,refresh oauth/identity.py:split_shared os/pin.py:check owners/service.py:tick
         items/sender.py:tick,_look_up,_withdraw
         rooms/service.py:ensure_dm rules/hygiene.py:_mark_merged,apply_refs rules/service.py:refresh_notices
+        scratch/service.py:turn
         sorter/service.py:_fetch,_read,_reclaim,_take,clean
         teams/ask_owner.py:answer,deliver teams/binding.py:commit teams/blocked_clock.py:sweep
         teams/coverage.py:_expire,archive_dead teams/delivery.py:sweep,_tick,_ping,opened_message teams/derive.py:_park,chase_reviewers

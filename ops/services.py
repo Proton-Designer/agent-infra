@@ -34,6 +34,8 @@ DEFAULT_CAP = 30
 DAY_S = 86400.0
 WAKE_PENDING = "pending"  # == hub.delivery.wake.WAKE_PENDING (not imported: ops stays light; tests/ops/test_services.py pins them equal)
 WAKE_PENDING_S = 120.0
+# A ring put off because the agent is at work, not a failed one: it is rung again (hub_node's words, hub/delivery's too_soon).
+DEFERRED_WAKE = frozenset({"pane_busy", "pane_compacting", "pane_person_typing", "too_soon"})
 LABELS = {
     "hub-node": "com.agent-infra.hub-node",
     "mini-worker": "com.agent-infra.mini-worker",
@@ -160,7 +162,9 @@ def node_row(
         in_flight = since is not None and (now - since).total_seconds() < WAKE_PENDING_S
         detail += f"; last wake {'in flight' if in_flight else 'got no result'} {age(since, now)}"
         return Row(name, OK if in_flight or _old_wake(since, now) else WARN, detail)
-    if wake:
+    if wake and str(wake["error"] or "") in DEFERRED_WAKE:
+        detail += f"; last wake put off (the agent is busy) {age(parse_ts(wake['at']), now)}"
+    elif wake:
         code = str(wake["error"] or "")
         w = (
             bool(wake["ok"]),

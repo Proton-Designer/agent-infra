@@ -14,6 +14,7 @@ from hub.agents.label import owner_label
 from hub.console.service import ago
 from hub.console.text import clean
 from hub.db.conn import Database
+from hub.oauth import families
 
 AUDIT_PAGE = 50
 ACTOR_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,63}$")
@@ -43,22 +44,31 @@ def _rotate_days() -> int:
 
 async def tokens_view(db: Database, when: datetime | None = None) -> list[dict[str, Any]]:
     """One row per agent with a live token: ages and counts only (the hash column is never selected). Rotate and
-    revoke live on the Agents page; a token older than HUB_TOKEN_ROTATE_DAYS or expiring within 14 days is flagged."""
+    revoke live on the Agents page; a token older than HUB_TOKEN_ROTATE_DAYS or expiring within 14 days is flagged.
+    "Expires" is when the agent can no longer connect: its last token, or never while a sign-in renews it."""
     when = when or datetime.now(UTC)
     iso = when.isoformat(timespec="milliseconds").replace("+00:00", "Z")
     rows = await db.fetchall(
         "SELECT a.id, a.display_name AS name, a.kind, a.trust_tier AS tier, a.lifecycle, MIN(t.created_at) AS first,"
-        " MAX(t.last_used_at) AS used, MIN(t.expires_at) AS expires, COUNT(*) AS n"
+        " MAX(t.last_used_at) AS used, COUNT(*) AS n,"
+        " CASE WHEN COUNT(*) = COUNT(t.expires_at) THEN MAX(t.expires_at) END AS expires"
         " FROM tokens t JOIN agents a ON a.id = t.agent_id"
         " WHERE t.revoked_at IS NULL AND a.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at > ?)"
         " AND a.lifecycle = 'permanent' GROUP BY a.id ORDER BY MIN(t.created_at)",
         (iso,),
     )
     limit = _rotate_days()
+    renews = {
+        r["agent_id"]
+        for r in await db.fetchall(
+            f"SELECT DISTINCT agent_id FROM oauth_refresh WHERE {families.LIVE}", (iso,)
+        )  # noqa: S608
+    }
     out = []
     for r in rows:
         age_d = _days_between(r["first"], when)
-        exp_d = _days_between(iso, _parse(r["expires"])) if r["expires"] else None
+        expires = None if r["id"] in renews else r["expires"]
+        exp_d = _days_between(iso, _parse(expires)) if expires else None
         flag = (
             "rotate"
             if age_d is not None and age_d >= limit
@@ -67,7 +77,7 @@ async def tokens_view(db: Database, when: datetime | None = None) -> list[dict[s
         out.append({
             "id": clean(r["id"], 64), "name": owner_label(r["id"], clean(r["name"] or r["id"], 40)), "kind": clean(r["kind"], 20), "tier": clean(r["tier"], 10),
             "age": ago(r["first"], when), "used": ago(r["used"], when) if r["used"] else "never",
-            "expires": "never" if not r["expires"] else (f"in {exp_d} d" if exp_d is not None else "?"),
+            "expires": "renews itself" if r["id"] in renews else ("never" if not expires else (f"in {exp_d} d" if exp_d is not None else "?")),
             "tokens": r["n"], "flag": flag,
         })  # fmt: skip
     return out

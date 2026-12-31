@@ -193,6 +193,13 @@ def needs_attention(card: dict[str, Any]) -> bool:
     )
 
 
+def _woke(row: dict[str, Any]) -> bool:
+    """False only for a ring that failed: one put off because the agent is busy is not a failure."""
+    from ops.services import DEFERRED_WAKE
+
+    return bool(row["ok"]) or row["error"] in DEFERRED_WAKE
+
+
 def _age_s(ts: str | None, now: datetime) -> float | None:
     try:
         return (
@@ -390,7 +397,7 @@ async def agent_cards(
             token=tk is not None or aid in renewable,
             identity_lost=aid in lost and aid in teams,
             team_status=teams[aid]["team_status"] if aid in teams else "",
-            wake=bool(w["ok"]) if w else None,
+            wake=_woke(w) if w else None,
             wake_age_s=_age_s(w["at"], now) if w else None,
             blocked=aid in blocked and aid in teams,
             evidence=a["presence"].get("evidence"),

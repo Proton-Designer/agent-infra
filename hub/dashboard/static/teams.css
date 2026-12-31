@@ -224,6 +224,13 @@ a.t-card:active, button.t-card:active { transform:scale(.985); transition-durati
   .t-ltab td.ti .ltitle { overflow:visible; }
 }
 
+/* NIGHT-1 item 18: a pipeline column has a fixed sensible height and scrolls inside itself, its heading in view: one long column no longer
+   stretches the page. The lists, stacks and folds inside a column do not scroll on their own (one scroll per column). */
+.t-lboard .col { max-height:min(640px,70dvh); overflow-y:auto; scrollbar-width:thin; padding-top:0; }
+.t-lboard .col > header { position:sticky; top:0; z-index:2; background:var(--s2); padding-top:12px; }
+.t-lboard .col .cards.n-scroll { max-height:none; overflow:visible; }
+@media (max-width:700px) { .t-lboard .col { max-height:50dvh; } }
+
 /* TASK-189 follow-up: on a phone the five board columns stack (a sideways scroll cut the right edge) */
 @media (max-width:700px) { .t-lboard { grid-template-columns:minmax(0,1fr); overflow:visible; } .t-lboard .col { min-width:0; } }
 /* Pipeline columns scroll inside themselves: a long column (e.g. 13 finished tasks) no longer stretches the whole board */

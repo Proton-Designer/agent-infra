@@ -647,6 +647,30 @@ async def team_action(
     return render(request, "console/teams/_controls.html", team=await _controls(src, tid, request))
 
 
+@router.post("/work/teams/{tid}/focus", response_class=HTMLResponse)
+async def team_focus(
+    tid: str,
+    request: Request,
+    focus: str = Form("", max_length=500),
+    ctx: AuthContext = Depends(auth.owner),
+) -> HTMLResponse:
+    """NIGHT-2 A5: the focus was typed once in the New team wizard and nothing could change it."""
+    auth.check_csrf(request)
+    src = source(request, ctx)
+    error = "" if src.writable else "The teams service is not available on this hub yet."
+    if not error:
+        try:
+            await src.set_focus(_ok(tid), focus.strip())
+        except td.TeamsError as e:
+            error = str(e)
+    team = await src.team(_ok(tid))
+    if team is None:
+        raise HTTPException(404, detail={"code": "not_found", "message": "no such team"})
+    return render(
+        request, "console/teams/_focus.html", team=team, error=error, typed=focus if error else None
+    )
+
+
 async def _controls(src: Any, tid: str, request: Request) -> dict[str, Any]:
     read = getattr(src, "controls", None)  # a demo source has no runs
     team = await (read(tid) if read else src.team(tid))

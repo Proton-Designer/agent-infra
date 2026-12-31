@@ -42,6 +42,7 @@ from hub.console.retention import retention_loop as chat_retention_loop
 from hub.console.rooms_router import router as console_rooms_router
 from hub.console.router import router as console_router
 from hub.console.rules_router import router as console_rules_router
+from hub.console.scratch_router import router as console_scratch_router
 from hub.console.setup_router import router as console_setup_router
 from hub.console.teams_router import router as console_teams_router
 from hub.console.work_router import router as console_work_router
@@ -99,6 +100,8 @@ from hub.rooms.api import router as rooms_router
 from hub.rules import service as rules
 from hub.rules import tick as rules_tick
 from hub.rules.api import router as rules_router
+from hub.scratch import service as scratch
+from hub.scratch.router import ClaudeRouter
 from hub.teams import ask_owner, blocked_clock, derive, truth
 from hub.teams.api import router as teams_router
 from hub.teams.binding_api import router as binding_router
@@ -252,6 +255,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         parts = board.build(settings, db, app.state.notifier, policy)
         app.state.board, app.state.facts, app.state.owners = parts, parts.facts, parts.owners
+        app.state.pad = scratch.Pad(
+            db,
+            app.state,
+            settings.sorter_accounts,
+            lambda a: ClaudeRouter(settings.sorter_claude, a),
+        )
         quota.configure(settings.quota_lite_pct, settings.quota_hold_pct)
         quota_task: asyncio.Task[None] | None = None
         if settings.quota_aware:  # TASK-237: release what was held when its window resets
@@ -296,6 +305,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             parts.start()
             folder = Path(settings.db_path).parent if settings.db_path != ":memory:" else Path(".")
             ground = alive.start_ground(db, folder)
+            # a turn is one Haiku session at most, 2 minutes when it hangs
+            ground.append(alive.start("scratch pad", 900, scratch.loop(app.state.pad)))
         if settings.reaper_interval_s > 0:
             ground.append(
                 alive.start(
@@ -474,6 +485,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(console_board_owners_router)  # the new Board's Owners tab; 404 while off
     app.include_router(console_board_settings_router)
     app.include_router(console_board_trial_router)
+    app.include_router(console_scratch_router)
     app.include_router(console_router)
     app.include_router(console_agents_router)
     app.include_router(console_cc6_router)

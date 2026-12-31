@@ -5,7 +5,7 @@ Pull `cloud/board` before starting a part and before handing it in. An entry new
 
 ## 2026-12-29, 2: Home and Work are APPROVED by Ayman ("good to go, let's get them shipped") (part B; who builds what)
 Mockup: `docs/board/mockup-home/index.html` (open it in a browser; made-up data; the script holds all behaviour). It replaces the Board page of `mockup/`:
-there is no separate Board page. Six pages: Home, Work, Chat, Agents, Brain, Settings. Owners live under Agents ("Who owns what"), sources and sorting under Settings.
+there is no separate Board page. Six pages: Home, Work, Chat, Agents, Brain, Settings. Owners live under Agents ("Who owns what"), Source Ingestion under Settings.
 
 **A project IS a row in `goals`** (what the console calls a directive today), with `goal_assignees` as its owners and `tasks.goal_id` as its tasks. So no `projects` and
 `project_owners` tables. 081 adds only what `goals` lacks, in tables that point to `goals.id` (domain, aliases, summary with its trust mark, the changes for undo, the link

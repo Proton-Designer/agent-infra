@@ -941,6 +941,12 @@ class DbTeams(td.TeamsSource):
             "i": 0,
         }
 
+    async def set_focus(self, tid: str, focus: str) -> None:
+        try:
+            await svc.update_team(self.db, self.state, self.ctx, tid, focus=focus)
+        except HubError as e:
+            raise _wrap(e) from None
+
     async def set_account(self, tid: str, account: str) -> None:
         try:
             await svc.update_team(
