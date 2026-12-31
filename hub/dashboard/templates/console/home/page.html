@@ -1,20 +1,22 @@
 {% extends "console/base_console.html" %}
 {% block title %}Home · Agent Hub{% endblock %}
-{% block styles %}<link rel="stylesheet" href="{{ asset('teams.css') }}"><link rel="stylesheet" href="{{ asset('home.css') }}"><link rel="stylesheet" href="{{ asset('plan.css') }}"><link rel="stylesheet" href="{{ asset('board-next.css') }}"><link rel="stylesheet" href="{{ asset('home-next.css') }}">{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{{ asset('teams.css') }}"><link rel="stylesheet" href="{{ asset('home.css') }}"><link rel="stylesheet" href="{{ asset('plan.css') }}"><link rel="stylesheet" href="{{ asset('board-next.css') }}"><link rel="stylesheet" href="{{ asset('home-next.css') }}"><link rel="stylesheet" href="{{ asset('home-map.css') }}">{% endblock %}
 {% block content %}
 <div class="nb hx">
+<section class="h-map" id="h-map" aria-label="Your hub, live">
 <div class="h-hello">
-<div><p class="n-foot">{{ b.date }}</p><h2 class="h-big">{{ b.greeting }}</h2></div>
+<div><p class="n-foot">{{ b.date }}</p><h2 class="h-big">{{ b.greeting }}</h2><p class="h-mapsay" id="h-mapsay" data-qa="map-say"></p></div>
 <form id="hm-cmd" data-qa="home-command" class="post hm-cmd" data-composer data-mentions='{{ mentionable|tojson }}' hx-post="/dashboard/home/command" hx-target="#hm-reply" hx-swap="innerHTML">
 <input type="hidden" name="mentions" value="">
 <textarea name="body" rows="1" maxlength="16000" placeholder="Ask Jarvis, or @ an agent…" aria-label="Ask Jarvis or message an agent" required></textarea>
 <button class="primary" aria-label="Send"><svg class="ic" aria-hidden="true"><use href="#os-send"/></svg></button>
 </form>
 </div>
+</section>
 <div id="hm-reply" class="hx-region" hx-get="/dashboard/fragments/home/reply" hx-trigger="refresh, every 8s" hx-swap="innerHTML">{% if reply %}{% with error = None %}{% include "console/_home_reply.html" %}{% endwith %}{% endif %}</div>
 {% include "console/home/_pad_box.html" %}
 {% include "console/home/_body.html" %}
 </div>
 <aside id="t-drawer" class="t-drawer h-drawer" role="dialog" aria-modal="true" aria-label="Details" hidden></aside><div class="t-scrim" hidden></div>
 {% endblock %}
-{% block scripts %}<script src="{{ asset('teams_tree.js') }}"></script><script src="{{ asset('teams.js') }}"></script><script src="{{ asset('home.js') }}"></script><script src="{{ asset('board-next.js') }}"></script><script src="{{ asset('home-next.js') }}"></script><script src="{{ asset('newtask.js') }}"></script>{% endblock %}
+{% block scripts %}<script src="{{ asset('teams_tree.js') }}"></script><script src="{{ asset('teams.js') }}"></script><script src="{{ asset('home.js') }}"></script><script src="{{ asset('board-next.js') }}"></script><script src="{{ asset('home-next.js') }}"></script><script src="{{ asset('home-map.js') }}"></script><script src="{{ asset('newtask.js') }}"></script>{% endblock %}

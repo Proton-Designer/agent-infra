@@ -198,6 +198,16 @@ async def test_moved_away_and_back_what_he_had_said_counts_again(house: House, t
     assert {r["id"]: r["mark"] for r in await house.results()} == {"a": "wrong", "b": "right", "d": "wrong"}  # fmt: skip
 
 
+async def test_what_he_confirms_after_a_move_stays_when_it_is_moved_back(house: House, tree: None):
+    await result(house, id="a", project_id="p")
+    await project(house, "school")
+    await learning.follow(house.db, HIM, "p", "yuen", house.now)
+    await trial.mark(house.db, HIM, "a", False, house.now, domain_id="school")
+    await project(house, "yuen")
+    await learning.follow(house.db, HIM, "p", "school", house.now)
+    assert await active(house) == [("a", "school")]
+
+
 async def test_what_teaches_nothing(house: House, tree: None):
     await result(house, id="a", project_id="p", mark="right")
     await project(house, "school", found_by="ayman")

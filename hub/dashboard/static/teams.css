@@ -360,3 +360,6 @@ details[data-remember] .fold-hint::before { content:"Show"; } details[data-remem
 #ntform details > * { margin-top: 18px; } #ntform details > summary { margin-top: 0; }
 #nt-who { display: flex; flex-direction: column; gap: 18px; } #nt-who:empty { display: none; }
 #ntform .two { row-gap: 18px; }
+
+/* NIGHT-1 item 37 */
+.t-asdir { margin:14px 0; } .t-asdir > summary { cursor:pointer; min-height:44px; display:flex; align-items:center; color:var(--muted); font-weight:600; font-size:13.5px; }

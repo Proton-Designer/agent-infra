@@ -37,6 +37,8 @@ from hub.console.gates_router import router as console_gates_router
 from hub.console.home_next_router import router as console_home_next_router
 from hub.console.home_page import router as console_home_page_router
 from hub.console.home_router import router as console_home_router
+from hub.console.map_router import router as console_map_router
+from hub.console.news_router import router as console_news_router
 from hub.console.newtask_router import router as console_newtask_router
 from hub.console.retention import retention_loop as chat_retention_loop
 from hub.console.rooms_router import router as console_rooms_router
@@ -87,6 +89,8 @@ from hub.mcp import McpHub, board_tools
 from hub.mcp import skills as mcp_skills
 from hub.messages import attention, breaks, roles, system_posts
 from hub.messages.api import router as messages_router
+from hub.news import service as news_service
+from hub.news.choose import ClaudeChooser
 from hub.oauth import families as oauth_families
 from hub.oauth import identity as oauth_identity
 from hub.os.router import router as os_router
@@ -260,6 +264,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             settings.sorter_accounts,
             lambda a: ClaudeRouter(settings.sorter_claude, a),
         )
+        app.state.news = news_service.News(
+            db,
+            settings.sorter_accounts,
+            lambda a: ClaudeChooser(settings.sorter_claude, a),
+            settings.wake_timezone,
+            board=lambda: settings.board,
+        )
         quota.configure(settings.quota_lite_pct, settings.quota_hold_pct)
         quota_task: asyncio.Task[None] | None = None
         if settings.quota_aware:  # TASK-237: release what was held when its window resets
@@ -306,6 +317,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ground = alive.start_ground(db, folder)
             # a turn is one Haiku session at most, 2 minutes when it hangs
             ground.append(alive.start("scratch pad", 900, scratch.loop(app.state.pad)))
+            # a source that does not answer is skipped; a turn that fails is ours
+            ground.append(alive.start("AI news", 1800, news_service.loop(app.state.news)))
         if settings.reaper_interval_s > 0:
             ground.append(
                 alive.start(
@@ -484,6 +497,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(console_board_settings_router)
     app.include_router(console_board_trial_router)
     app.include_router(console_scratch_router)
+    app.include_router(console_news_router)
+    app.include_router(console_map_router)
     app.include_router(console_router)
     app.include_router(console_agents_router)
     app.include_router(console_cc6_router)

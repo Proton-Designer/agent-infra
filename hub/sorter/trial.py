@@ -434,6 +434,8 @@ async def mark(
         for e in had:
             if e["id"] != kept:
                 await c.execute("UPDATE sort_examples SET active=0 WHERE id=?", (e["id"],))
+            else:  # what a move had taught, he says himself now: moving the project back does not end it
+                await c.execute("UPDATE sort_examples SET moved=0 WHERE id=?", (e["id"],))
         if (wanted or verdict) and kept is None:
             # its project is kept only when the domain stands: a project of the wrong one would teach the mistake
             project = r["project_id"] if wanted and wanted == r["domain_id"] else None

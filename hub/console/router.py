@@ -155,7 +155,7 @@ async def _bridge_statuses(request: Request) -> dict:
     }
 
 
-async def _chat_page(request: Request, got: AuthContext, open_id: str) -> Response:
+async def _chat_page(request: Request, got: AuthContext, open_id: str, at: str = "") -> Response:
     """The Chat tab (TASK-191): the chat list on the left, the open conversation on the right. With no id it opens the most
     recent pinned chat (else the most recent one); a deep link /channels/<id> opens that room."""
     db = get_db(request)
@@ -174,7 +174,9 @@ async def _chat_page(request: Request, got: AuthContext, open_id: str) -> Respon
             {"ip": client_ip(request)},
         )
     pane = (  # the landing may show only the list (phone): then nothing was read; the client confirms (POST /chat/read/<id>)
-        await chat.pane(db, got.agent_id, chosen, view["rows"].get(chosen), mark=bool(open_id))
+        await chat.pane(
+            db, got.agent_id, chosen, view["rows"].get(chosen), mark=bool(open_id), at=at
+        )
         if chosen
         else None
     )
@@ -207,11 +209,11 @@ async def bridges_fragment(
 
 
 @router.get("/channels/{room_id}", response_class=HTMLResponse)
-async def room_page(room_id: str, request: Request) -> Response:
+async def room_page(room_id: str, request: Request, m: str = Query("", max_length=64)) -> Response:
     got = await _owner_or_redirect(request)
     if isinstance(got, Response):
         return got
-    return await _chat_page(request, got, room_id)
+    return await _chat_page(request, got, room_id, at=m)
 
 
 @router.post("/channels/{room_id}/post", response_class=HTMLResponse)

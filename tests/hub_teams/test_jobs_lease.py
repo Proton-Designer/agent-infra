@@ -154,6 +154,52 @@ def test_while_an_older_copy_waits_the_order_is_its_order(world):
     assert jobs._queue("heavy") == [aged, urgent]  # only new copies: ageing counts again
 
 
+def test_a_long_job_lets_the_shorter_ones_go_first_for_twenty_minutes(world):
+    full = world.ticket(ago=5 * MIN, lock=True, order=jobs.ORDER, long=True)
+    short = world.ticket(ago=1 * MIN, lock=True, order=jobs.ORDER)
+    urgent = world.ticket(urgent=True, ago=0, lock=True, order=jobs.ORDER)
+    assert jobs._queue("heavy") == [urgent, short, full]
+    world.now += 15 * MIN  # the full check has waited 20 minutes: nothing passes it any more
+    late = world.ticket(ago=0, lock=True, order=jobs.ORDER)
+    assert jobs._queue("heavy") == [urgent, full, short, late] or jobs._queue("heavy") == [full, urgent, short, late]  # fmt: skip
+
+
+def test_while_a_copy_that_knows_no_long_jobs_waits_it_is_first_come_first_served(world):
+    full = world.ticket(ago=5 * MIN, lock=True, order=jobs.ORDER, long=True)
+    theirs = world.ticket(ago=1 * MIN, lock=True)
+    assert jobs._queue("heavy") == [full, theirs]
+
+
+def test_a_command_is_long_when_it_took_long_or_is_a_full_check(world):
+    assert jobs._is_long(["make", "check"]) and jobs._is_long(["/usr/bin/make", "-k", "check"])
+    slow = ["pytest", "-q", "tests"]
+    assert not jobs._is_long(slow) and not jobs._is_long(["make", "handin"])
+    jobs._remember_length(slow, 601)
+    assert jobs._is_long(slow) and not jobs._is_long([*slow, "-x"])
+    jobs._remember_length(slow, 30)
+    assert not jobs._is_long(slow)
+    assert "pytest" not in (jobs.state_dir() / "lengths.json").read_text()  # a digest, no command
+    for n in range(400):
+        jobs._remember_length([str(n)], 700)
+    assert len(jobs._lengths()) <= 301
+
+
+def test_a_full_check_that_would_fail_at_once_never_queues(world, monkeypatch, capfd):
+    (world.root / "Makefile").write_text("static:\n\t@echo looked; test -e fine\n\ncheck:\n\t@echo full\n")  # fmt: skip
+    monkeypatch.chdir(world.root)
+    assert jobs.run("test", ["make", "check"]) == 2
+    out = capfd.readouterr()
+    assert "looked" in out.out and "full" not in out.out and "not queued" in out.err + out.out
+    assert not (jobs.state_dir() / "waits.jsonl").exists()
+    (world.root / "fine").touch()
+    assert jobs.run("test", ["make", "check"]) == 0
+    assert "full" in capfd.readouterr().out
+    (world.root / "fine").unlink()
+    world.free.write_text("80")
+    (world.root / "Makefile").write_text("check:\n\t@echo full\n")  # a repo without it: as before
+    assert jobs.run("test", ["make", "check"]) == 0
+
+
 def test_a_hung_job_is_stopped_at_its_lanes_limit(world, monkeypatch, capsys):
     monkeypatch.setenv("AGENT_JOBS_TEST_LIMIT_S", "600")
 

@@ -40,6 +40,7 @@ POSTS: dict[str, dict[str, Any]] = {
     "speakers": {"ids": ["alpha"]},
     "routes": {"area": "*", "lines": "alpha: mail"},
     "subject": {"name": "Blue Kite", "kind": "venture"},
+    "fact": {"subject": "Blue Kite", "attribute": "status", "to": "remove"},
 }
 
 

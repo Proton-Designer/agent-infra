@@ -16,7 +16,7 @@ from datetime import datetime
 from typing import Any
 
 from hub.auth.deps import AuthContext
-from hub.console import home
+from hub.console import blocker_pass, home
 from hub.console import service as svc
 from hub.console.text import reveal
 from hub.db.conn import Database
@@ -158,7 +158,11 @@ async def task_rows(
         sql += " AND t.message_id=:only"
         params["only"] = only
     out = []
+    passed = await blocker_pass.shown(db)
     for r in await db.fetchall(sql + " ORDER BY t.updated_at LIMIT 100", params):
+        p = passed.get(r["blocker_id"] or "")
+        if p and p["state"] == "trying":  # an agent has it first
+            continue
         who = r["assignee_id"] or r["created_by"] or r["sender_id"]
         i = info.get(who, {})
         team = teams.get(r["team_id"] or "")
@@ -181,7 +185,7 @@ async def task_rows(
                 "why": why, "since": since, "age": svc.ago(since, now) if since else "now", "team": team,
                 "goal": f"{'Project' if r['goal_team'] else 'Goal'} · {goal}" if goal else "", "goal_title": goal,
                 "from_name": home.friendly_name(who, i), "message": _block("\n\n".join(x for x in (reason, spec) if x)),
-                "asks": asks, "blocked": r["on_kind"] is not None, "state": r["state"],
+                "asks": asks, "blocked": r["on_kind"] is not None, "state": r["state"], "passed": p,
                 "href": f"/dashboard/work/teams/{team['id']}#task-{r['id']}" if team else "/dashboard/work", "link": "Open card",
             }
         )  # fmt: skip
@@ -353,9 +357,13 @@ async def act(
     allowed = {"review": ("approve", "changes"), "answer": ("answer",), "do": ("done",)}[
         row["kind"]
     ]
+    if row["passed"] and row["blocked"]:
+        allowed = (*allowed, "not_needed")
     if action not in allowed:
         raise HubError(422, "that action does not fit this card")
     note = _note(action, form, row)
+    if action == "not_needed":
+        note = "Not needed: Ayman says to drop this wait" + (f". {note}" if note else "")
     if action == "answer" and not note:
         raise HubError(422, "write an answer first")
     if len(note) > NOTE_MAX:
@@ -365,6 +373,7 @@ async def act(
         "changes": "working",
         "answer": "working",
         "done": "working",
+        "not_needed": "working",
     }[action]
     if row["team"] is None:  # a plain task, outside any pipeline
         await dtasks.update_task(

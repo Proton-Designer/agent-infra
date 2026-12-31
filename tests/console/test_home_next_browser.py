@@ -1,5 +1,5 @@
-"""BOARD B: the new Home in a real browser, at laptop and phone width: nothing scrolls sideways, a panel takes the keyboard and
-gives it back, a refresh closes nothing and wipes nothing, delete asks once, undo works, and the content policy refuses nothing."""
+"""BOARD B: the new Home, and the projects on Work (NIGHT-1 item 37), in a real browser, at laptop and phone width: nothing
+scrolls sideways, a panel takes the keyboard and gives it back, a refresh closes nothing and wipes nothing, delete asks once, undo works, and the content policy refuses nothing."""
 
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ def test_the_new_home_in_a_browser() -> None:
         qa.hub_cli(tmp, db, "agent", "create", "pal", "--kind", "sdk_worker", "--tier", "local")
         con = sqlite3.connect(db)
         with con:  # the throwaway hub takes no HUB_* from here
-            con.execute("INSERT INTO hub_state(key, value, updated_at) VALUES ('board_mode','shadow','')")  # fmt: skip
+            con.execute("INSERT INTO hub_state(key, value, updated_at) VALUES ('board_mode','on','')")  # fmt: skip
             for pid, name, who in (("P1", "Garden shed", "pal"), ("P2", "Book the dentist", None)):
                 con.execute(
                     "INSERT INTO goals(id, title, status, created_at, updated_at) VALUES (?,?,'active',?,?)",
@@ -71,13 +71,14 @@ def test_the_new_home_in_a_browser() -> None:
 
         for width, height, mobile in SIZES:
             page.size(width, height, mobile)
-            page.goto(f"{base}/dashboard/home-next", 1.0)
-            if shots:
-                page.shot(Path(shots) / f"home-{width}.png")
-            assert page.js("document.documentElement.scrollWidth") <= width
-            assert page.js(WIDE)
-            if mobile:
-                assert page.js(SMALL) == []
+            for name in ("home-next", "work"):  # Work last: the projects are there
+                page.goto(f"{base}/dashboard/{name}", 1.0)
+                if shots:
+                    page.shot(Path(shots) / f"{name}-{width}.png")
+                assert page.js("document.documentElement.scrollWidth") <= width, name
+                assert page.js(WIDE), name
+                if mobile:
+                    assert page.js(SMALL) == [], name
 
             # the keyboard: into the panel on its Close, delete asks with Keep picked, Escape gives the row back
             opener = "#pr-P1"
@@ -117,7 +118,7 @@ def test_the_new_home_in_a_browser() -> None:
 
         # delete from the panel: it closes, the line offers Undo, and the project comes back
         page.size(1280, 900, False)
-        page.goto(f"{base}/dashboard/home-next", 1.0)
+        page.goto(f"{base}/dashboard/work", 1.0)
         page.click("#pr-P1")
         wait("!!document.getElementById('hx-del')", "the panel")
         page.click("#hx-del")
@@ -126,7 +127,8 @@ def test_the_new_home_in_a_browser() -> None:
         page.click("#hx-toast button")
         wait("!!document.getElementById('pr-P1')", "back again")
 
-        # giving an unowned one away from the panel
+        # giving an unowned one away from the panel, on Home, where it asks for him
+        page.goto(f"{base}/dashboard/home-next", 1.0)
         page.click("[data-key='assign:P2'] [data-drawer]")
         wait("!!document.getElementById('om-pa-P2') || !!document.getElementById('pk-pa-P2')", "asks who")  # fmt: skip
         page.click("#pk-pa-P2")

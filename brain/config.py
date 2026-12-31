@@ -57,6 +57,7 @@ class BrainSettings(BaseSettings):
     # TASK-226: zero-LLM health checks over metadata, written to the findings table (default off)
     detectors: bool = False
     # BRAIN_ABSTRACT (needs BRAIN_INDEXER_V2): index the librarian's abstract/topics header fields; switching rebuilds
+    company_link: bool = False  # item 30: `brain company-pointers` (BRAIN_COMPANY_LINK)
     abstract: bool = False
     usage_db: str = (
         "data/brain-usage.db"  # brain-mcp's usage log: a note that goes away is forgotten there too

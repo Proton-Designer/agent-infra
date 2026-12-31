@@ -78,7 +78,7 @@
       if (e.pointerType === "mouse" || !e.target.closest) return;
       var li = e.target.closest("#feed li[data-id]"); if (!li || e.target.closest("button,a,summary")) return;
       var add = li.querySelector("[data-pick]"); if (!add) return;
-      cancel(); timer = setTimeout(function () { timer = null; openPicker(li.getAttribute("data-id"), add); }, 450);
+      cancel(); timer = setTimeout(function () { timer = null; li.classList.add("acts"); openPicker(li.getAttribute("data-id"), add); }, 450);
     });
     ["pointerup", "pointermove", "pointercancel", "scroll"].forEach(function (n) { doc.addEventListener(n, cancel, true); });
   })();
@@ -112,7 +112,7 @@
         var box = feed.querySelector('.reacts[data-for="' + m.message_id + '"]'); if (box) renderReacts(box, m.message_id, m.reactions, !!doc.getElementById("thread-root"));
       }
     });
-    toBottom();
+    if (feed && feed.hasAttribute("data-chat") && window.Chat) window.Chat.place(feed); else toBottom();
   }
   function say(text) { state = $("#feed-state"); if (state) state.textContent = text; }
   // one message into the open feed: from the stream, or from the answer to your own send (whichever is first; never twice)
@@ -120,17 +120,24 @@
     feed = $("#feed"); if (!feed) return; var room = feed.getAttribute("data-room");  // TASK-191: the Chat tab swaps the conversation in place
     if (room && m.room_id !== room) return;
     if (m.id && feed.querySelector(':scope > li[data-id="' + m.id + '"]')) return;
+    if (feed.hasAttribute("data-past")) {  // he reads old messages: the newest are not on screen, so this one cannot be put under them
+      var pill = feed.parentNode.querySelector(".jump");
+      if (m.from === "ayman") feed.dispatchEvent(new CustomEvent("chat:latest", { bubbles: true })); else if (pill) { pill.__n = (pill.__n || 0) + 1; pill.textContent = "\u2193 " + pill.__n + " new \u00b7 Jump to latest"; pill.hidden = false; }
+      return;
+    }
     var stick = nearBottom() || m.from === "ayman";  // do not yank a reader who scrolled up (own posts always follow)
     var li = room && window.Chat ? window.Chat.bubble(m) : bubble(m, m.from === "ayman");  // TASK-170: one chat look
     if (room && li.querySelector) { var rb = li.querySelector(".reacts"); if (rb && m.id) renderReacts(rb, m.id, m.reactions, !!doc.getElementById("thread-root")); }
     if (!room) { li.firstChild.firstChild.textContent = (m.room || "") + " \u00b7 " + (m.from || ""); feed.insertBefore(li, feed.firstChild); } else feed.appendChild(li);
-    while (feed.children.length > 200) feed.removeChild(room ? feed.firstChild : feed.lastChild);
+    if (!room) while (feed.children.length > 200) feed.removeChild(feed.lastChild);
     if (room && stick) toBottom();
+    if (room && window.Chat) window.Chat.trim(feed);
   }
   var missed = false;  // the stream came back while the conversation was not on screen: fetched once it is
   function catchUp() {
     feed = $("#feed"); if (!feed) return;
     var room = feed.getAttribute("data-room"); if (!room) return catchUpActivity();
+    if (feed.hasAttribute("data-past")) return;
     // fetching the pane marks the room read (and the agents are told): only for a conversation the reader sees, never a hidden tab or the
     // one the phone's chat list keeps out of sight
     if (doc.hidden || !feed.getClientRects().length) { missed = true; return; }
@@ -183,13 +190,14 @@
     Promise.resolve().then(function () {
       var sent = $("#post-form[data-sent]"), t = $("#post-form textarea"); if (t) t.focus();
       if (sent) { try { addRow(JSON.parse(sent.getAttribute("data-sent"))); } catch (x) { /* the stream brings it */ } }
-      toBottom(); if ($('[data-qa="post-ok"]', swapped)) toast("sent");
+      toBottom(); if (!sent && $('[data-qa="post-ok"]', swapped)) toast("sent");  // the message itself says Sent when it is on screen
     });
   });
   // Enter sends, Shift+Enter is a newline; never mid-IME composition; blank text does not send. Every message composer (rooms, DMs, replies) is #post-form.
   doc.addEventListener("keydown", function (e) {
     var t = e.target; if (e.key !== "Enter" || !t || !t.matches || !t.matches("#post-form textarea")) return;
     if (e.shiftKey || e.isComposing || e.keyCode === 229) return;
+    if (window.Composer && window.Composer.touch() && !e.metaKey && !e.ctrlKey) return;  // a phone's return key is a new line; the arrow sends
     e.preventDefault();
     if (!t.value.trim()) return;
     var f = t.form; if (f && f.requestSubmit) f.requestSubmit(); else { var b = $("button.primary", f); if (b) b.click(); }
