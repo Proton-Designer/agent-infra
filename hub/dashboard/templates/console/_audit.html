@@ -1,4 +1,4 @@
-<div id="audit" class="sec-audit"><ul class="sec-log n-scroll" tabindex="0" aria-label="Audit log">
+<div id="audit" class="sec-audit"><ul class="sec-log sec-box n-scroll" tabindex="0" aria-label="Audit log">
 {% for r in audit.rows %}<li class="sec-log-row{% if r.ok is false or r.ok == 0 %} failed{% endif %}"><span class="sec-log-t muted" title="{{ r.at }}">{{ r.ago }} ago</span><span class="sec-log-a"><b>{{ r.action }}</b> <span class="muted">by {{ r.actor }}</span></span><span class="sec-log-d muted">{{ r.target }}{% for k, v in r.extra.items() %} · {{ k }}={{ v }}{% endfor %}</span>{% if r.ok is false or r.ok == 0 %}<span class="sec-chip bad">failed</span>{% endif %}</li>
 {% else %}<li class="sec-empty muted">Nothing matches.</li>{% endfor %}</ul>
 {% if audit.older %}<button class="sec-btn" hx-get="/dashboard/fragments/audit?before={{ audit.older }}&actor={{ audit.filters.actor|urlencode }}&action={{ audit.filters.action|urlencode }}&ok={{ audit.filters.ok }}" hx-target="#audit" hx-swap="outerHTML">Older</button>{% endif %}</div>

@@ -183,7 +183,7 @@
   .r-thead { display:none; }
   .r-trow { grid-template-columns:minmax(0,1fr) max-content; row-gap:4px; padding:12px 14px; }
   .r-c-rule { grid-column:1; } .r-c-val { grid-column:2; grid-row:1; }
-  .r-c-for, .r-c-edit { grid-column:1 / -1; } .r-c-edit { align-items:flex-start; }
+  .r-c-for { grid-column:1; } .r-c-edit { grid-column:2; align-items:flex-end; }
   .r-lbl { display:inline; }
   .rules .r-tr > summary.r-trow { min-height:44px; }
   .rules .r-rowremove button { min-height:44px; }
@@ -193,3 +193,10 @@
   .r-combo-list { scroll-margin-bottom:calc(var(--tab) + 24px + env(safe-area-inset-bottom,0px)); }  /* above the tab bar */
 }
 
+/* what came of a press stays in sight without moving the page; the active preset is one line */
+#rules-root { overflow-anchor:none; }
+#rules-root > .rules-note { position:sticky; top:64px; z-index:14; background:color-mix(in srgb,var(--ok) 14%,var(--s1)); box-shadow:var(--shadow); }
+#rules-root > .rules-note.bad { background:color-mix(in srgb,var(--bad) 14%,var(--s1)); }
+.r-active { display:grid; grid-template-columns:auto minmax(0,1fr); gap:4px 16px; align-items:center; padding:10px 16px; }
+.r-active > .r-live { grid-column:2; border:0; padding:4px 0; } .r-active .r-live-name { font-size:14px; margin:0; }
+@media (max-width:760px) { .r-active { grid-template-columns:minmax(0,1fr); justify-items:start; } .r-active > .r-live { grid-column:1; width:100%; flex-wrap:nowrap; } #rules-root > .rules-note { top:8px; } }

@@ -36,6 +36,8 @@ FIXED = {
     r"details\[board-\S+\] > .*", r"details#setup-routes\S* > .*", r"div\.r-name > div\.r-sub",
     # inside one card
     r"(a\.t-card|button\.t-card|article\.\S+)\S* > div\.row.*",
+    # the setup checklist and its commands: written in the code
+    r"(div\.n-list > (details\.set-fold|div\.set-row)|details\.set-later > div\.set-row|div\.set-ask > div\.set-copy).*",
     # as many as his machines and accounts
     r"div(#agent-groups\S*|\.machines\S*) > .*", r"(div\.pm-rows|section\.pm\S*) > div\.pm-.*",
     # the page IS this list

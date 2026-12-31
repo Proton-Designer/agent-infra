@@ -115,3 +115,17 @@ a.sec-tile:hover { text-decoration:none; border-color:var(--line2); background:v
   .sec-head .sec-link { align-self:flex-start; }
 }
 @media (max-width:420px) { .sec-tiles { grid-template-columns:minmax(0,1fr); } .pause-tile .sec-switch { width:100%; justify-content:flex-start; } }
+
+/* SETTINGS-UX: a list that can grow shows about seven rows and scrolls in its box; facts about a token are text, only what needs him is a chip */
+.sec-box { border:1px solid var(--line); border-radius:10px; }
+.sec-box.n-scroll { max-height:min(440px,60dvh); }
+.sec-box > .sec-row, .sec-box > .sec-log-row { padding-inline:12px; } .sec-row { padding-block:9px; }
+.sec-row .sec-chips { gap:2px 0; } .sec-row .sec-chip:not(.warn) { padding:0; border:0; border-radius:0; background:none; color:var(--muted); font-weight:400; font-size:12.5px; }
+.sec-row .sec-chip:not(.warn):has(+ .sec-chip:not(.warn))::after { content:"·"; margin-right:5px; } .sec-row .sec-chip.warn { margin-left:8px; } .sec-row .sec-chip.kind { color:var(--fg); }
+.sec-tile { padding-block:10px; gap:2px; } .sec-tile-v { font-size:17px; }
+#system-checks .sys-h { text-transform:none; letter-spacing:0; } #system-checks > .sys-h { font-size:16px; } #system-checks .sec-pass .sys-cols { padding:8px 0 12px; }
+@media (max-width:760px) {
+  .sec-row { row-gap:2px; } .sec-row .sec-btn { grid-row:1; grid-column:2; min-height:44px; } .sec-box > .sec-row, .sec-box > .sec-log-row { padding-inline:10px; }
+  .sec-btn, .sec-nav a, .sec-pass summary, .sec-filter input, .sec-filter select { min-height:44px; } .sec-filter input, .sec-filter select { font-size:16px; }
+}
+@media (max-width:420px) { .sec-tiles { grid-template-columns:repeat(2,minmax(0,1fr)); } .pause-tile { grid-column:1 / -1; } }

@@ -37,8 +37,8 @@
 .t-acc th,.t-acc td{border:0;padding:0;text-align:left}
 .t-acc th:first-child,.t-acc th.t-part{grid-column:1/-1;padding:0}.t-acc th.t-part{padding-left:12px}
 .t-acc td[data-th]::before{content:attr(data-th);display:block;color:var(--muted);font-size:12px}
-.t-acc td.t-sw{grid-column:1/-1;display:flex;align-items:center;gap:12px;min-height:44px}
-.t-acc .t-swl{display:inline;color:var(--muted);font-size:13px}
+/* the switch stands beside the name; what it does is said above the table and in its own label */
+.t-acc tbody th:first-child,.t-acc tbody th.t-part{grid-column:1/4;grid-row:1}.t-acc td.t-sw{grid-column:4;grid-row:1;display:flex;align-items:center;justify-content:flex-end;min-height:44px}
 .t-acc td:empty{display:none}
 .t-filter .n-seg button,.t-windows button,.t-btn{min-width:44px}
 .t-windows button,.t-filter .n-seg button,.t-btn,.t-more>summary,.t-choice button,.t-pages button,.nb .n-ask .n-row-btns button{min-height:44px!important}

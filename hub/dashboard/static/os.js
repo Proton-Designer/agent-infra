@@ -356,9 +356,19 @@
   });
 })();
 
+/* A held Enter or Space answers no question: the press that opened it is still down when its buttons get the keyboard. Each answer
+   needs a press of its own. For every question of the console, as a dialog or in the page. */
+document.addEventListener("keydown", function (e) {
+  if (!e.repeat || (e.key !== "Enter" && e.key !== " ") || !e.target.closest) return;
+  if (!e.target.closest("dialog.set-dlg, [data-qa=board-ask], .r-confirm, .confirm")) return;
+  if (e.target.matches("textarea") || (e.key === " " && e.target.matches("input:not([type=checkbox]):not([type=radio])"))) return;  // typing
+  e.preventDefault(); e.stopPropagation();
+}, true);
+
 /* CONSOLE-TAB-GLITCH: a timed poll that brings what is already shown swaps nothing (a request someone asked for always swaps); a [data-steady] region whose shape is unchanged gets
-   only its changed text and attributes written, so an opened fold, the focus and the scroll position stay. And a tapped tab answers
-   at once on iOS (:active needs a touch listener). */
+   only its changed text and attributes written, so an opened fold, the focus and the scroll position stay. When the shape did change
+   (a row came, went or moved) the region is swapped, and its [data-key] items keep all three. And a tapped tab answers at once on
+   iOS (:active needs a touch listener). */
 (function () {
   "use strict";
   var doc = document, byId = {}, byNode = new WeakMap();
@@ -369,6 +379,7 @@
   function shaped(a, b) {  // same nodes in the same order (a live region's own text is the viewer's, left alone)
     if (a.nodeName !== b.nodeName) return false;
     if (a.nodeType !== 1 || a.hasAttribute("aria-live")) return true;
+    if (a.getAttribute("data-key") !== b.getAttribute("data-key")) return false;  // another item in its place
     if (a.childNodes.length !== b.childNodes.length) return false;
     for (var i = 0; i < a.childNodes.length; i++) if (!shaped(a.childNodes[i], b.childNodes[i])) return false;
     return true;
@@ -381,7 +392,27 @@
     if (a.hasAttribute("aria-live")) return;
     for (var i = 0; i < a.childNodes.length; i++) patch(a.childNodes[i], b.childNodes[i]);
   }
-  doc.addEventListener("hub:enter", function () { byId = {}; byNode = new WeakMap(); });  // a swapped-in screen: nothing seen yet
+  var stay = null;  // over a swap: the item with the keyboard, and the one that keeps its place on the screen
+  function item(root, k) { return k ? root.querySelector('[data-key="' + CSS.escape(k) + '"]') : null; }
+  function folds(el, f) { for (var d = el && el.closest("details"); d; d = d.parentElement && d.parentElement.closest("details")) f(d); }
+  function carry(t, next) {  // what he opened or closed goes into the answer before it is shown
+    var mine = Array.prototype.slice.call(t.querySelectorAll("details[data-key]")), k = function (el) { return el.getAttribute("data-key"); };
+    mine.forEach(function (d) { var n = item(next, k(d)); if (n && n.nodeName === "DETAILS") n.open = d.open; });
+    mine.forEach(function (d) { if (d.open) folds(item(next, k(d)), function (x) { x.open = true; }); });  // it moved into another fold
+    var at = t.contains(doc.activeElement) ? doc.activeElement.closest("[data-key]") : null;
+    function seen(el) { var r = el.getBoundingClientRect(); return r.height > 0 && r.bottom > 0 && r.top < innerHeight; }
+    var mark = at && seen(at) ? at : Array.prototype.filter.call(t.querySelectorAll("[data-key]"), seen)[0];
+    stay = { focus: at && k(at), mark: window.scrollY > 0 && mark ? k(mark) : null, top: mark ? mark.getBoundingClientRect().top : 0 };
+  }
+  doc.body.addEventListener("htmx:afterSwap", function () {
+    if (!stay) return;
+    var s = stay, el = item(doc, s.focus), mark = item(doc, s.mark); stay = null;
+    if (el && doc.activeElement === doc.body) {  // htmx gives the keyboard back by id; what had it is gone: the fold of its item
+      var fold = el.closest("details"); if (fold) fold.querySelector("summary").focus({ preventScroll: true });
+    }
+    var r = mark && mark.getBoundingClientRect(); if (r && r.height) window.scrollBy({ top: r.top - s.top, behavior: "instant" });
+  });
+  doc.addEventListener("hub:enter", function () { byId = {}; byNode = new WeakMap(); stay = null; });  // a swapped-in screen: nothing seen yet
   doc.body.addEventListener("htmx:beforeRequest", function (e) {
     var c = e.detail.requestConfig;
     // anything but a timer may change what a region shows (an action, a "show hidden", a sort button): forget what was last seen
@@ -403,7 +434,8 @@
     if (!t.hasAttribute("data-steady")) return;
     var box = doc.createElement("template"); box.innerHTML = d.serverResponse.trim();
     var next = box.content.firstElementChild;
-    if (!next || !shaped(t, next)) return;
+    if (!next) return;
+    if (!shaped(t, next)) { carry(t, next); d.serverResponse = box.innerHTML; return; }
     patch(t, next); d.shouldSwap = false;
     doc.body.dispatchEvent(new CustomEvent("hub:patched"));
   });

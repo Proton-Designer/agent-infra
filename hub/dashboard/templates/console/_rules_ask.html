@@ -1,12 +1,12 @@
 {# The step before anything is written: how many agents, which ones, and what changes. #}
-<section class="r-card r-ask" aria-label="Confirm the change" data-qa="rules-confirm">
-<h2>{{ ask.what }}?</h2>
+<dialog class="set-dlg small" id="rules-ask" aria-labelledby="rules-ask-t" data-open><section class="set-ask" aria-label="Confirm the change" data-qa="rules-confirm">
+<h2 id="rules-ask-t">{{ ask.what }}?</h2>
 <p><strong data-qa="rules-reach">Affects {{ ask.reach.count }} agent{{ "" if ask.reach.count == 1 else "s" }}</strong>{% if ask.reach.names %}: {{ ask.reach.names|join(", ") }}{% if ask.reach.more %} and {{ ask.reach.more }} more{% endif %}{% endif %}.</p>
 {% if ask.until %}<p>{{ ask.until }}</p>{% endif %}
 {% if ask.off %}<p class="muted">{{ ask.off }}</p>{% endif %}
 {% if ask.when %}<p class="muted">{{ ask.when }}</p>{% endif %}
 {% for title, lines in ask.changes or [] %}<h4>{{ title }}</h4><ul class="r-changes">{% for line in lines %}<li>{{ line }}</li>{% endfor %}</ul>{% endfor %}
 {% if ask.empty %}<p class="muted">{{ ask.empty }}</p>{% endif %}
-<div class="row"><form hx-post="{{ ask.action }}" hx-target="#rules-root" hx-swap="outerHTML show:top">{% for k, v in ask.fields %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}<button type="submit" class="primary" data-qa="rules-confirm-yes">{{ ask.button }}</button></form>
-<a class="btn" href="{{ ask.cancel }}">Cancel</a></div>
-</section>
+<div class="set-btns"><a class="btn" href="{{ ask.cancel }}" data-close>Cancel</a>
+<form hx-post="{{ ask.action }}" hx-target="#rules-root" hx-swap="outerHTML">{% for k, v in ask.fields %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}<button type="submit" class="{{ 'danger' if ask.danger else 'primary' }}" data-qa="rules-confirm-yes">{{ ask.button }}</button></form></div>
+</section></dialog>

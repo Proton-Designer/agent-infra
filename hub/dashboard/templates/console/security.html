@@ -2,8 +2,6 @@
 {% block title %}Security · Agent Hub{% endblock %}
 {% block styles %}<link rel="stylesheet" href="{{ asset('agents.css') }}"><link rel="stylesheet" href="{{ asset('cc6.css') }}"><link rel="stylesheet" href="{{ asset('security.css') }}">{% endblock %}
 {% block content %}
-<header class="wide sec-hero"><div><div class="eyebrow">SECURITY</div><h2>Who can do what, and is everything safe</h2><p class="muted">Access, connections, kill switches, health checks and the audit trail. Tokens are never shown here, only their age.</p></div></header>
-
 <div class="wide sec-tiles" role="list" aria-label="Status">
 {% for t in tiles %}{% if t.key == "pause" %}{% include "console/_sec_pause.html" %}{% else %}
 <{{ "a" if t.href else "div" }} class="sec-tile s-{{ t.state }}" role="listitem"{% if t.href %} href="{{ t.href }}"{% endif %}>
@@ -14,15 +12,26 @@
 {% endif %}{% endfor %}
 </div>
 
-<nav class="wide sec-nav" aria-label="Sections"><a href="#system-checks">System</a><a href="#access">Access</a>{% if oauth_enabled %}<a href="#connections">Connections</a>{% endif %}<a href="#switches">Switches</a><a href="#health">Health</a><a href="#audit-section">Audit log</a></nav>
+<nav class="wide sec-nav" aria-label="Sections">{% if oauth_enabled and oauth.pending %}<a href="#connections">Connections</a>{% endif %}<a href="#system-checks">System</a><a href="#health">Safety tests</a><a href="#access">Access</a>{% if oauth_enabled and not oauth.pending %}<a href="#connections">Connections</a>{% endif %}<a href="#switches">Switches</a><a href="#audit-section">Audit log</a></nav>
 
+{% macro connections() %}<section class="wide sec-card" id="connections">
+<header class="sec-head"><div><h2>Connections <span class="muted">cloud agents connecting to the public endpoint</span></h2><p class="muted">Approve or deny requests here. Each cloud agent has its own address and its own identity.</p></div></header>
+<div class="sec-oauth" id="oauth-section"><div hx-get="/dashboard/fragments/oauth" hx-trigger="every 5s" hx-include="#oauth-sig" hx-swap="outerHTML" hx-target="#oauth-panel" id="oauth-poll">{% include "_oauth.html" %}</div></div>
+</section>{% endmacro %}
+{# someone waits for his yes or no: that comes first #}
+{% if oauth_enabled and oauth.pending %}{{ connections() }}{% endif %}
 <section class="wide sec-card" id="system-checks" data-qa="system-checks">
-{% set sy = bar["system"] %}{% include "console/_system_panel.html" %}
+{% set sy = bar["system"] %}{% set fold = true %}{% include "console/_system_panel.html" %}
+</section>
+
+<section class="wide sec-card" id="health">
+<header class="sec-head"><div><h2>Safety tests <span class="muted">Definition of done: drills, attack tests and the daily self-test</span></h2></div></header>
+<div id="dod">{% include "console/_dod.html" %}</div>
 </section>
 
 <section class="wide sec-card" id="access">
-<header class="sec-head"><div><h2>Access <span class="muted">tokens and background services</span></h2><p class="muted">Every identity that can reach the hub. Details has rotate and revoke. Services are programs with a hub identity, not AI agents: you do not message them.</p></div><a class="sec-link" href="/dashboard/agents">Agents page</a></header>
-<ul class="sec-list" id="services">
+<header class="sec-head"><div><h2>Access <span class="muted">{{ access|length }} agents and programs can reach the hub</span></h2><p class="muted">Details lets you renew a token or shut one out. Tokens are never shown, only their age.</p></div><a class="sec-link" href="/dashboard/agents">Agents page</a></header>
+<ul class="sec-list sec-box n-scroll" id="services" tabindex="0" aria-label="Who can reach the hub">
 {% for r in access %}<li class="sec-row{% if r.flag %} attn{% endif %}">
 <div class="sec-who"><span class="sec-name">{% if r.service %}<span class="dot {{ r.status }}" aria-hidden="true"></span>{% endif %}<b>{{ r.name }}</b></span>
 {% if r.name != r.id %}<span class="sec-id">{{ r.id }}</span>{% endif %}
@@ -40,26 +49,18 @@
 </ul>
 </section>
 
-{% if oauth_enabled %}<section class="wide sec-card" id="connections">
-<header class="sec-head"><div><h2>Connections <span class="muted">cloud agents connecting to the public endpoint</span></h2><p class="muted">Approve or deny requests here. Each cloud agent has its own address and its own identity.</p></div></header>
-<div class="sec-oauth" id="oauth-section"><div hx-get="/dashboard/fragments/oauth" hx-trigger="every 5s" hx-include="#oauth-sig" hx-swap="outerHTML" hx-target="#oauth-panel" id="oauth-poll">{% include "_oauth.html" %}</div></div>
-</section>{% endif %}
+{% if oauth_enabled and not oauth.pending %}{{ connections() }}{% endif %}
 
 <section class="wide sec-card" id="switches">
-<header class="sec-head"><div><h2>Switches <span class="muted">exposure check and runtime kill switches</span></h2><p class="muted">Switches can only turn a configured piece off and on again. They cannot turn anything new on.</p></div></header>
+<header class="sec-head"><div><h2>Switches <span class="muted">stop a part at once, and start it again</span></h2></div></header>
 <h3 class="sec-sub">Public exposure</h3>
 {% include "console/_exposure.html" %}
 <h3 class="sec-sub">Ring and bridge switches</h3>
 {% include "console/_toggles.html" %}
 </section>
 
-<section class="wide sec-card" id="health">
-<header class="sec-head"><div><h2>Health <span class="muted">Definition of done: does the system still meet docs/60?</span></h2></div></header>
-<div id="dod">{% include "console/_dod.html" %}</div>
-</section>
-
 <section class="wide sec-card" id="audit-section">
-<header class="sec-head"><div><h2>Audit log <span class="muted">newest first, fixed fields only</span></h2></div></header>
+<header class="sec-head"><div><h2>Audit log <span class="muted">who did what, newest first</span></h2></div></header>
 <form class="sec-filter" hx-get="/dashboard/fragments/audit" hx-target="#audit" hx-swap="outerHTML">
 <input name="actor" placeholder="Actor" maxlength="64" aria-label="Actor"><input name="action" placeholder="Action contains" maxlength="40" aria-label="Action contains">
 <select name="ok" aria-label="Result"><option value="">Any result</option><option value="yes">OK</option><option value="no">Failed</option></select><button class="sec-btn primary">Filter</button></form>

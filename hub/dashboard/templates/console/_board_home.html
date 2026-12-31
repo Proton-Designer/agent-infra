@@ -1,12 +1,13 @@
 {# Brain + Board: his page, what needs him first. Titles, subjects, questions and quotes come from outside or from agents: never mark them safe. #}
 {% macro go(url) %}hx-post="{{ url }}" hx-target="#board-root" hx-swap="outerHTML"{% endmacro %}
 {% macro note(at) %}{% if said and said.at == at %}<p class="rules-note{{ ' bad' if said.bad }}" role="{{ 'alert' if said.bad else 'status' }}" data-qa="board-said" data-at="{{ at }}">{{ said.text }}</p>{% endif %}
-{% if ask and ask.at == at %}<div class="r-card r-ask" role="group" aria-label="Confirm" data-qa="board-ask">
-<h3>{{ ask.what }}</h3>
+{% if ask and ask.at == at %}<dialog class="set-dlg small" aria-labelledby="ask-what" data-open><div class="set-ask" role="group" aria-label="Confirm" data-qa="board-ask">
+<h2 id="ask-what">{{ ask.what }}</h2>
 <ul class="r-changes">{% for line in ask.lines %}<li>{{ line }}</li>{% endfor %}</ul>
-<div class="row"><form {{ go(ask.action) }}>{% for k, v in ask.fields %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}<button type="submit" class="{{ 'danger' if ask.danger else 'primary' }}">{{ ask.button }}</button></form>
-<a class="btn" href="/dashboard/board{{ '/about' if six }}">Cancel</a></div>
-</div>{% endif %}{% endmacro %}
+<div class="set-btns"><a class="btn" data-close href="/dashboard/board{{ '/about' if six }}">Cancel</a><form {{ go(ask.action) }}>{% for k, v in ask.fields %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}<button type="submit" class="{{ 'danger' if ask.danger else 'primary' }}">{{ ask.button }}</button></form></div>
+</div></dialog>{% endif %}{% endmacro %}
+{% set features = '<a href="/dashboard/board/settings">Sources and sorting</a>'|safe if six else "Advanced" %}
+{% macro state(id) %}{% for c in checks if c.id == id %} <span class="b-state{{ ' done' if c.done }}">{{ "done" if c.done else "to do" }}</span>{% endfor %}{% endmacro %}
 {% macro opened(at) %}{% if (said and said.at == at) or (ask and ask.at == at) %} open{% endif %}{% endmacro %}
 {% set top = said and said.top %}
 {% set ats = [said.at if said and not said.top else "", ask.at if ask else ""] %}
@@ -14,7 +15,7 @@
 
 <section class="r-card b-summary" aria-label="How the board stands" data-qa="board-summary">
 {% if top %}{{ note("status") }}{% endif %}
-<div class="b-sumrow"><p class="b-line"><strong>{{ summary.state.replace('The board is', 'This is') if six else summary.state }}</strong> {{ summary.today }} <a href="{{ '/dashboard' if six else '#b-needs' }}">{{ summary.needs }}</a></p>
+<div class="b-sumrow"><p class="b-line"><strong>{{ summary.state.replace('The board is', 'What the hub does for you is') if six else summary.state }}</strong> {{ summary.today }} <a href="{{ '/dashboard' if six else '#b-needs' }}">{{ summary.needs }}</a></p>
 <form class="inline" {{ go("/dashboard/board-do/alerts") }}>{% if stopped %}<button type="submit" name="to" value="resume" class="primary">Resume alerts</button>{% else %}<button type="submit" name="to" value="stop" class="danger">Stop alerts</button>{% endif %}</form></div>
 {% for line in summary.problems %}<p class="b-problem">{{ line }}</p>{% endfor %}
 </section>
@@ -23,12 +24,12 @@
 
 <section class="r-card" aria-labelledby="b-facts">
 <h2 id="b-facts">What agents know about you</h2>
-{% if not facts_on %}<p class="muted">Facts are not on: no agent gets it.</p>{% endif %}
+{% if not facts_on %}<p class="muted">“Remember what you say” is off, so no agent gets this. Switch it on under {{ features }}.</p>{% endif %}
 {% for k in known %}<div class="r-row" data-qa="board-known"><div><bdi>{{ k.text }}</bdi>{% if k.doubt %} <span class="badge r-lock">not confirmed lately</span>{% endif %}<div class="r-sub">Said {{ k.said_at|d12 }}</div></div></div>{% else %}<p class="muted">Nothing yet.</p>{% endfor %}
 <p class="r-hint muted">To add or correct a venture, write it on its own line in any message of yours on the <a href="/dashboard/channels">hub chat</a>, like “Blue Kite is paused”. For anything else, tell an agent: it saves your words.</p>
 <details{{ opened("changes") }}><summary>Saved lately</summary>
 {{ note("changes") }}
-{% if not facts_on and changes %}<p class="muted">Facts are not on: undo works once they are.</p>{% endif %}
+{% if not facts_on and changes %}<p class="muted">Undo works once “Remember what you say” is on.</p>{% endif %}
 {% for ch in changes %}<div class="r-live" data-qa="board-change" data-qa-id="{{ ch.id }}"><div class="r-name">{{ ch.text }}<div class="r-sub">{{ ch.at|w12 }}</div></div>
 {% if ch.undo %}<form class="inline" {{ go("/dashboard/board-do/undo") }}><input type="hidden" name="change_id" value="{{ ch.id }}"><button type="submit">Undo</button></form>{% endif %}</div>
 {% else %}<p class="muted">Nothing saved yet.</p>{% endfor %}</details>
@@ -38,34 +39,34 @@
 
 {% set in_setup = ats[0].startswith("list-") or ats[1].startswith("list-") or ats[0] in ["speakers", "routes", "subjects"] %}
 <section class="r-card" aria-label="Setup">
-<details{{ " open" if missing or in_setup }} data-qa="board-setup"><summary><h2>Setup{% if missing %} <span class="badge">{{ missing }} to do</span>{% endif %}</h2></summary>
-<ul class="b-checks">{% for c in checks %}<li data-qa="board-check" data-qa-id="{{ c.id }}" class="{{ 'done' if c.done else 'todo' }}"><span aria-hidden="true">{{ "✓" if c.done else "○" }}</span> <a href="#setup-{{ c.id }}">{{ c.name }}</a> <span class="muted">{{ "done" if c.done else "to do" }}</span></li>{% endfor %}</ul>
-<div id="setup-google"><h3>Connect Google (read only)</h3><p class="r-hint muted">Sign in once for Calendar and once for Mail, on the Mini. The steps are in <code>docs/runbooks/collectors.md</code>. Then switch them on under Advanced.</p></div>
-<details{{ opened("routes") }} id="setup-routes" data-qa="board-list" data-qa-id="routes"><summary>Who handles what ({{ routes|selectattr("lines")|list|length or "none" }})</summary>
+<details{{ " open" if missing or in_setup }} data-qa="board-setup"><summary><h2>{{ "Tell the hub about you" if six else "Setup" }}{% if missing %} <span class="badge">{{ missing }} to do</span>{% endif %}</h2></summary>
+{% if not six %}<ul class="b-checks">{% for c in checks %}<li data-qa="board-check" data-qa-id="{{ c.id }}" class="{{ 'done' if c.done else 'todo' }}"><span aria-hidden="true">{{ "✓" if c.done else "○" }}</span> <a href="#setup-{{ c.id }}">{{ c.name }}</a> <span class="muted">{{ "done" if c.done else "to do" }}</span></li>{% endfor %}</ul>{% endif %}
+<div id="setup-google"><h3>Connect Google (read only){% if six %}{{ state("google") }}{% endif %}</h3><p class="r-hint muted">{% if six %}Press Connect under {{ features }}: it shows the steps.{% else %}Sign in once for Calendar and once for Mail, on the Mini. The steps are in <code>docs/runbooks/collectors.md</code>. Then switch them on under Advanced.{% endif %}</p></div>
+<details{{ opened("routes") }} id="setup-routes" data-qa="board-list" data-qa-id="routes"><summary>Who handles what ({{ routes|selectattr("lines")|list|length or "none" }}){% if six %}{{ state("routes") }}{% endif %}</summary>
 {{ note("routes") }}
 <p class="r-hint muted">One agent a line, the first is asked first, then what it can do, like <code>jarvis: mail, calendar</code>. An empty list is removed. <code>*</code> is for everything without its own list, <code>calls</code> for recordings.</p>
 {% for r in routes %}<form class="r-form" {{ go("/dashboard/board-do/routes") }}><input type="hidden" name="area" value="{{ r.area }}"><label class="r-wide">{{ "Everything else (*)" if r.area == "*" else r.area }}<textarea name="lines" rows="3" autocapitalize="off" spellcheck="false">{{ (typed or {}).get("r-" ~ r.area, r.lines) }}</textarea></label><button type="submit">Save</button></form>{% endfor %}
 {% set new = (typed or {}).get("area", "") not in routes|map(attribute="area")|list and (typed or {}).get("area") %}
 <form class="r-form" {{ go("/dashboard/board-do/routes") }}><label>Another area<input type="text" name="area" maxlength="40" autocapitalize="off" autocomplete="off" required value="{{ typed.area if new else '' }}"></label><label class="r-wide">Agents<textarea name="lines" rows="3" autocapitalize="off" spellcheck="false">{{ typed["r-" ~ typed.area] if new else "" }}</textarea></label><button type="submit">Add</button></form></details>
-{% for l in lists %}<details{{ opened("list-" ~ l.id) }} id="setup-{{ l.id }}" data-qa="board-list" data-qa-id="{{ l.id }}"><summary>{{ l.title }} ({{ l.entries|length or "none" }})</summary>
+{% for l in lists %}<details{{ opened("list-" ~ l.id) }} id="setup-{{ l.id }}" data-qa="board-list" data-qa-id="{{ l.id }}"><summary>{{ l.title }} ({{ l.entries|length or "none" }}){% if six %}{{ state(l.id) }}{% endif %}</summary>
 {{ note("list-" ~ l.id) }}
-<form class="r-form" {{ go("/dashboard/board-do/list") }}><input type="hidden" name="name" value="{{ l.id }}"><label class="r-wide">{{ l.hint }}<textarea name="entries" rows="5" autocapitalize="off" spellcheck="false">{{ (typed or {}).get(l.id, l.entries|join("\n")) }}</textarea></label><button type="submit">Save</button></form></details>{% endfor %}
-<details{{ opened("subjects") }} id="setup-subjects" data-qa="board-list" data-qa-id="subjects"><summary>Your ventures and their nicknames ({{ subjects|length or "none" }})</summary>
+<form class="r-form" {{ go("/dashboard/board-do/list") }}><input type="hidden" name="name" value="{{ l.id }}"><label class="r-wide">{{ l.hint }}{% if six %} The same list is under Agents, Who owns what.{% endif %}<textarea name="entries" rows="5" autocapitalize="off" spellcheck="false">{{ (typed or {}).get(l.id, l.entries|join("\n")) }}</textarea></label><button type="submit">Save</button></form></details>{% endfor %}
+<details{{ opened("subjects") }} id="setup-subjects" data-qa="board-list" data-qa-id="subjects"><summary>Your ventures and their nicknames ({{ subjects|length or "none" }}){% if six %}{{ state("subjects") }}{% endif %}</summary>
 {{ note("subjects") }}
 {% for s in subjects %}<div class="r-live"><div class="r-name">{{ s.name }} <span class="r-sub">{{ s.kind }}{% if s.also %}, also {{ s.also|join(", ") }}{% endif %}</span></div></div>{% endfor %}
 <form class="r-form" {{ go("/dashboard/board-do/subject") }}><label>Name<input type="text" name="name" maxlength="80" autocomplete="off" value="{{ (typed or {}).get('name', '') }}"></label>
 <label>What it is<select name="kind">{% for k in ("venture", "person", "place", "project", "other") %}<option>{{ k }}</option>{% endfor %}</select></label>
 <label class="r-wide">Nicknames, with commas between them, like “BK, Kite Co”. For more nicknames, give the name it has already.<input type="text" name="also" autocomplete="off" value="{{ (typed or {}).get('also', '') }}"></label><button type="submit">Add</button></form></details>
-<details{{ opened("speakers") }} id="setup-speakers" data-qa="board-list" data-qa-id="speakers"><summary>Who may speak for you ({{ speakers|selectattr("on")|list|length or "nobody" }})</summary>
+{% if six %}<p class="b-goto" id="setup-speakers"><a href="/dashboard/board/owners">Who may speak for you</a> ({{ speakers|selectattr("on")|list|length or "nobody" }}){{ state("speakers") }}</p>{% else %}<details{{ opened("speakers") }} id="setup-speakers" data-qa="board-list" data-qa-id="speakers"><summary>Who may speak for you ({{ speakers|selectattr("on")|list|length or "nobody" }}){% if six %}{{ state("speakers") }}{% endif %}</summary>
 {{ note("speakers") }}
 <p class="r-hint muted">When a ticked agent says you said something, it is saved without asking you.</p>
-<form class="r-form" {{ go("/dashboard/board-do/speakers") }}>{% for s in speakers %}<label class="r-check"><input type="checkbox" name="ids" value="{{ s.id }}"{{ " checked" if s.on }}>{{ s.id }}</label>{% else %}<p class="muted">No agents yet.</p>{% endfor %}<button type="submit">Save</button></form></details>
+<form class="r-form" {{ go("/dashboard/board-do/speakers") }}><div class="b-pick">{% for s in speakers %}<label class="r-check"><input type="checkbox" name="ids" value="{{ s.id }}"{{ " checked" if s.on }}>{{ s.id }}</label>{% else %}<p class="muted">No agents yet.</p>{% endfor %}</div><button type="submit">Save</button></form></details>{% endif %}
 </details>
 </section>
 
 <section class="r-card" aria-label="Advanced">
-<details{{ " open" if query or (ats|select("in", ["status", "switches", "forget"])|list) }} data-qa="board-advanced"><summary><h2>Advanced</h2></summary>
-<h3>Features</h3>
+<details{{ " open" if query or (ats|select("in", ["status", "switches", "forget"])|list) }} data-qa="board-advanced"><summary><h2>{{ "Look up or forget" if six else "Advanced" }}</h2></summary>
+{% if not six %}<h3>Features</h3>
 {% if not top %}{{ note("status") }}{% endif %}
 {% if all_off %}<p class="muted">Every part is off. Nothing is read, saved or sent.</p>{% endif %}
 <p class="r-hint muted">Off: not running. Trial: it records and tells no one. On: it works for you.</p>
@@ -82,7 +83,8 @@
 {{ note("switches") }}
 {% for s in switches %}<div class="r-live" data-qa="board-switch" data-qa-id="{{ s.id }}"><div class="r-name"><strong>{{ s.name }}</strong> <span class="badge{{ ' r-on' if s.on }}">{{ "on" if s.on else "off" }}</span><div class="r-sub">{{ s.does }}</div></div>
 <form class="inline" {{ go("/dashboard/board-do/mode") }}><input type="hidden" name="part" value="{{ s.id }}"><button type="submit" name="to" value="{{ 'off' if s.on else 'on' }}">{{ "Switch off" if s.on else "Switch on…" }}</button></form></div>{% endfor %}
-<h3>Look up and forget</h3>
+{% else %}<p class="r-hint muted">Features and privacy switches are under {{ features }}.</p>{% endif %}
+{% if not six %}<h3>Look up and forget</h3>{% endif %}
 <form class="r-form" {{ go("/dashboard/board-do/find") }}><label>Look up a venture, person or place<input type="search" name="q" maxlength="80" autocomplete="off" value="{{ query }}"></label><button type="submit">Look up</button></form>
 {% for f in found %}<div class="r-text" data-qa="board-found">{{ f.text }}</div>{% else %}{% if query %}<p class="muted" data-qa="board-found">Nothing goes by that name.</p>{% endif %}{% endfor %}
 {{ note("forget") }}

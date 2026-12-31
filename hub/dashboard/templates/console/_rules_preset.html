@@ -5,14 +5,14 @@
 <header class="r-phead">
 <div class="r-ptext"><h3 class="r-ptitle" data-qa="rules-title">{{ rs.name }}</h3>
 <p class="muted r-pdesc">{% if rs.description %}{{ rs.description }}{% elif rs.is_default %}Always in force. Other presets sit on top of it while they run.{% else %}No description.{% endif %}</p></div>
-<form class="r-dup" hx-post="{{ post }}/duplicate" hx-target="#rules-root" hx-swap="outerHTML show:top"><button type="submit" class="btn" data-qa="rules-duplicate">Duplicate</button></form>
+<form class="r-dup" hx-post="{{ post }}/duplicate" hx-target="#rules-root" hx-swap="outerHTML"><button type="submit" class="btn" data-qa="rules-duplicate">Duplicate</button></form>
 </header>
 {% if not rs.is_default %}<details class="r-apply r-rename" data-qa="rules-rename"><summary class="btn ghost">Rename or delete…</summary>
 <form class="r-form" hx-post="{{ post }}/preset" hx-target="#rules-root" hx-swap="outerHTML"><input type="hidden" name="layer" value="all"><input type="hidden" name="show" value="{{ layer }}">
 <label>Name<input type="text" name="name" required maxlength="60" value="{{ rs.name }}"></label>
 <label>What it is for<input type="text" name="description" maxlength="300" value="{{ rs.description }}"></label>
 <button type="submit">Save</button></form>
-<form hx-post="{{ post }}/preset-delete" hx-target="#rules-root" hx-swap="outerHTML show:top"><button type="submit" class="danger">Delete preset…</button></form>
+<form hx-post="{{ post }}/preset-delete" hx-target="#rules-root" hx-swap="outerHTML"><button type="submit" class="danger">Delete preset…</button></form>
 </details>{% endif %}
 
 {% if filtered %}<p class="r-onlyline" data-qa="rules-who"><span class="muted">Only the rules for</span> <b data-qa="rules-layer-title"{% if layer_id %} title="{{ layer_id }}"{% endif %}>{{ layer_name }}</b>. <span class="muted">{{ who_line }}</span> <a href="/dashboard/rules?item={{ rs.id|urlencode }}" data-qa="rules-show-all">Show every rule</a></p>{% endif %}
@@ -32,13 +32,13 @@
 <span class="r-c r-c-for" data-qa="rule-applies-to"><span class="r-lbl">Applies to </span>{{ r.scope }}</span>
 <span class="r-c r-c-edit"><span class="r-editlink">{{ icon("edit") }}<span>Edit</span></span></span>
 </summary>
-<form class="r-form r-panel" hx-post="{{ post }}/rule" hx-target="#rules-root" hx-swap="outerHTML show:top">
+<form class="r-form r-panel" hx-post="{{ post }}/rule" hx-target="#rules-root" hx-swap="outerHTML">
 <input type="hidden" name="layer" value="{{ r.layer }}"><input type="hidden" name="show" value="{{ layer }}"><input type="hidden" name="rule_id" value="{{ r.id }}"><input type="hidden" name="rule_key" value="{{ r.rule_key }}">
 {% with entry = r.entry, value = r.value, custom = r.custom %}{% include "console/_rules_value.html" %}{% endwith %}
 <label>Only in repo<input type="text" name="repo" maxlength="100" placeholder="any repo" value="{{ (r.conditions or {}).get('repo', '') }}"></label>
 <label>Only on machine<input type="text" name="machine" maxlength="100" placeholder="any machine" value="{{ (r.conditions or {}).get('machine', '') }}"></label>
 <label>Note<input type="text" name="note" maxlength="500" value="{{ r.note or '' }}"></label>
-<label class="r-check"><input type="checkbox" name="locked" value="1"{% if r.locked %} checked{% endif %}> Locked floor</label>
+<label class="r-check"><input type="checkbox" name="locked" value="1"{% if r.locked %} checked{% endif %}> Locked: no preset can loosen it</label>
 <div class="r-end"><button type="button" class="ghost" data-r-cancel>Cancel</button><button type="submit" class="primary">Save…</button></div>
 </form>
 <form class="r-rowremove" hx-post="{{ post }}/rule-remove" hx-target="#rules-root" hx-swap="outerHTML"><input type="hidden" name="layer" value="{{ r.layer }}"><input type="hidden" name="show" value="{{ layer }}"><input type="hidden" name="rule_id" value="{{ r.id }}"><input type="hidden" name="inline" value="1"><button type="submit" class="r-removebtn" aria-label="Remove {{ r.title }}" data-qa="rule-remove">{{ icon("trash") }} Remove this rule…</button></form>
@@ -46,8 +46,8 @@
 
 <div class="r-adds">
 <details class="r-add" data-qa="rules-add">
-<summary class="r-addlink">{{ icon("plus") }} Add a rule</summary>
-<form class="r-form r-composer" hx-post="{{ post }}/rule" hx-target="#rules-root" hx-swap="outerHTML show:top">
+<summary class="r-addlink">{{ icon("plus") }} Add a rule from the list</summary>
+<form class="r-form r-composer" hx-post="{{ post }}/rule" hx-target="#rules-root" hx-swap="outerHTML">
 <input type="hidden" name="show" value="{{ layer }}">
 <input type="hidden" name="rule_key" class="r-key" disabled><input type="hidden" name="custom_name" class="r-custom">
 <label class="r-wide">Applies to<select name="layer" data-qa="rule-applies" aria-label="Applies to">{% for label, group in apply_options %}<optgroup label="{{ label }}">{% for v, n in group %}<option value="{{ v }}"{% if v == add_layer %} selected{% endif %}>{{ n }}</option>{% endfor %}</optgroup>{% endfor %}</select></label>
@@ -65,14 +65,14 @@
 <label>Only in repo<input type="text" name="repo" maxlength="100" placeholder="any repo"></label>
 <label>Only on machine<input type="text" name="machine" maxlength="100" placeholder="any machine"></label>
 <label>Note<input type="text" name="note" maxlength="500" placeholder="why this rule"></label>
-<label class="r-check"><input type="checkbox" name="locked" value="1"> Locked floor</label>
+<label class="r-check"><input type="checkbox" name="locked" value="1"> Locked: no preset can loosen it</label>
 </div></details>
 <div class="r-foot r-wide"><span class="r-end"><button type="button" class="ghost" data-r-cancel>Cancel</button><button type="submit" class="primary r-submit" data-qa="rule-add">Add rule…</button></span></div>
 </form></details>
 
 <details class="r-add r-addown" data-qa="rules-new-rule">
-<summary class="r-addlink">{{ icon("plus") }} New rule</summary>
-<form class="r-form r-composer" hx-post="{{ post }}/rule" hx-target="#rules-root" hx-swap="outerHTML show:top">
+<summary class="r-addlink">{{ icon("plus") }} Write your own</summary>
+<form class="r-form r-composer" hx-post="{{ post }}/rule" hx-target="#rules-root" hx-swap="outerHTML">
 <input type="hidden" name="show" value="{{ layer }}">
 <p class="muted r-hint r-wide r-ownwhat">A custom rule is a reminder: the agents it applies to are told your text. The hub cannot enforce free text.</p>
 <label class="r-wide">Title<input type="text" name="custom_name" required maxlength="60" placeholder="Plain English" data-qa="rule-new-title"></label>
@@ -81,7 +81,7 @@
 <label>Only in repo<input type="text" name="repo" maxlength="100" placeholder="any repo"></label>
 <label>Only on machine<input type="text" name="machine" maxlength="100" placeholder="any machine"></label>
 <label>Note<input type="text" name="note" maxlength="500" placeholder="why this rule"></label>
-<label class="r-check"><input type="checkbox" name="locked" value="1"> Locked floor</label>
+<label class="r-check"><input type="checkbox" name="locked" value="1"> Locked: no preset can loosen it</label>
 <div class="r-foot r-wide"><span class="r-end"><button type="button" class="ghost" data-r-cancel>Cancel</button><button type="submit" class="primary" data-qa="rule-new-add">Add rule…</button></span></div>
 </form></details>
 </div>
@@ -99,21 +99,21 @@
 
 <section class="r-card r-when" aria-label="When it runs" data-qa="rules-when">
 <h3>When it runs</h3>
-{% if rs.is_default %}<p class="muted">Always: {{ rs.name }} has no schedule. Switch to another preset from that preset's page, for a set time or until its next scheduled change.</p>{% else %}
+{% if rs.is_default %}<p class="muted">Always: {{ rs.name }} has no schedule. To run something else for a while, open that preset and switch it on.</p>{% else %}
 <div class="r-list">{% for s in schedules %}<div class="r-rule" data-schedule="{{ s.id }}">
 <div class="r-line"><div class="r-name">{{ s.line }}</div></div>
 <details class="r-editbox"><summary class="r-icon" aria-label="Edit window {{ s.line }}" title="Edit">{{ icon("edit") }}</summary>
-<form class="r-form r-panel" hx-post="{{ post }}/schedule" hx-target="#rules-root" hx-swap="outerHTML show:top"><input type="hidden" name="layer" value="all"><input type="hidden" name="show" value="{{ layer }}"><input type="hidden" name="schedule_id" value="{{ s.id }}">
+<form class="r-form r-panel" hx-post="{{ post }}/schedule" hx-target="#rules-root" hx-swap="outerHTML"><input type="hidden" name="layer" value="all"><input type="hidden" name="show" value="{{ layer }}"><input type="hidden" name="schedule_id" value="{{ s.id }}">
 <fieldset class="r-days"><legend>Days</legend>{% for d, name in days %}<label><input type="checkbox" name="days" value="{{ d }}"{% if d in s.days %} checked{% endif %}><span>{{ name }}</span></label>{% endfor %}</fieldset>
 <label>Start<input type="time" name="start" required value="{{ s.start }}"></label>
 <label>End<input type="time" name="end" required value="{{ s.end }}"></label>
 <label>For<select name="target" aria-label="Who">{% for v, name in s.targets %}<option value="{{ v }}"{% if v == s.target %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
 <label class="r-check"><input type="checkbox" name="enabled" value="1"{% if s.enabled %} checked{% endif %}> Enabled</label>
 <div class="r-end"><button type="button" class="ghost" data-r-cancel>Cancel</button><button type="submit" class="primary">Save</button></div></form></details>
-<form class="r-trash" hx-post="{{ post }}/schedule-remove" hx-target="#rules-root" hx-swap="outerHTML show:top"><input type="hidden" name="layer" value="all"><input type="hidden" name="show" value="{{ layer }}"><input type="hidden" name="schedule_id" value="{{ s.id }}"><button type="submit" class="r-icon" aria-label="Remove window {{ s.line }}" title="Remove">{{ icon("trash") }}</button></form>
+<form class="r-trash" hx-post="{{ post }}/schedule-remove" hx-target="#rules-root" hx-swap="outerHTML"><input type="hidden" name="layer" value="all"><input type="hidden" name="show" value="{{ layer }}"><input type="hidden" name="schedule_id" value="{{ s.id }}"><button type="submit" class="r-icon" aria-label="Remove window {{ s.line }}" title="Remove">{{ icon("trash") }}</button></form>
 </div>{% else %}<p class="muted r-empty">No windows yet: it only runs when you switch it on.</p>{% endfor %}</div>
 <details class="r-add" data-qa="rules-add-window"><summary class="r-addlink">{{ icon("plus") }} Add window</summary>
-<form class="r-form r-composer" hx-post="{{ post }}/schedule" hx-target="#rules-root" hx-swap="outerHTML show:top"><input type="hidden" name="layer" value="all"><input type="hidden" name="show" value="{{ layer }}">
+<form class="r-form r-composer" hx-post="{{ post }}/schedule" hx-target="#rules-root" hx-swap="outerHTML"><input type="hidden" name="layer" value="all"><input type="hidden" name="show" value="{{ layer }}">
 <fieldset class="r-days" data-qa="rules-days"><legend>Days</legend>{% for d, name in days %}<label><input type="checkbox" name="days" value="{{ d }}"><span>{{ name }}</span></label>{% endfor %}</fieldset>
 <label>Start<input type="time" name="start" required></label>
 <label>End<input type="time" name="end" required></label>
@@ -122,7 +122,7 @@
 <div class="r-end"><button type="button" class="ghost" data-r-cancel>Cancel</button><button type="submit" class="primary">Add window</button></div></form></details>
 <p class="muted r-hint">Times are {{ tz }}; an end earlier than the start runs past midnight. Two windows for the same target may not overlap.</p>
 <div class="r-switchbox" data-qa="rules-switch"><h4>Switch it on now</h4>
-<form class="r-form" hx-post="/dashboard/rules-do/activate" hx-target="#rules-root" hx-swap="outerHTML show:top">
+<form class="r-form" hx-post="/dashboard/rules-do/activate" hx-target="#rules-root" hx-swap="outerHTML">
 <input type="hidden" name="ruleset" value="{{ rs.id }}">
 <label>For<select name="target" aria-label="Who">{% for v, name in targets %}<option value="{{ v }}">{{ name }}</option>{% endfor %}</select></label>
 <label>Until (optional, Central time)<input type="datetime-local" name="until"></label>

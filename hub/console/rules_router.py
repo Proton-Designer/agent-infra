@@ -2,7 +2,8 @@
 
 A change answers 200 with the page body re-rendered and a note (htmx does not swap error statuses), so a refusal such as an
 overlapping schedule is shown where it was made. Adding, changing or removing a rule is two-step on the server: without
-`confirm=yes` it only says how many agents it reaches."""
+`confirm=yes` it only says how many agents it reaches.
+`danger` in a question: it deletes, removes or switches off, so the keyboard starts on Cancel."""
 
 from __future__ import annotations
 
@@ -139,6 +140,7 @@ async def _ask_switch(
         action=f"/dashboard/rules-do/{verb}",
         button="Switch",
         cancel=_where(item),
+        danger=ruleset is None,  # back to default: what is on now goes off
     )
     return await _body(request, item, ask=ask)
 
@@ -273,6 +275,7 @@ async def remove_exception(
                 fields=[("rule_id", rule_id), ("confirm", "yes")],
                 action="/dashboard/rules-do/remove-exception",
                 button="Remove",
+                danger=True,
                 cancel=_where("exceptions"),
             )
             return await _body(request, "exceptions", ask=ask)
@@ -349,6 +352,7 @@ async def save_rule(
                 "fields": fields,
                 "action": f"/dashboard/rules-do/{view.seg(ruleset_id)}/rule",
                 "button": "Apply",
+                "danger": parsed is False,  # the rule is switched off
                 "cancel": _where(ruleset_id, show),
             }
             return await _body(request, ruleset_id, show, ask=ask)
@@ -398,6 +402,7 @@ async def remove_rule(
                 fields=[("layer", layer), ("show", show), ("rule_id", rule_id), ("confirm", "yes")],
                 action=f"/dashboard/rules-do/{view.seg(ruleset_id)}/rule-remove",
                 button="Remove",
+                danger=True,
                 cancel=_where(ruleset_id, show),
             )
             if inline:
@@ -458,6 +463,7 @@ async def save_schedule(
                 fields=fields,
                 action=f"/dashboard/rules-do/{view.seg(ruleset_id)}/schedule",
                 button="Save window",
+                danger=not enabled,  # saved as not enabled, it is switched off
                 cancel=_where(ruleset_id, show),
             )
             return await _body(request, ruleset_id, show, ask=ask)
@@ -498,6 +504,7 @@ async def remove_schedule(
                 ],
                 action=f"/dashboard/rules-do/{view.seg(ruleset_id)}/schedule-remove",
                 button="Remove window",
+                danger=True,
                 cancel=_where(ruleset_id, show),
             )
             return await _body(request, ruleset_id, show, ask=ask)
@@ -550,6 +557,7 @@ async def delete_preset(
                 fields=[("confirm", "yes")],
                 action=f"/dashboard/rules-do/{view.seg(ruleset_id)}/preset-delete",
                 button="Delete preset",
+                danger=True,
                 cancel=_where(ruleset_id),
             )
             return await _body(request, ruleset_id, "", ask=ask)

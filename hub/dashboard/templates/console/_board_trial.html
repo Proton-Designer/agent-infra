@@ -14,7 +14,7 @@
 <div id="board-root" class="wide nb" data-qa="board-trial"{% if focus %} data-focus="{{ focus }}"{% endif %}>
 {% include "console/_board_tabs.html" %}
 <div class="n-panel">
-<p class="t-mode" data-qa="trial-mode">{{ mode_line }}{% if no_account %} No Claude account is chosen.{% endif %} <a href="/dashboard/board/settings">Settings</a></p>
+<p class="t-mode" data-qa="trial-mode">{{ mode_line }}{% if no_account %} No Claude account is chosen.{% endif %} <a href="/dashboard/board/settings">Change it in Settings</a></p>
 
 <section aria-labelledby="h-accuracy"><h2 id="h-accuracy" tabindex="-1">How often it was right</h2>
 <p class="n-hint">Switched on, a new task it is sure of goes to its domain’s owner by itself. Off, it waits for you. A part has its own switch.</p>
