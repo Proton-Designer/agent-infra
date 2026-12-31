@@ -142,7 +142,7 @@ a.t-card:active, button.t-card:active { transform:scale(.985); transition-durati
 @media (max-width:900px) { .ph { flex-wrap:wrap; } }
 
 /* wizard rhythm: 6px between a label and its field, 18px between groups; the step rail shows one label (the current step) so it never clips */
-.dr-body { gap:18px; } .dr-body label { gap:6px; } .t-wiz legend { margin-bottom:8px; } .t-wiz fieldset { margin:0; }
+.dr-body { gap:18px; } .dr-body label { gap:6px; } .t-wiz legend { margin-bottom:8px; } .t-wiz fieldset { margin:0; } .t-wiz section > fieldset + fieldset { margin-top:16px; }
 .t-rail { overflow:hidden; } .t-rail li { flex:0 0 auto; } .t-rail li:not(.on) span { display:none; } .t-rail li.on { flex:1 1 auto; } .t-rail { gap:10px; }
 .t-chip.warn { background:var(--warn-soft, rgba(217,119,6,.16)); color:var(--warn); text-transform:none; margin-left:2px; }
 /* ctx meter widths as classes: inline style attributes are blocked by the console CSP */

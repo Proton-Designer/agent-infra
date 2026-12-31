@@ -9,12 +9,15 @@ write it."""
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from pathlib import Path
 
 SERVICES = ("librarian", "jarvis-orch", "jarvis-haiku", "jarvis-nightly")
 _FOLDER = re.compile(r"/[A-Za-z0-9._/@+-]+")
+MAIN = "main"  # the first account, ~/.claude
+LABEL = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 # every service is in exactly one of HOMES and HEADLESS (tests/hub_teams/test_agent_homes.py)
 HOMES = {
     "librarian": ".agent-infra/librarian",
@@ -49,6 +52,30 @@ def path() -> Path:
     return Path(
         os.environ.get("CLAUDE_ACCOUNTS_FILE") or "~/.agent-infra/claude-accounts"
     ).expanduser()
+
+
+def team_folder(label: str) -> Path | None:
+    """TEAM-ACCOUNT: the config folder of a team's account. The hub names only the label ("claude-b" = ~/.claude-b), never a path.
+    None = the first account: CLAUDE_CONFIG_DIR must stay unset for ~/.claude, or Claude Code looks for another Keychain login."""
+    if label == MAIN:
+        return None
+    if not LABEL.fullmatch(label):
+        raise ValueError("bad account label")
+    return Path.home() / f".{label}"
+
+
+def not_ready(label: str) -> str:
+    """Why a team cannot start on this account on this machine; "" when it can. Reads the folder only, and names no address."""
+    home = team_folder(label)
+    if home is None:
+        return ""
+    try:
+        state = json.loads((home / ".claude.json").read_bytes())
+    except (OSError, ValueError):
+        state = None
+    if not isinstance(state, dict) or not state.get("oauthAccount"):
+        return f"the Claude account '{label}' is not signed in on this machine: open Terminal, run claude, then /login"
+    return ""
 
 
 def folder(service: str, file: Path | None = None) -> Path | None:

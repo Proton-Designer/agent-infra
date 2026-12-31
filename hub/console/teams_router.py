@@ -14,6 +14,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
@@ -22,7 +23,7 @@ from sse_starlette.sse import EventSourceResponse
 from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
-from hub.console import loose, service, team_down, team_messages, timefmt
+from hub.console import loose, plan_meter, service, team_down, team_messages, timefmt
 from hub.console import teams_data as td
 from hub.console.compress import Compressed
 from hub.console.rules import pill_rows
@@ -94,6 +95,29 @@ def _err(msg: str, status: int = 422) -> HTMLResponse:
     )
 
 
+async def _accounts(request: Request) -> list[dict[str, Any]]:
+    """TEAM-ACCOUNT: the Claude accounts a team can run on (HUB_PLAN_ACCOUNTS), the window it opens in on the Mini, and how much
+    of the account's 5-hour window is used, when that is known."""
+    state = request.app.state
+    zone = ZoneInfo(timefmt.zone_of(state.settings))
+    used = {m["account"]: m for m in await plan_meter.meters(get_db(request), state, zone)}
+    out = []
+    for entry in state.settings.plan_accounts:
+        label, _, name = entry.partition("=")
+        label = label.strip()
+        meter = used.get(label) or {}
+        five = None if meter.get("stale") else meter.get("five")
+        out.append(
+            {
+                "id": label,
+                "name": name.strip() or label,
+                "app": "Ghostty" if label == "main" else "Terminal",
+                "used": round(five["used_pct"]) if five else None,
+            }
+        )
+    return out
+
+
 def _esc(s: str) -> str:
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
 
@@ -139,6 +163,7 @@ async def wizard(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HT
         td=td,
         colors=td.COLORS,
         hosts=await src.hosts(),
+        accounts=await _accounts(request),
         templates=td.TEMPLATES,
         policies=td.POLICY_DEFAULTS,
         templates_json=json.dumps({k: v[1] for k, v in td.TEMPLATES.items()}),
@@ -200,6 +225,7 @@ async def create_team(
     try:
         ms = json.loads(members)
         pol = json.loads(policies)
+        known = [a["id"] for a in await _accounts(request)]
         if not isinstance(ms, list) or not isinstance(pol, dict) or len(ms) > MAX_MEMBERS:
             raise ValueError
         ms = [
@@ -218,6 +244,8 @@ async def create_team(
         ]
     except (ValueError, TypeError, AttributeError):
         return _err("The hierarchy could not be read: reload the wizard.")
+    if pol.get("claude_account", "main") not in ("main", *known):
+        return _err("That Claude account is not set up on this hub.")
     try:
         run = await src.create_team(
             {
@@ -260,7 +288,7 @@ async def team_overview(tid: str, request: Request) -> Response:
         return got
     ctx = got
     src = source(request, ctx)
-    team = await _controls(src, _ok(tid))
+    team = await _controls(src, _ok(tid), request)
     return render(
         request,
         "console/teams/overview.html",
@@ -290,7 +318,7 @@ async def hierarchy(
     if team is None:
         raise HTTPException(404, detail={"code": "not_found", "message": "no such team"})
     if team["status"] == "archived":  # no members to draw: say so, and where its files went
-        ran = await _controls(source(request, ctx), team["id"])
+        ran = await _controls(source(request, ctx), team["id"], request)
         return render(
             request,
             "console/teams/_archived.html",
@@ -527,7 +555,7 @@ async def team_remove(
         return _err(str(e), 409)
     except td.TeamsError as e:
         return _err(str(e))
-    return render(request, "console/teams/_controls.html", team=await _controls(src, tid))
+    return render(request, "console/teams/_controls.html", team=await _controls(src, tid, request))
 
 
 @router.post("/agents/teams/{tid}/member/{action}", response_class=HTMLResponse)
@@ -549,7 +577,30 @@ async def member_action(
         return _err(str(e), 409)
     except td.TeamsError as e:
         return _err(str(e))
-    return render(request, "console/teams/_controls.html", team=await _controls(src, tid))
+    return render(request, "console/teams/_controls.html", team=await _controls(src, tid, request))
+
+
+@router.post("/agents/teams/{tid}/account", response_class=HTMLResponse)
+async def team_account(
+    tid: str,
+    request: Request,
+    to: str = Query(max_length=40),
+    ctx: AuthContext = Depends(auth.owner),
+) -> HTMLResponse:
+    """TEAM-ACCOUNT: a stopped team runs on another Claude account from its next start."""
+    auth.check_csrf(request)
+    src: Any = source(request, ctx)
+    if not hasattr(src, "set_account"):
+        return _err("The teams service is not available on this hub yet.", 503)
+    if to not in [a["id"] for a in await _accounts(request)]:
+        return _err("That Claude account is not set up on this hub.")
+    try:
+        await src.set_account(_ok(tid), to)
+    except td.Busy as e:
+        return _err(str(e), 409)
+    except td.TeamsError as e:
+        return _err(str(e))
+    return render(request, "console/teams/_controls.html", team=await _controls(src, tid, request))
 
 
 @router.post("/agents/teams/{tid}/{action}", response_class=HTMLResponse)
@@ -566,15 +617,18 @@ async def team_action(
         return _err(str(e), 409)
     except td.TeamsError as e:
         return _err(str(e))
-    return render(request, "console/teams/_controls.html", team=await _controls(src, tid))
+    return render(request, "console/teams/_controls.html", team=await _controls(src, tid, request))
 
 
-async def _controls(src: Any, tid: str) -> dict[str, Any]:
+async def _controls(src: Any, tid: str, request: Request) -> dict[str, Any]:
     read = getattr(src, "controls", None)  # a demo source has no runs
     team = await (read(tid) if read else src.team(tid))
     if team is None:
         raise HTTPException(404, detail={"code": "not_found", "message": "no such team"})
     team["asleep"] = team_down.asleep_machine(team)
+    # an adopted team runs on the profile it had: not ours to name or change
+    team["accounts"] = [] if team.get("mode") == "adopted" else await _accounts(request)
+    team["account"] = (team.get("policies") or {}).get("claude_account") or "main"
     return team
 
 
@@ -582,7 +636,7 @@ async def _controls(src: Any, tid: str) -> dict[str, Any]:
 async def team_controls(
     tid: str, request: Request, ctx: AuthContext = Depends(auth.owner)
 ) -> HTMLResponse:
-    team = await _controls(source(request, ctx), _ok(tid))
+    team = await _controls(source(request, ctx), _ok(tid), request)
     return render(request, "console/teams/_controls.html", team=team)
 
 

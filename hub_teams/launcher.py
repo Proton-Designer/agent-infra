@@ -25,8 +25,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from hub_teams import dialogs, identity, trust
-from hub_teams.spec import Member, TeamSpec
+from hub_teams import accounts, dialogs, identity, trust
+from hub_teams.spec import Member, SpecError, TeamSpec
 from hub_teams.tmuxio import SHELLS, Tmux
 
 ASSETS = Path(__file__).parent / "assets"
@@ -395,6 +395,16 @@ if [ "${{TEAM_REMOTE_CONTROL:-{int(on)}}}" = 1 ]; then RC=(--remote-control {nam
 """
 
 
+def account_block(spec: TeamSpec, m: Member) -> str:
+    """TEAM-ACCOUNT: which Claude account the member runs on. An adopted team's own member keeps the profile it had."""
+    if spec.observed(m):
+        return ""
+    folder = accounts.team_folder(spec.policies.claude_account)
+    if folder is None:
+        return "unset CLAUDE_CONFIG_DIR\n"  # the tmux server's shell may have carried another account in
+    return f"export CLAUDE_CONFIG_DIR={shlex.quote(str(folder))}\n"
+
+
 def render_launch_sh(
     spec: TeamSpec,
     m: Member,
@@ -453,7 +463,7 @@ HUB_TOKEN="$({get_token} || true)"
 [ -n "$HUB_TOKEN" ] || {{ echo "{m.agent_id}: no token in Keychain item {KEYCHAIN_ITEM}"; sleep 30; exit 3; }}
 unset {PARENT_VARS}
 {NO_RESUME_PROMPT}
-{autocompact_export(spec, m, autocompact_pct, rule_at)}export HUB_TOKEN HUB_URL={q(hub_url)} AGENT_TEAM_DIR={q(str(spec.team_dir))} AGENT_TEAM_AGENT={q(m.agent_id)}
+{account_block(spec, m)}{autocompact_export(spec, m, autocompact_pct, rule_at)}export HUB_TOKEN HUB_URL={q(hub_url)} AGENT_TEAM_DIR={q(str(spec.team_dir))} AGENT_TEAM_AGENT={q(m.agent_id)}
 export PATH={q(str(spec.team_dir / "bin"))}:"$PATH"
 SID="${{TEAM_SESSION_ID:-{m.session_id}}}"
 if ls "${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}"/projects/*/"$SID".jsonl >/dev/null 2>&1; then SESS=(--resume "$SID"); else {fresh}; fi
@@ -532,6 +542,7 @@ class TeamLauncher:
         self.t, self.hub_url, self.hub_repo, self.claude = tmux, hub_url, hub_repo, claude
         self.settle_timeout = settle_timeout
         self.token_cmd = token_cmd
+        self.show: Callable[[TeamSpec], None] | None = None  # opens a terminal window on this Mac
         self.dev_channel = False  # the hub's HUB_TEAM_DEV_CHANNEL, as it last told this host
         self.autocompact_pct = 0  # the hub's HUB_TEAM_AUTOCOMPACT_PCT, likewise
         self.compact_at: dict[
@@ -627,7 +638,8 @@ class TeamLauncher:
         if self.pipeline_truth:
             install_git_hooks(Path(spec.home_dir))
         # in config, so no trust prompt needs answering. Busy = nothing is killed or started now; the supervisor tries again
-        if trust.ensure_trusted(spec.home_dir) is None:
+        folder = None if spec.observed(m) else accounts.team_folder(spec.policies.claude_account)
+        if trust.ensure_trusted(spec.home_dir, trust.config_path(folder)) is None:
             return False
         cmd = f"bash {shlex.quote(str(sh))}"
         s = spec.tmux_session
@@ -658,6 +670,8 @@ class TeamLauncher:
         """Start every (or the given) member that is not already running. Idempotent: a running member is left alone."""
         if members is None or any(spec.observed(m) for m in members):
             _never_adopted(spec)
+        if why := accounts.not_ready(spec.policies.claude_account):
+            raise SpecError(why)
         install_bin(spec)
         res = LaunchResult([], [], [])
         for m in members if members is not None else list(spec.members):
@@ -676,6 +690,10 @@ class TeamLauncher:
                     m, "up" if ok else "started but the prompt never showed (dialog or login?)"
                 )
         return res
+
+    def show_team(self, spec: TeamSpec) -> None:
+        if self.show is not None and not spec.adopted:
+            self.show(spec)
 
     def stragglers(
         self, spec: TeamSpec, members: list[Member] | None = None
@@ -743,10 +761,14 @@ class TeamLauncher:
 
 
 def transcript_for(session_id: str, projects_dir: Path | None = None) -> Path | None:
-    """Fixed session ids make the transcript findable: `~/.claude/projects/<any project dir>/<session id>.jsonl`."""
-    base = (
-        projects_dir
-        or Path(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude").expanduser() / "projects"
+    """Fixed session ids make the transcript findable: `~/.claude/projects/<any project dir>/<session id>.jsonl`, or the same in
+    another account's folder (~/.claude-b). The newest one, when a team changed accounts."""
+    if projects_dir:
+        bases = [projects_dir]
+    else:
+        main = Path(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude").expanduser()
+        bases = [main / "projects", *Path.home().glob(".claude-*/projects")]
+    hits = sorted(
+        (p for b in bases for p in b.glob(f"*/{session_id}.jsonl")), key=lambda p: p.stat().st_mtime
     )
-    hits = sorted(base.glob(f"*/{session_id}.jsonl"), key=lambda p: p.stat().st_mtime)
     return hits[-1] if hits else None

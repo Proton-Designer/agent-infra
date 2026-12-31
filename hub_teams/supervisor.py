@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from hub_teams import (
+    accounts,
     blocked,
     budget,
     charter,
@@ -1023,6 +1024,8 @@ class TeamSupervisor:
 
     # ------------------------------------------------------------------ actions
     def start_team(self, spec: TeamSpec) -> None:
+        if why := accounts.not_ready(spec.policies.claude_account):
+            raise SpecError(why)  # before anything is marked as running
         (spec.team_dir / "PAUSE").unlink(missing_ok=True)
         self.reg.set_status(spec.slug, "running")
         mem = self.reg.memory(spec.slug)
@@ -1032,6 +1035,7 @@ class TeamSupervisor:
         mem.pop("stop_unchecked", None)
         self.reg.save_memory(spec.slug, mem)
         self.launcher.launch(spec)
+        self.launcher.show_team(spec)
 
     def stop_member(self, spec: TeamSpec, m: Member) -> None:
         """TEAMS-MEMBER-STOP: remembered as stopped FIRST (so a crash check in between does not restart it), then closed and verified by
@@ -1546,7 +1550,6 @@ class TeamSupervisor:
     # ------------------------------------------------------------------ the per-team loop
     def tick(self) -> None:
         self.handle_runs()
-        usage = policies.read_usage(self.usage_file)
         now = self.clock()
         for slug in self.reg.slugs():
             loaded = self.reg.load(slug)
@@ -1556,7 +1559,7 @@ class TeamSupervisor:
             spec, status = loaded
             try:
                 if status in ("running", "paused"):
-                    self.supervise(spec, status, usage, now)
+                    self.supervise(spec, status, policies.read_usage(self._usage_file(spec)), now)
                 if status == "stopped":
                     self._report(spec, now, status)
             except Exception as e:  # noqa: BLE001  one team's failure must not stop the others
@@ -1977,12 +1980,19 @@ class TeamSupervisor:
         tr = self._transcript(str(sid)) if sid else None
         return blocked.blocked_seconds(tr, time.time()) if tr else 0
 
-    def _usage_reading(self) -> dict[str, Any] | None:
+    def _usage_file(self, spec: TeamSpec) -> Path:
+        """The figures of the account the team runs on: a full window of one account never pauses a team on the other."""
+        folder = accounts.team_folder(spec.policies.claude_account)
+        return self.usage_file if folder is None else folder / self.usage_file.name
+
+    def _usage_reading(self, spec: TeamSpec) -> dict[str, Any] | None:
         """TASK-237: the account's 5-hour window as this machine's status line last wrote it. None = nothing to say."""
-        u = policies.read_usage(self.usage_file)
+        u = policies.read_usage(self._usage_file(spec))
         if u is None or u.five_hour_pct is None:
             return None
+        label = spec.policies.claude_account
         return {
+            **({} if label == accounts.MAIN else {"account": label}),
             "five_hour_pct": u.five_hour_pct,
             "five_hour_resets_at": u.five_hour_resets_at,
             "seven_day_pct": u.weekly_pct,
@@ -2011,7 +2021,7 @@ class TeamSupervisor:
             ra = float(p.get("resume_at") or 0)
             pause = {"reason": str(p.get("reason") or "")[:120], "resume_at": ra or None}
         events = set(self._events.get(spec.slug, ()))
-        usage = self._usage_reading()
+        usage = self._usage_reading(spec)
         for f in facts:
             if f["state"] != "down":
                 f["identity"] = self._ident.get(spec.slug, {}).get(f["agent_id"])

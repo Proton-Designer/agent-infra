@@ -50,7 +50,9 @@ DEFAULT_POLICIES: dict[str, Any] = {
     "reports_to": {"kind": "owner", "team_id": None},
     "quiet_hours": {"start": "23:00", "end": "07:00"},
     "hard_stop": None,
+    "claude_account": "main",  # TEAM-ACCOUNT: a label of HUB_PLAN_ACCOUNTS; the host turns it into its own config folder
 }
+_ACCOUNT = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 _HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 
 
@@ -152,6 +154,11 @@ def normalize_policies(p: Any, base: dict[str, Any] | None = None) -> dict[str, 
                 errs.append(_bad(k, "{start: HH:MM, end: HH:MM}"))
             else:
                 out[k] = {"start": v["start"], "end": v["end"]}
+        elif k == "claude_account":
+            if not isinstance(v, str) or not _ACCOUNT.fullmatch(v):
+                errs.append(_bad(k, "the label of a Claude account"))
+            else:
+                out[k] = v
         elif k == "hard_stop":
             try:
                 if v is not None:
@@ -562,9 +569,13 @@ async def update_team(
                     "only the owner or an admin sets status directly; use start/stop/pause/resume",
                 )
         elif k == "policies":
-            v = json.dumps(
-                normalize_policies(v, cm.loads(team["policies"], dict(DEFAULT_POLICIES)))
-            )
+            had = cm.loads(team["policies"], dict(DEFAULT_POLICIES))
+            v = normalize_policies(v, had)
+            if v.get("claude_account", "main") != had.get("claude_account", "main") and team[
+                "status"
+            ] not in ("stopped", "failed"):
+                raise HubError(409, "stop the team first: its Claude account changes at a start")
+            v = json.dumps(v)
         elif k == "lead_agent_id":
             if not await cm.member_of(db, team["id"], str(v)):
                 raise HubError(422, "the lead must be an active member")

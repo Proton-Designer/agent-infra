@@ -87,3 +87,7 @@ A real 2-member team (lead sonnet + engineer haiku) in `~/dev/scratch-team`, rea
 * Supervisor tick reported real ctx % and idle/busy per member; killing the engineer's window was repaired (`--resume` of the same session).
 * The forbidden-ops gate denied a force push; teardown revoked the agents, deleted the Keychain items, killed the session, removed the directory.
 Not exercised live (covered by tests on a fake claude): compaction at a threshold, usage pause/resume, hub-issued stop/pause/resume/edit runs, and `team_launch` through a real hub-node (needs TASK-150 on the hub).
+
+## Which Claude account a team runs on (TEAM-ACCOUNT)
+New team asks for it when `HUB_PLAN_ACCOUNTS` names more than one (`main=@a,claude-b=@b`). The team's policy `claude_account` holds the label; the host turns it into its own folder (`main` = `~/.claude` with `CLAUDE_CONFIG_DIR` unset, `claude-b` = `~/.claude-b`) and refuses a start when nobody is signed in there. Usage pauses follow that account. A stopped team can be switched on its page: its next start begins new conversations and continues from the RESUME_PLANs.
+On creation and on Start the host opens one window attached to the team's tmux session: Ghostty for `main`, Terminal for any other. Closing it stops nothing; none opens when the session is already on screen.

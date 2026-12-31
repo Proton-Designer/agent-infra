@@ -137,6 +137,7 @@ def flat_policies(p: dict[str, Any]) -> dict[str, Any]:
         if not (qh.get("start") and qh.get("end")) or qh["start"] == qh["end"]
         else f"{qh['start']}-{qh['end']}",
         "hard_stop": str(p.get("hard_stop") or "none"),
+        "claude_account": str(p.get("claude_account") or "main"),
     }
 
 
@@ -167,6 +168,8 @@ def nested_policies(flat: dict[str, Any]) -> dict[str, Any]:
         out["usage_monitor"] = {"enabled": False, "percent": 95}
     elif (n := num(flat.get("usage_monitor"), 90, 99)) is not None:
         out["usage_monitor"] = {"enabled": True, "percent": n}
+    if flat.get("claude_account"):
+        out["claude_account"] = str(flat["claude_account"])
     if flat.get("permission") in ("auto", "default", "accept_edits", "bypass_gate"):
         out["permission_mode"] = flat["permission"]
     if (
@@ -936,6 +939,14 @@ class DbTeams(td.TeamsSource):
             "steps": [{"step": s, "state": "pending", "detail": ""} for s in RUN_STEPS],
             "i": 0,
         }
+
+    async def set_account(self, tid: str, account: str) -> None:
+        try:
+            await svc.update_team(
+                self.db, self.state, self.ctx, tid, policies={"claude_account": account}
+            )
+        except HubError as e:
+            raise _wrap(e) from None
 
     # ---- provisioning progress -----------------------------------------------------------------------------
     async def run_events(self, run_id: str) -> AsyncIterator[dict[str, Any]] | None:
