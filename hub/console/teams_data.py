@@ -368,6 +368,9 @@ class TeamsSource:
     async def set_team_status(self, tid: str, action: str) -> dict[str, Any]:
         raise TeamsError("the teams service is not available")
 
+    async def set_focus(self, tid: str, focus: str) -> None:
+        raise TeamsError("the teams service is not available")
+
     async def create_team(self, spec: dict[str, Any]) -> dict[str, Any]:
         raise TeamsError("the teams service is not available")
 
