@@ -236,9 +236,16 @@
   window.addEventListener("resize", function () { if (missed) catchUp(); });  // a wider window shows the conversation
   startFeed();
   doc.addEventListener("hub:enter", function () { stampAll(); startFeed(); });
-  // the tab strip of Settings and Agents is one line on a phone: the open tab is scrolled into sight, also after a redraw
+  // the tab strip of Settings and Agents is one line on a phone. The next screen draws it anew: it is put back where he had swiped it, so
+  // the tab under his finger does not jump away (NIGHT-1 item 7); the open tab is then scrolled into sight if it is not.
+  var swiped = {};
+  function note(strip) { if (strip && strip.matches && strip.matches("nav.n-tabs")) swiped[strip.getAttribute("aria-label")] = strip.scrollLeft; }
+  doc.addEventListener("scroll", function (e) { note(e.target); }, true);
+  // a tap can come before the scroll is reported, and before anything else sees the tap the screen is still the old one
+  doc.addEventListener("click", function (e) { note(e.target.closest && e.target.closest("nav.n-tabs")); }, true);
   function tabInSight() {
     var strip = $("nav.n-tabs"), on = strip && strip.querySelector("a.on"); if (!on || strip.scrollWidth <= strip.clientWidth) return;
+    var was = swiped[strip.getAttribute("aria-label")]; if (was !== undefined) strip.scrollLeft = was;
     var bell = strip.querySelector(".n-bell"), room = strip.clientWidth - (bell ? bell.offsetWidth + 14 : 0), left = on.offsetLeft - strip.offsetLeft;
     if (left < strip.scrollLeft || left + on.offsetWidth > strip.scrollLeft + room) strip.scrollLeft = left - Math.max(0, (room - on.offsetWidth) / 2);
   }
