@@ -78,7 +78,8 @@ form[data-composer] .cmp-field > textarea { display:block; position:relative; ba
 form[data-composer] .cmp-send { all:unset; box-sizing:border-box; cursor:pointer; width:34px; height:34px; border-radius:50%; display:grid; place-items:center; background:var(--accent); color:#fff; }
 form[data-composer] .cmp-send:disabled { opacity:.35; cursor:default; } form[data-composer] .cmp-send:not(:disabled):hover { filter:brightness(1.08); } form[data-composer] .cmp-send:focus-visible { outline:2px solid var(--fg); outline-offset:2px; }
 .cmp-send .ic { width:17px; height:17px; }
-.cmp-hint { opacity:0; height:0; overflow:hidden; margin:0; padding:0 8px; transition:opacity .12s; } form[data-composer]:focus-within .cmp-hint { opacity:1; height:auto; padding:4px 8px 0; }
+/* it keeps its place while unseen: if it came with the focus, the Send button would move away under a press that starts outside the box */
+.cmp-hint { opacity:0; margin:0; padding:4px 8px 0; min-height:20px; transition:opacity .12s; } .cmp-hint:empty { display:none; } form[data-composer]:focus-within .cmp-hint { opacity:1; }
 .cmp-chips { display:flex; flex-wrap:wrap; gap:6px; } .cmp-chips[hidden] { display:none; }
 .cmp-chip { position:relative; display:flex; align-items:center; gap:6px; padding:4px 8px; border:1px solid var(--line); border-radius:9px; background:var(--s2); font-size:12.5px; max-width:260px; }
 .cmp-chip.err { border-color:var(--blocked,#c0392b); } .cmp-chip img { width:34px; height:34px; object-fit:cover; border-radius:6px; }
@@ -129,4 +130,4 @@ ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.more-li { align-self:center;
 ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg.found .mtext { box-shadow:0 0 0 2px var(--accent); }
 /* touch: the buttons of a message come with a tap on it, and are big enough for a finger */
 @media (hover:none) { ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg .mact { display:none; } ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg.acts .mact { display:flex; opacity:1; } ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .act { min-width:44px; height:44px; line-height:44px; font-size:18px; } ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .act.mid { font-size:12px; } .more-b { min-height:44px; padding:12px 20px; } }
-@media (max-width:760px) { .cmp-field textarea, .cmp-mirror { font-size:16px; padding:10px 6px; } .cmp-btn, form[data-composer] .cmp-send { width:44px; height:44px; line-height:44px; } .cmp-left { gap:0; } .cmp-left, .cmp-right { padding-bottom:0; } .cmp { padding:3px 4px; border-radius:24px; } form[data-composer]:focus-within .cmp-hint:empty { height:0; padding:0; } }
+@media (max-width:760px) { .cmp-field textarea, .cmp-mirror { font-size:16px; padding:10px 6px; } .cmp-btn, form[data-composer] .cmp-send { width:44px; height:44px; line-height:44px; } .cmp-left { gap:0; } .cmp-left, .cmp-right { padding-bottom:0; } .cmp { padding:3px 4px; border-radius:24px; } }

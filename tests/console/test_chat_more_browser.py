@@ -139,6 +139,7 @@ def test_the_chat_tab_in_a_browser() -> None:
             wait(
                 f"({BOX} || {{value: ''}}).value.startsWith('half a thought')", "it is still there"
             )
+            # straight to the arrow, the box was never touched: it must not move away under the press
             page.click("#post-form .cmp-send")
             wait(f"[...{FEED}.querySelectorAll('.mtext')].at(-1).textContent.includes('half a thought')", "sent")  # fmt: skip
             assert page.js(f"{BOX}.value") == "" and page.js(f"localStorage.getItem('draft.{rooms['pal']}')") is None  # fmt: skip
