@@ -65,23 +65,79 @@ def test_a_renewed_login_is_counted_from_its_new_date(home):
     assert box.look(-25) == ["main"]  # 25 days later: 5 days before the new date
 
 
-def test_signed_out_is_said_once_and_a_new_sign_in_resets_it(home):
+def test_signed_out_is_said_at_the_second_look_once_and_a_new_sign_in_resets_it(home):
     box = Box(home)
     box.look(20)
     box.answers["main"] = signins.Status(False, None)
-    assert box.look(19) == ["main"]
-    assert box.look(18) == []
+    assert box.look(19) == []  # one look is not believed
+    assert box.look(18.9) == ["main"]
+    assert box.look(18.8) == []
     assert box.sent[-1][0].startswith("Signed out: the Claude account 'main' on mini")
     box.answers["main"] = signins.Status(True, ENDS + timedelta(days=30))
     assert box.look(17) == []
     box.answers["main"] = signins.Status(False, None)
-    assert box.look(16) == ["main"]
+    assert box.look(16) == [] and box.look(15.9) == ["main"]
 
 
-def test_a_date_that_passed_counts_as_signed_out(home):
+def test_a_status_that_comes_and_goes_is_not_news_every_time(home):
+    box = Box(home)
+    minutes = 5 / 1440
+    box.look(20)
+    for i in range(12):  # an hour of flipping
+        box.answers["main"] = signins.Status(bool(i % 2), ENDS if i % 2 else None)
+        box.look(19 - i * minutes)
+    assert box.sent == []
+    for i in range(48):  # two looks out, one in, for four hours
+        box.answers["main"] = signins.Status(i % 3 == 2, ENDS if i % 3 == 2 else None)
+        box.look(18 - i * minutes)
+    assert len(box.sent) == 1
+    box.answers["main"] = signins.Status(False, None)
+    box.look(17.5)
+    assert box.look(17.49) == ["main"]  # still out long after: said again
+
+
+def test_a_date_that_passed_needs_no_second_look(home):
     box = Box(home)
     box.look(20)
     assert box.look(-4) == ["main"] and box.sent[-1][0].startswith("Signed out")
+
+
+def test_out_between_two_good_looks_says_nothing(home):
+    box = Box(home)
+    box.look(20)
+    for status in (signins.Status(False, None), signins.Status(True, ENDS), signins.Status(False, None)):  # fmt: skip
+        box.answers["main"] = status
+        box.look(19)
+    assert box.sent == []
+
+
+def test_what_each_look_could_read_is_logged_when_it_changes(home):
+    logged: list = []
+    record = home / "r.json"
+
+    def look(status: signins.Status | None) -> None:
+        signins.check(record, "mini", OPENS - timedelta(days=20.5), lambda *a: None, lambda label: status, log=lambda event, **kw: logged.append(kw))  # fmt: skip
+
+    for status in (None, None, signins.Status(True, ENDS), signins.Status(True, ENDS)):
+        look(status)
+    assert logged == [
+        {"account": "main", "readable": False, "signed_in": None, "days_left": None},
+        {"account": "main", "readable": True, "signed_in": True, "days_left": 20},
+    ]
+
+
+def test_the_message_uses_his_name_for_the_account(home):
+    status = signins.Status(True, ENDS)
+    assert "account @work on mini" in signins.text("main", "mini", 3, status, "@work")
+    assert "account 'main' on mini" in signins.text("main", "mini", 3, status)
+
+
+@pytest.mark.parametrize("damage", ["not json", '{"main": 7}', '{"main": {"seen": true, "until": "x", "told": 3, "said": "?", "looks": "a"}}'])  # fmt: skip
+def test_a_damaged_record_is_no_record(home, damage):
+    box = Box(home)
+    box.record.write_text(damage)
+    assert box.look(2) == ["main"]
+    assert box.look(2) == []
 
 
 def test_nothing_is_said_about_an_account_that_was_never_signed_in_or_cannot_be_read(home):
@@ -112,7 +168,8 @@ def test_each_account_folder_is_looked_at_and_named_in_its_command(home):
     # its file emptied by the logout: still looked at, because it was signed in before
     (home / ".claude-b" / ".claude.json").write_text("{}")
     box.answers["claude-b"] = signins.Status(False, None)
-    assert box.look(4) == ["claude-b"]
+    box.look(4)
+    assert box.look(3.99) == ["claude-b"]
 
 
 def ran(payload: object, seen: list | None = None):
@@ -159,6 +216,7 @@ def test_the_supervisor_sends_it_to_ayman(home):
     sup.host = "mini"
     sup.api = SimpleNamespace(send_dm=lambda to, line, data: sent.append((to, data["account"])))
     sup.log = lambda *a, **kw: None
+    sup.account_names, sup.launcher = {"main": "@home"}, SimpleNamespace(claude="claude")
     sup.check_signins(
         (OPENS - timedelta(days=2)).timestamp(), lambda label: signins.Status(True, ENDS)
     )

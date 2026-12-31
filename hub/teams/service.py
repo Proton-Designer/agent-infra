@@ -1329,6 +1329,9 @@ async def report_member_state(
         out["pipeline_truth"] = True
     if state.settings.team_autocompact_pct:
         out["team_autocompact_pct"] = state.settings.team_autocompact_pct
+    # SIGNIN-WARN: the names Ayman calls the accounts (HUB_PLAN_ACCOUNTS), for what the host tells him
+    pairs = (x.partition("=") for x in state.settings.plan_accounts)
+    out["account_names"] = {a.strip(): n.strip() for a, _, n in pairs if n.strip()}
     # COMPACT-ENFORCE: each member's `compact_at_pct` as the rules resolve it, for the host to compact an adopted team by
     out["compact_at"] = await _compact_at(db, sorted(active))
     return out

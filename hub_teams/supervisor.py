@@ -227,6 +227,9 @@ class TeamSupervisor:
         self.loadwatch = budget.LoadWatch()
         self.alert: dict[str, Any] | None = None
         self.mem_watch = selfwatch.SelfWatch()
+        self.account_names: dict[
+            str, str
+        ] = {}  # label -> Ayman's name for it, as the hub last said
         self._live: dict[
             str, dict[str, bool]
         ] = {}  # team -> agent id -> on the hub (last report's answer)
@@ -1390,6 +1393,8 @@ class TeamSupervisor:
             datetime.fromtimestamp(now, UTC),
             lambda line, data: self.api.send_dm("ayman", line, data),
             read or (lambda label: signins.read(label, self.launcher.claude)),
+            names=self.account_names,
+            log=self.log,
         )
         for label in said:
             self.log("signin_warned", account=label)
@@ -2078,6 +2083,8 @@ class TeamSupervisor:
             self.launcher.dev_channel = out.get("team_dev_channel") is True
             self.launcher.pipeline_truth = out.get("pipeline_truth") is True
             self.launcher.autocompact_pct = int(out.get("team_autocompact_pct") or 0)
+            if isinstance(named := out.get("account_names"), dict):
+                self.account_names = {str(k): str(v) for k, v in named.items()}
             got = out.get("compact_at")
             limits = (
                 {str(a): v for a, v in got.items() if isinstance(v, int)}
