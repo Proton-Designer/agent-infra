@@ -5,6 +5,7 @@ import itertools
 import json
 import os
 import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -17,6 +18,7 @@ from hub_teams.registry import Registry
 from hub_teams.secrets import FakeStore
 from hub_teams.supervisor import CHECKPOINT, TeamSupervisor
 from hub_teams.tmuxio import Tmux
+from tests.hub_teams.conftest import on_server
 from tests.hub_teams.fakes import FakeHub, hub_payload
 
 HERE = Path(__file__).parent
@@ -135,10 +137,27 @@ class Rig:
 
 
 @pytest.fixture
-def rig(tmp_path):
+def rig(tmp_path, own_server):
     r = Rig(tmp_path)
     yield r
     r.stop()
+
+
+@needs_tmux
+def test_a_command_for_a_server_that_is_gone_reaches_no_other(tmp_path):
+    """Asked with a command that only reads: the real teams run on the shared server, and `kill-server` is sent the same way."""
+    asked = subprocess.run(on_server(str(tmp_path / "gone"), "list-sessions"), capture_output=True)
+    assert asked.returncode != 0 and asked.stdout == b""
+
+
+@needs_tmux
+def test_a_rigs_sessions_are_never_on_the_shared_server(rig):
+    assert rig.tmux.new_session(f"team-{rig.slug}", "lead", str(rig.tmp), "sleep 60")
+    shared = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_TMPDIR")}
+    ls = ["tmux", "list-sessions", "-F", "#{session_name}"]
+    there = subprocess.run(ls, capture_output=True, text=True, env=shared).stdout.split()
+    here = subprocess.run(ls, capture_output=True, text=True).stdout.split()
+    assert here == [f"team-{rig.slug}"] and here[0] not in there
 
 
 def wait_for(cond, timeout=25.0, step=0.3):
