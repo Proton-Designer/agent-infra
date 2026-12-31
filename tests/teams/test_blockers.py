@@ -692,6 +692,7 @@ WRITERS = {
     "hub/rules/hygiene.py": 1,  # a commit that names the card
     "hub/teams/blockers.py": 2,  # park, block
     "hub/teams/cardtruth.py": 1,  # nobody's card, a week untouched
+    "hub/teams/cloud.py": 1,  # a cloud session that fell silent: its card goes back to waiting
     "hub/teams/coverage.py": 1,  # the hub's own dead cards
     "hub/teams/derive.py": 1,  # git
     "hub/teams/pipeline.py": 3,  # take, move, unblock

@@ -317,3 +317,31 @@ async def test_a_request_left_over_on_a_finished_parent_does_not_send_it_back(hu
         )
     await derive.run(hub.db)
     assert await state_of(hub, parent) == "completed"
+
+
+async def test_a_card_given_back_by_a_silent_cloud_session_parks_its_parent_with_the_rest(
+    hub, repo
+):
+    from datetime import UTC, datetime, timedelta
+
+    from hub.teams import cloud
+
+    team = await setup(hub, repo)
+    parent, (one, two) = await family(hub, team)
+    assert (await move(team, one, "in_progress")).status_code == 200
+    assert (await move(team, two, "in_progress")).status_code == 200
+    r = await team.call(
+        "e1", "PUT", f"/v1/tasks/{two}/stage", json={"stage": "backlog", "note": "after the fair"}
+    )
+    assert r.status_code == 200, r.text  # put aside until a date
+    assert await hub.db.fetchone(
+        "SELECT 1 FROM task_blockers WHERE task_id=? AND resolved_at IS NULL", (two,)
+    )
+    assert await state_of(hub, parent) == "working"
+    now = datetime.now(UTC)
+    await cloud.record_start(hub.db, E1, {}, now, one)
+    assert await cloud.sweep(hub.db, hub.app.state.notifier, now) == []
+    late = now + timedelta(seconds=cloud.SILENT_S + 60)
+    assert await cloud.sweep(hub.db, hub.app.state.notifier, late) == [one]
+    assert [await state_of(hub, x) for x in (one, parent)] == ["submitted", "submitted"]
+    assert await cloud.sweep(hub.db, hub.app.state.notifier, late) == []

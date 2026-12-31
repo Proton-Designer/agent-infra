@@ -163,6 +163,8 @@ _COMMIT = re.compile(r"^[0-9a-f]{7,40}$")
 
 async def sweep(db: Database, notifier: Any, now: datetime) -> list[str]:
     """A card started in a session that fell silent goes back to waiting, so a lost machine costs one card at most."""
+    from hub.teams import derive  # lazy: it sits above the delivery modules that load this one
+
     done: list[str] = []
     for card, agent in await silent_cards(db, now):
         note = (
@@ -185,6 +187,7 @@ async def sweep(db: Database, notifier: Any, now: datetime) -> list[str]:
             )
             posted = await dtasks._record_update(c, card, "system", "submitted", note, None)  # noqa: SLF001
         await dtasks._announce(db, notifier, "system", posted)  # noqa: SLF001
+        await derive.rollup(db, None, card)  # a parent card follows its children
         done.append(card)
     return done
 
