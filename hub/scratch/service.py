@@ -33,6 +33,7 @@ from hub.projects import service as projects
 from hub.rooms.errors import HubError
 from hub.scratch import router
 from hub.scratch.router import ME, Haiku, Lesson, Place, Question, Route, Who
+from hub.sorter import learning
 from hub.sorter.service import ACCOUNT_KEY, pressure_high
 from hub.sorter.session import SorterDown
 from hub.teams import assignable, pipeline, project_tasks
@@ -290,6 +291,7 @@ class Pad:
             who,
             tuple(Place(p.id, p.name, owner.get(p.id, "")) for p in open_[:200]),
             router.nearest(text, lessons),
+            await learning.rules(self.db),
         )
 
     async def who(self) -> tuple[Who, ...]:

@@ -6,12 +6,12 @@ become work at once; but an answer that names somebody who is not on the list, o
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
 from hub.items.plan import clean
+from hub.sorter.likeness import words
 from hub.sorter.session import FLAGS, ClaudeSorter, _json, _lock, _read, _used
 
 ME = "me"
@@ -27,7 +27,7 @@ When the note names a team or an agent, that one gets it.
 sure: true only when one choice is clearly right. When two fit, or none does: sure false, and the likeliest keys first in "guesses".
 why: at most 12 words, in plain English, for Ayman to read.
 kind: "task", or "note" when it is only something to remember and there is nothing to do.
-"lessons" are Ayman's own earlier decisions about similar notes: follow them for a note of the same kind. They beat your own idea."""
+"lessons" are Ayman's own earlier decisions about similar notes: follow them for a note of the same kind. They beat your own idea. "rules" are Ayman's standing rules, in Ayman's words: they beat everything else."""
 
 _ID = {"type": ["string", "null"]}
 _TASK = {
@@ -85,6 +85,7 @@ class Question:
     who: tuple[Who, ...]
     projects: tuple[Place, ...] = ()
     lessons: tuple[Lesson, ...] = ()
+    rules: str = ""  # Ayman's own, in their words
 
 
 @dataclass(frozen=True)
@@ -125,6 +126,7 @@ def render(q: Question) -> str:
             "lessons": [
                 {"about": x.about, "to": x.chosen, "project_id": x.project_id} for x in q.lessons
             ],
+            "rules": q.rules,
             "note": q.note,
         },
         ensure_ascii=False,
@@ -133,19 +135,6 @@ def render(q: Question) -> str:
 
 
 # ---- which lessons are worth showing ---------------------------------------------------------------
-_WORD = re.compile(r"[^\W_]{3,}", re.UNICODE)
-_COMMON = frozenset(
-    "the and for with that this from have has had was were are not but you your our his her they them their about into out "
-    "get got let make need needs want should would could can will just also some any all new one two add fix check look see".split()
-)
-
-
-def words(text: str) -> frozenset[str]:
-    """The words that say what a text is about; a plural counts as its singular."""
-    found = (w.casefold() for w in _WORD.findall(text))
-    return frozenset(w[:-1] if len(w) > 4 and w.endswith("s") else w for w in found) - _COMMON
-
-
 def nearest(note: str, lessons: Sequence[Lesson], limit: int = LESSONS_MAX) -> tuple[Lesson, ...]:
     """The lessons that share the most with this note, then the newest (`lessons` comes newest first). An old one that fits is
     found again however many came after it."""

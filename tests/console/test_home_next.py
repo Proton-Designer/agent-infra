@@ -500,25 +500,21 @@ async def test_the_same_next_time(hub, c):
     await sorted_one(hub, "R1", verdict="task", project_id="P1", landed=1)
     [personal] = [d.id for d in await _tree(hub) if d.path == "Personal"]
     r = await c.post(f"{URL}/domain", data={"project": "P1", "domain": personal}, headers=HX)
-    assert r.status_code == 200 and "Sort messages like this under Personal next time?" in plain(
-        r.text
-    )
-    assert await hub.db.fetchall("SELECT * FROM sort_examples") == []  # only when he says so
-    assert "next time?" not in plain(await get(c, "/project/P1"))
-    for _ in range(2):
-        r = await c.post(
-            f"{URL}/learn", data={"project": "P1", "result": "R1", "domain": personal}, headers=HX
-        )
-        assert r.status_code == 200 and "Saved for the next messages." in plain(r.text)
+    assert r.status_code == 200
+    assert "Messages like this go under Personal from now on." in plain(r.text)  # nothing to press
     [x] = await hub.db.fetchall("SELECT * FROM sort_examples WHERE active=1")
     assert (x["domain_id"], x["project_id"]) == (personal, "P1")
+    [change] = re.findall(r'name="change" value="([^"]+)"', r.text)
+    r = await c.post(f"{URL}/undo", data={"change": change}, headers=HX)
+    assert r.status_code == 200 and "Undone." in plain(r.text)
+    assert await hub.db.fetchall("SELECT * FROM sort_examples WHERE active=1") == []
 
 
 async def test_his_own_project_asks_nothing(hub, c):
     await project(hub, "P1", "Lease")
     [personal] = [d.id for d in await _tree(hub) if d.path == "Personal"]
     r = await c.post(f"{URL}/domain", data={"project": "P1", "domain": personal}, headers=HX)
-    assert "next time?" not in plain(r.text)
+    assert "from now on" not in plain(r.text)
 
 
 async def _tree(hub) -> list[domains.Domain]:

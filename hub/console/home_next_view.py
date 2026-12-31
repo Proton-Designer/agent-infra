@@ -707,22 +707,6 @@ async def things(v: Ctx, pid: str) -> list[dict[str, str]]:
     return [{"line": clean(r["line"], 200), "when": when(r["at"], v)} for r in rows]
 
 
-async def to_learn(v: Ctx, pid: str) -> dict[str, str] | None:
-    """After he chose the domain of a project the sorter found: the result it came from, if that said something else."""
-    p = await projects.get(v.db, pid)
-    where = domain_of(p.domain_id, v) if p else None
-    if p is None or where is None or p.found_by != projects.SORTER:
-        return None
-    r = await v.db.fetchone(
-        "SELECT id, domain_id, verdict FROM sort_results WHERE project_id=? AND landed=1"
-        " ORDER BY sorted_at DESC, id DESC LIMIT 1",
-        (pid,),
-    )
-    if r is None or (r["domain_id"] == where.id and r["verdict"] != "unclear"):
-        return None
-    return {"result": r["id"], "domain": where.id, "name": clean(where.path, 130)}
-
-
 async def chat_with(v: Ctx, p: Any) -> dict[str, Any] | None:
     """The last lines of his chat with the lead, when the lead is one agent or a team with a lead."""
     lead = p.owners[0] if p.owners else None

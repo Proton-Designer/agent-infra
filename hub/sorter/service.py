@@ -37,7 +37,7 @@ from hub.items.sender import Sender
 from hub.items.store import iso, when
 from hub.messages import attention, system_posts
 from hub.rooms.errors import HubError
-from hub.sorter import alerts, check, prompt
+from hub.sorter import alerts, check, learning, prompt
 from hub.sorter.ports import (
     Batch,
     Conversation,
@@ -373,14 +373,17 @@ class Sorting:
                 " AND thread_id=? ORDER BY sorted_at DESC, id DESC LIMIT 3",
                 (source_id, thread_id),
             )
+            messages = tuple(sorted((f[0] for f in found), key=lambda m: m.at))
+            conv = Conversation(key="", messages=messages, source_id=source_id)
             work.conversations.append(
                 Conversation(
                     key=f"c{n}",
-                    messages=tuple(sorted((f[0] for f in found), key=lambda m: m.at)),
+                    messages=messages,
                     kind=found[0][1],
                     source_id=source_id,
                     where=found[0][2],
                     before=tuple(dict(r) for r in before),
+                    sender_before=await learning.of_sender(self.db, source_id, check.sender(conv)),
                 )
             )
         if not work.conversations:
@@ -389,7 +392,8 @@ class Sorting:
                     await self.ports.queue.done(c, work.id)
                     await _end(c, work.id, "done", "nothing", now)
             return None
-        corrections = await self._corrections({c.source_id for c in work.conversations})
+        limit = await self._number(EXAMPLES_KEY, EXAMPLES, 0, 50)
+        corrections = await learning.corrections(self.db, work.conversations, limit)
         async with self.db.write() as c:
             if not await _running(c, work.id):
                 return None
@@ -412,18 +416,8 @@ class Sorting:
             projects=projects,
             categories=tuple(await self.ports.domains.categories(c)),
             corrections=corrections,
+            rules=await _state(c, learning.RULES_KEY) or "",
         )
-
-    async def _corrections(self, sources: set[str]) -> tuple[dict[str, Any], ...]:
-        """His newest, those of the same source first."""
-        limit = await self._number(EXAMPLES_KEY, EXAMPLES, 0, 50)
-        marks = ",".join("?" * len(sources))
-        rows = await self.db.fetchall(
-            "SELECT about, domain_id, project_id FROM sort_examples WHERE active=1"  # noqa: S608  only ? marks
-            f" ORDER BY source_id IN ({marks}) DESC, at DESC, id DESC LIMIT ?",
-            (*sources, limit),
-        )
-        return tuple(dict(r) for r in rows)
 
     # ---- what came of it -------------------------------------------------------------------------
     async def _finish(self, work: _Work, raw: list[dict[str, Any]], now: datetime) -> None:
@@ -676,6 +670,7 @@ class Sorting:
                 )
                 out = await self.ports.projects.land(c, s, now)
                 project, landed = out.project_id, True
+            await learning.keep(c, r, now)
             await c.execute(
                 "UPDATE sort_results SET verdict='unclear', sure=0, project_id=?, landed=?, mark='wrong',"
                 " marked_at=? WHERE id=?",
