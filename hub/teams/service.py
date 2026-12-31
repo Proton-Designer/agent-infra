@@ -549,6 +549,7 @@ async def update_team(
         raise HubError(422, "nothing to change")
     owner_only_policies(ctx, fields.get("policies"))
     sets: dict[str, Any] = {}
+    moves = False  # to another Claude account
     for k, v in fields.items():
         if k == "name":
             if not isinstance(v, str) or not (1 <= len(v.strip()) <= 80):
@@ -571,9 +572,8 @@ async def update_team(
         elif k == "policies":
             had = cm.loads(team["policies"], dict(DEFAULT_POLICIES))
             v = normalize_policies(v, had)
-            if v.get("claude_account", "main") != had.get("claude_account", "main") and team[
-                "status"
-            ] not in ("stopped", "failed"):
+            moves = v.get("claude_account", "main") != had.get("claude_account", "main")
+            if moves and team["status"] not in ("stopped", "failed"):
                 raise HubError(409, "stop the team first: its Claude account changes at a start")
             v = json.dumps(v)
         elif k == "lead_agent_id":
@@ -594,6 +594,11 @@ async def update_team(
     run = None
     try:
         async with rule_locks.guarded_write(db, ctx, team["id"], "a team update") as c:
+            if moves and (waiting := await provision.open_run(c, team["id"])) is not None:
+                raise RunPending(  # a Start under way would come up on the account it had
+                    409,
+                    f"this team's {waiting['action']} is still in progress: wait for it to finish",
+                )
             cols = ", ".join(f"{k}=?" for k in sets)  # column names come from _EDITABLE
             await c.execute(
                 f"UPDATE teams SET {cols}, updated_at=? WHERE id=?",

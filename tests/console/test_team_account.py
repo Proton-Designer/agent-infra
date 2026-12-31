@@ -77,9 +77,18 @@ async def test_only_a_stopped_team_changes_account_and_the_page_says_so(hub):
     async with hub.db.write() as w:
         await w.execute("UPDATE teams SET status='stopped' WHERE id='acc4'")
     assert "Switch to @second" in (await c.get("/dashboard/fragments/teams/acc4/controls")).text
+    # a Start under way comes up on the account it had: the switch waits for it
+    assert (await c.post("/dashboard/agents/teams/acc4/start", headers=HX)).status_code == 200
+    r = await c.post(to, headers=HX)
+    assert r.status_code == 409 and "still in progress" in r.text
+    assert await account_of(hub, "acc4") == "main"
+    async with hub.db.write() as w:
+        await w.execute("UPDATE provision_runs SET state='succeeded'")
+        await w.execute("UPDATE teams SET status='stopped' WHERE id='acc4'")
     r = await c.post(to, headers=HX)
     assert r.status_code == 200 and "Claude account: <b>@second</b>" in r.text
-    assert "Saving…" in r.text  # the host is told: its launch files are written again
+    run = await hub.db.fetchone("SELECT action FROM provision_runs ORDER BY rowid DESC LIMIT 1")
+    assert run["action"] == "edit"  # the host is told: its launch files are written again
     assert await account_of(hub, "acc4") == "claude-b"
     r = await c.post("/dashboard/agents/teams/acc4/account?to=claude-c", headers=HX)
     assert r.status_code == 422

@@ -1175,6 +1175,9 @@ class TeamSupervisor:
             return f"edit rejected: {e}"
         old_loaded = self.reg.load(new.slug)
         old = old_loaded[0] if old_loaded else None
+        if old and not new.adopted and old.policies.claude_account != new.policies.claude_account:
+            # the hub allows it for a stopped or failed team only: a window a failed one left open would stay on the old account
+            self.launcher.stop(old)
         box: dict[str, Any] = {"spec": new}
         self.prov._identities(box)
         changed = charter.write_charter(new)

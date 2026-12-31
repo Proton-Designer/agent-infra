@@ -19,6 +19,7 @@ import pytest
 from hub.teams import truth
 from hub_teams import launcher
 from hub_teams.assets import hub_card
+from hub_teams.spec import Policies
 from tests.delivery.conftest import hub  # noqa: F401
 from tests.teams.test_truth import E1, card, commit, git, merge, repo, setup, state_of  # noqa: F401
 
@@ -264,8 +265,10 @@ async def test_the_host_is_told_to_install_hooks_only_when_the_flag_is_on(tmp_pa
         rig: Any = launcher.TeamLauncher.__new__(launcher.TeamLauncher)
         rig.pipeline_truth = on
         monkeypatch.setattr(launcher.TeamLauncher, "write_files", lambda *a: tmp_path / "x.sh")
-        monkeypatch.setattr(launcher.trust, "ensure_trusted", lambda home: None)
-        spec: Any = type("S", (), {"home_dir": tmp_path, "tmux_session": "s"})()
+        monkeypatch.setattr(launcher.trust, "ensure_trusted", lambda *a: None)
+        spec: Any = SimpleNamespace(
+            home_dir=tmp_path, tmux_session="s", policies=Policies(), observed=lambda m: False
+        )
         member: Any = None
         assert rig._open_window(spec, member) is False  # noqa: SLF001 (stops at trust)
     assert done == [tmp_path]

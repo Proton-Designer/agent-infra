@@ -17,7 +17,7 @@ import pytest
 
 from hub_teams import dialogs, identity, launcher, trust
 from hub_teams.hooks import session_start
-from hub_teams.spec import parse_spec, spec_dict_from_hub
+from hub_teams.spec import Policies, parse_spec, spec_dict_from_hub
 from hub_teams.supervisor import TeamSupervisor
 from tests.hub_teams.test_adopted import E1, E2, LEAD, Rig, payload
 
@@ -981,7 +981,8 @@ def test_only_a_busy_member_is_reported_blocked_in_a_long_command(idrig, monkeyp
         {"agent_id": a, "state": s, "ctx_pct": None}
         for a, s in ((E1, "busy"), (E2, "idle"), (LEAD, "down"))
     ]
-    idrig.sup._report(SimpleNamespace(slug="agent-hub", members=[]), idrig.now, "running", facts)  # type: ignore[arg-type]
+    spec: Any = SimpleNamespace(slug="agent-hub", members=[], policies=Policies())
+    idrig.sup._report(spec, idrig.now, "running", facts)
     assert {a: f.get("blocked_s") for a, f in idrig.last_report().items()} == {
         E1: 400,
         E2: None,
