@@ -30,6 +30,7 @@ async def press(c, path, **data):  # noqa: F811
 
 async def test_home_shows_the_newest_day_and_nothing_before_the_first(hub, c):  # noqa: F811
     assert 'data-qa="news"' not in (await c.get("/dashboard/home-next")).text
+    assert "The first list comes after 6 AM." in (await c.get(URL)).text  # true before 6 too
     await story(hub, "a", day="2026-12-30", line="Yesterday’s")
     await story(hub, "b", line=EVIL)
     page = (await c.get("/dashboard/home-next/body")).text

@@ -5,6 +5,7 @@ import itertools
 import json
 import os
 import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -17,6 +18,7 @@ from hub_teams.registry import Registry
 from hub_teams.secrets import FakeStore
 from hub_teams.supervisor import CHECKPOINT, TeamSupervisor
 from hub_teams.tmuxio import Tmux
+from tests.hub_teams.conftest import on_server
 from tests.hub_teams.fakes import FakeHub, hub_payload
 
 HERE = Path(__file__).parent
@@ -135,10 +137,42 @@ class Rig:
 
 
 @pytest.fixture
-def rig(tmp_path):
+def rig(tmp_path, own_server):
     r = Rig(tmp_path)
     yield r
     r.stop()
+
+
+@needs_tmux
+def test_a_command_for_a_server_that_is_gone_reaches_no_other(tmp_path):
+    """Asked with a command that only reads: the real teams run on the shared server, and `kill-server` is sent the same way."""
+    asked = subprocess.run(on_server(str(tmp_path / "gone"), "list-sessions"), capture_output=True)
+    assert asked.returncode != 0 and asked.stdout == b""
+
+
+@needs_tmux
+def test_a_rigs_sessions_are_never_on_the_shared_server(rig):
+    assert rig.tmux.new_session(f"team-{rig.slug}", "lead", str(rig.tmp), "sleep 60")
+    shared = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_TMPDIR")}
+    ls = ["tmux", "list-sessions", "-F", "#{session_name}"]
+    there = subprocess.run(ls, capture_output=True, text=True, env=shared).stdout.split()
+    here = subprocess.run(ls, capture_output=True, text=True).stdout.split()
+    assert here == [f"team-{rig.slug}"] and here[0] not in there
+
+
+@needs_tmux
+def test_a_session_id_given_to_one_start_is_not_handed_on(rig):
+    """It says which conversation THIS start resumes. Left in the environment, every member started from that session resumed it too."""
+    assert rig.provision().ok
+    s = rig.spec()
+    shows = rig.tmp / "shows.sh"
+    shows.write_text('#!/bin/bash\necho "args $*"\necho "left ${TEAM_SESSION_ID:-none} ${TEAM_NEW_SESSION:-none}"\n')  # fmt: skip
+    shows.chmod(0o755)
+    text = launcher.render_launch_sh(s, s.lead, "http://127.0.0.1:8700", str(shows), "echo t")
+    given = "11111111-1111-1111-1111-111111111111"
+    env = {**os.environ, "TEAM_SESSION_ID": given, "TEAM_NEW_SESSION": "1"}
+    out = subprocess.run(["bash", "-c", text], capture_output=True, text=True, env=env).stdout
+    assert f"--session-id {given}" in out and "left none none" in out
 
 
 def wait_for(cond, timeout=25.0, step=0.3):

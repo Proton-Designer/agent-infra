@@ -11,7 +11,10 @@
 {% else %}
 {% set label, items = "Board", [("", "Board", "/dashboard/board"), ("owners", "Owners", "/dashboard/board/owners"), ("trial", "Trial", "/dashboard/board/trial"), ("settings", "Settings", "/dashboard/board/settings")] %}
 {% endif %}
+{# the bell stands beside the strip, not in it: inside, it lay over a tab on a phone and made the strip narrower on two pages #}
+<div class="n-tabrow">
 <nav class="n-tabs" aria-label="{{ label }}">
 {% for key, words, href in items %}<a href="{{ href }}"{% if key == here %} class="on" aria-current="page"{% endif %}>{{ words }}</a>{% endfor %}
-{% if alerts_on is defined %}{% include "console/_board_bell.html" %}{% endif %}
 </nav>
+{% if alerts_on is defined %}{% include "console/_board_bell.html" %}{% endif %}
+</div>

@@ -301,7 +301,8 @@
       }
       kept.delete(host);
       window.scrollTo({ top: k.y, behavior: "instant" });
-      requestAnimationFrame(function () { host.style.minHeight = ""; });
+      // an emptied style="" is taken off, as calm() does for the feed: htmx copies it onto the next panel of the same id (Back)
+      requestAnimationFrame(function () { host.style.minHeight = ""; if (!host.getAttribute("style")) host.removeAttribute("style"); });
     }
     scan(e.target && e.target.parentNode ? e.target.parentNode : doc);
   });
