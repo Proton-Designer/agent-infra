@@ -154,11 +154,14 @@
   function back() {
     if (!from) return;
     var want = from.join("|"), all = doc.querySelectorAll("#rules-root form[hx-post] button[type=submit], #rules-root summary");
-    for (var i = 0; i < all.length; i++) if (all[i].getClientRects().length && key(all[i]) && key(all[i]).join("|") === want) return all[i].focus({ preventScroll: true });
+    var same = Array.prototype.filter.call(all, function (b) { return !b.closest("dialog") && key(b) && key(b).join("|") === want; });
+    var el = same.filter(function (b) { return b.getClientRects().length; })[0] || same[0]; if (!el) return;
+    for (var box = el.parentElement.closest("details"); box; box = box.parentElement.closest("details")) box.open = true;  // the redraw closed it
+    el.focus({ preventScroll: true });
   }
   function show() {
     var d = doc.querySelector("#rules-root dialog[data-open]"); if (!d || d.open) return;
-    d.showModal(); var b = d.querySelector("button[type=submit]"); if (b) b.focus();
+    d.showModal(); (d.querySelector("button.primary") || d.querySelector("[data-close]")).focus();  // what deletes or switches off starts on Cancel
   }
   function shut(d) { d.close(); d.removeAttribute("data-open"); back(); }
   show();

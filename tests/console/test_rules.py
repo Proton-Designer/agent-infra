@@ -998,3 +998,29 @@ async def test_the_screen_has_no_title_of_its_own_beside_the_top_bar_and_the_pan
     fake.rulesets.clear()  # the owner API answers, but with nothing to show
     down = (await c.get("/dashboard/rules?item=base")).text
     assert "<h2>Rules</h2>" not in down
+
+
+async def test_what_deletes_removes_or_switches_off_is_marked_as_danger(hub, fake):
+    """The page puts the keyboard on Cancel for these (rules.js looks for the primary button), so a second Enter does nothing."""
+    await team(hub)
+    fake.rulesets[0]["rules"].append(rule("r9", "base", "no_subagents", True, "role", "lead"))
+    c = await login(hub)
+    window = {"layer": "all", "start": "23:00", "end": "08:00", "days": ["mon"], "target": "all"}
+    change = {"layer": "platform:claude_code", "rule_key": "no_subagents"}
+    asked = {
+        "night/preset-delete": ({}, True),
+        "night/schedule-remove": ({"layer": "all", "schedule_id": "s1"}, True),
+        "base/rule-remove": ({"layer": "agent:w1", "rule_id": "r3"}, True),
+        "remove-exception": ({"rule_id": "r9"}, True),
+        "deactivate": ({"target": "all"}, True),
+        "base/rule": ({**change, "value": "off"}, True),
+        "night/schedule": (window, True),  # saved as not enabled
+        "activate": ({"ruleset": "night", "target": "all"}, False),
+    }
+    more = [("base/rule", {**change, "value": "on"}, False), ("night/schedule", {**window, "enabled": "1"}, False)]  # fmt: skip
+    for path, data, danger in [*((p, d, x) for p, (d, x) in asked.items()), *more]:
+        r = await c.post(f"/dashboard/rules-do/{path}", data=data, headers=HX)
+        found = re.search(r'<button type="submit" class="(\w+)" data-qa="rules-confirm-yes">', r.text)  # fmt: skip
+        assert found, (path, r.status_code, r.text[:300])
+        assert found[1] == ("danger" if danger else "primary"), path
+    assert fake.writes() == []

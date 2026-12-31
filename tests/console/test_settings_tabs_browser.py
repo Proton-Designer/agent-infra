@@ -59,6 +59,69 @@ async def test_rules_ask_in_a_dialog_and_answer_where_he_is(tmp_path):
     await on_stage(tmp_path, (1280, 800, False), play)
 
 
+def hold(p: Any, name: str, times: int = 6) -> None:
+    """A key that stays down: one press, then the repeats of the keyboard, over whatever gets the focus meanwhile."""
+    text = {"Enter": "\r", " ": " "}[name]
+    say = {"key": name, "code": "Space" if name == " " else name, "windowsVirtualKeyCode": ord(text), "text": text}  # fmt: skip
+    p.send("Input.dispatchKeyEvent", type="keyDown", **say)
+    for _ in range(times):
+        p.pump(0.15)
+        p.send("Input.dispatchKeyEvent", type="keyDown", autoRepeat=True, **say)
+    say.pop("text")
+    p.send("Input.dispatchKeyEvent", type="keyUp", **say)
+
+
+async def test_enter_enter_deletes_nothing(tmp_path):
+    def play(p: Any, s: Stage, ask: Any) -> None:
+        def there() -> bool:
+            row = ask(s.db.fetchone("SELECT 1 FROM rulesets WHERE id='overnight-build'"))
+            return row is not None
+
+        assert there()
+        p.goto(s.base + "/dashboard/rules?item=overnight-build", 0.4)
+        p.click("[data-qa=rules-rename] > summary")
+        delete = "document.querySelector('form[hx-post$=\"/preset-delete\"] button')"
+        for name in ("Enter", " "):  # held down from the button into the question
+            p.js(delete + ".focus()")
+            hold(p, name)
+            until(p, OPEN, "the question")
+            assert p.js(PRESSED) == "Cancel" and there(), name
+            key(p, "Escape")
+            assert not p.js(OPEN)
+            assert p.js(PRESSED).startswith("Delete preset")  # its panel is open again
+        p.js(delete + ".focus()")
+        key(p, "Enter")
+        until(p, OPEN, "the question")
+        assert p.js("document.querySelector('[data-qa=rules-confirm-yes]').className") == "danger"
+        key(p, "Enter")
+        p.pump(0.5)
+        assert not p.js(OPEN) and there()
+
+        # a question that switches on may start on its button, but a held key does not answer it either
+        p.js("document.querySelector('[data-qa=rules-activate]').focus()")
+        hold(p, "Enter")
+        until(p, OPEN, "the question to switch it on")
+        p.pump(0.4)
+        assert p.js(OPEN) and p.js("document.activeElement.className") == "primary"
+        key(p, "Escape")
+
+        # Sources: the same, for a feature and for Forget under About you
+        p.goto(s.base + "/dashboard/board/settings", 0.4)
+        p.js("document.getElementById('part-facts-on').focus()")
+        hold(p, "Enter")
+        until(p, OPEN, "the question of a feature")
+        p.pump(0.4)
+        assert p.js(OPEN) and ask(s.db.fetchone("SELECT 1 FROM hub_state WHERE key='facts_mode'")) is None  # fmt: skip
+        p.goto(s.base + "/dashboard/board/about", 0.4)
+        p.click("[data-qa=board-advanced] > summary")
+        p.type_text("[name=phrase]", "Blue Kite")
+        hold(p, "Enter")
+        until(p, OPEN, "the question before Forget")
+        assert p.js(PRESSED) == "Cancel"
+
+    await on_stage(tmp_path, (1280, 800, False), play)
+
+
 @pytest.mark.parametrize("size", [(1280, 800, False), (390, 844, True)])
 async def test_security_system_and_about_you(tmp_path, size):
     def play(p: Any, s: Stage, ask: Any) -> None:

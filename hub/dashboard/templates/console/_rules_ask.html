@@ -8,5 +8,5 @@
 {% for title, lines in ask.changes or [] %}<h4>{{ title }}</h4><ul class="r-changes">{% for line in lines %}<li>{{ line }}</li>{% endfor %}</ul>{% endfor %}
 {% if ask.empty %}<p class="muted">{{ ask.empty }}</p>{% endif %}
 <div class="set-btns"><a class="btn" href="{{ ask.cancel }}" data-close>Cancel</a>
-<form hx-post="{{ ask.action }}" hx-target="#rules-root" hx-swap="outerHTML">{% for k, v in ask.fields %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}<button type="submit" class="primary" data-qa="rules-confirm-yes">{{ ask.button }}</button></form></div>
+<form hx-post="{{ ask.action }}" hx-target="#rules-root" hx-swap="outerHTML">{% for k, v in ask.fields %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}<button type="submit" class="{{ 'danger' if ask.danger else 'primary' }}" data-qa="rules-confirm-yes">{{ ask.button }}</button></form></div>
 </section></dialog>

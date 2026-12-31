@@ -356,6 +356,15 @@
   });
 })();
 
+/* A held Enter or Space answers no question: the press that opened it is still down when its buttons get the keyboard. Each answer
+   needs a press of its own. For every question of the console, as a dialog or in the page. */
+document.addEventListener("keydown", function (e) {
+  if (!e.repeat || (e.key !== "Enter" && e.key !== " ") || !e.target.closest) return;
+  if (!e.target.closest("dialog.set-dlg, [data-qa=board-ask], .r-confirm, .confirm")) return;
+  if (e.target.matches("textarea") || (e.key === " " && e.target.matches("input:not([type=checkbox]):not([type=radio])"))) return;  // typing
+  e.preventDefault(); e.stopPropagation();
+}, true);
+
 /* CONSOLE-TAB-GLITCH: a timed poll that brings what is already shown swaps nothing (a request someone asked for always swaps); a [data-steady] region whose shape is unchanged gets
    only its changed text and attributes written, so an opened fold, the focus and the scroll position stay. And a tapped tab answers
    at once on iOS (:active needs a touch listener). */
