@@ -35,8 +35,9 @@
     var cp = $(".cp", pane); if (cp) mark(cp.getAttribute("data-room"));
     root.setAttribute("data-view", "pane"); root.setAttribute("data-landing", "0");
   });
-  // the phone back button: list again, address bar back to /dashboard/channels
-  doc.addEventListener("click", function (e) {
+  // the phone back button: list again, address bar back to /dashboard/channels. Heard on the pane, before the shell (nav.js, on the
+  // document) would load the whole list anew: that answer came late and closed the chat that was tapped meanwhile
+  pane.addEventListener("click", function (e) {
     var b = e.target.closest && e.target.closest("[data-cp-back]"); if (!b) return;
     e.preventDefault(); root.setAttribute("data-view", "list");
     if (window.history && history.pushState) history.pushState({ chat: "list" }, "", "/dashboard/channels");
