@@ -256,6 +256,60 @@ async def open_file(
     return await directive_files.locate(db, state, did, file_id)
 
 
+def check_text(title: Any, done: Any, details: Any) -> tuple[str, str, str | None]:
+    """The words of a new directive, cleaned; HubError 422 names what is wrong."""
+    done = cm.clean_text(done) or ""
+    details = cm.clean_text(details)
+    cm.check_title(title)
+    if not (1 <= len(done.strip()) <= 2000):
+        raise HubError(422, "definition_of_done must be 1-2000 characters")
+    if details is not None and len(details) > 8000:
+        raise HubError(422, "details are at most 8000 characters")
+    return title, done, details
+
+
+async def write_new(
+    db: Database,
+    c: Any,
+    ctx: AuthContext,
+    title: str,
+    definition_of_done: str,
+    details: str | None,
+    due: str | None,
+    rank: int | None,
+    team_id: str | None,
+    targets: list[tuple[str | None, str | None]],
+    routed: Any = (),
+    files: Any = (),
+) -> str:
+    """Write one checked directive inside the caller's write transaction (create_directive, and a new team's first job)."""
+    gid, ts = new_id(), now()
+    if rank is None:
+        m = await db.fetchone(
+            "SELECT COALESCE(MAX(rank),0)+1 AS r FROM goals WHERE team_id IS ?", (team_id,)
+        )
+        assert m is not None  # an aggregate always returns a row
+        rank = m["r"]
+    await c.execute(
+        "INSERT INTO goals(id, title, owner_id, status, target_date, brain_refs, created_at, updated_at, team_id,"
+        " definition_of_done, details, rank, created_by, due_at, authors) VALUES (?,?,?,?,?,'[]',?,?,?,?,?,?,?,?,?)",
+        (gid, title.strip(), ctx.agent_id, "active", timefmt.ymd(due) if due else None, ts, ts, team_id, definition_of_done.strip(), details, rank, ctx.agent_id, due,
+         json.dumps(delivery.stamp(dict(zip(delivery.FIELDS, (title.strip(), definition_of_done.strip(), details, due), strict=True)), ctx.agent_id))),
+    )  # fmt: skip
+    for a, t in targets:
+        await c.execute(
+            "INSERT INTO goal_assignees(goal_id, agent_id, team_id) VALUES (?,?,?)", (gid, a, t)
+        )
+    for role in dict.fromkeys(r for r, holder, _ in routed if holder is None):
+        await roles.queue_directive(c, ctx, role, gid)
+    await audit(
+        c, ctx.agent_id, "directive.create", gid, {"team": team_id, "title": title.strip()[:80]}
+    )
+    await directive_files.claim(db, c, ctx, gid, files)  # before the message that mentions them
+    await delivery.queue(db, c, gid, ctx, "content")  # TASK-210: same transaction: never lost
+    return gid
+
+
 async def create_directive(
     db: Database,
     state: Any,
@@ -271,13 +325,7 @@ async def create_directive(
 ) -> dict[str, Any]:
     _need_write(ctx)
     files = directive_files.check_ids(file_ids)
-    definition_of_done = cm.clean_text(definition_of_done) or ""
-    details = cm.clean_text(details)
-    cm.check_title(title)
-    if not (1 <= len(definition_of_done.strip()) <= 2000):
-        raise HubError(422, "definition_of_done must be 1-2000 characters")
-    if details is not None and len(details) > 8000:
-        raise HubError(422, "details are at most 8000 characters")
+    title, definition_of_done, details = check_text(title, definition_of_done, details)
     due = cm.due(due_at)
     routed: list[tuple[str, str | None, str]] = []
     team_id, targets = await _resolve_assign(db, ctx, assign, routed)
@@ -288,31 +336,21 @@ async def create_directive(
         warning = await directive_fields.check(db, state.notifier, ctx.agent_id, text)
     for picked in routed:  # only now is it really theirs
         await roles.took(db, ctx, picked)
-    gid, ts = new_id(), now()
     async with db.write() as c:
-        if rank is None:
-            m = await db.fetchone(
-                "SELECT COALESCE(MAX(rank),0)+1 AS r FROM goals WHERE team_id IS ?", (team_id,)
-            )
-            assert m is not None  # an aggregate always returns a row
-            rank = m["r"]
-        await c.execute(
-            "INSERT INTO goals(id, title, owner_id, status, target_date, brain_refs, created_at, updated_at, team_id,"
-            " definition_of_done, details, rank, created_by, due_at, authors) VALUES (?,?,?,?,?,'[]',?,?,?,?,?,?,?,?,?)",
-            (gid, title.strip(), ctx.agent_id, "active", timefmt.ymd(due) if due else None, ts, ts, team_id, definition_of_done.strip(), details, rank, ctx.agent_id, due,
-             json.dumps(delivery.stamp(dict(zip(delivery.FIELDS, (title.strip(), definition_of_done.strip(), details, due), strict=True)), ctx.agent_id))),
-        )  # fmt: skip
-        for a, t in targets:
-            await c.execute(
-                "INSERT INTO goal_assignees(goal_id, agent_id, team_id) VALUES (?,?,?)", (gid, a, t)
-            )
-        for role in dict.fromkeys(r for r, holder, _ in routed if holder is None):
-            await roles.queue_directive(c, ctx, role, gid)
-        await audit(
-            c, ctx.agent_id, "directive.create", gid, {"team": team_id, "title": title.strip()[:80]}
+        gid = await write_new(
+            db,
+            c,
+            ctx,
+            title,
+            definition_of_done,
+            details,
+            due,
+            rank,
+            team_id,
+            targets,
+            routed,
+            files,
         )
-        await directive_files.claim(db, c, ctx, gid, files)  # before the message that mentions them
-        await delivery.queue(db, c, gid, ctx, "content")  # TASK-210: same transaction: never lost
     await delivery.send_pending(db, state)
     await cm.emit(
         state, db, "directive.updated", {"directive_id": gid, "team_id": team_id}, team_id

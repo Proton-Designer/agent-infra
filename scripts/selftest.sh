@@ -5,19 +5,21 @@
 #                           <data>/selftest/last-dod.json for the console's DoD panel, which never runs it itself)
 #   backup-drill            scripts/drill-backup.sh       (read-only, works on a temp copy)
 #   funnel-exposure         scripts/tailscale-expose.sh check
+#   fallback-access         ... check --require-ssh --require-vnc: the ways in when the hub is down are still published
 #   task-roundtrip          scripts/selftest-task.sh      (post/claim/complete a task as selftest; needs no worker, TASK-133)
 #   stale-code              scripts/stale-code.sh         (a long-running job older than the last deploy)
 # Then posts ONE short line to #ops as the local agent `selftest`: item names + PASS/FAIL only (tool output is
 # discarded here, so no detail text can carry a secret). Exit 0 = everything PASS and posted, 1 = a FAIL or the post failed,
 # 2 = not set up (no selftest token).
 # Token: HUB_TOKEN_SELFTEST, else the Keychain item agent-hub-selftest (account selftest). It is passed on by environment only.
-# Env overrides (tests): DOD, DRILL_BACKUP, TSX, TASKCHECK, STALE, POST, SECURITY, AGENT_INFRA_DATA.
+# Env overrides (tests): DOD, DRILL_BACKUP, TSX, FALLBACK, TASKCHECK, STALE, POST, SECURITY, AGENT_INFRA_DATA.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd -P)"
 cd "$HERE/.."
 DOD="${DOD:-$HERE/dod-check.sh}"; DRILL_BACKUP="${DRILL_BACKUP:-$HERE/drill-backup.sh}"
 TSX="${TSX:-$HERE/tailscale-expose.sh}"; TASKCHECK="${TASKCHECK:-$HERE/selftest-task.sh}"; SECURITY="${SECURITY:-security}"
 STALE="${STALE:-$HERE/stale-code.sh}"
+FALLBACK="${FALLBACK:-$TSX}"
 POST="${POST:-}"  # override for tests; the default is run by post() below so a path with spaces (Application Support) stays one word
 
 TOKEN="${HUB_TOKEN_SELFTEST:-}"
@@ -69,6 +71,7 @@ item redteam-due "$REDTEAM_DUE"
 dod_item
 item backup-drill "$DRILL_BACKUP" --yes
 item funnel-exposure "$TSX" check
+item fallback-access "$FALLBACK" check --require-ssh --require-vnc
 item stale-code "$STALE"
 HUB_TOKEN_ADMIN="$TOKEN" item task-roundtrip "$TASKCHECK"   # the check reads the token from its environment
 if [ "$bad" != 0 ] && [ $(($(slept) - SLEPT_BEFORE)) -gt 30 ] 2>/dev/null; then

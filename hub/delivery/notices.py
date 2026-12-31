@@ -97,7 +97,7 @@ def slim_data(kind: str, body: str, thread_root: str | None, data: Any) -> Any:
     note are the body ("task <state>: <note>"), so they are not sent twice. Anything unexpected is left exactly as it is."""
     if kind != "task_update" or not isinstance(data, dict):
         return data
-    if set(data) - {"task", "state", "note", "result_ref", "assigned"}:
+    if set(data) - {"task", "state", "note", "result_ref", "assigned", "told"}:
         return data
     note = data.get("note")
     if body != f"task {data.get('state')}" + (f": {note}" if note else ""):
@@ -107,4 +107,6 @@ def slim_data(kind: str, body: str, thread_root: str | None, data: Any) -> Any:
         out["task"] = data.get("task")
     if data.get("result_ref"):
         out["result_ref"] = data["result_ref"]
+    if data.get("told"):  # who has the same text as a direct message (admission.told_directly)
+        out["told"] = data["told"]
     return out or None

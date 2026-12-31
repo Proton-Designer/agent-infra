@@ -96,6 +96,7 @@ def install_bin(spec: TeamSpec) -> Path:
         (RULES_HOOK_SRC, RULES_HOOK_SRC.name),
         (JOBS_SRC, "agent-job"),
         (ASSETS / "hub_card.py", "hub-card"),
+        (ASSETS / "team_log.py", "team-log"),
     ):
         dst = b / name
         data = src.read_bytes()
@@ -243,6 +244,15 @@ def render_settings(spec: TeamSpec, m: Member, dev_channel: bool = False) -> dic
                             "timeout": 1860,
                         },
                     ]
+                }
+            ],
+            # SIGNED-OUT-HOLD: a turn that died on the login: the hub keeps the wakes (output is ignored by Claude Code)
+            "StopFailure": [
+                {
+                    "matcher": "authentication_failed",
+                    "hooks": [
+                        {"type": "command", "command": f"{rules} member-login-failed", "timeout": 5}
+                    ],
                 }
             ],
             # EVIDENCE-GATES P2: what the member ran and changed, for the hub's ledger (prints nothing)

@@ -43,9 +43,10 @@ class BrainSettings(BaseSettings):
     embeddings: str = "off"
     embed_model: str = "nomic-embed-text"
     ollama_url: str = "http://127.0.0.1:11434"
-    # Optional hub event poster (#brain-updates). Empty = off.
+    # Optional way into the hub (brain/events.py). Empty = off.
     hub_url: str = ""
     hub_token_file: str = ""
+    report_changes: bool = False  # on: how many notes a batch changed goes to the hub, which calls a librarian pass early
 
     @field_validator("oauth_client_json", "token_file", "google_sa_key_file")
     @classmethod

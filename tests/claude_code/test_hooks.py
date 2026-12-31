@@ -377,6 +377,7 @@ def test_plugin_files_match_the_documented_shapes():
         "Notification",
         "PermissionRequest",
         "Stop",
+        "StopFailure",
         "SessionEnd",
     }
     stop = hooks["Stop"][0]["hooks"]
@@ -1794,3 +1795,45 @@ async def test_one_message_is_nudged_once_across_the_stop_hook_and_the_doorbell(
         code, _, err = await e.run("member-doorbell", stop, env=env)
         assert code == 2 and "for you - call read_inbox" in err
         assert (await e.run("member-stop", stop, env=env))[1] == ""
+
+
+async def test_a_turn_that_died_on_the_login_is_told_and_the_next_good_turn_takes_it_back(tmp_path):
+    """SIGNED-OUT-HOLD."""
+    async with live_hub(tmp_path) as hub:
+        e = await setup(tmp_path, hub)
+        agent_id, _ = await started(e)
+
+        async def said() -> bool:
+            row = await hub.db.fetchone(
+                "SELECT 1 FROM hub_state WHERE key=?", (f"signed_out:{agent_id}",)
+            )
+            return row is not None
+
+        other = {"session_id": "sess-aaa", "error": "rate_limit"}
+        assert (await e.run("stop-failed", other))[0] == 0 and not await said()
+        out = {"session_id": "sess-aaa", "error": "authentication_failed"}
+        assert (await e.run("stop-failed", out))[0] == 0 and await said()
+        await e.run("prompt-submit", {"session_id": "sess-aaa", "prompt": "again"})
+        assert await said()  # a prompt that was only sent proves nothing
+        await e.run("stop", {"session_id": "sess-aaa"})
+        assert not await said()
+        assert not list(e.dir.glob("signed-out-*"))
+
+
+async def test_a_team_member_says_it_too_with_its_own_token(tmp_path):
+    """SIGNED-OUT-HOLD: a provisioned member loads no plugin; its own settings call the member commands."""
+    async with live_hub(tmp_path) as hub:
+        e = await setup(tmp_path, hub)
+        made = await create_permanent(
+            hub.db, None, id="team-eng", kind="sdk_worker", tier="local", scopes=["hub:read"]
+        )
+        env = e.env(AGENT_TEAM_AGENT="team-eng", HUB_TOKEN=made.token)
+
+        async def said() -> bool:
+            row = await hub.db.fetchone("SELECT 1 FROM hub_state WHERE key='signed_out:team-eng'")
+            return row is not None
+
+        out = {"session_id": "sess-m", "error": "authentication_failed"}
+        assert (await e.run("member-login-failed", out, env=env))[0] == 0 and await said()
+        again = {"session_id": "sess-m", "stop_hook_active": True}
+        assert (await e.run("member-stop", again, env=env))[0] == 0 and not await said()

@@ -61,6 +61,7 @@ from hub.delivery import (
     plan,
     quota,
     ring_retry,
+    signed_out,
     unread,
 )
 from hub.delivery.brain_notices import router as brain_notices_router
@@ -481,6 +482,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(gaps.router)
     app.include_router(deadman.router)
     app.include_router(hook_presence.router)
+    app.include_router(signed_out.router)
     app.include_router(quota.router)
     app.include_router(plan.router)
     app.include_router(tasks_router)

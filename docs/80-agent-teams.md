@@ -148,8 +148,10 @@ optimistic updates with rollback; SSE live updates (no polling); no layout shift
 - Below the teams: **Everyone** — every agent (today's Agents page content) with search, filters (team, kind, host, status),
   Cards / Table toggle.
 - **New team** = right drawer wizard, 5 steps with a progress rail, everything selectable (typing only for names/purpose):
-  1. Basics: name, color, purpose, focus.
-  2. Type & place: type (Claude Code in terminal; Cloud disabled), host (Mac mini / MacBook with online state), directory
+  1. Basics: name, purpose (required, at least three words), an optional first job with "done when". This page alone is enough:
+     it says in one line what the other pages hold, and **Create team** is on it. The first job is written together with the team
+     as its first directive, so it is in the lead's kickoff.
+  2. Type & place: color, focus, type (Claude Code in terminal; Cloud disabled), host (Mac mini / MacBook with online state), directory
      (picker of existing folders + "new folder").
   3. **Hierarchy builder**: start from a template (Lead + 2 engineers · Chief of staff → 2 managers → 2 engineers each ·
      Solo agent · Custom) then edit: add child, rename role, pick model (Opus/Sonnet/Haiku chips) and effort, drag to

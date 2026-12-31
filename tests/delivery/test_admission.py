@@ -76,6 +76,8 @@ async def test_each_rule(tmp_path, monkeypatch):
             lite["content"].startswith("[")
             and f'get_message("{lite["id"]}")' in lite["content"]
             and lite["data"] is None
+            and lite["start"].startswith("lite: followed background chatter")
+            and len(lite["content"]) < 320
         )
         assert not any("muted:" in m["content"] for m in got)
         assert all(

@@ -167,7 +167,10 @@ def render(
     if env.get("thread_root"):
         parts.append(f"re:{_token(env['thread_root'], 40)}")
     inline = whole or fits or len(body) <= INLINE_MAX or mine
-    if not inline:
+    if env.get("lite") and env.get("start"):  # not admitted whole (admission.header_only)
+        lines = [_line(str(env["start"]))]
+        parts.append(f"body:{int(env.get('body_bytes') or 0)}")
+    elif not inline:
         parts.append(f"body:{len(body)}")
     parts.append(f"id:{_token(env.get('id'), 40)}")
     out = " ".join(parts)

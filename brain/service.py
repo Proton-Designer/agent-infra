@@ -81,7 +81,9 @@ async def build(settings: BrainSettings) -> tuple[Indexer, Any, IndexerState, Ev
     state = await IndexerState.open(settings.state_path)
     events: EventSink = NullEvents()
     if settings.hub_url and settings.hub_token_file:
-        events = HubEvents(settings.hub_url, settings.hub_token_file)
+        events = HubEvents(
+            settings.hub_url, settings.hub_token_file, changes=settings.report_changes
+        )
     embed = None
     if settings.embeddings == "ollama":
         from brain.embed import EmbedStage, OllamaEmbedder

@@ -152,7 +152,7 @@ async def test_new_team_wizard_validates_then_provisions_with_live_steps(hub):
         "slug": "newco",
         "name": "New Co",
         "color": "teal",
-        "purpose": "p",
+        "purpose": "builds the new company",
         "focus": "",
         "host": "mini",
         "home_dir": "~/dev/newco",
@@ -185,6 +185,8 @@ async def test_new_team_wizard_validates_then_provisions_with_live_steps(hub):
         ),
         ({"members": json.dumps([{"role_title": "A", "parent": None, "model": "gpt"}])}, "model"),
         ({"members": "not json"}, "could not be read"),
+        ({"purpose": "  New   team "}, "what this team is for"),
+        ({"first_job": "Read the plan", "first_done": " "}, "when the first job is done"),
     ):
         r = await c.post("/dashboard/agents/teams", headers=HX, data={**base, **bad})
         assert r.status_code == 422 and why in r.text, (bad, r.text)

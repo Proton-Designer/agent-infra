@@ -1,8 +1,10 @@
 """Admission control (TASK-230, Comms v2 §4.5), HUB_ADMISSION=1; off = everything is delivered whole, as before. No model: fixed rules.
 
 FULL  Ayman's own words, an @mention, a message whose data.to is me, a DM, a thread I started, replied in or am assigned, a reply to a message of mine.
-LITE  anything else in a room I follow (members.notify='all'): header only, the body replaced by how to fetch it (unless body and
-      data are so small that the replacement would cost more).
+LITE  anything else in a room I follow (members.notify='all'): header only, the body replaced by how it starts and how to fetch it
+      (unless body and data are so small that the replacement would cost more).
+ONCE  a card update whose text the hub also sent me as a direct message (`told`, set by the hub): one line that says so. The direct
+      message is whole, and the update stays as it is for the card and for everybody else.
 MUTE  the rest: rooms I joined but do not follow, hub events. Not delivered or pushed; read_inbox(all=true) and get_history show it.
 
 Nothing from Ayman and nothing addressed to me can be muted or cut: those are the first test in both predicates."""
@@ -20,6 +22,7 @@ from hub.messages.reserved import directive_sql
 
 ON = os.environ.get("HUB_ADMISSION", "") in ("1", "true", "on")
 OWNER = "ayman"
+STARTS = 60  # characters of a shortened message that are shown: as many as the compact format shows (compact.GIST_MAX)
 KEEP_WHOLE = 160  # body + data bytes: this little costs less than the header and the get_message that would replace it
 
 # SQL over `m` (messages), `r` (rooms) and `mem` (my membership); :me is the reader. Fixed text only.
@@ -44,21 +47,38 @@ def active(agent_id: str) -> bool:
     return ON and agent_id != OWNER  # his own views are never filtered
 
 
-def header_only(env: dict[str, Any]) -> dict[str, Any]:
+def _start(body: str) -> str:
+    """How a message begins, on one line: enough to see whether the rest is worth a call."""
+    words = " ".join(body[: 4 * STARTS].split())
+    return words if len(words) <= STARTS else words[:STARTS].rstrip() + "…"
+
+
+def told_directly(env: dict[str, Any], agent_id: str) -> bool:
+    data = env.get("data")
+    return (
+        env.get("kind") == "task_update" and isinstance(data, dict) and data.get("told") == agent_id
+    )
+
+
+def header_only(env: dict[str, Any], once: bool = False) -> dict[str, Any]:
     body = env.get("content") or ""
     size = len(body.encode())
     data = env.get("data")
-    if (
-        size
-        + (0 if data is None else len(json.dumps(data, ensure_ascii=False, default=str).encode()))
-        <= KEEP_WHOLE
-    ):
+    if once:  # the id too: the direct message can have been held back
+        said = f"[{_start(body)} The whole text is in your direct message from its sender, or {opens('id', env['id'], env.get('room'))}]"
+    else:
+        said = f'[{size} bytes not sent: get_message("{env["id"]}") or {opens("id", env["id"], env.get("room"))}]'
+    if size + (
+        0 if data is None else len(json.dumps(data, ensure_ascii=False, default=str).encode())
+    ) <= max(KEEP_WHOLE, len(said.encode())):
         return env
     return {
         **env,
-        "content": f'[{size} bytes not sent: get_message("{env["id"]}") or {opens("id", env["id"], env.get("room"))}]',
+        "content": said,
         "data": None,
         "lite": True,
+        # how it starts; the compact format shows only this, as it does for every message it shortens (its legend says how to open one)
+        **({} if once else {"start": _start(body)}),
         "body_bytes": size,
     }
 
@@ -76,7 +96,12 @@ async def project(
         params,
     )
     full = {row["seq"] for row in rows}
-    return [
-        e if e["seq"] in full or e.get("trust") == "owner_verified" else header_only(e)
-        for e in envs
-    ]
+    out = []
+    for e in envs:
+        if e.get("trust") == "owner_verified":
+            out.append(e)
+        elif told_directly(e, agent_id):
+            out.append(header_only(e, once=True))
+        else:
+            out.append(e if e["seq"] in full else header_only(e))
+    return out

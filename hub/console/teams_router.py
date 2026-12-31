@@ -51,6 +51,7 @@ from hub.messages import service as messages
 from hub.rooms.errors import HubError
 from hub.teams import pipeline, truth
 from hub.teams.api import read_upload
+from hub.teams.common import TITLE_MAX
 from hub.teams.service import (
     MAX_MEMBERS,
 )  # the wizard allows what the hub allows (it was a private 30 against the hub's 40)
@@ -176,6 +177,7 @@ async def wizard(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HT
         policies=td.POLICY_DEFAULTS,
         templates_json=json.dumps({k: v[1] for k, v in td.TEMPLATES.items()}),
         max_members=MAX_MEMBERS,
+        purpose_words=PURPOSE_WORDS,
     )
 
 
@@ -212,6 +214,22 @@ async def wizard_dirs(
     )
 
 
+PURPOSE_WORDS = 3  # "Tests", "New team": a purpose of a word or two tells the members nothing
+
+
+def _first_job(job: str, done: str) -> dict[str, str] | None:
+    """What he typed under "First job": its first line is the title (cut at a word), all of it the details when there is more."""
+    job = job.strip()
+    if not job:
+        return None
+    line = " ".join(job.splitlines()[0].split())
+    title = line
+    if len(line) > TITLE_MAX:
+        title = line[: TITLE_MAX - 1].rsplit(" ", 1)[0].rstrip(" ,;:.") + "…"
+    out = {"title": title, "definition_of_done": done.strip()}
+    return out if title == job else {**out, "details": job}
+
+
 @router.post("/agents/teams", response_class=HTMLResponse)
 async def create_team(
     request: Request,
@@ -224,12 +242,20 @@ async def create_team(
     home_dir: str = Form("", max_length=140),
     members: str = Form("[]", max_length=20000),
     policies: str = Form("{}", max_length=4000),
+    first_job: str = Form("", max_length=4000),
+    first_done: str = Form("", max_length=1000),
     ctx: AuthContext = Depends(auth.owner),
 ) -> HTMLResponse:
     auth.check_csrf(request)
     src = source(request, ctx)
     if not src.writable:
         return _err("The teams service is not available on this hub yet.", 503)
+    # every member reads the purpose at each start: without one a team guesses what it is for
+    if len(purpose.split()) < PURPOSE_WORDS:
+        return _err("Say in a few words what this team is for: its members read it at every start.")
+    job = _first_job(first_job, first_done)
+    if job and not job["definition_of_done"]:
+        return _err("Say when the first job is done.")
     try:
         ms = json.loads(members)
         pol = json.loads(policies)
@@ -266,6 +292,7 @@ async def create_team(
                 "home_dir": home_dir,
                 "members": ms,
                 "policies": {k: str(v)[:40] for k, v in pol.items()},
+                "first_job": job,
             }
         )
     except td.TeamsError as e:

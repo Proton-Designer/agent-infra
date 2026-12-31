@@ -18,6 +18,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,7 @@ from hub_teams import (
     charter,
     dialogs,
     guard,
+    history,
     host_metrics,
     identity,
     jobs,
@@ -35,6 +37,8 @@ from hub_teams import (
     policies,
     screen,
     selfwatch,
+    signins,
+    tailnet_key,
 )
 from hub_teams.api import ApiError, HubApi
 from hub_teams.provision import Provisioner
@@ -225,6 +229,9 @@ class TeamSupervisor:
         self.loadwatch = budget.LoadWatch()
         self.alert: dict[str, Any] | None = None
         self.mem_watch = selfwatch.SelfWatch()
+        self.account_names: dict[
+            str, str
+        ] = {}  # label -> Ayman's name for it, as the hub last said
         self._live: dict[
             str, dict[str, bool]
         ] = {}  # team -> agent id -> on the hub (last report's answer)
@@ -1327,6 +1334,35 @@ class TeamSupervisor:
         t.start()
         return t
 
+    # ------------------------------------------------------------------ what builds up on this machine (MEMORY-HISTORY)
+    def check_memory(self, collector: host_metrics.Collector) -> None:
+        """One sample kept, and a warning when the machine stayed over a line."""
+        now = self.clock()
+        if history.check(
+            self.reg.base,
+            self.host,
+            history.sample(collector, datetime.fromtimestamp(now, UTC)),
+            now,
+            lambda line, data: self.api.send_dm("ayman", line, data),
+        ):
+            self.log("memory_warned", host=self.host)
+
+    def start_memory_history(self, every: float = history.EVERY_S) -> threading.Thread:
+        """Its own thread and collector: it must delay nothing, and nothing slow must delay it."""
+        col = host_metrics.Collector(host=self.host)
+
+        def loop() -> None:
+            while True:
+                try:
+                    self.check_memory(col)
+                except Exception as e:  # noqa: BLE001  tried again next time
+                    self.log("memory_check_failed", error=f"{type(e).__name__}: {str(e)[:120]}")
+                time.sleep(every)
+
+        t = threading.Thread(target=loop, daemon=True, name="memory-history")
+        t.start()
+        return t
+
     # ------------------------------------------------------------------ this machine's free disk (DISK-HYGIENE)
     def check_disk(
         self,
@@ -1378,16 +1414,64 @@ class TeamSupervisor:
         said.write_text(json.dumps({"at": now}))
         self.log("scratch_over", count=len(over))
 
+    def check_signins(
+        self, now: float, read: Callable[[str], signins.Status | None] | None = None
+    ) -> None:
+        """SIGNIN-WARN: tell Ayman before a Claude login on this machine ends, and when an account is signed out."""
+        said = signins.check(
+            self.reg.base / "signin_alert.json",
+            self.host,
+            datetime.fromtimestamp(now, UTC),
+            lambda line, data: self.api.send_dm("ayman", line, data),
+            read or (lambda label: signins.read(label, self.launcher.claude)),
+            names=self.account_names,
+            log=self.log,
+        )
+        for label in said:
+            self.log("signin_warned", account=label)
+
+    _tailkey_seen: str | None = None  # what the last look found: logged when it changes
+
+    def check_tailnet_key(
+        self, now: float, read: Callable[[], datetime | None] | None = None
+    ) -> None:
+        """TAILKEY-WARN: tell Ayman before this machine's Tailscale key ends."""
+        ends = (read or tailnet_key.read)()
+        # the first warning may be months off: the log shows from the first look whether the date can be read at all
+        seen = ends.isoformat() if ends else "unreadable"
+        if seen != self._tailkey_seen:
+            self._tailkey_seen = seen
+            left = int((ends.timestamp() - now) // 86400) if ends else None
+            self.log("tailnet_key", readable=ends is not None, days_left=left)
+        if tailnet_key.check(
+            self.reg.base / "tailkey_alert.json",
+            self.host,
+            datetime.fromtimestamp(now, UTC),
+            lambda line, data: self.api.send_dm("ayman", line, data),
+            lambda: ends,
+        ):
+            self.log("tailnet_key_warned")
+
     def start_disk_watch(self, every: float = DISK_EVERY_S) -> threading.Thread:
         """Its own thread: measuring the cause can take minutes and must delay nothing else."""
 
         def loop() -> None:
             while True:
                 try:
+                    self.check_tailnet_key(self.clock())
+                except Exception as e:  # noqa: BLE001  tried again next time
+                    self.log(
+                        "tailnet_key_check_failed", error=f"{type(e).__name__}: {str(e)[:120]}"
+                    )
+                try:
                     self.check_disk(self.clock())
                     self.check_scratch(self.clock())
                 except Exception as e:  # noqa: BLE001  tried again next time
                     self.log("disk_check_failed", error=f"{type(e).__name__}: {str(e)[:120]}")
+                try:
+                    self.check_signins(self.clock())
+                except Exception as e:  # noqa: BLE001  tried again next time
+                    self.log("signin_check_failed", error=f"{type(e).__name__}: {str(e)[:120]}")
                 time.sleep(every)
 
         t = threading.Thread(target=loop, daemon=True, name="disk-watch")
@@ -2058,6 +2142,8 @@ class TeamSupervisor:
             self.launcher.dev_channel = out.get("team_dev_channel") is True
             self.launcher.pipeline_truth = out.get("pipeline_truth") is True
             self.launcher.autocompact_pct = int(out.get("team_autocompact_pct") or 0)
+            if isinstance(named := out.get("account_names"), dict):
+                self.account_names = {str(k): str(v) for k, v in named.items()}
             got = out.get("compact_at")
             limits = (
                 {str(a): v for a, v in got.items() if isinstance(v, int)}

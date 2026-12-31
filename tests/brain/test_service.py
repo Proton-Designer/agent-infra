@@ -1,3 +1,4 @@
+import json
 import os
 
 import httpx
@@ -84,21 +85,15 @@ async def test_hub_events_post_counts_only(tmp_path):
     await ev.batch_summary(0, 5, 0)
     assert len(seen) == 2
     req = seen[0]
-    assert req.url.raw_path == b"/v1/rooms/%23brain-updates/messages"
+    assert req.url.raw_path == b"/v1/brain/changes"
     assert req.headers["authorization"] == "Bearer ahk_token"
-    import json as _json
-
-    assert _json.loads(req.read()) == {
-        "body": "indexer: 3 created, 2 updated, 1 deleted",
-        "kind": "status",
-    }
-    assert _json.loads(seen[1].read())["body"] == "indexer: 5 updated"
+    assert json.loads(req.read()) == {"created": 3, "updated": 2, "deleted": 1}
+    assert json.loads(seen[1].read()) == {"created": 0, "updated": 5, "deleted": 0}
     await ev.close()
 
 
 async def test_a_personal_health_note_produces_no_identifying_text_on_the_hub(tmp_path):
-    """#brain-updates is readable by every hub agent: the post must not name the note, its path,
-    its area, its drive id or its author."""
+    """What goes to the hub is numbers: it must not name the note, its path, its area, its drive id or its author."""
     tok = tmp_path / "tok"
     tok.write_text("ahk_token\n")
     os.chmod(tok, 0o600)
@@ -138,11 +133,13 @@ async def test_a_personal_health_note_produces_no_identifying_text_on_the_hub(tm
     ):
         if needle == "/":
             continue
-        assert needle not in text.replace("/v1/rooms/%23brain-updates/messages", ""), needle
-    import json as _json
-
-    posted = [_json.loads(b.split(" ", 1)[1])["body"] for b in bodies]
-    assert posted == ["indexer: 1 created", "indexer: 1 updated", "indexer: 1 deleted"]
+        assert needle not in text.replace("/v1/brain/changes", ""), needle
+    posted = [json.loads(b.split(" ", 1)[1]) for b in bodies]
+    assert posted == [
+        {"created": 1, "updated": 0, "deleted": 0},
+        {"created": 0, "updated": 1, "deleted": 0},
+        {"created": 0, "updated": 0, "deleted": 1},
+    ]
     await events.close()
     await state.close()
 
@@ -236,3 +233,39 @@ def test_cli_run_without_config_fails_clearly(tmp_path, monkeypatch):
     monkeypatch.setenv("BRAIN_ROOT_FOLDER_ID", "")
     r = CliRunner().invoke(app, ["run"])
     assert r.exit_code == 1 and "BRAIN_ROOT_FOLDER_ID" in r.output
+
+
+def test_change_counts_are_off_until_switched_on(monkeypatch):
+    """They call a librarian pass by themselves, which uses the plan: such a thing ships off."""
+    monkeypatch.delenv("BRAIN_REPORT_CHANGES", raising=False)
+    assert BrainSettings(_env_file=None).report_changes is False  # type: ignore[call-arg]
+    monkeypatch.setenv("BRAIN_REPORT_CHANGES", "1")
+    assert BrainSettings(_env_file=None).report_changes is True  # type: ignore[call-arg]
+
+
+async def test_change_counts_go_to_the_hub_and_are_kept_until_it_takes_them(tmp_path):
+    """Item 15: the post to #brain-updates was always refused; the counts have their own route."""
+    token = tmp_path / "token"
+    token.write_text("t")
+    token.chmod(0o600)
+    sent: list[tuple[str, dict]] = []
+    answers = [503, 200, 200]
+
+    def hub(request: httpx.Request) -> httpx.Response:
+        sent.append((request.url.path, json.loads(request.content)))
+        return httpx.Response(answers.pop(0))
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(hub))
+    events = HubEvents("http://127.0.0.1:8700", str(token), client)
+    await events.batch_summary(1, 2, 0)  # refused
+    await events.batch_summary(0, 1, 1)
+    await events.batch_summary(1, 0, 0)
+    assert [p for p, _ in sent] == ["/v1/brain/changes"] * 3
+    assert [b for _, b in sent] == [
+        {"created": 1, "updated": 2, "deleted": 0},
+        {"created": 1, "updated": 3, "deleted": 1},
+        {"created": 1, "updated": 0, "deleted": 0},
+    ]
+    off = HubEvents("http://127.0.0.1:8700", str(token), client, changes=False)
+    await off.batch_summary(5, 5, 5)
+    assert len(sent) == 3

@@ -25,7 +25,7 @@ READS_BEFORE_WRITES = {
         console/blocker_pass.py:_attempt,says_waiting,settle,sort_one,unconfirmed
         console/service.py:mark_test_dms_read collectors/loop.py:_purge delivery/ladder.py:_fast_track,sweep,_rearm,collect_doorbells
         delivery/librarian.py:check_librarian delivery/presence.py:sweep_stale delivery/quota.py:release
-        delivery/reaper.py:reap_once delivery/tasks.py:_update delivery/wake.py:_take facts/card.py:serve
+        delivery/reaper.py:reap_once delivery/signed_out.py:lapse delivery/tasks.py:_update delivery/wake.py:_take facts/card.py:serve
         facts/service.py:settle facts/watch.py:sweep gates/recorder.py:sweep,_tell mcp/tool_lists.py:news
         messages/attachments.py:save_upload,sweep_pending messages/attention.py:release messages/forward.py:opened messages/reactions.py:toggle
         messages/roles.py:sweep oauth/service.py:poll,redeem_code,refresh oauth/identity.py:split_shared os/pin.py:check owners/service.py:tick
