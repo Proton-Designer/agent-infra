@@ -18,6 +18,7 @@ from hub import alive
 from hub.auth.deps import AuthContext
 from hub.db.audit import audit
 from hub.db.conn import Database
+from hub.domains.mode import board_mode
 from hub.items.store import iso, when
 from hub.messages import system_posts
 from hub.news import choose, feeds
@@ -79,11 +80,11 @@ class News:
         sources: Sequence[Source] = SOURCES,
         get: Get = fetch,
         busy: Callable[[], Awaitable[bool]] = pressure_high,
-        visible: bool = True,
+        board: Callable[[], str] = lambda: "on",
     ) -> None:
         self.db, self.accounts, self.make, self.tz = db, tuple(accounts), make, tz
         self.sources, self.get, self.busy = tuple(sources), get, busy
-        self.visible = visible
+        self.board = board  # the setting; the console can change it while the hub runs
 
     # ---- settings --------------------------------------------------------------------------------
     async def _state(self, key: str) -> str:
@@ -99,7 +100,9 @@ class News:
             )
 
     async def on(self) -> bool:
-        return self.visible and await self._state(MODE_KEY) != "off"
+        if await board_mode(self.db, self.board()) == "off":  # it is shown on the new Home only
+            return False
+        return await self._state(MODE_KEY) != "off"
 
     async def switch(self, ctx: AuthContext, on: bool, now: datetime) -> None:
         _only_him(ctx)

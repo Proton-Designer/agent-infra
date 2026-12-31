@@ -211,3 +211,12 @@ async def test_an_undated_post_stays_known_and_an_old_dated_one_goes(w: World):
     assert [r["title"] for r in rows] == ["First post", "Second post", "Third post"]
     shown = await w.news.db.fetchall("SELECT 1 FROM news_picks p JOIN news_items i ON i.id=p.item_id WHERE i.title='Third post'")  # fmt: skip
     assert len(shown) == 1
+
+
+async def test_without_the_new_board_nothing_is_fetched(w: World):
+    async with w.news.db.write() as c:
+        await c.execute(
+            "INSERT INTO hub_state(key, value, updated_at) VALUES ('board_mode','off','')"
+        )
+    await w.news.turn(datetime(2026, 12, 31, 15, tzinfo=UTC))
+    assert w.read == []
