@@ -60,7 +60,9 @@ async def tokens_view(db: Database, when: datetime | None = None) -> list[dict[s
     limit = _rotate_days()
     renews = {
         r["agent_id"]
-        for r in await db.fetchall(f"SELECT DISTINCT agent_id FROM oauth_refresh WHERE {families.LIVE}", (iso,))  # noqa: S608
+        for r in await db.fetchall(
+            f"SELECT DISTINCT agent_id FROM oauth_refresh WHERE {families.LIVE}", (iso,)
+        )  # noqa: S608
     }
     out = []
     for r in rows:

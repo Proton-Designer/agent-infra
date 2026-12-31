@@ -622,7 +622,10 @@ async def team_action(
 
 @router.post("/work/teams/{tid}/focus", response_class=HTMLResponse)
 async def team_focus(
-    tid: str, request: Request, focus: str = Form("", max_length=500), ctx: AuthContext = Depends(auth.owner)
+    tid: str,
+    request: Request,
+    focus: str = Form("", max_length=500),
+    ctx: AuthContext = Depends(auth.owner),
 ) -> HTMLResponse:
     """NIGHT-2 A5: the focus was typed once in the New team wizard and nothing could change it."""
     auth.check_csrf(request)
@@ -636,7 +639,9 @@ async def team_focus(
     team = await src.team(_ok(tid))
     if team is None:
         raise HTTPException(404, detail={"code": "not_found", "message": "no such team"})
-    return render(request, "console/teams/_focus.html", team=team, error=error, typed=focus if error else None)
+    return render(
+        request, "console/teams/_focus.html", team=team, error=error, typed=focus if error else None
+    )
 
 
 async def _controls(src: Any, tid: str, request: Request) -> dict[str, Any]:

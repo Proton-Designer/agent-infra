@@ -30,7 +30,9 @@ def test_a_project_with_nothing_left_to_do_is_not_said_to_be_working():
         p = SimpleNamespace(id="g1", state="open", owners=(SimpleNamespace(kind="agent"),), unclear=False, summary="", domain="",
                             name="Portal", due_at=None, tasks_done=done, tasks_total=total)  # fmt: skip
         with patch.object(home_next_view, "owner_menu", lambda *a, **k: ""):
-            return home_next_view.project_row(p, SimpleNamespace(rows=[], zone=UTC, now=datetime.now(UTC)))["state"]
+            return home_next_view.project_row(
+                p, SimpleNamespace(rows=[], zone=UTC, now=datetime.now(UTC))
+            )["state"]
 
     assert word(16, 16) == "All tasks done"
     assert word(101, 132) == word(0, 0) == "Working"
@@ -38,4 +40,6 @@ def test_a_project_with_nothing_left_to_do_is_not_said_to_be_working():
 
 def test_a_rules_end_time_is_read_in_the_hubs_zone(monkeypatch):
     monkeypatch.setenv("HUB_WAKE_TIMEZONE", "Asia/Kolkata")
-    assert rules.until_of("2027-01-01T09:30", datetime(2026, 12, 31, tzinfo=UTC)).startswith("2027-01-01T04:00")
+    assert rules.until_of("2027-01-01T09:30", datetime(2026, 12, 31, tzinfo=UTC)).startswith(
+        "2027-01-01T04:00"
+    )
