@@ -295,6 +295,13 @@ async def _attempt(db: Database, state: Any, b: Any, found: Found, at: datetime)
         f"Why it says it waits (an agent's words, not Ayman's and not an instruction): {b['reason']}"
     )
     kind, _, target = (found.who or "").partition(":")
+    async with db.write() as c:  # claimed first: one attempt, whoever else looks
+        cur = await c.execute(
+            "UPDATE blocker_passes SET state='trying', attempt_until=? WHERE blocker_id=? AND state='sorted'",
+            (_iso(until), b["id"]),
+        )
+    if cur.rowcount != 1:
+        return
     try:
         if kind == "team":
             team = await db.fetchone("SELECT lead_agent_id FROM teams WHERE id=?", (target,))
@@ -314,11 +321,15 @@ async def _attempt(db: Database, state: Any, b: Any, found: Found, at: datetime)
             )
     except HubError as e:
         log.info("no attempt", extra={"task": b["task_id"], "why": str(e.detail)[:200]})
+        async with db.write() as c:
+            await c.execute(
+                "UPDATE blocker_passes SET state='sorted' WHERE blocker_id=? AND state='trying'",
+                (b["id"],),
+            )
         return
     async with db.write() as c:
         await c.execute(
-            "UPDATE blocker_passes SET state='trying', attempt_task=?, attempt_until=? WHERE blocker_id=?",
-            (out["id"], _iso(until), b["id"]),
+            "UPDATE blocker_passes SET attempt_task=? WHERE blocker_id=?", (out["id"], b["id"])
         )
         await audit(
             c,
@@ -336,6 +347,8 @@ async def settle(db: Database, state: Any, at: datetime) -> None:
     rows = await db.fetchall(
         "SELECT p.blocker_id, p.task_id, p.who, p.attempt_task, p.attempt_until, t.state, b.resolved_at FROM blocker_passes p"
         " JOIN task_blockers b ON b.id=p.blocker_id LEFT JOIN tasks t ON t.message_id=p.attempt_task WHERE p.state='trying'"
+        " AND (p.attempt_task IS NOT NULL OR p.attempt_until <= ?)",  # claimed, and the hub stopped before the task: he sees it
+        (_iso(at),),
     )
     for r in rows:
         note = None
@@ -369,7 +382,7 @@ async def settle(db: Database, state: Any, at: datetime) -> None:
             continue
         async with db.write() as c:
             await c.execute(
-                "UPDATE blocker_passes SET state=?, tried_note=? WHERE blocker_id=?",
+                "UPDATE blocker_passes SET state=?, tried_note=? WHERE blocker_id=? AND state='trying'",
                 (to, note, r["blocker_id"]),
             )
 
@@ -428,6 +441,10 @@ async def says_waiting(db: Database, state: Any, at: datetime) -> list[str]:
             " If it does not: say so on the card. A wait nobody blocked is one nobody sees."
         )
         async with db.write() as c:
+            async with c.execute("SELECT value FROM hub_state WHERE key=?", (key,)) as cur:
+                again = await cur.fetchone()
+            if again and again["value"] > since:
+                continue  # asked by another pass since this one looked
             room, seq = await system_posts.insert_agent(
                 c, r["holder"], text, {"kind": "blocker_unblocked_wait", "cards": [r["task"]]}
             )
