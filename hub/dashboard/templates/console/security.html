@@ -31,7 +31,7 @@
 
 <section class="wide sec-card" id="access">
 <header class="sec-head"><div><h2>Access <span class="muted">{{ access|length }} agents and programs can reach the hub</span></h2><p class="muted">Details lets you renew a token or shut one out. Tokens are never shown, only their age.</p></div><a class="sec-link" href="/dashboard/agents">Agents page</a></header>
-<ul class="sec-list sec-box" id="services" tabindex="0" aria-label="Who can reach the hub">
+<ul class="sec-list sec-box n-scroll" id="services" tabindex="0" aria-label="Who can reach the hub">
 {% for r in access %}<li class="sec-row{% if r.flag %} attn{% endif %}">
 <div class="sec-who"><span class="sec-name">{% if r.service %}<span class="dot {{ r.status }}" aria-hidden="true"></span>{% endif %}<b>{{ r.name }}</b></span>
 {% if r.name != r.id %}<span class="sec-id">{{ r.id }}</span>{% endif %}

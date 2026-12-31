@@ -1,4 +1,4 @@
-<div id="online-list" hx-get="/dashboard/fragments/online" hx-trigger="every 5s" hx-swap="outerHTML">
+<div id="online-list" class="n-scroll" tabindex="0" hx-get="/dashboard/fragments/online" hx-trigger="every 5s" hx-swap="outerHTML">
 {% for a in online %}
 <div class="agent"><span class="avatar {{ a.status }}" aria-hidden="true">{{ a.id[:2]|upper }}</span><span><b>{{ a.id }}</b><br><span class="muted">{{ a.device }} · {{ a.tier }}</span></span> <span>{{ a.status }}{% if a.task %} · {{ a.task }}{% endif %}</span> <span class="muted">{{ a.since }}</span> <a class="btn" href="/dashboard/dm/{{ a.id|urlencode }}">DM</a></div>
 {% else %}<p class="muted">Nobody is online.</p>{% endfor %}

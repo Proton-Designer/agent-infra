@@ -14,14 +14,14 @@
 </tbody></table></div>
 
 <div class="card bh-card"><h3>Nightly <span class="muted">last 14 rows</span></h3>
-{% if h.nightly %}<table class="list"><thead><tr><th>Day</th><th>Notes</th><th>Orphan %</th><th>Dead %</th><th>Findings</th><th>Index tok</th><th>Rebuild diffs</th></tr></thead><tbody>
+{% if h.nightly %}<div class="n-scroll" tabindex="0"><table class="list"><thead><tr><th>Day</th><th>Notes</th><th>Orphan %</th><th>Dead %</th><th>Findings</th><th>Index tok</th><th>Rebuild diffs</th></tr></thead><tbody>
 {% for r in h.nightly %}<tr>{% for v in r %}<td>{{ "?" if v is none else v }}</td>{% endfor %}</tr>{% endfor %}
-</tbody></table>{% else %}<p class="muted">No nightly run recorded (BRAIN_NIGHTLY=1 and the brain-nightly job).</p>{% endif %}</div>
+</tbody></table></div>{% else %}<p class="muted">No nightly run recorded (BRAIN_NIGHTLY=1 and the brain-nightly job).</p>{% endif %}</div>
 
 <div class="card bh-card"><h3>Usage{% if h.usage.days %} <span class="muted">last {{ h.usage.days }} days</span>{% endif %}</h3>
 {% if h.usage.off %}<p class="muted">off: {{ h.usage.off }}</p>{% else %}
 {% if h.usage.tools %}<table class="list"><thead><tr><th>Tool</th><th>Calls</th><th>p50 tok</th><th>p95 tok</th></tr></thead><tbody>{% for t in h.usage.tools %}<tr><td>{{ t[0] }}</td><td>{{ t[1] }}</td><td>{{ t[2] }}</td><td>{{ t[3] }}</td></tr>{% endfor %}</tbody></table>{% else %}<p class="muted">No calls recorded yet.</p>{% endif %}
-{% if h.usage.agents %}<table class="list"><thead><tr><th>Agent</th><th>Retrieved</th><th>Read</th></tr></thead><tbody>{% for a in h.usage.agents %}<tr><td>{{ a[0] }}</td><td>{{ a[1] }}</td><td>{{ a[2] }}</td></tr>{% endfor %}</tbody></table>{% endif %}
+{% if h.usage.agents %}<div class="n-scroll" tabindex="0"><table class="list"><thead><tr><th>Agent</th><th>Retrieved</th><th>Read</th></tr></thead><tbody>{% for a in h.usage.agents %}<tr><td>{{ a[0] }}</td><td>{{ a[1] }}</td><td>{{ a[2] }}</td></tr>{% endfor %}</tbody></table></div>{% endif %}
 {% if h.usage.follow is not none %}<p class="muted">Searches followed by a read: {{ (h.usage.follow * 100)|round|int }}%</p>{% endif %}
 {% if h.usage.noisy %}<h4>Often retrieved, never read</h4><ul>{% for n in h.usage.noisy %}<li>{% if n.url %}<a href="{{ n.url }}" rel="noopener noreferrer" target="_blank">{{ n.title }}</a>{% else %}{{ n.title }}{% endif %} <span class="muted">×{{ n.retrieved }}</span></li>{% endfor %}</ul>{% endif %}
 {% endif %}

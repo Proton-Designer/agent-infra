@@ -17,7 +17,7 @@
 
 {% if filtered %}<p class="r-onlyline" data-qa="rules-who"><span class="muted">Only the rules for</span> <b data-qa="rules-layer-title"{% if layer_id %} title="{{ layer_id }}"{% endif %}>{{ layer_name }}</b>. <span class="muted">{{ who_line }}</span> <a href="/dashboard/rules?item={{ rs.id|urlencode }}" data-qa="rules-show-all">Show every rule</a></p>{% endif %}
 
-<section class="r-card r-listcard r-tablecard" aria-label="Rules of {{ rs.name }}" data-qa="rules-table">
+<section class="r-card r-listcard r-tablecard n-scroll" tabindex="0" aria-label="Rules of {{ rs.name }}" data-qa="rules-table">
 <div class="r-trow r-thead" aria-hidden="true"><span>Rule</span><span>Value</span><span>Applies to</span><span></span></div>
 {% for r in rules %}{% if removing and removing.id == r.id %}<div class="r-rule r-removing" data-rule="{{ r.rule_key }}" data-qa="rule" data-qa-id="{{ r.rule_key }}"><div class="r-confirm" role="group" aria-label="Confirm removing {{ r.title }}" data-qa="rule-remove-confirm">
 <div class="r-name"><span class="r-title-text">Remove {{ r.title }}?</span>
@@ -86,7 +86,7 @@
 </form></details>
 </div>
 
-{% if agent_layer %}<div class="r-inherited" data-qa="rules-inherited">
+{% if agent_layer %}<div class="r-inherited n-scroll" tabindex="0" data-qa="rules-inherited">
 <h4 class="r-eyebrow">Inherited</h4>
 {% if inherited_why %}<p class="muted r-empty" role="alert">{{ inherited_why }}</p>{% endif %}
 {% for r in inherited %}<div class="r-rule" data-inherited="{{ r.key }}" data-qa="rules-inherited-row"><div class="r-line">

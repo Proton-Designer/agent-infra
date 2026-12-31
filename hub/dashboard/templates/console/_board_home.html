@@ -11,7 +11,7 @@
 {% macro opened(at) %}{% if (said and said.at == at) or (ask and ask.at == at) %} open{% endif %}{% endmacro %}
 {% set top = said and said.top %}
 {% set ats = [said.at if said and not said.top else "", ask.at if ask else ""] %}
-<div id="board-root" class="wide rules board" data-qa="board">
+<div id="board-root" class="wide rules board" data-qa="board" data-own-notes>
 
 <section class="r-card b-summary" aria-label="How the board stands" data-qa="board-summary">
 {% if top %}{{ note("status") }}{% endif %}

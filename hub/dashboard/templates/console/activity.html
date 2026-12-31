@@ -21,12 +21,12 @@
 <section class="wide" id="needs"><h2>Needs you</h2>{% with needs=view.needs %}{% include "console/_needs.html" %}{% endwith %}<div class="hx-region quiet" id="team-needs" hx-get="/dashboard/fragments/needs-you" hx-trigger="load, refresh"></div></section>
 <section class="wide"><h2>Online</h2>{% with online=view.online %}{% include "console/_online.html" %}{% endwith %}</section>
 <section><h2>Goals</h2>
-{% for g in view.goals %}
+<div class="n-scroll" tabindex="0">{% for g in view.goals %}
 <div class="goal"><div>{{ g.title }}</div><progress class="goal-bar" value="{{ g.done }}" max="{{ g.total if g.total else 1 }}" title="{{ g.done }} of {{ g.total }} tasks"></progress><div class="muted">{{ (g.done ~ "/" ~ g.total ~ " tasks") if g.total else "no tasks yet" }}</div></div>
-{% else %}<p class="empty">No active goals yet. <a href="/dashboard/work">Create one on the Work page</a> and file tasks under it to see progress here.</p>{% endfor %}
+{% else %}<p class="empty">No active goals yet. <a href="/dashboard/work">Create one on the Work page</a> and file tasks under it to see progress here.</p>{% endfor %}</div>
 </section>
 <section><h2>#ops</h2>
-{% for a in view.ops %}<div class="line"><span class="muted" title="{{ a.at }}">{{ a.ago }} ago</span> {% if a.text|length > 200 %}<details class="long"><summary>{{ a.text[:140] }}… <span class="muted">show all</span></summary><span class="wrapall">{{ a.text }}</span></details>{% else %}{{ a.text }}{% endif %}</div>{% else %}<p class="empty">All quiet: no alerts in #ops.</p>{% endfor %}
+<div class="n-scroll" tabindex="0">{% for a in view.ops %}<div class="line"><span class="muted" title="{{ a.at }}">{{ a.ago }} ago</span> {% if a.text|length > 200 %}<details class="long"><summary>{{ a.text[:140] }}… <span class="muted">show all</span></summary><span class="wrapall">{{ a.text }}</span></details>{% else %}{{ a.text }}{% endif %}</div>{% else %}<p class="empty">All quiet: no alerts in #ops.</p>{% endfor %}</div>
 </section>
 <section class="wide"><h2>Live activity <span id="feed-state" class="muted">connecting…</span> <span class="muted">untrusted peer content, shown as plain text</span></h2>
 <ul id="feed">

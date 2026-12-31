@@ -24,7 +24,7 @@
 <div class="n-row-btns"><button type="button" id="ask-yes" class="primary" hx-post="/dashboard/board-trial/auto" hx-target="#board-root" hx-swap="outerHTML" hx-vals='{{ ask.fields|tojson }}'>Switch on</button>
 <button type="button" id="ask-no" {{ look({}) }}>Leave it off</button></div></div>{% endif %}
 <div class="n-seg t-windows" role="group" aria-label="Which days count">{% for k, words in windows.items() %}<button type="button" id="days-{{ k or 'all' }}" aria-pressed="{{ 'true' if state.days == k else 'false' }}" {{ look({"days": k, "before": ""}) }}>{{ words }}</button>{% endfor %}</div>
-{% if rows %}<table class="t-acc" data-qa="trial-accuracy">
+{% if rows %}<div class="n-scroll" tabindex="0"><table class="t-acc" data-qa="trial-accuracy">
 <thead><tr><th scope="col">Domain</th><th scope="col">Sorted</th><th scope="col">Marked</th><th scope="col">Right</th><th scope="col">Share</th><th scope="col">Give tasks to its owner by itself</th></tr></thead>
 <tbody>{% for r in rows %}<tr data-qa-id="{{ r.key }}">
 <th scope="row"{% if r.part %} class="t-part"{% endif %}><bdi>{{ r.name }}</bdi>{% if r.switch %}<small>{% if r.owner %}<bdi>{{ r.owner }}</bdi>{% else %}No owner: you’re asked{% endif %}</small>{% endif %}</th>
@@ -32,7 +32,7 @@
 <td class="t-sw">{% if r.switch %}<button type="button" class="n-sw" role="switch" id="au-{{ r.key }}" aria-checked="{{ 'true' if r.auto else 'false' }}" aria-label="Give tasks of {{ r.name }} to its owner by itself" {{ press("/dashboard/board-trial/auto", {"which": r.key, "to": "off" if r.auto else "on"}) }}></button><span class="t-swl" aria-hidden="true">Give tasks to its owner by itself</span>{% else %}<span class="t-none">No switch</span>{% endif %}</td>
 </tr>{% endfor %}</tbody>
 <tfoot><tr data-qa-id="total"><th scope="row">All</th><td data-th="Sorted">{{ total.sorted }}</td><td data-th="Marked">{{ total.marked }}</td><td data-th="Right">{{ total.right }}</td><td data-th="Share">{{ total.share }}</td><td></td></tr></tfoot>
-</table>{% else %}<div class="n-list"><p class="n-empty">No domains yet. <a href="/dashboard/board/owners">Add one under {{ "Agents, Who owns what" if bar and bar.menu_six else "Owners" }}</a>.</p></div>{% endif %}
+</table></div>{% else %}<div class="n-list"><p class="n-empty">No domains yet. <a href="/dashboard/board/owners">Add one under {{ "Agents, Who owns what" if bar and bar.menu_six else "Owners" }}</a>.</p></div>{% endif %}
 </section>
 
 <section aria-labelledby="h-results"><h2 id="h-results" tabindex="-1">What it sorted</h2>
@@ -41,7 +41,7 @@
 <div class="n-seg" role="group" aria-label="Which ones">{% for k, words in shows.items() %}<button type="button" id="show-{{ k }}" aria-pressed="{{ 'true' if state.show == k else 'false' }}" {{ look({"show": k, "before": ""}) }}>{{ words }}</button>{% endfor %}</div>
 <select id="f-domain" name="domain" aria-label="Domain" hx-get="/dashboard/board/trial/body" hx-target="#board-root" hx-swap="outerHTML" hx-vals='{{ {"show": state.show, "days": state.days}|tojson }}'>{% for k, words in filters %}<option value="{{ k }}"{{ " selected" if k == state.domain }}>{{ words }}</option>{% endfor %}</select>
 </div>
-<div class="n-list">
+<div class="n-list n-scroll">
 {% for r in results %}<article class="t-res" data-qa="trial-result" data-qa-id="{{ r.id }}">
 <p class="t-from"><bdi>{{ r.source }}</bdi>{% if r.sender %} · <bdi>{{ r.sender }}</bdi>{% endif %} · <time datetime="{{ r.at }}">{{ r.at|w12 }}</time></p>
 <p class="t-sum"><bdi>{{ r.summary }}</bdi></p>

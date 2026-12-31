@@ -16,7 +16,7 @@
 {% macro note(row) %}{% if said and said.row == row and not modal and not (picker and said.at == "chats") and not (said.at == "chats-password" and said.bad) %}<div class="set-note">{{ told() }}</div>{% endif %}
 {% if ask and ask.inline and said and said.row == row %}<div class="set-note">{{ question(true) }}</div>{% endif %}{% endmacro %}
 {% macro modes(name, id, mode, url, fields, dots) %}<div class="n-seg" role="group" aria-label="{{ name }}">{% for m in ("off", "shadow", "on") %}{% if m == mode %}<button type="button" id="{{ id }}-{{ m }}" aria-pressed="true">{{ words[m]|capitalize }}</button>{% else %}<form {{ go(url) }}>{% for k, v in fields %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}<input type="hidden" name="to" value="{{ m }}"><button type="submit" id="{{ id }}-{{ m }}" aria-pressed="false" aria-label="Set {{ name }} to {{ words[m] }}">{{ words[m]|capitalize }}</button></form>{% endif %}{% endfor %}</div>{% endmacro %}
-<div id="board-root" class="wide rules nb set" data-qa="board-settings">
+<div id="board-root" class="wide rules nb set" data-qa="board-settings" data-own-notes>
 {% include "console/_board_tabs.html" %}
 
 <p class="set-glance" data-qa="settings-glance">{% if glance.on %}<span class="set-st ok">{{ glance.on }} connected</span>{% else %}<span class="set-st">Nothing is connected yet</span>{% endif %}

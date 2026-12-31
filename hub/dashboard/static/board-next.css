@@ -130,4 +130,3 @@ html:has(nav.n-tabs){scrollbar-gutter:stable}nav.n-tabs{grid-column:1/-1;min-wid
 .n-find{position:sticky;top:-6px;z-index:1;background:var(--s1);margin:-6px -6px 4px;padding:8px 8px 4px}.n-pop .n-find input,.n-pop>input[data-find]{width:100%;min-height:44px;font-size:16px;margin:0}
 .n-opt.off,.n-opt.off small{color:var(--muted)}.n-opt.off span small{display:block;font-size:12px}
 /* every agent of the hub: about seven, then it scrolls in its box */
-section[aria-labelledby=h-speak]>.n-list{max-height:min(400px,55dvh);overflow-y:auto;scrollbar-width:thin}
