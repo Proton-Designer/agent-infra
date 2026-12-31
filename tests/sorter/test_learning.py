@@ -135,6 +135,11 @@ async def project(house: House, domain: str | None, found_by: str = "sorter") ->
             " VALUES ('p','P','','active','[]','','','')"
         )
         await c.execute(
+            "INSERT OR IGNORE INTO domains(id, name, description, position, created_at, updated_at)"
+            " VALUES (?1, ?1, '', 0, '', '')",
+            (domain,),
+        )
+        await c.execute(
             "INSERT INTO project_info(goal_id, domain_id, found_by, updated_at) VALUES ('p',?,?,'')",
             (domain, found_by),
         )

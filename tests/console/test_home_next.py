@@ -34,7 +34,6 @@ PRESSES: dict[str, dict[str, Any]] = {
     "give": {"project": "x", "owner": "agent:atlas"},
     "owners": {"project": "x", "op": "add", "owner": "agent:atlas"},
     "domain": {"project": "x", "domain": ""},
-    "learn": {"project": "x", "result": "x", "domain": "x"},
     "bring-back": {"result": "x"},
     "done-project": {"project": "x", "to": "done"},
     "delete": {"project": "x"},
