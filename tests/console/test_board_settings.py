@@ -279,14 +279,20 @@ async def test_sorting_needs_an_account_and_is_asked_before_words_go_to_claude(h
 
 # ---- parts, privacy, facts
 async def test_the_parts_and_switches_change_as_on_the_board_page(hub, c):
-    assert said(await press(c, "mode", part="facts", to="shadow")) == ("status", "Facts: trial.")
+    assert said(await press(c, "mode", part="facts", to="shadow")) == (
+        "status",
+        "Remember what you say: trial.",
+    )
     asked = await press(c, "mode", part="facts", to="on")
-    assert "Switch on: Facts?" in asked and f'hx-post="{DO}mode"' in asked
+    assert "Switch on: Remember what you say?" in asked and f'hx-post="{DO}mode"' in asked
     assert await state(hub, "facts_mode") == "shadow"
-    assert said(await press(c, "mode", part="facts", to="on", ct=token(asked)))[1] == "Facts: on."
+    assert (
+        said(await press(c, "mode", part="facts", to="on", ct=token(asked)))[1]
+        == "Remember what you say: on."
+    )
     ask = await press(c, "mode", part="titles", to="on")
     done = await press(c, "mode", part="titles", to="on", ct=token(ask))
-    assert 'aria-checked="true" aria-label="Titles in pushes"' in done
+    assert 'aria-checked="true" aria-label="Details in phone alerts"' in done
     assert (
         await c.post(DO + "mode", data={"part": "x", "to": "on"}, headers=HX)
     ).status_code == 400

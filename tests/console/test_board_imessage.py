@@ -112,8 +112,9 @@ async def test_tick_save_password_and_it_is_done(hub, c, mac, places):  # noqa: 
         len(ticks(text)) == 3 and set(ticks(text).values()) == {"false"} and "Crew" in ticks(text)
     )
     assert "<img src=x" not in text and "<script" not in text and "&lt;img src=x" in text
-    assert text.index("Group chats</h4>") < text.index("<summary>One-to-one chats</summary>")
-    assert 'data-qa="chats-ones">' in text  # closed
+    assert text.index("Group chats</h3>") < text.index("One-to-one chats</h3>")
+    assert 'data-qa="chats-ones" hidden>' in text  # behind its own button
+    assert 'data-qa="chats-groups">' in text
     assert 'name="password"' in text and "sudo" not in text
 
     done = await save(c, CREW, EVIL)
@@ -327,7 +328,10 @@ async def test_a_long_list_scrolls_and_his_chats_come_first(hub, c, mac):  # noq
     for n in range(20):
         mac.chat(f"iMessage;+;more{n}", "+15550100003", "+15550100004", name=f"Group {n}")
     first = await press(c, "chats", q="")
-    assert first.count('class="n-list n-scroll" tabindex="0"') == 2
+    box = first.split('<div class="n-scroll" id="chats-list"')[1].split('id="chats-foot"')[0]
+    assert (
+        box.count('data-qa="chat-row"') == first.count('data-qa="chat-row"') == 23
+    )  # all of them in it
     last = [i for i in shown(first) if i.startswith("iMessage;+;")][-1]
     await save(c, last, listed=tuple(shown(first)))
     assert shown(await press(c, "chats", q=""))[0] == last

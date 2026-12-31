@@ -65,7 +65,9 @@ def test_the_owners_tab_in_a_browser() -> None:
             if shots:
                 page.shot(Path(shots) / f"owners-{width}.png")
             assert page.js("document.documentElement.scrollWidth") <= width
-            assert page.js("[...document.querySelectorAll('.page, #bn-root, .n-tabs')].every(e => e.scrollWidth <= e.clientWidth + 1)")  # fmt: skip
+            assert page.js("[...document.querySelectorAll('.page, #bn-root')].every(e => e.scrollWidth <= e.clientWidth + 1)")  # fmt: skip
+            # the tab strip is one line, scrolls by itself where it has to, and shows the open tab
+            assert page.js("(() => { const s = document.querySelector('nav.n-tabs'), b = s.getBoundingClientRect(), a = s.querySelector('a.on').getBoundingClientRect(); return b.height < 50 && b.right <= innerWidth && a.left >= b.left && a.right <= b.right; })()")  # fmt: skip
 
             # keyboard: open, tick, the menu stays and keeps the place, Escape gives the button back
             button = page.js(f"{pick('Tenure')}.id")
