@@ -1,7 +1,8 @@
 """MEMORY-HISTORY: what builds up on this machine, and a word BEFORE it stalls. The hub keeps only the latest health report, so
 nothing could say what grows. Every 5 minutes one line goes to `health.jsonl` in the supervisor's folder (numbers and the short
 process names of the machine report, never a command line). When a figure stays over its line for 15 minutes, Ayman hears once
-(again a day later while it lasts). It warns only: nothing is stopped or removed.
+and at most once a day: swap and compressed memory hover around a line by nature, so coming back under it does not
+make the next crossing news. It warns only: nothing is stopped or removed.
 
 The lines are first values, to be tuned on a week of samples. The kernel's own pressure level alone warns late: on 31 Dec 2026
 it said "normal" while the processes of a 16 GB Mac held 23 GB."""
@@ -131,9 +132,6 @@ def check(
     """Records the sample; True when a warning was sent. The record is on disk: a restart does not say it again."""
     newest = append(folder / FILE, s)
     said = folder / SAID
-    if not over(s):
-        said.unlink(missing_ok=True)
-        return False
     line = text(host, newest)
     if line is None:
         return False

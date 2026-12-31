@@ -54,14 +54,25 @@ def test_a_spike_or_a_figure_that_moves_from_one_to_another_says_nothing(tmp_pat
     assert run.sent == []
 
 
-def test_calm_again_forgets_that_it_was_said(tmp_path):
+def test_a_figure_that_hovers_on_its_line_is_one_warning_a_day(tmp_path):
+    run = Run(tmp_path)
+    for i in range(288):  # a day: three samples over, one just under
+        run.look(swap_used=int((7.9 if i % 4 == 3 else 8.1) * GIB))
+    assert len(run.sent) == 1
+    for _ in range(3):  # the next day, still hovering
+        run.look(swap_used=9 * GIB)
+    assert len(run.sent) == 2
+
+
+def test_an_hour_of_calm_does_not_make_it_news_again(tmp_path):
     run = Run(tmp_path)
     for _ in range(3):
         run.look(compressor=7 * GIB)
-    run.look()
+    for _ in range(12):
+        run.look()
     for _ in range(3):
         run.look(compressor=7 * GIB)
-    assert len(run.sent) == 2
+    assert len(run.sent) == 1
 
 
 def test_samples_from_before_a_stop_do_not_count(tmp_path):
