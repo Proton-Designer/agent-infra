@@ -88,6 +88,7 @@ async def _body_data(request: Request, v: view.Ctx) -> dict[str, Any]:
     owner = request.headers.get("x-home-owner", "")[:KEY]
     return {
         "b": await view.body(v, owner=owner) | {"news": await news_side(request)},
+        "part": "work" if request.headers.get("x-home-part") == "work" else "",
         "show_hidden": request.headers.get("x-home-hidden") == "1",
     }
 
@@ -179,6 +180,14 @@ async def _seeded(request: Request) -> None:
     await domains.ensure_seeded(
         get_db(request), request.app.state.settings.board, datetime.now(UTC)
     )
+
+
+async def work_context(request: Request, ctx: AuthContext) -> dict[str, Any]:
+    """The projects, as the Work page shows them (NIGHT-1 item 37). Nothing while the new menu is off: Home had none then."""
+    if await board_mode(get_db(request), request.app.state.settings.board) != "on":
+        return {}
+    await _seeded(request)
+    return await _body_data(request, await _load(request, ctx)) | {"part": "work"}
 
 
 async def page_context(request: Request, ctx: AuthContext) -> dict[str, Any]:

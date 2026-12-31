@@ -170,34 +170,51 @@ async def test_owners_domain_done_delete_and_undo(hub, c):
     async def now_() -> Any:
         return await projects.get(hub.db, "P1")
 
-    r = await press(c, "owners", {"project": "P1", "op": "add", "owner": "agent:atlas"})
+    r = await press(
+        c,
+        "owners",
+        {"project": "P1", "op": "add", "owner": "agent:atlas"},
+        headers={**HX, "X-Home-Part": "work"},
+    )
     assert {o.id for o in (await now_()).owners} == {"sage", "atlas"}
     assert "have it now." in plain(r.text)
-    r = await press(c, "owners", {"project": "P1", "op": "remove", "owner": "agent:sage", "panel": "tasks"})  # fmt: skip
+    r = await press(c, "owners", {"project": "P1", "op": "remove", "owner": "agent:sage", "panel": "tasks"}, headers={**HX, "X-Home-Part": "work"})  # fmt: skip
     assert 'id="hx-panel"' in r.text and "hx-swap-oob" in r.text
     assert [o.id for o in (await now_()).owners] == ["atlas"]
 
     dom = await hub.db.fetchone("SELECT id FROM domains WHERE name='Personal'")
-    r = await press(c, "domain", {"project": "P1", "domain": dom["id"]})
+    r = await press(
+        c, "domain", {"project": "P1", "domain": dom["id"]}, headers={**HX, "X-Home-Part": "work"}
+    )
     assert "Saved." in plain(r.text) and (await now_()).domain == "Personal"
-    await press(c, "undo", {"change": undo_of(r)})
+    await press(c, "undo", {"change": undo_of(r)}, headers={**HX, "X-Home-Part": "work"})
     assert (await now_()).domain == ""
-    r = await press(c, "domain", {"project": "P1", "domain": "nope"}, 404)
+    r = await press(
+        c, "domain", {"project": "P1", "domain": "nope"}, 404, headers={**HX, "X-Home-Part": "work"}
+    )
     assert in_panel(r) and "Nothing changed:" in plain(r.text)
 
-    r = await press(c, "done-project", {"project": "P1", "to": "done"})
+    r = await press(
+        c, "done-project", {"project": "P1", "to": "done"}, headers={**HX, "X-Home-Part": "work"}
+    )
     assert "Marked as done." in plain(r.text) and "Done: 1" in plain(r.text)
-    await press(c, "undo", {"change": undo_of(r)})
+    await press(c, "undo", {"change": undo_of(r)}, headers={**HX, "X-Home-Part": "work"})
     assert (await now_()).state == "open"
 
-    r = await press(c, "delete", {"project": "P1"})
+    r = await press(c, "delete", {"project": "P1"}, headers={**HX, "X-Home-Part": "work"})
     assert "Deleted." in plain(r.text) and 'id="pr-P1"' not in r.text and await now_() is None
     change = undo_of(r)
-    r = await press(c, "undo", {"change": change})
+    r = await press(c, "undo", {"change": change}, headers={**HX, "X-Home-Part": "work"})
     assert 'id="pr-P1"' in r.text and await now_() is not None
-    r = await press(c, "undo", {"change": change}, 409)
+    r = await press(c, "undo", {"change": change}, 409, headers={**HX, "X-Home-Part": "work"})
     assert "Not undone:" in plain(r.text)
-    r = await press(c, "done-project", {"project": "nope", "to": "done"}, 404)
+    r = await press(
+        c,
+        "done-project",
+        {"project": "nope", "to": "done"},
+        404,
+        headers={**HX, "X-Home-Part": "work"},
+    )
     assert in_panel(r)
 
 
@@ -219,14 +236,14 @@ async def test_a_new_project(hub, c):
     dom = await hub.db.fetchone("SELECT id FROM domains WHERE name='Personal'")
     words = {"name": "Plant the garden\nTomatoes first.", "domain": dom["id"], "owner": "agent:atlas",
              "due": "2027-03-01", "done_when": "It grows."}  # fmt: skip
-    r = await press(c, "project/new", words)
+    r = await press(c, "project/new", words, headers={**HX, "X-Home-Part": "work"})
     assert "Started. atlas has it." in plain(r.text) and "Plant the garden" in plain(r.text)
     (got,) = await projects.list_projects(hub.db)
     assert got.name == "Plant the garden" and got.done_when == "It grows."
     assert [o.id for o in got.owners] == ["atlas"]
-    r = await press(c, "project/new", words, 409)
+    r = await press(c, "project/new", words, 409, headers={**HX, "X-Home-Part": "work"})
     assert in_panel(r) and "Not started:" in plain(r.text) and "Tomatoes first." in r.text
-    r = await press(c, "project/new", {"name": "  "}, 422)
+    r = await press(c, "project/new", {"name": "  "}, 422, headers={**HX, "X-Home-Part": "work"})
     assert in_panel(r)
 
 
