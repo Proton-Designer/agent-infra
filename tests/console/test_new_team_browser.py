@@ -52,6 +52,7 @@ def test_the_first_page_alone_makes_a_team_with_its_first_job() -> None:
             qa.until(page, "!!document.querySelector('#wiz[data-init]')", "the form")
             assert page.js(shown("[data-create]")) and off("[data-create]")
             put("name", slug)
+            assert not off("[data-next]")  # the details can be looked at before the rest is typed
             assert off("[data-create]") and "what the team is for" in page.js("document.querySelector('#need').textContent")  # fmt: skip
             put("purpose", "keeps the quick form honest")
             assert not off("[data-create]") and not page.js(shown("[data-first-done]"))
@@ -79,6 +80,19 @@ def test_the_first_page_alone_makes_a_team_with_its_first_job() -> None:
             con.close()
             assert goal == ("Read the plan and list what is missing", "The list is on the board")
             assert team == ("keeps the quick form honest",)
+            # a failed creation: Retry asks the host again and says so at the button
+            con = sqlite3.connect(db, timeout=20)
+            con.execute("UPDATE teams SET status='failed' WHERE id=?", (slug,))
+            con.execute("UPDATE provision_runs SET state='failed' WHERE team_id=?", (slug,))
+            con.commit()
+            page.js("document.querySelector('#prog-retry').hidden = false; 1")
+            page.click("#prog-retry")
+            said = "document.querySelector('#prog-err').textContent"
+            qa.until(page, f"{said}.includes('being started again')", "the answer")
+            assert page.js("document.querySelector('#prog-open').offsetParent !== null")
+            runs = con.execute("SELECT COUNT(*) FROM provision_runs WHERE team_id=? AND action='start' AND state='requested'", (slug,)).fetchone()  # fmt: skip
+            con.close()
+            assert runs == (1,)
         assert not page.problems, page.problems
     finally:
         qa.stop(browser)

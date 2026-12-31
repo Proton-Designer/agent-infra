@@ -475,7 +475,7 @@
       if (step >= 3 && !members.length) p.push("a lead"); if (members.some(function (m) { return !(m.role_title || "").trim(); })) p.push("a title for every role");
       return p;
     }
-    function gate() { var p = problems(); need.textContent = p.length ? "Still needed: " + p.join(", ") : ""; var c = $("[data-create]", f); $("[data-next]", f).disabled = p.length > 0; c.disabled = p.length > 0 || c.hasAttribute("data-off"); if (step === 1) quick(); }
+    function gate() { var p = problems(); need.textContent = p.length ? "Still needed: " + p.join(", ") : ""; var c = $("[data-create]", f); $("[data-next]", f).disabled = step === 1 ? slug.value.length < 2 : p.length > 0; c.disabled = p.length > 0 || c.hasAttribute("data-off"); if (step === 1) quick(); }
     function show(n) {
       step = Math.max(1, Math.min(5, n));
       $$("[data-pane]", f).forEach(function (s) { s.hidden = Number(s.getAttribute("data-pane")) !== step; });
@@ -497,7 +497,7 @@
       f.elements.members.value = JSON.stringify(TT.toApi(members));
       var pol = {}; $$("select[name^=pol_], input[name^=pol_]:checked", f).forEach(function (s) { pol[s.name.slice(4)] = s.value; }); f.elements.policies.value = JSON.stringify(pol);
     }
-    $("[data-next]", f).addEventListener("click", function () { if (problems().length && step === 1) { gate(); return; } show(step + 1); });
+    $("[data-next]", f).addEventListener("click", function () { if (step === 1 && slug.value.length < 2) { gate(); return; } show(step + 1); });
     $("[data-back]", f).addEventListener("click", function () { show(step - 1); });
     initLevels();
     f.addEventListener("htmx:configRequest", function (e) { serialize(); if (e.detail.parameters) { e.detail.parameters.members = f.elements.members.value; e.detail.parameters.policies = f.elements.policies.value; } });  // htmx has already collected the form: put the built values into this request
@@ -509,7 +509,17 @@
     sync(); show(1);
   }
   function watchRun(pr) {
-    var id = pr.getAttribute("data-run"), steps = $$(".t-steps li", pr);
+    var id = pr.getAttribute("data-run"), steps = $$(".t-steps li", pr), again = $("#prog-retry", pr);
+    again.addEventListener("click", function () {   // the same as Retry on the team's page, which then shows the steps
+      again.disabled = true; again.textContent = "Trying again…";
+      post("/dashboard/agents/teams/" + encodeURIComponent(pr.getAttribute("data-team")) + "/start", {}).then(function (r) {
+        return r.text().then(function (t) {
+          var er = $("#prog-err"); er.hidden = false; again.disabled = false; again.textContent = "Retry";
+          if (!r.ok) { er.textContent = errText(t) || "It could not be started again."; return; }
+          er.textContent = "It is being started again: the team’s page shows how far it is."; er.classList.remove("err"); again.hidden = true; $("#prog-open").hidden = false;
+        });
+      });
+    });
     var es = window.Live.stream("/dashboard/agents/teams/runs/" + encodeURIComponent(id) + "/stream", { run: function (e) {
       var run; try { run = JSON.parse(e.data); } catch (x) { return; } if (!run) { es.close(); return; }
       run.steps.forEach(function (s, i) { if (steps[i]) { steps[i].setAttribute("data-state", s.state); $("em", steps[i]).textContent = s.detail || ""; } });
