@@ -9,11 +9,14 @@ from datetime import timedelta
 import pytest
 
 from brain.events import HubEvents
+from hub.console import home
+from hub.console import service as console
 from hub.delivery import librarian as lib
 from hub.delivery.librarian_gate import Gate
 from hub.messages import attention, system_posts
 from hub_teams import librarian_gate_log
 from tests.auth.conftest import Hub
+from tests.console.test_home import fake_probe, owner
 from tests.delivery.test_librarian import T0, dms, make_librarian, reset_clock
 
 SCOPES = ["hub:read", "hub:send"]
@@ -82,7 +85,9 @@ async def test_the_gate_sees_them_and_says_when_the_indexer_was_last_heard(hub: 
 
 
 @pytest.mark.parametrize("kind,rings", [("auth_expired", True), ("polling_failed", False)])
-async def test_the_brains_two_alarms_reach_ayman_once_a_day(hub: Hub, monkeypatch, kind, rings):
+async def test_the_brains_two_alarms_reach_ayman_once_per_outage(
+    hub: Hub, monkeypatch, kind, rings
+):
     monkeypatch.setattr(attention, "ON", True)
     token = await hub.make("brain-indexer", scopes=SCOPES)
     for posted in (True, False):  # the indexer says it every hour while it lasts
@@ -94,10 +99,42 @@ async def test_the_brains_two_alarms_reach_ayman_once_a_day(hub: Hub, monkeypatc
     assert row["room_id"] == system_posts.OWNER_ROOM and row["body"].startswith("Brain: ")
     assert (row["cls"] == attention.INTERRUPT) is rings
     assert row["source"] is None  # his quiet hours and the day's budget hold for it
-    async with hub.db.write() as c:  # the next day it still lasts: said again
-        data = json.dumps({"alert": f"brain:{kind}:2026-01-01"})
+    async with hub.db.write() as c:  # days later it still lasts: not said again
+        data = json.dumps({"alert": f"brain:{kind}:2026-01-01", "open": 1})
         await c.execute("UPDATE messages SET data=? WHERE seq=?", (data, row["seq"]))
-    assert (await report(hub, token, "notices", kind=kind, value=9)).json()["posted"] is True
+    assert (await report(hub, token, "notices", kind=kind, value=9)).json()["posted"] is False
+
+
+async def under_needs_you(h: Hub) -> list[str]:
+    """The Brain's lines in both readers of Needs you."""
+    h.app.state.console_probe = fake_probe()
+    page = await home.build(h.db, h.app.state, owner())
+    older = await console.needs_you(h.db, h.app.state, "ayman")
+    return [
+        line
+        for line in [i["summary"] for i in page["needs"]["items"]]
+        + [i.get("text", "") for i in older]
+        if line.startswith("Brain:")
+    ]
+
+
+async def test_an_expired_sign_in_stays_on_home_until_it_is_over(hub: Hub, monkeypatch):
+    monkeypatch.setattr(attention, "ON", True)
+    token = await hub.make("brain-indexer", scopes=SCOPES)
+    idle = await report(hub, token, "notices", kind="recovered", value=0)
+    assert idle.json()["posted"] is False  # nothing was open: nothing said
+    await report(hub, token, "notices", kind="auth_expired", value=1)
+    async with hub.db.write() as c:  # three days old: past what Home shows of ordinary notices
+        await c.execute("UPDATE messages SET created_at='2026-01-01T00:00:00.000Z'")
+    lines = await under_needs_you(hub)
+    assert len(lines) == 2 and all("Google refused its sign-in" in line for line in lines)
+
+    assert (await report(hub, token, "notices", kind="recovered", value=0)).json()["posted"] is True
+    assert await under_needs_you(hub) == []
+    over = await hub.db.fetchone("SELECT body FROM messages ORDER BY seq DESC LIMIT 1")
+    assert over is not None and over["body"].startswith("Brain: indexing works again.")
+    again = await report(hub, token, "notices", kind="auth_expired", value=1)
+    assert again.json()["posted"] is True  # the next outage is a new event
 
 
 async def test_the_indexers_own_client_already_makes_the_alarms_request(hub: Hub, tmp_path):

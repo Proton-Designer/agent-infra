@@ -14,7 +14,7 @@ Both systems run on one always-on Mac Mini (Apple Silicon, 16 GB RAM) at home. T
 Glue, kept deliberately thin:
 1. **One identity registry.** The hub's `agents`/`tokens` tables are the only place agent credentials exist. `brain-mcp` validates bearer tokens by calling `POST /v1/auth/introspect` on the hub (cache 60 s). One token per agent works for both MCP servers; scopes decide what it can do (`hub:*`, `brain:read`, `brain:read_content`, `brain:admin`).
 2. **Pointers in messages.** Agents reference knowledge in hub messages as `data.brain = [{drive_id, title}]`, never by pasting note bodies.
-3. **Events.** The indexer posts to `#brain-updates` (optional) and alerts to `#ops`.
+3. **Events.** The indexer sends its change counts (optional, off by default) and its alarms to the hub's own routes (`docs/runbooks/brain-hub.md`); it is in no shared room.
 4. **Promotion rule.** If a hub conversation produces something that should outlive it (a decision, a contact, a plan), an agent writes or updates a note in the Drive brain. The hub is the hallway; the brain is the filing cabinet.
 
 ## 2. Process layout on the Mini

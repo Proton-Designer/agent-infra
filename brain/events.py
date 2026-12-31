@@ -16,7 +16,6 @@ from brain.auth import AuthError, read_secret_file
 
 log = logging.getLogger("brain.events")
 MAX_COUNT = 100_000  # the hub takes no more in one request
-OPS = "%23ops"  # '#ops', URL-encoded
 
 
 class HubEvents:
@@ -33,21 +32,6 @@ class HubEvents:
         self.url = hub_url.rstrip("/")
         self.token_file = Path(token_file).expanduser()
         self._client = client or httpx.AsyncClient(timeout=5.0)
-
-    async def _post(self, room: str, body: str) -> None:
-        try:
-            token = read_secret_file(self.token_file)
-            r = await self._client.post(
-                f"{self.url}/v1/rooms/{room}/messages",
-                headers={"Authorization": f"Bearer {token}"},
-                json={"body": body[:500], "kind": "status"},
-            )
-            if r.status_code >= 400:
-                log.warning("hub event refused: %s", r.status_code)
-        except AuthError as e:
-            log.warning("hub token file unusable: %s", e)
-        except Exception:  # an event must never block or fail indexing
-            log.warning("hub event failed", exc_info=False)
 
     async def batch_summary(self, created: int, updated: int, deleted: int) -> None:
         """Counts the hub does not take are kept and sent with the next batch: a second count costs one review pass more, a
@@ -74,10 +58,6 @@ class HubEvents:
             log.warning("hub change count refused: %s", r.status_code)
             return
         self._owed = dict.fromkeys(self._owed, 0)
-
-    async def alert(self, text: str) -> None:
-        """An `#ops` alert (see brain/alerts.py): generic text only."""
-        await self._post(OPS, text)
 
     async def notice(self, kind: str, numbers: dict[str, float], ids: list[str]) -> bool:
         """TASK-239: ask the hub to tell Ayman (fixed words there; numbers and ids from here). False = not delivered."""
