@@ -1,6 +1,10 @@
 """NIGHT-2 (items 35, 9): a value a page shows is made from what is true now, not from a second count or an old record."""
 
-from hub.console import agents, home_next_router
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from hub.console import agents, home_next_router, home_next_view
 from hub.console.home import needs_tip
 
 
@@ -19,3 +23,14 @@ def test_a_ring_put_off_for_a_busy_agent_is_not_a_failed_wake():
         assert agents._woke({"ok": 0, "error": error}), error
     assert not agents._woke({"ok": 0, "error": "unknown_session"})
     assert agents._woke({"ok": 1, "error": None})
+
+
+def test_a_project_with_nothing_left_to_do_is_not_said_to_be_working():
+    def word(done: int, total: int) -> str:
+        p = SimpleNamespace(id="g1", state="open", owners=(SimpleNamespace(kind="agent"),), unclear=False, summary="", domain="",
+                            name="Portal", due_at=None, tasks_done=done, tasks_total=total)  # fmt: skip
+        with patch.object(home_next_view, "owner_menu", lambda *a, **k: ""):
+            return home_next_view.project_row(p, SimpleNamespace(rows=[], zone=UTC, now=datetime.now(UTC)))["state"]
+
+    assert word(16, 16) == "All tasks done"
+    assert word(101, 132) == word(0, 0) == "Working"

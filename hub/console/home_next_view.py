@@ -313,6 +313,8 @@ def project_row(p: Any, v: Ctx) -> dict[str, Any]:
         state, tone = "Waiting for you", "bad"
     elif p.state == "paused":
         state, tone = "Paused", ""
+    elif p.tasks_total and p.tasks_done >= p.tasks_total:
+        state, tone = "All tasks done", ""  # still open: only he or its owner closes it
     else:
         state, tone = "Working", "go"
     where = clean(p.summary, 100) if p.unclear else clean(p.domain.split(" › ")[-1], 60)
