@@ -25,6 +25,7 @@ from hub_node import actions
 from hub_teams import identity, screen, supervisor, typeonce
 from hub_teams import librarian_compact as lc
 from hub_teams.tmuxio import Tmux
+from tests.hub_teams.conftest import on_server
 from tests.hub_teams.test_engine import Rig, rig, wait_for  # noqa: F401
 
 # a claude-like box: raw mode, redrawn at every key, Enter submits the whole line
@@ -49,7 +50,7 @@ def own_tmux_server(monkeypatch):
     monkeypatch.setenv("TMUX_TMPDIR", folder)
     monkeypatch.delenv("TMUX", raising=False)
     yield
-    subprocess.run(["tmux", "kill-server"], capture_output=True)
+    subprocess.run(on_server(folder, "kill-server"), capture_output=True)
     shutil.rmtree(folder, ignore_errors=True)
 
 
