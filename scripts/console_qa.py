@@ -452,6 +452,13 @@ def needs_seed(db: Any, post: Any, owner: str, tokens: dict[str, str], now: str)
         db.commit()
 
 
+FADED_JS = """new Promise(done => {
+  const fading = () => CSS.supports('selector(:active-view-transition)') && document.documentElement.matches(':active-view-transition');
+  const look = () => document.readyState === 'complete' && !fading() ? done(1) : setTimeout(look, 20);
+  requestAnimationFrame(() => requestAnimationFrame(look)); setTimeout(() => done(0), 2000);
+})"""
+
+
 # ------------------------------------------------------------------------------------------------ the browser
 class Page:
     """A tiny synchronous CDP client for one tab of a headless browser on a debugging port."""
@@ -551,6 +558,9 @@ class Page:
         self.pump(settle)  # htmx fragments, SSE connect
 
     def size(self, w: int, h: int, mobile: bool) -> None:
+        """Not while one page still cross-fades into the next: a new size ends the fade, and the browser reports that as an exception of
+        the page (InvalidStateError: Transition was aborted). A person cannot resize within those 0.14 s; a script can."""
+        self.js(FADED_JS)
         self.send(
             "Emulation.setDeviceMetricsOverride",
             width=w,
