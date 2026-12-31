@@ -5,6 +5,7 @@
 <header class="wide set-intro" data-qa="setup-intro"><h2>Connect your apps</h2>
 <p class="muted">Checked live. No token and no alert address is ever shown here.{% if view.public_url %} Address for cloud apps: <code>{{ view.public_url }}</code>{% endif %}</p></header>
 <div class="wide">{% include "console/_setup.html" %}</div>
+<div class="wide">{% include "console/_cloud.html" %}</div>
 {# NIGHT-1 item 13: what Home keeps off "Needs you" because it is test or system traffic, listed here and nowhere else #}
 <section class="wide" aria-labelledby="kept-h" data-qa="kept-events"><h2 id="kept-h">Test and system events</h2>
 <p class="muted">{% if kept.count %}{{ kept.count }} kept off “Needs you” on Home: {{ kept.test }} from tests, {{ kept.system }} from the system.{% else %}None. Test and system traffic never shows under “Needs you” on Home; it would be listed here.{% endif %}</p>

@@ -89,6 +89,7 @@ from hub.items.push import PushError, Unreachable
 from hub.limits.manager import Limits
 from hub.messages import attention, system_posts
 from hub.rules import service as rules
+from hub.teams import cloud
 
 log = logging.getLogger("hub.wake")
 
@@ -115,6 +116,9 @@ KINDS: dict[str, WakeKind] = {
     "tmux": WakeKind("node", interactive=True, again=True),
     "codex": WakeKind("node", interactive=True, again=False),
     "routine": WakeKind("http", interactive=False, again=False),
+    "cloud_session": WakeKind(
+        "node", interactive=False, again=False
+    ),  # a follow-up into a running cloud session (NIGHT-8)
     "ntfy": WakeKind("http", interactive=False, again=True),
     "email": WakeKind("email", interactive=False, again=True),
     "sms": WakeKind("none yet", interactive=False, again=False),
@@ -364,6 +368,7 @@ def _validate_target(wtype: str, t: dict[str, Any]) -> dict[str, Any]:
         "tmux": {"session_id"},
         "ntfy": {"url"},
         "routine": {"url", "token_item"},
+        "cloud_session": {"session_id"},
     }[wtype]
     ntfy_auth = wtype == "ntfy" and set(t) == {
         "url",
@@ -375,7 +380,10 @@ def _validate_target(wtype: str, t: dict[str, Any]) -> dict[str, Any]:
     hints = wtype in NODE_TYPES and set(t) == {"session_id", "cwd", "config_dir"}
     if set(t) != keys and not hints and not ntfy_auth:
         raise ValueError(f"wake.target for {wtype} needs exactly {sorted(keys)}")
-    if wtype in NODE_TYPES:
+    if wtype == "cloud_session":
+        if not isinstance(t["session_id"], str) or not cloud.SESSION_ID.fullmatch(t["session_id"]):
+            raise ValueError("target.session_id is a cloud session id (session_... or cse_...)")
+    elif wtype in NODE_TYPES:
         if not isinstance(t["session_id"], str) or not _SESSION.fullmatch(t["session_id"]):
             raise ValueError("target.session_id must be a UUID")
         for k in ("config_dir", "cwd") if hints else ():
@@ -468,6 +476,8 @@ class WakePolicy:
                 raise PermissionError(f"{wtype} wakes can only be configured by an admin")
             if wtype in HTTP_TYPES | WEBHOOK_TYPES:
                 self.check_http_target(wtype, wake["target"])
+        elif wtype == "cloud_session" and not admin:  # it spends plan usage
+            raise PermissionError("cloud_session wakes can only be configured by an admin")
         elif (
             wtype == "codex" and not admin
         ):  # it names a port on that machine: not an agent's to choose
@@ -778,6 +788,7 @@ class Sent(NamedTuple):
     ok: bool
     error: str | None = None
     wait: float | None = None
+    body: Any = None  # a routine fire's answer: it names the session it started
 
 
 def _retry_after(r: httpx.Response, now: datetime) -> float | None:
@@ -1400,6 +1411,11 @@ class WakeDispatcher:
             log.exception("looking for mail that was never rung failed")
             well = False
         try:
+            await cloud.sweep(self.db, self.notifier, self._clock())
+        except Exception:
+            log.exception("silent cloud sessions not looked at")
+            well = False
+        try:
             await self._check_lapses()
         except Exception:
             log.exception("doorbell lapse check failed")
@@ -1688,6 +1704,21 @@ class WakeDispatcher:
             sent = Sent(False, "unsupported_type" if wtype in UNSUPPORTED_TYPES else "codex_off")
             await self._answered(wid, False, sent.error)
             return sent
+        if wtype == "cloud_session" and not await cloud.enabled(self.db):
+            await self._answered(wid, False, "cloud_off")
+            return Sent(False, "cloud_off")
+        if wtype == "routine":
+            if sid := await cloud.follow_up_to(self.db, agent_id, self._clock()):
+                node = await cloud.node(self.db)
+                if self.notifier.is_listening(node):  # into the running session, not a second one
+                    wake, wtype, machine = (
+                        {"type": "cloud_session", "target": {"session_id": sid}},
+                        "cloud_session",
+                        node[5:],
+                    )
+            if wtype == "routine" and (why := await cloud.may_start(self.db, self._clock())):
+                await self._answered(wid, False, why)
+                return Sent(False, why)
         if wtype in NODE_TYPES:
             node_id = f"node-{machine}" if machine else None
             if node_id is None or not self.notifier.is_listening(node_id):
@@ -1710,6 +1741,13 @@ class WakeDispatcher:
             await self.notifier.emit("wake_request", data, [node_id])
             return Sent(True)  # handed over; the node's answer decides (_finish)
         sent = await self._http_wake(wtype, wake["target"], text)
+        if wtype == "routine" and sent.ok:
+            try:
+                await cloud.record_start(self.db, agent_id, sent.body, self._clock())
+            except (
+                Exception
+            ):  # the session started: that it is not on record is no reason to start another
+                log.exception("cloud session not recorded", extra={"agent_id": agent_id})
         try:
             await self._answered(wid, sent.ok, sent.error)
         except (
@@ -2310,7 +2348,21 @@ class WakeDispatcher:
         finally:
             if self._http is None:
                 await client.aclose()
-        return answer(r, self._clock())
+        sent = answer(r, self._clock())
+        if wtype == "routine" and sent.ok:
+            with contextlib.suppress(ValueError):
+                sent = sent._replace(body=r.json())
+        return sent
+
+    async def fire_cloud(self, agent_id: str, text: str) -> Sent:
+        """One start of this agent's saved task, for hub.teams.cloud. `text` is ids only (ADR 0008)."""
+        row = await self.db.fetchone(
+            "SELECT wake FROM agents WHERE id=? AND revoked_at IS NULL", (agent_id,)
+        )
+        wake = json.loads(row["wake"]) if row and row["wake"] else {}
+        if wake.get("type") != "routine":
+            return Sent(False, "no_saved_task")
+        return await self._http_wake("routine", wake["target"], text)
 
     # ---- results from a node ---------------------------------------------------------------
     async def on_result(self, node_id: str, msg: dict[str, Any]) -> bool:
@@ -2342,6 +2394,8 @@ class WakeDispatcher:
             await self._codex_refused(wid)
             return
         await self._answered(wid, ok, error)
+        if a.wtype == "cloud_session" and not ok:
+            await cloud.drop(self.db, a.agent_id)
         if error and error.startswith("pane_") and error != "pane_not_found":
             # TEAM-WAKE-FROM-START: hub-node did not type (a dialog, a half-written line, a turn in progress). A dialog may be
             # answered hours later: looked at again for as long as its mail is unread

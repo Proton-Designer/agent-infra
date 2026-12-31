@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Request
+from datetime import UTC, datetime
+
+from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse, Response
 
 from hub.auth.audit import audit
@@ -12,6 +14,7 @@ from hub.console import home, service, setup
 from hub.console.compress import Compressed
 from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, render
+from hub.teams import cloud
 
 router = APIRouter(
     prefix="/dashboard", tags=["console"], include_in_schema=False, route_class=Compressed
@@ -35,7 +38,24 @@ async def setup_page(request: Request) -> Response:
         paused=bar["paused"],
         kept=await home.hidden_events(db, request.app.state, got.agent_id),
         active="setup",
+        cloud=await _cloud(request),
     )
+
+
+async def _cloud(request: Request) -> dict[str, object]:
+    db = get_db(request)
+    now = datetime.now(UTC)
+    return {
+        "on": await cloud.enabled(db), "cost": cloud.COST, "live": await cloud.live(db, now), "max": cloud.LIVE_MAX,
+        "hour": cloud.HOUR_MAX, "blocked": await cloud.may_start(db, now),
+    }  # fmt: skip
+
+
+@router.post("/setup/cloud", response_class=HTMLResponse)
+async def cloud_switch(request: Request, on: str = Form(max_length=3), ctx: AuthContext = Depends(auth.owner)) -> HTMLResponse:
+    auth.check_csrf(request)
+    await cloud.set_enabled(get_db(request), on == "on", ctx.agent_id)
+    return render(request, "console/_cloud.html", cloud=await _cloud(request))
 
 
 @router.get("/fragments/setup", response_class=HTMLResponse)
