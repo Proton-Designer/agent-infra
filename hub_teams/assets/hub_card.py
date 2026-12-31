@@ -342,16 +342,74 @@ def _failed(status: int, got: dict[str, Any]) -> int:
 FIELDS = ("done_when", "may_touch", "return_format")
 
 
+# NIGHT-17: the fields are read as people write them: any case; a space, `_` or `-` between the words; "-", "#" or "**" in front; a
+# heading with the text below it; two on one line; "Return:" and "Report:" for return_format. The same reader is in hub/gates/directive_fields.py
+# (that one runs on team machines without the hub); tests/gates/test_fields_as_written.py holds both to the same cases.
+_LINE = re.compile(
+    r"^[ \t]*(?P<mark>(?:[-*>]|#{1,6})[ \t]*)?(?P<bold>\*\*|__)?(?P<name>done[ _-]?when|may[ _-]?touch|return(?:[ _-]?format)?|report)"
+    r"(?:\*\*|__)?[ \t]*(?P<colon>:)?(?:\*\*|__)?(?P<rest>.*)$",
+    re.I,
+)
+_NAMED = re.compile(
+    r"^[ \t]*(?:[-*>][ \t]*)?(?:done_when|may_touch|return_format)\b", re.I
+)  # it ends the block above
+_INLINE = re.compile(r"(?<=[.;]) +(?=(?:done[ _]when|may[ _]touch|return[ _]format)[ \t]*:)", re.I)
+
+
+def _label(line: str) -> tuple[str, str] | None:
+    """(the word, what follows it on the line) when the line names a field: with a colon, or as a heading of its own."""
+    m = _LINE.match(line)
+    if not m:
+        return None
+    rest = m["rest"].strip()
+    if not m["colon"]:
+        heading = "#" in (m["mark"] or "") or m["bold"]
+        if not heading or (rest and not rest.startswith("(")):
+            return None
+        rest = ""
+    return m["name"].lower(), rest
+
+
+def fields_in(text: str) -> dict[str, str]:
+    """The fields the text holds, each with what it says (on its line, else on the lines below up to the next heading)."""
+    lines = _INLINE.sub("\n", text).splitlines()
+    got: dict[tuple[str, bool], str] = {}
+    for i, line in enumerate(lines):
+        if not (found := _label(line)):
+            continue
+        word, value = found
+        if not value:
+            below: list[str] = []
+            for nxt in lines[i + 1 :]:
+                if (
+                    nxt.lstrip().startswith("#")
+                    or _label(nxt)
+                    or _NAMED.match(nxt)
+                    or (below and not nxt.strip())
+                ):
+                    break
+                if nxt.strip():
+                    below.append(nxt.strip())
+            value = " ".join(below)
+        name = {"d": "done_when", "m": "may_touch", "r": "return_format"}[word[0]]
+        if value := " ".join(value.split())[:500]:
+            got.setdefault(
+                (name, word == "report"), value
+            )  # "Report:" only where nothing says "Return"
+    names = ("done_when", "may_touch", "return_format")
+    return {n: v for n in names if (v := got.get((n, False)) or got.get((n, True)))}
+
+
 def spec_fields(spec: str, given: dict[str, str]) -> dict[str, str]:
-    """The three fields: as given on the command line, else that line of the spec file. Nothing is made up."""
+    """The three fields: as given on the command line, else as the spec file says them. Nothing is made up."""
     try:
         text = Path(spec).expanduser().read_text(errors="replace")[:200_000]
     except OSError:
         text = ""
     out = {}
+    found = fields_in(text)
     for name in FIELDS:
-        found = re.search(rf"^[ \t]*[-*]?[ \t]*{name}[ \t]*:[ \t]*(\S.*)$", text, re.M | re.I)
-        if value := " ".join((given.get(name) or (found[1] if found else "")).split())[:500]:
+        if value := " ".join((given.get(name) or found.get(name, "")).split())[:500]:
             out[name] = value
     return out
 
