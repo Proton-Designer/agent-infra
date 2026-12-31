@@ -356,6 +356,31 @@ async def counts(db: Database) -> dict[str, int]:
 
 
 # ---------------------------------------------------------------- who may pass on his words
+# Standing assistants only (roadmap item 34). `lifecycle` alone does not tell: team members, services and connector doors are all
+# "permanent". Left out by what they are, so nothing has to be pruned by hand: temporary agents (sessions, subagents), members of a team
+# (they come and go with it), background services and the hosts' provisioners, and a connector's shared door, behind which any chat of
+# that app speaks: the named chats behind it (personas) and a connector address of one agent's own (a slot) are what he picks.
+_STANDING = (
+    "a.revoked_at IS NULL AND a.lifecycle='permanent' AND a.trust_tier NOT IN ('external','owner')"
+    " AND a.kind NOT IN ('human','system','sdk_worker','subagent')"
+    " AND a.id != 'team-provisioner' AND a.id NOT LIKE 'team-provisioner-%'"
+    " AND NOT EXISTS (SELECT 1 FROM team_members m WHERE m.agent_id=a.id AND m.removed_at IS NULL)"
+    " AND NOT EXISTS (SELECT 1 FROM personas k WHERE k.door_id=a.id)"
+    " AND NOT EXISTS (SELECT 1 FROM oauth_grants g WHERE g.agent_id=a.id AND g.slot='')"
+)
+
+
+async def candidates(db: Database) -> list[str]:
+    """Who is offered as a speaker: the standing assistants, and whoever is chosen now and still exists, so that he can take them off.
+    Only what is offered: who may be saved, and what a speaker's word can do, is decided below as before."""
+    rows = await db.fetchall(
+        f"SELECT a.id FROM agents a WHERE ({_STANDING})"  # noqa: S608 (fixed text)
+        " OR (a.revoked_at IS NULL AND a.id IN (SELECT value FROM json_each(?))) ORDER BY a.id",
+        (json.dumps(await speakers(db)),),
+    )
+    return [r["id"] for r in rows]
+
+
 def _ids(row: Any) -> list[str]:
     try:
         ids = json.loads(row["value"]) if row else []

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- scripts/watchdog.sh every 60 s: restarts a hub or brain service that answers nothing. A periodic job, so no KeepAlive.
+     Install: integrations/launchd/install-watchdog.sh -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.agent-infra.watchdog</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>__REPO__/scripts/watchdog.sh</string>
+  </array>
+  <key>WorkingDirectory</key><string>__REPO__</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>StartInterval</key><integer>60</integer>
+  <key>RunAtLoad</key><true/>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string>__HOME__/Library/Logs/agent-infra/watchdog.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/Library/Logs/agent-infra/watchdog.log</string>
+</dict>
+</plist>

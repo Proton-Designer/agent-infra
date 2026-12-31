@@ -122,6 +122,7 @@ def top_processes(
     footprint: Callable[[int], int | None],
     exe: Callable[[int], str],
     n: int = TOP_N,
+    look: int = 40,
 ) -> list[dict[str, Any]]:
     """The n biggest by physical footprint (RSS when the footprint cannot be read: another user's process). All Claude Code
     processes are summed into one line. `rows` = (pid, rss_bytes, args)."""
@@ -129,7 +130,7 @@ def top_processes(
     sessions = 0
     cc_bytes = 0
     # only the processes that could make the top: asking the kernel for every footprint is not worth it
-    big = sorted(rows, key=lambda r: -r[1])[:40]
+    big = sorted(rows, key=lambda r: -r[1])[:look]
     # a small-looking Claude session still counts: its command line marks it as worth asking about (exe then decides)
     claude = [r for r in rows if "claude" in r[2].lower()]
     for pid, rss, args in {r[0]: r for r in [*big, *claude]}.values():

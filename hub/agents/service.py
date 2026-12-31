@@ -17,7 +17,7 @@ from hub.auth.tokens import in_seconds, issue_token
 from hub.config import get_settings
 from hub.db.conn import Database
 from hub.db.util import now
-from hub.delivery import hook_presence
+from hub.delivery import hook_presence, queue
 from hub.delivery.wake import WakePolicy, validate_wake
 from hub.messages import attention, system_posts
 
@@ -584,11 +584,13 @@ async def list_agents(
     machine: str | None = None,
     agent_id: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Active agents with presence. `status` is effective: offline without a live stream or a
-    heartbeat in the last 120 s."""
+    """Active agents with presence. `status` is effective: offline without a live stream, a heartbeat in the last 120 s or a host
+    that sees the session right now."""
     declared = (
         "CASE WHEN p.connected = 1 OR p.heartbeat_at > :cut"
-        " THEN COALESCE(p.status, 'offline') ELSE 'offline' END"
+        " THEN COALESCE(p.status, 'offline') ELSE "
+        + queue.host_state_sql("a.id", "p.status", ":host")
+        + " END"
     )
     # TASK-232: hook evidence beats what the agent says. A fresh beacon decides, "stopped" stays, a permission wait is silent by
     # nature and holds for BLOCKED_MAX_S; an old claim of work (or an expired wait) only leaves "there or not".
@@ -611,6 +613,7 @@ async def list_agents(
     )
     params: dict[str, Any] = {
         "cut": in_seconds(-120),
+        "host": in_seconds(-queue.SUPERVISOR_FRESH_S),
         "stale": in_seconds(-hook_presence.STALE_S),
         "gone": in_seconds(-hook_presence.BLOCKED_MAX_S),
     }
