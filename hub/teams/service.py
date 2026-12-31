@@ -50,7 +50,9 @@ DEFAULT_POLICIES: dict[str, Any] = {
     "reports_to": {"kind": "owner", "team_id": None},
     "quiet_hours": {"start": "23:00", "end": "07:00"},
     "hard_stop": None,
+    "claude_account": "main",  # TEAM-ACCOUNT: a label of HUB_PLAN_ACCOUNTS; the host turns it into its own config folder
 }
+_ACCOUNT = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 _HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 
 
@@ -152,6 +154,11 @@ def normalize_policies(p: Any, base: dict[str, Any] | None = None) -> dict[str, 
                 errs.append(_bad(k, "{start: HH:MM, end: HH:MM}"))
             else:
                 out[k] = {"start": v["start"], "end": v["end"]}
+        elif k == "claude_account":
+            if not isinstance(v, str) or not _ACCOUNT.fullmatch(v):
+                errs.append(_bad(k, "the label of a Claude account"))
+            else:
+                out[k] = v
         elif k == "hard_stop":
             try:
                 if v is not None:
@@ -542,6 +549,7 @@ async def update_team(
         raise HubError(422, "nothing to change")
     owner_only_policies(ctx, fields.get("policies"))
     sets: dict[str, Any] = {}
+    moves = False  # to another Claude account
     for k, v in fields.items():
         if k == "name":
             if not isinstance(v, str) or not (1 <= len(v.strip()) <= 80):
@@ -562,9 +570,12 @@ async def update_team(
                     "only the owner or an admin sets status directly; use start/stop/pause/resume",
                 )
         elif k == "policies":
-            v = json.dumps(
-                normalize_policies(v, cm.loads(team["policies"], dict(DEFAULT_POLICIES)))
-            )
+            had = cm.loads(team["policies"], dict(DEFAULT_POLICIES))
+            v = normalize_policies(v, had)
+            moves = v.get("claude_account", "main") != had.get("claude_account", "main")
+            if moves and team["status"] not in ("stopped", "failed"):
+                raise HubError(409, "stop the team first: its Claude account changes at a start")
+            v = json.dumps(v)
         elif k == "lead_agent_id":
             if not await cm.member_of(db, team["id"], str(v)):
                 raise HubError(422, "the lead must be an active member")
@@ -583,6 +594,11 @@ async def update_team(
     run = None
     try:
         async with rule_locks.guarded_write(db, ctx, team["id"], "a team update") as c:
+            if moves and (waiting := await provision.open_run(c, team["id"])) is not None:
+                raise RunPending(  # a Start under way would come up on the account it had
+                    409,
+                    f"this team's {waiting['action']} is still in progress: wait for it to finish",
+                )
             cols = ", ".join(f"{k}=?" for k in sets)  # column names come from _EDITABLE
             await c.execute(
                 f"UPDATE teams SET {cols}, updated_at=? WHERE id=?",

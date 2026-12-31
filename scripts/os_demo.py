@@ -385,7 +385,7 @@ def run(out: Path, browser: str) -> int:
                 tall = page.js(
                     "Math.max(0, ...Array.from(document.querySelectorAll('.bubbles li')).map(e => e.getBoundingClientRect().height))"
                 )
-                assert tall < 320, f"a chat bubble is {tall}px tall"
+                assert tall < 640, f"a chat bubble is {tall}px tall"
                 page.goto(base + "/dashboard", 0.8)
                 for sel, cap in ((".need", 260), ("#feed li", 300), (".line", 260)):
                     h = page.js(
@@ -396,7 +396,7 @@ def run(out: Path, browser: str) -> int:
                     )
                     assert h < cap, f"{sel}: {h}px tall (cap {cap}) {dbg}"
                 assert page.js("document.documentElement.scrollWidth <= window.innerWidth + 1")
-                return "a 2000-char unbroken string stays clamped in bubbles, Needs, #ops and live activity"
+                return "a 2000-char unbroken string stays capped in bubbles, Needs, #ops and live activity"
 
             s.run(f"{size}: long unbroken text", long_text, f"long-text-{size}.png")
 

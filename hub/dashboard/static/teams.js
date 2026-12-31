@@ -476,7 +476,7 @@
     function review() {
       var r = $("#review", f); r.replaceChildren(); var dl = el("dl");
       function row(k, v) { dl.appendChild(el("dt", null, k)); dl.appendChild(el("dd", null, v)); }
-      row("Team", (name.value || slug.value) + " (" + slug.value + ")"); row("Host", (f.elements.host.value || "")); row("Directory", home.value); if (dirpick.value && dirpick.value.slice(-1) !== "/") row("Note", "This folder already has a project: the team setup adds a .agent-team folder and a marked section to its CLAUDE.md (your text is kept).");
+      row("Team", (name.value || slug.value) + " (" + slug.value + ")"); row("Host", (f.elements.host.value || "")); var acc = $("input[name=pol_claude_account]:checked", f); if (acc) row("Claude account", acc.getAttribute("data-name")); row("Directory", home.value); if (dirpick.value && dirpick.value.slice(-1) !== "/") row("Note", "This folder already has a project: the team setup adds a .agent-team folder and a marked section to its CLAUDE.md (your text is kept).");
       var c = TT.counts(members), tr = el("div", "t-tree"); dl.appendChild(el("dt", null, "Agents"));
       var dd = el("dd"); dd.appendChild(el("div", "muted small", plural(c.total, "agent") + " · " + c.fable + " Fable · " + c.opus + " Opus · " + c.sonnet + " Sonnet · " + c.haiku + " Haiku")); dd.appendChild(tr); dl.appendChild(dd);
       drawTree(tr, members, { size: { w: 104, h: 30, gx: 8, gy: 22 }, node: compactNode });
@@ -485,7 +485,7 @@
     }
     function serialize() {
       f.elements.members.value = JSON.stringify(TT.toApi(members));
-      var pol = {}; $$("select[name^=pol_]", f).forEach(function (s) { pol[s.name.slice(4)] = s.value; }); f.elements.policies.value = JSON.stringify(pol);
+      var pol = {}; $$("select[name^=pol_], input[name^=pol_]:checked", f).forEach(function (s) { pol[s.name.slice(4)] = s.value; }); f.elements.policies.value = JSON.stringify(pol);
     }
     $("[data-next]", f).addEventListener("click", function () { if (problems().length && step === 1) { gate(); return; } show(step + 1); });
     $("[data-back]", f).addEventListener("click", function () { show(step - 1); });

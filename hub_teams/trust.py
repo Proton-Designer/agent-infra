@@ -42,12 +42,15 @@ TMP_LEFTOVER_S = 60.0
 log = logging.getLogger("hub_teams.trust")
 
 
-def config_path() -> Path | None:
+def config_path(folder: Path | None = None) -> Path | None:
+    """`folder` = the config folder of a second account; None = this process's own."""
     explicit = os.environ.get("TEAM_CLAUDE_CONFIG")
     if explicit:
         return Path(explicit)
     if os.environ.get("PYTEST_CURRENT_TEST"):
         return None  # a test run never writes the real config
+    if folder is not None:
+        return folder / ".claude.json"
     base = os.environ.get("CLAUDE_CONFIG_DIR")
     return Path(base).expanduser() / ".claude.json" if base else Path.home() / ".claude.json"
 

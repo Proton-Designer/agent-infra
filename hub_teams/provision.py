@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from hub_teams import charter, identity, launcher
+from hub_teams import accounts, charter, identity, launcher
 from hub_teams.api import AgentExists, ApiError, HubApi
 from hub_teams.registry import Registry
 from hub_teams.secrets import SecretStore
@@ -151,6 +151,8 @@ class Provisioner:
         d = spec_dict_from_hub(payload, directives)
         d["run_id"] = run_id or d.get("run_id")
         spec = parse_spec(d, self.roots)
+        if not spec.adopted and (why := accounts.not_ready(spec.policies.claude_account)):
+            raise StepFailed("validate", why)
         if (
             spec.adopted
         ):  # the team's directory is the live repo: it must exist and we never create or mark it
@@ -253,6 +255,7 @@ class Provisioner:
                 )
             except ApiError:
                 pass  # informational for the console; never a reason to fail a launched team
+        self.launcher.show_team(spec)
         return f"started {len(res.started)}, already up {len(res.already_up)}"
 
     def _kickoff(self, box: dict[str, Any]) -> str:

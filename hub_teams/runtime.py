@@ -9,7 +9,7 @@ import sys
 import time
 from pathlib import Path
 
-from hub_teams import launcher
+from hub_teams import launcher, window
 from hub_teams.api import PROVISIONER_ID, HttpHubApi
 from hub_teams.provision import Provisioner
 from hub_teams.registry import Registry
@@ -34,6 +34,7 @@ def build(
     la = launcher.TeamLauncher(
         tmux, hub_url, launcher.repo_root(), os.environ.get("TEAM_CLAUDE", "claude")
     )
+    la.show = window.show
     reg = Registry()
     prov = Provisioner(
         api,

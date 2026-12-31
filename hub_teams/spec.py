@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from hub_teams import accounts
+
 SLUG_RE = re.compile(r"^[a-z][a-z0-9-]{1,38}[a-z0-9]$")
 AGENT_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 ROLE_KEYS = ("lead", "manager", "engineer", "reviewer", "researcher", "custom")
@@ -58,6 +60,7 @@ class Policies:
     max_busy: int = 0  # 0 = all
     quiet_hours: str = "23:00-07:00"
     hard_stop: str = ""  # "" = none, else ISO local time
+    claude_account: str = accounts.MAIN  # TEAM-ACCOUNT: which Claude account the team runs on
 
     @staticmethod
     def from_dict(d: dict[str, Any] | None) -> Policies:
@@ -77,11 +80,14 @@ class Policies:
             max_busy=int(d.get("max_busy", 0)),
             quiet_hours=str(d.get("quiet_hours", "23:00-07:00")),
             hard_stop=str(d.get("hard_stop", "")),
+            claude_account=str(d.get("claude_account") or accounts.MAIN),
         )
         p.validate()
         return p
 
     def validate(self) -> None:
+        if not accounts.LABEL.fullmatch(self.claude_account):
+            raise SpecError("policies.claude_account is not an account label")
         if self.compaction_lead not in ("off", "pct", "boundary"):
             raise SpecError("policies.compaction_lead must be off, pct or boundary")
         if self.compaction_members not in ("off", "pct", "lead"):
@@ -424,6 +430,7 @@ def policies_from_hub(p: dict[str, Any] | None) -> dict[str, Any]:
         "max_busy": p.get("max_busy") or 0,
         "quiet_hours": f"{qh.get('start', '23:00')}-{qh.get('end', '07:00')}",
         "hard_stop": (p.get("hard_stop") or "")[:16],
+        "claude_account": p.get("claude_account") or accounts.MAIN,
     }
     return out
 
@@ -519,6 +526,7 @@ def spec_to_dict(spec: TeamSpec) -> dict[str, Any]:
             "usage_pct": p.usage_pct,
             "weekly_guard_pct": p.weekly_guard_pct,
             "permission_mode": p.permission_mode,
+            "claude_account": p.claude_account,
             "desktop_roles": list(p.desktop_roles),
             "no_subagents": p.no_subagents,
             "max_busy": p.max_busy,

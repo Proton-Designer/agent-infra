@@ -578,6 +578,25 @@ def test_edit_adds_a_member_regenerates_charter_and_restarts_on_model_change(rig
 
 
 @needs_tmux
+def test_another_account_closes_what_a_failed_team_left_open(rig, monkeypatch):
+    """TEAM-ACCOUNT: the next Start would call an open window "already up" and leave it on the old account."""
+    monkeypatch.setenv("HOME", str(rig.tmp))
+    assert rig.provision().ok
+    s = rig.spec()
+    assert wait_for(lambda: all(rig.launcher.member_alive(s, m) for m in s.members))
+    rig.hub.payloads["E1"] = rig.payload(
+        "E1", policies={"claude_account": "claude-b"}, action="edit"
+    )
+    rig.hub.requested.append({"id": "E1", "action": "edit"})
+    rig.reg.set_status(rig.slug, "failed")
+    rig.sup.tick()
+    assert rig.hub.finished[-1][:2] == ("E1", "succeeded"), rig.hub.finished
+    assert not rig.tmux.has_session(s.tmux_session)
+    assert rig.spec().policies.claude_account == "claude-b"
+    assert ".claude-b" in rig.team_file(f"members/{rig.lead}/launch.sh").read_text()
+
+
+@needs_tmux
 def test_hard_stop_ends_the_team(rig):
     assert rig.provision(policies={"hard_stop": "2000-01-01T00:00"}).ok
     s = rig.spec()
