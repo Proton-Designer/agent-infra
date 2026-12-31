@@ -68,6 +68,43 @@ async def test_a_reviewed_card_is_completed_only_after_approve(hub, repo, tmp_pa
     assert await state_of(hub, task) == "completed"
 
 
+async def test_the_holder_reads_a_verdict_once_and_everybody_else_as_before(hub, repo, monkeypatch):
+    """Item 40: the same text came twice, as the card's update in the room and as a direct message (344 of 344 in a week)."""
+    from hub.delivery import admission
+
+    team = await setup(hub, repo)
+    note = "h2 branch @" + branch_with(repo, "engineer-1-w", "w")[:10]
+    task = await card(hub, team, "Build W", "in_progress")
+    assert (await stage(team, task, "review", note=note, reviewer=LEAD)).status_code == 200
+    for who in ("e1", "e2"):  # e2 follows the room and has nothing to do with the card
+        await team.call(who, "GET", "/v1/inbox?wait=0")
+        async with hub.db.write() as c:
+            await c.execute("UPDATE members SET notify='all' WHERE agent_id=?", (f"kg2-engineer-{who[1]}",))  # fmt: skip
+    text = "reran the tests: " + "a finding, " * 60
+    monkeypatch.setattr(admission, "ON", True)
+    assert (await say(team, task, "lead", "CHANGES", text)).status_code == 200
+
+    async def got(who):
+        r = await team.call(who, "GET", "/v1/inbox?wait=0&limit=50")
+        return [m for m in r.json()["messages"] if "CHANGES" in m["content"]]
+
+    room, dm = await got("e1")
+    assert text.strip() in dm["content"] and dm["data"]["kind"] == "task_verdict"
+    assert room["kind"] == "task_update" and room["lite"] and len(room["content"]) < 260
+    assert "CHANGES: reran the tests" in room["content"] and room["id"] in room["content"]
+    [other] = await got("e2")
+    assert other["lite"] and "It starts: task working: CHANGES" in other["content"]
+    # who opens the update whole and is not the holder: the text once, never again in its data
+    async with hub.db.write() as c:
+        await c.execute("UPDATE members SET last_read_seq=0 WHERE agent_id='kg2-engineer-2'")
+    r = await team.call("e2", "GET", "/v1/inbox?wait=0&limit=50&all=true")
+    whole = [m for m in r.json()["messages"] if text.strip() in m["content"]]
+    assert whole and all("note" not in (m["data"] or {}) for m in whole)
+    # the card keeps every word
+    kept = await hub.db.fetchone("SELECT body FROM messages WHERE id=?", (room["id"],))
+    assert text.strip() in kept["body"]
+
+
 async def test_changes_reopens_even_merged_work_and_a_new_hand_in_needs_a_new_verdict(
     hub, repo, tmp_path, monkeypatch
 ):

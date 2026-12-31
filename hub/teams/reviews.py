@@ -368,6 +368,7 @@ async def verdict(
     new = "working" if value == "CHANGES" else "review"
     said = f"{value}: {note}"[:SAID_MAX]
     posted, told, moved, to, his = None, None, False, "", ""
+    lead, told_to = team["lead_agent_id"], None
     waited: list[str] = []
     against = None
     async with db.write() as c:
@@ -437,7 +438,18 @@ async def verdict(
             if moved:
                 detail = {"from": before, "to": new, "note": said}
                 await audit(c, ctx.agent_id, "task.stage", task_id, detail)
-            posted = await dtasks._record_update(c, task_id, ctx.agent_id, new, said, None)  # noqa: SLF001
+            told_to = (
+                holder or (lead if value == "CHANGES" and lead != ctx.agent_id else None)
+            )  # gets the same text as a direct message (below): one line of this update is enough there
+            posted = await dtasks._record_update(  # noqa: SLF001
+                c,
+                task_id,
+                ctx.agent_id,
+                new,
+                said,
+                None,
+                extra={"told": told_to} if told_to else None,
+            )
     if posted is None:
         if to and not await pipeline._dm(db, state, ctx, to, his, {"kind": "late_changes", "card": task_id}):  # noqa: SLF001  # fmt: skip
             async with (
@@ -448,10 +460,9 @@ async def verdict(
             told = (to, "", 0)
         return await _late(state, task_id, value, before, judged, stale, tip, told, warning)
     await dtasks._announce(db, state.notifier, ctx.agent_id, posted)  # noqa: SLF001
-    lead = team["lead_agent_id"]
-    if to := holder or (lead if value == "CHANGES" and lead != ctx.agent_id else None):
+    if told_to:
         await pipeline._dm(  # noqa: SLF001
-            db, state, ctx, to, f"{said}\n(task {task_id})",
+            db, state, ctx, told_to, f"{said}\n(task {task_id})",
             {"kind": "task_verdict", "task_id": task_id, "verdict": value, "team_id": team["id"]},
         )  # fmt: skip
     if value == "CHANGES":
