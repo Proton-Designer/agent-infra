@@ -1,8 +1,9 @@
-"""#ops alerts for the indexer: Google credentials rejected, indexer red, recovered.
+"""The indexer's own alarms: Google rejected its sign-in, or polling keeps failing, and then that it works again.
 
-Alert text is generic on purpose (error classes and counts, never note titles, paths or ids): `#ops`
-is read by every hub agent. Debounced: one alert per episode, repeated at most once an hour while
-the problem lasts, and a single "recovered" message when it ends.
+They go to Ayman through the hub (`POST /v1/brain/notices`, docs/runbooks/brain-hub.md). The indexer sends a kind and a number:
+the words are fixed on the hub, and no note title, path, id or error text goes with them. The hub tells him once per outage, so
+saying it again while it lasts is harmless: an alarm is repeated at most once an hour, and one the hub did not take is said again
+at the next failure.
 """
 
 from __future__ import annotations
@@ -19,8 +20,8 @@ FAILURES_BEFORE_ALERT = 3
 
 
 class AlertSink(Protocol):
-    async def alert(self, text: str) -> None:
-        """Post to `#ops`. Must never raise."""
+    async def notice(self, kind: str, numbers: dict[str, float], ids: list[str]) -> bool:
+        """Ask the hub to tell Ayman. False = not delivered."""
         ...
 
 
@@ -34,37 +35,35 @@ class Alerts:
     ) -> None:
         self.sink, self.clock = sink, clock
         self.repeat_s, self.threshold = repeat_s, failures_before_alert
-        self._last: dict[str, float] = {}  # alert key -> when it was last sent
+        self._last: dict[str, float] = {}  # kind -> when the hub last took it
+        # the hub may hold an alarm from before this process started (`brain auth`, then a restart): the first good poll ends it
+        self._to_end = True
 
-    async def _send(self, key: str, text: str) -> None:
+    async def _notice(self, kind: str, value: int) -> bool:
+        try:
+            return await self.sink.notice(kind, {"value": value}, [])
+        except Exception:  # an alarm must never break the indexer loop
+            log.warning("alarm failed to send", exc_info=False)
+            return False
+
+    async def _alarm(self, kind: str, value: int) -> None:
+        self._to_end = True
         now = self.clock()
-        last = self._last.get(key)
+        last = self._last.get(kind)
         if last is not None and now - last < self.repeat_s:
             return
-        self._last[key] = now
-        try:
-            await self.sink.alert(text)
-        except Exception:  # an alert must never break the indexer loop
-            log.warning("alert failed to send", exc_info=False)
+        if await self._notice(kind, value):
+            self._last[kind] = now
 
     async def auth_expired(self) -> None:
-        await self._send(
-            "auth",
-            "brain-indexer: Google credentials were rejected (revoked or expired). "
-            "Indexing is stopped; run `brain auth` on the Mini.",
-        )
+        await self._alarm("auth_expired", 1)
 
-    async def poll_failed(self, error: str, in_a_row: int) -> None:
+    async def poll_failed(self, in_a_row: int) -> None:
         if in_a_row >= self.threshold:
-            await self._send(
-                "red", f"brain-indexer: polling is failing ({error}, {in_a_row} in a row)."
-            )
+            await self._alarm("polling_failed", in_a_row)
 
     async def recovered(self) -> None:
-        if not self._last:
-            return
+        """Called after every good poll; asks the hub to end its alarm until the hub has taken that."""
         self._last.clear()
-        try:
-            await self.sink.alert("brain-indexer: recovered, indexing again.")
-        except Exception:
-            log.warning("alert failed to send", exc_info=False)
+        if self._to_end and await self._notice("recovered", 0):
+            self._to_end = False

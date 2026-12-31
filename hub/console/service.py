@@ -356,8 +356,8 @@ async def needs_you(db: Database, app_state: Any, owner_id: str) -> list[dict[st
     expired: list[str] = []
     for r in await db.fetchall(
         "SELECT id, body, created_at, json_extract(data,'$.alert') AS alert FROM messages"
-        " WHERE room_id IN ('room-ops','dm:ayman:system') AND kind='system' AND created_at > ?"
-        " AND COALESCE(json_extract(data,'$.alert'),'') != 'daily_digest' ORDER BY seq DESC LIMIT 60",
+        " WHERE room_id IN ('room-ops','dm:ayman:system') AND kind='system' AND (created_at > ? OR json_extract(data,'$.open')=1)"
+        " AND COALESCE(json_extract(data,'$.alert'),'') != 'daily_digest' ORDER BY json_extract(data,'$.open') IS 1 DESC, seq DESC LIMIT 60",
         (since,),
     ):
         if r["id"] in acked or str(r["alert"] or "").endswith("_recovered"):

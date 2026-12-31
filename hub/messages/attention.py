@@ -517,6 +517,10 @@ async def _over(db: Database, item: Any, now: datetime) -> bool:
             "SELECT answered_at, deadline FROM owner_asks WHERE id=?", (rest.partition(":")[0],)
         )
         return q is not None and (q["answered_at"] is not None or q["deadline"] <= _iso(now))
+    if head == "brain" and rest.startswith(("auth_expired:", "polling_failed:")):
+        return not await db.fetchone(  # the indexer has reported that it polls again
+            "SELECT 1 FROM messages WHERE seq=? AND json_extract(data,'$.open')=1", (item["seq"],)
+        )
     if card := _card(key):
         t = await db.fetchone(
             f"SELECT {reminders.CARD_ASKS} AS waits FROM tasks t WHERE t.message_id=?",

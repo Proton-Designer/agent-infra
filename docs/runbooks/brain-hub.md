@@ -13,21 +13,26 @@ Content-Type: application/json
 ```
 Whole numbers, 0 to 100000, each may be left out. Counts only: no title, path or id. Answer 200 `{"counted": 5, "waiting": 17}` (deleted notes need no review). On any other answer, or none, keep the counts and add them to the next batch: a second count is harmless (one pass more), a lost one is a pass that never comes.
 
-**2. When Google refuses the sign-in**, in place of `Alerts.auth_expired` posting to `#ops`:
+**2. When Google refuses the sign-in**:
 ```
 POST {BRAIN_HUB_URL}/v1/brain/notices
 {"kind": "auth_expired", "value": 1}
 ```
-**3. When polling Drive has failed three times in a row**, in place of `Alerts.poll_failed`:
+**3. When polling Drive has failed three times in a row**:
 ```
 POST {BRAIN_HUB_URL}/v1/brain/notices
 {"kind": "polling_failed", "value": 3}
 ```
-`value` = failures in a row. Same headers as above. Send no error text: the words are fixed on the hub. Repeating it every hour while it lasts is fine: the hub tells Ayman once a day per kind and answers `{"posted": false, "already_told": true}` for the rest. `HubEvents.notice(kind, {"value": n}, [])` already makes this request.
+`value` = failures in a row. Same headers as above. Send no error text: the words are fixed on the hub. Repeating it every hour while it lasts is fine: the hub tells Ayman once per outage (`{"posted": false, "already_told": true}` for the rest), and the line stays under Needs you until the outage is over.
 
-**4. `Alerts.recovered`** posts to `#ops` too and is refused like the others. It needs no request: the daily notice stops by itself. Clear the memory of what was said (`_last`) and send nothing.
+**4. When a poll works again**, and after the first good poll of every start (`brain auth` is followed by a restart):
+```
+POST {BRAIN_HUB_URL}/v1/brain/notices
+{"kind": "recovered", "value": 0}
+```
+The hub takes each open line off Needs you and says once, in his system DM, that indexing works again and since when it stood still. With nothing open it says nothing.
 
-Where: `brain/indexer.py` calls `events.batch_summary` after a batch and `alerts.recovered`, `auth_expired`, `poll_failed` in its polling loop; `brain/service.py` makes the one `HubEvents` for both.
+All three are sent by `brain/alerts.py`, which `brain/indexer.py` calls from its polling loop; `brain/service.py` makes the one `HubEvents`.
 
 Request 1 is sent since item 15 (`HubEvents.batch_summary`); notes under `_Agents` are not counted; it is off until `BRAIN_REPORT_CHANGES=1`.
 
