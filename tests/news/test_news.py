@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 
@@ -11,7 +12,7 @@ from hub.auth import scopes as sc
 from hub.auth.deps import AuthContext
 from hub.db import migrate
 from hub.db.conn import Database
-from hub.news import choose, feeds
+from hub.news import choose, feeds, service
 from hub.news.choose import Candidate
 from hub.news.feeds import Source
 from hub.news.service import News
@@ -160,6 +161,27 @@ async def test_a_source_that_fails_stops_nothing(w: World):
     w.pages[LAB.url] = RSS
     await w.news.turn(NOW + timedelta(days=1))
     assert await lines(w, "2027-01-01") == ["About A new model"]
+
+
+async def test_a_feed_that_trickles_is_given_up_on(monkeypatch):
+    monkeypatch.setattr(service, "TIMEOUT_S", 0.5)
+
+    async def trickle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.read(1000)
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n")
+        while not writer.is_closing():  # never silent long enough for a limit per read
+            writer.write(b"x")
+            await writer.drain()
+            await asyncio.sleep(0.1)
+
+    server = await asyncio.start_server(trickle, "127.0.0.1", 0)
+    try:
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(
+                service.fetch(f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/feed"), 5
+            )
+    finally:
+        server.close()
 
 
 async def test_without_an_answer_it_tries_again_after_half_an_hour(w: World):

@@ -162,9 +162,9 @@
   function back() { if (!doc.hidden) { load(); wake(); } }
   function theme() { colours(); wake(); }
   var skin = new MutationObserver(theme); skin.observe(doc.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
-  window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", theme);
+  var light = window.matchMedia("(prefers-color-scheme: light)"); light.addEventListener("change", theme);
   doc.addEventListener("visibilitychange", back);
-  doc.addEventListener("hub:leave", function bye() { gone = true; cancelAnimationFrame(raf); clearInterval(timer); if (watch) watch.disconnect(); if (eye) eye.disconnect(); skin.disconnect(); doc.removeEventListener("visibilitychange", back); doc.removeEventListener("hub:leave", bye); });
+  doc.addEventListener("hub:leave", function bye() { gone = true; cancelAnimationFrame(raf); clearInterval(timer); if (watch) watch.disconnect(); if (eye) eye.disconnect(); skin.disconnect(); light.removeEventListener("change", theme); doc.removeEventListener("visibilitychange", back); doc.removeEventListener("hub:leave", bye); });
   timer = setInterval(load, 20000);
   show();
 })();

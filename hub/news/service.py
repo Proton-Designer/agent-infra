@@ -57,6 +57,7 @@ class Shown:
 async def fetch(url: str) -> bytes:
     """A public page, with nothing that says who asks. Raises when it is not there or too large."""
     async with (
+        asyncio.timeout(TIMEOUT_S),  # the whole of it: httpx's own limit starts again with every byte
         httpx.AsyncClient(timeout=TIMEOUT_S, follow_redirects=True, headers={"User-Agent": "feed-reader/1.0"}) as web,
         web.stream("GET", url) as r,
     ):  # fmt: skip
