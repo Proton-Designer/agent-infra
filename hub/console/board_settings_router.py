@@ -285,7 +285,9 @@ async def chats_password(
         return await picking.change_password(ctx, b.collect, old, new, again)
 
     show = partial(_with_picker, query="", ones_open=False)
-    return await board._act(request, ctx, "chats", "chats_password", "imessage", do, show=show)  # noqa: SLF001
+    return await board._act(
+        request, ctx, "chats-password", "chats_password", "imessage", do, show=show
+    )  # noqa: SLF001
 
 
 # ---- sorting

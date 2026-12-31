@@ -35,6 +35,11 @@ async def picker(
 ) -> dict[str, Any]:
     """The "Choose chats" panel. It asks the Messages reader: only after his press."""
     got = await chats.picker(board.db, ctx, board.collect, now, query, pressed)
+    for rows in (
+        got.groups,
+        got.ones,
+    ):  # his own on top: the list scrolls, and they must not be lost further down
+        rows.sort(key=lambda r: not r.chosen)
     return {
         "p": got,
         "install": "" if got.helper else chats_helper.install_command(),
