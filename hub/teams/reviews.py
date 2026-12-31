@@ -483,7 +483,7 @@ async def verdict(
                 await audit(c, ctx.agent_id, "task.stage", task_id, detail)
             posted = await dtasks._record_update(c, task_id, ctx.agent_id, new, said, None)  # noqa: SLF001
     if posted is None:
-        if to and not await pipeline._dm(db, state, ctx, to, his, {"kind": "late_changes", "card": task_id}):  # noqa: SLF001  # fmt: skip
+        if to and not await pipeline._dm(db, state, ctx, to, his, {"kind": "late_changes", "card": task_id}, wrote=True):  # noqa: SLF001  # fmt: skip
             async with (
                 db.write() as c
             ):  # it could not go as his message: not lost, the hub quotes him
@@ -500,6 +500,7 @@ async def verdict(
         await pipeline._dm(  # noqa: SLF001
             db, state, ctx, to, f"{said}\n(task {task_id})",
             {"kind": "task_verdict", "task_id": task_id, "verdict": value, "team_id": team["id"]},
+            wrote=True,
         )  # fmt: skip
     if value == "CHANGES":
         await cm.emit(

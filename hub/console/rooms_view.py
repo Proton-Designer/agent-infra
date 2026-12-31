@@ -17,7 +17,7 @@ from hub.agents import services
 from hub.agents.label import owner_label, plain
 from hub.console import pins as pins_mod
 from hub.console.service import ago
-from hub.console.text import MARKS, reveal
+from hub.console.text import reveal, unmarked
 from hub.db.conn import Database
 from hub.db.util import now as now_iso
 from hub.messages import forward
@@ -56,7 +56,7 @@ KIND_LABEL = {
 
 def _preview(r: Any, owner_id: str) -> str:
     """One line of the newest message for the chat list: 'You: ...' for the owner's own. Peer text: autoescaped by the template."""
-    body = " ".join(MARKS.sub("", str(r["last_body"] or "")).split())
+    body = " ".join(unmarked(str(r["last_body"] or "")).split())
     if not body:
         return ""
     body = reveal(body[:110] + ("…" if len(body) > 110 else ""))
