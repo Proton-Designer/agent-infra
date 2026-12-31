@@ -24,8 +24,8 @@ ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext pre { margin:4px 0 8px; 
 ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext pre code { background:none; border:0; padding:0; white-space:pre; }
 ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext a { color:var(--accent); text-decoration:underline; text-underline-offset:2px; }
 ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mention { color:var(--accent); background:var(--accent-soft); border-radius:5px; padding:0 3px; font-weight:600; }
-/* a message shows whole. Only a really long one (about 25 lines) scrolls inside its own bubble, so nothing on the page moves */
-ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext { max-height:min(62dvh,560px); overflow:hidden auto; scrollbar-width:thin; }
+/* a message shows whole. Only a really long one (over LONG_PX in chat.js, about 33 lines) scrolls inside its own bubble, so nothing on the page moves */
+ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .mtext.long { max-height:min(62dvh,560px); overflow:hidden auto; scrollbar-width:thin; }
 /* my own messages: same flat row, a quiet accent edge so a conversation is easy to follow */
 ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg.me { border-left:0; } ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg.me .who { color:var(--accent); }
 ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg.sys { display:block; text-align:center; margin-top:6px; padding:2px; color:var(--muted); font-size:12px; background:none; }

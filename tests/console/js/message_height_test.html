@@ -1,6 +1,6 @@
 <!doctype html><html data-theme="light"><meta charset="utf-8"><title>message height</title>
 <link rel="stylesheet" href="../../../hub/dashboard/static/os.css"><link rel="stylesheet" href="../../../hub/dashboard/static/chat.css"><link rel="stylesheet" href="../../../hub/dashboard/static/chat-split.css">
-<body><div id="cpane" style="width:900px;height:800px;display:flex;flex-direction:column"><div class="cp-chat"><ul id="feed" class="bubbles imsg" data-chat data-can-reply></ul></div></div><pre id="out" hidden>PENDING</pre>
+<body><div id="cpane" style="width:min(900px,100%);height:800px;display:flex;flex-direction:column"><div class="cp-chat"><ul id="feed" class="bubbles imsg" data-chat data-can-reply></ul></div></div><pre id="out" hidden>PENDING</pre>
 <script src="../../../hub/dashboard/static/fmt.js"></script><script src="../../../hub/dashboard/static/chat.js"></script>
 <script>
 /* Ayman, 30 Dec 2026: a message shows whole, no "Show more"; only a really long one scrolls inside its own bubble. */
@@ -13,12 +13,12 @@ window.addEventListener("load", function () {
     li.innerHTML = '<div class="mbody"><div class="mtext"></div></div>'; li.querySelector(".mtext").textContent = text; feed.appendChild(li); return li;
   }
   var lines = function (k) { return Array.from({ length: k }, function (_, i) { return "**Step " + (i + 1) + ".** A line of ordinary length that says what happens next."; }).join("\n"); };
-  var mine = msg("ayman", "no need for constant reaffirmations", "11788"), mid = msg("lead", lines(14), "11804"), code = msg("lead", "```\n" + "x = 1\n".repeat(18) + "```", "11805"), long = msg("lead", lines(120), "11806");
+  var mine = msg("ayman", "no need for constant reaffirmations", "11788"), mid = msg("lead", lines(14), "11804"), code = msg("lead", "```\n" + "x = 1\n".repeat(24) + "```", "11805"), long = msg("lead", lines(120), "11806");
   window.Chat.enhance(feed);
   requestAnimationFrame(function () { requestAnimationFrame(function () {
     var t = function (li) { return li.querySelector(".mtext"); }, whole = function (e) { return e.scrollHeight <= e.clientHeight + 1; };
     ok(whole(t(mine)), "a short message is whole"); ok(whole(t(mid)) && t(mid).clientHeight > 250, "a 14 line message is whole: " + t(mid).clientHeight + " of " + t(mid).scrollHeight);
-    ok(whole(t(code)) && whole(t(code).querySelector("pre")), "a code block of 18 lines is whole, no scroll inside a scroll");
+    ok(whole(t(code)) && whole(t(code).querySelector("pre")), "a code block of 24 lines is whole, no scroll inside a scroll");
     var h = t(long).clientHeight; ok(h <= 562 && h >= 200, "a really long one is capped: " + h); t(long).scrollTop = 1e6; ok(t(long).scrollTop > 500, "and scrolls inside its bubble"); t(long).scrollTop = 0;
     ok(!feed.querySelector(".more, .clamp") && feed.textContent.indexOf("Show more") < 0, "nothing to expand");
     feed.querySelectorAll(".act.mid").forEach(function (b) { ok(b.getBoundingClientRect().height < 30 && b.scrollHeight < 32, "the number stands on one line: " + b.scrollHeight); });

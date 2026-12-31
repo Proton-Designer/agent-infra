@@ -6,7 +6,7 @@
    Message text is untrusted peer content: it is ONLY ever put into the page through textContent / text nodes. Never innerHTML. */
 (function () {
   "use strict";
-  var doc = document, GROUP_MS = 5 * 60 * 1000;
+  var doc = document, GROUP_MS = 5 * 60 * 1000, LONG_PX = 700;
   function el(tag, cls, text) { var e = doc.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
 
   // ---------------------------------------------------------------- small helpers
@@ -171,6 +171,8 @@
     if (sys) return;
     // avatar (first line of a group only; CSS hides it on continuation lines)
     var av = el("span", "av", initials(from)); av.setAttribute("aria-hidden", "true"); av.style.setProperty("--h", hue(from)); li.insertBefore(av, body);
+    // a message shows whole; only a really long one gets its own scroll (chat.css, .mtext.long)
+    if (txt) requestAnimationFrame(function () { if (txt.scrollHeight > LONG_PX) txt.classList.add("long"); });
     // actions: react, reply, copy; id only here (hover/focus), copyable
     var id = li.getAttribute("data-id"), bar = el("div", "mact"); bar.setAttribute("role", "toolbar"); bar.setAttribute("aria-label", "Message actions");
     if (id && doc.getElementById("picker")) { var r = el("button", "act", "☺"); r.type = "button"; r.setAttribute("data-pick", id); r.title = "React"; r.setAttribute("aria-label", "Add a reaction"); bar.appendChild(r); }
