@@ -1,4 +1,5 @@
-"""Who may be offered as a speaker (roadmap item 34): standing assistants only, so the list never needs pruning."""
+"""Who is offered as a speaker (roadmap item 34): standing assistants only, so the list never needs pruning. Who is chosen stays chosen,
+and what a speaker's word can do is not touched."""
 
 from __future__ import annotations
 
@@ -53,37 +54,39 @@ async def choose(w, *ids: str) -> int:
 
 
 @pytest.mark.parametrize("what", NOT_STANDING)
-async def test_these_are_never_offered_and_cannot_be_chosen(w, what):
+async def test_these_are_never_offered(w, what):
     await make(w, NOT_STANDING[what])
     assert "x" not in await service.candidates(w.db)
-    assert await choose(w, "x") == 422
-    assert await service.speakers(w.db) == []
 
 
 @pytest.mark.parametrize("what", STANDING)
-async def test_a_standing_assistant_is_offered_and_can_be_chosen(w, what):
+async def test_a_standing_assistant_is_offered(w, what):
     await make(w, STANDING[what])
     assert "x" in await service.candidates(w.db)
-    assert await choose(w, "x") == 200
-    assert await service.speakers(w.db) == ["x"]
 
 
-async def test_one_chosen_before_stays_visible_so_that_he_can_take_it_off(w):
+async def test_whoever_is_chosen_stays_chosen_and_visible_and_can_be_taken_off(w):
     await make(w, "SELECT 1")
     assert await choose(w, "x", "p") == 200
     async with w.db.write() as c:
         await c.execute(NOT_STANDING["member"])
     assert "x" in await service.candidates(w.db)
-    assert await choose(w, "x") == 200  # taking the other one off does not trip over this one
-    assert await choose(w) == 200
+    assert await service.speakers(w.db) == ["p", "x"]
+    assert await choose(w, "p") == 200
     assert "x" not in await service.candidates(w.db)
-    assert await choose(w, "x") == 422  # and back on is no longer possible
 
 
-async def test_an_agent_that_is_gone_drops_off_by_itself(w):
+async def test_a_speakers_word_counts_as_before_also_when_it_is_no_longer_offered(w):
+    """bob is a session: never offered now, chosen before. His own words still count, a mail he passes on still does not."""
+    assert await w.speaks("bob", await w.say("bob", "Ayman said the harbour job is on for Friday"))
+    mail = await w.mail("bob")
+    await w.sweep()
+    assert not await w.speaks("bob", mail)
+
+
+async def test_a_chosen_agent_that_is_gone_is_not_shown(w):
     await make(w, "SELECT 1")
     assert await choose(w, "x", "p") == 200
     async with w.db.write() as c:
         await c.execute(NOT_STANDING["gone"])
-    assert await service.speakers(w.db) == ["p"]
-    assert await choose(w, "p") == 200
+    assert await service.candidates(w.db) == ["p"]

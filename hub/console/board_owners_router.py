@@ -284,9 +284,17 @@ async def speaker(
     async def do() -> str:
         async with _SPEAKER:
             now_on = set(await trust.speakers(b.db))
-            # who may be on it is hub/trust's to say: it refuses the others, with the reason
+            eligible = {
+                r["id"]
+                for r in await b.db.fetchall(
+                    "SELECT id FROM agents WHERE revoked_at IS NULL AND trust_tier != 'external'"
+                    " AND kind NOT IN ('human','system')"
+                )
+            }
+            if to == "on" and agent not in eligible:
+                raise HubError(422, "a speaker must be a live agent that is not external")
             want = (now_on | {agent}) if to == "on" else (now_on - {agent})
-            await facts.set_speakers(b.db, ctx, sorted(want), _now(), b.facts.tz)
+            await facts.set_speakers(b.db, ctx, sorted(want & eligible), _now(), b.facts.tz)
         return f"{clean(agent, 60)} {'may' if to == 'on' else 'may no longer'} speak for you."
 
     return await _act(request, "speakers", do)
