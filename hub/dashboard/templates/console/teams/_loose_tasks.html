@@ -32,12 +32,12 @@
 <div class="t-lview t-lview-board">
 <div class="t-lboard{% if v.stage %} filtered{% endif %}">{% for c in v.columns %}{% set st = c.stage %}
 <section class="col s-{{ st }}" data-stage="{{ st }}" aria-label="{{ v.labels[st] }}"><header><b>{{ v.labels[st] }}</b><span class="n">{{ v.counts[st] }}</span></header>
-<div class="cards">{% for i in c['items'] %}{% if i.cards|length == 1 %}{{ lcard(i.cards[0]) }}
+<div class="cards n-scroll">{% for i in c['items'] %}{% if i.cards|length == 1 %}{{ lcard(i.cards[0]) }}
 {% else %}<details class="lstack c-{{ i.color }}" data-key="stack:{{ st }}:{{ i.team }}"><summary aria-label="{{ i.name }}, {{ i.cards|length }} {{ v.labels[st]|lower }} tasks{% set fresh = i.cards|selectattr('new')|list|length %}{% if fresh %}, {{ fresh }} new{% endif %}"><span class="dk-head"><i class="sw" aria-hidden="true"></i><b>{{ i.name }}</b>{% set fresh = i.cards|selectattr('new')|list|length %}{% if fresh %}<span class="lflag new">{{ fresh }} new</span>{% endif %}<span class="cnt">{{ i.cards|length }}</span></span>
 <span class="dk-rows">{% for t in i.cards[:3] %}<span class="dk-row"><span class="dk-t">{{ t.name }}</span>{{ who(t) }}</span>{% endfor %}</span>
 <span class="dk-foot"><span class="more">{% if i.cards|length > 3 %}Show all {{ i.cards|length }}{% else %}Open{% endif %} ▾</span><span class="age">{{ i.cards[0].age }}</span></span><span class="collapse">Collapse ▴</span></summary>
-<div class="cards">{% for t in i.cards[:v.column_shown] %}{{ lcard(t) }}{% endfor %}{% if i.cards|length > v.column_shown %}<p class="muted small none">+ {{ i.cards|length - v.column_shown }} more: use the list</p>{% endif %}</div></details>{% endif %}
+<div class="cards n-scroll">{% for t in i.cards[:v.column_shown] %}{{ lcard(t) }}{% endfor %}{% if i.cards|length > v.column_shown %}<p class="muted small none">+ {{ i.cards|length - v.column_shown }} more: use the list</p>{% endif %}</div></details>{% endif %}
 {% else %}{% if not c.stale %}<p class="muted none">Nothing here.</p>{% endif %}{% endfor %}{% if c.more %}<p class="muted small none">+ {{ c.more }} more: use the list</p>{% endif %}
-{% if c.stale %}<details class="lfold" data-key="stale:{{ st }}"><summary>+ {{ c.stale|length }} untouched 24 h+ ▾</summary><div class="cards">{% for t in c.stale[:v.column_shown] %}{{ lcard(t) }}{% endfor %}{% if c.stale|length > v.column_shown %}<p class="muted small none">+ {{ c.stale|length - v.column_shown }} more: use the list</p>{% endif %}</div></details>{% endif %}
+{% if c.stale %}<details class="lfold" data-key="stale:{{ st }}"><summary>+ {{ c.stale|length }} untouched 24 h+ ▾</summary><div class="cards n-scroll">{% for t in c.stale[:v.column_shown] %}{{ lcard(t) }}{% endfor %}{% if c.stale|length > v.column_shown %}<p class="muted small none">+ {{ c.stale|length - v.column_shown }} more: use the list</p>{% endif %}</div></details>{% endif %}
 {% if st == "complete" and v.counts.complete %}<p class="muted small none ldone">{{ v.done_today }} done today · {{ v.counts.complete }} in all{% if not v.older %}, last {{ v.done_days }} days{% endif %}</p>{% endif %}</div></section>{% endfor %}</div>
 </div>

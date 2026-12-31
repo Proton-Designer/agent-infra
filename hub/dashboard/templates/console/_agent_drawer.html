@@ -54,17 +54,17 @@
 {% if pp and pp.purpose %}<section class="dc"><h4>Description</h4><p>{{ pp.purpose }} <span class="muted">{% if pp.purpose_declared %}(self-declared){% else %}(template default){% endif %}</span></p></section>{% endif %}
 <div class="row ap-links"><a class="btn" href="/dashboard/dm/{{ d.id|urlencode }}">Open DM</a>{% if t %}<a class="btn" href="/dashboard/agents/teams/{{ t.id|urlencode }}">Open team</a>{% endif %}</div>
 <section class="dc"><h4>Sent <span class="muted">untrusted peer content, plain text</span></h4>
-{% for m in d.sent %}<div class="line"><span class="muted" title="{{ m.at }}">{{ m.ago }} ago · {{ m.room }}</span> {{ m.text }}</div>{% else %}<p class="muted">Nothing sent.</p>{% endfor %}
+<div class="n-scroll" tabindex="0">{% for m in d.sent %}<div class="line"><span class="muted" title="{{ m.at }}">{{ m.ago }} ago · {{ m.room }}</span> {{ m.text }}</div>{% else %}<p class="muted">Nothing sent.</p>{% endfor %}</div>
 </section>
 <section class="dc"><h4>Received (DMs and mentions)</h4>
-{% for m in d.received %}<div class="line"><span class="muted" title="{{ m.at }}">{{ m.ago }} ago · {{ m.room }} · {{ m.who }}</span> {{ m.text }}</div>{% else %}<p class="muted">Nothing received.</p>{% endfor %}
+<div class="n-scroll" tabindex="0">{% for m in d.received %}<div class="line"><span class="muted" title="{{ m.at }}">{{ m.ago }} ago · {{ m.room }} · {{ m.who }}</span> {{ m.text }}</div>{% else %}<p class="muted">Nothing received.</p>{% endfor %}</div>
 </section>
 <section class="dc"><h4>Wake</h4>
 {% if c %}<p>Mode: {{ c.wake }}</p>{% endif %}
-{% for w in d.wake_log %}<div class="line">{{ w.ago }} ago · {% if w.why %}{{ w.why }}{% else %}{{ w.type }} · {{ "ok" if w.ok else "FAILED" }}{% if w.error %} · {{ w.error }}{% endif %}{% endif %}</div>{% else %}<p class="muted">No wakes.</p>{% endfor %}
+<div class="n-scroll" tabindex="0">{% for w in d.wake_log %}<div class="line">{{ w.ago }} ago · {% if w.why %}{{ w.why }}{% else %}{{ w.type }} · {{ "ok" if w.ok else "FAILED" }}{% if w.error %} · {{ w.error }}{% endif %}{% endif %}</div>{% else %}<p class="muted">No wakes.</p>{% endfor %}</div>
 </section>
 <section class="dc"><h4>Audit</h4>
-{% for a in d.audit %}<div class="line">{{ a.ago }} ago · {{ a.action }}{% if a.target %} → {{ a.target }}{% endif %}</div>{% else %}<p class="muted">Nothing audited.</p>{% endfor %}
+<div class="n-scroll" tabindex="0">{% for a in d.audit %}<div class="line">{{ a.ago }} ago · {{ a.action }}{% if a.target %} → {{ a.target }}{% endif %}</div>{% else %}<p class="muted">Nothing audited.</p>{% endfor %}</div>
 </section>
 <section class="dc"><h4>Owner actions</h4>
 {% if d.protected %}<p class="muted">This identity cannot be revoked here; rotate its token with <code>hub token rotate</code> on the Mini.</p>

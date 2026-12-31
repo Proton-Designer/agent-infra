@@ -13,7 +13,7 @@
 <select name="agent" aria-label="Agent"><option value="">All agents</option>{% for a in assignable.agents %}<option value="{{ a.id }}">{{ a.name }}</option>{% endfor %}</select>
 <select name="team" aria-label="Team"><option value="">All teams</option>{% for t in assignable.teams %}<option value="{{ t.id }}">{{ t.name }}</option>{% endfor %}</select>
 <input type="search" id="dq" name="q" placeholder="Search projects" aria-label="Search"><span class="muted right" id="dcount">{{ rows|length }} Projects</span></form>
-<div id="drows" class="hx-region" hx-get="/dashboard/fragments/directives" hx-include="#dfilters" hx-trigger="refresh from:body">{% with status = "active" %}{% include "console/teams/_directive_rows.html" %}{% endwith %}</div>
+<div id="drows" class="hx-region n-scroll" tabindex="0" hx-get="/dashboard/fragments/directives" hx-include="#dfilters" hx-trigger="refresh from:body">{% with status = "active" %}{% include "console/teams/_directive_rows.html" %}{% endwith %}</div>
 <div id="loose" data-qa="loose" class="hx-region" data-view="board" hx-get="/dashboard/fragments/loose-tasks" hx-include="#loose .t-loosef" hx-trigger="load, refresh from:body">{{ skel("rows", 2) }}<form class="t-loosef" hidden></form></div>
 </div>
 <aside id="t-drawer" class="t-drawer" role="dialog" aria-modal="true" aria-label="Details" hidden></aside><div class="t-scrim" hidden></div>

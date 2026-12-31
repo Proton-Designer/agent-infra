@@ -331,3 +331,6 @@ button.copy { min-height:26px; padding:0 8px; font-size:11.5px; border-radius:6p
   .tp-tip { position:fixed; top:auto; align-self:flex-start; left:12px; right:12px; width:auto; margin-top:38px; }
   .tp { position:static; }
 }
+/* UI-SWEEP: a list that can grow shows about seven rows and scrolls in its box (named twice: screen sheets load later) */
+.n-scroll.n-scroll { max-height:min(480px,55dvh); overflow-y:auto; scrollbar-width:thin; }
+.n-list > .n-scroll > * + * { border-top:1px solid var(--line); }

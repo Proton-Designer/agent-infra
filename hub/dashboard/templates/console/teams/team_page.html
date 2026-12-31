@@ -11,7 +11,7 @@
 <div class="t-cols msg-cols"><div class="main-col">
 <section class="t-card"><div class="hx-region" id="msgs" hx-get="/dashboard/fragments/work/teams/{{ team.id }}/messages" hx-trigger="load">{{ skel("rows", 3) }}</div></section>
 </div><div class="side-col compact">
-<section class="t-card"><div class="hx-region" id="tdirs" hx-get="/dashboard/fragments/work/teams/{{ team.id }}/directives" hx-trigger="load, refresh">{{ skel("rows", 1) }}</div></section>
+<section class="t-card"><div class="hx-region n-scroll" tabindex="0" id="tdirs" hx-get="/dashboard/fragments/work/teams/{{ team.id }}/directives" hx-trigger="load, refresh">{{ skel("rows", 1) }}</div></section>
 <section class="t-card"><div class="hx-region" id="files" hx-get="/dashboard/fragments/work/teams/{{ team.id }}/files" hx-trigger="load, refresh">{{ skel("rows", 1) }}</div></section>
 </div></div>
 <section class="t-card wide-card" id="pipe-card"><input type="hidden" id="pipe-who" name="who" value=""><div class="hx-region" id="pipeline" hx-get="/dashboard/fragments/work/teams/{{ team.id }}/pipeline" hx-trigger="load, refresh, pipeline-refresh from:body" hx-include="#pipe-who">{{ skel("board", 4) }}</div></section>

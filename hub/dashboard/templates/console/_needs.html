@@ -1,4 +1,4 @@
-<div id="needs-list" hx-get="/dashboard/fragments/needs" hx-trigger="every 10s" hx-swap="outerHTML">
+<div id="needs-list" class="n-scroll" tabindex="0" hx-get="/dashboard/fragments/needs" hx-trigger="every 10s" hx-swap="outerHTML">
 {% for n in needs %}
 <div class="card need {{ n.kind }}{% if n.kind == "dm" %} wrap{% endif %}">
 {% if n.text|length > 200 %}<details class="long"><summary>{{ n.text[:140] }}… <span class="muted">show all</span></summary><span class="wrapall">{{ n.text }}</span></details>{% else %}<span>{{ n.text }}</span>{% endif %}
