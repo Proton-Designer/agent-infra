@@ -49,9 +49,12 @@
 .n-chats .n-add { padding:10px 0; }
 .n-chats .n-more { padding:8px 0; }
 .n-steps { padding-left:20px; margin:0 0 10px; }
+/* a list that can grow: about seven rows, the next one cut off so that it is seen to scroll */
+.n-list.n-scroll { max-height:min(480px,55dvh); overflow-y:auto; scrollbar-width:thin; }
 .n-chat { cursor:pointer; }
 .n-chat input[type="checkbox"] { width:24px; height:24px; accent-color:var(--ok); }
 .n-save { display:flex; gap:8px; flex-wrap:wrap; padding:12px 0; }
+.n-save input[aria-invalid="true"] { border-color:var(--bad); }
 .n-save input { flex:1 1 200px; min-width:0; }
 .n-pass { display:flex; flex-direction:column; gap:8px; align-items:flex-start; padding:8px 0; }
 .n-pass input { display:block; }

@@ -5,7 +5,7 @@
 {% if p.helper %}<p class="n-hint">Tick the chats and press Save. Adding one asks for the Messages password. Nothing from before that moment is read. Of the others only the name, the number of people and the date of the last message are looked up, for this list.</p>{% endif %}
 <details class="n-more" data-qa="chats-open"><summary>What other programs can see</summary>
 <p class="n-hint">Every program that runs under your account on the Mac Mini, your agents too, can read the chats on the reader's list, and the names and numbers of all chats. It cannot read any other chat, and it cannot add one without the Messages password. It could take one off.</p></details>
-{{ note("chats") }}
+{% if not p.helper %}{{ note("chats") }}{% endif %}
 {% if not p.helper %}<div data-qa="chats-install"><p><b class="n-bad">To choose chats here, run this once in Terminal on the Mac Mini.</b></p>
 <p><code class="n-cmd">{{ picker.install }}</code></p></div>{% endif %}
 {% if p.problem == "no_access" %}<div data-qa="chats-no-access">
@@ -24,10 +24,10 @@
 <p data-qa="chats-count">{{ p.chosen }} chat{{ "" if p.chosen == 1 else "s" }} chosen.{% if p.on %} <b class="n-on">Connected.</b>{% elif p.chosen %} Press Connect to start reading {{ "it" if p.chosen == 1 else "them" }}.{% endif %}</p>
 {% if p.chosen and not p.on %}<form {{ go(at_url ~ "connect") }}><input type="hidden" name="source_id" value="imessage"><button type="submit" class="primary">Connect iMessage group chats</button></form>{% endif %}
 <form class="n-add" role="search" {{ go(at_url ~ "chats") }} hx-include="#chats-save [name=shown], #chats-save [name=on]"><input type="search" id="chat-search" name="q" maxlength="80" autocomplete="off" value="{{ picker.query }}" placeholder="Search by name or number" aria-label="Search chats"><button type="submit">Search</button></form>
-<form id="chats-save" {{ go(at_url ~ "chats-save") }} hx-disabled-elt="find button[type=submit]">
+<form id="chats-save" method="post" {{ go(at_url ~ "chats-save") }} hx-disabled-elt="find button[type=submit]">
 <input type="hidden" name="q" value="{{ picker.query }}">{% if picker.ones_open %}<input type="hidden" name="ones" value="1">{% endif %}
 {% for id, ticked in p.carried %}<input type="hidden" name="shown" value="{{ id }}">{% if ticked %}<input type="hidden" name="on" value="{{ id }}">{% endif %}{% endfor %}
-{% macro rows(list, ones) %}<div class="n-list">{% for r in list %}
+{% macro rows(list, ones) %}<div class="n-list n-scroll" tabindex="0" role="region" aria-label="{{ 'One-to-one chats' if ones else 'Group chats' }}">{% for r in list %}
 <label class="n-set n-chat" data-qa="chat-row"><span><strong><bdi>{{ r.chat.name }}</bdi></strong><small>{% if r.chat.members %}{{ r.chat.members }} other {{ "person" if r.chat.members == 1 else "people" }}. {% endif %}{% if r.chat.last %}Last message {{ r.chat.last.isoformat()|d12 }}.{% elif not p.problem %}No message.{% endif %}{% if r.waits %} <b>{{ "Not read yet: Save adds it." if r.chosen else "Still on the reader's list: Save removes it." }}</b>{% endif %}</small></span>
 <span><input type="hidden" name="shown" value="{{ r.chat.id }}"><input type="checkbox" id="chat-{{ ones and 'o' or 'g' }}-{{ loop.index }}" name="on" value="{{ r.chat.id }}"{{ " checked" if r.chosen }} aria-label="Read {{ r.chat.name }}"></span></label>
 {% else %}<div class="n-set"><span><small>{{ "Nothing goes by that." if picker.query else "None." }}</small></span></div>{% endfor %}</div>{% endmacro %}
@@ -38,14 +38,18 @@
 {{ rows(p.ones, true) }}
 {% if p.more_ones %}<p class="n-hint">{{ p.more_ones }} older ones are not listed: search for them.</p>{% endif %}
 </details>
-<div class="n-save" data-qa="chats-savebar"><input type="password" id="chats-password" name="password" maxlength="128" autocomplete="current-password" placeholder="Password, to add a chat" aria-label="Messages password"><button type="submit" class="primary">Save</button></div>
+{# beside the button that was pressed: said at the top of the panel, nobody at the bottom sees it #}
+{% set refused = said and said.at == "chats" and said.bad %}{{ note("chats") }}
+<div class="n-save" data-qa="chats-savebar"><input type="password" id="chats-password" name="password"{% if refused %} autofocus aria-invalid="true"{% endif %} maxlength="128" autocomplete="current-password" placeholder="Messages password (not your Mac password)" aria-label="Messages password"><button type="submit" class="primary">Save</button></div>
 </form>
-<details class="n-more" data-qa="chats-change"><summary>Change the Messages password</summary>
-<form class="n-pass" {{ go(at_url ~ "chats-password") }}>
+{% set changing = said and said.at == "chats-password" %}<details class="n-more" data-qa="chats-change"{{ " open" if changing and said.bad }}><summary>Change the Messages password</summary>
+<form class="n-pass" method="post" {{ go(at_url ~ "chats-password") }}>
 <label>Old <input type="password" name="old" maxlength="128" autocomplete="current-password" required></label>
 <label>New <input type="password" name="new" minlength="8" maxlength="128" autocomplete="new-password" required></label>
 <label>New again <input type="password" name="again" minlength="8" maxlength="128" autocomplete="new-password" required></label>
+{% if changing and said.bad %}{{ note("chats-password") }}{% endif %}
 <button type="submit">Change password</button></form>
 <p class="n-hint">Forgotten: run the install command on the Mac Mini again.</p></details>
+{% if changing and not said.bad %}{{ note("chats-password") }}{% endif %}
 {% endif %}
 </div>

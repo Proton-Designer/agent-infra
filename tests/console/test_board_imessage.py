@@ -321,3 +321,22 @@ async def test_a_list_that_differs_is_said_and_save_brings_it_into_line(hub, c, 
 async def test_the_page_says_what_other_programs_can_see(c, mac):  # noqa: F811
     text = await press(c, "chats")
     assert "can read the chats on the reader's list, and the names and numbers of all chats" in text
+
+
+async def test_a_long_list_scrolls_and_his_chats_come_first(hub, c, mac):  # noqa: F811
+    for n in range(20):
+        mac.chat(f"iMessage;+;more{n}", "+15550100003", "+15550100004", name=f"Group {n}")
+    first = await press(c, "chats", q="")
+    assert first.count('class="n-list n-scroll" tabindex="0"') == 2
+    last = [i for i in shown(first) if i.startswith("iMessage;+;")][-1]
+    await save(c, last, listed=tuple(shown(first)))
+    assert shown(await press(c, "chats", q=""))[0] == last
+
+
+async def test_a_wrong_password_is_said_at_the_button_with_the_ticks_kept(c, mac):  # noqa: F811
+    text = await save(c, CREW, password="nope nope")
+    note, bar, rows = (text.index(x) for x in ('data-at="chats"', 'data-qa="chats-savebar"', 'data-qa="chat-row"'))  # fmt: skip
+    assert rows < note < bar and text.count('data-at="chats"') == 1
+    assert "autofocus" in text[bar:] and checked(text) == [CREW]
+    text = await press(c, "chats-password", old="nope nope", new=WORD + "2", again=WORD + "2")
+    assert re.search(r'data-qa="chats-change" open.*data-at="chats-password"', text, re.S)
