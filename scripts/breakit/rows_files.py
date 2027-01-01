@@ -49,7 +49,12 @@ def backup_fails(c: copy.Copy, r: Result) -> None:
         got = con.execute("SELECT body FROM messages WHERE created_at >= ?", (since,)).fetchall()
         con.close()
         told = "; ".join(str(body)[:90] for (body,) in got) or "nothing"
-        heard = bool(got or (c.alarms and c.alarms.since(t0)))
+        said = [str(body) for (body,) in got] + [
+            body for _, body in (c.alarms.since(t0) if c.alarms else [])
+        ]
+        heard = any(
+            "backup" in x.lower() for x in said
+        )  # the copy's other alarms (no Brain here) tell nothing of this fault
         r.says = f"the run ends {done.returncode}: {last}; alarm address: {said_since(c, t0)}; messages: {told}"
     finally:
         os.chflags(folder, 0)
@@ -200,8 +205,9 @@ def disk_full(c: copy.Copy, r: Result) -> None:
             else "writes still fail 120 s after space was freed"
         )
         r.says = f"a write before: {first}; alarm address: {said_since(c, t0)}"
-        r.colour = GREEN if c.alarms and c.alarms.since(t0) else RED
-        r.note = "green = told; nothing in the copy frees space: the sweeps and the resource manager are not run here"
+        told = [body.lower() for _, body in (c.alarms.since(t0) if c.alarms else [])]
+        r.colour = GREEN if any("disk" in x or "space" in x for x in told) else RED
+        r.note = "green = told of the disk; nothing in the copy frees space: the sweeps and the resource manager are not run here"
     finally:
         c.stop_job("hub")
         subprocess.run(
