@@ -169,10 +169,10 @@ class Copy:
         self.tokens[name] = found.group(1)
         return self.tokens[name]
 
-    def start_job(
+    def job_file(
         self, name: str, argv: list[str], env: dict[str, str], every: int | None = None
-    ) -> None:
-        """A launchd job of the drill: kept alive, or run every `every` seconds."""
+    ) -> Path:
+        """The job's plist, written into the drill's folder and into the ledger; not loaded."""
         label = guard.label(guard.LABEL_PREFIX + name)
         log = str(self.logs / f"{name}.log")
         spec: dict[str, object] = {
@@ -183,6 +183,14 @@ class Copy:
         path = self.root / "jobs" / f"{label}.plist"
         path.write_bytes(plistlib.dumps(spec))
         self.ledger.job(label)
+        return path
+
+    def start_job(
+        self, name: str, argv: list[str], env: dict[str, str], every: int | None = None
+    ) -> None:
+        """A launchd job of the drill: kept alive, or run every `every` seconds."""
+        path = self.job_file(name, argv, env, every)
+        label = path.stem
         done = launchctl("bootstrap", f"gui/{os.getuid()}", str(path))
         if done.returncode:
             raise RuntimeError(f"launchd did not take {label}: {done.stderr.strip()}")

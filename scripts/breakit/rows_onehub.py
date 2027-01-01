@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 from scripts.breakit import copy, guard, rows_brain, rows_node
 from scripts.breakit.rows import GREEN, RED, Result, hub_argv, row, said_since, service_pid
@@ -235,3 +236,53 @@ def brain_wrapper_crash(c: copy.Copy, r: Result) -> None:
         )
     finally:
         _orphan_ends(c, old)
+
+
+def _reload_step(c: copy.Copy, plist) -> subprocess.CompletedProcess[str]:
+    """What `prod.sh restart` and a deploy run for the hub: launchd_reload of the NEW checkout with the same switches."""
+    script = f'source "{c.repo}/integrations/launchd/lib.sh"; LAUNCHD_REAP=1 LAUNCHD_FREE_PORTS={copy.HUB_PORT} launchd_reload "$1" "$2" && launchd_wait_healthy "$1" http://127.0.0.1:{copy.HUB_PORT}/healthz'
+    return subprocess.run(["/bin/bash", "-c", script, "x", guard.label(guard.LABEL_PREFIX + "hub"), str(plist)], env=c.env(), capture_output=True, text=True, timeout=300, check=False)  # fmt: skip
+
+
+@row(
+    "restart-deploy-rollback",
+    "deploy",
+    "the restart step of a deploy four times: same code, to the old code without the lock, forward again, restart",
+)
+def restart_deploy_rollback(c: copy.Copy, r: Result) -> None:
+    old_repo = Path(os.environ.get("DRILL_OLD_REPO") or c.repo.parent / "h2-release3")
+    if (
+        not (old_repo / "ops" / "supervise.py").exists()
+        or "--takeover" in (old_repo / "ops" / "supervise.py").read_text()
+    ):
+        raise RuntimeError(
+            f"no checkout of the code without phase 1 at {old_repo} (set DRILL_OLD_REPO)"
+        )
+    restart_hub(c, "practice")
+    serve = [sys.executable, "-m", "hub.serve", "--host", "127.0.0.1", "--port", str(copy.HUB_PORT)]
+    new_job = (copy.chain(c.repo, serve, "hub", c.data, "practice"), c.env())
+    old_job = (copy.chain(old_repo, serve), c.env(PYTHONPATH=str(old_repo)))
+    said = []
+    for what, (argv, env) in (
+        ("restart", new_job),
+        ("rollback to old code", old_job),
+        ("deploy of the new", new_job),
+        ("restart again", new_job),
+    ):
+        old = c.family("hub")[-1]
+        t0 = time.time()
+        done = _reload_step(c, c.job_file("hub", argv, env))
+        ok = (
+            done.returncode == 0
+            and copy.ledger.started_at(old) is None
+            and len(services(c, "hub.serve")) == 1
+        )
+        c.note_family("hub")
+        said.append(f"{what}: {'up in' if ok else 'FAILED after'} {time.time() - t0:.0f} s")
+        if not ok:
+            said.append((done.stderr.strip().splitlines() or [""])[-1][:150])
+            break
+    r.detected = "the step waits for /healthz"
+    r.recovered = "; ".join(said)
+    r.says = "no message"
+    r.colour = GREEN if not any("FAILED" in x for x in said) else RED
