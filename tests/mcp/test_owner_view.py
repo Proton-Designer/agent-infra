@@ -340,6 +340,10 @@ async def test_no_account_name_or_address_leaves_in_a_text(tmp_path, monkeypatch
             warning = signins.text("labelonly", "mini", signins.OUT, None, shown)  # type: ignore[arg-type]
             async with env.session(sender) as s:
                 assert not (await call(s, "send", to_agent="ayman", text=warning))[0]
+        await env.agent("worker3")  # a name inside the sentence a long message is cut down to
+        async with env.session("worker3") as s:
+            long = "All is quiet in the shed today. " * 6 + f"Can you ring {secret}?"
+            assert not (await call(s, "send", to_agent="ayman", text=long))[0]
         async with env.session(DOOR) as s:
             assert not (await call(s, "scratchpad_add", text=f"call {secret}"))[0]
             for tool in ("owner_needs", "scratchpad_list", "project_progress", "start_next"):
@@ -350,4 +354,49 @@ async def test_no_account_name_or_address_leaves_in_a_text(tmp_path, monkeypatch
                     assert name not in said, (tool, name, out)
                 assert "a claude account" in said, (tool, out)
                 if tool == "owner_needs":
-                    assert said.count("signed out: the claude account") >= 2, out
+                    # both sign-in warnings are listed, each cut down to the sentence that asks
+                    assert said.count("until you sign in again") >= 2, out
+                    assert "can you ring a claude account" in said, out
+
+
+async def test_a_long_message_gives_the_sentence_that_asks(tmp_path):
+    report = (
+        "Tasks can now wait for other tasks: open a task and pick another one. The board shows it. "
+        "Nobody was signed out by the update and every check was green on the second run. "
+        "Should the old ones be linked too? I left them as they are."
+    )
+    async with open_env(tmp_path) as env:
+        await set_up(env)
+        async with env.session(LOCAL) as s:
+            assert not (await call(s, "send", to_agent="ayman", text=report))[0]
+        async with env.session(DOOR) as s:
+            (item,) = (await call(s, "owner_needs"))[1]["items"]
+        assert item["question"] == "Should the old ones be linked too?", item
+        assert item["title"].startswith("Tasks can now wait"), item
+
+
+def test_a_text_with_no_asking_sentence_stays_whole():
+    assert answerable.asking_sentence("The lamp is on. The door is shut.") == (
+        "The lamp is on. The door is shut."
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Should I restart the hub - or wait until tonight?",
+        "Can I buy the longer cable, e.g. the two metre one?",
+        "The bill came to approx. 40 pounds, shall I pay it?",
+        "Do you want option 1. keep the old page, or 2. the new one?",
+        "Is the door at no. 5 the right one?",
+    ],
+)
+def test_a_sentence_is_never_cut_in_the_middle(text):
+    assert answerable.asking_sentence(text) == text
+
+
+def test_a_question_that_points_back_takes_the_sentence_before_it():
+    got = answerable.asking_sentence(
+        "The shed is painted. I will clear the old copies tonight unless you say no. Is that ok?"
+    )
+    assert got == "I will clear the old copies tonight unless you say no. Is that ok?"

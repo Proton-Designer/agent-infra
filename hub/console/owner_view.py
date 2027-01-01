@@ -22,6 +22,7 @@ from hub.projects import service as projects
 
 BASE = TAILNET_MCP.removesuffix("/mcp")  # reachable on the tailnet only
 ITEMS, TITLE, TEXT = 20, 30, 300
+LONG = 140  # a message longer than this is not itself the question
 OLD = timedelta(hours=24)  # waiting this long is for today
 SECOND_NEEDS = "no reading from the second Claude account yet: a session on it has to report its status-line numbers to the hub"
 
@@ -84,6 +85,8 @@ async def _item(
     question = ask.get("question") or (
         row["why"] if row["type"] == "task" and row.get("blocked") else title
     )
+    if row["type"] == "agent" and len(question) > LONG:  # a report with a question somewhere in it
+        question = answerable.asking_sentence(question)
     due, since = await _due(db, row), row.get("since")
     if stops:
         urgency = "now"
