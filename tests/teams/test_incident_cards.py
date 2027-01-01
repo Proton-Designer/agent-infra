@@ -1,0 +1,178 @@
+"""What repeats opens a card (hub/machines/incidents.py, phase 7): three times in a week, one card, at most three a day."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from hub import clockguard
+from hub.console import home
+from hub.machines import incidents
+from tests.teams.conftest import hub, make_team  # noqa: F401  (the fixture)
+
+NOW = datetime(2027, 3, 10, 12, 0, tzinfo=UTC)
+DAY = timedelta(days=1)
+
+
+def line(key: str = "hub:keeper", ago: timedelta = DAY, did: str = "term", what: str = "it has not answered for 3 looks", by: str = "keeper") -> dict:  # fmt: skip
+    at = (NOW - ago).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {"id": "x", "at": at, "key": key, "what": what, "did": did, "held": None, "by": by}
+
+
+def job(name: str = "backup", good_ago: timedelta | None = DAY, every_h: int = 26) -> dict:
+    ref = None if good_ago is None else (NOW - good_ago).timestamp()
+    return {"name": name, "every_s": every_h * 3600, "first": (NOW - 30 * DAY).timestamp(), "good": ref}  # fmt: skip
+
+
+def keys(lines=(), jobs=(), after=None) -> list[str]:
+    return [w.key for w in incidents.wanted(lines, jobs, after or {}, NOW)]
+
+
+# ------------------------------------------------------------------------------------------------------- the rule
+
+
+def test_three_times_in_a_week_deserve_a_card_and_two_do_not():
+    assert keys([line(), line()]) == []
+    assert keys([line(), line(ago=2 * DAY), line(ago=6 * DAY)]) == ["hub:keeper"]
+    assert keys([line(), line(), line(ago=8 * DAY)]) == []
+
+
+def test_practice_and_notes_about_a_step_count_for_nothing():
+    said = [line(did="would restart it")] * 5
+    notes = [line(what=w, did="term") for w in incidents.FOLLOW_UPS] + [line(did="term did not work")]  # fmt: skip
+    assert keys(said + notes) == []
+
+
+def test_only_what_happened_after_the_last_card_was_closed_counts():
+    three = [line(ago=3 * DAY), line(ago=2 * DAY), line(ago=DAY)]
+    assert keys(three, after={"hub:keeper": NOW - 2.5 * DAY}) == []
+    assert keys(three, after={"hub:keeper": NOW - 4 * DAY}) == ["hub:keeper"]
+
+
+def test_a_job_three_days_past_its_time_deserves_one():
+    # every 26 h, so late after 34 h 40 min, and a card three days after that
+    late = timedelta(hours=26 * 4 / 3) + incidents.LATE
+    assert keys(jobs=[job(good_ago=late - timedelta(hours=1))]) == []
+    assert keys(jobs=[job(good_ago=late + timedelta(hours=1))]) == ["job:backup:overdue"]
+    assert keys(jobs=[job(good_ago=None)]) == [
+        "job:backup:overdue"
+    ]  # never ran well: from when it was first seen
+    assert keys(jobs=[job(good_ago=20 * DAY)], after={"job:backup:overdue": NOW - DAY}) == []
+
+
+def test_the_words_of_a_card_are_fixed_ones():
+    secret = "launchctl said: no such thing /Users/somebody"
+    got = incidents.wanted([line(what=secret, did="gave up")] * 3, [], {}, NOW)
+    assert got[0].title == "Comes back: hub had to be repaired"
+    assert "the keeper gave up repairing it" in got[0].body and secret not in got[0].body
+    assert all(len(incidents.title_of(k)) <= 60 for k in (f"job:{'x' * 80}:overdue", f"{'y' * 80}:left-over"))  # fmt: skip
+
+
+# ------------------------------------------------------------------------------------------------------- the hub
+
+
+@pytest.fixture
+async def world(hub, tmp_path, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("AGENT_INFRA_DATA", str(tmp_path / "data"))
+    await make_team(hub, "agent-hub", "Agent Hub")
+    (tmp_path / "data" / "run" / "jobs").mkdir(parents=True)
+    state = hub.app.state
+
+    class World:
+        db = hub.db
+
+        def happened(self, *lines: dict) -> None:
+            with (tmp_path / "data" / "run" / "incidents.jsonl").open("a") as f:
+                f.writelines(json.dumps(x) + "\n" for x in lines)
+
+        def switch(self, value: str) -> None:
+            monkeypatch.setattr(state.settings, "incident_cards", value)
+
+        async def look(self, later: timedelta = timedelta(0)) -> None:
+            await incidents.look(hub.db, state, NOW + later)
+
+        async def cards(self) -> list[tuple[str, str, str]]:
+            rows = await hub.db.fetchall(
+                "SELECT title, assignee_id, message_id FROM tasks WHERE title LIKE 'Comes back:%' ORDER BY rowid"
+            )
+            return [(r["title"], r["assignee_id"], r["message_id"]) for r in rows]
+
+        async def panel(self) -> list[str]:
+            got = await home.system_panel(hub.db, state, [])
+            return [r["text"] for g in got["groups"] if g["title"] == "What repeats" for r in g["rows"]]  # fmt: skip
+
+    return World()
+
+
+async def test_in_practice_it_only_says_what_it_would_open(world):
+    world.happened(line(), line(), line())
+    await world.look()
+    await world.look()
+    assert await world.cards() == []
+    assert await world.panel() == ["Comes back: hub had to be repaired"]
+    await world.look(8 * DAY)  # a week without it: taken off the page
+    assert await world.panel() == []
+
+
+async def test_switched_on_what_it_would_have_opened_is_opened_once_for_the_lead(world):
+    world.happened(line(), line(), line())
+    await world.look()
+    world.switch("on")
+    await world.look()
+    await world.look()
+    ((title, assignee, _),) = await world.cards()
+    assert (title, assignee) == ("Comes back: hub had to be repaired", "agent-hub-lead-1")
+    assert await world.panel() == []
+
+
+async def test_a_closed_card_and_it_comes_back_gives_a_new_one_that_names_it(world):
+    world.switch("on")
+    world.happened(line(), line(), line())
+    await world.look()
+    ((_, _, first),) = await world.cards()
+    async with world.db.write() as c:
+        await c.execute("UPDATE tasks SET state='completed' WHERE message_id=?", (first,))
+    await world.look()
+    assert len(await world.cards()) == 1  # the three lines are the closed card's
+    again = -timedelta(hours=1)
+    world.happened(line(ago=again), line(ago=again), line(ago=again))
+    await world.look(timedelta(hours=2))
+    cards = await world.cards()
+    assert len(cards) == 2
+    body = await world.db.fetchone("SELECT body FROM messages WHERE id=?", (cards[1][2],))
+    assert f"The card before this one: {first}" in body["body"]
+
+
+async def test_fifty_faults_make_three_cards_and_one_that_lists_the_rest(world):
+    world.switch("on")
+    world.happened(*[line(f"s{n:02}:keeper") for n in range(50) for _ in range(3)])
+    await world.look()
+    await world.look()
+    titles = [t for t, _, _ in await world.cards()]
+    assert len(titles) == 4 and titles[-1] == "Comes back: more than a day's cards"
+    await world.look(
+        DAY
+    )  # the next day: three more of their own, the collecting card stays the one
+    titles = [t for t, _, _ in await world.cards()]
+    assert len(titles) == 7 and titles.count("Comes back: more than a day's cards") == 1
+
+
+async def test_a_jumped_clock_opens_nothing(world, monkeypatch):
+    async def holds() -> bool:
+        return True
+
+    monkeypatch.setattr(clockguard, "holds", holds)
+    world.switch("on")
+    world.happened(line(), line(), line())
+    await world.look()
+    assert await world.cards() == []
+
+
+async def test_no_such_team_says_it_and_tries_again(world, monkeypatch):
+    world.switch("on")
+    monkeypatch.setattr(incidents, "TEAM", "nobody")
+    world.happened(line(), line(), line())
+    await world.look()
+    assert await world.db.fetchall("SELECT 1 FROM incident_cards") == []
