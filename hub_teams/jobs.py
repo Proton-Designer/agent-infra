@@ -36,6 +36,12 @@ Green trees: `pass record` (in a clean checkout, after a full check passed) reme
 whether that exact tree already passed one, so the same tree is not tested again (ship uses it). Tests of a tree are only as good as the
 tree is exact: a dirty checkout is never recorded.
 
+The door (practice): each job's peak memory is also kept by KIND of command (the program and what says what it is: `pytest`,
+`pytest files`, `make check`; never an argument's value), and at each start one line in door.jsonl says what a door that looked
+at room would say, `run` or `wait`, and why: the largest of that kind's last 5 peaks plus $AGENT_JOBS_RESERVE_MB (3 GB, kept for
+the owner's own apps and the voice assistant) against the memory that is free. A second line gives the job's real peak. Nothing
+is held, refused or reordered by it.
+
 Nesting (a job that calls agent-job, directly or through a script) never queues behind itself: the job's children carry
 AGENT_JOBS_HELD, and a lane the same job tree already holds is entered at once. A test/build inside a deploy is refused: two
 trees taking the two slots in opposite orders could wait for each other for ever.
@@ -53,6 +59,7 @@ import functools
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -89,6 +96,8 @@ KILL_GRACE_S = 10.0
 TIMED_OUT = 124
 WAIT_NOTE_EVERY_S = 60.0  # how often a wait that goes on is written to waits.jsonl again
 PEAK_EVERY_S = 5.0
+KIND_PEAKS, KINDS_KEPT = 5, 300  # the door's memory: this many peaks for this many kinds
+DOOR_BYTES = 2_000_000  # door.jsonl is moved aside past this; one older file is kept
 clock = time.time  # tests put a virtual clock here
 USAGE = "usage: agent-job test|build|deploy [--urgent] [--what TEXT] -- <command...>  |  agent-job status [--json]  |  agent-job pass record|check <tree>"
 
@@ -802,6 +811,96 @@ def _finish(child: subprocess.Popen, lane: str, started: float) -> tuple[int, in
     return TIMED_OUT, peak
 
 
+_WORD = re.compile(r"[\w.:-]{1,60}")
+_UV_VALUE = ("--directory", "--with", "--python", "-p", "--project", "--env-file", "--group", "--extra")  # fmt: skip
+
+
+def kind_of(command: list[str]) -> str:
+    """What sort of job this is, for "how much did it use last time": the program, and the module, script or target that names
+    it. Never the value of an argument."""
+    words = list(command)
+    while words:
+        head = os.path.basename(words[0])
+        if head == "env" or re.fullmatch(r"[A-Za-z_]\w*=.*", words[0], re.S):
+            words = words[1:]
+        elif head == "nice":
+            words = words[3:] if words[1:2] == ["-n"] else words[1:]
+        elif head == "uv" and words[1:2] == ["run"]:
+            words = words[2:]
+            while words and words[0].startswith("-"):
+                words = words[2:] if words[0] in _UV_VALUE else words[1:]
+        else:
+            break
+    if not words:
+        return "?"
+    program, rest = os.path.basename(words[0]), words[1:]
+    shell, python = program in ("sh", "bash", "zsh"), program.startswith("python")
+    if python and rest[:1] == ["-m"] and rest[1:]:
+        if rest[1] != "pytest":
+            return f"{program} -m {rest[1]}"[:80] if _WORD.fullmatch(rest[1]) else program
+        program, rest, python = "pytest", rest[2:], False
+    plain = [a for a in rest if not a.startswith("-")]
+    if program == "pytest":  # some files or the whole suite: not the same size
+        named = any(a.endswith(".py") or "::" in a or a.startswith("tests") for a in plain)
+        return "pytest files" if named else "pytest"
+    if shell or python:
+        # code given on the line (-c, -lc, ...) is never part of the name: only a script file's own name is
+        flags = rest[: rest.index(plain[0])] if plain else rest
+        if any(f.startswith("-") and not f.startswith("--") and "c" in f for f in flags):
+            return f"{program} -c"
+        script = next((a for a in plain if a.endswith((".py", ".sh", ".bash", ".zsh"))), "")
+        name = os.path.basename(script)
+        return f"{program} {name}"[:80] if _WORD.fullmatch(name) else program
+    if program in ("make", "npm", "pnpm", "yarn", "cargo", "go", "docker", "just", "swift", "git"):
+        if plain and _WORD.fullmatch(plain[0]):
+            return f"{program} {plain[0]}"
+    return program[:80]
+
+
+def _kind_peaks() -> dict[str, list[int]]:
+    got = _read(state_dir() / "kind-peaks.json")
+    return {k: [x for x in v if isinstance(x, int)] for k, v in got.items() if isinstance(v, list)}
+
+
+def _remember_peak(kind: str, peak: int) -> None:
+    kept = _kind_peaks()
+    mine = [*kept.pop(kind, []), peak][-KIND_PEAKS:]
+    path = state_dir() / "kind-peaks.json"
+    tmp = path.with_suffix(f".{os.getpid()}")
+    tmp.write_text(json.dumps(dict([*list(kept.items())[-(KINDS_KEPT - 1) :], (kind, mine)])))
+    tmp.replace(path)
+
+
+def _total_mb() -> int:
+    return os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // (1024 * 1024)
+
+
+def door(command: list[str]) -> dict:
+    """What a door that looked at memory would say about this start. Only ever said: nothing acts on it."""
+    kind = kind_of(command)
+    peaks = _kind_peaks().get(kind) or []
+    need = max(peaks) if peaks else None
+    free = _total_mb() * free_memory_pct() // 100 or None
+    keep = _setting("AGENT_JOBS_RESERVE_MB", 3072, 0, 10**6)
+    if free is None:
+        said, why = "run", "free memory could not be read"
+    elif free < keep + (need or 0):
+        said = "wait"
+        why = f"{free} MB free; {keep} MB are kept" + (f", it used {need} MB last time" if need else "")  # fmt: skip
+    else:
+        said = "run"
+        why = f"it used {need} MB, {free} MB free" if need else "no record of this kind yet"
+    return {"kind": kind, "need_mb": need, "free_mb": free, "said": said, "why": why}
+
+
+def _door_line(line: dict) -> None:
+    path = state_dir() / "door.jsonl"
+    with contextlib.suppress(FileNotFoundError):
+        if path.stat().st_size > DOOR_BYTES:
+            path.replace(path.with_suffix(".jsonl.1"))
+    _add_line(path, json.dumps(line))
+
+
 def run(lane: str, command: list[str], what: str = "", urgent: bool = False) -> int:
     session = os.environ.pop(RESULT_SESSION, "")  # first: no path below may hand it to the job
     slot = LANES[lane]
@@ -863,6 +962,14 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False) -> 
         ticket.unlink(missing_ok=True)
         entry["since"] = started
         note.write_text(json.dumps(entry))
+        seen = {"at": started, "who": entry["who"], "lane": lane, "pid": os.getpid()}
+        kind = ""
+        try:  # practice: the door only writes what it would say; it must never cost a job
+            said = door(command)
+            kind = said["kind"]
+            _door_line({**seen, **said})
+        except Exception as e:  # noqa: BLE001
+            _say(f"the door could not write what it would say: {type(e).__name__}")
         argv = ["/usr/bin/nice", "-n", "10", *command] if slot == HEAVY else command
         try:
             held[name] = os.getpid()
@@ -890,6 +997,11 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False) -> 
         if peak:
             with contextlib.suppress(OSError):
                 (state_dir() / f"{lane}.peaks").write_text(json.dumps([*_peaks(lane), peak][-20:]))
+        if kind:
+            with contextlib.suppress(Exception):  # as above
+                if peak:
+                    _remember_peak(kind, peak)
+                _door_line({"at": clock(), "pid": os.getpid(), "kind": kind, "peak_mb": peak or None, "rc": rc, "done": True})  # fmt: skip
         return rc
     except KeyboardInterrupt:
         return 130
