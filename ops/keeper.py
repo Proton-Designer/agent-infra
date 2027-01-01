@@ -5,7 +5,7 @@ forgotten, stays so until somebody looks. One run a minute, at most one step in 
 on -> the new memory and at most one step. All limits are in it:
 - root first: a service whose need does not answer is left alone;
 - one repair at a time on the whole Mini: TERM, then KILL if the same process is still there;
-- 2 repairs an hour and 4 a day for one service (loading: 3 an hour), and 2 that did not hold are enough: then it gives up, says so
+- 2 repairs an hour and 4 a day for one service and one kind of fault (loading: 3 an hour), and 2 that did not hold are enough: then it gives up, says so
   once, and tries again quietly every 6 hours. 30 healthy minutes = the repair held;
 - nothing during a deploy, a pause, the first 10 minutes after a boot, or right after the keeper itself did not run (sleep): each of
   these starts the counting again;
@@ -88,8 +88,10 @@ def fresh() -> dict:
         "pid": 0,
         "down": 0.0,  # the first look that went wrong
         "slow": 0.0,
-        "restarts": [],
+        "restarts": [],  # for silence
+        "loops": [],  # restarts for an ended loop: they must not use up what a frozen service may need an hour later
         "loads": [],
+        "seen": 0,  # the process of the last look
         "not_held": 0,
         "told": False,
     }
@@ -177,7 +179,7 @@ def _look(s, mem: dict, a: Answer, world: World, out: Decision) -> None:
     """Count what this look found. Never a step."""
     m = mem[s.name]
     if s.name in world.off:
-        m.update(fresh(), phase="off", restarts=m["restarts"], loads=m["loads"])
+        m.update(fresh(), phase="off", restarts=m["restarts"], loops=m["loops"], loads=m["loads"])
         return
     if m["phase"] == "off":
         m["phase"] = "ok"
@@ -190,6 +192,8 @@ def _look(s, mem: dict, a: Answer, world: World, out: Decision) -> None:
             m["phase"] = "given_up" if m["told"] else "ok"
         return
     m["unloaded"] = 0
+    if a.pid and a.pid != m["seen"]:  # a new process: its silence counts from its own start
+        m.update(bad=0, seen=a.pid)
     if a.ok:
         _healthy(s, m, world, out)
         return
@@ -271,9 +275,9 @@ def _begin(s, m: dict, a: Answer, world: World, out: Decision) -> None:
             told=m["told"] and m["fault"] != "loop",
             phase="ok" if m["phase"] == "given_up" else m["phase"],
         )
-    tried = m["loads" if do == "load" else "restarts"]
+    tried = m[{"unloaded": "loads", "loop": "loops"}.get(fault, "restarts")]
     if m["phase"] == "given_up":
-        if fault == "loop" or world.now - max([m["since"], *m["loads"], *m["restarts"]]) < AGAIN_S:
+        if fault == "loop" or world.now - max([m["since"], *tried]) < AGAIN_S:
             return
     else:
         an_hour, a_day = LOADS if do == "load" else RESTARTS
