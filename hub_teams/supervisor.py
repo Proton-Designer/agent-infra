@@ -1992,7 +1992,14 @@ class TeamSupervisor:
 
     # ------------------------------------------------------------------ the per-team loop
     def tick(self) -> None:
-        self.handle_runs()
+        try:
+            self.handle_runs()
+        except Exception as e:
+            if hub_away(
+                e
+            ):  # the pass ends here as it did before, and the loop is alive: nothing of its own is wrong
+                beats.beat(SERVICE, "main")
+            raise
         now, worked, failed = self.clock(), 0, 0
         for slug in self.reg.slugs():
             loaded = self.reg.load(slug)

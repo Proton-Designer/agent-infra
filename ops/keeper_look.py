@@ -151,6 +151,10 @@ def look(s, agents: str) -> Answer:
     what = ""
     if ok and s.parts and pid and (part := silent_part(s, pid)):
         ok, what = False, f"its part `{part}` has been silent too long"
+    elif (
+        ok and not pid and not address(s.name)
+    ):  # no address to ask and nothing running: it dies at every start
+        ok, what = False, "it is loaded and has no process"
     return Answer(ok=ok, fault=fault, installed=installed, pid=pid, what=what)
 
 

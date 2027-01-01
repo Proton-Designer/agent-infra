@@ -67,6 +67,24 @@ def test_the_main_loop_beats_only_after_a_pass_without_its_own_error(rig, beaten
 
 
 @needs_tmux
+def test_a_hub_that_cannot_be_reached_does_not_silence_the_main_loop(rig, beaten, monkeypatch):  # noqa: F811
+    assert rig.provision().ok
+
+    def gone(host):
+        raise httpx.ConnectError("refused")
+
+    monkeypatch.setattr(rig.hub, "list_requested_runs", gone)
+    with pytest.raises(httpx.ConnectError):
+        rig.sup.tick()
+    assert "main" in beaten
+    beaten.clear()
+    monkeypatch.setattr(rig.hub, "list_requested_runs", lambda host: (_ for _ in ()).throw(KeyError("a bug")))  # fmt: skip
+    with pytest.raises(KeyError):
+        rig.sup.tick()
+    assert beaten == []
+
+
+@needs_tmux
 def test_one_team_that_always_fails_does_not_silence_the_others(rig, beaten, monkeypatch):  # noqa: F811
     assert rig.provision().ok
     seen: list[int] = []
