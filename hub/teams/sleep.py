@@ -94,6 +94,7 @@ async def hub_reasons(db: Database, agent_id: str, at: datetime) -> list[str]:
     from hub.delivery.inbox import (
         peek_counts,
     )  # late: that module loads the MCP tools, which load this
+    from hub.teams import reviews  # late, for the same reason
 
     # "unread" is the hub's own count of what needs this agent (the doorbell's): a post it is not asked to act on never holds it
     if (await peek_counts(db, agent_id))["for_me"]:
@@ -115,6 +116,8 @@ async def hub_reasons(db: Database, agent_id: str, at: datetime) -> list[str]:
             " AND d.superseded=0 AND d.pull_only=0 AND d.acked_at IS NULL AND d.sent_at IS NOT NULL AND g.status='active'",
         ),
     )
+    if await reviews.waiting(db, agent_id):
+        why.append("a card waits for its verdict")
     for said, sql in checks:
         if await db.fetchone(f"{sql} LIMIT 1", me):  # noqa: S608 (fixed text; values are parameters)
             why.append(said)

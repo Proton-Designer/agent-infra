@@ -166,6 +166,35 @@ async def test_a_card_it_is_really_working_on_holds_it(hub):
     assert await why(hub) == []  # a card left at "working" for hours is forgotten, not worked on
 
 
+async def test_a_card_waiting_for_its_verdict_holds_the_reviewer(hub):
+    eng, other = await two(hub)
+    mid = await dm(hub, eng, "other")  # a card is a message
+    await run(
+        hub,
+        "INSERT INTO tasks(message_id, state, assignee_id, updated_at, title) VALUES (?, 'review', 'other', ?, 'c')",
+        mid,
+        iso(),
+    )
+    await run(
+        hub,
+        "INSERT INTO card_reviews(task_id, reviewer_id, requested_at) VALUES (?, 'eng1', ?)",
+        mid,
+        iso(),
+    )
+    assert await why(hub) == ["a card waits for its verdict"]
+    await run(
+        hub, "UPDATE card_reviews SET verdict='APPROVE', verdict_by='eng1', verdict_at=?", iso()
+    )
+    assert await why(hub) == []
+    await run(
+        hub,
+        "INSERT INTO card_second_reviews(task_id, reviewer_id, requested_at) VALUES (?, 'eng1', ?)",
+        mid,
+        iso(),
+    )
+    assert await why(hub) == ["a card waits for its verdict"]  # the second seat too
+
+
 def member(agent: str = "eng1", why_: list[str] | None = None, quiet: int = 7200) -> dict:
     return {"agent": agent, "why": why_ or [], "quiet_s": quiet}
 

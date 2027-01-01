@@ -110,7 +110,7 @@ restarts nothing ("practice": leftovers only say what a later step would do). It
   (the default), set on its page ("When idle"); an agent's own setting wins over its team's. First values: Jarvis, the Brain librarian
   and team `agent-hub` are always on. The program sends what this machine holds against each member (turn, command, job, timer,
   typed words, question, a conversation that moved within an hour); the hub adds what only it knows (the setting, an unread message,
-  an open question, a directive not yet answered, a card worked on in the last 3 h) and keeps a line in `sleep_practice` on each
+  an open question, a directive not yet answered, a card waiting for its verdict, a card worked on in the last 3 h) and keeps a line in `sleep_practice` on each
   change and every 10 minutes (7 days). The resource panel says who would sleep. With the hub out of reach no line is written.
 
 ### The clean pass (`python -m scripts.resources_clean`)
