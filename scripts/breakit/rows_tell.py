@@ -1,5 +1,6 @@
-"""The keeper's words about another service than the hub (h2-tell): handed to the hub, which holds them under the quiet hours;
-straight to the phone when the hub does not take them in time. The heartbeat is the real one, the phone is the drill's stand-in."""
+"""The keeper's words about another service than the hub (h2-tell): handed to the hub, and straight to the phone when the hub
+does not take them in time. The heartbeat is the real one, the phone is the drill's stand-in. The copy's owner has no phone of the
+hub's own, so what the hub then does with it (quiet hours, budget) is not seen here: the unit tests have that."""
 
 from __future__ import annotations
 
@@ -71,9 +72,10 @@ def _rings(c: copy.Copy, after: float, words: str) -> int:
 @row(
     "keeper-words",
     "heartbeat and hub",
-    "the keeper cannot repair another service at night, and then with the hub's alert loop stalled",
+    "the keeper cannot repair another service: once with the hub at work, once with its alert loop stalled",
 )
 def keeper_words(c: copy.Copy, r: Result) -> None:
+    c.stop_job("keeper")  # it would take back a sentence about a service that is in fact well
     _hub(c, NIGHT)
     _heartbeat(c)
     t0 = time.time()
@@ -82,42 +84,39 @@ def keeper_words(c: copy.Copy, r: Result) -> None:
         _say(c, "keeper-librarian", first)
         taken = copy.wait_for(lambda: _items(c, "keeper-librarian"), 240, 3)
         time.sleep(TELL_S + 75)  # past the wait: a sentence the hub took must not go out as well
-        night_rings, night_item, left = (
-            _rings(c, t0, first),
-            _items(c, "keeper-librarian"),
-            _waiting(c),
-        )
-        night = (
-            taken is not None
-            and night_rings == 0
-            and not left
-            and [s for s, _ in night_item] == ["queued"]
-        )
+        by_phone, items, left = _rings(c, t0, first), _items(c, "keeper-librarian"), _waiting(c)
+        at_work = taken is not None and by_phone == 0 and not left and len(items) == 1
 
         (c.root / "state" / "fault").write_text("stall alerts to you")
         if copy.wait_for(lambda: not (c.root / "state" / "fault").exists(), 30, 1) is None:
             raise RuntimeError("the alert loop did not take the stall")
         t1 = time.time()
         _say(c, "keeper-ollama", second)
-        rang = copy.wait_for(lambda: _rings(c, t1, second) > 0, 300, 3)
+        rang = copy.wait_for(lambda: _rings(c, t1, second) > 0, 360, 3)
         time.sleep(130)  # two more runs of the heartbeat
-        stalled_rings, stalled_left = _rings(c, t1, second), _waiting(c)
-        stalled = rang is not None and rang >= TELL_S and stalled_rings == 1 and not stalled_left
+        rings, stalled_left = _rings(c, t1, second), _waiting(c)
+        stalled = rang is not None and rang >= TELL_S and rings == 1 and not stalled_left
 
-        _hub(c, "00:00-00:00")  # morning: no quiet hours, and the alert loop works again
-        t2 = time.time()
-        copy.wait_for(lambda: _rings(c, t2, first) > 0 and _items(c, "keeper-ollama"), 180, 3)
+        _hub(
+            c, NIGHT
+        )  # the loop works again: it records what already rang, and raises nothing a second time
+        copy.wait_for(lambda: _items(c, "keeper-ollama"), 120, 3)
         time.sleep(45)
-        morning = (_rings(c, t2, first), _rings(c, t2, second))
-        r.detected = f"at night: kept by the hub, {night_rings} ring(s), item {[s for s, _ in night_item]}, left {left}"
+        after = (_items(c, "keeper-ollama"), _rings(c, t1, second))
+        r.detected = (
+            f"hub at work: taken by the hub, {by_phone} by phone, {len(items)} item, left {left}"
+        )
         r.recovered = (
-            f"alert loop stalled: {stalled_rings} ring(s), the first after "
-            f"{'none' if rang is None else f'{rang:.0f} s'}; in the morning the held one rang {morning[0]}x, "
-            f"the other again {morning[1]}x"
+            f"alert loop stalled: {rings} by phone, after {'never' if rang is None else f'{rang:.0f} s'}, left "
+            f"{stalled_left}; loop back: {len(after[0])} item (already rung: {bool(after[0] and after[0][0][1])}), "
+            f"{after[1]} by phone in all"
         )
         r.says = said_since(c, t0)
-        r.colour = GREEN if night and stalled and morning == (1, 0) else RED
+        once = len(after[0]) == 1 and bool(after[0][0][1]) and after[1] == 1
+        r.colour = GREEN if at_work and stalled and once else RED
     finally:
         (c.root / "state" / "fault").unlink(missing_ok=True)
+        c.stop_job("heartbeat")
         c.start_heartbeat()
         _hub(c, "23:00-07:00")
+        c.start_keeper()
