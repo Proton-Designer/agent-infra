@@ -1,6 +1,6 @@
 """SUPERVISOR-MEM: the supervisor watches its own memory and cost, so a leak or a swing is seen and never silently eats the machine.
 
-Every pass is recorded in the supervisor log (`pass`: rss_mb, ms). Above SOFT_MB the supervisor says so in the machine report to the hub
+A pass a minute, and every slow one, is a line in the supervisor log (`pass`: rss_mb, ms; hub_teams/runtime.py). Above SOFT_MB the supervisor says so in the machine report to the hub
 (the same `alert` line the load alert uses, shown to Ayman and to System, naming the supervisor, never a team); above HARD_MB on
 HARD_PASSES passes in a row it logs `supervisor_restart_rss` and exits cleanly: launchd KeepAlive brings it back with a fresh heap (teams
 keep running in tmux; the supervisor resumes them from their saved state). Limits: SUPERVISOR_SOFT_MB (500), SUPERVISOR_HARD_MB (1500)."""
