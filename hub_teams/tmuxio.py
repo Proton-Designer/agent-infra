@@ -108,9 +108,10 @@ class Tmux:
             allow_busy=allow_busy,
         )
 
-    def session_pane(self, session: str, lines: int = 60) -> str:
+    def session_pane(self, session: str, lines: int = 60, styled: bool = False) -> str:
         """The active pane of a single-window session (the librarian), whatever its window is called."""
-        r = self._run("capture-pane", "-p", "-t", self.target(session) + ":", "-S", f"-{lines}")
+        keep = ["-e"] if styled else []
+        r = self._run("capture-pane", *keep, "-p", "-t", self.target(session) + ":", "-S", f"-{lines}")  # fmt: skip
         return r.stdout if r.returncode == 0 else ""
 
     def session_type(self, session: str, text: str) -> str:
