@@ -132,7 +132,9 @@ def test_all_at_once_and_whoever_hangs_is_left_behind(tmp_path, monkeypatch):
     monkeypatch.setattr(kl, "ALL_S", 0.5)
     monkeypatch.setattr(kl, "job", lambda label: (True, 7))
     monkeypatch.setattr(
-        kl, "question", lambda name: time.sleep(5 if name == "hub" else 0.2) or (True, "silent")
+        kl,
+        "question",
+        lambda name, late=None: time.sleep(5 if name == "hub" else 0.2) or (True, "silent"),
     )
     (tmp_path / f"{TABLE[0].label}.plist").write_text("")
     start = time.monotonic()
