@@ -1,0 +1,18 @@
+{# RM-1b: one quiet panel per machine (refetched every 30 s). Every name and sentence comes from a report: autoescaped. No button is
+   shown until the step behind it exists. CSP forbids style="": every width is an SVG attribute. #}
+{% for p in resource_panels %}<section class="rm rm-{{ p.level if p.level in ("calm", "busy", "tight", "danger") else "unknown" }}" aria-label="{{ p.name }} resources">
+<div class="rm-head"><h2>{{ p.name }}: {{ p.level }}</h2>{% if p.practice %}<span class="rm-tag">practice mode</span>{% endif %}{% if p.read %}<span class="muted small">read {{ p.read }}</span>{% endif %}</div>
+<p class="rm-why">{{ p.why }}{% if p.since %} <span class="muted">Since {{ p.since }}.</span>{% endif %}</p>
+{% if p.fresh %}{% if p.practice %}<p class="muted small">It only writes down what it would do. Nothing is closed or removed.</p>{% endif %}
+<ul class="rm-res">{% for r in p.readings %}<li{% if not r.known %} class="rm-none"{% endif %}><div class="rm-row"><b>{{ r.label }}</b><span>{{ r.text }}</span></div>
+{% if r.pct is not none %}<svg class="rm-bar" viewBox="0 0 100 6" preserveAspectRatio="none" role="img" aria-label="{{ r.label }} {{ r.pct|round|int }}% used"><rect class="trk" width="100" height="6"/><rect class="fill" width="{{ r.pct }}" height="6"/></svg>{% endif %}
+{% if r.forecast %}<div class="muted small">{{ r.forecast }}</div>{% endif %}</li>{% endfor %}</ul>
+<div class="rm-cols">
+<div><h3>Who uses the memory</h3>{% if p.owners %}<ul class="rm-list">{% for o in p.owners %}<li class="rm-row"><span>{{ o.owner }}{% if o.idle %} <span class="muted">{{ o.idle }}</span>{% endif %}</span><span>{{ o.size }}</span></li>{% endfor %}{% if p.more %}<li class="rm-row muted"><span>everything else</span><span>{{ p.more_size }}</span></li>{% endif %}</ul>{% else %}<p class="muted">Not known.</p>{% endif %}</div>
+<div><h3>Left behind</h3>{% if p.leftovers %}<ul class="rm-list">{% for x in p.leftovers %}<li><div class="rm-row"><span>{{ x.what }}{% if x.count > 1 %} × {{ x.count }}{% endif %}</span><span class="rm-tag">{{ x.would }}</span></div>
+<div class="muted small">{{ x.owner }} · {{ x.size }}{% if x.age %} · {{ x.age }} old{% endif %}{% if x.why %} · {{ x.why }}{% endif %}</div></li>{% endfor %}</ul>{% else %}<p class="muted">Nothing left behind.</p>{% endif %}</div>
+<div><h3>What it did today</h3>{% if p.did %}<ul class="rm-list">{% for d in p.did %}<li><div class="rm-row"><span>{{ d.what }}</span>{% if d.practice %}<span class="rm-tag">practice</span>{% endif %}</div>
+<div class="muted small">{{ d.time }}{% if d.freed %} · {{ d.freed }}{{ " would be freed" if d.practice else " freed" }}{% endif %}</div></li>{% endfor %}</ul>{% else %}<p class="muted">Nothing today.</p>{% endif %}</div>
+</div>
+{% if p.cost %}<p class="muted small">The manager itself uses {{ p.cost }}.</p>{% endif %}{% endif %}
+</section>{% endfor %}

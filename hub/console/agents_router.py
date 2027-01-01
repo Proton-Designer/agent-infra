@@ -19,7 +19,7 @@ from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
 from hub.console import agents as view
 from hub.console import confirm as step2
-from hub.console import register, service
+from hub.console import register, resources, service
 from hub.console.compress import Compressed
 from hub.console.rules import pill_rows
 from hub.console.teams_router import source
@@ -87,6 +87,7 @@ async def agents_page(request: Request) -> Response:
         teams=await source(request, got).teams() if source(request, got).available else [],
         team_of=(await source(request, got).everyone_extra()).get("team_of", {}),
         chat=await _personas_data(request),
+        resource_panels=await resources.panels(db),
         **await _chrome(request, got),
     )
 
