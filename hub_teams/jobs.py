@@ -48,7 +48,7 @@ names the card outright). The host's supervisor keeps `line.json` beside the que
 it urgent, whether others wait on it, and the branches bound to it. When a test or build job takes a slot, the order below is applied
 to those waiting and the door's line says what it would have picked: urgent (Ayman's mark first, then the longest wait), then anything
 that has waited 1 h, the release (the job runs on the commit its lead holds the turn to ship for, or was started with `--card` of the card the team's
-lead marked with `agent-job release`: one per team, for 6 h or until the card is done), a card in review or waited on,
+lead marked with `agent-job release`: one per team, for 6 h or until the card is done), a card whose review verdict is still missing or that another card waits on,
 the rest (short before long); equal ones take turns by team. No file, or one older than 15 minutes: every job is the rest. While
 any ticket of an older version waits, the old order holds. Deploys keep their own slot and order. The old order still decides
 every start.

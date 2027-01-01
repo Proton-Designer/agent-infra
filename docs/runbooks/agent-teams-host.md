@@ -97,7 +97,7 @@ On creation and on Start the host opens one window attached to the team's tmux s
 The old order still decides every start (`--urgent` counts as before). Beside it, each start writes to
 `~/.local/state/agent-jobs/door.jsonl` the job's card and rank, how many waited, and under `would` who the new order would
 have picked when that is another (test and build only; deploys keep their own slot and order): urgent card (Ayman's mark first, then the longest wait), waited over 1 h, release (the job
-runs on the commit somebody holds the turn to ship for, or it was started with `--card` of the card marked below), card in review or waited on, the rest (short before long); equal ones
+runs on the commit somebody holds the turn to ship for, or it was started with `--card` of the card marked below), card whose review verdict is still missing or that another card waits on, the rest (short before long); equal ones
 take turns by team.
 
 - The card is `--card <id>`, else the card of the branch the job runs in (`uv run --directory` and `make -C` are followed; a

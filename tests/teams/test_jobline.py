@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from hub.teams import truth
 from tests.teams.conftest import hub, make_team  # noqa: F401
 
 
@@ -27,19 +28,26 @@ async def test_urgent_counts_when_the_owner_or_a_lead_marked_it(hub):
     assert not any(cards[c]["waited"] for c in (mine, leads, own, high))
 
 
-async def test_a_card_in_review_or_waited_on_is_waited(hub):
+async def test_waited_is_a_missing_verdict_or_another_card_blocked_on_it(hub, monkeypatch):
     team = await make_team(hub)
+    monkeypatch.setattr(truth, "ON", True)  # reviews on the card
     reviewed = await add(team, "lead", "in review", assignee="kg2-engineer-1")
     needed = await add(team, "lead", "needed", assignee="kg2-engineer-1")
     waiting = await add(team, "lead", "waits", assignee="kg2-engineer-2")
     plain = await add(team, "lead", "plain", assignee="kg2-engineer-2")
-    for stage in ("in_progress", "review"):
-        r = await team.call("e1", "PUT", f"/v1/tasks/{reviewed}/stage", json={"stage": stage})
+    for body in ({"stage": "in_progress"}, {"stage": "review", "reviewer": "kg2-lead-1"}):
+        r = await team.call("e1", "PUT", f"/v1/tasks/{reviewed}/stage", json=body)
         assert r.status_code == 200, r.text
     r = await team.call("e2", "POST", f"/v1/tasks/{waiting}/block", json={"on_kind": "card", "on_id": needed, "reason": "after it"})  # fmt: skip
     assert r.status_code == 200, r.text
     cards = (await line(team)).json()["cards"]
     assert [cards[c]["waited"] for c in (reviewed, needed, waiting, plain)] == [True, True, False, False]  # fmt: skip
+    r = await team.call(
+        "lead", "POST", f"/v1/tasks/{reviewed}/verdict", json={"verdict": "APPROVE", "note": "read"}
+    )
+    assert r.status_code == 200, r.text
+    cards = (await line(team)).json()["cards"]
+    assert cards[reviewed]["waited"] is False, "approved, only its release is left: nobody waits"
 
 
 async def test_branches_members_and_only_this_host_and_no_text(hub):
