@@ -19,7 +19,7 @@ def answering(c: copy.Copy, name: str) -> bool:
     )  # a 503 is an answer, as the watchdog takes it
 
 
-def ensure(c: copy.Copy, name: str) -> None:
+def ensure(c: copy.Copy, name: str, takeover: str = "practice") -> None:
     if not c.loaded(name):
         if "brain" not in c.tokens:
             c.make_token("brain", "agent", "create", "brain-service", "--kind", "sdk_worker", "--tier", "local", "--scopes", "auth:introspect")  # fmt: skip
@@ -41,13 +41,8 @@ def ensure(c: copy.Copy, name: str) -> None:
             NEO4J_URI="bolt://127.0.0.1:18787",
             BRAIN_NEO4J_URI="bolt://127.0.0.1:18787",
         )
-        c.start_job(
-            name,
-            copy.chain(
-                c.repo, [sys.executable, "-m", "scripts.breakit.brainrun", SERVICES[name][0]]
-            ),
-            env,
-        )
+        command = [sys.executable, "-m", "scripts.breakit.brainrun", SERVICES[name][0]]
+        c.start_job(name, copy.chain(c.repo, command, name, c.data, takeover), env)
     if copy.wait_for(lambda: answering(c, name), 90) is None:
         raise RuntimeError(f"the copy's {name} does not answer (see {c.logs / (name + '.log')})")
     c.note_family(name)

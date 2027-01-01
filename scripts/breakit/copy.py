@@ -54,16 +54,19 @@ def chain(
 ) -> list[str]:
     """The live jobs' shape: launchd starts a parent (live: `uv run`), that runs ops/supervise.py, that runs the service. A
     plain shell stands in for the parent, and `exit $?` keeps it from turning into its child."""
-    return [
-        "/bin/sh",
-        "-c",
-        '"$0" "$@"; exit $?',
+    flags = (
+        ["--name", name, "--run-dir", str(data / "run"), "--takeover", takeover, "--"]
+        if name and data
+        else []
+    )
+    wrapper = [
         sys.executable,
         "-I",
         "-S",
         str(repo / "ops" / "supervise.py"),
-        *argv,
-    ]
+        *flags,
+    ]  # as `ops run` execs it
+    return ["/bin/sh", "-c", '"$0" "$@"; exit $?', *wrapper, *argv]
 
 
 def job(name: str) -> str:
@@ -228,14 +231,17 @@ class Copy:
         for pid in self.family(name):
             self.ledger.process(pid, name)
 
-    def start_hub(self, argv: list[str] | None = None, **settings: str) -> None:
+    def start_hub(
+        self, argv: list[str] | None = None, takeover: str = "practice", **settings: str
+    ) -> None:
         end = time.monotonic() + 10
         while (
             guard.listening(HUB_PORT) and time.monotonic() < end
         ):  # the one just stopped is still letting go
             time.sleep(0.2)
         guard.port(HUB_PORT, free=True)
-        self.start_job("hub", chain(self.repo, argv or self.hub_command()), self.env(**settings))
+        command = chain(self.repo, argv or self.hub_command(), "hub", self.data, takeover)
+        self.start_job("hub", command, self.env(**settings))
 
     def start_watchdog(self, mode: str = "on", every: int = 60) -> None:
         env = self.env(
