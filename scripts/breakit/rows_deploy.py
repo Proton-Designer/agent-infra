@@ -43,6 +43,10 @@ class Deploys:
             )
         )
         self.bad = self.commit("a hub that dies after 30 s")
+        for folder in ("", "hub", "indexer", "backups", "backups/hub", "secrets"):
+            (c.data / folder).mkdir(exist_ok=True)
+            (c.data / folder).chmod(0o700)  # prod.sh refuses a data folder that others can read
+        c.logs.chmod(0o700)
         self.bin = c.root / "deploybin"
         self.bin.mkdir(exist_ok=True)
         self.agents = c.root / "agents"
