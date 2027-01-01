@@ -9,10 +9,9 @@ import sys
 import time
 
 from scripts.breakit import copy
-from scripts.breakit.rows import GREEN, RED, Result, hub_argv, row, said_since
+from scripts.breakit.rows import GREEN, RED, Result, hub_argv, keeper_lines, row, said_since
 
 NODE = "node-mini"
-STALE_S = 180.0  # ops/services.py NODE_STALE_S: a node older than this is shown as a problem
 
 
 def _heard(c: copy.Copy) -> tuple[bool, str]:
@@ -85,18 +84,28 @@ def node_crash(c: copy.Copy, r: Result) -> None:
 @row("node-hang", "hub-node", "hub-node frozen (SIGSTOP)")
 def node_hang(c: copy.Copy, r: Result) -> None:
     ensure(c)
-    old, t0 = c.pid("hub-node"), time.time()
+    time.sleep(20)
+    old, t0, before = c.pid("hub-node"), time.time(), len(keeper_lines(c))
     assert old
     os.kill(old, signal.SIGSTOP)
     try:
-        time.sleep(STALE_S + 120)
-        connected, at = _heard(c)
-        r.detected = f"the hub's record after {time.time() - t0:.0f} s: connected={connected}, last heard {_age(at):.0f} s ago"
+        took = copy.wait_for(
+            lambda: (
+                c.pid("hub-node") not in (None, old)
+                and _heard(c)[0]
+                and _age(_heard(c)[1]) < time.time() - t0
+            ),
+            720,
+            5,
+        )
+        c.note_family("hub-node")
+        lines = [x for x in keeper_lines(c)[before:] if x.startswith("hub-node")]
+        r.detected = "; ".join(lines)[:220] or "not by the keeper"
         r.recovered = (
-            "no: nothing restarts a frozen hub-node" if c.pid("hub-node") == old else "yes"
+            f"connected again after {took:.0f} s" if took is not None else "not within 720 s"
         )
         r.says = said_since(c, t0)
-        r.colour = RED if c.pid("hub-node") == old else GREEN
+        r.colour = GREEN if took is not None else RED
     finally:
         if copy.ledger.started_at(old) is not None:
             os.kill(old, signal.SIGCONT)

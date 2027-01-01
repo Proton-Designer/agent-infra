@@ -70,6 +70,8 @@ def settle(c: copy.Copy) -> None:
     # with a time in it, so that the next run judges at once; empty limits, or one row's restarts would count against the next
     (c.data / "run").mkdir(exist_ok=True)
     (c.data / "run" / "keeper.json").write_text(json.dumps({"at": time.time(), "services": {}}))
+    # the starts of rows before this one: three would read as a hub that flaps, and the keeper would leave it alone
+    (c.data / "run" / "hub.starts").unlink(missing_ok=True)
     for f in (c.data / "run" / "say").glob("keeper*.txt"):
         f.unlink()
     shutil.rmtree(c.data / "heartbeat", ignore_errors=True)
@@ -245,9 +247,7 @@ def loop_ends(c: copy.Copy, r: Result) -> None:
     "one background loop (rules) stops passing: no error, no end",
 )
 def loop_stalls(c: copy.Copy, r: Result) -> None:
-    _loop_fault(c, r, "stall", "rules", 660, 420)
-    if r.colour == RED:
-        r.note = "the keeper restarts only an ENDED loop; a silent one stays silent (phase 5)"
+    _loop_fault(c, r, "stall", "rules", 660, 600)  # late, then the keeper's five looks
 
 
 # ------------------------------------------------------------------------------------------------------------- database
@@ -255,8 +255,8 @@ def loop_stalls(c: copy.Copy, r: Result) -> None:
 
 @row("db-locked", "database file", "another program holds the database's write lock for 7 minutes")
 def db_locked(c: copy.Copy, r: Result) -> None:
+    hub, t0 = service_pid(c), time.time()
     held = sqlite3.connect(c.db, timeout=30, isolation_level=None)
-    t0 = time.time()
     try:
         held.execute("BEGIN IMMEDIATE")
         seen = copy.wait_for(
@@ -267,8 +267,9 @@ def db_locked(c: copy.Copy, r: Result) -> None:
         r.detected = (
             f"{seen:.0f} s (/readyz: database writes)" if seen is not None else "not within 420 s"
         )
-        time.sleep(max(0, 420 - (time.time() - t0)))
+        time.sleep(max(0, 600 - (time.time() - t0)))  # the keeper says it, the heartbeat sends it
         r.says = said_since(c, t0)
+        left_alone = service_pid(c) == hub
     finally:
         held.close()
     took = copy.wait_for(c.ready, 180, 2)
@@ -277,8 +278,12 @@ def db_locked(c: copy.Copy, r: Result) -> None:
         if took is not None
         else "not within 180 s of the release"
     )
-    r.colour = GREEN if took is not None and seen is not None else RED
-    r.note = "nothing ends the program that holds the lock; the hub works again once it lets go"
+    told = "Another program holds" in r.says
+    r.colour = GREEN if took is not None and seen is not None and left_alone and told else RED
+    r.note = (
+        f"the hub was {'left running' if left_alone else 'RESTARTED'}; the holder was {'named' if told else 'NOT named'}; "
+        "nothing ends the program that holds the lock"
+    )
 
 
 @row(
