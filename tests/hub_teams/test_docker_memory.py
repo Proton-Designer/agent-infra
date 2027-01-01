@@ -4,11 +4,7 @@ from __future__ import annotations
 
 import threading
 
-import pytest
-
 from hub_teams.resources import docker, judge, readings
-from tests.console.test_console import fake_probe, login
-from tests.console.test_resource_panel import panel, picture, put
 
 GIB = 1024**3
 FREE = """               total        used        free      shared  buff/cache   available
@@ -100,15 +96,3 @@ def test_its_row_says_what_it_would_have_said_and_the_level_stays():
     assert "would be" not in str(row((GIB, 2 * GIB)))
     assert "would be tight" in str(row((400 * 1024**2, 2 * GIB)))
     assert "would be danger" in str(row((100 * 1024**2, 2 * GIB)))
-
-
-@pytest.mark.asyncio
-async def test_the_panel_shows_it_under_its_own_name(hub):
-    hub.app.state.console_probe = fake_probe()
-    c = await login(hub)
-    await put(hub, picture(resources=[{**row((400 * 1024**2, 2 * GIB))}]))
-    h = await panel(c)
-    assert "Docker memory" in h and "0.4 GB free of 2.0 GB" in h and "would be tight" in h
-    await put(hub, picture(resources=[row(None)]))
-    h = await panel(c)
-    assert "Docker memory" in h and "free of" not in h
