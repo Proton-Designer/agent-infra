@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -263,3 +264,51 @@ def planted_old_rotation(c: copy.Copy, r: Result) -> None:
     if "_kept" in (c.repo / "ops" / "backup.py").read_text():
         raise RuntimeError("this checkout already has the new rule: set the old one by hand")
     _many_deploys(c, r, c.repo)
+
+
+@row(
+    "selftest-fails",
+    "selftest, drills, weekly probe",
+    "one check of the nightly self-test fails (the backup drill)",
+)
+def selftest_fails(c: copy.Copy, r: Result) -> None:
+    if "selftest" not in c.tokens:
+        c.make_token("selftest", "agent", "create", "selftest", "--kind", "sdk_worker", "--tier", "local", "--scopes", "hub:read,hub:send,hub:tasks")  # fmt: skip
+    ok = "/usr/bin/true"
+    env = c.env(
+        HUB_TOKEN_SELFTEST=c.tokens["selftest"],
+        HUB_URL=f"http://127.0.0.1:{copy.HUB_PORT}",
+        SECURITY="/usr/bin/false",  # no Keychain
+        CAFFEINATE="",
+        COST="",
+        DOD=ok,
+        TSX=ok,
+        FALLBACK=ok,
+        STALE=ok,
+        TASKCHECK=ok,
+        REDTEAM_DUE=ok,
+        DRILL_BACKUP="/usr/bin/false",  # the fault
+        POST=f"{sys.executable} {c.repo / 'scripts' / 'selftest_post.py'}",  # the default would sync the checkout with uv
+    )
+    t0 = time.time()
+    done = subprocess.run(["/bin/bash", str(c.repo / "scripts" / "selftest.sh")], cwd=c.root, env=env, capture_output=True, text=True, timeout=300, check=False)  # fmt: skip
+    if done.returncode != 1 or "could not post" in done.stderr:
+        raise RuntimeError(
+            f"the self-test did not run as meant: exit {done.returncode}, {done.stderr[-200:]}"
+        )
+    time.sleep(90)  # whatever would ring has rung by now
+    con = sqlite3.connect(f"file:{c.db}?mode=ro", uri=True, timeout=10)
+    since = datetime.fromtimestamp(t0, UTC).isoformat()[:19]
+    got = con.execute(
+        "SELECT sender_id, room_id, body FROM messages WHERE created_at >= ?", (since,)
+    ).fetchall()
+    con.close()
+    told = [f"{who} in {room}: {str(body)[:110]}" for who, room, body in got]
+    others = [x for x in told if not x.startswith("selftest in room-ops")]
+    r.detected = (
+        "at once, by the self-test itself: one line in #ops" if told else "no line reached #ops"
+    )
+    r.recovered = "no: nothing acts on a FAIL and nothing repeats it"
+    r.says = f"{'; '.join(told) or 'nothing'}; alarm address: {said_since(c, t0)}"[:400]
+    r.colour = GREEN if others or (c.alarms and c.alarms.since(t0)) else RED
+    r.note = "a FAIL is a line in a room; nobody is pushed or given the task"
