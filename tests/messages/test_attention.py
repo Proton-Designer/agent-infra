@@ -440,6 +440,35 @@ async def test_the_hub_down_alarm_is_recorded_once_outside_the_budget_and_never_
     assert await attention.pushes_today(on.db, NOON) == 0  # the hub's own reserve, not the budget
 
 
+async def test_a_sentence_the_heartbeat_passed_on_is_recorded_with_its_name_and_time(on, tmp_path):
+    alerts, at = tmp_path / "alerts", int(NIGHT.timestamp())
+    lines = [
+        f"{at} hub",  # the old format still reads
+        f"{at + 60} say:database The hub's database is damaged. ",
+        f"{at + 120} say:backup The hub's backup has failed twice in a row. ",
+        f"{at + 180} say:something-new A word nobody knows yet.",
+        f"{at - 10**6} say:backup Long ago.",
+        f"{at} say:",
+    ]
+    alerts.write_text("\n".join(lines) + "\n")
+    assert await attention.collect(on.db, None, NOON, alerts=alerts) == 4
+    assert await attention.collect(on.db, None, NOON, alerts=alerts) == 0
+    rows = await on.db.fetchall(
+        "SELECT m.body, m.data, i.state, i.seq, i.pushed_at FROM attention_items i JOIN messages m ON m.seq=i.seq ORDER BY i.pushed_at"
+    )
+    assert [r["body"] for r in rows][1:] == [
+        "The hub's database is damaged.",
+        "The hub's backup has failed twice in a row.",
+        "A word nobody knows yet.",
+    ]
+    assert [json.loads(r["data"]).get("name") for r in rows] == [None, "database", "backup", "something-new"]  # fmt: skip
+    assert rows[2]["pushed_at"] == attention._iso(NIGHT + timedelta(seconds=120))
+    for r in rows:  # it rang already
+        assert r["state"] == "pushed" and await attention.judge(on.db, r["seq"], NOON) is False
+    # the hub and its database: the hub's own reserve; the two others are pushes of the day
+    assert await attention.pushes_today(on.db, NIGHT + timedelta(minutes=5)) == 2
+
+
 async def test_held_requests_are_told_to_him_without_a_ring(on):
     await on.make("w1")
     async with on.db.write() as c:

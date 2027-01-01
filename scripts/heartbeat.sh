@@ -72,7 +72,9 @@ if [ -n "$NTFY_URL" ]; then
     said="$STATE/said-$(basename "$f" .txt)"
     cmp -s "$f" "$said" && continue
     text="$(head -c 400 "$f" | tr -d '"\\\r' | tr '\n' ' ')"
-    if request "$NTFY_URL" "header = \"Title: Agent Hub needs a look\"" "data = \"$text\""; then cp "$f" "$said"
+    if request "$NTFY_URL" "header = \"Title: Agent Hub needs a look\"" "data = \"$text\""; then
+      cp "$f" "$said"
+      echo "$(date +%s) say:$(basename "$f" .txt) $text" >>"$STATE/alerts"  # the hub records it, as the line at the end of this file
     else echo "heartbeat: $(basename "$f" .txt): could not be sent; trying again next run" >&2; fi
   done
 fi

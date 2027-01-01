@@ -65,7 +65,7 @@ LEVEL_WORDS = {
     "record": "Nothing for you to do: the digest and Activity.",
 }
 LEVELS = {
-    "hubdown": "now", "alive": "now", "permission": "now", "item": "now",
+    "hubdown": "now", "said": "now", "alive": "now", "permission": "now", "item": "now",
     "oauth_auto_approve": "now", "revoked": "now", "slack_peer_changed": "now",  # who got in: as loud as before
     "needs-you": "today",  # the blocker pass says more, when there is one
     "input": "today", "ask": "today", "stuck": "today", "unread": "today", "silent": "today", "machine": "today",
@@ -232,6 +232,10 @@ async def allow(
 
 
 _HEARTBEAT = re.compile(r"^(\d{9,11}) (hub and brain|hub|brain)$")
+# a sentence some program left for the heartbeat to send (run/say/<name>.txt), whatever its name
+_SAID = re.compile(r"^(\d{9,11}) say:([\w.-]{1,60}) (.{1,500})$")
+# the hub itself or its database: the hub's own reserve, like "hub is down". Every other sentence is a push of the day's budget
+_SAID_RESERVE = frozenset({"database", "keeper-hub"})
 
 
 async def collect(
@@ -239,7 +243,8 @@ async def collect(
 ) -> int:
     """Raise, once each, what no code path posts by itself: a permission prompt left waiting (232), a message unread at the
     end of the wake ladder (234), requests held for a usage window (237), and the hub-down alarm that rang him while the hub
-    could not (238: `alerts` is the file heartbeat.sh writes; it already rang, so it is only recorded and counted)."""
+    could not (238: `alerts` is the file heartbeat.sh writes; it already rang, so it is only recorded and counted), and the
+    sentences it passed on for other programs."""
     from hub.delivery import hook_presence, ladder, quota, unread
     from hub.messages import system_posts
 
@@ -284,6 +289,19 @@ async def collect(
             )
         )
     for line in (await asyncio.to_thread(_read, alerts))[-20:] if alerts else []:
+        said = _SAID.match(line)
+        if said and now.timestamp() - int(said.group(1)) < 2 * 86400:
+            name = said.group(2)
+            found.append(
+                dict(
+                    subject=f"said:{said.group(1)}:{name}",
+                    cls=INTERRUPT,
+                    source=HUB if name in _SAID_RESERVE else None,
+                    pushed_at=_iso(datetime.fromtimestamp(int(said.group(1)), UTC)),
+                    text=said.group(3).strip(),
+                    data={"alert": "said", "name": name},
+                )
+            )
         m = _HEARTBEAT.match(line)
         if m and now.timestamp() - int(m.group(1)) < 2 * 86400:
             rang = datetime.fromtimestamp(int(m.group(1)), UTC)
