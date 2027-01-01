@@ -148,6 +148,7 @@ async def add_project_task(
     done_when: str = "",
     reviewer: str | None = None,
     attach: atts.Attach | None = None,
+    after: str | None = None,
 ) -> dict[str, Any]:
     cm.need_tasks(ctx)
     title = cm.check_title(title).strip()
@@ -174,6 +175,10 @@ async def add_project_task(
     )
     if outsider and not cm.is_owner(ctx):
         raise HubError(422, f"{assignee} is not on this project")
+    if after and not (team and not outsider):
+        raise HubError(
+            422, "only a team's task can start after another task: choose a team's project"
+        )
     if team and not outsider:
         lead = team["lead_agent_id"]
         if assignee and not await _exists(db, assignee):
@@ -182,7 +187,7 @@ async def add_project_task(
         if reviewer and reviewer != who and reviews.truth.ON:  # refused before anything is added
             await reviews.check_reviewer(db, team["id"], who, reviewer)
         out = await pipeline.add_task(
-            db, state, ctx, team["id"], title, spec, assignee=who, directive_id=project_id, priority=priority, due_at=due_at, attach=attach,
+            db, state, ctx, team["id"], title, spec, assignee=who, directive_id=project_id, priority=priority, due_at=due_at, attach=attach, after=after,
         )  # fmt: skip
         task_id = out["id"]
         note = "Nobody has it yet."

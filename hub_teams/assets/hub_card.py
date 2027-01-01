@@ -342,16 +342,74 @@ def _failed(status: int, got: dict[str, Any]) -> int:
 FIELDS = ("done_when", "may_touch", "return_format")
 
 
+# NIGHT-17: the fields are read as people write them: any case; a space, `_` or `-` between the words; "-", "#" or "**" in front; a
+# heading with the text below it; two on one line; "Return:" and "Report:" for return_format. The same reader is in hub/gates/directive_fields.py
+# (that one runs on team machines without the hub); tests/gates/test_fields_as_written.py holds both to the same cases.
+_LINE = re.compile(
+    r"^[ \t]*(?P<mark>(?:[-*>]|#{1,6})[ \t]*)?(?P<bold>\*\*|__)?(?P<name>done[ _-]?when|may[ _-]?touch|return(?:[ _-]?format)?|report)"
+    r"(?:\*\*|__)?[ \t]*(?P<colon>:)?(?:\*\*|__)?(?P<rest>.*)$",
+    re.I,
+)
+_NAMED = re.compile(
+    r"^[ \t]*(?:[-*>][ \t]*)?(?:done_when|may_touch|return_format)\b", re.I
+)  # it ends the block above
+_INLINE = re.compile(r"(?<=[.;]) +(?=(?:done[ _]when|may[ _]touch|return[ _]format)[ \t]*:)", re.I)
+
+
+def _label(line: str) -> tuple[str, str] | None:
+    """(the word, what follows it on the line) when the line names a field: with a colon, or as a heading of its own."""
+    m = _LINE.match(line)
+    if not m:
+        return None
+    rest = m["rest"].strip()
+    if not m["colon"]:
+        heading = "#" in (m["mark"] or "") or m["bold"]
+        if not heading or (rest and not rest.startswith("(")):
+            return None
+        rest = ""
+    return m["name"].lower(), rest
+
+
+def fields_in(text: str) -> dict[str, str]:
+    """The fields the text holds, each with what it says (on its line, else on the lines below up to the next heading)."""
+    lines = _INLINE.sub("\n", text).splitlines()
+    got: dict[tuple[str, bool], str] = {}
+    for i, line in enumerate(lines):
+        if not (found := _label(line)):
+            continue
+        word, value = found
+        if not value:
+            below: list[str] = []
+            for nxt in lines[i + 1 :]:
+                if (
+                    nxt.lstrip().startswith("#")
+                    or _label(nxt)
+                    or _NAMED.match(nxt)
+                    or (below and not nxt.strip())
+                ):
+                    break
+                if nxt.strip():
+                    below.append(nxt.strip())
+            value = " ".join(below)
+        name = {"d": "done_when", "m": "may_touch", "r": "return_format"}[word[0]]
+        if value := " ".join(value.split())[:500]:
+            got.setdefault(
+                (name, word == "report"), value
+            )  # "Report:" only where nothing says "Return"
+    names = ("done_when", "may_touch", "return_format")
+    return {n: v for n in names if (v := got.get((n, False)) or got.get((n, True)))}
+
+
 def spec_fields(spec: str, given: dict[str, str]) -> dict[str, str]:
-    """The three fields: as given on the command line, else that line of the spec file. Nothing is made up."""
+    """The three fields: as given on the command line, else as the spec file says them. Nothing is made up."""
     try:
         text = Path(spec).expanduser().read_text(errors="replace")[:200_000]
     except OSError:
         text = ""
     out = {}
+    found = fields_in(text)
     for name in FIELDS:
-        found = re.search(rf"^[ \t]*[-*]?[ \t]*{name}[ \t]*:[ \t]*(\S.*)$", text, re.M | re.I)
-        if value := " ".join((given.get(name) or (found[1] if found else "")).split())[:500]:
+        if value := " ".join((given.get(name) or found.get(name, "")).split())[:500]:
             out[name] = value
     return out
 
@@ -371,6 +429,12 @@ def parent(card: str, above: str) -> int:
     return 0
 
 
+def _after(flags: dict[str, str]) -> str:
+    """`--after <card>`: it starts when that card is done; `--when-live <card>`: when it is live."""
+    live = flags.get("--when-live", "")
+    return f"live:{live}" if live else flags.get("--after", "")
+
+
 def dispatch(
     assignee: str,
     title: str,
@@ -379,6 +443,7 @@ def dispatch(
     given: dict[str, str] | None = None,
     above: str = "",
     kind: str = "",
+    after: str = "",
 ) -> int:
     """A task given to a member IS a card: the hub wakes them with it; its details are where the spec is."""
     tok = token()
@@ -420,6 +485,7 @@ def dispatch(
         "details": details,
         "assignee": assignee,
         **({"parent_id": above} if above else {}),
+        **({"after": after} if after else {}),
     }
     status, got = call(f"/v1/teams/{urllib.parse.quote(team)}/tasks", body, tok, CLI_TIMEOUT_S)
     if status not in (200, 201):
@@ -463,6 +529,12 @@ def sent(to: str, flags: dict[str, str]) -> int:
     if spec := flags.get("--spec", ""):
         fields = spec_fields(spec, {})
         body["details"] = "\n".join([f"Spec: {spec}", *(f"{k}: {v}" for k, v in fields.items())])
+    if after := _after(flags):
+        body["after"] = after
+    if said := flags.get(
+        "--details", ""
+    ):  # a card that waits: the message is not typed, so it is here
+        body["details"] = "\n".join(x for x in (body.get("details", ""), said) if x)
     status, got = call("/v1/pipeline/dispatch", body, tok, CLI_TIMEOUT_S)
     if status == 200:
         print(got.get("task_id", ""))
@@ -481,6 +553,9 @@ def sent(to: str, flags: dict[str, str]) -> int:
 JUDGED = re.compile(r"(?P<ref>[\w./-]*)@(?P<sha>[0-9a-f]{7,40})(?![0-9A-Za-z])")
 BASE = re.compile(r"(?:\b(?:off|base|from|main|onto)\s*)$", re.I)
 RAN = re.compile(r"^[ \t]*[-*]?[ \t]*ran[ \t]*:.*$", re.I | re.M)
+SAME = re.compile(
+    r"^[ \t]*[-*]?[ \t]*same[ \t]*:.*$", re.I | re.M
+)  # a defect that was there the round before
 NOTE_MAX = 1900
 
 
@@ -514,10 +589,9 @@ def verdict(card: str, value: str, review: str, sha: str = "") -> int:
             print(f"hub-card: which commit did you judge ({why})? pass --sha", file=sys.stderr)
             return 1
         sha = found[0]
-    # the re-run lines first: a long review is cut at the end, and the hub reads them
-    head = "\n".join(
-        [f"review file: {path.resolve()}", *(m.group(0).strip() for m in RAN.finditer(text))]
-    )
+    # the re-run and `same:` lines first: a long review is cut at the end, and the hub reads them
+    lines = [m.group(0).strip() for m in (*RAN.finditer(text), *SAME.finditer(text))]
+    head = "\n".join([f"review file: {path.resolve()}", *lines])
     body = {"verdict": value, "sha": sha, "note": f"{head}\n{text}"[:NOTE_MAX]}
     status, got = call(f"/v1/tasks/{urllib.parse.quote(card)}/verdict", body, tok, CLI_TIMEOUT_S)
     if status != 200:
@@ -552,6 +626,8 @@ def main(argv: list[str]) -> int:
             "--team",
             "--parent",
             "--kind",
+            "--after",
+            "--when-live",
             *("--" + n.replace("_", "-") for n in FIELDS),
         }
         if "--spec" in flags and set(flags) <= known:
@@ -564,6 +640,7 @@ def main(argv: list[str]) -> int:
                 given,
                 flags.get("--parent", ""),
                 flags.get("--kind", ""),
+                _after(flags),
             )
     if len(argv) == 3 and argv[0] == "parent":
         return parent(argv[1], argv[2])
@@ -572,12 +649,13 @@ def main(argv: list[str]) -> int:
     if argv[:1] == ["sent"] and len(argv) >= 4 and len(argv) % 2 == 0:
         flags = dict(zip(argv[2::2], argv[3::2]))  # noqa: B905  (Python 3.9; the count is even)
         one_of = {"--card", "--new", "--review", "--second-review"}
-        if set(flags) <= {*one_of, "--spec", "--team"} and len(set(flags) & one_of) == 1:
+        later = {"--after", "--when-live", "--details"} if "--new" in flags else set()
+        if set(flags) <= {*one_of, "--spec", "--team", *later} and len(set(flags) & one_of) == 1:
             return sent(argv[1], flags)
     if argv[:1] == ["verdict"] and (len(argv) == 4 or (len(argv) == 6 and argv[4] == "--sha")):
         return verdict(argv[1], argv[2], argv[3], argv[5] if len(argv) == 6 else "")
     print(
-        'usage: hub-card new "title" | bind <card id> | dispatch <assignee> "title" --spec <path> [--team <id>] [--done-when X] [--may-touch Y] [--return-format Z] [--parent <card id>] [--kind report] | parent <card id> <parent>|none | reassign <card id> <assignee> | verdict <card id> APPROVE|CHANGES <review file> [--sha X] | sent <member> --card <id>|--review <id>|--second-review <id>|--new "title" [--spec <path>]',
+        'usage: hub-card new "title" | bind <card id> | dispatch <assignee> "title" --spec <path> [--team <id>] [--done-when X] [--may-touch Y] [--return-format Z] [--parent <card id>] [--kind report] [--after <card id> | --when-live <card id>] | parent <card id> <parent>|none | reassign <card id> <assignee> | verdict <card id> APPROVE|CHANGES <review file> [--sha X] | sent <member> --card <id>|--review <id>|--second-review <id>|--new "title" [--spec <path>]',
         file=sys.stderr,
     )
     return 2

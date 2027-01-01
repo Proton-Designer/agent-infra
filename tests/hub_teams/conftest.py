@@ -15,6 +15,13 @@ def on_server(folder: str, *command: str) -> list[str]:
     return ["tmux", "-S", str(Path(folder) / f"tmux-{os.getuid()}" / "default"), *command]
 
 
+@pytest.fixture(autouse=True)
+def no_session_of_the_one_who_runs_this(monkeypatch):
+    """A team member that runs the tests has its own session id in its environment, and a launch.sh takes that before the one written in it."""
+    for name in ("TEAM_SESSION_ID", "TEAM_NEW_SESSION"):
+        monkeypatch.delenv(name, raising=False)
+
+
 @pytest.fixture
 def own_server(monkeypatch):
     """Every `tmux` of this test goes to a server of its own. On the shared one the real teams live, and between two tests of the other

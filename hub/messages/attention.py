@@ -87,6 +87,29 @@ MODE_KEY = "alert_levels_mode"
 PASS_WAIT_S = 600  # a wait on him this young with no pass yet: its push holds for the pass
 RECHECK_S = 120
 
+# NIGHT-18: a DM that only answers him ("Yes, I got it.") is not something for him to answer. Told by what the message is, and narrowly:
+# a reply in the thread of his message or said within minutes of it, one short paragraph, no question, and none of the words by which anything is asked of him or said to
+# be stuck. Anything else stays in Needs you: when unsure, it is a question.
+ANSWER_S = 900
+ANSWER_MAX = 250
+_ASKS = re.compile(
+    r"\?|\b(?:you|your|yours|please|me|need\w*|block\w*|stuck|wait\w*|confirm\w*|approv\w*|reply|decide|choose|yes or no|cannot|unable|"
+    r"can['’]t|couldn['’]t|fail\w*|error\w*|stopped|refus\w*)\b",
+    re.I,
+)
+
+
+def only_answers(
+    body: str, requires_ack: bool, asked_at: str | None, said_at: str, in_his_thread: bool = False
+) -> bool:
+    """`asked_at`: his newest message in that chat before this one. `in_his_thread`: it is a reply to a message of his."""
+    text = (body or "").strip()
+    if requires_ack or not text or "\n" in text or len(text) > ANSWER_MAX or _ASKS.search(text):
+        return False
+    soon = bool(asked_at) and (_t(said_at) - _t(str(asked_at))).total_seconds() <= ANSWER_S
+    return in_his_thread or soon
+
+
 ON = False
 BUDGET = 8
 PER_SOURCE = 2  # pushes a day that any one agent can cause; the rest are held for the digest

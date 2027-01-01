@@ -6,6 +6,9 @@ owner answers, never the assignee. A verdict is about one commit (card_reviews r
 current state): APPROVE of a commit that is no longer the card's tip approves nothing newer. CHANGES sends the card back to In progress (also when the work is already on main: it stays open), or to the backlog when nobody holds it any more, and its lead is told. A card with a
 reviewer is completed by git only after APPROVE (hub/rules/hygiene.py).
 
+NIGHT-13: a `same: <the defect>` line in a CHANGES on a later round says the defect was there the round before. The card then keeps its
+holder and is blocked on the team's lead, so there is no third try by itself. A lead's own card only shows it on its chip.
+
 One more thing counts as a verdict: the team's lead ships the card (`shipped`, sent by foundry/ship after the merge and the check).
 
 A verdict on a card that is finished by then is recorded and moves nothing; CHANGES is told to the team's lead (hub.teams.late). Nobody
@@ -34,10 +37,12 @@ from hub.teams import common as cm
 VERDICTS = ("APPROVE", "CHANGES")
 SAID_MAX = 4000  # the reviewer's 2000 and the recorded `ran:` lines put in front: neither pushes the other out
 SHA = re.compile(r"[0-9a-f]{7,40}")
+SAME = re.compile(r"^[ \t]*[-*]?[ \t]*same[ \t]*:[ \t]*([^<\s].*)$", re.I | re.M)
 SEATS = {
     1: "card_reviews",
     2: "card_second_reviews",
 }  # the card's reviewer, and the second one; read both as `both_card_reviews`
+NO_DEFECT = ("none", "no", "n/a", "na", "-")  # "same: none" says there is no such defect
 NOBODY = "none"  # second_reviewer=none: the card has one reviewer again
 
 
@@ -324,6 +329,28 @@ async def _put(c: Any, task_id: str, state: str, ts: str, others: list[Any]) -> 
         )
 
 
+def defects(note: str) -> str:
+    """The defects the reviewer names as there before, each once. ("<...>" is the format being quoted, not a defect.)"""
+    said = (x.strip() for x in SAME.findall(note))
+    return "; ".join(dict.fromkeys(x for x in said if x.rstrip(".").lower() not in NO_DEFECT))[:300]
+
+
+async def _again(c: Any, task_id: str, reviewer: str, judged: str, handed_in: bool) -> bool:
+    """A later round of a card that was sent back: handed in again, or another commit than every one sent back. Not after this reviewer's
+    own APPROVE since: then the two are not in a row."""
+    async with c.execute(
+        "SELECT agent_id, json_extract(detail,'$.verdict') AS verdict, json_extract(detail,'$.sha') AS sha FROM audit_log"
+        " WHERE target=? AND action='task.review.verdict' ORDER BY rowid",
+        (task_id,),
+    ) as cur:
+        rows = await cur.fetchall()
+    back = {r["sha"] for r in rows if r["verdict"] == "CHANGES"}
+    mine = [r["verdict"] for r in rows if r["agent_id"] == reviewer]
+    if not back or mine[-1:] == ["APPROVE"]:
+        return False
+    return handed_in or bool(judged and judged not in back)
+
+
 async def verdict(
     db: Database,
     state: Any,
@@ -333,7 +360,7 @@ async def verdict(
     note: str | None,
     sha: str = "",
 ) -> dict[str, Any]:
-    from hub.teams import pipeline
+    from hub.teams import blockers, pipeline
 
     asked = await named(db, task_id)
     if not asked:
@@ -371,6 +398,8 @@ async def verdict(
     lead, told_to = team["lead_agent_id"], None
     waited: list[str] = []
     against = None
+    same = defects(own) if value == "CHANGES" else ""
+    twice, stuck, boss = False, False, None  # boss: (lead, their room, seq) of the note to the lead
     async with db.write() as c:
         # the state as it is now: the card may have been finished while the verdict was being checked
         async with c.execute(
@@ -417,14 +446,28 @@ async def verdict(
                 said = f"{said}\n(moved to review by this verdict)"[:SAID_MAX]
             if waited:
                 said = f"{said[: SAID_MAX - 200]}\n(still waited for: the verdict of {waited[0]})"
+            twice = bool(same) and await _again(c, task_id, ctx.agent_id, judged, before == "review")  # fmt: skip
+            stuck = twice and new == "working" and lead != holder and await blockers.alive(db, lead)
+            if stuck:
+                new, moved = "input_required", True
+                head = f"{value}: SAME DEFECT TWICE, do not start another try: the card waits for {lead}."
+                said = f"{head}\n{said.removeprefix(f'{value}: ')}"[:SAID_MAX]
             await _put(c, task_id, new, ts, others)
+            if stuck:
+                why = f"{blockers.SAME_TWICE}{same}"
+                await c.execute(
+                    "UPDATE tasks SET blocked_since=? WHERE message_id=?", (ts, task_id)
+                )
+                await blockers.open_row(c, task_id, ctx.agent_id, ("agent", lead), why, (None, None), ts, told=True)  # fmt: skip
+                await audit(c, ctx.agent_id, "task.block", task_id, {"on_kind": "agent", "on_id": lead, "reason": why})  # fmt: skip
+                text = f"Your turn: card {task_id} is blocked on you, {why}. {holder} holds it and starts no third try: unblock, reassign or split it."  # fmt: skip
+                boss = (lead, *await system_posts.insert_agent(c, lead, text, {"kind": "same_defect", "cards": [task_id]}))  # fmt: skip
         # '' = the card's current state; the commit's own row is what was said about it, kept
         keys = ([""] if current else []) + ([judged] if judged else [])
         for seat, who in [(x["seat"], x["reviewer_id"]) for x in mine] or [(1, ctx.agent_id)]:
             await _write(c, task_id, seat, keys, who, value, ctx.agent_id, ts)
-        await audit(
-            c, ctx.agent_id, "task.review.verdict", task_id, {"verdict": value, "sha": judged}
-        )
+        detail = {"verdict": value, "sha": judged} | ({"same": same} if same else {})
+        await audit(c, ctx.agent_id, "task.review.verdict", task_id, detail | ({"same_twice": True} if twice else {}))  # fmt: skip
         if finished:
             await late.keep_in(c, ctx.agent_id, task_id, before, said)
             if value == "CHANGES" and cm.is_owner(ctx):
@@ -460,6 +503,9 @@ async def verdict(
             told = (to, "", 0)
         return await _late(state, task_id, value, before, judged, stale, tip, told, warning)
     await dtasks._announce(db, state.notifier, ctx.agent_id, posted)  # noqa: SLF001
+    notifier = getattr(state, "notifier", None)
+    if boss and notifier is not None and boss[2] is not None:
+        await notifier.publish(boss[1], boss[2], [boss[0]])
     if told_to:
         await pipeline._dm(  # noqa: SLF001
             db, state, ctx, told_to, f"{said}\n(task {task_id})",
@@ -468,7 +514,7 @@ async def verdict(
     if value == "CHANGES":
         await cm.emit(
             state, db, "task.stage",
-            {"task_id": task_id, "team_id": team["id"], "stage": pipeline.stage_of(new, False), "from_stage": "review",
+            {"task_id": task_id, "team_id": team["id"], "stage": pipeline.stage_of(new, stuck), "from_stage": "review",
              "assignee_id": holder},
             team["id"],
         )  # fmt: skip

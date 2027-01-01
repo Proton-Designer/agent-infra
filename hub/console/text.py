@@ -14,6 +14,10 @@ def reveal(text: str | None) -> str:
     return _HIDDEN.sub(lambda m: f"[hidden U+{ord(m.group()):04X}]", text)
 
 
+# for one cut line of plain text, where Markdown marks would show as typed (`__` stays, names use it)
+MARKS = re.compile(r"\*\*|`|^#{1,6}\s+", re.MULTILINE)
+
+
 _CTRL = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 

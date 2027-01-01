@@ -145,6 +145,30 @@ def _asks(data_json: str | None) -> list[str]:
     )
 
 
+ANSWERS_READ = 5  # more unread than this from one agent is not a plain answer
+
+
+async def _only_answers(db: Database, owner: str, room: str, who: str, n: int) -> bool:
+    """Every unread message of this agent is a plain answer to what he wrote (attention.only_answers)."""
+    if n > ANSWERS_READ:
+        return False
+    said = await db.fetchall(
+        "SELECT m.seq, m.body, m.requires_ack, m.created_at, q.sender_id AS root_by FROM messages m LEFT JOIN messages q ON q.id=m.thread_root"
+        " WHERE m.room_id=? AND m.sender_id=? AND "
+        + services.not_automatic("m.sender_id")
+        + " ORDER BY m.seq DESC LIMIT ?",
+        (room, who, n),
+    )
+    for m in said:
+        his = await db.fetchone(
+            "SELECT created_at FROM messages WHERE room_id=? AND sender_id=? AND seq<? ORDER BY seq DESC LIMIT 1",
+            (room, owner, m["seq"]),
+        )
+        if not attention.only_answers(m["body"], bool(m["requires_ack"]), his["created_at"] if his else None, m["created_at"], m["root_by"] == owner):  # fmt: skip
+            return False
+    return bool(said)
+
+
 async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
     from hub.dashboard.router import _task_title
 
@@ -237,6 +261,8 @@ async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
         if not usable(who):
             hide(who, "test", r["n"], r["last"], f"{r['n']} unread from {who}")
             continue
+        if await _only_answers(db, owner, r["room"], who, r["n"]):
+            continue  # it stays unread in Chat; there is nothing in it for him to answer
         newest = await db.fetchone("SELECT body FROM messages WHERE seq=?", (r["top"],))
         if newest and TEST_TEXT.search(newest["body"] or ""):  # a probe says so in its text
             hide(who, "test", r["n"], r["last"], f"{r['n']} unread from {who}")

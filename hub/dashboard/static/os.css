@@ -350,3 +350,4 @@ html:has(.set-dlg[open]) { overflow:hidden; scrollbar-gutter:stable; }
 /* #chats-list fills its dialog (board-settings.css): no height of ours */
 .n-scroll.n-scroll:where(:not(#chats-list)) { max-height:min(480px,55dvh); overflow-y:auto; scrollbar-width:thin; }
 .n-list > .n-scroll > * + * { border-top:1px solid var(--line); }
+#alerts .n-list > p, #blocker-pass .n-list > p { margin:0; padding:8px 14px; } #alerts .n-list > p + p, #blocker-pass .n-list > p + p { border-top:1px solid var(--line); }

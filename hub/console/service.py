@@ -251,6 +251,25 @@ async def unread_dms(db: Database, owner_id: str) -> dict[str, Any]:
     return {"real": real, "test": test, "total": sum(e["n"] for e in real + test)}
 
 
+async def unread_for_him(db: Database, owner_id: str) -> dict[str, int]:
+    """NIGHT-18, the one source of "unread" on the Chat badge and above the chat list: per room, the unread messages TO him (a direct
+    message) or naming him (in a group of his). What agents say among themselves, and the system's feeds, are not in it."""
+    rows = await db.fetchall(
+        "SELECT mb.room_id AS room, m.sender_id AS id, COUNT(*) AS n, a.revoked_at AS revoked FROM members mb"
+        " JOIN rooms r ON r.id=mb.room_id AND r.archived_at IS NULL AND NOT (r.kind='channel' AND r.created_by='system')"
+        " JOIN messages m ON m.room_id=mb.room_id AND m.seq > mb.last_read_seq AND m.sender_id != mb.agent_id AND "
+        + services.not_automatic("m.sender_id")
+        + " AND (r.kind='dm' OR EXISTS (SELECT 1 FROM json_each(COALESCE(m.mentions, '[]')) x WHERE x.value=mb.agent_id))"
+        " LEFT JOIN agents a ON a.id=m.sender_id WHERE mb.agent_id=? GROUP BY mb.room_id, m.sender_id",
+        (owner_id,),
+    )
+    out: dict[str, int] = {}
+    for r in rows:
+        if not (r["revoked"] or TEST_SENDER.match(r["id"])):
+            out[r["room"]] = out.get(r["room"], 0) + r["n"]
+    return out
+
+
 async def mark_test_dms_read(db: Database, owner_id: str) -> int:
     """Advance the owner's read cursor in the DM rooms of TEST senders only (never a real agent's DM). Returns rooms touched."""
     rows = await db.fetchall(
@@ -500,7 +519,7 @@ async def status_bar(
     # TASK-178: the badge counts what Home's Needs-you list shows (not the old inbox, which also counted unread DMs and notices)
     system = await home.system_panel(db, app_state, items)
     n_needs, pills = await home.top_pills(db, app_state, owner_id, system, datetime.now(UTC))
-    unread = sum(e["n"] for e in (await unread_dms(db, owner_id))["real"])
+    unread = sum((await unread_for_him(db, owner_id)).values())
     board = getattr(app_state, "board", None)
     menu_six = await board_mode(db, s.board) == "on"  # the console's menu (base_console.html)
     trial = bool(menu_six and board and await collect.sorter_mode(db, board.collect) != "off")

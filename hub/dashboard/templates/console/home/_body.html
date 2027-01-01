@@ -47,8 +47,6 @@
 {% for g in b.filter.groups %}{% if g.title %}<b class="n-gl">{{ g.title }}</b>{% endif %}{% for o in g.rows %}<button type="button" class="n-opt n-show" id="ow-{{ loop.index }}-{{ g.title or 'me' }}" data-show="{{ o.key }}" data-name="{{ o.name|lower }}" aria-pressed="{{ 'true' if b.filter.chosen == o.key else 'false' }}"><span>{{ o.name }}</span><small>{{ o.n or "" }}</small></button>{% endfor %}{% endfor %}
 <p id="hx-none" data-nobody hidden>Nobody by that name.</p>
 </div>
-<button type="button" class="primary" id="newp" data-drawer="/dashboard/home-next/project/new">New project</button>
-<button type="button" id="newt" data-drawer="/dashboard/work/tasks/new">New task</button>
 </div></div>
 <div class="n-list n-scroll">{% for p in b.projects %}{% include "console/home/_prow.html" %}{% else %}<p class="n-empty">No projects here.</p>{% endfor %}</div></section>
 

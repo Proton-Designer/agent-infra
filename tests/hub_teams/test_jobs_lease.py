@@ -185,15 +185,16 @@ def test_a_command_is_long_when_it_took_long_or_is_a_full_check(world):
 
 
 def test_a_full_check_that_would_fail_at_once_never_queues(world, monkeypatch, capfd):
-    (world.root / "Makefile").write_text("static:\n\t@echo looked; test -e fine\n\ncheck:\n\t@echo full\n")  # fmt: skip
+    (world.root / "Makefile").write_text("static:\n\t@echo looked; test -e fine\n\ncheck:\n\t@echo ran-it-all\n")  # fmt: skip
     monkeypatch.chdir(world.root)
     assert jobs.run("test", ["make", "check"]) == 2
     out = capfd.readouterr()
-    assert "looked" in out.out and "full" not in out.out and "not queued" in out.err + out.out
+    # not a word of this test's own name: make prints the folder it enters, and that is called after the test
+    assert "looked" in out.out and "ran-it-all" not in out.out and "not queued" in out.err + out.out
     assert not (jobs.state_dir() / "waits.jsonl").exists()
     (world.root / "fine").touch()
     assert jobs.run("test", ["make", "check"]) == 0
-    assert "full" in capfd.readouterr().out
+    assert "ran-it-all" in capfd.readouterr().out
     (world.root / "fine").unlink()
     world.free.write_text("80")
     (world.root / "Makefile").write_text("check:\n\t@echo full\n")  # a repo without it: as before

@@ -171,6 +171,10 @@ async def test_shadow_is_beside_the_present_home_and_on_takes_its_place(hub, c):
     on = (await c.get("/dashboard")).text
     assert 'id="hx-root"' in on and 'data-qa="home-cards"' not in on
     assert (await c.get(URL)).status_code == 200
+    # one pair of buttons on Work, and its New project opens the form that Home's button opens
+    work = (await c.get("/dashboard/work")).text
+    assert 'data-qa="work-projects"' in work and 'id="newp"' not in work and 'id="newt"' not in work
+    assert 'class="t-btn primary" data-drawer="/dashboard/home-next/project/new"' in work
 
 
 async def test_every_press_is_listed_here():
