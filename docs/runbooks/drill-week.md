@@ -15,6 +15,7 @@ Every row of the break-it drill, on its own copy, once a week, at night. It ship
 - No row starts before midnight or after 05:30, or while the Mini is tight: short of memory, under 20 GB of disk free, a release
   or a full check at work. A row under way is stopped when that happens and is the first of the next night. A row stopped three
   times, or that cannot be run twice, is left out of the round and noted.
+- `DRILL_WEEK_MIN_FREE_GB` changes the 20 GB line for a run by hand.
 - Every row that does not end as it should (a `planted-` row should be red) is a line in `run/incidents.jsonl`.
 - The table: `<data>/run/drill-week/<date>/table.md`, with `rows.jsonl` beside it.
 - The nightly self-test has one line, `drill-week`, while it is on: FAIL when a row is not as it should be, or the round has not
