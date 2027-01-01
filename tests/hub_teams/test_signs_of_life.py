@@ -3,6 +3,8 @@ record does not leave a team that nobody looks after."""
 
 from __future__ import annotations
 
+import os
+
 import httpx
 import pytest
 
@@ -11,7 +13,8 @@ from hub_teams import supervisor
 from hub_teams.api import ApiError
 from hub_teams.registry import Registry
 from ops.keeper_table import TABLE
-from tests.hub_teams.test_engine import needs_tmux, rig  # noqa: F401
+from tests.hub_teams.test_engine import needs_tmux, rig, wait_for  # noqa: F401
+from tests.hub_teams.test_identity import E1, SID, idrig  # noqa: F401
 
 
 @pytest.fixture
@@ -74,8 +77,7 @@ def test_a_hub_that_cannot_be_reached_does_not_silence_the_main_loop(rig, beaten
         raise httpx.ConnectError("refused")
 
     monkeypatch.setattr(rig.hub, "list_requested_runs", gone)
-    with pytest.raises(httpx.ConnectError):
-        rig.sup.tick()
+    rig.sup.tick()  # phase 10: the pass goes on to the teams instead of ending here
     assert "main" in beaten
     beaten.clear()
     monkeypatch.setattr(rig.hub, "list_requested_runs", lambda host: (_ for _ in ()).throw(KeyError("a bug")))  # fmt: skip
@@ -142,3 +144,113 @@ def test_a_team_that_was_removed_is_not_brought_back_by_its_copy(tmp_path):
     reg = Registry(tmp_path)
     (tmp_path / "teams" / "x.json.good").write_text('{"status": "running", "spec": {}}')
     assert reg.load("x") is None and reg.status("x") is None and reg.slugs() == []
+
+
+def hub_gone(hub, monkeypatch) -> None:
+    """Every question to the hub fails the way it does while it is restarting or down."""
+
+    def refused(*a, **k):
+        raise httpx.ConnectError("refused")
+
+    for name in dir(hub):
+        if not name.startswith("_") and callable(getattr(hub, name)):
+            monkeypatch.setattr(hub, name, refused)
+
+
+@needs_tmux
+def test_a_member_that_dies_while_the_hub_is_away_is_started_again_once(rig, monkeypatch):  # noqa: F811
+    assert rig.provision().ok
+    s = rig.spec()
+    lead = s.lead
+    assert wait_for(lambda: rig.launcher.member_alive(s, lead))
+    # it has crashed often: the word about that goes to the hub just BEFORE the restart, and must not stop it
+    mem = rig.sup.reg.memory(s.slug)
+    mem.setdefault("restarts", {})[lead.agent_id] = [rig.now - 550 + i for i in range(supervisor.CRASHLOOP_N)]  # fmt: skip
+    rig.sup.reg.save_memory(s.slug, mem)
+    hub_gone(rig.hub, monkeypatch)
+    rig.tmux.kill_window(s.tmux_session, lead.window)
+    rig.sup.tick()
+    assert wait_for(lambda: rig.launcher.member_alive(s, lead)), rig.events
+    for _ in range(3):
+        rig.now += 400
+        rig.sup.tick()
+    assert sum(e == "member_restart" for e, _ in rig.events) == 1
+    assert rig.tmux.windows(s.tmux_session).count(lead.window) == 1
+
+
+def test_an_adopted_member_comes_back_once_while_the_hub_is_away(idrig, monkeypatch):  # noqa: F811
+    for a in SID:
+        idrig.host.claude(a)
+    idrig.tick(10)
+    hub_gone(idrig.hub, monkeypatch)
+    idrig.host.die("eng1")
+    idrig.tick(40)
+    assert idrig.host.opened == [E1] and idrig.host.killed == []
+    idrig.tick(120)
+    assert idrig.host.opened == [E1]
+
+
+def lose_the_socket(rig):  # noqa: F811
+    """A provisioned team whose tmux server was written down, then the server's socket file removed. Returns (pid, socket)."""
+    assert rig.provision().ok
+    s = rig.spec()
+    assert wait_for(lambda: all(rig.launcher.member_alive(s, m) for m in s.members))
+    rig.sup.tick()  # a server that answers is written down
+    pid, sock = rig.tmux.server()
+    own = os.path.realpath(os.environ["TMUX_TMPDIR"])
+    assert os.path.realpath(sock).startswith(
+        own + os.sep
+    )  # never the server the real teams live in
+    os.unlink(sock)
+    return pid, sock
+
+
+@needs_tmux
+def test_a_lost_socket_file_starts_nobody_twice_and_takes_up_no_run(rig, monkeypatch):  # noqa: F811
+    monkeypatch.delenv("HUB_TMUX_REPAIR", raising=False)
+    pid, sock = lose_the_socket(rig)
+    note = (rig.sup.reg.base / supervisor.SERVER_NOTE).read_text()
+    rig.hub.requested.append({"id": "while-gone", "action": "start"})
+    rig.hub.dms.clear()
+    for _ in range(3):
+        rig.now += 60
+        rig.sup.tick()
+        rig.sup.await_runs(0)
+    assert "while-gone" not in rig.hub.claimed and not os.path.exists(sock)
+    assert (rig.sup.reg.base / supervisor.SERVER_NOTE).read_text() == note  # no second server
+    assert not [e for e, _ in rig.events if e == "member_restart"]
+    # practice: one line in the log and one message to the lead for the whole event, with the command
+    assert [k["did"] for e, k in rig.events if e == "tmux_socket_gone"] == [
+        "would ask for it again"
+    ]
+    said = [(to, text) for to, text, data in rig.hub.dms if data.get("kind") == "tmux_socket_gone"]
+    assert [to for to, _ in said] == [rig.spec().lead.agent_id]
+    assert f"kill -USR1 {pid}." in said[0][1]
+
+
+@needs_tmux
+def test_a_lost_socket_is_asked_for_when_switched_on_and_said_only_if_that_fails(rig, monkeypatch):  # noqa: F811
+    monkeypatch.delenv("HUB_TMUX_REPAIR", raising=False)
+    pid, sock = lose_the_socket(rig)
+    rig.hub.dms.clear()
+    (rig.sup.reg.base / supervisor.REPAIR_SWITCH).touch()  # the switch a person can set
+    with monkeypatch.context() as deaf:  # the server does not hear the ask
+        asked: list[int] = []
+        deaf.setattr(supervisor.os, "kill", lambda p, _sig: asked.append(p))
+        rig.sup.tick()
+        rig.sup.tick()
+        assert asked == [pid]  # not at every pass
+        rig.now += 30
+        rig.sup.tick()
+        assert asked == [pid, pid] and not rig.hub.dms
+        rig.now += 31
+        rig.sup.tick()
+        assert [data["kind"] for _, _, data in rig.hub.dms] == ["tmux_socket_gone"]
+    rig.now += 30
+    rig.sup.tick()  # now it hears
+    assert wait_for(lambda: os.path.exists(sock))
+    assert rig.tmux.server()[0] == pid
+    rig.now += 60
+    rig.sup.tick()
+    assert len(rig.hub.dms) == 1
+    assert not [e for e, _ in rig.events if e == "member_restart"]

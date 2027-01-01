@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 
+from hub import alive
 from hub.agents import service
 from hub.db.util import new_id
 from hub.delivery.wake import (
@@ -625,6 +626,110 @@ async def test_node_failures_and_free_text_errors_are_recorded_safely(rig):
         "node-mini", {"id": data2["id"], "ok": False, "error": "pane_not_found"}
     )
     assert (await rig.log("tm"))[-1]["error"] == "pane_not_found"
+
+
+async def _ring_answers(rig, node, room, error: str) -> None:
+    await rig.say("sender", room)
+    _, data = node.queue.get_nowait()
+    assert await rig.d.on_result("node-mini", {"id": data["id"], "ok": False, "error": error})
+    rig.clock.advance(61)
+
+
+@pytest.mark.parametrize("on", [True, False], ids=["on", "practice"])
+async def test_a_target_whose_session_is_gone_twice_in_a_row_is_taken_away_when_switched_on(
+    rig, on
+):
+    rig.d.repair_targets = on
+    node = rig.hub.app.state.notifier.subscribe("node-mini")
+    await rig.agent("tm", {"type": "tmux", "target": {"session_id": SESSION}}, machine="mini")
+    room = await rig.dm("sender", "tm")
+
+    async def state() -> tuple[bool, list[str]]:
+        has = await rig.hub.db.fetchone("SELECT wake FROM agents WHERE id='tm'")
+        said = await rig.hub.db.fetchall("SELECT action FROM audit_log WHERE target='tm' AND action LIKE 'wake.target%'")  # fmt: skip
+        return has["wake"] is not None, [r["action"] for r in said]
+
+    for error in ("unknown_session", "pane_busy", "unknown_session"):  # never two in a row
+        await _ring_answers(rig, node, room, error)
+    assert await state() == (True, [])
+    await _ring_answers(rig, node, room, "unknown_session")
+    assert await state() == ((False, ["wake.target_dropped"]) if on else (True, ["wake.target_would_drop"]))  # fmt: skip
+    if not on:
+        await _ring_answers(rig, node, room, "unknown_session")
+        assert await state() == (True, ["wake.target_would_drop"])  # said once for one registration
+
+
+async def test_a_failure_from_before_the_member_registered_again_does_not_count(rig):
+    rig.d.repair_targets = True
+    node = rig.hub.app.state.notifier.subscribe("node-mini")
+    await rig.agent("tm", {"type": "tmux", "target": {"session_id": SESSION}}, machine="mini")
+    room = await rig.dm("sender", "tm")
+    await _ring_answers(rig, node, room, "unknown_session")
+    at = rig.clock().strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+    async with rig.hub.db.write() as c:
+        await c.execute("INSERT INTO audit_log(id, at, agent_id, action) VALUES ('reg', ?, 'tm', 'agent.wake')", (at,))  # fmt: skip
+    rig.clock.advance(1)
+    await _ring_answers(rig, node, room, "unknown_session")
+    assert (await rig.hub.db.fetchone("SELECT wake FROM agents WHERE id='tm'"))["wake"]
+
+
+async def _hub_was_well(rig) -> None:
+    """What the hub's own check writes every minute (hub/alive.py `_database`)."""
+    at = rig.clock().isoformat()
+    async with rig.hub.db.write() as c:
+        await c.execute(
+            "INSERT INTO hub_state(key, value, updated_at, updated_by) VALUES (?,?,?,'alive')"
+            " ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (alive.PROBE_KEY, at, at),
+        )
+
+
+async def test_after_a_long_stop_the_rings_go_in_a_line_and_his_words_do_not_wait(rig):
+    node = rig.hub.app.state.notifier.subscribe("node-mini")
+    names = [f"tm{i}" for i in range(6)]
+    for name in names:
+        await rig.agent(name, {"type": "tmux", "target": {"session_id": SESSION}}, machine="mini")
+    rooms = {name: await rig.dm("sender", name) for name in names}
+
+    def rung() -> int:
+        got = 0
+        while not node.queue.empty():
+            node.queue.get_nowait()
+            got += 1
+        return got
+
+    await _hub_was_well(rig)
+    rig.clock.advance(700)
+    await rig.d.after_a_stop()
+    for name in names[:5]:
+        await rig.say("sender", rooms[name])
+    assert rung() == 3
+    await rig.d.tick()
+    assert rung() == 0
+    mine = await rig.dm("ayman", "tm5")
+    await rig.say("ayman", mine)
+    assert rung() == 1  # unread words of his: no place in the line
+    for _ in range(2):  # the two parked ones, one every 20 seconds
+        rig.clock.advance(20)
+        await rig.d.tick()
+        assert rung() == 1
+    rig.clock.advance(20)
+    await rig.d.tick()
+    assert rung() == 0
+
+
+async def test_after_a_short_stop_nothing_waits_in_a_line(rig):
+    node = rig.hub.app.state.notifier.subscribe("node-mini")
+    names = [f"tm{i}" for i in range(5)]
+    for name in names:
+        await rig.agent(name, {"type": "tmux", "target": {"session_id": SESSION}}, machine="mini")
+    rooms = {name: await rig.dm("sender", name) for name in names}
+    await _hub_was_well(rig)
+    rig.clock.advance(400)
+    await rig.d.after_a_stop()
+    for name in names:
+        await rig.say("sender", rooms[name])
+    assert node.queue.qsize() == 5
 
 
 async def test_a_node_that_never_answers_is_logged_as_no_result(rig):

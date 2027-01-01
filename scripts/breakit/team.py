@@ -51,18 +51,27 @@ def server_pid(c: copy.Copy) -> int | None:
     return int(got.stdout) if got.returncode == 0 and got.stdout.strip() else None
 
 
-def start_supervisor(c: copy.Copy) -> None:
+def supervisor_env(c: copy.Copy, **more: str) -> dict[str, str]:
     claude = c.root / "bin" / "claude"
     claude.write_text(CLAUDE)
     claude.chmod(0o755)
-    env = c.env(
+    return c.env(
         HUB_URL=f"http://127.0.0.1:{copy.HUB_PORT}",
         HUB_MACHINE=HOST,
         TEAM_CLAUDE=str(claude),
         TEAM_PROVISIONER_TOKEN=c.tokens["provisioner"],
         DRILL_TOKENS=str(c.data / "member-tokens"),
+        HUB_TMUX_REPAIR="on",  # phase 10: a lost socket file is asked for again
+        **more,
     )
-    c.start_job("team-supervisor", [sys.executable, "-m", "scripts.breakit.supervise"], env)
+
+
+def start_supervisor(c: copy.Copy, **more: str) -> None:
+    c.start_job(
+        "team-supervisor",
+        [sys.executable, "-m", "scripts.breakit.supervise"],
+        supervisor_env(c, **more),
+    )
 
 
 def _post(c: copy.Copy, path: str, body: dict) -> dict:
@@ -136,7 +145,22 @@ def ensure(c: copy.Copy) -> None:
     c.note_family("team-supervisor")
 
 
+def on_own_server(c: copy.Copy, sock: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    """A team's own server of the copy, by its socket's own path."""
+    argv = ["tmux", "-S", str(guard.inside(sock, c.root)), *args]
+    return subprocess.run(
+        argv, env=c.env(), cwd=c.root, capture_output=True, text=True, timeout=20, check=False
+    )
+
+
+def end_own_servers(c: copy.Copy) -> None:
+    for sock in socket_of(c.root).parent.glob("*"):
+        if sock.name != "default":
+            on_own_server(c, sock, "kill-server")
+
+
 def end(c: copy.Copy) -> None:
     """The copy's tmux server (it outlives the supervisor's job)."""
+    end_own_servers(c)
     if (c.root / "bin" / "claude").exists() and socket_of(c.root).exists():
         tmux(c, "kill-server")

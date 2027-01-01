@@ -86,6 +86,7 @@ from hub.gates.api import router as gates_router
 from hub.goals.api import router as goals_router
 from hub.limits.api import router as limits_router
 from hub.logging import configure_logging
+from hub.machines import incidents
 from hub.machines.api import router as machines_router
 from hub.mcp import McpHub, board_tools
 from hub.mcp import skills as mcp_skills
@@ -168,6 +169,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.notifier,
             default_tz=settings.wake_timezone,
             policy=policy,
+            repair_targets=settings.wake_repair == "on",
             retry_schedule=ring_retry.parse_schedule_or_default(
                 settings.ring_retry_schedule_s, settings.ring_retry_after_s
             ),
@@ -320,6 +322,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             parts.start()
             folder = Path(settings.db_path).parent if settings.db_path != ":memory:" else Path(".")
             ground = alive.start_ground(db, folder)
+            # phase 7: what comes back gets a card (practice unless HUB_INCIDENT_CARDS=on)
+            ground.append(alive.start("what repeats", 1800, incidents.loop(db, app.state)))
             # a turn is one Haiku session at most, 2 minutes when it hangs
             ground.append(alive.start("scratch pad", 900, scratch.loop(app.state.pad)))
             # a source that does not answer is skipped; a turn that fails is ours

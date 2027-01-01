@@ -18,12 +18,15 @@ from scripts.breakit import (  # noqa: F401 (rows_* register)
     rows_brain,
     rows_deploy,
     rows_files,
+    rows_flaps,
     rows_guard,
+    rows_incidents,
     rows_keeper,
     rows_neo4j,
     rows_node,
     rows_onehub,
     rows_team,
+    rows_tell,
     table,
 )
 

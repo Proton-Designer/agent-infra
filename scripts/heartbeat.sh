@@ -16,7 +16,7 @@
 # prod.env (they are read, never sourced). The token is in the Keychain (item agent-hub-heartbeat, account heartbeat). Token and
 # URLs reach curl on stdin, so none of them shows in `ps`; nothing here prints them. The alert carries no hub content.
 # Exit 0 = healthy or off, 1 = a check or the ping failed, 2 = not set up (no token).
-# Env overrides (tests): CURL, SECURITY, MEMORY_PRESSURE, AGENT_INFRA_DATA, HUB_HEARTBEAT_HUB_URL, HUB_HEARTBEAT_BRAIN_URL.
+# Env overrides (tests): HEARTBEAT_MINUTE, HEARTBEAT_TELL_S, CURL, SECURITY, MEMORY_PRESSURE, AGENT_INFRA_DATA, HUB_HEARTBEAT_HUB_URL, HUB_HEARTBEAT_BRAIN_URL.
 set -uo pipefail
 CURL="${CURL:-curl}"; SECURITY="${SECURITY:-security}"; MEMORY_PRESSURE="${MEMORY_PRESSURE:-memory_pressure}"
 DATA="${AGENT_INFRA_DATA:-$HOME/Library/Application Support/agent-infra}"
@@ -94,20 +94,52 @@ request() {
 fails="$(cat "$STATE/fails" 2>/dev/null || echo 0)"
 case "$fails" in '' | *[!0-9]*) fails=0 ;; esac
 
-# SAY: a sentence left in run/say/<name>.txt (ops/dbguard.py, ops/backup.py) is sent once, whatever the hub does; a new text again
-if [ -n "$NTFY_URL" ]; then
+# SAY: a sentence left in run/say/<name>.txt (ops/dbguard.py, ops/backup.py, the keeper) is passed on once; a new text again. Straight
+# to the phone, whatever the hub does. Only the keeper's words about another service than the hub (keeper-<service>) are handed to the
+# hub while it is ready (heartbeat/tell/<time>.<name>): it raises them under the quiet hours and the day's budget and takes the file
+# away (hub/messages/attention.py). A file still there after 15 minutes goes straight to the phone after all.
+TELL_S="${HEARTBEAT_TELL_S:-900}"
+for_the_hub() {
+  case "$1" in keeper-hub | keeper-python) return 1 ;; keeper-*) ;; *) return 1 ;; esac
+  printf 'url = "%s"\n' "$HUB/readyz" | "$CURL" -q -s --max-time 5 --noproxy '127.0.0.1' -K - 2>/dev/null | grep -q '"status":"ready"'
+}
+hand_over() {  # NAME TEXT: whole or not at all
+  local to="$STATE/tell/$(date +%s).$1"
+  mkdir -p "$STATE/tell" && printf '%s\n' "$2" >"$STATE/tell.new" && mv "$STATE/tell.new" "$to"
+}
+# A full disk: that a sentence was sent cannot be written down, and it would be sent again at every run. Then only in the first
+# minute of an hour.
+may_send() {
+  { printf 'x\n' >"$STATE/can-write"; } 2>/dev/null && [ -s "$STATE/can-write" ] && return 0
+  [ "${HEARTBEAT_MINUTE:-$(date +%M)}" = 00 ]
+}
+if [ -n "$NTFY_URL" ] && may_send; then
   for f in "$STATE"/said-*; do  # taken back: the same fault later is a new one
-    [ ! -e "$f" ] || [ -e "$DATA/run/say/${f##*/said-}.txt" ] || rm -f "$f"
+    [ ! -e "$f" ] || [ -e "$DATA/run/say/${f##*/said-}.txt" ] || rm -f "$f" "$STATE"/tell/*."${f##*/said-}"  # and not told late
   done
   for f in "$DATA"/run/say/*.txt; do
     [ -s "$f" ] || continue
     said="$STATE/said-$(basename "$f" .txt)"
     cmp -s "$f" "$said" && continue
     text="$(head -c 400 "$f" | tr -d '"\\\r' | tr '\n' ' ')"
-    if request "$NTFY_URL" "header = \"Title: Agent Hub needs a look\"" "data = \"$text\""; then
+    if for_the_hub "$(basename "$f" .txt)" && hand_over "$(basename "$f" .txt)" "$text"; then
+      cp "$f" "$said"
+    elif request "$NTFY_URL" "header = \"Title: Agent Hub needs a look\"" "data = \"$text\""; then
       cp "$f" "$said"
       echo "$(date +%s) say:$(basename "$f" .txt) $text" >>"$STATE/alerts"  # the hub records it, as the line at the end of this file
     else echo "heartbeat: $(basename "$f" .txt): could not be sent; trying again next run" >&2; fi
+  done
+  for f in "$STATE"/tell/*; do  # handed over, and the hub has not taken it
+    [ -s "$f" ] || continue
+    at="$(basename "$f")"; name="${at#*.}"; at="${at%%.*}"
+    case "$at" in '' | *[!0-9]*) continue ;; esac
+    [ $(($(date +%s) - at)) -ge "$TELL_S" ] || continue
+    text="$(head -c 400 "$f" | tr -d '"\\\r' | tr '\n' ' ')"
+    # the same time and name as in the file: a hub that did raise it in this moment does not raise it a second time
+    if request "$NTFY_URL" "header = \"Title: Agent Hub needs a look\"" "data = \"$text\""; then
+      rm -f "$f"  # first: with a full disk the next line fails, and the phone must not ring every minute
+      echo "$at say:$name $text" >>"$STATE/alerts"
+    else echo "heartbeat: $name: could not be sent; trying again next run" >&2; fi
   done
 fi
 

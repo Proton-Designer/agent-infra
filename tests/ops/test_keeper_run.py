@@ -321,3 +321,13 @@ def test_a_repair_is_marked_for_the_start_that_follows(rig, monkeypatch):
     assert not (rig.run_dir / "hub.repair").exists() and rig.done() == []
     rig.run()
     assert (rig.run_dir / "hub.repair").exists() and len(rig.done()) == 1
+
+
+def test_only_a_step_counts_as_something_that_happened_not_the_notes_about_it(rig, monkeypatch):
+    from hub.machines.incidents import counted
+
+    monkeypatch.setenv("HUB_KEEPER_ON", "hub")
+    rig.is_ = {"hub": SILENT}
+    rig.run(40)  # two restarts that do not help, then given up
+    got = rig.incidents()
+    assert len(got) > 3 and [x["did"] for x in got if counted(x)] == ["term", "term", "gave up"]

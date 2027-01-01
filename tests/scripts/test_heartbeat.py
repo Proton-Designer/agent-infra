@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import plistlib
+import shutil
 import stat
 import subprocess
 import time
@@ -274,6 +275,119 @@ def test_a_sentence_left_for_it_is_sent_once_also_while_the_hub_is_well(tmp_path
     (box / "database.txt").write_text("The backup of 3:15 AM is whole.\n")
     rig.run()
     assert calls() == 3  # taken back in between: a new fault
+
+
+def _say(rig: Rig, name: str, text: str = "It does not answer.\n") -> None:
+    box = rig.data / "run" / "say"
+    box.mkdir(parents=True, exist_ok=True)
+    (box / f"{name}.txt").write_text(text)
+
+
+def _handed(rig: Rig) -> list[Path]:
+    folder = rig.data / "heartbeat" / "tell"
+    return sorted(folder.iterdir()) if folder.is_dir() else []
+
+
+def test_the_keepers_words_about_another_service_go_to_a_hub_that_is_ready(tmp_path):
+    rig = Rig(tmp_path)
+    (tmp_path / "readyz").write_text(readyz(ARMED))
+    _say(rig, "keeper-librarian")
+    rig.run()
+    rig.run()
+    assert "ntfy" not in rig.calls()
+    (one,) = _handed(rig)  # once
+    assert attention._HANDED.match(one.name) and one.name.endswith(".keeper-librarian")
+    assert one.read_text() == "It does not answer. \n"
+    _say(rig, "keeper-librarian", "It does not answer, and restarting did not help.\n")
+    rig.run()
+    assert "ntfy" not in rig.calls() and len(_handed(rig)) in (
+        1,
+        2,
+    )  # two in one second share a name
+
+
+def test_a_service_that_is_well_again_before_the_hub_took_the_word_is_not_told_late(tmp_path):
+    rig = Rig(tmp_path)
+    (tmp_path / "readyz").write_text(readyz(ARMED))
+    _say(rig, "keeper-librarian")
+    _say(rig, "keeper-resources")
+    rig.run()
+    assert len(_handed(rig)) == 2
+    (rig.data / "run" / "say" / "keeper-librarian.txt").unlink()
+    rig.run()
+    assert [f.name.partition(".")[2] for f in _handed(rig)] == ["keeper-resources"]
+
+
+@pytest.mark.parametrize("name", ["keeper-hub", "keeper", "keeper-python", "database", "backup"])
+def test_words_about_the_hub_its_data_and_the_keeper_itself_go_straight_out(tmp_path, name):
+    rig = Rig(tmp_path)
+    (tmp_path / "readyz").write_text(readyz(ARMED))
+    _old(rig.data / "run" / "beats" / "keeper.json", 0)
+    _say(rig, name)
+    rig.run()
+    assert rig.calls().count("ntfy") == (0 if name == "keeper" else 1) and _handed(rig) == []
+
+
+@pytest.mark.parametrize("says", [None, "not ready"])
+def test_with_the_hub_away_or_not_ready_they_go_straight_out_once(tmp_path, says):
+    rig = Rig(tmp_path)
+    if says:
+        (tmp_path / "readyz").write_text(readyz(ARMED, says))
+    _say(rig, "keeper-librarian")
+    rig.run()
+    rig.run()
+    assert rig.calls().count("ntfy") == 1 and _handed(rig) == []
+
+
+def test_what_the_hub_does_not_take_goes_straight_out_once_with_the_same_name(tmp_path):
+    rig = Rig(tmp_path)
+    (tmp_path / "readyz").write_text(readyz(ARMED))
+    _say(rig, "keeper-librarian")
+    rig.run()
+    (one,) = _handed(rig)
+    at = int(time.time()) - 901
+    one.rename(one.with_name(f"{at}.keeper-librarian"))
+    (tmp_path / "down_ntfy").write_text("")
+    rig.run()
+    assert len(_handed(rig)) == 1  # not sent: kept
+    (tmp_path / "down_ntfy").unlink()
+    rig.calls()
+    rig.run()
+    rig.run()
+    assert rig.calls().count("ntfy") == 1 and _handed(rig) == []
+    noted = (rig.data / "heartbeat" / "alerts").read_text().splitlines()
+    assert len(noted) == 1 and noted[0].startswith(f"{at} say:keeper-librarian ")
+    assert attention._SAID.match(noted[0])
+
+
+def test_with_a_full_disk_a_sentence_goes_out_once_an_hour_and_not_every_minute(tmp_path):
+    rig = Rig(tmp_path)
+    _say(rig, "backup", "The hub's backup has failed twice in a row.\n")
+    state = rig.data / "heartbeat"
+    for name in ("can-write", "said-backup"):  # as on a full disk: nothing can be written there
+        (state / name).mkdir(parents=True)
+    for minute in ("58", "59", "00", "01", "02"):
+        rig.run(HEARTBEAT_MINUTE=minute)
+    assert rig.calls().count("ntfy") == 1
+    for name in ("can-write", "said-backup"):
+        shutil.rmtree(state / name)
+    rig.run(HEARTBEAT_MINUTE="03")  # room again: sent, written down, and quiet
+    rig.run(HEARTBEAT_MINUTE="04")
+    assert rig.calls().count("ntfy") == 1
+
+
+def test_what_was_sent_is_not_sent_again_when_it_cannot_be_written_down(tmp_path):
+    rig = Rig(tmp_path)
+    (tmp_path / "readyz").write_text(readyz(ARMED))
+    _say(rig, "keeper-librarian")
+    rig.run()
+    (one,) = _handed(rig)
+    one.rename(one.with_name(f"{int(time.time()) - 901}.keeper-librarian"))
+    (rig.data / "heartbeat" / "alerts").mkdir()  # cannot be written, as on a full disk
+    rig.calls()
+    rig.run()
+    rig.run()
+    assert rig.calls().count("ntfy") == 1 and _handed(rig) == []
 
 
 def test_a_sentence_that_cannot_be_sent_is_tried_again(tmp_path):

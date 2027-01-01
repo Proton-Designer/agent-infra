@@ -24,7 +24,6 @@ import signal
 import subprocess
 import sys
 import time
-import uuid
 
 GRACE_S = 4.0
 KILL_S = 5.0  # after SIGKILL: how long a group may still be there before we give up
@@ -163,22 +162,17 @@ def _now() -> str:
 
 
 def incident(run_dir: str, name: str, did: str, held: bool | None) -> None:
-    """One line for whoever reads what was repaired (a fixed sentence, never a program's output)."""
-    line = {
-        "id": uuid.uuid4().hex, "at": _now(), "key": f"{name}:left-over",
-        "what": f"an older copy of {name} was still running at a new start", "did": did, "held": held, "by": "supervise",
-    }  # fmt: skip
-    with contextlib.suppress(OSError):
-        os.makedirs(run_dir, mode=0o700, exist_ok=True)
-        with open(
-            os.open(
-                os.path.join(run_dir, "incidents.jsonl"),
-                os.O_WRONLY | os.O_CREAT | os.O_APPEND,
-                0o600,
-            ),
-            "a",
-        ) as f:
-            f.write(json.dumps(line) + "\n")
+    """One line for whoever reads what was repaired (a fixed sentence, never a program's output). It never stops a start."""
+    with contextlib.suppress(Exception):
+        try:
+            from ops import incidents
+        except (
+            ImportError
+        ):  # run as a program (`python3 -I ops/supervise.py`), or from the keeper's own copy
+            sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+            import incidents
+        what = f"an older copy of {name} was still running at a new start"
+        incidents.add(run_dir, f"{name}:left-over", what, did, held, "supervise")
 
 
 def end_groups(groups: list[dict], grace: float, asked: list[int]) -> list[dict]:

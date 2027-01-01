@@ -146,10 +146,12 @@ class HubNode:
         if plan.codex is not None:
             return await self._codex(plan)
         try:
-            if plan.precheck_pane is not None and not await self._pane_exists(plan.precheck_pane):
+            if plan.precheck_pane is not None and not await self._pane_exists(
+                plan.precheck_pane, plan.socket
+            ):
                 return False, "pane_not_found"
             if plan.action == "tmux" and plan.precheck_pane is not None:
-                return await self._type_wake(plan.precheck_pane)
+                return await self._type_wake(plan.precheck_pane, plan.socket)
             limit = (
                 TEAM_LAUNCH_TIMEOUT_S
                 if plan.action == actions.TEAM_LAUNCH
@@ -179,11 +181,11 @@ class HubNode:
             return False, "os_error"
         return True, None
 
-    async def _type_wake(self, pane: str) -> tuple[bool, str | None]:
+    async def _type_wake(self, pane: str, socket: str | None) -> tuple[bool, str | None]:
         """The one way in (hub_teams.typeonce): look, then one guarded command. `pane_*` answers are tried again by the hub."""
         looked_at = time.time()  # before the look: a key during it refuses the send
         res = await self.runner.run(
-            actions.capture_pane_command(pane, self.bins),
+            actions.capture_pane_command(pane, self.bins, socket),
             timeout_s=self.s.tmux_timeout_s,
             capture=True,
         )
@@ -192,7 +194,7 @@ class HubNode:
         if why := typeonce.why_not(_text(res.stdout)):
             return False, f"pane_{why}"
         res = await self.runner.run(
-            actions.type_command(pane, self.bins, looked_at),
+            actions.type_command(pane, self.bins, looked_at, socket),
             timeout_s=self.s.tmux_timeout_s,
             capture=True,
         )
@@ -219,9 +221,9 @@ class HubNode:
         except OSError:
             log.warning("could not write the debug output file")
 
-    async def _pane_exists(self, pane: str) -> bool:
+    async def _pane_exists(self, pane: str, socket: str | None = None) -> bool:
         res = await self.runner.run(
-            actions.list_panes_command(self.bins), timeout_s=10.0, capture=True
+            actions.list_panes_command(self.bins, socket), timeout_s=10.0, capture=True
         )
         if res.returncode != 0:
             return False

@@ -9,10 +9,12 @@ registry files, so a restarted supervisor continues where it was.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import threading
 import time
@@ -197,9 +199,19 @@ SERVICE = "team-supervisor"
 PARTS = ["main", "members", "machine", "disk", "memory", "guard", "jobs"]
 
 
+SERVER_NOTE, REPAIR_SWITCH = "tmux-server.json", "tmux-repair.on"  # F9, in the state folder
+SOCKET_SAY_S = 5.0  # a lost socket file is said once it has been gone this long
+SOCKET_SAY_ON_S = 60.0  # with the repair switched on: only if it did not help within this
+SOCKET_ASK_S = 30.0  # with the repair switched on: the server is asked again this often
+
+# A hub that says no (ApiError) or is not there at all (the rest). A step that only tells the hub catches these, so that what the
+# host does by itself goes on: watching, starting a crashed member again, the signs of life
+HUB_AWAY = (ApiError, httpx.TransportError, ConnectionError, TimeoutError)
+
+
 def hub_away(e: BaseException) -> bool:
     """A hub that is not there, or says no, is not this program's fault: its loop still did its pass."""
-    return isinstance(e, ApiError | httpx.TransportError | ConnectionError | TimeoutError)
+    return isinstance(e, HUB_AWAY)
 
 
 class TeamSupervisor:
@@ -245,6 +257,12 @@ class TeamSupervisor:
         )
         self._last_report: dict[str, float] = {}
         self._healed: dict[tuple[str, str], float] = {}  # (team, member) -> last wake repair
+        self._lost_now: dict[
+            str, int
+        ] = {}  # tmux servers whose socket file is gone, as last looked
+        self._socket_lost: dict[
+            str, dict[str, Any]
+        ] = {}  # per tmux server: the lost socket being dealt with
         self._ring_results: dict[
             str, dict[str, str]
         ] = {}  # DELIVERY-LOOP C: team -> {member: rung | skipped:<why> | no_pane}, reported next
@@ -520,7 +538,7 @@ class TeamSupervisor:
                 f"relaunched. It is in tmux window {spec.tmux_session}:{m.window}.",
                 {"kind": "team_identity_lost", "team_id": spec.slug, "agent_id": m.agent_id},
             )
-        except ApiError as e:
+        except HUB_AWAY as e:
             self.log("lost_alert_failed", team=spec.slug, member=m.agent_id, error=str(e))
             return
         told[m.agent_id] = True
@@ -582,7 +600,7 @@ class TeamSupervisor:
                 "session's history: type it again if you still want it.",
                 {"kind": "team_prompt_not_resent", "team_id": spec.slug, "agent_id": m.agent_id},
             )
-        except ApiError as e:
+        except HUB_AWAY as e:
             self.log("resubmit_notice_failed", team=spec.slug, member=m.agent_id, error=str(e))
             return
         said.append(key)
@@ -696,7 +714,7 @@ class TeamSupervisor:
                         "dialog": kind,
                     },
                 )
-            except ApiError as e:
+            except HUB_AWAY as e:
                 self.log("dialog_alert_failed", team=spec.slug, member=m.agent_id, error=str(e))
                 continue  # tried again next tick
             told[m.agent_id] = True
@@ -790,6 +808,8 @@ class TeamSupervisor:
         included: only into an EMPTY input box that is plainly waiting (a person's typed line, a dialog or permission prompt, a turn
         in progress or a compaction all refuse). What happened to each request is REPORTED to the hub with the next state report
         (`rung`, `skipped:<reason>` or `no_pane`): the hub retries a skip with backoff and never lets the message close silently."""
+        if self.unseen(spec):
+            return  # kept, and rung when its server can be seen again
         wanted = self._doorbells.pop(spec.slug, set())
         results = self._ring_results.setdefault(spec.slug, {})
         for m in spec.members:
@@ -881,25 +901,34 @@ class TeamSupervisor:
         does not wait for the next tick."""
         until = clock() + seconds
         while True:
-            try:
-                self.handle_runs()
-            except Exception as e:  # noqa: BLE001  the supervisor itself never dies
-                self.log("tick_error", error=f"{type(e).__name__}: {str(e)[:120]}")
-            self.handle_doorbells()
-            try:
-                self.wake_sleepers()
-            except Exception as e:  # noqa: BLE001
-                self.log("wake_error", error=f"{type(e).__name__}: {str(e)[:120]}")
-            if flow := getattr(self, "signin", None):
-                flow.run_restarts(lambda label: signin_restart.restart(self, label))
-                try:
-                    self.signin_watch.step(self)
-                except Exception as e:  # noqa: BLE001  the supervisor itself never dies
-                    self.log("signin_watch_failed", error=type(e).__name__)
+            self._lost_now = self.socket_gone()
+            self._between_ticks()
             left = until - clock()
             if left <= 0:
                 return
             sleep(min(max(poll, 0.2), left))
+
+    def unseen(self, spec: TeamSpec) -> bool:
+        """The team's tmux server has lost its socket file: nothing of it is looked at, rung, woken or restarted."""
+        return self.server_of(spec.tmux_session) in getattr(self, "_lost_now", {})
+
+    def _between_ticks(self) -> None:
+        try:
+            if not getattr(self, "_lost_now", {}):  # a run taken up now could start a second server
+                self.handle_runs()
+        except Exception as e:  # noqa: BLE001  the supervisor itself never dies
+            self.log("tick_error", error=f"{type(e).__name__}: {str(e)[:120]}")
+        self.handle_doorbells()
+        try:
+            self.wake_sleepers()
+        except Exception as e:  # noqa: BLE001
+            self.log("wake_error", error=f"{type(e).__name__}: {str(e)[:120]}")
+        if flow := getattr(self, "signin", None):
+            flow.run_restarts(lambda label: signin_restart.restart(self, label))
+            try:
+                self.signin_watch.step(self)
+            except Exception as e:  # noqa: BLE001  the supervisor itself never dies
+                self.log("signin_watch_failed", error=type(e).__name__)
 
     def handle_doorbells(self) -> None:
         """WAKE-IDLE-FAST: the hub's doorbell requests are fetched every second like the runs, not with the 30 s state report, so a
@@ -1020,7 +1049,7 @@ class TeamSupervisor:
             return "not put to sleep: it is stopped"
         try:
             why = self.api.sleep_reasons(self.host, m.agent_id)
-        except ApiError as e:
+        except HUB_AWAY as e:
             return f"not put to sleep: the hub could not be asked ({str(e)[:80]})"
         # the screen and the processes last: a turn that began while the hub was asked is still seen
         why = [*why, *self._holds(spec, m)]
@@ -1055,6 +1084,8 @@ class TeamSupervisor:
         for slug in self.reg.slugs():
             if loaded := self.reg.load(slug):
                 spec, status = loaded
+                if self.unseen(spec):
+                    continue
                 out |= {m.agent_id: (spec, m, status) for m in spec.members}
         return out
 
@@ -1186,13 +1217,13 @@ class TeamSupervisor:
         for to in ["ayman"] if lead == m.agent_id else [lead, "ayman"]:
             try:
                 self.api.send_dm(to, text, data)
-            except ApiError as e:
+            except HUB_AWAY as e:
                 self.log("wake_alert_failed", team=spec.slug, member=m.agent_id, error=str(e))
 
     def handle_runs(self) -> None:
         try:
             runs = self.api.list_requested_runs(self.host)
-        except ApiError as e:
+        except HUB_AWAY as e:
             if str(e) != self._poll_error:  # polled every second: a hub that is down is said once
                 self.log("runs_poll_failed", error=str(e))
             self._poll_error = str(e)
@@ -2090,15 +2121,126 @@ class TeamSupervisor:
         return t
 
     # ------------------------------------------------------------------ the per-team loop
+    def server_of(self, session: str) -> str:
+        """The name of the tmux server that session runs in ("" = the default one)."""
+        label = getattr(self.t, "label", None)
+        return label(session) if label else ""
+
+    def _server_names(self) -> list[str]:
+        """The default server and every team's own."""
+        labels = getattr(self.t, "labels", None)
+        return ["", *sorted(set(labels().values()))] if labels else [""]
+
+    def _server_note(self, name: str) -> Path:
+        return self.reg.base / (f"tmux-server-{name}.json" if name else SERVER_NOTE)
+
+    def note_server(self) -> None:
+        """F9: which process each tmux server is, written down while it answers: its pid AND start time, never a name."""
+        ask = getattr(self.t, "server", None)
+        if ask is None:
+            return
+        for name in self._server_names():
+            if not (there := ask(name) if name else ask()):
+                continue
+            pid, sock = there
+            if info := jobs.proc_info(pid):
+                seen = json.dumps({"pid": pid, "start": info[0], "socket": sock})
+                note = self._server_note(name)
+                if not note.is_file() or note.read_text() != seen:
+                    note.write_text(seen)
+
+    def socket_gone(self) -> dict[str, int]:
+        """The tmux servers that run while their socket file is gone, as {name: pid}. Their members would look dead and be
+        started a second time in a second server, so while it is so those teams are not looked at, and nothing is taken up or
+        woken. Only files and the process table are read: cheap enough to ask every second."""
+        lost: dict[str, int] = {}
+        if getattr(self, "reg", None) is None:
+            return lost  # a supervisor put together without one (tests of the loop alone) has no server written down
+        for name in self._server_names():
+            try:
+                last = json.loads(self._server_note(name).read_text())
+                pid, start, sock = int(last["pid"]), float(last["start"]), str(last["socket"])
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+            if pid <= 1 or os.path.exists(sock):
+                continue
+            info = jobs.proc_info(pid)
+            if info is None or info[1] or abs(info[0] - start) > 1:
+                continue  # the server is gone (or the pid is another's by now): its members are dead for real
+            lost[name] = pid
+        return lost
+
+    def _lost_socket(self, name: str, pid: int, now: float) -> None:
+        """One event: one line in the log, and one message to the lead of each team on that server with the command that
+        repairs it. With the repair switched on (`HUB_TMUX_REPAIR=on` in this process's environment, or the file
+        `tmux-repair.on` in the state folder) the server is asked to make the file again (SIGUSR1, tmux's own way) and the
+        leads hear only if that did not help for a minute."""
+        on = os.environ.get("HUB_TMUX_REPAIR") == "on" or (self.reg.base / REPAIR_SWITCH).exists()
+        event = self._socket_lost.get(name)
+        if event is None or event["pid"] != pid:
+            event = self._socket_lost[name] = {
+                "pid": pid,
+                "since": now,
+                "asked": 0.0,
+                "told": set(),
+            }
+            did = "asked for it again" if on else "would ask for it again"
+            self.log("tmux_socket_gone", pid=pid, did=did, **({"server": name} if name else {}))
+        if on and now - event["asked"] >= SOCKET_ASK_S:
+            event["asked"] = now
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(pid, signal.SIGUSR1)
+        if now - event["since"] < (SOCKET_SAY_ON_S if on else SOCKET_SAY_S):
+            return  # a server that is just ending looks the same for a moment
+        tried = "It was asked to make the file again and has not. " if on else ""
+        whose = (
+            f"team {name.removeprefix('team-')} is"
+            if name
+            else "every team on the default server is"
+        )
+        text = (
+            f"tmux on {self.host}: the socket file of a running server is gone, so {whose} not looked after until it is "
+            f"back, and no start, stop or change from the console is taken up on this host. {tried}This one command on "
+            f"{self.host} brings it back: kill -USR1 {pid}. Please tell Ayman."
+        )
+        for slug in self.reg.slugs():
+            loaded = self.reg.load(slug)
+            if loaded is None or loaded[1] not in ("running", "paused"):
+                continue
+            if self.server_of(loaded[0].tmux_session) != name:
+                continue
+            lead = loaded[0].lead.agent_id
+            if lead in event["told"]:
+                continue
+            try:
+                self.api.send_dm(lead, text, {"kind": "tmux_socket_gone", "host": self.host})
+            except HUB_AWAY:
+                continue  # said again at the next pass, until it was sent
+            event["told"].add(lead)
+
+    def _say_if_servers_damaged(self) -> None:
+        """Which team is in which tmux server is read from the last good copy: said once for each time it happens."""
+        damaged = getattr(self.t, "damaged", False)
+        if damaged and not self.__dict__.get("_servers_said"):
+            self.log("servers_file_damaged", file=str(getattr(self.t, "servers", "")))
+        self._servers_said = damaged
+
     def tick(self) -> None:
+        lost = self.socket_gone()  # first: a run taken up now would start a second tmux server
+        self._lost_now = lost
+        self._socket_lost = {n: e for n, e in self._socket_lost.items() if n in lost}
+        for name, pid in lost.items():
+            self._lost_socket(name, pid, self.clock())
+        self._say_if_servers_damaged()
+        self.note_server()
         try:
-            self.handle_runs()
+            if not lost:
+                self.handle_runs()
         except Exception as e:
-            if hub_away(
-                e
-            ):  # the pass ends here as it did before, and the loop is alive: nothing of its own is wrong
-                beats.beat(SERVICE, "main")
-            raise
+            if not hub_away(e):
+                raise
+            # what the hub asked for waits for it; the teams of this host are looked after all the same
+            self.log("runs_skipped", error=f"{type(e).__name__}: {str(e)[:120]}")
         now, worked, failed = self.clock(), 0, 0
         for slug in self.reg.slugs():
             loaded = self.reg.load(slug)
@@ -2106,6 +2248,8 @@ class TeamSupervisor:
                 self.log("registry_unreadable", team=slug)
                 continue
             spec, status = loaded
+            if self.unseen(spec):
+                continue  # its members cannot be seen, and would look dead
             try:
                 self._say_if_damaged(spec)
                 if status in ("running", "paused"):
@@ -2129,15 +2273,16 @@ class TeamSupervisor:
             told.discard(spec.slug)
         elif spec.slug not in told:
             self.log("registry_damaged", team=spec.slug)
-            self.api.send_dm(
-                spec.lead.agent_id,
-                f"The supervisor's record of team {spec.slug} on {self.host} cannot be read. It goes on with the last good copy. "
-                "Please tell Ayman.",
-                {},
-            )
-            told.add(
-                spec.slug
-            )  # only once it was sent: a hub that is away is asked again next time
+            try:
+                self.api.send_dm(
+                    spec.lead.agent_id,
+                    f"The supervisor's record of team {spec.slug} on {self.host} cannot be read. It goes on with the last good "
+                    "copy. Please tell Ayman.",
+                    {},
+                )
+            except HUB_AWAY:
+                return  # asked again next time
+            told.add(spec.slug)  # only once it was sent
 
     def _hosted_paused(self, spec: TeamSpec) -> set[str]:
         """Adopted team: the members under a usage pause (only ever the ones the host runs)."""
@@ -2390,7 +2535,7 @@ class TeamSupervisor:
                 + ".",
                 {"kind": "team_member_crashloop", "team_id": spec.slug, "agent_id": m.agent_id},
             )
-        except ApiError as e:
+        except HUB_AWAY as e:
             self.log("crashloop_alert_failed", team=spec.slug, member=m.agent_id, error=str(e))
         self.log("member_crashloop", team=spec.slug, member=m.agent_id, crashes_10min=crashes)
 
@@ -2623,7 +2768,7 @@ class TeamSupervisor:
             ) in rings:  # told: not reported twice (a newer result of the same member stays)
                 if self._ring_results.get(spec.slug, {}).get(agent) == rings[agent]:
                     del self._ring_results[spec.slug][agent]
-        except ApiError as e:
+        except HUB_AWAY as e:
             self._live.pop(spec.slug, None)
             self.log("report_failed", team=spec.slug, error=str(e))
             return

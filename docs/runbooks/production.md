@@ -104,6 +104,12 @@ nothing, a hub loop that has ended, an installed job that is not loaded without 
 - Who watches it: the heartbeat (no run for 5 minutes: it is started; after three such starts Ayman is told) and the hub (part "keeper"
   on `/readyz`, 10 minutes). The keeper does the same for the heartbeat.
 
+### How the keeper's words reach Ayman
+The keeper leaves a sentence in `run/say/keeper-<service>.txt`; `scripts/heartbeat.sh` passes it on. About the hub, its database, the
+backup and the keeper itself: straight to the phone. About any other service: to the hub while `/readyz` says ready
+(`heartbeat/tell/<time>.<name>`), which raises it under the quiet hours and takes the file away. Not taken within 15 minutes, or the
+hub not ready: straight to the phone. Either way once.
+
 ### Signs of life: what has no address to ask
 The team supervisor, hub-node, the librarian's watcher, the resource manager and the indexer leave `run/beats/<name>.json`, one time
 for each of their loops, written only after a pass without an error of their own (a hub that is away is not theirs). The keeper reads
@@ -120,6 +126,21 @@ Every age in the hub is read from the wall clock. When it moves more than 10 min
 Mac's sleep, the hub says so once and for 24 hours deletes, archives and expires nothing (`hub/clockguard.py`: chat clean-up,
 ended sessions, connector sign-ins, unclaimed uploads, junk cards, queued alerts, the nightly clean-up, question defaults).
 `scripts/prod.sh hub clock-ok` lifts it sooner. A jump while the Mac was off cannot be seen.
+
+### What repeats opens a card
+
+The list of what went wrong is `<data>/run/incidents.jsonl` (the keeper, the start wrapper and the scheduled jobs write it; one
+writer, `ops/incidents.py`; 90 days, at most 5 MB). Every scheduled job is started through `ops/job.py`, which notes its start,
+end and exit code in `<data>/run/jobs/<name>.json`.
+
+The hub looks every 5 minutes. A fault that came back 3 times in 7 days, or a job with no good end for 3 days past its time, gets
+a card for the hub's own team: one per fault, at most 3 a day and one more that lists the rest. Closed and it comes back: a new
+card that names the old one.
+
+- `HUB_INCIDENT_CARDS` empty = practice: the System page says "would open: ..." and nothing is made. `on` opens the cards.
+- Once after the first deploy, so that the jobs are noted: run `--load` of `install-disk-sweep.sh`, `install-brain-nightly.sh`,
+  `install-selftest.sh` and `install-weekly.sh` from the deploy checkout (the deploy renders the backup's plist itself). A job
+  whose plist is older is simply not watched.
 
 ## Backups and restore
 **Is the database whole?** Every start of the hub looks first (`ops/dbguard.py`, read only, under a second). A damaged one is said in the hub's log and, by the heartbeat and without the hub, on Ayman's phone: which backup is whole and how many messages would be missing. Nothing is put in place by itself and the start goes on as ever; to restore see "Restore" below. A backup that fails is told to the lead of team `agent-hub`; a second failure in a row goes to Ayman's phone.

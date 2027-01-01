@@ -59,6 +59,32 @@ talks to is `docs/80-agent-teams-api.md` (§7 runs, §11 agents and room). Nothi
 * Live smoke (creates and revokes 3 hub agents and removes ~/dev/scratch-team): `uv run python scripts/teams-live-smoke.py --yes`.
 * Cloud teams (`claude_cloud`): not built; the spec parser refuses any kind but `claude_code` on a host.
 
+## A tmux server of its own for each new team (off)
+`touch ~/.local/state/agent-teams/own-tmux.on` (or `HUB_TEAM_OWN_TMUX=on` in the supervisor's launchd environment): a team
+CREATED after that runs in the server `team-<slug>`, so one server that ends takes one team with it. Teams that are there
+already stay on the default server. Which team is where is `~/.local/state/agent-teams/servers.json`.
+* Attach: `tmux -L team-<slug> attach -t team-<slug>` (plain `tmux attach` will not find it).
+* `send-to-agent.sh` and other scripts run from outside such a team find nothing by its session name; inside a pane they work.
+* Before switching on: the hub node and the supervisor run this release (a ring into such a team needs the server's socket in
+  the member's record, which only the current hook writes).
+* **Before rolling back to a release from before this**, stop every team that has its own server (`servers.json` names them):
+  the older supervisor looks for their members on the default server, finds none and starts each one a second time.
+* Not tried on the real Mac: such a server is started by the supervisor, so macOS may ask again for file or privacy access
+  for its members. Create one test team first and watch it through a piece of real work.
+
+## Two repairs that ship in practice
+* **A lost tmux socket** (the server runs, its socket file is gone, for example after `/private/tmp` was cleaned). The supervisor takes up
+  no run and starts nobody while it lasts, and sends each team lead here one message with the command: `kill -USR1 <server pid>`.
+  To let the supervisor do that itself: `touch ~/.local/state/agent-teams/tmux-repair.on` (remove the file to switch it off; no
+  restart). `HUB_TMUX_REPAIR=on` does the same, but only from the supervisor's own launchd environment: the hub's `.env` is not
+  read by this process. Before switching on, read `~/Library/Logs/agent-infra/team-supervisor.log` for `tmux_socket_gone`: every
+  time should be one where `kill -USR1` was the right thing. A lead idle so long that its own doorbell
+  has ended (30 minutes) cannot be rung while the socket is gone (the hub node types through tmux): the message waits until then.
+* **A ring whose session is gone** (the hub's switch, `HUB_WAKE_REPAIR=on` in the hub's `.env`, then restart the hub). Two rings
+  in a row answered `unknown_session` mean the registered target is dead: it is taken away and the host registers the member's
+  present session (once in 10 minutes per member at most). In practice mode the hub only writes `wake.target_would_drop` to the
+  audit log: before switching on, check that each of those members' sessions really was gone.
+
 ## Teardown: archive and delete (`hub_teams/teardown.py`)
 * **archive** (hub run `action: "archive"`, or `uv run python -m hub_teams teardown <slug>` on the host): stop the team (busy members checkpoint first), revoke every member agent on the hub (`DELETE /v1/agents/{id}`, `hub:provision`: only agents the provisioner created; 404 = already gone), delete their Keychain items, move `<home>/.agent-team/` to `<home>/.agent-team.archived-<date>/` (charter, RESUME_PLANs and LANE files survive), take the managed block out of `<home>/CLAUDE.md`, drop the team from the supervisor registry, and finish the run with `team_status: archived`. Steps reported to provision_runs: `stop revoke keychain charter [delete] supervisor`.
 * **delete** (run `action: "delete"` with `run.options.confirm_delete: true`, or `teardown <slug> --delete --confirm`): archive, then remove the home directory ONLY if the explicit confirm flag is set, provisioning created the directory (marker `created-by-provisioning` in the charter), it is strictly inside an allowed root (not a symlink, not the root itself) and no git repo in it has uncommitted changes. Otherwise the `delete` step reports `skipped: <why>` and the archive stands.

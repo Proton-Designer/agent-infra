@@ -15,6 +15,8 @@ class Settings(BaseSettings):
     db_path: str = "data/hub.db"
     log_level: str = "INFO"
     wake_enabled: bool = True  # the wake dispatcher (docs/20 §8); caps always apply
+    # E4: a ring whose tmux session is gone twice. "practice": written down; "on": the wake is taken away and registered anew
+    wake_repair: Literal["practice", "on"] = "practice"
     wake_timezone: str = (
         "America/Chicago"  # quiet_hours without a `tz`, and every console clock (CONSOLE-TIME-CT)
     )
@@ -185,6 +187,9 @@ class Settings(BaseSettings):
 
     # once a day: live projects against the notes of the Brain; at most one line a week in the daily digest (hub/brain/gaps.py)
     brain_gaps: Literal["off", "on"] = "off"
+
+    # what repeats opens a card (hub/machines/incidents.py): `on` opens it; anything else only says "would open" on the System page
+    incident_cards: str = ""
 
     # BRAIN + BOARD (hub/board.py). Each part off | shadow | on; the hub_state keys facts_mode, items_sender_mode, owners_mode,
     # collect_gmail_mode, collect_calendar_mode and trust_mode override without a restart

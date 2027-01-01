@@ -47,6 +47,28 @@ def _private_file(path: Path) -> str:
         os.close(fd)
 
 
+def _tmux_socket(value: Any) -> str | None:
+    """The socket the record names for its pane: only a tmux socket of this user (`.../tmux-<uid>/<name>`). None = an older
+    record, the default server. One that is not there (a server that ended, or lost its file) is tried again."""
+    if value is None:
+        return None
+    if (
+        not isinstance(value, str)
+        or len(value) > 103
+        or not value.startswith("/")
+        or ".." in value.split("/")
+        or Path(value).parent.name != f"tmux-{os.getuid()}"
+    ):
+        raise Rejected("bad_session_record")
+    try:
+        st = os.stat(value)
+    except OSError:
+        raise Rejected("pane_no_server") from None
+    if not stat.S_ISSOCK(st.st_mode) or st.st_uid != os.getuid():
+        raise Rejected("bad_session_record")
+    return value
+
+
 def _private_dir(path: Path, code: str) -> None:
     try:
         st = path.lstat()
@@ -106,7 +128,9 @@ class SessionResolver:
             pane = rec.get("tmux_pane")
             if pane is not None and not (isinstance(pane, str) and PANE.fullmatch(pane)):
                 raise Rejected("bad_pane")
-            return Resolved(cwd, config_dir, agent_id, None, pane)
+            return Resolved(
+                cwd, config_dir, agent_id, None, pane, _tmux_socket(rec.get("tmux_socket"))
+            )
         token = _token_file(session_dir, session_id, rec.get("token_file"))
         return Resolved(cwd, config_dir, agent_id, self.write_mcp_config(session_id, token))
 
