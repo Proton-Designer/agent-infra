@@ -25,7 +25,7 @@ HUB_PORT, BRAIN_PORT, INDEXER_PORT, ALARM_PORT = 18700, 18710, 18711, 18790
 PATH = "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 # the jobs the keeper looks after: each gets a second plist under its live label, where the keeper looks for "installed"
-KEPT = ("neo4j", "hub", "brain-mcp", "brain-indexer")
+KEPT = ("neo4j", "hub", "brain-mcp", "brain-indexer", "team-supervisor", "hub-node")
 KEEPER_ON = ",".join(KEPT)
 
 

@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+from pathlib import Path
 
 
 def run_mcp() -> None:
@@ -32,12 +33,28 @@ def run_indexer() -> None:
     from brain import service
     from brain.config import BrainSettings
     from brain.drive import FakeDrive
+    from brain.indexer import Indexer
     from brain.rebuild_diff import MemoryGraph
 
     class Graph(MemoryGraph):
         async def close(self) -> None:
             pass
 
+    flag = Path(os.environ["AGENT_INFRA_DATA"]) / "indexer-loop-dead"
+    real = Indexer.run_forever
+
+    async def run_until_told(self: Indexer, stop: asyncio.Event | None = None) -> None:
+        """The real loop, which the file `indexer-loop-dead` ends with an error, as a fault in it would."""
+        loop = asyncio.create_task(real(self, stop))
+        while not loop.done() and not flag.exists():
+            await asyncio.wait({loop}, timeout=1)
+        if flag.exists():
+            flag.unlink()
+            loop.cancel()
+            raise RuntimeError("the drill ended the indexer's loop")
+        await loop
+
+    Indexer.run_forever = run_until_told  # type: ignore[method-assign]
     service.open_drive = lambda settings: FakeDrive()
     service.load_graph = lambda settings: Graph(strict=False)
     asyncio.run(service.serve(BrainSettings()))

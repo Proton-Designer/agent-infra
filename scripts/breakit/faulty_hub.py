@@ -8,11 +8,13 @@ import asyncio
 import contextlib
 import os
 import sys
+import threading
+import time
 from collections.abc import Coroutine
 from pathlib import Path
 from typing import Any
 
-from hub import alive, serve
+from hub import alive, clockguard, serve
 
 
 def _set_off(name: str, fault: Path) -> str:
@@ -57,6 +59,31 @@ def arm(fault: Path) -> None:
     alive.start = start
 
 
+def _read(file: Path) -> float | None:
+    try:
+        return float(file.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def arm_life(state: Path) -> None:
+    """`die` in the drill's state folder: this start ends itself that many seconds later (every start, while the file is there).
+    `clock`: the clock guard's wall clock is that many seconds ahead. The Mac's clock is never touched."""
+    if (after := _read(state / "die")) is not None:
+        timer = threading.Timer(after, os._exit, [1])
+        timer.daemon = True
+        timer.start()
+    real = clockguard.Guard.holds
+
+    async def holds(self: clockguard.Guard) -> bool:
+        ahead = _read(state / "clock")
+        self.wall = (lambda: time.time() + ahead) if ahead is not None else time.time
+        return await real(self)
+
+    clockguard.Guard.holds = holds  # type: ignore[method-assign]
+
+
 if __name__ == "__main__":
+    arm_life(Path(os.environ["DRILL_FAULT"]).parent)
     arm(Path(os.environ["DRILL_FAULT"]))
     raise SystemExit(serve.main(sys.argv[1:]))

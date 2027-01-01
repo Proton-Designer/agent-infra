@@ -1,14 +1,22 @@
 """The copy's team supervisor: the real loop of `hub_teams supervise`, with three differences. Member tokens are files in the
 drill's folder (the launcher's own `token_cmd`, made for scratch runs), so the Keychain is not used at all. It opens no terminal
-window. It starts no sweep or guard thread, because those act on the whole machine. Only the drill runs this."""
+window. It starts no sweep or guard thread, because those act on the whole machine. Only the drill runs this.
+
+The file `state/main-stuck` stops the main loop where it stands, as a tmux call that never returns would (the other threads go
+on); DRILL_NO_BEATS leaves no sign of life."""
 
 from __future__ import annotations
 
 import os
 import shlex
+import sys
+import time
 from pathlib import Path
 
-from hub_teams import runtime, window
+from hub_teams import __main__ as entry
+from hub_teams import registry, runtime, window
+from hub_teams.supervisor import SERVICE
+from ops import beats
 
 
 class Files:
@@ -34,14 +42,24 @@ class Files:
         (self.folder / agent_id).unlink(missing_ok=True)
 
 
-def main() -> None:
+def main() -> int:
     window.show = lambda spec: None
+    lock = entry.only_one(registry.state_dir())
+    if lock is None:
+        print("team-supervisor: another one runs on this state folder", file=sys.stderr)
+        return 1
+    if not os.environ.get("DRILL_NO_BEATS"):
+        beats.start(SERVICE, ["main", "members", "machine"])  # the threads that run here
+    stuck = registry.state_dir().parent / "main-stuck"
     tokens = Path(os.environ["DRILL_TOKENS"])
     sup = runtime.build(store=Files(tokens))
     sup.launcher.token_cmd = f"cat {shlex.quote(str(tokens))}/{{agent}}"
     sup.start_heartbeat()
     sup.start_machine_reports()
     while True:
+        while stuck.exists():
+            stuck.unlink()  # the one that starts after this one is not stuck
+            time.sleep(10**6)
         try:
             sup.tick()
         except Exception as e:  # noqa: BLE001  as in hub_teams: the supervisor itself never dies
@@ -50,4 +68,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
