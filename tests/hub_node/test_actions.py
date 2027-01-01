@@ -251,6 +251,17 @@ def test_tmux_types_only_into_the_pane_recorded_for_the_session(bins, resolver):
     assert plan.precheck_pane == "agents:0.2"
 
 
+def test_a_recorded_server_is_the_only_one_asked_and_typed_into(bins):
+    sock = "/private/tmp/tmux-501/team-a"
+    for command in (
+        actions.list_panes_command(bins, sock),
+        actions.capture_pane_command("%3", bins, sock),
+        actions.type_command("%3", bins, 1000.0, sock),
+    ):
+        assert command.argv[:3] == ["/opt/homebrew/bin/tmux", "-S", sock]
+    assert actions.list_panes_command(bins).argv[1] == "list-panes"  # an older record: as before
+
+
 def test_the_hub_cannot_name_a_pane(bins):
     for extra in ({"pane": "%1"}, {"pane": "agents:0.1"}):
         assert reject(tmux(**extra), bins) == "bad_target"

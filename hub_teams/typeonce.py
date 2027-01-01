@@ -18,7 +18,7 @@ import subprocess
 import sys
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 if __package__ in (None, ""):  # run as a script
@@ -32,8 +32,9 @@ RETRY_S = 3.0
 TARGET = re.compile(r"[%=A-Za-z0-9_:.-]{1,130}")
 
 
-def capture_argv(tmux: str, target: str) -> list[str]:
-    return [tmux, "capture-pane", "-e", "-p", "-t", target, "-S", "-40"]
+def capture_argv(tmux: str, target: str, server: Sequence[str] = ()) -> list[str]:
+    """`server`: the options that name one tmux server (`-S path` or `-L name`); none = the default one."""
+    return [tmux, *server, "capture-pane", "-e", "-p", "-t", target, "-S", "-40"]
 
 
 def why_not(styled: str, *, login_live: bool | None = None, allow_busy: bool = False) -> str:
@@ -49,7 +50,9 @@ def why_not(styled: str, *, login_live: bool | None = None, allow_busy: bool = F
     return "" if dialogs.empty_prompt(text) else "input_not_empty"
 
 
-def send_argv(tmux: str, target: str, text: str, looked_at: float) -> list[str]:
+def send_argv(
+    tmux: str, target: str, text: str, looked_at: float, server: Sequence[str] = ()
+) -> list[str]:
     """One tmux invocation: load the text, then paste it and press Enter only if no key arrived since before the look. It prints
     SENT when it did. `target` is validated, so it can be quoted inside the command string."""
     if not TARGET.fullmatch(target):
@@ -64,7 +67,7 @@ def send_argv(tmux: str, target: str, text: str, looked_at: float) -> list[str]:
         f"display-message -p {SENT}"
     )
     other = f"delete-buffer -b {buf} ; display-message -p held"
-    return [tmux, "set-buffer", "-b", buf, "--", text, ";",
+    return [tmux, *server, "set-buffer", "-b", buf, "--", text, ";",
             "if-shell", "-F", "-t", target, untouched, then, other]  # fmt: skip
 
 
@@ -77,6 +80,7 @@ def type_once(
     text: str,
     *,
     tmux: str = "tmux",
+    server: Sequence[str] = (),
     login_live: bool | None = None,
     allow_busy: bool = False,
     run: Callable[[list[str]], subprocess.CompletedProcess[str]] = _run,
@@ -86,12 +90,12 @@ def type_once(
     if not TARGET.fullmatch(target):
         raise ValueError("bad tmux target")
     looked_at = clock()  # BEFORE the look: a key during it refuses the send
-    seen = run(capture_argv(tmux, target))
+    seen = run(capture_argv(tmux, target, server))
     if seen.returncode != 0:
         return "unreadable"
     if why := why_not(seen.stdout, login_live=login_live, allow_busy=allow_busy):
         return why
-    did = run(send_argv(tmux, target, text, looked_at))
+    did = run(send_argv(tmux, target, text, looked_at, server))
     if did.returncode != 0:
         return "tmux_failed"
     return "" if did.stdout.strip() == SENT else "person_typing"

@@ -257,7 +257,9 @@ class TeamSupervisor:
         )
         self._last_report: dict[str, float] = {}
         self._healed: dict[tuple[str, str], float] = {}  # (team, member) -> last wake repair
-        self._socket_lost: dict[str, Any] | None = None  # the lost tmux socket being dealt with
+        self._socket_lost: dict[
+            str, dict[str, Any]
+        ] = {}  # per tmux server: the lost socket being dealt with
         self._ring_results: dict[
             str, dict[str, str]
         ] = {}  # DELIVERY-LOOP C: team -> {member: rung | skipped:<why> | no_pane}, reported next
@@ -2107,47 +2109,71 @@ class TeamSupervisor:
         return t
 
     # ------------------------------------------------------------------ the per-team loop
+    def server_of(self, session: str) -> str:
+        """The name of the tmux server that session runs in ("" = the default one)."""
+        label = getattr(self.t, "label", None)
+        return label(session) if label else ""
+
+    def _server_names(self) -> list[str]:
+        """The default server and every team's own."""
+        labels = getattr(self.t, "labels", None)
+        return ["", *sorted(set(labels().values()))] if labels else [""]
+
+    def _server_note(self, name: str) -> Path:
+        return self.reg.base / (f"tmux-server-{name}.json" if name else SERVER_NOTE)
+
     def note_server(self) -> None:
-        """F9: which process the tmux server is, written down while it answers: its pid AND start time, never a name."""
+        """F9: which process each tmux server is, written down while it answers: its pid AND start time, never a name."""
         ask = getattr(self.t, "server", None)
-        if ask is None or not (there := ask()):
+        if ask is None:
             return
-        pid, sock = there
-        if info := jobs.proc_info(pid):
-            seen = json.dumps({"pid": pid, "start": info[0], "socket": sock})
-            note = self.reg.base / SERVER_NOTE
-            if not note.is_file() or note.read_text() != seen:
-                note.write_text(seen)
+        for name in self._server_names():
+            if not (there := ask(name) if name else ask()):
+                continue
+            pid, sock = there
+            if info := jobs.proc_info(pid):
+                seen = json.dumps({"pid": pid, "start": info[0], "socket": sock})
+                note = self._server_note(name)
+                if not note.is_file() or note.read_text() != seen:
+                    note.write_text(seen)
 
-    def socket_gone(self) -> int | None:
-        """The pid of a tmux server that runs while its socket file is gone. Every member would then look dead and be started a
-        second time in a second server, so while it is so nothing here is looked at, started or taken up. Only files and the
-        process table are read: cheap enough to ask every second."""
-        if (reg := getattr(self, "reg", None)) is None:
-            return None  # a supervisor put together without one (tests of the loop alone) has no server written down
-        try:
-            last = json.loads((reg.base / SERVER_NOTE).read_text())
-            pid, start, sock = int(last["pid"]), float(last["start"]), str(last["socket"])
-        except (OSError, ValueError, KeyError, TypeError):
-            return None
-        if pid <= 1 or os.path.exists(sock):
-            return None
-        info = jobs.proc_info(pid)
-        if info is None or info[1] or abs(info[0] - start) > 1:
-            return None  # the server is gone (or the pid is another's by now): its members are dead for real
-        return pid
+    def socket_gone(self) -> dict[str, int]:
+        """The tmux servers that run while their socket file is gone, as {name: pid}. Their members would look dead and be
+        started a second time in a second server, so while it is so those teams are not looked at, and nothing is taken up or
+        woken. Only files and the process table are read: cheap enough to ask every second."""
+        lost: dict[str, int] = {}
+        if getattr(self, "reg", None) is None:
+            return lost  # a supervisor put together without one (tests of the loop alone) has no server written down
+        for name in self._server_names():
+            try:
+                last = json.loads(self._server_note(name).read_text())
+                pid, start, sock = int(last["pid"]), float(last["start"]), str(last["socket"])
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+            if pid <= 1 or os.path.exists(sock):
+                continue
+            info = jobs.proc_info(pid)
+            if info is None or info[1] or abs(info[0] - start) > 1:
+                continue  # the server is gone (or the pid is another's by now): its members are dead for real
+            lost[name] = pid
+        return lost
 
-    def _lost_socket(self, pid: int, now: float) -> None:
-        """One event: one line in the log, and one message to each team lead here with the command that repairs it. With the
-        repair switched on (`HUB_TMUX_REPAIR=on` in this process's environment, or the file `tmux-repair.on` in the state
-        folder) the server is asked to make the file again (SIGUSR1, tmux's own way) and the leads hear only if that did not
-        help for a minute."""
+    def _lost_socket(self, name: str, pid: int, now: float) -> None:
+        """One event: one line in the log, and one message to the lead of each team on that server with the command that
+        repairs it. With the repair switched on (`HUB_TMUX_REPAIR=on` in this process's environment, or the file
+        `tmux-repair.on` in the state folder) the server is asked to make the file again (SIGUSR1, tmux's own way) and the
+        leads hear only if that did not help for a minute."""
         on = os.environ.get("HUB_TMUX_REPAIR") == "on" or (self.reg.base / REPAIR_SWITCH).exists()
-        event = self._socket_lost
+        event = self._socket_lost.get(name)
         if event is None or event["pid"] != pid:
-            event = self._socket_lost = {"pid": pid, "since": now, "asked": 0.0, "told": set()}
+            event = self._socket_lost[name] = {
+                "pid": pid,
+                "since": now,
+                "asked": 0.0,
+                "told": set(),
+            }
             did = "asked for it again" if on else "would ask for it again"
-            self.log("tmux_socket_gone", pid=pid, did=did)
+            self.log("tmux_socket_gone", pid=pid, did=did, **({"server": name} if name else {}))
         if on and now - event["asked"] >= SOCKET_ASK_S:
             event["asked"] = now
             with contextlib.suppress(ProcessLookupError, PermissionError):
@@ -2155,14 +2181,17 @@ class TeamSupervisor:
         if now - event["since"] < (SOCKET_SAY_ON_S if on else SOCKET_SAY_S):
             return  # a server that is just ending looks the same for a moment
         tried = "It was asked to make the file again and has not. " if on else ""
+        whose = f"team {name.removeprefix('team-')} is" if name else "no team on this host is"
         text = (
-            f"tmux on {self.host}: the socket file of the running server is gone, so no team on this host is looked after "
+            f"tmux on {self.host}: the socket file of the running server is gone, so {whose} not looked after "
             f"until it is back (nothing is started or restarted). {tried}This one command on {self.host} brings it back: "
             f"kill -USR1 {pid}. Please tell Ayman."
         )
         for slug in self.reg.slugs():
             loaded = self.reg.load(slug)
             if loaded is None or loaded[1] not in ("running", "paused"):
+                continue
+            if self.server_of(loaded[0].tmux_session) != name:
                 continue
             lead = loaded[0].lead.agent_id
             if lead in event["told"]:
@@ -2174,14 +2203,14 @@ class TeamSupervisor:
             event["told"].add(lead)
 
     def tick(self) -> None:
-        if pid := self.socket_gone():  # first: a run taken up now would start a second tmux server
-            self._lost_socket(pid, self.clock())
-            beats.beat(SERVICE, "main")
-            return
-        self._socket_lost = None
+        lost = self.socket_gone()  # first: a run taken up now would start a second tmux server
+        self._socket_lost = {n: e for n, e in self._socket_lost.items() if n in lost}
+        for name, pid in lost.items():
+            self._lost_socket(name, pid, self.clock())
         self.note_server()
         try:
-            self.handle_runs()
+            if not lost:
+                self.handle_runs()
         except Exception as e:
             if not hub_away(e):
                 raise
@@ -2194,6 +2223,8 @@ class TeamSupervisor:
                 self.log("registry_unreadable", team=slug)
                 continue
             spec, status = loaded
+            if self.server_of(spec.tmux_session) in lost:
+                continue  # its members cannot be seen, and would look dead
             try:
                 self._say_if_damaged(spec)
                 if status in ("running", "paused"):
