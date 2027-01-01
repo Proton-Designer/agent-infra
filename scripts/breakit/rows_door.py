@@ -16,11 +16,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ops import door
-from scripts.breakit import copy, ledger
+from scripts.breakit import copy, guard, ledger
 from scripts.breakit.rows import GREEN, RED, Result, keeper_lines, row, said_since
 
 EVERY_S = 30  # the copy's keeper runs once a minute: every run looks
 BEAT_OLD_S = 5  # the stand-in daemon writes its file every second
+RELAY_PORT, NOBODY_PORT = 18770, 18771  # two of the drill's own ports
 
 
 @dataclass
@@ -59,7 +60,9 @@ class Door:
             HUB_PUBLIC_BASE_URL=self.base,
             DOOR_EVERY_S=str(EVERY_S),
             # "no internet": a port nobody listens on (an address that answers at all is "internet")
-            DOOR_INTERNET="http://127.0.0.1:1" if self.offline else f"{self.base}/internet",
+            DOOR_INTERNET=f"http://127.0.0.1:{NOBODY_PORT}"
+            if self.offline
+            else f"{self.base}/internet",
             DOOR_LOCAL=f"{self.base}/local",
             **self.tools,
         )
@@ -93,9 +96,12 @@ def stand_ins(c: copy.Copy, on: str) -> Iterator[Door]:
         def log_message(self, *a):
             pass
 
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Relay)
+    guard.port(NOBODY_PORT, free=True)
+    server = http.server.ThreadingHTTPServer(
+        ("127.0.0.1", guard.port(RELAY_PORT, free=True)), Relay
+    )
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    d.base = f"http://127.0.0.1:{server.server_port}"
+    d.base = f"http://127.0.0.1:{RELAY_PORT}"
     folder = c.root / "bin"
     cli = _script(
         folder / "ts",
@@ -119,6 +125,7 @@ def stand_ins(c: copy.Copy, on: str) -> Iterator[Door]:
         c.stop_job("keeper")
         c.stop_job("tailscaled")
         server.shutdown()
+        server.server_close()
         (c.data / "run" / "say" / "keeper-door.txt").unlink(missing_ok=True)
         c.start_keeper()
 
