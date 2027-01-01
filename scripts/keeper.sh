@@ -55,6 +55,6 @@ case "${1:-}" in
   *)
     from="$GOOD"
     [ -f "$from/keeper_run.py" ] || from="$REPO/ops"
-    keeper "$from/keeper_run.py" "$@"
+    exec "$python" -I -S -B "$from/keeper_run.py" "$@"  # the job IS the program: whoever ends the job ends it, and its lock goes
     ;;
 esac

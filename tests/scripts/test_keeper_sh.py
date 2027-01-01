@@ -72,6 +72,14 @@ def test_before_any_was_adopted_the_checkouts_own_runs(rig):
     assert (rig.data / "run" / "keeper.json").exists() and not rig.good.exists()
 
 
+def test_the_job_is_the_program_itself_so_that_a_frozen_run_can_be_ended(rig):
+    rig.release("import os\nprint(os.getpid())\n")
+    p = subprocess.Popen(
+        ["/bin/bash", str(rig.repo / "scripts/keeper.sh")], env=rig.env, stdout=subprocess.PIPE, text=True
+    )  # fmt: skip
+    assert int(p.communicate(timeout=30)[0]) == p.pid
+
+
 def test_it_takes_the_first_python_that_works(rig):
     bad = rig.tmp / "bad"
     bad.write_text("#!/bin/sh\nexit 1\n")

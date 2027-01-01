@@ -55,7 +55,8 @@ if [ -e "$KEEPER_BEAT" ] && [ -n "$(find "$KEEPER_BEAT" -mmin +5 2>/dev/null)" ]
   case "$tries" in '' | *[!0-9]*) tries=0 ;; esac
   tries=$((tries + 1)); echo "$tries" >"$STATE/keeper.tries"
   echo "heartbeat: the keeper has not run for 5 minutes: starting it ($tries)" >&2
-  limit 10 "${LAUNCHCTL:-launchctl}" kickstart "gui/$(id -u)/com.agent-infra.keeper" >/dev/null 2>&1 || true
+  # -k: a run that is frozen is ended first, or nothing starts beside it. It is one process (keeper.sh becomes it) and minutes too old
+  limit 10 "${LAUNCHCTL:-launchctl}" kickstart -k "gui/$(id -u)/com.agent-infra.keeper" >/dev/null 2>&1 || true
   if [ "$tries" -ge 3 ]; then
     mkdir -p "$DATA/run/say" && echo "The program that repairs the hub on the Mac Mini has stopped and does not start again." >"$DATA/run/say/keeper.txt"
   fi
