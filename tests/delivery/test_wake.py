@@ -672,6 +672,54 @@ async def test_a_failure_from_before_the_member_registered_again_does_not_count(
     assert (await rig.hub.db.fetchone("SELECT wake FROM agents WHERE id='tm'"))["wake"]
 
 
+async def test_after_a_long_stop_the_rings_go_in_a_line_and_his_words_do_not_wait(rig):
+    node = rig.hub.app.state.notifier.subscribe("node-mini")
+    names = [f"tm{i}" for i in range(6)]
+    for name in names:
+        await rig.agent(name, {"type": "tmux", "target": {"session_id": SESSION}}, machine="mini")
+    rooms = {name: await rig.dm("sender", name) for name in names}
+
+    def rung() -> int:
+        got = 0
+        while not node.queue.empty():
+            node.queue.get_nowait()
+            got += 1
+        return got
+
+    await rig.d.tick()  # at work: it writes that it is
+    rig.clock.advance(700)
+    await rig.d.after_a_stop()
+    for name in names[:5]:
+        await rig.say("sender", rooms[name])
+    assert rung() == 3
+    await rig.d.tick()
+    assert rung() == 0
+    mine = await rig.dm("ayman", "tm5")
+    await rig.say("ayman", mine)
+    assert rung() == 1  # unread words of his: no place in the line
+    for _ in range(2):  # the two parked ones, one every 20 seconds
+        rig.clock.advance(20)
+        await rig.d.tick()
+        assert rung() == 1
+    rig.clock.advance(20)
+    await rig.d.tick()
+    assert rung() == 0
+
+
+async def test_after_a_short_stop_nothing_waits_in_a_line(rig):
+    node = rig.hub.app.state.notifier.subscribe("node-mini")
+    names = [f"tm{i}" for i in range(5)]
+    for name in names:
+        await rig.agent(name, {"type": "tmux", "target": {"session_id": SESSION}}, machine="mini")
+    rooms = {name: await rig.dm("sender", name) for name in names}
+    await rig.d.tick()
+    rig.clock.advance(400)
+    await rig.d.after_a_stop()
+    for name in names:
+        await rig.say("sender", rooms[name])
+    assert node.queue.qsize() == 5
+
+
 async def test_a_node_that_never_answers_is_logged_as_no_result(rig):
     node = rig.hub.app.state.notifier.subscribe("node-mini")
     await rig.agent("tm", {"type": "tmux", "target": {"session_id": SESSION}}, machine="mini")
