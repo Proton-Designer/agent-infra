@@ -1,4 +1,4 @@
-"""The two programs the drill's own deploy finds first in its PATH.
+"""The two programs the drill puts first: `launchctl` for everything of the copy, `uv` for its own deploy.
 
 `launchctl`: every label `com.agent-infra.<x>` becomes the drill's `com.agent-infra-drill.<x>`, a plist is loaded only as a copy
 with that label, and anything else is refused. So the real `prod.sh deploy`, with its live labels written into it, can only reach
@@ -8,7 +8,7 @@ run the DEPLOYED code."""
 from __future__ import annotations
 
 LAUNCHCTL = """#!{python}
-import os, plistlib, signal, sys
+import json, os, plistlib, signal, sys
 ROOT, LIVE, DRILL = {root!r}, "com.agent-infra.", {prefix!r}
 verb, args = sys.argv[1] if len(sys.argv) > 1 else "", sys.argv[2:]
 
@@ -24,11 +24,18 @@ def mapped(label):
         refuse("label " + label)
     return DRILL + label[len(LIVE):]
 
-if verb in ("print", "bootout") and len(args) == 1:
-    domain, _, label = args[0].rpartition("/")
+def target(value):
+    domain, _, label = value.rpartition("/")
     if domain != "gui/%d" % os.getuid():
         refuse("domain " + domain)
-    os.execv("/bin/launchctl", ["launchctl", verb, domain + "/" + mapped(label)])
+    return domain + "/" + mapped(label)
+
+if verb in ("print", "bootout", "kickstart") and len(args) == 1:
+    os.execv("/bin/launchctl", ["launchctl", verb, target(args[0])])
+if verb == "kickstart" and len(args) == 2 and args[0] == "-k":  # heartbeat.sh, for a keeper that hangs
+    os.execv("/bin/launchctl", ["launchctl", verb, "-k", target(args[1])])
+if verb == "kill" and len(args) == 2 and args[0] == "SIGTERM":
+    os.execv("/bin/launchctl", ["launchctl", verb, args[0], target(args[1])])
 if verb == "bootstrap" and len(args) == 2 and args[0] == "gui/%d" % os.getuid():
     real = os.path.realpath(args[1])
     if not real.startswith(os.path.realpath(ROOT) + os.sep):
@@ -50,6 +57,13 @@ if verb == "bootstrap" and len(args) == 2 and args[0] == "gui/%d" % os.getuid():
             open(left, "w").write(str(n - 1))
             print("Bootstrap failed: 5: Input/output error", file=sys.stderr)
             sys.exit(5)
+    # a plist a release script wrote (the keeper's installer) carries none of the copy's settings: without these the job would
+    # take the live data folder and the real launchctl
+    if os.path.exists(flag("force_env.json")):
+        with open(flag("force_env.json")) as f:
+            spec.setdefault("EnvironmentVariables", dict()).update(json.load(f))
+    elif "AGENT_INFRA_DATA" not in spec.get("EnvironmentVariables", dict()) and name in ("keeper", "heartbeat", "watchdog"):
+        refuse("no settings of the copy for " + name)
     out = os.path.join(ROOT, "jobs", spec["Label"] + ".plist")
     with open(out, "wb") as f:
         plistlib.dump(spec, f)

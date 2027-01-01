@@ -3,6 +3,7 @@ its own, what was said. A row is green when the copy came back by itself, red wh
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import signal
@@ -49,21 +50,27 @@ def said_since(c: copy.Copy, at: float) -> str:
     return "; ".join(f"after {t - at:.0f} s: {body}" for t, body in got) or "nothing"
 
 
-def watchdog_lines(c: copy.Copy) -> list[str]:
+def keeper_lines(c: copy.Copy) -> list[str]:
+    """What the keeper did or would have done: "hub: term (it has not answered for 3 looks)"."""
     try:
-        return (c.data / "watchdog" / "events").read_text().splitlines()
+        lines = (c.data / "run" / "incidents.jsonl").read_text().splitlines()
     except OSError:
         return []
+    got = [json.loads(x) for x in lines if '"by": "keeper"' in x]
+    return [f"{x['key'].split(':')[0]}: {x['did']} ({x['what']})" for x in got]
 
 
 def settle(c: copy.Copy) -> None:
-    """Every row starts from a hub at work with fresh watchdog and heartbeat counts."""
+    """Every row starts from a hub at work with fresh keeper and heartbeat counts."""
     (c.root / "state" / "fault").unlink(missing_ok=True)
     if not c.loaded("hub"):
         c.start_hub(hub_argv(c), DRILL_FAULT=str(c.root / "state" / "fault"))
     if copy.wait_for(c.ready, 240, 2) is None:
         raise RuntimeError(f"the copy's hub is not ready before a fault: {c.answer()[1]}")
-    for f in (c.data / "watchdog").glob("*.*"):
+    # with a time in it, so that the next run judges at once; empty limits, or one row's restarts would count against the next
+    (c.data / "run").mkdir(exist_ok=True)
+    (c.data / "run" / "keeper.json").write_text(json.dumps({"at": time.time(), "services": {}}))
+    for f in (c.data / "run" / "say").glob("keeper*.txt"):
         f.unlink()
     shutil.rmtree(c.data / "heartbeat", ignore_errors=True)
     c.note_family("hub")
@@ -133,23 +140,20 @@ def hub_job_pid_crash(c: copy.Copy, r: Result) -> None:
 
 
 def _hang(c: copy.Copy, r: Result, limit_s: float) -> None:
-    old, t0, before = service_pid(c), time.time(), len(watchdog_lines(c))
+    old, t0, before = service_pid(c), time.time(), len(keeper_lines(c))
     os.kill(old, signal.SIGSTOP)
     try:
         seen = copy.wait_for(
-            lambda: any(
-                "restart hub" in x or "restarting hub" in x for x in watchdog_lines(c)[before:]
-            ),
-            limit_s,
-            1,
+            lambda: any(x.startswith("hub: term") for x in keeper_lines(c)[before:]), limit_s, 1
         )
         r.detected = (
-            f"{seen:.0f} s (watchdog: 5 checks, one a minute)"
+            f"{seen:.0f} s (keeper: 3 looks, one a minute)"
             if seen is not None
-            else f"not by the watchdog within {limit_s:.0f} s"
+            else f"not by the keeper within {limit_s:.0f} s"
         )
-        back = came_back(c, r, t0, old, 60 if seen is not None else 1)
+        back = came_back(c, r, t0, old, 120 if seen is not None else 1)
         r.says = said_since(c, t0)
+        r.note = "; ".join(x.split(" (")[0] for x in keeper_lines(c)[before:])[:200]
         r.colour = GREEN if back else RED
     finally:
         if copy.ledger.started_at(old) is not None:
@@ -158,26 +162,26 @@ def _hang(c: copy.Copy, r: Result, limit_s: float) -> None:
 
 @row("hub-hang", "hub (8700)", "the hub process frozen (SIGSTOP): alive, answers nothing")
 def hub_hang(c: copy.Copy, r: Result) -> None:
-    _hang(c, r, 480)
+    _hang(c, r, 420)
 
 
 @row(
-    "planted-watchdog-off",
+    "planted-keeper-practice",
     "planted check",
-    "the same frozen hub with the watchdog only observing: this row must turn red",
+    "the same frozen hub with the keeper in practice: this row must turn red",
 )
 def planted(c: copy.Copy, r: Result) -> None:
-    c.stop_job("watchdog")
-    c.start_watchdog("observe")
+    c.stop_job("keeper")
+    c.start_keeper(on="")
     try:
-        old, t0, before = service_pid(c), time.time(), len(watchdog_lines(c))
+        old, t0, before = service_pid(c), time.time(), len(keeper_lines(c))
         os.kill(old, signal.SIGSTOP)
         try:
             seen = copy.wait_for(
-                lambda: any("would restart hub" in x for x in watchdog_lines(c)[before:]), 420, 1
+                lambda: any(x.startswith("hub: would") for x in keeper_lines(c)[before:]), 420, 1
             )
             r.detected = (
-                f"{seen:.0f} s (observe mode only writes it down)"
+                f"{seen:.0f} s (practice only writes it down)"
                 if seen is not None
                 else "not within 420 s"
             )
@@ -188,8 +192,8 @@ def planted(c: copy.Copy, r: Result) -> None:
             if copy.ledger.started_at(old) is not None:
                 os.kill(old, signal.SIGCONT)
     finally:
-        c.stop_job("watchdog")
-        c.start_watchdog("on")
+        c.stop_job("keeper")
+        c.start_keeper()
 
 
 def _loop_fault(
@@ -243,7 +247,7 @@ def loop_ends(c: copy.Copy, r: Result) -> None:
 def loop_stalls(c: copy.Copy, r: Result) -> None:
     _loop_fault(c, r, "stall", "rules", 660, 420)
     if r.colour == RED:
-        r.note = "the watchdog restarts only an ENDED loop; a silent one stays silent"
+        r.note = "the keeper restarts only an ENDED loop; a silent one stays silent (phase 5)"
 
 
 # ------------------------------------------------------------------------------------------------------------- database

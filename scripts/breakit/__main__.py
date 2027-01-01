@@ -16,6 +16,7 @@ from scripts.breakit import (  # noqa: F401 (rows_* register)
     rows_deploy,
     rows_files,
     rows_guard,
+    rows_keeper,
     rows_neo4j,
     rows_node,
     rows_onehub,

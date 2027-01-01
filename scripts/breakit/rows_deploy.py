@@ -49,8 +49,7 @@ class Deploys:
         c.logs.chmod(0o700)
         self.bin = c.root / "deploybin"
         self.bin.mkdir(exist_ok=True)
-        self.agents = c.root / "agents"
-        self.agents.mkdir(exist_ok=True)
+        self.agents = c.agents
         settings = c.root / "state" / "deploy.json"
         settings.write_text(json.dumps({
             "ports": PORTS, "db": str(c.db), "root": str(c.root), "data": str(c.data), "python": sys.executable,
@@ -249,12 +248,12 @@ def deploy_killed(c: copy.Copy, r: Result) -> None:
             raise RuntimeError(
                 f"the deploy was not killed: exit {done.returncode} {done.stdout[-300:]}"
             )
-        took = copy.wait_for(c.up, 90, 2)
+        took = copy.wait_for(c.up, 300, 2)  # the keeper loads it after two looks without it
         step = json.loads((c.data / "run" / "deploy.json").read_text())
         again = d.run(d.b)
-        r.detected = f"written down: {step['step']} {step['service']}; nothing acts on it yet (the keeper is phase 3)"
+        r.detected = f"written down: {step['step']} {step['service']}; the keeper loads what is left unloaded with no note"
         r.recovered = (
-            f"{took:.0f} s" if took is not None else "the hub stays switched off (90 s watched)"
+            f"{took:.0f} s" if took is not None else "the hub stays switched off (300 s watched)"
         ) + (
             f"; the next deploy {'starts and finishes' if again.returncode == 0 else 'FAILS: ' + again.stderr[-150:]}"
         )
