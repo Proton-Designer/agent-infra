@@ -564,6 +564,36 @@ def test_a_deploy_whose_lock_holder_was_killed_but_still_runs_keeps_the_next_one
     assert r.returncode == 0, r.stdout + r.stderr
 
 
+def test_a_folder_taken_while_this_deploy_looks_stops_it(rig):
+    """An older deploy can take the folder between the look and the `mkdir`: this one stops and leaves that folder alone."""
+    real = shutil.which("mkdir")
+    (rig.bin / "mkdir").write_text(
+        f'#!/bin/sh\nfor last; do :; done\ncase "$last" in */deploy.lock) "{real}" "$last" ;; esac\nexec "{real}" "$@"\n'
+    )
+    (rig.bin / "mkdir").chmod(0o755)
+    rig.data.mkdir(parents=True, exist_ok=True)
+    rig.data.chmod(0o700)
+    r = rig.run("deploy", rig.a)
+    assert r.returncode == 1 and "another deploy is running" in r.stderr, r.stdout + r.stderr
+    assert (rig.data / "deploy.lock").is_dir() and not rig.deploy.exists()
+
+
+def test_a_deploy_says_so_when_it_starts_a_service_that_was_stopped_on_purpose(rig):
+    assert rig.run("deploy", rig.a).returncode == 0
+    own = str(rig.data / "run" / "off")  # where prod.sh looks when no test says otherwise
+    assert (
+        rig.run(
+            "stop", "brain-mcp", "--why", "moving the graph", AGENT_INFRA_OFF_DIR=own
+        ).returncode
+        == 0
+    )
+    assert (rig.data / "run" / "off" / "com.agent-infra.brain-mcp.json").exists()
+    r = rig.run("deploy", rig.b, AGENT_INFRA_OFF_DIR=own)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "brain-mcp: was stopped on purpose" in r.stdout and "hub: was stopped" not in r.stdout
+    assert not (rig.data / "run" / "off" / "com.agent-infra.brain-mcp.json").exists()
+
+
 def test_a_hub_that_stays_up_passes_the_soak(rig):
     r = rig.run("deploy", rig.a, DEPLOY_SOAK_S="2", DEPLOY_SOAK_EVERY_S="1")
     assert r.returncode == 0 and "soak: watching the hub for 2s" in r.stdout, r.stdout + r.stderr
