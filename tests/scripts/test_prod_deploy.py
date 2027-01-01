@@ -87,8 +87,9 @@ class Rig:
             f'case "$*" in *readyz*) if [ -f "{tmp}/watched" ] && [ "$at" = "$(cat "{tmp}/watched")" ]; then\n'
             f'  [ -f "{tmp}/dies" ] && echo \'{{"pid": 999}}\' > "{self.data}/hub/hub.db.owner"\n'
             f'  [ -f "{tmp}/kill_in_soak" ] && {{ rm "{tmp}/kill_in_soak"; . "{tmp}/killgroup"; }}\n'
-            f'  [ -f "{tmp}/loop_ended" ] && {{ echo \'{{"parts":[{{"ended":true}}]}}\'; exit 0; }}; fi\n'
-            f'  echo \'{{"parts":[{{"ended":false}}]}}\'; exit 0 ;; esac\n'
+            f'  [ -f "{tmp}/loop_ended" ] && {{ echo \'{{"late":[{{"part":"rules","ended":true}},{{"part":"mail bridge","ended":true}}]}}\'; exit 0; }}; fi\n'
+            f'  [ -f "{tmp}/bridge_down" ] && {{ echo \'{{"late":[{{"part":"mail bridge","ended":true}}]}}\'; exit 0; }}\n'
+            f"  echo '{{\"late\":[]}}'; exit 0 ;; esac\n"
             f'[ -f "{tmp}/bad_sha" ] && [ "$(git -C "{self.deploy}" rev-parse HEAD)" = "$(cat "{tmp}/bad_sha")" ] \\\n'
             f'  && grep -qF "{self.deploy}" "{self.agents}/com.agent-infra.hub.plist" && exit 22\nexit 0\n'  # unhealthy only while the plist runs the bad deploy
         )
@@ -532,6 +533,65 @@ def test_the_soak_rolls_back_a_hub_that_dies_or_loses_a_loop_after_its_checks(ri
     r = rig.run("deploy", rig.b, DEPLOY_SOAK_S="3", DEPLOY_SOAK_EVERY_S="1")
     assert r.returncode == 1 and says in r.stdout, r.stdout + r.stderr
     assert rig.head() == rig.a and step(rig)["step"] == "rolled_back"
+
+
+@pytest.mark.parametrize(("new", "passes"), [(False, True), (True, False)])
+def test_a_loop_that_had_ended_before_the_switch_holds_no_release_back(rig, new, passes):
+    assert rig.run("deploy", rig.a).returncode == 0
+    (rig.tmp / "bridge_down").write_text("")  # before and after
+    if new:
+        (rig.tmp / "loop_ended").write_text("")  # ... and this release ends one more
+        (rig.tmp / "watched").write_text(rig.b)
+    r = rig.run("deploy", rig.b, DEPLOY_SOAK_S="2", DEPLOY_SOAK_EVERY_S="1")
+    assert (r.returncode == 0) is passes, r.stdout + r.stderr
+    assert rig.head() == (rig.b if passes else rig.a)
+    assert passes or "ended since the switch: rules\n" in r.stdout
+
+
+def test_a_deploy_whose_lock_holder_was_killed_but_still_runs_keeps_the_next_one_out(rig):
+    alive = subprocess.Popen(["/bin/sleep", "60"])
+    try:
+        born = subprocess.run(["/bin/ps", "-o", "lstart=", "-p", str(alive.pid)], capture_output=True, text=True, check=True).stdout  # fmt: skip
+        (rig.data / "deploy.lock").mkdir(parents=True)
+        (rig.data / "deploy.lock" / "ours").write_text(f"{alive.pid} {' '.join(born.split())}\n")
+        rig.data.chmod(0o700)
+        r = rig.run("deploy", rig.a)
+        assert r.returncode == 1 and "is still running" in r.stderr and not rig.deploy.exists()
+    finally:
+        alive.kill()
+        alive.wait()
+    r = rig.run("deploy", rig.a)  # it is gone: its folder is a left-over
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_a_folder_taken_while_this_deploy_looks_stops_it(rig):
+    """An older deploy can take the folder between the look and the `mkdir`: this one stops and leaves that folder alone."""
+    real = shutil.which("mkdir")
+    (rig.bin / "mkdir").write_text(
+        f'#!/bin/sh\nfor last; do :; done\ncase "$last" in */deploy.lock) "{real}" "$last" ;; esac\nexec "{real}" "$@"\n'
+    )
+    (rig.bin / "mkdir").chmod(0o755)
+    rig.data.mkdir(parents=True, exist_ok=True)
+    rig.data.chmod(0o700)
+    r = rig.run("deploy", rig.a)
+    assert r.returncode == 1 and "another deploy is running" in r.stderr, r.stdout + r.stderr
+    assert (rig.data / "deploy.lock").is_dir() and not rig.deploy.exists()
+
+
+def test_a_deploy_says_so_when_it_starts_a_service_that_was_stopped_on_purpose(rig):
+    assert rig.run("deploy", rig.a).returncode == 0
+    own = str(rig.data / "run" / "off")  # where prod.sh looks when no test says otherwise
+    assert (
+        rig.run(
+            "stop", "brain-mcp", "--why", "moving the graph", AGENT_INFRA_OFF_DIR=own
+        ).returncode
+        == 0
+    )
+    assert (rig.data / "run" / "off" / "com.agent-infra.brain-mcp.json").exists()
+    r = rig.run("deploy", rig.b, AGENT_INFRA_OFF_DIR=own)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "brain-mcp: was stopped on purpose" in r.stdout and "hub: was stopped" not in r.stdout
+    assert not (rig.data / "run" / "off" / "com.agent-infra.brain-mcp.json").exists()
 
 
 def test_a_hub_that_stays_up_passes_the_soak(rig):
