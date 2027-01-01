@@ -30,6 +30,11 @@ FAILS_WHILE_READY=10
 FAILS_BEFORE_AGAIN=120
 STATE="$DATA/heartbeat"
 
+# Every write of this program, also to its log, is made in a shell of its own. With a full disk a write fails, and the bash of macOS
+# keeps the words and puts them into the next $(...): the hub's "200" was read as "200x", and a hub that was well counted as down.
+say() { ( echo "$*" >&3 2>/dev/null ) 3>&2; }
+put() { ( printf '%s\n' "$2" >"$1" ) 2>/dev/null; }  # FILE TEXT
+
 setting() {  # setting NAME: the environment wins, else the last NAME= line of prod.env, quotes stripped
   local v="${!1:-}"
   if [ -z "$v" ] && [ -r "$DATA/prod.env" ]; then
@@ -57,12 +62,12 @@ KEEPER_BEAT="$DATA/run/beats/keeper.json"  # gone when the keeper was taken out 
 if [ -e "$KEEPER_BEAT" ] && [ -n "$(find "$KEEPER_BEAT" -mmin +5 2>/dev/null)" ]; then
   tries="$(cat "$STATE/keeper.tries" 2>/dev/null || echo 0)"
   case "$tries" in '' | *[!0-9]*) tries=0 ;; esac
-  tries=$((tries + 1)); echo "$tries" >"$STATE/keeper.tries"
-  echo "heartbeat: the keeper has not run for 5 minutes: starting it ($tries)" >&2
+  tries=$((tries + 1)); put "$STATE/keeper.tries" "$tries"
+  say "heartbeat: the keeper has not run for 5 minutes: starting it ($tries)"
   # -k: a run that is frozen is ended first, or nothing starts beside it. It is one process (keeper.sh becomes it) and minutes too old
   limit 10 "${LAUNCHCTL:-launchctl}" kickstart -k "gui/$(id -u)/com.agent-infra.keeper" >/dev/null 2>&1 || true
   if [ "$tries" -ge 3 ]; then
-    mkdir -p "$DATA/run/say" && echo "The program that repairs the hub on the Mac Mini has stopped and does not start again." >"$DATA/run/say/keeper.txt"
+    mkdir -p "$DATA/run/say" && put "$DATA/run/say/keeper.txt" "The program that repairs the hub on the Mac Mini has stopped and does not start again."
   fi
 else
   rm -f "$STATE/keeper.tries" "$DATA/run/say/keeper.txt"
@@ -75,11 +80,11 @@ NTFY_URL="$(setting HUB_HEARTBEAT_NTFY)"
 TOKEN="${HUB_TOKEN_HEARTBEAT:-}"
 [ -n "$TOKEN" ] || TOKEN="$(limit "${HEARTBEAT_KEYCHAIN_S:-10}" "$SECURITY" find-generic-password -a heartbeat -s agent-hub-heartbeat -w 2>/dev/null || true)"
 if [ -z "$TOKEN" ]; then
-  echo "heartbeat: not set up: no Keychain item agent-hub-heartbeat. Run integrations/launchd/install-heartbeat.sh" >&2
+  say "heartbeat: not set up: no Keychain item agent-hub-heartbeat. Run integrations/launchd/install-heartbeat.sh"
   exit 2
 fi
 case "$TOKEN$PING_URL$NTFY_URL" in  # they are written into a curl config on stdin: nothing that could end a quoted value
-  *'"'* | *'\'* | *$'\n'*) echo "heartbeat: a token or URL holds a quote, backslash or newline: refusing" >&2; exit 2 ;;
+  *'"'* | *'\'* | *$'\n'*) say "heartbeat: a token or URL holds a quote, backslash or newline: refusing"; exit 2 ;;
 esac
 
 # request URL [config line...]: prints nothing; succeeds only on HTTP 200 within the time limit
@@ -100,11 +105,11 @@ request() {
 # the start of 1 Jan 2000 are the number of failed checks in a row, 1439 at most. `rang`, `again`: the year 2001 = this outage has
 # been told, and told a second time.
 # shellcheck source=../integrations/launchd/lib.sh
-. "$(dirname "$0")/../integrations/launchd/lib.sh" 2>/dev/null || echo "heartbeat: integrations/launchd/lib.sh is not beside scripts/: with a full disk it cannot count" >&2
+. "$(dirname "$0")/../integrations/launchd/lib.sh" 2>/dev/null || say "heartbeat: integrations/launchd/lib.sh is not beside scripts/: with a full disk it cannot count"
 year_of() { file_time "$1" %Y 2>/dev/null; }
 set_time() { { [ -e "$1" ] || : >"$1"; } 2>/dev/null; touch -c -t "$2" "$1" 2>/dev/null; }
 keep_fails() {
-  { echo "$1" >"$STATE/fails"; } 2>/dev/null
+  put "$STATE/fails" "$1"
   local n=$(($1 > 1439 ? 1439 : $1))
   set_time "$STATE/count" "20000101$(printf %02d%02d $((n / 60)) $((n % 60)))"
 }
@@ -124,14 +129,16 @@ for_the_hub() {
   case "$1" in keeper-hub | keeper-python) return 1 ;; keeper-*) ;; *) return 1 ;; esac
   printf 'url = "%s"\n' "$HUB/readyz" | "$CURL" -q -s --max-time 5 --noproxy '127.0.0.1' -K - 2>/dev/null | grep -q '"status":"ready"'
 }
+# The hub reads `alerts` once it is back, to record what rang and count it against the day's push budget.
+note_alert() { ( printf '%s\n' "$1" >>"$STATE/alerts" ) 2>/dev/null; }
 hand_over() {  # NAME TEXT: whole or not at all
   local to="$STATE/tell/$(date +%s).$1"
-  mkdir -p "$STATE/tell" && printf '%s\n' "$2" >"$STATE/tell.new" && mv "$STATE/tell.new" "$to"
+  mkdir -p "$STATE/tell" && put "$STATE/tell.new" "$2" && mv "$STATE/tell.new" "$to"
 }
 # A full disk: that a sentence was sent cannot be written down, and it would be sent again at every run. Then only in the first
 # minute of an hour.
 may_send() {
-  { printf 'x\n' >"$STATE/can-write"; } 2>/dev/null && [ -s "$STATE/can-write" ] && return 0
+  put "$STATE/can-write" x && [ -s "$STATE/can-write" ] && return 0
   [ "${HEARTBEAT_MINUTE:-$(date +%M)}" = 00 ]
 }
 if [ -n "$NTFY_URL" ] && may_send; then
@@ -147,8 +154,8 @@ if [ -n "$NTFY_URL" ] && may_send; then
       cp "$f" "$said"
     elif request "$NTFY_URL" "header = \"Title: Agent Hub needs a look\"" "data = \"$text\""; then
       cp "$f" "$said"
-      echo "$(date +%s) say:$(basename "$f" .txt) $text" >>"$STATE/alerts"  # the hub records it, as the line at the end of this file
-    else echo "heartbeat: $(basename "$f" .txt): could not be sent; trying again next run" >&2; fi
+      note_alert "$(date +%s) say:$(basename "$f" .txt) $text"
+    else say "heartbeat: $(basename "$f" .txt): could not be sent; trying again next run"; fi
   done
   for f in "$STATE"/tell/*; do  # handed over, and the hub has not taken it
     [ -s "$f" ] || continue
@@ -159,8 +166,8 @@ if [ -n "$NTFY_URL" ] && may_send; then
     # the same time and name as in the file: a hub that did raise it in this moment does not raise it a second time
     if request "$NTFY_URL" "header = \"Title: Agent Hub needs a look\"" "data = \"$text\""; then
       rm -f "$f"  # first: with a full disk the next line fails, and the phone must not ring every minute
-      echo "$at say:$name $text" >>"$STATE/alerts"
-    else echo "heartbeat: $name: could not be sent; trying again next run" >&2; fi
+      note_alert "$at say:$name $text"
+    else say "heartbeat: $name: could not be sent; trying again next run"; fi
   done
 fi
 
@@ -189,25 +196,26 @@ if [ -z "$what" ]; then
   [ -n "$PING_URL" ] || exit 0
   free="$("$MEMORY_PRESSURE" -Q 2>/dev/null | sed -n 's/.*free percentage: *\([0-9][0-9]*\)%.*/\1/p' | head -n 1)"
   if [ -n "$free" ]; then
-    request "$PING_URL" "data = \"mem_free_pct=$free\"" || { echo "heartbeat: healthy, but the ping failed" >&2; exit 1; }
+    request "$PING_URL" "data = \"mem_free_pct=$free\"" || { say "heartbeat: healthy, but the ping failed"; exit 1; }
   else
-    request "$PING_URL" || { echo "heartbeat: healthy, but the ping failed" >&2; exit 1; }
+    request "$PING_URL" || { say "heartbeat: healthy, but the ping failed"; exit 1; }
   fi
   exit 0
 fi
 
 fails=$((fails + 1))
 keep_fails "$fails"
-echo "heartbeat: check failed ($what), $fails in a row" >&2
+say "heartbeat: check failed ($what), $fails in a row"
 if [ "$fails" -ge "$FAILS_BEFORE_AGAIN" ] && [ -n "$NTFY_URL" ] && [ "$(year_of "$STATE/again")" != 2001 ] && [ "$(setting HUB_HEARTBEAT_AGAIN)" = on ]; then
   hour=$((10#${HEARTBEAT_HOUR:-$(date +%H)}))
   if [ "$hour" -ge 7 ] && [ "$hour" -lt 23 ]; then
     if request "$NTFY_URL" "header = \"Title: agent-infra is still down\"" \
       "data = \"The $what on the Mac Mini has not answered for $((fails / 60)) hours. This is the last message about it.\""; then
       set_time "$STATE/again" 200101010000
-      echo "$(date +%s) $what" >>"$STATE/alerts"
+      set_time "$STATE/rang" 200101010000  # when the first could never be sent, this one is enough
+      note_alert "$(date +%s) $what"
     else
-      echo "heartbeat: the second alert could not be sent; trying again next run" >&2
+      say "heartbeat: the second alert could not be sent; trying again next run"
     fi
   fi
 fi
@@ -215,7 +223,7 @@ if [ -e "$STATE/offsite" ]; then
   case "$what:$ready" in
     # it finds itself well: a locked database it notices after 5 to 6 minutes and rings itself. Later than that it never will: said here
     hub*'"status":"ready"'*) [ "$fails" -ge "$FAILS_WHILE_READY" ] || exit 1 ;;
-    hub*) echo "heartbeat: left to the hub's off-site alarm" >&2; exit 1 ;;
+    hub*) say "heartbeat: left to the hub's off-site alarm"; exit 1 ;;
   esac
 fi
 if [ "$fails" -ge "$FAILS_BEFORE_ALERT" ] && [ -n "$NTFY_URL" ] && [ ! -e "$STATE/alerted" ] && [ "$(year_of "$STATE/rang")" != 2001 ]; then
@@ -223,10 +231,9 @@ if [ "$fails" -ge "$FAILS_BEFORE_ALERT" ] && [ -n "$NTFY_URL" ] && [ ! -e "$STAT
     "data = \"The $what on the Mac Mini failed $fails checks in a row.\""; then
     { : >"$STATE/alerted"; } 2>/dev/null
     set_time "$STATE/rang" 200101010000
-    # the hub reads this once it is back, to record the alarm and count it against the day's push budget
-    echo "$(date +%s) $what" >>"$STATE/alerts"
+    note_alert "$(date +%s) $what"
   else
-    echo "heartbeat: the alert could not be sent; trying again next run" >&2
+    say "heartbeat: the alert could not be sent; trying again next run"
   fi
 fi
 exit 1

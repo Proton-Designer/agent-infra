@@ -389,6 +389,50 @@ def test_with_a_full_disk_a_dead_hub_is_still_told_once_per_outage(tmp_path):
     assert rig.calls().count("ntfy") == 0  # two are not three
 
 
+@pytest.mark.parametrize("hub", ["down", "well"])
+def test_files_that_open_but_take_no_words_change_no_answer(tmp_path, hub):
+    """A disk that is full to the last byte: a file can still be made, nothing can be put in it, the program's own log included.
+    macOS' bash then adds the lost words to the next answer it reads. The limit here does the same to every write, for real."""
+    rig = Rig(tmp_path)
+    rig.run(HUB_HEARTBEAT_AGAIN="on")
+    calls = tmp_path / "rang"
+    calls.mkdir()
+    down = tmp_path / "down_hub"
+    (rig.bin / "curl").write_text(f"""#!/bin/bash
+cfg="$(cat)"  # a folder for each call: a file could not be written
+case "$cfg" in *ntfy.example*) mkdir "{calls}/ntfy.$$" ;; *hc.example*) mkdir "{calls}/ping.$$" ;; esac
+case "$cfg" in *8700*) [ -e "{down}" ] && code=503 ;; esac
+printf "${{code:-200}}"
+""")
+    rig.bin.joinpath("curl").chmod(0o755)
+    inner = (
+        f"trap '' XFSZ; ulimit -f 0; exec /bin/bash {ROOT}/scripts/heartbeat.sh 2>>{tmp_path}/log"
+    )
+
+    def rings(runs: int) -> list[str]:
+        for d in calls.iterdir():
+            d.rmdir()
+        env = {k: v for k, v in os.environ.items() if not k.startswith("HUB_")}
+        env |= {"CURL": str(rig.bin / "curl"), "SECURITY": str(rig.bin / "security"), "MEMORY_PRESSURE": str(rig.bin / "memory_pressure"),
+                "AGENT_INFRA_DATA": str(rig.data), "HUB_HEARTBEAT_URL": PING, "HUB_HEARTBEAT_NTFY": NTFY,
+                "HUB_HEARTBEAT_AGAIN": "on", "HEARTBEAT_HOUR": "12", "HEARTBEAT_MINUTE": "30"}  # fmt: skip
+        for _ in range(runs):
+            subprocess.run(["/bin/bash", "-c", inner], env=env, timeout=30)
+        return sorted(d.name.split(".")[0] for d in calls.iterdir())
+
+    if hub == "well":
+        assert rings(5) == ["ping"] * 5
+        return
+    for _ in range(2):  # each outage once
+        down.mkdir()
+        assert rings(7) == ["ntfy"]
+        at = time.mktime((2000, 1, 1, 1, 58, 0, 0, 0, -1))
+        os.utime(rig.data / "heartbeat" / "count", (at, at))
+        assert rings(5) == ["ntfy"]  # after two hours the second, and the first not again
+        down.rmdir()
+        assert rings(1) == ["ping"]
+
+
 def test_more_than_a_day_of_failed_checks_is_counted_right_while_there_is_room(tmp_path):
     rig = Rig(tmp_path)
     rig.down("hub")
