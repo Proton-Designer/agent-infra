@@ -67,6 +67,22 @@ def test_the_main_loop_beats_only_after_a_pass_without_its_own_error(rig, beaten
 
 
 @needs_tmux
+def test_one_team_that_always_fails_does_not_silence_the_others(rig, beaten, monkeypatch):  # noqa: F811
+    assert rig.provision().ok
+    seen: list[int] = []
+
+    def first_fails(*a):
+        seen.append(1)
+        if len(seen) % 2:
+            raise ValueError("a bug in one team")
+
+    monkeypatch.setattr(rig.sup, "supervise", first_fails)
+    monkeypatch.setattr(rig.reg, "slugs", lambda: [rig.slug, rig.slug])
+    rig.sup.tick()
+    assert len(seen) == 2 and "main" in beaten
+
+
+@needs_tmux
 def test_the_member_reports_say_whether_the_pass_was_its_own_failure(rig, monkeypatch):  # noqa: F811
     assert rig.provision().ok
     assert rig.sup.heartbeat() is True
@@ -94,6 +110,14 @@ def test_a_damaged_record_is_read_from_its_good_copy_and_the_lead_told_once(rig)
     assert len(told) == 1 and told[0][0] == rig.lead
     rig.reg.set_status(rig.slug, "paused")  # a write puts the record right
     assert rig.reg.status(rig.slug) == "paused" and rig.slug not in rig.reg.damaged
+
+
+@needs_tmux
+def test_a_team_of_before_gets_its_good_copy_at_the_first_read(rig):  # noqa: F811
+    assert rig.provision().ok
+    copy = rig.reg.base / "teams" / f"{rig.slug}.json.good"
+    copy.unlink()
+    assert rig.reg.load(rig.slug) and copy.is_file()
 
 
 def test_a_team_that_was_removed_is_not_brought_back_by_its_copy(tmp_path):

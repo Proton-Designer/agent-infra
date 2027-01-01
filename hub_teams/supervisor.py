@@ -1490,7 +1490,7 @@ class TeamSupervisor:
     def heartbeat(self) -> bool:
         """Read-only member-state report for every team on this host. The main tick can sit for minutes inside a restart (settle_member
         waits up to 90 s per member) or a stop (45 s); the hub marks a team `down` after 90 s of silence, so this runs on its own thread."""
-        now, clean = self.clock(), True
+        now, worked, failed = self.clock(), 0, 0
         for slug in self.reg.slugs():
             loaded = self.reg.load(slug)
             if loaded is None:
@@ -1501,6 +1501,7 @@ class TeamSupervisor:
             try:
                 if spec.adopted:
                     self.observe(spec, status, now)
+                    worked += 1
                     continue
                 mem = self.reg.memory(slug)
                 facts = []
@@ -1524,10 +1525,11 @@ class TeamSupervisor:
                         }
                     )
                 self._report(spec, now, status, facts)
+                worked += 1
             except Exception as e:  # noqa: BLE001  a heartbeat never raises
-                clean = clean and hub_away(e)
+                failed += not hub_away(e)
                 self.log("heartbeat_error", team=slug, error=f"{type(e).__name__}: {str(e)[:120]}")
-        return clean
+        return worked > 0 or not failed  # one broken team does not make the others' reports nothing
 
     def start_heartbeat(self, every: float = REPORT_EVERY_S) -> threading.Thread:
         def loop() -> None:
@@ -1991,7 +1993,7 @@ class TeamSupervisor:
     # ------------------------------------------------------------------ the per-team loop
     def tick(self) -> None:
         self.handle_runs()
-        now, clean = self.clock(), True
+        now, worked, failed = self.clock(), 0, 0
         for slug in self.reg.slugs():
             loaded = self.reg.load(slug)
             if loaded is None:
@@ -2005,11 +2007,13 @@ class TeamSupervisor:
                 if status == "stopped":
                     self._report(spec, now, status)
             except Exception as e:  # noqa: BLE001  one team's failure must not stop the others
-                clean = clean and hub_away(e)
+                failed += not hub_away(e)
                 self.log("team_error", team=slug, error=f"{type(e).__name__}: {str(e)[:120]}")
-            if clean:  # also between two teams: a pass with many restarts in it takes long
+            else:
+                worked += 1
+            if worked:  # also between two teams: a pass with many restarts in it takes long
                 beats.beat(SERVICE, "main")
-        if clean:
+        if worked or not failed:  # a pass that came to its end, unless every team in it failed
             beats.beat(SERVICE, "main")
 
     def _say_if_damaged(self, spec: TeamSpec) -> None:
