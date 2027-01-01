@@ -6,6 +6,7 @@ this is what lets a restarted supervisor continue without asking (ADR 0009: stat
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -56,6 +57,11 @@ class Registry:
             d = json.loads(self._path(slug).read_text())
             if isinstance(d, dict) and {"spec", "status"} <= d.keys():
                 self.damaged.discard(slug)
+                if (
+                    not self._good(slug).exists()
+                ):  # a team made before the copies were: it gets one at its first good read
+                    with contextlib.suppress(OSError):
+                        _atomic(self._good(slug), d)
                 return d
         except FileNotFoundError:
             return None  # not there at all: removed, not damaged

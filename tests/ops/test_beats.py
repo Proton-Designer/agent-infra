@@ -61,6 +61,24 @@ def test_a_copy_with_its_own_state_and_no_data_folder_writes_nothing_live(data, 
     assert not (data / "Library").exists()
 
 
+def test_a_test_run_that_names_no_data_folder_writes_nothing(data, monkeypatch):
+    monkeypatch.delenv("AGENT_INFRA_DATA")
+    monkeypatch.setenv("HOME", str(data))
+    beats.start("brain-indexer", ["poll"])
+    assert beats.main(["librarian", "ensure", "--pid", "5"]) == 0
+    assert not (data / "Library").exists()
+
+
+def test_the_indexers_own_environment_says_where_its_sign_goes(tmp_path):
+    from ops.config import service_env
+    from ops.paths import layout
+
+    lay = layout({"AGENT_INFRA_DATA": str(tmp_path)})
+    assert (
+        service_env("brain-indexer", lay, {})["AGENT_INFRA_DATA"] == str(lay.data) == str(tmp_path)
+    )
+
+
 def test_a_folder_that_cannot_be_written_never_raises(data):
     (data / "run").write_text("a file where the folder belongs")
     beats.start("hub-node", ["link"])
