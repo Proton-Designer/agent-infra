@@ -54,7 +54,7 @@ talks to is `docs/80-agent-teams-api.md` (§7 runs, §11 agents and room). Nothi
 * `max_busy` is advisory in v1 (written into TEAM.md); the supervisor does not suspend members.
 
 ## Operating
-* State: `~/.local/state/agent-teams/{teams,supervisor}/<slug>.json` (registry + per-team memory) and `supervisor.log`; logs `~/Library/Logs/agent-infra/team-supervisor*.log`.
+* State: `~/.local/state/agent-teams/{teams,supervisor}/<slug>.json` (registry + per-team memory) and `supervisor.log` (at 10 MB it becomes `supervisor.log.1`); logs `~/Library/Logs/agent-infra/team-supervisor*.log`.
 * `python -m hub_teams status` lists teams. `tmux attach -t team-<slug>` to watch (do not type into a member's window while it works).
 * Live smoke (creates and revokes 3 hub agents and removes ~/dev/scratch-team): `uv run python scripts/teams-live-smoke.py --yes`.
 * Cloud teams (`claude_cloud`): not built; the spec parser refuses any kind but `claude_code` on a host.
