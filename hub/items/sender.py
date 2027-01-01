@@ -45,6 +45,7 @@ from typing import Any, Literal
 
 import aiosqlite
 
+from hub.console.text import unmarked
 from hub.db.conn import Database
 from hub.db.util import new_id
 from hub.items import plan, store
@@ -246,11 +247,11 @@ class Sender:
         if notice.send_at >= notice.expires_at:
             return
         text = notice.text
-        if notice.cls == "now":
+        if notice.cls == "now":  # a phone alert is plain text: no Markdown marks in it
             titles = await _one(c, "SELECT value FROM hub_state WHERE key=?", (TITLES_KEY,))
             if not self._titles_of(titles):
                 text = notice.bare or f"News on the hub: {plan.kind_word(item.kind, item.detail)}"
-            text = text.encode()[:MAX_BYTES].decode(errors="ignore")
+            text = unmarked(text).encode()[:MAX_BYTES].decode(errors="ignore")
         await c.execute(
             # the same notice again is no error; anything else the table refuses is (OR IGNORE would lose it silently)
             "INSERT INTO item_outbox(id, item_id, purpose, revision, slot, push_id, text, full, class, critical,"

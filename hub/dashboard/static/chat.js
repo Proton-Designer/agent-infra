@@ -141,7 +141,7 @@
     if (opts.room) head.appendChild(el("span", "mroom", opts.room));
     var tm = el("time", "ts"); tm.setAttribute("datetime", m.sent_at || ""); tm.title = window.Fmt ? window.Fmt.full(m.sent_at) : ""; tm.textContent = window.Fmt ? window.Fmt.time(m.sent_at) : ""; head.appendChild(tm);
     body.appendChild(head);
-    if (m.reply_to) { var q = el("div", "quote"); q.appendChild(el("b", null, m.reply_to.from || "")); q.appendChild(doc.createTextNode(" " + (m.reply_to.snippet || ""))); body.appendChild(q); }
+    if (m.reply_to) { var q = el("div", "quote"); q.appendChild(el("b", null, m.reply_to.from || "")); q.appendChild(doc.createTextNode(" " + (window.Fmt ? window.Fmt.plain(m.reply_to.snippet || "") : m.reply_to.snippet || ""))); body.appendChild(q); }
     if (m.content) body.appendChild(el("div", "mtext", m.content));
     var at = window.Composer && window.Composer.renderAtts(m.attachments); if (at) body.appendChild(at);
     if (m.id && !sys) { var rx = el("div", "reacts"); rx.setAttribute("data-for", m.id); body.appendChild(rx); }

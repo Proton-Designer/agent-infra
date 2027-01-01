@@ -20,6 +20,7 @@ import aiosqlite
 
 from hub.auth.deps import AuthContext
 from hub.console import timefmt
+from hub.console.text import unmarked
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import new_id
@@ -202,7 +203,7 @@ async def _projects(db: Database, rows: Sequence[Any]) -> list[Project]:
         summary, by = r["summary"] or "", r["summary_by"] or ""
         if not summary and r["details"] and r["found_by"] != SORTER:
             # an older directive or his own: the first line of what it says
-            summary = next(iter(r["details"].splitlines()), "")
+            summary = unmarked(next(iter(r["details"].splitlines()), ""))
             by = delivery.written_by(r)["details"] or ""
         mine = r["mine"] or 0
         out.append(

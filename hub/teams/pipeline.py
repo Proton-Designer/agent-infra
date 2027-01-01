@@ -11,6 +11,7 @@ from typing import Any
 
 from hub.auth.deps import AuthContext
 from hub.auth.tokens import in_seconds
+from hub.console.text import oneline
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import now
@@ -113,7 +114,7 @@ def _task_json(r: Any, *, lite: bool = False) -> dict[str, Any]:
     stage = stage_of(r["state"], r["on_kind"] is not None)
     created = datetime.fromisoformat(r["created_at"].replace("Z", "+00:00"))
     out = {
-        "id": r["message_id"], "team_id": r["team_id"], "title": r["title"] or (r["body"] or "").split("\n", 1)[0][:200],
+        "id": r["message_id"], "team_id": r["team_id"], "title": r["title"] or oneline((r["body"] or "").split("\n", 1)[0], 200),
         "stage": stage, "state": r["state"], "outcome": r["state"] if stage == "complete" else None,
         "assignee_id": r["assignee_id"], "priority": r["priority"], "due_at": cm.due_kept(r["due_at"]), "directive_id": r["goal_id"],
         "created_by": r["sender_id"], "created_at": r["created_at"], "updated_at": r["updated_at"],
@@ -1332,7 +1333,7 @@ async def needs_you(db: Database, ctx: AuthContext) -> list[dict[str, Any]]:
         + " ORDER BY b.created_at LIMIT 200",
         (cardtruth.held_cut(),),
     )
-    return [{"task_id": r["task_id"], "title": r["title"] or (r["body"] or "").split("\n", 1)[0][:200], "team_id": r["team_id"], "team_name": r["team_name"], "on_id": r["on_id"], "reason": r["reason"], "since": r["since"], "blocked_by": r["created_by"]} for r in rows]  # fmt: skip
+    return [{"task_id": r["task_id"], "title": r["title"] or oneline((r["body"] or "").split("\n", 1)[0], 200), "team_id": r["team_id"], "team_name": r["team_name"], "on_id": r["on_id"], "reason": r["reason"], "since": r["since"], "blocked_by": r["created_by"]} for r in rows]  # fmt: skip
 
 
 async def _actor(db: Database, agent_id: str | None) -> AuthContext | None:

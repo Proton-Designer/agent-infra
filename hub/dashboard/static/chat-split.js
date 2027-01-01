@@ -110,7 +110,7 @@
 
   // ---------------------------------------------------------------- the list stays live: preview, time, unread, newest first
   function preview(m) {
-    var t = String(m.content || "").replace(/\s+/g, " ").trim(); if (t.length > 110) t = t.slice(0, 110) + "…";
+    var t = window.Fmt.plain(m.content || "").replace(/\s+/g, " ").trim(); if (t.length > 110) t = t.slice(0, 110) + "…";
     return (m.from === "ayman" ? "You: " : "") + t;
   }
   function bump(el, n) {
