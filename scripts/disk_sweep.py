@@ -52,6 +52,7 @@ SCRATCH_CAP = 2 * 2**30  # a scratchpad is held to this, oldest first
 SCRATCH_KEEP_S = 3600  # nothing modified in the last hour is touched
 BUILD_DIRS = frozenset({"node_modules", ".venv", "__pycache__", "dist", "build", "target", ".pytest_cache", ".ruff_cache", ".pyright", ".mypy_cache", ".next", ".gradle"})  # fmt: skip
 OVER_FILE = "scratch_over.json"  # the supervisor reads it and tells Ayman
+TRIM = ["colima", "ssh", "--", "sudo", "fstrim", "/var/lib/docker"]  # sudo inside the VM only
 
 
 def _points_outside(dot_git: str, folder: str) -> bool:
@@ -371,6 +372,23 @@ def _run(args: list[str]) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(args, 127, "", str(e))
 
 
+def trim_colima(
+    run_for_real: bool,
+    say: Callable[[str], None],
+    command: Callable[[list[str]], subprocess.CompletedProcess[str]] = _run,
+) -> bool:
+    """Give the space Docker no longer uses back to the disk (fstrim inside Colima; it deletes nothing). False when Colima is
+    not running or the trim failed. Used here once a day and by the resource manager when the disk is low."""
+    if command(["colima", "status"]).returncode != 0:
+        return False
+    if not run_for_real:
+        say("would run: " + " ".join(TRIM))
+        return True
+    done = command(TRIM)
+    say("trimmed the colima disk" if done.returncode == 0 else f"fstrim failed: {done.stderr.strip()[:200]}")  # fmt: skip
+    return done.returncode == 0
+
+
 def sweep(
     run_for_real: bool,
     temp_root: Path | None,
@@ -412,13 +430,7 @@ def sweep(
                 say(f"kept worktree {wt.path}: {why}" if why else f"{verb} worktree {wt.path}")
     if not full:
         return
-    if command(["colima", "status"]).returncode == 0:
-        trim = ["colima", "ssh", "--", "sudo", "fstrim", "/var/lib/docker"]
-        if not run_for_real:
-            say("would run: " + " ".join(trim))
-        else:
-            done = command(trim)
-            say("trimmed the colima disk" if done.returncode == 0 else f"fstrim failed: {done.stderr.strip()[:200]}")  # fmt: skip
+    trim_colima(run_for_real, say, command)
     listing = ["ps", "-axww", "-o", "uid=,pid=,etime=,args="]
     for pid in old_fakes(command(listing).stdout, uid):
         if run_for_real:
