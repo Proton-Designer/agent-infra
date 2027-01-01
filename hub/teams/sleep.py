@@ -116,7 +116,7 @@ async def hub_reasons(db: Database, agent_id: str, at: datetime) -> list[str]:
             " AND d.superseded=0 AND d.pull_only=0 AND d.acked_at IS NULL AND d.sent_at IS NOT NULL AND g.status='active'",
         ),
     )
-    if await reviews.waiting(db, agent_id):
+    if await reviews.waiting(db, agent_id, asked_only=True):  # asked again = a message that wakes
         why.append("a card waits for its verdict")
     for said, sql in checks:
         if await db.fetchone(f"{sql} LIMIT 1", me):  # noqa: S608 (fixed text; values are parameters)
