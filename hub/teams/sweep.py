@@ -8,7 +8,7 @@ import asyncio
 import logging
 from typing import Any
 
-from hub import alive
+from hub import alive, clockguard
 from hub.gates import recorder
 from hub.gates import service as gates
 from hub.rules import hygiene
@@ -59,9 +59,11 @@ async def sweep_once(state: Any) -> bool:
     await cardtruth.backfill_titles(
         state.db
     )  # first: a card with a title in its message is never junk
-    await cardtruth.archive_junk(
-        state.db
-    )  # CARD-TRUTH B6: a card with no title and no team for a week is archived
+    held = await clockguard.holds()  # the two steps below take things away by their age
+    if not held:
+        await cardtruth.archive_junk(
+            state.db
+        )  # CARD-TRUTH B6: a card with no title and no team for a week is archived
     if gates.ON:
         try:  # a member whose test runs do not reach the ledger; its own guard, as below
             await recorder.sweep(state.db, state)
@@ -78,7 +80,8 @@ async def sweep_once(state: Any) -> bool:
         well = False
     from hub.messages import attachments
 
-    await attachments.sweep_pending(state.db, state.settings)  # TASK-165: uploads never sent
+    if not held:
+        await attachments.sweep_pending(state.db, state.settings)  # TASK-165: uploads never sent
     return well
 
 

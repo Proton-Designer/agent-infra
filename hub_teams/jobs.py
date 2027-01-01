@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """agent-job: heavy work on one host, in lanes, so no agent waits behind someone else's long job for nothing (TASK-214).
 
-    agent-job test|build|deploy [--urgent] [--card ID] [--what TEXT] -- <command...>
+    agent-job test|build|drill|deploy [--urgent] [--card ID] [--what TEXT] -- <command...>
     agent-job status [--json]
+    agent-job ask [on|off]                   one message to the owner of an idle job (off at first)
     agent-job release --card ID | --off      a team lead marks the card of the release being checked (teams without the turn)
     agent-job pass record | pass check <tree>
 
@@ -11,6 +12,13 @@ Lanes: `test` and `build` share a small pool of slots per host (niced). The firs
 free. `deploy` has its own slot, so a short deploy never queues behind a test suite, and two deploys never overlap. One queue per
 lane, first come, first served, but a job that took 10 minutes or more the last time (or a `make check`) lets the shorter ones go
 first until it has waited 20 minutes: replayed over a week of real jobs this cut the long waits of short jobs by 28 percent.
+
+`drill` has one slot of its own, not one of the test slots: a fault drill runs for half an hour and mostly waits. It is niced and
+held for memory and disk like a test. It is not started from inside a test, build or deploy job.
+
+An idle job: one that holds a test slot, uses under 2 percent of a core for 5 minutes while others wait, is said in `status` and in
+door.jsonl. With `agent-job ask on` its owner also gets one hub message from a job that waits (sent with that job's own hub token),
+and again at most an hour later. It asks; nothing is ever ended.
 
 Before the queue: a `make check` in a folder whose Makefile has a `static` target runs `make static` (format, lint, types) first, at once
 and outside the lane. What fails there would have failed after the wait.
@@ -68,6 +76,7 @@ import ctypes
 import fcntl
 import functools
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -78,6 +87,9 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from string import Template
@@ -91,8 +103,12 @@ USE_LANES = (
     "Run tests, builds and deploys through `agent-job test|build|deploy -- <command>` (on PATH, or `.agent-team/bin/agent-job`); "
     "`agent-job status` shows who is running what, your place in the queue and a rough wait."
 )
-LANES = {"test": "heavy", "build": "heavy", "deploy": "deploy"}  # lane -> slot
-HEAVY = "heavy"
+LANES = {"test": "heavy", "build": "heavy", "drill": "drill", "deploy": "deploy"}  # lane -> slot
+HEAVY, DRILL = "heavy", "drill"
+NICED = (
+    HEAVY,
+    DRILL,
+)  # these yield the CPU, wait for memory and disk, and leave nothing running in their process group
 HELD = "AGENT_JOBS_HELD"  # "slot=holderpid,..." of the lanes the surrounding job tree holds
 # a caller that hides its session from the command (foundry's ship) names it here for the result record; the job never sees it
 RESULT_SESSION = "AGENT_JOBS_SESSION"
@@ -115,7 +131,7 @@ MARK_FILE, MARK_S = (
 CARD_ID = re.compile(r"[0-9A-HJKMNP-TV-Z]{26}")
 CARD_OF_COMMIT = re.compile(rf"\(card: ({CARD_ID.pattern})\)")  # as a commit message names its card
 _ASSIGN = re.compile(r"[A-Za-z_]\w*=")
-LIMIT_S = {"test": 7200, "build": 7200, "deploy": 3600}  # the longest a job may run
+LIMIT_S = {"test": 7200, "build": 7200, "drill": 7200, "deploy": 3600}  # the longest a job may run
 KILL_GRACE_S = 10.0
 TIMED_OUT = 124
 WAIT_NOTE_EVERY_S = 60.0  # how often a wait that goes on is written to waits.jsonl again
@@ -125,8 +141,13 @@ KIND_PEAKS, KINDS_KEPT = 5, 300  # the door's memory: this many peaks for this m
 DOOR_BYTES = 2_000_000  # door.jsonl is moved aside past this; one older file is kept
 # a job that holds a test slot while others wait and does nothing: under this share of one core, for this long
 IDLE_CPU_PCT, IDLE_AFTER_S, IDLE_LOOK_S = 2, 300.0, 15.0
+ASK_FILE, ASK_AGAIN_S, ASK_TIMEOUT_S = (
+    "ask-idle.on",
+    3600,
+    5.0,
+)  # the switch (a file); one message per idle job per hour
 clock = time.time  # tests put a virtual clock here
-USAGE = "usage: agent-job test|build|deploy [--urgent] [--card ID] [--what TEXT] -- <command...>  |  agent-job status [--json]  |  agent-job pass record|check <tree>  |  agent-job release --card ID|--off"
+USAGE = "usage: agent-job test|build|drill|deploy [--urgent] [--card ID] [--what TEXT] -- <command...>  |  agent-job status [--json]  |  agent-job ask [on|off]  |  agent-job pass record|check <tree>  |  agent-job release --card ID|--off"
 
 
 def state_dir() -> Path:
@@ -835,9 +856,9 @@ def _wait_turn(pool: str, ticket: Path, waited: list[Path] | None = None) -> tup
                 f"waiting: {queue.index(ticket) if ticket in queue else len(queue)} ahead"
                 + _running_text(pool)
             )
-        elif pool == HEAVY and (level := memory_pressure()) >= 2:
+        elif pool in NICED and (level := memory_pressure()) >= 2:
             why = short = f"holding: memory pressure is {'critical' if level >= 4 else 'warn'}"
-        elif pool == HEAVY and (full := low_disk()):
+        elif pool in NICED and (full := low_disk()):
             why, short = full, "holding: disk is low"
         else:
             for i, name in enumerate(names):
@@ -857,6 +878,10 @@ def _wait_turn(pool: str, ticket: Path, waited: list[Path] | None = None) -> tup
         if clock() - noted >= WAIT_NOTE_EVERY_S:
             noted = clock()
             _note_wait(entry, short)
+            try:  # it must never cost the waiting job its turn
+                ask_idle(pool)
+            except Exception as e:  # noqa: BLE001
+                _say(f"the owner of an idle job could not be asked: {type(e).__name__}")
         key = why.split(";")[0].split("(")[0]
         if key != said or clock() - last >= SAY_EVERY_S:
             said, last = key, clock()
@@ -1072,7 +1097,7 @@ def reap_group(pgid: int, slot: str, grace_s: float = 3.0) -> list[int]:
     """HEADLESS-ORPHAN: when a job ends, what it left running in its process group ends too (a headless browser a test script
     started and never closed outlived it by a day). A test or build job's whole group; a deploy job's group only for headless
     browsers (a deploy may leave a service it started). TERM, then KILL by pid after `grace_s`. The pids ended."""
-    left = [(pid, cmd) for pid, cmd in _group_left(pgid) if slot == HEAVY or "--headless" in cmd]
+    left = [(pid, cmd) for pid, cmd in _group_left(pgid) if slot in NICED or "--headless" in cmd]
     for pid, _ in left:
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.kill(pid, signal.SIGTERM)
@@ -1120,6 +1145,76 @@ class _Idle:
                 "at": now, "pid": os.getpid(), "who": self.entry.get("who"), "card": self.entry.get("card") or None,
                 "idle_s": round(now - self.since), "waiting": waiting, "would": "ask its owner",
             })  # fmt: skip
+
+
+def _hub_dm(agent: str, text: str) -> int:
+    """One message to `agent` with this process's own hub token. The HTTP status; 0 = not sent (no token, or no hub)."""
+    token = os.environ.get("HUB_TOKEN", "").strip()
+    if not token and (path := os.environ.get("HUB_TOKEN_FILE", "").strip()):
+        with contextlib.suppress(OSError):
+            token = Path(path).read_text().strip()
+    url = os.environ.get("HUB_URL", "http://127.0.0.1:8700").rstrip("/")
+    parts = urllib.parse.urlsplit(url)
+    if not token or (
+        parts.scheme != "https" and parts.hostname not in ("127.0.0.1", "localhost", "::1")
+    ):
+        return 0  # a token never travels in the clear
+    req = urllib.request.Request(
+        f"{url}/v1/dm/{urllib.parse.quote(agent, safe='')}/messages",
+        json.dumps({"body": text}).encode(),
+        {"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(
+            req, timeout=ASK_TIMEOUT_S
+        ) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+    except (OSError, ValueError, http.client.HTTPException):
+        return 0
+
+
+def ask_idle(pool: str) -> None:
+    """Called by a job that waits. Switched on (`agent-job ask on`), the owner of a job that `_Idle` marked gets one message;
+    the file beside the slot says when, under a lock, so that of all who wait only one sends it."""
+    me = os.environ.get("AGENT_TEAM_AGENT")
+    if not me or not (state_dir() / ASK_FILE).exists():
+        return
+    for name in _all_names(pool):
+        job = holder(name)
+        owner = job.get("who")
+        if not owner or "idle_since" not in job or owner == me:  # nobody writes to themselves
+            continue
+        fd = os.open(state_dir() / f"{name}.asked", os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                continue  # another waiter is sending it now
+            try:
+                last = json.loads(os.read(fd, 1000) or b"{}")
+            except ValueError:
+                last = {}
+            now, key = clock(), [job.get("pid"), job.get("since")]
+            if last.get("job") == key and now - float(last.get("at") or 0) < ASK_AGAIN_S:
+                continue
+            idle, waiting = round((now - float(job["idle_since"])) / 60), len(_queue(pool))
+            status = _hub_dm(
+                owner,
+                f"agent-job: your {job.get('lane', 'test')} job has held a slot and done nothing for {idle} min while "
+                f"{waiting} wait, me among them: `{str(job.get('what', '?'))[:80]}`. If it hangs, end it yourself; if it is "
+                "working or only waiting, leave it (a drill goes in `agent-job drill`). Nothing is stopped.",
+            )
+            if status:  # any answer of the hub, a refusal too: not asked again for an hour
+                os.lseek(fd, 0, os.SEEK_SET)
+                os.ftruncate(fd, 0)
+                os.write(fd, json.dumps({"job": key, "at": now}).encode())
+                _door_line(
+                    {"at": now, "pid": os.getpid(), "who": me, "asked": owner, "status": status}
+                )
+        finally:
+            os.close(fd)
 
 
 def _finish(
@@ -1263,6 +1358,14 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False, car
         except OSError as e:
             _say(f"cannot start {command[0]}: {e.strerror}")
             return 127
+    if slot == DRILL and lanes & {
+        HEAVY,
+        "deploy",
+    }:  # its slot would be held idle, which is what the drill lane ends
+        _say(
+            "refused: a drill is not started from inside a test, build or deploy job; run it by itself"
+        )
+        return 2
     if slot == HEAVY and "deploy" in lanes:
         _say(
             f"refused: a {lane} job inside a deploy job can deadlock the lanes; run it before the deploy"
@@ -1332,12 +1435,12 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False, car
             _door_line({**seen, **said, **order})
         except Exception as e:  # noqa: BLE001
             _say(f"the door could not write what it would say: {type(e).__name__}")
-        argv = ["/usr/bin/nice", "-n", "10", *command] if slot == HEAVY else command
+        argv = ["/usr/bin/nice", "-n", "10", *command] if slot in NICED else command
         try:
             held[name] = os.getpid()
             env = {**os.environ, HELD: ",".join(f"{s}={p}" for s, p in held.items())}
             env.pop(URGENT, None)  # a nested job queues on its own terms
-            if slot == HEAVY:
+            if slot in NICED:
                 env = cap_env(workers_per_job(), {**env, WORKERS: str(workers_per_job())})
             starting = True
             try:
@@ -1386,7 +1489,7 @@ def status() -> dict:
         slots = len(slot_names(pool))
         seen = sorted(_durations(pool))
         typical = seen[len(seen) // 2] if seen else None
-        on_hold = pool == HEAVY and (
+        on_hold = pool in NICED and (
             memory_pressure() >= 2 or bool(low_disk())
         )  # no honest estimate behind a hold
         queued = []
@@ -1490,6 +1593,14 @@ def main(argv: list[str]) -> int:
             return 0 if got else 1
         print(USAGE, file=sys.stderr)
         return 2
+    if argv[:1] == ["ask"] and argv[1:] in ([], ["on"], ["off"]):
+        switch = state_dir() / ASK_FILE
+        if argv[1:] == ["on"]:
+            switch.touch()
+        elif argv[1:] == ["off"]:
+            switch.unlink(missing_ok=True)
+        print(f"asking the owner of an idle job: {'on' if switch.exists() else 'off'}")
+        return 0
     if argv[:1] == ["release"]:
         if argv[1:] == ["--off"] or (
             len(argv) == 3 and argv[1] == "--card" and CARD_ID.fullmatch(argv[2])
@@ -1504,7 +1615,7 @@ def main(argv: list[str]) -> int:
         if "--json" in argv:
             print(json.dumps(s))
             return 0
-        for pool, name in ((HEAVY, "test/build"), ("deploy", "deploy")):
+        for pool, name in ((HEAVY, "test/build"), (DRILL, "drill"), ("deploy", "deploy")):
             lane = s[pool]
             print(
                 f"{name}: {len(lane['slots'])}/{lane['of']} slots in use"
@@ -1514,7 +1625,8 @@ def main(argv: list[str]) -> int:
             for e in lane["slots"]:
                 cpu = f" [{e['cpu_pct']}% CPU]" if "cpu_pct" in e else ""
                 if "idle_since" in e and lane["queued"]:
-                    cpu += f" - idle {round((clock() - e['idle_since']) / 60)} min while others wait: would ask {e.get('who', '?')}"
+                    asks = "asks" if (state_dir() / ASK_FILE).exists() else "would ask"
+                    cpu += f" - idle {round((clock() - e['idle_since']) / 60)} min while others wait: {asks} {e.get('who', '?')}"
                 print(f"  running {_label(e)}{cpu}")
             if lane["peak_mb"]:
                 print(

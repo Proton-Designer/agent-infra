@@ -46,6 +46,8 @@ class Answer:
     installed: bool = True  # its plist is there
     pid: int = 0  # of the job's top process
     what: str = ""  # for the list of incidents, when "it has not answered" is not the words
+    late: tuple = ()  # the parts it calls late that a restart would cure, ended loops too
+    tell: str = ""  # something else is in its way: no restart, and this is what to say
 
 
 @dataclass(frozen=True)
@@ -86,6 +88,8 @@ def fresh() -> dict:
         "step": "",
         "fault": "",  # what the last repair was for: silent | loop | unloaded
         "dead": False,  # the last look got no answer: whoever needs it is not judged meanwhile
+        "part": "",  # the late part the looks are counting: five looks must name the same one
+        "blocked": False,  # something else is in its way, and that has been said
         "pid": 0,
         "down": 0.0,  # the first look that went wrong
         "slow": 0.0,
@@ -195,6 +199,20 @@ def _look(s, mem: dict, a: Answer, world: World, out: Decision) -> None:
     m["unloaded"] = 0
     if a.pid and a.pid != m["seen"]:  # a new process: its silence counts from its own start
         m.update(bad=0, seen=a.pid)
+    if a.tell:  # neither well nor to be repaired: said once, and nothing counts meanwhile
+        _count_again(m)
+        if not all(_well(mem[n]) for n in s.needs if n in mem):
+            return  # what it needs is the fault: that one is named, not this one
+        if not m["blocked"]:
+            m["blocked"] = True
+            on = s.name in world.on
+            out.notes.append(_note(s, a.tell, "said so" if on else "would say so", None))
+            if on:
+                out.say.append((s.name, a.tell))
+        return
+    m["blocked"] = False
+    if a.late and m["part"] not in a.late:  # other parts than last time: the count starts again
+        m.update(bad=0, part=a.late[0])
     if a.ok:
         _healthy(s, m, world, out)
         return
@@ -202,7 +220,7 @@ def _look(s, mem: dict, a: Answer, world: World, out: Decision) -> None:
     if not all(_well(mem[n]) for n in s.needs if n in mem):
         _count_again(m)  # its time only counts from when its needs are well
         return
-    if a.fault == "silent" and (world.danger or world.load > LOAD_PER_CORE):
+    if (a.fault == "silent" or a.what) and (world.danger or world.load > LOAD_PER_CORE):
         m["slow"] = m["slow"] or world.now
         if world.now - m["slow"] < SLOW_S:
             return
@@ -216,7 +234,7 @@ def _look(s, mem: dict, a: Answer, world: World, out: Decision) -> None:
 
 
 def _healthy(s, m: dict, world: World, out: Decision) -> None:
-    m.update(bad=0, slow=0.0, down=0.0)
+    m.update(bad=0, slow=0.0, down=0.0, part="")
     if m["phase"] in ("repairing", "given_up"):
         did = m["step"] if m["phase"] == "repairing" else ""
         m.update(phase="watching", since=world.now)
@@ -258,7 +276,7 @@ def _begin(s, m: dict, a: Answer, world: World, out: Decision) -> None:
     if not a.loaded:
         why = "it is installed, but not loaded, and nobody noted why"
     elif a.fault == "loop":
-        why = "one of its background loops has ended"
+        why = a.what or "one of its background loops has ended"
     else:
         why = a.what or f"it has not answered for {m['bad']} looks"
     if s.name not in world.on:

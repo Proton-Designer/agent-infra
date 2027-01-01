@@ -32,7 +32,7 @@ from weakref import WeakKeyDictionary
 
 import aiosqlite
 
-from hub import alive
+from hub import alive, clockguard
 from hub.auth.deps import AuthContext
 from hub.db.audit import audit
 from hub.db.conn import Database
@@ -293,8 +293,9 @@ async def sweep(db: Database, now: datetime) -> dict[str, int]:
         total += counts
         if counts["seen"] < BATCH:
             break
-    async with db.write() as c:
-        await purge_taps(c, now)
+    if not await clockguard.holds():
+        async with db.write() as c:
+            await purge_taps(c, now)
     if (copies := _COPIES.get(db.conn)) is not None:
         copies.forget(iso(now - timedelta(days=COPY_DAYS)))
     del total["seen"]
