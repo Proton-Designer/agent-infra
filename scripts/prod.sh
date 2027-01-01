@@ -248,6 +248,7 @@ case "$cmd" in
         echo "   files changed   : $(git -C "$REPO" diff --name-only "$prev" "$want" | wc -l | tr -d ' ')"
         mig="$(git -C "$REPO" diff --name-only "$prev" "$want" -- hub/db/migrations | tr '\n' ' ')"
         echo "   new migrations  : ${mig:-none} (applied by the hub at its start, after a backup)"
+        [ -z "$mig" ] || ops migrations --repo "$REPO" "$prev" "$want" 2>/dev/null | sed 's/^/                     /' || true
       else
         echo "   migrations      : whatever the hub has not applied yet (backup first)"
       fi
@@ -395,10 +396,12 @@ case "$cmd" in
     rollback() {
       say "ROLLBACK: $(cat "$DATA/deploy.failed" 2>/dev/null || echo '?') failed its check on ${want:0:7}"
       if [ -n "$prev" ]; then
+        local breaks; breaks="$(ops migrations --breaking --repo "$REPO" "$prev" "$want" 2>/dev/null)" || breaks=""
         if ( switch_to "$prev" ) && render_from "$DEPLOY" && restart_all "$DEPLOY"; then  # a subshell: its `die` ends it, not us
           mark rolled_back
           restart_long || true
           say "rolled back to ${prev:0:7}; all services healthy (migrations are forward-only: the pre-deploy backup is in $DATA/backups/hub)"
+          [ -z "$breaks" ] || say "LOOK: the database keeps the new schema, and $(echo "$breaks" | tr '\n' ';') errors that were not there before come from that. Going back to the backup loses what was written since (docs/runbooks/production.md, Restore)"
           # PIPELINE-DERIVE: cards completed on what was just taken back go to review again (older code has no such command)
           "$DEPLOY/scripts/prod.sh" hub pipeline-derive 2>&1 | tee -a "$dlog" || true
         else

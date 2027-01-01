@@ -224,6 +224,28 @@ def test_a_deploy_tells_the_hub_which_commits_went_live_naming_the_source_repo(r
     )
 
 
+def test_a_rollback_over_a_migration_old_code_may_not_run_on_says_so(rig):
+    """The database stays on the new schema: whoever reads the log must know where the next errors come from."""
+    (rig.data / "hub").mkdir(parents=True)
+    rig.data.chmod(0o700)
+    (rig.data / "hub").chmod(0o700)
+    (rig.data / "hub" / "hub.db").write_text("")
+    folder = rig.src / "hub" / "db" / "migrations"
+    (folder / "003_c.sql").write_text("CREATE TABLE c (id TEXT);\n")
+    (folder / "004_d.sql").write_text("-- old names go\nDROP TABLE b;\n")
+    git(rig.src, "add", "-A")
+    git(rig.src, "commit", "-q", "-m", "C")
+    c = git(rig.src, "rev-parse", "HEAD")
+    assert rig.run("deploy", rig.a).returncode == 0
+    plan = rig.run("deploy", c, "--dry-run").stdout
+    assert "003_c.sql: the older code can run on it" in plan
+    assert "004_d.sql: the older code may not run on it (drop table b)" in plan
+    (rig.tmp / "bad_sha").write_text(c)
+    assert rig.run("deploy", c).returncode == 1 and rig.head() == rig.a
+    [look] = [x for x in (rig.tmp / "logs" / "deploy.log").read_text().splitlines() if "LOOK:" in x]
+    assert "004_d.sql" in look and "003_c.sql" not in look
+
+
 def test_a_failed_health_check_rolls_back_to_the_previous_sha_and_exits_nonzero(rig):
     (rig.data / "hub").mkdir(parents=True)
     rig.data.chmod(0o700)
@@ -249,6 +271,7 @@ def test_a_failed_first_deploy_rolls_back_to_the_dev_tree(rig):
     assert r.returncode == 1, r.stdout + r.stderr
     for u in SERVICES:
         assert str(rig.src) in rig.plist(u) and str(rig.deploy) not in rig.plist(u)
+    assert "LOOK:" not in (rig.tmp / "logs" / "deploy.log").read_text()
     assert "rolled back to the dev tree" in (rig.tmp / "logs" / "deploy.log").read_text()
 
 
