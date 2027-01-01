@@ -238,12 +238,15 @@ def test_a_lost_socket_is_asked_for_when_switched_on_and_said_only_if_that_fails
         asked: list[int] = []
         deaf.setattr(supervisor.os, "kill", lambda p, _sig: asked.append(p))
         rig.sup.tick()
+        rig.sup.tick()
+        assert asked == [pid]  # not at every pass
         rig.now += 30
         rig.sup.tick()
         assert asked == [pid, pid] and not rig.hub.dms
         rig.now += 31
         rig.sup.tick()
         assert [data["kind"] for _, _, data in rig.hub.dms] == ["tmux_socket_gone"]
+    rig.now += 30
     rig.sup.tick()  # now it hears
     assert wait_for(lambda: os.path.exists(sock))
     assert rig.tmux.server()[0] == pid
