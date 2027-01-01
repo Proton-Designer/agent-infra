@@ -11,6 +11,7 @@
     held.add(el);
     var left = TRIES;
     (function look() {
+      if (!held.has(el)) return;  // a later press went through by itself: this one is not made again
       if (!el.isConnected || !left--) { held.delete(el); return; }
       if (!wired(el)) { setTimeout(look, EVERY_MS); return; }
       held.delete(el);
@@ -20,14 +21,22 @@
   // on the document, so htmx's own listener on the form has had its say first
   document.addEventListener("submit", function (e) {
     var form = e.target, by = e.submitter, el = by && by.matches(HX) ? by : form;
-    if (e.defaultPrevented || !el.matches || !el.matches(HX)) return;
+    if (!el.matches || !el.matches(HX)) return;
+    if (wired(el)) held.delete(el);
+    if (e.defaultPrevented) return;
     e.preventDefault();  // never the browser's own GET of a form that is htmx's to send
-    if (!wired(el)) later(el, function () { if (el === form) form.requestSubmit(by && by.form === form ? by : undefined); else el.click(); });
+    if (!wired(el)) later(el, function () {
+      if (el !== form) el.click();
+      else if (!by) form.requestSubmit();
+      else if (by.form === form) form.requestSubmit(by);  // its button gone: dropped, not sent without its name and value
+    });
   });
   // a button outside a form does nothing by itself: without this its press is simply lost
   document.addEventListener("click", function (e) {
     var el = e.target && e.target.closest && e.target.closest("button");
-    if (!el || el.form || e.defaultPrevented || !el.matches(HX) || wired(el)) return;
+    if (!el || el.form || !el.matches(HX)) return;
+    if (wired(el)) { held.delete(el); return; }
+    if (e.defaultPrevented) return;
     later(el, function () { el.click(); });
   });
 })();
