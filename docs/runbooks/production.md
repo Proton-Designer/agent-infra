@@ -99,6 +99,9 @@ nothing, a hub loop that has ended, an installed job that is not loaded without 
   `ops/supervise.py` runs (`ops run` itself) is not counted.
 - It keeps its hands off during a deploy, `prod.sh restart`, a pause, and the first 10 minutes after a boot; for a service whose own
   need is silent (the Brain while Neo4j is gone); and for 15 minutes when the Mini is overloaded, because slow is not frozen.
+- **After a restart of the Mac** (`ops/keeper_boot.py`): from its first look on, the keeper writes down when each service was first well
+  and whether every other job of ours is loaded. All there, or 15 minutes over: one line in `run/boots.jsonl`, and the report shows it.
+  What is missing then is one sentence to Ayman, taken back when it does come. It repairs nothing: that stays with the rules above.
 - `scripts/keeper.sh pause 2h "why"` and `resume`. Take it out with `integrations/launchd/install-keeper.sh --uninstall`.
 - Each deploy runs the new version's own check first. Fails it, the version before goes on (`run/keeper.good`) and deploy.log says so.
 - Who watches it: the heartbeat (no run for 5 minutes: it is started; after three such starts Ayman is told) and the hub (part "keeper"

@@ -9,7 +9,8 @@ starts it once a minute with whatever Python works. Standard library only, and n
 
 HUB_KEEPER_ON (environment or prod.env, read at every run) names the services it may really repair, by comma; empty = none: for every
 other one it writes one line "would ...". Files in <data>/run: keeper.lock, keeper.json (its memory), keeper.pause, beats/keeper.json
-(its sign of life), incidents.jsonl (shared with ops/supervise.py), say/keeper-<service>.txt (scripts/heartbeat.sh sends it)."""
+(its sign of life), incidents.jsonl (shared with ops/supervise.py), say/keeper-<service>.txt (scripts/heartbeat.sh sends it), boot.json and
+boots.jsonl (what came back after a restart of the Mac: ops/keeper_boot.py)."""
 
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hold  # noqa: E402
 import incidents  # noqa: E402
+import keeper_boot  # noqa: E402
 import keeper_hands as hands  # noqa: E402
 import keeper_look as eyes  # noqa: E402
 import offnote  # noqa: E402
@@ -207,7 +209,8 @@ def _look_judge_act(data: str, run: str) -> None:
     answers = eyes.look_at_all(TABLE, agents_dir())
     now = time.time()
     before = read(memory)
-    found = decide(TABLE, before, answers, world(data, now))
+    around = world(data, now)
+    found = decide(TABLE, before, answers, around)
     # remembered BEFORE the step: a run that dies in the middle must not do the same again without knowing it. And without a
     # memory (a full disk) the limits could not be kept: no step then.
     late = not found.state["quiet"] and heartbeat_late(data, now)
@@ -232,7 +235,35 @@ def _look_judge_act(data: str, run: str) -> None:
             )  # fmt: skip
     if late and again:
         start_heartbeat(run)
+    try:
+        after_a_restart(run, answers, around)
+    except Exception as e:  # noqa: BLE001  a list is never a reason to miss a run
+        print(f"keeper: the list after a restart: {type(e).__name__}", file=sys.stderr)
     beat(run, now)
+
+
+def after_a_restart(run: str, answers: dict, around: World) -> None:
+    """What came back by itself after a restart of the Mac (ops/keeper_boot.py)."""
+    path, boot = os.path.join(run, "boot.json"), supervise.boot_session()
+    before = read(path)
+    wanted = {s.name: s.called for s in TABLE if s.name in answers and answers[s.name].installed and s.name not in around.off}  # fmt: skip
+    unloaded: list = []
+    if before.get("boot") != boot or not before.get("done") or before.get("missing"):
+        table = supervise.processes()
+        unloaded = keeper_boot.jobs(
+            agents_dir(),
+            {s.label for s in TABLE},
+            lambda label: eyes.job(label)[0],
+            lambda label: offnote.counts(offnote.read(label), around.now, table, boot),
+        )
+    well = [name for name, a in answers.items() if a.ok]
+    state = keeper_boot.look(before, boot, around.boot_age, around.now, wanted, well, unloaded)
+    if state == before:
+        return
+    write(path, state)
+    if state["done"] and not before.get("done") and not state["unseen"]:
+        keeper_boot.keep(run, state)
+    say(run, "restart", keeper_boot.sentence(state, wanted))
 
 
 def check(data: str) -> int:
@@ -264,6 +295,8 @@ def report(data: str) -> int:
         m = services.get(s.name) or {}
         mode = "repairs" if s.name in on else "practice"
         print(f"  {s.name:14} {mode:9} {m.get('phase', 'not looked at yet')}")
+    if line := keeper_boot.said(read(os.path.join(data, "run", "boot.json"))):
+        print(line)
     try:
         with open(os.path.join(data, "run", "incidents.jsonl")) as f:
             lines = [x for x in f.read().splitlines() if '"by": "keeper"' in x][-TAIL:]
