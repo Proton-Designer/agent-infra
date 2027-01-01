@@ -28,7 +28,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from brain.config import BrainSettings
-from hub import alive
+from hub import alive, clockguard
 from hub.auth.deps import AuthContext
 from hub.collectors import loop as collectors
 from hub.collectors.config import Config as CollectorConfig
@@ -178,6 +178,10 @@ class Board:
         night = datetime.combine(local.date(), NIGHT, self.tz).astimezone(UTC)
         done = await self._when(NIGHT_KEY)
         if now < night or (done is not None and done >= night):
+            return
+        if (
+            await clockguard.holds()
+        ):  # the night's work throws away by age: it waits, and is done later
             return
         purge = partial(store.purge, tell=self.sender.idle)
         facts_on = await service.mode(self.db, self.facts) == "on"

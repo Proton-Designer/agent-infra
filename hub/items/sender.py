@@ -45,6 +45,7 @@ from typing import Any, Literal
 
 import aiosqlite
 
+from hub import clockguard
 from hub.console.text import unmarked
 from hub.db.conn import Database
 from hub.db.util import new_id
@@ -477,11 +478,13 @@ class Sender:
             if await self.mode() != "on":
                 return
             await self._look_up(now)
+            held = await clockguard.holds()
             async with self.db.write() as c:
-                await c.execute(
-                    "UPDATE item_outbox SET state='expired', updated_at=? WHERE state IN ('waiting','held') AND expires_at <= ?",
-                    (iso(now), iso(now)),
-                )
+                if not held:
+                    await c.execute(
+                        "UPDATE item_outbox SET state='expired', updated_at=? WHERE state IN ('waiting','held') AND expires_at <= ?",
+                        (iso(now), iso(now)),
+                    )
                 stopped = await _stopped(c)
             due = await self.db.fetchall(
                 "SELECT * FROM item_outbox WHERE state='waiting' AND class='now'"

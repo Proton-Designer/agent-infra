@@ -16,7 +16,7 @@ from typing import Any
 
 import aiosqlite
 
-from hub import alive
+from hub import alive, clockguard
 from hub.auth.audit import audit
 from hub.auth.tokens import in_seconds
 from hub.db.conn import Database
@@ -224,7 +224,7 @@ async def run_forever(
         await asyncio.sleep(interval_s)
         with contextlib.suppress(Exception):
             try:
-                reaped = await reap_once(db, notifier, presence)
+                reaped = [] if await clockguard.holds() else await reap_once(db, notifier, presence)
                 if reaped:
                     log.info("reaped agents", extra={"agents": reaped})
                     if on_revoked is not None:  # their tokens were revoked: brain-mcp must forget

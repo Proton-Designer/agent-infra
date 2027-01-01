@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI, Request, Response
 from starlette.middleware.gzip import GZipMiddleware
 
-from hub import alive, board, claude_signin, keeper_beat, machine_memory
+from hub import alive, board, claude_signin, clockguard, keeper_beat, machine_memory
 from hub.agents import passport, personas
 from hub.agents.brain_hook import from_settings as brain_hook
 from hub.agents.personas_api import router as personas_router
@@ -150,6 +150,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.db = db
         # every loop below is started with the longest silence it may keep (hub/alive.py)
         app.state.alive = alive.open_hub()
+        # a jumped clock: the loops below that delete, archive or expire hold back (hub/clockguard.py)
+        app.state.clock_guard = clockguard.open_hub(db, app.state.notifier)
         presence = Presence(db, app.state.notifier)
         app.state.presence = presence
         await presence.reset()

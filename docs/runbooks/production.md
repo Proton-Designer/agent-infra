@@ -112,6 +112,12 @@ the part. Nothing is judged for a file that the running process did not write, s
   (exit 70), and launchd starts it again.
 - A team record that cannot be read is replaced by its last good copy (`teams/<team>.json.good`) and the team's lead is told.
 
+### A clock that jumps
+Every age in the hub is read from the wall clock. When it moves more than 10 minutes against the clock that runs on through the
+Mac's sleep, the hub says so once and for 24 hours deletes, archives and expires nothing (`hub/clockguard.py`: chat clean-up,
+ended sessions, connector sign-ins, unclaimed uploads, junk cards, queued alerts, the nightly clean-up, question defaults).
+`scripts/prod.sh hub clock-ok` lifts it sooner. A jump while the Mac was off cannot be seen.
+
 ## Backups and restore
 **Is the database whole?** Every start of the hub looks first (`ops/dbguard.py`, read only, under a second). A damaged one is said in the hub's log and, by the heartbeat and without the hub, on Ayman's phone: which backup is whole and how many messages would be missing. Nothing is put in place by itself and the start goes on as ever; to restore see "Restore" below. A backup that fails is told to the lead of team `agent-hub`; a second failure in a row goes to Ayman's phone.
 

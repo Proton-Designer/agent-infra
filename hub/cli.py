@@ -81,6 +81,15 @@ def _run[T](
         raise typer.Exit(1) from e
 
 
+@app.command("clock-ok")
+def clock_ok_cmd(db: str | None = DbOption) -> None:
+    """The time is right again: deleting, archiving and expiring go on, which a jumped clock had held for a day."""
+    from hub import clockguard
+
+    held = _run(db, clockguard.lift)
+    typer.echo("lifted: it goes on with the next pass" if held else "nothing was held")
+
+
 @app.command("digest")
 def digest_cmd(
     since: str = typer.Option("24h", help="how far back: <hours>h or <days>d"),
