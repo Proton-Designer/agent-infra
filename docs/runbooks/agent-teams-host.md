@@ -111,7 +111,8 @@ Every 30 minutes, installed with the program above. **In practice it deletes not
 
 1. trim the Docker disk (`fstrim` in Colima, the same code as `scripts/disk_sweep.py`; deletes nothing): under 25 GB free, or
    more than 5 GB to give back; at most once an hour.
-   Docker images no container was made from are **listed only**, by tag, and which of them could go
+   Docker images no container was made from are **listed only**, in the report on every pass (a panel line only under 25 GB
+   free), by tag, and which of them could go
    comes from a keep list their owner writes, named at install time (`RESOURCES_CLEAN_KEEP_IMAGES_FILE`, and the image names in
    `RESOURCES_CLEAN_IMAGE_NAMES`; tag = commit): lines `live <commit>`, `before <commit>`, `next <commit>`. With no file, a line
    that does not fit, no `live` or no `before`, or tags that do not match the list, none is removable; nor is an image newer than

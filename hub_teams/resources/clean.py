@@ -5,7 +5,8 @@ everything else stays) and changes nothing else. Each action has its own switch,
 off | practice | on; anything else means practice. In this order:
 
 1. trim the Docker disk (it deletes nothing): under 25 GB free, or more than 5 GB to give back; at most once an hour.
-   Docker images no container was made from are LISTED under 25 GB free, by tag. Which would be removable comes from a keep
+   Docker images no container was made from are LISTED in the report on every pass, by tag (a panel line only under 25 GB
+   free). Which would be removable comes from a keep
    list their owner writes (RESOURCES_CLEAN_KEEP_IMAGES_FILE, for the names in RESOURCES_CLEAN_IMAGE_NAMES, tag = commit):
    `live <commit>`, `before <commit>`, `next <commit>` lines. Anything unclear and none is. Nothing of Docker is removed or
    pruned, whatever the switches say;
@@ -264,7 +265,7 @@ class Cleaner:
     def images(self) -> None:
         """Listed only, by tag: images no container (running or stopped) was made from, built over a week ago, and what Docker
         says its volumes and build cache hold. None of it counts as removable."""
-        if self.modes["images"] == "off" or self.free() >= LOW:
+        if self.modes["images"] == "off":
             return
         ids = self._lines(["docker", "ps", "-aq", "--no-trunc"])
         ids = None if ids is None else [x for x in ids if x]
@@ -288,7 +289,9 @@ class Cleaner:
             "why_none_is_removable": why,
             "docker_by_its_count": [x for x in totals or [] if x],
         }
-        if images:
+        if (
+            images and self.free() < LOW
+        ):  # always in the report; on the panel only when the disk is short
             said = f"{len(gone)} could go" if gone else "none counted removable"
             what = f"{len(images)} Docker image{'s' if len(images) > 1 else ''} with no container: listed only, {said}"
             self.note("images", sorted(gone) + sorted(t for t, _, _ in images), what, 0)  # shared layers: no figure  # fmt: skip

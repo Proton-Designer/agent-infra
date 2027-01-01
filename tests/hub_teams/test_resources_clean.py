@@ -377,7 +377,10 @@ def picture_of(tag: str, ident: str = "", built: str = OLD_BUILD) -> str:
 def test_old_images_are_listed_and_never_removed(rig):
     rig.pictures = [picture_of("a:live", "used"), picture_of("a:also", "used"), picture_of("b:1"), "sha:bare\t<none>:<none>\t1MB\t" + OLD_BUILD]  # fmt: skip
     rig.containers = ["sha:used"]
-    assert rig.run(images="on")["docker_listed_only"] == {}, "there is room"
+    assert rig.run(images="on")["docker_listed_only"]["images_with_no_container"], (
+        "listed with room to spare too"
+    )
+    assert rig.did() == [], "but nothing for the panel"
     rig.free = 10 * GIB
     report = rig.run(images="on")
     assert report["modes"]["images"] == "practice" and "images" not in report["would_or_did"]
