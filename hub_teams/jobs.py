@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """agent-job: heavy work on one host, in lanes, so no agent waits behind someone else's long job for nothing (TASK-214).
 
-    agent-job test|build|deploy [--urgent] [--what TEXT] -- <command...>
+    agent-job test|build|deploy [--urgent] [--card ID] [--what TEXT] -- <command...>
     agent-job status [--json]
+    agent-job release --card ID | --off      a team lead marks the card of the release being checked (teams without the turn)
     agent-job pass record | pass check <tree>
 
 Lanes: `test` and `build` share a small pool of slots per host (niced). The first slot is always usable; extra ones
@@ -41,6 +42,16 @@ The door (practice): each job's peak memory is also kept by KIND of command (the
 at room would say, `run` or `wait`, and why: the largest of that kind's last 5 peaks plus $AGENT_JOBS_RESERVE_MB (3 GB, kept for
 the owner's own apps and the voice assistant) against the memory that is free. A second line gives the job's real peak. Nothing
 is held, refused or reordered by it.
+
+The line by card (practice): a ticket says which version wrote it and where the job runs (repository, branch, commit; `--card`
+names the card outright). The host's supervisor keeps `line.json` beside the queue: per open card whether Ayman or a lead marked
+it urgent, whether others wait on it, and the branches bound to it. When a test or build job takes a slot, the order below is applied
+to those waiting and the door's line says what it would have picked: urgent (Ayman's mark first, then the longest wait), then anything
+that has waited 1 h, the release (the job runs on the commit its lead holds the turn to ship for, or was started with `--card` of the card the team's
+lead marked with `agent-job release`: one per team, for 6 h or until the card is done), a card whose review verdict is still missing or that another card waits on,
+the rest (short before long); equal ones take turns by team. No file, or one older than 15 minutes: every job is the rest. While
+any ticket of an older version waits, the old order holds. Deploys keep their own slot and order. The old order still decides
+every start.
 
 Nesting (a job that calls agent-job, directly or through a script) never queues behind itself: the job's children carry
 AGENT_JOBS_HELD, and a lane the same job tree already holds is entered at once. A test/build inside a deploy is refused: two
@@ -91,6 +102,15 @@ SAY_EVERY_S = 30.0
 AGE_S = 3600  # an ordinary job waiting this long counts as urgent
 LONG_S, LONG_AGE_S = 600, 1200  # a long job; how long it lets shorter ones go first
 ORDER = 2  # of the queue; an older copy of this tool writes none
+# of the ticket. A copy that lets the order by card DECIDE must raise it and apply that order only while every waiting ticket
+# has the raised number: a copy of this one still orders the old way, and two orders in one queue can stop it for good
+VERSION = 3
+LINE_FILE, LINE_STALE_S = "line.json", 900  # written by the host's supervisor
+MARK_FILE, MARK_S = (
+    "line-release.json",
+    6 * 3600,
+)  # {team: the card its lead marked as the release, and when}
+CARD_ID = re.compile(r"[0-9A-HJKMNP-TV-Z]{26}")
 LIMIT_S = {"test": 7200, "build": 7200, "deploy": 3600}  # the longest a job may run
 KILL_GRACE_S = 10.0
 TIMED_OUT = 124
@@ -100,7 +120,7 @@ PEAK_EARLY_S = 30.0  # for this long it is looked at every second: a short job w
 KIND_PEAKS, KINDS_KEPT = 5, 300  # the door's memory: this many peaks for this many kinds
 DOOR_BYTES = 2_000_000  # door.jsonl is moved aside past this; one older file is kept
 clock = time.time  # tests put a virtual clock here
-USAGE = "usage: agent-job test|build|deploy [--urgent] [--what TEXT] -- <command...>  |  agent-job status [--json]  |  agent-job pass record|check <tree>"
+USAGE = "usage: agent-job test|build|deploy [--urgent] [--card ID] [--what TEXT] -- <command...>  |  agent-job status [--json]  |  agent-job pass record|check <tree>  |  agent-job release --card ID|--off"
 
 
 def state_dir() -> Path:
@@ -383,6 +403,35 @@ def _rank(ticket: Path, long: bool = False) -> tuple[int, float, str]:
     return (group, _stamp(ticket), ticket.name)
 
 
+def _run_folder(command: list[str]) -> str:
+    """The folder the job works in: `uv run --directory D` and `make -C D` say it, else this process's own."""
+    words = [os.path.basename(w) if i == 0 else w for i, w in enumerate(command)]
+    flag = {"uv": "--directory", "make": "-C", "git": "-C"}.get(words[0] if words else "")
+    if flag and flag in words[1:-1]:
+        return words[words.index(flag, 1) + 1]
+    return "."
+
+
+def _where(command: list[str]) -> dict[str, str]:
+    """The repository, branch and commit the job runs on, named as the hub's commit hook names them; {} outside a checkout."""
+    try:
+        done = subprocess.run(
+            ["git", "-C", _run_folder(command), "rev-parse", "--path-format=absolute", "--git-common-dir", "HEAD",
+             "--abbrev-ref", "HEAD"],
+            capture_output=True, text=True, timeout=5,
+        )  # fmt: skip
+        common, sha, branch = done.stdout.split("\n")[:3]
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return {}
+    if done.returncode:
+        return {}
+    repo = os.path.dirname(common) if os.path.basename(common) == ".git" else common
+    turn = hashlib.sha256(os.path.realpath(common).encode()).hexdigest()[
+        :12
+    ]  # foundry/ship/turn.py's name for it
+    return {"repo": os.path.realpath(repo), "branch": branch, "sha": sha, "turn": turn}
+
+
 def _is_full_check(command: list[str]) -> bool:
     return bool(command) and Path(command[0]).name == "make" and "check" in command[1:]
 
@@ -428,6 +477,145 @@ def _queue(slot: str) -> list[Path]:
     if any(e.get("order") != ORDER for e in seen.values()):  # a copy that knows of no long jobs
         return sorted(out, key=_rank)
     return sorted(out, key=lambda p: _rank(p, bool(seen[p].get("long"))))
+
+
+def _line_file() -> dict:
+    """The supervisor's file, {} when there is none or it is too old to go by."""
+    got = _read(state_dir() / LINE_FILE)
+    at = got.get("at")
+    if not isinstance(at, int | float) or clock() - at > LINE_STALE_S:
+        return {}
+    return (
+        got if all(isinstance(got.get(k), dict) for k in ("cards", "branches", "members")) else {}
+    )
+
+
+def _released(entry: dict) -> bool:
+    """Is the job on the commit somebody holds the turn to ship for (foundry/ship/turn.py)?"""
+    key, sha = str(entry.get("turn") or ""), str(entry.get("sha") or "")
+    if not key or not sha:
+        return False
+    holder = _read(state_dir() / f"turn-{key}.json").get("holder")
+    if not isinstance(holder, dict):
+        return False
+    held = str(holder.get("sha") or "")
+    if len(held) < 7 or not sha.startswith(held):
+        return False
+    if holder.get("kind") == "ship":
+        return _locked(state_dir() / f"turn-{holder.get('token')}.lock")
+    return clock() < float(holder.get("until") or 0)
+
+
+def _marked(entry: dict, line: dict) -> bool:
+    """Was the job started with `--card` of its team's marked release? Never by branch, agent or team: while a release is
+    checked the team's other tests stay what they are."""
+    card = line.get("cards", {}).get(str(entry.get("card") or ""))
+    if not card:  # no card named, or it is done
+        return False
+    mark = _read(state_dir() / MARK_FILE).get(str(card.get("team")))
+    return (
+        isinstance(mark, dict)
+        and mark.get("card") == entry["card"]
+        and clock() - float(mark.get("at") or 0) < MARK_S
+    )
+
+
+def mark_release(card: str) -> tuple[int, str]:
+    """`agent-job release`: the team lead names the card of the release being checked; "" takes the team's mark away."""
+    line = _line_file()
+    if not line:
+        return 2, "the card list from the hub is missing or older than 15 minutes: nothing changed"
+    me = os.environ.get("AGENT_TEAM_AGENT", "")
+    leads = line.get("leads", {})
+    if card:
+        team = str((line["cards"].get(card) or {}).get("team") or "")
+        if not team:
+            return 2, "not an open card of a team on this host: nothing marked"
+    else:
+        team = next((t for t, who in leads.items() if who == me), "")
+    if not me or leads.get(team) != me:
+        return 2, "only the team's lead marks a release: nothing changed"
+    path = state_dir() / MARK_FILE
+    marks = _read(path)
+    marks.pop(team, None)
+    if card:
+        marks[team] = {"card": card, "at": clock(), "by": me}
+    tmp = path.with_suffix(f".{os.getpid()}")
+    tmp.write_text(json.dumps(marks))
+    tmp.replace(path)
+    if not card:
+        return 0, "no card of the team is marked as a release"
+    return (
+        0,
+        f"marked: test and build jobs started with --card {card} count as the release, for 6 h or until the card is done",
+    )
+
+
+def _card_of(entry: dict, line: dict) -> str:
+    bound = line.get("branches", {}).get(str(entry.get("repo")), {})
+    return str(entry.get("card") or bound.get(str(entry.get("branch"))) or "")
+
+
+def _line_rank(ticket: Path, entry: dict, line: dict, served: dict) -> tuple[tuple, str]:
+    """(place in the order by card, why), worked out from what is on record now."""
+    stamp = _stamp(ticket)
+    card = line.get("cards", {}).get(_card_of(entry, line)) or {}
+    who = str(entry.get("who"))
+    turn = float(
+        served.get(line.get("members", {}).get(who, who)) or 0
+    )  # the team served longest ago goes first
+    long = int(bool(entry.get("long")))
+    if _stopped(ticket):
+        return (9, 0, 0, stamp), "stopped"
+    if mark := card.get("urgent"):
+        return (
+            0,
+            int(mark != "owner"),
+            0,
+            stamp,
+        ), f"urgent ({'Ayman' if mark == 'owner' else 'lead'})"
+    if clock() - stamp >= _setting("AGENT_JOBS_AGE_S", AGE_S, 60, 10**6):
+        return (1, 0, 0, stamp), "waited over 1 h"
+    if line and (_released(entry) or _marked(entry, line)):
+        return (2, 0, turn, stamp), "release"
+    if card.get("waited"):
+        return (3, 0, turn, stamp), "others wait on its card"
+    return (4, long, turn, stamp), "the rest, long" if long else "the rest, short"
+
+
+def _said_of_line(pool: str, waiting: list[Path], mine: Path) -> dict:
+    """What the door's line says of the order by card as this job takes its slot: its own card and rank, how many waited, and
+    who the order would have picked when that is another. Notes which team was served, for the next time."""
+    entries = {p: _read(p) for p in waiting}
+    line = _line_file()
+    turns = _read(state_dir() / "line-turns.json")
+    served = dict(turns.get(pool) or {}) if isinstance(turns.get(pool), dict) else {}
+    ranked = {p: _line_rank(p, e, line, served) for p, e in entries.items()}
+    me = entries.get(mine) or {}
+    out: dict = {
+        "card": _card_of(me, line) or None,
+        "rank": ranked[mine][1],
+        "waiting": len(entries),
+        "would": None,
+    }
+    if not line:
+        out["line_file"] = "missing or old"
+    if any(e.get("v", 0) < VERSION for e in entries.values()):
+        out["old_copy"] = True  # the old order holds for all, so it would pick what ran
+    elif (best := min(entries, key=lambda p: ranked[p][0])) != mine:
+        other = entries[best]
+        out["would"] = {
+            "who": other.get("who"),
+            "card": _card_of(other, line) or None,
+            "rank": ranked[best][1],
+        }
+    who = str(me.get("who"))
+    turns[pool] = {**served, line.get("members", {}).get(who, who): clock()}
+    path = state_dir() / "line-turns.json"
+    tmp = path.with_suffix(f".{os.getpid()}")
+    tmp.write_text(json.dumps(turns))
+    tmp.replace(path)
+    return out
 
 
 def _static_first(command: list[str]) -> int:
@@ -523,9 +711,9 @@ def _note_wait(entry: dict, why: str) -> None:
         f.write(json.dumps({**line, "waiting": why}) + "\n")
 
 
-def _wait_turn(pool: str, ticket: Path) -> tuple[int, str]:
-    """Block until this ticket is next, the machine has room (heavy lane) and a slot is ours; returns (lock fd, slot name).
-    While it waits, the ticket says why and since when."""
+def _wait_turn(pool: str, ticket: Path, waited: list[Path] | None = None) -> tuple[int, str]:
+    """Block until this ticket is next, the machine has room (heavy lane) and a slot is ours; returns (lock fd, slot name) and
+    puts into `waited` the tickets that waited then. While it waits, the ticket says why and since when."""
     said, last, noted = "", 0.0, 0.0
     names = slot_names(pool)
     entry = _read(ticket)
@@ -548,6 +736,8 @@ def _wait_turn(pool: str, ticket: Path) -> tuple[int, str]:
                     break
                 fd = _try_lock(name)
                 if fd is not None:
+                    if waited is not None:
+                        waited[:] = queue
                     return fd, name
             short = "waiting: no free slot"
             why = short + _running_text(pool)
@@ -910,7 +1100,7 @@ def _door_line(line: dict) -> None:
     _add_line(path, json.dumps(line))
 
 
-def run(lane: str, command: list[str], what: str = "", urgent: bool = False) -> int:
+def run(lane: str, command: list[str], what: str = "", urgent: bool = False, card: str = "") -> int:
     session = os.environ.pop(RESULT_SESSION, "")  # first: no path below may hand it to the job
     slot = LANES[lane]
     held = _held()
@@ -940,6 +1130,9 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False) -> 
         "pid": os.getpid(),
         "order": ORDER,
         "long": slot == HEAVY and _is_long(command),
+        "v": VERSION,
+        "card": card,
+        **_where(command),
     }
     state_dir().joinpath(f"{slot}.queue").mkdir(exist_ok=True)
     # urgent tickets sort before every ordinary one ("0000..." against a nanosecond clock), and among themselves by time
@@ -965,9 +1158,16 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False) -> 
 
     old = {s: signal.signal(s, forward) for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
     try:
-        fd, name = _wait_turn(slot, ticket)
+        waiting: list[Path] = []
+        fd, name = _wait_turn(slot, ticket, waiting)
         note = state_dir() / f"{name}.holder"
         started = clock()
+        order: dict = {}
+        try:  # practice, as below: it must never cost a job
+            if slot == HEAVY:  # deploys keep their own slot and order
+                order = _said_of_line(slot, waiting, ticket)
+        except Exception as e:  # noqa: BLE001
+            _say(f"the order by card could not be worked out: {type(e).__name__}")
         ticket.unlink(missing_ok=True)
         entry["since"] = started
         note.write_text(json.dumps(entry))
@@ -976,7 +1176,7 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False) -> 
         try:  # practice: the door only writes what it would say; it must never cost a job
             said = door(command)
             kind = said["kind"]
-            _door_line({**seen, **said})
+            _door_line({**seen, **said, **order})
         except Exception as e:  # noqa: BLE001
             _say(f"the door could not write what it would say: {type(e).__name__}")
         argv = ["/usr/bin/nice", "-n", "10", *command] if slot == HEAVY else command
@@ -1136,6 +1336,15 @@ def main(argv: list[str]) -> int:
             return 0 if got else 1
         print(USAGE, file=sys.stderr)
         return 2
+    if argv[:1] == ["release"]:
+        if argv[1:] == ["--off"] or (
+            len(argv) == 3 and argv[1] == "--card" and CARD_ID.fullmatch(argv[2])
+        ):
+            rc, text = mark_release(argv[2] if len(argv) == 3 else "")
+            print(text)
+            return rc
+        print(USAGE, file=sys.stderr)
+        return 2
     if argv[:1] == ["status"]:
         s = status()
         if "--json" in argv:
@@ -1172,18 +1381,24 @@ def main(argv: list[str]) -> int:
             print(f"disk: {s['disk_free_gb']} GB free")
         return 0
     if len(argv) >= 1 and argv[0] in LANES:
-        lane, rest, what, urgent = argv[0], argv[1:], "", False
-        while rest[:1] in (["--what"], ["--urgent"]):
+        lane, rest, what, urgent, card = argv[0], argv[1:], "", False, ""
+        while rest[:1] in (["--what"], ["--urgent"], ["--card"]):
             if rest[0] == "--urgent":
                 urgent, rest = True, rest[1:]
-            elif len(rest) >= 2:
+            elif len(rest) < 2:
+                break
+            elif rest[0] == "--what":
                 what, rest = rest[1], rest[2:]
             else:
-                break
+                if CARD_ID.fullmatch(rest[1]):
+                    card = rest[1]
+                else:
+                    _say("--card is not a card id: the branch's card counts")
+                rest = rest[2:]
         if rest[:1] == ["--"]:
             rest = rest[1:]
         if rest:
-            return run(lane, rest, what, urgent)
+            return run(lane, rest, what, urgent, card)
     print(USAGE, file=sys.stderr)
     return 2
 
