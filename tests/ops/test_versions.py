@@ -23,6 +23,14 @@ def installed(tmp_path, **tools: str):
         real.mkdir(parents=True, exist_ok=True)
         link = (tmp_path / ".local" / "bin" / "claude") if tool == "claude" else brew / tool
         link.parent.mkdir(parents=True, exist_ok=True)
+        if (
+            tool == "claude"
+        ):  # as on the Mac: the version is itself a link, into an app bundle's file named `claude`
+            file = tmp_path / "bundles" / version / "claude"
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.touch()
+            real.rmdir()
+            real.symlink_to(file)
         link.unlink(missing_ok=True)
         link.symlink_to(real)
     return str(brew)

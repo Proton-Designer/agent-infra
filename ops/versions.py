@@ -23,10 +23,11 @@ _VERSION = re.compile(r"^[0-9][0-9A-Za-z._+-]{0,40}$")
 
 
 def _of(link: str) -> str:
-    """The version a link ends in (`.../Cellar/tmux/3.5a`, `.../claude/versions/2.1.3`); "" when there is none to read."""
-    if not os.path.exists(link):
+    """The version a link points at (`../Cellar/tmux/3.5a`, `.../claude/versions/2.1.3`); "" when there is none to read. Only
+    the first link: Claude's version is itself a link, into an app bundle whose file is called `claude`."""
+    if not (os.path.islink(link) and os.path.exists(link)):
         return ""
-    name = os.path.basename(os.path.realpath(link))
+    name = os.path.basename(os.readlink(link).rstrip("/"))
     return name if _VERSION.match(name) else ""
 
 
