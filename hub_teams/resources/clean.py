@@ -4,10 +4,17 @@ Practice is the default: it writes what it would do (`did.jsonl`, which the pane
 everything else stays) and changes nothing else. Each action has its own switch, RESOURCES_CLEAN_TRIM / _FOLDERS / _CACHES =
 off | practice | on; anything else means practice. In this order:
 
-1. trim the Docker disk (it deletes nothing): under 25 GB free, at most once an hour;
+1. trim the Docker disk (it deletes nothing): under 25 GB free, or more than 5 GB to give back; at most once an hour.
+   Docker images no container was made from are LISTED under 25 GB free, by tag. Which would be removable comes from a keep
+   list their owner writes (RESOURCES_CLEAN_KEEP_IMAGES_FILE, for the names in RESOURCES_CLEAN_IMAGE_NAMES, tag = commit):
+   `live <commit>`, `before <commit>`, `next <commit>` lines. Anything unclear and none is. Nothing of Docker is removed or
+   pruned, whatever the switches say;
 2. finished work folders: merged into the pushed main, clean, no process inside, untouched for 24 h;
 3. rebuildable caches (.venv, node_modules, each with its lock file) of folders untouched for 24 h: only under 25 GB free, the
    longest idle first, until there is enough.
+
+A size here is what removing would really give back: APFS copies (uv makes them) share their blocks, so `du` says far more.
+A cache that would free less than 200 MB is left, and the pass stops clearing when a removal frees less than half of it.
 
 Only folders under `<repo>-wt/` are looked at. The program cannot see the hub's cards, so the design's shorter rule ("an hour
 after shipping, no open card") is not used: 24 h stays."""
@@ -16,10 +23,15 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import ctypes
 import fcntl
+import functools
 import json
 import os
+import re
 import shutil
+import stat
+import struct
 import sys
 import time
 from collections.abc import Callable, Iterator, Mapping
@@ -33,12 +45,17 @@ from hub_teams.resources import store
 from scripts import disk_sweep
 
 LOW = 25 * 1024**3
+MIN_CACHE = 200 * 1024**2  # a rebuild is not worth less
+SIZE_KEPT_S = 86400  # a folder that did not change is not walked again for a day
 TRIM_EVERY_S = 3600
+TRIM_OVER = 5 * 1024**3  # this much to give back is worth a trim even with room to spare
 IDLE_S = disk_sweep.STALE_S
 # a practice line is written again only after this long, or when what it names changed: the panel shows the last 8 lines
-SAY_AGAIN_S = {"trim": 6 * 3600, "folders": 86400, "caches": 86400}
+SAY_AGAIN_S = {"trim": 6 * 3600, "images": 86400, "folders": 86400, "caches": 86400}
 CACHES = {".venv": "uv.lock", "node_modules": "package-lock.json"}  # folder -> what rebuilds it
-ACTIONS = ("trim", "folders", "caches")
+ACTIONS = ("trim", "images", "folders", "caches")
+IMAGE_OLD_S = 7 * 86400
+KEEP_LINE = re.compile(r"(live|before|next) ([0-9a-f]{40})")
 REPORT, STATE, LOCK = "clean-report.json", "clean-state.json", "clean.lock"
 COLIMA_DISK = ".colima/_lima/_disks/colima/datadisk"
 
@@ -48,25 +65,91 @@ def mode(action: str, env: Mapping[str, str]) -> str:
     return value if value in ("off", "on") else "practice"  # a typo never switches anything on
 
 
-def tree_bytes(path: Path) -> int:
-    """Space as `du` counts it (no links followed, a hard link once). APFS copies count in full, so removing frees less."""
-    seen: set[int] = set()
+class _AttrList(ctypes.Structure):  # struct attrlist
+    _fields_ = [("bitmapcount", ctypes.c_ushort), ("reserved", ctypes.c_ushort), ("commonattr", ctypes.c_uint32),
+                ("volattr", ctypes.c_uint32), ("dirattr", ctypes.c_uint32), ("fileattr", ctypes.c_uint32),
+                ("forkattr", ctypes.c_uint32)]  # fmt: skip
+
+
+@functools.lru_cache(maxsize=1)
+def _getattrlist() -> Any:
+    return getattr(ctypes.CDLL(None), "getattrlist", None)  # macOS only
+
+
+def own_bytes(path: str, st: os.stat_result) -> int:
+    """The bytes of one file that no other file shares (ATTR_CMNEXT_PRIVATESIZE); 0 when macOS will not say. Elsewhere there
+    are no shared copies to tell apart."""
+    call = _getattrlist()
+    if call is None:
+        return st.st_blocks * 512
+    want, got = _AttrList(5, 0, 0, 0, 0, 0, 0x8), ctypes.create_string_buffer(64)
+    # options: FSOPT_ATTR_CMN_EXTENDED (the fork field is the extended one) | FSOPT_NOFOLLOW
+    if call(os.fsencode(path), ctypes.byref(want), got, ctypes.c_size_t(64), ctypes.c_ulong(0x21)):
+        return 0
+    return max(0, struct.unpack_from("<q", got.raw, 4)[0])
+
+
+def freed_by(path: Path) -> int:
+    """What removing this file or folder would give back, never more: shared blocks and a file also linked from outside count
+    for nothing."""
+    names = (
+        [(str(path.parent), [path.name])]
+        if path.is_file()
+        else ((d, f) for d, _, f in os.walk(path, followlinks=False))
+    )
     total = 0
-    for folder, dirs, files in os.walk(path, followlinks=False):
-        for name in (*dirs, *files):
+    linked: dict[int, list[int]] = {}  # inode -> [links seen here, links it has, bytes]
+    for folder, files in names:
+        for name in files:
+            full = os.path.join(folder, name)
             with contextlib.suppress(OSError):
-                st = os.lstat(os.path.join(folder, name))
-                if st.st_ino not in seen:
-                    seen.add(st.st_ino)
-                    total += st.st_blocks * 512
-    return total
+                st = os.lstat(full)
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                if st.st_nlink == 1:
+                    total += own_bytes(full, st)
+                elif st.st_ino in linked:
+                    linked[st.st_ino][0] += 1
+                else:
+                    linked[st.st_ino] = [1, st.st_nlink, own_bytes(full, st)]
+    return total + sum(size for seen, has, size in linked.values() if seen >= has)
+
+
+def biggest(home: Path, n: int = 10) -> list[dict[str, Any]]:
+    """The biggest real holders among work folders, checkouts and caches: a list only. Nothing under the user's own document
+    folders is opened."""
+    dev = home / "dev"
+    roots = [p for d in dev.glob("*") for p in (d.glob("*") if d.name.endswith("-wt") else [d])]
+    for folder in (home / ".cache", home / "Library" / "Caches", home / ".local" / "share"):
+        roots += folder.glob("*")
+    roots += [home / ".npm", home / COLIMA_DISK, Path(f"/private/tmp/claude-{os.getuid()}")]
+    sizes = [(freed_by(r), r) for r in roots if r.exists() and not r.is_symlink()]
+    return [
+        {"path": str(r), "bytes": b} for b, r in sorted(sizes, reverse=True, key=lambda x: x[0])[:n]
+    ]
+
+
+def keep_list(path: Path) -> tuple[set[str], set[str], float] | str:
+    """(the live and before commits, every commit to keep, when the list was written), or why it cannot be trusted."""
+    try:
+        written = path.stat().st_mtime
+        lines = [x.strip() for x in path.read_text().splitlines() if x.strip()]
+    except (OSError, UnicodeDecodeError):
+        return "the keep list cannot be read"
+    got = [m for x in lines if (m := KEEP_LINE.fullmatch(x))]
+    if len(got) != len(lines):
+        return "the keep list has a line that does not fit"
+    if not {"live", "before"} <= {m[1] for m in got}:
+        return "the keep list names no live or no before release"
+    return {m[2] for m in got if m[1] != "next"}, {m[2] for m in got}, written
 
 
 def trim_room(home: Path, command: Callable[[list[str]], Any]) -> int | None:
     """What a trim could give back, by reading only: what the image holds on this disk less what Docker uses inside it."""
     done = command(["colima", "ssh", "--", "df", "-kP", "/var/lib/docker"])
     try:
-        held = (home / COLIMA_DISK).stat().st_blocks * 512
+        disk = home / COLIMA_DISK
+        held = own_bytes(str(disk), disk.stat())
         used = int(done.stdout.strip().splitlines()[-1].split()[2]) * 1024
     except (OSError, ValueError, IndexError):
         return None
@@ -88,6 +171,9 @@ class Cleaner:
         say: Callable[[str], None] = print,
     ) -> None:
         self.state, self.home, self.repos, self.command = state, home, repos, command
+        self.keep_file = env.get("RESOURCES_CLEAN_KEEP_IMAGES_FILE", "").strip()
+        names = env.get("RESOURCES_CLEAN_IMAGE_NAMES", "")
+        self.image_names = {x.strip() for x in names.split(",") if x.strip()}
         self.busy, self.clock, self.say = busy, clock, say
         self.free = free or (lambda: shutil.disk_usage(home).free)
         self.modes = {
@@ -97,11 +183,15 @@ class Cleaner:
             self.memory: dict[str, Any] = dict(json.loads((state / STATE).read_text()))
         except (OSError, ValueError, TypeError):
             self.memory = {}
+        if self.modes["images"] == "on":
+            self.modes["images"] = "practice"  # there is no removal to switch on
         self.would: dict[str, list[dict[str, Any]]] = {}
+        self.listed: dict[str, Any] = {}  # Docker's, looked at and left
         self.kept: list[dict[str, str]] = []
 
     def run(self) -> None:
         self.trim()
+        self.images()
         used = self.busy() if self.modes["folders"] != "off" or self.modes["caches"] != "off" else None  # fmt: skip
         if used is None and (self.modes["folders"] != "off" or self.modes["caches"] != "off"):
             self.say("cannot tell what is in use (lsof failed): no folder is touched")
@@ -112,8 +202,9 @@ class Cleaner:
             "at": _iso(self.clock()),
             "free_bytes": self.free(),
             "modes": self.modes,
-            "would_or_did": self.would,  # "bytes" as du counts them
+            "would_or_did": self.would,  # "bytes": what removing gives back (`freed_by`)
             "kept": self.kept,
+            "docker_listed_only": self.listed,
         }
         (self.state / REPORT).write_text(json.dumps(report, indent=1))
         (self.state / STATE).write_text(json.dumps(self.memory))
@@ -132,24 +223,99 @@ class Cleaner:
             f.write(json.dumps(line) + "\n")
         self.say(f"{'would: ' if practice else ''}{what}")
 
+    def _size(self, path: Path, stamp: float) -> int:
+        """`freed_by`, remembered while the work folder's own stamp stands."""
+        sizes = self.memory.setdefault("sizes", {})
+        was = sizes.get(str(path))
+        if was and was[0] == stamp and self.clock() - was[1] < SIZE_KEPT_S:
+            return was[2]
+        size = freed_by(path)
+        sizes[str(path)] = [stamp, self.clock(), size]
+        return size
+
     # 1
     def trim(self) -> None:
-        if self.modes["trim"] == "off" or self.free() >= LOW:
+        if self.modes["trim"] == "off":
             return
         if self.clock() - self.memory.get("trim_tried", 0) < TRIM_EVERY_S:
             return
         self.memory["trim_tried"] = self.clock()
+        if self.command(["colima", "status"]).returncode != 0:
+            return
+        room = trim_room(self.home, self.command)
+        if self.free() >= LOW and (room or 0) <= TRIM_OVER:
+            return
         practice = self.modes["trim"] != "on"
         before = self.free()
-        if not disk_sweep.trim_colima(not practice, self.say, self.command):  # only when it runs
+        if not disk_sweep.trim_colima(not practice, self.say, self.command):
             return
         if practice:
-            freed = trim_room(self.home, self.command) or 0
+            freed = room or 0
             self.say(f"a trim could give back up to {freed / 2**30:.1f} GB")
         else:
             freed = max(0, self.free() - before)
         self.would["trim"] = [{"path": str(self.home / COLIMA_DISK), "bytes": freed}]
         self.note("trim", [], "trim the Docker disk (deletes nothing)", freed)
+
+    def _lines(self, args: list[str]) -> list[str] | None:
+        done = self.command(args)
+        return done.stdout.split("\n") if done.returncode == 0 else None
+
+    def images(self) -> None:
+        """Listed only, by tag: images no container (running or stopped) was made from, built over a week ago, and what Docker
+        says its volumes and build cache hold. None of it counts as removable."""
+        if self.modes["images"] == "off" or self.free() >= LOW:
+            return
+        ids = self._lines(["docker", "ps", "-aq", "--no-trunc"])
+        ids = None if ids is None else [x for x in ids if x]
+        used = self._lines(["docker", "inspect", "--format", "{{.Image}}", *ids]) if ids else ids
+        listing = self._lines(["docker", "images", "--no-trunc", "--format", "{{.ID}}\t{{.Repository}}:{{.Tag}}\t{{.Size}}\t{{.CreatedAt}}"])  # fmt: skip
+        if used is None or listing is None:
+            return  # cannot tell what is used: nothing is called unused
+        images = []  # (tag, created, size by Docker) with no container
+        for line in listing:
+            f = line.split("\t")
+            if len(f) != 4 or f[0] in used or "<none>" in f[1]:
+                continue
+            with contextlib.suppress(ValueError):
+                built = datetime.strptime(f[3][:25], "%Y-%m-%d %H:%M:%S %z").timestamp()
+                images.append((f[1], built, f[2]))
+        gone, why = self._could_go(images, listing)
+        totals = self._lines(["docker", "system", "df", "--format", "{{.Type}}\t{{.Size}}\t{{.Reclaimable}}"])  # fmt: skip
+        self.listed = {
+            "images_with_no_container": [{"tag": t, "size_by_docker": z} for t, _, z in images],
+            "removable": gone,  # still only listed: their owner has not said yes
+            "why_none_is_removable": why,
+            "docker_by_its_count": [x for x in totals or [] if x],
+        }
+        if images:
+            said = f"{len(gone)} could go" if gone else "none counted removable"
+            what = f"{len(images)} Docker image{'s' if len(images) > 1 else ''} with no container: listed only, {said}"
+            self.note("images", sorted(gone) + sorted(t for t, _, _ in images), what, 0)  # shared layers: no figure  # fmt: skip
+
+    def _could_go(self, images: list[tuple[str, float, str]], listing: list[str]) -> tuple[list[str], str]:  # fmt: skip
+        """(the tags the keep list leaves, ""), or ([], why nothing is counted)."""
+        if not self.keep_file or not self.image_names:
+            return [], "no keep list is set"
+        keep = keep_list(Path(self.keep_file))
+        if isinstance(keep, str):
+            return [], keep
+        running, commits, written = keep
+        tags = {x.split("\t")[1].rpartition(":")[2] for x in listing if x.count("\t") == 3}
+        if not running <= tags:
+            return (
+                [],
+                "a release to keep is not among the images: the list and the tags do not match",
+            )
+        out = []
+        for tag, built, _ in images:
+            name, _, commit = tag.rpartition(":")
+            if name not in self.image_names or not re.fullmatch(r"[0-9a-f]{40}", commit):
+                continue
+            # newer than the list: perhaps a candidate nobody has written down yet
+            if commit not in commits and built < written and self.clock() - built >= IMAGE_OLD_S:
+                out.append(tag)
+        return sorted(out), ""
 
     # 2
     def _stays(self, wt: worktrees.Worktree, found: list[worktrees.Worktree], used: set[str] | None) -> str:  # fmt: skip
@@ -175,7 +341,7 @@ class Cleaner:
                     continue
                 why = self._stays(wt, found, used)
                 if not why:
-                    size = tree_bytes(wt.path)
+                    size = self._size(wt.path, disk_sweep.last_worked(wt.path))
                     if real:  # looked again right before: a process may have come in meanwhile
                         why = self._stays(wt, worktrees.listed(repo), self.busy())
                         if not why:
@@ -191,7 +357,7 @@ class Cleaner:
             names = sorted(Path(o["path"]).name for o in out)
             self.would["folders"] = out
             what = f"remove {len(out)} finished work folder{'s' if len(out) > 1 else ''}: {', '.join(names)}"
-            self.note("folders", names, what, freed)
+            self.note("folders", names, what, freed if real else sum(o["bytes"] for o in out))
         return gone
 
     # 3
@@ -200,7 +366,7 @@ class Cleaner:
         out = []
         for repo in self.repos:
             found = worktrees.listed(repo)
-            linked = {(o.path / ".venv").resolve(): o.path for o in found if (o.path / ".venv").is_symlink()}  # fmt: skip
+            linked = {(o.path / n).resolve(): o.path for o in found for n in CACHES if (o.path / n).is_symlink()}  # fmt: skip
             for wt in found:
                 if wt.locked or not wt.path.is_dir() or worktrees.BASE.fullmatch(wt.path.name):
                     continue
@@ -215,6 +381,8 @@ class Cleaner:
                         continue
                     if not (wt.path / lock).is_file():
                         self.kept.append({"path": str(cache), "why": f"no {lock} to rebuild it from"})  # fmt: skip
+                    elif not _only_ignored(wt.path, name):
+                        self.kept.append({"path": str(cache), "why": "git does not ignore it, or tracks files in it"})  # fmt: skip
                     elif cache.resolve() in linked:
                         self.kept.append({"path": str(cache), "why": f"{linked[cache.resolve()].name} uses it"})  # fmt: skip
                     else:
@@ -226,13 +394,17 @@ class Cleaner:
             return
         real = self.modes["caches"] == "on"
         out: list[dict[str, Any]] = []
-        freed = 0
-        for _, wt, cache in self._rebuildable(used):
+        freed = expected = 0
+        for worked, wt, cache in self._rebuildable(used):
             if wt in gone:
                 continue  # the whole folder goes
-            if real and self.free() >= LOW:
+            if self.free() + (0 if real else expected) >= LOW:
                 break
-            size = tree_bytes(cache)
+            size = self._size(cache, worked)
+            if size < MIN_CACHE:
+                self.kept.append({"path": str(cache), "why": f"would free only {size // 1024**2} MB"})  # fmt: skip
+                continue
+            paid = True
             if real:
                 now_used = self.busy()
                 if now_used is None or worktrees.in_use(wt, now_used) or self.clock() - disk_sweep.last_worked(wt) < IDLE_S:  # fmt: skip
@@ -240,13 +412,25 @@ class Cleaner:
                     continue
                 before = self.free()
                 shutil.rmtree(cache, ignore_errors=True)
-                freed += max(0, self.free() - before)
+                got = max(0, self.free() - before)
+                freed, paid = freed + got, got * 2 >= size
+            expected += size
             out.append({"path": str(cache), "bytes": size})
+            if not paid:
+                self.say(f"clearing {cache} freed less than half of what it should: no more caches this pass")  # fmt: skip
+                break
         if out:
             names = [o["path"] for o in out]
             self.would["caches"] = out
             what = f"clear {len(out)} rebuildable cache{'s' if len(out) > 1 else ''} of idle work folders, oldest first"
-            self.note("caches", names, what, freed)
+            self.note("caches", names, what, freed if real else expected)
+
+
+def _only_ignored(wt: Path, name: str) -> bool:
+    """git ignores the folder and tracks nothing in it: removing it cannot lose a file of the repository."""
+    tracked = worktrees.git(wt, "ls-files", "-z", "--", name)
+    ignored = worktrees.git(wt, "check-ignore", "-q", "--", name)
+    return tracked.returncode == 0 and not tracked.stdout and ignored.returncode == 0
 
 
 def _iso(at: float) -> str:
@@ -267,8 +451,15 @@ def only_one(state: Path) -> Iterator[bool]:
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="python -m hub_teams.resources.clean")
     ap.add_argument("--practice", action="store_true", help="change nothing, whatever the switches say")  # fmt: skip
+    ap.add_argument("--biggest", action="store_true", help="list the ten biggest real holders, and do nothing else")  # fmt: skip
     args = ap.parse_args(argv)
     state, home = registry.state_dir(), Path.home()
+    if args.biggest:
+        found = biggest(home)
+        (state / "clean-biggest.json").write_text(json.dumps({"at": _iso(time.time()), "biggest": found}, indent=1))  # fmt: skip
+        for x in found:
+            print(f"{x['bytes'] / 1024**3:6.1f} GB  {x['path']}")
+        return 0
     repos = [home / r for r in disk_sweep.REPOS if (home / r).is_dir()]
     with only_one(state) as mine:
         if not mine:

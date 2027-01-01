@@ -8,6 +8,7 @@ import os
 import plistlib
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -40,6 +41,8 @@ class Rig:
         self.free = 100 * GIB
         self.ran: list[list[str]] = []
         self.colima = True
+        self.containers: list[str] = []  # image id of each container
+        self.pictures: list[str] = []  # "id\tname:tag\tsize\tcreated"
         self.said: list[str] = []
 
     def wt(self, name: str, ahead: bool = False, venv: bool = False) -> Path:
@@ -64,6 +67,12 @@ class Rig:
             return subprocess.CompletedProcess(args, 1, "", "not running")
         if "df" in args:
             out = "Filesystem 1024-blocks Used Available Capacity Mounted\n/dev/vdb1 100 0 100 0% /var/lib/docker\n"
+        if args[:2] == ["docker", "ps"]:
+            out = "".join(f"c{i}\n" for i in range(len(self.containers)))
+        if args[:2] == ["docker", "inspect"]:
+            out = "\n".join(self.containers)
+        if args[:2] == ["docker", "images"]:
+            out = "\n".join(self.pictures)
         if "fstrim" in args:
             self.free += 5 * GIB
         return subprocess.CompletedProcess(args, 0, out, "")
@@ -88,8 +97,74 @@ class Rig:
 
 
 @pytest.fixture
-def rig(tmp_path: Path) -> Rig:
+def rig(tmp_path: Path, monkeypatch) -> Rig:
+    monkeypatch.setattr(
+        clean, "MIN_CACHE", 0
+    )  # the tests' caches are tiny; the floor has its own test
     return Rig(tmp_path)
+
+
+def written(path: Path, size: int) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("wb") as f:
+        f.write(os.urandom(size))
+        f.flush()
+        os.fsync(f.fileno())
+    return path
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="APFS copies")
+def test_a_shared_copy_and_a_link_from_outside_free_nothing(tmp_path):
+    mb = 1024**2
+    written(tmp_path / "t" / "own", mb)
+    source = written(tmp_path / "cache" / "shared", 4 * mb)
+    subprocess.run(["/bin/cp", "-c", str(source), str(tmp_path / "t" / "copy")], check=True)
+    os.link(written(tmp_path / "cache" / "linked", 2 * mb), tmp_path / "t" / "link")
+    os.link(written(tmp_path / "t" / "twice", mb), tmp_path / "t" / "twice-again")
+    assert 2 * mb <= clean.freed_by(tmp_path / "t") < 3 * mb  # "own" and "twice", once
+
+
+def test_a_small_cache_is_left(rig, monkeypatch):
+    work = rig.wt("work", ahead=True, venv=True)
+    monkeypatch.setattr(clean, "MIN_CACHE", 200 * 1024**2)
+    rig.free = 10 * GIB
+    report = rig.run(caches="on")
+    assert (work / ".venv").is_dir() and "caches" not in report["would_or_did"]
+    assert [x["why"] for x in report["kept"]] == ["would free only 0 MB"]
+
+
+def test_the_pass_stops_when_a_removal_does_not_pay(rig):
+    made = [rig.wt(n, ahead=True, venv=True) for n in ("a1", "a2", "a3")]
+    rig.free = 10 * GIB  # and stays there, whatever goes
+    rig.run(caches="on")
+    assert sum((p / ".venv").is_dir() for p in made) == 2
+    assert any("freed less than half" in s for s in rig.said)
+
+
+def test_a_folder_that_did_not_change_is_not_walked_again(rig, monkeypatch):
+    rig.wt("done")
+    walked: list[Path] = []
+    monkeypatch.setattr(clean, "freed_by", lambda p: walked.append(p) or 7)
+    rig.run()
+    rig.now += 3600
+    rig.run()
+    assert len(walked) == 1 and rig.did()[0]["freed"] == 7
+    rig.now += DAY
+    rig.run()
+    assert len(walked) == 2
+
+
+def test_the_biggest_holders_are_listed_and_nothing_else_happens(rig, monkeypatch, capsys):
+    written(rig.home / ".cache" / "big" / "f", 3 * 1024**2)
+    written(rig.home / "dev" / "repo-wt" / "w" / "f", 1024**2)
+    written(rig.home / "Documents" / "private", 5 * 1024**2)
+    monkeypatch.setattr(clean.Path, "home", classmethod(lambda cls: rig.home))
+    monkeypatch.setattr(clean.registry, "state_dir", lambda: rig.state)
+    assert clean.main(["--biggest"]) == 0
+    got = json.loads((rig.state / "clean-biggest.json").read_text())["biggest"]
+    names = [Path(x["path"]).name for x in got if x["path"].startswith(str(rig.home))]
+    assert names[:2] == ["big", "w"] and "Documents" not in capsys.readouterr().out
+    assert not (rig.state / clean.REPORT).exists() and rig.did() == []
 
 
 def gone_or_kept(report: dict) -> tuple[set[str], dict[str, str]]:
@@ -121,7 +196,7 @@ def test_practice_is_the_default_and_changes_nothing(rig):
     report = rig.run()
     assert all(p.is_dir() for p in made.values()) and (made["done"] / ".venv").is_dir()
     assert not any("fstrim" in a for a in rig.ran)
-    assert report["modes"] == {"trim": "practice", "folders": "practice", "caches": "practice"}
+    assert report["modes"] == dict.fromkeys(clean.ACTIONS, "practice")
     would, kept = gone_or_kept(report)
     assert would == {"done"}
     assert kept["dirty"] == "uncommitted or untracked files" and kept["busy"] == "a process uses it"
@@ -132,7 +207,8 @@ def test_practice_is_the_default_and_changes_nothing(rig):
         "trim the Docker disk (deletes nothing)",
         "remove 1 finished work folder: done",
     ]
-    assert rig.did()[1]["freed"] == 0, "no guess is shown as a fact"
+    [folder] = report["would_or_did"]["folders"]
+    assert rig.did()[1]["freed"] == folder["bytes"], "the figure is the folder's own bytes"
 
 
 def test_the_same_finding_is_written_once_a_day(rig):
@@ -203,16 +279,16 @@ def test_caches_stop_once_there_is_enough(rig):
 
 
 def test_trim_when_low_at_most_hourly_and_only_runs_when_switched_on(rig):
-    held = rig.home / clean.COLIMA_DISK
-    make(held, "x" * 100_000)
+    written(rig.home / clean.COLIMA_DISK, 100_000)
     rig.run(trim="on")
-    assert rig.ran == [], "there is room"
+    assert not any("fstrim" in a for a in rig.ran), "there is room, and little to give back"
+    rig.now += 3601
     rig.free = 10 * GIB
     rig.run()
     assert not any("fstrim" in a for a in rig.ran) and rig.did()[-1]["freed"] > 0
     rig.ran.clear()
     rig.run()
-    assert rig.ran == [] and len(rig.did()) == 1, "once an hour: Colima is not even asked"
+    assert not [a for a in rig.ran if a[0] == "colima"] and len(rig.did()) == 1, "once an hour"
     rig.now += 3601
     rig.ran.clear()
     rig.run()
@@ -231,7 +307,7 @@ def test_trim_when_low_at_most_hourly_and_only_runs_when_switched_on(rig):
 def test_off_looks_at_nothing(rig):
     rig.wt("done")
     rig.free = 10 * GIB
-    report = rig.run(trim="off", folders="off", caches="off")
+    report = rig.run(trim="off", images="off", folders="off", caches="off")
     assert report["would_or_did"] == {} and rig.ran == [] and rig.did() == []
     shutil.rmtree(rig.state)
 
@@ -288,3 +364,102 @@ def test_a_cache_in_use_or_of_a_folder_worked_in_today_stays(rig):
     assert listed() == 1 and (work / ".venv").is_dir()
     rig.run(caches="on")
     assert not (work / ".venv").exists()
+
+
+OLD_BUILD = "2020-01-01 10:00:00 -0600 CST"
+LIVE, BEFORE, NEXT, OLDER, NEWER = ("a" * 40, "b" * 40, "c" * 40, "d" * 40, "e" * 40)
+
+
+def picture_of(tag: str, ident: str = "", built: str = OLD_BUILD) -> str:
+    return f"sha:{ident or tag}\t{tag}\t460MB\t{built}"
+
+
+def test_old_images_are_listed_and_never_removed(rig):
+    rig.pictures = [picture_of("a:live", "used"), picture_of("a:also", "used"), picture_of("b:1"), "sha:bare\t<none>:<none>\t1MB\t" + OLD_BUILD]  # fmt: skip
+    rig.containers = ["sha:used"]
+    assert rig.run(images="on")["docker_listed_only"] == {}, "there is room"
+    rig.free = 10 * GIB
+    report = rig.run(images="on")
+    assert report["modes"]["images"] == "practice" and "images" not in report["would_or_did"]
+    got = report["docker_listed_only"]
+    assert [x["tag"] for x in got["images_with_no_container"]] == ["b:1"] and got["removable"] == []
+    assert got["why_none_is_removable"] == "no keep list is set"
+    assert (
+        rig.did()[-1]["what"]
+        == "1 Docker image with no container: listed only, none counted removable"
+    )
+    assert rig.did()[-1]["freed"] == 0 and rig.did()[-1]["practice"] is True
+    docker = [a[1] for a in rig.ran if a[0] == "docker"]
+    assert docker and set(docker) <= {"ps", "inspect", "images", "system"}
+
+
+def listing(rig, text: str | None, **extra: str) -> dict:
+    keep = rig.state / "keep.txt"
+    keep.unlink(missing_ok=True)
+    if text is not None:
+        keep.write_text(text)
+    rig.free = 10 * GIB
+    return rig.run(keep_images_file=str(keep), image_names="app,web", **extra)["docker_listed_only"]
+
+
+def test_only_what_the_keep_list_leaves_is_called_removable(rig):
+    now = time.strftime("%Y-%m-%d %H:%M:%S +0000", time.gmtime(rig.now - DAY))
+    rig.pictures = [picture_of(f"app:{c}") for c in (LIVE, BEFORE, NEXT, OLDER)]
+    rig.pictures += [picture_of(f"web:{OLDER}"), picture_of(f"app:{NEWER}", built=now), picture_of(f"tcb:{OLDER}"), picture_of("web:latest")]  # fmt: skip
+    good = f"live {LIVE}\nbefore {BEFORE}\nnext {NEXT}\n"
+    got = listing(rig, good)
+    assert (
+        got["removable"] == [f"app:{OLDER}", f"web:{OLDER}"] and got["why_none_is_removable"] == ""
+    )
+    assert listing(rig, f"live {LIVE}\nbefore {BEFORE}\n")["removable"] == [f"app:{NEXT}", f"app:{OLDER}", f"web:{OLDER}"]  # fmt: skip
+    for bad in (None, "", f"live {LIVE}\n", f"before {BEFORE}\n", good + "# note\n", good + "live abc\n", f"live {'f' * 40}\nbefore {BEFORE}\n"):  # fmt: skip
+        got = listing(rig, bad)
+        assert got["removable"] == [] and got["why_none_is_removable"], bad
+
+
+def test_an_image_newer_than_the_keep_list_is_never_removable(rig):
+    after = time.strftime("%Y-%m-%d %H:%M:%S +0000", time.gmtime(time.time() + 3600))
+    rig.now += 30 * DAY  # old enough by age; still built after the list was written
+    rig.pictures = [picture_of(f"app:{LIVE}"), picture_of(f"app:{BEFORE}"), picture_of(f"app:{OLDER}", built=after)]  # fmt: skip
+    assert listing(rig, f"live {LIVE}\nbefore {BEFORE}\n")["removable"] == []
+
+
+def test_a_lot_to_give_back_is_worth_a_trim_with_room_to_spare(rig, monkeypatch):
+    monkeypatch.setattr(clean, "trim_room", lambda home, command: 6 * GIB)
+    rig.run(trim="on")
+    assert ["colima", "ssh", "--", "sudo", "fstrim", "/var/lib/docker"] in rig.ran
+
+
+@pytest.mark.parametrize("state", ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG"])  # fmt: skip
+def test_a_folder_in_the_middle_of_git_work_stays(rig, state):
+    done = rig.wt("done")
+    (Path(git(done, "rev-parse", "--absolute-git-dir")) / state).write_text("x")
+    report = rig.run(folders="on")
+    assert done.is_dir() and "in the middle" in gone_or_kept(report)[1]["done"]
+
+
+def test_a_cache_git_does_not_ignore_or_tracks_stays(rig):
+    tracked = rig.wt("tracked", ahead=True, venv=True)
+    git(tracked, "add", "-f", ".venv/lib/x.py")
+    git(tracked, "commit", "-qm", "kept on purpose")
+    shown = rig.wt("shown", ahead=True)
+    make(shown / ".gitignore", "node_modules/\n")  # .venv is no longer ignored here
+    git(shown, "commit", "-qam", "no ignore")
+    make(shown / ".venv" / "x")
+    rig.free = 10 * GIB
+    report = rig.run(caches="on")
+    assert (tracked / ".venv").is_dir() and (shown / ".venv").is_dir()
+    why = {Path(x["path"]).parent.name: x["why"] for x in report["kept"]}
+    assert why == dict.fromkeys(
+        ("tracked", "shown"), "git does not ignore it, or tracks files in it"
+    )
+
+
+def test_a_node_modules_another_folder_links_to_stays(rig):
+    shared, user = rig.wt("shared", ahead=True), rig.wt("user", ahead=True)
+    make(shared / "package-lock.json")
+    make(shared / "node_modules" / "a.js")
+    (user / "node_modules").symlink_to(shared / "node_modules")
+    rig.free = 10 * GIB
+    rig.run(caches="on")
+    assert (shared / "node_modules" / "a.js").is_file()

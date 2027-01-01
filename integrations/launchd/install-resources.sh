@@ -4,7 +4,8 @@
 #   integrations/launchd/install-resources.sh --load       renders the plist into ~/Library/LaunchAgents and bootstraps it
 #   integrations/launchd/install-resources.sh --uninstall  boots it out and removes the plist
 # It installs the clean pass too (hub_teams.resources.clean), in practice: RESOURCES_CLEAN_TRIM, _FOLDERS and _CACHES
-# (off | practice | on) given to --load switch one action.
+# (off | practice | on) given to --load switch one action. Old Docker images are only ever listed; RESOURCES_CLEAN_KEEP_IMAGES_FILE
+# and RESOURCES_CLEAN_IMAGE_NAMES (comma separated) say which of them the list may call removable.
 # Env overrides (tests): AGENTS_DIR, LAUNCHCTL, SKIP_LINT, HUB_MACHINE.
 set -euo pipefail
 LABEL=com.agent-infra.resources
@@ -31,6 +32,7 @@ TXT
     [ "${SKIP_LINT:-0}" = 1 ] || plist_lint "$DEST" >/dev/null
     launchd_reload "$LABEL" "$DEST" || exit 1
     sed -e "s|__REPO__|$REPO|g" -e "s|__HOME__|$HOME|g" -e "s|__TRIM__|${RESOURCES_CLEAN_TRIM:-practice}|g" \
+      -e "s|__KEEP_FILE__|${RESOURCES_CLEAN_KEEP_IMAGES_FILE:-}|g" -e "s|__IMAGE_NAMES__|${RESOURCES_CLEAN_IMAGE_NAMES:-}|g" \
       -e "s|__FOLDERS__|${RESOURCES_CLEAN_FOLDERS:-practice}|g" -e "s|__CACHES__|${RESOURCES_CLEAN_CACHES:-practice}|g" \
       "$REPO/integrations/launchd/$CLEAN.plist" > "$CLEAN_DEST"
     chmod 644 "$CLEAN_DEST"
