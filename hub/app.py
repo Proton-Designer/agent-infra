@@ -115,6 +115,7 @@ from hub.teams.ledger import router as ledger_router
 from hub.teams.permission_asks import router as permission_asks_router
 from hub.teams.sweep import sweep_loop as teams_sweep_loop
 from hub.trust.api import router as trust_router
+from ops import supervise
 
 log = logging.getLogger("hub")
 
@@ -343,6 +344,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     outside=True,
                 )
             )
+        runs = str(Path(settings.db_path).parent.parent / "run")  # where ops/supervise.py writes
         dead_man = deadman.DeadMan(
             db,
             NtfyPush(db, policy),
@@ -350,6 +352,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             on=settings.deadman == "on",
             tz=settings.wake_timezone,
             notifier=app.state.notifier,
+            flapping=lambda: bool(supervise.flapping(runs, "hub")),
         )
         app.state.deadman = dead_man
         off_site = alive.start("off-site alarm", 600, dead_man.loop())

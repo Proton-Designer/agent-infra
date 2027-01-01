@@ -226,3 +226,25 @@ def test_a_hub_that_cannot_write_is_looked_at_from_outside(server, tmp_path, mon
 
 def test_it_is_written_for_the_oldest_python_it_may_meet():
     ast.parse(Path(kl.__file__).read_text(), feature_version=(3, 9))
+
+
+def test_a_service_that_keeps_restarting_is_said_with_the_last_deploy(
+    server, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("AGENT_INFRA_DATA", str(tmp_path))
+    monkeypatch.setenv("AGENT_INFRA_LOGS", str(tmp_path))
+    (tmp_path / "deploy.log").write_text(
+        "2027-01-01T08:00:00Z deployed aaaaaaa1\n2027-01-01T10:00:00Z deployed 715b8ee4, waits\n2027-01-01T10:01:00Z other\n"
+    )
+    (tmp_path / "run").mkdir()
+    now = time.time()
+    rows = [{"at": now - 60 * i, "planned": False} for i in range(3)]
+    (tmp_path / "run" / "hub.starts").write_text(json.dumps(rows))
+    monkeypatch.setattr(kl, "job", lambda label: (True, 4242))
+    monkeypatch.setenv("KEEPER_ASK_HUB", server(200, "{}"))
+    hub = next(s for s in TABLE if s.name == "hub")
+    got = kl.look(hub, str(tmp_path))
+    assert got.tell.startswith("The hub keeps restarting: 3 starts in 30 minutes")
+    assert "The last deploy was 715b8ee at 2027-01-01T10:00:00Z." in got.tell
+    (tmp_path / "run" / "hub.starts").write_text(json.dumps(rows[:2]))
+    assert kl.look(hub, str(tmp_path)).tell == ""

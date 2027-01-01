@@ -32,6 +32,8 @@ STUCK_S = 60.0  # then the wait before the exit that lets launchd try again
 STUCK = 75
 POLL_S = 0.1
 ABOUT_S = 5.0
+STARTS_KEPT = 50
+FLAP_STARTS, FLAP_S = 3, 1800  # so many starts nobody asked for within half an hour: it flaps
 
 
 def _signal_group(pgid: int, sig: int) -> bool:
@@ -222,6 +224,60 @@ def clear_the_way(
     return None if stuck else []
 
 
+# ------------------------------------------------------------------------------------------- the starts of a service
+
+
+def _starts_file(run_dir: str, name: str) -> str:
+    return os.path.join(run_dir, f"{name}.starts")
+
+
+def starts(run_dir: str, name: str) -> list[dict]:
+    """[{at, planned}] of the last starts, oldest first."""
+    try:
+        with open(_starts_file(run_dir, name)) as f:
+            got = json.load(f)
+    except (OSError, ValueError):
+        return []
+    rows = got if isinstance(got, list) else []
+    return [r for r in rows if isinstance(r, dict) and isinstance(r.get("at"), (int, float))]
+
+
+def flapping(run_dir: str, name: str, now: float | None = None) -> int:
+    """How many starts nobody asked for in the last half hour, when that is FLAP_STARTS or more; else 0."""
+    now = time.time() if now is None else now
+    n = sum(0 <= now - r["at"] < FLAP_S and not r.get("planned") for r in starts(run_dir, name))
+    return n if n >= FLAP_STARTS else 0
+
+
+def planned_start(run_dir: str, name: str) -> bool:
+    """Did somebody ask for this start: a deploy or `prod.sh restart` at work, or the off-note a reload writes around it."""
+    sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+    import hold
+    import offnote
+
+    data = os.path.dirname(os.path.abspath(run_dir))
+    if offnote.counts(offnote.read(f"com.agent-infra.{name}")) or hold.deploying(data, 60):
+        return True
+    try:
+        return time.time() - os.stat(os.path.join(data, "restart.lock")).st_mtime < 600
+    except OSError:
+        return False
+
+
+def note_start(run_dir: str, name: str) -> None:
+    """One line for this start. Never raises: whatever is wrong here, the service starts."""
+    with contextlib.suppress(Exception):
+        planned = False
+        with contextlib.suppress(Exception):
+            planned = planned_start(run_dir, name)
+        rows = [*starts(run_dir, name), {"at": time.time(), "planned": planned}][-STARTS_KEPT:]
+        os.makedirs(run_dir, mode=0o700, exist_ok=True)
+        tmp = f"{_starts_file(run_dir, name)}.{os.getpid()}"
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+            json.dump(rows, f)
+        os.replace(tmp, _starts_file(run_dir, name))
+
+
 # ------------------------------------------------------------------------------------------------------------ the run
 
 
@@ -243,6 +299,7 @@ def run(
         older = found
         if asked:
             return 0
+        note_start(run_dir, name)
     child = subprocess.Popen(cmd, start_new_session=True)  # noqa: S603 (our own fixed argv)
     record = os.path.join(run_dir, f"{name}.json") if name and run_dir else ""
     if record:

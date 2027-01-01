@@ -49,11 +49,8 @@ def address(name: str) -> str:
 def silent_part(s, pid: int) -> str:
     """The part of its sign of life (ops/beats.py) that is older than it may be; "" when all are on time, and when there is
     nothing to judge: no stamp (an older release), or one that this process did not write."""
-    data = os.environ.get("AGENT_INFRA_DATA") or os.path.expanduser(
-        "~/Library/Application Support/agent-infra"
-    )
     try:
-        with open(os.path.join(data, "run", "beats", s.name + ".json")) as f:
+        with open(os.path.join(data_dir(), "run", "beats", s.name + ".json")) as f:
             stamp = json.load(f)
         writer, boot, parts = int(stamp["pid"]), stamp["boot"], dict(stamp["parts"])
     except (OSError, ValueError, KeyError, TypeError):
@@ -156,6 +153,27 @@ def _openers(db: str, hub_pid: int) -> list:
     return sorted(names)
 
 
+def data_dir() -> str:
+    return os.environ.get("AGENT_INFRA_DATA") or os.path.expanduser(
+        "~/Library/Application Support/agent-infra"
+    )
+
+
+def last_deploy() -> str:
+    """ "The last deploy was <sha> at <time>. ", from deploy.log; "" when it names none."""
+    logs = os.environ.get("AGENT_INFRA_LOGS") or os.path.expanduser("~/Library/Logs/agent-infra")
+    try:
+        with open(os.path.join(logs, "deploy.log"), "rb") as f:
+            f.seek(max(0, f.seek(0, os.SEEK_END) - 20_000))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return ""
+    for line in reversed(lines):
+        if found := re.match(r"(\S+) deployed ([0-9a-f]{7,40})\b", line):
+            return f"The last deploy was {found.group(2)[:7]} at {found.group(1)}. "
+    return ""
+
+
 def question(name: str, late: list | None = None) -> tuple:
     """(it answers, the fault if it is not well). `late` is given what the hub calls late (`stalled`)."""
     for url in address(name).split():
@@ -204,10 +222,12 @@ def look(s, agents: str) -> Answer:
     if parts and not any(ended for _, ended in late):
         what = f"its loop `{parts[0]}` is late"
     if "database writes" in parts:
-        data = os.environ.get("AGENT_INFRA_DATA") or os.path.expanduser(
-            "~/Library/Application Support/agent-infra"
+        tell = held_elsewhere(os.path.join(data_dir(), "hub", "hub.db"), pid)
+    if n := supervise.flapping(os.path.join(data_dir(), "run"), s.name):
+        tell = (
+            f"{s.called} keeps restarting: {n} starts in 30 minutes that nobody asked for. {last_deploy()}"
+            "One more restart would not help, so I leave it."
         )
-        tell = held_elsewhere(os.path.join(data, "hub", "hub.db"), pid)
     if ok and s.parts and pid and (part := silent_part(s, pid)):
         ok, what = False, f"its part `{part}` has been silent too long"
     elif (

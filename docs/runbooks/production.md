@@ -91,6 +91,9 @@ nothing, a hub loop that has ended, an installed job that is not loaded without 
   one. A full disk and the keeper's own silence are `"repair": "none"`: a restart would not cure them.
 - "database writes" late: the keeper first tries to write from outside (2 s, rolled back). Refused because another program holds the
   database: no restart, and it says which programs have the file open. Accepted: the hub's own connection is stuck, restart.
+- Flapping: `ops/supervise.py` writes each start to `run/<service>.starts` (planned = a deploy, `prod.sh restart` or a reload's
+  off-note was at work). 3 unplanned starts in 30 minutes: the keeper says it with the last deploy and repairs that service no
+  more, and the hub leaves the off-site alarm's held message alone, so that it rings by itself within 35 minutes.
 - It keeps its hands off during a deploy, `prod.sh restart`, a pause, and the first 10 minutes after a boot; for a service whose own
   need is silent (the Brain while Neo4j is gone); and for 15 minutes when the Mini is overloaded, because slow is not frozen.
 - `scripts/keeper.sh pause 2h "why"` and `resume`. Take it out with `integrations/launchd/install-keeper.sh --uninstall`.

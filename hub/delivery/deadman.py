@@ -100,8 +100,12 @@ class DeadMan:
         tz: str,
         notifier: Any = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        flapping: Callable[[], bool] = lambda: False,
     ) -> None:
         self.db, self.push, self.alive, self.on = db, push, watch, on
+        self.flapping = (
+            flapping  # the hub keeps starting anew (ops/supervise.py): nothing is moved on
+        )
         self.tz, self.notifier, self.clock = ZoneInfo(tz), notifier, clock
         self.st: State | None = None  # None = not read yet: nothing is sent before it is
         self.says = "no off-site alarm yet: the hub has just started" if on else OFF  # for /readyz
@@ -139,6 +143,12 @@ class DeadMan:
                 await self._hold_for_pause(st, pause, now)
             elif late := self.alive.late():
                 await self._name(st, late, now)
+            elif self.flapping():
+                # every start of a hub that dies every minute would move the message on, and no phone would ever ring
+                if (
+                    st.due is None and st.rang is None
+                ):  # something has to be held, to ring by itself
+                    await self._move(st, now)
             elif st.rang is not None:
                 if (
                     self.alive.heard_all()
