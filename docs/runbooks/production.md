@@ -9,7 +9,7 @@ Built by TASK-026. **Install is a human step** (it changes login items): the lea
 | `~/Library/Application Support/agent-infra/` (0700) | data root (`AGENT_INFRA_DATA` overrides) |
 | `…/hub/hub.db` | the hub database (the only irreplaceable state) |
 | `…/indexer/indexer.db` | indexer cursor state (rebuildable) |
-| `…/backups/hub/hub-<UTC>.db` | nightly backups, 14 kept, 0600 |
+| `…/backups/hub/hub-<UTC>.db` | nightly backups: the newest 6 and one per day for 14 days, 0600 |
 | `…/secrets/` (0700) | `brain_service_token`, `neo4j_password` (each a 0600 file) |
 | `…/prod.env` (0600) | non-secret site settings (`integrations/launchd/prod/prod.env.example`); keys that look like secrets are rejected unless `*_FILE` |
 | `~/Library/LaunchAgents/com.agent-infra.{hub,brain-mcp,brain-indexer,backup}.plist` | rendered by `scripts/prod.sh install`; no secrets inside |
@@ -77,7 +77,7 @@ kept 15 minutes for you. `python foundry/ship/turn.py show` says who has it.
 - `scripts/prod.sh status` also audits listening sockets: 7474, 7687, 8700, 8710, 8711 and 8720 must be bound to 127.0.0.1/[::1] only (Homebrew's Neo4j `server.default_listen_address` is the usual offender); anything else is a DOWN line.
 
 ## Backups and restore
-Nightly 03:15 `com.agent-infra.backup` runs `python -m ops backup` (it also rotates the logs: copy-truncate at 10 MB, 5 kept): SQLite's online backup of `hub.db` (consistent with WAL while the hub runs, no downtime), `integrity_check` on the copy, mode 0600, newest 14 kept (`--keep` must be ≥ 1 and the newest file is never deleted; other files in the folder are never touched; `.partial` files from killed runs are removed after a day). **Backups are NOT encrypted**: they hold every message and all token hashes. They live under your FileVault-encrypted home; encrypt anything you copy off the Mini (e.g. `age`). `scripts/prod.sh backup` runs it now. A Mac asleep at 03:15 runs it on wake. **Not backed up on purpose:** Neo4j (the graph is derived: `scripts/brain-dev.sh rebuild`/`brain rebuild` recreates it from Drive, ADR 0001) and `indexer.db`. Copy `backups/hub/` off the machine occasionally (Time Machine includes `~/Library/Application Support`).
+Nightly 03:15 `com.agent-infra.backup` runs `python -m ops backup` (it also rotates the logs, also when the backup fails: copy-truncate at 10 MB, 5 kept; it refuses to start with less free disk than twice the database): SQLite's online backup of `hub.db` (consistent with WAL while the hub runs, no downtime), `integrity_check` on the copy, mode 0600. Kept: the newest 6 (every deploy makes one) and the newest of each of the last 14 days that have one (`--keep N` by hand: only the newest N; N must be ≥ 1 and the newest file is never deleted; other files in the folder are never touched; `.partial` files from killed runs are removed after a day). **Backups are NOT encrypted**: they hold every message and all token hashes. They live under your FileVault-encrypted home; encrypt anything you copy off the Mini (e.g. `age`). `scripts/prod.sh backup` runs it now. A Mac asleep at 03:15 runs it on wake. **Not backed up on purpose:** Neo4j (the graph is derived: `scripts/brain-dev.sh rebuild`/`brain rebuild` recreates it from Drive, ADR 0001) and `indexer.db`. Copy `backups/hub/` off the machine occasionally (Time Machine includes `~/Library/Application Support`).
 **Restore drill (do it once a quarter):**
 1. `scripts/prod.sh status`; note the newest `backups/hub/hub-*.db`.
 2. `launchctl bootout gui/$(id -u)/com.agent-infra.hub` (stop the hub; `uninstall` is not needed).

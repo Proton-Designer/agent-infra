@@ -318,6 +318,63 @@ def test_rotation_keeps_the_newest_14_and_touches_only_its_own_files(tmp_path):
     )
 
 
+def _named(dest: Path, *stamps: datetime) -> None:
+    dest.mkdir(exist_ok=True)
+    for t in stamps:
+        (dest / f"hub-{t:%Y%m%dT%H%M%SZ}.db").write_text("x")
+
+
+def _stays(dest: Path) -> list[str]:
+    return sorted(p.name for p in dest.iterdir() if bk.PATTERN.match(p.name))
+
+
+def test_a_day_of_many_deploys_does_not_push_the_older_nights_out(tmp_path):
+    now = datetime(2026, 12, 20, 18, 0, tzinfo=UTC)
+    nights = [datetime(2026, 12, d, 18, 0, tzinfo=UTC) for d in range(1, 20)]
+    deploys = [now - timedelta(minutes=10 * i) for i in range(12)]
+    _named(tmp_path / "b", *nights, *deploys)
+    bk.rotate(tmp_path / "b", now=now)
+    want = sorted(nights[-13:] + deploys[:6])  # today's newest is one of the six and its day's copy
+    assert _stays(tmp_path / "b") == [f"hub-{t:%Y%m%dT%H%M%SZ}.db" for t in want]
+    assert bk.rotate(tmp_path / "b", now=now) == []  # a second pass takes nothing more
+
+
+def test_a_wrong_clock_costs_no_backup(tmp_path):
+    now = datetime(2026, 12, 20, 18, 0, tzinfo=UTC)
+    nights = [now - timedelta(days=i) for i in range(14)]
+    ahead = [now + timedelta(days=400 + i) for i in range(8)]  # made while the clock was wrong
+    _named(tmp_path / "b", *nights, *ahead)
+    (tmp_path / "b" / "hub-20269999T999999Z.db").write_text("x")  # digits, but no date
+    assert bk.rotate(tmp_path / "b", now=now) == []
+    for p in ahead:
+        (tmp_path / "b" / f"hub-{p:%Y%m%dT%H%M%SZ}.db").unlink()
+    for wrong in (datetime(2001, 1, 1, tzinfo=UTC), datetime(2040, 1, 1, tzinfo=UTC)):
+        assert bk.rotate(tmp_path / "b", now=wrong) == []
+
+
+def test_few_backups_all_stay(tmp_path):
+    now = datetime(2026, 12, 20, 18, 0, tzinfo=UTC)
+    _named(tmp_path / "b", *[now - timedelta(minutes=i) for i in range(6)])
+    assert bk.rotate(tmp_path / "b", now=now) == []
+
+
+def test_a_full_disk_stops_the_backup_and_the_logs_still_rotate(tmp_path, monkeypatch, capsys):
+    lay = lay_for(tmp_path)
+    monkeypatch.setenv("AGENT_INFRA_DATA", str(lay.data))
+    monkeypatch.setenv("AGENT_INFRA_LOGS", str(lay.logs))
+    make_db(lay.hub_db)
+    lay.logs.mkdir(parents=True, exist_ok=True)
+    (lay.logs / "hub.log").write_bytes(b"x" * (11 * 1024 * 1024))
+    size = lay.hub_db.stat().st_size
+    room = type("Usage", (), {"free": 2 * size - 1})
+    monkeypatch.setattr(bk.shutil, "disk_usage", lambda path: room)
+    assert ops_main(["backup"]) == 1
+    assert "not enough disk space" in capsys.readouterr().err
+    assert _stays(lay.backups) == [] and (lay.logs / "hub.log").stat().st_size == 0
+    room.free = 2 * size
+    assert ops_main(["backup"]) == 0
+
+
 def test_backup_command_end_to_end(tmp_path, monkeypatch, capsys):
     lay = lay_for(tmp_path)
     monkeypatch.setenv("AGENT_INFRA_DATA", str(lay.data))
