@@ -7,8 +7,11 @@ import contextlib
 import http.server
 import json
 import os
+import re
 import socket
 import sqlite3
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -192,16 +195,58 @@ def _lsof(tmp_path, monkeypatch, *openers: tuple) -> None:
     monkeypatch.setenv("LSOF", str(p))
 
 
-def test_the_database_is_asked_from_outside_and_the_holder_named(tmp_path, monkeypatch):
+HOLD = "import sqlite3,sys,time; c=sqlite3.connect(sys.argv[1],isolation_level=None); c.execute('BEGIN IMMEDIATE'); print('held',flush=True); time.sleep(30)"
+
+
+@contextlib.contextmanager
+def _held_by_another(db: Path):
+    """Another program with the write lock: the system names no lock of the asker's own."""
+    p = subprocess.Popen([sys.executable, "-c", HOLD, str(db)], stdout=subprocess.PIPE, text=True)
+    try:
+        assert p.stdout and p.stdout.readline().strip() == "held"
+        yield p.pid
+    finally:
+        p.kill()
+        p.wait()
+
+
+def test_a_lock_the_hub_holds_itself_is_for_a_restart_and_a_strangers_is_named(tmp_path, monkeypatch):  # fmt: skip
     db = _database(tmp_path)
     monkeypatch.setattr(kl, "LOCK_S", 0.1)
-    _lsof(tmp_path, monkeypatch, (999_999, "sqlite3"), (os.getpid(), "the keeper itself"))
-    assert kl.held_elsewhere(str(db), 0) == ""  # free from outside: the hub's own is stuck
-    with contextlib.closing(sqlite3.connect(db, isolation_level=None)) as holder:
-        holder.execute("BEGIN IMMEDIATE")
-        said = kl.held_elsewhere(str(db), 0)
+    _lsof(tmp_path, monkeypatch, (999_999, "sqlite3"))
+    assert kl.write_lock_holder(str(db)) == 0
+    assert (
+        kl.held_elsewhere(str(db), 0) == ""
+    )  # free from outside: the hub's own connection is stuck
+    with _held_by_another(db) as pid:
+        assert kl.write_lock_holder(str(db)) == pid
+        assert (
+            kl.held_elsewhere(str(db), os.getpid()) == ""
+        )  # a child of the "hub": a transaction left open
+        assert kl.held_elsewhere(str(db), pid) == ""  # the job's top process itself
+        said = kl.held_elsewhere(str(db), 999_999)  # a stranger
     assert said.startswith("Another program holds the hub's database")
+    assert re.search(r"It is held by: [Pp]ython", said) and "sqlite3" not in said, said
+    assert kl.write_lock_holder(str(db)) == 0
+
+
+def test_a_lock_the_system_does_not_name_is_told_by_who_has_the_file_open(tmp_path, monkeypatch):
+    db = _database(tmp_path)
+    monkeypatch.setattr(kl, "LOCK_S", 0.1)
+    monkeypatch.setattr(kl, "write_lock_holder", lambda db: 0)
+    _lsof(tmp_path, monkeypatch, (999_999, "sqlite3"), (os.getpid(), "the keeper itself"))
+    with _held_by_another(db):
+        said = kl.held_elsewhere(str(db), 0)
     assert "It is open in: sqlite3." in said and "keeper itself" not in said
+
+
+def test_while_the_disk_is_full_only_an_ended_loop_is_a_reason():
+    late = [
+        {"part": "free disk space", "ended": False, "repair": "disk"},
+        {"part": "database writes", "ended": False, "repair": "restart"},
+        {"part": "a", "ended": True, "repair": "restart"},
+    ]
+    assert kl.stalled(json.dumps({"late": late})) == [("a", True)]
 
 
 def test_a_database_that_cannot_be_opened_is_no_reason_to_restart_and_is_not_made(tmp_path):
@@ -221,8 +266,7 @@ def test_a_hub_that_cannot_write_is_looked_at_from_outside(server, tmp_path, mon
     free = kl.look(hub, str(tmp_path))
     assert (free.fault, free.late, free.tell) == ("loop", ("database writes",), "")
     assert free.what == "its loop `database writes` is late"
-    with contextlib.closing(sqlite3.connect(db, isolation_level=None)) as holder:
-        holder.execute("BEGIN IMMEDIATE")
+    with _held_by_another(db):
         assert kl.look(hub, str(tmp_path)).tell.startswith("Another program holds")
 
 

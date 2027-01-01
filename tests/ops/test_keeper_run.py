@@ -312,3 +312,12 @@ def test_the_sentence_about_a_held_database_stays_while_it_is_held(rig, monkeypa
     rig.is_ = {}
     rig.run(1)
     assert not told.exists()
+
+
+def test_a_repair_is_marked_for_the_start_that_follows(rig, monkeypatch):
+    monkeypatch.setenv("HUB_KEEPER_ON", "hub")
+    rig.is_ = {"hub": SILENT}
+    rig.run(3)  # the first run only begins
+    assert not (rig.run_dir / "hub.repair").exists() and rig.done() == []
+    rig.run()
+    assert (rig.run_dir / "hub.repair").exists() and len(rig.done()) == 1

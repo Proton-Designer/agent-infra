@@ -4,12 +4,14 @@ anything. Standard library only, and no syntax newer than Python 3.9 (see ops/ke
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import http.client
 import json
 import os
 import re
 import socket
 import sqlite3
+import struct
 import subprocess
 import sys
 import threading
@@ -102,20 +104,49 @@ def bolt(host: str, port: int, limit: float = LIMIT_S) -> bool:
 
 def stalled(body: str) -> list:
     """(part, whether it ended) for what the hub's /readyz calls late and a restart would cure: a loop that ended, and one that
-    stalls. An older hub names no `repair`: only the ended ones."""
+    stalls. While the disk is full only the ended ones: what is merely late is late because of it, and a hub started anew could
+    not write either. An older hub names no `repair`: only the ended ones."""
     try:
+        late = json.loads(body).get("late") or []
+        full = any(p.get("repair") == "disk" for p in late)
         return [
             (str(p.get("part")), p.get("ended") is True)
-            for p in json.loads(body).get("late") or []
-            if p.get("ended") is True or p.get("repair") == "restart"
+            for p in late
+            if p.get("ended") is True or (p.get("repair") == "restart" and not full)
         ]
     except (ValueError, AttributeError, TypeError):
         return []
 
 
+def write_lock_holder(db: str) -> int:
+    """The process that holds the write lock of a database in WAL mode (byte 120 of its -shm file), as the system says; 0 when
+    nobody does or it cannot be told. The system does not name the asker's own locks, so the keeper has none open by now."""
+    if sys.platform == "darwin":  # struct flock: start, len, pid, type, whence
+        layout, ask, pid, kind = "qqihh", (120, 1, 0, fcntl.F_WRLCK, 0), 2, 3
+    else:  # Linux: type, whence, start, len, pid
+        layout, ask, pid, kind = "hhqqi", (fcntl.F_WRLCK, 0, 120, 1, 0), 4, 0
+    try:
+        with open(db + "-shm", "rb+") as f:
+            got = struct.unpack(layout, fcntl.fcntl(f, fcntl.F_GETLK, struct.pack(layout, *ask)))
+    except (OSError, struct.error):
+        return 0
+    return 0 if got[kind] == fcntl.F_UNLCK else got[pid]
+
+
+def _name_of(pid: int) -> str:
+    try:
+        out = subprocess.run(  # noqa: S603
+            ["/bin/ps", "-o", "comm=", "-p", str(pid)], capture_output=True, text=True, timeout=LSOF_S,
+        ).stdout.strip()  # fmt: skip
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return os.path.basename(out)[:40]
+
+
 def held_elsewhere(db: str, hub_pid: int) -> str:
-    """The hub says it cannot write. "" = the database takes a writer from outside, so what is stuck is the hub's own connection.
-    Otherwise what to say: who else has the file open, by name only. Nothing is written: the transaction is rolled back."""
+    """The hub says it cannot write. "" = a restart of the hub would cure it: the database takes a writer from outside (so the
+    hub's own connection is stuck), or the one that holds the lock is the hub itself (a transaction left open). Otherwise what to
+    say: which program holds it, by name only. Nothing is written: the transaction is rolled back."""
     try:
         uri = "file:" + quote(db) + "?mode=rw"  # never creates one
         with contextlib.closing(
@@ -127,12 +158,14 @@ def held_elsewhere(db: str, hub_pid: int) -> str:
     except sqlite3.Error as e:
         if "locked" not in str(e) and "busy" not in str(e):
             return "The hub cannot write to its database, and the keeper cannot open it either. A restart would not help."
-    names = _openers(db, hub_pid)
-    return (
-        "Another program holds the hub's database, so nothing can be written. "
-        + (f"It is open in: {', '.join(names)}. " if names else "Which one cannot be seen. ")
-        + "A restart of the hub would not help."
-    )
+    if holder := write_lock_holder(db):
+        if hub_pid and _under(holder, hub_pid):
+            return ""
+        who = f"It is held by: {_name_of(holder) or 'a program that cannot be named'}. "
+    else:  # not a lock the system names: who has the file open at all
+        names = _openers(db, hub_pid)
+        who = f"It is open in: {', '.join(names)}. " if names else "Which one cannot be seen. "
+    return f"Another program holds the hub's database, so nothing can be written. {who}A restart of the hub would not help."
 
 
 def _openers(db: str, hub_pid: int) -> list:
@@ -223,7 +256,8 @@ def look(s, agents: str) -> Answer:
         what = f"its loop `{parts[0]}` is late"
     if "database writes" in parts:
         tell = held_elsewhere(os.path.join(data_dir(), "hub", "hub.db"), pid)
-    if n := supervise.flapping(os.path.join(data_dir(), "run"), s.name):
+    # the keeper's own restarts are not among them: after those it says that a repair did not help
+    if n := supervise.flapping(os.path.join(data_dir(), "run"), s.name, keepers=False):
         tell = (
             f"{s.called} keeps restarting: {n} starts in 30 minutes that nobody asked for. {last_deploy()}"
             "One more restart would not help, so I leave it."

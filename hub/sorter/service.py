@@ -26,7 +26,7 @@ from zoneinfo import ZoneInfo
 
 import aiosqlite
 
-from hub import alive
+from hub import alive, clockguard
 from hub.auth.deps import AuthContext
 from hub.db.audit import audit
 from hub.db.conn import Database
@@ -571,6 +571,10 @@ class Sorting:
         local = now.astimezone(ZoneInfo(self.cfg.tz))
         day = local.date() if local.time() >= NIGHT else local.date() - timedelta(days=1)
         if self._cleaned == day:
+            return
+        if (
+            await clockguard.holds()
+        ):  # what his corrections taught goes by age: a jumped clock keeps it
             return
         before = iso(now - timedelta(days=await self._number(KEEP_KEY, KEEP_DAYS, 1, 3650)))
         old = await self.db.fetchone(

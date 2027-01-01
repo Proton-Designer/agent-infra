@@ -5,11 +5,13 @@ from __future__ import annotations
 import re
 import sys
 from collections import Counter
+from datetime import timedelta
 from pathlib import Path
 
 import aiosqlite
 import pytest
 
+from hub import clockguard
 from hub.db import migrate
 from hub.db.conn import Database
 from hub.db.util import now as utc_now
@@ -272,3 +274,22 @@ async def test_switching_off_takes_back_what_is_on_its_way(h):
     kept = await rows(h)
     await h.nap(local(9, day=11))
     assert h.push.phone == [] and h.rings == [] and await rows(h) == kept
+
+
+async def test_a_jumped_clock_puts_the_nights_work_off(h, monkeypatch):
+    held = True
+
+    async def holds() -> bool:
+        return held
+
+    async def last_night() -> str:
+        row = await h.db.fetchone("SELECT value FROM hub_state WHERE key='board_nightly'")
+        return row["value"] if row else ""
+
+    monkeypatch.setattr(clockguard, "holds", holds)
+    before, tomorrow = await last_night(), h.now + timedelta(days=1)
+    await h.board.clean(tomorrow)
+    assert await last_night() == before
+    held = False
+    await h.board.clean(tomorrow)
+    assert await last_night() != before

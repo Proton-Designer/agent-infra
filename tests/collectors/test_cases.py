@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from hub import clockguard
 from hub.collectors.google import GoogleError
 from hub.collectors.loop import loop
 from hub.items import store
@@ -690,3 +691,20 @@ async def test_date_missing_in_the_mail_is_taken_from_the_board(world):
         "Gate C42: Wed Feb 10 6:00 PM flight",
         "Travel mail, tap to read",
     ]
+
+
+async def test_a_jumped_clock_keeps_the_finished_pointers(world, monkeypatch):
+    held = True
+
+    async def holds() -> bool:
+        return held
+
+    monkeypatch.setattr(clockguard, "holds", holds)
+    world.collectors._purged = None
+    await world.collectors._purge(world.now)
+    assert (
+        world.collectors._purged is None
+    )  # left before the delete, so it is asked again at the next pass
+    held = False
+    await world.collectors._purge(world.now)
+    assert world.collectors._purged == world.now

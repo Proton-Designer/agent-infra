@@ -89,11 +89,14 @@ nothing, a hub loop that has ended, an installed job that is not loaded without 
   sends it), and tries again quietly every 6 hours. An ended loop that two restarts did not bring back is told and left.
 - A hub loop that stalls (late on `/readyz` with `"repair": "restart"`) for 5 looks, the same part each time, counts like an ended
   one. A full disk and the keeper's own silence are `"repair": "none"`: a restart would not cure them.
-- "database writes" late: the keeper first tries to write from outside (2 s, rolled back). Refused because another program holds the
-  database: no restart, and it says which programs have the file open. Accepted: the hub's own connection is stuck, restart.
+- "database writes" late: the keeper first tries to write from outside (2 s, rolled back). Accepted, or the system says that the
+  hub itself holds the write lock: its own connection is stuck, restart. Another program holds it: no restart, and it is named.
+- While the disk is full (`"repair": "disk"`) nothing that is only late is a reason to restart.
 - Flapping: `ops/supervise.py` writes each start to `run/<service>.starts` (planned = a deploy, `prod.sh restart` or a reload's
   off-note was at work). 3 unplanned starts in 30 minutes: the keeper says it with the last deploy and repairs that service no
-  more, and the hub leaves the off-site alarm's held message alone, so that it rings by itself within 35 minutes.
+  more, and the hub leaves the off-site alarm's held message alone, so that it rings by itself within 35 minutes. The keeper's
+  own restarts are marked (`by: keeper`): they count for the alarm, not for "keeps restarting". A start that fails before
+  `ops/supervise.py` runs (`ops run` itself) is not counted.
 - It keeps its hands off during a deploy, `prod.sh restart`, a pause, and the first 10 minutes after a boot; for a service whose own
   need is silent (the Brain while Neo4j is gone); and for 15 minutes when the Mini is overloaded, because slow is not frozen.
 - `scripts/keeper.sh pause 2h "why"` and `resume`. Take it out with `integrations/launchd/install-keeper.sh --uninstall`.

@@ -34,6 +34,7 @@ POLL_S = 0.1
 ABOUT_S = 5.0
 STARTS_KEPT = 50
 FLAP_STARTS, FLAP_S = 3, 1800  # so many starts nobody asked for within half an hour: it flaps
+KEEPER_MARK_S = 300  # the keeper's note that it acts counts for the start that follows within this
 
 
 def _signal_group(pgid: int, sig: int) -> bool:
@@ -242,11 +243,38 @@ def starts(run_dir: str, name: str) -> list[dict]:
     return [r for r in rows if isinstance(r, dict) and isinstance(r.get("at"), (int, float))]
 
 
-def flapping(run_dir: str, name: str, now: float | None = None) -> int:
-    """How many starts nobody asked for in the last half hour, when that is FLAP_STARTS or more; else 0."""
+def flapping(run_dir: str, name: str, now: float | None = None, keepers: bool = True) -> int:
+    """How many starts nobody asked for in the last half hour, when that is FLAP_STARTS or more; else 0. `keepers`: count the
+    starts the keeper's own repairs caused too."""
     now = time.time() if now is None else now
-    n = sum(0 <= now - r["at"] < FLAP_S and not r.get("planned") for r in starts(run_dir, name))
+    n = sum(
+        0 <= now - r["at"] < FLAP_S
+        and not r.get("planned")
+        and (keepers or r.get("by") != "keeper")
+        for r in starts(run_dir, name)
+    )
     return n if n >= FLAP_STARTS else 0
+
+
+def _mark(run_dir: str, name: str) -> str:
+    return os.path.join(run_dir, f"{name}.repair")
+
+
+def mark_repair(run_dir: str, name: str) -> None:
+    """The keeper, before it restarts or loads a service: the start that follows is its own doing."""
+    with contextlib.suppress(OSError):
+        with open(os.open(_mark(run_dir, name), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w"):
+            pass
+        os.utime(_mark(run_dir, name))
+
+
+def _take_mark(run_dir: str, name: str) -> bool:
+    try:
+        fresh = time.time() - os.stat(_mark(run_dir, name)).st_mtime < KEEPER_MARK_S
+        os.unlink(_mark(run_dir, name))
+    except OSError:
+        return False
+    return fresh
 
 
 def planned_start(run_dir: str, name: str) -> bool:
@@ -270,7 +298,10 @@ def note_start(run_dir: str, name: str) -> None:
         planned = False
         with contextlib.suppress(Exception):
             planned = planned_start(run_dir, name)
-        rows = [*starts(run_dir, name), {"at": time.time(), "planned": planned}][-STARTS_KEPT:]
+        row = {"at": time.time(), "planned": planned}
+        if _take_mark(run_dir, name):
+            row["by"] = "keeper"
+        rows = [*starts(run_dir, name), row][-STARTS_KEPT:]
         os.makedirs(run_dir, mode=0o700, exist_ok=True)
         tmp = f"{_starts_file(run_dir, name)}.{os.getpid()}"
         with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:

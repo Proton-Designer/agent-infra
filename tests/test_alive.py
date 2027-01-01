@@ -124,8 +124,12 @@ async def test_every_loop_of_the_hub_reports_a_good_pass(tmp_path, monkeypatch):
         ours = {"database writes", "free disk space (under 2 GB)"}  # their own tests are below
         assert len(names) == len(set(names)) and {n for n, _, _ in PASSES} | ours == set(names)
         parts = c._transport.app.state.alive.parts  # type: ignore[attr-defined]
-        no_restart = {p.name for p in parts if p.repair == "none"}
-        assert no_restart == {"free disk space (under 2 GB)", "keeper"}
+        no_restart = {p.name: p.repair for p in parts if p.repair != "restart"}
+        assert no_restart == {
+            "free disk space (under 2 GB)": "disk",
+            "keeper": "none",
+            "memory of the macOS file-event service": "none",
+        }
         assert await heard(c, set()) == set()
         got = await c.get("/readyz")
         assert got.status_code == 200 and got.json()["status"] == "ready"
@@ -472,12 +476,12 @@ async def test_a_normal_stop_of_the_hub_logs_no_error_for_the_public_endpoint(tm
         port = s.getsockname()[1]
     where = str(tmp_path / "hub.db")
     settings = Settings(
-        _env_file=None,
+        _env_file=None,  # type: ignore[call-arg]
         db_path=where,
         public_enabled=True,
         public_port=port,
         public_base_url="https://hub.example",
-    )  # type: ignore[call-arg]
+    )
     app = create_app(settings)
     async with app.router.lifespan_context(app):
         await SLEEP(0.2)

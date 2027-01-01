@@ -334,6 +334,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "memory of the macOS file-event service",
                     3 * 3600,
                     machine_memory.loop(app.state),
+                    repair="none",  # its `top` can time out on a busy Mac: starting the hub again cures nothing
                 )
             )
         app.state.brain_notes = gaps.GraphNotes()

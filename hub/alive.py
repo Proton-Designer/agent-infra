@@ -13,8 +13,9 @@ bridge that is off is not silence. While the hub is stopping, a task that ends i
 notice, and the hub is not the one that is down: /readyz names the loop, and the hub stays ready. Otherwise one lost sign-in would
 keep the off-site alarm (hub/delivery/deadman.py) from ever being set again.
 
-Each late part says what would cure it (`repair`): "restart", which is what a stuck loop needs, or "none" (a full disk, the
-keeper's own silence). The keeper (ops/keeper_look.py) restarts a hub only for the first kind.
+Each late part says what would cure it (`repair`): "restart", which is what a stuck loop needs, "disk" (the disk is full: no
+restart, for this part or for what is late beside it) or "none" (the keeper's own silence). The keeper (ops/keeper_look.py)
+restarts a hub only for the first kind.
 
 Two more parts are no loops of anyone else: one real write to the database a minute, and the free disk space. They run here, never
 inside a request (a locked database holds a request for 5 s, and whoever asks waits 2).
@@ -62,7 +63,7 @@ class Part:
     ended: bool = False
     outside: bool = False
     returned: bool = False  # it ended by itself, without an error
-    repair: str = "restart"  # or "none": a restart of the hub would not cure it
+    repair: str = "restart"  # or "disk" / "none": a restart of the hub would not cure it
 
 
 @dataclass
@@ -285,5 +286,5 @@ async def _disk(folder: Path, every_s: float) -> None:
 def start_ground(db: Database, folder: Path, every_s: float = PROBE_S) -> list[asyncio.Task[None]]:
     return [
         start("database writes", PROBE_LIMIT_S, _database(db, every_s)),
-        start("free disk space (under 2 GB)", PROBE_LIMIT_S, _disk(folder, every_s), repair="none"),
+        start("free disk space (under 2 GB)", PROBE_LIMIT_S, _disk(folder, every_s), repair="disk"),
     ]

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import importlib
+import re
 from collections.abc import AsyncIterator
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -13,6 +16,7 @@ from hub import clockguard
 from hub.config import Settings
 from hub.db import migrate
 from hub.db.conn import Database
+from hub.messages import system_posts
 
 SLEEP = asyncio.sleep
 DAY, YEAR = 86400.0, 365 * 86400.0
@@ -106,6 +110,24 @@ async def test_the_owner_can_say_the_time_is_right(db):
     assert await g.holds() is False  # the running hub sees it at its next pass
 
 
+async def test_a_notice_that_cannot_be_sent_is_tried_again_and_the_hold_stands(db, monkeypatch):
+    clocks = Clocks()
+    g = guard(db, clocks)
+    await g.holds()
+    real = system_posts.dispatch_owner
+
+    async def fails(*a, **k):
+        raise OSError("no room for it")
+
+    monkeypatch.setattr(system_posts, "dispatch_owner", fails)
+    clocks.wall += YEAR
+    assert await g.holds() is True and await notices(db) == []
+    monkeypatch.setattr(system_posts, "dispatch_owner", real)
+    again = guard(db, clocks)  # also after a restart
+    assert await again.holds() is True and await again.holds() is True
+    assert len(await notices(db)) == 1
+
+
 async def test_outside_a_hub_nothing_is_held():
     assert await clockguard.holds() is False
 
@@ -113,9 +135,7 @@ async def test_outside_a_hub_nothing_is_held():
 # each loop that takes things away by their age: (module, the step that does it, the loop itself)
 LOOPS = [
     ("hub.console.retention", "run", lambda m, s: m.retention_loop(s, 0.01)),
-    ("hub.delivery.reaper", "reap_once", lambda m, s: m.run_forever(None, None, None, 0.01)),
     ("hub.oauth.families", "sweep", lambda m, s: m.loop(None, None)),
-    ("hub.teams.ask_owner", "sweep", lambda m, s: m.loop(None, s)),
 ]
 
 
@@ -144,3 +164,145 @@ async def test_a_loop_that_takes_things_away_asks_first(tmp_path, monkeypatch, m
     with pytest.raises(asyncio.CancelledError):
         await task
     assert bool(ran) is not held
+
+
+def hold(monkeypatch, held: bool) -> None:
+    async def holds() -> bool:
+        return held
+
+    monkeypatch.setattr(clockguard, "holds", holds)
+
+
+@pytest.mark.parametrize("held", [True, False])
+async def test_a_held_reap_pass_expires_and_deletes_nothing_and_does_the_rest(db, monkeypatch, held):  # fmt: skip
+    from hub.delivery import reaper
+
+    async with db.write() as c:
+        await c.execute(
+            "INSERT INTO agents(id, kind, lifecycle, trust_tier, created_at, expires_at)"
+            " VALUES ('old','claude_code','permanent','local','2026-01-01T00:00:00.000Z','2026-01-02T00:00:00.000Z')"
+        )
+        await c.execute(
+            "INSERT INTO rule_audit(id, at, actor, action, object_kind, object_id)"
+            " VALUES ('1','2000-01-01T00:00:00.000Z','x','set','rule','r')"
+        )
+    swept = []
+
+    async def sweep_stale() -> list[str]:
+        swept.append(1)
+        return []
+
+    async def nothing(*a, **k) -> None:
+        pass
+
+    hold(monkeypatch, held)
+    notifier = SimpleNamespace(publish=nothing, emit=nothing)
+    reaped = await reaper.reap_once(db, notifier, SimpleNamespace(sweep_stale=sweep_stale))  # type: ignore[arg-type]
+    assert reaped == ([] if held else ["old"]) and swept == [1]
+    assert len(await db.fetchall("SELECT 1 FROM rule_audit")) == (1 if held else 0)
+
+
+@pytest.mark.parametrize("held", [True, False])
+async def test_the_team_sweep_keeps_cards_and_uploads_while_held(tmp_path, monkeypatch, held):
+    from hub.app import create_app
+    from hub.messages import attachments
+    from hub.teams import cardtruth, sweep
+
+    ran: list[str] = []
+
+    async def junk(*a, **k) -> None:
+        ran.append("cards")
+
+    async def uploads(*a, **k) -> None:
+        ran.append("uploads")
+
+    monkeypatch.setattr(cardtruth, "archive_junk", junk)
+    monkeypatch.setattr(attachments, "sweep_pending", uploads)
+    settings = Settings(_env_file=None, db_path=str(tmp_path / "hub.db"), reaper_interval_s=0)  # type: ignore[call-arg]
+    app = create_app(settings)
+    async with app.router.lifespan_context(app):
+        assert isinstance(app.state.clock_guard, clockguard.Guard)
+        hold(monkeypatch, held)
+        await sweep.sweep_once(app.state)
+        assert ran == ([] if held else ["cards", "uploads"])
+
+
+async def test_the_app_opens_the_guard_before_its_loops_start(tmp_path, monkeypatch):
+    from hub import app as app_module
+
+    seen: list[object] = []
+
+    async def reaper_loop(*a, **k) -> None:
+        seen.append(clockguard._GUARD.get())
+        await SLEEP(3600)
+
+    monkeypatch.setattr(app_module, "reaper_loop", reaper_loop)
+    settings = Settings(_env_file=None, db_path=str(tmp_path / "hub.db"))  # type: ignore[call-arg]
+    app = app_module.create_app(settings)
+    async with app.router.lifespan_context(app):
+        await SLEEP(0.05)
+        assert seen == [app.state.clock_guard]
+
+
+# ------------------------------------------------------------------------------- no delete by age is forgotten
+
+ROOT = Path(__file__).resolve().parents[1]
+# a function that deletes by age -> the function on its way that asks the guard
+GUARDED = {
+    "hub/console/retention.py:purge_redteam_dms": "hub/console/retention.py:retention_loop",
+    "hub/delivery/reaper.py:reap_once": "hub/delivery/reaper.py:reap_once",
+    "hub/items/store.py:purge": "hub/board.py:clean",
+    "hub/messages/attachments.py:sweep_pending": "hub/teams/sweep.py:sweep_once",
+    "hub/sorter/service.py:clean": "hub/sorter/service.py:clean",
+    "hub/sources/queue.py:purge": "hub/collectors/loop.py:_purge",
+    "hub/trust/service.py:purge_taps": "hub/trust/service.py:sweep",
+}
+# what stays unguarded, and why losing it early does no harm
+KEPT_ON = {
+    "hub/board.py:replies": "one marker row, not deleted by its age",
+    "hub/bridges/email_bridge.py:poll_once": "which mails were seen and sent, so none goes twice",
+    "hub/bridges/slack_bridge.py:poll_once": "which messages were seen",
+    "hub/delivery/plan.py:record_series": "readings of the plan's usage",
+    "hub/delivery/queue.py:turn": "an agent's unfinished turn",
+    "hub/delivery/quota.py:release": "holds already released",
+    "hub/delivery/signed_out.py:lapse": "a marker; lapsing only lets a ring go again",
+    "hub/facts/service.py:activate": "the same row, written anew",
+    "hub/gates/evidence.py:add": "the ledger of test runs, at a report",
+    "hub/gates/recorder.py:sweep": "the recorder's own markers",
+    "hub/gates/service.py:check": "counters of the gates",
+    "hub/messages/breaks.py:_forget": "counters of the loop breaker",
+    "hub/messages/service.py:_insert": "ids of sends, so a repeat is known",
+    "hub/news/service.py:collect": "a cache of a news feed",
+    "hub/oauth/service.py:register_client": "client registrations that ran out, at a request",
+    "hub/os/pin.py:check": "counters of PIN tries",
+    "hub/teams/directive_files.py:purge": "uploads never attached, at an upload",
+    "hub/teams/sleep.py:note": "lines of a practice log",
+}
+_BY_AGE = re.compile(r"<=? ?\?|< ?datetime|<=? ?:\w")
+
+
+def _functions(path: str) -> dict[str, str]:
+    source = (ROOT / path).read_text()
+    return {
+        n.name: ast.get_source_segment(source, n) or ""
+        for n in ast.walk(ast.parse(source))
+        if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)
+    }
+
+
+def _deletes_by_age() -> set[str]:
+    found = set()
+    for file in (ROOT / "hub").rglob("*.py"):
+        for fn in ast.walk(ast.parse(file.read_text())):
+            if isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
+                said = " ".join(n.value for n in ast.walk(fn) if isinstance(n, ast.Constant) and isinstance(n.value, str))  # fmt: skip
+                if "DELETE FROM" in said and _BY_AGE.search(said):
+                    found.add(f"{file.relative_to(ROOT).as_posix()}:{fn.name}")
+    return found
+
+
+def test_every_delete_by_age_asks_the_guard_or_says_why_not():
+    assert _deletes_by_age() == set(GUARDED) | set(KEPT_ON), "guard it, or list it with its reason"
+    for asker in GUARDED.values():
+        path, name = asker.split(":")
+        assert "clockguard.holds()" in _functions(path)[name], asker
