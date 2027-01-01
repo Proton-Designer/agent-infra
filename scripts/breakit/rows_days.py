@@ -60,11 +60,16 @@ def keeper_on_all(c: copy.Copy) -> None:
     c.start_keeper(on=",".join(ALL))
 
 
+def brain(c: copy.Copy) -> None:
+    """The Brain at work: without it the heartbeat tells Ayman of a Brain that fails, whatever a row does."""
+    rows_neo4j.ensure(c)
+    # the real ping of the drill's Neo4j: without it brain-mcp answers 503
+    rows_brain.ensure(c, "brain-mcp", DRILL_REAL_PING="1")
+
+
 def whole(c: copy.Copy) -> None:
     """Every service the keeper looks after runs, and the keeper may repair each one."""
-    rows_neo4j.ensure(c)
-    # the real ping of the drill's Neo4j: without it brain-mcp answers 503 and the heartbeat counts the Brain as failed all day
-    rows_brain.ensure(c, "brain-mcp", DRILL_REAL_PING="1")
+    brain(c)
     rows_brain.ensure(c, "brain-indexer")
     rows_node.ensure(c)
     team.ensure(c)
@@ -496,9 +501,11 @@ def day_google_away(c: copy.Copy, r: Result) -> None:
 
 def _trial(c: copy.Copy, r: Result, name: str) -> None:
     try:
+        brain(c)
         stand_in(c, name)
         keeper_on_all(c)
         time.sleep(SETTLE_S)
+        healthy(c)
         t0 = time.time()
         ok, text = freeze(c, name)
         r.detected = "by the keeper"
@@ -529,9 +536,11 @@ def resources_hang(c: copy.Copy, r: Result) -> None:
 @row("hub-and-supervisor-gone", "hub and supervisor", "both unloaded at once and forgotten")
 def both_gone(c: copy.Copy, r: Result) -> None:
     try:
+        brain(c)
         team.ensure(c)
         keeper_on_all(c)
         time.sleep(SETTLE_S)
+        healthy(c)
         before = len(keeper_lines(c))
         c.stop_job("team-supervisor", note=False)
         c.stop_job("hub", note=False)
