@@ -49,6 +49,7 @@ class HubApi(Protocol):
         rings: dict[str, str] | None = None,
     ) -> dict[str, Any] | None: ...
     def list_directives(self, team_id: str) -> list[dict[str, Any]]: ...
+    def job_line(self, host: str) -> dict[str, Any]: ...
     def machine_metrics(self, host: str, metrics: dict[str, Any]) -> None: ...
     def send_dm(self, to_agent: str, text: str, data: dict[str, Any] | None = None) -> None: ...
     def set_member_tmux(
@@ -170,6 +171,9 @@ class HttpHubApi:
 
     def machine_metrics(self, host: str, metrics: dict[str, Any]) -> None:
         self._req("PUT", f"/v1/machines/{quote(host, safe='')}/metrics", {"metrics": metrics})
+
+    def job_line(self, host: str) -> dict[str, Any]:
+        return self._req("GET", "/v1/job-line", params={"host": host})
 
     def list_directives(self, team_id: str) -> list[dict[str, Any]]:
         return self._req(

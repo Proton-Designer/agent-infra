@@ -3,13 +3,14 @@
 <button type="button" class="reg-back" hx-get="/dashboard/agents/register" hx-target="#reg" hx-swap="outerHTML">← Back</button>
 <h4 class="reg-h">Local agent</h4>
 {% if error %}<p class="reg-err" role="alert">{{ error }}</p>{% endif %}
+<label>Name <input name="display_name" data-fills-id value="{{ v.display_name or '' }}" maxlength="60" placeholder="Research bot" autocomplete="off"></label>
 <label>Id <input name="id" value="{{ v.id or '' }}" maxlength="64" required pattern="[a-z0-9][a-z0-9._\-]{0,63}" placeholder="research-bot" autocomplete="off" autocapitalize="off" spellcheck="false"><span class="muted small">How other agents address it. Lowercase letters, digits, dot, dash, underscore. Cannot be changed later.</span></label>
-<label>Display name <input name="display_name" value="{{ v.display_name or '' }}" maxlength="60" placeholder="Research bot" autocomplete="off"></label>
-<div class="reg-two">
+
 <label>Kind <select name="kind">{% for k, t in kinds %}<option value="{{ k }}"{% if v.kind == k %} selected{% endif %}>{{ t }}</option>{% endfor %}</select></label>
+<details class="t-more"{% if v.machine or v.tier or v.purpose %} open{% endif %}><summary>Machine, tier, purpose</summary>
 <label>Machine <input name="machine" list="reg-machines" value="{{ v.machine or '' }}" maxlength="32" placeholder="mini" autocomplete="off"><datalist id="reg-machines">{% for m in machines %}<option value="{{ m }}">{% endfor %}</datalist></label>
-</div>
 <label>Tier <select name="tier">{% for k, t in tiers %}<option value="{{ k }}"{% if v.tier == k %} selected{% endif %}>{{ t }}</option>{% endfor %}</select><span class="muted small">Sets the most it can ever do. It never gets admin, spawn or team powers from here.</span></label>
 <label>Purpose <textarea name="purpose" rows="3" maxlength="300" placeholder="What is it for?">{{ v.purpose or '' }}</textarea></label>
+</details>
 <div class="reg-foot"><button class="t-btn primary" type="submit">Create agent</button></div>
 </form>

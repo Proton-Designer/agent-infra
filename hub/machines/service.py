@@ -7,6 +7,7 @@ a report cannot smuggle anything else into the hub; it is the latest state only,
 from __future__ import annotations
 
 import json
+import logging
 import os
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -19,8 +20,9 @@ from hub.db.util import now
 from hub.messages import attention, system_posts
 from hub.rooms.errors import HubError
 from hub.teams import common as cm
-from hub.teams import identities
+from hub.teams import identities, sleep
 
+log = logging.getLogger("hub.machines")
 OFFLINE_S = 120
 DOWN_S = 90  # about three missed 30 s reports: a machine this quiet is asleep, off or unreachable
 MAX_METRICS = 4096  # bytes of stored JSON
@@ -142,7 +144,13 @@ def _resources(v: Any) -> dict[str, Any] | None:
             }
         )
     own = _dict(v.get("self"))
+    members = [  # RM-6: codes of what the machine holds against each member sleeping (hub/teams/sleep.py)
+        _set({"agent": who, "why": [c for c in (_str(x, 20) for x in m.get("why") or []) if c][:8], "quiet_s": _int(m.get("quiet_s"), 0, 10**9)})
+        for m in _dicts(v.get("members"))
+        if (who := _str(m.get("agent"), 70)) and isinstance(m.get("why"), list)
+    ][:MAX_OWNERS]  # fmt: skip
     return {
+        **({"members": members} if members else {}),
         "at": at,
         "mode": _str(v.get("mode"), 12),
         "level": _set(
@@ -382,7 +390,19 @@ async def report(
             await store(c)
     for room, seq, who in waits:
         await system_posts.published(notifier, room, seq, who)
+    await _sleep_practice(db, clean_m.get("resources") if "resources" in (metrics or {}) else None)
     return {"ok": True, "host": host, "at": ts}
+
+
+async def _sleep_practice(db: Database, res: dict[str, Any] | None) -> None:
+    """RM-6: practice lines for the members this report speaks of, when its picture is of now. Never costs the report."""
+    at = datetime.now(UTC)
+    if not res or not res.get("members") or abs(_age_s(res.get("at") or "", at)) > OFFLINE_S * 2:
+        return
+    try:
+        await sleep.note(db, res["members"], at)
+    except Exception:  # noqa: BLE001  practice only: the health report matters more
+        log.warning("sleep practice could not be written", exc_info=True)
 
 
 async def _presence(db: Database, at: datetime) -> dict[str, dict[str, Any]]:

@@ -37,10 +37,13 @@ SERVICE_USUAL_BYTES = 200 * MB
 SERVICES = ("hub", "hub-node", "brain-mcp", "brain-indexer", "librarian", "team-supervisor")
 FSEVENTS_BYTES = 5 * 1024**3  # as hub/machine_memory.py
 QUIET_S = 900.0
+SLEEP_QUIET_S = 3600.0  # RM-6: idle this long before a member would sleep
 AGAIN_S = 86400.0  # the same thing is put in "what it did" once a day
 NOTE_S = 600.0  # an unchanged verdict is written to the practice log this often
 LOG, STATE = "refresh.jsonl", "refresh_state.json"
-SCREEN = {"busy": "a turn is running", "compacting": "it is compacting", "dialog": "a question is on its screen",
+SCREEN = {
+    "footer": "its screen is not a plain empty prompt", "busy": "a turn is running", "compacting": "it is compacting",
+    "dialog": "a question is on its screen",
           "input_not_empty": "something is typed in its input box"}  # fmt: skip
 
 
@@ -124,17 +127,31 @@ def _records(lines: Iterable[str]) -> Iterable[dict[str, Any]]:
             yield o
 
 
-def last_word(transcript: Path) -> float | None:
-    """When the conversation or one of its helper agents last said something."""
+_words: dict[
+    str, tuple[tuple[int, int], float | None]
+] = {}  # path -> (size and mtime, its last word)
+
+
+def _last_in(transcript: Path) -> float | None:
     with transcript.open("rb") as f:
         f.seek(max(0, f.seek(0, os.SEEK_END) - 2_000_000))
         tail = f.read().decode(errors="replace").splitlines()
     said = [
         t for o in _records(tail) if o.get("type") in ("user", "assistant") and (t := _stamp(o))
     ]
-    helpers = transcript.with_suffix("") / "subagents"
-    said += [p.stat().st_mtime for p in helpers.glob("**/*.jsonl")] if helpers.is_dir() else []
     return max(said, default=None)
+
+
+def last_word(transcript: Path) -> float | None:
+    """When the conversation or one of its helper agents last said something."""
+    st = transcript.stat()
+    stamp = (st.st_size, st.st_mtime_ns)
+    known = _words.get(str(transcript))
+    if known is None or known[0] != stamp:
+        known = _words[str(transcript)] = (stamp, _last_in(transcript))
+    helpers = transcript.with_suffix("") / "subagents"
+    said = [p.stat().st_mtime for p in helpers.glob("**/*.jsonl")] if helpers.is_dir() else []
+    return max([*said, *([known[1]] if known[1] is not None else [])], default=None)
 
 
 _timers: dict[
@@ -216,6 +233,61 @@ def command_running(procs: list[owners.Proc], pid: int) -> bool:
     return False
 
 
+BLOCKED = {
+    "busy": "turn",
+    "compacting": "compacting",
+    "dialog": "question",
+    "input_not_empty": "typed",
+    "footer": "footer",
+}  # screen -> code
+
+
+def bare_prompt(screen_text: str) -> bool:
+    """The input box shows nothing typed, whatever the footer under it says (with a shell of its own running, auto mode's footer
+    is one `screen.blocker` does not know, and it calls the empty box typed in)."""
+    lines = [s for line in screen_text.splitlines() if (s := line.strip())]
+    return any(a == "❯" and b.startswith("─") for a, b in zip(lines, lines[1:], strict=False))
+
+
+def held(
+    c: Candidate,
+    screen_text: str,
+    procs: list[owners.Proc],
+    busy_jobs: set[str],
+    transcript: Path | None,
+    now: float,
+    quiet_s: float = QUIET_S,
+) -> tuple[list[tuple[str, str]], float | None]:
+    """(what holds this member as (code, words), how long its conversation has been still)."""
+    why: list[tuple[str, str]] = []
+    quiet = None
+    if not screen_text.strip():
+        why.append(("window", "its window could not be read"))
+    elif blocked := screen.blocker(screen_text):
+        if blocked == "input_not_empty" and bare_prompt(screen_text):
+            blocked = "footer"  # still held: what the footer counts may be lost
+        why.append(
+            (
+                BLOCKED.get(blocked, "screen"),
+                SCREEN.get(blocked, f"its screen is blocked ({blocked})"),
+            )
+        )
+    if command_running(procs, c.pid):
+        why.append(("command", "a command of its own is still running"))
+    if c.agent in busy_jobs:
+        why.append(("job", "it has a job queued or running"))
+    if transcript is None:
+        why.append(("noresume", "its conversation was not found, so it could not be resumed"))
+    else:
+        said = last_word(transcript)
+        quiet = None if said is None else max(0.0, now - said)
+        if quiet is None or quiet < quiet_s:
+            why.append(("talk", f"its conversation moved in the last {quiet_s / 60:.0f} minutes"))
+        elif timer_set(transcript, now):
+            why.append(("timer", "it has a timer set"))
+    return why, quiet
+
+
 def awake(
     c: Candidate,
     screen_text: str,
@@ -225,24 +297,7 @@ def awake(
     now: float,
 ) -> list[str]:
     """Why this member must not be restarted now; [] when nothing holds it."""
-    why = []
-    if not screen_text.strip():
-        why.append("its window could not be read")
-    elif blocked := screen.blocker(screen_text):
-        why.append(SCREEN.get(blocked, f"its screen is blocked ({blocked})"))
-    if command_running(procs, c.pid):
-        why.append("a command of its own is still running")
-    if c.agent in busy_jobs:
-        why.append("it has a job queued or running")
-    if transcript is None:
-        why.append("its conversation was not found, so it could not be resumed")
-    else:
-        said = last_word(transcript)
-        if said is None or now - said < QUIET_S:
-            why.append("its conversation moved in the last 15 minutes")
-        elif timer_set(transcript, now):
-            why.append("it has a timer set")
-    return why
+    return [words for _, words in held(c, screen_text, procs, busy_jobs, transcript, now)[0]]
 
 
 class Refresh:
@@ -257,25 +312,34 @@ class Refresh:
         self.releasing: Callable[[], bool] = lambda: releasing(jobs.state_dir())
         self.noted: dict[str, tuple[str, float]] = {}
         self.sizes: dict[str, list[int]] = {}  # member -> [MB, age in hours], for the history
+        # RM-6: what this machine holds against each member sleeping, for the hub
+        self.facts: list[dict[str, Any]] = []
 
     def look(self, now: float, procs: list[owners.Proc], who: dict[int, owners.Who]) -> None:
-        busy = None
+        self.facts = []  # filled only at the end: a look that failed half way says nothing
         found = self.members(self.state, procs)
         self.sizes = {c.agent: [c.bytes // MB, round(c.age_s / 3600)] for c in found}
+        busy = self.jobs() if found else set()
+        facts = []
         for c in found:
+            sid = identity.restorable_session(c.member_dir, c.spec_sid, lambda s: transcript_of(self.home, s))  # fmt: skip
+            shown, talk = (
+                self.screen(c.session, c.window),
+                transcript_of(self.home, sid) if sid else None,
+            )
+            longer, quiet = held(c, shown, procs, busy, talk, now, SLEEP_QUIET_S)
+            facts.append({"agent": c.agent, "why": [code for code, _ in longer], "quiet_s": None if quiet is None else int(quiet)})  # fmt: skip
             if c.bytes < SESSION_BYTES:
                 continue
-            busy = self.jobs() if busy is None else busy
-            sid = identity.restorable_session(c.member_dir, c.spec_sid, lambda s: transcript_of(self.home, s))  # fmt: skip
-            why = awake(c, self.screen(c.session, c.window), procs, busy, transcript_of(self.home, sid) if sid else None, now)  # fmt: skip
+            why = awake(c, shown, procs, busy, talk, now)
             what = f"would refresh {c.agent}: {c.bytes // MB} MB after {c.age_s / 86400:.0f} days, same conversation"
             self._note(now, c.agent, why, what, c.bytes - FRESH_BYTES, {"mb": c.bytes // MB, "age_h": round(c.age_s / 3600), "session": sid})  # fmt: skip
-        held: dict[str, int] = {}
+        used: dict[str, int] = {}
         for p in procs:
             if (w := who.get(p.pid)) and w.kind == "system" and w.owner in SERVICES:
-                held[w.owner] = held.get(w.owner, 0) + p.bytes
+                used[w.owner] = used.get(w.owner, 0) + p.bytes
         if big := {
-            name: n for name, n in held.items() if n >= SERVICE_BYTES
+            name: n for name, n in used.items() if n >= SERVICE_BYTES
         }:  # one at a time: the biggest
             name = max(big, key=big.__getitem__)
             why = ["a release is running"] if self.releasing() else []
@@ -287,6 +351,7 @@ class Refresh:
             if p.bytes >= FSEVENTS_BYTES and os.path.basename(p.path) == "fseventsd":
                 what = f"macOS file watching holds {p.bytes // (1024 * MB)} GB: only you can restart it"
                 self._note(now, "fseventsd", [], what, 0, {"mb": p.bytes // MB})
+        self.facts = facts
 
     def _note(self, now: float, subject: str, why: list[str], what: str, freed: int, facts: dict[str, Any]) -> None:  # fmt: skip
         verdict = "; ".join(why) or "quiet: would refresh"
