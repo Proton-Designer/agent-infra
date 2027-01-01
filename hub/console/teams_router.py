@@ -49,7 +49,7 @@ from hub.limits import get_limits
 from hub.messages import attachments as atts
 from hub.messages import service as messages
 from hub.rooms.errors import HubError
-from hub.teams import pipeline, truth
+from hub.teams import pipeline, sleep, truth
 from hub.teams.api import read_upload
 from hub.teams.common import PRIORITIES, TITLE_MAX
 from hub.teams.service import (
@@ -493,6 +493,23 @@ async def member_save(
     except td.TeamsError as e:
         return _err(str(e))
     return JSONResponse({"ok": True}, headers=SECURITY_HEADERS)
+
+
+@router.post("/agents/teams/{tid}/member/wake")
+async def member_wake(
+    tid: str,
+    request: Request,
+    node: str = Query(max_length=64),
+    ctx: AuthContext = Depends(auth.owner),
+) -> Response:
+    """RM-6: open a sleeping member. Its host does it at its next look."""
+    auth.check_csrf(request)
+    _, _, me = await _member_team(request, tid, node, ctx)
+    if not await sleep.ask_wake(get_db(request), me["agent_id"], ctx.agent_id):
+        return _err("It is not asleep.", 409)
+    return JSONResponse(
+        {"ok": True, "note": "Opening: this takes a few seconds."}, headers=SECURITY_HEADERS
+    )
 
 
 @router.get("/agents/teams/{tid}/member/remove", response_class=HTMLResponse)

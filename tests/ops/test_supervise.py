@@ -161,7 +161,19 @@ def named(
         [sys.executable, "-I", "-S", str(SUP), *argv, "/bin/sh", "-c", script, "x", str(out)]
     )
     assert wait_for(lambda: out.exists() and out.read_text().strip() != "")
-    return p, int(out.read_text())
+    grandchild = int(out.read_text())
+    # the wrapper writes the record just AFTER it starts the service: on a busy machine the service speaks first
+    assert wait_for(lambda: os.getpgid(grandchild) in recorded(tmp_path))
+    return p, grandchild
+
+
+def recorded(tmp_path: Path) -> list[int]:
+    try:
+        return [
+            g["pgid"] for g in json.loads((tmp_path / "run" / "hub.json").read_text())["groups"]
+        ]
+    except OSError:  # not written yet; it is swapped in whole, so never half
+        return []
 
 
 def orphan(tmp_path: Path, script: str = CHAIN, mark: str = "first") -> int:

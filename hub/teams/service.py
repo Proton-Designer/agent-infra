@@ -192,7 +192,8 @@ async def _members(
         # TASK-188: what the member is on = the title of its newest in-progress pipeline task; `since` of the untracked-work warning
         " (SELECT t.title FROM tasks t WHERE t.team_id=m.team_id AND t.assignee_id=m.agent_id AND t.state='working'"
         "  ORDER BY t.updated_at DESC LIMIT 1) AS p_title,"
-        " (SELECT u.since FROM pipeline_untracked u WHERE u.team_id=m.team_id AND u.agent_id=m.agent_id) AS untracked_since"
+        " (SELECT u.since FROM pipeline_untracked u WHERE u.team_id=m.team_id AND u.agent_id=m.agent_id) AS untracked_since,"
+        " (SELECT z.since FROM asleep z WHERE z.agent_id=m.agent_id) AS asleep_since"
         " FROM team_members m LEFT JOIN team_member_state s ON s.team_id=m.team_id AND s.agent_id=m.agent_id"
         " WHERE m.team_id=?"
         + ("" if include_removed else " AND m.removed_at IS NULL")
@@ -214,6 +215,8 @@ async def _members(
             ).total_seconds()
             if age > cm.STALE_REPORT_S:
                 status = "down"
+        if r["asleep_since"]:
+            status = "asleep"  # RM-6: its window is closed on purpose: not down, not offline
         out.append({
             "team_id": r["team_id"], "agent_id": r["agent_id"], "role_title": r["role_title"], "role_key": r["role_key"],
             "parent_agent_id": r["parent_agent_id"], "model": r["model"], "effort": r["effort"], "position": r["position"],
