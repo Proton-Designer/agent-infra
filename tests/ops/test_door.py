@@ -57,9 +57,11 @@ class Days:
         self.steps: list[str] = []
         self.lines: list[tuple[str, str]] = []
 
-    def look(self, seen: Seen, after: float = door.EVERY_S, quiet: str = "") -> door.Verdict:
+    def look(
+        self, seen: Seen, after: float = door.EVERY_S, quiet: str = "", busy: bool = False
+    ) -> door.Verdict:
         self.now += after
-        got = door.judge(self.memory, seen, self.now, self.may_act, quiet)
+        got = door.judge(self.memory, seen, self.now, self.may_act, quiet, busy=busy)
         self.memory = json.loads(json.dumps(got.memory))  # as it is kept on disk
         if got.say is not None:
             self.said.append(got.say)
@@ -215,6 +217,41 @@ def test_nothing_is_judged_during_a_deploy_and_the_count_starts_again():
     days.look(seen)
     days.look(seen)
     assert "internet" not in seen.asked and not days.steps
+
+
+def test_a_run_in_which_the_keeper_did_something_else_writes_down_no_restart_and_the_next_one_does_it():
+    days = Days()
+    days.look(Seen(502, daemon="silent"))
+    days.look(Seen(502, daemon="silent"))
+    got = days.look(Seen(502, daemon="silent"), busy=True)
+    assert (
+        not got.step and got.memory["restarts"] == [] and not got.memory["tried"] and not days.lines
+    )
+    got = days.look(Seen(502, daemon="silent"), after=60)  # a minute later, not five
+    assert got.step == "term" and days.lines == [("tailscaled does not answer", "term")]
+    got = days.look(Seen(502, daemon="silent"), after=60, busy=True)  # the KILL is due
+    assert not got.step and got.memory["term"]
+    assert days.look(Seen(502, daemon="silent"), after=60).step == "kill"
+    assert days.steps == ["term", "kill"]
+
+
+def test_a_restart_that_practice_only_wrote_down_is_not_told_as_made_once_the_switch_is_on():
+    days = Days(may_act=False)
+    for _ in range(3):
+        days.look(Seen(502))
+    days.may_act = True
+    days.look(Seen(502))
+    assert days.said == [] and days.steps == []
+    days.look(Seen(502), after=door.AGAIN_S)
+    assert days.steps == ["term"] and door.SHUT_TEXT not in days.said
+
+
+def test_no_more_than_four_restarts_a_day():
+    days = Days()
+    for _ in range(8):
+        for _ in range(3):
+            days.look(Seen(502, daemon="silent"), after=door.AGAIN_S)
+    assert days.steps.count("term") == door.PER_DAY
 
 
 def test_memory_that_does_not_fit_is_forgotten():

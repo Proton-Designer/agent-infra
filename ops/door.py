@@ -28,6 +28,7 @@ NAME = "tailscaled"  # as HUB_KEEPER_ON names it
 EVERY_S = 300
 BAD = 3  # so many wrong answers in a row count
 AGAIN_S = 3600  # between two restarts
+PER_DAY = 4  # then no more that day: it is told by the hour's rule
 LONG_S = 3600  # cut off so long is said, whatever the reason
 KILL_AFTER_S = 45
 LIMIT_S = 5.0
@@ -227,6 +228,7 @@ def fresh() -> dict:
         "noted": "",  # the last line written, so that it is written once
         "restarts": [],  # when (also the ones practice only wrote down)
         "tried": False,  # a restart was made or written down for this time
+        "real": False,  # and it was made: practice only wrote it down
         "term": 0.0,  # a TERM that is under way
         "pid": 0,  # and to which process
     }
@@ -270,8 +272,10 @@ def judge(
     quiet: str = "",
     every: float = EVERY_S,
     begin: Callable[[dict], None] | None = None,
+    busy: bool = False,
 ) -> Verdict:
-    """`begin` writes the memory down before a look."""
+    """`may_act`: HUB_KEEPER_ON names tailscaled. `busy`: the keeper has taken another step in this run; then no step is taken and
+    none is written down, and what is due stays due. `begin` writes the memory down before a look."""
     out = Verdict(_memory(copy.deepcopy(memory), now))
     m = out.memory
     if quiet:  # a deploy, a pause, a Mini that has just started: nothing is judged, and the count starts again
@@ -280,11 +284,11 @@ def judge(
     if m["looking"]:  # that look had no answer
         m.update(looking=False, bad=m["bad"] + 1, since=m["since"] or m["probed"])
     if m["term"]:
-        if look.pid != m["pid"]:
+        if look.pid != m["pid"] or not may_act:
             m["term"] = 0.0
         elif now - m["term"] >= KILL_AFTER_S:
-            m["term"] = 0.0
-            if may_act:
+            if not busy:  # else the KILL stays due
+                m["term"] = 0.0
                 out.step = "kill"
                 _line(out, "tailscaled did not stop when asked", "kill")
             return out
@@ -294,21 +298,21 @@ def judge(
     if begin:
         begin(dict(m))
     try:
-        _looked(out, look, now, may_act)
+        _looked(out, look, now, may_act, busy)
     except Late:
         pass
     m["looking"] = False
     return out
 
 
-def _looked(out: Verdict, look: Any, now: float, may_act: bool) -> None:
+def _looked(out: Verdict, look: Any, now: float, may_act: bool, busy: bool) -> None:
     m = out.memory
     status = look.status()
     if status == 401:
         if m["bad"] >= BAD or m["told"]:
             _line(out, "the public door answers again", "", True)
             out.say = ""
-        m.update(bad=0, since=0.0, told="", noted="", tried=False, term=0.0)
+        m.update(bad=0, since=0.0, told="", noted="", tried=False, real=False, term=0.0)
         return
     if status == 200:  # no counting here: open is open
         _line(out, "the public door answers without a sign-in", "said so")
@@ -317,12 +321,12 @@ def _looked(out: Verdict, look: Any, now: float, may_act: bool) -> None:
     m["bad"] += 1
     m["since"] = m["since"] or now
     if m["bad"] >= BAD:
-        found = _find(out, look, now, may_act)
+        found = _find(out, look, now, may_act, busy)
         if found and not m["told"] and now - m["since"] >= LONG_S:
             _tell(out, "long", LONG_TEXT.format(found=found))
 
 
-def _find(out: Verdict, look: Any, now: float, may_act: bool) -> str:
+def _find(out: Verdict, look: Any, now: float, may_act: bool, busy: bool) -> str:
     """Where it hangs; what is to be done there. Returns the finding in words."""
     m = out.memory
     if not look.internet():
@@ -347,7 +351,8 @@ def _find(out: Verdict, look: Any, now: float, may_act: bool) -> str:
         if daemon == "silent"
         else "the public door is shut although everything behind it answers"
     )
-    if daemon != "silent" and m["tried"]:  # all well: one restart, then it is said
+    # all well behind the door: one restart, then it is said. One that practice only wrote down is not one, once the switch is on
+    if daemon != "silent" and m["tried"] and (m["real"] or not may_act):
         if may_act:  # in practice nothing was restarted: the hour's rule says it
             _tell(out, "shut", SHUT_TEXT)
         return what
@@ -356,8 +361,13 @@ def _find(out: Verdict, look: Any, now: float, may_act: bool) -> str:
         return what
     if m["restarts"] and now - m["restarts"][-1] < AGAIN_S:
         return what
+    if len(m["restarts"]) >= PER_DAY:
+        return what
+    if busy:  # the next run looks again, not in five minutes
+        m["probed"] = 0.0
+        return what
     m["restarts"].append(now)
-    m["tried"] = True
+    m.update(tried=True, real=may_act)
     if not may_act:
         _line(out, what, "would restart it")
         return what

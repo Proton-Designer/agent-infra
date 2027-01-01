@@ -257,10 +257,11 @@ def look_at_the_door(data: str, run: str, now: float, quiet: str, free: bool) ->
         read(memory),
         door.Look(base, pid, data),
         now,
-        free and door.NAME in named,
+        door.NAME in named,
         quiet,
         every,
         begin=lambda m: write(memory, m),
+        busy=not free,
     )
     write(memory, got.memory)  # before the step, as for every step
     for note in got.notes:
