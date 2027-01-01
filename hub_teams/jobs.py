@@ -96,6 +96,7 @@ KILL_GRACE_S = 10.0
 TIMED_OUT = 124
 WAIT_NOTE_EVERY_S = 60.0  # how often a wait that goes on is written to waits.jsonl again
 PEAK_EVERY_S = 5.0
+PEAK_EARLY_S = 30.0  # for this long it is looked at every second: a short job would otherwise be seen only while starting
 KIND_PEAKS, KINDS_KEPT = 5, 300  # the door's memory: this many peaks for this many kinds
 DOOR_BYTES = 2_000_000  # door.jsonl is moved aside past this; one older file is kept
 clock = time.time  # tests put a virtual clock here
@@ -794,7 +795,8 @@ def _finish(child: subprocess.Popen, lane: str, started: float) -> tuple[int, in
     while clock() - started < limit:
         with contextlib.suppress(subprocess.TimeoutExpired):
             return child.wait(timeout=POLL_S), peak
-        if clock() - looked >= PEAK_EVERY_S:
+        early = clock() - started < PEAK_EARLY_S
+        if clock() - looked >= (min(PEAK_EVERY_S, 1.0) if early else PEAK_EVERY_S):
             looked = clock()
             peak = max(peak, tree_memory_mb(child.pid))
     if (rc := child.poll()) is not None:  # it ended by itself just as its time ran out

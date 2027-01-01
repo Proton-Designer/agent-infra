@@ -69,6 +69,14 @@ def test_a_job_leaves_what_the_door_would_say_and_its_peak(host, monkeypatch):
     assert "time.sleep" not in (host / "jobs" / "kind-peaks.json").read_text()
 
 
+def test_a_short_job_is_looked_at_more_than_once(host, monkeypatch):
+    monkeypatch.setattr(jobs, "PEAK_EVERY_S", 5.0)
+    seen = iter([50, 700, 900, 900, 900, 900])  # starting, then at work
+    monkeypatch.setattr(jobs, "tree_memory_mb", lambda pid: next(seen, 900))
+    assert jobs.run("test", [sys.executable, "-c", "import time; time.sleep(2.6)"]) == 0
+    assert lines(host)[1]["peak_mb"] >= 700
+
+
 def test_it_says_wait_and_the_job_still_runs(host):
     (host / "jobs").mkdir()
     (host / "free").write_text("20")  # 3200 MB free: under the 3 GB kept plus what it used
