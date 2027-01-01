@@ -354,8 +354,8 @@ async def test_no_account_name_or_address_leaves_in_a_text(tmp_path, monkeypatch
                     assert name not in said, (tool, name, out)
                 assert "a claude account" in said, (tool, out)
                 if tool == "owner_needs":
-                    # both sign-in warnings are listed, each cut down to the sentence that asks
-                    assert said.count("until you sign in again") >= 2, out
+                    # both sign-in warnings are listed from their start (they hold no question mark)
+                    assert said.count("signed out: the claude account") >= 2, out
                     assert "can you ring a claude account" in said, out
 
 
@@ -400,3 +400,8 @@ def test_a_question_that_points_back_takes_the_sentence_before_it():
         "The shed is painted. I will clear the old copies tonight unless you say no. Is that ok?"
     )
     assert got == "I will clear the old copies tonight unless you say no. Is that ok?"
+
+
+def test_a_report_with_no_question_mark_stays_whole():
+    report = "The shelves are up and the boxes are labelled. Still made-up names only, please."
+    assert answerable.asking_sentence(report) == report

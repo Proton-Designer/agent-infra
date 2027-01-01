@@ -10,7 +10,7 @@
 {% if not work %}<div class="h-cols"><div class="h-mainc">
 {% if b.stream %}<div class="st-quiet st-only" data-qa="st-quiet">
 {% set later = b.later|rejectattr("key", "in", gates)|list %}
-<button type="button" class="n-link" id="st-q-read" data-st-open="read" aria-expanded="false">To read {{ b.stream.read|length + later|length }}</button>
+{% if b.stream.read or later %}<button type="button" class="n-link" id="st-q-read" data-st-open="read" aria-expanded="false">To read {{ b.stream.read|length + later|length }}</button>{% endif %}
 {% if b.card.system_items %}<button type="button" class="n-link" id="st-q-sys" data-toggle="hx-system" aria-expanded="false">System {{ b.card.system_items|length }}</button>{% endif %}
 {% if b.card.notices %}<button type="button" class="n-link" id="st-q-notes" data-toggle="hx-notes" aria-expanded="false">Notices {{ b.card.notices|length }}</button>{% endif %}
 {% if b.coming %}<button type="button" class="n-link" id="st-q-coming" data-st-open="coming" aria-expanded="false">Coming up {{ b.coming|selectattr("title")|list|length }}</button>{% endif %}

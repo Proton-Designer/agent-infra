@@ -67,11 +67,21 @@ def _seed(db: Path, lanes: int, asks: int) -> None:
                     "INSERT INTO audit_log(id, at, agent_id, action, target, detail) VALUES (?,?,'pal','task.stage',?,?)",
                     (f"a{i:03}{k}", _iso(ago), tid, json.dumps({"from": was, "to": to})),
                 )
+        for i in range(lanes, asks):  # more questions than projects: they stack in their lane
+            tid, pid = f"T{i:03}", f"P{i % lanes}"
+            con.execute(
+                "INSERT INTO messages(id, room_id, sender_id, kind, body, mentions, created_at, data) VALUES (?,'dm-s','ayman','task','b','[]',?,NULL)",
+                (tid, _iso()),
+            )
+            con.execute(
+                "INSERT INTO tasks(message_id, state, assignee_id, updated_at, goal_id, title) VALUES (?,'input_required','pal',?,?,?)",
+                (tid, _iso(), pid, f"Which colour for thing {i}?"),
+            )
         con.execute("UPDATE members SET last_read_seq=999999 WHERE agent_id='ayman'")
     con.close()
 
 
-@pytest.mark.parametrize("lanes, asks", [(8, 3), (24, 0), (3, 1)])
+@pytest.mark.parametrize("lanes, asks", [(8, 3), (24, 0), (3, 1), (40, 40), (3, 9)])
 def test_the_stream_home_in_a_browser(lanes: int, asks: int) -> None:
     exe = find_browser()
     if not exe:
@@ -105,8 +115,16 @@ def test_the_stream_home_in_a_browser(lanes: int, asks: int) -> None:
                 0: "Everything flows.",
                 1: "One thing stands still until you answer.",
                 3: "Three things stand still until you answer.",
+                9: "Nine things stand still until you answer.",
+                40: "40 things stand still until you answer.",
             }[asks]
         )
+        # no question covers another, and many of them scroll inside the stream, not down the page
+        assert page.js(
+            "[...document.querySelectorAll('#st-over .st-gate')].map(g => g.getBoundingClientRect())"
+            ".every((a, i, all) => all.every((b, j) => j <= i || a.bottom <= b.top + 1 || b.bottom <= a.top + 1))"
+        )
+        assert page.js("document.getElementById('st-box').clientHeight") <= 520
         if asks:
             page.click("#st-over .st-gate")
             qa.until(
