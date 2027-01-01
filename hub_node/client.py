@@ -31,6 +31,7 @@ from hub_node.config import Settings, TokenError
 from hub_node.runner import Runner
 from hub_node.session import SessionResolver
 from hub_teams import typeonce
+from ops import beats
 
 log = logging.getLogger("hub_node")
 
@@ -241,6 +242,7 @@ class HubNode:
             while True:
                 await asyncio.sleep(self.s.heartbeat_s)  # real time: not the backoff sleeper
                 await ws.send(json.dumps({"type": "heartbeat"}))
+                beats.beat("hub-node", "link")  # a frame went out
 
         async def answer(request: Any) -> None:
             result = await self.execute(request)
@@ -268,6 +270,9 @@ class HubNode:
     async def run_forever(self, stop: asyncio.Event | None = None) -> None:
         delay = BACKOFF_START_S
         while stop is None or not stop.is_set():
+            beats.beat(
+                "hub-node", "link"
+            )  # the last try to connect has ended: a hub that is away is not this program's fault
             try:
                 token = self._token_source()
             except TokenError as e:

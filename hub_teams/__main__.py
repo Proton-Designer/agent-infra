@@ -11,13 +11,29 @@ Env: HUB_URL (http://127.0.0.1:8700), HUB_MACHINE (host name, default mini), TEA
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import sys
 import time
+from pathlib import Path
 
-from hub_teams import runtime
+from hub_teams import registry, runtime
 from hub_teams.registry import Registry
+from hub_teams.supervisor import PARTS, SERVICE
+from ops import beats
+
+
+def only_one(state: Path) -> int | None:
+    """One supervisor on a state folder (two would both restart and type into the same members). None: another one has it; the
+    lock goes with the process."""
+    fd = os.open(state / "supervise.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return None
+    return fd
 
 
 def main(argv: list[str]) -> int:
@@ -27,6 +43,11 @@ def main(argv: list[str]) -> int:
         print(json.dumps({s: reg.status(s) for s in reg.slugs()}))
         return 0
     if cmd == "supervise":
+        lock = only_one(registry.state_dir())
+        if lock is None:
+            print("team-supervisor: another one runs on this state folder", file=sys.stderr)
+            return 1
+        beats.start(SERVICE, PARTS)  # first: what hangs in the build of the supervisor is seen too
         sup = runtime.build()
         sup.start_heartbeat()
         sup.start_machine_reports()
