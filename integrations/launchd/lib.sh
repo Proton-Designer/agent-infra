@@ -173,7 +173,7 @@ launchd_reap() {
 # longer hangs under the job (a service whose wrapper was killed alone keeps the port).
 launchd_recorded() {
   local record p started
-  record="${AGENT_INFRA_DATA:-$HOME/Library/Application Support/agent-infra}/run/${1#com.agent-infra.}.json"
+  record="${AGENT_INFRA_DATA:-$HOME/Library/Application Support/agent-infra}/run/${1##*.}.json"  # the service: the label's last part, whatever stands before it
   [ -f "$record" ] || return 0
   python3 -I -S "$(dirname "${BASH_SOURCE[0]}")/../../ops/supervise.py" --members "$record" 2>/dev/null |
     while read -r p; do
