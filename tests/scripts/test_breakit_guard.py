@@ -211,3 +211,17 @@ def test_the_drill_never_writes_itself_down(tmp_path: Path) -> None:
     for pid in (0, 1, os.getpid(), os.getppid()):
         with pytest.raises(guard.Refused):
             mine.process(pid, "me")
+
+
+def test_only_a_disk_in_the_drills_folder_is_detached(tmp_path: Path) -> None:
+    base = tmp_path / "base"
+    base.mkdir()
+    path = base / "started.jsonl"
+    path.write_text(f'{{"mount": "{tmp_path}/elsewhere"}}\n{{"mount": "{base}/run/disk"}}\n')
+    asked: list[Path] = []
+    mine = ledger.Ledger(path)
+    mine.detach = lambda folder: asked.append(folder) or True  # type: ignore[method-assign]
+    ended = mine.end_all()
+    assert asked == [(base / "run" / "disk").resolve()] and ended[0].startswith("left alone:")
+    with pytest.raises(guard.Refused):
+        mine.mount(tmp_path / "elsewhere")

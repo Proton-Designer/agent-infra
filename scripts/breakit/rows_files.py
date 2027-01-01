@@ -1,0 +1,191 @@
+"""Faults of what the hub writes: backups, logs and the disk under its database, on the copy."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from datetime import timedelta
+
+from ops import backup, services
+from scripts.breakit import copy, guard
+from scripts.breakit.rows import GREEN, RED, Result, hub_argv, row, said_since
+
+
+def ops(c: copy.Copy, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run([sys.executable, "-m", "ops", *args], cwd=c.root, env=c.env(), capture_output=True, text=True, timeout=300, check=False)  # fmt: skip
+
+
+@row(
+    "backup-fails",
+    "backups 03:15",
+    "the nightly backup cannot write (its folder takes no new file)",
+)
+def backup_fails(c: copy.Copy, r: Result) -> None:
+    folder = c.data / "backups" / "hub"
+    assert ops(c, "backup").returncode == 0
+    newest = backup.latest(folder)
+    assert newest
+    folder.chmod(0o500)
+    t0 = time.time()
+    try:
+        time.sleep(1.1)  # the next file must have another name
+        done = ops(c, "backup")
+        time.sleep(5)
+        r.says = f"the run ends {done.returncode}: {done.stderr.strip()[-100:] or 'no message'}; alarm address: {said_since(c, t0)}; #ops: nothing"
+    finally:
+        folder.chmod(0o700)
+    stamp = services.newest_backup_time(folder)
+    assert stamp
+    later = {h: services.backup_row(stamp, stamp + timedelta(hours=h)).state for h in (29, 31, 73)}
+    r.detected = f"only when somebody asks for status (made-up clock: {', '.join(f'{h} h {s}' for h, s in later.items())})"
+    r.recovered = "the next night's run, if the cause is gone by then"
+    r.colour = RED
+    r.note = "a failed backup is not told to anyone"
+
+
+@row("backup-damaged", "backups 03:15", "the newest backup file overwritten in the middle")
+def backup_damaged(c: copy.Copy, r: Result) -> None:
+    folder = c.data / "backups" / "hub"
+    assert ops(c, "backup").returncode == 0
+    newest = backup.latest(folder)
+    assert newest
+    with newest.open("r+b") as f:
+        f.seek(4096 * 3)
+        f.write(os.urandom(4096 * 20))
+    t0 = time.time()
+    done = ops(c, "restore-check", str(newest))
+    r.detected = (
+        "by the restore check (the daily drill runs it)"
+        if done.returncode
+        else "NOT by the restore check"
+    )
+    time.sleep(1.1)
+    assert ops(c, "backup").returncode == 0
+    good = backup.latest(folder)
+    assert good and good != newest
+    r.recovered = (
+        "the next backup is a whole one"
+        if not ops(c, "restore-check", str(good)).returncode
+        else "the next backup is bad too"
+    )
+    r.says = (
+        f"restore-check ends {done.returncode}: {done.stderr.strip()[-100:]}; {said_since(c, t0)}"
+    )
+    r.colour = GREEN if done.returncode else RED
+
+
+@row("log-grows", "log rotation", "a service's log at 30 MB, three times its limit")
+def log_grows(c: copy.Copy, r: Result) -> None:
+    log = c.logs / "grown.log"
+    log.write_bytes(b"x" * (30 * 1024 * 1024))
+    t0 = time.time()
+    time.sleep(70)  # a round of the watchdog and the heartbeat
+    before = log.stat().st_size
+    r.detected = (
+        "not looked for between nightly runs" if before > 10 * 1024 * 1024 else "rotated by itself"
+    )
+    assert ops(c, "backup").returncode == 0
+    r.recovered = f"rotated by the nightly backup job, up to 24 h later ({before // 2**20} MB to {log.stat().st_size // 2**20} MB)"
+    r.says = said_since(c, t0)
+    r.colour = GREEN if log.stat().st_size == 0 else RED
+
+
+# --------------------------------------------------------------------------------------------------------------- the disk
+
+
+def _attach(c: copy.Copy, size_mb: int):
+    """A small disk of the drill's own, mounted in its folder."""
+    image, mount = c.root / "small.dmg", guard.inside(c.root / "disk", c.root)
+    mount.mkdir(exist_ok=True)
+    for args in (
+        ["create", "-size", f"{size_mb}m", "-fs", "APFS", "-volname", "drill", str(image)],
+        ["attach", str(image), "-mountpoint", str(mount), "-nobrowse"],
+    ):
+        done = subprocess.run(
+            ["/usr/bin/hdiutil", *args], capture_output=True, text=True, timeout=120, check=False
+        )
+        if done.returncode:
+            raise RuntimeError(f"hdiutil {args[0]}: {done.stderr.strip()[-200:]}")
+    c.ledger.mount(mount)
+    return mount
+
+
+def _write_row(c: copy.Copy) -> str:
+    """One real write through the hub's API, as the owner."""
+    url = guard.url(f"http://127.0.0.1:{copy.HUB_PORT}/v1/rooms/ops/messages")
+    req = urllib.request.Request(url, data=json.dumps({"body": "drill write"}).encode(), headers={"Authorization": f"Bearer {c.tokens['owner']}", "Content-Type": "application/json"})  # fmt: skip  # noqa: S310
+    try:
+        with urllib.request.urlopen(req, timeout=20) as got:  # noqa: S310
+            return str(got.status)
+    except urllib.error.HTTPError as e:
+        return str(e.code)
+    except OSError as e:
+        return type(e).__name__
+
+
+@row(
+    "disk-full",
+    "disk",
+    "the disk under the hub's database filled to the last byte (a small disk image), then freed",
+)
+def disk_full(c: copy.Copy, r: Result) -> None:
+    mount = _attach(c, 300)
+    c.stop_job("hub")
+    on_disk = mount / "hub.db"
+    assert ops(c, "restore-check", str(c.data / "hub" / "hub.db")).returncode == 0
+    backup.backup_sqlite(c.data / "hub" / "hub.db", mount / "seed")
+    os.replace(backup.latest(mount / "seed"), on_disk)  # type: ignore[arg-type]
+    c.start_hub(hub_argv(c), DRILL_FAULT=str(c.root / "state" / "fault"), HUB_DB_PATH=str(on_disk))
+    try:
+        if copy.wait_for(c.up, 90) is None:
+            raise RuntimeError("the hub did not start on the small disk")
+        c.note_family("hub")
+        first = _write_row(c)
+        ballast = mount / "ballast"
+        t0 = time.time()
+        with ballast.open("wb") as f:
+            try:
+                while True:
+                    f.write(b"\0" * (1 << 20))
+                    f.flush()
+            except OSError:
+                pass
+
+        def named() -> bool:
+            return any(
+                "disk" in p.get("part", "") or "database" in p.get("part", "")
+                for p in c.answer()[1].get("late", [])
+            )
+
+        seen = copy.wait_for(named, 420, 5)
+        r.detected = (
+            f"{seen:.0f} s (/readyz: {[p['part'] for p in c.answer()[1].get('late', [])]})"
+            if seen is not None
+            else "not within 420 s"
+        )
+        full = _write_row(c)
+        ballast.unlink()
+        took = copy.wait_for(lambda: _write_row(c).startswith("20"), 120, 3)
+        r.recovered = (
+            f"writes work {took:.0f} s after space was freed"
+            if took is not None
+            else "writes still fail 120 s after space was freed"
+        )
+        r.says = (
+            f"a write before: {first}, on the full disk: {full}; alarm address: {said_since(c, t0)}"
+        )
+        r.colour = GREEN if took is not None else RED
+        r.note = "nothing frees space by itself here; the sweeps belong to the resource manager"
+    finally:
+        c.stop_job("hub")
+        subprocess.run(
+            ["/usr/bin/hdiutil", "detach", str(mount), "-force"],
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )

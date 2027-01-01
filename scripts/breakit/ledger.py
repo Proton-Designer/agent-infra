@@ -28,6 +28,11 @@ class Ledger:
         self.path = path
         self.launchctl = launchctl or (lambda args: subprocess.run(["/bin/launchctl", *args], capture_output=True, check=False).returncode)  # fmt: skip
 
+    def detach(self, folder: Path) -> bool:
+        if not os.path.ismount(folder):
+            return False
+        return subprocess.run(["/usr/bin/hdiutil", "detach", str(folder), "-force"], capture_output=True, timeout=60, check=False).returncode == 0  # fmt: skip
+
     def _add(self, row: dict[str, object]) -> None:
         with self.path.open("a") as f:
             f.write(json.dumps(row) + "\n")
@@ -45,6 +50,10 @@ class Ledger:
     def job(self, label: str) -> None:
         """Written before the job is loaded."""
         self._add({"label": guard.label(label), "what": "launchd job"})
+
+    def mount(self, folder: Path) -> None:
+        """A disk image attached inside the drill's own folder."""
+        self._add({"mount": str(guard.inside(folder, self.path.parent)), "what": "disk image"})
 
     def rows(self) -> list[dict]:
         try:
@@ -86,5 +95,14 @@ class Ledger:
                 with contextlib.suppress(ProcessLookupError, PermissionError):
                     os.killpg(r["pid"], signal.SIGKILL)
             ended.append(f"{r['what']} ({r['pid']})")
+        for row in rows:  # after the processes: nothing holds a file on it any more
+            if folder := row.get("mount"):
+                try:
+                    ok = self.detach(guard.inside(folder, self.path.parent))
+                except guard.Refused as why:
+                    ended.append(f"left alone: {why}")
+                    continue
+                if ok:
+                    ended.append(f"disk image at {folder}")
         self.path.unlink(missing_ok=True)
         return ended
