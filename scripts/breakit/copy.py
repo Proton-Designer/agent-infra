@@ -239,7 +239,7 @@ class Copy:
 
     def prepare(self) -> None:
         """A database of its own, the heartbeat's token, the alarm address, the hub and the two jobs that watch it."""
-        self.cli("init")
+        self.make_token("owner", "init")
         self.make_token(
             "heartbeat",
             "agent",
@@ -288,6 +288,9 @@ class Copy:
         return self.answer("/healthz")[0] == 200
 
     def close(self) -> list[str]:
+        from scripts.breakit import team  # it imports this module
+
+        team.end(self)
         ended = self.ledger.end_all()
         if self.alarms:
             self.alarms.close()
