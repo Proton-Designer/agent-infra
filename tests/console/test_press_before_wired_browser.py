@@ -81,7 +81,11 @@ async def test_a_second_press_as_soon_as_htmx_listens_does_not_make_two(tmp_path
             document.addEventListener('htmx:afterProcessNode', function once(e) {{
               if (e.target !== {ON}.form) return;
               document.removeEventListener('htmx:afterProcessNode', once); {ON}.click(); }}); 1""")  # fmt: skip
+        # the answer is held: a redraw would drop the held press by itself and hide a second one
+        p.send("Fetch.enable", patterns=[{"urlPattern": "*/board/*", "requestStage": "Response"}])  # fmt: skip
         p.send("Fetch.continueRequest", requestId=htmx)
+        p.pump(1.5)
+        assert p.js("window.__sent") == 1, p.js("window.__sent")
         p.send("Fetch.disable")
         until(p, OPEN, "the second press")
         p.pump(0.8)
