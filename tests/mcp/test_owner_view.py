@@ -379,3 +379,24 @@ def test_a_text_with_no_asking_sentence_stays_whole():
     assert answerable.asking_sentence("The lamp is on. The door is shut.") == (
         "The lamp is on. The door is shut."
     )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Should I restart the hub - or wait until tonight?",
+        "Can I buy the longer cable, e.g. the two metre one?",
+        "The bill came to approx. 40 pounds, shall I pay it?",
+        "Do you want option 1. keep the old page, or 2. the new one?",
+        "Is the door at no. 5 the right one?",
+    ],
+)
+def test_a_sentence_is_never_cut_in_the_middle(text):
+    assert answerable.asking_sentence(text) == text
+
+
+def test_a_question_that_points_back_takes_the_sentence_before_it():
+    got = answerable.asking_sentence(
+        "The shed is painted. I will clear the old copies tonight unless you say no. Is that ok?"
+    )
+    assert got == "I will clear the old copies tonight unless you say no. Is that ok?"

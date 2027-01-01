@@ -35,15 +35,28 @@ def asks(text: str) -> bool:
     return not (text or "").strip() or bool(_ASKS.search(said))
 
 
-_SENTENCE = re.compile(r"(?<=[.?!])\s+|\s+[-*•]\s+")  # a flattened list's marks part sentences too
+# where a sentence ends for certain: before a capital, so "e.g. the", "no. 5" and "2. the" stay whole; a flattened list's
+# mark parts sentences only after a stop or a colon, so "the hub - or wait" stays whole
+_SENTENCE = re.compile(r"(?<=[.?!])\s+(?=[A-Z\"'(])|(?<=[.?!:])\s+[-*•]\s+")
+_POINTS_BACK = re.compile(
+    r"(?:is (?:that|this)|ok|okay)\b", re.I
+)  # says nothing without the one before
 
 
 def asking_sentence(text: str) -> str:
-    """The sentence of a long text that asks: the first with a question mark, else the first `asks` takes. None does (it counted
-    for another reason, such as a required ack): the whole text."""
+    """The sentence of a long text that asks: the first with a question mark, else the first `asks` takes. The whole text when
+    none does (it counted for another reason, such as a required ack) or when the pick reads like the middle of one."""
     parts = [p.strip() for p in _SENTENCE.split(text or "") if p.strip()]
-    found = [p for p in parts if asks(p)]
-    return next((p for p in found if "?" in _URL.sub("", p)), found[0] if found else text)
+    found = [i for i, p in enumerate(parts) if asks(p)]
+    if not found:
+        return text
+    i = next((i for i in found if "?" in _URL.sub("", parts[i])), found[0])
+    chosen = parts[i]
+    if chosen[0].islower() or chosen[0].isdigit():
+        return text
+    if i and (len(chosen) < 20 or _POINTS_BACK.match(chosen)):
+        chosen = f"{parts[i - 1]} {chosen}"
+    return chosen
 
 
 @dataclass
