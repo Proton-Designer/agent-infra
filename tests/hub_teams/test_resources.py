@@ -284,8 +284,7 @@ def test_the_plan_names_each_account_and_an_old_figure_is_not_known(tmp_path):
     row = judge.resources(readings.Reading(now), None, got, flat, flat)[-1]
     assert (
         row["used_pct"] == 45
-        and row["text"]
-        == "week used: main 45% · claude-b 13% · claude-old not known · claude-reset not known"
+        and row["text"] == "week used: main 45%, claude-b 13%; not known: claude-old, claude-reset"
     )
     assert (
         judge.resources(readings.Reading(now), None, {"main": None}, flat, flat)[-1]["text"]

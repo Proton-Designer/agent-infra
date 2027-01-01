@@ -147,10 +147,12 @@ def resources(
         if count is not None and limit:
             got[key] = _row(key, 100 * count / limit, limit - count, f"{count} of {limit} {what}")
     if (fullest := max((v for v in weeks.values() if v is not None), default=None)) is not None:
-        each = " · ".join(
-            f"{name} {'not known' if v is None else f'{v:.0f}%'}" for name, v in weeks.items()
+        said = "week used: " + ", ".join(
+            f"{name} {v:.0f}%" for name, v in weeks.items() if v is not None
         )
-        got["plan"] = _row("plan", fullest, int(100 - fullest), f"week used: {each}"[:80])
+        if old := [name for name, v in weeks.items() if v is None]:
+            said += f"; not known: {', '.join(old)}"
+        got["plan"] = _row("plan", fullest, int(100 - fullest), said[:80])
     return [
         got.get(key) or _row(key, unit="bytes" if key in ("memory", "disk") else None)
         for key in KEYS
