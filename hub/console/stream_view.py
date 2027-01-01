@@ -4,6 +4,7 @@ and at "Now" what waits for Ayman, in the order of Needs you. Only recorded even
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -105,6 +106,11 @@ async def choose(db: Database, stream: bool) -> None:
         )
 
 
+def words(text: str) -> str:
+    """A message as the title of a question: no address, no list mark."""
+    return re.sub(r":?\s+[-*•]\s+", ": ", re.sub(r":?\s*https?://\S+", "", text)).strip(" :")
+
+
 async def deck(
     db: Database, owner: str, rows: list[dict[str, Any]]
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
@@ -117,7 +123,7 @@ async def deck(
             ask.append(r)
         elif r["row"]["key"] in titles:
             own = r["row"].get("type") == "agent"  # a chat row is titled by what is asked in it
-            ask.append(r | {"title": titles[r["row"]["key"]]} if own else r)
+            ask.append(r | {"title": words(titles[r["row"]["key"]])} if own else r)
         else:
             read.append(r)
     return ask, read, found.to_read
@@ -167,5 +173,7 @@ async def build(
         "lanes": lanes,
         "to_read": to_read,
         "read": read,
+        # an Assign keeps its row below: its owner menu is there
+        "below": len(read) + sum(1 for r in ask if r.get("kind") == "Assign"),
         "hours": HOURS,
     }

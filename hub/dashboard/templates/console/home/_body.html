@@ -8,7 +8,7 @@
 {% if sent %}<p class="n-note" role="status" data-qa="ny-sent">{{ sent }}</p>{% endif %}
 {% if b.stream %}{% include "console/home/_stream_data.html" %}{% set gates = b.stream.lanes|map(attribute="gates")|sum(start=[])|map(attribute="key")|list %}{% else %}{% set gates = [] %}{% endif %}
 {% if not work %}<div class="h-cols"><div class="h-mainc">
-<section id="needs" aria-label="Needs you" data-qa="needs-card"><h2><span class="{{ 'st-hide' if b.stream }}">Needs you <span class="n-n" data-qa="needs-count">{{ b.count }}</span></span>{% if b.stream and b.stream.read %}<span class="st-only">To read <span class="n-n">{{ b.stream.read|length }}</span></span>{% endif %}</h2>
+<section id="needs" aria-label="Needs you" data-qa="needs-card"><h2><span class="{{ 'st-hide' if b.stream }}">Needs you <span class="n-n" data-qa="needs-count">{{ b.count }}</span></span>{% if b.stream and b.stream.below %}<span class="st-only">To read or assign <span class="n-n">{{ b.stream.below }}</span></span>{% endif %}</h2>
 {% macro nrow(r) %}<div class="h-ask{{ ' in-stream' if r.key in gates and r.kind != 'Assign' }}" data-qa="ny-row" data-key="{{ r.key }}">
 <b class="h-tag k-{{ r.tone }}">{{ r.kind }}</b>
 {% if r.href %}<a class="h-open" id="ask-{{ r.id }}" href="{{ r.href }}" data-qa="signin-due"><strong>{{ r.title }}</strong><span>{{ r.who }}</span></a>

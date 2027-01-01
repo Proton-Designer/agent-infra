@@ -115,7 +115,9 @@ def test_the_map_in_a_browser() -> None:
             page.size(width, height, mobile)
             for theme in ("dark", "light"):
                 page.js(f"localStorage.setItem('os-theme', '{theme}'); 1")
-                page.goto(f"{base}/dashboard/home-next", 1.0)
+                page.goto(
+                    f"{base}/dashboard/{'home-next' if mobile else 'agents'}", 1.0
+                )  # HOME-STREAM moved it there
                 qa.until(page, "document.querySelectorAll('.h-maplist a').length >= 3", "the teams")
                 # something is drawn, and it moves
                 sum_ = "(() => { const c = document.querySelector('#h-map canvas'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let s = 0; for (let i = 3; i < d.length; i += 41 * 4) s += d[i]; return s })()"
@@ -129,9 +131,10 @@ def test_the_map_in_a_browser() -> None:
                 _first_tap_names_the_next_opens(page, base)
             page.click("#h-mapbtn")
             qa.until(page, "document.getElementById('h-map').classList.contains('off')", "hidden")
-            page.goto(f"{base}/dashboard/home-next", 1.0)
+            page.goto(f"{base}/dashboard/{'home-next' if mobile else 'agents'}", 1.0)
             assert page.js("document.getElementById('h-map').classList.contains('off')")
-            assert page.js("document.querySelector('.h-hello form').getBoundingClientRect().width") > 200  # fmt: skip
+            if mobile:  # on Home the command bar stays under the hidden map
+                assert page.js("document.querySelector('.h-hello form').getBoundingClientRect().width") > 200  # fmt: skip
             page.click("#h-mapbtn")
         assert not page.problems, page.problems
     finally:
