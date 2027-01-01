@@ -100,7 +100,9 @@ def offered(reduced: bool) -> dict[str, Any]:
             if board_tools.offered(name, reduced):
                 out[name] = spec
             continue
-        if reduced and not spec.public:
+        if (
+            reduced and not spec.public and name not in owner_view.GATED
+        ):  # listed only with the grant
             continue
         if name in ("follow_room", "unfollow_room") and not admission.ON:
             continue  # TASK-230: they mean nothing while everything is delivered
