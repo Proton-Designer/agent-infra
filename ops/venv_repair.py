@@ -1,22 +1,25 @@
 """THE HUB'S PYTHON FOLDER (.venv of the deploy), mended by the keeper. Standard library only, no syntax newer than Python 3.9.
 
 `uv run` mended a missing or half-built .venv at every start; a service that starts from `.venv/bin/python` has nobody doing that.
-Here the keeper does. BROKEN = no runnable `.venv/bin/python`, or, while one of the services is not well, an import of what it
-starts fails for a module that is not this project's own (a fault in our code is a release's fault, not the folder's).
+Here the keeper does. BROKEN = no `.venv/bin/python` that can be run, or, while one of the services is not well, one that does not
+start, or an import of what the services start that fails for a module that is not this project's own (a fault in our code is a
+release's fault, not the folder's).
 
 HUB_VENV_REPAIR (environment or prod.env): `practice` (default) writes one line that it would; `on` runs `uv sync --frozen
---no-dev` in the deploy folder, once, in a process of its own that holds the deploy lock, so no deploy runs beside it; `off` does
-nothing. One try a day and release: a try that failed is told, and the next is a day
+--no-dev` in the deploy folder, once (at most 10 minutes), in a process of its own that holds the deploy lock, so no deploy runs
+beside it; `off` does nothing. One try a day and release: a try that failed is told, and the next is a day
 later or after the next deploy. A sound .venv is never touched.
 
 As a program: `venv_repair.py <data> <deploy>` is that one try."""
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import subprocess
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hold  # noqa: E402
@@ -27,8 +30,15 @@ MODULES = ("hub.app", "brain.mcp.__main__", "brain.cli")  # what they import
 OURS = ("hub", "brain", "ops", "hub_teams", "hub_node", "hub_channel")
 AGAIN_S = 86400
 PROBE_S = 10  # a keeper run ends itself after 45 s; the imports take about 2
-SYNC_S = 600
+SYNC_S = 600  # every `uv sync` of the one try together: the deploy lock is held all that time
 NO_PYTHON = "its Python is not there"
+NO_START = "its Python does not start"
+NOT_THE_FOLDER = (
+    errno.EAGAIN,
+    errno.ENOMEM,
+    errno.EMFILE,
+    errno.ENFILE,
+)  # the Mac is full, not the folder broken
 
 
 def deploy_dir(data: str) -> str:
@@ -60,9 +70,13 @@ def write(path: str, doc: dict) -> None:
     os.replace(tmp, path)
 
 
+def _sentence(run: str) -> str:
+    return os.path.join(run, "say", "keeper-venv.txt")
+
+
 def say(run: str, text: str) -> None:
     """A sentence for Ayman, sent once by scripts/heartbeat.sh; "" takes it back."""
-    path = os.path.join(run, "say", "keeper-venv.txt")
+    path = _sentence(run)
     if text:
         os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
         with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
@@ -88,11 +102,12 @@ def _tell(run: str, memory: dict, why: str) -> None:
     )
 
 
-def broken(deploy: str, run: str, imports: bool) -> str:
-    """Why the .venv is broken; "" when it is sound or that cannot be told. `imports`: also try what the services import."""
+def broken(deploy: str, run: str, imports: bool, wait: float = PROBE_S) -> str | None:
+    """Why the .venv is broken; "" when it is sound; None when that cannot be told (too slow, or the Mac is out of room).
+    `imports`: also try that the Python starts and what the services import, both within `wait` seconds."""
     python = _python(deploy)
     if not os.path.isfile(python) or not os.access(python, os.X_OK):
-        return NO_PYTHON
+        return NO_PYTHON  # a link that points nowhere is no file either
     if not imports:
         return ""
     code = (
@@ -105,13 +120,23 @@ def broken(deploy: str, run: str, imports: bool) -> str:
         "    sys.exit(3)\n"
     )
     env = {"HOME": os.environ.get("HOME", "/"), "PATH": "/usr/bin:/bin", "PYTHONPATH": deploy}
-    try:
-        got = subprocess.run(  # noqa: S603
-            [python, "-B", "-c", code, *MODULES],
-            cwd=run, env=env, capture_output=True, text=True, timeout=PROBE_S,
+    end = time.monotonic() + wait
+
+    def probe(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(  # noqa: S603
+            [python, "-B", "-c", *args],
+            cwd=run, env=env, capture_output=True, text=True, timeout=max(1.0, end - time.monotonic()),
         )  # fmt: skip
-    except (OSError, subprocess.SubprocessError):
-        return ""  # it hangs or cannot be started now: not a reason to touch the folder
+
+    try:
+        # by itself first: a Python whose base is half gone dies (a dyld error, a signal) before any import of ours
+        if probe("pass").returncode != 0:
+            return NO_START
+        got = probe(code, *MODULES)
+    except subprocess.TimeoutExpired:
+        return None  # it hangs: not a reason to touch the folder
+    except OSError as e:
+        return None if e.errno in NOT_THE_FOLDER else NO_START
     name = got.stdout.split()[-1] if got.stdout.split() else "?"
     if got.returncode == 3 and name not in OURS:
         return "a package is missing or half there"
@@ -133,10 +158,12 @@ def plan(mode: str, data: str, run: str, ok: dict, off: frozenset, now: float) -
         return ""
     memory = read(_memory(run))
     why = broken(deploy, run, imports=not all(ok[s] for s in wanted))
-    if not why:
-        if memory.get("told"):  # mended by somebody: the sentence is taken back
-            say(run, "")
+    if why == "" and os.path.exists(_sentence(run)):
+        # sound again (somebody mended it, or a later try did): the sentence is taken back, whatever the memory says by now
+        say(run, "")
+        if memory.get("told"):
             write(_memory(run), {**memory, "told": False})
+    if not why:
         return ""
     at, real = memory.get("at"), mode == "on"
     tried = isinstance(at, (int, float)) and 0 <= now - at < AGAIN_S
@@ -179,14 +206,14 @@ def find_uv() -> str:
     return next((p for p in places if p and os.path.isfile(p) and os.access(p, os.X_OK)), "")
 
 
-def _sync(uv: str, deploy: str, extra: list) -> bool:
+def _sync(uv: str, deploy: str, extra: list, limit: float) -> bool:
     env = {
         k: v for k, v in os.environ.items() if k in ("HOME", "TMPDIR", "USER", "LANG") or k.startswith("UV_")
     }  # fmt: skip
     env["PATH"] = f"{os.path.dirname(uv)}:/usr/bin:/bin"
     command = [uv, "sync", "--frozen", "--no-dev", "--project", deploy, *extra]
     try:
-        return subprocess.run(command, cwd=deploy, env=env, timeout=SYNC_S).returncode == 0  # noqa: S603
+        return subprocess.run(command, cwd=deploy, env=env, timeout=limit).returncode == 0  # noqa: S603
     except (OSError, subprocess.SubprocessError):
         return False
 
@@ -206,8 +233,17 @@ def work(data: str, deploy: str) -> int:
             failed = "uv could not mend it (no network?)"
             # what is in uv's cache first, so that no network is needed; a sync that finds nothing amiss in a half-there package
             # is followed by one that puts every package in again
+            end = time.monotonic() + SYNC_S
             for extra in (["--offline"], [], ["--reinstall"]):
-                if _sync(uv, deploy, extra) and not broken(deploy, run, imports=True):
+                left = end - time.monotonic()
+                if left <= 0:
+                    failed = "uv did not finish in 10 minutes"
+                    break
+                # a longer look than the keeper's own: nothing is compiled yet in a folder that was just filled
+                if (
+                    _sync(uv, deploy, extra, left)
+                    and broken(deploy, run, imports=True, wait=60) == ""
+                ):
                     failed = ""
                     break
         if failed:

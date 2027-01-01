@@ -70,6 +70,39 @@ def test_no_python_is_broken_even_while_every_service_still_answers(deploy):
     assert deploy.plan(ok=OK) == "run"
 
 
+def test_a_link_that_points_nowhere_is_no_python(deploy):
+    deploy.python.unlink()
+    deploy.python.symlink_to(deploy.folder / "nothing-here")
+    assert deploy.plan(ok=OK) == "run"
+
+
+def _no_start(deploy: Deploy, body: bytes) -> None:
+    deploy.python.unlink()
+    deploy.python.write_bytes(body)
+    deploy.python.chmod(0o755)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [b"#!/bin/sh\nexit 1\n", b"#!/bin/sh\nkill -ABRT $$\n", b"\x00\x01 not a program"],
+    ids=["fails", "dies by a signal", "no program"],
+)
+def test_a_python_that_is_there_but_does_not_start_is_broken(deploy, body):
+    _no_start(deploy, body)
+    assert deploy.plan(ok=OK) == ""  # nothing is wrong yet, so it is not started
+    assert deploy.plan(ok=DOWN) == "run"
+    assert vr.read(str(deploy.run / "venv.json"))["why"] == vr.NO_START
+
+
+def test_a_python_too_slow_to_tell_is_left_alone_and_the_sentence_stays(deploy, monkeypatch):
+    _no_start(deploy, b"#!/bin/sh\nexec sleep 30\n")
+    vr.say(str(deploy.run), "broken")
+    real = vr.broken
+    monkeypatch.setattr(vr, "broken", lambda d, r, imports: real(d, r, imports, wait=1))
+    assert deploy.plan(ok=DOWN) == "" and deploy.said() == "broken\n"
+    assert not (deploy.run / "venv.json").exists()
+
+
 def test_a_missing_package_counts_once_a_service_is_not_well(deploy):
     deploy.hub_imports("import a_package_that_is_not_there")
     assert deploy.plan(ok=OK) == ""  # nothing is wrong yet, so nothing is tried out
@@ -126,6 +159,29 @@ def test_the_sentence_is_taken_back_when_somebody_mended_it(deploy):
     vr.write(str(deploy.run / "venv.json"), {"at": NOW, "told": True})
     vr.say(str(deploy.run), "broken")
     assert deploy.plan(ok=OK) == "" and deploy.said() == ""
+
+
+@pytest.mark.parametrize("memory", [None, {}, {"at": NOW, "told": False}])
+def test_an_old_sentence_goes_whatever_the_memory_says(deploy, memory):
+    """The memory can lose "told": a try that found the deploy lock taken writes {}, a new try starts at False."""
+    if memory is not None:
+        vr.write(str(deploy.run / "venv.json"), memory)
+    vr.say(str(deploy.run), "broken")
+    assert deploy.plan(ok=OK) == "" and deploy.said() == ""
+
+
+def test_all_syncs_of_the_one_try_share_one_limit(deploy, tmp_path, monkeypatch):
+    deploy.python.unlink()
+    log, uv = tmp_path / "uv.log", tmp_path / "uv"
+    uv.write_text(f'#!/bin/sh\necho "$*" >>"{log}"\nexec sleep 30\n')
+    uv.chmod(0o755)
+    monkeypatch.setenv("AGENT_INFRA_UV", str(uv))
+    monkeypatch.setattr(vr, "SYNC_S", 2)
+    assert deploy.plan() == "run"
+    t0 = time.monotonic()
+    assert _try(deploy) == 1 and time.monotonic() - t0 < 10
+    assert len(log.read_text().splitlines()) == 1  # no time left for a second one
+    assert "did not finish" in deploy.said() and not hold.held(str(deploy.data))
 
 
 def _uv(tmp: Path, deploy: Deploy, monkeypatch, mends_with: str = "--offline") -> Path:

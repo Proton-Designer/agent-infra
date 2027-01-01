@@ -1,6 +1,7 @@
 """The release's Python folder (.venv) is broken and the keeper mends it (ops/venv_repair.py). The copy gets a release folder of
 its own (a clone with a real .venv, made by uv from its cache) and its hub starts from that Python with no `uv` above it, so
-that nothing but the keeper can mend it: the folder gone, one package gone, and a sound folder that must be left alone."""
+that nothing but the keeper can mend it: the folder gone, its Python a link that points nowhere, one package gone, and a sound
+folder that must be left alone."""
 
 from __future__ import annotations
 
@@ -116,6 +117,9 @@ def _mend_row(c: copy.Copy, r: Result, broken: str, mode: str = "on") -> None:
         old, t0 = _hub_pid(c), time.time()
         if broken == "folder":
             (folder / ".venv").rename(folder / f".venv-aside-{int(t0)}")
+        elif broken == "link":  # the Python the folder was made from is not there any more
+            _python(folder).unlink()
+            _python(folder).symlink_to(folder / "no-such-python")
         elif broken == "package":
             _take_package(folder)
         if broken:
@@ -167,6 +171,11 @@ def _mend_row(c: copy.Copy, r: Result, broken: str, mode: str = "on") -> None:
 @row("venv-broken", "deploy", "the release's .venv folder is gone and the hub has to start again")
 def venv_broken(c: copy.Copy, r: Result) -> None:
     _mend_row(c, r, "folder")
+
+
+@row("venv-broken-link", "deploy", "the release's .venv/bin/python is a link that points nowhere")
+def venv_broken_link(c: copy.Copy, r: Result) -> None:
+    _mend_row(c, r, "link")
 
 
 @row("venv-broken-package", "deploy", "one package is gone from the release's .venv")
