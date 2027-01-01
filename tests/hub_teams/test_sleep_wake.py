@@ -198,7 +198,7 @@ def test_one_that_runs_though_marked_asleep_is_awake_on_both_sides_and_not_start
     mem.setdefault("asleep", {})[rig.eng] = rig.now
     rig.reg.save_memory(rig.slug, mem)
     if hub_told:
-        rig.hub.asleep.add(rig.eng)
+        rig.hub.asleep = {rig.eng}  # the fake has the list only once something is reported
     rig.hub.wakes = {rig.eng: "a message from Ayman"}
     pane, before = rig.tmux.pane_id(f"team-{rig.slug}", "engineer-1"), starts(rig, rig.eng)
     look(rig)
@@ -222,7 +222,7 @@ def test_a_report_the_hub_missed_is_repeated_and_the_waiting_message_opens_it(ri
 
     rig.hub.set_asleep = once
     assert rig.sup.sleep_member(rig.spec(), member(rig, rig.eng))
-    assert lost and rig.hub.asleep == set()
+    assert lost and not getattr(rig.hub, "asleep", set())
     rig.hub.wakes = {rig.eng: "a message from Ayman"}  # it arrives before the hub knows
     look(rig)
     assert rig.hub.asleep == {rig.eng} and windows(rig) == ["lead-0"]
