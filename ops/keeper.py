@@ -45,6 +45,7 @@ class Answer:
     loaded: bool | None = True  # None = launchctl could not say
     installed: bool = True  # its plist is there
     pid: int = 0  # of the job's top process
+    what: str = ""  # for the list of incidents, when "it has not answered" is not the words
 
 
 @dataclass(frozen=True)
@@ -259,7 +260,7 @@ def _begin(s, m: dict, a: Answer, world: World, out: Decision) -> None:
     elif a.fault == "loop":
         why = "one of its background loops has ended"
     else:
-        why = f"it has not answered for {m['bad']} looks"
+        why = a.what or f"it has not answered for {m['bad']} looks"
     if s.name not in world.on:
         if m["phase"] != "would":
             m.update(phase="would", since=world.now)

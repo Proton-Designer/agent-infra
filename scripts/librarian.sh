@@ -208,8 +208,17 @@ case "${1:-}" in
   watch)
     n=0
     trap 'exit 0' TERM INT
+    # phase 4: the keeper reads it (ops/beats.py). No python, no sign, and then nothing is judged
+    sign() { python3 -I -S "$(dirname "$0")/../ops/beats.py" librarian ensure --pid "$$" "$@" >/dev/null 2>&1 || true; }
+    sign --start
     while :; do
-      "$0" ensure || echo "librarian.sh: ensure failed ($(date '+%H:%M:%S')); will retry" >&2
+      # at most 5 minutes: a tmux or Keychain that never answers must not be waited for for ever
+      "$0" ensure & ensure=$!
+      ( exec >/dev/null 2>&1; sleep "${LIBRARIAN_ENSURE_S:-300}" & nap=$!; trap 'kill "$nap"; exit 0' TERM
+        wait "$nap"; kill -TERM "$ensure" ) & late=$!
+      wait "$ensure" || echo "librarian.sh: ensure failed ($(date '+%H:%M:%S')); will retry" >&2
+      kill "$late" 2>/dev/null; wait "$late" 2>/dev/null
+      sign
       n=$((n + 1)); [ -n "${LIBRARIAN_MAX_LOOPS:-}" ] && [ "$n" -ge "$LIBRARIAN_MAX_LOOPS" ] && exit 0
       sleep "${LIBRARIAN_INTERVAL:-60}" & wait $!
     done ;;
