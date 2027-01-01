@@ -45,14 +45,35 @@ CALM_S = 1800  # an easing is only said once the louder state is this old: no li
 DEFAULT_ACCOUNT = "main"
 SAME_WINDOW_S = 120  # sessions of one account name the same reset a little differently
 RESET_AGREE = 2  # distinct sessions that must report the lower figure (inside one 5-hour window) for it to be a reset
-_READINGS = (
-    "SELECT agent_id, five_hour_pct, five_hour_resets_at, seven_day_pct, seven_day_resets_at, captured_at FROM agent_usage"
-    " WHERE account=?"
-)
+_ALIASES: dict[
+    str, str
+] = {}  # another name a machine gives an account (its Claude folder) -> the account's label
 UNKNOWN, NORMAL, CONSERVE, EXHAUSTED = "UNKNOWN", "NORMAL", "CONSERVE", "EXHAUSTED"
 RANK = {NORMAL: 0, CONSERVE: 1, EXHAUSTED: 2}
 
 router = APIRouter(tags=["presence"])
+
+
+def configure_aliases(pairs: list[str]) -> None:
+    """HUB_PLAN_ACCOUNT_ALIASES, "other name=label". A stated fact only: accounts are never matched by their figures."""
+    _ALIASES.clear()
+    for other, _, label in (x.partition("=") for x in pairs):
+        if other.strip() and label.strip():
+            _ALIASES[other.strip()] = label.strip()
+
+
+def canonical(account: str) -> str:
+    return _ALIASES.get(account, account)
+
+
+async def _readings(c: Any, account: str) -> list[Any]:
+    """Every session's reading of the account, under any of its names (old rows keep the name they came with)."""
+    names = [account, *(other for other, label in _ALIASES.items() if label == account)]
+    sql = (
+        "SELECT agent_id, five_hour_pct, five_hour_resets_at, seven_day_pct, seven_day_resets_at, captured_at FROM agent_usage"
+        f" WHERE account IN ({','.join('?' * len(names))})"
+    )
+    return list(await (await c.execute(sql, names)).fetchall())
 
 
 def _iso(d: datetime) -> str:
@@ -112,7 +133,7 @@ async def record_series(c: Any, row: dict[str, Any], account: str, now: datetime
     account's figures (see `window`), not the one session's."""
     if now - _t(row["c"]) > timedelta(seconds=STALE_S):
         return  # an old file read again: not a point of the series
-    rows = await (await c.execute(_READINGS, (account,))).fetchall()
+    rows = await _readings(c, account)
     five, _ = window(rows, "five_hour_pct", "five_hour_resets_at", now)
     week, week_resets = window(rows, "seven_day_pct", "seven_day_resets_at", now)
     bucket = _iso(datetime.fromtimestamp(_t(row["c"]).timestamp() // BUCKET_S * BUCKET_S, UTC))
@@ -162,7 +183,9 @@ async def usage(
 ) -> dict[str, Any]:
     """The account's figures, judged. Figures that cannot be trusted are None."""
     now = now or datetime.now(UTC)
-    rows = await db.fetchall(_READINGS, (account,))
+    account = canonical(account)
+    async with db.read() as c:
+        rows = await _readings(c, account)
     newest = max((r["captured_at"] for r in rows), default=None)
     age = None if newest is None else max(0, int((now - _t(newest)).total_seconds()))
     five = week = None
@@ -196,12 +219,12 @@ async def usage(
 
 async def accounts(db: Database) -> list[str]:
     rows = await db.fetchall("SELECT DISTINCT account FROM agent_usage ORDER BY account")
-    return [r["account"] for r in rows]
+    return sorted({canonical(r["account"]) for r in rows})
 
 
 async def account_of(db: Database, agent_id: str) -> str | None:
     r = await db.fetchone("SELECT account FROM agent_usage WHERE agent_id=?", (agent_id,))
-    return None if r is None else r["account"]
+    return None if r is None else canonical(r["account"])
 
 
 async def saving(db: Database, agent_id: str, now: datetime | None = None) -> bool:

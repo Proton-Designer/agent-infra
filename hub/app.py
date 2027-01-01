@@ -281,6 +281,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             board=lambda: settings.board,
         )
         quota.configure(settings.quota_lite_pct, settings.quota_hold_pct)
+        plan.configure_aliases(settings.plan_account_aliases)
         quota_task: asyncio.Task[None] | None = None
         if settings.quota_aware:  # TASK-237: release what was held when its window resets
             quota_task = alive.start("usage limits", 600, quota.loop(db, app.state.notifier))

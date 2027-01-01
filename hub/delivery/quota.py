@@ -102,7 +102,7 @@ async def record(db: Database, agent_id: str, r: Reading, now: datetime | None =
         "s": r.seven_day_pct,
         "sr": _at(r.seven_day_resets_at, now + timedelta(days=7)),
         "c": _at(r.captured_at, now) or _iso(now - timedelta(days=1)),
-        "acc": r.account or plan.DEFAULT_ACCOUNT,
+        "acc": plan.canonical(r.account or plan.DEFAULT_ACCOUNT),
     }
     async with db.write() as c:
         await c.execute(
