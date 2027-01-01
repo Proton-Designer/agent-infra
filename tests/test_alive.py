@@ -123,6 +123,9 @@ async def test_every_loop_of_the_hub_reports_a_good_pass(tmp_path, monkeypatch):
         names = [p.name for p in c._transport.app.state.alive.parts]  # type: ignore[attr-defined]
         ours = {"database writes", "free disk space (under 2 GB)"}  # their own tests are below
         assert len(names) == len(set(names)) and {n for n, _, _ in PASSES} | ours == set(names)
+        parts = c._transport.app.state.alive.parts  # type: ignore[attr-defined]
+        no_restart = {p.name for p in parts if p.repair == "none"}
+        assert no_restart == {"free disk space (under 2 GB)", "keeper"}
         assert await heard(c, set()) == set()
         got = await c.get("/readyz")
         assert got.status_code == 200 and got.json()["status"] == "ready"
@@ -311,6 +314,21 @@ async def test_a_loop_that_ends_is_late_at_once_and_one_that_is_not_set_up_is_no
     out = hub.report()
     assert {p["part"] for p in out["late"]} == {"dead", "server"}
     assert out["not_running"] == ["not set up"] and "not set up" not in out["not_heard_yet"]
+
+
+async def test_each_late_part_says_what_would_cure_it():
+    now = [0.0]
+    hub = alive.open_hub()
+    hub.clock = lambda: now[0]
+    tasks = [
+        alive.start("rules", 60, SLEEP(3600)),  # type: ignore[arg-type]
+        alive.start("disk", 60, SLEEP(3600), repair="none"),  # type: ignore[arg-type]
+    ]
+    now[0] = 61.0
+    got = {p["part"]: p["repair"] for p in hub.report()["late"]}
+    assert got == {"rules": "restart", "disk": "none"}
+    for t in tasks:
+        t.cancel()
 
 
 async def test_a_loop_that_returned_is_named_for_good_and_keeps_nothing_else_waiting():

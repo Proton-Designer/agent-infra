@@ -87,6 +87,10 @@ nothing, a hub loop that has ended, an installed job that is not loaded without 
 - A repair: TERM, and KILL of exactly that service's processes when the same one is still there 45 s later (Neo4j: 90 s). At most one
   service at a time, 2 an hour and 4 a day each (an ended loop has its own count, so it uses up nothing that a frozen service may need). Two repairs that did not hold for 30 minutes: it gives up, says so once (the heartbeat
   sends it), and tries again quietly every 6 hours. An ended loop that two restarts did not bring back is told and left.
+- A hub loop that stalls (late on `/readyz` with `"repair": "restart"`) for 5 looks, the same part each time, counts like an ended
+  one. A full disk and the keeper's own silence are `"repair": "none"`: a restart would not cure them.
+- "database writes" late: the keeper first tries to write from outside (2 s, rolled back). Refused because another program holds the
+  database: no restart, and it says which programs have the file open. Accepted: the hub's own connection is stuck, restart.
 - It keeps its hands off during a deploy, `prod.sh restart`, a pause, and the first 10 minutes after a boot; for a service whose own
   need is silent (the Brain while Neo4j is gone); and for 15 minutes when the Mini is overloaded, because slow is not frozen.
 - `scripts/keeper.sh pause 2h "why"` and `resume`. Take it out with `integrations/launchd/install-keeper.sh --uninstall`.

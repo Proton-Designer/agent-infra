@@ -322,7 +322,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             # a source that does not answer is skipped; a turn that fails is ours
             ground.append(alive.start("AI news", 1800, news_service.loop(app.state.news)))
         if settings.reaper_interval_s > 0:
-            ground.append(alive.start("keeper", 900, keeper_beat.loop(Path(settings.db_path))))
+            # the hub cannot cure another program's silence by starting again
+            ground.append(
+                alive.start("keeper", 900, keeper_beat.loop(Path(settings.db_path)), repair="none")
+            )
             ground.append(
                 alive.start(
                     "memory of the macOS file-event service",
