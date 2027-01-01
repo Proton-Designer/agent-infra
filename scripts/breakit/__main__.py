@@ -9,7 +9,7 @@ import time
 import traceback
 from pathlib import Path
 
-from scripts.breakit import copy, rows, rows_team, table  # noqa: F401 (rows_team registers its rows)
+from scripts.breakit import copy, rows, rows_node, rows_team, table  # noqa: F401 (rows_* register their rows)
 
 
 def main(argv: list[str] | None = None) -> int:
