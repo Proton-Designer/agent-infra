@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
+from hub_teams.resources import docker
 from hub_teams.resources.readings import Reading
 
 GIB = 1024**3
@@ -118,8 +119,9 @@ KEYS = (
     "network",
     "heat",
     "screen",
+    "docker",
     "plan",
-)  # the design page's ten
+)  # the design page's ten, and the Docker machine (RM-1c) before the plan
 
 
 def _row(key: str, used: float | None = None, free: int | None = None, text: str = "not known", unit: str | None = None,
@@ -129,9 +131,10 @@ def _row(key: str, used: float | None = None, free: int | None = None, text: str
 
 
 def resources(
-    r: Reading, cpu_pct: int | None, weeks: dict[str, float | None], disk: dict[str, Any], swap: dict[str, Any]
+    r: Reading, cpu_pct: int | None, weeks: dict[str, float | None], disk: dict[str, Any], swap: dict[str, Any],
+    machine: tuple[int, int] | None = None,
 ) -> list[dict[str, Any]]:  # fmt: skip
-    """All ten, always: one that is not read is "not known"."""
+    """All eleven, always: one that is not read is "not known". `machine`: the Docker machine's (free, total) memory."""
     got: dict[str, dict[str, Any]] = {}
     if r.mem_total and r.mem_free is not None:
         swapped = "" if r.swap_used is None else f", {r.swap_used / GIB:.1f} GB swapped"
@@ -153,7 +156,12 @@ def resources(
         if old := [name for name, v in weeks.items() if v is None]:
             said += f"; not known: {', '.join(old)}"
         got["plan"] = _row("plan", fullest, int(100 - fullest), said[:80])
+    if machine:
+        free, total = machine
+        level = docker.would(free)
+        ahead = {"text": f"would be {level} (the level does not count it yet)"} if level else {}
+        got["docker"] = _row("docker", 100 - 100 * free / total, free, f"{free / GIB:.1f} GB free of {total / GIB:.1f} GB", "bytes", ahead)  # fmt: skip
     return [
-        got.get(key) or _row(key, unit="bytes" if key in ("memory", "disk") else None)
+        got.get(key) or _row(key, unit="bytes" if key in ("memory", "disk", "docker") else None)
         for key in KEYS
     ]

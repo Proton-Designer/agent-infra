@@ -43,6 +43,7 @@ RESOURCE_KEYS = (
     "heat",
     "screen",
     "plan",
+    "docker",
 )
 LEVELS = ("calm", "busy", "tight", "danger")
 OWNER_KINDS = ("agent", "team", "app", "system", "unknown", "other")  # other: rows summed
