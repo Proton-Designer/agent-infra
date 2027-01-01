@@ -233,6 +233,37 @@ def test_a_try_that_fails_is_told(deploy, tmp_path, monkeypatch, missing):
     assert vr.read(str(deploy.run / "venv.json"))["told"] and not os.path.exists(deploy.python)
 
 
+def _stand_in(tmp: Path, monkeypatch, body: str) -> None:
+    uv = tmp / "uv"
+    uv.write_text(f"#!/bin/sh\n{body}\n")
+    uv.chmod(0o755)
+    monkeypatch.setenv("AGENT_INFRA_UV", str(uv))
+
+
+def test_a_python_uv_cannot_mend_is_said_as_that_and_not_as_the_network(
+    deploy, tmp_path, monkeypatch
+):
+    _no_start(deploy, b"#!/bin/sh\nexit 1\n")
+    _stand_in(
+        tmp_path, monkeypatch, "exit 2"
+    )  # as the real uv does: it cannot ask that Python anything
+    assert deploy.plan() == "run" and _try(deploy) == 1
+    assert (
+        "does not start and uv cannot mend" in deploy.said() and "move .venv aside" in deploy.said()
+    )
+    assert "network?" not in deploy.said()
+
+
+def test_what_the_release_itself_lacks_is_named_and_not_blamed_on_the_network(
+    deploy, tmp_path, monkeypatch
+):
+    deploy.hub_imports("import a_package_that_is_not_there")
+    _stand_in(tmp_path, monkeypatch, "exit 0")  # every sync goes through and the import still fails
+    assert deploy.plan() == "run" and _try(deploy) == 1
+    assert "(a_package_that_is_not_there)" in deploy.said() and "the release" in deploy.said()
+    assert "network?" not in deploy.said()
+
+
 def test_no_sync_beside_a_deploy(deploy, tmp_path, monkeypatch):
     deploy.python.unlink()
     log = _uv(tmp_path, deploy, monkeypatch)

@@ -33,6 +33,16 @@ PROBE_S = 10  # a keeper run ends itself after 45 s; the imports take about 2
 SYNC_S = 600  # every `uv sync` of the one try together: the deploy lock is held all that time
 NO_PYTHON = "its Python is not there"
 NO_START = "its Python does not start"
+MISSING = "a package is missing or half there"
+# what Ayman can do, by what is wrong
+BY_SYNC = "A deploy mends it, or `uv sync --frozen --no-dev` in the deploy folder."
+BY_PYTHON = (
+    "`uv sync` cannot do that by itself: reinstall the Python it was made from, or move .venv aside and run "
+    "`uv sync --frozen --no-dev` in the deploy folder."
+)
+BY_RELEASE = (
+    "That points at the release rather than the network: a deploy of a fixed release mends it."
+)
 NOT_THE_FOLDER = (
     errno.EAGAIN,
     errno.ENOMEM,
@@ -93,12 +103,11 @@ def _note(run: str, what: str, did: str, held: bool | None) -> None:
     print("keeper: {at} {key} {what}; {did}".format(**line), file=sys.stderr, flush=True)
 
 
-def _tell(run: str, memory: dict, why: str) -> None:
+def _tell(run: str, memory: dict, why: str, by_hand: str = BY_SYNC) -> None:
     write(_memory(run), {**memory, "told": True})
     say(
         run,
-        f"The hub's Python folder on the Mac Mini is broken and the keeper could not mend it: {why}. "
-        "A deploy mends it, or `uv sync --frozen --no-dev` in the deploy folder.",
+        f"The hub's Python folder on the Mac Mini is broken and the keeper could not mend it: {why}. {by_hand}",
     )
 
 
@@ -139,7 +148,7 @@ def broken(deploy: str, run: str, imports: bool, wait: float = PROBE_S) -> str |
         return None if e.errno in NOT_THE_FOLDER else NO_START
     name = got.stdout.split()[-1] if got.stdout.split() else "?"
     if got.returncode == 3 and name not in OURS:
-        return "a package is missing or half there"
+        return f"{MISSING} ({name})"
     return ""
 
 
@@ -227,10 +236,13 @@ def work(data: str, deploy: str) -> int:
     try:
         why = read(_memory(run)).get("why") or "it was broken"
         uv = find_uv()
+        by_hand = BY_SYNC
         if not uv:
             failed = "uv is not on this Mac"
         else:
             failed = "uv could not mend it (no network?)"
+            if why == NO_START:  # uv stops at a Python it cannot ask
+                failed, by_hand = "its Python does not start and uv cannot mend that", BY_PYTHON
             # what is in uv's cache first, so that no network is needed; a sync that finds nothing amiss in a half-there package
             # is followed by one that puts every package in again
             end = time.monotonic() + SYNC_S
@@ -239,16 +251,24 @@ def work(data: str, deploy: str) -> int:
                 if left <= 0:
                     failed = "uv did not finish in 10 minutes"
                     break
+                if not _sync(uv, deploy, extra, left):
+                    continue
                 # a longer look than the keeper's own: nothing is compiled yet in a folder that was just filled
-                if (
-                    _sync(uv, deploy, extra, left)
-                    and broken(deploy, run, imports=True, wait=60) == ""
-                ):
+                still = broken(deploy, run, imports=True, wait=60)
+                if still == "":
                     failed = ""
                     break
+                failed = f"uv sync ran, but {still or 'the folder could not be checked afterwards'}"
+                by_hand = (
+                    BY_PYTHON
+                    if still == NO_START
+                    else BY_RELEASE
+                    if still and still.startswith(MISSING)
+                    else BY_SYNC
+                )
         if failed:
             _note(run, f"the hub's Python folder is broken: {why}", f"not mended: {failed}", False)
-            _tell(run, read(_memory(run)), failed)
+            _tell(run, read(_memory(run)), failed, by_hand)
             return 1
         _note(run, f"the hub's Python folder was broken: {why}", "ran uv sync", True)
         say(run, "")
