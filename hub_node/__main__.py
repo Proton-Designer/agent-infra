@@ -12,6 +12,7 @@ from typing import Any
 from hub_node.client import HubNode
 from hub_node.config import ConfigError, from_env, resolve_token
 from hub_node.runner import SubprocessRunner
+from ops import beats
 
 
 class JsonFormatter(logging.Formatter):
@@ -50,6 +51,7 @@ async def amain() -> int:
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
+    beats.start("hub-node", ["link"])  # phase 4: the keeper reads it (ops/keeper_table.py)
     node = HubNode(settings, lambda: resolve_token(settings), SubprocessRunner())
     task = asyncio.create_task(node.run_forever(stop))
     await stop.wait()

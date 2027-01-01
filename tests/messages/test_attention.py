@@ -612,11 +612,7 @@ def test_nothing_reaches_the_owner_except_through_dispatch_owner():
     scripts = sorted(
         p.name for p in (HUB.parent / "scripts").glob("*.sh") if "NTFY" in p.read_text()
     )
-    assert scripts == ["heartbeat.sh", "watchdog.sh"]
-    assert (
-        'echo "$now ${name%%-*}" >>"$DATA/heartbeat/alerts"'
-        in (HUB.parent / "scripts" / "watchdog.sh").read_text()
-    )
+    assert scripts == ["heartbeat.sh"]
     assert (
         'echo "$(date +%s) $what" >>"$STATE/alerts"'
         in (HUB.parent / "scripts" / "heartbeat.sh").read_text()

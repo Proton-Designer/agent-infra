@@ -18,6 +18,7 @@ from typing import Any
 
 from hub_teams import accounts, guard, history, host_metrics, jobs, policies, registry
 from hub_teams.resources import control, docker, judge, owners, readings, refresh, store
+from ops import beats
 
 FAST_S = 10.0
 SLOW_S = 60.0
@@ -172,6 +173,7 @@ class Watch:
                 store.write(self.state, doc)
                 if due:
                     history.append(self.state / history.FILE, self.line(r, doc))
+                beats.beat("resources", "watch")
             except Exception as e:  # noqa: BLE001  tried again in 10 s; a file that stops moving reads as "not known"
                 print(json.dumps({"event": "resources_failed", "error": f"{type(e).__name__}: {str(e)[:200]}"}), flush=True)  # fmt: skip
             sleep(FAST_S)
@@ -202,6 +204,7 @@ def main(argv: list[str]) -> int:
         if not mine:
             print(json.dumps({"event": "resources_already_running"}), flush=True)
             return 1
+        beats.start("resources", ["watch"])  # phase 4: the keeper reads it (ops/keeper_table.py)
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
         with contextlib.suppress(KeyboardInterrupt):
             watch.run_for(args.seconds)

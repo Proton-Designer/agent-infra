@@ -205,6 +205,8 @@ def service_env(name: str, lay: Layout, site: dict[str, str]) -> dict[str, str]:
             "BRAIN_HEALTHZ_PORT": "8711",
             "BRAIN_STATE_PATH": str(lay.indexer_db),
             "BRAIN_NEO4J_PASSWORD_FILE": str(sec / "neo4j_password"),
+            # its sign of life (ops/beats.py) goes beside ITS data: without this a copy's indexer would write over the live one's
+            "AGENT_INFRA_DATA": str(lay.data),
         }
         hub_token = sec / "brain_indexer_hub_token"  # the PATH only: nothing here reads it
         if hub_token.is_file():  # without it the indexer and the nightly can tell nobody anything
