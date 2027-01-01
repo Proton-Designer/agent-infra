@@ -148,17 +148,21 @@ def _shut(c: copy.Copy, r: Result, on: str) -> None:
         )
         time.sleep(90)  # no second restart within the hour
         second = d.pid()
+        # the heartbeat has passed the sentence on: this copy's hub does not collect, so the file waits there
+        handed = any((c.data / "heartbeat" / "tell").glob("*.keeper-door"))
         d.shut = False
         taken_back = copy.wait_for(lambda: d.words() == "", 180, 3)
         r.detected = _door_lines(c, before)
         r.recovered = (
             f"restarted {'never' if restarted is None else f'after {restarted:.0f} s'}, told: {told is not None}, "
-            f"pid kept after: {second == d.pid()}, taken back when open: {taken_back is not None}"
+            f"passed to the hub: {handed}, pid kept after: {second == d.pid()}, "
+            f"taken back when open: {taken_back is not None}"
         )
         r.says = said_since(c, t0)
         good = (
             restarted is not None
             and told is not None
+            and handed
             and second == d.pid()
             and taken_back is not None
         )
