@@ -50,6 +50,16 @@ async def put_metrics(
     )
 
 
+@router.get("/v1/machines/{host}/pause")
+async def get_pause_order(
+    host: str, ctx: AuthContext = Depends(current_agent), db: Database = Depends(get_db)
+) -> dict[str, Any]:
+    """RM-7: the console's last Pause or Resume, for the host's supervisor to write down there."""
+    if not await service.may_report(db, ctx, host):
+        raise HubError(403, "only this machine's supervisor (or the owner) reads its pause order")
+    return {"order": await service.pause_order(db, host)}
+
+
 @router.get("/v1/machines")
 async def get_machines(
     ctx: AuthContext = Depends(current_agent), db: Database = Depends(get_db)

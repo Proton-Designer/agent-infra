@@ -351,6 +351,35 @@ def test_a_leaks_run_skips_worktrees_colima_and_test_processes(repo, tmp_path):
     assert done.exists() and calls == []
 
 
+def test_the_30_minute_pass_trims_colima_when_the_disk_is_low_and_at_most_once_an_hour(tmp_path):
+    ran, said, gib = [], [], 2**30
+
+    def command(args):
+        ran.append(args)
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    def leaks(free, minutes, run=True):
+        ran.clear()
+        disk_sweep.sweep(
+            run, None, [], say=said.append, busy=lambda: set(), command=command, now=1e9 + minutes * 60, full=False,
+            free=lambda: int(free * gib), trim_file=tmp_path / "state" / "disk_trim",
+        )  # fmt: skip
+        return disk_sweep.TRIM in ran
+
+    assert not leaks(25, 0)  # room enough
+    assert (
+        not leaks(24, 0, run=False) and "would run" in said[-1]
+    )  # a dry run trims and notes nothing
+    assert leaks(24, 0)
+    assert not leaks(3, 30)  # however low: tried within the hour
+    assert leaks(3, 60)
+    assert leaks(3, 30)  # a clock put back does not hold it for good
+    (tmp_path / "state" / "disk_trim").unlink()
+    (tmp_path / "state").rmdir()
+    (tmp_path / "state").write_text("a file in the way")
+    assert not leaks(3, 200) and "could not note" in said[-1]
+
+
 def test_the_leaks_plist_is_a_valid_30_minute_job():
     import plistlib
 
