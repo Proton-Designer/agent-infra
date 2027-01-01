@@ -229,10 +229,10 @@ def _loop_fault(
 @row(
     "loop-ends",
     "hub background loops",
-    "one background loop (repeat of unread messages) ends with an error",
+    "one background loop (loop breaks) ends with an error",
 )
 def loop_ends(c: copy.Copy, r: Result) -> None:
-    _loop_fault(c, r, "end", "repeat of unread messages", 30, 480)
+    _loop_fault(c, r, "end", "loop breaks", 30, 480)  # a loop no setting switches off
 
 
 @row(
