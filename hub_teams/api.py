@@ -52,6 +52,7 @@ class HubApi(Protocol):
     def job_line(self, host: str) -> dict[str, Any]: ...
     def sleepers(self, host: str) -> list[dict[str, Any]]: ...
     def set_asleep(self, host: str, agent_id: str, asleep: bool) -> None: ...
+    def sleep_reasons(self, host: str, agent_id: str) -> list[str]: ...
     def machine_metrics(self, host: str, metrics: dict[str, Any]) -> None: ...
     def pause_order(self, host: str) -> dict[str, Any] | None: ...
     def signins(self, host: str) -> list[dict[str, Any]]: ...
@@ -182,6 +183,17 @@ class HttpHubApi:
     def set_asleep(self, host: str, agent_id: str, asleep: bool) -> None:
         body = {"asleep": asleep, "host": host}
         self._req("PUT", f"/v1/sleepers/{quote(agent_id, safe='')}", body)
+
+    def sleep_reasons(self, host: str, agent_id: str) -> list[str]:
+        """What the hub holds against this member sleeping, now. An answer that is not a list of words is itself a reason."""
+        got = self._req(
+            "GET", f"/v1/sleepers/{quote(agent_id, safe='')}", params={"host": host}
+        ).get("reasons")
+        return (
+            [str(r) for r in got]
+            if isinstance(got, list)
+            else ["the hub's answer could not be read"]
+        )
 
     def pause_order(self, host: str) -> dict[str, Any] | None:
         got = self._req("GET", f"/v1/machines/{quote(host, safe='')}/pause").get("order")

@@ -139,7 +139,9 @@ restarts nothing ("practice": leftovers only say what a later step would do). It
   typed words, question, a conversation that moved within an hour); the hub adds what only it knows (the setting, an unread message,
   an open question, a directive not yet answered, a card waiting for its verdict, a card worked on in the last 3 h) and keeps a line in `sleep_practice` on each
   change and every 10 minutes (7 days). The resource panel says who would sleep. With the hub out of reach no line is written.
-- Asleep and awake (RM-6 step 2): the supervisor can close one member to sleep (`sleep_member`; **nothing calls it yet**) and
+- Asleep and awake (RM-6 steps 2, 3a): the supervisor closes one member to sleep only on command (off until
+  `HUB_SLEEP_COMMAND_TEAMS` names the team; `curl -X POST -H "Authorization: Bearer $HUB_TOKEN"
+  "$HUB_URL/v1/teams/<team>/members/<agent>/sleep"` by that team's lead, then `GET /v1/provision-runs/<id>` for the answer) and
   opens it again by itself. While a member sleeps no crash check restarts it and no ring reaches it. It is opened, two at a
   time, when a message or card gives a reason (docs/20-messaging-hub.md, "Asleep, and what wakes") or somebody presses Wake on
   the team page: the same conversation (`--resume`), Remote Control as it was, then the ring. Two failed starts are told to

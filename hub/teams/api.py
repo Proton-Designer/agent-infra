@@ -218,6 +218,19 @@ async def remove_member(
     return Response(status_code=204)
 
 
+@router.post("/v1/teams/{team}/members/{agent_id}/sleep")
+async def member_sleep(
+    team: str,
+    agent_id: str,
+    request: Request,
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    """RM-6 step 3a: Ayman or the team's lead puts one member to sleep (HUB_SLEEP_COMMAND_TEAMS; off by default). The answer is
+    the run its host carries out; a refusal by the host is that run's error, in words (GET /v1/provision-runs/{id})."""
+    return await service.member_sleep(db, _st(request), ctx, team, agent_id)
+
+
 @router.post("/v1/teams/{team}/room/sync")
 async def room_sync(
     team: str,
@@ -821,6 +834,26 @@ async def set_sleeper(
     if changed:
         await request.app.state.presence.changed(agent_id)
     return {"agent": agent_id, "asleep": body["asleep"], "changed": changed}
+
+
+@router.get("/v1/sleepers/{agent_id}")
+async def sleeper_reasons(
+    agent_id: str,
+    host: str | None = None,
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    """RM-6 step 3a: what the hub holds against this member sleeping, asked by its host at the moment it would close it."""
+    if not provision._can_drive(ctx):  # noqa: SLF001
+        raise HubError(403, "only a director/host identity can ask this")
+    host = await provision._only_own_host(db, ctx, None) or host  # noqa: SLF001
+    if not await db.fetchone(
+        "SELECT 1 FROM team_members m JOIN teams t ON t.id=m.team_id"
+        " WHERE m.agent_id=? AND m.removed_at IS NULL AND t.host=?",
+        (agent_id, host or ""),
+    ):
+        raise HubError(404, "no such member on that machine")
+    return {"reasons": await sleep.hub_reasons(db, agent_id, datetime.now(UTC))}
 
 
 @router.get("/v1/sleepers")

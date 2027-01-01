@@ -112,7 +112,20 @@ async def set_asleep(db: Database, host: str, agent_id: str, asleep: bool, by: s
             await audit(c, by, what, agent_id, {"host": host})
     if asleep and not changed and not await db.fetchone(member, (agent_id, host)):
         raise HubError(404, "no such member on that machine")
+    if asleep and changed:
+        await _open_for_what_came_first(db, agent_id)
     return changed
+
+
+async def _open_for_what_came_first(db: Database, agent_id: str) -> None:
+    """Nobody is put to sleep with something unread that is for it (the host asks first). So what is unread now arrived in
+    between, while it was still awake and would have been rung: it is opened again, whatever the message's kind."""
+    from hub.delivery.inbox import (
+        peek_counts,
+    )  # late: that module loads the MCP tools, which load this
+
+    if (await peek_counts(db, agent_id))["for_me"]:
+        await ask_wake(db, agent_id, "system")
 
 
 async def ask_wake(db: Database, agent_id: str, by: str) -> bool:
