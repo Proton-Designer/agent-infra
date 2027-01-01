@@ -23,11 +23,14 @@ OLD = timedelta(hours=24)  # waiting this long is for today
 SECOND_NEEDS = "no reading from the second Claude account yet: a session on it has to report its status-line numbers to the hub"
 
 
+def _stamp(at: datetime) -> str:
+    """ISO 8601 with this machine's offset: what a widget reads."""
+    return at.astimezone().isoformat(timespec="seconds")
+
+
 def _local(at: str | None) -> str | None:
-    """The hub's UTC stamp as ISO 8601 with this machine's offset."""
-    if not at:
-        return None
-    return plan._t(at).astimezone().isoformat(timespec="seconds")  # noqa: SLF001
+    """The same, for the hub's stored UTC stamp."""
+    return _stamp(plan._t(at)) if at else None  # noqa: SLF001
 
 
 def _cut(text: str, n: int = TEXT) -> str:
@@ -83,7 +86,7 @@ async def needs(db: Database, state: Any, now: datetime | None = None) -> dict[s
     found = await answerable.split(db, system_posts.OWNER, card["rows"])
     ranked = sorted([await _item(db, row, now) for row in found.answer], key=lambda x: x[0])
     return {
-        "generated_at": now.astimezone().isoformat(timespec="seconds"),
+        "generated_at": _stamp(now),
         "count": len(ranked),
         "items": [item for _, item in ranked[:ITEMS]],
     }
@@ -123,19 +126,19 @@ async def plans(db: Database, now: datetime | None = None) -> dict[str, Any]:
         if other
         else {"label": "Second plan", "measured": False, "needs": SECOND_NEEDS},
     ]
-    return {"generated_at": now.astimezone().isoformat(timespec="seconds"), "plans": out}
+    return {"generated_at": _stamp(now), "plans": out}
 
 
 async def pad_notes(pad: Any, now: datetime | None = None) -> dict[str, Any]:
     now = now or datetime.now(UTC)
     open_ = [n for n in await pad.notes(now) if n.state in ("waiting", "held", "ask", "kept")]
     return {
-        "generated_at": now.astimezone().isoformat(timespec="seconds"),
+        "generated_at": _stamp(now),
         "notes": [
             {
                 "id": n.id,
                 "text": _cut(n.text, 500),
-                "created_at": n.created_at.astimezone().isoformat(timespec="seconds"),
+                "created_at": _stamp(n.created_at),
                 "from": n.source or "Ayman",
             }
             for n in sorted(open_, key=lambda n: (n.created_at, n.id), reverse=True)[:30]
@@ -206,7 +209,7 @@ async def progress(db: Database, state: Any, now: datetime | None = None) -> dic
     for x in out:
         del x["moved"]
     return {
-        "generated_at": now.astimezone().isoformat(timespec="seconds"),
+        "generated_at": _stamp(now),
         "count": len(out),
         "projects": out[:PROJECTS],
     }
@@ -238,7 +241,9 @@ async def start_next(db: Database, now: datetime | None = None) -> dict[str, Any
         taken.add(r["team_id"])
         p = open_[r["goal_id"]]
         due = r["due_at"] or p.due_at
-        why = f"due {due[:10]}" if due else f"waiting since {r['created_at'][:10]}"
+        day = (_local(due) if "T" in due else due) if due else _local(r["created_at"])
+        when = datetime.fromisoformat(day).date().isoformat() if day else ""  # his day, not UTC's
+        why = f"{'due' if due else 'waiting since'} {when}"
         out.append(
             {
                 "id": r["message_id"],
@@ -250,4 +255,4 @@ async def start_next(db: Database, now: datetime | None = None) -> dict[str, Any
         )
         if len(out) == STARTS:
             break
-    return {"generated_at": now.astimezone().isoformat(timespec="seconds"), "tasks": out}
+    return {"generated_at": _stamp(now), "tasks": out}

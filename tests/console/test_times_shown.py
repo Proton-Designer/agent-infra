@@ -31,6 +31,7 @@ CLOCK = "a time of day from the settings, by the clock of the host that runs the
 TOOL = "a report on the command line, or an error for whoever writes the code"
 
 MAY = {
+    "ISO 8601 with the offset for an app to read, as its spec asks: never shown by the hub": "console/owner_view.py:_stamp",
     KEY: """
         bridges/slack_ring.py:status,_ring cost/__init__.py:repeats delivery/wake.py:_reserve gates/admissions.py:_first_today
         gates/service.py:check items/store.py:purge collectors/calendar.py:pointer_of sources/queue.py:purge oauth/families.py:_ran_out_long_ago mcp/board_tools.py:with_card""",

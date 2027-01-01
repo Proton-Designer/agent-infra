@@ -285,6 +285,7 @@ async def verify_agent(
     "How much of the Claude plan is left, for the whole account: 5-hour and weekly used %, reset times, weekly pace and a state "
     "(NORMAL, CONSERVE, EXHAUSTED, or UNKNOWN when there is no fresh figure: never read UNKNOWN as plenty). Ask before big work.",
     read_only=True,
+    public=False,  # a connector has it only by the owner's grant (hub/mcp/owner_view.py)
     reduced="What is left of Ayman's two Claude plans, for a screen: per plan a short label, 5-hour and weekly used %, reset "
     "times and when it was measured; `current` false means the figures are the last heard, `measured` false says what is missing.",
     hidden=("account",),
