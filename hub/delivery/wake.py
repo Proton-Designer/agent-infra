@@ -187,6 +187,9 @@ MAX_RETRY_AFTER_S = 3600.0  # a server may ask for more time than our own wait, 
 NODE_OFFLINE = "node_offline"  # nothing left the hub: may always be tried again
 UNRUNG_AFTER_S = 60.0  # mail for an agent that is this old and never led to a ring is looked at again (_ring_unrung)
 UNRUNG_LOOKBACK_S = 24 * 3600  # older mail is history: no storm after a long stop
+# E6: after a stop of STOPPED_S everything owed rings at once. For SPREAD_S: SPREAD_AT_ONCE of them, the rest SPREAD_EVERY_S apart;
+# who has unread words of Ayman's never waits. The dispatcher writes every ALIVE_EVERY_S that it is at work.
+STOPPED_S, SPREAD_S, SPREAD_AT_ONCE, SPREAD_EVERY_S, ALIVE_EVERY_S = 600, 600, 3, 20, 60
 SKIP_LOG_S = 600.0  # one "why no wake" row per agent and reason in this long, not one per message
 SKIPPED = (  # (error code, what the log says); a DM to an agent with a wake leaves one of these or a wake attempt
     (
@@ -745,6 +748,7 @@ class _Pending:
     room: bool = (
         False  # ROOM-RING-BUNDLE: it carries a room message, so sending it opens a bundle window
     )
+    spread: float = 0.0  # E6: the end of the line after a long stop that it has its place in
 
 
 @dataclass
@@ -840,8 +844,10 @@ class WakeDispatcher:
         resolver: Callable[[str], Awaitable[list[str]]] = resolve_host,
         mailer: email_ring.Mailer = email_ring.send_smtp,
         retry_schedule: tuple[float, ...] = ring_retry.DEFAULT_SCHEDULE_S,
+        repair_targets: bool = False,
     ) -> None:
         self.retry_schedule = retry_schedule
+        self.repair_targets = repair_targets  # E4: off = only written down what would be taken away
         self.policy = policy or WakePolicy()
         self._mailer = mailer
         self._resolve = resolver
@@ -857,6 +863,8 @@ class WakeDispatcher:
         self._unrung_failed = False
         self._failing: set[str] = set()  # agents whose wake failed since the last one that did not
         self._settled_at = 0.0  # after a start: until then a session that was listening may still be on its way back
+        self._spread_until = self._spread_next = self._alive_due = 0.0
+        self._spread_sent = 0
         self._last_seq = 0
         self._ops_pings: deque[float] = deque()
         self._ops_logged_until = 0.0
@@ -1223,7 +1231,7 @@ class WakeDispatcher:
             data = {"count": st.count, "rooms": st.rooms, "senders": st.senders, "marks": st.marks}
             data["capped"], data["seqs"] = st.capped_logged_until, st.seqs
             data["release"], data["room"] = st.release, st.room
-            data["fails"], data["not_before"] = st.fails, st.not_before
+            data["fails"], data["not_before"], data["spread"] = st.fails, st.not_before, st.spread
             await c.execute(
                 "INSERT OR REPLACE INTO wake_held(agent_id, due, data) VALUES (?,?,?)",
                 (agent_id, due, json.dumps(data)),
@@ -1252,6 +1260,7 @@ class WakeDispatcher:
             release=d.get("release", False),
             room=d.get("room", False),
             fails=d.get("fails", 0),
+            spread=d.get("spread", 0.0),
             not_before=d.get("not_before", 0.0),
         )
 
@@ -1274,6 +1283,7 @@ class WakeDispatcher:
         into.senders.update(other.senders)
         into.fails = max(into.fails, other.fails)
         into.not_before = max(into.not_before, other.not_before)
+        into.spread = max(into.spread, other.spread)
         into.release = into.release or other.release
         into.room = into.room or other.room
         into.seqs = sorted({*into.seqs, *other.seqs})[-MAX_SEQS:]
@@ -1401,6 +1411,8 @@ class WakeDispatcher:
         """Fire coalesced wakes that are due; expire node requests that never got an answer. False = a step that is caught here
         failed: the pass is not a good one."""
         now, well = self._now(), True
+        if not 0 < self._alive_due - now <= ALIVE_EVERY_S:
+            await self._say_alive(now)
         for agent_id in [a for a, st in self._pending.items() if st.count and st.due <= now]:
             well = await self._guarded(agent_id, self._fire_due) and well
         for agent_id in await signed_out.lapse(self.db, now):
@@ -1436,6 +1448,47 @@ class WakeDispatcher:
             log.warning("wake got no result", extra={"agent_id": a.agent_id, "wake_id": wid})
         # both are looked at once a minute and fail then, while this runs every second: what is broken stays broken in between
         return well and not self._unrung_failed and len(self._failing) < alive.Rows.BAD_IN_A_ROW
+
+    async def _say_alive(self, now: float) -> None:
+        async with self.db.write() as c:
+            await c.execute(
+                "INSERT INTO hub_state(key, value, updated_at) VALUES ('wake_alive', ?, ?)"
+                " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+                (str(now), utc_now()),
+            )
+        self._alive_due = now + ALIVE_EVERY_S
+
+    async def after_a_stop(self) -> None:
+        """At a start: was the hub away long? Then what is owed rings in a line, not all at once."""
+        row = await self.db.fetchone("SELECT value FROM hub_state WHERE key='wake_alive'")
+        try:
+            away = self._now() - float(row["value"]) if row else 0.0
+        except ValueError:
+            away = 0.0
+        if away > STOPPED_S:
+            self._spread_until, self._spread_next, self._spread_sent = (
+                self._now() + SPREAD_S,
+                0.0,
+                0,
+            )
+            log.warning("away for %d s: rings go in a line", away)
+
+    async def _in_line(self, agent_id: str, st: _Pending) -> bool:
+        """E6: True = its turn is later (`st.due` says when); it was given its place in the line."""
+        now = self._now()
+        if now >= self._spread_until or st.spread == self._spread_until:
+            return False
+        st.spread = self._spread_until
+        self._spread_sent += 1
+        if self._spread_sent <= SPREAD_AT_ONCE or await self.db.fetchone(
+            "SELECT 1 FROM members mem JOIN messages m ON m.room_id=mem.room_id AND m.seq > mem.last_read_seq"
+            " WHERE mem.agent_id=? AND m.sender_id=? LIMIT 1",
+            (agent_id, OWNER_ID),
+        ):
+            return False
+        self._spread_next = max(self._spread_next, now) + SPREAD_EVERY_S
+        st.due = st.not_before = self._spread_next
+        return True
 
     async def _ring_again(self, agent_id: str) -> None:
         """SIGNED-OUT-HOLD: the word lapsed and the ring it cost is gone: ring for what is still unread."""
@@ -1529,7 +1582,7 @@ class WakeDispatcher:
             last = self._last_fired.get(agent_id)
             if last is not None and last != fired:  # one went while this one waited its turn
                 st.due = max(st.due, last + DEFAULT_INTERVAL_S)
-            if st.due > self._now():
+            if st.due > self._now() or await self._in_line(agent_id, st):
                 await self._keep_waiting(agent_id, st, st.due)
                 return
             a = await self.db.fetchone(
@@ -2417,6 +2470,8 @@ class WakeDispatcher:
             await self._codex_refused(wid)
             return
         await self._answered(wid, ok, error)
+        if error == "unknown_session" and a.wtype == "tmux":
+            await self._lost_session(a.agent_id)
         if a.wtype == "cloud_session" and not ok:
             await cloud.drop(self.db, a.agent_id)
         if error and error.startswith("pane_") and error != "pane_not_found":
@@ -2425,6 +2480,42 @@ class WakeDispatcher:
             await self._try_later(a.agent_id, a.wtype, a.st, Sent(False, error, 0.0), PANE_RETRY_S)
         elif error == "no_result":
             await self._try_later(a.agent_id, a.wtype, a.st, Sent(False, error, 0.0))
+
+    async def _lost_session(self, agent_id: str) -> None:
+        """E4: the node has no record of the session the ring points at. Twice in a row since the target was registered = it is
+        gone. The wake is taken away (`repair_targets`), so the sender hears that the agent cannot be rung, and the host of a
+        running member registers its present session (the member report's `no_wake`). Without the switch: only written down."""
+        row = await self.db.fetchone("SELECT wake FROM agents WHERE id=?", (agent_id,))
+        if row is None or not row["wake"]:
+            return
+        set_at = await self.db.fetchone(
+            "SELECT MAX(at) AS at FROM audit_log WHERE action='agent.wake' AND (agent_id=? OR target=?)",
+            (agent_id, agent_id),
+        )
+        since = (set_at["at"] if set_at else None) or ""
+        last = await self.db.fetchall(
+            "SELECT error FROM wake_log WHERE agent_id=? AND type='tmux' AND at>=? ORDER BY at DESC, rowid DESC LIMIT 2",
+            (agent_id, since),
+        )
+        if [r["error"] for r in last] != ["unknown_session", "unknown_session"]:
+            return
+        action = "wake.target_dropped" if self.repair_targets else "wake.target_would_drop"
+        async with self.db.write() as c:
+            if not self.repair_targets:  # said once for one registration
+                async with c.execute(
+                    "SELECT 1 FROM audit_log WHERE action=? AND target=? AND at>=?",
+                    (action, agent_id, since),
+                ) as cur:
+                    if await cur.fetchone():
+                        return
+            elif not (
+                await c.execute(
+                    "UPDATE agents SET wake=NULL WHERE id=? AND wake=?", (agent_id, row["wake"])
+                )
+            ).rowcount:  # registered anew a moment ago
+                return
+            await audit(c, "system", action, agent_id, {"why": "unknown_session"})
+        log.warning("%s: %s", action, agent_id)
 
     async def _codex_refused(self, wid: str) -> None:
         """W2-3: a Codex app-server turned the node's token away: only Ayman can fix that. Fixed words and the agent id,
@@ -2508,6 +2599,7 @@ class WakeDispatcher:
         top = await self.db.fetchone("SELECT COALESCE(MAX(seq), 0) AS s FROM messages")
         self._last_seq = top["s"] if top else 0  # never wake for history
         self._settled_at = self._now() + LIVE_GRACE_S
+        await self.after_a_stop()
         tap, rows = self.notifier.tap(maxsize=5000), alive.Rows()
         try:
             while True:

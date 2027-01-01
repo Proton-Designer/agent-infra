@@ -168,6 +168,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.notifier,
             default_tz=settings.wake_timezone,
             policy=policy,
+            repair_targets=settings.wake_repair == "on",
             retry_schedule=ring_retry.parse_schedule_or_default(
                 settings.ring_retry_schedule_s, settings.ring_retry_after_s
             ),

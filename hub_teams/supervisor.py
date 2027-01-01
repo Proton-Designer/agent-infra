@@ -9,10 +9,12 @@ registry files, so a restarted supervisor continues where it was.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import threading
 import time
@@ -2095,6 +2097,40 @@ class TeamSupervisor:
         return t
 
     # ------------------------------------------------------------------ the per-team loop
+    def socket_gone(self) -> bool:
+        """F9: the tmux server runs but its socket file is gone, so every member would look dead and be started a second time.
+        While that is so nobody is looked at; `HUB_TMUX_REPAIR=on` asks the server to make the file again (SIGUSR1, tmux's own
+        way). Which process that is was written down while it answered: its pid AND start time, never a name."""
+        ask = getattr(self.t, "server", None)
+        if ask is None:
+            return False
+        note = self.reg.base / "tmux-server.json"
+        if there := ask():
+            pid, sock = there
+            if info := jobs.proc_info(pid):
+                seen = json.dumps({"pid": pid, "start": info[0], "socket": sock})
+                if not note.is_file() or note.read_text() != seen:
+                    note.write_text(seen)
+            return False
+        try:
+            last = json.loads(note.read_text())
+            pid, start, sock = int(last["pid"]), float(last["start"]), str(last["socket"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
+        info = jobs.proc_info(pid)
+        if pid <= 1 or os.path.exists(sock) or info is None or info[1] or abs(info[0] - start) > 1:
+            return False  # the server is gone (or the pid is another's by now): its members are dead for real
+        on = os.environ.get("HUB_TMUX_REPAIR") == "on"
+        if on:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(pid, signal.SIGUSR1)
+        self.log(
+            "tmux_socket_gone",
+            pid=pid,
+            did="asked for it again" if on else "would ask for it again",
+        )
+        return True
+
     def tick(self) -> None:
         try:
             self.handle_runs()
@@ -2103,6 +2139,9 @@ class TeamSupervisor:
                 raise
             # what the hub asked for waits for it; the teams of this host are looked after all the same
             self.log("runs_skipped", error=f"{type(e).__name__}: {str(e)[:120]}")
+        if self.socket_gone():
+            beats.beat(SERVICE, "main")
+            return
         now, worked, failed = self.clock(), 0, 0
         for slug in self.reg.slugs():
             loaded = self.reg.load(slug)
