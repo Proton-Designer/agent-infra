@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import shutil
 import sqlite3
@@ -12,8 +13,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from ops import backup as bk
+from ops import dbguard, measure
 from ops import health as hl
-from ops import measure
 from ops import services as sv
 from ops.config import EX_CONFIG, ConfigError, argv, check_service, load_prod_env, service_env
 from ops.logs import rotate_logs
@@ -91,6 +92,8 @@ def cmd_run(a: argparse.Namespace) -> int:
         for k in sorted(env):
             print(f"{k}={'<set>' if 'PASSWORD' in k or 'TOKEN' in k else env[k]}")
         return 0
+    if a.service == "hub" and (word := dbguard.before_start(lay.hub_db, lay.backups, lay.data / "run")):  # fmt: skip
+        print(word, file=sys.stderr, flush=True)
     os.chdir(lay.data)  # NOT the repo: pydantic's env_file=".env" would otherwise load a dev .env
     # through ops/supervise.py: the service runs in its own process group and nothing of it survives a stop
     takeover = site.get(
@@ -195,11 +198,13 @@ def cmd_backup(a: argparse.Namespace) -> int:
     try:
         dest = bk.backup_sqlite(lay.hub_db, lay.backups)
     except (bk.BackupError, OSError, sqlite3.Error) as e:
-        rotate_logs(
-            lay.logs
-        )  # this job is the only one that does it: also on a night without a backup
+        # this job is the only one that rotates: also on a night without a backup
+        rotate_logs(lay.logs)
         print(f"backup failed: {e}", file=sys.stderr)
+        with contextlib.suppress(OSError):  # no room for a note either: the disk has its own alarm
+            bk.failed(lay.data / "run", e)
         return 1
+    bk.worked(lay.data / "run")
     gone = bk.rotate(lay.backups, a.keep)
     rotated = rotate_logs(lay.logs)
     print(f"backup {dest.name} ok; rotated out {len(gone)} old backup(s), {len(rotated)} log(s)")

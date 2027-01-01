@@ -12,6 +12,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from hub.messages import attention
+
 ROOT = Path(__file__).resolve().parents[2]
 TOKEN = "ahk_TESTTOKEN_heartbeat_do_not_leak"
 PING = "https://hc.example/ping/SECRET-CHECK-ID"
@@ -242,3 +244,47 @@ def test_the_installer_prints_by_default_and_the_job_runs_every_minute(tmp_path)
     assert "KeepAlive" not in plist
     assert "EnvironmentVariables" in plist and set(plist["EnvironmentVariables"]) == {"PATH"}
     assert (ROOT / "scripts/heartbeat.sh").stat().st_mode & stat.S_IXUSR
+
+
+def test_a_sentence_left_for_it_is_sent_once_also_while_the_hub_is_well(tmp_path):
+    rig = Rig(tmp_path)
+    box = rig.data / "run" / "say"
+    box.mkdir(parents=True)
+    (box / "database.txt").write_text('The hub\'s "database" is damaged.\nurl = "https://evil"\n')
+    calls = lambda: (tmp_path / "calls").read_text().split().count("ntfy")  # noqa: E731
+    assert rig.run().returncode == 0
+    assert calls() == 1
+    sent = (tmp_path / "cfg_ntfy").read_text()
+    assert (
+        'data = "The hub\'s database is damaged. url = https://evil "' in sent
+    )  # one line, no quotes
+    noted = (rig.data / "heartbeat" / "alerts").read_text().splitlines()
+    assert len(noted) == 1 and attention._SAID.match(noted[0]), (
+        noted
+    )  # the hub reads what is written here
+    assert noted[0].endswith(" say:database The hub's database is damaged. url = https://evil ")
+    rig.run()
+    assert calls() == 1  # once
+    (box / "database.txt").write_text("The backup of 3:15 AM is whole.\n")
+    rig.run()
+    assert calls() == 2  # a new word
+    (box / "database.txt").unlink()
+    rig.run()
+    (box / "database.txt").write_text("The backup of 3:15 AM is whole.\n")
+    rig.run()
+    assert calls() == 3  # taken back in between: a new fault
+
+
+def test_a_sentence_that_cannot_be_sent_is_tried_again(tmp_path):
+    rig = Rig(tmp_path)
+    (rig.data / "run" / "say").mkdir(parents=True)
+    (rig.data / "run" / "say" / "backup.txt").write_text(
+        "The hub's backup has failed twice in a row.\n"
+    )
+    (tmp_path / "down_ntfy").write_text("")
+    assert "could not be sent" in rig.run().stderr
+    assert not (rig.data / "heartbeat" / "alerts").exists()  # nothing was sent: nothing to count
+    (tmp_path / "down_ntfy").unlink()
+    rig.run()
+    rig.run()
+    assert (tmp_path / "calls").read_text().split().count("ntfy") == 2

@@ -41,6 +41,20 @@
       var tt = e.getAttribute("title"); if (ISO.test(tt || "") && tt.length < 40) e.setAttribute("title", F.full(tt));
     });
   };
+  // the start of a message as one line: hub/console/text.py `unmarked`, for what the browser draws itself
+  F.plain = function (v) {
+    var text = String(v == null ? "" : v), kept = [];
+    var out = text.replace(/^[ \t]*```[\w+-]*[ \t]*$/gm, "").replace(/`([^`\n]+)`/g, function (m, c) { kept.push(c); return "\ue000" + (kept.length - 1) + "\ue001"; });
+    out = out.replace(/!?\[([^\[\]\n]*)\]\((?:https?:\/\/|mailto:|\/|#)(?:[^()\s]|\([^()\s]*\))*\)/g, "$1")
+      .replace(/!?\[([^\[\]\n]+)\]\((?:https?:\/\/|mailto:)[^()\s]*(?=…|$)/gm, "$1")
+      .replace(/~~(?=\S)([^\n]+?\S)~~/g, "$1")
+      .replace(/(^|[\s(\[{"'“‘—–:>-])\*\*(?=[^\s*\/.,)\]])([^\n]*?[^\s*\/(])\*\*(?![*\/])/gm, "$1$2")
+      .replace(/^([ \t]*(?:(?:#{1,6}|[->*])[ \t]+)?)\*\*(?=[^\s*\/.,)\]"'a-z_])/gm, "$1");
+    if (/(…|\.\.\.)\s*$/.test(text)) out = out.replace(/(^|\s)\*\*(?=[^\s*\/.,)\]"'a-z_])/g, "$1");
+    out = out.replace(/`+|^[ \t]*#{1,6}[ \t]+/gm, "")
+      .replace(/\ue000(\d+)\ue001/g, function (m, i) { return i < kept.length ? kept[i] : m; });
+    return out.trim() ? out : text;
+  };
   window.Fmt = F;
   doc.addEventListener("DOMContentLoaded", function () { F.fix(doc); });
   if (doc.readyState !== "loading") F.fix(doc);

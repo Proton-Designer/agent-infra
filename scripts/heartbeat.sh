@@ -62,6 +62,23 @@ mkdir -p "$STATE" && chmod 700 "$STATE"
 fails="$(cat "$STATE/fails" 2>/dev/null || echo 0)"
 case "$fails" in '' | *[!0-9]*) fails=0 ;; esac
 
+# SAY: a sentence left in run/say/<name>.txt (ops/dbguard.py, ops/backup.py) is sent once, whatever the hub does; a new text again
+if [ -n "$NTFY_URL" ]; then
+  for f in "$STATE"/said-*; do  # taken back: the same fault later is a new one
+    [ ! -e "$f" ] || [ -e "$DATA/run/say/${f##*/said-}.txt" ] || rm -f "$f"
+  done
+  for f in "$DATA"/run/say/*.txt; do
+    [ -s "$f" ] || continue
+    said="$STATE/said-$(basename "$f" .txt)"
+    cmp -s "$f" "$said" && continue
+    text="$(head -c 400 "$f" | tr -d '"\\\r' | tr '\n' ' ')"
+    if request "$NTFY_URL" "header = \"Title: Agent Hub needs a look\"" "data = \"$text\""; then
+      cp "$f" "$said"
+      echo "$(date +%s) say:$(basename "$f" .txt) $text" >>"$STATE/alerts"  # the hub records it, as the line at the end of this file
+    else echo "heartbeat: $(basename "$f" .txt): could not be sent; trying again next run" >&2; fi
+  done
+fi
+
 what=""
 request "$HUB/v1/inbox/peek" "header = \"Authorization: Bearer $TOKEN\"" || what="hub"
 request "$BRAIN" || what="${what:+$what and }brain"

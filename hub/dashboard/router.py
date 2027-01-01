@@ -25,7 +25,7 @@ from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, authenticate_token, get_db
 from hub.auth.limiter import client_ip
 from hub.console import timefmt
-from hub.console.text import reveal
+from hub.console.text import oneline, reveal, unmarked
 from hub.dashboard import auth
 from hub.dashboard.assets import asset
 from hub.db.conn import Database
@@ -52,6 +52,7 @@ templates.env.filters.update(
         "w12": timefmt.w12,
         "ctime": timefmt.ctime,
         "ymd": timefmt.ymd,
+        "oneline": oneline,
     }
 )  # TASK-172: 12-hour times, CONSOLE-TIME-CT: in one zone
 templates.env.globals["console_tz"] = timefmt.zone_name
@@ -105,7 +106,7 @@ def _task_title(body: str, data_json: str | None) -> str:
         title = t if isinstance(t, str) else ""
     except ValueError:
         pass
-    title = title or (body.strip().splitlines() or [""])[0]
+    title = unmarked(title or (body.strip().splitlines() or [""])[0])
     return title if len(title) <= TITLE_MAX else title[: TITLE_MAX - 1] + "…"
 
 
