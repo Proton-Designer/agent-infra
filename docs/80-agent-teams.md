@@ -126,7 +126,8 @@ and (model change) restart that member at a task boundary.
 
 **Compaction is enforced on adopted teams too** (2026-11-28). The hub's state-report answer carries each member's `compact_at_pct` (the rules resolver); the supervisor runs the managed team's compaction state machine at that percentage: idle only, one member at a time, 10-minute cooldown, checkpoint to `RESUME_PLAN-<agent>.md` then `/compact` (never `/clear`), then "Resume" (kept until the pane is free). A lead on the `task_boundary` policy compacts at 40%, as in managed teams. Hosted members under a usage pause are left alone. It types only into a pane that is waiting with nothing typed and no dialog (the lead's pane is Ayman's chat). Opt out: the team's compaction policy `off`. An unknown context is never compacted. Every adopted launch script also exports `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` = the rule + 5 (max 90) as the net under it, from the member's next start. The console labels every rule by how it is held: *Enforced by hub*, *Safety net*, *Reminder only*.
 
-Usage monitor mechanics reuse `pause-gate.sh` + `capture-usage-statusline.sh`: the supervisor reads the shared usage file;
+Usage monitor mechanics reuse `pause-gate.sh` + `capture-usage-statusline.sh`: the supervisor reads the account's figures, dated by
+Claude's last answer and never by a status line's redraw (`policies.read_usage`);
 at the threshold it sends each busy member "checkpoint: save work, update RESUME_PLAN, stop at the next boundary", writes
 `PAUSE`, and at the reset time removes it and sends "resume from RESUME_PLAN". Visible on the team page.
 
