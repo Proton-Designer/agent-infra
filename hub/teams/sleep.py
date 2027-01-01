@@ -45,11 +45,11 @@ async def own(db: Database, kind: str, ident: str) -> str | None:
 
 
 async def mode_of(db: Database, agent_id: str) -> str:
-    """The agent's own setting, else its team's, else "sleeps when idle"."""
+    """The agent's own setting, else its team's ("always on" if any of its teams says so), else "sleeps when idle"."""
     row = await db.fetchone(
         "SELECT COALESCE((SELECT mode FROM sleep_settings WHERE kind='agent' AND id=:a),"
         " (SELECT s.mode FROM team_members m JOIN sleep_settings s ON s.kind='team' AND s.id=m.team_id"
-        " WHERE m.agent_id=:a AND m.removed_at IS NULL LIMIT 1), 'sleeps') AS mode",
+        " WHERE m.agent_id=:a AND m.removed_at IS NULL ORDER BY s.mode LIMIT 1), 'sleeps') AS mode",
         {"a": agent_id},
     )
     return row["mode"] if row else SLEEPS
@@ -64,7 +64,7 @@ async def setting(db: Database, kind: str, ident: str) -> dict[str, Any] | None:
     if kind == "agent":
         row = await db.fetchone(
             "SELECT s.mode FROM team_members m LEFT JOIN sleep_settings s ON s.kind='team' AND s.id=m.team_id"
-            " WHERE m.agent_id=? AND m.removed_at IS NULL LIMIT 1",
+            " WHERE m.agent_id=? AND m.removed_at IS NULL ORDER BY s.mode IS NULL, s.mode LIMIT 1",
             (ident,),
         )
         out |= {"team": row is not None, "inherited": (row and row["mode"]) or SLEEPS}

@@ -76,6 +76,24 @@ async def test_always_on_is_the_agents_own_setting_else_its_teams(hub):
     assert await why(hub) == []  # its own setting wins
     await sleep.set_mode(hub.db, "agent", "eng1", None, "ayman")
     assert await why(hub) == ["it is set to always on"]
+    await run(
+        hub,
+        "INSERT INTO teams(id, name, host, created_at, updated_at) VALUES ('t0', 'U', 'mini', ?, ?)",
+        iso(),
+        iso(),
+    )
+    await run(
+        hub,
+        "INSERT INTO team_members(team_id, agent_id, role_title, model, added_at) VALUES ('t0', 'eng1', 'E', 'sonnet', ?)",
+        iso(),
+    )
+    assert (
+        await sleep.mode_of(hub.db, "eng1") == "always"
+    )  # the other team's row, whichever comes first
+    got = await sleep.setting(hub.db, "agent", "eng1")
+    assert got is not None and got["inherited"] == "always"
+    await sleep.set_mode(hub.db, "team", "t0", "sleeps", "ayman")
+    assert await sleep.mode_of(hub.db, "eng1") == "always"
     with pytest.raises(ValueError):
         await sleep.set_mode(hub.db, "agent", "eng1", "never", "ayman")
 
