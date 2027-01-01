@@ -9,7 +9,7 @@ from typing import Any
 from urllib.parse import quote
 
 from hub.console import channels
-from hub.console.text import reveal
+from hub.console.text import MARKS, reveal
 from hub.db.conn import Database
 
 EACH = 6  # rows of one group: the next letter narrows it
@@ -45,7 +45,7 @@ async def said(db: Database, owner: str, query: str, limit: int) -> list[dict[st
     )
     out = []
     for r in rows:
-        text = " ".join(str(reveal(r["body"])).split())
+        text = " ".join(MARKS.sub("", str(reveal(r["body"]))).split())
         at = min((i for w in words if (i := text.casefold().find(w.casefold())) >= 0), default=0)
         cut = max(0, at - 30)  # the words found are in sight, not cut off at the end
         out.append(

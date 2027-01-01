@@ -6,7 +6,7 @@
 .h-map .h-hello>*{pointer-events:auto}.h-map .h-hello form{align-self:end}.h-map .h-hello .cmp{background:color-mix(in srgb,var(--s1) 82%,transparent);backdrop-filter:blur(10px)}
 .h-map .h-big{font-size:34px!important;letter-spacing:-.02em}
 .h-mapsay{margin:8px 0 0;font-size:13.5px;color:var(--muted)}
-.h-maptip{position:absolute;pointer-events:none;padding:5px 10px;border-radius:999px;background:var(--s3);border:1px solid var(--line2);font-size:13px;white-space:nowrap;transform:translate(-50%,-150%);max-width:80%;overflow:hidden;text-overflow:ellipsis}
+.h-maptip{position:absolute;pointer-events:none;padding:5px 10px;border-radius:999px;background:var(--s3);border:1px solid var(--line2);font-size:13px;white-space:nowrap;transform:translate(-50%,-150%);max-width:80%;overflow:hidden;text-overflow:ellipsis}.h-maptip.pick{pointer-events:auto;cursor:pointer;min-height:44px;padding:0 16px;display:flex;align-items:center;font-size:14px;transform:translate(-50%,-125%)}.h-maptip[hidden]{display:none}
 .h-mapbtn{position:absolute;right:10px;bottom:10px;min-height:32px;padding:0 10px;font-size:13px;color:var(--muted);background:transparent;border-color:transparent}
 .h-map.off{min-height:0;background:none;border:0;overflow:visible}.h-map.off canvas,.h-map.off .h-maptip{display:none}.h-map.off .h-hello{min-height:0;padding:0 0 30px;grid-template-columns:minmax(0,auto) minmax(0,1fr);gap:24px}.h-map.off .h-big{font-size:26px!important}
 .h-maplist{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}.h-maplist:focus-within{width:auto;height:auto;clip-path:none;right:12px;top:12px;max-height:80%;overflow:auto;padding:10px 14px;background:var(--s3);border-radius:var(--r-sm);z-index:2}

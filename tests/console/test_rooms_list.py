@@ -299,3 +299,16 @@ async def test_filter_text_names_members_of_small_rooms_but_not_the_big_feeds(hu
     assert "duet" not in q_of("#ops") and "oauth-claude" not in q_of(
         "#general"
     )  # the feed has everyone in it
+
+
+async def test_the_preview_shows_no_markdown_marks(hub):
+    await agent(hub, "lead", "claude_code", "Lead")
+    await room(hub, "dm:ayman:lead", ["ayman", "lead"], kind="dm")
+    await say(hub, "dm:ayman:lead", "lead", iso(), "## Report\n**23:30**: `hub.db` and __init__")
+    c = await login(hub)
+    page = (await c.get("/dashboard/channels")).text
+    assert (
+        "Report 23:30: hub.db and __init__" in page and "**23:30**" not in page.split('"cprev"')[1]
+    )
+    hits = (await c.get("/dashboard/chat/find?q=23:30")).text
+    assert "Report 23:30: hub.db" in hits and "**" not in hits

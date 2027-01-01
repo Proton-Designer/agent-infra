@@ -690,7 +690,7 @@ async def test_the_migration_closes_rows_left_open_and_keeps_the_real_ones(tmp_p
 WRITERS = {
     "hub/delivery/tasks.py": 3,  # claim, update, release (holder gone)
     "hub/rules/hygiene.py": 1,  # a commit that names the card
-    "hub/teams/blockers.py": 2,  # park, block
+    "hub/teams/blockers.py": 3,  # park, block, a new card that starts after another (block_task would post and ring; there is nobody to tell yet)
     "hub/teams/cardtruth.py": 1,  # nobody's card, a week untouched
     "hub/teams/coverage.py": 1,  # the hub's own dead cards
     "hub/teams/derive.py": 1,  # git

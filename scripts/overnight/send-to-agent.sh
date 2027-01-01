@@ -21,9 +21,11 @@
 #   arrived labeled as from the lead). Sender = $SENDER, else the caller's tmux window name.
 # - @file sends the same one-line pointer to that file.
 # - It types only through hub_teams/typeonce.py (run it in the background: a busy pane is waited for).
+# - --after <card> / --when-live <card> (with --new): the card waits, so nothing is typed: the message goes into the card and the hub
+#   opens it and tells the member. A card the hub did not record is NOT SENT (typing it would start the work at once).
 # Prints DELIVERED or NOT SENT (exit 0 / 3).
 set -u
-card=""; title=""; nocard=""; given=0; specfile=""; flag="--card"
+card=""; title=""; nocard=""; given=0; specfile=""; flag="--card"; later=()
 args=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -34,6 +36,7 @@ while [ $# -gt 0 ]; do
     --spec) [ $# -ge 2 ] && [ -r "$2" ] && [ -f "$2" ] || { echo "--spec needs a readable file" >&2; exit 2; }
       specfile="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"; shift 2 ;;
     --no-card) nocard=1; given=$((given+1)); shift ;;
+    --after|--when-live) [ $# -ge 2 ] && [ -n "$2" ] || { echo "$1 needs a card id" >&2; exit 2; }; later=("$1" "$2"); shift 2 ;;
     *) args+=("$1"); shift ;;
   esac
 done
@@ -61,6 +64,7 @@ if [ "$given" -ne 1 ]; then
   echo "REFUSED: say what card this task is: --card <id>, --review <id>, --second-review <id>, --new \"<title>\", or --no-card for chat that is no task." >&2; exit 5
 fi
 if [ -n "$specfile" ] && [ -z "$title" ]; then echo "REFUSED: --spec goes with --new" >&2; exit 5; fi
+if [ ${#later[@]} -gt 0 ] && [ -z "$title" ]; then echo "REFUSED: --after and --when-live go with --new" >&2; exit 5; fi
 dir="${3:-${SD:-/tmp}/wip}"
 mkdir -p "$dir" 2>/dev/null || dir=/tmp
 if [[ "$msg" == @* ]]; then
@@ -81,8 +85,15 @@ if [ -z "$nocard" ]; then
     spec="${2#@}"; [[ "$2" == @* ]] || spec="${f:-}"
     spec="${specfile:-$spec}"
     [ -n "$spec" ] && what+=(--spec "$spec")
+    [ ${#later[@]} -gt 0 ] && what+=("${later[@]}" --details "$msg")  # the card is the only place the message goes
   fi
   got=$("$hubcard" sent "$member" "${what[@]}"); rc=$?
+  if [ ${#later[@]} -gt 0 ]; then
+    case "$rc" in
+      0) echo "CARD $got waits; the hub opens it and tells $member"; exit 0 ;;
+      2|4|126|127) echo "NOT SENT $target: the hub did not record the card, and a task that waits is not typed." >&2; exit 3 ;;
+    esac
+  fi
   case "$rc" in
     0) msg="$msg (card $got)"; echo "CARD $got" ;;
     2|4|126|127) echo "WARNING: the hub did not record this task (no card move). Delivering anyway." >&2

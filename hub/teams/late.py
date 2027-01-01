@@ -57,7 +57,7 @@ def shown(r: Any) -> dict[str, Any]:
 
 def marks(t: dict[str, Any]) -> list[str]:
     """Those words, for the console."""
-    return [t[k]["text"] for k in ("late_changes", "unreviewed") if t.get(k)]
+    return [t[k]["text"] for k in ("same_twice", "late_changes", "unreviewed") if t.get(k)]
 
 
 async def keep_in(

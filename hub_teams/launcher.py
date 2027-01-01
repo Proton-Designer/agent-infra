@@ -477,6 +477,7 @@ unset {PARENT_VARS}
 export PATH={q(str(spec.team_dir / "bin"))}:"$PATH"
 SID="${{TEAM_SESSION_ID:-{m.session_id}}}"
 if ls "${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}"/projects/*/"$SID".jsonl >/dev/null 2>&1; then SESS=(--resume "$SID"); else {fresh}; fi
+unset TEAM_SESSION_ID TEAM_NEW_SESSION  # for this start only: whatever the member starts itself (a team, a tmux server) is not this session
 {channel}{remote}{run}
 """
 

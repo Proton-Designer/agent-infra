@@ -6,6 +6,7 @@ import os
 import shutil
 import sqlite3
 import tempfile
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -44,6 +45,35 @@ async def test_names_states_and_counts_and_no_words(pad):  # noqa: F811
 async def test_only_his_session(hub, c):  # noqa: F811
     assert (await c.get(URL)).status_code == 200
     assert (await client(hub.app).get(URL)).status_code in (401, 403)
+
+
+def _first_tap_names_the_next_opens(page, base: str) -> None:
+    """A finger cannot hover: a tap says who it is and stays on Home, a tap on that name opens it."""
+    tip = "document.querySelector('.h-maptip')"
+    page.send("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=5)
+    left, top, w, h = page.js("(() => { const r = document.querySelector('#h-map canvas').getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; })()")  # fmt: skip
+    for i in range(400):  # across the middle, where the teams go round
+        x, y = left + 30 + (i * 37) % (w - 60), top + h * 0.42 + (i * 11) % (h * 0.3)
+        page.send("Input.dispatchTouchEvent", type="touchStart", touchPoints=[{"x": x, "y": y}])
+        page.send("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
+        # looked at from here, for a while: a slow machine draws late, and a second tap on the same one would open its page
+        shown = False
+        for _ in range(8):
+            time.sleep(0.05)
+            if shown := page.js(f"!{tip}.hidden"):
+                break
+        if shown:
+            break
+    said = page.js(f"{tip}.textContent")
+    assert said.endswith(" · Open") and page.js("location.pathname") == "/dashboard/home-next", said
+    box = page.js(f"(() => {{ const r = {tip}.getBoundingClientRect(); return [r.left, r.right, r.height]; }})()")  # fmt: skip
+    assert box[0] >= left and box[1] <= left + w and box[2] >= 43.5, box
+    if shots := os.environ.get("BOARD_SHOTS"):
+        page.shot(Path(shots) / "map-390-tapped.png")
+    page.click(".h-maptip")
+    qa.until(page, "/^\\/dashboard\\/(agents\\/teams|dm)\\//.test(location.pathname)", "its page")
+    page.send("Emulation.setTouchEmulationEnabled", enabled=False)
+    page.goto(f"{base}/dashboard/home-next", 1.0)
 
 
 def test_the_map_in_a_browser() -> None:
@@ -95,6 +125,8 @@ def test_the_map_in_a_browser() -> None:
                 assert page.js("document.documentElement.scrollWidth") <= width
                 if shots:
                     page.shot(Path(shots) / f"map-{width}-{theme}.png")
+            if mobile:
+                _first_tap_names_the_next_opens(page, base)
             page.click("#h-mapbtn")
             qa.until(page, "document.getElementById('h-map').classList.contains('off')", "hidden")
             page.goto(f"{base}/dashboard/home-next", 1.0)

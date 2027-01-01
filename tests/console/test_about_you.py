@@ -158,6 +158,7 @@ async def test_a_name_is_added_and_removed_without_retyping_the_list(hub):
     c = await login(hub)
     await press(c, "list", name="named", entries="dana@kite.example", add="lee@kite.example")
     page = (await c.get("/dashboard/board/about")).text
+    assert 'placeholder="like pat@example.com"' in page  # "Named people" takes addresses
     assert (
         'aria-label="Remove dana@kite.example"' in page
         and 'aria-label="Remove lee@kite.example"' in page
