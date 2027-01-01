@@ -61,13 +61,23 @@ async def test_delivery_counts_only_agents_that_were_there(hub):  # noqa: F811
     two = await _message(hub.db, room, "a", 200, mentions=["b"])  # read with a later one
     three = await _message(hub.db, room, "a", 210, mentions=["b"])
     await _read(hub.db, room, "b", three, 230)
-    await _message(hub.db, room, "a", 300, mentions=["b"])  # never read
+    await _message(hub.db, room, "a", 300, mentions=["b"])  # read at last with the one of 10000
     await _message(hub.db, room, "a", 310, mentions=["b"], kind="system")  # nobody's to read
     await _message(hub.db, room, "a", 5000, mentions=["b"])  # b was last there long before
     await _message(hub.db, room, "a", 90000, mentions=["b"])  # the next day
+    await _message(hub.db, room, "a", 7000, mentions=["b"], kind="task_update")  # rings nobody
+    async with hub.db.write() as c:  # b in a long turn: no read and no message, but tool calls
+        for i, s in enumerate((6900, 9950)):
+            await c.execute(
+                "INSERT INTO audit_log(id, at, agent_id, action) VALUES (?,?,'b','mcp.move_task')",
+                (f"call{i}", _at(s)),
+            )
+    long = await _message(hub.db, room, "a", 10000, mentions=["b"])
+    await _read(hub.db, room, "b", long, 11000)
+    await _message(hub.db, room, "a", 11100, mentions=["b"])  # never read
     assert two
     got = measure.delivery(_open(hub), START, END)
-    assert got == {"n": 3, "half": 20.0, "nine_of_ten": 30.0, "unread": 1}
+    assert got == {"n": 5, "half": 30.0, "nine_of_ten": 10700.0, "unread": 1}
 
 
 @pytest.mark.asyncio
@@ -108,6 +118,8 @@ async def test_the_hub_writes_down_how_long_it_stood_still(hub):  # noqa: F811
     lag.add(0.1)
     for day in ("2026-12-31", "2027-01-01", "2027-01-02"):
         second = lag.taken(second, day)
+    for wrong in ("damaged", "[1]", '{"x": 3}', '{"x": {"longest_ms": 1}}'):
+        assert json.loads(lag.taken(wrong, "x")) == {"x": {"longest_ms": 0, "over_1s": 0}}
     assert json.loads(lag.taken("damaged", "x")) == {"x": {"longest_ms": 0, "over_1s": 0}}
     con = _open(hub)
     assert measure.stood_still(con, "2026-12-30") is None

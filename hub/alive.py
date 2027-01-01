@@ -205,7 +205,9 @@ class Lag:
         with contextlib.suppress(ValueError, TypeError):
             old = json.loads(before or "{}")
         days = old if isinstance(old, dict) else {}
-        had = days.get(day) or {"longest_ms": 0, "over_1s": 0}
+        had = days.get(day)
+        if not isinstance(had, dict) or not {"longest_ms", "over_1s"} <= had.keys():
+            had = {"longest_ms": 0, "over_1s": 0}
         days[day] = {
             "longest_ms": max(had["longest_ms"], round(self.longest * 1000)),
             "over_1s": had["over_1s"] + self.over_1s,

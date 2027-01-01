@@ -24,7 +24,9 @@ from ops import health
 from ops.paths import Layout
 
 KEEP_DAYS = 90
-LIVE_S = 600  # a recipient that read or wrote something in the ten minutes before was there to read
+LIVE_S = (
+    600  # a recipient that read, wrote or called a tool in the ten minutes before was there to read
+)
 ASKED = 10  # times each question is put; the middle answer counts
 HUB = "http://127.0.0.1:8700"
 # what an agent asks all day; all five only read, and the self-test's own identity may ask them
@@ -75,7 +77,7 @@ def spread(values: Iterable[float]) -> Numbers:
 
 def delivery(c: sqlite3.Connection, start: datetime, end: datetime) -> Numbers:
     """Seconds from a message to the moment its recipient read it: direct messages and mentions, between agents that were there
-    when it was sent. Without that the number mostly shows who was switched off. `unread` = such a message not read by now."""
+    when it was sent, without the card changes nobody is rung for. Else the number mostly shows who was switched off. `unread` = such a message not read by now."""
     people = {r[0] for r in c.execute("SELECT id FROM agents WHERE kind IN ('human','system')")}
     others: dict[str, set[str]] = defaultdict(set)
     for room, agent in c.execute(
@@ -84,7 +86,7 @@ def delivery(c: sqlite3.Connection, start: datetime, end: datetime) -> Numbers:
         others[room].add(agent)
     lo, hi = _text(start), _text(end)
     early = _text(start - timedelta(seconds=LIVE_S))
-    seen: dict[str, list[float]] = defaultdict(list)  # agent -> when it read or wrote, in order
+    seen: dict[str, list[float]] = defaultdict(list)  # agent -> when it did something
     reads: dict[tuple[str, str], list[tuple[int, float]]] = defaultdict(list)
     for room, agent, kind, seq, at in c.execute(
         "SELECT room_id, agent_id, kind, seq, at FROM receipt_events WHERE at>=? ORDER BY id",
@@ -101,9 +103,15 @@ def delivery(c: sqlite3.Connection, start: datetime, end: datetime) -> Numbers:
     ).fetchall()
     for _seq, _room, sender, _m, at, _k in messages:
         seen[sender].append(_seconds(at))
+    # an agent in a long turn neither reads nor writes, and its messages wait the longest: its tool calls count too
+    for agent, at in c.execute(
+        "SELECT agent_id, at FROM audit_log WHERE at>=? AND at<? AND action LIKE 'mcp.%' AND agent_id IS NOT NULL",
+        (early, hi),
+    ):
+        seen[agent].append(_seconds(at))
     waits, unread = [], 0
     for seq, room, sender, mentions, at, kind in messages:
-        if at < lo or kind in ("system", "status"):
+        if at < lo or kind in ("system", "status", "task_update"):
             continue
         named = set(json.loads(mentions)) if mentions else set()
         sent = _seconds(at)
