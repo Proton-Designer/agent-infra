@@ -109,6 +109,11 @@ async def test_done_comes_only_from_the_creator_or_ayman_accepting_a_report_with
         "accepted",
         "sent_back",
     ]
+    # his accept has no words of his: the sentence is the hub's
+    assert [r["sender_id"] for r in await messages_to(hub.db, LEAD, "decision")] == [
+        "ayman",
+        "system",
+    ]
     assert (await t.call("lead", "POST", f"{base}/reports", json=claim)).status_code in (404, 409)
 
 
