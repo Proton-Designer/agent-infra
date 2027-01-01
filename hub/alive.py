@@ -35,6 +35,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+from hub.console import timefmt
 from hub.db.conn import Database
 
 log = logging.getLogger("hub.alive")
@@ -240,7 +241,7 @@ async def _database(db: Database, every_s: float) -> None:
                 await c.execute(
                     "INSERT INTO hub_state(key, value, updated_at, updated_by) VALUES (?,?,?,'alive')"
                     " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
-                    (LAG_KEY, lag.taken(row[0] if row else None, f"{datetime.now():%Y-%m-%d}"), at),
+                    (LAG_KEY, lag.taken(row[0] if row else None, timefmt.ymd(at)), at),
                 )
             beat()
         except Exception as e:  # noqa: BLE001  the next pass tries again

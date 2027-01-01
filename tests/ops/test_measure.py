@@ -12,6 +12,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from hub import alive
+from hub.console import timefmt
 from hub.db.util import new_id
 from ops import measure
 from ops.__main__ import main as ops_main
@@ -132,7 +133,7 @@ async def test_the_database_part_stores_it(hub):  # noqa: F811
             await asyncio.sleep(0.01)
     finally:
         task.cancel()
-    assert row and set(json.loads(row[0])[f"{datetime.now():%Y-%m-%d}"]) == {
+    assert row and set(json.loads(row[0])[timefmt.ymd(datetime.now(UTC).isoformat())]) == {
         "longest_ms",
         "over_1s",
     }
