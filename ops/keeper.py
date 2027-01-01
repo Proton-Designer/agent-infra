@@ -3,12 +3,13 @@ forgotten, stays so until somebody looks. One run a minute, at most one step in 
 
 `decide` is the whole judgement and touches nothing: table, memory of the last runs, what the services answered and what is going
 on -> the new memory and at most one step. All limits are in it:
-- root first: a service whose need is not well is left alone;
+- root first: a service whose need does not answer is left alone;
 - one repair at a time on the whole Mini: TERM, then KILL if the same process is still there;
 - 2 repairs an hour and 4 a day for one service (loading: 3 an hour), and 2 that did not hold are enough: then it gives up, says so
   once, and tries again quietly every 6 hours. 30 healthy minutes = the repair held;
 - nothing during a deploy, a pause, the first 10 minutes after a boot, or right after the keeper itself did not run (sleep): each of
   these starts the counting again;
+- a loop that ended and that two restarts did not bring back (a bridge with a bad sign-in) is told, then left: the service works;
 - on an overloaded Mini slow is not silent, for at most 15 minutes;
 - PRACTICE for every service that HUB_KEEPER_ON does not name: one line "would ..." per fault, nothing else.
 
@@ -82,6 +83,8 @@ def fresh() -> dict:
         "unloaded": 0,
         "since": 0.0,  # when this phase, or the last step in it, began
         "step": "",
+        "fault": "",  # what the last repair was for: silent | loop | unloaded
+        "dead": False,  # the last look got no answer: whoever needs it is not judged meanwhile
         "pid": 0,
         "down": 0.0,  # the first look that went wrong
         "slow": 0.0,
@@ -167,7 +170,7 @@ def _count_again(m: dict) -> None:
 
 
 def _well(m: dict) -> bool:
-    return m["phase"] != "off" and not m["bad"] and not m["unloaded"] and not m["slow"]
+    return m["phase"] != "off" and not m["dead"]
 
 
 def _look(s, mem: dict, a: Answer, world: World, out: Decision) -> None:
@@ -178,6 +181,7 @@ def _look(s, mem: dict, a: Answer, world: World, out: Decision) -> None:
         return
     if m["phase"] == "off":
         m["phase"] = "ok"
+    m["dead"] = not a.loaded or (not a.ok and a.fault != "loop")
     if not a.loaded:
         m.update(bad=0, slow=0.0)
         m["unloaded"] += 1
@@ -191,10 +195,7 @@ def _look(s, mem: dict, a: Answer, world: World, out: Decision) -> None:
         return
     m["down"] = m["down"] or world.now
     if not all(_well(mem[n]) for n in s.needs if n in mem):
-        _count_again(m)
-        m["bad"] = (
-            1  # not well itself, for whoever needs it; but its time only counts from when its needs are well
-        )
+        _count_again(m)  # its time only counts from when its needs are well
         return
     if a.fault == "silent" and (world.danger or world.load > LOAD_PER_CORE):
         m["slow"] = m["slow"] or world.now
@@ -262,9 +263,17 @@ def _begin(s, m: dict, a: Answer, world: World, out: Decision) -> None:
                 _note(s, why, "would " + ("load it" if do == "load" else "restart it"), None)
             )
         return
+    fault = a.fault if a.loaded else "unloaded"
+    if fault != m["fault"]:  # another fault than the one that was given up
+        m.update(
+            fault=fault,
+            not_held=0,
+            told=m["told"] and m["fault"] != "loop",
+            phase="ok" if m["phase"] == "given_up" else m["phase"],
+        )
     tried = m["loads" if do == "load" else "restarts"]
     if m["phase"] == "given_up":
-        if world.now - max([m["since"], *m["loads"], *m["restarts"]]) < AGAIN_S:
+        if fault == "loop" or world.now - max([m["since"], *m["loads"], *m["restarts"]]) < AGAIN_S:
             return
     else:
         an_hour, a_day = LOADS if do == "load" else RESTARTS
@@ -274,7 +283,7 @@ def _begin(s, m: dict, a: Answer, world: World, out: Decision) -> None:
             out.notes.append(_note(s, why, "gave up", False))
             if not m["told"]:
                 m["told"] = True
-                out.say.append(_sentence(s, m, do))
+                out.say.append(_sentence(s, m))
             return
     tried.append(world.now)
     m.update(phase="repairing", step=do, since=world.now, pid=a.pid)
@@ -286,11 +295,16 @@ def _note(s, what: str, did: str, held: bool | None) -> dict:
     return {"service": s.name, "what": what, "did": did, "held": held}
 
 
-def _sentence(s, m: dict, do: str) -> str:
+def _sentence(s, m: dict) -> str:
     since = time.strftime("%H:%M", time.localtime(m["down"] or m["since"]))
+    if m["fault"] == "loop":
+        return (
+            f"{s.called} works, but one of its background tasks has stopped since {since}, and "
+            "restarting it did not help. I leave it running."
+        )
     fault = (
         "is switched off and does not start"
-        if do == "load"
-        else "does not work, and restarting it did not help"
+        if m["fault"] == "unloaded"
+        else "does not answer, and restarting it did not help"
     )
     return f"{s.called} {fault}. Since {since}. I try again every 6 hours."

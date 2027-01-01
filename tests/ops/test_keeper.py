@@ -146,6 +146,35 @@ def test_an_ended_loop_counts_though_the_hub_answers_and_though_the_mini_is_slow
     assert m.run() == [("hub", "term")]
 
 
+def test_a_loop_that_no_restart_brings_back_is_told_once_and_the_hub_left_running():
+    m = Mini()
+    m.is_ = {"hub": LOOP}
+    m.run(30 * 60)
+    assert m.steps.count(("hub", "term")) == 2
+    assert len(m.say) == 1 and "I leave it running" in m.say[0]
+    m.steps.clear()
+    m.is_ = {
+        "hub": LOOP,
+        "brain-mcp": SILENT,
+    }  # the hub answers: what needs it is still looked after
+    m.run(5)
+    assert m.steps == [("brain-mcp", "term")]
+    m.steps.clear()
+    m.is_ = {"hub": SILENT}  # a hub that then freezes is a new fault, not one that was given up
+    m.run(4)
+    assert ("hub", "term") in m.steps
+
+
+def test_given_up_as_frozen_it_is_still_loaded_when_switched_off_and_forgotten():
+    m = Mini()
+    m.is_ = {"hub": SILENT}
+    m.run(60)
+    m.steps.clear()
+    m.is_ = {"hub": GONE}
+    m.run(2)
+    assert m.steps == [("hub", "load")] and len(m.say) == 1
+
+
 @pytest.mark.parametrize("busy", [{"load": 3.5}, {"danger": True}])
 def test_slow_is_not_silent_for_fifteen_minutes(busy):
     m = Mini(**busy)
@@ -319,7 +348,12 @@ def simulate(seed, minutes=1440):
             assert t.fault != "blip", (seed, minute, s, "it heals by itself")
             if s.do != "load":
                 needs = [things[n] for n in ROWS[s.service].needs]
-                assert all(n.loaded and not n.fault for n in needs), (seed, minute, s, "root")
+                assert all(n.loaded and n.fault in ("", "loop") for n in needs), (
+                    seed,
+                    minute,
+                    s,
+                    "root",
+                )
             if s.do == "kill":
                 assert s.pid == t.pid and steps[-1][1:] == (s.service, "term"), (seed, minute, s)
             steps.append((now, s.service, s.do))
