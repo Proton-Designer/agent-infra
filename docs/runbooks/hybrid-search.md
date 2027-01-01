@@ -20,7 +20,7 @@ back to text, `mode=vector` answers 503).
 
 ## Turning embeddings on in production
 1. `ollama pull nomic-embed-text` (or your `BRAIN_EMBED_MODEL`), then set `BRAIN_EMBEDDINGS=ollama` in `prod.env` (and the same on brain-mcp, which embeds the query: both read `prod.env`).
-2. Stop the indexer, rebuild so every note gets a vector, start it again: `launchctl bootout gui/$(id -u)/com.agent-infra.brain-indexer && scripts/prod.sh brain rebuild && launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.agent-infra.brain-indexer.plist` (`prod.sh brain rebuild` refuses while the indexer is running). Then `scripts/prod.sh restart brain-mcp`.
+2. Stop the indexer, rebuild so every note gets a vector, start it again: `scripts/prod.sh stop brain-indexer --why "a rebuild" && scripts/prod.sh brain rebuild; scripts/prod.sh start brain-indexer` (`prod.sh brain rebuild` refuses while the indexer is running). Then `scripts/prod.sh restart brain-mcp`.
 3. Without the rebuild the indexer still embeds notes as they change, but existing notes get no vector until they are touched.
 
 ## Search
