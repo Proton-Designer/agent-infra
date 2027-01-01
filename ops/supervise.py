@@ -1,6 +1,6 @@
 """Run a service command in its own process group and leave nothing of it behind.
 
-`ops run <service>` execs this (`python -I -S ops/supervise.py [--name S --run-dir D --takeover M] -- cmd...`, standard library
+`ops run <service>` execs this (`python -I -S ops/supervise.py [--name S --run-dir D --takeover M --good F] -- cmd...`, standard library
 only, so it stays small). The services are `uv run` chains: when launchd stopped a job whose service did not exit, it killed the
 top `uv` only and the inner uv and uvicorn lived on with parent 1 (BRAIN-MCP-ORPHANS). On SIGTERM/SIGINT/SIGHUP, or when our
 parent dies, the whole group gets SIGTERM, and SIGKILL after GRACE_S (below launchd's exit timeout of 5 s, as `launchctl print`
@@ -29,6 +29,7 @@ GRACE_S = 4.0
 KILL_S = 5.0  # after SIGKILL: how long a group may still be there before we give up
 STUCK_S = 60.0  # then the wait before the exit that lets launchd try again
 STUCK = 75
+HEALTHY_S = 60.0  # a service still up after this long started on good settings (--good)
 POLL_S = 0.1
 ABOUT_S = 5.0
 STARTS_KEPT = 50
@@ -307,7 +308,13 @@ def note_start(run_dir: str, name: str) -> None:
 
 
 def run(
-    cmd: list[str], grace: float = GRACE_S, name: str = "", run_dir: str = "", takeover: str = "off"
+    cmd: list[str],
+    grace: float = GRACE_S,
+    name: str = "",
+    run_dir: str = "",
+    takeover: str = "off",
+    good: str = "",
+    healthy: float = HEALTHY_S,
 ) -> int:
     asked: list[int] = []
     for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
@@ -342,7 +349,12 @@ def run(
         _signal_group(child.pid, signal.SIGTERM)
         return time.monotonic() + grace
 
+    healthy_at = time.monotonic() + healthy
     while child.poll() is None:
+        if good and deadline is None and time.monotonic() >= healthy_at:
+            with contextlib.suppress(OSError):  # the settings this start read become the good copy
+                os.replace(good, os.path.join(os.path.dirname(good), "prod.env.good"))
+            good = ""
         if deadline is None:
             if asked or os.getppid() != parent:
                 deadline = stop()
@@ -371,13 +383,17 @@ def main(argv: list[str]) -> int:
             for pid in members(g, table):
                 print(pid)
         return 0
-    options = {"--name": "", "--run-dir": "", "--takeover": "off"}
+    options = {"--name": "", "--run-dir": "", "--takeover": "off", "--good": ""}
     while len(argv) >= 2 and argv[0] in options:
         options[argv[0]], argv = argv[1], argv[2:]
     if argv[:1] == ["--"]:
         argv = argv[1:]
     return run(
-        argv, name=options["--name"], run_dir=options["--run-dir"], takeover=options["--takeover"]
+        argv,
+        name=options["--name"],
+        run_dir=options["--run-dir"],
+        takeover=options["--takeover"],
+        good=options["--good"],
     )
 
 

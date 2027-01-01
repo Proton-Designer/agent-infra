@@ -251,5 +251,7 @@ async def test_counts_are_the_restore_drill_yardstick_and_wipe_empties_them(g):
     c = await g.counts()
     assert c["notes"] == 2 and c["links"] >= 3 and c["embedded"] == 0 and c["suggested"] == 0
     assert await g.counts() == c  # stable: nothing random in it
+    assert await g.note_count() == c["notes"] > 0  # what brain/refill.py asks after every poll
     await g.clear_all()  # what `brain wipe --yes` runs
     assert await g.counts() == {"notes": 0, "links": 0, "embedded": 0, "suggested": 0}
+    assert await g.note_count() == 0

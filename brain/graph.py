@@ -419,6 +419,13 @@ class Neo4jGraph:
 
         await self._write(work)
 
+    async def note_count(self) -> int:
+        async def work(tx: Any) -> int:
+            rec = await (await tx.run(q.NOTE_COUNT)).single()
+            return int(rec["notes"])
+
+        return await self._read(work)
+
     async def counts(self) -> dict[str, int]:
         """Notes, links (real relations only), embedded notes and suggested links: the restore drill's yardstick."""
 
