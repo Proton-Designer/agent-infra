@@ -331,3 +331,27 @@ def test_only_a_step_counts_as_something_that_happened_not_the_notes_about_it(ri
     rig.run(40)  # two restarts that do not help, then given up
     got = rig.incidents()
     assert len(got) > 3 and [x["did"] for x in got if counted(x)] == ["term", "term", "gave up"]
+
+
+def test_a_broken_python_folder_gets_its_try_and_nothing_else_is_judged(tmp_path, monkeypatch):
+    rig = Rig(tmp_path, monkeypatch)
+    folder = rig.data / "deploy"
+    folder.mkdir()
+    (folder / "uv.lock").write_text("")  # a release with no .venv at all
+    (tmp_path / "agents" / "com.agent-infra.hub.plist").write_text("")
+    started: list[str] = []
+    monkeypatch.setattr(kr.venv_repair, "start", started.append)
+    monkeypatch.setenv("HUB_VENV_REPAIR", "on")
+    monkeypatch.setenv("HUB_KEEPER_ON", "hub")
+    rig.is_ = {"hub": SILENT}
+    held = hold.take(str(rig.data))
+    rig.run(3)
+    os.close(held)
+    assert started == []  # never beside a deploy
+    rig.run(1)
+    assert started == [str(rig.data)]
+    state = json.loads((rig.run_dir / "keeper.json").read_text())
+    assert state["quiet"] == "the Python folder is being mended" and rig.done() == []
+    rig.run(6)
+    assert started == [str(rig.data)]  # one try; the services are judged again, as ever
+    assert any(x.startswith("kill SIGTERM") for x in rig.done())
