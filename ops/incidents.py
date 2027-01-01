@@ -3,6 +3,9 @@ A line: {id, at, key, what, did, held: true|false|null, by}. `key` names the ser
 "job:backup"); `what` and `did` are fixed sentences, never the output of a program. The hub reads it and opens a card for what
 comes back (hub/machines/incidents.py).
 
+Nobody waits for a note: the hub's start, the keeper and the nightly backup write them. A lock that is not free within 2 s (a
+writer frozen with it in hand) is done without: one short appended line is whole by itself, and nothing is trimmed then.
+
 Kept 90 days, and never over 5 MB. The last KEEP_LAST lines stay whatever their age: a clock that jumps ahead must not empty the
 list. Standard library only, and the Python of Apple's tools (3.9) reads it: ops/supervise.py and the keeper run without ours."""
 
@@ -18,6 +21,7 @@ FILE = "incidents.jsonl"
 MAX_BYTES, TRIM_TO = 5_000_000, 4_000_000
 KEEP_S = 90 * 86400
 KEEP_LAST = 500
+LOCK_WAIT_S, LOCK_STEP_S = 2.0, 0.05
 _AT = "%Y-%m-%dT%H:%M:%SZ"
 
 
@@ -33,19 +37,33 @@ def add(run_dir: str, key: str, what: str, did: str, held: bool | None, by: str)
     path = os.path.join(run_dir, FILE)
     lock = os.open(path + ".lock", os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        fcntl.flock(lock, fcntl.LOCK_EX)  # a trim must not lose what another writer appends
+        locked = _lock(lock)  # a trim must not lose what another appends: only its holder trims
         with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a") as f:
             f.write(json.dumps(line) + "\n")
-        _trim(path, stamp(now - KEEP_S))
+        if locked:
+            _trim(path, stamp(now - KEEP_S))
     finally:
         os.close(lock)
     return line
 
 
+def _lock(fd: int) -> bool:
+    """False: somebody else kept it all of LOCK_WAIT_S."""
+    end = time.monotonic() + LOCK_WAIT_S
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            if time.monotonic() >= end:
+                return False
+            time.sleep(LOCK_STEP_S)
+
+
 def _at(line: bytes) -> str:
     try:
         return str(json.loads(line)["at"])
-    except (ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError, RecursionError):
         return ""  # a torn line: it goes with the next trim
 
 

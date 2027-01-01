@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
+import os
 import time
 from pathlib import Path
 
@@ -59,3 +61,20 @@ def test_a_torn_line_does_not_stop_the_writer(tmp_path):
     (tmp_path / incidents.FILE).write_text('{"id": "half')
     incidents.add(str(tmp_path), "a:b", "w", "d", None, "t")
     assert "w" in (tmp_path / incidents.FILE).read_text()
+
+
+def test_a_writer_frozen_with_the_lock_holds_nobody_up_and_nothing_is_trimmed(tmp_path, monkeypatch):  # fmt: skip
+    monkeypatch.setattr(incidents, "KEEP_LAST", 1)
+    old(tmp_path, 5, days=91)
+    held = os.open(tmp_path / f"{incidents.FILE}.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(held, fcntl.LOCK_EX)  # another open file: it conflicts as another program's would
+    try:
+        t0 = time.monotonic()
+        incidents.add(str(tmp_path), "a:b", "written all the same", "d", True, "t")
+        assert time.monotonic() - t0 < 3
+    finally:
+        os.close(held)
+    got = lines(tmp_path)
+    assert len(got) == 6 and got[-1]["what"] == "written all the same"
+    incidents.add(str(tmp_path), "a:b", "now alone", "d", True, "t")  # with the lock again it trims
+    assert [x["what"] for x in lines(tmp_path)] == ["written all the same", "now alone"]

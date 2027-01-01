@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import signal
@@ -123,3 +124,19 @@ def test_every_scheduled_job_of_the_repo_is_started_through_it():
         args = plistlib.loads((root / file).read_bytes())["ProgramArguments"]
         at = next(i for i, a in enumerate(args) if a.endswith("ops/job.py"))
         assert args[at + 1 : at + 3] == [name, "--every"] and "--" in args, file
+
+
+def test_the_command_runs_while_another_program_holds_the_lists_lock(tmp_path):
+    assert run(tmp_path, "/usr/bin/true") == 0
+    lock = os.open(tmp_path / "run" / "incidents.jsonl.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    try:
+        note_path = tmp_path / "run" / "jobs" / "backup.json"
+        note_path.write_text(
+            json.dumps({**note(tmp_path), "end": None})
+        )  # a note is due before the command
+        mark = tmp_path / "ran"
+        assert run(tmp_path, "/usr/bin/touch", str(mark)) == 0 and mark.exists()
+    finally:
+        os.close(lock)
+    assert incidents(tmp_path) == [("job:backup", "a run of it did not come to its end")]

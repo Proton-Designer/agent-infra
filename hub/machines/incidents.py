@@ -174,30 +174,48 @@ def wanted(
     return out
 
 
+def _line(got: Any) -> bool:
+    """A line as the writer makes it. Anything else is passed over: one odd line must not fail every look for 90 days."""
+    return isinstance(got, dict) and all(isinstance(got.get(k), str) for k in ("at", "key", "what", "did", "by"))  # fmt: skip
+
+
+def _job(got: Any) -> bool:
+    """A job's note as ops/job.py writes it: a name, and numbers a date can be made of."""
+
+    def number(x: Any, most: float) -> bool:
+        return isinstance(x, int | float) and not isinstance(x, bool) and 0 < x < most
+
+    return (
+        isinstance(got, dict)
+        and isinstance(got.get("name"), str)
+        and number(got.get("every_s"), 400 * 86400)
+        and all(got.get(k) is None or number(got[k], 4e9) for k in ("first", "good"))
+    )
+
+
+def _json(text: str) -> Any:
+    try:
+        return json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+
+
 def read_lines(run: Path) -> list[dict]:
     try:
         text = (run / "incidents.jsonl").read_text(errors="replace")
     except OSError:
         return []
-    out = []
-    for raw in text.splitlines():
-        try:
-            got = json.loads(raw)
-        except ValueError:
-            continue
-        if isinstance(got, dict):
-            out.append(got)
-    return out
+    return [got for raw in text.splitlines() if _line(got := _json(raw))]
 
 
 def read_jobs(run: Path) -> list[dict]:
     out = []
     for path in sorted((run / "jobs").glob("*.json")):
         try:
-            got = json.loads(path.read_text())
-        except (OSError, ValueError):
+            got = _json(path.read_text(errors="replace"))
+        except OSError:
             continue
-        if isinstance(got, dict):
+        if _job(got):
             out.append(got)
     return out
 

@@ -267,3 +267,17 @@ async def test_a_card_that_fails_half_way_is_tried_once_a_day(world, monkeypatch
     assert len(tried) == 1
     await world.look(timedelta(days=1, minutes=1))
     assert len(tried) == 2
+
+
+async def test_an_odd_line_or_note_is_passed_over_and_the_rest_still_counts(world, tmp_path):
+    run = tmp_path / "data" / "run"
+    odd = [{**line(), "what": ["a", "list"], "by": "job"}, {**line(), "key": 7}, [1, 2], "words", {**line(), "did": None}]  # fmt: skip
+    world.happened(*odd, line(), line(), line())
+    with (run / "incidents.jsonl").open("a") as f:
+        f.write("[" * 100_000 + "\n{half\n")
+    good = {"name": "x", "every_s": 3600, "first": 1.0, "good": None}
+    for n, bad in enumerate([{**good, "every_s": 1e300}, {**good, "first": float("inf")}, {**good, "good": "soon"}, {**good, "name": 3}, [good]]):  # fmt: skip
+        (run / "jobs" / f"odd{n}.json").write_text(json.dumps(bad))
+    assert len(incidents.read_lines(run)) == 3 and incidents.read_jobs(run) == []
+    await world.look()
+    assert await world.panel() == ["Comes back: hub had to be repaired"]
