@@ -48,13 +48,36 @@ def build(
     return TeamSupervisor(host, api, reg, la, prov, tmux, default_usage_file(), log=_log)
 
 
+PASS_EVERY_S = 60.0  # a turn every 6 s was 99 of 100 lines: one a minute is enough to see that it runs and what it weighs
+PASS_SLOW_MS = 2000  # a slow turn is always a line
+LOG_MAX_BYTES = 10 * 1024 * 1024  # then it becomes supervisor.log.1, in place of the one before
+_last_pass = float("-inf")
+
+
+def _worth_a_line(event: str, kw: dict) -> bool:
+    global _last_pass
+    if event != "pass":
+        return True
+    t = time.monotonic()
+    if t - _last_pass < PASS_EVERY_S and kw.get("ms", 0) < PASS_SLOW_MS:
+        return False
+    _last_pass = t
+    return True
+
+
 def _log(event: str, kw: dict) -> None:
+    if not _worth_a_line(event, kw):
+        return
     row = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "event": event, **kw}
     print(json.dumps(row), file=sys.stdout, flush=True)
     d = Path(os.environ.get("TEAMS_STATE_DIR") or "~/.local/state/agent-teams").expanduser()
     try:
         d.mkdir(parents=True, exist_ok=True)
-        with (d / "supervisor.log").open("a") as f:
+        log = d / "supervisor.log"
+        with log.open("a") as f:
             f.write(json.dumps(row) + "\n")
+            big = f.tell() >= LOG_MAX_BYTES
+        if big:
+            log.replace(d / "supervisor.log.1")
     except OSError:
         pass

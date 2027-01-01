@@ -1,6 +1,6 @@
 """FastAPI auth dependencies: Bearer token -> AuthContext, scope checks.
 
-Every auth denial is written to audit_log; successes only touch tokens.last_used_at (throttled).
+Every auth denial is written to audit_log (the same one over and over as a count: hub/auth/denials.py); successes only touch tokens.last_used_at (throttled).
 Contract: wip/contract-auth.md.
 """
 
@@ -14,6 +14,7 @@ from fastapi import Depends, HTTPException
 from starlette.requests import HTTPConnection
 
 from hub.auth.audit import audit
+from hub.auth.denials import Denials
 from hub.auth.limiter import AuthLimiter, NullLimiter, client_ip
 from hub.auth.tokens import hash_token, in_seconds, persona_barred_sql
 from hub.db.conn import Database
@@ -82,6 +83,9 @@ async def _deny(
     ip = client_ip(request)
     mode = get_limiter(request).fail(limiter_key(request, token)) if fail else "audit"
     if mode == "skip":
+        return
+    counted: Denials | None = getattr(request.app.state, "denials", None)
+    if mode == "audit" and counted and not counted.own_row(agent_id, ip, request.url.path, reason):
         return
     detail: dict[str, str] = {"reason": reason, "ip": ip}
     action = "auth.deny" if mode == "audit" else "auth.deny_suppressed"
