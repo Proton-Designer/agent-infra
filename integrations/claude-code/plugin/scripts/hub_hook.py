@@ -41,7 +41,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
-VERSION = "0.2.21"  # as in .claude-plugin/plugin.json (a test holds them equal): a team member runs a copy without the manifest
+VERSION = "0.2.22"  # as in .claude-plugin/plugin.json (a test holds them equal): a team member runs a copy without the manifest
 MAX_REWAKES = 8  # Claude Code overrides a Stop hook that blocks more than this many times in a row
 DOORBELL_MAX_S = 1800.0
 PROMPT_MAX = 80
@@ -86,6 +86,29 @@ def claude_pid() -> int:
     """The Claude Code process: our parent (hooks run in exec form, no shell in between). The same
     number is the MCP server's parent, so it identifies the session across /clear and /resume."""
     return int(env("HUB_CLAUDE_PID") or os.getppid())
+
+
+def inside_another_claude() -> bool:
+    """Was this Claude started from inside another one (from an agent's shell, whatever kind of run)? It inherits that agent's
+    token and name, but it is not that agent: on 31 Dec such a run, over in three seconds, left a team lead's ring pointing at
+    itself for hours. Told by the processes above us: our own Claude is one, a second one is the agent's. A member's own Claude
+    hangs under tmux, never under another Claude. Not to be told (`ps` fails): no."""
+    try:
+        out = subprocess.run(["ps", "-axo", "pid=,ppid=,comm="], capture_output=True, text=True, timeout=2, check=False).stdout  # fmt: skip
+    except (OSError, subprocess.SubprocessError):
+        return False
+    up: dict[int, tuple[int, str]] = {}
+    for line in out.splitlines():
+        part = line.split(None, 2)
+        if len(part) == 3 and part[0].isdigit() and part[1].isdigit():
+            up[int(part[0])] = (int(part[1]), part[2].strip())
+    pid, found = os.getpid(), 0
+    for _ in range(64):
+        if pid not in up:
+            break
+        pid, name = up[pid]
+        found += os.path.basename(name) == "claude"
+    return found > 1
 
 
 def log(msg: str) -> None:
@@ -1223,6 +1246,9 @@ def cmd_member_wake(data: dict[str, Any]) -> int:
     supervisor runs the same command to heal a running member that has none. Prints nothing."""
     sid = safe_session_id(data.get("session_id"))
     token = _rules_token(sid) if sid else None
+    if data.get("source") and sid and token and inside_another_claude():
+        log("member-wake: started from inside another Claude: the member keeps its ring")
+        return 0
     if sid and token and not non_interactive() and not node_resume():
         done = own_wake(token, sid, str(data.get("cwd") or ""), env("AGENT_TEAM_AGENT"))
         if not data.get("source") and not done:
@@ -2217,6 +2243,9 @@ def claim_own(sid: str, cwd: str, token: str, timeout: float = 4.0) -> tuple[str
         log(
             f"identity: this token is {agent_id}, not the AGENT_TEAM_AGENT it was started as; the hub's word is used"
         )
+    if inside_another_claude():
+        log(f"identity: started from inside another Claude: not taking {agent_id}")
+        return "none", ""
     if not take_fixed_identity(agent_id):  # a `claude -p` run inside a member inherits the token
         log(f"identity: {agent_id} is held by another live process: not taking it")
         return "none", ""

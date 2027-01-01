@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import signal
 import socket
@@ -145,3 +146,206 @@ def test_ops_ram_warns_about_leftovers(monkeypatch, capsys):
     assert main(["ram"]) == 0
     out = capsys.readouterr().out
     assert "ok   hub+brain" in out and "WARN orphans" in out and "pids 200 201 300" in out
+
+
+# ------------------------------------------------------------------------- ONE-HUB 1b: a start after a wrapper killed alone
+
+
+def named(
+    tmp_path: Path, takeover: str, mark: str, script: str = CHAIN, grace: float = 0.5
+) -> tuple[subprocess.Popen, int]:
+    """supervise.py as launchd gets it; returns it and the pid of the grandchild."""
+    out = tmp_path / mark
+    argv = ["--name", "hub", "--run-dir", str(tmp_path / "run"), "--takeover", takeover, "--"]
+    p = subprocess.Popen(
+        [sys.executable, "-I", "-S", str(SUP), *argv, "/bin/sh", "-c", script, "x", str(out)]
+    )
+    assert wait_for(lambda: out.exists() and out.read_text().strip() != "")
+    return p, int(out.read_text())
+
+
+def orphan(tmp_path: Path, script: str = CHAIN, mark: str = "first") -> int:
+    p, grandchild = named(tmp_path, "on", mark, script)
+    p.kill()  # the wrapper alone: nothing tells the service
+    p.wait()
+    assert alive(grandchild)
+    return grandchild
+
+
+def incidents(tmp_path: Path) -> list[dict]:
+    path = tmp_path / "run" / "incidents.jsonl"
+    return [json.loads(x) for x in path.read_text().splitlines()] if path.exists() else []
+
+
+def end(*processes: subprocess.Popen, pids: tuple[int, ...] = ()) -> None:
+    for p in processes:
+        p.terminate()
+        p.wait(timeout=20)
+    for pid in pids:
+        if alive(pid):
+            os.killpg(os.getpgid(pid), signal.SIGKILL)
+
+
+def test_a_new_start_ends_the_service_a_killed_wrapper_left(tmp_path):
+    old = orphan(tmp_path)
+    p, new = named(tmp_path, "on", "second")
+    try:
+        assert not alive(old) and alive(new)
+        assert [(x["key"], x["did"], x["held"]) for x in incidents(tmp_path)] == [
+            ("hub:left-over", "ended it before the start", True)
+        ]
+        assert (tmp_path / "run" / "hub.json").stat().st_mode & 0o777 == 0o600
+    finally:
+        end(p, pids=(old,))
+
+
+def test_practice_only_says_it_would_and_does_not_forget_the_old_one_at_the_next_start(tmp_path):
+    old = orphan(tmp_path)
+    p, _ = named(tmp_path, "practice", "second")
+    end(p)
+    p, _ = named(
+        tmp_path, "practice", "third"
+    )  # a second failed start must still know of the first service
+    try:
+        assert alive(old)
+        assert [(x["did"], x["held"]) for x in incidents(tmp_path)] == [
+            ("would end it before the start", None)
+        ]  # one line a group
+        record = json.loads((tmp_path / "run" / "hub.json").read_text())
+        assert old in [
+            pid for g in record["groups"] for pid in supervise.members(g, supervise.processes())
+        ]
+        p2 = subprocess.run([sys.executable, "-I", "-S", str(SUP), "--members", str(tmp_path / "run" / "hub.json")], capture_output=True, text=True, timeout=30)  # fmt: skip
+        assert str(old) in p2.stdout.split()
+    finally:
+        end(p, pids=(old,))
+
+
+def test_off_leaves_it_and_writes_no_line(tmp_path):
+    old = orphan(tmp_path)
+    p, _ = named(tmp_path, "off", "second")
+    try:
+        assert alive(old) and incidents(tmp_path) == []
+    finally:
+        end(p, pids=(old,))
+
+
+def test_a_left_service_that_ignores_sigterm_is_killed(tmp_path):
+    old = orphan(tmp_path, f"trap '' TERM; {CHAIN}")
+    p, new = named(tmp_path, "on", "second")
+    try:
+        assert not alive(old) and alive(new)
+    finally:
+        end(p, pids=(old,))
+
+
+def test_a_strangers_process_with_a_recorded_number_and_a_record_of_another_boot_are_not_touched(
+    tmp_path,
+):
+    stranger = subprocess.Popen(["/bin/sleep", "60"], start_new_session=True)
+    try:
+        table = supervise.processes()
+        start = table[stranger.pid][1]
+        ours = {"pgid": stranger.pid, "start": start}
+        assert supervise.members(ours, table) == [stranger.pid]
+        assert (
+            supervise.members({"pgid": stranger.pid, "start": start - 100}, table) == []
+        )  # the number was given out again
+        assert (
+            supervise.members({"pgid": stranger.pid, "start": start + 100}, table) == []
+        )  # and older than the record
+        assert supervise.left_over({"boot": "another", "groups": [ours]}) == []
+        assert supervise.left_over({"boot": supervise.boot_session(), "groups": [ours]}) == [ours]
+        assert (
+            supervise.members({"pgid": os.getpgrp(), "start": 0}, table) == []
+        )  # never its own group
+    finally:
+        stranger.kill()
+        stranger.wait()
+
+
+def test_a_first_start_without_a_record_just_starts(tmp_path):
+    p, grandchild = named(tmp_path, "on", "first")
+    try:
+        assert alive(grandchild) and incidents(tmp_path) == []
+        assert (
+            json.loads((tmp_path / "run" / "hub.json").read_text())["boot"]
+            == supervise.boot_session()
+        )
+    finally:
+        end(p, pids=(grandchild,))
+
+
+def groups(tmp_path: Path) -> list[int]:
+    return [g["pgid"] for g in json.loads((tmp_path / "run" / "hub.json").read_text())["groups"]]
+
+
+def test_a_clean_stop_leaves_no_entry_and_a_killed_wrapper_leaves_one(tmp_path):
+    p, grandchild = named(tmp_path, "on", "first")
+    group = os.getpgid(grandchild)
+    assert wait_for(lambda: groups(tmp_path) == [group])
+    end(p)
+    assert groups(tmp_path) == [] and not alive(grandchild)
+    old = orphan(tmp_path, mark="again")  # "first" still holds the stopped one's pid
+    try:
+        assert groups(tmp_path) == [os.getpgid(old)]
+    finally:
+        end(pids=(old,))
+
+
+def test_a_service_that_ends_by_itself_leaves_no_entry(tmp_path):
+    argv = [
+        "--name",
+        "hub",
+        "--run-dir",
+        str(tmp_path / "run"),
+        "--takeover",
+        "on",
+        "--",
+        "/bin/sh",
+        "-c",
+        "sleep 1; exit 3",
+    ]
+    assert subprocess.run([sys.executable, "-I", "-S", str(SUP), *argv], timeout=30).returncode == 3
+    assert groups(tmp_path) == []
+
+
+def test_the_start_time_does_not_depend_on_the_callers_time_zone(tmp_path, monkeypatch):
+    own = supervise.processes()[os.getpid()][1]
+    monkeypatch.setenv("TZ", "Pacific/Kiritimati")
+    time.tzset()
+    try:
+        assert supervise.processes()[os.getpid()][1] == own
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
+def test_a_ps_that_fails_forgets_nothing_and_ends_nothing(tmp_path, monkeypatch):
+    stranger = subprocess.Popen(["/bin/sleep", "60"], start_new_session=True)
+    try:
+        record = str(tmp_path / "run" / "hub.json")
+        left = {"pgid": stranger.pid, "start": supervise.processes()[stranger.pid][1]}
+        supervise.write_record(record, [left, {"pgid": 999999, "start": 1.0}])
+        monkeypatch.setattr(supervise, "processes", dict)  # `ps` timed out: an empty table
+        supervise.forget(record, 999999)  # only the group we watched ending goes
+        assert supervise.read_record(record)["groups"] == [left]
+        assert supervise.clear_the_way("hub", str(tmp_path / "run"), "on", 0.1, []) == [left]
+        assert alive(stranger.pid) and incidents(tmp_path) == []
+    finally:
+        stranger.kill()
+        stranger.wait()
+
+
+def test_a_start_noted_by_the_clock_still_finds_the_service(tmp_path):
+    p = subprocess.Popen(["/bin/sleep", "60"], start_new_session=True)
+    try:
+        table = supervise.processes()
+        noted = {"pgid": p.pid, "start": int(time.time()), "about": True}
+        assert supervise.members(noted, table) == [p.pid]
+        assert (
+            supervise.members({**noted, "start": noted["start"] + 60}, table) == []
+        )  # a stranger's number
+    finally:
+        p.kill()
+        p.wait()

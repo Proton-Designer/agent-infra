@@ -35,6 +35,7 @@ from hub.limits.ratelimit import RateLimiter
 log = logging.getLogger("brain.mcp")
 INSTRUCTIONS = "Brain graph over Ayman's notes (pointers only). " + tools.NOTE
 CALLS_PER_MIN = 120
+PING_S = 3.0  # /healthz: the watchdog waits 10 s and the heartbeat 5 s
 
 
 @dataclass
@@ -332,9 +333,19 @@ def create_app(
             log.error("proposal view failed", extra={"error": type(e).__name__})
             return JSONResponse({"detail": "unavailable"}, 503)
 
+    pinging: asyncio.Task[bool] | None = None
+
     async def healthz(_: Request) -> JSONResponse:
-        ok = await reader.ping()
-        return JSONResponse({"status": "ok" if ok else "graph_unavailable"}, 200 if ok else 503)
+        """Answers within PING_S whatever Neo4j does: the watchdog takes silence for a hung brain-mcp and restarts it, and
+        the driver retries for 30 s when Neo4j is gone. A ping that is still out is waited for again, never joined by another
+        (waiting, not cancelling: a driver that does not let go must not hold the answer)."""
+        nonlocal pinging
+        if pinging is None or pinging.done():
+            pinging = asyncio.create_task(reader.ping())
+        done, _pending = await asyncio.wait({pinging}, timeout=PING_S)
+        if done and pinging.exception() is None and pinging.result():
+            return JSONResponse({"status": "ok"}, 200)
+        return JSONResponse({"status": "graph_unavailable", "cause": "neo4j"}, 503)
 
     @contextlib.asynccontextmanager
     async def lifespan(_: Starlette) -> AsyncIterator[None]:

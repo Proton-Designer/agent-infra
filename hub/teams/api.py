@@ -628,6 +628,19 @@ async def set_parent(
     return await pipeline.set_parent(db, _st(request), ctx, task_id, parent)
 
 
+@router.put("/v1/tasks/{task_id}/priority")
+async def set_priority(
+    task_id: str,
+    request: Request,
+    body: dict[str, Any] = Body(...),
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    """Lead of the card's team or owner: raise or lower an open card's priority."""
+    priority = str(body.get("priority") or "")
+    return await pipeline.set_priority(db, _st(request), ctx, task_id, priority)
+
+
 @router.put("/v1/tasks/{task_id}/stage")
 async def move_task(
     task_id: str,
