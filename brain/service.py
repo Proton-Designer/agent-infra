@@ -20,6 +20,7 @@ from brain.drive import GoogleDrive
 from brain.events import HubEvents
 from brain.indexer import EventSink, Health, Indexer, IndexerError, NullEvents
 from brain.state import IndexerState
+from ops import beats
 
 log = logging.getLogger("brain.service")
 
@@ -122,7 +123,25 @@ async def serve(settings: BrainSettings, stop: asyncio.Event | None = None) -> N
             log_level="warning",
         )
     )
+    beats.start(
+        "brain-indexer", ["poll"]
+    )  # phase 4: its address stays "alive" when the loop hangs; this does not
+    nap = indexer.sleep
+
+    async def after_a_try(seconds: float) -> None:
+        beats.beat("brain-indexer", "poll")  # a try has ended, good or not
+        await nap(seconds)
+
+    indexer.sleep = after_a_try
     tasks = [asyncio.create_task(server.serve()), asyncio.create_task(indexer.run_forever(stop))]
+    ended: list[BaseException | None] = []
+
+    def loop_over(task: asyncio.Task[None]) -> None:
+        if not stop.is_set():  # the loop is gone and the service would go on answering: end, and launchd starts it again
+            ended.append(None if task.cancelled() else task.exception())
+            stop.set()
+
+    tasks[1].add_done_callback(loop_over)
     try:
         await stop.wait()
     finally:
@@ -134,3 +153,8 @@ async def serve(settings: BrainSettings, stop: asyncio.Event | None = None) -> N
         await graph.close()
         if isinstance(events, HubEvents):
             await events.close()
+    if ended:
+        log.error(
+            "the indexer's loop ended: %s", type(ended[0]).__name__ if ended[0] else "with no error"
+        )
+        raise SystemExit(70)
