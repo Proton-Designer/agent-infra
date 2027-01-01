@@ -965,6 +965,8 @@ async def member_restart(
     host = await machines.host_state(db, team["host"])
     if host["known"] and not host["up"]:
         raise HubError(409, f"{host['label']} is asleep: restart when it is open")
+    if agent_id in await stopped_members(db, team["id"]):
+        raise HubError(409, "it is stopped: resume it instead")
     if await sleep.asleep(db, agent_id):
         raise HubError(409, "it is asleep: it starts with new settings when it wakes")
     async with db.write() as c:
