@@ -10,12 +10,14 @@ from typing import Any
 from hub.console import answerable
 from hub.console.text import clean
 from hub.db.conn import Database
+from hub.db.util import now
 
 HOURS = 10  # how far back the lanes go
 EVENTS_MAX = 400  # newest first: a busy day loses its oldest dots, not its newest
 LANE_EVENTS_MAX = 24
 TITLE = 60
 NOWHERE = ""  # the lane of what belongs to no project
+STYLE_KEY = "home_style"  # hub_state: "old" = the Home as it was; anything else = the stream. One press goes back
 NUMBERS = ("No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten")
 
 
@@ -48,12 +50,12 @@ def said(action: str, detail: dict[str, Any], title: str) -> str:
 
 
 async def events(
-    db: Database, project_ids: list[str], now: datetime
+    db: Database, project_ids: list[str], at: datetime
 ) -> dict[str, list[dict[str, Any]]]:
     """project id -> its steps of the last HOURS, oldest first: {t: minutes before now (negative), text}."""
     if not project_ids:
         return {}
-    since = (now - timedelta(hours=HOURS)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    since = (at - timedelta(hours=HOURS)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
     marks = ",".join("?" * len(project_ids))
     rows = await db.fetchall(
         "SELECT a.at, a.action, a.detail, t.goal_id, COALESCE(t.title, substr(m.body, 1, 200)) AS title FROM audit_log a"
@@ -71,8 +73,8 @@ async def events(
         words = said(r["action"], detail, clean((r["title"] or "").split("\n")[0], TITLE))
         lane = out.setdefault(r["goal_id"], [])
         if words and len(lane) < LANE_EVENTS_MAX:
-            at = datetime.fromisoformat(r["at"].replace("Z", "+00:00"))
-            lane.insert(0, {"t": min(0, round((at - now).total_seconds() / 60)), "text": words})
+            then = datetime.fromisoformat(r["at"].replace("Z", "+00:00"))
+            lane.insert(0, {"t": min(0, round((then - at).total_seconds() / 60)), "text": words})
     return out
 
 
@@ -87,6 +89,20 @@ async def at_work(db: Database, project_ids: list[str]) -> dict[str, int]:
         tuple(project_ids),
     )
     return {r["goal_id"]: r["n"] for r in rows}
+
+
+async def on(db: Database) -> bool:
+    row = await db.fetchone("SELECT value FROM hub_state WHERE key=?", (STYLE_KEY,))
+    return row is None or row["value"] != "old"
+
+
+async def choose(db: Database, stream: bool) -> None:
+    async with db.write() as c:
+        await c.execute(
+            "INSERT INTO hub_state(key, value, updated_at) VALUES (?,?,?)"
+            " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            (STYLE_KEY, "stream" if stream else "old", now()),
+        )
 
 
 async def deck(
@@ -108,13 +124,13 @@ async def deck(
 
 
 async def build(
-    db: Database, owner: str, rows: list[dict[str, Any]], projects: list[Any], now: datetime
+    db: Database, owner: str, rows: list[dict[str, Any]], projects: list[Any], at: datetime
 ) -> dict[str, Any]:
     """`rows` = home_next_view.needs(), `projects` = the open ones. Lanes with a question come first, in the order of Needs you,
     then those that moved last."""
     ask, read, to_read = await deck(db, owner, rows)
     ids = [p.id for p in projects]
-    history, working = await events(db, ids, now), await at_work(db, ids)
+    history, working = await events(db, ids, at), await at_work(db, ids)
     gates: dict[str, list[dict[str, Any]]] = {}
     for r in ask:
         pid = r["project"].id if r["project"] and r["project"].id in ids else NOWHERE
