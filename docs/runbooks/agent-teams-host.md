@@ -120,6 +120,10 @@ restarts nothing ("practice": leftovers only say what a later step would do). It
 - While it writes, the supervisor takes no memory sample of its own; it still warns, and sends the file with its health report.
   If the program stops for 3 minutes the supervisor samples again.
 - A figure that could not be read says "not known" and never lets the level fall.
+- Docker memory (`docker.py`): the Docker machine (Colima) has a fixed 2 GB and no swap, and macOS cannot see inside it. Once a
+  minute, only while it runs and never starting it, `colima ssh -- free -b`; the row `docker` in `resources.json` holds what a new
+  container can still get (`free`, bytes). Under 500 MB it says it "would be tight", under 200 MB "would be danger" (also kept per
+  minute in `health.jsonl` as `docker_free` and `docker_would`); the level does not count it yet. First values, from one full check.
 - Refresh, in practice (`refresh.py`): once a minute it asks which grown sessions and services could be restarted now, and restarts
   nothing. Each verdict with its reasons is in `refresh.jsonl`; what the panel shows goes to `did.jsonl` once a day for each.
   `HUB_REFRESH=off` stops it looking (and with it the "who may sleep" lines below). The growth lines (450 MB a session, 600 MB a service) are first values from one evening.
