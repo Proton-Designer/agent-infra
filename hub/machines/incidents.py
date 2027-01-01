@@ -2,7 +2,8 @@
 notes of the scheduled jobs (`<data>/run/jobs/`, ops/job.py). Decided (`wanted`, pure): what came back often enough for a person
 to look. Done: with HUB_INCIDENT_CARDS=on a card for the hub's own team; else only "would open: <title>" on the System page.
 
-- the same fault 3 times in 7 days, or a scheduled job with no good end for 3 days past its time;
+- the same fault 3 times in 7 days, a scheduled job with no good end for 3 days past its time, or a self-test line red
+  3 nights running (a line that is parked, hub_state `parked:<line>`, excepted);
 - one card per fault; closed and it comes back: a new card that names the old one;
 - at most 3 cards a day, and one more that lists what did not fit.
 
@@ -15,14 +16,14 @@ import json
 import logging
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from hub import alive, clockguard
 from hub.auth import scopes as sc
 from hub.auth.deps import AuthContext
-from hub.console.dod import _data_dir
+from hub.console.dod import _ITEM, _SELFTEST, _data_dir
 from hub.db.conn import Database
 from hub.rooms.errors import HubError
 
@@ -31,6 +32,11 @@ log = logging.getLogger("hub.incidents")
 TEAM = "agent-hub"
 WEEK, LATE = timedelta(days=7), timedelta(days=3)
 TIMES, A_DAY = 3, 3
+NIGHTS, NIGHTS_SPAN, FRESH = (
+    3,
+    timedelta(days=4),
+    timedelta(days=2),
+)  # three nights running, one missed night allowed
 MANY = "many"  # the key of the card that collects what did not fit into a day
 PREFIX = "Comes back: "
 HUB = AuthContext("system", "system", "owner", "permanent", None, sc.ALL_SCOPES, "system")
@@ -78,6 +84,8 @@ def _name(text: str) -> str:
 
 def title_of(key: str) -> str:
     head, _, fault = key.partition(":")
+    if head == "selftest":
+        return f"{PREFIX}the self-test line {_name(fault)} is red"[:60]
     if head == "job":
         name, _, late = fault.partition(":")
         end = "has not run to its end" if late else "keeps failing"
@@ -99,7 +107,37 @@ def _when(t: datetime) -> str:
     return t.strftime("%d %b %H:%M UTC")
 
 
-def wanted(lines: Iterable[dict], jobs: Iterable[dict], after: dict[str, datetime], now: datetime) -> list[Want]:  # fmt: skip
+def red_nights(posts: Iterable[tuple[str, str]], now: datetime) -> dict[str, list[date]]:
+    """Per self-test line that is red three nights running: those nights. `posts`: (when, text) of the self-test's lines in #ops,
+    oldest first. The last word of a day counts. A run the Mac slept through says nothing."""
+    days: dict[str, dict[date, str]] = {}
+    for when, body in posts:
+        at = _at(when)
+        if at is None or not _SELFTEST.match(body) or "ran during sleep" in body:
+            continue
+        for item, verdict in _ITEM.findall(body):
+            days.setdefault(item, {})[at.date()] = verdict
+    out = {}
+    for item, by_day in days.items():
+        last = sorted(by_day)[-NIGHTS:]
+        if (
+            len(last) == NIGHTS
+            and all(by_day[d] == "FAIL" for d in last)
+            and last[-1] - last[0] <= NIGHTS_SPAN
+            and now.date() - last[-1] <= FRESH
+        ):
+            out[item] = last
+    return out
+
+
+def wanted(
+    lines: Iterable[dict],
+    jobs: Iterable[dict],
+    after: dict[str, datetime],
+    now: datetime,
+    posts: Iterable[tuple[str, str]] = (),
+    parked: frozenset[str] = frozenset(),
+) -> list[Want]:
     """What deserves a card now. `after`: per key, when its last card was closed; only what happened since counts."""
     by_key: dict[str, list[tuple[datetime, dict]]] = {}
     for line in lines:
@@ -128,6 +166,13 @@ def wanted(lines: Iterable[dict], jobs: Iterable[dict], after: dict[str, datetim
             continue
         ran = "come to a good end" if job.get("good") else "come to a good end yet, first"
         body = f"The job has not {ran} since {_when(since)}; it is meant to every {every / 3600:g} hours.\n\n{WHERE}"
+        out.append(Want(key, title_of(key), body))
+    for item, nights in sorted(red_nights(posts, now).items()):
+        key = f"selftest:{item}"
+        if item in parked or (key in after and nights[0] <= after[key].date()):
+            continue
+        listed = ", ".join(d.strftime("%d %b") for d in nights)
+        body = f"Red in the daily self-test 3 nights running: {listed}. Its line is in #ops.\n\n{WHERE}"
         out.append(Want(key, title_of(key), body))
     return out
 
@@ -158,6 +203,29 @@ def read_jobs(run: Path) -> list[dict]:
         if isinstance(got, dict):
             out.append(got)
     return out
+
+
+async def parked(db: Database, now: datetime) -> frozenset[str]:
+    """The self-test lines that are parked today (hub_state `parked:<line>`: {reason, since, until?})."""
+    out = set()
+    for r in await db.fetchall("SELECT key, value FROM hub_state WHERE key LIKE 'parked:%'"):
+        try:
+            got = json.loads(r["value"])
+            until = got.get("until")
+        except (ValueError, AttributeError):
+            continue
+        if not until or now.date().isoformat() < str(until):
+            out.add(r["key"].removeprefix("parked:"))
+    return frozenset(out)
+
+
+async def _posts(db: Database, now: datetime) -> list[tuple[str, str]]:
+    rows = await db.fetchall(
+        "SELECT created_at, body FROM messages WHERE room_id='room-ops' AND sender_id='selftest' AND created_at >= ?"
+        " ORDER BY seq",
+        ((now - timedelta(days=14)).strftime("%Y-%m-%dT%H:%M:%SZ"),),
+    )
+    return [(r["created_at"], r["body"]) for r in rows]
 
 
 async def _rows(db: Database) -> dict[str, Any]:
@@ -221,7 +289,7 @@ async def look(db: Database, state: Any, at: datetime | None = None) -> None:
             after[key] = at
         else:
             open_.add(key)
-    want = wanted(lines, jobs, after, at)
+    want = wanted(lines, jobs, after, at, await _posts(db, at), await parked(db, at))
     if not on:  # a "would open" whose reason is gone is taken off the page
         still = {w.key for w in want} | {MANY}
         for key in open_ - still:

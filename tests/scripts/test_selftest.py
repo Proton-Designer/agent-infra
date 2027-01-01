@@ -427,3 +427,25 @@ def test_a_missing_way_in_without_the_hub_fails_its_own_line(rig):
     lines = rig.posted.read_text().splitlines()
     assert "fallback-access FAIL" in lines and "funnel-exposure PASS" in lines
     assert any(c.startswith("fallback check --require-ssh --require-vnc ") for c in rig.calls())
+
+
+def test_a_parked_line_says_so_and_does_not_make_the_run_red(tmp_path):
+    import sqlite3
+
+    items = [("redteam-due", False), ("dod-check", True)]
+    when = datetime(2027, 1, 5, 4, 30, tzinfo=UTC)
+    plain = sp.compose(items, when)
+    assert "FAIL (1/2) redteam-due FAIL" in plain
+    said = sp.compose(items, when, parked=frozenset({"redteam-due", "dod-check"}))
+    assert said.endswith("PASS (1/1) redteam-due PARKED · dod-check PASS")  # what passes stays said
+    (tmp_path / "hub").mkdir()
+    con = sqlite3.connect(tmp_path / "hub" / "hub.db")
+    con.execute("CREATE TABLE hub_state(key TEXT PRIMARY KEY, value TEXT)")
+    con.execute(
+        "INSERT INTO hub_state VALUES ('parked:redteam-due', '{\"until\": \"2027-02-01\"}')"
+    )
+    con.commit()
+    con.close()
+    assert sp.parked_lines(tmp_path, when) == {"redteam-due"}
+    assert sp.parked_lines(tmp_path, datetime(2027, 2, 1, tzinfo=UTC)) == set()
+    assert sp.parked_lines(tmp_path / "nothing", when) == set()

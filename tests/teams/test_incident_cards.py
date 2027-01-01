@@ -176,3 +176,61 @@ async def test_no_such_team_says_it_and_tries_again(world, monkeypatch):
     world.happened(line(), line(), line())
     await world.look()
     assert await world.db.fetchall("SELECT 1 FROM incident_cards") == []
+
+
+# ------------------------------------------------------------------------------------------------- the self-test
+
+
+def post(ago: int, body: str) -> tuple[str, str]:
+    at = NOW - ago * DAY
+    return at.strftime("%Y-%m-%dT%H:%M:%S.000Z"), f"selftest {at:%Y-%m-%d %H:%M} UTC: {body}"
+
+
+RED = "FAIL (1/2) dod-check PASS · stale-code FAIL"
+GREEN = "PASS (2/2) dod-check PASS · stale-code PASS"
+
+
+def red(*posts: tuple[str, str]) -> list[str]:
+    return sorted(incidents.red_nights(posts, NOW))
+
+
+def test_red_three_nights_running_is_a_card_and_two_are_not():
+    assert red(post(2, RED), post(1, RED), post(0, RED)) == ["stale-code"]
+    assert red(post(1, RED), post(0, RED)) == []
+    assert red(post(3, RED), post(1, RED), post(0, RED)) == [
+        "stale-code"
+    ]  # a night the Mac was off
+    assert red(post(9, RED), post(1, RED), post(0, RED)) == []  # that is not running
+    assert (
+        red(post(5, RED), post(4, RED), post(3, RED)) == []
+    )  # nothing newer: the job is what is wrong
+    assert red(post(2, RED), post(1, GREEN), post(0, RED)) == []
+
+
+def test_the_last_word_of_a_day_counts_and_a_run_slept_through_says_nothing():
+    assert red(post(2, RED), post(1, RED), post(0, RED), post(0, GREEN)) == []
+    assert red(post(2, RED), post(1, RED), post(0, f"{RED} · ran during sleep")) == []
+
+
+async def test_a_parked_line_gets_no_card_until_its_day_ends(world):
+    world.switch("on")
+    async with world.db.write() as c:
+        for ago in (2, 1, 0):
+            at, body = post(ago, "FAIL (0/1) redteam-due FAIL")
+            await c.execute(
+                "INSERT INTO messages(id, room_id, sender_id, kind, body, created_at) VALUES (?,'room-ops','selftest','chat',?,?)",
+                (f"st{ago}", body, at),
+            )
+    assert "redteam-due" in await incidents.parked(
+        world.db, NOW
+    )  # parked from the start (migration 088)
+    await world.look()
+    assert await world.cards() == []
+    async with world.db.write() as c:
+        await c.execute(
+            """UPDATE hub_state SET value='{"until": "2027-03-01"}' WHERE key='parked:redteam-due'"""
+        )
+    await world.look()
+    assert [t for t, _, _ in await world.cards()] == [
+        "Comes back: the self-test line redteam-due is red"
+    ]
