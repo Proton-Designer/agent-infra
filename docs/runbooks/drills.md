@@ -44,6 +44,8 @@ scripts/drill-restart.sh --dry-run
 scripts/drill-restart.sh --yes
 ```
 
+To skip the monthly run once, put that day's date (`YYYY-MM-DD`) in `<AGENT_INFRA_DATA>/run/restart-drill.skip`; any other date or content is ignored.
+
 **The whole stack goes down for a minute or two**: hub, brain, Neo4j, ollama, tailscaled (so Tailscale access to the Mini drops), hub-node, mini-worker. Run it from the Mini's console or something that survives that, **not** from an agent that rides the hub.
 
 Services are discovered from `~/Library/LaunchAgents` (`com.agent-infra.*`, `com.agent-infra.neo4j` (legacy brew labels `sh.brew.neo4j|homebrew.mxcl.neo4j` still recognised), `sh.brew.ollama|homebrew.mxcl.ollama`); ones that are not loaded are SKIPped and never started.

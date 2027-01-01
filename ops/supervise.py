@@ -1,6 +1,6 @@
 """Run a service command in its own process group and leave nothing of it behind.
 
-`ops run <service>` execs this (`python -I -S ops/supervise.py [--name S --run-dir D --takeover M --good F] -- cmd...`, standard library
+`ops run <service>` execs this (`python -I -S ops/supervise.py [--guard] [--name S --run-dir D --takeover M --good F] -- cmd...`, standard library
 only, so it stays small). The services are `uv run` chains: when launchd stopped a job whose service did not exit, it killed the
 top `uv` only and the inner uv and uvicorn lived on with parent 1 (BRAIN-MCP-ORPHANS). On SIGTERM/SIGINT/SIGHUP, or when our
 parent dies, the whole group gets SIGTERM, and SIGKILL after GRACE_S (below launchd's exit timeout of 5 s, as `launchctl print`
@@ -376,6 +376,34 @@ def run(
     return rc if rc >= 0 else 128 - rc
 
 
+def guard() -> None:
+    """--guard (START-CHAIN I9): split in two. The process launchd holds only passes signals on and waits; the work goes on in its
+    child. With no `uv` above us, a kill of that one process would otherwise take the supervisor and leave the service running,
+    holding its port and database: now the child sees its parent go, as it did under `uv run`. Returns in the child only."""
+    child = 0
+    early: list[int] = []
+
+    def on(n: int, _f: object) -> None:
+        if not child:
+            early.append(n)
+        else:
+            with contextlib.suppress(OSError):
+                os.kill(child, n)
+
+    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(s, on)
+    child = os.fork()
+    if not child:
+        if early:
+            sys.exit(0)  # asked to stop before anything was started
+        return
+    for n in early:
+        on(n, None)
+    status = os.waitpid(child, 0)[1]
+    code = os.waitstatus_to_exitcode(status)
+    os._exit(code if code >= 0 else 128 - code)
+
+
 def main(argv: list[str]) -> int:
     if argv[:1] == ["--members"] and len(argv) == 2:
         table = processes()
@@ -383,6 +411,9 @@ def main(argv: list[str]) -> int:
             for pid in members(g, table):
                 print(pid)
         return 0
+    if argv[:1] == ["--guard"]:
+        argv = argv[1:]
+        guard()
     options = {"--name": "", "--run-dir": "", "--takeover": "off", "--good": ""}
     while len(argv) >= 2 and argv[0] in options:
         options[argv[0]], argv = argv[1], argv[2:]

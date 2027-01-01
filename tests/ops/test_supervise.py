@@ -72,11 +72,46 @@ def test_what_a_finished_command_leaves_running_goes_too_and_its_code_is_kept(tm
     assert wait_for(lambda: not alive(grandchild))
 
 
+def test_killing_the_process_launchd_holds_still_ends_the_service(tmp_path):
+    mark = tmp_path / "pid"
+    p = subprocess.Popen(
+        [
+            sys.executable,
+            "-I",
+            "-S",
+            str(SUP),
+            "--guard",
+            "--",
+            "/bin/sh",
+            "-c",
+            CHAIN,
+            "x",
+            str(mark),
+        ]
+    )
+    assert wait_for(lambda: mark.exists() and mark.read_text().strip() != "")
+    grandchild = int(mark.read_text())
+    p.kill()  # no `uv` above it any more: the guard's child must notice by itself
+    p.wait(timeout=10)
+    assert wait_for(lambda: not alive(grandchild))
+
+
+def test_a_stop_and_an_exit_code_pass_through_the_guard(tmp_path):
+    base = [sys.executable, "-I", "-S", str(SUP), "--guard", "--", "/bin/sh", "-c"]
+    assert subprocess.run([*base, "exit 3"], timeout=20).returncode == 3
+    mark = tmp_path / "pid"
+    p = subprocess.Popen([*base, CHAIN, "x", str(mark)])
+    assert wait_for(lambda: mark.exists() and mark.read_text().strip() != "")
+    p.send_signal(signal.SIGTERM)
+    assert p.wait(timeout=10) == 0
+    assert wait_for(lambda: not alive(int(mark.read_text())))
+
+
 def test_ops_run_goes_through_the_supervisor():
     assert SUP.is_file() and supervise.GRACE_S < 5  # before launchd's own exit timeout
     src = (REPO / "ops" / "__main__.py").read_text()
     run = src[src.index("def cmd_run") : src.index("def _indexer_running")]
-    assert '"-I", "-S", str(REPO / "ops" / "supervise.py")' in run
+    assert '"-I", "-S", str(REPO / "ops" / "supervise.py"), "--guard"' in run
 
 
 def test_brain_mcp_stops_although_a_client_holds_its_stream_open(tmp_path):
