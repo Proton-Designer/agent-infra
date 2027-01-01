@@ -20,10 +20,10 @@ import re
 import signal
 import sys
 import time
-import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hold  # noqa: E402
+import incidents  # noqa: E402
 import keeper_hands as hands  # noqa: E402
 import keeper_look as eyes  # noqa: E402
 import offnote  # noqa: E402
@@ -127,14 +127,10 @@ def world(data: str, now: float) -> World:
 
 
 def incident(run: str, note: dict) -> None:
-    line = {
-        "id": uuid.uuid4().hex, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "key": note["service"] + ":keeper",
-        "what": note["what"], "did": note["did"], "held": note["held"], "by": "keeper",
-    }  # fmt: skip
+    line = incidents.add(
+        run, note["service"] + ":keeper", note["what"], note["did"], note["held"], "keeper"
+    )
     print("keeper: {at} {key} {what}; {did}".format(**line), file=sys.stderr, flush=True)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
-    with open(os.open(os.path.join(run, "incidents.jsonl"), flags, 0o600), "a") as f:
-        f.write(json.dumps(line) + "\n")
 
 
 def say(run: str, service: str, text: str) -> None:

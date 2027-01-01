@@ -1,0 +1,74 @@
+"""THE LIST OF WHAT WENT WRONG (phase 7): `<data>/run/incidents.jsonl`, one line each, and this is the only thing that writes it.
+A line: {id, at, key, what, did, held: true|false|null, by}. `key` names the service or job and the fault ("hub:keeper",
+"job:backup"); `what` and `did` are fixed sentences, never the output of a program. The hub reads it and opens a card for what
+comes back (hub/machines/incidents.py).
+
+Kept 90 days, and never over 5 MB. The last KEEP_LAST lines stay whatever their age: a clock that jumps ahead must not empty the
+list. Standard library only, and the Python of Apple's tools (3.9) reads it: ops/supervise.py and the keeper run without ours."""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import time
+import uuid
+
+FILE = "incidents.jsonl"
+MAX_BYTES, TRIM_TO = 5_000_000, 4_000_000
+KEEP_S = 90 * 86400
+KEEP_LAST = 500
+_AT = "%Y-%m-%dT%H:%M:%SZ"
+
+
+def stamp(now: float) -> str:
+    return time.strftime(_AT, time.gmtime(now))
+
+
+def add(run_dir: str, key: str, what: str, did: str, held: bool | None, by: str) -> dict:
+    """Appends one line and returns it. Raises OSError when it cannot be written; a caller that must go on suppresses it."""
+    now = time.time()
+    line = {"id": uuid.uuid4().hex, "at": stamp(now), "key": key, "what": what, "did": did, "held": held, "by": by}  # fmt: skip
+    os.makedirs(run_dir, mode=0o700, exist_ok=True)
+    path = os.path.join(run_dir, FILE)
+    lock = os.open(path + ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # a trim must not lose what another writer appends
+        with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a") as f:
+            f.write(json.dumps(line) + "\n")
+        _trim(path, stamp(now - KEEP_S))
+    finally:
+        os.close(lock)
+    return line
+
+
+def _at(line: bytes) -> str:
+    try:
+        return str(json.loads(line)["at"])
+    except (ValueError, KeyError, TypeError):
+        return ""  # a torn line: it goes with the next trim
+
+
+def _trim(path: str, cutoff: str) -> None:
+    """Rewritten (a new file, swapped in: a reader sees that and starts over) only when it is too big or its first line too old."""
+    with open(path, "rb") as f:
+        first = f.readline()
+    if os.path.getsize(path) <= MAX_BYTES and _at(first) >= cutoff:
+        return
+    with open(path, "rb") as f:
+        lines = f.readlines()
+    recent = max(0, len(lines) - KEEP_LAST)
+    kept = [x for n, x in enumerate(lines) if n >= recent or _at(x) >= cutoff]
+    size = sum(map(len, kept))
+    if size > MAX_BYTES:
+        drop = 0
+        while size > TRIM_TO:
+            size -= len(kept[drop])
+            drop += 1
+        kept = kept[drop:]
+    if len(kept) == len(lines):
+        return
+    tmp = f"{path}.{os.getpid()}"
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:
+        f.writelines(kept)
+    os.replace(tmp, path)

@@ -8,6 +8,14 @@
   <key>Label</key><string>com.agent-infra.selftest</string>
   <key>ProgramArguments</key>
   <array>
+    <string>__REPO__/.venv/bin/python</string>
+    <string>__REPO__/ops/job.py</string>
+    <string>selftest</string>
+    <string>--every</string>
+    <string>26h</string>
+    <string>--ok</string>
+    <string>0,1</string>
+    <string>--</string>
     <string>/bin/bash</string>
     <string>__REPO__/scripts/selftest.sh</string>
   </array>
