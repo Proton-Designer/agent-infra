@@ -31,6 +31,12 @@ class Tmux:
             raise ValueError("bad tmux session/window name")
         return f"={session}:={window}" if window else f"={session}"
 
+    def server(self) -> tuple[int, str] | None:
+        """(pid, socket path) of the server that answers; None when none does (asking starts none)."""
+        r = self._run("display-message", "-p", "#{pid} #{socket_path}")
+        pid, _, sock = r.stdout.strip().partition(" ")
+        return (int(pid), sock) if r.returncode == 0 and pid.isdigit() and sock else None
+
     def has_session(self, session: str) -> bool:
         return self._run("has-session", "-t", self.target(session)).returncode == 0
 
