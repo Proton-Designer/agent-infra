@@ -78,10 +78,15 @@ def _since(copy: Path, damaged: Path) -> int | None:
 def look(db: Path, backups: Path, limit_s: float = LIMIT_S) -> Found:
     if not db.is_file():  # a first start makes one
         return Found(CANNOT_TELL)
+    copies = backup.all_of(backups) if backups.is_dir() else []
     state = state_of(db, limit_s)
+    if (
+        state == OK and copies and db.stat().st_size == 0
+    ):  # empty is whole to SQLite; only a first start may find it so
+        state = DAMAGED
     if state != DAMAGED:
         return Found(state)
-    for copy in reversed(backup.all_of(backups)):
+    for copy in reversed(copies):
         if state_of(copy, copy=True) == OK:
             return Found(DAMAGED, copy, backup.made_at(copy), _since(copy, db))
     return Found(DAMAGED)
@@ -119,7 +124,8 @@ def before_start(db: Path, backups: Path, run_dir: Path) -> str:
     """Called by `ops run hub`. Returns the line for the log, "" when all is well. Never raises and never holds a start up."""
     try:
         found = look(db, backups)
-        say(run_dir, "database", sentence(found) if found.state == DAMAGED else "")
+        if found.state != CANNOT_TELL:  # a look that says nothing takes nothing back
+            say(run_dir, "database", sentence(found) if found.state == DAMAGED else "")
         if found.state == DAMAGED:
             return f"DB-GUARD (practice): {sentence(found)} It would use {found.copy.name if found.copy else 'no copy'}."
         return "" if found.state == OK or not db.exists() else "DB-GUARD: the database could not be checked before this start"  # fmt: skip
