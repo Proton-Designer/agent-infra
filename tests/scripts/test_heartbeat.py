@@ -305,7 +305,7 @@ def test_a_keeper_that_stopped_is_started_again_and_told_after_three(tmp_path):
     for n in (1, 2, 3):
         assert "ntfy" not in rig.calls()
         rig.run(**env)
-        assert asked.read_text().splitlines() == [f"kickstart gui/{os.getuid()}/com.agent-infra.keeper"] * n  # fmt: skip
+        assert asked.read_text().splitlines() == [f"kickstart -k gui/{os.getuid()}/com.agent-infra.keeper"] * n  # fmt: skip
     assert rig.calls().count("ntfy") == 1 and "has stopped" in (tmp_path / "cfg_ntfy").read_text()
     rig.run(**env)
     assert "ntfy" not in rig.calls()  # once
