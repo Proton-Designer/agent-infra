@@ -39,10 +39,12 @@ def _local(at: str | None) -> str | None:
 _MAIL = re.compile(r"[^@\s<>()'\"]+@[^@\s<>()'\"]+\.\w+")
 
 
-async def _hider(db: Database) -> Callable[[str], str]:
+async def _hider(db: Database, state: Any) -> Callable[[str], str]:
     """Takes account names and e-mail addresses out of a text before it leaves: hub messages name the Claude account (a
     sign-in notice does), and a widget is told neither."""
     names = {r["account"] for r in await db.fetchall("SELECT DISTINCT account FROM agent_usage")}
+    for entry in state.settings.plan_accounts:  # "label=shown name": a sign-in notice uses these
+        names |= {part.strip() for part in entry.partition("=")[::2]}
     for r in await db.fetchall("SELECT metrics FROM machines WHERE metrics IS NOT NULL"):
         with contextlib.suppress(ValueError, AttributeError):
             for a in json.loads(r["metrics"]).get("accounts") or []:
@@ -110,7 +112,7 @@ async def needs(db: Database, state: Any, now: datetime | None = None) -> dict[s
     now = now or datetime.now(UTC)
     card = await needs_card.build(db, state, system_posts.OWNER, now)
     found = await answerable.split(db, system_posts.OWNER, card["rows"])
-    hide = await _hider(db)
+    hide = await _hider(db, state)
     ranked = sorted([await _item(db, row, now, hide) for row in found.answer], key=lambda x: x[0])
     return {
         "generated_at": _stamp(now),
@@ -159,7 +161,7 @@ async def plans(db: Database, now: datetime | None = None) -> dict[str, Any]:
 async def pad_notes(pad: Any, now: datetime | None = None) -> dict[str, Any]:
     now = now or datetime.now(UTC)
     open_ = [n for n in await pad.notes(now) if n.state in ("waiting", "held", "ask", "kept")]
-    hide = await _hider(pad.db)
+    hide = await _hider(pad.db, pad.state)
     return {
         "generated_at": _stamp(now),
         "notes": [
@@ -212,7 +214,7 @@ async def progress(db: Database, state: Any, now: datetime | None = None) -> dic
     open_ = await _open_projects(db)
     counts = await _by_project(db, [p.id for p in open_])
     his = await _asked_of_him(db, state, now)
-    hide = await _hider(db)
+    hide = await _hider(db, state)
     out = []
     for p in open_:
         got = counts.get(p.id, {})
@@ -244,7 +246,7 @@ async def progress(db: Database, state: Any, now: datetime | None = None) -> dic
     }
 
 
-async def start_next(db: Database, now: datetime | None = None) -> dict[str, Any]:
+async def start_next(db: Database, state: Any, now: datetime | None = None) -> dict[str, Any]:
     """Cards of open projects that nobody has started and nothing blocks, for teams with no card in work. It starts nothing."""
     now = now or datetime.now(UTC)
     open_ = {p.id: p for p in await _open_projects(db) if p.state == "open"}
@@ -263,7 +265,7 @@ async def start_next(db: Database, now: datetime | None = None) -> dict[str, Any
     free.sort(
         key=lambda r: (r["due_at"] or open_[r["goal_id"]].due_at or "9999", r["created_at"], r["message_id"])
     )  # fmt: skip
-    hide = await _hider(db)
+    hide = await _hider(db, state)
     out, taken = [], set()
     for r in free:
         if r["team_id"] in taken:  # one per team: it is what that team could start

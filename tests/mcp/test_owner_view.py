@@ -16,6 +16,7 @@ from hub.db.util import new_id, now
 from hub.delivery import plan
 from hub.mcp import tool_lists
 from hub.oauth.service import OAuthError, checked_grant
+from hub_teams import signins
 from tests.mcp.conftest import Env, open_env, parse
 
 DOOR, OTHER, LOCAL = "oauth-claude-ai-aaaa", "oauth-claude-ai-bbbb", "worker"
@@ -305,8 +306,9 @@ async def test_progress_counts_cards_and_start_next_only_reads(tmp_path):
             assert (await call(s, "start_next"))[1]["tasks"] == []  # the team has work
 
 
-async def test_no_account_name_or_address_leaves_in_a_text(tmp_path):
-    secret = "Madeupname (made@example.test)"
+async def test_no_account_name_or_address_leaves_in_a_text(tmp_path, monkeypatch):
+    monkeypatch.setenv("HUB_PLAN_ACCOUNTS", "main=Plan 1,labelonly=Shownonly Person")
+    secret = "Madeupname labelonly Shownonly Person (made@example.test)"
     async with open_env(tmp_path) as env:
         await set_up(env)
         db, at = env.app.state.db, now()
@@ -329,11 +331,17 @@ async def test_no_account_name_or_address_leaves_in_a_text(tmp_path):
             )
         async with env.session(LOCAL) as s:
             await call(s, "send", to_agent="ayman", text=f"Sign in {secret}?")
+            for shown in ("Shownonly Person", ""):  # the sign-in warning as the supervisor words it
+                warning = signins.text("labelonly", "mini", signins.OUT, None, shown)  # type: ignore[arg-type]
+                assert not (await call(s, "send", to_agent="ayman", text=warning))[0]
         async with env.session(DOOR) as s:
             assert not (await call(s, "scratchpad_add", text=f"call {secret}"))[0]
             for tool in ("owner_needs", "scratchpad_list", "project_progress", "start_next"):
                 bad, out = await call(s, tool)
                 assert not bad, out
                 said = str(out).lower()
-                assert "madeupname" not in said and "example.test" not in said, (tool, out)
+                for name in ("madeupname", "labelonly", "shownonly", "example.test"):
+                    assert name not in said, (tool, name, out)
                 assert "a claude account" in said, (tool, out)
+                if tool == "owner_needs":
+                    assert "signed out: the claude account" in said, out

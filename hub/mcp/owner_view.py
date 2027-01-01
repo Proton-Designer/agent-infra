@@ -100,4 +100,4 @@ async def start_next(ctx: Context) -> dict[str, Any]:
     await need_view(state.db, who)
     from hub.console import owner_view
 
-    return await owner_view.start_next(state.db)
+    return await owner_view.start_next(state.db, state)
