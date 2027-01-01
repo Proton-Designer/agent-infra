@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -98,10 +99,12 @@ def test_the_missing_messages_are_counted_where_they_can_be_read(live):
 def test_a_cut_file_or_no_database_at_all(live, cut):
     with live.hub_db.open("r+b") as f:
         f.truncate(cut)
+    found = dbguard.look(live.hub_db, live.backups)
+    assert found.state == dbguard.DAMAGED and found.copy is not None
+    for copy in live.backups.iterdir():
+        copy.unlink()
     state = dbguard.look(live.hub_db, live.backups).state
-    assert state == (
-        dbguard.OK if cut == 0 else dbguard.DAMAGED
-    )  # empty = what a first start makes
+    assert state == (dbguard.DAMAGED if cut else dbguard.OK)  # empty = what a first start makes
 
 
 def test_locked_slow_or_missing_is_cannot_tell_and_never_damaged(live, monkeypatch):
@@ -128,6 +131,19 @@ def test_a_repaired_database_takes_the_word_back(live):
     assert said(live)
     live.hub_db.write_bytes(keep)
     assert before(live) == "" and said(live) == ""
+
+
+def test_a_look_that_says_nothing_does_not_take_the_word_back(live, monkeypatch):
+    break_it(live.hub_db)
+    before(live)
+    monkeypatch.setattr(dbguard, "state_of", lambda *a, **k: dbguard.CANNOT_TELL)
+    assert "could not be checked" in before(live) and said(live)
+
+
+def test_damaged_is_told_also_without_a_backups_folder(live):
+    shutil.rmtree(live.backups)
+    break_it(live.hub_db)
+    assert "no copy" in before(live) and "no backup of it is whole" in said(live)
 
 
 def test_the_hubs_start_looks_and_goes_on(live, monkeypatch, capsys):
