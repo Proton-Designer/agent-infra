@@ -110,6 +110,16 @@ backup and the keeper itself: straight to the phone. About any other service: to
 (`heartbeat/tell/<time>.<name>`), which raises it under the quiet hours and takes the file away. Not taken within 15 minutes, or the
 hub not ready: straight to the phone. Either way once.
 
+### The public door, looked at from outside
+With `HUB_PUBLIC_BASE_URL` set, the keeper asks it every 5 minutes without a token (`ops/door.py`); 401 is the right answer. A
+200 is told at once. After three wrong ones it looks for the place, in this order: internet, tailscaled (`~/.local/bin/ts
+status`), the public app on 8720, what is published (`tailscale-expose.sh check --require`). It tells through
+`run/say/keeper-door.txt`, and never publishes or changes anything in Tailscale.
+
+`tailscaled` is stopped (launchd starts it again) only when `HUB_KEEPER_ON` names it; else the line says "would restart it". Never
+while somebody is on 22 or 5900 through it, never twice within an hour. Before switching it on, read the "would" lines
+(`run/incidents.jsonl`, by "keeper", key `door:keeper`): every one should be a time a restart was the right thing.
+
 ### Signs of life: what has no address to ask
 The team supervisor, hub-node, the librarian's watcher, the resource manager and the indexer leave `run/beats/<name>.json`, one time
 for each of their loops, written only after a pass without an error of their own (a hub that is away is not theirs). The keeper reads

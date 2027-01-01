@@ -22,6 +22,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import door  # noqa: E402
 import hold  # noqa: E402
 import incidents  # noqa: E402
 import keeper_hands as hands  # noqa: E402
@@ -233,6 +234,33 @@ def _look_judge_act(data: str, run: str) -> None:
     if late and again:
         start_heartbeat(run)
     beat(run, now)
+    # last: it may take a while, and nothing above depends on it
+    look_at_the_door(data, run, now, found.state["quiet"], free=found.step is None)
+
+
+def look_at_the_door(data: str, run: str, now: float, quiet: str, free: bool) -> None:
+    """The public address from outside (ops/door.py). One repair at a time: tailscaled is touched only in a run in which the
+    keeper took no other step, and only when HUB_KEEPER_ON names it."""
+    base = setting("HUB_PUBLIC_BASE_URL", data)
+    if not base:
+        return
+    memory = os.path.join(run, "door.json")
+    named = {n.strip() for n in setting("HUB_KEEPER_ON", data).split(",")}
+    loaded, pid = eyes.job(door.LABEL)
+    if not loaded:
+        return  # taken out on purpose, or launchctl cannot say
+    got = door.judge(read(memory), door.Look(base, pid), now, free and door.NAME in named, quiet)
+    write(memory, got.memory)  # before the step, as for every step
+    for note in got.notes:
+        incident(run, note)
+    if got.say is not None:
+        say(run, "door", got.say)
+    if got.step:
+        failed = hands.term(door.LABEL) if got.step == "term" else ""
+        if got.step == "kill" and eyes.job(door.LABEL) == (True, pid):
+            failed = hands.kill(pid, os.path.join(run, "tailscaled.json"))
+        if failed:
+            incident(run, {"service": "door", "what": failed, "did": f"{got.step} did not work", "held": False})  # fmt: skip
 
 
 def check(data: str) -> int:
