@@ -45,7 +45,13 @@ def launchctl(*args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def chain(repo: Path, argv: list[str]) -> list[str]:
+def chain(
+    repo: Path,
+    argv: list[str],
+    name: str = "",
+    data: Path | None = None,
+    takeover: str = "practice",
+) -> list[str]:
     """The live jobs' shape: launchd starts a parent (live: `uv run`), that runs ops/supervise.py, that runs the service. A
     plain shell stands in for the parent, and `exit $?` keeps it from turning into its child."""
     return [

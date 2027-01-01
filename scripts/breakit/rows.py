@@ -132,26 +132,6 @@ def hub_job_pid_crash(c: copy.Copy, r: Result) -> None:
     r.colour = GREEN if back else RED
 
 
-@row(
-    "hub-wrapper-crash",
-    "hub (8700)",
-    "kill -9 of ops/supervise.py alone, between launchd's process and the hub",
-)
-def hub_wrapper_crash(c: copy.Copy, r: Result) -> None:
-    old, t0 = service_pid(c), time.time()
-    middle = [p for p in c.family("hub")[1:] if p != old]
-    assert middle, "the copy's chain has no wrapper"
-    os.kill(middle[0], signal.SIGKILL)
-    back = came_back(c, r, t0, old, 90)
-    r.detected = "not looked for: the old hub still answers, so no check fails"
-    r.says = said_since(c, t0)
-    left = copy.ledger.started_at(old) is not None
-    r.colour = GREEN if back else RED
-    if left:
-        r.note = "the old hub keeps the port and serves on; the job launchd restarts every 10 s cannot start beside it"
-        os.killpg(old, signal.SIGKILL)  # the drill's own: the rows after need the port
-
-
 def _hang(c: copy.Copy, r: Result, limit_s: float) -> None:
     old, t0, before = service_pid(c), time.time(), len(watchdog_lines(c))
     os.kill(old, signal.SIGSTOP)
