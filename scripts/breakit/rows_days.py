@@ -63,8 +63,9 @@ def keeper_on_all(c: copy.Copy) -> None:
 def whole(c: copy.Copy) -> None:
     """Every service the keeper looks after runs, and the keeper may repair each one."""
     rows_neo4j.ensure(c)
-    for name in ("brain-mcp", "brain-indexer"):
-        rows_brain.ensure(c, name)
+    # the real ping of the drill's Neo4j: without it brain-mcp answers 503 and the heartbeat counts the Brain as failed all day
+    rows_brain.ensure(c, "brain-mcp", DRILL_REAL_PING="1")
+    rows_brain.ensure(c, "brain-indexer")
     rows_node.ensure(c)
     team.ensure(c)
     for name in STAND_INS:
@@ -111,8 +112,22 @@ def freeze(c: copy.Copy, name: str) -> tuple[bool, str]:
     return back and not others, text
 
 
+def healthy(c: copy.Copy) -> None:
+    """The heartbeat sees nothing wrong before the event: else what Ayman is told afterwards says nothing about the event."""
+
+    def fine() -> bool:
+        try:
+            return (c.data / "heartbeat" / "fails").read_text().strip() == "0"
+        except OSError:
+            return False
+
+    if copy.wait_for(fine, 180, 5) is None:
+        raise RuntimeError("the copy's heartbeat finds a fault before the event")
+
+
 def day(c: copy.Copy, r: Result, event: Callable[[copy.Copy], str], frozen: str) -> None:
     """`event` does the ordinary thing and returns what shows that it happened; it raises when it did not."""
+    healthy(c)
     mark, t0 = len(keeper_lines(c)), time.time()
     happened = event(c)
     time.sleep(SETTLE_S)
