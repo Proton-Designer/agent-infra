@@ -132,6 +132,25 @@ def test_a_step_that_did_not_work_is_written_down(rig, monkeypatch):
     )
 
 
+def test_a_kill_asks_once_more_whose_process_it_is(rig, monkeypatch):
+    monkeypatch.setenv("HUB_KEEPER_ON", "hub")
+    killed = []
+    monkeypatch.setattr(kr.hands, "kill", lambda pid, record: killed.append(pid) or "")
+    rig.is_ = {"hub": SILENT}
+    monkeypatch.setattr(kr.eyes, "job", lambda label: (True, 555))
+    rig.run(5)
+    assert killed == [] and "another process" in rig.incidents()[-1]["what"]
+    assert kr.act(kr.decide.__globals__["Step"]("hub", "kill", 555), str(rig.run_dir)) == ""
+    assert killed == [555]
+
+
+def test_a_loaded_job_without_a_process_is_started(rig, monkeypatch):
+    monkeypatch.setenv("HUB_KEEPER_ON", "hub")
+    rig.is_ = {"hub": Answer(pid=0)}
+    rig.run(4)
+    assert rig.done() == [f"kickstart {ME}/com.agent-infra.hub"]
+
+
 def test_a_forgotten_service_is_loaded_and_one_with_a_note_is_left(rig, monkeypatch, tmp_path):
     monkeypatch.setenv("HUB_KEEPER_ON", "hub,brain-indexer")
     offnote.write("com.agent-infra.hub", "on purpose", None, os.getpid())

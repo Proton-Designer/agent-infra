@@ -137,7 +137,7 @@ def cmd_brain(a: argparse.Namespace) -> int:
             f"brain: the indexer is running (127.0.0.1:8711); a {args[0]} rewrites its graph"
             + (" and state" if args[0] == "rebuild" else " (it would NOT refill it)")
             + ".\n"
-            "  stop it:  launchctl bootout gui/$(id -u)/com.agent-infra.brain-indexer\n"
+            '  stop it:  scripts/prod.sh stop brain-indexer --why "a rebuild"\n'
             "  then rerun this, then start it: launchctl bootstrap gui/$(id -u) "
             "~/Library/LaunchAgents/com.agent-infra.brain-indexer.plist",
             file=sys.stderr,

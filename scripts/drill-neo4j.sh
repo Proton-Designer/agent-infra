@@ -84,10 +84,13 @@ restore_indexer() {
     else
       echo ">> WARNING: could not bootstrap the indexer (3 tries): launchctl bootstrap gui/$UID_ $AGENTS_DIR/$INDEXER.plist" >&2
     fi
+    if [ "$ok" = 0 ]; then off_note write --until now --why "the drill could not start it again"; else off_note clear; fi
     stopped_indexer=0
     [ "$ok" = 1 ]  # the function's status: 0 only when it is loaded AND healthy
   fi
 }
+# the off-note (ops/offnote.py): whoever loads forgotten jobs again must not start a second writer in the middle of the rebuild
+off_note() { python3 -I -S "$HERE/../ops/offnote.py" "$1" "$INDEXER" "${@:2}" --pid "$$" >/dev/null 2>&1 || true; }
 trap 'restore_indexer; rm -rf "$TMP"' EXIT
 fail() { echo "drill-neo4j: FAIL: $*" >&2; exit 1; }
 
@@ -129,7 +132,8 @@ fi
 echo ">> 3. stop the indexer"
 if "$LAUNCHCTL" print "gui/$UID_/$INDEXER" >/dev/null 2>&1; then
   ipid="$(indexer_pid)"
-  "$LAUNCHCTL" bootout "gui/$UID_/$INDEXER" || fail "could not stop the indexer"
+  off_note write --until +7200 --why "the graph is rebuilt (drill)"
+  "$LAUNCHCTL" bootout "gui/$UID_/$INDEXER" || { off_note clear; fail "could not stop the indexer"; }
   stopped_indexer=1
   wait_indexer_gone "$ipid" || fail "the indexer is still running ${INDEXER_STOP_WAIT_S}s after bootout (127.0.0.1:$INDEXER_PORT still answers or pid ${ipid:-?} is alive). Nothing was wiped."
   echo "   indexer stopped (process gone, port $INDEXER_PORT closed)"

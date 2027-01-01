@@ -449,7 +449,8 @@ case "$cmd" in
     # live: a version that cannot work is not taken, and the one before goes on
     if [ -f "$AGENTS/com.agent-infra.keeper.plist" ] || [ -f "$AGENTS/com.agent-infra.watchdog.plist" ]; then
       if AGENTS_DIR="$AGENTS" "$DEPLOY/integrations/launchd/install-keeper.sh" --load >>"$dlog" 2>&1; then say "keeper: the new version runs"
-      else say "keeper: the new version was NOT taken, the one before goes on (see $dlog)"; rc=1; fi
+      elif [ -d "$DATA/run/keeper.good" ]; then say "keeper: the new version was NOT taken, the one before goes on (see $dlog)"; rc=1
+      else say "keeper: it could not be put in, and the watchdog is gone: NOTHING repairs a frozen service now (see $dlog)"; rc=1; fi
     fi
     mark done
     say "deployed ${want:0:7}${waits:+, the Brain indexer waits for $waits}"

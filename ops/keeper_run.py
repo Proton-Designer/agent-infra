@@ -142,9 +142,11 @@ def say(run: str, service: str, text: str) -> None:
 
 def act(step, run: str) -> str:
     s = next(s for s in TABLE if s.name == step.service)
-    if step.do == "term":
-        return hands.term(s.label)
+    if step.do == "term":  # loaded, but without a process: there is nothing to stop, only to start
+        return hands.term(s.label) if step.pid else hands.start(s.label)
     if step.do == "kill":
+        if eyes.job(s.label) != (True, step.pid):  # the look is some seconds old
+            return "it has another process by now"
         return hands.kill(step.pid, os.path.join(run, f"{s.name}.json"))
     return hands.load(s.label, os.path.join(agents_dir(), s.label + ".plist"))
 

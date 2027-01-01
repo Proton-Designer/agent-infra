@@ -302,6 +302,22 @@ def test_neo4j_the_rebuild_runs_only_with_the_indexer_stopped(rig):
     assert rig.run("drill-neo4j.sh", "--yes").returncode == 0
 
 
+def test_neo4j_leaves_a_note_that_the_indexer_is_off_on_purpose_while_it_rebuilds(rig):
+    notes = rig.d / "notes"
+    notes.mkdir()
+    seen = rig.d / "seen"
+    prod = rig.wrapper(
+        "prod-look",
+        f'case "$*" in *rebuild*) cp "{notes}/com.agent-infra.brain-indexer.json" "{seen}" ;; esac\n'
+        f'exec "{rig.bin / "prod"}" "$@"\n',
+    )
+    r = rig.run("drill-neo4j.sh", "--yes", PROD_SH=prod, AGENT_INFRA_OFF_DIR=str(notes))
+    assert r.returncode == 0, r.stdout + r.stderr
+    note = json.loads(seen.read_text())
+    assert "rebuilt" in note["why"] and note["until"] > time.time() + 3600 and note["pid"]
+    assert not list(notes.iterdir())  # it runs again: taken away
+
+
 def test_neo4j_fails_when_the_rebuild_loses_notes_and_still_restarts_the_indexer(rig):
     (rig.d / "rebuild.json").write_text(json.dumps({**NOTES, "notes": 100}))
     r = rig.run("drill-neo4j.sh", "--yes", "--embed-wait-s", "0")

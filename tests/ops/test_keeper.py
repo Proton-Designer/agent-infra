@@ -165,6 +165,26 @@ def test_a_loop_that_no_restart_brings_back_is_told_once_and_the_hub_left_runnin
     assert ("hub", "term") in m.steps
 
 
+def test_a_hub_that_freezes_minutes_after_its_loop_was_given_up_is_restarted_at_once():
+    m = Mini()
+    m.is_ = {"hub": LOOP}
+    m.run(30)
+    assert m.steps == [("hub", "term"), ("hub", "kill")] * 2 and len(m.say) == 1
+    m.steps.clear()
+    m.is_ = {"hub": SILENT}
+    m.run(4)
+    assert m.steps[0] == ("hub", "term") and len(m.say) == 1
+
+
+def test_a_new_process_has_its_own_time_to_be_silent():
+    m = Mini()
+    m.is_ = {"hub": SILENT}
+    m.run(2)
+    m.is_ = {"hub": Answer(pid=200)}  # it died by itself and launchd started it again
+    assert m.run(2) == []
+    assert m.run() == [("hub", "term")]
+
+
 def test_given_up_as_frozen_it_is_still_loaded_when_switched_off_and_forgotten():
     m = Mini()
     m.is_ = {"hub": SILENT}
@@ -355,8 +375,12 @@ def simulate(seed, minutes=1440):
                     "root",
                 )
             if s.do == "kill":
-                assert s.pid == t.pid and steps[-1][1:] == (s.service, "term"), (seed, minute, s)
-            steps.append((now, s.service, s.do))
+                assert s.pid == t.pid and steps[-1][1:] in (
+                    (s.service, "term"),
+                    (s.service, "loop"),
+                ), (seed, minute, s)
+            kind = "loop" if s.do == "term" and t.answer(now).fault == "loop" else s.do
+            steps.append((now, s.service, kind))
             t.take(s.do, now)
         state = d.state
         for (
@@ -391,7 +415,7 @@ def test_simulated_days_keep_every_limit(part):
         total += len(steps)
         assert worst <= 14, (seed, worst)
         for name in ALL:
-            for do, an_hour, a_day in (("term", 2, 4), ("load", 3, 4)):
+            for do, an_hour, a_day in (("term", 2, 4), ("loop", 2, 4), ("load", 3, 4)):
                 at = [t for t, s, d in steps if s == name and d == do]
                 for t in at:
                     assert sum(t - 3600 < x <= t for x in at) <= an_hour, (seed, name, do)
