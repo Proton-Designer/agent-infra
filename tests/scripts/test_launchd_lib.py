@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from ops import supervise
 from tests.scripts import fake_launchctl
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -442,6 +443,30 @@ def job_with_a_grandchild(rig: Rig) -> tuple[subprocess.Popen[str], int]:
 def running(pid: int) -> bool:
     r = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
     return r.returncode == 0 and not r.stdout.strip().startswith("Z")
+
+
+def test_a_service_written_down_by_supervise_is_reaped_although_it_hangs_under_no_job(rig):
+    """ONE-HUB 1c: a wrapper killed alone leaves the service with parent 1 and the port; the record is what finds it."""
+    rig.load()
+    left = subprocess.Popen(["/bin/sleep", "60"], start_new_session=True)
+    stranger = subprocess.Popen(["/bin/sleep", "60"], start_new_session=True)
+    try:
+        table = supervise.processes()
+        run = rig.tmp / "run"
+        supervise.write_record(str(run / "demo.json"), [
+            {"pgid": left.pid, "start": table[left.pid][1]},
+            {"pgid": stranger.pid, "start": table[stranger.pid][1] - 100},  # the number belongs to somebody else by now
+        ])  # fmt: skip
+        threading.Thread(target=left.wait, daemon=True).start()  # reaped here, or it stays a zombie under the test
+        r = rig.reload(LAUNCHD_REAP="1", LAUNCHD_REAP_S="1", AGENT_INFRA_DATA=str(rig.tmp))
+        assert r.returncode == 0, r.stderr
+        assert "left processes behind" in r.stderr and str(left.pid) in r.stderr
+        assert not running(left.pid) and running(stranger.pid) and rig.lines("bootstrap")
+    finally:
+        for p in (left, stranger):
+            if p.poll() is None:
+                p.kill()
+                p.wait()
 
 
 def test_what_the_old_job_leaves_behind_is_killed_loudly_before_the_bootstrap(rig):

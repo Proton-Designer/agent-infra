@@ -169,6 +169,19 @@ launchd_reap() {
   return 1
 }
 
+# launchd_recorded LABEL: "pid|start" of what ops/supervise.py wrote down for this service and is still alive, also what no
+# longer hangs under the job (a service whose wrapper was killed alone keeps the port).
+launchd_recorded() {
+  local record p started
+  record="${AGENT_INFRA_DATA:-$HOME/Library/Application Support/agent-infra}/run/${1#com.agent-infra.}.json"
+  [ -f "$record" ] || return 0
+  python3 -I -S "$(dirname "${BASH_SOURCE[0]}")/../../ops/supervise.py" --members "$record" 2>/dev/null |
+    while read -r p; do
+      started="$(ps -o lstart= -p "$p" 2>/dev/null)" || continue
+      printf '%s|%s\n' "$p" "$started"
+    done
+}
+
 launchd_reload() {
   local label="$1" plist="$2" mode="${3:-}" lc="${LAUNCHCTL:-launchctl}"
   local dom="gui/$(id -u)" gone_s="${LAUNCHD_GONE_S:-25}" tries="${LAUNCHD_TRIES:-3}" poll="${LAUNCHD_POLL_S:-1}" vs="${LAUNCHD_VERIFY_S:-5}"
@@ -177,6 +190,7 @@ launchd_reload() {
     pid="$("$lc" print "$dom/$label" 2>/dev/null | sed -n 's/^[[:space:]]*pid = \([0-9][0-9]*\).*/\1/p' | head -1)" || pid=""
     # never pid 1 or 0: their "tree" is every process on the machine
     [ -z "$pid" ] || [ "$pid" -le 1 ] || tree="$(launchd_tree "$pid")"
+    tree="$(printf '%s\n%s' "$tree" "$(launchd_recorded "$label")" | sed '/^$/d')"
   fi
   "$lc" bootout "$dom/$label" >/dev/null 2>&1 || true
   end=$((SECONDS + gone_s))
