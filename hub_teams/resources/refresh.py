@@ -238,6 +238,7 @@ BLOCKED = {
     "compacting": "compacting",
     "dialog": "question",
     "input_not_empty": "typed",
+    "footer": "footer",
 }  # screen -> code
 
 
