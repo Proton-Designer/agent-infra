@@ -61,6 +61,7 @@ def supervisor_env(c: copy.Copy, **more: str) -> dict[str, str]:
         TEAM_CLAUDE=str(claude),
         TEAM_PROVISIONER_TOKEN=c.tokens["provisioner"],
         DRILL_TOKENS=str(c.data / "member-tokens"),
+        HUB_TMUX_REPAIR="on",  # phase 10: a lost socket file is asked for again
         **more,
     )
 

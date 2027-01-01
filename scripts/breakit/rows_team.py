@@ -9,8 +9,9 @@ import subprocess
 import sys
 import time
 from datetime import UTC, datetime
+from pathlib import Path
 
-from scripts.breakit import copy, team
+from scripts.breakit import copy, guard, team
 from scripts.breakit.rows import GREEN, RED, Result, hub_argv, keeper_lines, row, said_since
 
 HANG_LIMIT_S = 480.0
@@ -271,6 +272,32 @@ def member_dead_hub_away(c: copy.Copy, r: Result) -> None:
     r.says = said_since(c, t0)
     r.note = f"with the hub back: {len(now)} process(es) in the member's window"
     r.colour = GREEN if took is not None and now == [again] else RED
+
+
+@row(
+    "tmux-socket-gone",
+    "tmux sessions",
+    "the socket file of the team's tmux server removed while the server runs",
+)
+def tmux_socket_gone(c: copy.Copy, r: Result) -> None:
+    team.ensure(c)
+    time.sleep(45)  # a look of the supervisor writes down which server answers
+    before, server = team.windows(c), team.server_pid(c)
+    sock = Path(guard.inside(team.socket_of(c.root), c.root))  # never the socket of the live server
+    t0 = time.time()
+    sock.unlink()
+    took = copy.wait_for(sock.exists, 180, 2)
+    time.sleep(45)  # a member taken for dead would have been started again by now
+    kept = took is not None and team.server_pid(c) == server and team.windows(c) == before
+    r.detected = "by the supervisor's next look" if took is not None else "not within 180 s"
+    r.recovered = (
+        f"{took:.0f} s, the same server and members"
+        if kept
+        else "not: "
+        + ("the socket is still gone" if took is None else "the members are not the ones of before")
+    )
+    r.says = said_since(c, t0)
+    r.colour = GREEN if kept else RED
 
 
 @row(
