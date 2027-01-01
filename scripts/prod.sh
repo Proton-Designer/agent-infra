@@ -11,7 +11,7 @@
 #   scripts/prod.sh status                the deployed sha + launchd state + every /healthz + Neo4j + RAM vs budget + Funnel exposure check
 #   scripts/prod.sh restart [service]     restart one service (hub|brain-mcp|brain-indexer|neo4j) or all of hub/brain-mcp/brain-indexer
 #   scripts/prod.sh stop <service> --why "..."   switch hub|brain-mcp|brain-indexer off on purpose: a note in $DATA/run/off says so
-#                                         until `start` (OFF-NOTES: whatever loads missing jobs again leaves this one alone)
+#                                         until `start` or the next deploy (OFF-NOTES: whatever loads missing jobs again leaves this one alone)
 #   scripts/prod.sh start <service>       load it again and take the note away
 #   scripts/prod.sh logs [service]        tail the logs (default: all)
 #   scripts/prod.sh init-hub              first run only: create hub.db and print the ayman token ONCE
@@ -142,7 +142,7 @@ case "$cmd" in
     ;;
   stop | start)
     not_while_deploying
-    # OFF-NOTES: a job switched off here is left off until `start`; one booted out by hand is taken for forgotten
+    # OFF-NOTES: a job switched off here is left off until `start` or the next deploy; one booted out by hand is taken for forgotten
     s="${1:-}"; why=""
     [ "${2:-}" != --why ] || why="${3:-}"
     case "$s" in "" | *[!a-z0-9-]*) die "usage: prod.sh $cmd <service>$([ "$cmd" = stop ] && echo ' --why "..."')" ;; esac
@@ -156,7 +156,7 @@ case "$cmd" in
         ! "${LAUNCHCTL:-launchctl}" print "gui/$UID_/com.agent-infra.$s" >/dev/null 2>&1 || python3 -I -S ops/offnote.py clear "com.agent-infra.$s"
         die "$s: launchctl bootout failed (was it loaded?)"
       fi
-      echo ">> $s: stopped, and stays so until: scripts/prod.sh start $s"
+      echo ">> $s: stopped, and stays so until scripts/prod.sh start $s or the next deploy"
     else
       scheduled=""; grep -q '<key>KeepAlive</key>' "$plist" || scheduled=--scheduled
       LAUNCHD_WHY="start" LAUNCHD_REAP=1 launchd_reload "com.agent-infra.$s" "$plist" $scheduled || die "$s: NOT started (see above)"
@@ -283,7 +283,9 @@ case "$cmd" in
       else die "another deploy is running ($old); remove it if it is stale"; fi
       rm -f "${old:?}/ours"; rmdir "${old:?}"
     fi
-    mkdir "$old" && printf '%s %s\n' "$$" "$(born "$$")" >"$old/ours"
+    # not `mkdir && printf`: `set -e` does not stop at a failing left side, and an older deploy may have taken the folder just now
+    mkdir "$old" 2>/dev/null || die "another deploy is running ($old)"
+    printf '%s %s\n' "$$" "$(born "$$")" >"$old/ours"
     trap 'rm -f "${DATA:?}/deploy.lock/ours"; rmdir "${DATA:?}/deploy.lock" 2>/dev/null || true' EXIT
     in_deploy() { ( cd "$DEPLOY" && "$@" ); }
     render_from() {  # $1 = a checkout: write the prod plists pointing at it
@@ -321,6 +323,7 @@ case "$cmd" in
     restart_all() {  # $1 = checkout whose prod.sh does the restarts; returns the first failing service on stdout's last line
       local s code bad="$DATA/run/deploy.unhealthy"
       for s in "${SERVICES[@]}"; do
+        if python3 -I -S "$REPO/ops/offnote.py" counts "com.agent-infra.$s"; then say "$s: was stopped on purpose (prod.sh stop): this deploy starts it again"; fi
         mark restarting "$s"; rm -f "$bad"; code=0
         AGENT_INFRA_UNHEALTHY="$bad" "$1/scripts/prod.sh" restart "$s" || code=$?
         [ "$code" != 0 ] || continue
