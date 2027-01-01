@@ -29,6 +29,11 @@
 <div id="dod">{% include "console/_dod.html" %}</div>
 </section>
 
+<section class="wide sec-card" id="speed">
+<header class="sec-head"><div><h2>Speed and size <span class="muted">One line a day, to see whether it gets slower or bigger</span></h2></div></header>
+{% include "console/_speed.html" %}
+</section>
+
 <section class="wide sec-card" id="access">
 <header class="sec-head"><div><h2>Access <span class="muted">{{ access|length }} agents and programs can reach the hub</span></h2><p class="muted">Details lets you renew a token or shut one out. Tokens are never shown, only their age.</p></div><a class="sec-link" href="/dashboard/agents">Agents page</a></header>
 <ul class="sec-list sec-box n-scroll" id="services" tabindex="0" aria-label="Who can reach the hub">
