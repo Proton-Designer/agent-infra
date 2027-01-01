@@ -21,6 +21,7 @@ def test_made_up_days_break_no_rule_and_hold_what_they_should():
         got.seen["trims"] > 300
         and got.seen["clock jumps"] > 30
         and got.seen["passes that died"] > 50
+        and got.seen["pause or resume"] > 100
     ), got.seen
 
 
