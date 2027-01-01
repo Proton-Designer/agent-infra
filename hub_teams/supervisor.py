@@ -1063,6 +1063,49 @@ class TeamSupervisor:
             "" if done else "not put to sleep: an adopted member, or the resource manager is paused"
         )
 
+    def _restart_on_command(self, spec: TeamSpec, m: Member, status: str) -> str:
+        """MEMBER-RESTART: "" when this one member is queued to start again (new launch settings reach it only then), else why not.
+        It is queued, not restarted here: the tick does that at the first moment `_holds` finds nothing against it."""
+        if spec.observed(m):
+            return "not restarted: an adopted team's own member is never restarted from the hub"
+        if m.agent_id == spec.lead.agent_id:
+            return "not restarted: the lead is not restarted this way"
+        if status != "running":
+            return f"not restarted: the team is {status}"
+        mem = self.reg.memory(spec.slug)
+        if m.agent_id in mem.get("asleep", {}):
+            return "not restarted: it is asleep, and starts with new settings when it wakes"
+        if m.agent_id in mem.get("stopped_members", []):
+            return "not restarted: it is stopped"
+        for key in ("restart_at_idle", "restart_asked"):
+            mem[key] = [*(a for a in mem.get(key, []) if a != m.agent_id), m.agent_id]
+        self.reg.save_memory(spec.slug, mem)
+        self.log("member_restart_queued", team=spec.slug, member=m.agent_id)
+        return ""
+
+    def _may_restart(self, spec: TeamSpec, m: Member, mem: dict[str, Any], status: str) -> bool:
+        """A restart that was asked for also ends what the member runs in the background, so it waits as a sleep command does: nothing
+        typed, no dialog, no command, job or timer of its own, and its conversation still. (A model change waits for idle only.)"""
+        if m.agent_id not in mem.get("restart_asked", []):
+            return True
+        return status == "running" and not self._holds(spec, m)
+
+    def _restart_queued(self, spec: TeamSpec, m: Member, mem: dict[str, Any]) -> None:
+        """Start a queued member again with freshly written settings. It stays queued when the start says "not now"."""
+        asked = m.agent_id in mem.get("restart_asked", [])
+        if asked:  # the session it is in, which `/clear` changes: never the spec's old one, never a blank one
+            sid = identity.restorable_session(
+                launcher.member_dir(spec, m), m.session_id, self._transcript
+            )
+            if not sid:
+                return
+        if not self.launcher.start_member(spec, replace(m, session_id=sid) if asked else m):
+            return
+        mem["restart_at_idle"].remove(m.agent_id)
+        mem["restart_asked"] = [a for a in mem.get("restart_asked", []) if a != m.agent_id]
+        self.launcher.settle_member(spec, m)
+        self.log("member_restart" if asked else "model_restart", team=spec.slug, member=m.agent_id)
+
     def _holds(self, spec: TeamSpec, m: Member) -> list[str]:
         """What this machine sees against closing the member now: the practice log's own look, made fresh."""
         procs = self.procs()
@@ -1315,7 +1358,7 @@ class TeamSupervisor:
             )
             return
         spec, was = loaded
-        if action in ("member_stop", "member_resume", "member_sleep"):
+        if action in ("member_stop", "member_resume", "member_sleep", "member_restart"):
             self._member_action(rid, spec, action, payload)
             return
         if action == "start":
@@ -1349,7 +1392,8 @@ class TeamSupervisor:
     def _member_action(
         self, rid: str, spec: TeamSpec, action: str, payload: dict[str, Any]
     ) -> None:
-        """TEAMS-MEMBER-STOP: stop or resume ONE member (options.member = its agent id). The team's own status never changes."""
+        """TEAMS-MEMBER-STOP: stop, resume, sleep or restart ONE member (options.member = its agent id). The team's own status never
+        changes."""
         raw = (payload.get("run") or {}).get("options")
         who = str((raw if isinstance(raw, dict) else {}).get("member") or "")
         m = next((x for x in spec.members if x.agent_id == who), None)
@@ -1358,6 +1402,8 @@ class TeamSupervisor:
             self._finish(rid, f"{who[:60] or 'that member'} is not in this team", action, status)
         elif action == "member_sleep":
             self._finish(rid, self._sleep_on_command(spec, m, status), action, status)
+        elif action == "member_restart":
+            self._finish(rid, self._restart_on_command(spec, m, status), action, status)
         elif status == "stopped":
             self._finish(rid, "the team is stopped: resume the whole team first", action, status)
         elif action == "member_stop":
@@ -1392,6 +1438,8 @@ class TeamSupervisor:
         mem.pop("wake_failed", None)
         mem.pop("unchecked_members", None)
         mem.pop("stop_unchecked", None)
+        mem.pop("restart_at_idle", None)  # every member starts afresh here
+        mem.pop("restart_asked", None)
         self.reg.save_memory(spec.slug, mem)
         for agent in slept:
             self._report_asleep(agent, False)
@@ -2428,6 +2476,11 @@ class TeamSupervisor:
                 asleep = m.agent_id in mem.get(
                     "asleep", {}
                 )  # RM-6: closed on purpose, opened by wake_sleepers
+                if m.agent_id in mem.get(
+                    "restart_asked", []
+                ):  # any later start is the restart that was asked
+                    for key in ("restart_at_idle", "restart_asked"):
+                        mem[key] = [a for a in mem.get(key, []) if a != m.agent_id]
                 if m.agent_id not in mem.get("stopped_members", []) and not asleep:
                     self._restart(spec, m, mem, now)
                 facts.append(
@@ -2440,11 +2493,12 @@ class TeamSupervisor:
             op = mem.get("ops", {}).get(m.agent_id)
             if op:
                 self._advance_op(spec, m, op, mem, pct, busy, now)
-            elif m.agent_id in mem.get("restart_at_idle", []) and not busy:
-                if self.launcher.start_member(spec, m):  # else (config busy) it stays queued
-                    mem["restart_at_idle"].remove(m.agent_id)
-                    self.launcher.settle_member(spec, m)
-                    self.log("model_restart", team=spec.slug, member=m.agent_id)
+            elif (
+                m.agent_id in mem.get("restart_at_idle", [])
+                and not busy
+                and self._may_restart(spec, m, mem, status)
+            ):
+                self._restart_queued(spec, m, mem)
             elif (
                 status == "running" and pct is not None
             ):  # an unknown context is never compacted on a guess
