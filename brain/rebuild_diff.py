@@ -78,6 +78,9 @@ class MemoryGraph:
     async def record_run(self, run: IndexerRun) -> None:
         pass
 
+    async def note_count(self) -> int:
+        return len(self.notes)
+
     async def clear_all(self) -> None:
         self.notes.clear()
         self.edges.clear()
