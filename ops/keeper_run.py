@@ -35,6 +35,8 @@ RUN_S = 45  # a run that takes longer is ended by its own alarm
 RESTART_MIN = 60  # `prod.sh restart` leaves this mark while it works; older = left behind
 DEPLOY_MIN = 120  # a deploy that hangs must not silence the keeper for ever
 PAUSE_MAX_S = 24 * 3600
+HEARTBEAT = "com.agent-infra.heartbeat"
+HEARTBEAT_S = 300  # scripts/heartbeat.sh runs every minute and leaves a file at its end
 TAIL = 40
 
 
@@ -147,6 +149,28 @@ def act(step, run: str) -> str:
     return hands.load(s.label, os.path.join(agents_dir(), s.label + ".plist"))
 
 
+def heartbeat_late(data: str, now: float) -> bool:
+    """Its file is old. No file: it never ran here, or it is of an older release."""
+    try:
+        return now - os.stat(os.path.join(data, "heartbeat", "beat")).st_mtime > HEARTBEAT_S
+    except OSError:
+        return False
+
+
+def start_heartbeat(run: str) -> None:
+    """It hangs (launchd starts no second run beside it) or is not started: ended and started. It is a job that runs every minute
+    anyway and keeps nothing open, so this is not practice."""
+    loaded, pid = eyes.job(HEARTBEAT)
+    if not loaded:
+        return  # taken out on purpose, or launchctl cannot say
+    if pid:
+        hands.kill(pid, os.path.join(run, "heartbeat.json"))
+    failed = hands.start(HEARTBEAT)
+    incident(
+        run, {"service": "heartbeat", "what": failed or "it had not come to its end for 5 minutes", "did": "started it again", "held": not failed}
+    )  # fmt: skip
+
+
 def beat(run: str, now: float) -> None:
     write(
         os.path.join(run, "beats", "keeper.json"),
@@ -174,9 +198,14 @@ def _look_judge_act(data: str, run: str) -> None:
     memory = os.path.join(run, "keeper.json")
     answers = eyes.look_at_all(TABLE, agents_dir())
     now = time.time()
-    found = decide(TABLE, read(memory), answers, world(data, now))
+    before = read(memory)
+    found = decide(TABLE, before, answers, world(data, now))
     # remembered BEFORE the step: a run that dies in the middle must not do the same again without knowing it. And without a
     # memory (a full disk) the limits could not be kept: no step then.
+    late = not found.state["quiet"] and heartbeat_late(data, now)
+    last = before.get("heartbeat")
+    again = not isinstance(last, (int, float)) or not 0 <= now - last < HEARTBEAT_S
+    found.state["heartbeat"] = now if late and again else last if late else None
     write(memory, found.state)
     for note in found.notes:
         incident(run, note)
@@ -192,6 +221,8 @@ def _look_judge_act(data: str, run: str) -> None:
             incident(
                 run, {"service": found.step.service, "what": failed, "did": f"{found.step.do} did not work", "held": False}
             )  # fmt: skip
+    if late and again:
+        start_heartbeat(run)
     beat(run, now)
 
 

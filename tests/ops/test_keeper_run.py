@@ -181,6 +181,32 @@ def test_given_up_leaves_one_sentence_and_takes_it_back(rig, monkeypatch):
     assert not told.exists()
 
 
+def test_a_heartbeat_that_hangs_is_ended_and_started_again_every_five_minutes(
+    rig, monkeypatch, tmp_path
+):
+    hangs = subprocess.Popen(["/bin/sleep", "60"])
+    beat_file = rig.data / "heartbeat" / "beat"
+    rig.run(3)  # none here: nothing
+    beat_file.parent.mkdir()
+    beat_file.write_text("")
+    os.utime(beat_file, (rig.now, rig.now))
+    rig.run(5)
+    assert rig.done() == []
+    monkeypatch.setattr(kr.eyes, "job", lambda label: (True, hangs.pid))
+    rig.run(2)
+    assert hangs.wait(5) == -9
+    assert rig.done() == [f"kickstart {ME}/com.agent-infra.heartbeat"]
+    assert rig.incidents()[-1]["key"] == "heartbeat:keeper" and rig.incidents()[-1]["held"] is True
+    monkeypatch.setattr(kr.eyes, "job", lambda label: (True, 0))
+    rig.run(3)
+    assert len(rig.done()) == 1
+    rig.run(3)
+    assert len(rig.done()) == 2
+    monkeypatch.setattr(kr.eyes, "job", lambda label: (False, 0))  # taken out on purpose
+    rig.run(12)
+    assert len(rig.done()) == 2
+
+
 def test_a_second_run_at_the_same_time_does_nothing(rig):
     import fcntl
 

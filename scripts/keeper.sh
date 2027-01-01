@@ -9,8 +9,8 @@
 #   scripts/keeper.sh adopt               check, then make it the one that runs (every deploy does this)
 #
 # It runs from <data>/run/keeper.good, the last version that passed its own check: a bad release never gets to repair anything.
-# This file only looks for a Python that works, so that the keeper outlives a broken environment; with none it says so once.
-# Env overrides (tests): AGENT_INFRA_DATA, KEEPER_PYTHONS (one path a line), CURL.
+# This file only looks for a Python that works, so that the keeper outlives a broken environment; with none it says so (run/say).
+# Env overrides (tests): AGENT_INFRA_DATA, KEEPER_PYTHONS (one path a line).
 set -uo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 DATA="${AGENT_INFRA_DATA:-$HOME/Library/Application Support/agent-infra}"
@@ -33,16 +33,11 @@ done < <(candidates)
 
 if [ -z "$python" ]; then
   echo "keeper: no Python works: nothing is looked after" >&2
-  url="${HUB_HEARTBEAT_NTFY:-}"
-  [ -n "$url" ] || url="$(sed -n 's/^HUB_HEARTBEAT_NTFY=//p' "$DATA/prod.env" 2>/dev/null | tail -n 1 | tr -d "\"'")"
-  case "$url" in '' | *'"'* | *'\'*) exit 1 ;; esac
-  [ ! -e "$RUN/keeper.nopython" ] || exit 1
-  # the address goes to curl on stdin, so it does not show in `ps`
-  printf 'url = "%s"\nheader = "Title: Agent Hub needs a look"\ndata = "The program that repairs the hub on the Mac Mini cannot run: no Python works there."\n' "$url" |
-    "${CURL:-curl}" -q -s -f -o /dev/null --max-time 10 -K - && mkdir -p "$RUN" && : >"$RUN/keeper.nopython"
+  # scripts/heartbeat.sh needs no Python and sends it, once
+  mkdir -p "$RUN/say" && echo "The program that repairs the hub on the Mac Mini cannot run: no Python works there." >"$RUN/say/keeper-python.txt"
   exit 1
 fi
-rm -f -- "${RUN:?}/keeper.nopython"
+rm -f -- "${RUN:?}/say/keeper-python.txt"
 
 keeper() { "$python" -I -S -B "$@"; }
 case "${1:-}" in

@@ -7,6 +7,7 @@ import os
 import plistlib
 import stat
 import subprocess
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -280,3 +281,52 @@ def test_a_sentence_that_cannot_be_sent_is_tried_again(tmp_path):
     rig.run()
     rig.run()
     assert (tmp_path / "calls").read_text().split().count("ntfy") == 2
+
+
+def _old(path: Path, seconds: float) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{}")
+    at = time.time() - seconds
+    os.utime(path, (at, at))
+
+
+def test_a_keeper_that_stopped_is_started_again_and_told_after_three(tmp_path):
+    rig = Rig(tmp_path)
+    asked = tmp_path / "asked"
+    (rig.bin / "launchctl").write_text(f'#!/bin/sh\necho "$*" >> "{asked}"\n')
+    (rig.bin / "launchctl").chmod(0o755)
+    env = {"LAUNCHCTL": str(rig.bin / "launchctl")}
+    beat = rig.data / "run" / "beats" / "keeper.json"
+    rig.run(**env)  # none here
+    _old(beat, 60)
+    rig.run(**env)
+    assert not asked.exists()
+    _old(beat, 400)
+    for n in (1, 2, 3):
+        assert "ntfy" not in rig.calls()
+        rig.run(**env)
+        assert asked.read_text().splitlines() == [f"kickstart gui/{os.getuid()}/com.agent-infra.keeper"] * n  # fmt: skip
+    assert rig.calls().count("ntfy") == 1 and "has stopped" in (tmp_path / "cfg_ntfy").read_text()
+    rig.run(**env)
+    assert "ntfy" not in rig.calls()  # once
+    _old(beat, 0)
+    rig.run(**env)
+    assert not (rig.data / "run" / "say" / "keeper.txt").exists()
+
+
+def test_it_watches_the_keeper_also_when_nothing_else_is_switched_on(tmp_path):
+    rig = Rig(tmp_path)
+    (rig.bin / "launchctl").write_text(f'#!/bin/sh\n: > "{tmp_path}/asked"\n')
+    (rig.bin / "launchctl").chmod(0o755)
+    _old(rig.data / "run" / "beats" / "keeper.json", 400)
+    r = rig.run(LAUNCHCTL=str(rig.bin / "launchctl"), HUB_HEARTBEAT_URL="", HUB_HEARTBEAT_NTFY="")
+    assert r.returncode == 0 and (tmp_path / "asked").exists() and rig.calls() == []
+
+
+def test_a_keychain_that_does_not_answer_cannot_hold_it(tmp_path):
+    rig = Rig(tmp_path)
+    (rig.bin / "security").write_text("#!/bin/sh\nexec /bin/sleep 20\n")
+    start = time.monotonic()
+    r = rig.run(HEARTBEAT_KEYCHAIN_S="1")
+    assert r.returncode == 2 and time.monotonic() - start < 8
+    assert (rig.data / "heartbeat" / "beat").exists()  # it came to its end

@@ -9,6 +9,9 @@
 #      per outage. With HUB_DEADMAN=on (docs/runbooks/off-site-alarm.md) a dead hub is left to that alarm, so it rings once, but only
 #      while the hub's /readyz said that the alarm is armed; the Brain is still told from here.
 #
+#   4. the keeper (scripts/keeper.sh) leaves a sign of life at every run: older than 5 minutes, it is started again from here, and after
+#      three such starts Ayman is told. The keeper does the same for this program. Also while nothing else here is switched on.
+#
 # Off by default: with neither HUB_HEARTBEAT_URL nor HUB_HEARTBEAT_NTFY set it does nothing. Both come from the environment or from
 # prod.env (they are read, never sourced). The token is in the Keychain (item agent-hub-heartbeat, account heartbeat). Token and
 # URLs reach curl on stdin, so none of them shows in `ps`; nothing here prints them. The alert carries no hub content.
@@ -31,12 +34,41 @@ setting() {  # setting NAME: the environment wins, else the last NAME= line of p
   fi
   printf '%s' "$v"
 }
+
+# limit SECONDS command...: the command's output and exit code; killed when it takes longer (macOS has no `timeout`). The Keychain
+# did not answer once, and launchd starts no second run while this one waits.
+limit() {
+  local secs="$1" pid killer rc; shift
+  "$@" & pid=$!
+  ( exec >/dev/null 2>&1 </dev/null; sleep "$secs"; kill -KILL "$pid" ) & killer=$!
+  wait "$pid"; rc=$?
+  kill "$killer" 2>/dev/null; wait "$killer" 2>/dev/null
+  return "$rc"
+}
+
+mkdir -p "$STATE" && chmod 700 "$STATE"
+trap ': >"$STATE/beat"' EXIT  # this run came to its end, whatever it found: the keeper looks at the age of this file
+
+KEEPER_BEAT="$DATA/run/beats/keeper.json"  # gone when the keeper was taken out on purpose
+if [ -e "$KEEPER_BEAT" ] && [ -n "$(find "$KEEPER_BEAT" -mmin +5 2>/dev/null)" ]; then
+  tries="$(cat "$STATE/keeper.tries" 2>/dev/null || echo 0)"
+  case "$tries" in '' | *[!0-9]*) tries=0 ;; esac
+  tries=$((tries + 1)); echo "$tries" >"$STATE/keeper.tries"
+  echo "heartbeat: the keeper has not run for 5 minutes: starting it ($tries)" >&2
+  limit 10 "${LAUNCHCTL:-launchctl}" kickstart "gui/$(id -u)/com.agent-infra.keeper" >/dev/null 2>&1 || true
+  if [ "$tries" -ge 3 ]; then
+    mkdir -p "$DATA/run/say" && echo "The program that repairs the hub on the Mac Mini has stopped and does not start again." >"$DATA/run/say/keeper.txt"
+  fi
+else
+  rm -f "$STATE/keeper.tries" "$DATA/run/say/keeper.txt"
+fi
+
 PING_URL="$(setting HUB_HEARTBEAT_URL)"
 NTFY_URL="$(setting HUB_HEARTBEAT_NTFY)"
 [ -n "$PING_URL$NTFY_URL" ] || exit 0
 
 TOKEN="${HUB_TOKEN_HEARTBEAT:-}"
-[ -n "$TOKEN" ] || TOKEN="$("$SECURITY" find-generic-password -a heartbeat -s agent-hub-heartbeat -w 2>/dev/null || true)"
+[ -n "$TOKEN" ] || TOKEN="$(limit "${HEARTBEAT_KEYCHAIN_S:-10}" "$SECURITY" find-generic-password -a heartbeat -s agent-hub-heartbeat -w 2>/dev/null || true)"
 if [ -z "$TOKEN" ]; then
   echo "heartbeat: not set up: no Keychain item agent-hub-heartbeat. Run integrations/launchd/install-heartbeat.sh" >&2
   exit 2
@@ -58,7 +90,6 @@ request() {
   [ "$code" = 200 ]
 }
 
-mkdir -p "$STATE" && chmod 700 "$STATE"
 fails="$(cat "$STATE/fails" 2>/dev/null || echo 0)"
 case "$fails" in '' | *[!0-9]*) fails=0 ;; esac
 

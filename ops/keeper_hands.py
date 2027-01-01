@@ -92,6 +92,12 @@ def kill(pid: int, record: str) -> str:
     return "" if hit else "nothing was left to end"
 
 
+def start(label: str) -> str:
+    """A run of a periodic job now. Without `-k`: a run under way is left alone."""
+    code, why = _launchctl("kickstart", f"gui/{os.getuid()}/{label}")
+    return "" if code == 0 else f"launchctl could not start it ({why})"
+
+
 def load(label: str, plist: str) -> str:
     target = f"gui/{os.getuid()}"
     if _launchctl("print", f"{target}/{label}")[0] == 0:

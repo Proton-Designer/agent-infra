@@ -33,7 +33,7 @@ TXT
     ;;
   --uninstall)
     "$LAUNCHCTL" bootout "gui/$UID_/$LABEL" 2>/dev/null || true
-    rm -f "$DEST"
+    rm -f "$DEST" "${AGENT_INFRA_DATA:-$HOME/Library/Application Support/agent-infra}/run/beats/keeper.json"  # nobody is to miss it
     echo "removed $LABEL"
     ;;
   *) echo "usage: install-keeper.sh [--load|--uninstall]" >&2; exit 2 ;;

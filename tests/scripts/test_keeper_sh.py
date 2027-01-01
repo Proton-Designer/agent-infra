@@ -28,14 +28,11 @@ class Rig:
         for f in ("lib.sh", "install-keeper.sh", "com.agent-infra.keeper.plist"):
             shutil.copy(ROOT / "integrations/launchd" / f, self.repo / "integrations/launchd")
         fake_launchctl.install(tmp / "launchctl", tmp / "state", self.log)
-        curl = tmp / "curl"
-        curl.write_text(f'#!/bin/sh\ncat >> "{tmp}/sent"\n')
-        curl.chmod(0o755)
         self.data.mkdir()
         self.good = self.data / "run" / "keeper.good"
         self.env = {
             "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(tmp), "AGENT_INFRA_DATA": str(self.data),
-            "LAUNCHCTL": str(tmp / "launchctl"), "AGENTS_DIR": str(self.agents), "CURL": str(curl), "SKIP_LINT": "1",
+            "LAUNCHCTL": str(tmp / "launchctl"), "AGENTS_DIR": str(self.agents), "SKIP_LINT": "1",
             "KEEPER_PYTHONS": sys.executable, "LAUNCHD_POLL_S": "0",
         }  # fmt: skip
 
@@ -83,15 +80,11 @@ def test_it_takes_the_first_python_that_works(rig):
     assert r.returncode == 0 and "can work" in r.stdout
 
 
-def test_no_python_at_all_is_said_once_and_again_after_it_worked(rig):
-    (rig.data / "prod.env").write_text('HUB_HEARTBEAT_NTFY="https://ntfy.example/x"\n')
-    for _ in range(3):
-        assert rig.run(KEEPER_PYTHONS="/nothere").returncode == 1
-    sent = (rig.tmp / "sent").read_text()
-    assert sent.count("no Python works there") == 1 and "https://ntfy.example/x" in sent
-    assert rig.run().returncode == 0
-    rig.run(KEEPER_PYTHONS="/nothere")
-    assert (rig.tmp / "sent").read_text().count("no Python works there") == 2
+def test_no_python_at_all_is_left_for_the_heartbeat_to_say_and_taken_back(rig):
+    said = rig.data / "run" / "say" / "keeper-python.txt"
+    assert rig.run(KEEPER_PYTHONS="/nothere").returncode == 1
+    assert "no Python works there" in said.read_text()
+    assert rig.run().returncode == 0 and not said.exists()
 
 
 def test_the_installer_takes_the_watchdogs_place_and_says_only_what_it_would_do_by_default(rig):
