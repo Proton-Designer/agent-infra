@@ -30,8 +30,10 @@ def target(value):
         refuse("domain " + domain)
     return domain + "/" + mapped(label)
 
-if verb in ("print", "bootout", "kickstart") and len(args) == 1:  # no `kickstart -k`: nothing in the system asks for it
+if verb in ("print", "bootout", "kickstart") and len(args) == 1:
     os.execv("/bin/launchctl", ["launchctl", verb, target(args[0])])
+if verb == "kickstart" and len(args) == 2 and args[0] == "-k":  # heartbeat.sh, for a keeper that hangs
+    os.execv("/bin/launchctl", ["launchctl", verb, "-k", target(args[1])])
 if verb == "kill" and len(args) == 2 and args[0] == "SIGTERM":
     os.execv("/bin/launchctl", ["launchctl", verb, args[0], target(args[1])])
 if verb == "bootstrap" and len(args) == 2 and args[0] == "gui/%d" % os.getuid():

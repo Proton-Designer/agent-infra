@@ -65,7 +65,8 @@ def test_a_live_label_becomes_the_copys(shim):
         ("bootout", "gui/{uid}/com.other.hub"),
         ("bootout", "system/com.agent-infra.hub"),
         ("bootout", "gui/{uid}"),
-        ("kickstart", "-k", "gui/{uid}/com.agent-infra.hub"),
+        ("kickstart", "-k", "gui/{uid}/com.apple.Finder"),
+        ("kickstart", "-p", "gui/{uid}/com.agent-infra.hub"),
         ("kill", "KILL", "gui/{uid}/com.agent-infra.hub"),
         ("remove", "com.agent-infra.hub"),
         ("unload", "/tmp/x.plist"),
@@ -103,6 +104,10 @@ def test_the_keepers_signals_and_starts_reach_only_the_copys_jobs(shim):
     assert run("kickstart", f"{domain}/com.agent-infra.keeper") == (
         0,
         f"kickstart {domain}/com.agent-infra-drill.keeper",
+    )
+    assert run("kickstart", "-k", f"{domain}/com.agent-infra.keeper") == (
+        0,
+        f"kickstart -k {domain}/com.agent-infra-drill.keeper",
     )
     assert run("kill", "SIGTERM", f"{domain}/sh.brew.ollama") == (64, "")
 
