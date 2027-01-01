@@ -229,6 +229,12 @@ async def delivery(
     a = await availability(db, agent_id, now)
     state = str({"busy": "queued", "idle": "delivered"}.get(a["state"], a["state"]))
     out: dict[str, Any] = {"agent": agent_id, "state": state}
+    if state == "asleep":  # RM-6: said to the sender, with how to say "now"
+        from hub.teams import wake_rules  # late: the teams package reads this module
+
+        woken = await wake_rules.wakes(db, agent_id, seq, now or datetime.now(UTC))
+        out["note"] = ASLEEP_WAKES if woken else ASLEEP_NOTE
+        return {**out, "check_after_s": 60 if woken else 600}
     if state == "queued":
         out["position"] = await position(db, agent_id, seq)
         out["eta_s"] = await eta_s(db, agent_id, now)
@@ -242,6 +248,8 @@ async def delivery(
 
 
 NOT_WAKEABLE_NOTE = "not wakeable: will be read at its next turn"
+ASLEEP_WAKES = "asleep: this opens it; do not resend"
+ASLEEP_NOTE = "asleep: it reads this when it is next up. If it must act before that, send with now=true (4 per hour)"
 
 
 async def not_wakeable(db: Database, agent_id: str) -> bool:

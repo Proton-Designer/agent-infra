@@ -32,6 +32,7 @@ from hub.teams import (
     service,
     sleep,
     stats,
+    wake_rules,
 )
 from hub.teams import common as cm
 
@@ -807,6 +808,32 @@ async def set_sleeper(
     if changed:
         await request.app.state.presence.changed(agent_id)
     return {"agent": agent_id, "asleep": body["asleep"], "changed": changed}
+
+
+@router.get("/v1/sleepers")
+async def sleepers(
+    host: str | None = None,
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    """RM-6: the members this machine closed to sleep, each with why it is to be opened now (null: let it sleep)."""
+    if not provision._can_drive(ctx):  # noqa: SLF001
+        raise HubError(403, "only a director/host identity can ask who sleeps")
+    host = await provision._only_own_host(db, ctx, None) or host  # noqa: SLF001
+    at = datetime.now(UTC)
+    rows = await db.fetchall(
+        "SELECT agent_id, since FROM asleep WHERE host=? ORDER BY since", (host or "",)
+    )
+    return {
+        "sleepers": [
+            {
+                "agent": r["agent_id"],
+                "since": r["since"],
+                "wake": await wake_rules.why_wake(db, r["agent_id"], r["since"], at),
+            }
+            for r in rows
+        ]
+    }
 
 
 @router.get("/v1/provision-runs/{run_id}")
