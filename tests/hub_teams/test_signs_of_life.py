@@ -3,6 +3,8 @@ record does not leave a team that nobody looks after."""
 
 from __future__ import annotations
 
+import os
+
 import httpx
 import pytest
 
@@ -186,3 +188,34 @@ def test_an_adopted_member_comes_back_once_while_the_hub_is_away(idrig, monkeypa
     assert idrig.host.opened == [E1] and idrig.host.killed == []
     idrig.tick(120)
     assert idrig.host.opened == [E1]
+
+
+@needs_tmux
+def test_a_lost_socket_file_starts_nobody_twice_and_is_asked_for_again_when_switched_on(
+    rig,  # noqa: F811
+    monkeypatch,
+):
+    assert rig.provision().ok
+    s = rig.spec()
+    assert wait_for(lambda: all(rig.launcher.member_alive(s, m) for m in s.members))
+    rig.sup.tick()  # a server that answers is written down
+    pid, sock = rig.tmux.server()
+    own = os.path.realpath(os.environ["TMUX_TMPDIR"])
+    assert os.path.realpath(sock).startswith(
+        own + os.sep
+    )  # never the server the real teams live in
+    os.unlink(sock)
+    monkeypatch.delenv("HUB_TMUX_REPAIR", raising=False)
+    rig.now += 60
+    rig.sup.tick()
+    assert not os.path.exists(sock)  # practice: only said
+    assert [k["did"] for e, k in rig.events if e == "tmux_socket_gone"] == [
+        "would ask for it again"
+    ]
+    monkeypatch.setenv("HUB_TMUX_REPAIR", "on")
+    rig.sup.tick()
+    assert wait_for(lambda: os.path.exists(sock))
+    assert rig.tmux.server()[0] == pid
+    rig.now += 60
+    rig.sup.tick()
+    assert not [e for e, _ in rig.events if e == "member_restart"]
