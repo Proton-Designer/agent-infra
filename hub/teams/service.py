@@ -898,6 +898,51 @@ async def member_lifecycle(
     return {"run": await provision.get_run_internal(db, run["id"])}
 
 
+def sleep_command_teams(settings: Any) -> set[str]:
+    return {t.strip() for t in settings.sleep_command_teams.split(",") if t.strip()}
+
+
+async def member_sleep(
+    db: Database, state: Any, ctx: AuthContext, ref: str, agent_id: str
+) -> dict[str, Any]:
+    """RM-6 step 3a: put ONE member to sleep by command, never by itself. Only Ayman or that team's own lead, and off unless
+    HUB_SLEEP_COMMAND_TEAMS names the team. Refused here for what the hub can say; its host asks again, and looks for itself,
+    right before it closes the member."""
+    from hub.teams import sleep  # late: that module reaches this one through the delivery code
+
+    team = await cm.visible_team(db, ctx, ref)
+    if not (cm.is_owner(ctx) or await cm.is_lead(db, ctx, team)):
+        raise HubError(403, "only Ayman or this team's own lead can put a member to sleep")
+    if team["id"] not in sleep_command_teams(state.settings):
+        raise HubError(409, f"putting a member to sleep is not switched on for team {team['id']} (HUB_SLEEP_COMMAND_TEAMS)")  # fmt: skip
+    if team["mode"] == "adopted":
+        raise HubError(409, "an adopted team's members are not put to sleep")
+    if team["status"] != "running":
+        raise HubError(409, f"not put to sleep: the team is {team['status']}")
+    if not any(m["agent_id"] == agent_id for m in await _active(db, team["id"])):
+        raise HubError(404, "no such member in this team")
+    host = await machines.host_state(db, team["host"])
+    if host["known"] and not host["up"]:
+        raise HubError(409, f"{host['label']} is asleep: nothing can be closed there now")
+    if await sleep.asleep(db, agent_id):
+        raise HubError(409, "it is asleep already")
+    if why := await sleep.hub_reasons(db, agent_id, datetime.now(UTC)):
+        raise HubError(409, "not put to sleep: " + "; ".join(why))
+    async with db.write() as c:
+        waiting = await provision.open_run(c, team["id"])
+        if waiting is not None:
+            raise RunPending(
+                409,
+                f"this team's {waiting['action']} is still in progress: wait for it to finish",
+            )
+        run = await provision.create_run(
+            c, team["id"], "member_sleep", ctx.agent_id, {"member": agent_id}
+        )
+        await audit(c, ctx.agent_id, "team.member_sleep", team["id"], {"member": agent_id})
+    await provision.announce_run(state, db, run, team["host"])
+    return {"run": await provision.get_run_internal(db, run["id"])}
+
+
 async def host_removal(db: Database, team_id: str, mode: str) -> bool:
     """Would archiving this team be carried out by its host (stop, revoke, Keychain), rather than by the hub's records alone?"""
     if mode == "adopted":  # only the members it was given from the console

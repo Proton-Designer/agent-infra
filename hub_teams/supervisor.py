@@ -47,6 +47,7 @@ from hub_teams.api import ApiError, HubApi
 from hub_teams.provision import Provisioner
 from hub_teams.registry import Registry
 from hub_teams.resources import control as resource_control
+from hub_teams.resources import refresh
 from hub_teams.resources import store as resource_store
 from hub_teams.spec import Member, SpecError, TeamSpec, parse_spec, spec_dict_from_hub
 from hub_teams.teardown import Teardown
@@ -181,6 +182,8 @@ WAKE_POLL_S = 2.0  # how often the hub is asked about sleepers, while there are 
 WAKE_IDLE_POLL_S = 30.0  # with none known here: only to put right what a lost report left
 WAKE_RETRY_S = 300.0  # after the second failed start
 NOT_STARTED_S = 60.0  # "not now" (the Claude config is busy) is a failed start only once it has lasted this long
+# a command asks only that the conversation is not moving right now; an hour of stillness is the automatic rule's, not a command's
+COMMAND_QUIET_S = 120.0
 
 
 class TeamSupervisor:
@@ -952,6 +955,51 @@ class TeamSupervisor:
         self.log("asleep", team=spec.slug, member=m.agent_id)
         return True
 
+    def _sleep_on_command(self, spec: TeamSpec, m: Member, status: str) -> str:
+        """RM-6 step 3a: "" when this one member was closed to sleep, else why not, in words. Everything is asked now, of the
+        hub and of this machine, never taken from a practice line."""
+        if status != "running":
+            return f"not put to sleep: the team is {status}"
+        if resource_control.paused(self.reg.base):
+            return "not put to sleep: the resource manager is paused"
+        if refresh.releasing(jobs.state_dir()):
+            return "not put to sleep: a deploy is at work"
+        mem = self.reg.memory(spec.slug)
+        if m.agent_id in mem.get("asleep", {}):
+            return "not put to sleep: it is asleep already"
+        if m.agent_id in mem.get("stopped_members", []):
+            return "not put to sleep: it is stopped"
+        try:
+            why = self.api.sleep_reasons(self.host, m.agent_id)
+        except ApiError as e:
+            return f"not put to sleep: the hub could not be asked ({str(e)[:80]})"
+        # the screen and the processes last: a turn that began while the hub was asked is still seen
+        why = [*why, *self._holds(spec, m)]
+        if why:
+            return "not put to sleep: " + "; ".join(why)
+        try:
+            done = self.sleep_member(spec, m)
+        except launcher.StopIncomplete as e:
+            return f"not put to sleep: {str(e)[:200]}"
+        return (
+            "" if done else "not put to sleep: an adopted member, or the resource manager is paused"
+        )
+
+    def _holds(self, spec: TeamSpec, m: Member) -> list[str]:
+        """What this machine sees against closing the member now: the practice log's own look, made fresh."""
+        procs = self.procs()
+        claude = self._proc(spec, m, procs)
+        if claude is None:
+            return ["its claude was not found, so nothing can be said about it"]
+        member_dir = launcher.member_dir(spec, m)
+        sid = identity.restorable_session(member_dir, m.session_id, self._transcript)
+        candidate = refresh.Candidate(m.agent_id, spec.tmux_session, m.window, claude.pid, 0, claude.age_s, member_dir, m.session_id)  # fmt: skip
+        held, _ = refresh.held(
+            candidate, self._box(spec, m), procs, refresh.queued_jobs(jobs.state_dir()),
+            self._transcript(sid) if sid else None, self.clock(), COMMAND_QUIET_S,
+        )  # fmt: skip
+        return [words for _, words in held]
+
     def _sleepers_here(self) -> dict[str, tuple[TeamSpec, Member, str]]:
         """Every member of a team on this host, with its team's status: {agent: (spec, member, status)}."""
         out: dict[str, tuple[TeamSpec, Member, str]] = {}
@@ -1174,7 +1222,7 @@ class TeamSupervisor:
             )
             return
         spec, was = loaded
-        if action in ("member_stop", "member_resume"):
+        if action in ("member_stop", "member_resume", "member_sleep"):
             self._member_action(rid, spec, action, payload)
             return
         if action == "start":
@@ -1215,6 +1263,8 @@ class TeamSupervisor:
         status = self.reg.status(spec.slug) or "running"
         if m is None:
             self._finish(rid, f"{who[:60] or 'that member'} is not in this team", action, status)
+        elif action == "member_sleep":
+            self._finish(rid, self._sleep_on_command(spec, m, status), action, status)
         elif status == "stopped":
             self._finish(rid, "the team is stopped: resume the whole team first", action, status)
         elif action == "member_stop":

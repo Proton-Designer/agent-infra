@@ -19,7 +19,7 @@ import json
 import os
 import shutil
 import subprocess
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -216,9 +216,9 @@ def releasing(folder: Path) -> bool:
         return False
 
 
-def command_running(procs: list[owners.Proc], pid: int) -> bool:
+def command_running(procs: Sequence[owners.Proc | identity.Proc], pid: int) -> bool:
     """A shell Claude Code started for a command (foreground, background or a monitor) is still there."""
-    kids: dict[int, list[owners.Proc]] = {}
+    kids: dict[int, list[owners.Proc | identity.Proc]] = {}
     for p in procs:
         kids.setdefault(p.ppid, []).append(p)
     todo, seen = [pid], set()
@@ -259,7 +259,7 @@ def footer_counts(screen_text: str) -> bool:
 def held(
     c: Candidate,
     screen_text: str,
-    procs: list[owners.Proc],
+    procs: Sequence[owners.Proc | identity.Proc],
     busy_jobs: set[str],
     transcript: Path | None,
     now: float,

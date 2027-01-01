@@ -4,11 +4,14 @@ fails twice is told once."""
 
 from __future__ import annotations
 
+import json
+from datetime import UTC, datetime
+
 import pytest
 
 from hub_teams import identity, launcher, signin_restart, supervisor
 from hub_teams.api import ApiError
-from hub_teams.resources import control
+from hub_teams.resources import control, refresh
 from tests.hub_teams.test_engine import needs_tmux, rig, wait_for  # noqa: F401
 
 
@@ -228,3 +231,63 @@ def test_a_report_the_hub_missed_is_repeated_and_the_waiting_message_opens_it(ri
     assert rig.hub.asleep == {rig.eng} and windows(rig) == ["lead-0"]
     look(rig)
     assert windows(rig) == ["engineer-1", "lead-0"] and rig.hub.asleep == set()
+
+
+def still(rig, seconds: float = 600) -> None:  # noqa: F811
+    """The engineer's conversation last said something this long ago."""
+    at = datetime.fromtimestamp(rig.now - seconds, UTC).isoformat().replace("+00:00", "Z")
+    (rig.projects / "p" / f"{member(rig, rig.eng).session_id}.jsonl").write_text(
+        json.dumps({"type": "assistant", "timestamp": at, "message": {"content": []}}) + "\n"
+    )
+
+
+def command(rig, status: str = "running") -> str:  # noqa: F811
+    return rig.sup._sleep_on_command(rig.spec(), member(rig, rig.eng), status)
+
+
+@needs_tmux
+def test_on_command_it_is_closed_when_nothing_holds_it_and_the_run_says_so(rig):  # noqa: F811
+    up(rig)
+    still(rig)
+    run = {"run": {"options": {"member": rig.eng}}}
+    assert wait_for(lambda: not rig.sup._holds(rig.spec(), member(rig, rig.eng))), rig.sup._holds(rig.spec(), member(rig, rig.eng))  # fmt: skip
+    rig.sup._member_action("r1", rig.spec(), "member_sleep", run)
+    assert rig.hub.finished[-1] == ("r1", "succeeded", "running", "")
+    assert windows(rig) == ["lead-0"] and rig.hub.asleep == {rig.eng}
+    rig.sup._member_action("r2", rig.spec(), "member_sleep", run)
+    assert rig.hub.finished[-1][1] == "failed" and "asleep already" in rig.hub.finished[-1][3]
+
+
+@needs_tmux
+def test_on_command_every_reason_of_the_hub_and_of_this_machine_refuses(rig, monkeypatch):  # noqa: F811
+    up(rig)
+    still(rig)
+    assert wait_for(lambda: not rig.sup._holds(rig.spec(), member(rig, rig.eng)))
+
+    def refused(words: str, status: str = "running") -> None:
+        said = command(rig, status)
+        assert said.startswith("not put to sleep: ") and words in said, (words, said)
+        assert windows(rig) == ["engineer-1", "lead-0"] and not rig.reg.memory(rig.slug).get("asleep")  # fmt: skip
+
+    refused("the team is paused", "paused")
+    refused("the team is stopped", "stopped")
+    rig.hub.against_sleep = ["it has an unread message", "it is working on a card"]
+    refused("it has an unread message; it is working on a card")
+    rig.hub.against_sleep = []
+    rig.hub.fail["sleep_reasons"] = 1
+    refused("the hub could not be asked")
+    control.set_pause(rig.reg.base, True, "Ayman")
+    refused("the resource manager is paused")
+    control.set_pause(rig.reg.base, False, "Ayman")
+    with (
+        monkeypatch.context() as patch
+    ):  # a context of its own: `monkeypatch.undo` would give up the test's tmux server
+        patch.setattr(refresh, "releasing", lambda folder: True)
+        refused("a deploy is at work")
+        patch.setattr(refresh, "releasing", lambda folder: False)
+        patch.setattr(refresh, "queued_jobs", lambda folder: {rig.eng})
+        refused("it has a job queued or running")
+    still(rig, 30)
+    refused("its conversation moved in the last 2 minutes")
+    still(rig)
+    assert command(rig) == "" and windows(rig) == ["lead-0"]
