@@ -119,6 +119,7 @@ def test_hints_are_honest(who):
     """Unset reads as destructive in the vendors' apps; a tool that writes is never called read-only."""
     adds = {
         "send", "ack", "react", "set_status", "working_on", "read_inbox", "wait_for_message", "claim_task", "update_task",
+        "scratchpad_add",  # one more held note; it changes and removes nothing
     }  # fmt: skip
     for t in SETS[who]._tool_manager.list_tools():
         assert t.annotations is not None

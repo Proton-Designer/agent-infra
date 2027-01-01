@@ -76,16 +76,29 @@ async def too_large(state: Any, who: AuthContext, limit: int, receive: Any = Non
 
 class AuditedServer(MCPServer):
     _offer: tool_lists.Offer | None = None
+    cloud = True  # a reduced tool set (hub/mcp/hub sets False for the full one)
 
     async def offer(self) -> tool_lists.Offer:
         """The tools as listed. They are fixed once the server is built, so this is worked out once."""
         if self._offer is None:
-            self._offer = tool_lists.offer(await self.list_tools())
+            from hub.mcp import (
+                owner_view,  # it registers its tools on the module that imports this one
+            )
+
+            # the tools of the owner's grant are no news to anybody: a connector without the scope must not hear of them
+            every = await self.list_tools()
+            self._offer = tool_lists.offer(
+                t for t in every if owner_view.listed(t.name, None, self.cloud)
+            )
         return self._offer
 
     async def _handle_list_tools(self, ctx: Any, params: Any) -> Any:
         """Every tools/list goes through here: which connector asked, and what it was given."""
+        from hub.mcp import owner_view
+
         listed = await super()._handle_list_tools(ctx, params)
+        who = ctx.request.scope.get("hub_auth") if ctx.request is not None else None
+        listed.tools = [t for t in listed.tools if owner_view.listed(t.name, who, self.cloud)]
         if ctx.request is not None and (who := ctx.request.scope.get("hub_auth")):
             await tool_lists.answered(ctx.request.scope["hub_app"].state, who, await self.offer())
         return listed

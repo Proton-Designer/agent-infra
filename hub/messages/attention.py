@@ -71,7 +71,7 @@ LEVELS = {
     "needs-you": "today",  # the blocker pass says more, when there is one
     "input": "today", "ask": "today", "stuck": "today", "unread": "today", "silent": "today", "machine": "today",
     "overload": "today", "oauth-disconnected": "today", "directive": "today", "gate-repair": "today", "codex-auth": "today",
-    "service": "today", "ops": "today", "report": "today",
+    "service": "today", "ops": "today", "report": "today", "owner_view_lost": "today",
     "quota": "record", "queue-wait": "record", "unread-clear": "record", "reply": "record", "gate-admission": "record",
     "brain": "record", "daily_digest": "record", "doorbell_failed": "record", "doorbell_lapsed": "record",
     "hop_limit": "record", "pair_limit": "record", "msg": "record",
