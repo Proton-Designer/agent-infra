@@ -783,3 +783,20 @@ def test_an_adopted_member_not_working_after_its_restart_is_said(tmp_path, monke
     step(61)
     [(to, line, _)] = rig.hub.dms
     assert to == "ayman" and adopted.E1 in line and "has not worked" in line
+
+
+@pytest.mark.parametrize("record", ["removed from its team", "written without a team"])
+def test_a_record_nobody_can_follow_is_closed_once(tmp_path, monkeypatch, record):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    rig = adopted.Rig(tmp_path)
+    assert rig.prov.create("RUN1", adopted.payload(rig.home)).ok
+    events: list[str] = []
+    watch = signin_watch.Watch(tmp_path, lambda: 10_000.0)
+    sup: Any = SimpleNamespace(reg=rig.reg, log=lambda e, **kw: events.append(e))
+    entry: dict[str, Any] = {"renewed": 1.0, "at": 2.0}
+    if record == "removed from its team":
+        entry["team"] = "agent-hub"
+    watch.ledger.file.write_text(json.dumps({"accounts": {}, "agents": {"gone-one": entry}}))
+    watch._follow(sup)  # noqa: SLF001
+    watch._follow(sup)  # noqa: SLF001
+    assert events == ["signin_follow_closed"] and watch.ledger.unproven() == {}

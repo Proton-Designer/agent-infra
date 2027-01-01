@@ -220,6 +220,15 @@ def _turn_since(transcript: Path, since: float) -> bool | None:
     return turn[0] == ""
 
 
+def still_here(sup: TeamSupervisor, agent: str, team: str | None) -> bool:
+    """False for a record that can never be followed: an agent no longer a member of its team, or a record without the team
+    (written before restarts were followed)."""
+    if team is None:
+        return False
+    loaded = sup.reg.load(team) if team else None
+    return loaded is None or any(m.agent_id == agent for m in loaded[0].members)
+
+
 def worked_since(sup: TeamSupervisor, agent: str, team: str, since: float) -> bool | None:
     """Has a turn of this restarted agent worked since? None = no longer expected to (its team or itself was stopped)."""
     if not team:

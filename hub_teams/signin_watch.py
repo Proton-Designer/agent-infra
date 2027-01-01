@@ -127,7 +127,8 @@ class Ledger:
         agents = self._read()["agents"]
         return {k: v for k, v in agents.items() if v.get("at") and not (v.get("ok") or v.get("told"))}  # fmt: skip
 
-    def worked(self, agent: str) -> None:
+    def close(self, agent: str) -> None:
+        """Nothing more to follow: a turn of it worked, or none is to be expected."""
         with self._lock:
             data = self._read()
             data["agents"].setdefault(agent, {})["ok"] = True
@@ -170,12 +171,16 @@ class Watch:
     def _follow(self, sup: TeamSupervisor) -> None:
         for agent, done in self.ledger.unproven().items():
             try:
+                if not signin_restart.still_here(sup, agent, done.get("team")):
+                    self.ledger.close(agent)
+                    sup.log("signin_follow_closed", member=agent)
+                    continue
                 turn = signin_restart.worked_since(sup, agent, str(done.get("team") or ""), float(done["at"]))  # fmt: skip
             except Exception as e:  # noqa: BLE001  one must not cost the others theirs
                 sup.log("signin_follow_failed", member=agent, error=type(e).__name__)
                 continue
             if turn is True:
-                self.ledger.worked(agent)
+                self.ledger.close(agent)
             elif turn is False and self.clock() - float(done["at"]) > NOT_BACK_S:
                 self._tell(sup, agent, str(done.get("label") or ""), SAY_NOT_BACK)
 
