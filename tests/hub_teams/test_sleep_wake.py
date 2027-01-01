@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import pytest
 
-from hub_teams import signin_restart, supervisor
+from hub_teams import identity, launcher, signin_restart, supervisor
 from hub_teams.resources import control
 from tests.hub_teams.test_engine import needs_tmux, rig, wait_for  # noqa: F401
 
@@ -97,7 +97,9 @@ def test_a_start_that_fails_twice_is_told_once_to_the_lead_and_to_ayman(rig):  #
     assert rig.sup.sleep_member(rig.spec(), member(rig, rig.eng))
     # a patch of its own: undoing `monkeypatch` would also undo the fixture that gives this test its own tmux server
     broken = pytest.MonkeyPatch()
-    broken.setattr(rig.launcher, "start_member", lambda spec, m: False)
+    broken.setattr(
+        rig.launcher, "settle_member", lambda spec, m: False
+    )  # the window opens, claude never gets to its prompt
     rig.hub.wakes = {rig.eng: "a task or review for it"}
     told = lambda: [to for to, _, data in rig.hub.dms if data.get("kind") == "team_wake_failed"]  # noqa: E731
     look(rig)
@@ -132,3 +134,70 @@ def test_a_renewed_login_leaves_a_sleeper_closed(rig):  # noqa: F811
     assert rig.sup.sleep_member(rig.spec(), member(rig, rig.eng))
     assert signin_restart._member(rig.sup, rig.spec(), "running", member(rig, rig.eng), "claude") is None  # fmt: skip
     assert windows(rig) == ["lead-0"] and rig.hub.asleep == {rig.eng}
+
+
+@needs_tmux
+def test_a_start_that_cannot_be_made_counts_only_after_a_while(rig):  # noqa: F811
+    up(rig)
+    assert rig.sup.sleep_member(rig.spec(), member(rig, rig.eng))
+    busy = pytest.MonkeyPatch()
+    busy.setattr(
+        rig.launcher, "start_member", lambda spec, m: False
+    )  # as when the Claude config is busy
+    rig.hub.wakes = {rig.eng: "the sender said now"}
+    told = lambda: [to for to, _, data in rig.hub.dms if data.get("kind") == "team_wake_failed"]  # noqa: E731
+    for _ in range(5):
+        look(rig)
+    assert told() == [] and not rig.reg.memory(rig.slug).get("wake_failed"), (
+        "seconds of it are no failed start"
+    )
+    for _ in range(3):  # it lasts: two failed starts, told once
+        rig.now += supervisor.NOT_STARTED_S
+        look(rig)
+    assert told() == [rig.lead, "ayman"]
+    busy.undo()
+    rig.now += supervisor.WAKE_RETRY_S
+    look(rig)
+    assert windows(rig) == ["engineer-1", "lead-0"] and not rig.reg.memory(rig.slug).get(
+        "wake_waiting"
+    )
+
+
+@needs_tmux
+def test_it_opens_in_the_conversation_it_had_last_not_the_specs(rig, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("HOME", str(rig.tmp))
+    up(rig)
+    own = rig.tmp / ".claude" / "projects" / "p"
+    own.mkdir(parents=True, exist_ok=True)
+    later = "11111111-2222-4333-8444-555555555555"  # what a /clear left behind
+    for folder in (own, rig.projects / "p"):
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{later}.jsonl").write_text("{}\n")
+    assert rig.sup.sleep_member(rig.spec(), member(rig, rig.eng))
+    identity.write_record(
+        launcher.member_dir(rig.spec(), member(rig, rig.eng)), later, "hook", rig.now
+    )
+    asked = []
+    real = rig.launcher.start_member
+    monkeypatch.setattr(
+        rig.launcher, "start_member", lambda spec, m: asked.append(m.session_id) or real(spec, m)
+    )
+    rig.hub.wakes = {rig.eng: "a message from Ayman"}
+    look(rig)
+    assert asked == [later] and later != member(rig, rig.eng).session_id
+    assert windows(rig) == ["engineer-1", "lead-0"] and rig.hub.asleep == set()
+
+
+@needs_tmux
+def test_one_that_runs_though_remembered_asleep_is_awake_and_keeps_its_window(rig):  # noqa: F811
+    up(rig)
+    assert rig.sup.sleep_member(rig.spec(), member(rig, rig.eng))
+    assert rig.launcher.start_member(
+        rig.spec(), member(rig, rig.eng)
+    )  # by hand, or the close never happened
+    assert wait_for(lambda: rig.launcher.member_alive(rig.spec(), member(rig, rig.eng)))
+    pane = rig.tmux.pane_id(f"team-{rig.slug}", "engineer-1")
+    rig.hub.wakes = {rig.eng: "a message from Ayman"}
+    look(rig)
+    assert rig.hub.asleep == set() and not rig.reg.memory(rig.slug).get("asleep")
+    assert rig.tmux.pane_id(f"team-{rig.slug}", "engineer-1") == pane, "not killed and opened anew"

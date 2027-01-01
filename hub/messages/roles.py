@@ -198,15 +198,16 @@ async def choose(
         agent = h["agent_id"]
         if agent in (ctx.agent_id, OWNER, "system") or used.get(agent, 0.0) >= quota.HOLD_PCT:
             continue
-        if (await queue.availability(db, agent))["state"] == "paused" or not await _may_dm(
-            db, ctx, h
-        ):
+        state = (await queue.availability(db, agent))["state"]
+        if state == "paused" or not await _may_dm(db, ctx, h):
             continue
         if only is not None and not await only(agent):
             continue
         ranked.append(
             (
-                await _evidence(db, agent),
+                3
+                if state == "asleep"
+                else await _evidence(db, agent),  # RM-6: anyone awake goes first
                 await _unread(db, agent),
                 h["last_assigned_at"] or "",
                 agent,

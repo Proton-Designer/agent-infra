@@ -180,6 +180,7 @@ WAKE_AT_ONCE = 2  # windows opened side by side
 WAKE_POLL_S = 2.0  # how often the hub is asked about sleepers, while there are any
 WAKE_IDLE_POLL_S = 30.0  # with none known here: only to put right what a lost report left
 WAKE_RETRY_S = 300.0  # after the second failed start
+NOT_STARTED_S = 60.0  # "not now" (the Claude config is busy) is a failed start only once it has lasted this long
 
 
 class TeamSupervisor:
@@ -924,6 +925,7 @@ class TeamSupervisor:
             return
         for a in gone:
             mem.get("wake_failed", {}).pop(a, None)
+            mem.get("wake_waiting", {}).pop(a, None)
         self.reg.save_memory(spec.slug, mem)
         for a in gone:
             self._report_asleep(a, False)
@@ -978,6 +980,14 @@ class TeamSupervisor:
             said = [s for s in ask(self.host) if s.get("agent") in members]
         except Exception:  # noqa: BLE001  hub down: they sleep on, the next look tries again
             return
+        # remembered as asleep but running (opened by hand, or this supervisor ended before it closed it): it is awake, and
+        # opening it "again" would kill that window. Not a window a failed start of ours left: that one is tried again
+        for agent, (spec, m, _) in list(mine.items()):
+            if agent not in self.reg.memory(spec.slug).get(
+                "wake_failed", {}
+            ) and self.launcher.member_alive(spec, m):
+                self._forget_asleep(spec, agent)
+                del mine[agent]
         known = {s["agent"] for s in said}
         for agent in mine.keys() - known:
             self._report_asleep(agent, True)
@@ -1002,16 +1012,43 @@ class TeamSupervisor:
             self.open_sleepers(due)
 
     def open_sleepers(self, due: list[tuple[TeamSpec, Member, str]]) -> None:
-        """The same conversations come back (launch.sh: --resume, Remote Control as it was), side by side; then the ring."""
-        opened = [(spec, m, why) for spec, m, why in due if self.launcher.start_member(spec, m)]
+        """The same conversations come back, side by side, then the ring: the recorded session (it changes at `/clear`), as a
+        crash restart picks it; launch.sh adds --resume and Remote Control as it was."""
+        opened = []
+        for spec, m, why in due:
+            sid = identity.restorable_session(
+                launcher.member_dir(spec, m), m.session_id, self._transcript
+            )
+            taken = (
+                self._session_in_use(spec, m, sid, self.procs(), transcript_too=False)
+                if sid
+                else ""
+            )
+            if taken:  # resumed by hand somewhere: a second process would corrupt it; the unread alarm tells of the wait
+                self.log("wake_skipped", team=spec.slug, member=m.agent_id, reason=taken)
+            elif self.launcher.start_member(spec, replace(m, session_id=sid or m.session_id)):
+                opened.append((spec, m, why))
+            else:
+                self._wake_not_started(spec, m)
         up = [(spec, m, why) for spec, m, why in opened if self.launcher.settle_member(spec, m)]
-        for spec, m, _ in due:
+        for spec, m, _ in opened:
             if not any(m.agent_id == other.agent_id for _, other, _ in up):
                 self._wake_failed(spec, m)
         for spec, m, why in up:
             self._forget_asleep(spec, m.agent_id)  # the hub lifts its hold on rings first
             rung = self._ring_one(spec, m)
             self.log("woken", team=spec.slug, member=m.agent_id, why=why, ring=rung)
+
+    def _wake_not_started(self, spec: TeamSpec, m: Member) -> None:
+        """No window yet. Mostly "not now", tried again at the next look; only a wait that lasts counts as a failed start."""
+        mem = self.reg.memory(spec.slug)
+        waiting = mem.setdefault("wake_waiting", {})
+        late = self.clock() - waiting.setdefault(m.agent_id, self.clock()) >= NOT_STARTED_S
+        if late:
+            waiting.pop(m.agent_id)
+        self.reg.save_memory(spec.slug, mem)
+        if late:
+            self._wake_failed(spec, m)
 
     def _wake_failed(self, spec: TeamSpec, m: Member) -> None:
         """A start that did not come up. The second one is told, once: to the lead and to Ayman."""
