@@ -184,6 +184,42 @@ def test_it_stays_away_during_a_deploy_a_restart_by_hand_and_a_pause(rig, monkey
     assert kr.main(["resume"]) == 0 and kr.pause_until(str(rig.data), rig.now) == 0
 
 
+def test_the_mark_of_a_restart_counts_while_that_restart_lives(rig):
+    mark = rig.data / "restart.lock"
+    alive = subprocess.Popen(["/bin/sleep", "60"])
+    now = rig.now
+
+    def counts(text: str, made_ago: float = 0.0) -> bool:
+        mark.write_text(text)
+        os.utime(mark, (now - made_ago, now - made_ago))
+        return kr.restarting(str(rig.data), now, kr.supervise.processes())
+
+    try:
+        assert counts(f"{alive.pid}\n", -2)
+        assert not counts(
+            f"{alive.pid}\n", 600
+        )  # made before that process began: the number came round again
+        assert counts("", 600) and not counts("", 3700)  # an older prod.sh names nobody: by age
+        assert kr.restarting(str(rig.data), now, {}) is False
+    finally:
+        alive.kill()
+        alive.wait()
+    assert not counts(f"{alive.pid}\n", -2)  # killed: its mark says nothing any more
+    mark.unlink()
+    assert not kr.restarting(str(rig.data), now, {})
+
+
+def test_a_service_left_off_by_a_deploy_that_was_killed_is_loaded_again(rig, monkeypatch):
+    monkeypatch.setenv("HUB_KEEPER_ON", "hub")
+    gone = subprocess.Popen(["/bin/sleep", "0"])
+    gone.wait()
+    (rig.data / "restart.lock").write_text(f"{gone.pid}\n")
+    offnote.write("com.agent-infra.hub", "deploy", rig.now + 600, gone.pid)
+    rig.is_ = {"hub": GONE}
+    rig.run(3)
+    assert any(x.startswith("bootstrap") for x in rig.done())
+
+
 @pytest.mark.parametrize("args", [["pause"], ["pause", "2h"], ["pause", "25h", "x"], ["pause", "0m", "x"], ["pause", "2d", "x"], ["x"]])  # fmt: skip
 def test_what_it_does_not_understand_it_does_not_do(rig, args):
     assert kr.main(args) == 2 and not (rig.run_dir / "keeper.pause").exists()

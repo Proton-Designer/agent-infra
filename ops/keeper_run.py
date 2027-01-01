@@ -32,7 +32,7 @@ from keeper import World, decide  # noqa: E402
 from keeper_table import TABLE  # noqa: E402
 
 RUN_S = 45  # a run that takes longer is ended by its own alarm
-RESTART_MIN = 60  # `prod.sh restart` leaves this mark while it works; older = left behind
+RESTART_MIN = 60  # the mark of `prod.sh restart`: older than this = left behind, whoever it names
 DEPLOY_MIN = 120  # a deploy that hangs must not silence the keeper for ever
 PAUSE_MAX_S = 24 * 3600
 HEARTBEAT = "com.agent-infra.heartbeat"
@@ -94,11 +94,21 @@ def pause_until(data: str, now: float) -> float:
     return 0.0
 
 
-def restarting(data: str, now: float) -> bool:
+def restarting(data: str, now: float, table: dict) -> bool:
+    """`prod.sh restart` is at work. Its mark names it: one that was killed leaves the mark behind, and the service it had just
+    switched off. A process that got the same number later started after the mark was made."""
+    path = os.path.join(data, "restart.lock")
     try:
-        return now - os.stat(os.path.join(data, "restart.lock")).st_mtime < RESTART_MIN * 60
-    except OSError:
+        at = os.stat(path).st_mtime
+        with open(path) as f:
+            pid = f.read(32).strip()
+    except (OSError, UnicodeDecodeError):
         return False
+    if now - at >= RESTART_MIN * 60:
+        return False
+    if not pid.isdigit() or not table:  # an older prod.sh names nobody; or nobody can be looked up
+        return True
+    return int(pid) in table and table[int(pid)][1] <= at + 1
 
 
 def world(data: str, now: float) -> World:
@@ -109,7 +119,7 @@ def world(data: str, now: float) -> World:
         boot_age=eyes.boot_age(now),
         load=eyes.load_per_core(),
         danger=eyes.danger(now),
-        deploying=hold.deploying(data, DEPLOY_MIN) or restarting(data, now),
+        deploying=hold.deploying(data, DEPLOY_MIN) or restarting(data, now, table),
         paused=pause_until(data, now) > 0,
         off=frozenset(off),
         on=may_repair(data),
