@@ -198,7 +198,9 @@ def _tell(out: Verdict, kind: str, text: str) -> None:
         out.say = text
 
 
-def judge(memory: Any, look: Any, now: float, may_act: bool, quiet: str = "") -> Verdict:
+def judge(
+    memory: Any, look: Any, now: float, may_act: bool, quiet: str = "", every: float = EVERY_S
+) -> Verdict:
     out = Verdict(_memory(copy.deepcopy(memory), now))
     m = out.memory
     if quiet:  # a deploy, a pause, a Mini that has just started: nothing is judged, and the count starts again
@@ -213,7 +215,7 @@ def judge(memory: Any, look: Any, now: float, may_act: bool, quiet: str = "") ->
                 out.step = "kill"
                 _line(out, "tailscaled did not stop when asked", "kill")
             return out
-    if m["probed"] and now - m["probed"] < EVERY_S:
+    if m["probed"] and now - m["probed"] < every:
         return out
     m["probed"] = now
     status = look.status()

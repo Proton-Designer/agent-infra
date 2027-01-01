@@ -82,6 +82,13 @@ def test_it_asks_once_in_five_minutes():
     assert seen.asked == ["status"]
 
 
+def test_the_drill_may_look_more_often():
+    seen = Seen(401)
+    first = door.judge({}, seen, 1_000_000.0, True, every=30)
+    door.judge(first.memory, seen, 1_000_040.0, True, every=30)
+    assert seen.asked == ["status", "status"]
+
+
 def test_an_answer_without_a_sign_in_is_told_at_once():
     days = Days()
     days.look(Seen(200))

@@ -249,7 +249,13 @@ def look_at_the_door(data: str, run: str, now: float, quiet: str, free: bool) ->
     loaded, pid = eyes.job(door.LABEL)
     if not loaded:
         return  # taken out on purpose, or launchctl cannot say
-    got = door.judge(read(memory), door.Look(base, pid), now, free and door.NAME in named, quiet)
+    try:
+        every = float(setting("DOOR_EVERY_S", data) or door.EVERY_S)  # the drill looks more often
+    except ValueError:
+        every = door.EVERY_S
+    got = door.judge(
+        read(memory), door.Look(base, pid), now, free and door.NAME in named, quiet, every
+    )
     write(memory, got.memory)  # before the step, as for every step
     for note in got.notes:
         incident(run, note)

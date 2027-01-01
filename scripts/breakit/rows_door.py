@@ -12,11 +12,11 @@ import sys
 import threading
 import time
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from ops import door
-from scripts.breakit import copy
+from scripts.breakit import copy, ledger
 from scripts.breakit.rows import GREEN, RED, Result, keeper_lines, row, said_since
 
 EVERY_S = 30  # the copy's keeper runs once a minute: every run looks
@@ -27,7 +27,11 @@ BEAT_OLD_S = 5  # the stand-in daemon writes its file every second
 class Door:
     c: copy.Copy
     beat: Path
+    on: str
     base: str = ""
+    tools: dict[str, str] = field(
+        default_factory=dict
+    )  # the stand-ins, as the keeper's settings name them
     shut: bool = False
     offline: bool = False
 
@@ -46,6 +50,23 @@ class Door:
         except OSError:
             return ""
 
+    def keeper(self) -> None:
+        """The copy's keeper again, with the stand-ins in place of the real things."""
+        self.c.stop_job("keeper")
+        env = self.c.env(
+            HUB_KEEPER_ON=self.on,
+            KEEPER_PYTHONS=sys.executable,
+            HUB_PUBLIC_BASE_URL=self.base,
+            DOOR_EVERY_S=str(EVERY_S),
+            # "no internet": a port nobody listens on (an address that answers at all is "internet")
+            DOOR_INTERNET="http://127.0.0.1:1" if self.offline else f"{self.base}/internet",
+            DOOR_LOCAL=f"{self.base}/local",
+            **self.tools,
+        )
+        self.c.start_job(
+            "keeper", ["/bin/bash", str(self.c.repo / "scripts" / "keeper.sh")], env, every=60
+        )
+
 
 def _script(path: Path, body: str) -> str:
     path.write_text("#!/bin/sh\n" + body)
@@ -55,7 +76,7 @@ def _script(path: Path, body: str) -> str:
 
 @contextlib.contextmanager
 def stand_ins(c: copy.Copy, on: str) -> Iterator[Door]:
-    d = Door(c, c.root / "state" / "door-beat")
+    d = Door(c, c.root / "state" / "door-beat", on)
 
     class Relay(http.server.BaseHTTPRequestHandler):
         def do_GET(self):  # noqa: N802
@@ -79,35 +100,17 @@ def stand_ins(c: copy.Copy, on: str) -> Iterator[Door]:
     cli = _script(
         folder / "ts",
         f'[ $(( $(date +%s) - $(stat -f %m "{d.beat}") )) -lt {BEAT_OLD_S} ] || exec sleep 30\n'
-        "echo '{\"BackendState\":\"Running\"}'\n",
+        'echo \'{"BackendState":"Running"}\'\n',
     )
-    check = _script(folder / "expose-check", "exit 0\n")
-    lsof = _script(folder / "door-lsof", "exit 1\n")
-    # "no internet": a port nobody listens on (an address that answers at all is "internet")
+    d.tools = {
+        "TAILSCALE_BIN": cli,
+        "DOOR_EXPOSE": _script(folder / "expose-check", "exit 0\n"),
+        "DOOR_LSOF": _script(folder / "door-lsof", "exit 1\n"),
+    }
     c.start_job(
-        "tailscaled",
-        ["/bin/sh", "-c", f'while :; do touch "{d.beat}"; sleep 1; done'],
-        c.env(),
+        "tailscaled", ["/bin/sh", "-c", f'while :; do touch "{d.beat}"; sleep 1; done'], c.env()
     )
     (c.data / "run" / "door.json").unlink(missing_ok=True)
-
-    def keeper() -> None:
-        c.stop_job("keeper")
-        internet = "http://127.0.0.1:1" if d.offline else f"{d.base}/internet"
-        env = c.env(
-            HUB_KEEPER_ON=on,
-            KEEPER_PYTHONS=sys.executable,
-            HUB_PUBLIC_BASE_URL=d.base,
-            DOOR_EVERY_S=str(EVERY_S),
-            DOOR_INTERNET=internet,
-            DOOR_LOCAL=f"{d.base}/local",
-            DOOR_EXPOSE=check,
-            DOOR_LSOF=lsof,
-            TAILSCALE_BIN=cli,
-        )
-        c.start_job("keeper", ["/bin/bash", str(c.repo / "scripts" / "keeper.sh")], env, every=60)
-
-    d.keeper = keeper  # type: ignore[attr-defined]
     try:
         if copy.wait_for(d.alive, 30, 1) is None:
             raise RuntimeError("the stand-in tailscaled did not start")
@@ -129,9 +132,13 @@ def _shut(c: copy.Copy, r: Result, on: str) -> None:
     with stand_ins(c, on) as d:
         first, before, t0 = d.pid(), len(keeper_lines(c)), time.time()
         d.shut = True
-        d.keeper()  # type: ignore[attr-defined]
+        d.keeper()
         restarted = copy.wait_for(lambda: d.pid() not in (None, first), 360, 3)
-        told = copy.wait_for(lambda: d.words() == door.SHUT_TEXT, 240, 3)
+        told = (
+            None
+            if restarted is None
+            else copy.wait_for(lambda: d.words() == door.SHUT_TEXT, 240, 3)
+        )
         time.sleep(90)  # no second restart within the hour
         second = d.pid()
         d.shut = False
@@ -142,7 +149,12 @@ def _shut(c: copy.Copy, r: Result, on: str) -> None:
             f"pid kept after: {second == d.pid()}, taken back when open: {taken_back is not None}"
         )
         r.says = said_since(c, t0)
-        good = restarted is not None and told is not None and second == d.pid() and taken_back is not None
+        good = (
+            restarted is not None
+            and told is not None
+            and second == d.pid()
+            and taken_back is not None
+        )
         r.colour = GREEN if good else RED
 
 
@@ -168,12 +180,13 @@ def planted_door(c: copy.Copy, r: Result) -> None:
 def tailscaled_hang(c: copy.Copy, r: Result) -> None:
     with stand_ins(c, f"{copy.KEEPER_ON},tailscaled") as d:
         first, before, t0 = d.pid(), len(keeper_lines(c)), time.time()
-        d.keeper()  # type: ignore[attr-defined]
-        os.kill(first, signal.SIGSTOP)  # type: ignore[arg-type]
+        d.keeper()
+        assert first
+        os.kill(first, signal.SIGSTOP)
         try:
             back = copy.wait_for(lambda: d.pid() not in (None, first) and d.alive(), 480, 3)
         finally:
-            if first and copy.ledger.started_at(first) is not None:
+            if ledger.started_at(first) is not None:
                 os.kill(first, signal.SIGCONT)
         time.sleep(90)
         lines = _door_lines(c, before)
@@ -187,12 +200,16 @@ def tailscaled_hang(c: copy.Copy, r: Result) -> None:
         r.colour = GREEN if back is not None and "kill" in lines and not d.words() else RED
 
 
-@row("no-internet", "public door", "no internet: the public address and both test addresses do not answer")
+@row(
+    "no-internet",
+    "public door",
+    "no internet: the public address and both test addresses do not answer",
+)
 def no_internet(c: copy.Copy, r: Result) -> None:
     with stand_ins(c, f"{copy.KEEPER_ON},tailscaled") as d:
         first, before, t0 = d.pid(), len(keeper_lines(c)), time.time()
         d.offline = True
-        d.keeper()  # type: ignore[attr-defined]
+        d.keeper()
         noted = copy.wait_for(lambda: "no internet" in _door_lines(c, before), 420, 3)
         time.sleep(150)  # more looks: still nothing restarted and nothing said
         r.detected = _door_lines(c, before)
