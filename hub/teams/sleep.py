@@ -117,10 +117,14 @@ async def set_asleep(db: Database, host: str, agent_id: str, asleep: bool, by: s
 async def ask_wake(db: Database, agent_id: str, by: str) -> bool:
     """The Wake button: the host opens it at its next look. True when it was asleep."""
     async with db.write() as c:
-        cur = await c.execute("UPDATE asleep SET asked=? WHERE agent_id=?", (by, agent_id))
+        cur = await c.execute(
+            "UPDATE asleep SET asked_at=? WHERE agent_id=? AND asked_at=''",
+            (_iso(datetime.now(UTC)), agent_id),
+        )
         if cur.rowcount:
             await audit(c, by, "sleep.wake_asked", agent_id, {})
-    return cur.rowcount > 0
+        async with c.execute("SELECT 1 FROM asleep WHERE agent_id=?", (agent_id,)) as row:
+            return await row.fetchone() is not None
 
 
 async def asleep(db: Database, agent_id: str) -> bool:

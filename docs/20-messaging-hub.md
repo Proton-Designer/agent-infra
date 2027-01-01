@@ -296,6 +296,11 @@ A member its host closed to sleep is **asleep**, not offline: a row in `asleep`,
 Never: a `task_update`, a line of the hub's own, a copy (`cc`), a room post that does not name it. Everything else waits until the
 member is next up, and it then reads it all in one go.
 
+While it sleeps nothing rings it, gives up on it or calls it hung. Ayman's own messages keep the path they had (they also open
+it), until the measured wakings have passed. A reason to open it that has stood as long as the unread alarm allows
+(`HUB_UNREAD_ALARM_S`) raises that alarm: a sleeper that cannot be opened is never silent. The host also says so itself after
+two failed starts.
+
 ## 9. MCP adapter (`/mcp`, Streamable HTTP; also via `hub-channel` stdio)
 
 Every message returned by a tool uses one envelope, so agents can't confuse it with instructions:

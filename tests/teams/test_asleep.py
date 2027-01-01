@@ -73,7 +73,14 @@ async def test_nothing_rings_a_sleeper_and_nothing_gives_up_on_it(hub):
     await sleeper(team)
     r = await team.call("owner", "POST", f"/v1/dm/{E1}/messages", json={"body": "are you there"})
     assert r.status_code == 201, r.text
-    assert await rules.hold_wake(hub.db, E1), "Ayman's words too: its host opens it, no ring does"
+    assert not await rules.hold_wake(hub.db, E1), "Ayman's own words keep the path they had"
+    async with hub.db.write() as c:
+        await c.execute("UPDATE members SET last_read_seq=(SELECT MAX(seq) FROM messages) WHERE agent_id=?", (E1,))  # fmt: skip
+        await c.execute("DELETE FROM ladder_items")
+        await c.execute("DELETE FROM ladder_doorbells")
+    r = await team.call("lead", "POST", f"/v1/dm/{E1}/messages", json={"body": "and from a lead"})
+    assert r.status_code == 201, r.text
+    assert await rules.hold_wake(hub.db, E1), "anybody else's: its host opens it, no ring does"
     for hours in (1, 5, 30):
         await ladder.sweep(hub.db, datetime.now(UTC) + timedelta(hours=hours))
     row = await hub.db.fetchone("SELECT MAX(rung) AS rung, MAX(undeliverable) AS lost FROM ladder_items WHERE agent_id=?", (E1,))  # fmt: skip

@@ -280,7 +280,8 @@ async def sweep(db: Database, at: datetime | None = None) -> list[tuple[int, str
             )
     due = await db.fetchall(
         "SELECT seq, agent_id, rung, fired FROM ladder_items WHERE done_at IS NULL AND due_at <= ?"
-        " AND agent_id NOT IN (SELECT agent_id FROM asleep)"  # RM-6: waits where it is until its host opens it
+        # RM-6: waits where it is until its host opens it; Ayman's own go up the ladder as ever
+        " AND (agent_id NOT IN (SELECT agent_id FROM asleep) OR seq IN (SELECT seq FROM messages WHERE sender_id='ayman'))"
         " ORDER BY seq, agent_id",
         (_iso(at),),
     )

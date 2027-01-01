@@ -39,7 +39,7 @@ _UNREAD = (
     " OR (r.kind='dm' AND EXISTS(SELECT 1 FROM messages q WHERE q.seq=(SELECT MAX(p.seq) FROM messages p"
     f" WHERE p.room_id=m.room_id AND p.sender_id=:me AND p.seq < m.seq) AND {_question('q')}))) AS answers"
     " FROM members mem JOIN messages m ON m.room_id=mem.room_id AND m.seq > mem.last_read_seq JOIN rooms r ON r.id=m.room_id"
-    " WHERE mem.agent_id=:me AND m.sender_id != :me AND (m.expires_at IS NULL OR m.expires_at > :at)"
+    " WHERE mem.agent_id=:me AND m.sender_id != :me AND m.created_at <= :at AND (m.expires_at IS NULL OR m.expires_at > :at)"
     f" AND {received.for_me_sql()} AND NOT {received.read_sql()} AND {quota.NOT_HELD_SQL}"
 )
 
@@ -88,17 +88,27 @@ async def unread(db: Database, agent_id: str, at: datetime) -> list[Any]:
     return await db.fetchall(_UNREAD, {"me": agent_id, "at": _iso(at)})
 
 
-async def why_wake(db: Database, agent_id: str, since: str, at: datetime) -> str | None:
-    """Why this member, asleep since `since`, is to be opened now; None: let it sleep."""
+async def why_wake(db: Database, agent_id: str, at: datetime) -> str | None:
+    """Why this sleeping member was to be opened at `at`; None: let it sleep (or it is not asleep)."""
+    me = await db.fetchone("SELECT since, asked_at FROM asleep WHERE agent_id=?", (agent_id,))
+    if me is None:
+        return None
     found = {rule(m, at) for m in await unread(db, agent_id, at)}
     freed = await db.fetchone(
         "SELECT 1 FROM task_blockers b JOIN tasks t ON t.message_id=b.task_id"  # noqa: S608 (fixed text)
-        f" WHERE t.assignee_id=? AND t.state IN {OPEN} AND b.resolved_at > ? LIMIT 1",
-        (agent_id, since),
+        f" WHERE t.assignee_id=? AND t.state IN {OPEN} AND b.resolved_at > ? AND b.resolved_at <= ? LIMIT 1",
+        (agent_id, me["since"], _iso(at)),
     )
     if freed is not None:
         found.add(UNBLOCKED)
+    if "" < me["asked_at"] <= _iso(at):
+        found.add(BUTTON)
     return next((why for why in ORDER if why in found), None)
+
+
+async def overdue(db: Database, agent_id: str, at: datetime, limit: timedelta) -> bool:
+    """A reason to open it has stood for `limit`: it should be up by now, and is not."""
+    return await why_wake(db, agent_id, at - limit) is not None
 
 
 async def wakes(db: Database, agent_id: str, seq: int, at: datetime) -> bool:

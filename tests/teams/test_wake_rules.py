@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-from hub.delivery import queue
+from hub.delivery import queue, unread
 from hub.teams import truth, wake_rules
 from tests.teams.conftest import hub, make_team  # noqa: F401
 
@@ -133,8 +133,7 @@ async def test_a_room_post_without_its_name_a_copy_and_a_task_update_never_open_
     await put(team, "e2", other, stage="in_progress", note="started")
     assert await why(team) is None
     later = datetime.now(UTC) + timedelta(hours=2)
-    since = (await hub.db.fetchone("SELECT since FROM asleep"))["since"]
-    assert await wake_rules.why_wake(hub.db, E1, since, later) is None
+    assert await wake_rules.why_wake(hub.db, E1, later) is None
 
 
 async def test_now_opens_it_and_the_sender_is_told_how_when_it_did_not(hub):
@@ -165,13 +164,30 @@ async def test_a_question_left_an_hour_opens_it_once(hub):
     await asleep(hub, team)
     await dm(team, "lead", "can you look at this tomorrow?")
     await dm(team, "e2", "fyi, nothing asked")
-    since = (await hub.db.fetchone("SELECT since FROM asleep"))["since"]
     now = datetime.now(UTC)
     for minutes, want in ((0, None), (59, None), (61, wake_rules.WAITED)):
         at = now + timedelta(minutes=minutes)
-        assert await wake_rules.why_wake(hub.db, E1, since, at) == want, minutes
+        assert await wake_rules.why_wake(hub.db, E1, at) == want, minutes
     await caught_up(hub)  # it was opened and read everything in one go
-    assert await wake_rules.why_wake(hub.db, E1, since, now + timedelta(hours=5)) is None
+    assert await wake_rules.why_wake(hub.db, E1, now + timedelta(hours=5)) is None
+
+
+async def test_a_reason_it_was_not_opened_for_is_alarmed_like_any_unread_one(hub):
+    team = await make_team(hub)
+    await asleep(hub, team)
+    agent = await hub.db.fetchone("SELECT id, wake FROM agents WHERE id=?", (E1,))
+    limit = 900
+
+    async def held(minutes: int) -> bool:
+        at = datetime.now(UTC) + timedelta(minutes=minutes)
+        return await unread._held(hub.db, agent, at, "UTC", limit)
+
+    await dm(team, "lead", "read this when you are up")
+    assert await held(600), "nothing opens it: nobody waits, nothing is said"
+    await dm(team, "lead", "this one cannot wait", now=True)
+    assert await held(5), "its host has the limit to open it"
+    assert not await held(16)
+    assert "asleep and was not opened" in await unread.cause(hub.db, agent, "")
 
 
 async def test_only_a_supervisor_asks_who_sleeps(hub):

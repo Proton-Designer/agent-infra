@@ -337,25 +337,31 @@ async def is_quiet(db: Database, agent_id: str) -> bool:
         return False
 
 
+async def _owner_waits(db: Database, agent_id: str) -> bool:
+    """A recent message of Ayman's own is unread by this agent."""
+    since = _iso(datetime.now(UTC) - timedelta(hours=OWNER_STILL_WAITS_H))
+    owner = await db.fetchone(
+        "SELECT 1 FROM members mem JOIN rooms r ON r.id=mem.room_id"
+        " JOIN messages m ON m.room_id=mem.room_id AND m.seq > mem.last_read_seq"
+        " WHERE mem.agent_id=? AND m.sender_id='ayman' AND m.created_at > ? AND (mem.notify='all' OR "
+        + addressed.addressed_sql("mem.agent_id")
+        + f") AND NOT {received.read_sql('mem.agent_id')} LIMIT 1",
+        (agent_id, since),
+    )
+    return owner is not None
+
+
 async def hold_wake(db: Database, agent_id: str) -> bool:
     """True when the hub must not wake this agent now: its rules say no wakes, and no recent unread message of Ayman's own
     (owner_verified: the sender, stamped by the hub) is waiting for it. Never raises: in doubt the agent is woken."""
-    # RM-6: asleep, its window is closed: nothing rings it, Ayman's words neither. Its host opens it for what wakes
+    # RM-6: asleep, its window is closed: nothing else rings it, its host opens it for what wakes. Ayman's own words keep
+    # the path they had (they wake it too): so until the measured wakings have passed
     if await db.fetchone("SELECT 1 FROM asleep WHERE agent_id=?", (agent_id,)):
-        return True
+        return not await _owner_waits(db, agent_id)
     if not await is_quiet(db, agent_id):
         return False
     try:
-        since = _iso(datetime.now(UTC) - timedelta(hours=OWNER_STILL_WAITS_H))
-        owner = await db.fetchone(
-            "SELECT 1 FROM members mem JOIN rooms r ON r.id=mem.room_id"
-            " JOIN messages m ON m.room_id=mem.room_id AND m.seq > mem.last_read_seq"
-            " WHERE mem.agent_id=? AND m.sender_id='ayman' AND m.created_at > ? AND (mem.notify='all' OR "
-            + addressed.addressed_sql("mem.agent_id")
-            + f") AND NOT {received.read_sql('mem.agent_id')} LIMIT 1",
-            (agent_id, since),
-        )
-        if owner is not None:
+        if await _owner_waits(db, agent_id):
             return False
         # nothing is kept to be sent later: only that this agent is owed a look when the rule lifts (quiet_over)
         if not await db.fetchone("SELECT 1 FROM rule_quiet_agents WHERE agent_id=?", (agent_id,)):
