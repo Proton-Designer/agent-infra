@@ -46,7 +46,8 @@
       if (l.id) { name.type = "button"; name.id = "st-n-" + n; name.setAttribute("data-drawer", "/dashboard/home-next/project/" + encodeURIComponent(l.id)); }
       put(name, 0, l.y - 38);
       /* nothing happened: its name stands at the start */
-      name.style.left = (l.start < 0 ? Math.max(28, Math.min(x(l.start) - 4, nowX() - name.offsetWidth - 14)) : 28) + "px";
+      var near = nowX() - name.offsetWidth - 14;
+      name.style.left = (l.start < 0 ? Math.max(28, Math.min(x(l.start) - 4, near)) : l.events.length ? 28 : Math.max(28, near)) + "px";
       l.events.forEach(function (e, k) {
         var d = el("button", "st-ev"), tip = el("span", "", e.text);
         d.type = "button"; d.id = "st-e-" + n + "-" + k; d.setAttribute("aria-label", e.text + ", " + ago(e.t));

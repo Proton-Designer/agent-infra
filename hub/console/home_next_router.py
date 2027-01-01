@@ -93,6 +93,9 @@ async def _body_data(request: Request, v: view.Ctx) -> dict[str, Any]:
             v.db, v.ctx.agent_id, v.rows, [p for p in v.open if p.state != "done"], v.now
         )
         b["count"] = b["stream"]["count"]  # one number everywhere: what needs an answer
+        b["teams"] = view.team_cards(v, b["stream"]["ask"])
+        only_read = {r["row"]["key"] for r in b["stream"]["read"] if r["row"]}
+        b["read_dismissable"] = [x for x in b["dismissable"] if x["key"] in only_read]
     return {
         "b": b,
         "part": "work" if work else "",

@@ -36,6 +36,8 @@
   .hx.stream .h-sidec > section.h-plans { max-height:404px; overflow-y:auto; align-self:start; }
   .hx.stream .h-sidec > section[data-qa="coming"] { grid-column:1 / -1; order:7; display:none; } .hx.stream.st-open-coming .h-sidec > section[data-qa="coming"] { display:block; }
   .hx.stream .h-sidec .n-list, .hx.stream #pad-list .n-list { max-height:360px; overflow:auto; }
+  .hx.stream .h-plans .pm { border:0; background:none; padding:0; }
+  .hx.stream .h-plans .pm-label { font-size:15px; font-weight:600; letter-spacing:0; color:var(--fg); }
   .hx.stream .h-mini strong, .hx.stream .h-mini small { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .hx.stream .h-padbox .n-hint { display:none; } .hx.stream .h-paddelay summary { cursor:pointer; font-size:13px; color:var(--muted); }
   /* the rest is one quiet line, and one small row at the very bottom */
