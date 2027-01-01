@@ -53,6 +53,10 @@ talks to is `docs/80-agent-teams-api.md` (§7 runs, §11 agents and room). Nothi
   member loads no user settings). `scripts/setup-account.sh` gives a second account that script. Beside that file, `statusline-sessions/` holds each session's line: where it is there, the session
   Claude answered last speaks, dated by that answer (its transcript), because a redraw re-stamps old figures. A reading older than
   15 min is ignored. At N% of the 5-hour window it tells busy members to checkpoint, writes `PAUSE`, and at `resets_at + 60 s` removes it and tells everyone to resume from `RESUME_PLAN`. Weekly guard: same, until the weekly reset. A manual pause never auto-resumes.
+* **One window alone**: Claude may send only the weekly figure, or only the 5-hour one. The missing one is "not reported", never 0:
+  the plan says "No 5-hour figure" and the 95 % pause cannot happen. What stops a team then is Claude's own limit answer: a member
+  whose last reply is that error is told to its lead (to Ayman for the lead) after 2 minutes, and nothing is typed. Not yet seen on
+  a real limit: the host reads the transcript's `error: "rate_limit"`.
 * **Reports**: `PUT /v1/teams/{id}/member-state` every 30 s: `idle | busy | compacting | paused | down` + ctx %.
 * **Edits** (a run with action `edit`): charter regenerated, identities created for new members, affected members notified by DM, removed members' windows closed, a model change restarts that member at its next idle moment.
 * `max_busy` is advisory in v1 (written into TEAM.md); the supervisor does not suspend members.

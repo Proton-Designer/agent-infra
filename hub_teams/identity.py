@@ -174,6 +174,35 @@ def login_live(transcript: Path | None, since: float) -> bool | None:
     return False
 
 
+def limit_stop(transcript: Path | None, since: float) -> str:
+    """The words of Claude's own "limit reached" answer when it is the session's LAST reply, written after `since`; else "". It
+    stops a team whether or not a figure said so beforehand (Claude may leave the 5-hour figure out)."""
+    if transcript is None or not since:
+        return ""
+    try:
+        with transcript.open("rb") as f:
+            f.seek(max(0, transcript.stat().st_size - 256_000))
+            tail = f.read().decode(errors="replace").splitlines()
+    except OSError:
+        return ""
+    for line in reversed(tail):
+        try:
+            o = json.loads(line)
+            if o.get("type") != "assistant" or o.get("isSidechain"):
+                continue
+            if o.get("error") != "rate_limit":
+                return ""
+            at = datetime.fromisoformat(str(o["timestamp"]).replace("Z", "+00:00"))
+            parts = (o.get("message") or {}).get("content") or []
+            said = " ".join(str(p.get("text", "")) for p in parts if isinstance(p, dict))
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+        if at.timestamp() <= since:
+            return ""
+        return " ".join(said.split())[:160] or "usage limit reached"
+    return ""
+
+
 def failed_prompt(transcript: Path | None) -> tuple[str, str, float] | None:
     """(uuid, text, when) of the PERSON'S OWN prompt that died on an expired login with nothing done: the transcript ends with a
     human-typed user turn followed only by the authentication failure. Anything else (a hub or system turn, a turn that had

@@ -17,7 +17,11 @@ Weekly pace = used % of the week over elapsed % of the week. States:
   CONSERVE   5-hour >= 80 %, or the week is at or ahead of even pace (only once PACE_MIN_USED % is used: on the first day a few
              percent is many times "pace" and says nothing)
   NORMAL     otherwise
-  UNKNOWN    no fresh 5-hour figure"""
+  UNKNOWN    no fresh 5-hour figure (and the week alone says neither of the first two)
+
+Claude sends either window alone (it drops one once its reset time has passed). A missing one is never 0 and never "plenty": it is
+None and named in `not_reported`. A reading without the 5-hour window cannot be ordered by sign 1; it speaks for the week once no
+session has an open 5-hour window."""
 
 from __future__ import annotations
 
@@ -80,7 +84,12 @@ def window(
             newest is not None
         ):  # sessions of one window stamp its end a little differently: group like the week does
             floor = _iso(_t(newest) - timedelta(seconds=SAME_WINDOW_S))
-            open_ = [r for r in open_ if (r["five_hour_resets_at"] or "") >= floor]
+            open_ = [
+                r
+                for r in open_
+                if (r["five_hour_resets_at"] or "") >= floor
+                or (r["five_hour_resets_at"] is None and newest <= ts and r["captured_at"] > newest)
+            ]
     open_ = _after_reset(open_, pct)
     undated = [r for r in have if r[resets] is None and r["captured_at"] >= fresh]
     return max((r[pct] for r in open_ + undated), default=None), latest
@@ -130,14 +139,14 @@ def judge(
         if elapsed > 0:
             ratio = week / elapsed
             ahead = week - elapsed
-    if five is None:
-        state = UNKNOWN
-    elif five >= FIVE_EXHAUSTED or (week or 0) >= WEEK_EXHAUSTED:
+    if (five or 0) >= FIVE_EXHAUSTED or (week or 0) >= WEEK_EXHAUSTED:
         state = EXHAUSTED
-    elif five >= FIVE_CONSERVE or (
+    elif (five or 0) >= FIVE_CONSERVE or (
         ratio is not None and ratio >= 1.0 and (week or 0) >= PACE_MIN_USED
     ):
         state = CONSERVE
+    elif five is None:
+        state = UNKNOWN
     else:
         state = NORMAL
     return {
@@ -167,6 +176,9 @@ async def usage(
     return {
         "account": account,
         "state": said["state"],
+        "not_reported": []  # windows a fresh reading does not have
+        if five is None and week is None
+        else [name for name, v in (("five_hour", five), ("seven_day", week)) if v is None],
         "five_hour": None if five is None else {"used_pct": five, "resets_at": five_resets},
         "seven_day": None
         if week is None

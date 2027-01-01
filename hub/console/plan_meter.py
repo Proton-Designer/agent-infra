@@ -121,7 +121,13 @@ async def meters(
                 "missing": False,
                 "state": u["state"],
                 "stale": stale,
-                "chip": "Last known" if stale else CHIP[u["state"]],
+                "chip": "Last known"
+                if stale
+                else "No 5-hour figure"
+                if u["state"] == plan.UNKNOWN and "five_hour" in u["not_reported"]
+                else CHIP[u["state"]],
+                "no_five": "five_hour" in shown["not_reported"],
+                "no_week": "seven_day" in shown["not_reported"],
                 "updated": f"updated {svc.ago(seen, now)} ago" if seen else "never reported",
                 "seen": seen,
                 "seen_at": _when(seen, zone, now) if seen else "",

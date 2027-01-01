@@ -276,7 +276,8 @@ async def verify_agent(
 
 @tool(
     "How much of the Claude plan is left, for the whole account: 5-hour and weekly used %, reset times, weekly pace and a state "
-    "(NORMAL, CONSERVE, EXHAUSTED, or UNKNOWN when there is no fresh figure: never read UNKNOWN as plenty). Ask before big work.",
+    "(NORMAL, CONSERVE, EXHAUSTED, or UNKNOWN when there is no fresh figure: never read UNKNOWN as plenty). Claude may leave a "
+    "window out: it is null and named in `not_reported`, never 0. Ask before big work.",
     read_only=True,
     public=False,
 )

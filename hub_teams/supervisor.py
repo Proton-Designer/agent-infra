@@ -160,6 +160,10 @@ def screen_line(who: str, window: str, line: str) -> str:
     return f'Needs you: {who} cannot hear anything, its tmux window {window} shows: "{line}"'
 
 
+def limit_dm(who: str, window: str, line: str) -> str:
+    return f'Needs you: {who} stopped at Claude\'s usage limit (tmux window {window}): "{line}"'
+
+
 def ring_pane(
     t: Any,
     spec: TeamSpec,
@@ -627,12 +631,14 @@ class TeamSupervisor:
         self.reg.save_memory(spec.slug, mem)
         self.log("prompt_resubmitted", team=spec.slug, member=m.agent_id)
 
-    def _login_live(self, spec: TeamSpec, m: Member) -> bool | None:
+    def _session_since(self, spec: TeamSpec, m: Member) -> tuple[Path | None, float]:
+        """The member's transcript and when its session last started."""
         rec = identity.read_record(self.launcher_dir(spec, m))
         sid = str(rec.get("session_id") or m.session_id or "")
-        return identity.login_live(
-            self._transcript(sid) if sid else None, float(rec.get("at") or 0)
-        )
+        return self._transcript(sid) if sid else None, float(rec.get("at") or 0)
+
+    def _login_live(self, spec: TeamSpec, m: Member) -> bool | None:
+        return identity.login_live(*self._session_since(spec, m))
 
     @staticmethod
     def launcher_dir(spec: TeamSpec, m: Member) -> Path:
@@ -680,6 +686,8 @@ class TeamSupervisor:
                 live and not screen
             ):  # the error has notices under it, or scrolled: the transcript still says so
                 screen, line = "login", "Login expired · Please run /login (from its transcript)"
+            if up and not screen and (said := identity.limit_stop(*self._session_since(spec, m))):
+                screen, line = "limit", said
             waiting = up and (dialogs.showing_dialog(pane) or bool(screen))
             held = self._for("dialog", spec, m, waiting, now)
             if not waiting:
@@ -698,7 +706,9 @@ class TeamSupervisor:
             try:
                 self.api.send_dm(
                     to,
-                    screen_line(m.agent_id, f"{spec.tmux_session}:{m.window}", line)
+                    (limit_dm if screen == "limit" else screen_line)(
+                        m.agent_id, f"{spec.tmux_session}:{m.window}", line
+                    )
                     if screen
                     else dialog_line(
                         f"{m.agent_id} ({m.role_title})",
@@ -2708,9 +2718,10 @@ class TeamSupervisor:
         return self.usage_file if folder is None else folder / self.usage_file.name
 
     def _usage_reading(self, spec: TeamSpec) -> dict[str, Any] | None:
-        """TASK-237: the account's 5-hour window as this machine's status line last wrote it. None = nothing to say."""
+        """TASK-237: the account's windows as this machine's status line last wrote them, either one alone too. None = nothing to
+        say."""
         u = policies.read_usage(self._usage_file(spec))
-        if u is None or u.five_hour_pct is None:
+        if u is None or (u.five_hour_pct is None and u.weekly_pct is None):
             return None
         label = spec.policies.claude_account
         return {

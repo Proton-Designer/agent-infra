@@ -37,10 +37,12 @@ def quota_block(gate: Gate, now: datetime) -> str | None:
     # TWO-ACCOUNTS: moved to another account, the librarian spends that one's quota: its figures are in that folder
     moved = accounts.folder("librarian")
     u = policies.read_usage(moved / "usage-state.json" if moved else gate.usage_file)
-    if u is None or u.five_hour_pct is None or u.weekly_pct is None:
+    if u is None or (u.five_hour_pct is None and u.weekly_pct is None):
         return "no usage data"
     if now.timestamp() - u.captured_at > gate.stale_s:
         return "usage data is stale"
+    if u.five_hour_pct is None or u.weekly_pct is None:  # not known is not room to spare
+        return f"{'5-hour' if u.five_hour_pct is None else 'weekly'} quota not reported by Claude"
     if u.five_hour_pct >= FIVE_HOUR_MAX:
         return f"5-hour quota at {u.five_hour_pct:.0f}% (limit {FIVE_HOUR_MAX:.0f}%)"
     if u.weekly_pct >= SEVEN_DAY_MAX:
