@@ -165,7 +165,12 @@ WEEK = {"week_resets": ahead(days=3)}
         (dict(at=ago(hours=12), week=75, **WEEK), "weekly quota at 75%"),
         # both windows of the last reading are over: last week's figure says nothing, one pass brings this week's
         (dict(at=ago(hours=12), week=99, week_resets=ago(minutes=1)), None),
-        (dict(at=ago(days=8), five=99, week=99, five_resets=ago(days=7), week_resets=ago(days=1)), None),
+        (
+            dict(
+                at=ago(days=8), five=99, week=99, five_resets=ago(days=7), week_resets=ago(days=1)
+            ),
+            None,
+        ),
         (dict(at=ago(hours=12), five=10, five_resets=ago(hours=8)), "weekly quota not reported"),
         # no 5-hour figure and a window that may still run: not known is not room to spare
         (dict(at=ago(minutes=1), week=21, **WEEK), "5-hour quota not reported"),
