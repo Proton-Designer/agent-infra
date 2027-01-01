@@ -158,6 +158,21 @@ def refusals(c: sqlite3.Connection, start: datetime, end: datetime) -> Numbers:
     return {"n": sum(why.values()), "why": dict(why.most_common(5))}
 
 
+def _noted(c: sqlite3.Connection, key: str, day: str) -> Numbers | None:
+    row = c.execute("SELECT value FROM hub_state WHERE key=?", (key,)).fetchone()
+    return json.loads(row[0]).get(day) if row else None
+
+
+def slow_database(c: sqlite3.Connection, day: str) -> Numbers | None:
+    """Waits and held writes over a second that day, and the places in the code (hub/db/conn.py). None: the hub notes none."""
+    return _noted(c, "slow_db", day)
+
+
+def hub_start(c: sqlite3.Connection, day: str) -> Numbers | None:
+    """The slowest start of the hub that day, in seconds (hub/alive.py). None: it did not start that day."""
+    return _noted(c, "hub_start", day)
+
+
 def stood_still(c: sqlite3.Connection, day: str) -> Numbers | None:
     """The longest moment of that day in which nothing in the hub could run, and how many were over a second (hub/alive.py)."""
     row = c.execute("SELECT value FROM hub_state WHERE key='loop_lag'").fetchone()
@@ -298,6 +313,8 @@ def take(lay: Layout, now: datetime, token: str = "", public: str = "", asker=as
         for name, of in (("delivery_s", delivery), ("rings", rings), ("refusals", refusals)):
             add(name, lambda of=of: of(c, start, end))  # type: ignore[arg-type]
         add("stood_still", lambda: stood_still(c, day))  # type: ignore[arg-type]
+        add("slow_database", lambda: slow_database(c, day))  # type: ignore[arg-type]
+        add("hub_start_s", lambda: hub_start(c, day))  # type: ignore[arg-type]
         add("tables_mb", lambda: tables(c))  # type: ignore[arg-type]
     finally:
         if c is not None:

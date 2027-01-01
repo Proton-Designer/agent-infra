@@ -13,6 +13,7 @@ import pytest
 
 from hub import alive
 from hub.console import timefmt
+from hub.db import conn
 from hub.db.util import new_id
 from ops import health, measure
 from ops.__main__ import main as ops_main
@@ -212,7 +213,10 @@ def test_a_database_that_cannot_be_read_costs_only_its_own_numbers(tmp_path, mon
     monkeypatch.setattr(measure.health, "rss_mb", lambda: {"hub+brain": 361.4})
     line = measure.take(layout(), datetime.now(UTC), asker=lambda url, token: (200, 5.0))
     assert line["delivery_s"] is None and line["refusals"] is None and line["tables_mb"] is None
-    assert line["stood_still"] is None and len(line["failed"]) == 5
+    assert line["slow_database"] is None and line["hub_start_s"] is None
+    assert (
+        line["stood_still"] is None and len(line["failed"]) == 7
+    )  # each number read from the database, and no other
     assert line["memory_mb"] == {"hub+brain": 361} and line["answers_ms"]["ready"] == 5.0
     measure.keep(measure.path(layout()), line)
     assert ops_main(["measure", "--show", "3"]) == 0
@@ -265,3 +269,49 @@ def test_the_supervisors_turns_of_one_day(tmp_path):
     assert got == {"n": 3, "half": 600.0, "nine_of_ten": 2500.0, "longest": 2500.0, "over_2s": 1}
     assert measure.supervisor_turns(tmp_path, "2026-12-29") is None
     assert measure.supervisor_turns(tmp_path / "none", "2026-12-31") is None
+
+
+@pytest.mark.asyncio
+async def test_database_work_over_a_second_is_counted_with_its_place(hub, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(conn, "SLOW_S", 0.05)
+    hub.db.slow.taken(None, "x")  # whatever the start-up did
+
+    async def hold() -> None:
+        async with hub.db.write():
+            await asyncio.sleep(0.15)
+
+    await asyncio.gather(hold(), hold())  # the second one waits for the first
+    assert hub.db.slow.n == 3  # two held, one waited
+    first = hub.db.slow.taken(None, "2026-12-31")
+    got = json.loads(first)["2026-12-31"]
+    assert got["n"] == 3 and got["longest_ms"] >= 140
+    assert all(
+        s.startswith(("write held ", "write waited ")) and "(hold)" in s for s in got["sites"]
+    )
+    assert hub.db.slow.n == 0
+    assert json.loads(hub.db.slow.taken(first, "2026-12-31"))["2026-12-31"] == got
+    assert json.loads(hub.db.slow.taken("damaged", "x")) == {
+        "x": {"n": 0, "longest_ms": 0, "sites": {}}
+    }
+    task = asyncio.create_task(alive._database(hub.db, 0.01))
+    await asyncio.sleep(0.3)
+    task.cancel()
+    today = timefmt.ymd(datetime.now(UTC).isoformat())
+    assert measure.slow_database(_open(hub), today)["n"] >= 0
+
+
+@pytest.mark.asyncio
+async def test_a_start_is_timed_from_the_supervisors_note(hub, tmp_path):  # noqa: F811
+    db_path = str(tmp_path / "data" / "hub" / "hub.db")
+    (tmp_path / "data" / "run").mkdir(parents=True)
+    now = time.time()
+    assert await alive.note_start(hub.db, db_path, now) is None  # no note: started by hand
+    starts = tmp_path / "data" / "run" / "hub.starts"
+    starts.write_text(json.dumps([{"at": now - 7200}]))
+    assert await alive.note_start(hub.db, db_path, now) is None  # an old note is not this start
+    for ago in (4.0, 9.5, 2.0):
+        starts.write_text(json.dumps([{"at": now - ago}]))
+        assert await alive.note_start(hub.db, db_path, now) == pytest.approx(ago, abs=0.01)
+    assert await alive.note_start(hub.db, str(tmp_path / "other.db"), now) is None
+    today = timefmt.ymd(datetime.fromtimestamp(now, UTC).isoformat())
+    assert measure.hub_start(_open(hub), today) == {"n": 3, "longest_s": 9.5}
