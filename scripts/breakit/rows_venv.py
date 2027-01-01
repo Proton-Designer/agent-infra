@@ -65,17 +65,9 @@ def _python(folder: Path) -> Path:
 
 def _hub_from(c: copy.Copy, folder: Path) -> None:
     """The copy's hub as a release without `uv` starts it: the job's program is the folder's own Python."""
-    python = str(_python(folder))
-    argv = [
-        python,
-        "-I",
-        "-S",
-        str(folder / "ops" / "supervise.py"),
-        "--",
-        python,
-        "-m",
-        "hub.serve",
-    ]
+    python, wrapper = str(_python(folder)), folder / "ops" / "supervise.py"
+    guarded = ["--guard"] if '"--guard"' in wrapper.read_text() else []  # the start without `uv`
+    argv = [python, "-I", "-S", str(wrapper), *guarded, "--", python, "-m", "hub.serve"]
     c.stop_job("hub")
     copy.wait_for(lambda: not guard.listening(copy.HUB_PORT), 20)
     c.start_job(
