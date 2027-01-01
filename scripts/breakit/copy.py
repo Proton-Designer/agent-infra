@@ -343,9 +343,13 @@ class Copy:
         return status, body if isinstance(body, dict) else {}
 
     def ready(self) -> bool:
-        """At work. The chat clean-up's first pass comes two minutes after a start and its limit is hours: not waited for."""
+        """At work. Not waited for: parts whose first pass can be hours away (the chat clean-up starts after two minutes; the
+        memory look runs `top`, which can time out on a busy machine, and tries again an hour later)."""
         status, body = self.answer()
-        waiting = set(body.get("not_heard_yet") or []) - {"chat clean-up"}
+        waiting = set(body.get("not_heard_yet") or []) - {
+            "chat clean-up",
+            "memory of the macOS file-event service",
+        }
         return status == 200 and body.get("status") == "ready" and not waiting
 
     def up(self) -> bool:
