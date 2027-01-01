@@ -414,7 +414,9 @@ def agent_create(
     if scopes:
         want = [s.strip() for s in scopes.split(",") if s.strip()]
     else:
-        want = sorted(sc.TIER_MAX_SCOPES.get(tier, frozenset()) - {"agents:spawn"})
+        want = sorted(
+            sc.TIER_MAX_SCOPES.get(tier, frozenset()) - {"agents:spawn"} - sc.BY_OWNER_ONLY
+        )
 
     async def fn(d: Database) -> None:
         c = await service.create_permanent(

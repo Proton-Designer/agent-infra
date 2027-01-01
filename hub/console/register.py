@@ -68,7 +68,7 @@ class Form:
 
 
 def default_scopes(tier: str) -> list[str]:
-    return sorted(sc.TIER_MAX_SCOPES.get(tier, frozenset()) - _NEVER)
+    return sorted(sc.TIER_MAX_SCOPES.get(tier, frozenset()) - _NEVER - sc.BY_OWNER_ONLY)
 
 
 def clean_line(s: str, n: int) -> str:
