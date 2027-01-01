@@ -118,8 +118,39 @@ def _level(res: dict[str, Any], readings: list[dict[str, Any]]) -> tuple[str, st
     return name, why, since
 
 
-def panel(host: str, name: str, res: dict[str, Any] | None, at: datetime) -> dict[str, Any]:
-    out: dict[str, Any] = {"host": host, "name": name, "level": NOT_KNOWN, "fresh": False}
+def _pause(said: dict[str, Any] | None, order: dict[str, Any] | None) -> dict[str, Any]:
+    """RM-7: what the machine's file says (`said`, None when not known now) and an order it has not confirmed. `button` is the
+    way back from the newest of the two."""
+    on = bool(said and said["paused"])
+    asked = None
+    if order:
+        pressed, changed = _when(order["at"]), _when(said.get("at")) if said else None
+        if not said or (order["paused"] != on and pressed and (not changed or pressed > changed)):
+            asked = "pause" if order["paused"] else "resume"
+    return {
+        "on": on,
+        "since": said.get("at") if said and on else None,
+        "by": reveal(said.get("by")) if said and on else "",
+        "asked": asked,
+        "asked_at": order["at"] if order and asked else None,
+        "button": "resume" if (asked == "pause" or (on and asked is None)) else "pause",
+    }
+
+
+def panel(
+    host: str,
+    name: str,
+    res: dict[str, Any] | None,
+    at: datetime,
+    order: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "host": host,
+        "name": name,
+        "level": NOT_KNOWN,
+        "fresh": False,
+        "pause": _pause(None, order),
+    }
     read = _when(res.get("at")) if res else None
     if not res or not read:
         return out | {"why": "The resource manager has not reported yet."}
@@ -159,6 +190,8 @@ def panel(host: str, name: str, res: dict[str, Any] | None, at: datetime) -> dic
         cost.append(f"{own['cpu_pct']:g}% of one core")
     return out | {
         "fresh": True,
+        "pause": _pause(res.get("pause"), order),
+        "acting": ", ".join(reveal(k) for k in res.get("on") or []),
         "level": level,
         "why": why,
         "since": since,
@@ -186,7 +219,7 @@ async def panels(db: Database) -> list[dict[str, Any]]:
     """The hub's own machine always, and any other that has sent a picture."""
     at = datetime.now(UTC)
     return [
-        panel(m["host"], m["name"], res, at)
+        panel(m["host"], m["name"], res, at, await service.pause_order(db, m["host"]))
         for m in await service.list_machines(db, at)
         if (res := m["metrics"].get("resources")) or m["host"] == service.OWN
     ]

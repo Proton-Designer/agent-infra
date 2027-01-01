@@ -127,7 +127,16 @@ Every 30 minutes, installed with the program above. **In practice it deletes not
 Every "freed" figure is what only that folder holds: APFS copies (uv's virtualenvs) share their blocks, so `du` says far more.
 A cache that would free less than 200 MB is left. `--biggest` lists the ten biggest real holders and does nothing else.
 
-Switch one action on, after its practice log was checked:
-`RESOURCES_CLEAN_TRIM=on integrations/launchd/install-resources.sh --load` (also `_FOLDERS`, `_CACHES`; `off` skips one). Any other
-value means practice. Run one pass by hand, changing nothing: `uv run --frozen python -m scripts.resources_clean --practice`.
+**Switch one action on**, after its practice log was checked: BOTH Agent Hub leads run, from the deployed checkout,
+`uv run --frozen python -m hub_teams.resources.control on trim` (also `folders`, `caches`; `off KIND` takes it back, either lead).
+It holds only for the code that is running: each kind has a fingerprint of the files it uses (`control.FILES`), and after an
+update that changed one, that kind is in practice again until both have switched it on anew. Who and when: `switches.json` and
+`switches.jsonl` in the supervisor's folder. `RESOURCES_CLEAN_TRIM`, `_FOLDERS`, `_CACHES` at install time can only hold one
+back (`off` skips it, `practice` keeps it in practice).
+
+**Pause** stops every action of the manager at once; the watching goes on. The button on the console's resource panel, or on the
+host `uv run --frozen python -m hub_teams.resources.control pause` (`resume`, `status`). It is a local file (`pause.json`): it
+survives a restart and works with the hub down; each action reads it right before it acts. A file that cannot be read means
+paused. The console's button reaches the host within a few seconds (the supervisor fetches the order); the later of button
+and command wins. Run one pass by hand, changing nothing: `uv run --frozen python -m scripts.resources_clean --practice`.
 Not built yet: closing left-behind programs, and the shorter "an hour after shipping" rule (the program cannot see the cards).

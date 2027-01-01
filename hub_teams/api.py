@@ -50,6 +50,7 @@ class HubApi(Protocol):
     ) -> dict[str, Any] | None: ...
     def list_directives(self, team_id: str) -> list[dict[str, Any]]: ...
     def machine_metrics(self, host: str, metrics: dict[str, Any]) -> None: ...
+    def pause_order(self, host: str) -> dict[str, Any] | None: ...
     def send_dm(self, to_agent: str, text: str, data: dict[str, Any] | None = None) -> None: ...
     def set_member_tmux(
         self, team_id: str, agent_id: str, tmux_target: str, session_id: str
@@ -167,6 +168,10 @@ class HttpHubApi:
         if rings:  # DELIVERY-LOOP C: what became of the doorbells the hub asked for
             body["doorbell_results"] = rings
         return self._req("PUT", f"/v1/teams/{quote(team_id, safe='')}/member-state", body)
+
+    def pause_order(self, host: str) -> dict[str, Any] | None:
+        got = self._req("GET", f"/v1/machines/{quote(host, safe='')}/pause").get("order")
+        return got if isinstance(got, dict) else None
 
     def machine_metrics(self, host: str, metrics: dict[str, Any]) -> None:
         self._req("PUT", f"/v1/machines/{quote(host, safe='')}/metrics", {"metrics": metrics})

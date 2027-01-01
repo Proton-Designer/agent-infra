@@ -2,8 +2,10 @@
 `hub_teams/`: that package goes into the hub's image, and `foundry` (which removes a finished work folder) does not.
 
 Practice is the default: it writes what it would do (`did.jsonl`, which the panel shows, and `clean-report.json`, which says why
-everything else stays) and changes nothing else. Each action has its own switch, RESOURCES_CLEAN_TRIM / _FOLDERS / _CACHES =
-off | practice | on; anything else means practice. In this order:
+everything else stays) and changes nothing else. An action is real only while both Agent Hub leads have switched it on for the
+code that is running (`hub_teams/resources/control.py`); RESOURCES_CLEAN_TRIM / _FOLDERS / _CACHES can only hold one back
+(`off` skips it, `practice` or a typo keeps it in practice). Paused (same file): nothing is done, the pass still looks. The
+pause is asked again right before each step. In this order:
 
 1. trim the Docker disk (it deletes nothing): under 25 GB free, or more than 5 GB to give back; at most once an hour.
    Docker images no container was made from are LISTED in the report on every pass, by tag (a panel line only under 25 GB
@@ -43,7 +45,7 @@ from typing import Any
 
 from foundry.ship import worktrees
 from hub_teams import registry
-from hub_teams.resources import store
+from hub_teams.resources import control, store
 from scripts import disk_sweep
 
 LOW = 25 * 1024**3
@@ -178,18 +180,24 @@ class Cleaner:
         self.image_names = {x.strip() for x in names.split(",") if x.strip()}
         self.busy, self.clock, self.say = busy, clock, say
         self.free = free or (lambda: shutil.disk_usage(home).free)
-        self.modes = {
-            a: "practice" if practice and mode(a, env) == "on" else mode(a, env) for a in ACTIONS
-        }
+        self.paused = lambda: control.paused(state)  # asked again before every real step
+        self.modes = {a: self._mode(a, env, practice) for a in ACTIONS}
         try:
             self.memory: dict[str, Any] = dict(json.loads((state / STATE).read_text()))
         except (OSError, ValueError, TypeError):
             self.memory = {}
-        if self.modes["images"] == "on":
-            self.modes["images"] = "practice"  # there is no removal to switch on
         self.would: dict[str, list[dict[str, Any]]] = {}
         self.listed: dict[str, Any] = {}  # Docker's, looked at and left
         self.kept: list[dict[str, str]] = []
+
+    def _mode(self, action: str, env: Mapping[str, str], practice: bool) -> str:
+        """off, practice or on. The switch is the leads' record for this very code; the environment and a pause only hold back."""
+        if mode(action, env) == "off":
+            return "off"
+        held = env.get(f"RESOURCES_CLEAN_{action.upper()}", "").strip().lower()
+        if practice or held not in ("", "on") or self.paused():
+            return "practice"
+        return "on" if control.switched_on(self.state, action) else "practice"
 
     def run(self) -> None:
         self.trim()
@@ -204,6 +212,7 @@ class Cleaner:
             "at": _iso(self.clock()),
             "free_bytes": self.free(),
             "modes": self.modes,
+            "paused": self.paused(),
             "would_or_did": self.would,  # "bytes": what removing gives back (`freed_by`)
             "kept": self.kept,
             "docker_listed_only": self.listed,
@@ -249,6 +258,8 @@ class Cleaner:
             return
         practice = self.modes["trim"] != "on"
         before = self.free()
+        if not practice and self.paused():
+            return
         if not disk_sweep.trim_colima(not practice, self.say, self.command):
             return
         if practice:
@@ -348,6 +359,8 @@ class Cleaner:
                     size = self._size(wt.path, disk_sweep.last_worked(wt.path))
                     if real:  # looked again right before: a process may have come in meanwhile
                         why = self._stays(wt, worktrees.listed(repo), self.busy())
+                        if not why and self.paused():  # the last look before it goes
+                            why = "paused"
                         if not why:
                             before = self.free()
                             why = worktrees.remove(repo, wt)
@@ -415,6 +428,9 @@ class Cleaner:
                     self.kept.append({"path": str(cache), "why": "came into use"})
                     continue
                 before = self.free()
+                if self.paused():  # the last look before it goes
+                    self.kept.append({"path": str(cache), "why": "paused"})
+                    break
                 shutil.rmtree(cache, ignore_errors=True)
                 got = max(0, self.free() - before)
                 freed, paid = freed + got, got * 2 >= size
