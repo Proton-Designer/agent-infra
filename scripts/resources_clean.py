@@ -146,12 +146,15 @@ def keep_list(path: Path) -> tuple[set[str], set[str], float] | str:
     return {m[2] for m in got if m[1] != "next"}, {m[2] for m in got}, written
 
 
-def trim_room(home: Path, command: Callable[[list[str]], Any]) -> int | None:
+def held_bytes(disk: Path) -> int:
+    return own_bytes(str(disk), disk.stat())
+
+
+def trim_room(home: Path, command: Callable[[list[str]], Any], held_of: Callable[[Path], int] = held_bytes) -> int | None:  # fmt: skip
     """What a trim could give back, by reading only: what the image holds on this disk less what Docker uses inside it."""
     done = command(["colima", "ssh", "--", "df", "-kP", "/var/lib/docker"])
     try:
-        disk = home / COLIMA_DISK
-        held = own_bytes(str(disk), disk.stat())
+        held = held_of(home / COLIMA_DISK)
         used = int(done.stdout.strip().splitlines()[-1].split()[2]) * 1024
     except (OSError, ValueError, IndexError):
         return None
@@ -171,12 +174,14 @@ class Cleaner:
         free: Callable[[], int] | None = None,
         clock: Callable[[], float] = time.time,
         say: Callable[[str], None] = print,
+        held: Callable[[Path], int]
+        | None = None,  # what the disk image takes on this disk (the simulator's is made up)
     ) -> None:
         self.state, self.home, self.repos, self.command = state, home, repos, command
         self.keep_file = env.get("RESOURCES_CLEAN_KEEP_IMAGES_FILE", "").strip()
         names = env.get("RESOURCES_CLEAN_IMAGE_NAMES", "")
         self.image_names = {x.strip() for x in names.split(",") if x.strip()}
-        self.busy, self.clock, self.say = busy, clock, say
+        self.busy, self.clock, self.say, self.held = busy, clock, say, held
         self.free = free or (lambda: shutil.disk_usage(home).free)
         self.modes = {
             a: "practice" if practice and mode(a, env) == "on" else mode(a, env) for a in ACTIONS
@@ -209,7 +214,12 @@ class Cleaner:
             "docker_listed_only": self.listed,
         }
         (self.state / REPORT).write_text(json.dumps(report, indent=1))
-        (self.state / STATE).write_text(json.dumps(self.memory))
+        self._remember()
+
+    def _remember(self) -> None:
+        tmp = self.state / f"{STATE}.tmp"
+        tmp.write_text(json.dumps(self.memory))
+        tmp.replace(self.state / STATE)
 
     def note(self, action: str, names: list[str], what: str, freed: int) -> None:
         """One line for the panel. In practice the same finding is not written on every pass."""
@@ -239,12 +249,15 @@ class Cleaner:
     def trim(self) -> None:
         if self.modes["trim"] == "off":
             return
-        if self.clock() - self.memory.get("trim_tried", 0) < TRIM_EVERY_S:
+        now = self.clock()
+        # either way round: a clock that was ahead and jumped back must not hold the trim off until it catches up
+        if abs(now - self.memory.get("trim_tried", 0)) < TRIM_EVERY_S:
             return
-        self.memory["trim_tried"] = self.clock()
+        self.memory["trim_tried"] = now
+        self._remember()  # before the machine is asked: a pass that dies half way must not trim again within the hour
         if self.command(["colima", "status"]).returncode != 0:
             return
-        room = trim_room(self.home, self.command)
+        room = trim_room(self.home, self.command, self.held or held_bytes)
         if self.free() >= LOW and (room or 0) <= TRIM_OVER:
             return
         practice = self.modes["trim"] != "on"
