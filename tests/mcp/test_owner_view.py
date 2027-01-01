@@ -3,6 +3,7 @@ exist; with it they only read. Every text here is made up: the repo is public.""
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -29,6 +30,10 @@ NEW = {
 
 
 async def set_up(env: Env) -> None:
+    await agents.create_permanent(
+        env.app.state.db, None, id="ayman", kind="human", tier="owner",
+        scopes=sorted(sc.TIER_MAX_SCOPES["owner"]), allow_owner=True,
+    )  # fmt: skip
     await env.agent(LOCAL)
     for who in (DOOR, OTHER):  # a public connector as it is made: never with the scope
         await env.agent(who, kind="claude_app", tier="public")
@@ -75,7 +80,8 @@ async def test_the_holder_sees_them_as_reads_and_so_are_the_two_old_ones_it_poll
         async with env.session(DOOR) as s:
             tools = await listed(s)
             assert NEW <= set(tools)
-            for name in (*NEW, "list_agents", "get_history"):
+            assert tools["scratchpad_add"].annotations.read_only_hint is False  # the one that adds
+            for name in (*(NEW - {"scratchpad_add"}), "list_agents", "get_history"):
                 assert tools[name].annotations.read_only_hint is True, name
             assert "account" not in tools["plan_usage"].input_schema["properties"]
 
@@ -211,7 +217,7 @@ async def test_a_grant_dropped_by_a_new_approval_is_told_and_the_refusal_says_wh
         told = await db.fetchall(
             "SELECT body FROM messages WHERE json_extract(data,'$.alert')='owner_view_lost'"
         )
-        assert len(told) == 1 and f"grant-scope {DOOR} hub:owner_view" in told[0]["body"]
+        assert len(told) == 1 and f"hub agent grant {DOOR} hub:owner_view" in told[0]["body"]
         await agents.change_scopes(db, "ayman", DOOR, [sc.OWNER_VIEW], grant=True)
         assert await owner_view_lost.refusal(db, DOOR) == owner_view_lost.REFUSED
 
@@ -297,3 +303,37 @@ async def test_progress_counts_cards_and_start_next_only_reads(tmp_path):
             await c.execute("UPDATE tasks SET state='working' WHERE title='Sand the walls'")
         async with env.session(DOOR) as s:
             assert (await call(s, "start_next"))[1]["tasks"] == []  # the team has work
+
+
+async def test_no_account_name_or_address_leaves_in_a_text(tmp_path):
+    secret = "Madeupname (made@example.test)"
+    async with open_env(tmp_path) as env:
+        await set_up(env)
+        db, at = env.app.state.db, now()
+        goal = await seed_project(env)
+        async with db.write() as c:
+            await c.execute(
+                "INSERT INTO agent_usage(agent_id, captured_at, account) VALUES (?,?,'madeupname')",
+                (LOCAL, at),
+            )
+            await c.execute(
+                "INSERT INTO owner_asks(id, asker_id, question, options, default_option, deadline, created_at)"
+                " VALUES (?,?,?,?,?,?,?)",
+                (new_id(), LOCAL, f"Which day for {secret}?", json.dumps([secret, "Sunday"]), secret,
+                 "2099-01-01T00:00:00.000Z", at),
+            )  # fmt: skip
+            await c.execute("UPDATE teams SET name=?", (f"Crew {secret}",))
+            await c.execute("UPDATE goals SET title=? WHERE id=?", (f"Shed {secret}", goal))
+            await c.execute(
+                "UPDATE tasks SET title=? WHERE title='Sand the walls'", (f"Sand {secret}",)
+            )
+        async with env.session(LOCAL) as s:
+            await call(s, "send", to_agent="ayman", text=f"Sign in {secret}?")
+        async with env.session(DOOR) as s:
+            assert not (await call(s, "scratchpad_add", text=f"call {secret}"))[0]
+            for tool in ("owner_needs", "scratchpad_list", "project_progress", "start_next"):
+                bad, out = await call(s, tool)
+                assert not bad, out
+                said = str(out).lower()
+                assert "madeupname" not in said and "example.test" not in said, (tool, out)
+                assert "a claude account" in said, (tool, out)

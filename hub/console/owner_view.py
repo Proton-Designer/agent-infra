@@ -4,7 +4,10 @@ same rule as the morning message (hub/console/answerable), so the numbers agree.
 
 from __future__ import annotations
 
+import contextlib
 import json
+import re
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -33,6 +36,27 @@ def _local(at: str | None) -> str | None:
     return _stamp(plan._t(at)) if at else None  # noqa: SLF001
 
 
+_MAIL = re.compile(r"[^@\s<>()'\"]+@[^@\s<>()'\"]+\.\w+")
+
+
+async def _hider(db: Database) -> Callable[[str], str]:
+    """Takes account names and e-mail addresses out of a text before it leaves: hub messages name the Claude account (a
+    sign-in notice does), and a widget is told neither."""
+    names = {r["account"] for r in await db.fetchall("SELECT DISTINCT account FROM agent_usage")}
+    for r in await db.fetchall("SELECT metrics FROM machines WHERE metrics IS NOT NULL"):
+        with contextlib.suppress(ValueError, AttributeError):
+            for a in json.loads(r["metrics"]).get("accounts") or []:
+                names |= {a.get("account"), a.get("name")}
+    known = sorted((n for n in names if isinstance(n, str) and len(n) > 2 and n != plan.DEFAULT_ACCOUNT), key=len, reverse=True)  # fmt: skip
+    rx = re.compile(r"(?<![\w-])(" + "|".join(map(re.escape, known)) + r")(?![\w-])", re.I) if known else None  # fmt: skip
+
+    def hide(text: str) -> str:
+        text = _MAIL.sub("a Claude account", text or "")
+        return rx.sub("a Claude account", text) if rx else text
+
+    return hide
+
+
 def _cut(text: str, n: int = TEXT) -> str:
     """Whole words only."""
     words = " ".join((text or "").split())
@@ -49,9 +73,11 @@ async def _due(db: Database, row: dict[str, Any]) -> str | None:
     return None
 
 
-async def _item(db: Database, row: dict[str, Any], now: datetime) -> tuple[tuple, dict[str, Any]]:
+async def _item(
+    db: Database, row: dict[str, Any], now: datetime, hide: Callable[[str], str]
+) -> tuple[tuple, dict[str, Any]]:
     ask = row.get("ask") or {}
-    title = plain(row["title"])
+    title = plain(hide(row["title"]))
     stops = bool(row.get("blocked") or ask.get("card"))
     question = ask.get("question") or (
         row["why"] if row["type"] == "task" and row.get("blocked") else title
@@ -67,10 +93,10 @@ async def _item(db: Database, row: dict[str, Any], now: datetime) -> tuple[tuple
     item = {
         "id": row["key"],
         "title": short(title, TITLE),
-        "question": _cut(plain(question)),
-        "suggested_answer": _cut(ask["default"]) if ask.get("default") else None,
-        "project": row["team"]["name"] if row.get("team") else None,
-        "blocks": _cut(ask["card"] if ask.get("card") else title, 80) if stops else None,
+        "question": _cut(plain(hide(question))),
+        "suggested_answer": _cut(hide(ask["default"])) if ask.get("default") else None,
+        "project": hide(row["team"]["name"]) if row.get("team") else None,
+        "blocks": _cut(hide(ask["card"]) if ask.get("card") else title, 80) if stops else None,
         "urgency": urgency,
         "waiting_since": _local(since),
         "deadline": _local(due),
@@ -84,7 +110,8 @@ async def needs(db: Database, state: Any, now: datetime | None = None) -> dict[s
     now = now or datetime.now(UTC)
     card = await needs_card.build(db, state, system_posts.OWNER, now)
     found = await answerable.split(db, system_posts.OWNER, card["rows"])
-    ranked = sorted([await _item(db, row, now) for row in found.answer], key=lambda x: x[0])
+    hide = await _hider(db)
+    ranked = sorted([await _item(db, row, now, hide) for row in found.answer], key=lambda x: x[0])
     return {
         "generated_at": _stamp(now),
         "count": len(ranked),
@@ -132,14 +159,15 @@ async def plans(db: Database, now: datetime | None = None) -> dict[str, Any]:
 async def pad_notes(pad: Any, now: datetime | None = None) -> dict[str, Any]:
     now = now or datetime.now(UTC)
     open_ = [n for n in await pad.notes(now) if n.state in ("waiting", "held", "ask", "kept")]
+    hide = await _hider(pad.db)
     return {
         "generated_at": _stamp(now),
         "notes": [
             {
                 "id": n.id,
-                "text": _cut(n.text, 500),
+                "text": _cut(hide(n.text), 500),
                 "created_at": _stamp(n.created_at),
-                "from": n.source or "Ayman",
+                "from": hide(n.source) if n.source else "Ayman",
             }
             for n in sorted(open_, key=lambda n: (n.created_at, n.id), reverse=True)[:30]
         ],
@@ -184,6 +212,7 @@ async def progress(db: Database, state: Any, now: datetime | None = None) -> dic
     open_ = await _open_projects(db)
     counts = await _by_project(db, [p.id for p in open_])
     his = await _asked_of_him(db, state, now)
+    hide = await _hider(db)
     out = []
     for p in open_:
         got = counts.get(p.id, {})
@@ -192,7 +221,7 @@ async def progress(db: Database, state: Any, now: datetime | None = None) -> dic
         out.append(
             {
                 "id": p.id,
-                "name": _cut(p.name, 80),
+                "name": _cut(hide(p.name), 80),
                 "tasks_done": p.tasks_done,
                 "tasks_total": p.tasks_total,
                 "tasks_in_progress": doing,
@@ -234,6 +263,7 @@ async def start_next(db: Database, now: datetime | None = None) -> dict[str, Any
     free.sort(
         key=lambda r: (r["due_at"] or open_[r["goal_id"]].due_at or "9999", r["created_at"], r["message_id"])
     )  # fmt: skip
+    hide = await _hider(db)
     out, taken = [], set()
     for r in free:
         if r["team_id"] in taken:  # one per team: it is what that team could start
@@ -247,10 +277,10 @@ async def start_next(db: Database, now: datetime | None = None) -> dict[str, Any
         out.append(
             {
                 "id": r["message_id"],
-                "title": _cut(plain(r["title"] or _task_title(r["body"], r["data"])), 80),
-                "project": _cut(p.name, 80),
-                "why_now": f"{why}; {r['team']} has nothing in work",
-                "free_team": r["team"],
+                "title": _cut(plain(hide(r["title"] or _task_title(r["body"], r["data"]))), 80),
+                "project": _cut(hide(p.name), 80),
+                "why_now": f"{why}; {hide(r['team'])} has nothing in work",
+                "free_team": hide(r["team"]),
             }
         )
         if len(out) == STARTS:

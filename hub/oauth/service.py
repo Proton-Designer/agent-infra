@@ -383,8 +383,8 @@ async def _auto_scopes(db: Database, row: Any) -> list[str]:
         )
     existing = json.loads(grant["scopes"]) if grant else []
     existing = [
-        s for s in existing if s != brain_defaults.CONTENT
-    ]  # added again on approval (the tier ceiling would refuse it here)
+        s for s in existing if s != brain_defaults.CONTENT and s not in sc.BY_OWNER_ONLY
+    ]  # CONTENT is added again on approval (the tier ceiling would refuse it here); the owner's own grant drops, and is said
     return checked_grant(existing or list(AUTO_SCOPES))
 
 
@@ -455,6 +455,10 @@ async def _approve_in(
     # TASK-121: the Brain defaults (content + the configured domains, personal/deen only for HUB_BRAIN_DEEN_AGENTS) on every approval
     if not keep:
         granted = brain_defaults.approve_scopes(granted, agent_id, auto=auto)
+    # one rule for every path: what Ayman alone grants stays only through an approval he pressed himself, at the agent's own
+    # address. The allow-list names the app, not the person who signs in with it.
+    if auto or not keep:
+        granted = [s for s in granted if s not in sc.BY_OWNER_ONLY]
     await c.execute("UPDATE agents SET scopes=? WHERE id=?", (json.dumps(granted), agent_id))
     if agent_id in had_view and sc.OWNER_VIEW not in granted:
         await owner_view_lost.noted(c, agent_id)

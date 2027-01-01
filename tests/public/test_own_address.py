@@ -776,3 +776,38 @@ async def test_retiring_beside_a_revoke_never_revives_the_agent(auto_rig):
     )
     assert await tool(rig, f"/a/{slug}/mcp", new, "whoami") == (False, 401)
     assert not (await tool(rig, "/mcp", a["old"], "whoami", **a["say"]))[0]
+
+
+async def test_an_automatic_sign_in_at_an_own_address_does_not_keep_the_widgets_grant(auto_rig):
+    rig, db = auto_rig, auto_rig.hub.db
+    await agents.create_permanent(
+        db, "ayman", id="plain-door", kind="claude_app", tier="public", scopes=["hub:read"]
+    )
+    slug = (await slots.create_for(db, "ayman", "plain-door"))["slug"]
+    await sign(rig, "claude_app", f"/a/{slug}/mcp", approve=True)
+    await agents.change_scopes(db, "ayman", "plain-door", ["hub:owner_view"], grant=True)
+    await sign(rig, "claude_app", f"/a/{slug}/mcp", approve=True)  # he presses it: it stays
+    row = await db.fetchone("SELECT scopes FROM agents WHERE id='plain-door'")
+    assert "hub:owner_view" in row["scopes"]
+    async with (
+        db.write() as c
+    ):  # as an ordinary address, where the same app signs in again by itself
+        await c.execute("UPDATE cloud_slots SET owner_approves=0 WHERE slug=?", (slug,))
+    r = await rig.client.get(
+        "/oauth/authorize",
+        params=rig.params(
+            client_id=CLAUDE, redirect_uri=CLAUDE_CB, resource=f"{ORIGIN}/a/{slug}/mcp"
+        ),
+    )
+    assert r.status_code == 200
+    asked = await db.fetchone(
+        "SELECT id, status FROM oauth_requests ORDER BY created_at DESC, id DESC LIMIT 1"
+    )
+    if asked["status"] == "pending":
+        await service.auto_approve(db, asked["id"], "claude_app")
+    row = await db.fetchone("SELECT scopes FROM agents WHERE id='plain-door'")
+    assert "hub:owner_view" not in row["scopes"] and "hub:read" in row["scopes"]
+    told = await db.fetchall(
+        "SELECT body FROM messages WHERE json_extract(data,'$.alert')='owner_view_lost'"
+    )
+    assert len(told) == 1

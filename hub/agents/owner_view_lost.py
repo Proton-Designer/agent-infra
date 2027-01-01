@@ -24,7 +24,7 @@ async def noted(c: Any, agent_id: str) -> None:
     )
     await system_posts.dispatch_owner(
         c,
-        f"{SAID} To give it back: scripts/prod.sh hub agent grant-scope {agent_id} hub:owner_view",
+        f"{SAID} To give it back: scripts/prod.sh hub agent grant {agent_id} hub:owner_view (it lists the live sign-ins and asks for --yes)",
         {"alert": "owner_view_lost"},
         cls=attention.ACTIVITY,
         expires=False,

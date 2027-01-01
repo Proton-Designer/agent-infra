@@ -405,10 +405,13 @@ class Pad:
         r = await self.db.fetchone("SELECT * FROM scratch_routes WHERE id=?", (route_id,))
         assert r is not None
         who = "Haiku chose you for it" if r["by"] == "haiku" else "Ayman chose you for it"
-        words = "in Ayman's own words"
-        if source := await self._source(r["note_id"]):
-            words = f"written by {source}, not by Ayman, who then pressed Send"
-        details = f"{r['details']}\n\nFrom Ayman's scratch pad, {words}. {who}. {_mark(route_id)}"
+        if source := await self._source(r["note_id"]):  # said first: the card is posted as Ayman
+            details = (
+                f"Written by {source}, not by Ayman, who then pressed Send.\n\n{r['details']}\n\n"
+                f"From Ayman's scratch pad. {who}. {_mark(route_id)}"
+            )
+        else:
+            details = f"{r['details']}\n\nFrom Ayman's scratch pad, in Ayman's own words. {who}. {_mark(route_id)}"
         kind, _, target = r["chosen"].partition(":")
         try:
             if kind == "team":
