@@ -68,7 +68,8 @@ def test_a_slow_machine_is_not_waited_for_and_not_asked_twice_at_once():
 
 
 def test_an_old_reading_is_dropped_and_so_is_one_after_the_machine_stopped():
-    at, answer = [100.0], [(GIB, 2 * GIB)]
+    at = [100.0]
+    answer: list[tuple[int, int] | None] = [(GIB, 2 * GIB)]
     m = docker.Machine(read=lambda: answer[0], clock=lambda: at[0])
 
     def take() -> None:
