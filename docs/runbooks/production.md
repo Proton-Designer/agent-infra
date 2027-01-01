@@ -45,7 +45,7 @@ everything before any restart); re-render the plists at the deploy dir; restart 
 Each step is appended to `logs/deploy.log`; the old plists are kept in `deploy-plists.prev/`.
 
 **Rollback is automatic.** If a service fails its health check the deploy checks the previous sha back out (the first deploy rolls back to the dev tree), re-renders
-and restarts all three, and exits 1. Migrations are forward-only: a rollback restores the code, not the database; the pre-deploy backup is in `backups/hub/`.
+and restarts all three, and exits 1. Migrations are forward-only: a rollback restores the code, not the database; the pre-deploy backup is in `backups/hub/`. The plan (`--dry-run`) says of each new migration whether the older code can run on it, and a rollback over one where it may not says `LOOK: ...` (`ops/schema_step.py`; a migration that knows better has a line `-- old code: ok` or `-- old code: breaks (why)`).
 
 **Not changed by deploy:** `~/.zshenv` `HUB_REPO` (dev shells and the `hub_channel` MCP server of Claude sessions started from them keep the dev tree; production
 team members get the deploy dir through the supervisor), Neo4j, data and secrets. `prod.sh install` refuses to run from the dev tree once a deploy dir exists.
@@ -99,6 +99,9 @@ nothing, a hub loop that has ended, an installed job that is not loaded without 
   `ops/supervise.py` runs (`ops run` itself) is not counted.
 - It keeps its hands off during a deploy, `prod.sh restart`, a pause, and the first 10 minutes after a boot; for a service whose own
   need is silent (the Brain while Neo4j is gone); and for 15 minutes when the Mini is overloaded, because slow is not frozen.
+- **After a restart of the Mac** (`ops/keeper_boot.py`): from its first look on, the keeper writes down when each service was first well
+  and whether every other job of ours is loaded. All there, or 15 minutes over: one line in `run/boots.jsonl`, and the report shows it.
+  What is missing then is one sentence to Ayman, taken back when it does come. It repairs nothing: that stays with the rules above.
 - `scripts/keeper.sh pause 2h "why"` and `resume`. Take it out with `integrations/launchd/install-keeper.sh --uninstall`.
 - Each deploy runs the new version's own check first. Fails it, the version before goes on (`run/keeper.good`) and deploy.log says so.
 - Who watches it: the heartbeat (no run for 5 minutes: it is started; after three such starts Ayman is told) and the hub (part "keeper"
@@ -161,6 +164,9 @@ card that names the old one.
 **Is it getting slower?** The nightly self-test writes one line of numbers a day to `<data>/measures.jsonl` (90 days kept): how long a message waits until it is read (only between agents that were there), rings, refusals, the longest standstill of the hub, answer times, the public door, sizes, memory. Look: `cd <deploy> && uv run --frozen --no-dev python -m ops measure --show 14`. "not known" = it could not be measured, never zero.
 
 Nightly 03:15 `com.agent-infra.backup` runs `python -m ops backup` (it also rotates the logs, also when the backup fails: copy-truncate at 10 MB, 5 kept; it refuses to start with less free disk than twice the database): SQLite's online backup of `hub.db` (consistent with WAL while the hub runs, no downtime), `integrity_check` on the copy, mode 0600. Kept: the newest 6 (every deploy makes one) and the newest of each of the last 14 days that have one (`--keep N` by hand: only the newest N; N must be ≥ 1 and the newest file is never deleted; other files in the folder are never touched; `.partial` files from killed runs are removed after a day). **Backups are NOT encrypted**: they hold every message and all token hashes. They live under your FileVault-encrypted home; encrypt anything you copy off the Mini (e.g. `age`). `scripts/prod.sh backup` runs it now. A Mac asleep at 03:15 runs it on wake. **Not backed up on purpose:** Neo4j (the graph is derived: `scripts/brain-dev.sh rebuild`/`brain rebuild` recreates it from Drive, ADR 0001) and `indexer.db`. Copy `backups/hub/` off the machine occasionally (Time Machine includes `~/Library/Application Support`).
+
+**Files and settings** (`ops/files_copy.py`): the nightly job also keeps what the database does not hold: `backups/files/<day>/attachments` (files of messages), `prod.env` and `LaunchAgents/`, 14 days, 0700. They are clones on the same disk: no room taken, no help against a lost disk. The secrets folder is not in them, by intention. A file deleted from the hub stays in the copies for up to 14 days, like a message in the database's backups. Put one back: `cp -p "$DATA/backups/files/<day>/prod.env" "$DATA/prod.env"`, or for files `cp -cRpn "$DATA/backups/files/<day>/attachments/" "$DATA/hub/attachments/"` (`-n`: what is there stays), then `scripts/prod.sh restart hub`. A night it fails shows in the job's own note (`run/jobs/backup.json`); the database's backup is not held up by it.
+
 **Restore drill (do it once a quarter):**
 1. `scripts/prod.sh status`; note the newest `backups/hub/hub-*.db`.
 2. `launchctl bootout gui/$(id -u)/com.agent-infra.hub` (stop the hub; `uninstall` is not needed).

@@ -104,6 +104,7 @@ async def build(settings: BrainSettings) -> tuple[Indexer, Any, IndexerState, Ev
         abstract=settings.abstract,
         detectors=settings.detectors,
         usage_db=settings.usage_db,
+        refill=settings.refill,
     )
     return indexer, graph, state, events, drive
 

@@ -16,7 +16,7 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"
 DATA="${AGENT_INFRA_DATA:-$HOME/Library/Application Support/agent-infra}"
 RUN="$DATA/run"
 GOOD="$RUN/keeper.good"
-FILES="keeper.py keeper_table.py keeper_look.py keeper_hands.py keeper_run.py hold.py offnote.py supervise.py incidents.py door.py"
+FILES="keeper.py keeper_table.py keeper_look.py keeper_hands.py keeper_boot.py keeper_run.py hold.py offnote.py supervise.py incidents.py door.py"
 
 candidates() {
   if [ -n "${KEEPER_PYTHONS:-}" ]; then printf '%s\n' "$KEEPER_PYTHONS"; return; fi

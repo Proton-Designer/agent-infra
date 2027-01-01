@@ -40,7 +40,8 @@ def run_indexer() -> None:
         async def close(self) -> None:
             pass
 
-    flag = Path(os.environ["AGENT_INFRA_DATA"]) / "indexer-loop-dead"
+    data = Path(os.environ["AGENT_INFRA_DATA"])
+    flag, emptied, held = (data / n for n in ("indexer-loop-dead", "graph-emptied", "graph-notes"))
     real = Indexer.run_forever
 
     async def run_until_told(self: Indexer, stop: asyncio.Event | None = None) -> None:
@@ -48,6 +49,11 @@ def run_indexer() -> None:
         loop = asyncio.create_task(real(self, stop))
         while not loop.done() and not flag.exists():
             await asyncio.wait({loop}, timeout=1)
+            if emptied.exists():  # the row graph-emptied: everything gone from the graph, the indexer's own list stays
+                emptied.unlink()
+                graph.notes.clear()
+                graph.edges.clear()
+            held.write_text(str(len(graph.notes)))
         if flag.exists():
             flag.unlink()
             loop.cancel()
@@ -55,9 +61,16 @@ def run_indexer() -> None:
         await loop
 
     Indexer.run_forever = run_until_told  # type: ignore[method-assign]
-    service.open_drive = lambda settings: FakeDrive()
-    service.load_graph = lambda settings: Graph(strict=False)
-    asyncio.run(service.serve(BrainSettings()))
+    settings, drive, graph = BrainSettings(), FakeDrive(), Graph(strict=False)
+    if os.environ.get(
+        "DRILL_NOTES"
+    ):  # without them it is a Drive with no Brain folder: every poll fails
+        settings.root_folder_id = drive.add_folder("Brain")
+        for i in range(int(os.environ["DRILL_NOTES"])):
+            drive.add_file(f"note {i}.md", "x", settings.root_folder_id)
+    service.open_drive = lambda settings: drive
+    service.load_graph = lambda settings: graph
+    asyncio.run(service.serve(settings))
 
 
 if __name__ == "__main__":

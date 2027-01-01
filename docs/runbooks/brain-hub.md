@@ -32,7 +32,9 @@ POST {BRAIN_HUB_URL}/v1/brain/notices
 ```
 The hub takes each open line off Needs you and says once, in his system DM, that indexing works again and since when it stood still. With nothing open it says nothing.
 
-All three are sent by `brain/alerts.py`, which `brain/indexer.py` calls from its polling loop; `brain/service.py` makes the one `HubEvents`.
+**5. When the graph was emptied** (`brain/refill.py`; `BRAIN_REFILL`, `practice` by default): `graph_emptied` (`value` = files known; nothing was done) or, with `on`, `graph_rebuilt` (`value` = notes it holds again). One of each a week at most. By hand: stop the indexer, `brain rebuild`, start it.
+
+All of them are sent by `brain/alerts.py`, which `brain/indexer.py` calls from its polling loop; `brain/service.py` makes the one `HubEvents`.
 
 Request 1 is sent since item 15 (`HubEvents.batch_summary`); notes under `_Agents` are not counted; it is off until `BRAIN_REPORT_CHANGES=1`.
 

@@ -91,8 +91,23 @@ request() {
   [ "$code" = 200 ]
 }
 
+# What must be remembered from one run to the next is also kept in the TIME of two files (tried on a full disk: nothing can be
+# written there, not even an empty file, but the time of a file that is there can be set). `count`: the minute of 1 Jan 2000 is the
+# number of failed checks in a row, 59 at most. `rang`: the year 2001 = this outage has been told.
+# shellcheck source=../integrations/launchd/lib.sh
+. "$(dirname "$0")/../integrations/launchd/lib.sh" 2>/dev/null || echo "heartbeat: integrations/launchd/lib.sh is not beside scripts/: with a full disk it cannot count" >&2
+year_of() { file_time "$1" %Y 2>/dev/null; }
+set_time() { { [ -e "$1" ] || : >"$1"; } 2>/dev/null; touch -c -t "$2" "$1" 2>/dev/null; }
+keep_fails() {
+  { echo "$1" >"$STATE/fails"; } 2>/dev/null
+  set_time "$STATE/count" "2000010100$(printf %02d $(($1 > 59 ? 59 : $1)))"
+}
 fails="$(cat "$STATE/fails" 2>/dev/null || echo 0)"
 case "$fails" in '' | *[!0-9]*) fails=0 ;; esac
+if [ "$(year_of "$STATE/count")" = 2000 ]; then
+  n=$((10#$(file_time "$STATE/count" %M)))
+  [ "$n" = 59 ] && [ "$fails" -gt 59 ] || fails="$n"
+fi
 
 # SAY: a sentence left in run/say/<name>.txt (ops/dbguard.py, ops/backup.py, the keeper) is passed on once; a new text again. Straight
 # to the phone, whatever the hub does. Only the keeper's words about another service than the hub (keeper-<service>) are handed to the
@@ -162,7 +177,8 @@ fi
 
 if [ -z "$what" ]; then
   rm -f "$STATE/alerted"
-  echo 0 >"$STATE/fails"
+  set_time "$STATE/rang" 200001010000
+  keep_fails 0
   [ -n "$PING_URL" ] || exit 0
   free="$("$MEMORY_PRESSURE" -Q 2>/dev/null | sed -n 's/.*free percentage: *\([0-9][0-9]*\)%.*/\1/p' | head -n 1)"
   if [ -n "$free" ]; then
@@ -174,7 +190,7 @@ if [ -z "$what" ]; then
 fi
 
 fails=$((fails + 1))
-echo "$fails" >"$STATE/fails"
+keep_fails "$fails"
 echo "heartbeat: check failed ($what), $fails in a row" >&2
 if [ -e "$STATE/offsite" ]; then
   case "$what:$ready" in
@@ -183,10 +199,11 @@ if [ -e "$STATE/offsite" ]; then
     hub*) echo "heartbeat: left to the hub's off-site alarm" >&2; exit 1 ;;
   esac
 fi
-if [ "$fails" -ge "$FAILS_BEFORE_ALERT" ] && [ -n "$NTFY_URL" ] && [ ! -e "$STATE/alerted" ]; then
+if [ "$fails" -ge "$FAILS_BEFORE_ALERT" ] && [ -n "$NTFY_URL" ] && [ ! -e "$STATE/alerted" ] && [ "$(year_of "$STATE/rang")" != 2001 ]; then
   if request "$NTFY_URL" "header = \"Title: agent-infra is down\"" \
     "data = \"The $what on the Mac Mini failed $fails checks in a row.\""; then
-    : >"$STATE/alerted"
+    { : >"$STATE/alerted"; } 2>/dev/null
+    set_time "$STATE/rang" 200101010000
     # the hub reads this once it is back, to record the alarm and count it against the day's push budget
     echo "$(date +%s) $what" >>"$STATE/alerts"
   else

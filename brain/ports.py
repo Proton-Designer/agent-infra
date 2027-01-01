@@ -84,6 +84,10 @@ class GraphSink(Protocol):
 
     async def record_run(self, run: IndexerRun) -> None: ...
 
+    async def note_count(self) -> int:
+        """How many notes the graph holds (brain/refill.py asks after every poll: keep it cheap)."""
+        ...
+
     async def clear_all(self) -> None:
         """Drop every node and edge the brain owns (for `brain rebuild`)."""
         ...

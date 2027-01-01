@@ -28,19 +28,21 @@ def ensure(c: copy.Copy, name: str, takeover: str = "practice", **settings: str)
         for file, value in (("brain_service_token", c.tokens["brain"]), ("neo4j_password", "none")):
             (secret / file).write_text(value)
             (secret / file).chmod(0o600)
-        env = c.env(
-            BRAIN_HOST="127.0.0.1",
-            BRAIN_PORT=str(copy.BRAIN_PORT),
-            BRAIN_HEALTHZ_HOST="127.0.0.1",
-            BRAIN_HEALTHZ_PORT=str(copy.INDEXER_PORT),
-            BRAIN_HUB_URL=f"http://127.0.0.1:{copy.HUB_PORT}",
-            BRAIN_SERVICE_TOKEN_FILE=str(secret / "brain_service_token"),
-            BRAIN_NEO4J_PASSWORD_FILE=str(secret / "neo4j_password"),
-            BRAIN_STATE_PATH=str(c.data / "indexer.db"),
-            BRAIN_ROOT_FOLDER_ID="drill",
-            **settings,
-            NEO4J_URI="bolt://127.0.0.1:18787",
-            BRAIN_NEO4J_URI="bolt://127.0.0.1:18787",
+        env = (
+            c.env(
+                BRAIN_HOST="127.0.0.1",
+                BRAIN_PORT=str(copy.BRAIN_PORT),
+                BRAIN_HEALTHZ_HOST="127.0.0.1",
+                BRAIN_HEALTHZ_PORT=str(copy.INDEXER_PORT),
+                BRAIN_HUB_URL=f"http://127.0.0.1:{copy.HUB_PORT}",
+                BRAIN_SERVICE_TOKEN_FILE=str(secret / "brain_service_token"),
+                BRAIN_NEO4J_PASSWORD_FILE=str(secret / "neo4j_password"),
+                BRAIN_STATE_PATH=str(c.data / "indexer.db"),
+                BRAIN_ROOT_FOLDER_ID="drill",
+                NEO4J_URI="bolt://127.0.0.1:18787",
+                BRAIN_NEO4J_URI="bolt://127.0.0.1:18787",
+            )
+            | settings
         )
         command = [sys.executable, "-m", "scripts.breakit.brainrun", SERVICES[name][0]]
         c.start_job(name, copy.chain(c.repo, command, name, c.data, takeover), env)
@@ -125,6 +127,50 @@ def indexer_loop_dead(c: copy.Copy, r: Result) -> None:
     r.recovered = f"{took:.0f} s" if took is not None else "not within 90 s"
     r.says = said_since(c, t0)
     r.colour = GREEN if took is not None else RED
+
+
+def _emptied(c: copy.Copy, r: Result, mode: str, limit: float) -> None:
+    """The indexer with five notes of its own, started for this row; the other rows' one comes back after it."""
+    held = c.data / "graph-notes"
+
+    def notes() -> int:
+        try:
+            return int(held.read_text())
+        except (OSError, ValueError):
+            return -1
+
+    if c.loaded("brain-indexer"):
+        c.stop_job("brain-indexer")
+    state = c.data / "indexer-emptied.db"
+    state.unlink(missing_ok=True)
+    held.unlink(missing_ok=True)
+    try:
+        ensure(c, "brain-indexer", DRILL_NOTES="5", BRAIN_REFILL=mode, BRAIN_POLL_INTERVAL_S="5", BRAIN_STATE_PATH=str(state))  # fmt: skip
+        if copy.wait_for(lambda: notes() == 5, 60) is None:
+            raise RuntimeError("the copy's indexer never had its five notes")
+        t0 = time.time()
+        (c.data / "graph-emptied").write_text("")
+        if copy.wait_for(lambda: notes() == 0, 10) is None:
+            raise RuntimeError("the graph was not emptied")
+        took = copy.wait_for(lambda: notes() == 5, limit)
+        r.detected = "by the indexer: its own list against the graph, after two polls"
+        r.recovered = f"{took:.0f} s, all five notes" if took is not None else f"not within {limit:.0f} s"  # fmt: skip
+        r.says = said_since(c, t0)
+        r.note = f"BRAIN_REFILL={mode}"
+        r.colour = GREEN if took is not None else RED
+    finally:
+        c.stop_job("brain-indexer")
+        (c.data / "graph-emptied").unlink(missing_ok=True)
+
+
+@row("graph-emptied", "brain-indexer (8711)", "every note gone from the graph")
+def graph_emptied(c: copy.Copy, r: Result) -> None:
+    _emptied(c, r, "on", 45)
+
+
+@row("planted-no-refill", "planted check", "the same in practice: must turn red")
+def planted_no_refill(c: copy.Copy, r: Result) -> None:
+    _emptied(c, r, "practice", 45)
 
 
 @row(

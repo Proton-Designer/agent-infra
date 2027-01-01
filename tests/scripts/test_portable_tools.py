@@ -81,6 +81,15 @@ def test_the_start_time_ps_prints_becomes_an_epoch(tmp_path):
     assert call("epoch_of_start", "").returncode != 0
 
 
+def test_the_time_of_a_file_is_read_in_the_asked_format(tmp_path):
+    f = tmp_path / "a b"
+    f.write_text("")
+    at = datetime(2000, 1, 1, 0, 7).timestamp()
+    os.utime(f, (at, at))
+    assert call("file_time", f, "%Y-%m-%d %H:%M").stdout == "2000-01-01 00:07\n"
+    assert call("file_time", tmp_path / "missing", "%Y").returncode != 0
+
+
 # ------------------------------------------------------------------------------------------------ on macOS: the command as it was
 def test_on_macos_each_helper_is_exactly_the_macos_command(tmp_path):
     for tool in ("plutil", "stat", "date"):
@@ -92,6 +101,7 @@ def test_on_macos_each_helper_is_exactly_the_macos_command(tmp_path):
         ("plist_lint", "/a b.plist"): "plutil LC_ALL=\n<-lint></a b.plist>",
         ("plist_raw", "/a b.plist", "KeepAlive"): "plutil LC_ALL=\n<-extract><KeepAlive><raw><-o><-></a b.plist>",
         ("file_mode", "/a b"): "stat LC_ALL=\n<-f><%Lp></a b>",
+        ("file_time", "/a b", "%Y"): "date LC_ALL=\n<-r></a b><+%Y>",
         ("epoch_today_at", "1767000000", "4"): "date LC_ALL=\n<-j><-r><1767000000><-v4H><-v0M><-v0S><+%s>",
         ("epoch_of_start", "Mon Nov 24 12:00:00 2026"): "date LC_ALL=C\n<-j><-f><%a %b %e %T %Y><Mon Nov 24 12:00:00 2026><+%s>",
     }  # fmt: skip
