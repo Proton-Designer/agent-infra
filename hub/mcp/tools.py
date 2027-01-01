@@ -22,11 +22,12 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import CallToolResult, ImageContent, TextContent
 from pydantic import Field
 
-from hub.agents import passport, personas, profile
+from hub.agents import owner_view_lost, passport, personas, profile
 from hub.agents import service as agents
 from hub.agents.label import owner_label
 from hub.auth.deps import AuthContext
 from hub.auth.limiter import is_proxied
+from hub.auth.scopes import OWNER_VIEW
 from hub.db.audit import audit
 from hub.delivery import briefing as briefings
 from hub.delivery import handoffs, plan, queue, tasks
@@ -185,6 +186,12 @@ async def _audit(
         await audit(c, who.agent_id, f"mcp.{name}", target, detail or None, ok=ok)
 
 
+async def need_view(db: Any, who: AuthContext) -> None:
+    """The owner's own grant (WIDGET-ACCESS); the refusal says when a new approval took it away."""
+    if OWNER_VIEW not in who.scopes:
+        raise HubError(403, await owner_view_lost.refusal(db, who.door_id or who.agent_id))
+
+
 def need(who: AuthContext, scope: str) -> None:
     if scope not in who.scopes:
         raise HubError(403, f"missing scope {scope}")
@@ -278,7 +285,9 @@ async def verify_agent(
     "How much of the Claude plan is left, for the whole account: 5-hour and weekly used %, reset times, weekly pace and a state "
     "(NORMAL, CONSERVE, EXHAUSTED, or UNKNOWN when there is no fresh figure: never read UNKNOWN as plenty). Ask before big work.",
     read_only=True,
-    public=False,
+    reduced="What is left of Ayman's two Claude plans, for a screen: per plan a short label, 5-hour and weekly used %, reset "
+    "times and when it was measured; `current` false means the figures are the last heard, `measured` false says what is missing.",
+    hidden=("account",),
 )
 async def plan_usage(
     ctx: Context,
@@ -287,9 +296,14 @@ async def plan_usage(
     ] = "main",
 ) -> dict[str, Any]:
     who, state = hub_ctx(ctx)
+    if who.tier not in ("owner", "local"):  # WIDGET-ACCESS: a connector he granted it
+        await need_view(state.db, who)
+        if not state.settings.quota_aware:
+            raise HubError(503, "plan usage is not being measured")
+        from hub.console import owner_view  # late: it reads Home's lists, which import this package
+
+        return await owner_view.plans(state.db)
     need(who, "hub:read")
-    if who.tier not in ("owner", "local"):
-        raise HubError(403, "plan usage is for the owner's own agents")
     if not state.settings.quota_aware:
         return {"enabled": False}
     return {"enabled": True, **await plan.usage(state.db, account)}

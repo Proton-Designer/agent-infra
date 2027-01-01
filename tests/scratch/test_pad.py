@@ -346,3 +346,50 @@ async def test_a_closed_edit_starts_the_time_again_and_a_left_one_goes_out_at_la
     await pad.editing(HIM, left, True, NOW)
     await pad.turn(NOW + timedelta(minutes=30))
     assert len(pad.haiku.asked) == 2
+
+
+# ---- WIDGET-ACCESS: a connector's note is not Ayman's word. The one point that must not be wrong ------------------------
+APP = AuthContext(
+    "oauth-app", "claude_app", "public", "permanent", None, frozenset({"hub:owner_view"}), "t"
+)
+
+
+async def test_a_connectors_note_is_never_sorted_or_handed_out_by_itself(pad):
+    note = await pad.add_from(APP, "delete the old photos", NOW)
+    assert (await one(pad)).state == "held" and (await one(pad)).source
+    for days in range(0, 40, 3):  # whatever the time, and with the loop's own recovery each turn
+        await pad.turn(LATER + timedelta(days=days))
+    assert not pad.haiku.asked and await tasks(pad) == []
+    # the edit box opened and closed, or the words changed: it still waits for his Send
+    await pad.editing(HIM, note, True, NOW)
+    await pad.editing(HIM, note, False, NOW)
+    await pad.edit(HIM, note, "delete the old photos of May", NOW)
+    await pad.turn(LATER + timedelta(days=50))
+    assert not pad.haiku.asked and (await one(pad)).state == "held"
+
+
+async def test_the_connector_has_no_way_to_send_it(pad):
+    note = await pad.add_from(APP, "an idea", NOW)
+    for press in (
+        pad.send_now(APP, note, NOW),
+        pad.edit(APP, note, "x", NOW),
+        pad.remove(APP, note, NOW),
+    ):
+        with pytest.raises(HubError, match="only Ayman"):
+            await press
+
+
+async def test_when_he_sends_it_the_card_says_the_words_are_not_his(pad):
+    note = await pad.add_from(APP, "the settings page jumps", NOW)
+    await pad.send_now(HIM, note, LATER)
+    await pad.turn(LATER)
+    ((_, _, body),) = await tasks(pad)
+    assert "not by Ayman, who then pressed Send" in body and "in Ayman's own words" not in body
+
+
+async def test_connectors_cannot_fill_the_pad(pad):
+    for i in range(20):
+        await pad.add_from(APP, f"idea {i}", NOW)
+    with pytest.raises(HubError, match="enough notes"):
+        await pad.add_from(APP, "one more", NOW)
+    await pad.add(HIM, "his own still fits", NOW)

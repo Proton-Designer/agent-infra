@@ -11,6 +11,7 @@ import httpx
 import pytest
 
 from hub.agents import brain_defaults
+from hub.agents import service as agents
 from hub.app import create_app
 from hub.config import Settings
 from hub.oauth import cimd, service
@@ -559,6 +560,21 @@ async def test_reconnecting_the_same_client_reuses_its_agent_and_updates_scopes(
     assert agent["n"] == 1 and a1 and a2
     row = await rig.hub.db.fetchone("SELECT scopes FROM agents WHERE id=?", (a2,))
     assert json.loads(row["scopes"]) == ["hub:read"]
+
+
+async def test_a_new_approval_drops_the_owners_view_grant_and_says_so(rig):
+    await rig.tokens()
+    db = rig.hub.db
+    agent = (await db.fetchone("SELECT agent_id FROM oauth_grants"))["agent_id"]
+    await agents.change_scopes(db, "ayman", agent, ["hub:owner_view"], grant=True)
+    rid, _secret, _ = await rig.start()
+    assert await rig.approve(rid) == agent
+    row = await db.fetchone("SELECT scopes FROM agents WHERE id=?", (agent,))
+    assert "hub:owner_view" not in json.loads(row["scopes"])  # closed, on purpose
+    told = await db.fetchall(
+        "SELECT body FROM messages WHERE json_extract(data,'$.alert')='owner_view_lost'"
+    )
+    assert len(told) == 1 and "widgets lost their access" in told[0]["body"]
 
 
 # ---------------------------------------------------------------- revocation

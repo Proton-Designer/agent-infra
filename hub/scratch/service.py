@@ -22,6 +22,7 @@ from typing import Any
 import aiosqlite
 
 from hub import alive
+from hub.agents.label import owner_label
 from hub.auth.deps import AuthContext
 from hub.auth.scopes import ALL_SCOPES
 from hub.db.audit import audit
@@ -42,6 +43,7 @@ log = logging.getLogger("hub.scratch")
 
 DELAY_KEY, DELAY_MIN, DELAYS = "scratch_delay_min", 3, (0, 1, 3, 10, 30)
 NOTE_MAX, OPEN_MAX, TICK_S = 4_000, 200, 5
+FROM_MAX = 20  # open notes from connectors, all together: they never fill Ayman's pad
 WAITS_S = (60, 300, 900, 1800)  # one failure after the other
 TRIES = 4  # then it is a question to Ayman instead of a longer wait
 GIVE_TRIES = 3  # a task that breaks this often becomes a question
@@ -83,6 +85,7 @@ class Note:
     send_at: datetime
     said: str
     routes: tuple[RouteRow, ...]
+    source: str = ""  # whose note it is when not Ayman's: the connector's name
 
 
 def _only_ayman(ctx: AuthContext) -> None:
@@ -157,6 +160,25 @@ class Pad:
                 (note, text, iso(now), iso(now), iso(send)),
             )
             await audit(c, ctx.agent_id, "scratch.add", note)
+        return note
+
+    async def add_from(self, ctx: AuthContext, text: str, now: datetime) -> str:
+        """WIDGET-ACCESS: a note from a connector Ayman granted it. Not his word: stored held and marked, so the loop, which
+        takes only waiting notes, never sorts it or hands it to anybody. Only his own Send (send_now) moves it."""
+        text, note, source = _text(text), new_id(), ctx.door_id or ctx.agent_id
+        async with self.db.write() as c:
+            async with c.execute(
+                "SELECT COUNT(*) AS n, SUM(source!='') AS theirs FROM scratch_notes"
+                " WHERE state IN ('waiting','held','routing','ask','kept')"
+            ) as cur:
+                row = await cur.fetchone()
+            if row and (row["n"] >= OPEN_MAX or (row["theirs"] or 0) >= FROM_MAX):
+                raise HubError(429, "the pad holds enough notes already; Ayman clears it")
+            await c.execute(
+                "INSERT INTO scratch_notes(id, text, state, created_at, changed_at, send_at, source) VALUES (?,?,'held',?,?,?,?)",
+                (note, text, iso(now), iso(now), iso(now), source),
+            )
+            await audit(c, ctx.agent_id, "scratch.add_from", note)
         return note
 
     async def _change(
@@ -383,7 +405,10 @@ class Pad:
         r = await self.db.fetchone("SELECT * FROM scratch_routes WHERE id=?", (route_id,))
         assert r is not None
         who = "Haiku chose you for it" if r["by"] == "haiku" else "Ayman chose you for it"
-        details = f"{r['details']}\n\nFrom Ayman's scratch pad, in Ayman's own words. {who}. {_mark(route_id)}"
+        words = "in Ayman's own words"
+        if source := await self._source(r["note_id"]):
+            words = f"written by {source}, not by Ayman, who then pressed Send"
+        details = f"{r['details']}\n\nFrom Ayman's scratch pad, {words}. {who}. {_mark(route_id)}"
         kind, _, target = r["chosen"].partition(":")
         try:
             if kind == "team":
@@ -414,6 +439,14 @@ class Pad:
             (project_id, team, team),
         )
         return project_id if r else None
+
+    async def _source(self, note_id: str) -> str:
+        """The name of the connector whose note it is; '' for Ayman's own."""
+        r = await self.db.fetchone(
+            "SELECT n.source, a.display_name FROM scratch_notes n LEFT JOIN agents a ON a.id=n.source WHERE n.id=?",
+            (note_id,),
+        )
+        return owner_label(r["source"], r["display_name"]) if r and r["source"] else ""
 
     async def _sent(self, route_id: str, task_id: str) -> None:
         async with self.db.write() as c:
@@ -489,8 +522,9 @@ class Pad:
                 left and left["n"]
             ):  # the other parts of it are under way: this one is a note of its own again
                 await c.execute(
-                    "INSERT INTO scratch_notes(id, text, state, created_at, changed_at, send_at) VALUES (?,?,'held',?,?,?)",
-                    (new_id(), r["details"], iso(now), iso(now), iso(now)),
+                    "INSERT INTO scratch_notes(id, text, state, created_at, changed_at, send_at, source)"
+                    " SELECT ?,?,'held',?,?,?, source FROM scratch_notes WHERE id=?",
+                    (new_id(), r["details"], iso(now), iso(now), iso(now), r["note_id"]),
                 )
                 await _settle(c, r["note_id"], now)
             else:
@@ -533,6 +567,7 @@ class Pad:
                         )
                         for r in routes
                     ),
+                    await self._source(n["id"]) if n["source"] else "",
                 )
             )  # fmt: skip
         return out
