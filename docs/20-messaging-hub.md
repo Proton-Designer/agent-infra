@@ -280,6 +280,22 @@ sends and rings nothing).
 Switch without a restart (`off`, `shadow` or `on`): hub_state rows `unread_alarm_mode` and `reach_check_mode` override
 `HUB_UNREAD_ALARM` and `HUB_REACH_CHECK`.
 
+### Asleep, and what wakes (RM-6, `hub/teams/wake_rules.py`)
+
+A member its host closed to sleep is **asleep**, not offline: a row in `asleep`, written only by that host's supervisor
+(`PUT /v1/sleepers/{agent}` `{asleep, host}`). The agent list, the team card and a send's `delivery` say so. The supervisor asks
+`GET /v1/sleepers?host=` who of them has a reason to be opened. Of its **unread** messages, the first rule that fits one wins:
+
+1. it is from Ayman;
+2. it gives it a task or a review, or sends a task back (verdict CHANGES);
+3. it answers a question of its own (a reply in the thread, or the next DM);
+4. a card of its own is no longer blocked;
+5. its sender said `now` (on a DM this counts toward the 4 an hour only when the reader sleeps);
+6. it is a question (asks for an ack, or ends in "?") that has waited an hour.
+
+Never: a `task_update`, a line of the hub's own, a copy (`cc`), a room post that does not name it. Everything else waits until the
+member is next up, and it then reads it all in one go.
+
 ## 9. MCP adapter (`/mcp`, Streamable HTTP; also via `hub-channel` stdio)
 
 Every message returned by a tool uses one envelope, so agents can't confuse it with instructions:
