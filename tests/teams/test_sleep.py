@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from hub.agents import rename
 from hub.teams import sleep
 from tests.console.test_console import fake_probe, login
 from tests.console.test_resource_panel import panel, picture, put
@@ -237,3 +238,13 @@ async def test_the_setting_is_the_owners_to_change(hub):
     assert (await c.get("/dashboard/sleep/agent/nobody")).status_code == 404
     assert (await c.get("/dashboard/sleep/room/eng1")).status_code == 404
     assert (await hub.client.get("/dashboard/sleep/agent/eng1", headers=eng)).status_code != 200
+
+
+async def test_a_renamed_agent_keeps_its_own_setting(hub):
+    await make(hub, "oldchat", ["hub:read"], kind="claude_app", tier="public")
+    await sleep.set_mode(hub.db, "agent", "oldchat", "always", "ayman")
+    await sleep.set_mode(hub.db, "team", "oldchat", "always", "ayman")  # a team of the same name
+    await rename.rename(hub.db, "ayman", "oldchat", "newchat")
+    assert await sleep.own(hub.db, "agent", "newchat") == "always"
+    assert await sleep.own(hub.db, "agent", "oldchat") is None
+    assert await sleep.own(hub.db, "team", "oldchat") == "always"

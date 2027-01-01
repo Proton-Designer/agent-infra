@@ -41,7 +41,9 @@ SLEEP_QUIET_S = 3600.0  # RM-6: idle this long before a member would sleep
 AGAIN_S = 86400.0  # the same thing is put in "what it did" once a day
 NOTE_S = 600.0  # an unchanged verdict is written to the practice log this often
 LOG, STATE = "refresh.jsonl", "refresh_state.json"
-SCREEN = {"busy": "a turn is running", "compacting": "it is compacting", "dialog": "a question is on its screen",
+SCREEN = {
+    "footer": "its screen is not a plain empty prompt", "busy": "a turn is running", "compacting": "it is compacting",
+    "dialog": "a question is on its screen",
           "input_not_empty": "something is typed in its input box"}  # fmt: skip
 
 
@@ -239,6 +241,13 @@ BLOCKED = {
 }  # screen -> code
 
 
+def bare_prompt(screen_text: str) -> bool:
+    """The input box shows nothing typed, whatever the footer under it says (with a shell of its own running, auto mode's footer
+    is one `screen.blocker` does not know, and it calls the empty box typed in)."""
+    lines = [s for line in screen_text.splitlines() if (s := line.strip())]
+    return any(a == "❯" and b.startswith("─") for a, b in zip(lines, lines[1:], strict=False))
+
+
 def held(
     c: Candidate,
     screen_text: str,
@@ -254,6 +263,8 @@ def held(
     if not screen_text.strip():
         why.append(("window", "its window could not be read"))
     elif blocked := screen.blocker(screen_text):
+        if blocked == "input_not_empty" and bare_prompt(screen_text):
+            blocked = "footer"  # still held: what the footer counts may be lost
         why.append(
             (
                 BLOCKED.get(blocked, "screen"),

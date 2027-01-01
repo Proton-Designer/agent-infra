@@ -26,6 +26,7 @@ HERE = {
     "question": "a question is on its screen",
     "typed": "something is typed in its input box",
     "screen": "its screen is blocked",
+    "footer": "its screen is not a plain empty prompt",
     "command": "a command of its own is still running",
     "job": "it has a job queued or running",
     "timer": "it has a timer set",

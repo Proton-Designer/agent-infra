@@ -74,6 +74,13 @@ def test_the_screen_holds_it(tmp_path, screen, said):
     assert len(got) == 1 and said in got[0]
 
 
+def test_an_empty_box_over_a_footer_with_a_shell_is_not_called_typed(tmp_path):
+    shell = IDLE.replace("(shift+tab to cycle)", "· 1 shell · ↓ to manage")
+    got = why(tmp_path, screen=shell)
+    assert got == ["its screen is not a plain empty prompt"]  # held, and not for a wrong reason
+    assert "typed" in why(tmp_path, screen=shell.replace("❯ \n", "❯ half\n"))[0]
+
+
 def test_a_command_a_job_or_a_timer_holds_it(tmp_path):
     shell = proc(
         102, 101, "/bin/zsh -c source /x/.claude/shell-snapshots/snapshot-zsh-1.sh && sleep 600"
