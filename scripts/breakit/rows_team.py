@@ -11,7 +11,7 @@ import time
 from datetime import UTC, datetime
 
 from scripts.breakit import copy, team
-from scripts.breakit.rows import GREEN, RED, Result, keeper_lines, row, said_since
+from scripts.breakit.rows import GREEN, RED, Result, hub_argv, keeper_lines, row, said_since
 
 HANG_LIMIT_S = 480.0
 
@@ -232,6 +232,45 @@ def member_dead(c: copy.Copy, r: Result) -> None:
     r.recovered = f"{took:.0f} s" if took is not None else "not within 420 s"
     r.says = said_since(c, t0)
     r.colour = GREEN if took is not None else RED
+
+
+def _panes(c: copy.Copy, name: str) -> list[int]:
+    """The live processes in every window of that name: two of them would be a member started twice."""
+    out = team.tmux(c, "list-panes", "-a", "-F", "#{window_name} #{pane_pid} #{pane_dead}").stdout
+    rows = (line.split() for line in out.splitlines())
+    return [int(pid) for n, pid, dead in rows if n == name and dead == "0"]
+
+
+@row(
+    "member-dead-hub-away",
+    "tmux sessions",
+    "the hub is stopped, then one team member's process killed (kill -9)",
+)
+def member_dead_hub_away(c: copy.Copy, r: Result) -> None:
+    team.ensure(c)
+    name, pid = sorted(team.windows(c).items())[0]
+    c.stop_job("hub")
+    time.sleep(30)  # the supervisor has met the silent hub before the member dies
+    t0 = time.time()
+    os.kill(pid, signal.SIGKILL)
+    took = copy.wait_for(lambda: team.windows(c).get(name) not in (None, pid), 90, 2)
+    again = team.windows(c).get(name)
+    c.start_hub(hub_argv(c), DRILL_FAULT=str(c.root / "state" / "fault"))
+    if copy.wait_for(c.ready, 240, 2) is None:
+        raise RuntimeError("the copy's hub did not come back")
+    time.sleep(45)  # with the hub back, a second start of the same member would show now
+    now = _panes(c, name)
+    r.detected = (
+        "by the supervisor's next look" if took is not None else "not while the hub was away"
+    )
+    r.recovered = (
+        f"{took:.0f} s, with the hub away"
+        if took is not None
+        else "not within 90 s with the hub away"
+    )
+    r.says = said_since(c, t0)
+    r.note = f"with the hub back: {len(now)} process(es) in the member's window"
+    r.colour = GREEN if took is not None and now == [again] else RED
 
 
 @row(
