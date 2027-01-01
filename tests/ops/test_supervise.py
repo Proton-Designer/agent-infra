@@ -319,3 +319,33 @@ def test_the_start_time_does_not_depend_on_the_callers_time_zone(tmp_path, monke
     finally:
         monkeypatch.undo()
         time.tzset()
+
+
+def test_a_ps_that_fails_forgets_nothing_and_ends_nothing(tmp_path, monkeypatch):
+    stranger = subprocess.Popen(["/bin/sleep", "60"], start_new_session=True)
+    try:
+        record = str(tmp_path / "run" / "hub.json")
+        left = {"pgid": stranger.pid, "start": supervise.processes()[stranger.pid][1]}
+        supervise.write_record(record, [left, {"pgid": 999999, "start": 1.0}])
+        monkeypatch.setattr(supervise, "processes", dict)  # `ps` timed out: an empty table
+        supervise.forget(record, 999999)  # only the group we watched ending goes
+        assert supervise.read_record(record)["groups"] == [left]
+        assert supervise.clear_the_way("hub", str(tmp_path / "run"), "on", 0.1, []) == [left]
+        assert alive(stranger.pid) and incidents(tmp_path) == []
+    finally:
+        stranger.kill()
+        stranger.wait()
+
+
+def test_a_start_noted_by_the_clock_still_finds_the_service(tmp_path):
+    p = subprocess.Popen(["/bin/sleep", "60"], start_new_session=True)
+    try:
+        table = supervise.processes()
+        noted = {"pgid": p.pid, "start": int(time.time()), "about": True}
+        assert supervise.members(noted, table) == [p.pid]
+        assert (
+            supervise.members({**noted, "start": noted["start"] + 60}, table) == []
+        )  # a stranger's number
+    finally:
+        p.kill()
+        p.wait()

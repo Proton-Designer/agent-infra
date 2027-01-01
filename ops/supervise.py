@@ -31,6 +31,7 @@ KILL_S = 5.0  # after SIGKILL: how long a group may still be there before we giv
 STUCK_S = 60.0  # then the wait before the exit that lets launchd try again
 STUCK = 75
 POLL_S = 0.1
+ABOUT_S = 5.0
 
 
 def _signal_group(pgid: int, sig: int) -> bool:
@@ -62,7 +63,8 @@ def boot_session() -> str:
 
 
 def processes() -> dict[int, tuple[int, float]]:
-    """{pid: (process group, start in epoch seconds)} of every process that is not a zombie; {} when `ps` fails."""
+    """{pid: (process group, start in epoch seconds)} of every process that is not a zombie; {} when `ps` fails, which means
+    "cannot tell", never "nobody is there"."""
     try:
         out = subprocess.run(  # noqa: S603
             ["/bin/ps", "-axo", "pid=,pgid=,stat=,lstart="], capture_output=True, text=True, timeout=10,
@@ -99,29 +101,34 @@ def members(group: dict, table: dict[int, tuple[int, float]]) -> list[int]:
         return []
     if pgid <= 1 or pgid == os.getpgrp():
         return []
+    slack = (
+        ABOUT_S if group.get("about") else 0.0
+    )  # noted by the clock, when `ps` gave no start time
     leader = table.get(pgid)
     if (
-        leader and leader[1] != start
+        leader and abs(leader[1] - start) > slack
     ):  # the number was given out again, so the recorded group is gone
         return []
     return [
         pid
         for pid, (group_of, at) in table.items()
-        if group_of == pgid and at >= start and pid != os.getpid()
+        if group_of == pgid and at >= start - slack and pid != os.getpid()
     ]
 
 
 def left_over(
     record: dict, table: dict[int, tuple[int, float]] | None = None, boot: str | None = None
 ) -> list[dict]:
-    """The recorded groups that still have a live process, from this boot only."""
-    if (
-        not record
-        or record.get("boot") != (boot_session() if boot is None else boot)
-        or not record.get("boot")
-    ):
+    """The recorded groups that still have a live process, from this boot only. All of them when that cannot be told (`ps` or
+    the boot number cannot be read): a busy machine must not make us forget a service."""
+    if not record:
+        return []
+    boot = boot_session() if boot is None else boot
+    if boot and record.get("boot") != boot:
         return []
     table = processes() if table is None else table
+    if not boot or not table:
+        return list(record["groups"])
     return [g for g in record["groups"] if members(g, table)]
 
 
@@ -129,7 +136,14 @@ def write_record(path: str, groups: list[dict]) -> None:
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     tmp = f"{path}.{os.getpid()}"
     with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-        json.dump({"boot": boot_session(), "at": _now(), "groups": groups}, f)
+        json.dump(
+            {
+                "boot": boot_session() or read_record(path).get("boot", ""),
+                "at": _now(),
+                "groups": groups,
+            },
+            f,
+        )
     os.replace(tmp, path)
 
 
@@ -167,15 +181,15 @@ def incident(run_dir: str, name: str, did: str, held: bool | None) -> None:
 def end_groups(groups: list[dict], grace: float, asked: list[int]) -> list[dict]:
     """SIGTERM, after `grace` SIGKILL, at most KILL_S more. Returns the groups that are still there."""
     for sig, limit in ((signal.SIGTERM, grace), (signal.SIGKILL, KILL_S)):
-        table = processes()
-        groups = [g for g in groups if members(g, table)]  # looked again right before a signal
-        for g in groups:
-            _signal_group(int(g["pgid"]), sig)
+        if table := processes():  # looked again right before a signal; without a look, no signal
+            groups = [g for g in groups if members(g, table)]
+            for g in groups:
+                _signal_group(int(g["pgid"]), sig)
         end = time.monotonic() + limit
         while groups and time.monotonic() < end and not asked:
             time.sleep(POLL_S)
-            table = processes()
-            groups = [g for g in groups if members(g, table)]
+            if table := processes():
+                groups = [g for g in groups if members(g, table)]
     return groups
 
 
@@ -183,8 +197,11 @@ def clear_the_way(
     name: str, run_dir: str, takeover: str, grace: float, asked: list[int]
 ) -> list[dict] | None:
     """Before a start. Returns the recorded groups that are still there, or None when they had to go and would not."""
-    old = left_over(read_record(os.path.join(run_dir, f"{name}.json")))
-    if not old or takeover == "off":
+    table = processes()
+    old = left_over(read_record(os.path.join(run_dir, f"{name}.json")), table)
+    if (
+        not old or takeover == "off" or not table
+    ):  # without a look nothing is ended; the database lock keeps the start safe
         return old
     if takeover != "on":
         if new := [
@@ -230,8 +247,13 @@ def run(
     record = os.path.join(run_dir, f"{name}.json") if name and run_dir else ""
     if record:
         got = processes().get(child.pid)
+        group = (
+            {"pgid": child.pid, "start": got[1]}
+            if got
+            else {"pgid": child.pid, "start": int(time.time()), "about": True}
+        )
         with contextlib.suppress(OSError):  # a full disk must not stop the service
-            write_record(record, [*older, *([{"pgid": child.pid, "start": got[1]}] if got else [])])
+            write_record(record, [*older, group])
     deadline: float | None = None
 
     def stop() -> float:

@@ -185,7 +185,7 @@ launchd_recorded() {
 launchd_reload() {
   local label="$1" plist="$2" mode="${3:-}" lc="${LAUNCHCTL:-launchctl}"
   local dom="gui/$(id -u)" gone_s="${LAUNCHD_GONE_S:-25}" tries="${LAUNCHD_TRIES:-3}" poll="${LAUNCHD_POLL_S:-1}" vs="${LAUNCHD_VERIFY_S:-5}"
-  local i out end pid tree="" recorded=""
+  local i out end p pid tree="" recorded=""
   if [ -n "${LAUNCHD_REAP:-}" ]; then
     pid="$("$lc" print "$dom/$label" 2>/dev/null | sed -n 's/^[[:space:]]*pid = \([0-9][0-9]*\).*/\1/p' | head -1)" || pid=""
     # never pid 1 or 0: their "tree" is every process on the machine
