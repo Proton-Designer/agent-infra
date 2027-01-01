@@ -234,7 +234,7 @@ def _loop_fault(
         return
     r.detected = f"{seen:.0f} s (/readyz: {'ended' if late['ended'] else 'silent'})"
     took = copy.wait_for(
-        lambda: c.ready() and service_pid(c) != old if c.family("hub")[1:] else False,
+        lambda: len(family := c.family("hub")) >= 3 and family[-1] != old and c.ready(),
         back_limit_s,
         2,
     )
