@@ -12,6 +12,7 @@ from typing import Any
 
 from hub.auth.audit import audit
 from hub.db.conn import Database
+from hub.rooms.errors import HubError
 from hub.teams.forgotten import FORGOTTEN_S
 
 ALWAYS, SLEEPS = "always", "sleeps"
@@ -85,6 +86,36 @@ async def set_mode(db: Database, kind: str, ident: str, mode: str | None, by: st
                 (kind, ident, mode, by, _iso(datetime.now(UTC))),
             )
         await audit(c, by, "sleep.set", f"{kind}:{ident}", {"mode": mode or "default"})
+
+
+async def set_asleep(db: Database, host: str, agent_id: str, asleep: bool, by: str) -> bool:
+    """`host`'s supervisor closed a member of its own to sleep, or opened it again. True when that changed something."""
+    member = (
+        "SELECT 1 FROM team_members m JOIN teams t ON t.id=m.team_id"
+        " WHERE m.agent_id=? AND m.removed_at IS NULL AND t.host=?"
+    )
+    async with db.write() as c:
+        if asleep:
+            cur = await c.execute(
+                f"INSERT INTO asleep(agent_id, host, since) SELECT ?,?,? WHERE EXISTS({member})"  # noqa: S608 (fixed text)
+                " ON CONFLICT(agent_id) DO NOTHING",
+                (agent_id, host, _iso(datetime.now(UTC)), agent_id, host),
+            )
+        else:
+            cur = await c.execute(
+                "DELETE FROM asleep WHERE agent_id=? AND host=?", (agent_id, host)
+            )
+        changed = cur.rowcount > 0
+        if changed:
+            what = "sleep.asleep" if asleep else "sleep.awake"
+            await audit(c, by, what, agent_id, {"host": host})
+    if asleep and not changed and not await db.fetchone(member, (agent_id, host)):
+        raise HubError(404, "no such member on that machine")
+    return changed
+
+
+async def asleep(db: Database, agent_id: str) -> bool:
+    return await db.fetchone("SELECT 1 FROM asleep WHERE agent_id=?", (agent_id,)) is not None
 
 
 async def hub_reasons(db: Database, agent_id: str, at: datetime) -> list[str]:

@@ -610,6 +610,8 @@ async def list_agents(
         " WHEN b.state = 'idle' AND b.at > :stale THEN 'idle'"
         " WHEN " + declared + " = 'offline' THEN 'offline' ELSE 'idle' END"
     )
+    # RM-6: closed to sleep by its host, which is not offline: that says it all, whatever else was heard of it
+    eff = f"CASE WHEN EXISTS(SELECT 1 FROM asleep z WHERE z.agent_id = a.id) THEN 'asleep' ELSE {eff} END"
     sql = (
         "SELECT a.id, a.display_name, a.kind, a.lifecycle, a.parent_id, a.machine, a.trust_tier,"
         f" a.scopes, a.agent_card, a.wake, a.created_at, a.expires_at, {eff} AS status,"

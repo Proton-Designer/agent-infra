@@ -30,6 +30,7 @@ from hub.teams import (
     reports,
     reviews,
     service,
+    sleep,
     stats,
 )
 from hub.teams import common as cm
@@ -786,6 +787,26 @@ async def host_job_line(
         raise HubError(403, "only a director/host identity can ask for the job line")
     host = await provision._only_own_host(db, ctx, None) or host  # noqa: SLF001
     return await jobline.for_host(db, host or "")
+
+
+@router.put("/v1/sleepers/{agent_id}")
+async def set_sleeper(
+    agent_id: str,
+    request: Request,
+    body: dict[str, Any] = Body(...),
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    """RM-6: a host's supervisor says it closed a member of its own to sleep (`asleep` true) or opened it again."""
+    if not provision._can_drive(ctx):  # noqa: SLF001
+        raise HubError(403, "only a director/host identity can put a member to sleep or wake it")
+    host = await provision._only_own_host(db, ctx, None) or str(body.get("host") or "")  # noqa: SLF001
+    if not isinstance(body.get("asleep"), bool):
+        raise HubError(422, "asleep is true or false")
+    changed = await sleep.set_asleep(db, host, agent_id, body["asleep"], ctx.agent_id)
+    if changed:
+        await request.app.state.presence.changed(agent_id)
+    return {"agent": agent_id, "asleep": body["asleep"], "changed": changed}
 
 
 @router.get("/v1/provision-runs/{run_id}")

@@ -135,7 +135,7 @@ async def eta_s(db: Database, agent_id: str, now: datetime | None = None) -> int
 
 # ------------------------------------------------------------------------------------------------ where the recipient is
 async def availability(db: Database, agent_id: str, now: datetime | None = None) -> dict[str, Any]:
-    """{state: busy|idle|offline|paused, last_seen, source}"""
+    """{state: busy|idle|asleep|offline|paused, last_seen, source}"""
     now = now or datetime.now(UTC)
     agent = await db.fetchone("SELECT revoked_at FROM agents WHERE id=?", (agent_id,))
     pres = await db.fetchone(
@@ -170,6 +170,8 @@ async def availability(db: Database, agent_id: str, now: datetime | None = None)
         return {**out, "state": "offline"}
     if paused_team is not None or await Limits.is_paused(db):
         return {**out, "state": "paused"}
+    if await db.fetchone("SELECT 1 FROM asleep WHERE agent_id=?", (agent_id,)):
+        return {**out, "state": "asleep"}  # RM-6: closed by its host, which opens it for what wakes
     gone = sup is not None and (sup["state"] == "down" or sup["identity"] == "lost")
     if gone or not (live or (sup is not None and sup["identity"] == "ok")):
         return {**out, "state": "offline"}
