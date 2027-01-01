@@ -26,6 +26,7 @@ from scripts.breakit import (  # noqa: F401 (rows_* register)
     rows_node,
     rows_onehub,
     rows_team,
+    rows_tell,
     table,
 )
 
