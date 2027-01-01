@@ -76,8 +76,8 @@ def ensure(c: copy.Copy) -> None:
     if "provisioner" not in c.tokens:
         c.make_token("provisioner", "agent", "create", "team-provisioner", "--kind", "claude_code", "--tier", "local", "--machine", HOST, "--scopes", SCOPES)  # fmt: skip
         start_supervisor(c)
-        home = c.root / "teamhome"
-        home.mkdir()
+        home = c.root / "home" / "dev" / TEAM  # the hub takes a team home only under ~/dev
+        home.parent.mkdir(parents=True, exist_ok=True)
         members = [
             {"key": "lead", "role_title": "Team lead", "role_key": "lead", "model": "opus"},
             {
