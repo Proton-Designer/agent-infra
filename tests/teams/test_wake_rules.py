@@ -6,7 +6,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 from hub.delivery import queue, unread
-from hub.teams import truth, wake_rules
+from hub.teams import sleep, truth, wake_rules
 from tests.teams.conftest import hub, make_team  # noqa: F401
 
 E1, LEAD = "kg2-engineer-1", "kg2-lead-1"
@@ -196,3 +196,26 @@ async def test_only_a_supervisor_asks_who_sleeps(hub):
         assert (await team.call(who, "GET", "/v1/sleepers?host=mini")).status_code == 403, who
     r = await team.call("director", "GET", "/v1/sleepers?host=elsewhere")
     assert r.json() == {"sleepers": []}
+
+
+async def test_who_says_now_far_more_than_others_has_its_lead_told_once_a_day(hub):
+    team = await make_team(hub)
+
+    async def loud(who: str, sender: str, n: int) -> None:
+        for i in range(n):
+            await room(team, who, f"{sender} {i}")
+        async with hub.db.write() as c:  # as if each had been sent with "now"
+            await c.execute("UPDATE messages SET ring_now=1 WHERE sender_id=?", (sender,))
+
+    async def told() -> list[str]:
+        sql = "SELECT body FROM messages WHERE json_extract(data,'$.kind')='team_loud_now'"
+        return [r["body"] for r in await hub.db.fetchall(sql)]
+
+    await loud("e2", "kg2-engineer-2", 4)
+    await loud("e1", E1, 11)
+    assert await sleep.tell_loud(hub.db, hub.app.state) == [], "not three times the others"
+    await loud("e1", E1, 2)
+    assert await sleep.tell_loud(hub.db, hub.app.state) == [E1]
+    assert await sleep.tell_loud(hub.db, hub.app.state) == []  # once a day
+    (said,) = await told()
+    assert E1 in said and "13 times" in said

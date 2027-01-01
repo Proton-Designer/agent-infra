@@ -131,6 +131,56 @@ async def asleep(db: Database, agent_id: str) -> bool:
     return await db.fetchone("SELECT 1 FROM asleep WHERE agent_id=?", (agent_id,)) is not None
 
 
+LOUD_N = 10  # "now" this often in 24 h ...
+LOUD_TIMES = (
+    3  # ... and this many times what the others who used it average: "far more than others"
+)
+
+
+async def tell_loud(db: Database, state: Any, at: datetime | None = None) -> list[str]:
+    """Part A: an agent that says "now" far more than others has its lead told, once a day. Returns who was told about."""
+    from hub.teams import blockers, pipeline  # late: the pipeline reads this module's neighbours
+
+    at = at or datetime.now(UTC)
+    since, day = _iso(at - timedelta(hours=24)), at.strftime("%Y-%m-%d")
+    said = {
+        r["sender_id"]: r["n"]
+        for r in await db.fetchall(
+            "SELECT sender_id, COUNT(*) AS n FROM messages WHERE ring_now=1 AND created_at>? GROUP BY sender_id",
+            (since,),
+        )
+    }
+    told = []
+    for sender, n in said.items():
+        others = [v for other, v in said.items() if other != sender]
+        if n < LOUD_N or (others and n < LOUD_TIMES * sum(others) / len(others)):
+            continue
+        lead = await db.fetchone(
+            "SELECT t.id, t.lead_agent_id AS lead FROM team_members m JOIN teams t ON t.id=m.team_id"
+            " WHERE m.agent_id=? AND m.removed_at IS NULL AND t.status!='archived' AND t.lead_agent_id != m.agent_id",
+            (sender,),
+        )
+        if lead is None:
+            continue  # its own lead, or in no team: there is nobody above it to tell
+        async with db.write() as c:  # claimed inside the write: told once a day, whoever looks
+            cur = await c.execute(
+                "INSERT INTO hub_state(key, value, updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE"
+                " SET value=excluded.value, updated_at=excluded.updated_at WHERE hub_state.value != excluded.value",
+                (f"loud_now:{sender}", day, _iso(at)),
+            )
+            mine = cur.rowcount > 0
+        if not mine:
+            continue
+        text = (
+            f'{sender} said "now" {n} times in 24 hours, far more than others: each such message wakes its reader at once.'
+            " Without it a message waits until the reader is next up."
+        )
+        data = {"kind": "team_loud_now", "team_id": lead["id"], "agent_id": sender}
+        if await pipeline._dm(db, state, blockers.HUB, lead["lead"], text, data):  # noqa: SLF001
+            told.append(sender)
+    return told
+
+
 async def hub_reasons(db: Database, agent_id: str, at: datetime) -> list[str]:
     """Why the hub would keep this member awake; [] when it knows of nothing."""
     me = {"me": agent_id, "fresh": _iso(at - timedelta(seconds=FORGOTTEN_S))}

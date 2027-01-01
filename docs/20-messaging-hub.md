@@ -294,7 +294,8 @@ A member its host closed to sleep is **asleep**, not offline: a row in `asleep`,
 6. it is a question (asks for an ack, or ends in "?") that has waited an hour.
 
 Never: a `task_update`, a line of the hub's own, a copy (`cc`), a room post that does not name it. Everything else waits until the
-member is next up, and it then reads it all in one go.
+member is next up, and it then reads it all in one go. A sender that said `now` 10 times or more in 24 hours and three times what
+others did is named to its lead, once a day.
 
 While it sleeps nothing rings it, gives up on it or calls it hung. Ayman's own messages keep the path they had (they also open
 it), until the measured wakings have passed. A reason to open it that has stood as long as the unread alarm allows
