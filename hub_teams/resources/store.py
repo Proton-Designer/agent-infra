@@ -19,8 +19,11 @@ FRESH_S = 180.0  # older than this: the panel says "not known since", and the su
 MAX_BYTES = 8192  # the health report it travels in is refused past 16 KB
 
 
-def _shorter(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """One row less: the smallest. The "others" row stays and takes what an owner's row held, so the sum still holds."""
+def _shorter(key: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One row less: the oldest of what was done, else the smallest. The "others" row stays and takes what an owner's row held,
+    so the sum still holds."""
+    if key == "did":  # oldest first: the newest is the one worth showing
+        return rows[1:]
     if len(rows) < 2 or rows[-1].get("owner") != "others":
         return rows[:-1]
     *kept, gone, others = rows
@@ -41,7 +44,7 @@ def dump(doc: dict[str, Any]) -> str:
         longest = max(("leftovers", "owners", "did"), key=lambda k: len(doc.get(k) or []))
         if not doc.get(longest):
             break
-        doc[longest] = _shorter(doc[longest])
+        doc[longest] = _shorter(longest, doc[longest])
     return text
 
 

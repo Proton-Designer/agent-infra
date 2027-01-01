@@ -115,6 +115,21 @@ def test_only_proven_orphans_are_leftovers_and_only_a_headless_or_plain_one_woul
     assert not any("/" in x["what"] for x in left)  # no command line, no path
 
 
+def test_no_word_of_a_command_line_is_ever_written_as_a_name():
+    secret = "hunter2"
+    procs = [owners.Proc(50, 1, 50, 7200.0, 1.0, f"node /x/server.js {secret}", "", 2 * GIB),
+             owners.Proc(51, 1, 51, 7200.0, 1.0, f"/x/{secret}.app/Contents/MacOS/run {secret}", "", GIB)]  # fmt: skip
+    who = owners.resolve(procs, facts(tags={50: "eng1"}), time.time())
+    written = [owners.table(procs, who, {}), owners.leftovers(procs, who, {}, time.time())]
+    assert secret not in json.dumps(written) and "unknown program" in json.dumps(written)
+
+
+def test_cutting_what_was_done_drops_the_oldest_first():
+    did = [{"at": str(i), "what": "x" * 80, "freed": 0} for i in range(300)]
+    got = json.loads(store.dump({"v": 1, "did": did}))["did"]
+    assert got[-1]["at"] == "299" and len(got) < 300
+
+
 def test_the_table_sums_by_owner_and_folds_the_small_ones(monkeypatch):
     monkeypatch.setattr(owners, "SHOWN", 3)
     procs = [

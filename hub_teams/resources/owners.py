@@ -49,11 +49,15 @@ class Proc:
 
     @property
     def path(self) -> str:
+        """For matching only: a command line can hold a secret, so no word of it is ever written."""
         return self.exe or self.command.split(" -", 1)[0]
 
     @property
     def name(self) -> str:
-        return host_metrics.process_name(self.path, self.command)[0]
+        """From the executable the kernel runs, never from the command line (which only picks a fixed label)."""
+        return (
+            host_metrics.process_name(self.exe, self.command)[0] if self.exe else "unknown program"
+        )
 
 
 @dataclass(frozen=True)
@@ -197,8 +201,10 @@ def _proof(p: Proc, facts: Facts, now: float) -> Who | None:
 
 
 def _bundle(p: Proc) -> Who | None:
-    m = re.search(r"/([^/]+)\.app/Contents/", p.path)
-    if not m or p.path.startswith(APPLE) or m[1] == "Python":  # Python.app is any script
+    m = re.search(
+        r"/([^/]+)\.app/Contents/", p.exe
+    )  # its name is written down: from the executable only
+    if not m or p.exe.startswith(APPLE) or m[1] == "Python":  # Python.app is any script
         return None
     return Who(m[1][:40], "app", "app")
 

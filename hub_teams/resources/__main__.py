@@ -98,7 +98,7 @@ class Watch:
         self.left = owners.leftovers(procs, who, records, now)
         rows = [(p.pid, p.bytes, p.command) for p in procs]
         size = {p.pid: p.bytes for p in procs}
-        exe = {p.pid: p.path for p in procs}
+        exe = {p.pid: p.exe for p in procs}
         self.top = host_metrics.top_processes(rows, size.get, lambda pid: exe.get(pid, ""), history.TOP, look=len(rows))  # fmt: skip
         self.plan = weeks_used(now, self.home)
 
