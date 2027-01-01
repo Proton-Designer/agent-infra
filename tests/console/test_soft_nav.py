@@ -61,7 +61,7 @@ def until(p: Any, expr: str, what: str, timeout: float = 90.0) -> Any:
         got = p.js(expr)
         if got:
             return got
-        assert time.monotonic() < end, f"timed out: {what} ({p.problems[-5:]})"
+        assert time.monotonic() < end, f"timed out: {what} ({p.problems[-5:]}) page: {p.trail()}"
         p.pump(0.05)
 
 

@@ -34,7 +34,12 @@ def connection() -> Iterator[tuple[str, str, str]]:
     if reason := docker_env.unreachable_reason():
         pytest.skip(f"no NEO4J_TEST_URI and {reason}")
     neo = pytest.importorskip("testcontainers.neo4j", reason="testcontainers[neo4j] not installed")
-    with neo.Neo4jContainer(IMAGE) as c:
+    # small on purpose: Neo4j takes its sizes from the machine, and a Docker machine of 2 GB that other jobs share ran out of memory
+    box = neo.Neo4jContainer(IMAGE)
+    box.with_env("NEO4J_server_memory_heap_initial__size", "128m")
+    box.with_env("NEO4J_server_memory_heap_max__size", "256m")
+    box.with_env("NEO4J_server_memory_pagecache_size", "64m")
+    with box as c:
         yield c.get_connection_url(), "neo4j", c.password
 
 
