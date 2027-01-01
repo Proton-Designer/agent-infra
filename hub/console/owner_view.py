@@ -4,15 +4,18 @@ same rule as the morning message (hub/console/answerable), so the numbers agree.
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from hub.console import answerable, needs_card
 from hub.console.agents_router import TAILNET_MCP
+from hub.dashboard.router import _task_title
 from hub.db.conn import Database
 from hub.delivery import plan
 from hub.delivery.morning import plain, short
 from hub.messages import system_posts
+from hub.projects import service as projects
 
 BASE = TAILNET_MCP.removesuffix("/mcp")  # reachable on the tailnet only
 ITEMS, TITLE, TEXT = 20, 30, 300
@@ -121,3 +124,130 @@ async def plans(db: Database, now: datetime | None = None) -> dict[str, Any]:
         else {"label": "Second plan", "measured": False, "needs": SECOND_NEEDS},
     ]
     return {"generated_at": now.astimezone().isoformat(timespec="seconds"), "plans": out}
+
+
+async def pad_notes(pad: Any, now: datetime | None = None) -> dict[str, Any]:
+    now = now or datetime.now(UTC)
+    open_ = [n for n in await pad.notes(now) if n.state in ("waiting", "held", "ask", "kept")]
+    return {
+        "generated_at": now.astimezone().isoformat(timespec="seconds"),
+        "notes": [
+            {
+                "id": n.id,
+                "text": _cut(n.text, 500),
+                "created_at": n.created_at.astimezone().isoformat(timespec="seconds"),
+                "from": n.source or "Ayman",
+            }
+            for n in sorted(open_, key=lambda n: (n.created_at, n.id), reverse=True)[:30]
+        ],
+    }
+
+
+# ---- projects and what to start ----------------------------------------------------------------------------------------
+PROJECTS, STARTS = 40, 3
+
+
+async def _open_projects(db: Database) -> list[Any]:
+    """The Work page's own projects that are open or paused, without what is only an unclear guess with nobody on it."""
+    return [p for p in await projects.list_projects(db) if not (p.unclear and not p.owners)]
+
+
+async def _by_project(db: Database, ids: list[str]) -> dict[str, dict[str, Any]]:
+    rows = await db.fetchall(
+        "SELECT goal_id, SUM(state='working') AS doing, SUM(state='review') AS review,"
+        " MAX(CASE WHEN state IN ('working','review','completed') THEN updated_at END) AS moved"
+        " FROM tasks WHERE goal_id IN (SELECT value FROM json_each(?)) GROUP BY goal_id",
+        (json.dumps(ids),),
+    )
+    return {r["goal_id"]: dict(r) for r in rows}
+
+
+async def _asked_of_him(db: Database, state: Any, now: datetime) -> set[str]:
+    """Projects with something on his Needs-you list, by the card it is about."""
+    card = await needs_card.build(db, state, system_posts.OWNER, now)
+    found = await answerable.split(db, system_posts.OWNER, card["rows"])
+    cards = [row["task_id"] for row in found.answer if row.get("task_id")]
+    rows = await db.fetchall(
+        "SELECT DISTINCT goal_id FROM tasks WHERE goal_id IS NOT NULL AND message_id IN (SELECT value FROM json_each(?))",
+        (json.dumps(cards),),
+    )
+    return {r["goal_id"] for r in rows}
+
+
+async def progress(db: Database, state: Any, now: datetime | None = None) -> dict[str, Any]:
+    """One entry per project of the Work page, counted from its cards (canceled ones are in neither number). `waiting_on` says
+    only what is recorded: owner, review or nothing; that a project waits on a test run is written down nowhere."""
+    now = now or datetime.now(UTC)
+    open_ = await _open_projects(db)
+    counts = await _by_project(db, [p.id for p in open_])
+    his = await _asked_of_him(db, state, now)
+    out = []
+    for p in open_:
+        got = counts.get(p.id, {})
+        doing, review = got.get("doing") or 0, got.get("review") or 0
+        waiting = "owner" if p.id in his or not p.owners else "review" if review and not doing else "nothing"  # fmt: skip
+        out.append(
+            {
+                "id": p.id,
+                "name": _cut(p.name, 80),
+                "tasks_done": p.tasks_done,
+                "tasks_total": p.tasks_total,
+                "tasks_in_progress": doing,
+                "waiting_on": waiting,
+                "due": _local(p.due_at) if p.due_at and "T" in p.due_at else p.due_at,
+                "last_progress_at": _local(got.get("moved")),
+                "moved": got.get("moved") or "",
+            }
+        )
+    out.sort(key=lambda x: x["moved"], reverse=True)
+    out.sort(
+        key=lambda x: x["waiting_on"] != "owner"
+    )  # stable: his first, then the latest progress
+    for x in out:
+        del x["moved"]
+    return {
+        "generated_at": now.astimezone().isoformat(timespec="seconds"),
+        "count": len(out),
+        "projects": out[:PROJECTS],
+    }
+
+
+async def start_next(db: Database, now: datetime | None = None) -> dict[str, Any]:
+    """Cards of open projects that nobody has started and nothing blocks, for teams with no card in work. It starts nothing."""
+    now = now or datetime.now(UTC)
+    open_ = {p.id: p for p in await _open_projects(db) if p.state == "open"}
+    busy = {
+        r["team_id"]
+        for r in await db.fetchall("SELECT DISTINCT team_id FROM tasks WHERE state='working'")
+    }
+    rows = await db.fetchall(
+        "SELECT t.message_id, t.title, t.goal_id, t.team_id, t.due_at, m.body, m.data, m.created_at, tm.name AS team"
+        " FROM tasks t JOIN messages m ON m.id=t.message_id JOIN teams tm ON tm.id=t.team_id AND tm.status='running'"
+        " WHERE t.state='submitted' AND t.goal_id IN (SELECT value FROM json_each(?)) AND NOT EXISTS"
+        " (SELECT 1 FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL)",
+        (json.dumps(list(open_)),),
+    )
+    free = [r for r in rows if r["team_id"] not in busy]
+    free.sort(
+        key=lambda r: (r["due_at"] or open_[r["goal_id"]].due_at or "9999", r["created_at"], r["message_id"])
+    )  # fmt: skip
+    out, taken = [], set()
+    for r in free:
+        if r["team_id"] in taken:  # one per team: it is what that team could start
+            continue
+        taken.add(r["team_id"])
+        p = open_[r["goal_id"]]
+        due = r["due_at"] or p.due_at
+        why = f"due {due[:10]}" if due else f"waiting since {r['created_at'][:10]}"
+        out.append(
+            {
+                "id": r["message_id"],
+                "title": _cut(plain(r["title"] or _task_title(r["body"], r["data"])), 80),
+                "project": _cut(p.name, 80),
+                "why_now": f"{why}; {r['team']} has nothing in work",
+                "free_team": r["team"],
+            }
+        )
+        if len(out) == STARTS:
+            break
+    return {"generated_at": now.astimezone().isoformat(timespec="seconds"), "tasks": out}

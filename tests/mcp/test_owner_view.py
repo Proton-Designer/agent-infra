@@ -18,7 +18,14 @@ from hub.oauth.service import OAuthError, checked_grant
 from tests.mcp.conftest import Env, open_env, parse
 
 DOOR, OTHER, LOCAL = "oauth-claude-ai-aaaa", "oauth-claude-ai-bbbb", "worker"
-NEW = {"owner_needs", "plan_usage"}
+NEW = {
+    "owner_needs",
+    "plan_usage",
+    "scratchpad_list",
+    "scratchpad_add",
+    "project_progress",
+    "start_next",
+}
 
 
 async def set_up(env: Env) -> None:
@@ -51,7 +58,7 @@ async def test_without_the_scope_the_tools_are_not_there_and_a_call_is_refused(t
         await set_up(env)
         async with env.session(OTHER) as s:
             assert not NEW & set(await listed(s))
-            for tool in NEW:
+            for tool in NEW - {"scratchpad_add"}:  # it needs an argument; asked below
                 bad, said = await call(s, tool)
                 assert bad and "403: missing scope hub:owner_view" in str(said), tool
             bad, me = await call(s, "whoami")
@@ -207,3 +214,86 @@ async def test_a_grant_dropped_by_a_new_approval_is_told_and_the_refusal_says_wh
         assert len(told) == 1 and f"grant-scope {DOOR} hub:owner_view" in told[0]["body"]
         await agents.change_scopes(db, "ayman", DOOR, [sc.OWNER_VIEW], grant=True)
         assert await owner_view_lost.refusal(db, DOOR) == owner_view_lost.REFUSED
+
+
+async def test_the_pad_over_mcp_adds_only_and_is_marked(tmp_path):
+    async with open_env(tmp_path) as env:
+        await set_up(env)
+        db = env.app.state.db
+        async with env.session(DOOR) as s:
+            tools = await listed(s)
+            assert tools["scratchpad_add"].annotations.read_only_hint is False
+            assert tools["scratchpad_add"].annotations.destructive_hint is False
+            assert tools["scratchpad_list"].annotations.read_only_hint is True
+            bad, out = await call(s, "scratchpad_add", text="buy a lamp")
+            assert not bad and "Send" in out["waits_for"], out
+            bad, got = await call(s, "scratchpad_list")
+            assert not bad, got
+        (n,) = got["notes"]
+        assert n["text"] == "buy a lamp" and n["from"] != "Ayman"
+        row = await db.fetchone("SELECT state, source FROM scratch_notes")
+        assert (row["state"], row["source"]) == ("held", DOOR)
+        async with env.session(OTHER) as s:
+            assert "scratchpad_add" not in await listed(s)
+            bad, said = await call(s, "scratchpad_add", text="x")
+            assert bad and "403" in str(said)
+        assert (await db.fetchone("SELECT COUNT(*) AS n FROM scratch_notes"))["n"] == 1
+
+
+async def seed_project(env: Env) -> str:
+    db, at = env.app.state.db, now()
+    goal = new_id()
+    async with db.write() as c:
+        await c.execute(
+            "INSERT INTO teams(id, name, host, status, created_at, updated_at) VALUES ('t1','Garden crew','mini','running',?,?)",
+            (at, at),
+        )
+        await c.execute(
+            "INSERT INTO goals(id, team_id, title, status, created_by, created_at, updated_at) VALUES (?,'t1','Paint the shed','active','ayman',?,?)",
+            (goal, at, at),
+        )
+    async with env.session(LOCAL) as s:
+        for title in ("Buy paint", "Sand the walls", "Dropped idea"):
+            bad, out = await call(s, "send", to_agent="ayman", text=title)
+            assert not bad, out
+    ids = [r["id"] for r in await db.fetchall("SELECT id FROM messages ORDER BY seq DESC LIMIT 3")]
+    async with db.write() as c:
+        for mid, title, state in zip(reversed(ids), ("Buy paint", "Sand the walls", "Dropped idea"), ("completed", "submitted", "canceled"), strict=True):  # fmt: skip
+            await c.execute(
+                "INSERT INTO tasks(message_id, title, state, team_id, goal_id, updated_at) VALUES (?,?,?,'t1',?,?)",
+                (mid, title, state, goal, at),
+            )
+        await c.execute("UPDATE members SET last_read_seq=999999 WHERE agent_id='ayman'")
+    return goal
+
+
+async def test_progress_counts_cards_and_start_next_only_reads(tmp_path):
+    async with open_env(tmp_path) as env:
+        await set_up(env)
+        db = env.app.state.db
+        goal = await seed_project(env)
+        async with env.session(DOOR) as s:
+            bad, out = await call(s, "project_progress")
+            assert not bad, out
+            bad, nxt = await call(s, "start_next")
+            assert not bad, nxt
+        (p,) = out["projects"]
+        assert (p["id"], p["tasks_done"], p["tasks_total"], p["tasks_in_progress"]) == (
+            goal,
+            1,
+            2,
+            0,
+        )
+        assert p["waiting_on"] in ("owner", "nothing") and p["last_progress_at"]
+        (t,) = nxt["tasks"]
+        assert (
+            t["title"] == "Sand the walls"
+            and t["free_team"] == "Garden crew"
+            and t["project"] == "Paint the shed"
+        )
+        states = [r["state"] for r in await db.fetchall("SELECT state FROM tasks ORDER BY title")]
+        assert states == ["completed", "canceled", "submitted"]  # asking started nothing
+        async with db.write() as c:
+            await c.execute("UPDATE tasks SET state='working' WHERE title='Sand the walls'")
+        async with env.session(DOOR) as s:
+            assert (await call(s, "start_next"))[1]["tasks"] == []  # the team has work
