@@ -6,6 +6,7 @@ import os
 import re
 import stat
 import subprocess
+import sys
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
@@ -245,6 +246,8 @@ def service_env(name: str, lay: Layout, site: dict[str, str]) -> dict[str, str]:
     """The environment a service starts with: a minimal base, prod.env, then the fixed wiring
     (which prod.env cannot override: hosts, ports and secret locations)."""
     base = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "TMPDIR", "USER") if k in os.environ}
+    # the .venv's commands first, as `uv run` had it
+    base["PATH"] = os.pathsep.join(x for x in (str(Path(sys.executable).parent), base.get("PATH")) if x)
     prefixes = (
         ("HUB_",) if name == "hub" else ("BRAIN_", "NEO4J_")
     )  # each service sees only its own settings
@@ -287,11 +290,12 @@ def service_env(name: str, lay: Layout, site: dict[str, str]) -> dict[str, str]:
     return env
 
 
-def argv(name: str, uv: str) -> list[str]:
-    """The command line of each service. Hosts are literals: nothing can widen them."""
-    base = [uv, "run", "--frozen", "--no-dev", "--project", str(REPO)]
+def argv(name: str, python: str) -> list[str]:
+    """The command line of each service. Hosts are literals: nothing can widen them. No `uv` above it (START-CHAIN I9): the
+    .venv's own Python, so a broken or half upgraded uv stops a deploy and not a start."""
+    base = [python, "-m"]
     if name == "hub":
-        return [*base, "python", "-m", "hub.serve", "--host", "127.0.0.1", "--port", "8700"]
+        return [*base, "hub.serve", "--host", "127.0.0.1", "--port", "8700"]
     if name == "brain-mcp":
         return [
             *base,
@@ -307,5 +311,5 @@ def argv(name: str, uv: str) -> list[str]:
             "2",
         ]
     if name == "brain-indexer":
-        return [*base, "python", "-m", "brain", "run"]
+        return [*base, "brain", "run"]
     raise ConfigError(f"no command for {name!r}")

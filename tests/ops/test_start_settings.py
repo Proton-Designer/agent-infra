@@ -64,7 +64,7 @@ def test_without_a_good_copy_that_loads_the_start_is_refused(tmp_path, monkeypat
 def test_a_good_file_is_read_as_it_is_and_set_aside_for_keeping(tmp_path, monkeypatch):
     lay = files(tmp_path, monkeypatch, GOOD, "HUB_RATE_SECONDS=1\nHUB_SETTINGS_FALLBACK=on\n")
     assert load_site(lay.prod_env, pytest.fail) == ({"HUB_RATE_SECONDS": "5"}, False)
-    flags = _to_keep(lay, "hub")
+    flags = _to_keep(lay, "hub", GOOD)
     aside = lay.data / "run" / "prod.env.hub.try"
     assert flags == ["--good", str(aside)] and aside.read_text() == GOOD
     assert aside.stat().st_mode & 0o777 == 0o600

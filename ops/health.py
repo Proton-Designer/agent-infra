@@ -173,8 +173,10 @@ def processes() -> list[Proc]:
 
 def orphans(procs: list[Proc]) -> list[Proc]:
     """Service processes whose launcher is gone, with their children. A live service's top process is launchd's own
-    `... python -m ops run <name>` (its parent is 1 too); any other service command with parent 1 was left behind."""
-    found = {p.pid for p in procs if p.ppid == 1 and p.service and "-m ops run" not in p.cmd}
+    `... python -m ops run <name>`, which becomes ops/supervise.py (its parent is 1 too); any other service command with parent 1
+    was left behind."""
+    top = ("-m ops run", "ops/supervise.py")
+    found = {p.pid for p in procs if p.ppid == 1 and p.service and not any(x in p.cmd for x in top)}
     while True:
         more = {p.pid for p in procs if p.ppid in found} - found
         if not more:

@@ -23,6 +23,7 @@ from ops.config import (
     check_service,
     load_prod_env,
     load_site,
+    read_private,
     service_env,
     set_setting,
     settings_row,
@@ -40,6 +41,13 @@ def _uv() -> str:
     if not uv or not uv.startswith("/"):
         sys.exit("uv not found (brew install uv)")
     return uv
+
+
+def _cli(*module: str) -> list[str]:
+    """The prefix of the command-line helpers (`ops hub`, `ops brain`): people and deploys run them, so they keep `uv run` and
+    its sync. Only the services start without it (ops/config.argv)."""
+    base = [_uv(), "run", "--frozen", "--no-dev", "--project", str(REPO), "python"]
+    return [*base, "-m", *module] if module else base
 
 
 def cmd_render(a: argparse.Namespace) -> int:
@@ -86,6 +94,7 @@ def _fail_config(a: argparse.Namespace) -> int:
 def cmd_run(a: argparse.Namespace) -> int:
     lay = layout()
     try:
+        text = read_private(lay.prod_env)  # what is kept is what was read at this start, not a later edit
         site, fell_back = load_site(
             lay.prod_env, lambda word: print(f"{a.service}: {word}", file=sys.stderr, flush=True)
         )
@@ -98,7 +107,7 @@ def cmd_run(a: argparse.Namespace) -> int:
             print(f"{a.service}: refusing to start: {p}", file=sys.stderr)
         return _fail_config(a)
     env = service_env(a.service, lay, site)
-    cmd = argv(a.service, _uv())
+    cmd = argv(a.service, sys.executable)
     if a.dry_run:
         print(" ".join(cmd))
         print(f"cwd={lay.data}")
@@ -114,18 +123,20 @@ def cmd_run(a: argparse.Namespace) -> int:
     )  # what a start does with an older copy still running: on | practice | off
     flags = ["--name", a.service, "--run-dir", str(lay.data / "run"), "--takeover", takeover if takeover in ("on", "off") else "practice"]  # fmt: skip
     if site and not fell_back:
-        flags += _to_keep(lay, a.service)
+        flags += _to_keep(lay, a.service, text)
     sup = [sys.executable, "-I", "-S", str(REPO / "ops" / "supervise.py"), *flags, "--", *cmd]
     os.execve(sup[0], sup, env)  # noqa: S606 (fixed argv, minimal env)
     return 0  # unreachable
 
 
-def _to_keep(lay: Layout, service: str) -> list[str]:
+def _to_keep(lay: Layout, service: str, text: str | None) -> list[str]:
     """The settings this start read, set aside: ops/supervise.py makes them the good copy once the service has stayed up."""
     aside = lay.data / "run" / f"prod.env.{service}.try"
     try:
         aside.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        write_private(aside, lay.prod_env.read_text())
+        if text is None:
+            return []
+        write_private(aside, text)
     except OSError:
         return []  # a start never waits on its own safety net
     return ["--good", str(aside)]
@@ -183,7 +194,7 @@ def cmd_brain(a: argparse.Namespace) -> int:
     env = service_env("brain-indexer", lay, site)
     env.pop("BRAIN_HEALTHZ_HOST", None)
     env.pop("BRAIN_HEALTHZ_PORT", None)
-    cmd = [*argv("brain-indexer", _uv())[:-1], *args]  # drop the service's own `run`
+    cmd = [*_cli("brain"), *args]
     if a.dry_run:
         print(" ".join(cmd))
         print(f"cwd={lay.data}")
@@ -216,7 +227,7 @@ def cmd_hub(a: argparse.Namespace) -> int:
         return EX_CONFIG
     env = service_env("hub", lay, site)
     cmd = [
-        *argv("brain-indexer", _uv())[:-3],
+        *_cli(),
         "-m",
         "hub",
         *args,

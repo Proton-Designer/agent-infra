@@ -90,7 +90,7 @@ def test_brain_mcp_stops_although_a_client_holds_its_stream_open(tmp_path):
         "        await send({'type': 'http.response.body', 'body': b'.', 'more_body': True})\n"
         "        await asyncio.sleep(0.2)\n"
     )
-    flags = argv("brain-mcp", "/usr/bin/uv")
+    flags = argv("brain-mcp", sys.executable)
     flags = flags[flags.index("--host") :]
     with socket.socket() as sk:
         sk.bind(("127.0.0.1", 0))
@@ -128,6 +128,8 @@ PS = """\
   200     1  10240 /opt/homebrew/bin/uv run --project /d uvicorn --factory brain.mcp.__main__:build --port 8710
   201   200  20480 /x/python /x/uvicorn --factory brain.mcp.__main__:build --port 8710
   300     1  40960 /x/python -m brain run
+  500     1   9216 /d/.venv/bin/python -I -S /d/ops/supervise.py --name hub -- /d/.venv/bin/python -m hub.serve --port 8700
+  501   500  30720 /d/.venv/bin/python -m hub.serve --port 8700
   400   399  60000 /x/python -m brain.jarvis_memory read abc
   401   399  60000 /x/python -m brain.write_mcp
 """
@@ -138,8 +140,8 @@ def test_memory_counts_each_service_once_and_lists_leftovers_apart():
     assert [p.pid for p in hl.orphans(procs)] == [200, 201, 300]
     used = hl.rss_mb(procs)["hub+brain"]
     assert (
-        used == 9 + 30
-    )  # no uv layers, no leftovers, no one-off CLIs or the librarian's write server
+        used == 9 + 30 + 9 + 30
+    )  # no uv layers, no leftovers, no one-off CLIs or the librarian's write server; a supervisor under launchd is no leftover
 
 
 def test_ops_ram_warns_about_leftovers(monkeypatch, capsys):
