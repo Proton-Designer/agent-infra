@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import functools
 import json
+import os
 
 import pytest
 
+from hub_teams import jobs
 from scripts import resources_clean
 from scripts.resources_sim import __main__ as program
-from scripts.resources_sim import frame, trim
+from scripts.resources_sim import frame, line, trim
 
 DAYS = 150
 
@@ -85,3 +87,56 @@ def test_replay_reads_the_two_records_and_trims_when_the_disk_was_short(tmp_path
     assert got.broken == 0 and got.seen["trims"] == 2, (
         got.seen
     )  # the alarm, then the first look under 25 GB that is due
+
+
+def test_the_order_by_card_keeps_the_approved_rules_over_made_up_days():
+    got = frame.simulate(line.day, 40)
+    assert got.broken == 0 and got.seen["jobs"] > 2000, got.shown
+
+
+@pytest.mark.parametrize("fault", sorted(line.FAULTS))
+def test_each_planted_fault_of_the_order_is_caught(fault):
+    module = frame.broken_module(jobs, *line.FAULTS[fault])
+    got = frame.simulate(functools.partial(line.day, module=module), 200, stop_at=1)
+    assert got.broken, f"{fault}: {got.days} days and no rule broke"
+
+
+def test_the_recorded_jobs_are_replayed_under_both_orders_and_the_folder_setting_is_put_back(
+    tmp_path, monkeypatch
+):
+    waits = tmp_path / "waits.jsonl"
+
+    def row(who: str, at: float, runs: float, **more: str) -> str:
+        return json.dumps(
+            {
+                "who": who,
+                "lane": "test",
+                "queued": at,
+                "started": at + 5,
+                "ended": at + 5 + runs,
+                **more,
+            }
+        )
+
+    waits.write_text(
+        "\n".join(
+            [
+                row("a-engineer-1", 100.0, 60),
+                row("a-engineer-2", 101.0, 700),
+                row("b-lead-1", 102.0, 30),
+                row("b-lead-1", 102.0, 30, waiting="in line"),
+                row("lead", 103.0, 5),
+                json.dumps({"who": "x", "lane": "deploy"}),
+                "{half",
+            ]
+        )  # fmt: skip
+    )
+    played = line.recorded(waits)
+    assert [(j.who, j.team, j.long) for j in played] == [
+        ("a-engineer-1", "a", False), ("a-engineer-2", "a", True), ("b-lead-1", "b", False), ("lead", "agent-hub", False)]  # fmt: skip
+    monkeypatch.setenv("AGENT_JOBS_DIR", "/somewhere/else")
+    state = tmp_path / "state"
+    state.mkdir()
+    rows, got = line.side_by_side(played, state, slots=1)
+    assert got.broken == 0 and got.steps == 4 and rows[-1].startswith("all")
+    assert os.environ["AGENT_JOBS_DIR"] == "/somewhere/else"
