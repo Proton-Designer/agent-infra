@@ -117,7 +117,7 @@ def _attach(c: copy.Copy, size_mb: int):
 
 def _write_row(c: copy.Copy) -> str:
     """One real write through the hub's API, as the owner."""
-    url = guard.url(f"http://127.0.0.1:{copy.HUB_PORT}/v1/rooms/ops/messages")
+    url = guard.url(f"http://127.0.0.1:{copy.HUB_PORT}/v1/rooms/room-ops/messages")
     req = urllib.request.Request(url, data=json.dumps({"body": "drill write"}).encode(), headers={"Authorization": f"Bearer {c.tokens['owner']}", "Content-Type": "application/json"})  # fmt: skip  # noqa: S310
     try:
         with urllib.request.urlopen(req, timeout=20) as got:  # noqa: S310
