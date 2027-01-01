@@ -235,11 +235,11 @@ def _look_judge_act(data: str, run: str) -> None:
             )  # fmt: skip
     if late and again:
         start_heartbeat(run)
-    try:
+    beat(run, now)
+    try:  # after the sign of life: a launchctl that hangs here must not make the keeper look dead
         after_a_restart(run, answers, around)
     except Exception as e:  # noqa: BLE001  a list is never a reason to miss a run
         print(f"keeper: the list after a restart: {type(e).__name__}", file=sys.stderr)
-    beat(run, now)
 
 
 def after_a_restart(run: str, answers: dict, around: World) -> None:

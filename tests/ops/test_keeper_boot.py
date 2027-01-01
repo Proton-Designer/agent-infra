@@ -101,6 +101,18 @@ def test_what_is_missing_after_fifteen_minutes_is_told_once_and_taken_back(mac):
     assert mac.told() == ""
 
 
+def test_a_sleep_inside_the_fifteen_minutes_does_not_count(mac):
+    mac.run()
+    mac.restart()
+    mac.is_ = {"brain-mcp": SILENT}
+    mac.run(5)
+    mac.now += 2 * 3600  # the lid, or a keeper that was away
+    mac.run(2)
+    assert mac.told() == "" and not mac.list()["done"]  # slow to wake is not "did not come back"
+    mac.run(12)
+    assert "The Brain." in mac.told()
+
+
 def test_switched_off_on_purpose_or_not_installed_is_not_missing(mac):
     mac.run()
     mac.restart()
@@ -123,6 +135,17 @@ def test_a_list_that_cannot_be_made_costs_no_run(mac, monkeypatch, capsys):
     mac.run()
     assert "the list after a restart: RuntimeError" in capsys.readouterr().err
     assert (mac.run_dir / "beats" / "keeper.json").exists()
+
+
+def test_the_sign_of_life_comes_before_the_list(mac, monkeypatch):
+    mac.run()
+    mac.restart()
+    beat = mac.run_dir / "beats" / "keeper.json"
+    beat.unlink()
+    there = []
+    monkeypatch.setattr(kr, "after_a_restart", lambda *args: there.append(beat.exists()))
+    assert kr.main([]) == 0
+    assert there == [True]
 
 
 def test_a_mac_that_does_not_say_which_start_it_is_gets_no_list(mac):

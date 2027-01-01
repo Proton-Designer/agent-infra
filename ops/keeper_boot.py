@@ -18,6 +18,9 @@ import time
 WATCH_S = (
     15 * 60
 )  # the keeper begins to repair after 10; what is not there after 15 did not come by itself
+GAP_S = (
+    3 * 60
+)  # no look for so long: the Mac slept, or the keeper was away. That time does not count
 LATE_LOOK_S = 24 * 3600  # so long the sentence is taken back when the rest comes
 OURS = "com.agent-infra."
 
@@ -31,12 +34,17 @@ def look(before: dict, boot: str, age: float, now: float, wanted: dict, well: li
         # the very first look ever: nothing can be said about who came when. Otherwise the time runs from the first look, not from the
         # start of the Mac: none of our programs runs before somebody has signed in, and that may be hours later
         unseen = not before
-        before = {"boot": boot, "started": now - age, "first": age, "well": {}, "done": unseen, "missing": [], "unseen": unseen}  # fmt: skip
+        before = {"boot": boot, "started": now - age, "first": age, "last": age, "well": {}, "done": unseen, "missing": [], "unseen": unseen}  # fmt: skip
         if unseen:
             return before
     out = {**before, "well": dict(before["well"])}
     if out.get("unseen") or (out["done"] and not out["missing"]):
         return out
+    if not out["done"]:
+        gap = age - out["last"]
+        if gap > GAP_S:
+            out["first"] += gap
+        out["last"] = age
     watched = age - out["first"]
     if watched > LATE_LOOK_S:
         return out
