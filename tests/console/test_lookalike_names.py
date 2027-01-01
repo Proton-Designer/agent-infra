@@ -166,6 +166,7 @@ KNOWN_READERS: dict[str, int] = {
     "messages/attention.py": 2,  # owner lines: through owner_label
     "console/brain_health_router.py": 2,  # proposal authors: through owner_label
     "agents/passport.py": 4,
+    "agents/profile.py": 2,  # about_me: the caller's own name, through owner_label
     "agents/router.py": 6,
     "agents/service.py": 24,  # + rename_connector: writes the shown name after name_clash, audits from/to
     "agents/muse.py": 1,  # MUSE-HUB: names halford at creation (create_permanent runs name_clash); a writer, not a reader

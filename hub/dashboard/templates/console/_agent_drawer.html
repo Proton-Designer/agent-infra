@@ -45,13 +45,14 @@
 {% if t.role %}<dt>Role</dt><dd>{{ t.role }}</dd>{% endif %}
 {% if t.reports_to %}<dt>Reports to</dt><dd>{{ t.reports_to }}</dd>{% endif %}
 </dl></section>{% endif %}
+{% if d.kind in ("claude_code", "codex") and not d.protected %}<section class="dc" data-sleep hx-get="/dashboard/sleep/agent/{{ d.id|urlencode }}" hx-trigger="load" hx-swap="innerHTML"></section>{% endif %}
 {% if c and c.rooms %}<section class="dc"><h4>Rooms</h4><p>{{ c.rooms|join(", ") }}</p></section>{% endif %}
 <section class="dc"><h4>Token</h4><dl class="ap-dl">
 {% if c and c.token %}<dt>Age</dt><dd>{{ c.token.age }}{% if c.token.n > 1 %} <span class="muted">({{ c.token.n }} live tokens)</span>{% endif %}</dd><dt>Last used</dt><dd>{{ c.token.used }}{{ "" if c.token.used == "never" else " ago" }}</dd><dt>Expires</dt><dd>{{ c.token.expires }}</dd>{% else %}<dt>Token</dt><dd>no live token</dd>{% endif %}
 {% if pp %}<dt>Verification</dt><dd><code class="badge" title="verification number: ask the hub with verify_agent / whois">{{ pp.verification or "no number yet" }}</code>{% if pp.verification %} <button type="button" class="copy" data-copy="{{ pp.verification }}" aria-label="Copy the verification number">Copy</button>{% endif %}</dd>
 <dt>Lifetime</dt><dd>{{ pp.lifetime|replace("_", " ") }}{% if pp.state != "active" %} · <span class="badge danger">{{ pp.state }}</span>{% endif %}</dd>{% endif %}
 </dl></section>
-{% if pp and pp.purpose %}<section class="dc"><h4>Description</h4><p>{{ pp.purpose }} <span class="muted">{% if pp.purpose_declared %}(self-declared){% else %}(template default){% endif %}</span></p></section>{% endif %}
+{% if pp and pp.purpose %}<section class="dc"><h4>Description</h4><p>{{ pp.purpose }} <span class="muted">{% if pp.purpose_declared %}(self-declared){% elif pp.purpose_source == "registration" %}(typed at registration){% elif pp.purpose_source == "team" %}(from its team role){% else %}(template default){% endif %}</span></p></section>{% endif %}
 <div class="row ap-links"><a class="btn" href="/dashboard/dm/{{ d.id|urlencode }}">Open DM</a>{% if t %}<a class="btn" href="/dashboard/agents/teams/{{ t.id|urlencode }}">Open team</a>{% endif %}</div>
 <section class="dc"><h4>Sent <span class="muted">untrusted peer content, plain text</span></h4>
 <div class="n-scroll" tabindex="0">{% for m in d.sent %}<div class="line"><span class="muted" title="{{ m.at }}">{{ m.ago }} ago · {{ m.room }}</span> {{ m.text }}</div>{% else %}<p class="muted">Nothing sent.</p>{% endfor %}</div>

@@ -1,7 +1,8 @@
 """MEMORY-HISTORY: what builds up on this machine, and a word BEFORE it stalls. The hub keeps only the latest health report, so
-nothing could say what grows. Every 5 minutes one line goes to `health.jsonl` in the supervisor's folder (numbers and the short
-process names of the machine report, never a command line). When a figure stays over its line for 15 minutes, Ayman hears once
-and at most once a day: swap and compressed memory hover around a line by nature, so coming back under it does not
+nothing could say what grows. Lines go to `health.jsonl` in the supervisor's folder (numbers and the short process names of the
+machine report, never a command line): every minute from the resources program (hub_teams/resources/), every 5 minutes from the
+supervisor when that program is not running. Kept 30 days: every line for 48 h, then one per 5 minutes. When a figure stays over
+its line for 15 minutes, Ayman hears once and at most once a day: swap and compressed memory hover around a line by nature, so coming back under it does not
 make the next crossing news. It warns only: nothing is stopped or removed.
 
 The lines are first values, to be tuned on a week of samples. The kernel's own pressure level alone warns late: on 31 Dec 2026
@@ -13,14 +14,16 @@ import json
 import os
 import subprocess
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from hub_teams import host_metrics
 
 EVERY_S = 300.0
-KEEP = 4032  # 14 days of 5-minute samples (about 2 MB)
+RAW_S = 48 * 3600.0  # every line is kept this long
+KEEP_S = 30 * 86400.0  # then one per 5 minutes, this long
+TAIL_BYTES = 131072  # enough for well over 15 minutes of one-minute lines
 HELD = 3  # samples in a row: 15 minutes
 REPEAT_S = 86400.0
 TOP = 8
@@ -82,34 +85,75 @@ def over(s: dict[str, Any]) -> dict[str, str]:
     return out
 
 
+def _at(line: str) -> datetime | None:
+    try:
+        at = datetime.fromisoformat(json.loads(line)["at"])
+    except (KeyError, ValueError, TypeError):
+        return None  # a line cut by a stop mid-write
+    return at if at.tzinfo else None
+
+
+def thin(path: Path, now: datetime) -> None:
+    """Cuts the file in one swap: nothing older than KEEP_S, and of lines older than RAW_S one per 5 minutes. Read line by line."""
+    tmp = path.with_suffix(".tmp")
+    bucket = None
+    with path.open(errors="replace") as src, tmp.open("w") as out:
+        for line in src:
+            at = _at(line)
+            if at is None or (now - at).total_seconds() > KEEP_S:
+                continue
+            if (now - at).total_seconds() > RAW_S:
+                five = int(at.timestamp() // EVERY_S)
+                if five == bucket:
+                    continue
+                bucket = five
+            out.write(line if line.endswith("\n") else line + "\n")
+    os.replace(tmp, path)
+
+
+def tail(path: Path) -> list[dict[str, Any]]:
+    """The lines of the newest 15 minutes, oldest first."""
+    try:
+        with path.open("rb") as f:
+            f.seek(max(0, f.seek(0, os.SEEK_END) - TAIL_BYTES))
+            lines = f.read().decode(errors="replace").splitlines()
+    except OSError:
+        return []
+    got = [(at, line) for line in lines if (at := _at(line)) is not None]
+    if not got:
+        return []
+    since = got[-1][0] - timedelta(seconds=EVERY_S * HELD)
+    return [json.loads(line) for at, line in got if at > since]
+
+
 def append(path: Path, s: dict[str, Any]) -> list[dict[str, Any]]:
-    """Adds the line, keeps the newest KEEP (cut in one swap, now and then), returns the newest HELD."""
+    """Adds the line, thins the file once an hour, returns the newest 15 minutes."""
+    before = tail(path)
     with path.open("a") as f:
+        if f.tell() and not _ends_a_line(path):
+            f.write("\n")  # never glued to a line a stop cut short
         f.write(json.dumps(s, separators=(",", ":")) + "\n")
-    lines = path.read_text().splitlines()
-    if len(lines) > KEEP + KEEP // 10:
-        lines = lines[-KEEP:]
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text("\n".join(lines) + "\n")
-        os.replace(tmp, path)
-    newest = []
-    for line in lines[-HELD:]:
-        try:
-            newest.append(json.loads(line))
-        except ValueError:
-            continue  # a line cut by a stop mid-write
-    return newest
+    if before and before[-1]["at"][:13] != s["at"][:13]:
+        thin(path, datetime.fromisoformat(s["at"]))
+    return tail(path)
+
+
+def _ends_a_line(path: Path) -> bool:
+    with path.open("rb") as f:
+        f.seek(-1, os.SEEK_END)
+        return f.read(1) == b"\n"
 
 
 def text(host: str, newest: list[dict[str, Any]]) -> str | None:
-    """The warning, when some figure was over its line in each of the last HELD samples taken close together."""
+    """The warning, when some figure was over its line in every line of the last 15 minutes: at least HELD of them, spanning 10
+    minutes or more (so lines from before a sleep or a stop never count)."""
     if len(newest) < HELD:
         return None
     try:
         first, last = (datetime.fromisoformat(newest[i]["at"]) for i in (0, -1))
     except (KeyError, ValueError, TypeError):
         return None
-    if (last - first).total_seconds() > EVERY_S * HELD:  # samples from before a sleep or a stop
+    if (last - first).total_seconds() < EVERY_S * (HELD - 1) * 0.9:
         return None
     held = set.intersection(*(set(over(s)) for s in newest))
     if not held:
@@ -122,18 +166,19 @@ def text(host: str, newest: list[dict[str, Any]]) -> str | None:
     return f"{host} is running out of memory room for 15 minutes: {said}.{biggest} Closing what you do not need helps before it stalls."
 
 
-def check(
+def warn(
     folder: Path,
     host: str,
-    s: dict[str, Any],
+    newest: list[dict[str, Any]],
     now: float,
     send: Callable[[str, dict[str, Any]], None],
 ) -> bool:
-    """Records the sample; True when a warning was sent. The record is on disk: a restart does not say it again."""
-    newest = append(folder / FILE, s)
+    """True when a warning was sent. The record is on disk: a restart does not say it again."""
     said = folder / SAID
     line = text(host, newest)
-    if line is None:
+    if (
+        line is None or now - datetime.fromisoformat(newest[-1]["at"]).timestamp() > EVERY_S * HELD
+    ):  # old lines are not news
         return False
     try:
         last = float(json.loads(said.read_text())["at"])
@@ -144,3 +189,14 @@ def check(
     send(line, {"kind": "memory_high", "host": host})
     said.write_text(json.dumps({"at": now}))  # only once it was really sent
     return True
+
+
+def check(
+    folder: Path,
+    host: str,
+    s: dict[str, Any],
+    now: float,
+    send: Callable[[str, dict[str, Any]], None],
+) -> bool:
+    """Records the sample, then warns as above."""
+    return warn(folder, host, append(folder / FILE, s), now, send)

@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Resources clean (scripts/resources_clean.py), one pass every 30 min. Each action is "practice" (writes what it would do)
+     unless it was installed with its switch on. Install: integrations/launchd/install-resources.sh -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.agent-infra.resources-clean</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__REPO__/.venv/bin/python</string>
+    <string>-m</string>
+    <string>scripts.resources_clean</string>
+  </array>
+  <key>WorkingDirectory</key><string>__REPO__</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>RESOURCES_CLEAN_TRIM</key><string>__TRIM__</string>
+    <key>RESOURCES_CLEAN_KEEP_IMAGES_FILE</key><string>__KEEP_FILE__</string>
+    <key>RESOURCES_CLEAN_IMAGE_NAMES</key><string>__IMAGE_NAMES__</string>
+    <key>RESOURCES_CLEAN_FOLDERS</key><string>__FOLDERS__</string>
+    <key>RESOURCES_CLEAN_CACHES</key><string>__CACHES__</string>
+    <key>PATH</key><string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>StartInterval</key><integer>1800</integer>
+  <key>RunAtLoad</key><false/>
+  <key>ProcessType</key><string>Background</string>
+  <key>LowPriorityIO</key><true/>
+  <key>StandardOutPath</key><string>__HOME__/Library/Logs/agent-infra/resources-clean.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/Library/Logs/agent-infra/resources-clean.log</string>
+</dict>
+</plist>

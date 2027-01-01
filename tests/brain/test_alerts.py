@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 
 import httpx
@@ -14,18 +15,23 @@ from tests.brain.fakes import FakeGraph
 
 
 class Sink:
-    def __init__(self):
-        self.texts: list[str] = []
+    """What the hub was asked: (kind, value). `up` False = it does not take it."""
 
-    async def alert(self, text):
-        self.texts.append(text)
+    def __init__(self):
+        self.said: list[tuple[str, float]] = []
+        self.up = True
+
+    async def notice(self, kind, numbers, ids):
+        if self.up:
+            self.said.append((kind, numbers["value"]))
+        return self.up
 
 
 def test_nothing_to_import_here_but_the_constants():
     assert REPEAT_S == 3600.0
 
 
-async def test_auth_expired_alerts_once_per_hour_then_recovers():
+async def test_auth_expired_is_said_once_an_hour_then_ended():
     t = {"now": 0.0}
     sink = Sink()
     a = Alerts(sink, clock=lambda: t["now"])
@@ -33,30 +39,52 @@ async def test_auth_expired_alerts_once_per_hour_then_recovers():
     await a.auth_expired()
     t["now"] += 1800
     await a.auth_expired()
-    assert len(sink.texts) == 1 and "brain auth" in sink.texts[0]
+    assert sink.said == [("auth_expired", 1)]
     t["now"] += 1801  # more than an hour after the first
     await a.auth_expired()
-    assert len(sink.texts) == 2
+    assert len(sink.said) == 2
     await a.recovered()
-    await a.recovered()  # nothing to recover from any more
-    assert sink.texts[-1] == "brain-indexer: recovered, indexing again." and len(sink.texts) == 3
+    await a.recovered()  # nothing to end any more
+    assert sink.said[2:] == [("recovered", 0)]
 
 
-async def test_generic_failures_alert_only_after_the_threshold():
+async def test_generic_failures_alarm_only_after_the_threshold():
     sink = Sink()
     a = Alerts(sink)
-    await a.poll_failed("RuntimeError", 1)
-    await a.poll_failed("RuntimeError", 2)
-    assert sink.texts == []
-    await a.poll_failed("RuntimeError", 3)
-    await a.poll_failed("RuntimeError", 4)
-    assert sink.texts == ["brain-indexer: polling is failing (RuntimeError, 3 in a row)."]
-    await Alerts(sink).recovered()  # a fresh Alerts has nothing active
+    await a.poll_failed(1)
+    await a.poll_failed(2)
+    assert sink.said == []
+    await a.poll_failed(3)
+    await a.poll_failed(4)
+    assert sink.said == [("polling_failed", 3)]
+
+
+async def test_what_the_hub_did_not_take_is_said_again():
+    sink = Sink()
+    a = Alerts(sink)
+    sink.up = False
+    await a.auth_expired()
+    await a.recovered()
+    sink.up = True
+    await a.auth_expired()  # not held back by the hour: it was never taken
+    sink.up = False
+    await a.recovered()
+    sink.up = True
+    await a.recovered()
+    assert sink.said == [("auth_expired", 1), ("recovered", 0)]
+
+
+async def test_a_restarted_indexer_ends_the_alarm_of_its_last_life():
+    sink = Sink()
+    a = Alerts(sink)
+    await a.recovered()  # the first good poll after a start
+    await a.recovered()
+    assert sink.said == [("recovered", 0)]
 
 
 async def test_a_broken_sink_never_breaks_the_caller():
     class Broken:
-        async def alert(self, text):
+        async def notice(self, kind, numbers, ids):
             raise RuntimeError("hub down")
 
     a = Alerts(Broken())
@@ -100,9 +128,7 @@ async def test_indexer_loop_alerts_on_expired_credentials_and_on_recovery():
             drive.expired = False  # `brain auth` was run
 
     await run_loop(idx, 5, after)  # polls 1-3 fail (one alert, no repeats), poll 4 recovers
-    assert len(sink.texts) == 2 and "credentials were rejected" in sink.texts[0]
-    assert "ZZSecret" not in sink.texts[0]
-    assert sink.texts[-1] == "brain-indexer: recovered, indexing again."
+    assert sink.said == [("auth_expired", 1), ("recovered", 0)]  # nothing of the note or the error
     await state.close()
 
 
@@ -116,15 +142,12 @@ async def test_indexer_loop_alerts_when_polling_keeps_failing():
     await idx.load()
     drive.fail_next("list_changes", 400, "badRequest", times=50)  # non-retryable, not a token error
     await run_loop(idx, 4)
-    assert (
-        len(sink.texts) == 1
-        and "polling is failing (DriveError 400 badRequest, 3 in a row)" in sink.texts[0]
-    )
+    assert sink.said == [("polling_failed", 3)]
     assert isinstance(DriveError(400), Exception)
     await state.close()
 
 
-async def test_hub_events_alert_posts_to_ops(tmp_path):
+async def test_a_notice_is_a_kind_and_a_number(tmp_path):
     tok = tmp_path / "tok"
     tok.write_text("ahk_t\n")
     os.chmod(tok, 0o600)
@@ -132,13 +155,14 @@ async def test_hub_events_alert_posts_to_ops(tmp_path):
 
     def handler(req: httpx.Request) -> httpx.Response:
         seen.append(req)
-        return httpx.Response(201, json={})
+        return httpx.Response(200, json={})
 
     ev = HubEvents(
         "http://hub", str(tok), httpx.AsyncClient(transport=httpx.MockTransport(handler))
     )
-    await ev.alert("brain-indexer: x")
-    assert seen[0].url.raw_path == b"/v1/rooms/%23ops/messages"
+    await Alerts(ev).auth_expired()
+    assert seen[0].url.raw_path == b"/v1/brain/notices"
+    assert json.loads(seen[0].content) == {"kind": "auth_expired", "ids": [], "value": 1}
     await ev.close()
 
 

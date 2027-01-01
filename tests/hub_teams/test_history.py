@@ -82,16 +82,46 @@ def test_samples_from_before_a_stop_do_not_count(tmp_path):
     assert not run.look(gap_s=3600, pressure=4)
 
 
-def test_the_history_is_capped_and_a_cut_line_is_passed_over(tmp_path, monkeypatch):
-    monkeypatch.setattr(history, "KEEP", 20)
+def test_the_history_keeps_every_line_two_days_then_one_in_five_minutes_for_a_month(tmp_path):
+    path = tmp_path / history.FILE
+    now = T0 + timedelta(days=40)
+    old = [now - timedelta(days=31)]
+    thinned = [now - timedelta(days=3) + timedelta(minutes=i) for i in range(10)]
+    raw = [now - timedelta(hours=1) + timedelta(minutes=i) for i in range(10)]
+    path.write_text(
+        "".join(json.dumps(calm(at)) + "\n" for at in old + thinned + raw) + '{"at": "20\n'
+    )
+    history.thin(path, now)
+    kept = [
+        datetime.fromisoformat(json.loads(line)["at"]) for line in path.read_text().splitlines()
+    ]
+    assert kept == [thinned[0], thinned[5], *raw]
+
+
+def test_a_line_cut_short_is_passed_over(tmp_path):
     run = Run(tmp_path)
-    for _ in range(40):
-        run.look()
-    lines = (tmp_path / history.FILE).read_text().splitlines()
-    assert 20 <= len(lines) <= 22 and json.loads(lines[-1])["at"] == run.at.isoformat()
+    run.look(pressure=4)
     with (tmp_path / history.FILE).open("a") as f:
-        f.write('{"at": "20\n')
-    assert not run.look(pressure=4)
+        f.write('{"at": "20')
+    run.look(pressure=4)
+    assert run.look(pressure=4) and len(history.tail(tmp_path / history.FILE)) == 3
+
+
+def test_one_minute_lines_are_said_only_after_ten_minutes_over(tmp_path):
+    run = Run(tmp_path)
+    said = [run.look(gap_s=60, pressure=4) for _ in range(15)]
+    assert said.index(True) == 9  # the tenth line is 9 minutes after the first
+
+
+def test_lines_that_stopped_coming_are_not_news(tmp_path):
+    lines = [calm(T0 + timedelta(minutes=5 * i), pressure=4) for i in range(3)]
+    sent: list = []
+    assert not history.warn(
+        tmp_path, "mini", lines, (T0 + timedelta(hours=2)).timestamp(), lambda *a: sent.append(a)
+    )
+    assert history.warn(
+        tmp_path, "mini", lines, (T0 + timedelta(minutes=11)).timestamp(), lambda *a: sent.append(a)
+    )
 
 
 def test_a_sample_holds_numbers_and_names_only(tmp_path):

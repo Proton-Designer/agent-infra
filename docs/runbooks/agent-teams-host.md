@@ -91,3 +91,66 @@ Not exercised live (covered by tests on a fake claude): compaction at a threshol
 ## Which Claude account a team runs on (TEAM-ACCOUNT)
 New team asks for it when `HUB_PLAN_ACCOUNTS` names more than one (`main=@a,claude-b=@b`). The team's policy `claude_account` holds the label; the host turns it into its own folder (`main` = `~/.claude` with `CLAUDE_CONFIG_DIR` unset, `claude-b` = `~/.claude-b`) and refuses a start when nobody is signed in there. Usage pauses follow that account. A stopped team can be switched on its page: its next start continues from the RESUME_PLANs. Conversations stay in the account they were held in: the first start there begins new ones, and switching back reopens the old ones.
 On creation and on Start the host opens one window attached to the team's tmux session: Ghostty for `main`, Terminal for any other. Closing it stops nothing; none opens when the session is already on screen.
+
+## agent-job: the order of the line by card (practice)
+
+The old order still decides every start (`--urgent` counts as before). Beside it, each start writes to
+`~/.local/state/agent-jobs/door.jsonl` the job's card and rank, how many waited, and under `would` who the new order would
+have picked when that is another (test and build only; deploys keep their own slot and order): urgent card (Ayman's mark first, then the longest wait), waited over 1 h, release (the job
+runs on the commit somebody holds the turn to ship for, or it was started with `--card` of the card marked below), card whose review verdict is still missing or that another card waits on, the rest (short before long); equal ones
+take turns by team.
+
+- The card is `--card <id>`, else the card of the branch the job runs in (`uv run --directory` and `make -C` are followed; a
+  `cd` inside `sh -c` is not).
+- The supervisor writes `line.json` beside the queue every minute from `GET /v1/job-line`. Missing or older than 15 minutes:
+  every job is "the rest", and the line says so (`line_file`). The log says `job_line_failed` once per kind of failure.
+- Urgent counts when Ayman or a team lead posted the card with that priority; a card's priority cannot be changed later.
+- While a job queued by an older copy of `agent-job` waits, the old order holds for all (`old_copy`).
+- A team that does not ship with the turn: its lead runs `agent-job release --card ID` (`--off` takes it back), and the jobs
+  of the release check are started with that `--card`. One card per team; the mark ends after 6 h or when the card is done.
+
+## The resources program (`hub_teams/resources/`)
+
+A small program of its own: it reads memory, disk, CPU, programs and the plan, ties each process to an owner, and writes
+`resources.json` (every 10 s) and one line a minute to `health.jsonl`, both in `~/.local/state/agent-teams`. It stops, deletes and
+restarts nothing ("practice": leftovers only say what a later step would do). It needs no hub and no token.
+
+- Look once, writing nothing: `uv run --frozen python -m hub_teams.resources --once`
+- Install on a host: `integrations/launchd/install-resources.sh --load` (`--uninstall` removes it). Log: `~/Library/Logs/agent-infra/resources.log`.
+- While it writes, the supervisor takes no memory sample of its own; it still warns, and sends the file with its health report.
+  If the program stops for 3 minutes the supervisor samples again.
+- A figure that could not be read says "not known" and never lets the level fall.
+- Refresh, in practice (`refresh.py`): once a minute it asks which grown sessions and services could be restarted now, and restarts
+  nothing. Each verdict with its reasons is in `refresh.jsonl`; what the panel shows goes to `did.jsonl` once a day for each.
+  `HUB_REFRESH=off` stops it looking (and with it the "who may sleep" lines below). The growth lines (450 MB a session, 600 MB a service) are first values from one evening.
+- Who may sleep, in practice (RM-6 step 1): **nothing is put to sleep yet.** Each agent and team is "always on" or "sleeps when idle"
+  (the default), set on its page ("When idle"); an agent's own setting wins over its team's. First values: Jarvis, the Brain librarian
+  and team `agent-hub` are always on. The program sends what this machine holds against each member (turn, command, job, timer,
+  typed words, question, a conversation that moved within an hour); the hub adds what only it knows (the setting, an unread message,
+  an open question, a directive not yet answered, a card waiting for its verdict, a card worked on in the last 3 h) and keeps a line in `sleep_practice` on each
+  change and every 10 minutes (7 days). The resource panel says who would sleep. With the hub out of reach no line is written.
+
+### The clean pass (`python -m scripts.resources_clean`)
+
+Every 30 minutes, installed with the program above. **In practice it deletes nothing**: it writes what it would do to `did.jsonl`
+(the panel's "What it did today") and why everything else stays to `clean-report.json`. In order:
+
+1. trim the Docker disk (`fstrim` in Colima, the same code as `scripts/disk_sweep.py`; deletes nothing): under 25 GB free, or
+   more than 5 GB to give back; at most once an hour.
+   Docker images no container was made from are **listed only**, in the report on every pass (a panel line only under 25 GB
+   free), by tag, and which of them could go
+   comes from a keep list their owner writes, named at install time (`RESOURCES_CLEAN_KEEP_IMAGES_FILE`, and the image names in
+   `RESOURCES_CLEAN_IMAGE_NAMES`; tag = commit): lines `live <commit>`, `before <commit>`, `next <commit>`. With no file, a line
+   that does not fit, no `live` or no `before`, or tags that do not match the list, none is removable; nor is an image newer than
+   the file or younger than 24 hours. Volumes and build cache: Docker's totals are listed. Nothing of Docker is removed or pruned.
+2. finished work folders under `<repo>-wt/`: merged into the pushed main, clean, no process inside, untouched for 24 h;
+3. rebuildable caches (`.venv` with `uv.lock`, `node_modules` with `package-lock.json`) of folders untouched for 24 h: only under
+   25 GB free, the longest idle first. A member's own base folder is never touched.
+
+Every "freed" figure is what only that folder holds: APFS copies (uv's virtualenvs) share their blocks, so `du` says far more.
+A cache that would free less than 200 MB is left. `--biggest` lists the ten biggest real holders and does nothing else.
+
+Switch one action on, after its practice log was checked:
+`RESOURCES_CLEAN_TRIM=on integrations/launchd/install-resources.sh --load` (also `_FOLDERS`, `_CACHES`; `off` skips one). Any other
+value means practice. Run one pass by hand, changing nothing: `uv run --frozen python -m scripts.resources_clean --practice`.
+Not built yet: closing left-behind programs, and the shorter "an hour after shipping" rule (the program cannot see the cards).

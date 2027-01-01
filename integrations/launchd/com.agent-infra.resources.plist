@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The resources program (hub_teams/resources/): reads this machine and writes resources.json. It stops, deletes and restarts
+     nothing, needs no hub and no token. Install: integrations/launchd/install-resources.sh -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.agent-infra.resources</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__REPO__/.venv/bin/python</string>
+    <string>-m</string>
+    <string>hub_teams.resources</string>
+  </array>
+  <key>WorkingDirectory</key><string>__REPO__</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HUB_MACHINE</key><string>__MACHINE__</string>
+    <key>PATH</key><string>/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>30</integer>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string>__HOME__/Library/Logs/agent-infra/resources.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/Library/Logs/agent-infra/resources.log</string>
+</dict>
+</plist>

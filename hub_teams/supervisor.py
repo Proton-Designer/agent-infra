@@ -43,6 +43,7 @@ from hub_teams import (
 from hub_teams.api import ApiError, HubApi
 from hub_teams.provision import Provisioner
 from hub_teams.registry import Registry
+from hub_teams.resources import store as resource_store
 from hub_teams.spec import Member, SpecError, TeamSpec, parse_spec, spec_dict_from_hub
 from hub_teams.teardown import Teardown
 from hub_teams.tmuxio import SHELLS, Tmux
@@ -1312,7 +1313,13 @@ class TeamSupervisor:
         """One report of this host's health with the supervisor's own token. Never raises: monitoring must not hurt supervising."""
         try:
             self.api.machine_metrics(
-                self.host, {**collector.collect(), **self.guard_metrics(), **self.queue_metrics()}
+                self.host,
+                {
+                    **collector.collect(),
+                    **self.guard_metrics(),
+                    **self.queue_metrics(),
+                    **self.resource_metrics(),
+                },
             )
             return True
         except Exception as e:  # noqa: BLE001
@@ -1335,16 +1342,27 @@ class TeamSupervisor:
         return t
 
     # ------------------------------------------------------------------ what builds up on this machine (MEMORY-HISTORY)
+    def resource_metrics(self) -> dict[str, Any]:
+        """RESOURCE-MANAGER: what the resources program last wrote goes with the report, old or not (its `at` says which)."""
+        reg = getattr(self, "reg", None)
+        doc = resource_store.load(reg.base) if reg else None
+        return {"resources": doc} if doc else {}
+
     def check_memory(self, collector: host_metrics.Collector) -> None:
-        """One sample kept, and a warning when the machine stayed over a line."""
+        """One sample kept, and a warning when the machine stayed over a line. While the resources program samples, its lines
+        are the history and only the warning stays here: never two samplers."""
         now = self.clock()
-        if history.check(
-            self.reg.base,
-            self.host,
-            history.sample(collector, datetime.fromtimestamp(now, UTC)),
-            now,
-            lambda line, data: self.api.send_dm("ayman", line, data),
-        ):
+
+        def send(line: str, data: dict[str, Any]) -> None:
+            self.api.send_dm("ayman", line, data)
+
+        if resource_store.fresh(self.reg.base, now):
+            newest = history.tail(self.reg.base / history.FILE)
+            sent = history.warn(self.reg.base, self.host, newest, now, send)
+        else:
+            s = history.sample(collector, datetime.fromtimestamp(now, UTC))
+            sent = history.check(self.reg.base, self.host, s, now, send)
+        if sent:
             self.log("memory_warned", host=self.host)
 
     def start_memory_history(self, every: float = history.EVERY_S) -> threading.Thread:
@@ -1360,6 +1378,38 @@ class TeamSupervisor:
                 time.sleep(every)
 
         t = threading.Thread(target=loop, daemon=True, name="memory-history")
+        t.start()
+        return t
+
+    # ------------------------------------------------------------------ the cards behind agent-job's queue (RM-4)
+    def write_job_line(self) -> bool:
+        """`line.json` beside the queue: what the hub knows of each open card of this host's teams. Written only from an answer:
+        with the hub away the old file ages, and after 15 minutes every job is "the rest"."""
+        got = self.api.job_line(self.host)
+        if not all(isinstance(got.get(k), dict) for k in ("cards", "branches", "members")):
+            return False
+        path = jobs.state_dir() / jobs.LINE_FILE
+        tmp = path.with_suffix(f".{os.getpid()}")
+        tmp.write_text(json.dumps({**got, "at": time.time()}))  # the clock agent-job reads it by
+        tmp.replace(path)
+        return True
+
+    def start_job_line(self, every: float = 60.0) -> threading.Thread:
+        """Its own thread: a hub that answers slowly must delay nothing else."""
+
+        def loop() -> None:
+            failed = ""
+            while True:
+                try:
+                    self.write_job_line()
+                    failed = ""
+                except Exception as e:  # noqa: BLE001  tried again next time
+                    if type(e).__name__ != failed:  # once, not every minute of an outage
+                        failed = type(e).__name__
+                        self.log("job_line_failed", error=f"{failed}: {str(e)[:120]}")
+                time.sleep(every)
+
+        t = threading.Thread(target=loop, daemon=True, name="job-line")
         t.start()
         return t
 

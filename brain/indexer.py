@@ -715,7 +715,7 @@ class Indexer:
         while stop is None or not stop.is_set():
             try:
                 await self.poll_once()
-                if failures and self.alerts:
+                if self.alerts:
                     await self.alerts.recovered()
                 failures = 0
             except asyncio.CancelledError:
@@ -728,6 +728,6 @@ class Indexer:
                     if isinstance(e, AuthExpired):
                         await self.alerts.auth_expired()
                     else:
-                        await self.alerts.poll_failed(safe_error(e), failures)
+                        await self.alerts.poll_failed(failures)
             delay = self.poll_interval_s * (2 ** min(failures, 4) if failures else 1)
             await self.sleep(min(delay, 300.0))

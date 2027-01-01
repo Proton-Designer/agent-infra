@@ -585,20 +585,27 @@ async def list_agents(
     agent_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """Active agents with presence. `status` is effective: offline without a live stream, a heartbeat in the last 120 s or a host
-    that sees the session right now."""
+    that sees the session right now. For a team member its host looked at lately: down or paused is offline, whoever still
+    sends heartbeats for it (a helper process outlives its session), and a turn is busy, also when the member spoke a minute
+    ago. A hook's word is the session's own: one from after the host looked counts for more than the host's."""
     declared = (
         "CASE WHEN p.connected = 1 OR p.heartbeat_at > :cut"
         " THEN COALESCE(p.status, 'offline') ELSE "
         + queue.host_state_sql("a.id", "p.status", ":host")
         + " END"
     )
-    # TASK-232: hook evidence beats what the agent says. A fresh beacon decides, "stopped" stays, a permission wait is silent by
-    # nature and holds for BLOCKED_MAX_S; an old claim of work (or an expired wait) only leaves "there or not".
+    host, host_at = queue.host_now_sql("a.id", ":host")
+    newer = f"(b.at IS NULL OR {host_at} > b.at)"  # the host looked after the hook last spoke
+    # TASK-232: hook evidence beats what the agent says. A fresh beacon decides, "stopped" stays unless the host has seen the
+    # session since, a permission wait is silent by nature and holds for BLOCKED_MAX_S; an old claim of work (or an expired
+    # wait) only leaves "there or not".
     eff = (
-        "CASE WHEN b.state IS NULL THEN "
+        f"CASE WHEN {host} = 'gone' AND NOT COALESCE(b.state IN ('working', 'idle') AND b.at > {host_at}, 0) THEN 'offline'"
+        " WHEN b.state = 'blocked_permission' AND b.at > :gone THEN 'blocked'"
+        f" WHEN {host} = 'busy' AND COALESCE(p.status, '') NOT IN ('blocked', 'away') AND (b.state = 'working' OR {newer}) THEN 'busy'"
+        f" WHEN b.state IS NULL OR (b.state = 'stopped' AND {host} IN ('busy', 'there') AND {newer}) THEN "
         + declared
-        + " WHEN b.state = 'blocked_permission' AND b.at > :gone THEN 'blocked'"
-        " WHEN b.state = 'stopped' THEN 'offline'"
+        + " WHEN b.state = 'stopped' THEN 'offline'"
         " WHEN b.state = 'working' AND b.at > :stale THEN 'busy'"
         " WHEN b.state = 'idle' AND b.at > :stale THEN 'idle'"
         " WHEN " + declared + " = 'offline' THEN 'offline' ELSE 'idle' END"
