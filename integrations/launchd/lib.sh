@@ -173,6 +173,8 @@ launchd_reap() {
 # longer hangs under the job (a service whose wrapper was killed alone keeps the port).
 launchd_recorded() {
   local record p started
+  # a stranger's ".hub" label (the drill's copy) without its own data folder must never find the live hub's record
+  [[ "$1" == com.agent-infra.* ]] || [ -n "${AGENT_INFRA_DATA:-}" ] || return 0
   record="${AGENT_INFRA_DATA:-$HOME/Library/Application Support/agent-infra}/run/${1##*.}.json"  # the service: the label's last part, whatever stands before it
   [ -f "$record" ] || return 0
   python3 -I -S "$(dirname "${BASH_SOURCE[0]}")/../../ops/supervise.py" --members "$record" 2>/dev/null |
@@ -182,7 +184,22 @@ launchd_recorded() {
     done
 }
 
+# launchd_off VERB LABEL [...]: the off-note of a job (ops/offnote.py). Never stops what called it.
+launchd_off() {
+  python3 -I -S "$(dirname "${BASH_SOURCE[0]}")/../../ops/offnote.py" "$@" --pid "$$" >/dev/null 2>&1 || true
+}
+
+# launchd_reload LABEL PLIST [--scheduled]: bootout and bootstrap, with an off-note around it: removed after a good start, and
+# left as "should run" after a bad one (LAUNCHD_WHY says what the reload is for).
 launchd_reload() {
+  local rc=0
+  launchd_off write "$1" --until +600 --why "${LAUNCHD_WHY:-reload}"
+  launchd_swap "$@" || rc=$?
+  if [ "$rc" = 0 ]; then launchd_off clear "$1"; else launchd_off write "$1" --until now --why "the reload failed"; fi
+  return "$rc"
+}
+
+launchd_swap() {
   local label="$1" plist="$2" mode="${3:-}" lc="${LAUNCHCTL:-launchctl}"
   local dom="gui/$(id -u)" gone_s="${LAUNCHD_GONE_S:-25}" tries="${LAUNCHD_TRIES:-3}" poll="${LAUNCHD_POLL_S:-1}" vs="${LAUNCHD_VERIFY_S:-5}"
   local i out end p pid tree="" recorded=""

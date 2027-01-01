@@ -5,14 +5,18 @@ and a throwaway git repo that holds a copy of scripts/, ops/ and integrations/."
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
 
+from ops import hold
 from tests.scripts import fake_launchctl
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -75,12 +79,32 @@ class Rig:
         (self.bin / "pgrep").write_text("#!/bin/sh\nexit 1\n")
         (self.bin / "curl").write_text(
             f'#!/bin/sh\necho "$(git -C "{self.deploy}" rev-parse HEAD 2>/dev/null) $*" >> "{tmp}/curled"\n'
+            f'at="$(git -C "{self.deploy}" rev-parse HEAD 2>/dev/null)"\n'
+            f'[ -f "{tmp}/all_bad" ] && exit 22\n'
+            # the Brain's indexer is red on one sha: /healthz answers 503 with a body
+            f'case "$*" in *8711*) if [ -f "{tmp}/indexer_body" ] && [ "$at" = "$(cat "{tmp}/indexer_sha")" ]; then\n'
+            f'  case " $* " in *" -fsS "*) exit 22 ;; esac; cat "{tmp}/indexer_body"; exit 0; fi ;; esac\n'
+            f'case "$*" in *readyz*) if [ -f "{tmp}/watched" ] && [ "$at" = "$(cat "{tmp}/watched")" ]; then\n'
+            f'  [ -f "{tmp}/dies" ] && echo \'{{"pid": 999}}\' > "{self.data}/hub/hub.db.owner"\n'
+            f'  [ -f "{tmp}/kill_in_soak" ] && {{ rm "{tmp}/kill_in_soak"; . "{tmp}/killgroup"; }}\n'
+            f'  [ -f "{tmp}/loop_ended" ] && {{ echo \'{{"late":[{{"part":"rules","ended":true}},{{"part":"mail bridge","ended":true}}]}}\'; exit 0; }}; fi\n'
+            f'  [ -f "{tmp}/bridge_down" ] && {{ echo \'{{"late":[{{"part":"mail bridge","ended":true}}]}}\'; exit 0; }}\n'
+            f"  echo '{{\"late\":[]}}'; exit 0 ;; esac\n"
             f'[ -f "{tmp}/bad_sha" ] && [ "$(git -C "{self.deploy}" rev-parse HEAD)" = "$(cat "{tmp}/bad_sha")" ] \\\n'
             f'  && grep -qF "{self.deploy}" "{self.agents}/com.agent-infra.hub.plist" && exit 22\nexit 0\n'  # unhealthy only while the plist runs the bad deploy
         )
         # when a process started (stale-code check): long after any deploy unless a test says otherwise
         (self.bin / "ps").write_text(
             f'#!/bin/sh\ncat "{tmp}/started" 2>/dev/null || echo "Fri Jan  1 00:00:00 2100"\n'
+        )
+        # a deploy killed on the spot: its whole process group, and only if that is not the test's own
+        (tmp / "killgroup").write_text(
+            '[ "$(/bin/ps -o pgid= -p $$ | tr -d " ")" != "$TEST_PGID" ] && kill -KILL 0\n'
+        )
+        (self.bin / "launchctl").rename(self.bin / "launchctl.fake")
+        (self.bin / "launchctl").write_text(
+            f'#!/bin/sh\nif [ "$1" = bootstrap ] && [ -f "{tmp}/kill_at_bootstrap" ]; then rm "{tmp}/kill_at_bootstrap"; . "{tmp}/killgroup"; fi\n'
+            f'exec "{self.bin}/launchctl.fake" "$@"\n'
         )
         for f in self.bin.iterdir():
             f.chmod(0o755)
@@ -95,7 +119,7 @@ class Rig:
             "LAUNCHD_PORT_PROBE": str(self.bin / "probe"), "PGREP": str(self.bin / "pgrep"), "CURL": str(self.bin / "curl"),
             "PS": str(self.bin / "ps"), "LAUNCHCTL": str(self.bin / "launchctl"), "LAUNCHD_SETTLE_S": "0",
             "LAUNCHD_POLL_S": "0", "LAUNCHD_GONE_S": "2", "LAUNCHD_FREE_PORTS_S": "2", "LAUNCHD_HEALTHY_S": "2", "LAUNCHD_VERIFY_S": "0",
-            "LIBRARIAN_DIR": str(self.tmp / "librarian"), **env,
+            "LIBRARIAN_DIR": str(self.tmp / "librarian"), "DEPLOY_SOAK_S": "0", "DEPLOY_INDEXER_WAIT_S": "1", "TEST_PGID": str(os.getpgrp()), **env,
         }  # fmt: skip
         e.pop("AGENT_INFRA_DEPLOY", None)
         return subprocess.run(
@@ -105,6 +129,7 @@ class Rig:
             text=True,
             timeout=180,
             cwd=self.src,
+            start_new_session=True,  # a test may kill the deploy's whole group
         )
 
     def head(self) -> str:
@@ -403,3 +428,153 @@ def test_status_flags_a_job_that_started_before_the_deploy(rig):
     old = rig.run("status")
     assert old.returncode != 0
     assert "stale code: hub-node (pid 123) started before the deploy" in old.stdout
+
+
+def test_a_lock_folder_of_a_killed_deploy_does_not_keep_the_next_one_out(rig):
+    (rig.data / "deploy.lock").mkdir(parents=True)
+    (rig.data / "deploy.lock" / "ours").write_text("")
+    rig.data.chmod(0o700)
+    r = rig.run("deploy", rig.a)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "the last deploy was killed" in r.stdout and not (rig.data / "deploy.lock").exists()
+
+
+def test_an_older_deploys_folder_stops_this_one_while_it_is_young(rig):
+    (rig.data / "deploy.lock").mkdir(parents=True)
+    rig.data.chmod(0o700)
+    r = rig.run("deploy", rig.a)
+    assert r.returncode == 1 and "another deploy is running" in r.stderr and not rig.deploy.exists()
+    old = time.time() - 2 * 3600
+    os.utime(rig.data / "deploy.lock", (old, old))
+    r = rig.run("deploy", rig.a)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_a_second_deploy_is_refused_while_one_holds_the_lock(rig):
+    rig.data.mkdir(parents=True, exist_ok=True)
+    rig.data.chmod(0o700)
+    fd = hold.take(str(rig.data))
+    assert fd is not None
+    try:
+        r = rig.run("deploy", rig.a)
+        assert r.returncode == 75 and "another deploy is running" in r.stderr
+        assert not rig.deploy.exists()
+        assert rig.run("deploy", "--dry-run", rig.a).returncode == 0  # looking changes nothing
+    finally:
+        os.close(fd)
+
+
+# ------------------------------------------------------------------- steps, killed deploys, Google away, the soak, last resort
+
+
+def step(rig) -> dict:
+    return json.loads((rig.data / "run" / "deploy.json").read_text())
+
+
+def test_the_steps_are_written_down_and_end_at_done(rig):
+    assert rig.run("deploy", rig.a).returncode == 0
+    assert rig.run("deploy", rig.b).returncode == 0
+    got = step(rig)
+    assert (got["from"], got["to"], got["step"], got["service"]) == (rig.a, rig.b, "done", "")
+
+
+@pytest.mark.parametrize(
+    ("switch", "at"), [("kill_at_bootstrap", "restarting"), ("kill_in_soak", "soak")]
+)
+def test_a_killed_deploy_leaves_its_step_and_the_next_one_starts(rig, switch, at):
+    assert rig.run("deploy", rig.a).returncode == 0
+    (rig.tmp / switch).write_text("")
+    (rig.tmp / "watched").write_text(rig.b)
+    r = rig.run("deploy", rig.b, DEPLOY_SOAK_S="3", DEPLOY_SOAK_EVERY_S="1")
+    assert r.returncode == -signal.SIGKILL, r.stdout + r.stderr
+    assert step(rig)["step"] == at and (rig.data / "deploy.lock" / "ours").exists()
+    assert not hold.deploying(
+        str(rig.data)
+    )  # nobody is at work: the watchdog and the cards know it
+    r = rig.run("deploy", rig.b)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "the last deploy was killed" in r.stdout and step(rig)["step"] == "done"
+
+
+def red_indexer(rig, source: str | None, tried: float = 3) -> None:
+    (rig.tmp / "indexer_sha").write_text(rig.b)
+    (rig.tmp / "indexer_body").write_text(
+        json.dumps({"healthy": False, "error_source": source, "seconds_since_try": tried})
+    )
+
+
+@pytest.mark.parametrize("source", ["google", "neo4j", "network"])
+def test_an_indexer_that_waits_for_somebody_else_is_no_reason_to_roll_back(rig, source):
+    assert rig.run("deploy", rig.a).returncode == 0
+    red_indexer(rig, source)
+    r = rig.run("deploy", rig.b)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert rig.head() == rig.b and f"the Brain indexer waits for {source}" in r.stdout
+
+
+@pytest.mark.parametrize(("source", "tried"), [("ours", 3), (None, 3), ("google", 900)])
+def test_an_indexer_that_is_red_for_no_proven_outside_reason_rolls_back(rig, source, tried):
+    assert rig.run("deploy", rig.a).returncode == 0
+    red_indexer(rig, source, tried)
+    r = rig.run("deploy", rig.b)
+    assert r.returncode == 1 and rig.head() == rig.a, r.stdout + r.stderr
+    assert step(rig)["step"] == "rolled_back"
+
+
+@pytest.mark.parametrize(
+    ("switch", "says"), [("dies", "did not stay up"), ("loop_ended", "a background loop")]
+)
+def test_the_soak_rolls_back_a_hub_that_dies_or_loses_a_loop_after_its_checks(rig, switch, says):
+    assert rig.run("deploy", rig.a).returncode == 0
+    (rig.data / "hub").mkdir(parents=True, exist_ok=True)
+    (rig.data / "hub" / "hub.db.owner").write_text('{"pid": 1}')
+    (rig.tmp / switch).write_text("")
+    (rig.tmp / "watched").write_text(rig.b)
+    r = rig.run("deploy", rig.b, DEPLOY_SOAK_S="3", DEPLOY_SOAK_EVERY_S="1")
+    assert r.returncode == 1 and says in r.stdout, r.stdout + r.stderr
+    assert rig.head() == rig.a and step(rig)["step"] == "rolled_back"
+
+
+@pytest.mark.parametrize(("new", "passes"), [(False, True), (True, False)])
+def test_a_loop_that_had_ended_before_the_switch_holds_no_release_back(rig, new, passes):
+    assert rig.run("deploy", rig.a).returncode == 0
+    (rig.tmp / "bridge_down").write_text("")  # before and after
+    if new:
+        (rig.tmp / "loop_ended").write_text("")  # ... and this release ends one more
+        (rig.tmp / "watched").write_text(rig.b)
+    r = rig.run("deploy", rig.b, DEPLOY_SOAK_S="2", DEPLOY_SOAK_EVERY_S="1")
+    assert (r.returncode == 0) is passes, r.stdout + r.stderr
+    assert rig.head() == (rig.b if passes else rig.a)
+    assert passes or "ended since the switch: rules\n" in r.stdout
+
+
+def test_a_deploy_whose_lock_holder_was_killed_but_still_runs_keeps_the_next_one_out(rig):
+    alive = subprocess.Popen(["/bin/sleep", "60"])
+    try:
+        born = subprocess.run(["/bin/ps", "-o", "lstart=", "-p", str(alive.pid)], capture_output=True, text=True, check=True).stdout  # fmt: skip
+        (rig.data / "deploy.lock").mkdir(parents=True)
+        (rig.data / "deploy.lock" / "ours").write_text(f"{alive.pid} {' '.join(born.split())}\n")
+        rig.data.chmod(0o700)
+        r = rig.run("deploy", rig.a)
+        assert r.returncode == 1 and "is still running" in r.stderr and not rig.deploy.exists()
+    finally:
+        alive.kill()
+        alive.wait()
+    r = rig.run("deploy", rig.a)  # it is gone: its folder is a left-over
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_a_hub_that_stays_up_passes_the_soak(rig):
+    r = rig.run("deploy", rig.a, DEPLOY_SOAK_S="2", DEPLOY_SOAK_EVERY_S="1")
+    assert r.returncode == 0 and "soak: watching the hub for 2s" in r.stdout, r.stdout + r.stderr
+
+
+def test_a_failed_rollback_leaves_no_service_switched_off(rig):
+    assert rig.run("deploy", rig.a).returncode == 0
+    loaded = rig.state / "loaded" / "com.agent-infra.brain-indexer"
+    loaded.unlink()  # restart_all stops at the hub, so only the last resort can load this one
+    (rig.tmp / "all_bad").write_text("")
+    r = rig.run("deploy", rig.b)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "ROLLBACK FAILED too: not healthy: hub brain-mcp brain-indexer" in r.stdout
+    assert loaded.exists() and step(rig)["step"] == "failed"
