@@ -11,7 +11,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-from hub_teams.resources import store
+from hub_teams.resources import control, store
 from scripts import disk_sweep, resources_clean
 from scripts.resources_sim import frame
 
@@ -45,6 +45,8 @@ class Mac:
     free_broken: bool = False
     df_broken: bool = False
     die_after_trim: bool = False
+    state: Path | None = None  # the program's folder: the Pause file lives there
+    pause_mid_pass: bool = False  # Pause is pressed while this pass is looking
     calls: list[tuple[float, list[str], bool, bool]] = field(
         default_factory=list
     )  # (true, argv, colima up, paused)
@@ -67,6 +69,9 @@ class Mac:
     def command(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
         self.calls.append((self.true, argv, self.colima, self.paused))
         code, out = 0 if self.colima else 1, ""
+        if argv == DF and self.pause_mid_pass and self.state is not None:
+            control.set_pause(self.state, True, "the button, in the middle")
+            self.paused = True
         if self.colima and argv == DF:
             out = "garbled" if self.df_broken else f"Filesystem 1024-blocks Used\n/dev/vda1 99999999 {self.used_vm // 1024} 1 1% /x"  # fmt: skip
         elif self.colima and argv == disk_sweep.TRIM:
@@ -153,7 +158,7 @@ def a_pass(
     result: frame.Result,
     seed: int,
 ) -> None:
-    env = {"RESOURCES_CLEAN_TRIM": mode, "RESOURCES_CLEAN_IMAGES": "off", "RESOURCES_CLEAN_FOLDERS": "off",
+    env = {"RESOURCES_CLEAN_TRIM": "" if mode == "on" else mode, "RESOURCES_CLEAN_IMAGES": "off", "RESOURCES_CLEAN_FOLDERS": "off",
            "RESOURCES_CLEAN_CACHES": "off"}  # fmt: skip
     # launchd starts a new program each time: only what is in `state` is remembered
     cleaner = clean.Cleaner(state, Path("/made-up-home"), [], env, practice=practice, command=mac.command, free=mac.free,
@@ -178,6 +183,11 @@ def day(seed: int, state: Path, result: frame.Result, clean: ModuleType = resour
     mode = rng.choices(("on", "practice", "off"), (6, 3, 1))[0]
     fills = rng.random() < 0.15  # the disk fills within an hour or so
     watch = Watch()
+    mac.state = state
+    both = rng.random() < 0.8  # else only one lead has switched it on, and it stays in practice
+    for who in control.approvers()[: 2 if both else 1]:
+        control.switch(state, "trim", who, True)
+    real = "on" if mode == "on" and both else ("practice" if mode == "on" else mode)
     for _ in range(PASSES):
         mac.true += PASS_S + rng.uniform(0, 30)
         mac.free_b = max(
@@ -192,6 +202,14 @@ def day(seed: int, state: Path, result: frame.Result, clean: ModuleType = resour
             mac.skew += rng.choice((-86400, -7200, -1800, -600, 600, 7200, 86400))
             watch.jumped = mac.true
             result.count("clock jumps")
+        if rng.random() < 0.03:  # Pause or Resume between two passes
+            mac.paused = not mac.paused
+            control.set_pause(state, mac.paused, "sim", mac.wall())
+            result.count("pause or resume")
+        elif rng.random() < 0.003:  # a pause file nobody can read counts as paused
+            (state / control.PAUSE).write_text("{not json")
+            mac.paused = True
+        mac.pause_mid_pass = not mac.paused and rng.random() < 0.02
         mac.free_broken = rng.random() < 0.01
         mac.df_broken = rng.random() < 0.02
         mac.die_after_trim = rng.random() < 0.05
@@ -200,7 +218,7 @@ def day(seed: int, state: Path, result: frame.Result, clean: ModuleType = resour
             if again:
                 mac.true += rng.uniform(60, 600)
                 mac.die_after_trim = False
-            if not owes(mac, mode):
+            if not owes(mac, real):
                 watch.short_since = None
             elif watch.short_since is None:
                 watch.short_since = mac.true
@@ -208,7 +226,7 @@ def day(seed: int, state: Path, result: frame.Result, clean: ModuleType = resour
             a_pass(mac, mode, False, state, clean, result, seed)
             if any(c[1] == disk_sweep.TRIM for c in mac.calls[before:]):
                 watch.short_since = None
-            check(mac, watch, mode, result, seed, state)
+            check(mac, watch, real, result, seed, state)
             if watch.short_since is not None and mac.true - watch.short_since > WAIT_S:
                 result.add(seed, mac.true - T0, "the disk was short for hours and no trim came")
                 watch.short_since = None
@@ -221,6 +239,8 @@ def replay(
     trimmed? What a trim gave back is in the readings already, so the made-up one gives nothing."""
     mac = Mac(random.Random(0), trim_does="nothing")  # noqa: S311
     watch, last = Watch(), -1e18
+    for who in control.approvers():
+        control.switch(state, "trim", who, True)
     for at, free in readings:
         if at - last < PASS_S:
             continue
@@ -264,5 +284,7 @@ FAULTS: dict[str, tuple[str, str]] = {
     "it starts Colima": ('        if self.command(["colima", "status"]).returncode != 0:\n            return\n',
                          '        if self.command(["colima", "status"]).returncode != 0:\n            self.command(["colima", "start"])\n'),
     "the panel is told on every pass": ('if practice and last.get("names")', 'if False and last.get("names")'),
+    "Pause not asked right before the trim": ("        if not practice and self.paused():\n            return\n", ""),
+    "the leads' switch is not asked": ('return "on" if control.switched_on(self.state, action) else "practice"', 'return "on"'),
     "never trims": ("if self.free() >= LOW and", "if True or self.free() >= LOW and"),
 }  # fmt: skip
