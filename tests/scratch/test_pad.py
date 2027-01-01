@@ -384,10 +384,8 @@ async def test_when_he_sends_it_the_card_says_the_words_are_not_his(pad):
     await pad.send_now(HIM, note, LATER)
     await pad.turn(LATER)
     ((_, _, body),) = await tasks(pad)
-    assert (
-        body.startswith("Written by ")
-        and "not by Ayman, who then pressed Send" in body.splitlines()[0]
-    )
+    details = body.split("\n\n")[1]  # the card is its title, then its details
+    assert details.startswith("Written by ") and "not by Ayman, who then pressed Send" in details
     assert "in Ayman's own words" not in body
 
 
