@@ -28,6 +28,11 @@ from hub_teams import jobs
         (["bash", "-lc", "echo hunter2.sh"], "bash -c"),
         (["python", "-W", "ignore", "tools/a.py", "hunter2"], "python a.py"),
         (["python", "-", "hunter2"], "python"),
+        (["docker", "--password", "hunter2", "login"], "docker"),
+        (["cargo", "--token", "hunter2", "publish"], "cargo"),
+        (["uv", "run", "--token", "hunter2", "pytest"], "uv run"),
+        (["uv", "run", "--python=3.12", "--frozen", "pytest"], "pytest"),
+        (["git", "push", "origin"], "git push"),
         ([], "?"),
     ],
 )  # fmt: skip

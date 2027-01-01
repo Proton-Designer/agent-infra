@@ -815,6 +815,7 @@ def _finish(child: subprocess.Popen, lane: str, started: float) -> tuple[int, in
 
 _WORD = re.compile(r"[\w.:-]{1,60}")
 _UV_VALUE = ("--directory", "--with", "--python", "-p", "--project", "--env-file", "--group", "--extra")  # fmt: skip
+_UV_ALONE = ("--frozen", "--locked", "--no-sync", "--no-dev", "--all-extras", "--all-groups", "--isolated", "--offline", "--no-project", "-q", "--quiet")  # fmt: skip
 
 
 def kind_of(command: list[str]) -> str:
@@ -830,7 +831,12 @@ def kind_of(command: list[str]) -> str:
         elif head == "uv" and words[1:2] == ["run"]:
             words = words[2:]
             while words and words[0].startswith("-"):
-                words = words[2:] if words[0] in _UV_VALUE else words[1:]
+                if words[0] in _UV_VALUE:
+                    words = words[2:]
+                elif words[0] in _UV_ALONE or "=" in words[0]:
+                    words = words[1:]
+                else:  # an option not known here: what follows it may be its value
+                    return "uv run"
         else:
             break
     if not words:
@@ -854,8 +860,9 @@ def kind_of(command: list[str]) -> str:
         name = os.path.basename(script)
         return f"{program} {name}"[:80] if _WORD.fullmatch(name) else program
     if program in ("make", "npm", "pnpm", "yarn", "cargo", "go", "docker", "just", "swift", "git"):
-        if plain and _WORD.fullmatch(plain[0]):
-            return f"{program} {plain[0]}"
+        # the first argument only: after an option, a word may be that option's value
+        if rest and not rest[0].startswith("-") and _WORD.fullmatch(rest[0]):
+            return f"{program} {rest[0]}"
     return program[:80]
 
 
