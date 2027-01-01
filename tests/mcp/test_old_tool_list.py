@@ -7,10 +7,12 @@ from __future__ import annotations
 import ast
 import json
 import re
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
+from hub.console import timefmt
 from hub.mcp import board_tools, compact, core_tools, output, tool_lists, tools
 from hub.mcp.hub import McpHub
 from tests.mcp.conftest import Env, open_env, parse, with_env
@@ -245,7 +247,9 @@ async def test_his_page_says_which_list_an_app_has_and_pushes_nothing(env: Env):
     before = await state.db.fetchone("SELECT COUNT(*) AS n FROM messages")
     for name in ("gpt", "claude", "gem"):
         await older(env, name, "react", "get_message")
-    old = await card("gpt", "chatgpt")
+    with pytest.MonkeyPatch.context() as mp:  # read in the same year: an earlier one is shown with it
+        mp.setattr(timefmt, "now", lambda: datetime(2026, 11, 28, 12, tzinfo=UTC))
+        old = await card("gpt", "chatgpt")
     assert old and re.fullmatch(
         rf"tool list from Nov 24, \d+:\d\d [AP]M CT, {n - 2} of {n} tools: refresh the connector in ChatGPT",
         old["line"],
