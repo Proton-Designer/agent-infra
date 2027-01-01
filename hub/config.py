@@ -15,6 +15,8 @@ class Settings(BaseSettings):
     db_path: str = "data/hub.db"
     log_level: str = "INFO"
     wake_enabled: bool = True  # the wake dispatcher (docs/20 §8); caps always apply
+    # E4: a ring whose tmux session is gone twice. "practice": written down; "on": the wake is taken away and registered anew
+    wake_repair: Literal["practice", "on"] = "practice"
     wake_timezone: str = (
         "America/Chicago"  # quiet_hours without a `tz`, and every console clock (CONSOLE-TIME-CT)
     )

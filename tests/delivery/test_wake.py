@@ -627,6 +627,51 @@ async def test_node_failures_and_free_text_errors_are_recorded_safely(rig):
     assert (await rig.log("tm"))[-1]["error"] == "pane_not_found"
 
 
+async def _ring_answers(rig, node, room, error: str) -> None:
+    await rig.say("sender", room)
+    _, data = node.queue.get_nowait()
+    assert await rig.d.on_result("node-mini", {"id": data["id"], "ok": False, "error": error})
+    rig.clock.advance(61)
+
+
+@pytest.mark.parametrize("on", [True, False], ids=["on", "practice"])
+async def test_a_target_whose_session_is_gone_twice_in_a_row_is_taken_away_when_switched_on(
+    rig, on
+):
+    rig.d.repair_targets = on
+    node = rig.hub.app.state.notifier.subscribe("node-mini")
+    await rig.agent("tm", {"type": "tmux", "target": {"session_id": SESSION}}, machine="mini")
+    room = await rig.dm("sender", "tm")
+
+    async def state() -> tuple[bool, list[str]]:
+        has = await rig.hub.db.fetchone("SELECT wake FROM agents WHERE id='tm'")
+        said = await rig.hub.db.fetchall("SELECT action FROM audit_log WHERE target='tm' AND action LIKE 'wake.target%'")  # fmt: skip
+        return has["wake"] is not None, [r["action"] for r in said]
+
+    for error in ("unknown_session", "pane_busy", "unknown_session"):  # never two in a row
+        await _ring_answers(rig, node, room, error)
+    assert await state() == (True, [])
+    await _ring_answers(rig, node, room, "unknown_session")
+    assert await state() == ((False, ["wake.target_dropped"]) if on else (True, ["wake.target_would_drop"]))  # fmt: skip
+    if not on:
+        await _ring_answers(rig, node, room, "unknown_session")
+        assert await state() == (True, ["wake.target_would_drop"])  # said once for one registration
+
+
+async def test_a_failure_from_before_the_member_registered_again_does_not_count(rig):
+    rig.d.repair_targets = True
+    node = rig.hub.app.state.notifier.subscribe("node-mini")
+    await rig.agent("tm", {"type": "tmux", "target": {"session_id": SESSION}}, machine="mini")
+    room = await rig.dm("sender", "tm")
+    await _ring_answers(rig, node, room, "unknown_session")
+    at = rig.clock().strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+    async with rig.hub.db.write() as c:
+        await c.execute("INSERT INTO audit_log(id, at, agent_id, action) VALUES ('reg', ?, 'tm', 'agent.wake')", (at,))  # fmt: skip
+    rig.clock.advance(1)
+    await _ring_answers(rig, node, room, "unknown_session")
+    assert (await rig.hub.db.fetchone("SELECT wake FROM agents WHERE id='tm'"))["wake"]
+
+
 async def test_a_node_that_never_answers_is_logged_as_no_result(rig):
     node = rig.hub.app.state.notifier.subscribe("node-mini")
     await rig.agent("tm", {"type": "tmux", "target": {"session_id": SESSION}}, machine="mini")
