@@ -73,7 +73,7 @@ def _running(c: copy.Copy, job: str, word: str) -> int | None:
     """The process of a periodic job that is at work this moment, by the words of its command."""
     for pid in reversed(c.family(job)):
         got = subprocess.run(
-            ["/bin/ps", "-o", "command=", "-p", str(pid)],
+            ["/bin/ps", "-ww", "-o", "command=", "-p", str(pid)],
             capture_output=True, text=True, timeout=10, check=False,
         ).stdout  # fmt: skip
         if word in got:
