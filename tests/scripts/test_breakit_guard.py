@@ -47,7 +47,7 @@ def test_a_folder_of_its_own_is_taken_and_a_link_to_a_live_one_is_not(tmp_path: 
         guard.root(tmp_path / "innocent", tmp_path)
 
 
-@pytest.mark.parametrize("number", [*guard.LIVE_PORTS, 80, 18699, 18800])
+@pytest.mark.parametrize("number", [*sorted(guard.LIVE_PORTS), 80, 18699, 18800])
 def test_only_the_drills_ports(number: int) -> None:
     with pytest.raises(guard.Refused):
         guard.port(number)

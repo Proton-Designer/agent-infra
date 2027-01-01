@@ -30,7 +30,11 @@ def restart_hub(c: copy.Copy, takeover: str) -> None:
 def services(c: copy.Copy, module: str) -> list[int]:
     """The live processes that ARE the service (not the wrappers above it), of the copy only: by the module in their argv."""
     out = subprocess.run(
-        ["/bin/ps", "-axo", "pid=,command="], capture_output=True, text=True, timeout=20, check=True
+        ["/bin/ps", "-axwwo", "pid=,command="],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=True,
     ).stdout
     found = []
     for line in out.splitlines():
