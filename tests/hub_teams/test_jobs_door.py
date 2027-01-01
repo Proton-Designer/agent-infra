@@ -183,7 +183,7 @@ def test_status_says_which_running_job_is_idle(host, monkeypatch, capsys):
     held = {"who": "eng", "lane": "test", "what": "a slow one", "since": jobs.clock() - 900, "pid": 1, "idle_since": jobs.clock() - 600}  # fmt: skip
     empty = {"slots": [], "of": 1, "queued": [], "peak_mb": {}}
     said = {jobs.HEAVY: {**empty, "slots": [held], "queued": [{"who": "other", "position": 1, "eta_s": None}]}, "deploy": empty,
-            "memory_pressure": 1, "memory_free_pct": 50, "disk_free_gb": None, "disk_hold": ""}  # fmt: skip
+            "memory_pressure": 1, "memory_free_pct": 50, "disk_free_gb": None, "disk_hold": "", jobs.DRILL: empty}  # fmt: skip
     monkeypatch.setattr(jobs, "status", lambda: said)
     assert jobs.main(["status"]) == 0
     assert "idle 10 min while others wait: would ask eng" in capsys.readouterr().out
