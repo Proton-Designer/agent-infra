@@ -151,19 +151,27 @@ async def _unread(
     return rows if until is None else [r for r in rows if r["seq"] <= until.get(r["rid"], 0)]
 
 
-async def _held(db: Database, agent: Any, now: datetime, tz: str) -> bool:
-    """Quiet or paused on purpose: nobody is expected to read, and nothing is said until it ends."""
+async def _held(
+    db: Database, agent: Any, now: datetime, tz: str, after_s: float = Config.after_s
+) -> bool:
+    """Quiet, paused or asleep on purpose: nobody is expected to read, and nothing is said until it ends."""
     from hub.delivery.wake import quiet_state
     from hub.limits.manager import Limits
     from hub.rules import service as rules
+    from hub.teams import wake_rules
 
-    if await Limits.is_paused(db) or await rules.hold_wake(db, agent["id"]):
+    if await Limits.is_paused(db):
         return True
     if await db.fetchone(
         "SELECT 1 FROM team_members tm JOIN teams t ON t.id=tm.team_id WHERE tm.agent_id=?"
         " AND tm.removed_at IS NULL AND t.status='paused'",
         (agent["id"],),
     ):
+        return True
+    if await db.fetchone("SELECT 1 FROM asleep WHERE agent_id=?", (agent["id"],)):
+        # RM-6: with no reason to open it, it reads when it is next up. A reason it was not opened for is never silent
+        return not await wake_rules.overdue(db, agent["id"], now, timedelta(seconds=after_s))
+    if await rules.hold_wake(db, agent["id"]):
         return True
     try:
         hours = json.loads(agent["wake"] or "{}").get("quiet_hours")
@@ -177,6 +185,8 @@ async def cause(db: Database, agent: Any, oldest: str) -> str:
     from hub.console.agents import CUT_OFF_SQL
 
     agent_id = agent["id"]
+    if await db.fetchone("SELECT 1 FROM asleep WHERE agent_id=?", (agent_id,)):
+        return "it is asleep and was not opened: see its team's supervisor and window"
     # a chat persona speaks through its connector's sign-in, and through one of its own while it is being moved to its own address
     door = await db.fetchone(
         "SELECT door_id FROM personas WHERE agent_id=? AND revoked_at IS NULL", (agent_id,)
@@ -320,9 +330,9 @@ async def sweep(db: Database, notifier: Any, cfg: Config, now: datetime | None =
                 continue
             tell: list[Any] = []
             if not state["alerted"]:  # not told when it began: is there still a reason not to?
-                if (owners or not await _held(db, agent, now, cfg.tz)) and not await _said(
-                    db, agent_id, state["since"], bool(owners), quiet_since
-                ):
+                if (
+                    owners or not await _held(db, agent, now, cfg.tz, cfg.after_s)
+                ) and not await _said(db, agent_id, state["since"], bool(owners), quiet_since):
                     tell = rows
             elif owners and not state.get("owner"):  # his own words joined: once
                 state["owner"] = True
@@ -340,7 +350,7 @@ async def sweep(db: Database, notifier: Any, cfg: Config, now: datetime | None =
             continue
         if rows[0]["created_at"] > due:
             continue
-        if not owners and await _held(db, agent, now, cfg.tz):
+        if not owners and await _held(db, agent, now, cfg.tz, cfg.after_s):
             held.setdefault(agent_id, rows[0]["created_at"])  # LOOKBACK_S must not forget it
             continue
         held.pop(agent_id, None)
@@ -391,6 +401,7 @@ _DIED = (
     f" AND NOT EXISTS (SELECT 1 FROM agent_turns u WHERE u.agent_id=a.id AND (u.ended_at >= {_THEN} OR u.started_at > {_AFTER}))"
     " AND NOT EXISTS (SELECT 1 FROM team_member_state s WHERE s.agent_id=a.id AND s.state != 'down'"
     f" AND s.reported_at > {_AFTER})"
+    " AND NOT EXISTS (SELECT 1 FROM asleep z WHERE z.agent_id=a.id)"  # RM-6: closed on purpose, not hung
     " AND NOT EXISTS (SELECT 1 FROM agent_usage g WHERE g.agent_id=a.id AND ((g.five_hour_pct >= :full"
     " AND g.five_hour_resets_at > :now) OR (g.seven_day_pct >= :full AND g.seven_day_resets_at > :now)))"
 )
@@ -423,7 +434,7 @@ async def silent(
     after: dict[str, Any] = {}
     for f in found:
         agent = agents.get(f["id"])
-        if agent is None or f["id"] in told or await _held(db, agent, now, cfg.tz):
+        if agent is None or f["id"] in told or await _held(db, agent, now, cfg.tz, cfg.after_s):
             continue
         if await machines.away(db, f["id"], now):
             continue  # it sleeps with its machine
@@ -514,7 +525,7 @@ async def reach(db: Database, notifier: Any, cfg: Config, now: datetime | None =
             if (
                 agent["lifecycle"] != "permanent"
                 or wake in NO_RING
-                or await _held(db, agent, now, cfg.tz)
+                or await _held(db, agent, now, cfg.tz, cfg.after_s)
             ):
                 continue
             if mode == "shadow":

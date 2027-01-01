@@ -33,11 +33,11 @@ READS_BEFORE_WRITES = {
         rooms/service.py:ensure_dm rules/hygiene.py:_mark_merged,apply_refs rules/service.py:refresh_notices
         scratch/service.py:turn
         sorter/service.py:_fetch,_read,_reclaim,_take,clean
-        teams/ask_owner.py:answer,deliver teams/binding.py:commit teams/blocked_clock.py:sweep
+        teams/ask_owner.py:answer,deliver teams/backup_told.py:sweep teams/binding.py:commit teams/blocked_clock.py:sweep
         teams/coverage.py:_expire,archive_dead teams/delivery.py:sweep,_tick,_ping,opened_message teams/derive.py:_park,chase_reviewers
         teams/directive_files.py:purge teams/directives.py:assign_waiting teams/discipline.py:sweep
         teams/forgotten.py:_tell_backlog teams/ledger.py:add teams/pipeline.py:add_task,set_parent,_send_voice,notify_blocker
-        teams/pipeline.py:block_task,unblock_task teams/project_tasks.py:_repost teams/provision.py:expire_stale,sweep_silent teams/reports.py:remind_overdue
+        teams/pipeline.py:block_task,unblock_task,set_priority teams/sleep.py:tell_loud teams/project_tasks.py:_repost teams/provision.py:expire_stale,sweep_silent teams/reports.py:remind_overdue
         messages/breaks.py:ring_due teams/service.py:create_team teams/truth.py:_follow_rebases
         domains/service.py:ensure_seeded""",
     LOOP: """

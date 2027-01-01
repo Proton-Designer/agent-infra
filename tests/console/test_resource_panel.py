@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from hub_teams.resources import judge, readings
 from tests.console.test_console import fake_probe, login
 from tests.machines.test_machines import GIB, METRICS, make
 
@@ -170,3 +171,22 @@ async def test_pause_is_one_button_for_the_owner_and_shows_since_when_and_by_who
     await put(hub, picture(pause={"paused": False, "at": stamp(), "by": "lead"}, on=["trim"]))
     h = await panel(c)
     assert "Paused since" not in h and "Acting by itself: trim." in h and "Asked to" not in h
+
+
+def docker_row(machine: tuple[int, int] | None) -> dict:
+    got = judge.resources(
+        readings.Reading(at=0.0), None, {}, {"text": "steady"}, {"text": "steady"}, machine
+    )
+    return next(x for x in got if x["key"] == "docker")
+
+
+@pytest.mark.asyncio
+async def test_the_docker_machine_shows_under_its_own_name(hub):
+    hub.app.state.console_probe = fake_probe()
+    c = await login(hub)
+    await put(hub, picture(resources=[docker_row((400 * 1024**2, 2 * GIB))]))
+    h = await panel(c)
+    assert "Docker memory" in h and "0.4 GB free of 2.0 GB" in h and "would be tight" in h
+    await put(hub, picture(resources=[docker_row(None)]))
+    h = await panel(c)
+    assert "Docker memory" in h and "free of" not in h

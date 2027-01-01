@@ -100,11 +100,17 @@ have picked when that is another (test and build only; deploys keep their own sl
 runs on the commit somebody holds the turn to ship for, or it was started with `--card` of the card marked below), card whose review verdict is still missing or that another card waits on, the rest (short before long); equal ones
 take turns by team.
 
-- The card is `--card <id>`, else the card of the branch the job runs in (`uv run --directory` and `make -C` are followed; a
-  `cd` inside `sh -c` is not).
+- The folder the job works in is the one `uv run --directory`, `make -C` or the first `cd` of a `sh -c` script names, else
+  its own.
+- The card is `--card <id>`; else the card the hub has for that folder's branch; else the one named by `(card: <id>)` in the
+  branch's newest own commit that is not on main, if still open; else the card the member moved into progress last (24 h).
+- Long is a `make check`, or work that took 10 minutes or more last time: the same command, or for a script the same make
+  targets and pytest files in the same repository. Work never run before counts as short.
 - The supervisor writes `line.json` beside the queue every minute from `GET /v1/job-line`. Missing or older than 15 minutes:
   every job is "the rest", and the line says so (`line_file`). The log says `job_line_failed` once per kind of failure.
-- Urgent counts when Ayman or a team lead posted the card with that priority; a card's priority cannot be changed later.
+- Urgent counts when Ayman or the card's lead marked it: the last change of its priority, else the card as it was posted.
+  The lead changes it on their own team's open cards, Ayman on any open card: on the card in the console, with
+  `update_task(message_id, priority=...)` or `PUT /v1/tasks/{id}/priority`. Each change is an audit row `task.priority`.
 - While a job queued by an older copy of `agent-job` waits, the old order holds for all (`old_copy`).
 - A team that does not ship with the turn: its lead runs `agent-job release --card ID` (`--off` takes it back), and the jobs
   of the release check are started with that `--card`. One card per team; the mark ends after 6 h or when the card is done.
@@ -120,6 +126,10 @@ restarts nothing ("practice": leftovers only say what a later step would do). It
 - While it writes, the supervisor takes no memory sample of its own; it still warns, and sends the file with its health report.
   If the program stops for 3 minutes the supervisor samples again.
 - A figure that could not be read says "not known" and never lets the level fall.
+- Docker memory (`docker.py`): the Docker machine (Colima) has a fixed 2 GB and no swap, and macOS cannot see inside it. Once a
+  minute, only while it runs and never starting it, `colima ssh -- free -b`; the row `docker` in `resources.json` holds what a new
+  container can still get (`free`, bytes). Under 500 MB it says it "would be tight", under 200 MB "would be danger" (also kept per
+  minute in `health.jsonl` as `docker_free` and `docker_would`); the level does not count it yet. First values, from one full check.
 - Refresh, in practice (`refresh.py`): once a minute it asks which grown sessions and services could be restarted now, and restarts
   nothing. Each verdict with its reasons is in `refresh.jsonl`; what the panel shows goes to `did.jsonl` once a day for each.
   `HUB_REFRESH=off` stops it looking (and with it the "who may sleep" lines below). The growth lines (450 MB a session, 600 MB a service) are first values from one evening.
@@ -129,6 +139,12 @@ restarts nothing ("practice": leftovers only say what a later step would do). It
   typed words, question, a conversation that moved within an hour); the hub adds what only it knows (the setting, an unread message,
   an open question, a directive not yet answered, a card waiting for its verdict, a card worked on in the last 3 h) and keeps a line in `sleep_practice` on each
   change and every 10 minutes (7 days). The resource panel says who would sleep. With the hub out of reach no line is written.
+- Asleep and awake (RM-6 step 2): the supervisor can close one member to sleep (`sleep_member`; **nothing calls it yet**) and
+  opens it again by itself. While a member sleeps no crash check restarts it and no ring reaches it. It is opened, two at a
+  time, when a message or card gives a reason (docs/20-messaging-hub.md, "Asleep, and what wakes") or somebody presses Wake on
+  the team page: the same conversation (`--resume`), Remote Control as it was, then the ring. Two failed starts are told to
+  its lead and to Ayman, and it tries again after 5 minutes. Stop, Resume and a team Start or Stop end the sleep. Pausing the
+  manager stops only putting to sleep. With the hub out of reach sleepers stay asleep: nothing can reach them anyway.
 
 ### The clean pass (`python -m scripts.resources_clean`)
 

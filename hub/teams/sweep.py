@@ -12,7 +12,17 @@ from hub import alive
 from hub.gates import recorder
 from hub.gates import service as gates
 from hub.rules import hygiene
-from hub.teams import blocked_clock, cardtruth, delivery, discipline, forgotten, pipeline, provision
+from hub.teams import (
+    backup_told,
+    blocked_clock,
+    cardtruth,
+    delivery,
+    discipline,
+    forgotten,
+    pipeline,
+    provision,
+    sleep,
+)
 
 log = logging.getLogger("hub.teams")
 
@@ -36,6 +46,10 @@ async def sweep_once(state: Any) -> bool:
         state.db, state
     )  # TASK-188: active member with no open pipeline task -> session-start line + team-page warning
     await hygiene.sweep(state.db, state)  # RULES.md: stale cards in progress, too many in flight
+    await backup_told.sweep(state.db, state)
+    await sleep.tell_loud(
+        state.db, state
+    )  # RM-6 part A: "now" said far more than by others: the lead is told
     await forgotten.sweep(
         state.db, state
     )  # HUB-WAIT-METRICS + CARD-TRUTH B7: a forgotten card in progress, a review with no verdict for a day: to the lead

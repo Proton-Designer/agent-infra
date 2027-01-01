@@ -44,15 +44,16 @@ class Box:
         return signins.check(self.record, "mini", now, self.send, lambda label: self.answers.get(label))  # fmt: skip
 
 
-def test_said_once_at_seven_three_one_and_when_it_can_end(home):
+def test_said_once_at_three_and_two_days_and_when_it_can_end(home):
     box = Box(home)
-    assert box.look(8) == []
-    for days in (6.9, 6, 4, 2.9, 2, 0.9, 0.5, -0.5, -1):
+    assert box.look(8) == [] and box.look(3.1) == []
+    for days in (2.9, 2.5, 2, 0.9, 0.5, -0.5, -1):
         box.look(days)
-    assert len(box.sent) == 4
+    assert len(box.sent) == 3
     first = box.sent[0]
     assert "ends between 16 Jan" in first[0] or "ends between 17 Jan" in first[0]
-    assert "`claude auth login`" in first[0] and "on mini" in first[0]
+    assert "tap Sign in again" in first[0] and "on mini" in first[0]
+    assert "Terminal" not in "".join(line for line, _ in box.sent)
     assert first[1] == {"kind": "claude_signin", "host": "mini", "account": "main"}
     assert "can end at any time now" in box.sent[-1][0]
 
@@ -62,7 +63,7 @@ def test_a_renewed_login_is_counted_from_its_new_date(home):
     box.look(2)
     box.answers["main"] = signins.Status(True, ENDS + timedelta(days=30))
     assert box.look(2) == []
-    assert box.look(-25) == ["main"]  # 25 days later: 5 days before the new date
+    assert box.look(-27.5) == ["main"]  # 29.5 days later: 2.5 days before the new date
 
 
 def test_signed_out_is_said_at_the_second_look_once_and_a_new_sign_in_resets_it(home):
@@ -152,19 +153,19 @@ def test_a_failed_send_is_tried_again(home):
     box = Box(home)
     box.broken = True
     with pytest.raises(ApiError):
-        box.look(5)
+        box.look(2.5)
     box.broken = False
-    assert box.look(5) == ["main"]
+    assert box.look(2.5) == ["main"]
 
 
-def test_each_account_folder_is_looked_at_and_named_in_its_command(home):
+def test_each_account_folder_is_looked_at_and_named(home):
     (home / ".claude-b").mkdir()
     (home / ".claude-b" / ".claude.json").write_text(json.dumps({"oauthAccount": {"x": 1}}))
     (home / ".claude-empty").mkdir()
     box = Box(home)
     box.answers["claude-b"] = signins.Status(True, ENDS)
-    assert box.look(5) == ["claude-b", "main"]
-    assert "`CLAUDE_CONFIG_DIR=~/.claude-b claude auth login`" in box.sent[0][0]
+    assert box.look(2.5) == ["claude-b", "main"]
+    assert "the Claude account 'claude-b' on mini" in box.sent[0][0]
     # its file emptied by the logout: still looked at, because it was signed in before
     (home / ".claude-b" / ".claude.json").write_text("{}")
     box.answers["claude-b"] = signins.Status(False, None)

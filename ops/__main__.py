@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import shutil
+import sqlite3
 import sys
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 from ops import backup as bk
+from ops import dbguard, measure
 from ops import health as hl
 from ops import services as sv
 from ops.config import EX_CONFIG, ConfigError, argv, check_service, load_prod_env, service_env
@@ -88,6 +92,8 @@ def cmd_run(a: argparse.Namespace) -> int:
         for k in sorted(env):
             print(f"{k}={'<set>' if 'PASSWORD' in k or 'TOKEN' in k else env[k]}")
         return 0
+    if a.service == "hub" and (word := dbguard.before_start(lay.hub_db, lay.backups, lay.data / "run")):  # fmt: skip
+        print(word, file=sys.stderr, flush=True)
     os.chdir(lay.data)  # NOT the repo: pydantic's env_file=".env" would otherwise load a dev .env
     # through ops/supervise.py: the service runs in its own process group and nothing of it survives a stop
     takeover = site.get(
@@ -191,12 +197,37 @@ def cmd_backup(a: argparse.Namespace) -> int:
     lay = layout()
     try:
         dest = bk.backup_sqlite(lay.hub_db, lay.backups)
-    except bk.BackupError as e:
+    except (bk.BackupError, OSError, sqlite3.Error) as e:
+        # this job is the only one that rotates: also on a night without a backup
+        rotate_logs(lay.logs)
         print(f"backup failed: {e}", file=sys.stderr)
+        with contextlib.suppress(OSError):  # no room for a note either: the disk has its own alarm
+            bk.failed(lay.data / "run", e)
         return 1
+    bk.worked(lay.data / "run")
     gone = bk.rotate(lay.backups, a.keep)
     rotated = rotate_logs(lay.logs)
     print(f"backup {dest.name} ok; rotated out {len(gone)} old backup(s), {len(rotated)} log(s)")
+    return 0
+
+
+def cmd_measure(a: argparse.Namespace) -> int:
+    lay = layout()
+    file = measure.path(lay)
+    if a.show:
+        rows = measure.read(file)[-a.show :]
+        print("\n".join(measure.say(r) for r in rows) or "no day measured yet")
+        return 0
+    if not lay.hub_db.is_file():
+        print("measure: no hub database", file=sys.stderr)
+        return 1
+    try:
+        public = load_prod_env(lay.prod_env).get("HUB_PUBLIC_BASE_URL", "")
+    except (ConfigError, OSError):
+        public = ""
+    line = measure.take(lay, datetime.now(UTC), os.environ.get("HUB_TOKEN_SELFTEST", ""), public)
+    measure.keep(file, line)
+    print(measure.say(line))
     return 0
 
 
@@ -286,11 +317,18 @@ def main(args: list[str] | None = None) -> int:
     hb.add_argument("args", nargs=argparse.REMAINDER)
     hb.set_defaults(fn=cmd_hub)
     b = sub.add_parser("backup")
-    b.add_argument("--keep", type=_keep, default=bk.KEEP)
+    b.add_argument(
+        "--keep",
+        type=_keep,
+        help="keep only the newest N (without it: the newest few and one per day)",
+    )
     b.set_defaults(fn=cmd_backup)
     rc = sub.add_parser("restore-check")
     rc.add_argument("file")
     rc.set_defaults(fn=cmd_restore_check)
+    m = sub.add_parser("measure")
+    m.add_argument("--show", type=int, metavar="DAYS", help="print the last days, measure nothing")
+    m.set_defaults(fn=cmd_measure)
     sub.add_parser("health").set_defaults(fn=cmd_health)
     sub.add_parser("ram").set_defaults(fn=cmd_ram)
     for name, fn in (("ports", cmd_ports), ("url", cmd_url)):

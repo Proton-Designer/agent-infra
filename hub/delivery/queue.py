@@ -20,7 +20,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from hub.db.conn import Database
-from hub.delivery import addressed, quota, received
+from hub.delivery import addressed, quota, received, signed_out
 from hub.limits.manager import Limits
 
 log = logging.getLogger("hub.queue")
@@ -135,7 +135,7 @@ async def eta_s(db: Database, agent_id: str, now: datetime | None = None) -> int
 
 # ------------------------------------------------------------------------------------------------ where the recipient is
 async def availability(db: Database, agent_id: str, now: datetime | None = None) -> dict[str, Any]:
-    """{state: busy|idle|offline|paused, last_seen, source}"""
+    """{state: busy|idle|asleep|offline|paused, last_seen, source}"""
     now = now or datetime.now(UTC)
     agent = await db.fetchone("SELECT revoked_at FROM agents WHERE id=?", (agent_id,))
     pres = await db.fetchone(
@@ -170,6 +170,8 @@ async def availability(db: Database, agent_id: str, now: datetime | None = None)
         return {**out, "state": "offline"}
     if paused_team is not None or await Limits.is_paused(db):
         return {**out, "state": "paused"}
+    if await db.fetchone("SELECT 1 FROM asleep WHERE agent_id=?", (agent_id,)):
+        return {**out, "state": "asleep"}  # RM-6: closed by its host, which opens it for what wakes
     gone = sup is not None and (sup["state"] == "down" or sup["identity"] == "lost")
     if gone or not (live or (sup is not None and sup["identity"] == "ok")):
         return {**out, "state": "offline"}
@@ -226,7 +228,21 @@ async def delivery(
         }
     a = await availability(db, agent_id, now)
     state = str({"busy": "queued", "idle": "delivered"}.get(a["state"], a["state"]))
+    at = (now or datetime.now(UTC)).timestamp()
+    if state != "paused" and await signed_out.holds(db, agent_id, at):  # SIGNED-OUT-HOLD
+        return {
+            "agent": agent_id,
+            "state": "queued",
+            "note": "its Claude session is signed out: it reads this once Ayman has signed in again",
+            "check_after_s": 600,
+        }
     out: dict[str, Any] = {"agent": agent_id, "state": state}
+    if state == "asleep":  # RM-6: said to the sender, with how to say "now"
+        from hub.teams import wake_rules  # late: the teams package reads this module
+
+        woken = await wake_rules.wakes(db, agent_id, seq, now or datetime.now(UTC))
+        out["note"] = ASLEEP_WAKES if woken else ASLEEP_NOTE
+        return {**out, "check_after_s": 60 if woken else 600}
     if state == "queued":
         out["position"] = await position(db, agent_id, seq)
         out["eta_s"] = await eta_s(db, agent_id, now)
@@ -240,6 +256,8 @@ async def delivery(
 
 
 NOT_WAKEABLE_NOTE = "not wakeable: will be read at its next turn"
+ASLEEP_WAKES = "asleep: this opens it; do not resend"
+ASLEEP_NOTE = "asleep: it reads this when it is next up. If it must act before that, send with now=true (4 per hour)"
 
 
 async def not_wakeable(db: Database, agent_id: str) -> bool:

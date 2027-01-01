@@ -194,7 +194,7 @@ def test_a_missing_reading_is_never_calm():
     rows = judge.resources(readings.Reading(0), None, {}, {"out_in_s": None, "text": "no forecast"}, {"out_in_s": None, "text": "no forecast"})  # fmt: skip
     assert [
         r["key"] for r in rows
-    ] == "memory disk cpu gpu procs files network heat screen plan".split()
+    ] == "memory disk cpu gpu procs files network heat screen docker plan".split()
     assert all(
         r["used_pct"] is None and r["free"] is None and r["text"] == "not known" for r in rows
     )

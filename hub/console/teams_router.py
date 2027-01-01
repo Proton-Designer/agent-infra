@@ -49,9 +49,9 @@ from hub.limits import get_limits
 from hub.messages import attachments as atts
 from hub.messages import service as messages
 from hub.rooms.errors import HubError
-from hub.teams import pipeline, truth
+from hub.teams import pipeline, sleep, truth
 from hub.teams.api import read_upload
-from hub.teams.common import TITLE_MAX
+from hub.teams.common import PRIORITIES, TITLE_MAX
 from hub.teams.service import (
     MAX_MEMBERS,
 )  # the wizard allows what the hub allows (it was a private 30 against the hub's 40)
@@ -495,6 +495,23 @@ async def member_save(
     return JSONResponse({"ok": True}, headers=SECURITY_HEADERS)
 
 
+@router.post("/agents/teams/{tid}/member/wake")
+async def member_wake(
+    tid: str,
+    request: Request,
+    node: str = Query(max_length=64),
+    ctx: AuthContext = Depends(auth.owner),
+) -> Response:
+    """RM-6: open a sleeping member. Its host does it at its next look."""
+    auth.check_csrf(request)
+    _, _, me = await _member_team(request, tid, node, ctx)
+    if not await sleep.ask_wake(get_db(request), me["agent_id"], ctx.agent_id):
+        return _err("It is not asleep.", 409)
+    return JSONResponse(
+        {"ok": True, "note": "Opening: this takes a few seconds."}, headers=SECURITY_HEADERS
+    )
+
+
 @router.get("/agents/teams/{tid}/member/remove", response_class=HTMLResponse)
 async def member_remove_sheet(
     tid: str,
@@ -807,6 +824,8 @@ async def _task_panel(
         loose_edit=loose_edit,
         outside=outside,
         files=files,
+        prioritize=row is not None and t.get("stage") != "complete",
+        priorities=PRIORITIES,
     )
 
 
@@ -889,6 +908,23 @@ async def task_set_project(
     ctx: AuthContext = Depends(auth.owner),
 ) -> Response:
     return await _set_on_task(request, ctx, task_id, "set_task_project", project_id or None)
+
+
+@router.post("/work/tasks/{task_id}/priority")
+async def task_set_priority(
+    task_id: str,
+    request: Request,
+    priority: str = Form(default="", max_length=10),
+    ctx: AuthContext = Depends(auth.owner),
+) -> Response:
+    auth.check_csrf(request)
+    db = get_db(request)
+    try:
+        await pipeline.set_priority(db, request.app.state, ctx, _ok(task_id), priority)
+    except HubError as e:
+        said = e.detail.get("message") if isinstance(e.detail, dict) else e.detail
+        return _err(str(said), e.status_code)
+    return JSONResponse({"ok": True}, headers=SECURITY_HEADERS)
 
 
 @router.post("/work/tasks/{task_id}/status")

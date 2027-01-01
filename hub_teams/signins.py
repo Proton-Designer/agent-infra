@@ -1,12 +1,12 @@
 """SIGNIN-WARN: a claude.ai login has a fixed end date (using Claude Code does not move it), and every session of that account
-stops together when it is reached. So the host looks at each account on this machine and says so BEFORE: 7, 3 and 1 days
+stops together when it is reached. So the host looks at each account on this machine and says so BEFORE: 3 and 2 days
 before, when it can end at any time, and when it is signed out (which covers every session of the account, in a team or not).
 "Signed out" takes two looks in a row (a date that has passed needs no second one) and is not repeated for an account within
 6 hours: a status that comes and goes would otherwise be news every time. What each look could read is logged when it changes,
 so a login the supervisor cannot read does not fail in silence. A look costs about 0.05 s and 105 MB for a moment per account.
 
-Only `loggedIn`, `authMethod` and `loginExpiresAt` of `claude auth status` are read: its other fields name the person, and no
-credential is ever read, copied or changed. Each thing is said once; the record is on disk, so a restart does not say it again."""
+For the warnings only `loggedIn`, `authMethod` and `loginExpiresAt` of `claude auth status` are read. A sign-in from the hub
+(signin_flow) also compares who was signed in before and after, here in memory only. No credential is ever read or copied. Each thing is said once; the record is on disk, so a restart does not say it again."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from typing import Any
 
 from hub_teams import accounts
 
-STEPS = (7, 3, 1)  # days before the login may first end
+STEPS = (3, 2)  # days before the login may first end
 # The command names the LAST day; its own text form says "between" that day and 3 days earlier (seen on 31 Dec 2026).
 WINDOW = timedelta(days=3)
 RENEWED = timedelta(days=1)  # an end date that moved by more than this is a new login
@@ -38,21 +38,56 @@ class Status:
     expires: datetime | None  # None: the command names no end date
 
 
-def read(label: str, claude: str = "claude", run: Callable[..., Any] = subprocess.run) -> Status | None:  # fmt: skip
-    """The account's stored login; None when it cannot be told (then nothing is said)."""
+def environment(label: str) -> dict[str, str]:
+    """What `claude` is run with for this account: nothing that would make it answer about another login than the folder's."""
     env = {k: v for k, v in os.environ.items() if k not in OVERRIDES}
     if folder := accounts.team_folder(label):
         env["CLAUDE_CONFIG_DIR"] = str(folder)
+    return env
+
+
+def _ask(label: str, claude: str, run: Callable[..., Any]) -> dict[str, Any] | None:
     try:
-        done = run([claude, "auth", "status", "--json"], capture_output=True, text=True, timeout=30, check=False, env=env, cwd=Path.home())  # fmt: skip
+        done = run([claude, "auth", "status", "--json"], capture_output=True, text=True, timeout=30, check=False, env=environment(label), cwd=Path.home())  # fmt: skip
         out = json.loads(done.stdout)
-        if not isinstance(out, dict) or not isinstance(out.get("loggedIn"), bool):
-            return None
-        ends = out.get("loginExpiresAt") if out.get("authMethod") == "claude.ai" else None
-        expires = datetime.fromisoformat(ends.replace("Z", "+00:00")) if ends else None
-        return Status(out["loggedIn"], expires if expires and expires.tzinfo else None)
     except (OSError, ValueError, TypeError, AttributeError, subprocess.SubprocessError):
         return None
+    return out if isinstance(out, dict) and isinstance(out.get("loggedIn"), bool) else None
+
+
+def _status(out: dict[str, Any] | None) -> Status | None:
+    if out is None:
+        return None
+    try:
+        ends = out.get("loginExpiresAt") if out.get("authMethod") == "claude.ai" else None
+        expires = datetime.fromisoformat(ends.replace("Z", "+00:00")) if ends else None
+    except (ValueError, TypeError, AttributeError):
+        return None
+    return Status(out["loggedIn"], expires if expires and expires.tzinfo else None)
+
+
+def read(label: str, claude: str = "claude", run: Callable[..., Any] = subprocess.run) -> Status | None:  # fmt: skip
+    """The account's stored login; None when it cannot be told (then nothing is said)."""
+    return _status(_ask(label, claude, run))
+
+
+def _who(email: Any, org: Any) -> tuple[str, str] | None:
+    return (email.lower(), str(org or "")) if isinstance(email, str) and email else None
+
+
+def look(label: str, claude: str = "claude", run: Callable[..., Any] = subprocess.run) -> tuple[Status | None, tuple[str, str] | None]:  # fmt: skip
+    """The login and WHOSE it is, to tell afterwards that the same person signed in again. The second part is compared and
+    dropped: never logged, sent or stored. A folder that is signed out still names its last account in its own settings file."""
+    out = _ask(label, claude, run)
+    who = _who(out.get("email"), out.get("orgId")) if out else None
+    if who is None:
+        folder = accounts.team_folder(label) or Path.home()
+        try:
+            was = json.loads((folder / ".claude.json").read_bytes()).get("oauthAccount") or {}
+            who = _who(was.get("emailAddress"), was.get("organizationUuid"))
+        except (OSError, ValueError, AttributeError):
+            pass
+    return _status(out), who
 
 
 def _when(value: Any) -> datetime | None:
@@ -72,6 +107,16 @@ def labels(known: dict[str, Any]) -> list[str]:
         label = folder.name[1:]
         if accounts.LABEL.fullmatch(label) and folder.is_dir() and (label in known or not accounts.not_ready(label)):  # fmt: skip
             found.add(label)
+    return sorted(found)
+
+
+def offered(known: dict[str, Any]) -> list[str]:
+    """What the hub may sign in: the above, and a folder Claude has been run in but nobody signed in yet. A folder without
+    Claude's own settings file is some other tool's. Nothing is ever warned about those (`labels`)."""
+    found = set(labels(known))
+    for folder in Path.home().glob(".claude-*"):
+        if accounts.LABEL.fullmatch(folder.name[1:]) and (folder / ".claude.json").is_file():
+            found.add(folder.name[1:])
     return sorted(found)
 
 
@@ -118,14 +163,10 @@ def view(status: Status | None, now: datetime) -> list[Any]:
 
 
 def text(label: str, host: str, what: int | str, status: Status, name: str = "") -> str:
-    folder = accounts.team_folder(label)
-    command = (
-        f"CLAUDE_CONFIG_DIR=~/{folder.name} claude auth login" if folder else "claude auth login"
-    )
-    fix = f"open Terminal on {host} and run `{command}` (same account as before)."
+    fix = "in the hub, open Claude accounts and tap Sign in again."
     who = f"the Claude account {name or repr(label)} on {host}"
     if what == OUT or status.expires is None:
-        return f"Signed out: {who}. Its agents cannot work until you sign in: {fix}"
+        return f"Signed out: {who}. Its agents cannot work until you sign in again: {fix}"
     first, last = (f"{d.astimezone():%-d %b}" for d in (status.expires - WINDOW, status.expires))
     if what == 0:
         return f"The sign-in of {who} can end at any time now (by {last}). Renew it: {fix}"

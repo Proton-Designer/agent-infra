@@ -95,8 +95,28 @@ class FakeHub:
     def pause_order(self, host):
         return None
 
+    def signins(
+        self, host: str
+    ) -> list[dict[str, Any]]:  # SIGNIN-FROM-HUB: none open unless a test says so
+        return []
+
+    def signin_state(self, host: str, attempt: str, body: dict[str, Any]) -> None:
+        self.calls.append(("signin_state", attempt, body.get("state")))
+
     def job_line(self, host):
         return {}
+
+    def sleepers(self, host):
+        self._maybe_fail("sleepers")
+        return [
+            {"agent": a, "since": "", "wake": getattr(self, "wakes", {}).get(a)}
+            for a in sorted(getattr(self, "asleep", set()))
+        ]
+
+    def set_asleep(self, host, agent_id, asleep):
+        self._maybe_fail("set_asleep")
+        got = self.asleep = getattr(self, "asleep", set())
+        (got.add if asleep else got.discard)(agent_id)
 
     def list_directives(self, team_id):
         return self.directives

@@ -3,8 +3,13 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
+import os
+import subprocess
+import sys
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 
@@ -83,6 +88,72 @@ def test_the_member_wake_hook_writes_the_node_record_and_registers(tmp_path, mon
     assert not [c for c in sent if c[1] == "/v1/agents/me/status"]
     hook.cmd_member_wake({"session_id": sid, "cwd": str(tmp_path), "source": "startup"})
     assert sent[-1][1] == "/v1/agents/me/status" and sent[-1][3]["status"] == "idle"
+
+
+def _hook():
+    spec = importlib.util.spec_from_file_location("hub_hook_nested", launcher.RULES_HOOK_SRC)
+    hook = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+    spec.loader.exec_module(hook)  # type: ignore[union-attr]
+    return hook
+
+
+@pytest.mark.parametrize(
+    ("above", "inside"),
+    [
+        ([(9, "sh"), (8, "claude"), (7, "-zsh"), (6, "/x/bin/claude"), (5, "tmux")], True),
+        ([(9, "sh"), (8, "claude"), (7, "tmux")], False),  # a member as the supervisor starts it
+        ([(9, "claude"), (8, "node"), (7, "Claude"), (6, "claude-hub")], False),  # like names
+        ([(9, "bash"), (8, "python3")], False),  # the supervisor's repair
+        ([], False),  # ps failed
+    ],
+)
+def test_a_claude_above_our_own_is_told_by_the_processes(monkeypatch, above, inside):
+    hook = _hook()
+    me = os.getpid()
+    rows = [(me, above[0][0] if above else 1, "python3")]
+    rows += [(pid, above[i + 1][0] if i + 1 < len(above) else 1, n) for i, (pid, n) in enumerate(above)]  # fmt: skip
+    out = "".join(f"{a:5} {b:5} {n}\n" for a, b, n in rows) if above else ""
+    monkeypatch.setattr(
+        hook.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, out, "")
+    )
+    assert hook.inside_another_claude() is inside
+
+
+def test_two_real_processes_called_claude(tmp_path):
+    claude = tmp_path / "claude"
+    claude.symlink_to(Path(sys.executable).resolve())
+    ask = (
+        f"import runpy; h = runpy.run_path({str(launcher.RULES_HOOK_SRC)!r}, run_name='hook'); "
+        "print(h['inside_another_claude']())"
+    )
+    inner = f"import subprocess; subprocess.run([{sys.executable!r}, '-c', {ask!r}])"
+    outer = f"import subprocess; subprocess.run([{str(claude)!r}, '-c', {inner!r}])"
+    r = subprocess.run([str(claude), "-c", outer], capture_output=True, text=True, timeout=60)
+    assert r.stdout.strip() == "True", r.stderr
+
+
+def test_a_claude_started_from_a_members_shell_does_not_take_its_ring(tmp_path, monkeypatch):
+    """31 Dec: `claude --cloud` from a lead's shell, in its home folder, ran the member's own start hook."""
+    hook = _hook()
+    sent: list[tuple] = []
+    monkeypatch.setattr(hook, "call", lambda *a, **k: sent.append(a) or {"agent_id": E1})
+    monkeypatch.setenv("HUB_SESSION_DIR", str(tmp_path / "s"))
+    monkeypatch.setenv("HUB_TOKEN", "ahk_x")
+    monkeypatch.setenv("AGENT_TEAM_AGENT", E1)
+    monkeypatch.setenv("TMUX_PANE", "%7")
+    for name in ("CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_ENTRYPOINT", "HUB_NODE_RESUME", "HUB_OWN_WAKE", "HUB_WAKE_TYPE"):  # fmt: skip
+        monkeypatch.delenv(name, raising=False)
+    sid = "33333333-3333-4333-8333-333333333333"
+    start = {"session_id": sid, "cwd": str(tmp_path), "source": "startup"}
+    monkeypatch.setattr(hook, "inside_another_claude", lambda: True)
+    assert hook.cmd_member_wake(start) == 0
+    assert hook.claim_own(sid, str(tmp_path), "ahk_x") == ("none", "")
+    assert [c[:2] for c in sent] == [("GET", "/v1/agents/me")]  # asked who, changed nothing
+    assert not list((tmp_path / "s").glob("*.session.json"))
+    assert not list((tmp_path / "s").glob("*.lock"))
+    monkeypatch.setattr(hook, "inside_another_claude", lambda: False)
+    assert hook.cmd_member_wake(start) == 0
+    assert (tmp_path / "s" / f"{sid}.session.json").exists()
 
 
 def test_only_members_the_hub_names_are_healed_and_not_again_at_once(tmp_path):
