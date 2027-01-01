@@ -282,8 +282,10 @@ class Copy:
         return status, body if isinstance(body, dict) else {}
 
     def ready(self) -> bool:
+        """At work. The chat clean-up's first pass comes two minutes after a start and its limit is hours: not waited for."""
         status, body = self.answer()
-        return status == 200 and body.get("status") == "ready" and not body.get("not_heard_yet")
+        waiting = set(body.get("not_heard_yet") or []) - {"chat clean-up"}
+        return status == 200 and body.get("status") == "ready" and not waiting
 
     def up(self) -> bool:
         return self.answer("/healthz")[0] == 200
