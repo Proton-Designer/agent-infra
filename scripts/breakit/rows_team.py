@@ -142,3 +142,50 @@ def _messages(c: copy.Copy, after: float) -> str:
     finally:
         con.close()
     return "; ".join(f"{who}: {str(body)[:150]}" for who, body in got)
+
+
+@row(
+    "supervisor-dies-starting-a-team",
+    "team-supervisor",
+    "kill -9 of the supervisor while it is starting a new team",
+)
+def dies_mid_start(c: copy.Copy, r: Result) -> None:
+    import sqlite3
+
+    team.supervisor(c)
+    team_id, t0 = "drillteam2", time.time()
+    team.create(c, team_id, "Drill team two")
+    if (
+        copy.wait_for(lambda: ("launch", "running") in team.run_states(c, team_id), 120, 0.2)
+        is None
+    ):
+        raise RuntimeError(
+            f"the start was not caught in the middle: {team.run_states(c, team_id)[-3:]}"
+        )
+    os.kill(_supervisor_pid(c), signal.SIGKILL)
+    time.sleep(30)
+    carried_on = ("_run", "succeeded") in team.run_states(c, team_id)
+    # made-up clock: the run's rows are made 31 minutes old, which is when the hub's own sweep gives up on a silent engine
+    con = sqlite3.connect(c.db, timeout=30)
+    with con:
+        con.execute(
+            "UPDATE provision_runs SET at=strftime('%Y-%m-%dT%H:%M:%fZ', at, '-31 minutes') WHERE team_id=?",
+            (team_id,),
+        )
+    con.close()
+    seen = copy.wait_for(lambda: ("_run", "failed") in team.run_states(c, team_id), 180, 3)
+    time.sleep(20)
+    r.detected = (
+        "after 30 minutes, by the hub: 'engine went silent' (made-up clock)"
+        if seen is not None
+        else "not even after 31 minutes"
+    )
+    r.recovered = (
+        "yes, the new supervisor finished it"
+        if carried_on or ("_run", "succeeded") in team.run_states(c, team_id)
+        else "no: the run is marked failed and nobody starts it again"
+    )
+    r.says = _messages(c, t0)[:200] or "no message to anybody"
+    r.colour = GREEN if carried_on else RED
+    if pid := team.server_pid(c):
+        c.ledger.process(pid, "tmux server")

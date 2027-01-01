@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import urllib.request
@@ -17,7 +18,7 @@ SCOPES = "hub:read,hub:send,hub:teams,hub:directives,hub:provision"
 CLAUDE = """#!/bin/bash
 # stands in for claude: what its window shows is a file, so a row can make it show a screen
 f="${0%/*}/screen-${AGENT_TEAM_AGENT:-none}"
-printf 'stand-in for claude\\n\\n\u276f \\n' > "$f"
+printf 'stand-in for claude\\n\\n\u276f \\n  ? for shortcuts\\n' > "$f"
 exec /usr/bin/tail -n +1 -F "$f"
 """
 
@@ -71,26 +72,63 @@ def _post(c: copy.Copy, path: str, body: dict) -> dict:
         return json.load(got)
 
 
-def ensure(c: copy.Copy) -> None:
-    """The team runs: two members, each in its window. Made once per copy."""
+def create(c: copy.Copy, team_id: str, name: str) -> None:
+    """Ask the copy's hub for a team of two; its supervisor makes it."""
+    home = c.root / "home" / "dev" / team_id  # the hub takes a team home only under ~/dev
+    home.parent.mkdir(parents=True, exist_ok=True)
+    members = [
+        {"key": "lead", "role_title": "Team lead", "role_key": "lead", "model": "opus"},
+        {
+            "key": "e1",
+            "role_title": "Engineer",
+            "role_key": "engineer",
+            "model": "sonnet",
+            "parent_key": "lead",
+        },
+    ]
+    _post(
+        c,
+        "/v1/teams",
+        {
+            "id": team_id,
+            "name": name,
+            "color": "violet",
+            "host": HOST,
+            "home_dir": str(home),
+            "members": members,
+        },
+    )
+
+
+def run_states(c: copy.Copy, team_id: str) -> list[tuple[str, str]]:
+    """The (step, state) rows of the team's provisioning, oldest first."""
+    con = sqlite3.connect(f"file:{c.db}?mode=ro", uri=True, timeout=10)
+    try:
+        return con.execute(
+            "SELECT step, state FROM provision_runs WHERE team_id=? ORDER BY at", (team_id,)
+        ).fetchall()
+    finally:
+        con.close()
+
+
+def supervisor(c: copy.Copy) -> None:
     if "provisioner" not in c.tokens:
         c.make_token("provisioner", "agent", "create", "team-provisioner", "--kind", "claude_code", "--tier", "local", "--machine", HOST, "--scopes", SCOPES)  # fmt: skip
+    if not c.loaded("team-supervisor"):
         start_supervisor(c)
-        home = c.root / "home" / "dev" / TEAM  # the hub takes a team home only under ~/dev
-        home.parent.mkdir(parents=True, exist_ok=True)
-        members = [
-            {"key": "lead", "role_title": "Team lead", "role_key": "lead", "model": "opus"},
-            {
-                "key": "e1",
-                "role_title": "Engineer",
-                "role_key": "engineer",
-                "model": "sonnet",
-                "parent_key": "lead",
-            },
-        ]
-        _post(c, "/v1/teams", {"id": TEAM, "name": "Drill team", "color": "violet", "host": HOST, "home_dir": str(home), "members": members})  # fmt: skip
-    elif not c.loaded("team-supervisor"):
-        start_supervisor(c)
+
+
+def ensure(c: copy.Copy) -> None:
+    """The team runs: made once per copy, its provisioning finished, both members each in its window."""
+    supervisor(c)
+    if not run_states(c, TEAM):
+        create(c, TEAM, "Drill team")
+    ends = {("_run", "succeeded"), ("_run", "failed")}
+    if copy.wait_for(lambda: bool(ends & set(run_states(c, TEAM))), 360, 3) is None or (
+        "_run",
+        "succeeded",
+    ) not in run_states(c, TEAM):
+        raise RuntimeError(f"the copy's team was not provisioned: {run_states(c, TEAM)[-3:]}")
     if copy.wait_for(lambda: len(windows(c)) >= 2, 180, 2) is None:
         raise RuntimeError(f"the copy's team did not come up: windows {list(windows(c))}")
     if pid := server_pid(c):
