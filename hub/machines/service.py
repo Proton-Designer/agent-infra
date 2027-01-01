@@ -26,6 +26,24 @@ DOWN_S = 90  # about three missed 30 s reports: a machine this quiet is asleep, 
 MAX_METRICS = 4096  # bytes of stored JSON
 MAX_BODY = 16 * 1024  # bytes of a report on the wire
 MAX_TOP = 3
+# RM-1b: the resource manager's picture (resources.json) rides in the same report under "resources". It has its own caps, so a
+# long list there can never make the machine's other numbers "too large".
+RESOURCE_KEYS = (
+    "memory",
+    "disk",
+    "cpu",
+    "gpu",
+    "procs",
+    "files",
+    "network",
+    "heat",
+    "screen",
+    "plan",
+)
+LEVELS = ("calm", "busy", "tight", "danger")
+OWNER_KINDS = ("agent", "team", "app", "system", "unknown", "other")  # other: rows summed
+# the manager keeps the whole document under 10,000 bytes; these are only the hub's own bounds
+MAX_OWNERS, MAX_LEFTOVERS, MAX_DID = 40, 12, 8
 # CONNECTOR-RENAME: the short names of the core LaunchAgents a supervisor may say are down (hub_teams/host_metrics.py CORE_SERVICES has
 # the same names per machine; a test pins that). Anything else in a report is dropped.
 CORE_NAMES = frozenset(
@@ -82,6 +100,99 @@ def _ints(v: Any, keys: tuple[str, ...]) -> dict[str, int] | None:
         return None
     out = {k: n for k in keys if (n := _int(v.get(k))) is not None}
     return out or None
+
+
+def _set(d: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in d.items() if v is not None}
+
+
+def _pct(v: Any) -> float | None:
+    ok = isinstance(v, int | float) and not isinstance(v, bool) and 0 <= v <= 100
+    return round(float(v), 1) if ok else None
+
+
+def _dict(v: Any) -> dict[str, Any]:
+    return v if isinstance(v, dict) else {}
+
+
+def _dicts(v: Any) -> list[dict[str, Any]]:
+    return [x for x in v if isinstance(x, dict)] if isinstance(v, list) else []
+
+
+def _resources(v: Any) -> dict[str, Any] | None:
+    """The resource manager's picture, rebuilt like the rest of a report. A reading that failed stays absent: never a zero."""
+    if not isinstance(v, dict) or not (at := _str(v.get("at"), 40)):
+        return None
+    level = _dict(v.get("level"))
+    readings: dict[str, Any] = {}
+    for r in _dicts(v.get("resources")):
+        key = r.get("key")
+        if key not in RESOURCE_KEYS or key in readings:
+            continue
+        f = _dict(r.get("forecast"))
+        readings[key] = _set(
+            {
+                "used_pct": _pct(r.get("used_pct")),
+                "free": _int(r.get("free")),
+                "unit": "bytes" if r.get("unit") == "bytes" else None,
+                "text": _str(r.get("text"), 80),
+                "out_in_s": _int(f.get("out_in_s"), 0, 10**9),
+                "forecast": _str(f.get("text"), 80),
+            }
+        )
+    own = _dict(v.get("self"))
+    return {
+        "at": at,
+        "mode": _str(v.get("mode"), 12),
+        "level": _set(
+            {
+                "name": level.get("name") if level.get("name") in LEVELS else None,
+                "since": _str(level.get("since"), 40),
+                "why": _str(level.get("why"), 160),
+            }
+        ),
+        "resources": readings,
+        "owners": [
+            _set(
+                {
+                    "owner": name,
+                    "kind": o.get("kind") if o.get("kind") in OWNER_KINDS else "unknown",
+                    "bytes": _int(o.get("bytes")),
+                    "procs": _int(o.get("procs"), 0, 10**6),
+                    "idle_s": _int(o.get("idle_s"), 0, 10**9),
+                }
+            )
+            for o in _dicts(v.get("owners"))
+            if (name := _str(o.get("owner"), 70))
+        ][:MAX_OWNERS],
+        "leftovers": [
+            _set(
+                {
+                    "what": what,
+                    "owner": _str(x.get("owner"), 70),
+                    "bytes": _int(x.get("bytes")),
+                    "age_s": _int(x.get("age_s"), 0, 10**9),
+                    "would": "close" if x.get("would") == "close" else "list",
+                    "why": _str(x.get("why"), 160),
+                }
+            )
+            for x in _dicts(v.get("leftovers"))
+            if (what := _str(x.get("what"), 80))
+        ][:MAX_LEFTOVERS],
+        "did": [
+            _set(
+                {
+                    "at": _str(x.get("at"), 40),
+                    "what": what,
+                    "freed": _int(x.get("freed")),
+                    "practice": x.get("practice") is not False,
+                }
+            )
+            for x in _dicts(v.get("did"))
+            if (what := _str(x.get("what"), 80))
+        ][-MAX_DID:],
+        "self": _set({"bytes": _int(own.get("bytes")), "cpu_pct": _pct(own.get("cpu_pct"))}),
+    }
 
 
 def clean(m: Any) -> dict[str, Any]:
@@ -144,6 +255,7 @@ def clean(m: Any) -> dict[str, Any]:
             and "/" not in name
             and (size := _int(t.get("bytes"))) is not None
         ]
+    out["resources"] = _resources(m.get("resources"))
     return {k: v for k, v in out.items() if v not in (None, [])}
 
 
@@ -232,11 +344,11 @@ async def report(
         raise HubError(422, "bad host")
     if not await may_report(db, ctx, host):
         raise HubError(403, "only this machine's supervisor (or the owner) may report its health")
-    stored = json.dumps(clean(metrics), separators=(",", ":"))
-    if len(stored) > MAX_METRICS:
+    clean_m = clean(metrics)
+    own = {k: v for k, v in clean_m.items() if k != "resources"}  # resources has its own caps
+    if len(json.dumps(own, separators=(",", ":"))) > MAX_METRICS:
         raise HubError(422, "metrics too large")
     ts = now()
-    clean_m = json.loads(stored)
     waits: list[tuple[str, int, str]] = []
 
     async def store(c: Any) -> bool:
@@ -246,6 +358,10 @@ async def report(
         row = await db.fetchone("SELECT metrics FROM machines WHERE host=?", (host,))
         prev = cm.loads(row["metrics"], {}) if row else {}
         waits.extend(await _queue_wait(db, c, host, clean_m, prev))
+        if "resources" not in clean_m and prev.get("resources"):
+            clean_m["resources"] = prev[
+                "resources"
+            ]  # kept with its own time: "not known since ..."
         if clean_m.get("alert"):
             began = prev.get("alert_told") if prev.get("alert") else None
             clean_m["alert_told"] = began or ts

@@ -13,7 +13,7 @@ from hub.agents.label import plain
 from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
-from hub.console import brain, channels, chat, machines, search, service
+from hub.console import brain, channels, chat, machines, resources, search, service
 from hub.console.compress import Compressed
 from hub.console.rules import pill_rows
 from hub.dashboard import auth
@@ -94,6 +94,16 @@ async def machines_fragment(
 ) -> HTMLResponse:
     """TASK-203: the MACHINES rows of the left menu (and the More sheet on phones) with each machine's popover content."""
     return render(request, "console/_machines.html", machines=await machines.rows(get_db(request)))
+
+
+@router.get("/fragments/resources", response_class=HTMLResponse)
+async def resources_fragment(
+    request: Request, ctx: AuthContext = Depends(auth.owner)
+) -> HTMLResponse:
+    """RM-1b: the resource panel on the Agents page."""
+    return render(
+        request, "console/_resources.html", resource_panels=await resources.panels(get_db(request))
+    )
 
 
 @router.get("/fragments/needs", response_class=HTMLResponse)

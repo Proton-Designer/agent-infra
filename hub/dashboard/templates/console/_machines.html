@@ -15,5 +15,5 @@
 <ul class="mlegend">{% for s in m.segments %}<li><i class="seg-{{ s.key }}" aria-hidden="true"></i>{{ s.label }} {{ s.gb }}</li>{% endfor %}</ul></div>
 <dl class="mgrid"><dt>Swap</dt><dd>{{ m.swap }}</dd><dt>CPU</dt><dd>{{ m.cpu }}</dd><dt>Disk free</dt><dd>{{ m.disk }}</dd><dt>Agents</dt><dd>{{ m.sessions }}</dd></dl>
 {% if m.top %}<div class="mtop"><span class="mhead">BIGGEST</span>{% for t in m.top %}<div class="mp-row"><span>{{ t.name }}</span><span>{{ t.gb }} GB</span></div>{% endfor %}</div>{% endif %}{% endif %}
-<a class="mp-link" href="/dashboard/agents">Open machine details</a></template>
+<a class="mp-link" href="/dashboard/agents#resources">Open machine details</a></template>
 {% endfor %}
