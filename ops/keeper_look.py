@@ -3,16 +3,18 @@ anything. Standard library only, and no syntax newer than Python 3.9 (see ops/ke
 
 from __future__ import annotations
 
+import contextlib
 import http.client
 import json
 import os
 import re
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import keeper_hands  # noqa: E402
@@ -20,6 +22,7 @@ import supervise  # noqa: E402
 from keeper import Answer  # noqa: E402
 
 LIMIT_S = 5.0
+LOCK_S, LSOF_S = 2.0, 3.0  # the try for the database's lock, who has it open: both fit in ALL_S
 ALL_S = 12.0  # for all looks together: two limits and a little; later than that we cannot tell
 LEVEL_FRESH_S = 180
 # bolt: the magic number, then four versions we could speak (5.4, 4.4, 4.3, none). A living Neo4j answers with the one it takes.
@@ -46,11 +49,8 @@ def address(name: str) -> str:
 def silent_part(s, pid: int) -> str:
     """The part of its sign of life (ops/beats.py) that is older than it may be; "" when all are on time, and when there is
     nothing to judge: no stamp (an older release), or one that this process did not write."""
-    data = os.environ.get("AGENT_INFRA_DATA") or os.path.expanduser(
-        "~/Library/Application Support/agent-infra"
-    )
     try:
-        with open(os.path.join(data, "run", "beats", s.name + ".json")) as f:
+        with open(os.path.join(data_dir(), "run", "beats", s.name + ".json")) as f:
             stamp = json.load(f)
         writer, boot, parts = int(stamp["pid"]), stamp["boot"], dict(stamp["parts"])
     except (OSError, ValueError, KeyError, TypeError):
@@ -100,16 +100,82 @@ def bolt(host: str, port: int, limit: float = LIMIT_S) -> bool:
         return False
 
 
-def ended(body: str) -> bool:
-    """Does the hub's /readyz say that one of its loops has ended?"""
+def stalled(body: str) -> list:
+    """(part, whether it ended) for what the hub's /readyz calls late and a restart would cure: a loop that ended, and one that
+    stalls. An older hub names no `repair`: only the ended ones."""
     try:
-        return any(p.get("ended") is True for p in json.loads(body).get("late") or [])
+        return [
+            (str(p.get("part")), p.get("ended") is True)
+            for p in json.loads(body).get("late") or []
+            if p.get("ended") is True or p.get("repair") == "restart"
+        ]
     except (ValueError, AttributeError, TypeError):
-        return False
+        return []
 
 
-def question(name: str) -> tuple:
-    """(it answers, the fault if it is not well)."""
+def held_elsewhere(db: str, hub_pid: int) -> str:
+    """The hub says it cannot write. "" = the database takes a writer from outside, so what is stuck is the hub's own connection.
+    Otherwise what to say: who else has the file open, by name only. Nothing is written: the transaction is rolled back."""
+    try:
+        uri = "file:" + quote(db) + "?mode=rw"  # never creates one
+        with contextlib.closing(
+            sqlite3.connect(uri, uri=True, timeout=LOCK_S, isolation_level=None)
+        ) as con:
+            con.execute("BEGIN IMMEDIATE")
+            con.execute("ROLLBACK")
+        return ""
+    except sqlite3.Error as e:
+        if "locked" not in str(e) and "busy" not in str(e):
+            return "The hub cannot write to its database, and the keeper cannot open it either. A restart would not help."
+    names = _openers(db, hub_pid)
+    return (
+        "Another program holds the hub's database, so nothing can be written. "
+        + (f"It is open in: {', '.join(names)}. " if names else "Which one cannot be seen. ")
+        + "A restart of the hub would not help."
+    )
+
+
+def _openers(db: str, hub_pid: int) -> list:
+    """The names of the programs that have the database open and are not the hub's own."""
+    try:
+        out = subprocess.run(  # noqa: S603
+            [os.environ.get("LSOF") or "/usr/sbin/lsof", "+c", "0", "-F", "pc", "--", db, db + "-wal", db + "-shm"],
+            capture_output=True, text=True, timeout=LSOF_S,
+        ).stdout  # fmt: skip
+    except (OSError, subprocess.SubprocessError):
+        return []
+    names, pid = set(), 0
+    for line in out.splitlines():
+        if line.startswith("p") and line[1:].isdigit():
+            pid = int(line[1:])
+        elif line.startswith("c") and pid != os.getpid() and not (hub_pid and _under(pid, hub_pid)):
+            names.add(line[1:][:40])
+    return sorted(names)
+
+
+def data_dir() -> str:
+    return os.environ.get("AGENT_INFRA_DATA") or os.path.expanduser(
+        "~/Library/Application Support/agent-infra"
+    )
+
+
+def last_deploy() -> str:
+    """ "The last deploy was <sha> at <time>. ", from deploy.log; "" when it names none."""
+    logs = os.environ.get("AGENT_INFRA_LOGS") or os.path.expanduser("~/Library/Logs/agent-infra")
+    try:
+        with open(os.path.join(logs, "deploy.log"), "rb") as f:
+            f.seek(max(0, f.seek(0, os.SEEK_END) - 20_000))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return ""
+    for line in reversed(lines):
+        if found := re.match(r"(\S+) deployed ([0-9a-f]{7,40})\b", line):
+            return f"The last deploy was {found.group(2)[:7]} at {found.group(1)}. "
+    return ""
+
+
+def question(name: str, late: list | None = None) -> tuple:
+    """(it answers, the fault if it is not well). `late` is given what the hub calls late (`stalled`)."""
     for url in address(name).split():
         u = urlsplit(url)
         if u.scheme == "bolt":
@@ -119,7 +185,9 @@ def question(name: str) -> tuple:
         body = web(url)
         if body is None:
             return False, "silent"
-        if name == "hub" and ended(body):
+        if name == "hub" and (found := stalled(body)):
+            if late is not None:
+                late.extend(found)
             return False, "loop"
     return True, "silent"
 
@@ -147,15 +215,28 @@ def look(s, agents: str) -> Answer:
     installed = os.path.exists(os.path.join(agents, s.label + ".plist"))
     if not loaded:
         return Answer(loaded=loaded, installed=installed)
-    ok, fault = question(s.name)
-    what = ""
+    late: list = []
+    ok, fault = question(s.name, late)
+    what = tell = ""
+    parts = tuple(part for part, _ in late)
+    if parts and not any(ended for _, ended in late):
+        what = f"its loop `{parts[0]}` is late"
+    if "database writes" in parts:
+        tell = held_elsewhere(os.path.join(data_dir(), "hub", "hub.db"), pid)
+    if n := supervise.flapping(os.path.join(data_dir(), "run"), s.name):
+        tell = (
+            f"{s.called} keeps restarting: {n} starts in 30 minutes that nobody asked for. {last_deploy()}"
+            "One more restart would not help, so I leave it."
+        )
     if ok and s.parts and pid and (part := silent_part(s, pid)):
         ok, what = False, f"its part `{part}` has been silent too long"
     elif (
         ok and not pid and not address(s.name)
     ):  # no address to ask and nothing running: it dies at every start
         ok, what = False, "it is loaded and has no process"
-    return Answer(ok=ok, fault=fault, installed=installed, pid=pid, what=what)
+    return Answer(
+        ok=ok, fault=fault, installed=installed, pid=pid, what=what, late=parts, tell=tell
+    )
 
 
 def look_at_all(table: tuple, agents: str) -> dict:

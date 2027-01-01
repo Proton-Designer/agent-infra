@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI, Request, Response
 from starlette.middleware.gzip import GZipMiddleware
 
-from hub import alive, board, claude_signin, keeper_beat, machine_memory
+from hub import alive, board, claude_signin, clockguard, keeper_beat, machine_memory
 from hub.agents import passport, personas
 from hub.agents.brain_hook import from_settings as brain_hook
 from hub.agents.personas_api import router as personas_router
@@ -115,6 +115,7 @@ from hub.teams.ledger import router as ledger_router
 from hub.teams.permission_asks import router as permission_asks_router
 from hub.teams.sweep import sweep_loop as teams_sweep_loop
 from hub.trust.api import router as trust_router
+from ops import supervise
 
 log = logging.getLogger("hub")
 
@@ -149,6 +150,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.db = db
         # every loop below is started with the longest silence it may keep (hub/alive.py)
         app.state.alive = alive.open_hub()
+        # a jumped clock: the loops below that delete, archive or expire hold back (hub/clockguard.py)
+        app.state.clock_guard = clockguard.open_hub(db, app.state.notifier)
         presence = Presence(db, app.state.notifier)
         app.state.presence = presence
         await presence.reset()
@@ -322,7 +325,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             # a source that does not answer is skipped; a turn that fails is ours
             ground.append(alive.start("AI news", 1800, news_service.loop(app.state.news)))
         if settings.reaper_interval_s > 0:
-            ground.append(alive.start("keeper", 900, keeper_beat.loop(Path(settings.db_path))))
+            # the hub cannot cure another program's silence by starting again
+            ground.append(
+                alive.start("keeper", 900, keeper_beat.loop(Path(settings.db_path)), repair="none")
+            )
             ground.append(
                 alive.start(
                     "memory of the macOS file-event service",
@@ -340,6 +346,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     outside=True,
                 )
             )
+        runs = str(Path(settings.db_path).parent.parent / "run")  # where ops/supervise.py writes
         dead_man = deadman.DeadMan(
             db,
             NtfyPush(db, policy),
@@ -347,6 +354,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             on=settings.deadman == "on",
             tz=settings.wake_timezone,
             notifier=app.state.notifier,
+            flapping=lambda: bool(supervise.flapping(runs, "hub")),
         )
         app.state.deadman = dead_man
         off_site = alive.start("off-site alarm", 600, dead_man.loop())
@@ -363,6 +371,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 try:
                     yield
                 finally:
+                    app.state.alive.stopping = True  # before anything is asked to end
                     # first: parts that stop on purpose are no fault. What the push service holds stays there: a deploy is
                     # over long before it rings, and a hub that does not come back is what it is for
                     off_site.cancel()

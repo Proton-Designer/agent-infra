@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import ast
+import contextlib
 import http.server
 import json
+import os
 import socket
+import sqlite3
 import threading
 import time
 from pathlib import Path
@@ -158,5 +161,90 @@ def test_boot_age_and_danger(tmp_path, monkeypatch):
     assert kl.danger(time.time() + 1) is False
 
 
+def test_the_late_parts_a_restart_would_cure():
+    late = [
+        {"part": "rules", "ended": False, "repair": "restart"},
+        {"part": "free disk space", "ended": False, "repair": "none"},
+        {"part": "a", "ended": True, "repair": "restart"},
+    ]
+    assert kl.stalled(json.dumps({"late": late})) == [("rules", False), ("a", True)]
+    older = {"late": [{"part": "rules", "ended": False}, {"part": "a", "ended": True}]}
+    assert kl.stalled(json.dumps(older)) == [("a", True)]  # a hub that names no repair
+
+
+def _database(tmp_path) -> Path:
+    db = tmp_path / "hub" / "hub.db"
+    db.parent.mkdir()
+    with contextlib.closing(sqlite3.connect(db)) as con:
+        con.execute("PRAGMA journal_mode=WAL")
+        con.execute("CREATE TABLE t(x)")
+    return db
+
+
+def _lsof(tmp_path, monkeypatch, *openers: tuple) -> None:
+    p = tmp_path / "lsof"
+    said = "".join(f"p{pid}\nc{name}\n" for pid, name in openers)
+    (tmp_path / "openers").write_text(said)
+    p.write_text(f'#!/bin/sh\ncat "{tmp_path}/openers"\n')
+    p.chmod(0o755)
+    monkeypatch.setenv("LSOF", str(p))
+
+
+def test_the_database_is_asked_from_outside_and_the_holder_named(tmp_path, monkeypatch):
+    db = _database(tmp_path)
+    monkeypatch.setattr(kl, "LOCK_S", 0.1)
+    _lsof(tmp_path, monkeypatch, (999_999, "sqlite3"), (os.getpid(), "the keeper itself"))
+    assert kl.held_elsewhere(str(db), 0) == ""  # free from outside: the hub's own is stuck
+    with contextlib.closing(sqlite3.connect(db, isolation_level=None)) as holder:
+        holder.execute("BEGIN IMMEDIATE")
+        said = kl.held_elsewhere(str(db), 0)
+    assert said.startswith("Another program holds the hub's database")
+    assert "It is open in: sqlite3." in said and "keeper itself" not in said
+
+
+def test_a_database_that_cannot_be_opened_is_no_reason_to_restart_and_is_not_made(tmp_path):
+    said = kl.held_elsewhere(str(tmp_path / "none.db"), 0)
+    assert said.startswith("The hub cannot write") and not (tmp_path / "none.db").exists()
+
+
+def test_a_hub_that_cannot_write_is_looked_at_from_outside(server, tmp_path, monkeypatch):
+    db = _database(tmp_path)
+    monkeypatch.setenv("AGENT_INFRA_DATA", str(tmp_path))
+    monkeypatch.setattr(kl, "LOCK_S", 0.1)
+    monkeypatch.setattr(kl, "job", lambda label: (True, 4242))
+    _lsof(tmp_path, monkeypatch, (999_999, "sqlite3"))
+    late = [{"part": "database writes", "ended": False, "repair": "restart"}]
+    monkeypatch.setenv("KEEPER_ASK_HUB", server(503, json.dumps({"late": late})))
+    hub = next(s for s in TABLE if s.name == "hub")
+    free = kl.look(hub, str(tmp_path))
+    assert (free.fault, free.late, free.tell) == ("loop", ("database writes",), "")
+    assert free.what == "its loop `database writes` is late"
+    with contextlib.closing(sqlite3.connect(db, isolation_level=None)) as holder:
+        holder.execute("BEGIN IMMEDIATE")
+        assert kl.look(hub, str(tmp_path)).tell.startswith("Another program holds")
+
+
 def test_it_is_written_for_the_oldest_python_it_may_meet():
     ast.parse(Path(kl.__file__).read_text(), feature_version=(3, 9))
+
+
+def test_a_service_that_keeps_restarting_is_said_with_the_last_deploy(
+    server, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("AGENT_INFRA_DATA", str(tmp_path))
+    monkeypatch.setenv("AGENT_INFRA_LOGS", str(tmp_path))
+    (tmp_path / "deploy.log").write_text(
+        "2027-01-01T08:00:00Z deployed aaaaaaa1\n2027-01-01T10:00:00Z deployed 715b8ee4, waits\n2027-01-01T10:01:00Z other\n"
+    )
+    (tmp_path / "run").mkdir()
+    now = time.time()
+    rows = [{"at": now - 60 * i, "planned": False} for i in range(3)]
+    (tmp_path / "run" / "hub.starts").write_text(json.dumps(rows))
+    monkeypatch.setattr(kl, "job", lambda label: (True, 4242))
+    monkeypatch.setenv("KEEPER_ASK_HUB", server(200, "{}"))
+    hub = next(s for s in TABLE if s.name == "hub")
+    got = kl.look(hub, str(tmp_path))
+    assert got.tell.startswith("The hub keeps restarting: 3 starts in 30 minutes")
+    assert "The last deploy was 715b8ee at 2027-01-01T10:00:00Z." in got.tell
+    (tmp_path / "run" / "hub.starts").write_text(json.dumps(rows[:2]))
+    assert kl.look(hub, str(tmp_path)).tell == ""

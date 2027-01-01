@@ -301,3 +301,14 @@ def test_the_real_program_with_nothing_but_the_standard_library(tmp_path):
 def test_it_is_written_for_the_oldest_python_it_may_meet():
     for name in ("keeper_run", "offnote", "hold", "supervise"):
         ast.parse(Path(kr.__file__).with_name(f"{name}.py").read_text(), feature_version=(3, 9))
+
+
+def test_the_sentence_about_a_held_database_stays_while_it_is_held(rig, monkeypatch):
+    monkeypatch.setenv("HUB_KEEPER_ON", "hub")
+    rig.is_ = {"hub": Answer(ok=True, pid=100, tell="Another program holds the hub's database.")}
+    rig.run(5)
+    told = rig.run_dir / "say" / "keeper-hub.txt"
+    assert told.read_text() == "Another program holds the hub's database.\n" and rig.done() == []
+    rig.is_ = {}
+    rig.run(1)
+    assert not told.exists()

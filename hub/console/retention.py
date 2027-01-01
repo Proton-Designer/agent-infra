@@ -19,7 +19,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from hub import alive
+from hub import alive, clockguard
 from hub.auth.audit import audit
 from hub.console import rooms_view
 from hub.db.conn import Database
@@ -266,9 +266,11 @@ async def retention_loop(
     await asyncio.sleep(min(interval_s, 120.0))  # not in the first seconds of a start
     while True:
         try:
-            out = await run(app_state.db, "system", owner_id, attachments_root(app_state.settings))
-            if any(out.values()):
-                log.info("chat retention", extra=out)
+            if not await clockguard.holds():
+                root = attachments_root(app_state.settings)
+                out = await run(app_state.db, "system", owner_id, root)
+                if any(out.values()):
+                    log.info("chat retention", extra=out)
             alive.beat()
         except asyncio.CancelledError:
             raise

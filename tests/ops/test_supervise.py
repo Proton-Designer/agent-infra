@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import signal
@@ -11,8 +12,10 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
+
 from ops import health as hl
-from ops import supervise
+from ops import offnote, supervise
 from ops.config import argv
 
 REPO = Path(__file__).resolve().parents[2]
@@ -361,3 +364,60 @@ def test_a_start_noted_by_the_clock_still_finds_the_service(tmp_path):
     finally:
         p.kill()
         p.wait()
+
+
+# ------------------------------------------------------------------------------------- phase 5: the starts of a service
+
+
+@pytest.fixture
+def data(tmp_path, monkeypatch) -> Path:
+    monkeypatch.setenv("AGENT_INFRA_DATA", str(tmp_path))
+    monkeypatch.delenv("AGENT_INFRA_OFF_DIR", raising=False)
+    (tmp_path / "run").mkdir()
+    return tmp_path
+
+
+def test_three_starts_nobody_asked_for_in_half_an_hour_are_flapping(data):
+    run, note = str(data / "run"), "com.agent-infra.hub"
+    supervise.note_start(run, "hub")
+    offnote.write(note, "reload", time.time() + 600, os.getpid())  # as a reload does around itself
+    supervise.note_start(run, "hub")
+    offnote.write(note, "the reload failed", time.time() - 1, os.getpid())
+    supervise.note_start(run, "hub")
+    assert [r["planned"] for r in supervise.starts(run, "hub")] == [False, True, False]
+    assert supervise.flapping(run, "hub") == 0
+    supervise.note_start(run, "hub")
+    assert supervise.flapping(run, "hub") == 3
+    assert supervise.flapping(run, "hub", time.time() + supervise.FLAP_S + 1) == 0
+    assert supervise.flapping(run, "brain-mcp") == 0
+
+
+def test_a_start_while_a_deploy_or_a_restart_is_at_work_was_asked_for(data):
+    run = str(data / "run")
+    assert supervise.planned_start(run, "hub") is False
+    with open(data / "run" / "deploy.lock", "w") as held:  # as ops/hold.py holds it
+        fcntl.flock(held, fcntl.LOCK_EX)
+        assert supervise.planned_start(run, "hub") is True
+    assert supervise.planned_start(run, "hub") is False
+    (data / "restart.lock").write_text("1")  # `prod.sh restart`
+    assert supervise.planned_start(run, "hub") is True
+    os.utime(data / "restart.lock", (1, 1))
+    assert supervise.planned_start(run, "hub") is False
+
+
+def test_only_the_last_starts_are_kept_and_a_broken_list_stops_no_start(data, monkeypatch):
+    run = str(data / "run")
+    monkeypatch.setattr(supervise, "planned_start", lambda *a: False)
+    (data / "run" / "hub.starts").write_text("{not a list")
+    for _ in range(supervise.STARTS_KEPT + 5):
+        supervise.note_start(run, "hub")
+    assert len(supervise.starts(run, "hub")) == supervise.STARTS_KEPT
+    supervise.note_start("/dev/null/run", "hub")  # nowhere to write: no error
+
+
+def test_the_wrapper_writes_each_start_down(data):
+    p, _ = named(data, "off", "first")
+    try:
+        assert wait_for(lambda: [r["planned"] for r in supervise.starts(str(data / "run"), "hub")] == [False])  # fmt: skip
+    finally:
+        end(p)

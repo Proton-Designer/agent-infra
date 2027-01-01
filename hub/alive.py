@@ -6,11 +6,15 @@
 A loop that catches its own errors beats only after a pass without one: a loop that fails at every turn is as dead as one that
 ended. One bad row that a pass skips and logs is not a failed pass; a step that did not run is. A loop that never beats is late once
 its limit is over, so forgetting the call shows by itself. A task that ends with an error is late at once; one that returns (a
-bridge that is not set up) says so in the log and no longer counts.
+bridge that could not set itself up) does not make the hub unready, but /readyz goes on naming it under `not_running`, so that a
+bridge that is off is not silence. While the hub is stopping, a task that ends is no fault (`stopping`).
 
 `outside`: this loop's work is asking somebody else's service (Gmail, Slack). When that service fails, the bridge has its own
 notice, and the hub is not the one that is down: /readyz names the loop, and the hub stays ready. Otherwise one lost sign-in would
 keep the off-site alarm (hub/delivery/deadman.py) from ever being set again.
+
+Each late part says what would cure it (`repair`): "restart", which is what a stuck loop needs, or "none" (a full disk, the
+keeper's own silence). The keeper (ops/keeper_look.py) restarts a hub only for the first kind.
 
 Two more parts are no loops of anyone else: one real write to the database a minute, and the free disk space. They run here, never
 inside a request (a locked database holds a request for 5 s, and whoever asks waits 2).
@@ -57,6 +61,8 @@ class Part:
     heard: bool = False
     ended: bool = False
     outside: bool = False
+    returned: bool = False  # it ended by itself, without an error
+    repair: str = "restart"  # or "none": a restart of the hub would not cure it
 
 
 @dataclass
@@ -64,9 +70,12 @@ class Alive:
     clock: Callable[[], float] = time.monotonic
     wall: Callable[[], datetime] = lambda: datetime.now(UTC)
     parts: list[Part] = field(default_factory=list)
+    stopping: bool = False  # set first when the hub stops on purpose
 
-    def add(self, name: str, limit_s: float, *, outside: bool = False) -> Part:
-        part = Part(name, limit_s, self.clock(), self.wall(), outside=outside)
+    def add(
+        self, name: str, limit_s: float, *, outside: bool = False, repair: str = "restart"
+    ) -> Part:
+        part = Part(name, limit_s, self.clock(), self.wall(), outside=outside, repair=repair)
         self.parts.append(part)
         return part
 
@@ -74,7 +83,7 @@ class Alive:
         part.since, part.at, part.heard = self.clock(), self.wall(), True
 
     def _is_late(self, p: Part) -> bool:
-        return p.ended or self.clock() - p.since > p.limit_s
+        return p.ended or (not p.returned and self.clock() - p.since > p.limit_s)
 
     def late(self) -> list[Part]:
         """What stops the hub from being ready, the shortest limit first: when the database is stuck, every loop is late soon
@@ -87,14 +96,15 @@ class Alive:
 
     def heard_all(self) -> bool:
         """Has every part done its work once since the start? Right after one nothing is late, and nothing is shown either."""
-        return all(p.heard or p.outside for p in self.parts)
+        return all(p.heard or p.outside or p.returned for p in self.parts)
 
     def report(self) -> dict[str, Any]:
         late = self.late()
         return {
             "status": "not ready" if late else "ready",
             "late": [_said(p) for p in late],
-            "not_heard_yet": [p.name for p in self.parts if not p.heard and not p.ended],
+            "not_heard_yet": [p.name for p in self.parts if not (p.heard or p.ended or p.returned)],
+            "not_running": [p.name for p in self.parts if p.returned],
             "late_elsewhere": [_said(p) for p in self.others_late()],
         }
 
@@ -106,6 +116,7 @@ def _said(p: Part) -> dict[str, Any]:
         "last_good_pass": at if p.heard else None,
         "allowed_silence_s": int(p.limit_s) if p.limit_s != float("inf") else None,
         "ended": p.ended,
+        "repair": p.repair,
     }
 
 
@@ -151,12 +162,17 @@ class Rows:
 
 
 def start(
-    name: str, limit_s: float, loop: Coroutine[Any, Any, None], *, outside: bool = False
+    name: str,
+    limit_s: float,
+    loop: Coroutine[Any, Any, None],
+    *,
+    outside: bool = False,
+    repair: str = "restart",
 ) -> asyncio.Task[None]:
     hub = _HUB.get()
     if hub is None:
         return asyncio.create_task(loop)
-    part = hub.add(name, limit_s, outside=outside)
+    part = hub.add(name, limit_s, outside=outside, repair=repair)
     before = _MINE.set(partial(hub.beat, part))
     try:
         task = asyncio.create_task(loop)  # it copies the context here
@@ -176,10 +192,13 @@ def follow(name: str, task: asyncio.Task[None]) -> None:
 
 
 def _ended(hub: Alive, part: Part, always: bool, task: asyncio.Task[None]) -> None:
-    if not task.cancelled() and task.exception() is None and not always:
-        hub.parts.remove(part)
-        log.warning("%s: does not run (it returned); no longer watched", part.name)
-        return
+    if not task.cancelled() and task.exception() is None:
+        if hub.stopping:
+            return  # a server that was asked to close: it did as it was told
+        if not always:
+            part.returned = True
+            log.warning("%s: does not run (it returned)", part.name)
+            return
     part.ended = True
     if (
         not task.cancelled()
@@ -266,5 +285,5 @@ async def _disk(folder: Path, every_s: float) -> None:
 def start_ground(db: Database, folder: Path, every_s: float = PROBE_S) -> list[asyncio.Task[None]]:
     return [
         start("database writes", PROBE_LIMIT_S, _database(db, every_s)),
-        start("free disk space (under 2 GB)", PROBE_LIMIT_S, _disk(folder, every_s)),
+        start("free disk space (under 2 GB)", PROBE_LIMIT_S, _disk(folder, every_s), repair="none"),
     ]
