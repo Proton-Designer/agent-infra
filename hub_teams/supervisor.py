@@ -37,6 +37,8 @@ from hub_teams import (
     policies,
     screen,
     selfwatch,
+    signin_flow,
+    signin_restart,
     signins,
     tailnet_key,
 )
@@ -233,6 +235,14 @@ class TeamSupervisor:
         self.account_names: dict[
             str, str
         ] = {}  # label -> Ayman's name for it, as the hub last said
+        self.signin = signin_flow.Flow(
+            host,
+            api,
+            registry.base,
+            claude=lambda: getattr(self.launcher, "claude", "claude"),
+            names=lambda: self.account_names,
+            log=self.log,
+        )
         self._live: dict[
             str, dict[str, bool]
         ] = {}  # team -> agent id -> on the hub (last report's answer)
@@ -841,6 +851,8 @@ class TeamSupervisor:
             except Exception as e:  # noqa: BLE001  the supervisor itself never dies
                 self.log("tick_error", error=f"{type(e).__name__}: {str(e)[:120]}")
             self.handle_doorbells()
+            if flow := getattr(self, "signin", None):
+                flow.run_restarts(lambda label: signin_restart.restart(self, label))
             left = until - clock()
             if left <= 0:
                 return
@@ -1319,6 +1331,7 @@ class TeamSupervisor:
                     **self.guard_metrics(),
                     **self.queue_metrics(),
                     **self.resource_metrics(),
+                    **self.signin_metrics(),
                 },
             )
             return True
@@ -1338,6 +1351,20 @@ class TeamSupervisor:
                 time.sleep(every)
 
         t = threading.Thread(target=loop, daemon=True, name="machine-metrics")
+        t.start()
+        return t
+
+    def signin_metrics(self) -> dict[str, Any]:
+        """SIGNIN-FROM-HUB: this machine's accounts, for the hub's page. Never in the way of the report."""
+        try:
+            return {"accounts": self.signin.report()}
+        except Exception as e:  # noqa: BLE001
+            self.log("signin_report_failed", error=type(e).__name__)
+            return {}
+
+    def start_signins(self) -> threading.Thread:
+        """Its own thread: a sign-in is followed every 2 s, whatever the main loop is busy with."""
+        t = threading.Thread(target=self.signin.run, daemon=True, name="signins")
         t.start()
         return t
 

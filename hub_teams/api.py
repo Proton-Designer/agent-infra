@@ -51,6 +51,8 @@ class HubApi(Protocol):
     def list_directives(self, team_id: str) -> list[dict[str, Any]]: ...
     def job_line(self, host: str) -> dict[str, Any]: ...
     def machine_metrics(self, host: str, metrics: dict[str, Any]) -> None: ...
+    def signins(self, host: str) -> list[dict[str, Any]]: ...
+    def signin_state(self, host: str, attempt: str, body: dict[str, Any]) -> None: ...
     def send_dm(self, to_agent: str, text: str, data: dict[str, Any] | None = None) -> None: ...
     def set_member_tmux(
         self, team_id: str, agent_id: str, tmux_target: str, session_id: str
@@ -171,6 +173,16 @@ class HttpHubApi:
 
     def machine_metrics(self, host: str, metrics: dict[str, Any]) -> None:
         self._req("PUT", f"/v1/machines/{quote(host, safe='')}/metrics", {"metrics": metrics})
+
+    def signins(self, host: str) -> list[dict[str, Any]]:
+        """SIGNIN-FROM-HUB: the sign-ins Ayman has open for this host. A code comes in this answer once and nowhere else."""
+        got = self._req("GET", f"/v1/hosts/{quote(host, safe='')}/signins")
+        return [a for a in got if isinstance(a, dict)] if isinstance(got, list) else []
+
+    def signin_state(self, host: str, attempt: str, body: dict[str, Any]) -> None:
+        self._req(
+            "POST", f"/v1/hosts/{quote(host, safe='')}/signins/{quote(attempt, safe='')}", body
+        )
 
     def job_line(self, host: str) -> dict[str, Any]:
         return self._req("GET", "/v1/job-line", params={"host": host})
