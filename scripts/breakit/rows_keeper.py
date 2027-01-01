@@ -116,7 +116,10 @@ def keeper_hang(c: copy.Copy, r: Result) -> None:
         r.recovered = f"{took:.0f} s" if took is not None else "not within 660 s: it stays frozen"
         r.says = said_since(c, t0)
         # what ended the frozen run: a new run alone proves nothing while the old one still stands there
-        r.note = (f"frozen run {'gone' if not state else 'still there, ' + state}; the heartbeat asked for a start {len(asked)} time(s)")  # fmt: skip
+        r.note = (
+            f"frozen run {'gone' if not state else 'still there, ' + state}; the heartbeat asked for a start {len(asked)} time(s). "  # fmt: skip
+            "The run's own 45 s alarm ends it; the heartbeat's restart of a keeper that stays away has no row"
+        )
         r.colour = GREEN if took is not None and not state else RED
     finally:
         _wake([pid])
