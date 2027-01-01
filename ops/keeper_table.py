@@ -44,12 +44,13 @@ TABLE = (
     ),
     # another program's job (Homebrew's): asked to stop, never loaded or unloaded
     Service("ollama", "sh.brew.ollama", "The local AI model", silent_after=10, loads=False),
-    # no address to ask, only the sign of life; the silence a part may have is in its own limit, so two looks are enough
+    # no address to ask, only the sign of life; the silence a part may have is in its own limit, and three looks on top of it, so
+    # that what is well again within two is left alone, as everywhere
     Service(
         "team-supervisor",
         "com.agent-infra.team-supervisor",
         "The team supervisor",
-        silent_after=2,
+        silent_after=3,
         parts=(
             ("main", 15 * MINUTE),  # a team being set up may take that long
             ("members", 3 * MINUTE),
@@ -65,7 +66,7 @@ TABLE = (
         "com.agent-infra.hub-node",
         "The program that wakes agents",
         needs=("hub",),
-        silent_after=2,
+        silent_after=3,
         parts=(("link", 5 * MINUTE),),
     ),
     # never loaded by the keeper: its installer leaves the job unloaded on purpose while its Keychain item is missing
@@ -73,7 +74,7 @@ TABLE = (
         "librarian",
         "com.agent-infra.librarian",
         "The librarian's watcher",
-        silent_after=2,
+        silent_after=3,
         loads=False,
         parts=(("ensure", 12 * MINUTE),),
     ),
@@ -81,7 +82,7 @@ TABLE = (
         "resources",
         "com.agent-infra.resources",
         "The resource manager",
-        silent_after=2,
+        silent_after=3,
         parts=(("watch", 5 * MINUTE),),
     ),
 )

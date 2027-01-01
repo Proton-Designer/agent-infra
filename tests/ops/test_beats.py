@@ -113,7 +113,7 @@ def test_the_keeper_sees_a_silent_part_as_silence_and_says_which(data, monkeypat
     assert kl.look(ROWS["hub-node"], str(data)).ok
     on = frozenset({"hub-node"})
     state = {"at": 1_000_000.0 - 60}
-    for i in range(2):
+    for i in range(ROWS["hub-node"].silent_after):
         d = decide(TABLE, state, {"hub-node": Answer(pid=7, what="its part `link` has been silent too long")}, World(now=1_000_000.0 + 60 * i, on=on))  # fmt: skip
         state = d.state
     assert d.step and (d.step.service, d.step.do) == ("hub-node", "term")
