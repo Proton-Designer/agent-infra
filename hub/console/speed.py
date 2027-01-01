@@ -4,7 +4,7 @@ read, nothing measured here. Only numbers are shown, each rebuilt here; one that
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -51,7 +51,7 @@ def _rows(path: Path) -> list[dict[str, Any]]:
     for line in lines:
         try:
             row = json.loads(line)
-            datetime.strptime(row["day"], "%Y-%m-%d")
+            date.fromisoformat(row["day"])
         except (ValueError, KeyError, TypeError):  # a line that is no day
             continue
         out.append(row)

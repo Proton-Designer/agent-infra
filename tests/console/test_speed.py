@@ -47,7 +47,7 @@ def test_a_day_reads_in_plain_numbers_and_gaps_say_not_known(data):
 
 def test_wrong_lines_are_left_out_and_wrong_values_are_not_shown(data):
     wrong = [
-        "{", "[]", "3", '{"day": 5}', '{"day": "<b>x</b>"}',
+        "{", "[]", "3", '{"day": 5}', '{"day": "<b>x</b>"}', '{"day": "2027-1-5"}',
         json.dumps({**FULL, "sizes_mb": {"database": "<script>"}, "refusals": [1], "stood_still": {"longest_ms": True}, "memory_mb": {"hub+brain": -4}}),
     ]  # fmt: skip
     data.write_text("\n".join(wrong))
