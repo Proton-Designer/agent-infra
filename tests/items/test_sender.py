@@ -9,6 +9,7 @@ from datetime import timedelta
 import httpx
 import pytest
 
+from hub import clockguard
 from hub.delivery.wake import NtfyPush, WakePolicy
 from hub.items import sender as sender_mod
 from hub.items import store
@@ -196,6 +197,20 @@ async def test_expired_is_never_sent_late(world):
     world.push.down = False
     await world.run(local(12))
     assert world.told() == [] and "expired" in await states(world)
+
+
+@pytest.mark.parametrize("held", [True, False])
+async def test_a_jumped_clock_expires_no_queued_alert(world, monkeypatch, held):
+    async def holds() -> bool:
+        return held
+
+    monkeypatch.setattr(clockguard, "holds", holds)
+    item_id = await mail_item(world)
+    await put(
+        world, item_id, Notice("result", "", "x", "now", True, world.now, world.now + 5 * MIN)
+    )
+    await world.sender.drain(world.now + 10 * MIN)  # past its time, and still waiting
+    assert ("expired" in await states(world)) is not held
 
 
 async def test_change_that_lands_while_its_push_is_under_way_is_withdrawn(world):

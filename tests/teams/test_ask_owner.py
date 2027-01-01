@@ -247,3 +247,27 @@ async def test_a_second_tap_on_an_answered_question_is_not_called_late(on):
         )
         assert r.status_code == 200 and "Too late" not in r.text
     assert (await row(on, got["ask_id"]))["late_at"] is None
+
+
+@pytest.mark.parametrize("jumped", [True, False], ids=["the clock jumped", "no jump"])
+async def test_a_jumped_clock_holds_the_defaults_and_not_what_he_answered(on, monkeypatch, jumped):
+    token = await on.make("w1")
+    now = datetime.now(UTC)
+    overdue = await ask(on, minutes=10)
+    his = await ask(on, minutes=60, question="And the other one?")
+    async with on.db.write() as c:  # answered by him, and the answer has not gone out yet
+        await c.execute(
+            "UPDATE owner_asks SET answer='Yes', answered_by='ayman', answered_at=? WHERE id=?",
+            (ask_owner._iso(now), his["ask_id"]),
+        )
+
+    async def holds() -> bool:
+        return jumped
+
+    monkeypatch.setattr(ask_owner.clockguard, "holds", holds)
+    sent = await ask_owner.sweep(on.db, on.app.state, now + timedelta(minutes=11))
+    assert sent == (1 if jumped else 2)
+    left = await row(on, overdue["ask_id"])
+    assert left["answered_by"] == (None if jumped else "default")
+    assert (await row(on, his["ask_id"]))["reply_message_id"] is not None
+    assert len(await inbox(on, token)) == sent

@@ -422,3 +422,73 @@ def test_simulated_days_keep_every_limit(part):
                     # given up: a quiet try every 6 hours comes on top
                     assert sum(t - 86400 < x <= t for x in at) <= a_day + 3, (seed, name, do)
     assert total > days  # the days were not empty
+
+
+# ------------------------------------------------------------------- phase 5: a loop that stalls, a database held elsewhere
+
+
+def _stalled(*parts: str) -> Answer:
+    return Answer(fault="loop", pid=100, late=parts, what=f"its loop `{parts[0]}` is late")
+
+
+HELD = Answer(ok=True, pid=100, tell="Another program holds the hub's database.")
+
+
+def _hub(m: Mini) -> dict:
+    state: dict = m.state
+    return state["services"]["hub"]
+
+
+def test_the_same_late_part_for_five_looks_restarts_the_hub_and_another_starts_the_count_again():
+    m = Mini()
+    m.is_ = {"hub": _stalled("rules")}
+    assert m.run(4) == []
+    m.is_ = {"hub": _stalled("reminders")}
+    assert m.run(4) == []
+    assert m.run() == [("hub", "term")]
+    assert m.notes[-1]["what"] == "its loop `reminders` is late"
+
+
+def test_a_part_that_stays_late_counts_on_when_others_join_it():
+    m = Mini()
+    m.is_ = {"hub": _stalled("rules")}
+    m.run(3)
+    m.is_ = {"hub": _stalled("doorbells", "rules")}
+    assert m.run(2) == [("hub", "term")]
+
+
+def test_a_loop_that_is_late_on_an_overloaded_mini_is_waited_for():
+    m = Mini(load=9.0)
+    m.is_ = {"hub": _stalled("rules")}
+    assert m.run(19) == []  # 15 minutes of "slow is not silent", then its five looks
+    assert m.run() == [("hub", "term")]
+
+
+def test_a_database_held_by_another_program_is_said_once_and_nothing_is_restarted():
+    m = Mini()
+    m.is_ = {"hub": HELD}
+    assert m.run(30) == [] and m.say == [HELD.tell]
+    assert [n["did"] for n in m.notes] == ["said so"]
+    assert _hub(m)["blocked"] is True  # the run keeps the sentence while it is
+    m.is_ = {
+        "hub": _stalled("database writes")
+    }  # let go, and still stuck: the hub's own connection
+    assert m.run(5) == [("hub", "term")]
+    assert _hub(m)["blocked"] is False
+
+
+def test_in_practice_a_held_database_is_only_written_down():
+    m = Mini(on=frozenset())
+    m.is_ = {"hub": HELD}
+    assert m.run(5) == [] and m.say == []
+    assert [n["did"] for n in m.notes] == ["would say so"]
+
+
+def test_what_keeps_restarting_because_its_need_is_away_is_not_the_one_named():
+    m = Mini()
+    m.is_ = {"neo4j": SILENT, "brain-mcp": Answer(pid=100, tell="The Brain keeps restarting.")}
+    m.run(3)
+    assert m.say == [] and not any(n["service"] == "brain-mcp" for n in m.notes)
+    m.is_ = {"brain-mcp": Answer(pid=100, tell="The Brain keeps restarting.")}
+    m.run()
+    assert m.say == ["The Brain keeps restarting."]

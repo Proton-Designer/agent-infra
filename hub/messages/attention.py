@@ -75,7 +75,7 @@ LEVELS = {
     "brain": "record", "daily_digest": "record", "doorbell_failed": "record", "doorbell_lapsed": "record",
     "hop_limit": "record", "pair_limit": "record", "msg": "record",
     # raised with no subject of their own, so the alert's name is the subject
-    "hub_alive": "now", "hub_down": "now", "hub_quiet": "now", "permission_wait": "now", "oauth-replay": "now",
+    "hub_alive": "now", "hub_down": "now", "hub_quiet": "now", "permission_wait": "now", "oauth-replay": "now", "clock-jump": "now",
     "codex_auth": "today", "gate_repair": "today", "item_answer": "today", "item_turn": "today", "ladder_stuck": "today",
     "machine_overload": "today", "oauth-expiring": "today", "oauth-ran-out": "today", "owner_ask": "today",
     "token-rotation": "today", "unreachable": "today", "unread_alarm": "today", "unread_silent": "today",

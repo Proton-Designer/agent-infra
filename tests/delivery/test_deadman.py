@@ -465,3 +465,33 @@ async def test_the_dispatcher_does_not_ring_for_its_lines_too(rig, monkeypatch, 
     if on:  # and what is heard of is decided already
         seq = (await rig.db.fetchone("SELECT MAX(seq) AS s FROM messages"))["s"]
         assert await attention.judge(rig.db, seq) is False
+
+
+# ---- phase 5: a hub that keeps starting anew
+
+
+async def _dies_every_minute(rig, times: int, flapping) -> None:
+    for _ in range(times):
+        rig.start()
+        rig.dead.flapping = flapping
+        await rig.dead.step(rig.now)
+        rig.now += timedelta(seconds=60)
+        rig.push.advance(rig.now)
+
+
+async def test_a_hub_that_flaps_leaves_the_held_message_to_ring(rig):
+    await rig.run(ct(11))  # all well: a message is held
+    sent = rig.push.sent
+    await _dies_every_minute(rig, 40, lambda: True)
+    assert rig.push.sent == sent and len(rig.told()) == 1  # it rang by itself, and was never moved
+
+
+async def test_the_same_deaths_without_the_guard_ring_nobody(rig):
+    await rig.run(ct(11))
+    await _dies_every_minute(rig, 40, lambda: False)
+    assert rig.told() == []
+
+
+async def test_a_flapping_hub_with_nothing_held_holds_one_message(rig):
+    await _dies_every_minute(rig, 40, lambda: True)
+    assert rig.push.sent == 1 and len(rig.told()) == 1

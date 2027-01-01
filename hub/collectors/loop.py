@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from hub import alive
+from hub import alive, clockguard
 from hub.collectors import calendar, config, gmail
 from hub.collectors.config import Config
 from hub.collectors.google import Google, GoogleError, Which
@@ -222,6 +222,8 @@ class Collectors:
     async def _purge(self, now: datetime) -> None:
         """Once a day: finished pointers (ids and times, no words) older than what he chose to keep."""
         if self._purged is not None and now - self._purged < PURGE_EVERY:
+            return
+        if await clockguard.holds():
             return
         self._purged = now
         before = now - timedelta(days=await config.keep_days(self.db))

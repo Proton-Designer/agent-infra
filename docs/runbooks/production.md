@@ -87,6 +87,16 @@ nothing, a hub loop that has ended, an installed job that is not loaded without 
 - A repair: TERM, and KILL of exactly that service's processes when the same one is still there 45 s later (Neo4j: 90 s). At most one
   service at a time, 2 an hour and 4 a day each (an ended loop has its own count, so it uses up nothing that a frozen service may need). Two repairs that did not hold for 30 minutes: it gives up, says so once (the heartbeat
   sends it), and tries again quietly every 6 hours. An ended loop that two restarts did not bring back is told and left.
+- A hub loop that stalls (late on `/readyz` with `"repair": "restart"`) for 5 looks, the same part each time, counts like an ended
+  one. A full disk and the keeper's own silence are `"repair": "none"`: a restart would not cure them.
+- "database writes" late: the keeper first tries to write from outside (2 s, rolled back). Accepted, or the system says that the
+  hub itself holds the write lock: its own connection is stuck, restart. Another program holds it: no restart, and it is named.
+- While the disk is full (`"repair": "disk"`) nothing that is only late is a reason to restart.
+- Flapping: `ops/supervise.py` writes each start to `run/<service>.starts` (planned = a deploy, `prod.sh restart` or a reload's
+  off-note was at work). 3 unplanned starts in 30 minutes: the keeper says it with the last deploy and repairs that service no
+  more, and the hub leaves the off-site alarm's held message alone, so that it rings by itself within 35 minutes. The keeper's
+  own restarts are marked (`by: keeper`): they count for the alarm, not for "keeps restarting". A start that fails before
+  `ops/supervise.py` runs (`ops run` itself) is not counted.
 - It keeps its hands off during a deploy, `prod.sh restart`, a pause, and the first 10 minutes after a boot; for a service whose own
   need is silent (the Brain while Neo4j is gone); and for 15 minutes when the Mini is overloaded, because slow is not frozen.
 - `scripts/keeper.sh pause 2h "why"` and `resume`. Take it out with `integrations/launchd/install-keeper.sh --uninstall`.
@@ -104,6 +114,12 @@ the part. Nothing is judged for a file that the running process did not write, s
 - One supervisor a state folder (`supervise.lock`): a second one ends at once. An indexer whose loop ends takes the service with it
   (exit 70), and launchd starts it again.
 - A team record that cannot be read is replaced by its last good copy (`teams/<team>.json.good`) and the team's lead is told.
+
+### A clock that jumps
+Every age in the hub is read from the wall clock. When it moves more than 10 minutes against the clock that runs on through the
+Mac's sleep, the hub says so once and for 24 hours deletes, archives and expires nothing (`hub/clockguard.py`: chat clean-up,
+ended sessions, connector sign-ins, unclaimed uploads, junk cards, queued alerts, the nightly clean-up, question defaults).
+`scripts/prod.sh hub clock-ok` lifts it sooner. A jump while the Mac was off cannot be seen.
 
 ## Backups and restore
 **Is the database whole?** Every start of the hub looks first (`ops/dbguard.py`, read only, under a second). A damaged one is said in the hub's log and, by the heartbeat and without the hub, on Ayman's phone: which backup is whole and how many messages would be missing. Nothing is put in place by itself and the start goes on as ever; to restore see "Restore" below. A backup that fails is told to the lead of team `agent-hub`; a second failure in a row goes to Ayman's phone.

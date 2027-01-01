@@ -20,7 +20,7 @@ import unicodedata
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from hub import alive
+from hub import alive, clockguard
 from hub.auth import scopes as sc
 from hub.auth.deps import AuthContext
 from hub.console import timefmt
@@ -346,12 +346,15 @@ async def sweep(db: Database, state: Any, now: datetime | None = None) -> int:
     if await Limits.is_paused(db):
         return 0
     now = now or datetime.now(UTC)
-    async with db.write() as c:
-        await c.execute(
-            "UPDATE owner_asks SET answer=default_option, answered_by='default', answered_at=?"
-            " WHERE answered_at IS NULL AND deadline <= ?",
-            (_iso(now), _iso(now)),
-        )
+    # asked before the write (the guard writes too). A jumped clock makes every default "due", which would answer for him;
+    # what he has answered himself still goes out below
+    if not await clockguard.holds():
+        async with db.write() as c:
+            await c.execute(
+                "UPDATE owner_asks SET answer=default_option, answered_by='default', answered_at=?"
+                " WHERE answered_at IS NULL AND deadline <= ?",
+                (_iso(now), _iso(now)),
+            )
     rows = await db.fetchall(
         "SELECT id FROM owner_asks WHERE answered_at IS NOT NULL AND reply_message_id IS NULL ORDER BY answered_at LIMIT 50"
     )

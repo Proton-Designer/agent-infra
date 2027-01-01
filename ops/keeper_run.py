@@ -221,13 +221,14 @@ def _look_judge_act(data: str, run: str) -> None:
     write(memory, found.state)
     for note in found.notes:
         incident(run, note)
-    told = {s for s, m in found.state["services"].items() if m["told"]}
+    told = {s for s, m in found.state["services"].items() if m["told"] or m["blocked"]}
     for s in TABLE:
         if s.name not in told:
             say(run, s.name, "")
     for service, sentence in found.say:
         say(run, service, sentence)
     if found.step is not None:
+        supervise.mark_repair(run, found.step.service)
         failed = act(found.step, run)
         if failed:
             incident(

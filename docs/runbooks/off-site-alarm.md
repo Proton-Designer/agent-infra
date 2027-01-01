@@ -10,7 +10,7 @@ Every other watcher runs on the Mini and speaks through the hub, so none of them
 
 `/healthz` stays as it is on purpose: a full disk or a lock would otherwise roll back the deploy that repairs it.
 
-`/readyz` fields: `late` (part, last good pass, allowed silence, ended), `not_heard_yet` (right after a start), `late_elsewhere` (a loop whose work is asking Gmail, Slack or the Brain: they have their own notices and do not count), `off_site_alarm`.
+`/readyz` fields: `late` (part, last good pass, allowed silence, ended), `not_heard_yet` (right after a start), `not_running` (a loop that returned: a bridge that could not set itself up; it does not make the hub unready), `late_elsewhere` (a loop whose work is asking Gmail, Slack or the Brain: they have their own notices and do not count), `off_site_alarm`.
 
 A new background loop is started with `alive.start("plain name", longest_silence_s, loop())` and calls `alive.beat()` after a pass that ended well (`hub/alive.py`). `tests/test_alive.py` fails for one that is not.
 
