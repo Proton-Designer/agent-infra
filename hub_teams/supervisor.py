@@ -197,9 +197,14 @@ SERVICE = "team-supervisor"
 PARTS = ["main", "members", "machine", "disk", "memory", "guard", "jobs"]
 
 
+# A hub that says no (ApiError) or is not there at all (the rest). A step that only tells the hub catches these, so that what the
+# host does by itself goes on: watching, starting a crashed member again, the signs of life
+HUB_AWAY = (ApiError, httpx.TransportError, ConnectionError, TimeoutError)
+
+
 def hub_away(e: BaseException) -> bool:
     """A hub that is not there, or says no, is not this program's fault: its loop still did its pass."""
-    return isinstance(e, ApiError | httpx.TransportError | ConnectionError | TimeoutError)
+    return isinstance(e, HUB_AWAY)
 
 
 class TeamSupervisor:
@@ -520,7 +525,7 @@ class TeamSupervisor:
                 f"relaunched. It is in tmux window {spec.tmux_session}:{m.window}.",
                 {"kind": "team_identity_lost", "team_id": spec.slug, "agent_id": m.agent_id},
             )
-        except ApiError as e:
+        except HUB_AWAY as e:
             self.log("lost_alert_failed", team=spec.slug, member=m.agent_id, error=str(e))
             return
         told[m.agent_id] = True
@@ -582,7 +587,7 @@ class TeamSupervisor:
                 "session's history: type it again if you still want it.",
                 {"kind": "team_prompt_not_resent", "team_id": spec.slug, "agent_id": m.agent_id},
             )
-        except ApiError as e:
+        except HUB_AWAY as e:
             self.log("resubmit_notice_failed", team=spec.slug, member=m.agent_id, error=str(e))
             return
         said.append(key)
@@ -696,7 +701,7 @@ class TeamSupervisor:
                         "dialog": kind,
                     },
                 )
-            except ApiError as e:
+            except HUB_AWAY as e:
                 self.log("dialog_alert_failed", team=spec.slug, member=m.agent_id, error=str(e))
                 continue  # tried again next tick
             told[m.agent_id] = True
@@ -1020,7 +1025,7 @@ class TeamSupervisor:
             return "not put to sleep: it is stopped"
         try:
             why = self.api.sleep_reasons(self.host, m.agent_id)
-        except ApiError as e:
+        except HUB_AWAY as e:
             return f"not put to sleep: the hub could not be asked ({str(e)[:80]})"
         # the screen and the processes last: a turn that began while the hub was asked is still seen
         why = [*why, *self._holds(spec, m)]
@@ -1186,13 +1191,13 @@ class TeamSupervisor:
         for to in ["ayman"] if lead == m.agent_id else [lead, "ayman"]:
             try:
                 self.api.send_dm(to, text, data)
-            except ApiError as e:
+            except HUB_AWAY as e:
                 self.log("wake_alert_failed", team=spec.slug, member=m.agent_id, error=str(e))
 
     def handle_runs(self) -> None:
         try:
             runs = self.api.list_requested_runs(self.host)
-        except ApiError as e:
+        except HUB_AWAY as e:
             if str(e) != self._poll_error:  # polled every second: a hub that is down is said once
                 self.log("runs_poll_failed", error=str(e))
             self._poll_error = str(e)
@@ -2094,11 +2099,10 @@ class TeamSupervisor:
         try:
             self.handle_runs()
         except Exception as e:
-            if hub_away(
-                e
-            ):  # the pass ends here as it did before, and the loop is alive: nothing of its own is wrong
-                beats.beat(SERVICE, "main")
-            raise
+            if not hub_away(e):
+                raise
+            # what the hub asked for waits for it; the teams of this host are looked after all the same
+            self.log("runs_skipped", error=f"{type(e).__name__}: {str(e)[:120]}")
         now, worked, failed = self.clock(), 0, 0
         for slug in self.reg.slugs():
             loaded = self.reg.load(slug)
@@ -2129,15 +2133,16 @@ class TeamSupervisor:
             told.discard(spec.slug)
         elif spec.slug not in told:
             self.log("registry_damaged", team=spec.slug)
-            self.api.send_dm(
-                spec.lead.agent_id,
-                f"The supervisor's record of team {spec.slug} on {self.host} cannot be read. It goes on with the last good copy. "
-                "Please tell Ayman.",
-                {},
-            )
-            told.add(
-                spec.slug
-            )  # only once it was sent: a hub that is away is asked again next time
+            try:
+                self.api.send_dm(
+                    spec.lead.agent_id,
+                    f"The supervisor's record of team {spec.slug} on {self.host} cannot be read. It goes on with the last good "
+                    "copy. Please tell Ayman.",
+                    {},
+                )
+            except HUB_AWAY:
+                return  # asked again next time
+            told.add(spec.slug)  # only once it was sent
 
     def _hosted_paused(self, spec: TeamSpec) -> set[str]:
         """Adopted team: the members under a usage pause (only ever the ones the host runs)."""
@@ -2390,7 +2395,7 @@ class TeamSupervisor:
                 + ".",
                 {"kind": "team_member_crashloop", "team_id": spec.slug, "agent_id": m.agent_id},
             )
-        except ApiError as e:
+        except HUB_AWAY as e:
             self.log("crashloop_alert_failed", team=spec.slug, member=m.agent_id, error=str(e))
         self.log("member_crashloop", team=spec.slug, member=m.agent_id, crashes_10min=crashes)
 
@@ -2623,7 +2628,7 @@ class TeamSupervisor:
             ) in rings:  # told: not reported twice (a newer result of the same member stays)
                 if self._ring_results.get(spec.slug, {}).get(agent) == rings[agent]:
                     del self._ring_results[spec.slug][agent]
-        except ApiError as e:
+        except HUB_AWAY as e:
             self._live.pop(spec.slug, None)
             self.log("report_failed", team=spec.slug, error=str(e))
             return
