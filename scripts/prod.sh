@@ -462,6 +462,8 @@ case "$cmd" in
       TYPEONCE="$DEPLOY/hub_teams/typeonce.py" bash "$DEPLOY/scripts/overnight/install-skill-scripts.sh" "$skill" 2>&1 | tee -a "$dlog" \
         || say "skill pane scripts NOT installed (see $dlog)"
     fi
+    # START-CHAIN I10: note what the services now stand on (uv, Python, Neo4j, tmux, tailscale, Claude Code). Never fails a deploy.
+    ( cd "$DEPLOY" && uv run --frozen --no-dev python -m ops versions 2>&1 | grep '^versions:' | tee -a "$dlog" ) || true
     # RULES.md pipeline_hygiene: the cards named by what just went live are complete. Never fails a deploy that is already live.
     if [ -n "$prev" ] && [ "$prev" != "$want" ] && git -C "$REPO" merge-base --is-ancestor "$prev" "$want"; then
       "$DEPLOY/scripts/prod.sh" hub pipeline-refs deployed --repo "$MAIN" --range "$prev..$want" 2>&1 | tee -a "$dlog" \

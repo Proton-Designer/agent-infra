@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from ops import backup as bk
-from ops import dbguard, measure
+from ops import dbguard, measure, versions
 from ops import health as hl
 from ops import services as sv
 from ops.config import (
@@ -51,6 +51,28 @@ def _cli(*module: str) -> list[str]:
     its sync. Only the services start without it (ops/config.argv)."""
     base = [_uv(), "run", "--frozen", "--no-dev", "--project", str(REPO), "python"]
     return [*base, "-m", *module] if module else base
+
+
+def cmd_versions(a: argparse.Namespace) -> int:
+    """Notes the versions and says what changed in the last day: `UPDATED <tool>` lines for the self-test's summary, then whether
+    the wake drill runs after an update of Claude Code (it starts two real sessions, so only with HUB_WAKE_ON_UPDATE=on)."""
+    lay = layout()
+    run = str(lay.data / "run")
+    versions.note(
+        run, versions.current(str(lay.home), os.environ.get("VERSIONS_BREW") or versions.BREW)
+    )
+    got = versions.changed(run, 26 * 3600)  # a night after the last, with some room
+    for tool in sorted({c["tool"] for c in got}):
+        print(f"UPDATED {tool}")
+    for c in got:
+        print(f"versions: {versions.words(c)}", file=sys.stderr)
+    if any(c["tool"] == "claude" for c in got):
+        try:
+            on = load_prod_env(lay.prod_env).get("HUB_WAKE_ON_UPDATE") == "on"
+        except ConfigError:
+            on = False
+        print("WAKE-DRILL on" if on else "WAKE-DRILL practice")
+    return 0
 
 
 def cmd_render(a: argparse.Namespace) -> int:
@@ -410,6 +432,7 @@ def main(args: list[str] | None = None) -> int:
     st.add_argument("key")
     st.add_argument("value")
     st.set_defaults(fn=cmd_set)
+    sub.add_parser("versions").set_defaults(fn=cmd_versions)
     sub.add_parser("health").set_defaults(fn=cmd_health)
     sub.add_parser("ram").set_defaults(fn=cmd_ram)
     for name, fn in (("ports", cmd_ports), ("url", cmd_url)):

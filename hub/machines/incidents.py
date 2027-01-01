@@ -104,6 +104,14 @@ def _said(line: dict) -> str:
     return SAID.get(str(line.get("did")), "a repair")
 
 
+def _after(line: dict) -> str:
+    """The update it came within a day of, as ops/incidents.py wrote it down."""
+    got = line.get("changed")
+    if not isinstance(got, list) or not got or not all(isinstance(x, str) for x in got):
+        return ""
+    return f" (within a day of an update: {', '.join(x[:80] for x in got[:4])})"
+
+
 def red_nights(posts: Iterable[tuple[str, str]], now: datetime) -> dict[str, list[date]]:
     """Per self-test line that is red three nights running: those nights. `posts`: (when, text) of the self-test's lines in #ops,
     oldest first. The last word of a day counts. A run the Mac slept through says nothing."""
@@ -148,7 +156,9 @@ def wanted(
         if len(got) < TIMES:
             continue
         got.sort(key=lambda x: x[0])
-        last = "\n".join(f"- {timefmt.at12(at)}: {_said(line)}" for at, line in got[-5:])
+        last = "\n".join(
+            f"- {timefmt.at12(at)}: {_said(line)}{_after(line)}" for at, line in got[-5:]
+        )
         body = f"{len(got)} times in the last 7 days. The last ones:\n{last}\n\n{WHERE}"
         out.append(Want(key, title_of(key), body))
     for job in jobs:

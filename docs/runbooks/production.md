@@ -221,6 +221,8 @@ Use `scripts/prod.sh restart hub` (or `restart` for all three). **Never `launchc
 
 **No `uv` above a service.** The plists and `ops run` use the deploy folder's `.venv/bin/python`; `uv` is needed only by a deploy.
 
+**Updates under us.** A deploy and the nightly self-test note the versions of uv, Python, Neo4j, tmux, tailscale and Claude Code in `$AGENT_INFRA_DATA/run/versions.json` (`python -m ops versions`). A change is in the self-test's line (`updated: tmux`), and an incident in the day after it names it. With `HUB_WAKE_ON_UPDATE=on` the wake drill runs the night Claude Code changed.
+
 **Only one hub (ONE-HUB).** `hub.serve` takes `<database>.owner` and binds its port before the server starts, so a second hub runs nothing of the start-up (no migration, no presence reset, no loop): it says `another hub (pid N) works on this database` or `port … cannot be bound`, waits 30 s and exits 75. Every service start through `ops run` writes its process group to `$AGENT_INFRA_DATA/run/<service>.json`; a group that is still alive at the next start (the wrapper was killed alone) is ended first with `HUB_TAKEOVER=on`, only written down with `practice` (the default). `restart` and `deploy` reap it in either case, so a held port no longer leaves the service booted out. By hand: `python3 -I -S ops/supervise.py --members "<data>/run/hub.json"` lists its processes.
 
 A launchd job in `spawn scheduled`/`waiting`/`inactive` is shown as WARN "restarting" by `prod.sh status`, EXCEPT when its `last exit code` is non-zero: then it is DOWN "crash loop (last exit N)" (TASK-099), because a crash-looping job spends nearly all its time in those states.

@@ -78,6 +78,23 @@ if [ "$bad" != 0 ] && [ $(($(slept) - SLEPT_BEFORE)) -gt 30 ] 2>/dev/null; then
   echo "ran-during-sleep NOTE" >>"$RESULTS"   # not a check and not counted: the FAILs above are probably the sleep's
 fi
 
+# START-CHAIN I10/I11: the versions are noted; a change is said in the line. After an update of Claude Code the wake drill runs
+# tonight when HUB_WAKE_ON_UPDATE=on, else it is only said that it would. VERSIONS="" off.
+versions() {
+  if [ -n "${VERSIONS-}" ]; then "$VERSIONS"; return; fi
+  (cd "$HERE/.." && uv run --frozen --no-dev python -m ops versions)
+}
+if [ "${VERSIONS-unset}" != "" ]; then
+  noted="$(versions)" || { echo "selftest: the versions were not noted (not a check)" >&2; noted=""; }
+  printf '%s\n' "$noted" | grep '^UPDATED ' >>"$RESULTS" || true
+  case "$noted" in
+    *"WAKE-DRILL on"*)
+      if [ -n "${WAKE_DRILL:-}" ]; then item team-wake-drill "$WAKE_DRILL"
+      else item team-wake-drill uv run --frozen --no-dev python "$HERE/team_wake_e2e.py"; fi ;;
+    *"WAKE-DRILL practice"*) echo "selftest: would run the wake drill: Claude Code was updated (HUB_WAKE_ON_UPDATE is not on)" ;;
+  esac
+fi
+
 echo "selftest:" "$(tr '\n' ' ' <"$RESULTS")"   # names + PASS/FAIL only
 post() {
   # shellcheck disable=SC2086
