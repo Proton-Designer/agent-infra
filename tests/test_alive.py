@@ -471,7 +471,13 @@ async def test_a_normal_stop_of_the_hub_logs_no_error_for_the_public_endpoint(tm
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     where = str(tmp_path / "hub.db")
-    settings = Settings(_env_file=None, db_path=where, public_enabled=True, public_port=port)  # type: ignore[call-arg]
+    settings = Settings(
+        _env_file=None,
+        db_path=where,
+        public_enabled=True,
+        public_port=port,
+        public_base_url="https://hub.example",
+    )  # type: ignore[call-arg]
     app = create_app(settings)
     async with app.router.lifespan_context(app):
         await SLEEP(0.2)
