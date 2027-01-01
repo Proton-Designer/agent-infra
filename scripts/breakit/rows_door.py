@@ -113,9 +113,9 @@ def stand_ins(c: copy.Copy, on: str) -> Iterator[Door]:
         "DOOR_EXPOSE": _script(folder / "expose-check", "exit 0\n"),
         "DOOR_LSOF": _script(folder / "door-lsof", "exit 1\n"),
     }
-    c.start_job(
-        "tailscaled", ["/bin/sh", "-c", f'while :; do touch "{d.beat}"; sleep 1; done'], c.env()
-    )
+    # it handles TERM itself, as tailscaled does: frozen, it then needs the KILL (a bare shell ends on TERM even frozen)
+    loop = f'trap "exit 0" TERM; while :; do touch "{d.beat}"; sleep 1; done'
+    c.start_job("tailscaled", ["/bin/sh", "-c", loop], c.env())
     (c.data / "run" / "door.json").unlink(missing_ok=True)
     try:
         if copy.wait_for(d.alive, 30, 1) is None:
