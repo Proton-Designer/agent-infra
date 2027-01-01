@@ -4,6 +4,7 @@ fake uv (only `ops ports|url` reach the real ops), a probe file per busy port, a
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -13,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from ops import health as hl
+from ops import hold
 from tests.scripts import fake_launchctl
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -63,7 +65,7 @@ class Rig:
         (self.tmp / f"busy_{port}").write_text(str(probes))
 
     def run(
-        self, *args: str, real_timings: bool = False, **env: str
+        self, *args: str, real_timings: bool = False, cmd: str = "restart", **env: str
     ) -> subprocess.CompletedProcess[str]:
         e = {
             **os.environ, "PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.tmp / "home"),
@@ -84,7 +86,7 @@ class Rig:
             ):
                 e.pop(k, None)
         return subprocess.run(
-            ["bash", str(PROD), "restart", *args],
+            ["bash", str(PROD), cmd, *args],
             env=e,
             capture_output=True,
             text=True,
@@ -274,3 +276,65 @@ def test_a_hub_that_stops_cleanly_restarts_in_under_three_seconds_with_the_produ
     took = time.monotonic() - t
     assert r.returncode == 0, r.stdout + r.stderr
     assert took < 3.0, f"restart took {took:.1f}s"
+
+
+# ------------------------------------------------------------------------------------------- OFF-NOTES: stop | start
+
+
+def off_note(rig: Rig) -> dict | None:
+    path = rig.data / "run" / "off" / "com.agent-infra.hub.json"
+    return json.loads(path.read_text()) if path.exists() else None
+
+
+def test_stop_writes_an_open_note_and_start_takes_it_away(rig):
+    own = str(
+        rig.data / "run" / "off"
+    )  # prod.sh derives this from the data folder when nothing else is said
+    refused = rig.run("hub", cmd="stop", AGENT_INFRA_OFF_DIR=own)
+    assert refused.returncode != 0 and "--why" in refused.stderr and off_note(rig) is None
+    assert (rig.state / "loaded" / "com.agent-infra.hub").exists()
+    r = rig.run("hub", "--why", "moving the database", cmd="stop", AGENT_INFRA_OFF_DIR=own)
+    assert r.returncode == 0, r.stderr
+    got = off_note(rig)
+    assert got and got["until"] is None and got["why"] == "moving the database"
+    assert not (rig.state / "loaded" / "com.agent-infra.hub").exists()
+    r = rig.run("hub", cmd="start", AGENT_INFRA_OFF_DIR=own)
+    assert r.returncode == 0, r.stderr
+    assert off_note(rig) is None and (rig.state / "loaded" / "com.agent-infra.hub").exists()
+
+
+def test_stop_of_a_job_that_does_not_exist_is_refused(rig):
+    for name in ("nothing", "../hub", ""):
+        r = rig.run(name, "--why", "x", cmd="stop")
+        assert r.returncode != 0 and off_note(rig) is None, name
+
+
+@pytest.mark.parametrize("cmd", ["restart", "stop", "start"])
+def test_nobody_restarts_or_stops_while_a_deploy_is_at_work_but_the_deploy_itself(rig, cmd):
+    args = ["hub", "--why", "x"] if cmd == "stop" else ["hub"]
+    rig.data.mkdir(parents=True, exist_ok=True)
+    fd = hold.take(str(rig.data))
+    assert fd is not None
+    try:
+        r = rig.run(*args, cmd=cmd)
+        assert r.returncode != 0 and "a deploy is at work" in r.stderr and rig.verbs() == []
+        assert off_note(rig) is None
+        r = rig.run(*args, cmd=cmd, AGENT_INFRA_HELD="123")  # the deploy's own child
+        assert r.returncode == 0, r.stderr
+    finally:
+        os.close(fd)
+
+
+def test_a_stop_that_does_not_happen_leaves_no_note(rig):
+    stuck = rig.bin / "stuck"
+    stuck.write_text(f'#!/bin/sh\n[ "$1" = bootout ] && exit 5\nexec "{rig.bin}/launchctl" "$@"\n')
+    stuck.chmod(0o755)
+    r = rig.run(
+        "hub",
+        "--why",
+        "x",
+        cmd="stop",
+        LAUNCHCTL=str(stuck),
+        AGENT_INFRA_OFF_DIR=str(rig.data / "run" / "off"),
+    )
+    assert r.returncode != 0 and "bootout failed" in r.stderr and off_note(rig) is None

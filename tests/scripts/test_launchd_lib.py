@@ -3,6 +3,7 @@ Live bug: install-hub-node.sh -> 'Bootstrap failed: 5: Input/output error' right
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import signal
@@ -14,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from ops import supervise
+from ops import offnote, supervise
 from tests.scripts import fake_launchctl
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -568,7 +569,28 @@ def test_a_pid_whose_tree_is_every_process_is_never_reaped(rig, pid):
 
 def test_prod_restart_and_install_ask_for_the_reap():
     s = (ROOT / "scripts" / "prod.sh").read_text()
-    assert s.count("LAUNCHD_REAP=1") == 2
+    # install, start, restart, and the last try after a failed rollback
+    assert sum("LAUNCHD_REAP=1" in line for line in s.splitlines()) == 4
+
+
+def test_another_programs_label_without_its_own_data_folder_finds_no_record(rig):
+    """The live data folder is the default: a copy's `.hub` job reloaded without AGENT_INFRA_DATA would reap the live hub."""
+    home = rig.tmp / "home"
+    run = home / "Library" / "Application Support" / "agent-infra" / "run"
+    mine = subprocess.Popen(["/bin/sleep", "60"], start_new_session=True)
+    try:
+        supervise.write_record(
+            str(run / "hub.json"), [{"pgid": mine.pid, "start": supervise.processes()[mine.pid][1]}]
+        )
+        env = {k: v for k, v in os.environ.items() if k != "AGENT_INFRA_DATA"} | {"HOME": str(home)}
+        for label, found in (
+            ("com.agent-infra.hub", str(mine.pid)),
+            ("com.agent-infra-drill.hub", ""),
+        ):
+            out = subprocess.run(["bash", "-c", f'. "{LIB}"; launchd_recorded "$1"', "x", label], env=env, capture_output=True, text=True, timeout=30)  # fmt: skip
+            assert out.stdout.split("|")[0].strip() == found, (label, out.stderr)
+    finally:
+        mine.kill()
 
 
 def test_the_record_is_found_by_the_services_name_whatever_stands_before_it(rig):
@@ -584,3 +606,33 @@ def test_the_record_is_found_by_the_services_name_whatever_stands_before_it(rig)
     finally:
         mine.kill()
         mine.wait()
+
+
+# ------------------------------------------------------------------------------------- OFF-NOTES around a reload
+
+
+def the_note(rig: Rig) -> dict | None:
+    path = rig.tmp / "off" / f"{LABEL}.json"
+    return json.loads(path.read_text()) if path.exists() else None
+
+
+def test_a_good_reload_leaves_no_note_and_a_failed_one_says_the_job_should_run(rig):
+    off = str(rig.tmp / "off")
+    assert rig.reload(AGENT_INFRA_OFF_DIR=off).returncode == 0 and the_note(rig) is None
+    rig.flag("always_fail")
+    r = rig.reload(AGENT_INFRA_OFF_DIR=off, LAUNCHD_WHY="test")
+    assert r.returncode == 1, r.stderr
+    got = the_note(rig)
+    assert got and got["why"] == "the reload failed" and not offnote.counts(got)
+
+
+def test_a_reload_that_is_killed_half_way_leaves_a_note_that_says_nothing(rig):
+    """The shell that wrote it is gone: whoever loads missing jobs must not be held back by what it left."""
+    off = str(rig.tmp / "off")
+    seen = rig.tmp / "seen"
+    script = f'. "{LIB}"; launchd_swap() {{ cp "{off}/{LABEL}.json" "{seen}"; kill -KILL $$; }}; launchd_reload "$@"'
+    r = subprocess.run(["bash", "-c", script, "x", LABEL, str(rig.plist)], env={**os.environ, "AGENT_INFRA_OFF_DIR": off}, capture_output=True, text=True, timeout=30)  # fmt: skip
+    assert r.returncode == -signal.SIGKILL
+    during, left = json.loads(seen.read_text()), the_note(rig)
+    assert during["why"] == "reload" and during["until"] > time.time() + 500
+    assert left and not offnote.counts(left)

@@ -1,7 +1,10 @@
-import pytest
+import errno
 
-from brain.drive import DriveError, FakeDrive
-from brain.indexer import MAX_ATTEMPTS, Health, Indexer, IndexerError
+import pytest
+from neo4j.exceptions import CypherSyntaxError, ServiceUnavailable
+
+from brain.drive import AuthExpired, DriveError, FakeDrive
+from brain.indexer import MAX_ATTEMPTS, Health, Indexer, IndexerError, error_source, safe_error
 from brain.state import IndexerState
 from tests.brain.fakes import FakeGraph
 
@@ -715,3 +718,26 @@ async def test_what_the_agents_write_themselves_is_not_counted(env):
     d.trash(note_id)
     await env.idx.poll_once()
     assert env.events.items == [(1, 0, 0)]
+
+
+@pytest.mark.parametrize(
+    ("error", "source"),
+    [
+        (AuthExpired("x"), "google"),
+        (DriveError(503, "backendError"), "google"),
+        (DriveError(400, "badRequest"), "ours"),
+        (ConnectionRefusedError(), "network"),
+        (TimeoutError(), "network"),
+        (type("ServerNotFoundError", (Exception,), {})(), "network"),
+        (OSError(errno.ENETUNREACH, "x"), "network"),
+        (FileNotFoundError(), "ours"),
+        (KeyError("x"), "ours"),
+        (ServiceUnavailable("x"), "neo4j"),
+        (CypherSyntaxError(), "ours"),
+    ],
+)
+def test_whose_fault_a_failed_poll_is(error, source):
+    assert error_source(error) == source
+    h = Health()
+    h.failed(safe_error(error), error_source(error))
+    assert h.report()["error_source"] == source and h.report()["seconds_since_try"] is not None

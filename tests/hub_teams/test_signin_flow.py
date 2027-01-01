@@ -689,3 +689,114 @@ def test_the_adopted_teams_own_member_is_brought_back_days_after_an_early_sign_i
     step()
     step()
     assert restored == [(adopted.E1, sid)]  # same conversation, once
+
+
+# ------------------------------------------------------------------ a restart that did not bring the agent back
+
+
+def later_than_the_limit(b: "Box2", watch: signin_watch.Watch) -> None:
+    later_step(b, watch, signin_watch.NOT_BACK_S + 1)
+    later_step(b, watch)
+
+
+def test_the_renewal_is_recorded_before_the_restarts_can_start(box):
+    states: list[str] = []
+    box.flow.renewed = lambda label, status: states.append(box.flow.open["A1"].state)
+    to_link(box)
+    box.hub.paste(CODE)
+    step_until(box, lambda: "restarting" in box.hub.states())
+    assert states == ["checking"]
+
+
+@pytest.mark.parametrize("how", ["the script fails", "no session comes"])
+def test_a_librarian_that_did_not_come_back_is_said_once(tmp_path, monkeypatch, empty_box, how):
+    always_on(tmp_path, monkeypatch, LIBRARIAN_HOME)
+    b = Box2()
+    watch = watched(tmp_path, b)
+    watch.ledger.noted("main", ledger_status(30))
+
+    def run(args, **kw):
+        if args[-1] == "stop":
+            b.sessions.discard("librarian")
+        failed = how == "the script fails" and args[-1] == "start"
+        return SimpleNamespace(returncode=1 if failed else 0, stdout="")
+
+    b.run = run  # type: ignore[method-assign]
+    later_step(b, watch)
+    assert b.sent == []
+    later_than_the_limit(b, watch)
+    later_than_the_limit(b, watch)
+    [(to, line)] = b.sent
+    assert to == "ayman" and "librarian" in line and "has not worked" in line
+
+
+def test_a_jarvis_that_never_comes_up_is_said_and_one_that_works_is_not(tmp_path, monkeypatch, empty_box):  # fmt: skip
+    always_on(tmp_path, monkeypatch, JARVIS_HOME)
+    b = Box2()
+    watch = watched(tmp_path, b)
+    watch.ledger.noted("main", ledger_status(30))
+    later_step(b, watch)
+    assert b.killed == ["jarvis-orch"]
+    later_than_the_limit(b, watch)
+    assert len(b.sent) == 1 and "jarvis-orch" in b.sent[0][1]
+
+    other = tmp_path / "other"
+    other.mkdir()
+    always_on(other, monkeypatch, JARVIS_HOME)
+    b = Box2()
+    watch = watched(other, b)
+    watch.ledger.noted("main", ledger_status(30))
+    later_step(b, watch)
+    reply(other, JARVIS_HOME, at(b, 30), file="new")
+    later_step(b, watch)
+    later_than_the_limit(b, watch)
+    assert b.sent == []
+
+
+@pytest.mark.parametrize("started", [True, False])
+def test_an_adopted_member_not_working_after_its_restart_is_said(tmp_path, monkeypatch, started):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    rig = adopted.Rig(tmp_path)
+    assert rig.prov.create("RUN1", adopted.payload(rig.home)).ok
+    spec = rig.reg.load("agent-hub")[0]  # type: ignore[index]
+    sid = "11111111-2222-3333-4444-555555555555"
+    identity.write_record(launcher.member_dir(spec, spec.member(adopted.E1)), sid, "hook", time.time())  # fmt: skip
+    projects = tmp_path / ".claude" / "projects"
+    (projects / "p").mkdir(parents=True)
+    now = [time.time()]
+    sup = TeamSupervisor("mini", rig.hub, rig.reg, rig.launcher, rig.prov, rig.tmux, tmp_path / "usage.json", projects, (tmp_path,), clock=lambda: now[0], log=lambda e, k: None)  # type: ignore[arg-type]  # fmt: skip
+    monkeypatch.setattr(sup.launcher, "restore_member", lambda *a: started)
+    monkeypatch.setattr(sup.launcher, "settle_member", lambda *a, **kw: True)
+    monkeypatch.setattr(sup.launcher, "token_available", lambda s, m: True)
+    monkeypatch.setattr(sup, "_free_to_type", lambda s, m: True)
+    monkeypatch.setattr(sup, "_tell", lambda *a, **kw: None)
+    sup.signin_watch.ledger.noted("main", ledger_status(30))
+    row = {"type": "assistant", "error": "authentication_failed", "timestamp": datetime.fromtimestamp(now[0] - 60, UTC).isoformat()}  # fmt: skip
+    (projects / "p" / f"{sid}.jsonl").write_text(json.dumps(row) + "\n")
+
+    def step(seconds: float) -> None:
+        now[0] += seconds
+        sup.signin_watch.step(sup)
+
+    step(61)
+    step(signin_watch.NOT_BACK_S + 1)
+    step(61)
+    [(to, line, _)] = rig.hub.dms
+    assert to == "ayman" and adopted.E1 in line and "has not worked" in line
+
+
+@pytest.mark.parametrize("record", ["removed from its team", "written without a team"])
+def test_a_record_nobody_can_follow_is_closed_once(tmp_path, monkeypatch, record):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    rig = adopted.Rig(tmp_path)
+    assert rig.prov.create("RUN1", adopted.payload(rig.home)).ok
+    events: list[str] = []
+    watch = signin_watch.Watch(tmp_path, lambda: 10_000.0)
+    sup: Any = SimpleNamespace(reg=rig.reg, log=lambda e, **kw: events.append(e))
+    entry: dict[str, Any] = {"renewed": 1.0, "at": 2.0}
+    if record == "removed from its team":
+        entry["team"] = "agent-hub"
+    watch.ledger.file.write_text(json.dumps({"accounts": {}, "agents": {"gone-one": entry}}))
+    watch._follow(sup)  # noqa: SLF001
+    watch._follow(sup)  # noqa: SLF001
+    assert events == ["signin_follow_closed"] and watch.ledger.unproven() == {}

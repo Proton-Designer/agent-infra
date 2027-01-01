@@ -13,6 +13,7 @@ from fastapi.responses import HTMLResponse
 from hub.auth.deps import AuthContext, get_db
 from hub.console import board_router as board
 from hub.console import claude_view as view
+from hub.console import service
 from hub.console.compress import Compressed
 from hub.dashboard import auth
 from hub.dashboard.router import render
@@ -39,9 +40,15 @@ async def _row(request: Request, host: str, label: str) -> dict[str, Any]:
     raise HTTPException(404, detail={"code": "not_found", "message": "no such account"})
 
 
-def _show(request: Request, row: dict[str, Any], said: str = "") -> HTMLResponse:
+def _show(
+    request: Request, row: dict[str, Any], said: str = "", needs: int | None = None
+) -> HTMLResponse:
     page = render(
-        request, "console/_claude_account.html", r=view.with_attempt(request, row), said=said
+        request,
+        "console/_claude_account.html",
+        r=view.with_attempt(request, row),
+        said=said,
+        needs=needs,
     )
     page.headers["Cache-Control"] = "no-store"  # it can hold the link
     return page
@@ -57,8 +64,16 @@ async def state(
     request: Request, host: str, label: str, a: str = "", ctx: AuthContext = Depends(_reader)
 ) -> HTMLResponse:
     row = await _row(request, host, label)
-    gone = a and request.app.state.signins.get(host, label) is None
-    return _show(request, row, GONE if gone else "")
+    attempt = request.app.state.signins.get(host, label)
+    gone = a and attempt is None
+    needs = None
+    if (
+        attempt and attempt.state == "done"
+    ):  # what needed him no longer does: the counts go with the row
+        needs = (await service.status_bar(get_db(request), request.app.state, ctx.agent_id))[
+            "needs"
+        ]
+    return _show(request, row, GONE if gone else "", needs)
 
 
 @router.post("/signin", response_class=HTMLResponse)
