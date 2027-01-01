@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
 
 from hub.auth.deps import AuthContext, current_agent, get_db
 from hub.db.conn import Database
@@ -58,6 +58,42 @@ async def get_pause_order(
     if not await service.may_report(db, ctx, host):
         raise HubError(403, "only this machine's supervisor (or the owner) reads its pause order")
     return {"order": await service.pause_order(db, host)}
+
+
+async def _supervisor(db: Database, ctx: AuthContext, host: str) -> None:
+    if not (cm.HOST.match(host) and await service.may_report(db, ctx, host)):
+        raise HubError(403, "only this machine's supervisor (or the owner) may do this")
+
+
+@router.get("/v1/hosts/{host}/signins")
+async def get_signins(
+    host: str,
+    request: Request,
+    response: Response,
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> list[dict[str, str]]:
+    """SIGNIN-FROM-HUB: the sign-ins Ayman has open for this machine. A code is in one answer only."""
+    await _supervisor(db, ctx, host)
+    response.headers["Cache-Control"] = "no-store"
+    return request.app.state.signins.listing(host)
+
+
+@router.post("/v1/hosts/{host}/signins/{attempt_id}")
+async def post_signin(
+    host: str,
+    attempt_id: str,
+    request: Request,
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, bool]:
+    await _supervisor(db, ctx, host)
+    body = await _capped_json(request)
+    if not isinstance(body, dict):
+        raise HubError(422, "not an object")
+    if not request.app.state.signins.report(host, attempt_id, body):
+        raise HubError(404, "no such sign-in: it ended or the hub restarted")
+    return {"ok": True}
 
 
 @router.get("/v1/machines")

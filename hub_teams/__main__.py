@@ -35,6 +35,7 @@ def main(argv: list[str]) -> int:
         sup.start_guard_watch()
         sup.start_job_line()
         sup.start_pause_watch()
+        sup.start_signins()
         tick = float(os.environ.get("TEAM_TICK_S", "5"))
         poll = float(os.environ.get("TEAM_RUN_POLL_S", "1"))
         while True:
