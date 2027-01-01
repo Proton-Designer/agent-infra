@@ -258,8 +258,9 @@ class Flow:
         )
         if renewed:
             a.until = after.expires.isoformat() if after and after.expires else None
-            a.state = "restarting"
+            # recorded BEFORE the main loop can see "restarting", or it finds no renewal and restarts nothing
             self.renewed(a.label, after)
+            a.state = "restarting"
             self.log("signin_done", account=a.label)
             return self._say(a, "restarting", until=a.until)
         if REFUSED in text:

@@ -314,6 +314,20 @@ async def test_a_due_login_is_counted_in_needs_you_once(hub, sup, c):
     assert needs_pill((await c.get("/dashboard/setup")).text) == base + 2  # the same on every page
 
 
+async def test_the_needs_you_counts_follow_a_finished_sign_in_without_a_reload(hub, sup, c):
+    base = needs_pill((await c.get("/dashboard/setup")).text)
+    await report(hub, sup, [account(days=1)])
+    assert needs_pill((await c.get("/dashboard/setup")).text) == base + 1
+    a = attempt_of(await press(c, "signin"))
+    assert "hx-swap-oob" not in await fragment(c, a)
+    await said(hub, sup, a, state="done", until=iso(30))
+    text = await fragment(c, a)
+    assert f'id="pill-needs" hx-swap-oob="true">{base}<' in text
+    for badge in ("nav-needs", "tab-needs"):
+        found = re.search(rf'id="{badge}"[^>]*>(\d+)<', text)
+        assert found and int(found[1]) == base
+
+
 async def test_the_button_is_loud_only_when_something_is_due(hub, sup, c):
     assert 'class="ca-btn" hx-post' in (await c.get("/dashboard/setup")).text
     await report(hub, sup, [account(days=4)])

@@ -146,7 +146,7 @@ def _member(sup: TeamSupervisor, spec: TeamSpec, status: str, m: Member, label: 
     if spec.observed(m) and not sup.launcher.token_available(spec, m):
         return False
     if watch:
-        watch.ledger.did(m.agent_id, label)
+        watch.ledger.did(m.agent_id, label, spec.slug)
     if spec.observed(m):
         ok = sup.launcher.restore_member(spec, m, sid)
     else:
@@ -218,6 +218,24 @@ def _turn_since(transcript: Path, since: float) -> bool | None:
     if turn is None or turn[1] <= since or turn[0] == "api":
         return None
     return turn[0] == ""
+
+
+def worked_since(sup: TeamSupervisor, agent: str, team: str, since: float) -> bool | None:
+    """Has a turn of this restarted agent worked since? None = no longer expected to (its team or itself was stopped)."""
+    if not team:
+        transcript = _newest(agent)
+    else:
+        loaded = sup.reg.load(team)
+        if loaded is None or loaded[1] != "running":
+            return None
+        if agent in sup.reg.memory(team).get("stopped_members", []):
+            return None
+        spec = loaded[0]
+        m = spec.member(agent)
+        record = identity.read_record(launcher.member_dir(spec, m))
+        sid = str(record.get("session_id") or m.session_id or "")
+        transcript = sup._transcript(sid) if sid else None
+    return bool(transcript) and _turn_since(transcript, since) is True
 
 
 def _jarvis(sup: TeamSupervisor, label: str, run: Callable[..., Any]) -> Later | None:
