@@ -9,7 +9,16 @@ import time
 import traceback
 from pathlib import Path
 
-from scripts.breakit import copy, rows, rows_brain, rows_files, rows_node, rows_team, table  # noqa: F401 (rows_* register)
+from scripts.breakit import (  # noqa: F401 (rows_* register)
+    copy,
+    rows,
+    rows_brain,
+    rows_files,
+    rows_neo4j,
+    rows_node,
+    rows_team,
+    table,
+)
 
 
 def main(argv: list[str] | None = None) -> int:

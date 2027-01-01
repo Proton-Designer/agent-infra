@@ -15,6 +15,7 @@ MECHANICS = (
 CANNOT = {
     "tailscaled + serve + Funnel": "one tailscaled runs on this machine and it is the live one; a second node needs a sign-in",
     "memory / swap": "memory pressure is the whole machine's: it would stall the live hub",
+    "Ollama": "one Ollama serves the whole machine and the live Brain; a second would load a model into memory that is short",
 }
 
 
