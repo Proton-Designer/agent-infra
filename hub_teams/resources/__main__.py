@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from hub_teams import accounts, guard, history, host_metrics, jobs, policies, registry
-from hub_teams.resources import docker, judge, owners, readings, refresh, store
+from hub_teams.resources import control, docker, judge, owners, readings, refresh, store
 
 FAST_S = 10.0
 SLOW_S = 60.0
@@ -130,6 +130,8 @@ class Watch:
             "at": _iso(now),
             "host": self.host,
             "mode": "practice",
+            "pause": control.pause_state(self.state),  # RM-7: what the panel says of the Pause
+            "on": sorted(k for k, v in control.switches(self.state).items() if v["on"]),
             "level": {**level, "since": None if level["since"] is None else _iso(level["since"])},
             "resources": judge.resources(r, self.cpu_pct, self.plan, disk, swap, self.docker.now()),
             "owners": self.table,

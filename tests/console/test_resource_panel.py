@@ -8,7 +8,7 @@ import pytest
 
 from hub_teams.resources import judge, readings
 from tests.console.test_console import fake_probe, login
-from tests.machines.test_machines import GIB, METRICS
+from tests.machines.test_machines import GIB, METRICS, make
 
 pytestmark = pytest.mark.asyncio
 
@@ -87,7 +87,8 @@ async def test_a_full_picture(hub):
     assert "old server × 3" in h and h.count("old server") == 1 and "3 GB" in h
     assert "close a test browser" in h and "1 GB would be freed" in h and "three days ago" not in h
     assert "31 MB of memory and 0.4% of one core" in h
-    assert "<img" not in h and "style=" not in h and "<button" not in h and "secret" not in h
+    assert "<img" not in h and "style=" not in h and "secret" not in h
+    assert h.count("<button") == 1, "Pause (RM-7) is the only one: no other step has a button yet"
     stored = (await c.get("/v1/machines", headers=hub.h(hub.admin))).text
     assert "secret" not in stored
 
@@ -132,6 +133,44 @@ async def test_long_lists_are_cut_and_never_refuse_the_report(hub):
     for junk in ("text", [1], {"at": 5}, {"at": stamp(), "resources": "x", "level": [1]}):
         await put(hub, junk)
     assert "Mac mini: not known" in await panel(c)
+
+
+async def test_pause_is_one_button_for_the_owner_and_shows_since_when_and_by_whom(hub):
+    hub.app.state.console_probe = fake_probe()
+    c = await login(hub)
+    h = await panel(c)
+    assert ">Pause</button>" in h, "there before any picture: it must always be reachable"
+    url = "/dashboard/resources/mini/pause"
+    assert (await c.post(url, data={"paused": "1"})).status_code == 403, (
+        "not sent by the page itself"
+    )
+    htmx = {"HX-Request": "true"}
+    assert (await c.post(url, data={"paused": "yes"}, headers=htmx)).status_code == 422
+    assert (
+        await c.post("/dashboard/resources/Bad_Host/pause", data={"paused": "1"}, headers=htmx)
+    ).status_code == 422
+    r = await c.post(url, data={"paused": "1"}, headers=htmx)
+    assert r.status_code == 200 and "Asked to pause" in r.text and ">Resume</button>" in r.text, (
+        r.text
+    )
+
+    got = await hub.client.get("/v1/machines/mini/pause", headers=hub.h(hub.admin))
+    order = got.json()["order"]
+    assert order["paused"] is True and order["at"]
+    stranger = await make(hub, "stranger", ["hub:read"])
+    assert (await hub.client.get("/v1/machines/mini/pause", headers=stranger)).status_code == 403
+
+    held = {"paused": True, "at": order["at"], "by": "Ayman, on the console"}
+    await put(hub, picture(pause=held, on=["trim"]))
+    h = await panel(c)
+    assert "Paused since" in h and "by Ayman, on the console" in h and "Asked to" not in h
+    assert ">Resume</button>" in h and "Acting by itself" not in h
+
+    r = await c.post(url, data={"paused": "0"}, headers=htmx)
+    assert "Asked to resume" in r.text and ">Pause</button>" in r.text
+    await put(hub, picture(pause={"paused": False, "at": stamp(), "by": "lead"}, on=["trim"]))
+    h = await panel(c)
+    assert "Paused since" not in h and "Acting by itself: trim." in h and "Asked to" not in h
 
 
 def docker_row(machine: tuple[int, int] | None) -> dict:

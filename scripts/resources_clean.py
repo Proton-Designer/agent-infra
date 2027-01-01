@@ -2,8 +2,10 @@
 `hub_teams/`: that package goes into the hub's image, and `foundry` (which removes a finished work folder) does not.
 
 Practice is the default: it writes what it would do (`did.jsonl`, which the panel shows, and `clean-report.json`, which says why
-everything else stays) and changes nothing else. Each action has its own switch, RESOURCES_CLEAN_TRIM / _FOLDERS / _CACHES =
-off | practice | on; anything else means practice. In this order:
+everything else stays) and changes nothing else. An action is real only while both Agent Hub leads have switched it on for the
+code that is running (`hub_teams/resources/control.py`); RESOURCES_CLEAN_TRIM / _FOLDERS / _CACHES can only hold one back
+(`off` skips it, `practice` or a typo keeps it in practice). Paused (same file): nothing is done, the pass still looks. The
+pause is asked again right before each step. In this order:
 
 1. trim the Docker disk (it deletes nothing): under 25 GB free, or more than 5 GB to give back; at most once an hour.
    Docker images no container was made from are LISTED in the report on every pass, by tag (a panel line only under 25 GB
@@ -43,7 +45,7 @@ from typing import Any
 
 from foundry.ship import worktrees
 from hub_teams import registry
-from hub_teams.resources import store
+from hub_teams.resources import control, store
 from scripts import disk_sweep
 
 LOW = 25 * 1024**3
@@ -146,12 +148,15 @@ def keep_list(path: Path) -> tuple[set[str], set[str], float] | str:
     return {m[2] for m in got if m[1] != "next"}, {m[2] for m in got}, written
 
 
-def trim_room(home: Path, command: Callable[[list[str]], Any]) -> int | None:
+def held_bytes(disk: Path) -> int:
+    return own_bytes(str(disk), disk.stat())
+
+
+def trim_room(home: Path, command: Callable[[list[str]], Any], held_of: Callable[[Path], int] = held_bytes) -> int | None:  # fmt: skip
     """What a trim could give back, by reading only: what the image holds on this disk less what Docker uses inside it."""
     done = command(["colima", "ssh", "--", "df", "-kP", "/var/lib/docker"])
     try:
-        disk = home / COLIMA_DISK
-        held = own_bytes(str(disk), disk.stat())
+        held = held_of(home / COLIMA_DISK)
         used = int(done.stdout.strip().splitlines()[-1].split()[2]) * 1024
     except (OSError, ValueError, IndexError):
         return None
@@ -171,25 +176,33 @@ class Cleaner:
         free: Callable[[], int] | None = None,
         clock: Callable[[], float] = time.time,
         say: Callable[[str], None] = print,
+        held: Callable[[Path], int]
+        | None = None,  # what the disk image takes on this disk (the simulator's is made up)
     ) -> None:
         self.state, self.home, self.repos, self.command = state, home, repos, command
         self.keep_file = env.get("RESOURCES_CLEAN_KEEP_IMAGES_FILE", "").strip()
         names = env.get("RESOURCES_CLEAN_IMAGE_NAMES", "")
         self.image_names = {x.strip() for x in names.split(",") if x.strip()}
-        self.busy, self.clock, self.say = busy, clock, say
+        self.busy, self.clock, self.say, self.held = busy, clock, say, held
         self.free = free or (lambda: shutil.disk_usage(home).free)
-        self.modes = {
-            a: "practice" if practice and mode(a, env) == "on" else mode(a, env) for a in ACTIONS
-        }
+        self.paused = lambda: control.paused(state)  # asked again before every real step
+        self.modes = {a: self._mode(a, env, practice) for a in ACTIONS}
         try:
             self.memory: dict[str, Any] = dict(json.loads((state / STATE).read_text()))
         except (OSError, ValueError, TypeError):
             self.memory = {}
-        if self.modes["images"] == "on":
-            self.modes["images"] = "practice"  # there is no removal to switch on
         self.would: dict[str, list[dict[str, Any]]] = {}
         self.listed: dict[str, Any] = {}  # Docker's, looked at and left
         self.kept: list[dict[str, str]] = []
+
+    def _mode(self, action: str, env: Mapping[str, str], practice: bool) -> str:
+        """off, practice or on. The switch is the leads' record for this very code; the environment and a pause only hold back."""
+        if mode(action, env) == "off":
+            return "off"
+        held = env.get(f"RESOURCES_CLEAN_{action.upper()}", "").strip().lower()
+        if practice or held not in ("", "on") or self.paused():
+            return "practice"
+        return "on" if control.switched_on(self.state, action) else "practice"
 
     def run(self) -> None:
         self.trim()
@@ -204,12 +217,18 @@ class Cleaner:
             "at": _iso(self.clock()),
             "free_bytes": self.free(),
             "modes": self.modes,
+            "paused": self.paused(),
             "would_or_did": self.would,  # "bytes": what removing gives back (`freed_by`)
             "kept": self.kept,
             "docker_listed_only": self.listed,
         }
         (self.state / REPORT).write_text(json.dumps(report, indent=1))
-        (self.state / STATE).write_text(json.dumps(self.memory))
+        self._remember()
+
+    def _remember(self) -> None:
+        tmp = self.state / f"{STATE}.tmp"
+        tmp.write_text(json.dumps(self.memory))
+        tmp.replace(self.state / STATE)
 
     def note(self, action: str, names: list[str], what: str, freed: int) -> None:
         """One line for the panel. In practice the same finding is not written on every pass."""
@@ -217,7 +236,7 @@ class Cleaner:
         now = self.clock()
         last = self.memory.get(action) or {}
         again = SAY_AGAIN_S[action]
-        if practice and last.get("names") == names and now - last.get("at", 0) < again:
+        if practice and last.get("names") == names and 0 <= now - last.get("at", 0) < again:
             return
         self.memory[action] = {"at": now, "names": names}
         line = {"at": _iso(now), "what": what[:80], "freed": freed, "practice": practice}
@@ -229,7 +248,7 @@ class Cleaner:
         """`freed_by`, remembered while the work folder's own stamp stands."""
         sizes = self.memory.setdefault("sizes", {})
         was = sizes.get(str(path))
-        if was and was[0] == stamp and self.clock() - was[1] < SIZE_KEPT_S:
+        if was and was[0] == stamp and 0 <= self.clock() - was[1] < SIZE_KEPT_S:
             return was[2]
         size = freed_by(path)
         sizes[str(path)] = [stamp, self.clock(), size]
@@ -239,16 +258,22 @@ class Cleaner:
     def trim(self) -> None:
         if self.modes["trim"] == "off":
             return
-        if self.clock() - self.memory.get("trim_tried", 0) < TRIM_EVERY_S:
+        now = self.clock()
+        # a saved time that is still to come means the clock jumped back: go now, or it is held off until the clock catches up
+        if 0 <= now - self.memory.get("trim_tried", 0) < TRIM_EVERY_S:
             return
-        self.memory["trim_tried"] = self.clock()
+        self.memory["trim_tried"] = now
+        self._remember()  # before the machine is asked: a pass that dies half way must not trim again within the hour
         if self.command(["colima", "status"]).returncode != 0:
             return
-        room = trim_room(self.home, self.command)
+        made_up = {"held_of": self.held} if self.held else {}
+        room = trim_room(self.home, self.command, **made_up)
         if self.free() >= LOW and (room or 0) <= TRIM_OVER:
             return
         practice = self.modes["trim"] != "on"
         before = self.free()
+        if not practice and self.paused():
+            return
         if not disk_sweep.trim_colima(not practice, self.say, self.command):
             return
         if practice:
@@ -348,6 +373,8 @@ class Cleaner:
                     size = self._size(wt.path, disk_sweep.last_worked(wt.path))
                     if real:  # looked again right before: a process may have come in meanwhile
                         why = self._stays(wt, worktrees.listed(repo), self.busy())
+                        if not why and self.paused():  # the last look before it goes
+                            why = "paused"
                         if not why:
                             before = self.free()
                             why = worktrees.remove(repo, wt)
@@ -415,6 +442,9 @@ class Cleaner:
                     self.kept.append({"path": str(cache), "why": "came into use"})
                     continue
                 before = self.free()
+                if self.paused():  # the last look before it goes
+                    self.kept.append({"path": str(cache), "why": "paused"})
+                    break
                 shutil.rmtree(cache, ignore_errors=True)
                 got = max(0, self.free() - before)
                 freed, paid = freed + got, got * 2 >= size

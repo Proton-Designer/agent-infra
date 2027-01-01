@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from hub_teams.resources import store
+from hub_teams.resources import control, store
 from scripts import resources_clean as clean
 from tests.launchd_lib import plist_is_valid
 from tests.scripts.test_disk_sweep import git, make
@@ -79,6 +79,10 @@ class Rig:
         return subprocess.CompletedProcess(args, 0, out, "")
 
     def run(self, free=None, **env: str) -> dict:
+        # RM-7: "on" is the two leads' switch now; it is set as the pass asks for it, and taken back when it does not
+        for kind in control.FILES:
+            for lead in control.approvers():
+                control.switch(self.state, kind, lead, env.get(kind, "").strip().lower() == "on")
         c = clean.Cleaner(
             self.state,
             self.home,
@@ -335,7 +339,7 @@ def test_the_installer_puts_the_clean_pass_in_practice_unless_a_switch_is_given(
     plist = agents / "com.agent-infra.resources-clean.plist"
     assert done.returncode == 0 and plist_is_valid(plist), done.stderr
     got = plistlib.loads(plist.read_bytes())["EnvironmentVariables"]
-    assert (got["RESOURCES_CLEAN_TRIM"], got["RESOURCES_CLEAN_FOLDERS"], got["RESOURCES_CLEAN_CACHES"]) == ("on", "practice", "practice")  # fmt: skip
+    assert (got["RESOURCES_CLEAN_TRIM"], got["RESOURCES_CLEAN_FOLDERS"], got["RESOURCES_CLEAN_CACHES"]) == ("on", "", "")  # fmt: skip
 
 
 def test_a_process_that_comes_in_between_keeps_the_folder_and_the_cache(rig):

@@ -249,6 +249,13 @@ def bare_prompt(screen_text: str) -> bool:
     return any(a == "❯" and b.startswith("─") for a, b in zip(lines, lines[1:], strict=False))
 
 
+def footer_counts(screen_text: str) -> bool:
+    """Claude Code's footer counts something of the session's own ("1 shell · ↓ to manage"). It may be typed into then, but a
+    restart or sleep would lose what is counted, also when `command_running` does not see it."""
+    lines = [s for line in screen_text.splitlines() if (s := line.strip())]
+    return any("↓ to manage" in line for line in lines[-3:])
+
+
 def held(
     c: Candidate,
     screen_text: str,
@@ -272,6 +279,8 @@ def held(
                 SCREEN.get(blocked, f"its screen is blocked ({blocked})"),
             )
         )
+    elif footer_counts(screen_text):
+        why.append(("footer", SCREEN["footer"]))
     if command_running(procs, c.pid):
         why.append(("command", "a command of its own is still running"))
     if c.agent in busy_jobs:

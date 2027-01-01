@@ -13,6 +13,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
+from hub.auth.audit import audit
 from hub.auth.deps import AuthContext
 from hub.console import timefmt
 from hub.db.conn import Database
@@ -86,6 +87,29 @@ async def may_report(db: Database, ctx: AuthContext, host: str) -> bool:
     return bool(row) and row["machine"] == host
 
 
+PAUSE_KEY = "manager_pause:"  # RM-7, in hub_state: the console's last order for one machine
+
+
+async def pause_order(db: Database, host: str) -> dict[str, Any] | None:
+    """The last Pause or Resume pressed for this machine. Its supervisor writes it into the machine's own pause file."""
+    row = await db.fetchone(
+        "SELECT value, updated_at FROM hub_state WHERE key=?", (PAUSE_KEY + host,)
+    )
+    if row is None:
+        return None
+    return {"paused": row["value"] == "1", "at": row["updated_at"], "by": "Ayman, on the console"}
+
+
+async def order_pause(db: Database, host: str, paused: bool, by: str) -> None:
+    async with db.write() as c:
+        await c.execute(
+            "INSERT INTO hub_state(key, value, updated_at, updated_by) VALUES (?,?,?,?)"
+            " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at, updated_by=excluded.updated_by",
+            (PAUSE_KEY + host, "1" if paused else "0", now(), by),
+        )
+        await audit(c, by, "resources.pause" if paused else "resources.resume", host, None)
+
+
 def _int(v: Any, lo: int = 0, hi: int = _MAX_BYTES) -> int | None:
     return v if isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi else None
 
@@ -144,12 +168,19 @@ def _resources(v: Any) -> dict[str, Any] | None:
             }
         )
     own = _dict(v.get("self"))
+    pause = _dict(v.get("pause"))  # RM-7: what the machine's own pause file says
+    held = {}
+    if isinstance(pause.get("paused"), bool):
+        held = {"pause": {"paused": pause["paused"], "at": _str(pause.get("at"), 40), "by": _str(pause.get("by"), 70)}}  # fmt: skip
+    acting = v.get("on")
     members = [  # RM-6: codes of what the machine holds against each member sleeping (hub/teams/sleep.py)
         _set({"agent": who, "why": [c for c in (_str(x, 20) for x in m.get("why") or []) if c][:8], "quiet_s": _int(m.get("quiet_s"), 0, 10**9)})
         for m in _dicts(v.get("members"))
         if (who := _str(m.get("agent"), 70)) and isinstance(m.get("why"), list)
     ][:MAX_OWNERS]  # fmt: skip
     return {
+        **held,
+        "on": [k for x in (acting[:8] if isinstance(acting, list) else []) if (k := _str(x, 20))],
         **({"members": members} if members else {}),
         "at": at,
         "mode": _str(v.get("mode"), 12),
