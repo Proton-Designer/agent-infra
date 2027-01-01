@@ -23,7 +23,7 @@ def _day(v: str) -> str:
 
 def _says(a: dict[str, Any], now: datetime) -> tuple[str, str]:
     if not a["signed_in"]:
-        return "Signed out. Its agents cannot work until you sign in.", "err"
+        return "Not signed in. Nothing can run on it until you sign in.", "err"
     first, last = a.get("first_end"), a.get("last_end")
     if not (first and last):
         return "Signed in.", ""
@@ -51,15 +51,32 @@ async def accounts(db: Database, now: datetime | None = None) -> list[dict[str, 
                     "says": says,
                     "tone": tone,
                     "due": signin.due(a, now),
+                    "signed_in": a["signed_in"],
                     "here": age <= machines.OFFLINE_S,
                 }
             )
     return out
 
 
+def _just_done(attempts: Any, row: dict[str, Any]) -> bool:
+    """He has just signed it in: the machine's next report is not here yet, and what the last one said is old."""
+    a = attempts.get(row["host"], row["label"]) if attempts else None
+    return a is not None and a.state == "done"
+
+
 def with_attempt(request: Request, row: dict[str, Any]) -> dict[str, Any]:
-    a = request.app.state.signins.get(row["host"], row["label"])
-    return {**row, "attempt": a, "signed_to": _day(a.until) if a and a.until else ""}
+    signins = request.app.state.signins
+    a = signins.get(row["host"], row["label"])
+    due = row["due"] and not _just_done(signins, row)
+    return {**row, "due": due, "attempt": a, "signed_to": _day(a.until) if a and a.until else ""}
+
+
+async def waiting(
+    db: Database, app_state: Any, now: datetime | None = None
+) -> list[dict[str, Any]]:
+    """The accounts that are in "Needs you": signed out, or due."""
+    attempts = getattr(app_state, "signins", None)
+    return [r for r in await accounts(db, now) if r["due"] and not _just_done(attempts, r)]
 
 
 async def rows(request: Request) -> list[dict[str, Any]]:

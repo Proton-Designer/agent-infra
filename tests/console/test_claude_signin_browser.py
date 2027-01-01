@@ -86,7 +86,7 @@ def test_signing_in_from_the_hub_in_a_browser() -> None:
             page.size(width, height, mobile)
             page.goto(f"{base}/dashboard", 1.0)
             picture("1-home-due", width)
-            page.click("[data-qa=signin-due] a")
+            page.click("a.n-act[href='/dashboard/setup#claude-accounts']")
             wait("!!document.querySelector('[data-qa=claude-accounts]')", "the block")
             picture("2-accounts", width)
             if mobile:

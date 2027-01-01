@@ -187,11 +187,14 @@ class Attempts:
         elif state == "link":
             # a late or repeated "link" never undoes a code that is on its way: only one that says what was wrong does
             if a.state == "starting" or (a.state == "checking" and error and not a.code):
-                if good_link(said.get("link")):
-                    a.state, a.link, a.error = "link", said["link"], error
+                link = said.get("link") or a.link  # a retry without one means the same link
+                if good_link(link):
+                    a.state, a.link, a.error = "link", str(link), error
                 else:
                     self._end(a, "failed", BAD_LINK)
         elif state != "starting":  # checking, restarting
+            if state == "restarting" and a.state != state:
+                a.started = self.clock()  # he is signed in: the restarts get their own time
             a.state, a.error = state, ""
         return True
 

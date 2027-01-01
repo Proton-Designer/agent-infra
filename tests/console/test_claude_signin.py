@@ -156,7 +156,7 @@ async def test_a_code_the_cli_refuses_to_read_asks_again(hub, sup, c):
     assert (await asked(hub, sup))[0]["want"] == "wait"
     await press(c, "code", a=a, code="nohash")
     await asked(hub, sup)
-    await said(hub, sup, a, state="link", link=LINK, error="That code is not complete.")
+    await said(hub, sup, a, state="link", error="That code is not complete.")  # the same link
     text = await fragment(c, a)
     assert (
         state_of(text) == "link" and "That code is not complete." in text and "nohash" not in text
@@ -200,6 +200,21 @@ async def test_it_ends_after_ten_minutes_and_a_restart_forgets_it(hub, sup, c):
     assert "the hub restarted" in await fragment(c, a)
     assert "gone" in await press(c, "code", a=a, code=CODE)
     assert await said(hub, sup, a, state="link", link=LINK) == 404
+
+
+async def test_the_restarts_get_their_own_time_and_may_leave_a_note(hub, sup, c):
+    at = [1000.0]
+    hub.app.state.signins = claude_signin.Attempts(lambda: at[0])
+    a = attempt_of(await press(c, "signin"))
+    await said(hub, sup, a, state="link", link=LINK)
+    at[0] += claude_signin.TTL_S - 10  # he took his time
+    await press(c, "code", a=a, code=CODE)
+    await said(hub, sup, a, state="restarting")
+    at[0] += 240
+    note = "Jarvis was restarted with a new conversation."
+    assert await said(hub, sup, a, state="done", error=note, back=["jarvis"]) == 200
+    text = await fragment(c, a)
+    assert state_of(text) == "done" and note in text
 
 
 @pytest.mark.parametrize(
@@ -274,13 +289,40 @@ async def test_a_quiet_machine_cannot_start(hub, sup, c):
     assert "is not reporting" in text and state_of(text) == "none"
 
 
-async def test_home_says_it_only_when_due_or_signed_out(hub, sup, c):
-    assert 'data-qa="signin-due"' not in (await c.get("/dashboard")).text
+def needs(page: str) -> tuple[int, int]:
+    """(the number on "Needs you", the number in the pill at the top)."""
+    card = re.search(r'data-qa="needs-count">(\d+)<', page)
+    assert card, "no Needs you count on the page"
+    return int(card.group(1)), needs_pill(page)
+
+
+def needs_pill(page: str) -> int:
+    pill = re.search(r'id="pill-needs">(\d+)<', page)
+    assert pill, "no Needs you pill on the page"
+    return int(pill.group(1))
+
+
+async def test_a_due_login_is_counted_in_needs_you_once(hub, sup, c):
+    quiet = (await c.get("/dashboard")).text
+    assert 'data-qa="signin-due"' not in quiet
+    base = needs(quiet)[0]
     await report(hub, sup, [account(days=5.5), account("b", signed_in=False)])
     home = (await c.get("/dashboard")).text
-    assert home.count('data-qa="signin-due"') == 2
-    assert "Signed out." in home and "It ends between" in home
+    assert home.count('data-qa="signin-due"') == 2 and needs(home) == (base + 2, base + 2)
+    assert "not signed in" in home and "ends soon" in home
     assert "/dashboard/setup#claude-accounts" in home
+    assert needs_pill((await c.get("/dashboard/setup")).text) == base + 2  # the same on every page
+
+
+async def test_the_button_is_loud_only_when_something_is_due(hub, sup, c):
+    assert 'class="ca-btn" hx-post' in (await c.get("/dashboard/setup")).text
+    await report(hub, sup, [account(days=4)])
+    assert 'class="ca-btn primary" hx-post' in (await c.get("/dashboard/setup")).text
+    a = attempt_of(await press(c, "signin"))
+    await said(hub, sup, a, state="done", until=iso(30))
+    text = await fragment(c, a)  # the machine's report is still the old one
+    assert 'class="ca-btn" hx-post' in text
+    assert 'data-qa="signin-due"' not in (await c.get("/dashboard")).text
 
 
 async def test_a_signed_out_agent_is_said_on_its_row_and_to_the_sender(hub, sup, c):

@@ -276,7 +276,22 @@ async def needs(v: Ctx) -> list[dict[str, Any]]:
         else:  # a fact question has no "since" (it keeps its place, last), but it has a time
             at = r["since"] or r.get("board", {}).get("asked_at")
         r["sent"] = timefmt.at12(at)
-    return out
+    return await _signins(v) + out  # a login that ended stops everything behind it: first
+
+
+async def _signins(v: Ctx) -> list[dict[str, Any]]:
+    """SIGNIN-FROM-HUB: one row per account that is signed out or due. It leads to the "Claude accounts" block."""
+    return [
+        {
+            "key": f"signin:{a['host']}:{a['label']}", "id": slug(f"signin:{a['host']}:{a['label']}"),
+            "kind": "Sign in", "tone": "warn" if a["signed_in"] else "bad",
+            "title": f"{a['name']}: {'the sign-in ends soon' if a['signed_in'] else 'not signed in'}",
+            "project": None, "project_name": "", "who": f"{a['machine']} · {a['says'].split('. ', 1)[-1]}", "due": None, "since": "",
+            "row": None, "ask_id": "", "button": "Sign in again", "href": "/dashboard/setup#claude-accounts",
+            "sent": "",
+        }
+        for a in await claude_view.waiting(v.db, v.state, v.now)
+    ]  # fmt: skip
 
 
 def _board_rows(v: Ctx) -> list[dict[str, Any]]:
@@ -457,8 +472,6 @@ async def body(v: Ctx, *, owner: str = "") -> dict[str, Any]:
         "date": f"{local:%A}, {local:%B} {local.day}",
         "greeting": f"{hello}, Ayman",
         "needs": v.rows,
-        # SIGNIN-FROM-HUB: a login that ended or soon may. His own page only, like all of this one.
-        "signins": [a for a in await claude_view.accounts(v.db, v.now) if a["due"]],
         "sections": blocker_pass.sections(v.rows)[0],
         "later": blocker_pass.sections(v.rows)[1],
         "being_tried": sum(
