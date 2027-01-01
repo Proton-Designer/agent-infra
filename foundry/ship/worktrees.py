@@ -18,6 +18,8 @@ BASE = re.compile(r"(?:eng|lead|manager|mgr|qa)[-_]?\d*", re.I)
 # the repo's or the user's configuration must not hide anything from the dirty check (nor from git's own, on remove)
 SEE_ALL = ("-c", "status.showUntrackedFiles=all")
 # what may be lost with a worktree: caches, its own virtualenv, the hub's per-worktree card binding
+# work git has stopped in the middle of: the folder looks clean and its state would go with it
+UNFINISHED = ("rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG")  # fmt: skip
 JUNK = {".venv", "__pycache__", ".pytest_cache", ".ruff_cache", ".pyright", ".DS_Store", ".agent-team", "node_modules"}  # fmt: skip
 
 
@@ -94,6 +96,11 @@ def kept_because(wt: Worktree, others: list[Worktree], busy: set[str] | None) ->
         return "cannot tell whether a process uses it"
     if in_use(wt.path, busy):
         return "a process uses it"
+    admin = git(wt.path, "rev-parse", "--absolute-git-dir")
+    if admin.returncode:
+        return "git status failed"
+    if any((Path(admin.stdout.strip()) / name).exists() for name in UNFINISHED):
+        return "git is in the middle of something here (rebase, merge, bisect)"
     mine = wt.path.resolve()
     for other in others:
         link = other.path / ".venv"

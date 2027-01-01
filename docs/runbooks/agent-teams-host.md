@@ -103,3 +103,28 @@ restarts nothing ("practice": leftovers only say what a later step would do). It
 - While it writes, the supervisor takes no memory sample of its own; it still warns, and sends the file with its health report.
   If the program stops for 3 minutes the supervisor samples again.
 - A figure that could not be read says "not known" and never lets the level fall.
+
+### The clean pass (`python -m hub_teams.resources.clean`)
+
+Every 30 minutes, installed with the program above. **In practice it deletes nothing**: it writes what it would do to `did.jsonl`
+(the panel's "What it did today") and why everything else stays to `clean-report.json`. In order:
+
+1. trim the Docker disk (`fstrim` in Colima, the same code as `scripts/disk_sweep.py`; deletes nothing): under 25 GB free, or
+   more than 5 GB to give back; at most once an hour.
+   Docker images no container was made from are **listed only**, in the report on every pass (a panel line only under 25 GB
+   free), by tag, and which of them could go
+   comes from a keep list their owner writes, named at install time (`RESOURCES_CLEAN_KEEP_IMAGES_FILE`, and the image names in
+   `RESOURCES_CLEAN_IMAGE_NAMES`; tag = commit): lines `live <commit>`, `before <commit>`, `next <commit>`. With no file, a line
+   that does not fit, no `live` or no `before`, or tags that do not match the list, none is removable; nor is an image newer than
+   the file or younger than 24 hours. Volumes and build cache: Docker's totals are listed. Nothing of Docker is removed or pruned.
+2. finished work folders under `<repo>-wt/`: merged into the pushed main, clean, no process inside, untouched for 24 h;
+3. rebuildable caches (`.venv` with `uv.lock`, `node_modules` with `package-lock.json`) of folders untouched for 24 h: only under
+   25 GB free, the longest idle first. A member's own base folder is never touched.
+
+Every "freed" figure is what only that folder holds: APFS copies (uv's virtualenvs) share their blocks, so `du` says far more.
+A cache that would free less than 200 MB is left. `--biggest` lists the ten biggest real holders and does nothing else.
+
+Switch one action on, after its practice log was checked:
+`RESOURCES_CLEAN_TRIM=on integrations/launchd/install-resources.sh --load` (also `_FOLDERS`, `_CACHES`; `off` skips one). Any other
+value means practice. Run one pass by hand, changing nothing: `uv run --frozen python -m hub_teams.resources.clean --practice`.
+Not built yet: closing left-behind programs, and the shorter "an hour after shipping" rule (the program cannot see the cards).
