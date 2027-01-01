@@ -43,7 +43,7 @@ class Files:
 
 
 def main() -> int:
-    window.show = lambda spec: None
+    window.show = lambda *_: None  # no terminal window for the copy's teams
     lock = entry.only_one(registry.state_dir())
     if lock is None:
         print("team-supervisor: another one runs on this state folder", file=sys.stderr)
