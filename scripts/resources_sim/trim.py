@@ -20,8 +20,8 @@ PASS_S = 1800  # integrations/launchd/install-resources.sh
 PASSES = 86400 // PASS_S
 T0 = 1_800_000_000.0
 HOUR = 3600.0
-# a disk that is short, with everything in order, is trimmed within this long (a clock that jumped can cost one extra hour)
-WAIT_S = 2.5 * HOUR
+# a disk that is short, with everything in order, is trimmed within this long: the hour, and the wait for the next pass
+WAIT_S = HOUR + PASS_S + 300
 STATUS = ["colima", "status"]
 DF = ["colima", "ssh", "--", "df", "-kP", "/var/lib/docker"]
 ALLOWED = (STATUS, DF, disk_sweep.TRIM)
@@ -259,7 +259,7 @@ FAULTS: dict[str, tuple[str, str]] = {
     "no once-an-hour rule": ("< TRIM_EVERY_S:", "< 0:"),
     "the hour saved only at the end of the pass": ("        self._remember()  # before the machine", "        pass  # "),
     "practice trims for real": ('        practice = self.modes["trim"] != "on"\n        before', "        practice = False\n        before"),
-    "a clock that jumped back holds it off": ("abs(now - self.memory", "(now - self.memory"),
+    "a clock that jumped back holds it off": ("if 0 <= now - self.memory", "if now - self.memory"),
     "a stopped machine is asked": ('        if self.command(["colima", "status"]).returncode != 0:\n            return\n', ""),
     "it starts Colima": ('        if self.command(["colima", "status"]).returncode != 0:\n            return\n',
                          '        if self.command(["colima", "status"]).returncode != 0:\n            self.command(["colima", "start"])\n'),

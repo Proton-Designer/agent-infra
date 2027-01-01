@@ -250,8 +250,8 @@ class Cleaner:
         if self.modes["trim"] == "off":
             return
         now = self.clock()
-        # either way round: a clock that was ahead and jumped back must not hold the trim off until it catches up
-        if abs(now - self.memory.get("trim_tried", 0)) < TRIM_EVERY_S:
+        # a saved time that is still to come means the clock jumped back: go now, or it is held off until the clock catches up
+        if 0 <= now - self.memory.get("trim_tried", 0) < TRIM_EVERY_S:
             return
         self.memory["trim_tried"] = now
         self._remember()  # before the machine is asked: a pass that dies half way must not trim again within the hour
