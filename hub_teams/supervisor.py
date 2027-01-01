@@ -942,6 +942,9 @@ class TeamSupervisor:
     def wake_sleepers(self) -> None:
         """Open the sleepers the hub has a reason for, `WAKE_AT_ONCE` at a time, in the hub's order (most urgent first); and
         put right what either side did not hear: one the hub does not know of, one it still thinks asleep though it runs."""
+        ask = getattr(getattr(self, "api", None), "sleepers", None)
+        if ask is None:
+            return
         now = self.clock()
         members = self._sleepers_here()
         mine = {
@@ -952,9 +955,6 @@ class TeamSupervisor:
         if now - self._asked_sleepers < (WAKE_POLL_S if mine else WAKE_IDLE_POLL_S):
             return
         self._asked_sleepers = now
-        ask = getattr(getattr(self, "api", None), "sleepers", None)
-        if ask is None:
-            return
         try:
             said = [s for s in ask(self.host) if s.get("agent") in members]
         except Exception:  # noqa: BLE001  hub down: they sleep on, the next look tries again

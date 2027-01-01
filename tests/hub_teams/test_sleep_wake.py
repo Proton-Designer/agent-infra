@@ -38,10 +38,12 @@ def up(rig) -> None:  # noqa: F811
 
 @needs_tmux
 def test_a_sleeper_is_closed_left_alone_and_opened_in_the_same_conversation(rig, monkeypatch):  # noqa: F811
-    monkeypatch.setenv(
-        "CLAUDE_CONFIG_DIR", str(rig.tmp)
-    )  # where launch.sh looks for the conversation
+    # launch.sh looks for the conversation under the home folder (it clears CLAUDE_CONFIG_DIR): one of this test's own
+    monkeypatch.setenv("HOME", str(rig.tmp))
     up(rig)
+    own = rig.tmp / ".claude" / "projects" / "p"
+    own.mkdir(parents=True, exist_ok=True)
+    (own / f"{member(rig, rig.eng).session_id}.jsonl").write_text("{}\n")
     assert rig.sup.sleep_member(rig.spec(), member(rig, rig.eng)) is True
     assert windows(rig) == ["lead-0"] and rig.hub.asleep == {rig.eng}
     for _ in range(4):  # no crash check takes it for dead, however long it lasts

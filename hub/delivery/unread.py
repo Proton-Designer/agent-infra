@@ -151,7 +151,9 @@ async def _unread(
     return rows if until is None else [r for r in rows if r["seq"] <= until.get(r["rid"], 0)]
 
 
-async def _held(db: Database, agent: Any, now: datetime, tz: str, after_s: float) -> bool:
+async def _held(
+    db: Database, agent: Any, now: datetime, tz: str, after_s: float = Config.after_s
+) -> bool:
     """Quiet, paused or asleep on purpose: nobody is expected to read, and nothing is said until it ends."""
     from hub.delivery.wake import quiet_state
     from hub.limits.manager import Limits
