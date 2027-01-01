@@ -180,6 +180,10 @@ def wake_target_stale(c: copy.Copy, r: Result) -> None:
         c, "SELECT id FROM agents WHERE id LIKE ? AND revoked_at IS NULL", f"{team.TEAM}-engineer%"
     )
     _sql(c, "UPDATE agents SET wake=?, machine='mini' WHERE id=?", _wake_of(STALE), member)
+    # a target goes stale long after it was registered; the supervisor tries a member's registration once in HEAL_EVERY_S
+    # (10 min) and may just have done so while the team came up, so it starts anew
+    c.stop_job("team-supervisor")
+    team.supervisor(c)
     failed = "SELECT COUNT(*) FROM wake_log WHERE agent_id=? AND error='unknown_session'"
     t0, sent = time.time(), 0.0
 
