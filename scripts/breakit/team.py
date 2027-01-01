@@ -145,7 +145,22 @@ def ensure(c: copy.Copy) -> None:
     c.note_family("team-supervisor")
 
 
+def on_own_server(c: copy.Copy, sock: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    """A team's own server of the copy, by its socket's own path."""
+    argv = ["tmux", "-S", str(guard.inside(sock, c.root)), *args]
+    return subprocess.run(
+        argv, env=c.env(), cwd=c.root, capture_output=True, text=True, timeout=20, check=False
+    )
+
+
+def end_own_servers(c: copy.Copy) -> None:
+    for sock in socket_of(c.root).parent.glob("*"):
+        if sock.name != "default":
+            on_own_server(c, sock, "kill-server")
+
+
 def end(c: copy.Copy) -> None:
     """The copy's tmux server (it outlives the supervisor's job)."""
+    end_own_servers(c)
     if (c.root / "bin" / "claude").exists() and socket_of(c.root).exists():
         tmux(c, "kill-server")
