@@ -114,6 +114,19 @@ def indexer_hang(c: copy.Copy, r: Result) -> None:
     _hang(c, r, "brain-indexer")
 
 
+@row("indexer-loop-dead", "brain-indexer (8711)", "the indexer's loop ends with an error")
+def indexer_loop_dead(c: copy.Copy, r: Result) -> None:
+    ensure(c, "brain-indexer")
+    old, t0 = c.family("brain-indexer")[-1], time.time()
+    (c.data / "indexer-loop-dead").write_text("")
+    took = copy.wait_for(lambda: _again(c, "brain-indexer", old), 90)
+    c.note_family("brain-indexer")
+    r.detected = "by the indexer itself: it ends with code 70"
+    r.recovered = f"{took:.0f} s" if took is not None else "not within 90 s"
+    r.says = said_since(c, t0)
+    r.colour = GREEN if took is not None else RED
+
+
 @row(
     "neo4j-gone-brain-mcp",
     "Neo4j",

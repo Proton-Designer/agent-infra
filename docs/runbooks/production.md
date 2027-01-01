@@ -121,6 +121,21 @@ Mac's sleep, the hub says so once and for 24 hours deletes, archives and expires
 ended sessions, connector sign-ins, unclaimed uploads, junk cards, queued alerts, the nightly clean-up, question defaults).
 `scripts/prod.sh hub clock-ok` lifts it sooner. A jump while the Mac was off cannot be seen.
 
+### What repeats opens a card
+
+The list of what went wrong is `<data>/run/incidents.jsonl` (the keeper, the start wrapper and the scheduled jobs write it; one
+writer, `ops/incidents.py`; 90 days, at most 5 MB). Every scheduled job is started through `ops/job.py`, which notes its start,
+end and exit code in `<data>/run/jobs/<name>.json`.
+
+The hub looks every 5 minutes. A fault that came back 3 times in 7 days, or a job with no good end for 3 days past its time, gets
+a card for the hub's own team: one per fault, at most 3 a day and one more that lists the rest. Closed and it comes back: a new
+card that names the old one.
+
+- `HUB_INCIDENT_CARDS` empty = practice: the System page says "would open: ..." and nothing is made. `on` opens the cards.
+- Once after the first deploy, so that the jobs are noted: run `--load` of `install-disk-sweep.sh`, `install-brain-nightly.sh`,
+  `install-selftest.sh` and `install-weekly.sh` from the deploy checkout (the deploy renders the backup's plist itself). A job
+  whose plist is older is simply not watched.
+
 ## Backups and restore
 **Is the database whole?** Every start of the hub looks first (`ops/dbguard.py`, read only, under a second). A damaged one is said in the hub's log and, by the heartbeat and without the hub, on Ayman's phone: which backup is whole and how many messages would be missing. Nothing is put in place by itself and the start goes on as ever; to restore see "Restore" below. A backup that fails is told to the lead of team `agent-hub`; a second failure in a row goes to Ayman's phone.
 

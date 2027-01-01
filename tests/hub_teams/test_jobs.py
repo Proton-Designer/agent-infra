@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -703,3 +704,179 @@ def test_a_disk_that_cannot_be_read_holds_nothing(env):
     assert job(env, "test", "suite", secs=0).wait(15) == 0
     s = env.status()
     assert s["disk_free_gb"] is None and s["disk_hold"] == ""
+
+
+# ---- the drill lane and the message about an idle job
+
+
+def test_a_drill_runs_beside_two_test_jobs_in_the_one_slot_of_its_own_lane(env):
+    env.env["AGENT_JOBS_TEST_SLOTS"] = "2"
+    job(env, "test", "t1")
+    job(env, "test", "t2")
+    assert wait(lambda: len(env.status()["heavy"]["slots"]) == 2)
+    assert job(env, "drill", "d1", secs=0).wait(15) == 0 and "end-d1" in lines(env)
+    first = job(env, "drill", "d2")
+    assert wait(lambda: env.status()["drill"]["slots"])
+    second = job(env, "drill", "d3", secs=0)
+    assert wait(lambda: [q["what"] for q in env.status()["drill"]["queued"]] == ["d3"])
+    assert "start-d3" not in lines(env) and len(env.status()["heavy"]["slots"]) == 2
+    first.terminate()
+    assert second.wait(15) == 0
+
+
+def test_a_drill_waits_for_memory_like_a_test(env):
+    env.pressure.write_text("2")
+    p = job(env, "drill", "held", secs=0)
+    assert wait(lambda: any("memory" in str(q.get("why")) for q in env.status()["drill"]["queued"]))
+    assert not lines(env)
+    swap(env.pressure, "1")
+    assert p.wait(15) == 0 and lines(env) == ["start-held", "end-held"]
+
+
+def test_a_drill_is_not_started_from_inside_a_test_job_but_a_test_may_run_inside_a_drill(env):
+    p = env.start("test", "--", sys.executable, str(JOBS), "drill", "--", "/usr/bin/true")
+    _, err = p.communicate(timeout=30)
+    assert p.returncode == 2 and "a drill is not started from inside" in err
+    assert env.start("drill", "--", sys.executable, str(JOBS), "test", "--", "/usr/bin/true").wait(30) == 0  # fmt: skip
+
+
+class StandInHub(ThreadingHTTPServer):
+    """Notes what is posted to it; `answer` is the status it gives."""
+
+    answer = 201
+
+    def __init__(self) -> None:
+        hub, got = self, []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["body"]
+                got.append((self.path, self.headers["Authorization"], body))
+                self.send_response(hub.answer)
+                self.end_headers()
+
+            def log_message(self, *_):
+                pass
+
+        super().__init__(("127.0.0.1", 0), Handler)
+        self.got: list[tuple[str, str, str]] = got
+        self.url = f"http://127.0.0.1:{self.server_address[1]}"
+
+
+@pytest.fixture
+def asked():
+    server = StandInHub()
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield server
+    server.shutdown()
+    server.server_close()
+
+
+def idle_job(folder: Path, **more) -> int:
+    """`owner`'s test job, marked idle, holding the first slot; returns the lock to close."""
+    folder.mkdir(exist_ok=True)
+    note = {"who": "owner", "lane": "test", "what": "pytest -n 4", "pid": 123, "since": 100.0, "idle_since": 100.0}  # fmt: skip
+    (folder / "heavy.holder").write_text(json.dumps({**note, **more}))
+    fd = os.open(folder / "heavy.lock", os.O_WRONLY | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    return fd
+
+
+def test_a_job_that_waits_asks_the_owner_of_an_idle_one_once_when_switched_on(env, asked):
+    env.env.update(HUB_URL=asked.url, HUB_TOKEN="waiter-token")
+    fd = idle_job(env.dir / "jobs")
+    try:
+        off = job(env, "test", "w1", who="waiter", secs=0)
+        assert wait(lambda: env.status()["heavy"]["queued"])
+        assert not wait(lambda: asked.got, timeout=1.5)  # off until switched on
+        off.terminate()
+        off.wait(10)
+        assert env.start("ask", "on").wait(15) == 0
+        job(env, "test", "w2", who="waiter", secs=0)
+        assert wait(lambda: asked.got)
+        job(env, "test", "w3", who="other", secs=0)
+        assert wait(lambda: len(env.status()["heavy"]["queued"]) == 2)
+        assert not wait(lambda: len(asked.got) > 1, timeout=1.5)
+        ((path, auth, body),) = asked.got
+        assert (path, auth) == ("/v1/dm/owner/messages", "Bearer waiter-token")
+        assert "done nothing" in body and "pytest -n 4" in body and "Nothing is stopped" in body
+    finally:
+        os.close(fd)
+
+
+@pytest.fixture
+def waiter(tmp_path, monkeypatch, asked):
+    """This process as a job that waits, the switch on and a clock of its own."""
+    folder = tmp_path / "jobs"
+    for name, value in {"AGENT_JOBS_DIR": str(folder), "AGENT_TEAM_AGENT": "waiter", "HUB_URL": asked.url,
+                        "HUB_TOKEN": "waiter-token"}.items():  # fmt: skip
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("HUB_TOKEN_FILE", raising=False)
+    now = [1000.0]
+    monkeypatch.setattr(jobs, "clock", lambda: now[0])
+    assert jobs.main(["ask", "on"]) == 0
+    return now
+
+
+def ask() -> None:
+    jobs.ask_idle(jobs.HEAVY)
+
+
+def test_it_asks_again_after_an_hour_or_for_another_job(waiter, tmp_path, asked):
+    fd = idle_job(tmp_path / "jobs")
+    try:
+        ask()
+        waiter[0] += jobs.ASK_AGAIN_S - 1
+        ask()
+        assert len(asked.got) == 1
+        waiter[0] += 2
+        ask()
+        assert len(asked.got) == 2
+    finally:
+        os.close(fd)
+    fd = idle_job(tmp_path / "jobs", pid=456)
+    try:
+        ask()
+        assert len(asked.got) == 3
+    finally:
+        os.close(fd)
+    ask()  # the slot is free: the note a killed job left counts for nothing
+    assert len(asked.got) == 3
+
+
+@pytest.mark.parametrize(
+    "why", ["own job", "it works", "switched off", "no token", "no name", "away"]
+)
+def test_no_message(waiter, tmp_path, monkeypatch, asked, why):
+    fd = idle_job(tmp_path / "jobs")
+    if why == "it works":
+        (tmp_path / "jobs" / "heavy.holder").write_text('{"who": "owner", "pid": 123, "since": 1}')
+    elif why == "own job":
+        monkeypatch.setenv("AGENT_TEAM_AGENT", "owner")
+    elif why == "switched off":
+        assert jobs.main(["ask", "off"]) == 0
+    elif why == "no token":
+        monkeypatch.delenv("HUB_TOKEN")
+    elif why == "no name":
+        monkeypatch.delenv("AGENT_TEAM_AGENT")
+    else:
+        monkeypatch.setenv("HUB_URL", "http://hub.example")  # a token never travels in the clear
+    try:
+        ask()
+        assert asked.got == []
+    finally:
+        os.close(fd)
+
+
+def test_a_refusal_is_not_repeated_and_a_hub_that_is_away_is_asked_again(waiter, tmp_path, monkeypatch, asked):  # fmt: skip
+    fd = idle_job(tmp_path / "jobs")
+    try:
+        monkeypatch.setenv("HUB_URL", "http://127.0.0.1:1")
+        ask()
+        monkeypatch.setenv("HUB_URL", asked.url)
+        asked.answer = 404
+        ask()
+        ask()
+        assert len(asked.got) == 1
+    finally:
+        os.close(fd)

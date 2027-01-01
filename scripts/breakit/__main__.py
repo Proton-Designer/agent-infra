@@ -1,5 +1,8 @@
 """`python -m scripts.breakit [row ...] --out DIR`: break the copy row by row and write what happened. No row named: all.
-`--list` names them; `down` ends whatever an earlier run left."""
+`--list` names them; `down` ends whatever an earlier run left.
+
+Run it in the drill lane, two rows a call: `agent-job drill -- <python> -m scripts.breakit <row> <row> --out DIR`. A run mostly
+waits, so it has a slot of its own there; its unit tests are a test like any other (`agent-job test -- pytest ...`)."""
 
 from __future__ import annotations
 
@@ -15,7 +18,9 @@ from scripts.breakit import (  # noqa: F401 (rows_* register)
     rows_brain,
     rows_deploy,
     rows_files,
+    rows_flaps,
     rows_guard,
+    rows_incidents,
     rows_keeper,
     rows_neo4j,
     rows_node,

@@ -75,6 +75,7 @@ PASSES = [
     ("AI news", "hub.news.service", "News.turn"),
     ("off-site alarm", "hub.delivery.deadman", "DeadMan.step"),
     ("connector sign-ins", "hub.oauth.families", "sweep"),
+    ("what repeats", "hub.machines.incidents", "look"),
 ]
 
 
