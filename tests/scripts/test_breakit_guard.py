@@ -225,3 +225,11 @@ def test_only_a_disk_in_the_drills_folder_is_detached(tmp_path: Path) -> None:
     assert asked == [(base / "run" / "disk").resolve()] and ended[0].startswith("left alone:")
     with pytest.raises(guard.Refused):
         mine.mount(tmp_path / "elsewhere")
+
+
+def test_a_second_drill_is_refused_while_one_runs(tmp_path: Path) -> None:
+    held = ledger.only_one(tmp_path)
+    with pytest.raises(guard.Refused):
+        ledger.only_one(tmp_path)
+    os.close(held)
+    os.close(ledger.only_one(tmp_path))

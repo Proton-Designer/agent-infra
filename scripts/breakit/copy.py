@@ -89,6 +89,7 @@ class Copy:
         self.base = guard.root(base, Path.home())
         self.base.mkdir(parents=True, exist_ok=True)
         self.repo = repo
+        self.lock = ledger.only_one(self.base)
         self.ledger = ledger.Ledger(self.base / "started.jsonl")
         if left := self.ledger.end_all():  # what an earlier run that crashed left behind
             print("ended what an earlier run left:", ", ".join(left))
@@ -297,6 +298,7 @@ class Copy:
         ended = self.ledger.end_all()
         if self.alarms:
             self.alarms.close()
+        os.close(self.lock)
         return ended
 
 

@@ -4,6 +4,7 @@ run, after a crash) can end exactly those: a number that was given to another pr
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import json
 import os
 import signal
@@ -21,6 +22,17 @@ GRACE_S = 5.0
 def started_at(pid: int) -> float | None:
     info = jobs.proc_info(pid)
     return None if info is None else info[0]
+
+
+def only_one(folder: Path) -> int:
+    """One drill at a time: a second one would end the first one's jobs as "left behind". The lock goes with the process."""
+    fd = os.open(folder / "lock", os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        raise guard.Refused("another drill is running on this copy's folder") from None
+    return fd
 
 
 class Ledger:
