@@ -608,3 +608,16 @@ def test_a_failed_rollback_leaves_no_service_switched_off(rig):
     assert r.returncode == 1, r.stdout + r.stderr
     assert "ROLLBACK FAILED too: not healthy: hub brain-mcp brain-indexer" in r.stdout
     assert loaded.exists() and step(rig)["step"] == "failed"
+
+
+def test_a_deploy_puts_the_keeper_in_the_watchdogs_place_and_only_there(rig):
+    assert rig.run("deploy", rig.a).returncode == 0
+    assert not (
+        rig.agents / "com.agent-infra.keeper.plist"
+    ).exists()  # neither was here: nothing new by itself
+    (rig.agents / "com.agent-infra.watchdog.plist").write_text("<plist/>")
+    r = rig.run("deploy", rig.b, SKIP_LINT="1", KEEPER_PYTHONS=sys.executable)
+    assert r.returncode == 0 and "keeper: the new version runs" in r.stdout, r.stdout + r.stderr
+    assert not (rig.agents / "com.agent-infra.watchdog.plist").exists()
+    assert f"{rig.deploy}/scripts/keeper.sh" in rig.plist("keeper")
+    assert (rig.data / "run" / "keeper.good" / "keeper_run.py").exists()

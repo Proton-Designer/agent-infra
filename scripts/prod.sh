@@ -166,7 +166,7 @@ case "$cmd" in
   restart)
     not_while_deploying
     t="${1:-}"
-    mkdir -p "$DATA" && : >"${DATA:?}/restart.lock"  # scripts/watchdog.sh: silence is expected meanwhile
+    mkdir -p "$DATA" && : >"${DATA:?}/restart.lock"  # the keeper: silence is expected meanwhile
     trap 'rm -f -- "${DATA:?}/restart.lock"' EXIT
     if [ "$t" = neo4j ]; then  # our KeepAlive Neo4j agent (TASK-052; never `brew services restart`)
       # TASK-089 (087 S2): the same ordering as the other services, no `kickstart -k`: bootout, wait until the job AND its
@@ -445,6 +445,12 @@ case "$cmd" in
     fi
     restart_long || rc=1
     if ! soak; then echo hub >"$DATA/deploy.failed"; rollback; exit 1; fi
+    # the keeper's own new version, only where one runs already (or the watchdog it takes the place of). Never fails a deploy that is
+    # live: a version that cannot work is not taken, and the one before goes on
+    if [ -f "$AGENTS/com.agent-infra.keeper.plist" ] || [ -f "$AGENTS/com.agent-infra.watchdog.plist" ]; then
+      if AGENTS_DIR="$AGENTS" "$DEPLOY/integrations/launchd/install-keeper.sh" --load >>"$dlog" 2>&1; then say "keeper: the new version runs"
+      else say "keeper: the new version was NOT taken, the one before goes on (see $dlog)"; rc=1; fi
+    fi
     mark done
     say "deployed ${want:0:7}${waits:+, the Brain indexer waits for $waits}"
     # TYPE-ONCE ship step: agents run the overnight-session skill's copies of the pane scripts, so they ship with the code.
