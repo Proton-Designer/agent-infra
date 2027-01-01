@@ -305,6 +305,18 @@ def test_the_keepers_words_about_another_service_go_to_a_hub_that_is_ready(tmp_p
     )  # two in one second share a name
 
 
+def test_a_service_that_is_well_again_before_the_hub_took_the_word_is_not_told_late(tmp_path):
+    rig = Rig(tmp_path)
+    (tmp_path / "readyz").write_text(readyz(ARMED))
+    _say(rig, "keeper-librarian")
+    _say(rig, "keeper-resources")
+    rig.run()
+    assert len(_handed(rig)) == 2
+    (rig.data / "run" / "say" / "keeper-librarian.txt").unlink()
+    rig.run()
+    assert [f.name.partition(".")[2] for f in _handed(rig)] == ["keeper-resources"]
+
+
 @pytest.mark.parametrize("name", ["keeper-hub", "keeper", "keeper-python", "database", "backup"])
 def test_words_about_the_hub_its_data_and_the_keeper_itself_go_straight_out(tmp_path, name):
     rig = Rig(tmp_path)

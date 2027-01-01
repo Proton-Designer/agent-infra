@@ -109,7 +109,7 @@ hand_over() {  # NAME TEXT: whole or not at all
 }
 if [ -n "$NTFY_URL" ]; then
   for f in "$STATE"/said-*; do  # taken back: the same fault later is a new one
-    [ ! -e "$f" ] || [ -e "$DATA/run/say/${f##*/said-}.txt" ] || rm -f "$f"
+    [ ! -e "$f" ] || [ -e "$DATA/run/say/${f##*/said-}.txt" ] || rm -f "$f" "$STATE"/tell/*."${f##*/said-}"  # and not told late
   done
   for f in "$DATA"/run/say/*.txt; do
     [ -s "$f" ] || continue
