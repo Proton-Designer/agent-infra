@@ -1,0 +1,314 @@
+"""Faults of what the hub writes: backups, logs and the disk under its database, on the copy."""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import stat
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from ops import backup, services
+from scripts.breakit import copy, guard
+from scripts.breakit.rows import GREEN, RED, Result, hub_argv, row, said_since
+
+
+def ops(c: copy.Copy, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run([sys.executable, "-m", "ops", *args], cwd=c.root, env=c.env(), capture_output=True, text=True, timeout=300, check=False)  # fmt: skip
+
+
+@row(
+    "backup-fails",
+    "backups 03:15",
+    "the nightly backup cannot write (its folder takes no new file)",
+)
+def backup_fails(c: copy.Copy, r: Result) -> None:
+    folder = c.data / "backups" / "hub"
+    assert ops(c, "backup").returncode == 0
+    newest = backup.latest(folder)
+    assert newest
+    os.chflags(
+        folder, stat.UF_IMMUTABLE
+    )  # the backup sets the folder's mode back itself, so a mode would not stop it
+    t0 = time.time()
+    try:
+        time.sleep(1.1)  # the next file must have another name
+        done = ops(c, "backup")
+        if not done.returncode:
+            raise RuntimeError("the fault did not bite: the backup was written")
+        time.sleep(5)
+        last = (done.stderr.strip().splitlines() or ["no message"])[-1][-120:]
+        r.says = f"the run ends {done.returncode}: {last}; alarm address: {said_since(c, t0)}; #ops: nothing"
+    finally:
+        os.chflags(folder, 0)
+    stamp = services.newest_backup_time(folder)
+    assert stamp
+    later = {h: services.backup_row(stamp, stamp + timedelta(hours=h)).state for h in (29, 31, 73)}
+    r.detected = f"only when somebody asks for status (made-up clock: {', '.join(f'{h} h {s}' for h, s in later.items())})"
+    r.recovered = "the next night's run, if the cause is gone by then"
+    r.colour = RED
+    r.note = "a failed backup is not told to anyone"
+
+
+@row("backup-damaged", "backups 03:15", "the newest backup file overwritten in the middle")
+def backup_damaged(c: copy.Copy, r: Result) -> None:
+    folder = c.data / "backups" / "hub"
+    assert ops(c, "backup").returncode == 0
+    newest = backup.latest(folder)
+    assert newest
+    with newest.open("r+b") as f:
+        f.seek(4096 * 3)
+        f.write(os.urandom(4096 * 20))
+    t0 = time.time()
+    done = ops(c, "restore-check", str(newest))
+    r.detected = (
+        "by the restore check (the daily drill runs it)"
+        if done.returncode
+        else "NOT by the restore check"
+    )
+    time.sleep(1.1)
+    assert ops(c, "backup").returncode == 0
+    good = backup.latest(folder)
+    assert good and good != newest
+    r.recovered = (
+        "the next backup is a whole one"
+        if not ops(c, "restore-check", str(good)).returncode
+        else "the next backup is bad too"
+    )
+    r.says = (
+        f"restore-check ends {done.returncode}: {done.stderr.strip()[-100:]}; {said_since(c, t0)}"
+    )
+    r.colour = GREEN if done.returncode else RED
+
+
+@row("log-grows", "log rotation", "a service's log at 30 MB, three times its limit")
+def log_grows(c: copy.Copy, r: Result) -> None:
+    log = c.logs / "grown.log"
+    log.write_bytes(b"x" * (30 * 1024 * 1024))
+    t0 = time.time()
+    time.sleep(70)  # a round of the watchdog and the heartbeat
+    before = log.stat().st_size
+    r.detected = (
+        "not looked for between nightly runs" if before > 10 * 1024 * 1024 else "rotated by itself"
+    )
+    assert ops(c, "backup").returncode == 0
+    r.recovered = f"rotated by the nightly backup job, up to 24 h later ({before // 2**20} MB to {log.stat().st_size // 2**20} MB)"
+    r.says = said_since(c, t0)
+    r.colour = GREEN if log.stat().st_size == 0 else RED
+
+
+# --------------------------------------------------------------------------------------------------------------- the disk
+
+
+DISK_MB = 300
+
+
+def _attach(c: copy.Copy, size_mb: int):
+    """A small disk of the drill's own, mounted in its folder."""
+    image, mount = c.root / "small.dmg", guard.inside(c.root / "disk", c.root)
+    mount.mkdir(exist_ok=True)
+    for args in (
+        ["create", "-size", f"{size_mb}m", "-fs", "APFS", "-volname", "drill", str(image)],
+        ["attach", str(image), "-mountpoint", str(mount), "-nobrowse"],
+    ):
+        done = subprocess.run(
+            ["/usr/bin/hdiutil", *args], capture_output=True, text=True, timeout=120, check=False
+        )
+        if done.returncode:
+            raise RuntimeError(f"hdiutil {args[0]}: {done.stderr.strip()[-200:]}")
+    c.ledger.mount(mount)
+    return mount
+
+
+def fill(mount: Path, limit_mb: int) -> None:
+    """Write to the drill's small disk until it is full. Only on a mounted one, and never more than its size: on a lost mount
+    the same folder is the Mini's own disk."""
+    if not os.path.ismount(mount):
+        raise guard.Refused(f"no disk is mounted at {mount}: nothing is written")
+    with (mount / "ballast").open("wb") as f:
+        try:
+            for _ in range(limit_mb):
+                f.write(b"\0" * (1 << 20))
+                f.flush()
+        except OSError:
+            pass
+
+
+def _write_row(c: copy.Copy, size: int = 20) -> str:
+    """One real write through the hub's API, as the owner: its status code."""
+    url = guard.url(f"http://127.0.0.1:{copy.HUB_PORT}/v1/rooms/room-ops/messages")
+    req = urllib.request.Request(url, data=json.dumps({"body": "drill write ".ljust(size, "x")}).encode(), headers={"Authorization": f"Bearer {c.tokens['owner']}", "Content-Type": "application/json"})  # fmt: skip  # noqa: S310
+    try:
+        with urllib.request.urlopen(req, timeout=20) as got:  # noqa: S310
+            return str(got.status)
+    except urllib.error.HTTPError as e:
+        return str(e.code)
+    except OSError as e:
+        return type(e).__name__
+
+
+@row(
+    "disk-full",
+    "disk",
+    "the disk under the hub's database filled to the last byte (a small disk image), then freed",
+)
+def disk_full(c: copy.Copy, r: Result) -> None:
+    mount = _attach(c, DISK_MB)
+    c.stop_job("hub")
+    on_disk = mount / "hub.db"
+    assert ops(c, "restore-check", str(c.data / "hub" / "hub.db")).returncode == 0
+    backup.backup_sqlite(c.data / "hub" / "hub.db", mount / "seed")
+    os.replace(backup.latest(mount / "seed"), on_disk)  # type: ignore[arg-type]
+    c.start_hub(hub_argv(c), DRILL_FAULT=str(c.root / "state" / "fault"), HUB_DB_PATH=str(on_disk))
+    try:
+        if copy.wait_for(c.up, 90) is None:
+            raise RuntimeError("the hub did not start on the small disk")
+        c.note_family("hub")
+        first = _write_row(c)
+        named_before = [x["part"] for x in c.answer()[1].get("late", [])]
+        t0 = time.time()
+        fill(mount, DISK_MB)
+        codes = []
+        for _ in range(28):  # under the send limit of 30 a minute
+            codes.append(_write_row(c, 15_000))
+            if not codes[-1].startswith("20"):
+                break
+        time.sleep(60)
+        late = [x["part"] for x in c.answer()[1].get("late", [])]
+        if codes[-1].startswith("20"):
+            raise RuntimeError(
+                f"the full disk did not stop a write in {len(codes)} of 15 KB: not a test of it"
+            )
+        r.detected = f"write {len(codes)} of 15 KB fails with {codes[-1]}; /readyz: {late or 'ready'} (before the fill: {named_before or 'ready'})"
+        (mount / "ballast").unlink()
+        took = copy.wait_for(lambda: _write_row(c).startswith("20"), 120, 3)
+        r.recovered = (
+            f"writes work {took:.0f} s after the drill freed the space, without a restart"
+            if took is not None
+            else "writes still fail 120 s after space was freed"
+        )
+        r.says = f"a write before: {first}; alarm address: {said_since(c, t0)}"
+        r.colour = RED
+        r.note = (
+            "nothing in the copy frees space: the sweeps and the resource manager are not run here"
+        )
+    finally:
+        c.stop_job("hub")
+        subprocess.run(
+            ["/usr/bin/hdiutil", "detach", str(mount), "-force"],
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
+
+
+# 14 backups is what the old rule keeps: fewer runs than this and it would keep yesterday's too, and the planted row could not fail
+RUNS = 15
+
+
+def _many_deploys(c: copy.Copy, r: Result, code: Path) -> None:
+    folder = c.data / "backups" / "hub"
+    for old in folder.glob("hub-*.db") if folder.is_dir() else []:
+        old.unlink()  # the copy's own: this row counts from a clean folder
+    yesterday = backup.backup_sqlite(
+        c.data / "hub" / "hub.db", folder, now=datetime.now(UTC) - timedelta(days=1)
+    )
+    t0 = time.time()
+    for _ in range(RUNS):
+        time.sleep(1.05)  # a name a second
+        done = subprocess.run([sys.executable, "-m", "ops", "backup"], cwd=c.root, env=c.env(PYTHONPATH=str(code)), capture_output=True, text=True, timeout=300, check=False)  # fmt: skip
+        if done.returncode:
+            raise RuntimeError(f"backup failed: {done.stderr[-200:]}")
+    kept = sorted(p.name for p in folder.glob("hub-*.db"))
+    r.detected = f"{RUNS} backups in a row, as that many deploys would make"
+    r.recovered = f"{len(kept)} files kept; yesterday's {'is still there' if yesterday.exists() else 'is GONE'}"
+    r.says = said_since(c, t0)
+    r.colour = GREEN if yesterday.exists() else RED
+
+
+def _new_rule(c: copy.Copy) -> Path:
+    code = Path(os.environ.get("DRILL_BACKUP_REPO") or c.repo)
+    if (
+        not os.environ.get("DRILL_BACKUP_REPO")
+        and "_kept" not in (c.repo / "ops" / "backup.py").read_text()
+    ):
+        code = c.repo.parent / "h2-backups"
+    if "_kept" not in (code / "ops" / "backup.py").read_text():
+        raise RuntimeError(f"no code with the per-day rule at {code} (set DRILL_BACKUP_REPO)")
+    return code
+
+
+@row(
+    "backup-many-deploys",
+    "backups 03:15",
+    "a day of many deploys: each makes a backup, and old ones are cleared out",
+)
+def many_deploys(c: copy.Copy, r: Result) -> None:
+    code = _new_rule(c)
+    _many_deploys(c, r, code)
+    r.note = f"rotation of {code.name}"
+
+
+@row(
+    "planted-old-rotation",
+    "planted check",
+    "the same day with the old rule (the newest 14): this row must turn red",
+)
+def planted_old_rotation(c: copy.Copy, r: Result) -> None:
+    if "_kept" in (c.repo / "ops" / "backup.py").read_text():
+        raise RuntimeError("this checkout already has the new rule: set the old one by hand")
+    _many_deploys(c, r, c.repo)
+
+
+@row(
+    "selftest-fails",
+    "selftest, drills, weekly probe",
+    "one check of the nightly self-test fails (the backup drill)",
+)
+def selftest_fails(c: copy.Copy, r: Result) -> None:
+    if "selftest" not in c.tokens:
+        c.make_token("selftest", "agent", "create", "selftest", "--kind", "sdk_worker", "--tier", "local", "--scopes", "hub:read,hub:send,hub:tasks")  # fmt: skip
+    ok = "/usr/bin/true"
+    env = c.env(
+        HUB_TOKEN_SELFTEST=c.tokens["selftest"],
+        HUB_URL=f"http://127.0.0.1:{copy.HUB_PORT}",
+        SECURITY="/usr/bin/false",  # no Keychain
+        CAFFEINATE="",
+        COST="",
+        DOD=ok,
+        TSX=ok,
+        FALLBACK=ok,
+        STALE=ok,
+        TASKCHECK=ok,
+        REDTEAM_DUE=ok,
+        DRILL_BACKUP="/usr/bin/false",  # the fault
+        POST=f"{sys.executable} {c.repo / 'scripts' / 'selftest_post.py'}",  # the default would sync the checkout with uv
+    )
+    t0 = time.time()
+    done = subprocess.run(["/bin/bash", str(c.repo / "scripts" / "selftest.sh")], cwd=c.root, env=env, capture_output=True, text=True, timeout=300, check=False)  # fmt: skip
+    if done.returncode != 1 or "could not post" in done.stderr:
+        raise RuntimeError(
+            f"the self-test did not run as meant: exit {done.returncode}, {done.stderr[-200:]}"
+        )
+    time.sleep(90)  # whatever would ring has rung by now
+    con = sqlite3.connect(f"file:{c.db}?mode=ro", uri=True, timeout=10)
+    since = datetime.fromtimestamp(t0, UTC).isoformat()[:19]
+    got = con.execute(
+        "SELECT sender_id, room_id, body FROM messages WHERE created_at >= ?", (since,)
+    ).fetchall()
+    con.close()
+    told = [f"{who} in {room}: {str(body)[:110]}" for who, room, body in got]
+    others = [x for x in told if not x.startswith("selftest in room-ops")]
+    r.detected = (
+        "at once, by the self-test itself: one line in #ops" if told else "no line reached #ops"
+    )
+    r.recovered = "no: nothing acts on a FAIL and nothing repeats it"
+    r.says = f"{'; '.join(told) or 'nothing'}; alarm address: {said_since(c, t0)}"[:400]
+    r.colour = GREEN if others or (c.alarms and c.alarms.since(t0)) else RED
+    r.note = "a FAIL is a line in a room; nobody is pushed or given the task"
