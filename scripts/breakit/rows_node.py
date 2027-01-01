@@ -320,7 +320,11 @@ def own_tmux_server(c: copy.Copy, r: Result) -> None:
     try:
         if not team.run_states(c, OWN):
             team.create(c, OWN, "Own team")
-        if copy.wait_for(lambda: sock.exists() and len(own_windows()) >= 2, 360, 3) is None:
+
+        def made() -> bool:
+            return ("_run", "succeeded") in team.run_states(c, OWN) and len(own_windows()) >= 2
+
+        if copy.wait_for(lambda: sock.exists() and made(), 360, 3) is None:
             r.detected = "the team never came up in a server of its own"
             r.recovered, r.says, r.colour = "not tried", "nothing", RED
             return
@@ -331,6 +335,21 @@ def own_tmux_server(c: copy.Copy, r: Result) -> None:
         )
         registered = "SELECT COUNT(*) FROM agents WHERE id=? AND wake IS NOT NULL"
         copy.wait_for(lambda: _sql(c, registered, member)[0][0], 180, 3)
+
+        def lines() -> dict[tuple[str, str], int]:
+            """How often each window of both teams shows the ring line, as {(session, window): count}."""
+            shot = ("capture-pane", "-p", "-J", "-S", "-200", "-t")
+            got = {}
+            for w in own_windows():
+                text = team.on_own_server(c, sock, *shot, f"={label}:={w}").stdout
+                got[label, w] = text.count(TMUX_TEXT[:25])
+            for w in others:
+                text = team.tmux(c, *shot, f"=team-{team.TEAM}:={w}").stdout
+                got[f"team-{team.TEAM}", w] = text.count(TMUX_TEXT[:25])
+            return got
+
+        before_lines = lines()  # what was typed before this row looked is not this row's
+        since = _sql(c, "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')")[0][0]
         t0, sent = time.time(), 0.0
 
         def rung() -> bool:
@@ -342,19 +361,22 @@ def own_tmux_server(c: copy.Copy, r: Result) -> None:
             return _sql(c, ok, member)[0][0] > 0
 
         took = copy.wait_for(rung, 240, 3)
-        screens = {
-            w: team.on_own_server(
-                c, sock, "capture-pane", "-p", "-J", "-t", f"={label}:={w}"
-            ).stdout
-            for w in own_windows()
-        }
-        typed = [w for w, text in screens.items() if TMUX_TEXT[:25] in text]
-        elsewhere = [
-            w
-            for w in others
-            if TMUX_TEXT[:25]
-            in team.tmux(c, "capture-pane", "-p", "-J", "-t", f"=team-{team.TEAM}:={w}").stdout
+        after_lines = lines()
+        grew = [at for at, n in after_lines.items() if n > before_lines.get(at, 0)]
+        of = dict(
+            _sql(
+                c,
+                "SELECT tmux_target, agent_id FROM team_members WHERE team_id IN (?, ?)",
+                OWN,
+                team.TEAM,
+            )
+        )
+        rang = "SELECT COUNT(*) FROM wake_log WHERE agent_id=? AND type='tmux' AND ok=1 AND at>=?"
+        # a new line in a window whose member the hub rang nobody for would be a ring in the wrong server
+        stray = [
+            f"{s}:{w}" for s, w in grew if not _sql(c, rang, of.get(f"{s}:{w}", ""), since)[0][0]
         ]
+        reached = any(s == label and of.get(f"{s}:{w}") == member for s, w in grew)
         before = own_windows()
         t1 = time.time()
         team.on_own_server(c, sock, "kill-server")
@@ -366,7 +388,7 @@ def own_tmux_server(c: copy.Copy, r: Result) -> None:
         again = copy.wait_for(back, 240, 3)
         untouched = team.windows(c) == others
         r.detected = (
-            f"ring typed {took:.0f} s after the message, into {len(typed)} window of its own server"
+            f"ring typed {took:.0f} s after the message; in the member's own window: {reached}"
             if took is not None
             else "no ring reached the member within 240 s"
         )
@@ -376,17 +398,12 @@ def own_tmux_server(c: copy.Copy, r: Result) -> None:
             else "its members did not come back within 240 s"
         )
         r.note = (
-            f"apart from the default server: {apart}; other team typed into: {elsewhere or 'no'}; "
+            f"apart from the default server: {apart}; new lines where nobody was rung: {stray or 'nowhere'}; "
             f"other team untouched: {untouched}"
         )
         r.says = said_since(c, t0)
         good = (
-            apart
-            and took is not None
-            and len(typed) == 1
-            and not elsewhere
-            and again is not None
-            and untouched
+            apart and took is not None and reached and not stray and again is not None and untouched
         )
         r.colour = GREEN if good else RED
     finally:
