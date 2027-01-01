@@ -35,6 +35,17 @@ def asks(text: str) -> bool:
     return not (text or "").strip() or bool(_ASKS.search(said))
 
 
+_SENTENCE = re.compile(r"(?<=[.?!])\s+|\s+[-*•]\s+")  # a flattened list's marks part sentences too
+
+
+def asking_sentence(text: str) -> str:
+    """The sentence of a long text that asks: the first with a question mark, else the first `asks` takes. None does (it counted
+    for another reason, such as a required ack): the whole text."""
+    parts = [p.strip() for p in _SENTENCE.split(text or "") if p.strip()]
+    found = [p for p in parts if asks(p)]
+    return next((p for p in found if "?" in _URL.sub("", p)), found[0] if found else text)
+
+
 @dataclass
 class Split:
     answer: list[dict[str, Any]] = field(
