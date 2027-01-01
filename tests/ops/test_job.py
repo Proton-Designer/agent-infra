@@ -60,7 +60,7 @@ def test_an_exit_code_named_as_ok_counts_as_run_to_its_end(tmp_path):
 
 
 def test_a_job_killed_by_the_system_counts_as_failed(tmp_path):
-    p = start(tmp_path, "/bin/sleep", "30")
+    p = start(tmp_path, "/bin/sleep", "5")  # it outlives the noter and holds the pipe open
     end = time.monotonic() + 10
     while not (tmp_path / "run" / "jobs" / "backup.json").exists() and time.monotonic() < end:
         time.sleep(0.05)
