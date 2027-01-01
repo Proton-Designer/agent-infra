@@ -392,7 +392,8 @@ case "$cmd" in
     render_from "$DEPLOY"
     rm -f "$DATA/deploy.failed"
     if ! restart_all "$DEPLOY"; then rollback; exit 1; fi
-    say "hub, brain-mcp and brain-indexer healthy on ${want:0:7}"
+    if [ -z "$waits" ]; then say "hub, brain-mcp and brain-indexer healthy on ${want:0:7}"
+    else say "hub and brain-mcp healthy on ${want:0:7}; brain-indexer is up and waits for $waits"; fi
     mark rest
     for u in "${EXTRAS[@]}"; do
       pl="$AGENTS/com.agent-infra.$u.plist"
