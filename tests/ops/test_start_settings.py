@@ -43,8 +43,8 @@ def test_not_switched_on_it_says_it_would_and_refuses_as_before(tmp_path, monkey
 def test_switched_on_the_good_copy_is_used_and_the_wrong_line_named(tmp_path, monkeypatch, capsys):
     lay = files(tmp_path, monkeypatch, BAD, GOOD + "HUB_SETTINGS_FALLBACK=on\n")
     said: list[str] = []
-    site, fell_back = load_site(lay.prod_env, said.append)
-    assert fell_back and site["HUB_RATE_SECONDS"] == "5" and "line 2" in said[0]
+    site = load_site(lay.prod_env, said.append)
+    assert site.text is None and site.env["HUB_RATE_SECONDS"] == "5" and "line 2" in said[0]
     assert settings_row(lay.prod_env)[0] == "warn"
     secret(lay.hub_db, "")  # a hub start asks only that its database is there
     assert ops_main(["run", "hub", "--dry-run"]) == 0
@@ -63,8 +63,10 @@ def test_without_a_good_copy_that_loads_the_start_is_refused(tmp_path, monkeypat
 
 def test_a_good_file_is_read_as_it_is_and_set_aside_for_keeping(tmp_path, monkeypatch):
     lay = files(tmp_path, monkeypatch, GOOD, "HUB_RATE_SECONDS=1\nHUB_SETTINGS_FALLBACK=on\n")
-    assert load_site(lay.prod_env, pytest.fail) == ({"HUB_RATE_SECONDS": "5"}, False)
-    flags = _to_keep(lay, "hub")
+    site = load_site(lay.prod_env, pytest.fail)
+    assert site == ({"HUB_RATE_SECONDS": "5"}, GOOD, "")
+    secret(lay.prod_env, "HUB_RATE_SECONDS=7\n")  # an edit after the load is not what gets kept
+    flags = _to_keep(lay, "hub", site.text or "")
     aside = lay.data / "run" / "prod.env.hub.try"
     assert flags == ["--good", str(aside)] and aside.read_text() == GOOD
     assert aside.stat().st_mode & 0o777 == 0o600
@@ -106,3 +108,32 @@ def test_set_writes_only_what_still_loads(tmp_path, monkeypatch, capsys):
 def test_prod_sh_offers_set():
     text = (REPO / "scripts" / "prod.sh").read_text()
     assert 'ops set "$1" "$2"' in text and "scripts/prod.sh set KEY VALUE" in text
+
+
+def test_running_on_the_good_copy_is_said_once_and_taken_back(tmp_path, monkeypatch, capsys):
+    lay = files(tmp_path, monkeypatch, BAD, GOOD + "HUB_SETTINGS_FALLBACK=on\n")
+    secret(lay.hub_db, "")
+    said = lay.data / "run" / "say" / "settings.txt"
+    monkeypatch.setattr(os, "execve", lambda *a: None)  # the start itself is not run
+    monkeypatch.chdir(tmp_path)
+    assert ops_main(["run", "hub"]) == 0
+    assert (
+        said.read_text() == "The hub runs on its last good settings: line 2 of prod.env is wrong.\n"
+    )
+    secret(lay.prod_env, GOOD)
+    assert ops_main(["run", "hub"]) == 0 and not said.exists()
+    said.write_text("old\n")
+    assert ops_main(["set", "HUB_A", "1"]) == 0 and not said.exists()
+
+
+@pytest.mark.parametrize("switch, code", [("HUB_SETTINGS_FALLBACK=on\n", 0), ("", EX_CONFIG)])
+def test_a_value_the_start_check_refuses_uses_a_good_copy_that_passes_it(
+    tmp_path, monkeypatch, capsys, switch, code
+):
+    files(tmp_path, monkeypatch, "HUB_RATE_SECONDS=bad\n", GOOD + switch)
+    refused = lambda name, lay, site: ["HUB_RATE_SECONDS is no number"] if site["HUB_RATE_SECONDS"] == "bad" else []  # noqa: E731  # fmt: skip
+    monkeypatch.setattr("ops.__main__.check_service", refused)
+    assert ops_main(["run", "hub", "--dry-run"]) == code
+    got = capsys.readouterr()
+    assert ("HUB_RATE_SECONDS=5" in got.out) is (code == 0)
+    assert ("would start on the good copy" in got.err) is (code != 0)

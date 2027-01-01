@@ -19,13 +19,17 @@ from ops import services as sv
 from ops.config import (
     EX_CONFIG,
     ConfigError,
+    Site,
     argv,
     check_service,
+    good_copy,
     load_prod_env,
     load_site,
     service_env,
     set_setting,
     settings_row,
+    told,
+    use_good,
     write_private,
 )
 from ops.logs import rotate_logs
@@ -85,18 +89,27 @@ def _fail_config(a: argparse.Namespace) -> int:
 
 def cmd_run(a: argparse.Namespace) -> int:
     lay = layout()
+
+    def log(word: str) -> None:
+        print(f"{a.service}: {word}", file=sys.stderr, flush=True)
+
     try:
-        site, fell_back = load_site(
-            lay.prod_env, lambda word: print(f"{a.service}: {word}", file=sys.stderr, flush=True)
-        )
+        loaded = load_site(lay.prod_env, log)
     except ConfigError as e:
         print(f"{a.service}: refusing to start: {e}", file=sys.stderr)
         return _fail_config(a)
-    problems = check_service(a.service, lay, site)
+    problems = check_service(a.service, lay, loaded.env)
+    # a line that loads but that the start check refuses: the good copy helps there too, if it passes that check
+    if problems and not loaded.wrong and (kept := good_copy(lay.prod_env)):
+        if not check_service(a.service, lay, kept.env) and use_good(kept, problems[0], log):
+            loaded, problems = Site(kept.env, None, problems[0]), []
     if problems:
         for p in problems:
             print(f"{a.service}: refusing to start: {p}", file=sys.stderr)
         return _fail_config(a)
+    site = loaded.env
+    if not a.dry_run:  # heartbeat.sh tells him once; a prod.env that loads again takes it back
+        _tell_settings(lay, told(loaded.wrong) if loaded.wrong else "")
     env = service_env(a.service, lay, site)
     cmd = argv(a.service, _uv())
     if a.dry_run:
@@ -113,19 +126,26 @@ def cmd_run(a: argparse.Namespace) -> int:
         "HUB_TAKEOVER", "practice"
     )  # what a start does with an older copy still running: on | practice | off
     flags = ["--name", a.service, "--run-dir", str(lay.data / "run"), "--takeover", takeover if takeover in ("on", "off") else "practice"]  # fmt: skip
-    if site and not fell_back:
-        flags += _to_keep(lay, a.service)
+    if site and loaded.text is not None:
+        flags += _to_keep(lay, a.service, loaded.text)
     sup = [sys.executable, "-I", "-S", str(REPO / "ops" / "supervise.py"), *flags, "--", *cmd]
     os.execve(sup[0], sup, env)  # noqa: S606 (fixed argv, minimal env)
     return 0  # unreachable
 
 
-def _to_keep(lay: Layout, service: str) -> list[str]:
+def _tell_settings(lay: Layout, sentence: str) -> None:
+    try:
+        dbguard.say(lay.data / "run", "settings", sentence)
+    except OSError:
+        pass  # a start never waits on a sentence
+
+
+def _to_keep(lay: Layout, service: str, text: str) -> list[str]:
     """The settings this start read, set aside: ops/supervise.py makes them the good copy once the service has stayed up."""
     aside = lay.data / "run" / f"prod.env.{service}.try"
     try:
         aside.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        write_private(aside, lay.prod_env.read_text())
+        write_private(aside, text)
     except OSError:
         return []  # a start never waits on its own safety net
     return ["--good", str(aside)]
@@ -137,6 +157,7 @@ def cmd_set(a: argparse.Namespace) -> int:
     except (ConfigError, OSError) as e:
         print(f"set: nothing changed: {e}", file=sys.stderr)
         return 1
+    _tell_settings(layout(), "")  # the file loads again
     print(f"set {a.key} in prod.env (a service reads it at its next start)")
     return 0
 
@@ -158,9 +179,9 @@ def cmd_brain(a: argparse.Namespace) -> int:
     args = [x for x in a.args if x != "--"] if a.args[:1] == ["--"] else list(a.args)
     lay = layout()
     try:
-        site, _ = load_site(
+        site = load_site(
             lay.prod_env, lambda word: print(f"brain: {word}", file=sys.stderr, flush=True)
-        )
+        ).env
     except ConfigError as e:
         print(f"brain: refusing to run: {e}", file=sys.stderr)
         return EX_CONFIG
@@ -297,7 +318,7 @@ def cmd_health(a: argparse.Namespace) -> int:
 def cmd_ports(a: argparse.Namespace) -> int:
     """`ops ports <service>`: the loopback ports to free before a restart, space separated (prod.sh restart)."""
     try:
-        site, _ = load_site(layout().prod_env, lambda _word: None)
+        site = load_site(layout().prod_env, lambda _word: None).env
     except ConfigError:
         site = {}
     print(" ".join(str(p) for p in hl.service_ports(a.service, site)))

@@ -9,6 +9,7 @@ import subprocess
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
+from typing import NamedTuple
 
 from ops.paths import Layout
 
@@ -32,15 +33,24 @@ class ConfigError(Exception):
 def load_prod_env(path: Path) -> dict[str, str]:
     """KEY=VALUE lines. Only HUB_/BRAIN_/NEO4J_ keys; a key that looks like a secret must be a
     *_FILE path (the secret itself lives in a 0600 file or the Keychain, never here)."""
-    out: dict[str, str] = {}
+    return parse_prod_env(read_prod_env(path))
+
+
+def read_prod_env(path: Path) -> str:
+    """The file's text, "" when there is none; ConfigError when it is not ours alone to read."""
     if not path.exists():
-        return out
+        return ""
     problem = secure_file(path)
     if problem:
         raise ConfigError(f"prod.env: {problem}")
     text = read_private(path)
     if text is None:
         raise ConfigError("prod.env: cannot be read safely")
+    return text
+
+
+def parse_prod_env(text: str) -> dict[str, str]:
+    out: dict[str, str] = {}
     for n, raw in enumerate(text.splitlines(), 1):
         line = raw.strip()
         if not line or line.startswith("#"):
@@ -64,25 +74,47 @@ GOOD_ENV = "prod.env.good"  # in <data>/run: the settings of the last start that
 FALLBACK_KEY = "HUB_SETTINGS_FALLBACK"  # read from that good copy: `on` uses it, anything else only says it would
 
 
-def load_site(prod_env: Path, say: Callable[[str], None]) -> tuple[dict[str, str], bool]:
-    """(settings, True when they are the good copy's). A prod.env that does not load stops the start, unless a good copy is there
-    and says to use it; `say` gets the wrong line either way (never a value)."""
+class Site(NamedTuple):
+    env: dict[str, str]
+    text: str | None  # exactly what was loaded from prod.env; None when these are the good copy's
+    wrong: str = ""  # why the good copy's are used
+
+
+class Good(NamedTuple):
+    env: dict[str, str]
+    when: str
+
+
+def good_copy(prod_env: Path) -> Good | None:
+    good = prod_env.parent / "run" / GOOD_ENV
     try:
-        return load_prod_env(prod_env), False
-    except ConfigError as e:
-        good = prod_env.parent / "run" / GOOD_ENV
         if not good.is_file():
-            raise
-        try:
-            kept = load_prod_env(good)
-        except ConfigError:
-            raise e from None
+            return None
         when = datetime.fromtimestamp(good.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
-        if kept.get(FALLBACK_KEY) != "on":
-            say(f"would start on the good copy of {when} ({FALLBACK_KEY} is not on): {e}")
+        return Good(load_prod_env(good), when)
+    except (ConfigError, OSError):
+        return None
+
+
+def use_good(kept: Good, wrong: str, say: Callable[[str], None]) -> bool:
+    """The good copy says whether it is used; `say` gets what is wrong either way (never a value)."""
+    if kept.env.get(FALLBACK_KEY) != "on":
+        say(f"would start on the good copy of {kept.when} ({FALLBACK_KEY} is not on): {wrong}")
+        return False
+    say(f"{wrong}; running on the good copy of {kept.when}, fix prod.env")
+    return True
+
+
+def load_site(prod_env: Path, say: Callable[[str], None]) -> Site:
+    """The settings of a start. A prod.env that does not load stops it, unless a good copy is there and says to use it."""
+    try:
+        text = read_prod_env(prod_env)  # read once: what is checked is what is kept
+        return Site(parse_prod_env(text), text)
+    except ConfigError as e:
+        kept = good_copy(prod_env)
+        if kept is None or not use_good(kept, str(e), say):
             raise
-        say(f"{e}; running on the good copy of {when}, fix prod.env")
-        return kept, True
+        return Site(kept.env, None, str(e))
 
 
 def settings_row(prod_env: Path) -> tuple[str, str]:
@@ -91,12 +123,20 @@ def settings_row(prod_env: Path) -> tuple[str, str]:
         load_prod_env(prod_env)
         return "ok", "prod.env loads"
     except ConfigError as e:
-        said: list[str] = []
         try:
-            load_site(prod_env, said.append)
+            load_site(prod_env, lambda _word: None)
         except ConfigError:
             return "down", f"{e}; the services will not start again until it is fixed"
         return "warn", f"{e}; the services start on the good copy"
+
+
+def told(wrong: str) -> str:
+    """The sentence for Ayman while a service runs on the good copy."""
+    line = re.search(r"line (\d+)", wrong)
+    what = (
+        f"line {line.group(1)} of prod.env is wrong" if line else "prod.env cannot be used as it is"
+    )
+    return f"The hub runs on its last good settings: {what}."
 
 
 def set_setting(prod_env: Path, key: str, value: str) -> None:
