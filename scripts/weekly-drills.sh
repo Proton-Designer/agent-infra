@@ -6,12 +6,13 @@
 #                             and kills each daemon once. It would interrupt a working team, so it runs ONLY when `selftest_weekly.py
 #                             busy` says quiet (no member busy/compacting, no agent busy, no task being worked in the last minutes);
 #                             otherwise it is skipped, said in the log, and dod-check shows the drill ageing until a quiet night.
+#                             Skip once: <data>/run/restart-drill.skip holding today's date (YYYY-MM-DD) skips it that day only.
 #   Never `launchctl kickstart -k` anything here.
 #   3. team_wake_e2e.py (TEAM-WAKE-FROM-START): a throwaway 2-member team must read its first DM with nobody typing (two real
 #                             Claude sessions for about two minutes).
 # Then ONE line to #ops as the local agent `selftest` (item names + PASS/FAIL only, nothing else), like the daily self-test.
 # Exit 0 = nothing FAILed (a skip is not a FAIL), 1 = a drill FAILed or the post failed, 2 = not set up (no selftest token).
-# Env overrides (tests): DRILL_DAY (day of month), NEO4J_DRILL, RESTART_DRILL, WAKE_DRILL, BUSY, POST, SECURITY, CAFFEINATE.
+# Env overrides (tests): DRILL_DAY (day of month), NEO4J_DRILL, RESTART_DRILL, WAKE_DRILL, BUSY, POST, SECURITY, CAFFEINATE, AGENT_INFRA_DATA.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd -P)"
 cd "$HERE/.."
@@ -35,8 +36,11 @@ run neo4j-drill "$NEO4J_DRILL" --yes
 # The reboot drill takes the whole stack down for a minute or two: MONTHLY (the first Sunday: day of month <= 7), and only when the busy
 # check answers with an explicit positive (exit 3 and the word `quiet`). Busy (0), cannot tell (2), a crash, a missing file: it does not run.
 DAY="${DRILL_DAY:-$(date +%d)}"
+SKIP="${AGENT_INFRA_DATA:-$HOME/Library/Application Support/agent-infra}/run/restart-drill.skip"
 if [ "$((10#$DAY))" -gt 7 ]; then
   echo "weekly-drills: restart drill not due (it runs on the first Sunday of the month)"
+elif [ "$(cat "$SKIP" 2>/dev/null)" = "$(date +%F)" ]; then
+  echo "weekly-drills: restart drill SKIPPED: skipped once on Ayman's word"
 else
   why="$($BUSY </dev/null 2>/dev/null)"; quiet=$?
   if [ "$quiet" = 3 ] && [ "$why" = quiet ]; then
