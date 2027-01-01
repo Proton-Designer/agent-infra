@@ -460,6 +460,21 @@ FADED_JS = """new Promise(done => {
 
 
 # ------------------------------------------------------------------------------------------------ the browser
+# What the page itself got and did, kept in the page so that a wait that times out can say it: a lost press left no trace at all.
+TRAIL_JS = """(() => { let store = null; try { store = sessionStorage; } catch (no) { return; }
+  const L = x => { const log = JSON.parse(store.getItem('__qa_log') || '[]'); log.push(Math.round(performance.timeOrigin + performance.now()) % 1000000 + ' ' + x); while (log.length > 60) log.shift(); store.setItem('__qa_log', JSON.stringify(log)); };
+  L('new page ' + location.pathname + location.search + ' (' + ((performance.getEntriesByType('navigation')[0] || {}).type || '?') + ')');
+  const who = e => e ? (e.id ? '#' + e.id : (e.tagName || 'window').toLowerCase()) : 'nothing';
+  addEventListener('keydown', e => L('key ' + e.key + (e.repeat ? ' (held)' : '') + ' on ' + who(e.target)), true);
+  addEventListener('pointerdown', e => L('press on ' + who(e.target)), true);
+  addEventListener('focusin', e => L('focus ' + who(e.target)), true);
+  addEventListener('DOMContentLoaded', () => L('page ready ' + location.pathname));
+  addEventListener('pagehide', () => L('page left'));
+  addEventListener('htmx:beforeRequest', e => { if (e.detail.requestConfig.verb !== 'get') L('asks ' + e.detail.pathInfo.requestPath); });
+  addEventListener('htmx:afterRequest', e => { if (e.detail.requestConfig.verb !== 'get') L('answered ' + e.detail.xhr.status); });
+})();"""
+
+
 class Page:
     """A tiny synchronous CDP client for one tab of a headless browser on a debugging port."""
 
@@ -474,8 +489,14 @@ class Page:
             str
         ] = []  # console errors, exceptions, CSP violations, failed same-origin requests
         self.origin = ""
+        self.navigations: list[str] = []
         for m in ("Page.enable", "Runtime.enable", "Log.enable", "Network.enable"):
             self.send(m)
+        self.send("Page.addScriptToEvaluateOnNewDocument", source=TRAIL_JS)
+
+    def trail(self) -> str:
+        """The end of the page's own record, where the keyboard is, and who asked for each load."""
+        return str(self.navigations[-6:]) + " " + str(self.js("JSON.stringify({at: location.pathname, focus: document.activeElement && (document.activeElement.id || document.activeElement.tagName), trail: JSON.parse(sessionStorage.getItem('__qa_log') || '[]').slice(-25)}) "))  # fmt: skip
 
     def send(self, method: str, **params: Any) -> dict[str, Any]:
         self._id += 1
@@ -491,6 +512,10 @@ class Page:
 
     def _event(self, m: dict[str, Any]) -> None:
         meth, p = m.get("method", ""), m.get("params", {})
+        if (
+            meth == "Page.frameRequestedNavigation"
+        ):  # a load the PAGE asked for (a script, a form, a header)
+            self.navigations.append(f"{p['reason']} {p['url'][len(self.origin) :][:60]}")
         if meth == "Runtime.consoleAPICalled" and p["type"] in ("error", "assert"):
             self.problems.append(
                 "console."
@@ -553,6 +578,7 @@ class Page:
 
     def goto(self, url: str, settle: float = 1.2) -> None:
         self.mark_document()
+        self.navigations.append(f"goto {url[len(self.origin) :][:60]}")
         self.send("Page.navigate", url=url)
         self.wait_new_document(f"{url} to load")
         self.pump(settle)  # htmx fragments, SSE connect
