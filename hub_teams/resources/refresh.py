@@ -26,8 +26,9 @@ from pathlib import Path
 from typing import Any
 
 from hub_teams import identity, jobs, launcher, screen
-from hub_teams.registry import Registry
+from hub_teams.registry import Registry, state_dir
 from hub_teams.resources import owners, store
+from hub_teams.tmuxio import SERVERS_FILE, Tmux
 
 MB = 1024**2
 SESSION_BYTES = 450 * MB
@@ -63,22 +64,25 @@ def tmux_bin() -> str:
     return shutil.which("tmux") or "/opt/homebrew/bin/tmux"
 
 
-def _tmux(*args: str) -> str:
+def _tmux(session: str, *args: str) -> str:
     try:
-        r = subprocess.run([tmux_bin(), *args], capture_output=True, text=True, errors="replace", timeout=10, check=False)  # fmt: skip
-    except (OSError, subprocess.SubprocessError):
+        server = Tmux(servers=state_dir() / SERVERS_FILE).at(session)  # a team may have its own
+        r = subprocess.run([tmux_bin(), *server, *args], capture_output=True, text=True, errors="replace", timeout=10, check=False)  # fmt: skip
+    except (OSError, ValueError, subprocess.SubprocessError):
         return ""
     return r.stdout if r.returncode == 0 else ""
 
 
 def pane_pid(session: str, window: str) -> int | None:
-    got = _tmux("display-message", "-p", "-t", f"={session}:={window}", "#{pane_pid}").strip()
+    got = _tmux(
+        session, "display-message", "-p", "-t", f"={session}:={window}", "#{pane_pid}"
+    ).strip()
     return int(got) if got.isdigit() else None
 
 
 def pane_text(session: str, window: str) -> str:
     """The screen with its faint hint text removed ("" when it cannot be read)."""
-    styled = _tmux("capture-pane", "-e", "-p", "-t", f"={session}:={window}", "-S", "-40")
+    styled = _tmux(session, "capture-pane", "-e", "-p", "-t", f"={session}:={window}", "-S", "-40")
     return identity.without_dim(styled)
 
 

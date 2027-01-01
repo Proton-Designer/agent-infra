@@ -15,7 +15,7 @@ from hub_teams.provision import Provisioner
 from hub_teams.registry import Registry
 from hub_teams.secrets import KeychainStore, SecretStore
 from hub_teams.supervisor import TeamSupervisor, default_usage_file
-from hub_teams.tmuxio import Tmux
+from hub_teams.tmuxio import SERVERS_FILE, Tmux
 
 
 def build(
@@ -30,12 +30,12 @@ def build(
             f"no {PROVISIONER_ID} token (Keychain item agent-hub-team, account {PROVISIONER_ID}); see docs/runbooks/agent-teams-host.md"
         )
     api = HttpHubApi(hub_url, token)
-    tmux = Tmux()
+    reg = Registry()
+    tmux = Tmux(servers=reg.base / SERVERS_FILE)
     la = launcher.TeamLauncher(
         tmux, hub_url, launcher.repo_root(), os.environ.get("TEAM_CLAUDE", "claude")
     )
-    la.show = window.show
-    reg = Registry()
+    la.show = lambda spec: window.show(spec, tmux.at(spec.tmux_session))
     prov = Provisioner(
         api,
         store,

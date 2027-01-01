@@ -603,7 +603,7 @@ class TeamLauncher:
             f'HUB_TOKEN="$({token_command(spec, m, self.token_cmd)} || true)"; [ -n "$HUB_TOKEN" ] || exit 3; '
             f"export HUB_TOKEN; exec python3 {q(str(hook))} member-wake"
         )
-        server = self.t.server()
+        server = self.t.server(self.t.label(spec.tmux_session))
         env = {
             **os.environ,
             "TMUX_PANE": pane,
