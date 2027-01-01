@@ -329,10 +329,16 @@ async def test_no_account_name_or_address_leaves_in_a_text(tmp_path, monkeypatch
             await c.execute(
                 "UPDATE tasks SET title=? WHERE title='Sand the walls'", (f"Sand {secret}",)
             )
-        async with env.session(LOCAL) as s:
-            await call(s, "send", to_agent="ayman", text=f"Sign in {secret}?")
-            for shown in ("Shownonly Person", ""):  # the sign-in warning as the supervisor words it
-                warning = signins.text("labelonly", "mini", signins.OUT, None, shown)  # type: ignore[arg-type]
+        async with (
+            db.write() as c
+        ):  # seed_project read everything for him: what follows is unread again
+            await c.execute("UPDATE members SET last_read_seq=0 WHERE agent_id='ayman'")
+        # the sign-in warning as the supervisor words it, with the shown name and with the label; one sender each, so both show
+        for sender, shown in ((LOCAL, "Shownonly Person"), ("worker2", "")):
+            if sender not in env.tokens:
+                await env.agent(sender)
+            warning = signins.text("labelonly", "mini", signins.OUT, None, shown)  # type: ignore[arg-type]
+            async with env.session(sender) as s:
                 assert not (await call(s, "send", to_agent="ayman", text=warning))[0]
         async with env.session(DOOR) as s:
             assert not (await call(s, "scratchpad_add", text=f"call {secret}"))[0]
@@ -344,4 +350,4 @@ async def test_no_account_name_or_address_leaves_in_a_text(tmp_path, monkeypatch
                     assert name not in said, (tool, name, out)
                 assert "a claude account" in said, (tool, out)
                 if tool == "owner_needs":
-                    assert "signed out: the claude account" in said, out
+                    assert said.count("signed out: the claude account") >= 2, out
