@@ -21,3 +21,4 @@
 {% endif %}
 {% if said %}<p class="warn-text" role="alert" data-qa="ca-said">{{ said }}</p>{% endif %}
 </div>
+{% if needs is defined and needs is not none %}{% include "console/_needs_badges.html" %}{% endif %}

@@ -291,3 +291,81 @@ def test_on_command_every_reason_of_the_hub_and_of_this_machine_refuses(rig, mon
     refused("its conversation moved in the last 2 minutes")
     still(rig)
     assert command(rig) == "" and windows(rig) == ["lead-0"]
+
+
+def rings(rig) -> int:  # noqa: F811
+    return rig.messages(rig.eng).count(supervisor.DOORBELL_TEXT)
+
+
+def owed(rig) -> list[str]:  # noqa: F811
+    return sorted(rig.reg.memory(rig.slug).get("ring_owed", {}))
+
+
+@needs_tmux
+def test_a_supervisor_that_dies_while_the_window_starts_leaves_its_ring_to_the_next(rig):  # noqa: F811
+    up(rig)
+    assert rig.sup.sleep_member(rig.spec(), member(rig, rig.eng))
+
+    def dies(spec, m):
+        raise RuntimeError("the supervisor is gone")
+
+    gone = pytest.MonkeyPatch()
+    gone.setattr(rig.launcher, "settle_member", dies)
+    rig.hub.wakes = {rig.eng: "a message from Ayman"}
+    with pytest.raises(RuntimeError):
+        look(rig)
+    gone.undo()
+    assert owed(rig) == [rig.eng] and rings(rig) == 0
+    assert wait_for(lambda: rig.launcher.member_alive(rig.spec(), member(rig, rig.eng)))
+    rig.hub.wakes = {}  # the next one knows only what is written down
+
+    def rung() -> bool:
+        look(rig)
+        return not owed(rig)
+
+    assert wait_for(rung) and rig.hub.asleep == set()
+    assert wait_for(lambda: rings(rig) == 1)
+
+
+@needs_tmux
+def test_a_hub_that_is_away_when_it_opens_is_rung_again_once_it_answers(rig):  # noqa: F811
+    up(rig)
+    assert rig.sup.sleep_member(rig.spec(), member(rig, rig.eng))
+    real = rig.hub.set_asleep
+
+    def away(*a):
+        raise ConnectionError("the hub is restarting")  # not an ApiError: nothing answered at all
+
+    rig.hub.wakes = {rig.eng: "a message from Ayman"}
+    rig.hub.set_asleep = away
+    look(rig)
+    assert windows(rig) == ["engineer-1", "lead-0"] and owed(rig) == [rig.eng]
+    assert wait_for(lambda: rings(rig) == 1), "rung all the same"
+    rig.hub.set_asleep = real
+
+    def settled() -> bool:
+        look(rig)
+        return not owed(rig) and rig.hub.asleep == set()
+
+    assert wait_for(settled)
+    assert wait_for(lambda: rings(rig) == 2)
+    look(rig)
+    assert rings(rig) == 2, "not again"
+
+
+@needs_tmux
+def test_a_ring_that_did_not_go_stays_owed_and_not_for_ever(rig):  # noqa: F811
+    up(rig)
+    assert rig.sup.sleep_member(rig.spec(), member(rig, rig.eng))
+    busy = pytest.MonkeyPatch()
+    busy.setattr(rig.sup, "_ring_one", lambda spec, m: "skipped:busy")
+    rig.hub.wakes = {rig.eng: "a message from Ayman"}
+    look(rig)
+    look(rig)
+    assert owed(rig) == [rig.eng]
+    rig.now += supervisor.RING_OWED_S
+    look(rig)
+    assert owed(rig) == [], "the hub's own rings and the alarm have it from here"
+    assert rig.sup.sleep_member(rig.spec(), member(rig, rig.eng))
+    assert owed(rig) == []
+    busy.undo()
