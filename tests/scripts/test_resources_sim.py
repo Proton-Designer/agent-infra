@@ -134,9 +134,11 @@ def test_the_recorded_jobs_are_replayed_under_both_orders_and_the_folder_setting
     played = line.recorded(waits)
     assert [(j.who, j.team, j.long) for j in played] == [
         ("a-engineer-1", "a", False), ("a-engineer-2", "a", True), ("b-lead-1", "b", False), ("lead", "agent-hub", False)]  # fmt: skip
+    real_clock = jobs.clock
     monkeypatch.setenv("AGENT_JOBS_DIR", "/somewhere/else")
     state = tmp_path / "state"
     state.mkdir()
     rows, got = line.side_by_side(played, state, slots=1)
     assert got.broken == 0 and got.steps == 4 and rows[-1].startswith("all")
     assert os.environ["AGENT_JOBS_DIR"] == "/somewhere/else"
+    assert jobs.clock is real_clock

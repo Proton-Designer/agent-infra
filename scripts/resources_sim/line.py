@@ -105,7 +105,7 @@ def run(day: list[Job], order: str, module: ModuleType, state: Path, result: fra
     }:  # its lead holds the turn to ship for that commit
         holder = {"holder": {"kind": "hold", "until": 4e9, "sha": SHA, "who": team}}
         (state / f"turn-{team}.json").write_text(json.dumps(holder))
-    module.clock = lambda: now  # type: ignore[attr-defined]
+    before, module.clock = module.clock, lambda: now  # type: ignore[attr-defined]
     at = 0
     while at < len(arrivals) or waiting:
         next_in = day[arrivals[at]].at if at < len(arrivals) else float("inf")
@@ -139,6 +139,7 @@ def run(day: list[Job], order: str, module: ModuleType, state: Path, result: fra
             served[j.team] = now
             heapq.heappush(ending, now + j.runs)
             free -= 1
+    module.clock = before  # type: ignore[attr-defined]
 
 
 def made_up(seed: int) -> list[Job]:
