@@ -73,12 +73,17 @@ def test_the_screen_holds_it(tmp_path, screen, said):
 
 
 def test_a_command_a_job_or_a_timer_holds_it(tmp_path):
-    shell = proc(102, 101, "/bin/zsh -c source /x/.claude/shell-snapshots/snapshot-zsh-1.sh && sleep 600")
+    shell = proc(
+        102, 101, "/bin/zsh -c source /x/.claude/shell-snapshots/snapshot-zsh-1.sh && sleep 600"
+    )
     assert "command" in why(tmp_path, procs=(CLAUDE, HELPER, shell))[0]
     assert "job" in why(tmp_path, jobs=("eng1",))[0] and why(tmp_path, jobs=("eng2",)) == []
     wake = record("assistant", 1000, tool("ScheduleWakeup", delaySeconds=3600))
     assert "timer" in why(tmp_path, lines=[wake])[0]
-    assert why(tmp_path, lines=[record("assistant", 9000, tool("ScheduleWakeup", delaySeconds=600))]) == []
+    assert (
+        why(tmp_path, lines=[record("assistant", 9000, tool("ScheduleWakeup", delaySeconds=600))])
+        == []
+    )
     stopped = [wake, record("assistant", 950, tool("ScheduleWakeup", stop=True))]
     assert why(tmp_path, lines=stopped) == []
     made = record("assistant", 5000, tool("CronCreate", cron="0 * * * *"))
@@ -88,7 +93,9 @@ def test_a_command_a_job_or_a_timer_holds_it(tmp_path):
 
 def test_a_conversation_that_moved_lately_or_is_not_there_holds_it(tmp_path):
     assert "15 minutes" in why(tmp_path, lines=[record("user", 100)])[0]
-    assert "15 minutes" in why(tmp_path, lines=[])[0]  # nothing said at all: not known, so not quiet
+    assert (
+        "15 minutes" in why(tmp_path, lines=[])[0]
+    )  # nothing said at all: not known, so not quiet
     helpers = tmp_path / "abc" / "subagents"
     helpers.mkdir(parents=True)
     (helpers / "agent-1.jsonl").write_text("{}\n")
@@ -130,26 +137,37 @@ def test_the_practice_log_keeps_every_verdict_and_says_would_once_a_day(tmp_path
     for i in range(12):  # twelve minutes
         r.look(NOW + 60 * i, [CLAUDE, HELPER], {})
     log = read(tmp_path / refresh.LOG)
-    assert [x["verdict"] for x in log] == ["quiet: would refresh"] * 2 and {x["who"] for x in log} == {"eng1"}
+    assert [x["verdict"] for x in log] == ["quiet: would refresh"] * 2 and {
+        x["who"] for x in log
+    } == {"eng1"}
     did = read(tmp_path / "did.jsonl")
     assert len(did) == 1 and did[0]["practice"] is True and did[0]["freed"] == 355 * MB
     assert did[0]["what"] == "would refresh eng1: 530 MB after 9 days, same conversation"
     assert r.sizes == {"eng1": [530, 216], "young": [200, 216]}
-    looker(tmp_path, [member(tmp_path, spec_sid=sid)]).look(NOW + 3600, [CLAUDE], {})  # a restart of the program
+    looker(tmp_path, [member(tmp_path, spec_sid=sid)]).look(
+        NOW + 3600, [CLAUDE], {}
+    )  # a restart of the program
     assert len(read(tmp_path / "did.jsonl")) == 1
 
 
 def test_a_held_member_is_logged_with_why_and_not_offered(tmp_path):
     r = looker(tmp_path, [member(tmp_path)])  # no conversation to be found
     r.look(NOW, [CLAUDE], {})
-    assert "not found" in read(tmp_path / refresh.LOG)[0]["verdict"] and not (tmp_path / "did.jsonl").exists()
+    assert (
+        "not found" in read(tmp_path / refresh.LOG)[0]["verdict"]
+        and not (tmp_path / "did.jsonl").exists()
+    )
 
 
 def test_only_the_biggest_grown_service_and_never_during_a_release(tmp_path):
     procs = [proc(1, 0, "/x/python hub", 700 * MB), proc(2, 0, "/x/python brain", 900 * MB), proc(3, 0, "/x/neo4j", 5000 * MB),
              proc(4, 0, "/usr/libexec/fseventsd", 6000 * MB)]  # fmt: skip
     sys = owners.Who
-    who = {1: sys("hub", "system", "launchd"), 2: sys("brain-mcp", "system", "launchd"), 3: sys("neo4j", "system", "program")}
+    who = {
+        1: sys("hub", "system", "launchd"),
+        2: sys("brain-mcp", "system", "launchd"),
+        3: sys("neo4j", "system", "program"),
+    }
     r = looker(tmp_path, [])
     r.releasing = lambda: True
     r.look(NOW, procs, who)
@@ -157,11 +175,22 @@ def test_only_the_biggest_grown_service_and_never_during_a_release(tmp_path):
     r.releasing = lambda: False
     r.look(NOW + 60, procs, who)
     said = [x["what"] for x in read(tmp_path / "did.jsonl")]
-    assert "would restart the brain-mcp service: 900 MB" in said and not any("the hub " in s or "neo4j" in s for s in said)
+    assert "would restart the brain-mcp service: 900 MB" in said and not any(
+        "the hub " in s or "neo4j" in s for s in said
+    )
     assert any("file watching holds 5 GB" in s for s in said)
 
 
 def test_nothing_in_it_can_restart_anything():
     source = Path(refresh.__file__).read_text()
-    for word in ("os.kill", "restart_member", "kill-window", "kill-session", "send-keys", "bootout", "kickstart", "killall"):
+    for word in (
+        "os.kill",
+        "restart_member",
+        "kill-window",
+        "kill-session",
+        "send-keys",
+        "bootout",
+        "kickstart",
+        "killall",
+    ):
         assert word not in source
