@@ -1,0 +1,4 @@
+{% if speed %}<div class="n-scroll" tabindex="0" aria-label="Speed and size, day by day"><table class="list" data-qa="speed"><thead><tr><th>Day</th><th title="Half of the messages were read within this time, by agents that were there">Half read in</th><th title="Nine of ten messages were read within this time">9 of 10 in</th><th>Left unread</th><th title="The slowest of five questions agents ask all day">Slowest answer</th><th title="The longest moment in which the whole hub stood still">Longest pause</th><th>Calls refused</th><th>Database</th><th>Hub and Brain memory</th></tr></thead><tbody>
+{% for d in speed %}<tr><td>{{ d.day }}</td><td>{{ d.half }}</td><td>{{ d.most }}</td><td>{{ d.unread }}</td><td>{{ d.answer }}</td><td>{{ d.still }}</td><td>{{ d.refused }}</td><td>{{ d.database }}</td><td>{{ d.memory }}</td></tr>
+{% endfor %}</tbody></table></div>
+{% else %}<p class="muted">Nothing measured yet. The nightly self-test writes the first line.</p>{% endif %}

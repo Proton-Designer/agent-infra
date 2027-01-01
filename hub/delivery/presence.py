@@ -55,6 +55,10 @@ class Presence:
         async with self.db.write() as c:
             await c.execute("UPDATE presence SET connected=0")
 
+    async def changed(self, agent_id: str) -> None:
+        """Tell the watchers what an agent's state is now (it fell asleep, or woke)."""
+        await self._announce(agent_id)
+
     async def _announce(self, agent_id: str) -> None:
         row = await self.db.fetchone(
             "SELECT status, task, eta, connected, heartbeat_at FROM presence WHERE agent_id=?",
@@ -63,9 +67,12 @@ class Presence:
         if row is None:
             return
         live = bool(row["connected"]) or (row["heartbeat_at"] or "") > stale_cutoff()
+        status = row["status"] if live else "offline"
+        if await self.db.fetchone("SELECT 1 FROM asleep WHERE agent_id=?", (agent_id,)):
+            status = "asleep"
         data = {
             "agent_id": agent_id,
-            "status": row["status"] if live else "offline",
+            "status": status,
             "task": row["task"],
             "eta": row["eta"],
             "trust": "untrusted_peer_content",  # task/eta are free text written by the agent
@@ -181,6 +188,7 @@ class Presence:
         stale = (
             "connected=0 AND status != 'offline' AND (heartbeat_at IS NULL OR heartbeat_at <= :cut)"
             f" AND status != {host}"
+            " AND NOT EXISTS (SELECT 1 FROM asleep z WHERE z.agent_id = presence.agent_id)"
         )
         at = {"cut": stale_cutoff(), "host": in_seconds(-queue.SUPERVISOR_FRESH_S)}
         rows: list[Any] = []

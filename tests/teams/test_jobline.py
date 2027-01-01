@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
-from hub.teams import truth
+import asyncio
+
+from hub.teams import jobline, truth
 from tests.teams.conftest import hub, make_team  # noqa: F401
 
 
@@ -65,5 +67,19 @@ async def test_branches_members_and_only_this_host_and_no_text(hub):
         got.json()["leads"] == {"kg2": "kg2-lead-1"} and got.json()["cards"][card]["team"] == "kg2"
     )
     assert "secret title" not in got.text
-    assert (await line(team, host="elsewhere")).json() == {"cards": {}, "branches": {}, "members": {}, "leads": {}}  # fmt: skip
+    assert (await line(team, host="elsewhere")).json() == {"cards": {}, "branches": {}, "members": {}, "leads": {}, "doing": {}}  # fmt: skip
     assert (await line(team, who="e1")).status_code == 403
+
+
+async def test_doing_is_the_card_in_progress_the_member_took_up_last(hub, monkeypatch):
+    team = await make_team(hub)
+    first = await add(team, "lead", "first", assignee="kg2-engineer-1")
+    second = await add(team, "lead", "second", assignee="kg2-engineer-1")
+    await add(team, "lead", "not taken", assignee="kg2-engineer-2")
+    for card in (first, second):
+        r = await team.call("e1", "PUT", f"/v1/tasks/{card}/stage", json={"stage": "in_progress"})
+        assert r.status_code == 200, r.text
+        await asyncio.sleep(0.01)
+    assert (await line(team)).json()["doing"] == {"kg2-engineer-1": second}
+    monkeypatch.setattr(jobline, "TAKEN_S", 0)
+    assert (await line(team)).json()["doing"] == {}, "an old one says nothing about now"

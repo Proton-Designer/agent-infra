@@ -11,7 +11,9 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from hub.auth.audit import audit
+from hub.console import timefmt
 from hub.db.conn import Database
+from hub.rooms.errors import HubError
 from hub.teams.forgotten import FORGOTTEN_S
 
 ALWAYS, SLEEPS = "always", "sleeps"
@@ -87,6 +89,99 @@ async def set_mode(db: Database, kind: str, ident: str, mode: str | None, by: st
         await audit(c, by, "sleep.set", f"{kind}:{ident}", {"mode": mode or "default"})
 
 
+async def set_asleep(db: Database, host: str, agent_id: str, asleep: bool, by: str) -> bool:
+    """`host`'s supervisor closed a member of its own to sleep, or opened it again. True when that changed something."""
+    member = (
+        "SELECT 1 FROM team_members m JOIN teams t ON t.id=m.team_id"
+        " WHERE m.agent_id=? AND m.removed_at IS NULL AND t.host=?"
+    )
+    async with db.write() as c:
+        if asleep:
+            cur = await c.execute(
+                f"INSERT INTO asleep(agent_id, host, since) SELECT ?,?,? WHERE EXISTS({member})"  # noqa: S608 (fixed text)
+                " ON CONFLICT(agent_id) DO NOTHING",
+                (agent_id, host, _iso(datetime.now(UTC)), agent_id, host),
+            )
+        else:
+            cur = await c.execute(
+                "DELETE FROM asleep WHERE agent_id=? AND host=?", (agent_id, host)
+            )
+        changed = cur.rowcount > 0
+        if changed:
+            what = "sleep.asleep" if asleep else "sleep.awake"
+            await audit(c, by, what, agent_id, {"host": host})
+    if asleep and not changed and not await db.fetchone(member, (agent_id, host)):
+        raise HubError(404, "no such member on that machine")
+    return changed
+
+
+async def ask_wake(db: Database, agent_id: str, by: str) -> bool:
+    """The Wake button: the host opens it at its next look. True when it was asleep."""
+    async with db.write() as c:
+        cur = await c.execute(
+            "UPDATE asleep SET asked_at=? WHERE agent_id=? AND asked_at=''",
+            (_iso(datetime.now(UTC)), agent_id),
+        )
+        if cur.rowcount:
+            await audit(c, by, "sleep.wake_asked", agent_id, {})
+        async with c.execute("SELECT 1 FROM asleep WHERE agent_id=?", (agent_id,)) as row:
+            return await row.fetchone() is not None
+
+
+async def asleep(db: Database, agent_id: str) -> bool:
+    return await db.fetchone("SELECT 1 FROM asleep WHERE agent_id=?", (agent_id,)) is not None
+
+
+LOUD_N = 10  # "now" this often in 24 h ...
+LOUD_TIMES = (
+    3  # ... and this many times what the others who used it average: "far more than others"
+)
+
+
+async def tell_loud(db: Database, state: Any, at: datetime | None = None) -> list[str]:
+    """Part A: an agent that says "now" far more than others has its lead told, once a day. Returns who was told about."""
+    from hub.teams import blockers, pipeline  # late: the pipeline reads this module's neighbours
+
+    at = at or datetime.now(UTC)
+    since, day = _iso(at - timedelta(hours=24)), timefmt.ymd(_iso(at))
+    said = {
+        r["sender_id"]: r["n"]
+        for r in await db.fetchall(
+            "SELECT sender_id, COUNT(*) AS n FROM messages WHERE ring_now=1 AND created_at>? GROUP BY sender_id",
+            (since,),
+        )
+    }
+    told = []
+    for sender, n in said.items():
+        others = [v for other, v in said.items() if other != sender]
+        if n < LOUD_N or (others and n < LOUD_TIMES * sum(others) / len(others)):
+            continue
+        lead = await db.fetchone(
+            "SELECT t.id, t.lead_agent_id AS lead FROM team_members m JOIN teams t ON t.id=m.team_id"
+            " WHERE m.agent_id=? AND m.removed_at IS NULL AND t.status!='archived' AND t.lead_agent_id != m.agent_id",
+            (sender,),
+        )
+        if lead is None:
+            continue  # its own lead, or in no team: there is nobody above it to tell
+        async with db.write() as c:  # claimed inside the write: told once a day, whoever looks
+            cur = await c.execute(
+                "INSERT INTO hub_state(key, value, updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE"
+                " SET value=excluded.value, updated_at=excluded.updated_at WHERE hub_state.value != excluded.value",
+                (f"loud_now:{sender}", day, _iso(at)),
+            )
+            mine = cur.rowcount > 0
+        if not mine:
+            continue
+        text = (
+            f'{sender} said "now" {n} times in 24 hours, far more than others: each such message wakes its reader at once.'
+            " Without it a message waits until the reader is next up."
+        )
+        data = {"kind": "team_loud_now", "team_id": lead["id"], "agent_id": sender}
+        if await pipeline._dm(db, state, blockers.HUB, lead["lead"], text, data):  # noqa: SLF001
+            told.append(sender)
+    return told
+
+
 async def hub_reasons(db: Database, agent_id: str, at: datetime) -> list[str]:
     """Why the hub would keep this member awake; [] when it knows of nothing."""
     me = {"me": agent_id, "fresh": _iso(at - timedelta(seconds=FORGOTTEN_S))}
@@ -116,7 +211,7 @@ async def hub_reasons(db: Database, agent_id: str, at: datetime) -> list[str]:
             " AND d.superseded=0 AND d.pull_only=0 AND d.acked_at IS NULL AND d.sent_at IS NOT NULL AND g.status='active'",
         ),
     )
-    if await reviews.waiting(db, agent_id):
+    if await reviews.waiting(db, agent_id, asked_only=True):  # asked again = a message that wakes
         why.append("a card waits for its verdict")
     for said, sql in checks:
         if await db.fetchone(f"{sql} LIMIT 1", me):  # noqa: S608 (fixed text; values are parameters)

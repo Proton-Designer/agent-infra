@@ -78,7 +78,9 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Iterator
 from pathlib import Path
+from string import Template
 
 # the one wording of the rule, delivered by the team charter, the session-start brief and hub_channel
 NEVER_BLOCK = (
@@ -111,6 +113,8 @@ MARK_FILE, MARK_S = (
     6 * 3600,
 )  # {team: the card its lead marked as the release, and when}
 CARD_ID = re.compile(r"[0-9A-HJKMNP-TV-Z]{26}")
+CARD_OF_COMMIT = re.compile(rf"\(card: ({CARD_ID.pattern})\)")  # as a commit message names its card
+_ASSIGN = re.compile(r"[A-Za-z_]\w*=")
 LIMIT_S = {"test": 7200, "build": 7200, "deploy": 3600}  # the longest a job may run
 KILL_GRACE_S = 10.0
 TIMED_OUT = 124
@@ -403,13 +407,76 @@ def _rank(ticket: Path, long: bool = False) -> tuple[int, float, str]:
     return (group, _stamp(ticket), ticket.name)
 
 
+def _script(command: list[str]) -> str:
+    """What a shell was given to run on the line (`bash -c "..."`, `sh -lc "..."`); "" for any other command."""
+    words = list(command)
+    while words and (os.path.basename(words[0]) == "env" or _ASSIGN.match(words[0])):
+        words = words[1:]
+    if len(words) < 3 or os.path.basename(words[0]) not in ("sh", "bash", "zsh"):
+        return ""
+    return words[2] if re.fullmatch(r"-[a-z]*c[a-z]*", words[1]) else ""
+
+
+def _segments(script: str) -> Iterator[list[str]]:
+    """The commands of a shell script one by one, as words. A rough read: it ends quietly at what it cannot split."""
+    lex = shlex.shlex(
+        script.replace("\\\n", " ").replace("\n", " ; "), posix=True, punctuation_chars=";&|()"
+    )
+    lex.wordchars += "$:{}@+,%<>!^[]"
+    words: list[str] = []
+    with contextlib.suppress(ValueError):  # a quote that does not close
+        while (word := lex.get_token()) is not None:
+            if word and set(word) <= set(";&|()"):
+                if words:
+                    yield words
+                words = []
+            else:
+                words.append(word)
+        if words:
+            yield words
+
+
+def _cd_target(command: list[str]) -> str:
+    """Where a script given to a shell goes before it does anything (`bash -c "cd X && ..."`), if X is a folder; else ""."""
+    known = {"HOME": os.path.expanduser("~")}
+    for words in _segments(_script(command)):
+        if words[0] == "cd" and len(words) > 1:
+            folder = os.path.expanduser(Template(words[1]).safe_substitute(known))
+            return folder if "$" not in folder and os.path.isdir(folder) else ""
+        if all(_ASSIGN.match(w) for w in words):  # `W=/path; cd $W && ...`
+            known.update(
+                (w.split("=", 1)[0], Template(w.split("=", 1)[1]).safe_substitute(known))
+                for w in words
+            )
+        elif words[0] not in ("set", "export"):
+            break
+    return ""
+
+
 def _run_folder(command: list[str]) -> str:
-    """The folder the job works in: `uv run --directory D` and `make -C D` say it, else this process's own."""
+    """The folder the job works in: `uv run --directory D`, `make -C D` and a shell script's first `cd D` say it, else this
+    process's own."""
     words = [os.path.basename(w) if i == 0 else w for i, w in enumerate(command)]
     flag = {"uv": "--directory", "make": "-C", "git": "-C"}.get(words[0] if words else "")
     if flag and flag in words[1:-1]:
         return words[words.index(flag, 1) + 1]
-    return "."
+    return _cd_target(command) or "."
+
+
+def _commit_card(folder: str) -> str:
+    """The card of the newest commit here that the default branch does not have, as its `(card: <id>)` says; "" when none."""
+    for base in ("main", "master"):
+        try:
+            done = subprocess.run(
+                ["git", "-C", folder, "log", "--first-parent", "--format=%B", "--max-count=50", f"refs/heads/{base}..HEAD", "--"],
+                capture_output=True, text=True, errors="replace", timeout=5,
+            )  # fmt: skip
+        except (OSError, subprocess.SubprocessError):
+            break
+        if not done.returncode:
+            found = CARD_OF_COMMIT.search(done.stdout)
+            return found[1] if found else ""
+    return ""
 
 
 def _where(command: list[str]) -> dict[str, str]:
@@ -429,15 +496,46 @@ def _where(command: list[str]) -> dict[str, str]:
     turn = hashlib.sha256(os.path.realpath(common).encode()).hexdigest()[
         :12
     ]  # foundry/ship/turn.py's name for it
-    return {"repo": os.path.realpath(repo), "branch": branch, "sha": sha, "turn": turn}
+    found = {"repo": os.path.realpath(repo), "branch": branch, "sha": sha, "turn": turn}
+    if card := _commit_card(_run_folder(command)):
+        found["commit_card"] = card
+    return found
 
 
 def _is_full_check(command: list[str]) -> bool:
     return bool(command) and Path(command[0]).name == "make" and "check" in command[1:]
 
 
-def _length_key(command: list[str]) -> str:
-    return hashlib.sha256(shlex.join(command).encode()).hexdigest()[:16]
+def _steps(script: str) -> list[str]:
+    """The parts of a script that take the time (make targets, pytest files and folders), so that the same work in another
+    wrapping has the same length on record; [] when it has none of them."""
+    steps = set()
+    for words in _segments(script):
+        while words and (
+            _ASSIGN.match(words[0]) or words[0] in ("{", "}", "!", "time", "env", "nice")
+        ):
+            words = words[1:]
+        if words[:2] == ["uv", "run"]:
+            words = words[2:]
+            while words and words[0].startswith("-"):
+                words = words[2:] if words[0] in _UV_VALUE else words[1:]
+        if words[:1] and words[0].startswith("python") and words[1:2] == ["-m"]:
+            words = words[2:]
+        if not words:
+            continue
+        program, rest = os.path.basename(words[0]), words[1:]
+        if program == "make":
+            steps.update(f"make {w}" for w in rest if re.fullmatch(r"[A-Za-z][\w-]*", w))
+        elif program == "pytest":
+            named = sorted(w.rstrip("/") for w in rest if w.startswith("tests") or ".py" in w)
+            steps.add(" ".join(["pytest", *named]))
+    return sorted(steps)
+
+
+def _length_key(command: list[str], repo: str = "") -> str:
+    steps = _steps(_script(command))
+    text = "\n".join([repo, *steps]) if steps else shlex.join(command)
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
 def _lengths() -> dict[str, float]:
@@ -445,17 +543,19 @@ def _lengths() -> dict[str, float]:
     return {k: v for k, v in got.items() if isinstance(v, int | float)}
 
 
-def _is_long(command: list[str]) -> bool:
-    return _is_full_check(command) or _lengths().get(_length_key(command), 0) >= LONG_S
+def _is_long(command: list[str], repo: str = "") -> bool:
+    return _is_full_check(command) or _lengths().get(_length_key(command, repo), 0) >= LONG_S
 
 
-def _remember_length(command: list[str], seconds: float) -> None:
-    """How long this very command took last, for its place in the queue next time. Only a digest of it is kept."""
+def _remember_length(command: list[str], seconds: float, repo: str = "") -> None:
+    """How long this work took last, for its place in the queue next time: this very command, or for a script its steps in that
+    repository. Only a digest is kept."""
     with contextlib.suppress(OSError):
         path = state_dir() / "lengths.json"
-        kept = [*((k, v) for k, v in _lengths().items() if k != _length_key(command))][-300:]
+        key = _length_key(command, repo)
+        kept = [*((k, v) for k, v in _lengths().items() if k != key)][-300:]
         tmp = path.with_suffix(f".{os.getpid()}")
-        tmp.write_text(json.dumps(dict([*kept, (_length_key(command), round(seconds))])))
+        tmp.write_text(json.dumps(dict([*kept, (key, round(seconds))])))
         tmp.replace(path)
 
 
@@ -552,8 +652,15 @@ def mark_release(card: str) -> tuple[int, str]:
 
 
 def _card_of(entry: dict, line: dict) -> str:
+    """`--card`, else the card the hub has for the branch, else the one its last commit names if that is still open, else the card
+    this member took up last and has in progress."""
     bound = line.get("branches", {}).get(str(entry.get("repo")), {})
-    return str(entry.get("card") or bound.get(str(entry.get("branch"))) or "")
+    if said := entry.get("card") or bound.get(str(entry.get("branch"))):
+        return str(said)
+    committed = str(entry.get("commit_card") or "")
+    if committed in line.get("cards", {}):
+        return committed
+    return str(line.get("doing", {}).get(str(entry.get("who"))) or committed)
 
 
 def _line_rank(ticket: Path, entry: dict, line: dict, served: dict) -> tuple[tuple, str]:
@@ -1120,6 +1227,7 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False, car
         _leave_result(command, rc, clock(), session)
         return rc
     urgent = urgent or os.environ.get(URGENT) == "1"
+    where = _where(command)
     entry = {
         "who": os.environ.get("AGENT_TEAM_AGENT") or os.environ.get("USER") or "?",
         "urgent": urgent,
@@ -1129,10 +1237,10 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False, car
         "since": clock(),
         "pid": os.getpid(),
         "order": ORDER,
-        "long": slot == HEAVY and _is_long(command),
+        "long": slot == HEAVY and _is_long(command, where.get("repo", "")),
         "v": VERSION,
         "card": card,
-        **_where(command),
+        **where,
     }
     state_dir().joinpath(f"{slot}.queue").mkdir(exist_ok=True)
     # urgent tickets sort before every ordinary one ("0000..." against a nanosecond clock), and among themselves by time
@@ -1202,7 +1310,7 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False, car
         _leave_result(command, rc, started, session)
         _history(entry, queued_at, started, clock(), rc, bool(session or os.environ.get(SESSION)))
         if slot == HEAVY and not rc:  # a run that failed early says nothing about its length
-            _remember_length(command, clock() - started)
+            _remember_length(command, clock() - started, where.get("repo", ""))
         if peak:
             with contextlib.suppress(OSError):
                 (state_dir() / f"{lane}.peaks").write_text(json.dumps([*_peaks(lane), peak][-20:]))

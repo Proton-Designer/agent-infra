@@ -211,6 +211,9 @@ async def test_a_card_waiting_for_its_verdict_holds_the_reviewer(hub):
         iso(),
     )
     assert await why(hub) == ["a card waits for its verdict"]  # the second seat too
+    # an APPROVE cleared by new work: nobody has asked again, so the seat holds nobody
+    await run(hub, "UPDATE card_second_reviews SET requested_at=''")
+    assert await why(hub) == []
 
 
 def member(agent: str = "eng1", why_: list[str] | None = None, quiet: int = 7200) -> dict:
