@@ -6,7 +6,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-from hub.delivery import queue
+from hub.delivery import ladder, queue
+from hub.rules import service as rules
 from tests.console.test_console import login
 from tests.teams.conftest import hub, make_team  # noqa: F401
 
@@ -64,3 +65,19 @@ async def test_the_team_card_says_asleep(hub):
     c = await login(hub)
     page = (await c.get("/dashboard/agents/teams/kg2")).text
     assert "data-asleep" in page and "t-dot s-asleep" in page
+
+
+async def test_nothing_rings_a_sleeper_and_nothing_gives_up_on_it(hub):
+    team = await make_team(hub)
+    await sleeper(team)
+    r = await team.call("owner", "POST", f"/v1/dm/{E1}/messages", json={"body": "are you there"})
+    assert r.status_code == 201, r.text
+    assert await rules.hold_wake(hub.db, E1), "Ayman's words too: its host opens it, no ring does"
+    for hours in (1, 5, 30):
+        await ladder.sweep(hub.db, datetime.now(UTC) + timedelta(hours=hours))
+    row = await hub.db.fetchone("SELECT MAX(rung) AS rung, MAX(undeliverable) AS lost FROM ladder_items WHERE agent_id=?", (E1,))  # fmt: skip
+    assert (row["rung"] or 0) < 1 and row["lost"] is None
+    assert await ladder.collect_doorbells(hub.db, [E1]) == []
+    await sleeper(team, asleep=False)
+    assert not await rules.hold_wake(hub.db, E1)
+    assert await ladder.sweep(hub.db, datetime.now(UTC) + timedelta(hours=31)), "the rungs go on"

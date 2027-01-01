@@ -391,6 +391,7 @@ _DIED = (
     f" AND NOT EXISTS (SELECT 1 FROM agent_turns u WHERE u.agent_id=a.id AND (u.ended_at >= {_THEN} OR u.started_at > {_AFTER}))"
     " AND NOT EXISTS (SELECT 1 FROM team_member_state s WHERE s.agent_id=a.id AND s.state != 'down'"
     f" AND s.reported_at > {_AFTER})"
+    " AND NOT EXISTS (SELECT 1 FROM asleep z WHERE z.agent_id=a.id)"  # RM-6: closed on purpose, not hung
     " AND NOT EXISTS (SELECT 1 FROM agent_usage g WHERE g.agent_id=a.id AND ((g.five_hour_pct >= :full"
     " AND g.five_hour_resets_at > :now) OR (g.seven_day_pct >= :full AND g.seven_day_resets_at > :now)))"
 )

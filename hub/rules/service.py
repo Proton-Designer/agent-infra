@@ -340,6 +340,9 @@ async def is_quiet(db: Database, agent_id: str) -> bool:
 async def hold_wake(db: Database, agent_id: str) -> bool:
     """True when the hub must not wake this agent now: its rules say no wakes, and no recent unread message of Ayman's own
     (owner_verified: the sender, stamped by the hub) is waiting for it. Never raises: in doubt the agent is woken."""
+    # RM-6: asleep, its window is closed: nothing rings it, Ayman's words neither. Its host opens it for what wakes
+    if await db.fetchone("SELECT 1 FROM asleep WHERE agent_id=?", (agent_id,)):
+        return True
     if not await is_quiet(db, agent_id):
         return False
     try:
