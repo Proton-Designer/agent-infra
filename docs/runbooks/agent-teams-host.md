@@ -107,7 +107,7 @@ restarts nothing ("practice": leftovers only say what a later step would do). It
   nothing. Each verdict with its reasons is in `refresh.jsonl`; what the panel shows goes to `did.jsonl` once a day for each.
   `HUB_REFRESH=off` stops it looking. The growth lines (450 MB a session, 600 MB a service) are first values from one evening.
 
-### The clean pass (`python -m hub_teams.resources.clean`)
+### The clean pass (`python -m scripts.resources_clean`)
 
 Every 30 minutes, installed with the program above. **In practice it deletes nothing**: it writes what it would do to `did.jsonl`
 (the panel's "What it did today") and why everything else stays to `clean-report.json`. In order:
@@ -129,5 +129,5 @@ A cache that would free less than 200 MB is left. `--biggest` lists the ten bigg
 
 Switch one action on, after its practice log was checked:
 `RESOURCES_CLEAN_TRIM=on integrations/launchd/install-resources.sh --load` (also `_FOLDERS`, `_CACHES`; `off` skips one). Any other
-value means practice. Run one pass by hand, changing nothing: `uv run --frozen python -m hub_teams.resources.clean --practice`.
+value means practice. Run one pass by hand, changing nothing: `uv run --frozen python -m scripts.resources_clean --practice`.
 Not built yet: closing left-behind programs, and the shorter "an hour after shipping" rule (the program cannot see the cards).

@@ -3,7 +3,7 @@
 #   integrations/launchd/install-resources.sh              says what it would do and changes NOTHING
 #   integrations/launchd/install-resources.sh --load       renders the plist into ~/Library/LaunchAgents and bootstraps it
 #   integrations/launchd/install-resources.sh --uninstall  boots it out and removes the plist
-# It installs the clean pass too (hub_teams.resources.clean), in practice: RESOURCES_CLEAN_TRIM, _FOLDERS and _CACHES
+# It installs the clean pass too (scripts.resources_clean), in practice: RESOURCES_CLEAN_TRIM, _FOLDERS and _CACHES
 # (off | practice | on) given to --load switch one action. Old Docker images are only ever listed; RESOURCES_CLEAN_KEEP_IMAGES_FILE
 # and RESOURCES_CLEAN_IMAGE_NAMES (comma separated) say which of them the list may call removable.
 # Env overrides (tests): AGENTS_DIR, LAUNCHCTL, SKIP_LINT, HUB_MACHINE.

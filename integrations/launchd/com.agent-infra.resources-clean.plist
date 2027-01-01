@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Resources clean (hub_teams/resources/clean.py), one pass every 30 min. Each action is "practice" (writes what it would do)
+<!-- Resources clean (scripts/resources_clean.py), one pass every 30 min. Each action is "practice" (writes what it would do)
      unless it was installed with its switch on. Install: integrations/launchd/install-resources.sh -->
 <plist version="1.0">
 <dict>
@@ -9,7 +9,7 @@
   <array>
     <string>__REPO__/.venv/bin/python</string>
     <string>-m</string>
-    <string>hub_teams.resources.clean</string>
+    <string>scripts.resources_clean</string>
   </array>
   <key>WorkingDirectory</key><string>__REPO__</string>
   <key>EnvironmentVariables</key>

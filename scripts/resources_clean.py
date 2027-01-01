@@ -1,4 +1,5 @@
-"""RESOURCE-MANAGER step 2, clean: `python -m hub_teams.resources.clean [--practice]`, one pass.
+"""RESOURCE-MANAGER step 2, clean: `python -m scripts.resources_clean [--practice]`, one pass. It is a host program here, not in
+`hub_teams/`: that package goes into the hub's image, and `foundry` (which removes a finished work folder) does not.
 
 Practice is the default: it writes what it would do (`did.jsonl`, which the panel shows, and `clean-report.json`, which says why
 everything else stays) and changes nothing else. Each action has its own switch, RESOURCES_CLEAN_TRIM / _FOLDERS / _CACHES =
@@ -452,7 +453,7 @@ def only_one(state: Path) -> Iterator[bool]:
 
 
 def main(argv: list[str]) -> int:
-    ap = argparse.ArgumentParser(prog="python -m hub_teams.resources.clean")
+    ap = argparse.ArgumentParser(prog="python -m scripts.resources_clean")
     ap.add_argument("--practice", action="store_true", help="change nothing, whatever the switches say")  # fmt: skip
     ap.add_argument("--biggest", action="store_true", help="list the ten biggest real holders, and do nothing else")  # fmt: skip
     args = ap.parse_args(argv)

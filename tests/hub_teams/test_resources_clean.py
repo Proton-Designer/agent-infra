@@ -14,7 +14,8 @@ from pathlib import Path
 
 import pytest
 
-from hub_teams.resources import clean, store
+from hub_teams.resources import store
+from scripts import resources_clean as clean
 from tests.launchd_lib import plist_is_valid
 from tests.scripts.test_disk_sweep import git, make
 
