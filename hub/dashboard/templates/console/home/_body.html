@@ -8,8 +8,15 @@
 {% if sent %}<p class="n-note" role="status" data-qa="ny-sent">{{ sent }}</p>{% endif %}
 {% if b.stream %}{% include "console/home/_stream_data.html" %}{% set gates = b.stream.lanes|map(attribute="gates")|sum(start=[])|map(attribute="key")|list %}{% else %}{% set gates = [] %}{% endif %}
 {% if not work %}<div class="h-cols"><div class="h-mainc">
-<section id="needs" aria-label="Needs you" data-qa="needs-card"><h2><span class="{{ 'st-hide' if b.stream }}">Needs you <span class="n-n" data-qa="needs-count">{{ b.count }}</span></span>{% if b.stream and b.stream.below %}<span class="st-only">To read or assign <span class="n-n">{{ b.stream.below }}</span></span>{% endif %}</h2>
-{% macro nrow(r) %}<div class="h-ask{{ ' in-stream' if r.key in gates and r.kind != 'Assign' }}" data-qa="ny-row" data-key="{{ r.key }}">
+{% if b.stream %}<div class="st-quiet st-only" data-qa="st-quiet">
+{% set later = b.later|rejectattr("key", "in", gates)|list %}
+<button type="button" class="n-link" id="st-q-read" data-st-open="read" aria-expanded="false">To read {{ b.stream.read|length + later|length }}</button>
+{% if b.card.system_items %}<button type="button" class="n-link" id="st-q-sys" data-toggle="hx-system" aria-expanded="false">System {{ b.card.system_items|length }}</button>{% endif %}
+{% if b.card.notices %}<button type="button" class="n-link" id="st-q-notes" data-toggle="hx-notes" aria-expanded="false">Notices {{ b.card.notices|length }}</button>{% endif %}
+{% if b.coming %}<button type="button" class="n-link" id="st-q-coming" data-st-open="coming" aria-expanded="false">Coming up {{ b.coming|selectattr("title")|list|length }}</button>{% endif %}
+</div>{% endif %}
+<section id="needs" aria-label="Needs you" data-qa="needs-card"><h2 class="{{ 'st-hide' if b.stream }}">Needs you <span class="n-n" data-qa="needs-count">{{ b.count }}</span></h2>
+{% macro nrow(r) %}<div class="h-ask{{ ' in-stream' if r.key in gates }}" data-qa="ny-row" data-key="{{ r.key }}">
 <b class="h-tag k-{{ r.tone }}">{{ r.kind }}</b>
 {% if r.href %}<a class="h-open" id="ask-{{ r.id }}" href="{{ r.href }}" data-qa="signin-due"><strong>{{ r.title }}</strong><span>{{ r.who }}</span></a>
 <a class="n-act ca-btn primary" id="act-{{ r.id }}" href="{{ r.href }}" aria-label="{{ r.button }}: {{ r.title }}">{{ r.button }}</a>
@@ -30,11 +37,11 @@
 <span class="h-go"><button type="button" class="n-link" id="st-style" data-qa="home-style" hx-post="/dashboard/home-next/style" hx-vals='{"to": "{{ "old" if b.stream else "stream" }}"}' hx-swap="none">{{ "Old Home" if b.stream else "New Home" }}</button> {% if b.setup %}<a href="{{ b.setup.href }}">Setup: {{ b.setup.steps_left }} step{{ "s" if b.setup.steps_left != 1 }} left</a>{% endif %}<a href="/dashboard/activity">All activity</a></span>
 </div>
 {% if b.card.system_items %}<section class="h-sys" id="system">
-<button type="button" class="n-link n-parts" id="f-system" data-toggle="hx-system" aria-expanded="false">{{ chev() }}{{ b.card.system_items|length }} system item{{ "s need" if b.card.system_items|length != 1 else " needs" }} a look</button>
+<button type="button" class="n-link n-parts{{ ' st-hide' if b.stream }}" id="f-system" data-toggle="hx-system" aria-expanded="false">{{ chev() }}{{ b.card.system_items|length }} system item{{ "s need" if b.card.system_items|length != 1 else " needs" }} a look</button>
 <div id="hx-system" class="n-list n-scroll" hidden><div class="h-line">{{ dismiss_all(b.card.system_items, "system") }}<a href="/dashboard/security">View</a></div>
 {% for n in b.card.system_items %}<div class="h-line" data-qa="ny-system"><span>{{ n.text }}</span>{{ snooze(n, "sys-" ~ loop.index) }}{{ dismiss(n, "sys-" ~ loop.index) }}</div>{% endfor %}</div></section>{% endif %}
 {% if b.card.notices %}<section>
-<button type="button" class="n-link n-parts" id="f-notes" data-toggle="hx-notes" aria-expanded="false">{{ chev() }}{{ b.card.notices|length }} notice{{ "s" if b.card.notices|length != 1 }}</button>
+<button type="button" class="n-link n-parts{{ ' st-hide' if b.stream }}" id="f-notes" data-toggle="hx-notes" aria-expanded="false">{{ chev() }}{{ b.card.notices|length }} notice{{ "s" if b.card.notices|length != 1 }}</button>
 <div id="hx-notes" class="n-list n-scroll" hidden><div class="h-line">{{ dismiss_all(b.card.notices, "notes") }}</div>
 {% for n in b.card.notices %}<div class="h-line" data-qa="ny-notice"><details class="h-note"><summary id="nt-{{ loop.index }}">{{ n.preview }}</summary><div>{{ n.text }}</div></details><span class="h-age">{{ n.age }}</span>{{ snooze(n, "note-" ~ loop.index) }}{{ dismiss(n, "note-" ~ loop.index, qa="ny-notice-done") }}</div>{% endfor %}</div></section>{% endif %}
 </section>

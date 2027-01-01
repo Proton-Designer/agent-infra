@@ -1,7 +1,7 @@
 {# HOME-STREAM: what static/home-stream.js draws, redrawn with the body. Every word is data, written as text by the script. #}
 <div id="st-data" hidden data-say="{{ b.stream.headline }}" data-hours="{{ b.stream.hours }}">
-{% for l in b.stream.lanes %}<div data-lane="{{ l.id }}" data-name="{{ l.name }}" data-status="{{ l.status }}" data-working="{{ l.working }}" data-start="{{ l.start }}">
+{% for l in b.stream.lanes %}<div data-lane="{{ l.id }}" data-name="{{ l.name }}" data-status="{{ l.status }}" data-working="{{ l.working }}" data-start="{{ l.start }}"{% if l.hold %} data-hold="1"{% endif %}>
 {% for e in l.events %}<i data-t="{{ e.t }}" data-text="{{ e.text }}"></i>{% endfor %}
-{% for r in l.gates %}<b data-gate="{{ r.id }}" data-title="{{ r.title }}" data-small="{{ r.kind }}{% if r.due %} · due {{ r.due.word }}{% endif %}" {% if r.kind == "Assign" %}data-go="#ask-{{ r.id }}"{% elif r.href %}data-href="{{ r.href }}"{% else %}data-open="/dashboard/home-next/ask/{{ r.key|urlencode }}"{% endif %}></b>{% endfor %}
+{% for r in l.gates %}<b data-gate="{{ r.id }}" data-title="{{ r.title }}" data-small="{{ r.under }}" {% if r.kind == "Assign" %}data-open="/dashboard/home-next/project/{{ r.project.id|urlencode }}"{% elif r.href %}data-href="{{ r.href }}"{% else %}data-open="/dashboard/home-next/ask/{{ r.key|urlencode }}"{% endif %}></b>{% endfor %}
 </div>{% endfor %}
 </div>

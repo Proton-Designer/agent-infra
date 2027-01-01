@@ -92,6 +92,7 @@ async def _body_data(request: Request, v: view.Ctx) -> dict[str, Any]:
         b["stream"] = await stream_view.build(
             v.db, v.ctx.agent_id, v.rows, [p for p in v.open if p.state != "done"], v.now
         )
+        b["count"] = b["stream"]["count"]  # one number everywhere: what needs an answer
     return {
         "b": b,
         "part": "work" if work else "",

@@ -111,6 +111,36 @@ def words(text: str) -> str:
     return re.sub(r":?\s+[-*•]\s+", ": ", re.sub(r":?\s*https?://\S+", "", text)).strip(" :")
 
 
+_SOURCE = re.compile(r"\s*\((?:spec|see|ref|doc|card)s?\b[^()]*\)", re.I)
+
+
+def tidy(text: str) -> str:
+    """Without "(spec: docs/x.md)" and the like: where it is written down is not what it is."""
+    return _SOURCE.sub("", text)
+
+
+def minutes(at: datetime, since: str | None) -> int:
+    """How long ago, in minutes; 0 when it is not written down."""
+    if not since:
+        return 0
+    try:
+        then = datetime.fromisoformat(since.replace("Z", "+00:00"))
+    except ValueError:
+        return 0
+    return max(0, round((at - then).total_seconds() / 60))
+
+
+def under(row: dict[str, Any], at: datetime) -> str:
+    """The small line under a question: when it is due, else how long it has waited."""
+    if row.get("due"):
+        return f"due {row['due']['word']}"
+    m = minutes(at, row.get("since"))
+    if not m:
+        return str(row.get("kind") or "")
+    n, unit = (m, "min") if m < 60 else (round(m / 60), "hour") if m < 2880 else (m // 1440, "day")
+    return f"waiting {n} {unit}{'' if unit == 'min' or n == 1 else 's'}"
+
+
 async def deck(
     db: Database, owner: str, rows: list[dict[str, Any]]
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
@@ -140,9 +170,9 @@ async def build(
     gates: dict[str, list[dict[str, Any]]] = {}
     for r in ask:
         pid = r["project"].id if r["project"] and r["project"].id in ids else NOWHERE
-        gates.setdefault(pid, []).append(r)
+        gates.setdefault(pid, []).append(r | {"title": tidy(r["title"]), "under": under(r, at)})
     lanes = []
-    for pid, name in [(p.id, clean(p.name, 100)) for p in projects] + (
+    for pid, name in [(p.id, tidy(clean(p.name, 100))) for p in projects] + (
         [(NOWHERE, "Not in a project")] if NOWHERE in gates else []
     ):
         mine, n, steps = gates.get(pid, []), working.get(pid, 0), history.get(pid, [])
@@ -167,13 +197,16 @@ async def build(
     )
     for lane in lanes:
         lane["start"] = lane["events"][0]["t"] if lane["events"] else 0
+        # a question with no recent step still has its band: amber, since it waits (from the left edge when that is long ago)
+        lane["hold"] = bool(lane["gates"]) and not lane["events"]
+        if lane["hold"]:
+            waited = max(minutes(at, r.get("since")) for r in lane["gates"])
+            lane["start"] = -min(waited or HOURS * 60, HOURS * 60)
     return {
         "headline": headline(len(ask)),
         "count": len(ask),
         "lanes": lanes,
         "to_read": to_read,
         "read": read,
-        # an Assign keeps its row below: its owner menu is there
-        "below": len(read) + sum(1 for r in ask if r.get("kind") == "Assign"),
         "hours": HOURS,
     }

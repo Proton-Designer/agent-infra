@@ -21,7 +21,7 @@
     var y = TOP;
     lanes = all("[data-lane]", data).map(function (l) {
       var gates = all("[data-gate]", l), h = Math.max(ROW, gates.length * GATE + 8);
-      var lane = { id: l.getAttribute("data-lane"), name: l.getAttribute("data-name"), status: l.getAttribute("data-status"), working: Number(l.getAttribute("data-working")), start: Number(l.getAttribute("data-start")), events: all("i", l).map(function (e) { return { t: Number(e.getAttribute("data-t")), text: e.getAttribute("data-text") }; }), gates: gates, top: y, y: y + 42, h: h };
+      var lane = { id: l.getAttribute("data-lane"), name: l.getAttribute("data-name"), status: l.getAttribute("data-status"), working: Number(l.getAttribute("data-working")), start: Number(l.getAttribute("data-start")), events: all("i", l).map(function (e) { return { t: Number(e.getAttribute("data-t")), text: e.getAttribute("data-text") }; }), hold: l.hasAttribute("data-hold"), gates: gates, top: y, y: y + 42, h: h };
       y += h;
       return lane;
     });
@@ -46,14 +46,14 @@
       if (l.id) { name.type = "button"; name.id = "st-n-" + n; name.setAttribute("data-drawer", "/dashboard/home-next/project/" + encodeURIComponent(l.id)); }
       put(name, 0, l.y - 38);
       /* nothing happened: its name stands at the start */
-      name.style.left = (l.events.length ? Math.max(28, Math.min(x(l.start) - 4, nowX() - name.offsetWidth - 14)) : 28) + "px";
+      name.style.left = (l.start < 0 ? Math.max(28, Math.min(x(l.start) - 4, nowX() - name.offsetWidth - 14)) : 28) + "px";
       l.events.forEach(function (e, k) {
         var d = el("button", "st-ev"), tip = el("span", "", e.text);
         d.type = "button"; d.id = "st-e-" + n + "-" + k; d.setAttribute("aria-label", e.text + ", " + ago(e.t));
         tip.appendChild(el("small", "", ago(e.t))); d.appendChild(tip); put(d, x(e.t), l.y);
       });
       l.gates.forEach(function (g, k) {
-        var href = g.getAttribute("data-href") || g.getAttribute("data-go"), go = el(href ? "a" : "button", "st-gate");
+        var href = g.getAttribute("data-href"), go = el(href ? "a" : "button", "st-gate");
         go.id = "st-g-" + g.getAttribute("data-gate");
         if (href) go.href = href; else { go.type = "button"; go.setAttribute("data-drawer", g.getAttribute("data-open")); }
         go.appendChild(el("strong", "", g.getAttribute("data-title"))); go.appendChild(el("small", "", g.getAttribute("data-small")));
@@ -72,8 +72,8 @@
     "float lines=.5+.5*sin(vSide*9.+n(vX*.02-uTime*(.9+uWork*.5)+uSeed*3.)*3.2); float flow=.5+.5*n(vX*.03-uTime*(1.2+uWork)+lines*1.4+uSeed*5.);" +
     "float a=body*(.24+.3*lines+.34*flow); vec3 col=uColor;" +
     "float pool=(1.-uOpen)*smoothstep(uNow-190.,uNow-6.,vX)*past; col=mix(col,uHold,pool); a=mix(a,body*.95,pool*.8);" +
-    "float later=(1.-past)*uOpen*smoothstep(.34,.1,d)*.5*smoothstep(uNow+420.,uNow+30.,vX);" +
-    "a=mix(later,a,past); a*=smoothstep(uStart,uStart+90.,vX); gl_FragColor=vec4(col*a,a); }";
+    "float later=uOpen*smoothstep(.34,.1,d)*.5*smoothstep(uNow+420.,uNow+30.,vX);" +
+    "a=mix(a,later,smoothstep(uNow-25.,uNow+25.,vX)); a*=smoothstep(uStart,uStart+90.,vX); gl_FragColor=vec4(col*a,a); }";
 
   function colour(name) {
     var c = doc.createElement("canvas").getContext("2d");
@@ -99,11 +99,13 @@
         for (var k = 0; k <= N; k++) {
           var X = start + (W - start) * k / N, w = 0.34;
           l.events.forEach(function (e) { var d = (X - x(e.t)) / 70; if (d > -1.4) w += 0.3 * Math.exp(-Math.max(0, d) * 0.35) * Math.min(1, (d + 1.4) / 1.4); });
-          w = Math.min(1, w) * 20; if (X > nowX()) w = Math.max(w * 0.6, 12);
+          w = Math.min(1, w) * 20;
+          /* past "now" it narrows over a short way: a step there shows as a notch */
+          var after = Math.max(0, Math.min(1, (X - nowX() + 30) / 90)); w += (Math.max(w * 0.6, 12) - w) * after * after * (3 - 2 * after);
           a[k * 4] = a[k * 4 + 2] = X; a[k * 4 + 1] = l.y - w; a[k * 4 + 3] = l.y + w; side[k * 2] = -1; side[k * 2 + 1] = 1;
         }
         var g = new O.Geometry(gl, { position: { size: 2, data: a }, side: { size: 1, data: side } });
-        var s = { l: l, start: start, seed: i * 1.7, color: l.working || l.gates.length ? busy : quiet };
+        var s = { l: l, start: start, seed: i * 1.7, color: l.hold ? colour("--warn") : l.working || l.gates.length ? busy : quiet };
         s.m = new O.Mesh(gl, { mode: gl.TRIANGLE_STRIP, geometry: g, program: prog });
         s.m.frustumCulled = false; s.m.setParent(scene);
         s.m.onBeforeRender(function () { U.uColor.value = s.color; U.uStart.value = s.start; U.uOpen.value = s.l.gates.length ? 0 : 1; U.uWork.value = s.l.working; U.uSeed.value = s.seed; });
@@ -144,6 +146,22 @@
       s.onload = function () { build(window.O); }; doc.head.appendChild(s);
     }
   }
+  /* the quiet line: what is folded away opens in place, and stays open over the 30 s redraw */
+  var open = {};
+  function folds() {
+    var page = box.closest(".hx");
+    Object.keys(open).forEach(function (k) {
+      page.classList.toggle("st-open-" + k, open[k]);
+      var b = doc.querySelector('[data-st-open="' + k + '"]');
+      if (b) b.setAttribute("aria-expanded", open[k] ? "true" : "false");
+    });
+  }
+  doc.addEventListener("click", function (e) {
+    var t = e.target.closest && e.target.closest("[data-st-open]");
+    if (!t) return;
+    var k = t.getAttribute("data-st-open"); open[k] = !open[k]; folds();
+  });
+  doc.addEventListener("htmx:afterSettle", folds);
   new ResizeObserver(size).observe(box);
   new IntersectionObserver(function (e) { seen = e[0].isIntersecting; wake(); }).observe(box);
   doc.addEventListener("visibilitychange", wake);
