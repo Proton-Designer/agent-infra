@@ -1,5 +1,5 @@
 """Pure policy decisions for the team supervisor (docs/80-agent-teams.md §5; mirrors the overnight-session skill: compaction.md,
-unattended.md §3). No I/O except reading a transcript or the usage file, so every rule is unit-testable with fixed inputs."""
+unattended.md §3). No I/O except reading transcripts and the usage files, so every rule is unit-testable with fixed inputs."""
 
 from __future__ import annotations
 
@@ -7,10 +7,15 @@ import json
 import os
 import re
 import time
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from datetime import datetime
 from pathlib import Path
+from typing import TypeVar
 
 from hub_teams.spec import Member, Policies
+
+T = TypeVar("T")
 
 DEFAULT_WINDOW = 200_000
 HARD_PCT = 70  # "should never happen": compact right after the current step whatever the policy says (unless compaction is off)
@@ -51,6 +56,7 @@ TAIL_MAX_BYTES = (
 _memo: dict[
     str, tuple[int, int, int, tuple[int, str]]
 ] = {}  # path -> (mtime_ns, size, inode, answer): an unchanged transcript is not read again
+_answers: dict[str, tuple[int, int, int, float]] = {}  # the same, for answered_at
 MEMO_MAX = 256
 
 
@@ -62,34 +68,54 @@ def _tail_lines(path: Path, nbytes: int, size: int) -> list[str]:
     return lines[1:] if size > nbytes and lines else lines  # the first line is cut in the middle
 
 
-def context_tokens(transcript: Path) -> tuple[int, str]:
-    """(context size, model) of a transcript file, from its tail: the last real assistant reply. The tail grows (x4, up to TAIL_MAX_BYTES)
-    only while it holds no real reply; an unchanged file (same mtime and size) answers from memory."""
+def _from_tail(  # noqa: UP047  typeonce.py imports this module under the system's Python 3.9
+    path: Path, parse: Callable[[list[str]], T], memo: dict, nothing: T
+) -> T:
+    """What `parse` finds at the end of a transcript. The tail grows (x4, up to TAIL_MAX_BYTES) only while it holds nothing; an
+    unchanged file (same mtime and size) answers from memory."""
     try:
-        st = transcript.stat()
+        st = path.stat()
     except OSError:
-        return 0, ""
-    key = str(transcript)
-    hit = _memo.get(key)
-    if hit and hit[:3] == (
-        st.st_mtime_ns,
-        st.st_size,
-        st.st_ino,
-    ):  # a replaced file (same size, same mtime) is another file
+        return nothing
+    key, mark = str(path), (st.st_mtime_ns, st.st_size, st.st_ino)
+    hit = memo.get(key)
+    if hit and hit[:3] == mark:  # a replaced file (same size, same mtime) is another file
         return hit[3]
-    answer, n = (0, ""), TAIL_START_BYTES
+    answer, n = nothing, TAIL_START_BYTES
     try:
         while True:
-            answer = context_from_lines(_tail_lines(transcript, n, st.st_size))
-            if answer[0] or n >= min(st.st_size, TAIL_MAX_BYTES):
+            answer = parse(_tail_lines(path, n, st.st_size))
+            if answer != nothing or n >= min(st.st_size, TAIL_MAX_BYTES):
                 break
             n *= 4
     except OSError:
-        return 0, ""
-    if len(_memo) >= MEMO_MAX:
-        _memo.clear()
-    _memo[key] = (st.st_mtime_ns, st.st_size, st.st_ino, answer)
+        return nothing
+    if len(memo) >= MEMO_MAX:
+        memo.clear()
+    memo[key] = (*mark, answer)
     return answer
+
+
+def context_tokens(transcript: Path) -> tuple[int, str]:
+    """(context size, model) of a transcript file, from its tail: the last real assistant reply."""
+    return _from_tail(transcript, context_from_lines, _memo, (0, ""))
+
+
+def answer_time_from_lines(lines: list[str]) -> float:
+    """When Claude last answered, as epoch seconds; 0 when these lines do not say. A `<synthetic>` line (an API error) is no answer."""
+    for line in reversed(lines):
+        try:
+            e = json.loads(line)
+            if e.get("type") != "assistant" or str(e["message"]["model"]).startswith("<"):
+                continue
+            return datetime.fromisoformat(e["timestamp"].replace("Z", "+00:00")).timestamp()
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return 0.0
+
+
+def answered_at(transcript: Path) -> float:
+    return _from_tail(transcript, answer_time_from_lines, _answers, 0.0)
 
 
 # THE one table of model -> real context window (TASK-194), shared by the supervisor and by hub_channel's self-report. Checked against
@@ -190,6 +216,11 @@ def compaction_decision(
 
 
 # ---------------------------------------------------------------------------- usage (5-hour window, weekly)
+SESSION_FILES_S = (
+    6 * 3600
+)  # a status line file not written for longer holds no answer any reader still takes
+
+
 @dataclass(frozen=True)
 class Usage:
     five_hour_pct: float | None
@@ -199,12 +230,8 @@ class Usage:
     captured_at: float
 
 
-def read_usage(path: Path) -> Usage | None:
-    """The file `capture-usage-statusline.sh` writes (`~/.claude/usage-state.json`). None when missing/unreadable (never guess)."""
-    try:
-        d = json.loads(path.read_text())
-    except (OSError, ValueError):
-        return None
+def _usage_of(d: dict) -> Usage:
+    """The figures of a status line's JSON, or of the usage file, as stamped."""
     rl = d.get("rate_limits") or {}
 
     def f(win: str, key: str) -> float | None:
@@ -220,6 +247,40 @@ def read_usage(path: Path) -> Usage | None:
     )
 
 
+def _session_usage(path: Path) -> Usage | None:
+    """One session's figures, dated by the answer they came with. None when it has none or its answer cannot be dated."""
+    try:
+        d = json.loads(path.read_bytes())
+        u, answered = _usage_of(d), answered_at(Path(d["transcript_path"]))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    if not answered or (u.five_hour_pct is None and u.weekly_pct is None):
+        return None
+    return replace(u, captured_at=min(u.captured_at, answered))
+
+
+def read_usage(path: Path) -> Usage | None:
+    """The figures of one Claude account, dated by the answer they came with. None when unknown (never guess).
+
+    `path` is the account's usage-state.json (`capture-usage-statusline.sh`). A status line redraws without a new answer and stamps
+    the time of the redraw, and whichever session draws last overwrites that file: old figures looked new. So where the account also
+    keeps `statusline-sessions/` beside it, the session Claude answered last speaks, with the time of that answer."""
+    recent = []
+    for f in (path.parent / "statusline-sessions").glob("*.json"):
+        try:
+            if time.time() - f.stat().st_mtime <= SESSION_FILES_S:
+                recent.append(f)
+        except OSError:
+            continue
+    if recent:
+        found = [u for f in recent if (u := _session_usage(f))]
+        return max(found, key=lambda u: u.captured_at, default=None)
+    try:
+        return _usage_of(json.loads(path.read_text()))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+
+
 @dataclass(frozen=True)
 class UsageAction:
     kind: str  # none | pause | resume
@@ -227,7 +288,7 @@ class UsageAction:
     resume_at: float = 0.0
 
 
-STALE_USAGE_S = 900  # a usage file older than this says nothing about now (statusline only refreshes while a session renders)
+STALE_USAGE_S = 900  # an answer older than this says nothing about now
 
 
 def usage_decision(u: Usage | None, pol: Policies, paused: dict | None, now: float) -> UsageAction:

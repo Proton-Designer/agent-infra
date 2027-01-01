@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -173,3 +174,37 @@ def test_a_start_on_a_signed_out_account_leaves_the_team_stopped(home):
     sup = object.__new__(supervisor.TeamSupervisor)
     with pytest.raises(SpecError, match="not signed in"):
         sup.start_team(spec_of(home, B))  # nothing of `sup` was touched: it has no registry
+
+
+def test_a_member_gets_the_status_line_of_its_own_account(home):
+    """A member loads no user settings: without this it has no status line, and nothing saves its plan figures."""
+    first, second = spec_of(home), spec_of(home, B)
+    lines: dict[str, dict] = {"claude": {"type": "command", "command": "bash one"}}
+    lines["claude-b"] = {"type": "command", "command": "bash two", "padding": 0}
+    for folder, line in lines.items():
+        (home / f".{folder}").mkdir()
+        (home / f".{folder}" / "settings.json").write_text(json.dumps({"statusLine": line}))
+
+    def written(spec, m):
+        md = launcher.write_member_files(spec, m, "http://h").parent
+        return json.loads((md / "settings.json").read_text()).get("statusLine")
+
+    assert written(first, first.lead) == lines["claude"]
+    assert written(second, second.lead) == lines["claude-b"]
+    # an adopted team's own member keeps the profile it had, which is not known here
+    watched = replace(second, mode="adopted")
+    theirs = replace(watched.lead, managed=False)
+    assert launcher.account_status_line(watched, theirs) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [None, "not json", "[]", "{}", '{"statusLine": "bash x"}', '{"statusLine": {"type": "x"}}'],
+)
+def test_no_status_line_is_made_up_for_an_account_without_one(home, text):
+    spec = spec_of(home, B)
+    (home / ".claude-b").mkdir()
+    if text is not None:
+        (home / ".claude-b" / "settings.json").write_text(text)
+    assert launcher.account_status_line(spec, spec.lead) is None
+    assert "statusLine" not in launcher.render_settings(spec, spec.lead)

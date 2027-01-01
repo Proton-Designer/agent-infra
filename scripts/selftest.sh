@@ -70,7 +70,11 @@ REDTEAM_DUE="${REDTEAM_DUE:-$HERE/redteam-due.sh}"
 item redteam-due "$REDTEAM_DUE"
 dod_item
 item backup-drill "$DRILL_BACKUP" --yes
-item funnel-exposure "$TSX" check
+# with a public address set, "nothing is published" is a failure too (phase 8)
+PROD_ENV="${PROD_ENV:-${AGENT_INFRA_DATA:-$HOME/Library/Application Support/agent-infra}/prod.env}"
+REQUIRE=()
+grep -qs '^HUB_PUBLIC_BASE_URL=.*https://' "$PROD_ENV" && REQUIRE=(--require)
+item funnel-exposure "$TSX" check ${REQUIRE[@]+"${REQUIRE[@]}"}
 item fallback-access "$FALLBACK" check --require-ssh --require-vnc
 item stale-code "$STALE"
 HUB_TOKEN_ADMIN="$TOKEN" item task-roundtrip "$TASKCHECK"   # the check reads the token from its environment

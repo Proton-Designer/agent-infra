@@ -18,7 +18,7 @@
 # Off by default: with neither HUB_HEARTBEAT_URL nor HUB_HEARTBEAT_NTFY set it does nothing. Both come from the environment or from
 # prod.env (they are read, never sourced). The token is in the Keychain (item agent-hub-heartbeat, account heartbeat). Token and
 # URLs reach curl on stdin, so none of them shows in `ps`; nothing here prints them. The alert carries no hub content.
-# Exit 0 = healthy or off, 1 = a check or the ping failed, 2 = not set up (no token).
+# Exit 0 = healthy or off, 1 = a check or the ping failed, 2 = not set up (no token, and never had one).
 # Env overrides (tests): HEARTBEAT_MINUTE, HEARTBEAT_HOUR, HEARTBEAT_TELL_S, CURL, SECURITY, MEMORY_PRESSURE, AGENT_INFRA_DATA, HUB_HEARTBEAT_HUB_URL, HUB_HEARTBEAT_BRAIN_URL.
 set -uo pipefail
 CURL="${CURL:-curl}"; SECURITY="${SECURITY:-security}"; MEMORY_PRESSURE="${MEMORY_PRESSURE:-memory_pressure}"
@@ -79,7 +79,20 @@ NTFY_URL="$(setting HUB_HEARTBEAT_NTFY)"
 
 TOKEN="${HUB_TOKEN_HEARTBEAT:-}"
 [ -n "$TOKEN" ] || TOKEN="$(limit "${HEARTBEAT_KEYCHAIN_S:-10}" "$SECURITY" find-generic-password -a heartbeat -s agent-hub-heartbeat -w 2>/dev/null || true)"
-if [ -z "$TOKEN" ]; then
+# No token on a Mac where this has worked before (`count` is there): the Keychain is locked or does not answer. The alarm must not
+# fall silent for that: it goes on with the address that needs no token, and after three such runs the Keychain itself is told.
+if [ -z "$TOKEN" ] && [ -e "$STATE/count" ]; then
+  tries="$(cat "$STATE/keychain.tries" 2>/dev/null || echo 0)"
+  case "$tries" in '' | *[!0-9]*) tries=0 ;; esac
+  tries=$((tries + 1)); put "$STATE/keychain.tries" "$tries"
+  say "heartbeat: the Keychain gives no token ($tries in a row): checking without it"
+  if [ "$tries" -ge 3 ]; then
+    mkdir -p "$DATA/run/say" && put "$DATA/run/say/keychain.txt" "The Keychain on the Mac Mini does not answer. This alarm goes on without it, but programs that start now may not get their sign-in. It usually helps to unlock the Mini's screen."
+  fi
+elif [ -n "$TOKEN" ]; then
+  rm -f "$STATE/keychain.tries" "$DATA/run/say/keychain.txt"
+fi
+if [ -z "$TOKEN" ] && [ ! -e "$STATE/count" ]; then
   say "heartbeat: not set up: no Keychain item agent-hub-heartbeat. Run integrations/launchd/install-heartbeat.sh"
   exit 2
 fi
@@ -126,7 +139,7 @@ fi
 # away (hub/messages/attention.py). A file still there after 15 minutes goes straight to the phone after all.
 TELL_S="${HEARTBEAT_TELL_S:-900}"
 for_the_hub() {
-  case "$1" in keeper-hub | keeper-python) return 1 ;; keeper-* | settings) ;; *) return 1 ;; esac
+  case "$1" in keeper-hub | keeper-python) return 1 ;; keeper-* | settings | keychain) ;; *) return 1 ;; esac
   printf 'url = "%s"\n' "$HUB/readyz" | "$CURL" -q -s --max-time 5 --noproxy '127.0.0.1' -K - 2>/dev/null | grep -q '"status":"ready"'
 }
 # The hub reads `alerts` once it is back, to record what rang and count it against the day's push budget.
@@ -174,7 +187,8 @@ if [ -n "$NTFY_URL" ]; then
 fi
 
 what=""
-request "$HUB/v1/inbox/peek" "header = \"Authorization: Bearer $TOKEN\"" || what="hub"
+if [ -n "$TOKEN" ]; then request "$HUB/v1/inbox/peek" "header = \"Authorization: Bearer $TOKEN\"" || what="hub"
+else request "$HUB/readyz" || what="hub"; fi
 request "$BRAIN" || what="${what:+$what and }brain"
 
 # One alarm for one fault. A hub that is gone cannot answer: what it said last holds then.
