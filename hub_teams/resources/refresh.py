@@ -137,8 +137,12 @@ def last_word(transcript: Path) -> float | None:
     return max(said, default=None)
 
 
-def timer_set(transcript: Path, now: float) -> bool:
-    """A wake-up still to come, or a repeating job made and not removed. A restart would lose either."""
+_timers: dict[
+    str, tuple[tuple[int, int], float, int]
+] = {}  # path -> (size and mtime, next wake-up, repeating jobs)
+
+
+def _timers_in(transcript: Path) -> tuple[float, int]:
     wake, crons = 0.0, 0
     with transcript.open(errors="replace") as f:
         marked = (line for line in f if '"ScheduleWakeup"' in line or '"CronCreate"' in line or '"CronDelete"' in line)  # fmt: skip
@@ -158,7 +162,18 @@ def timer_set(transcript: Path, now: float) -> bool:
                     delay = args.get("delaySeconds")
                     at = _stamp(o)
                     wake = at + float(delay) if at and not args.get("stop") and isinstance(delay, int | float) else 0.0  # fmt: skip
-    return crons > 0 or wake > now
+    return wake, crons
+
+
+def timer_set(transcript: Path, now: float) -> bool:
+    """A wake-up still to come, or a repeating job made and not removed. A restart would lose either. A conversation can be
+    hundreds of MB, so one that did not change is not read again."""
+    st = transcript.stat()
+    stamp = (st.st_size, st.st_mtime_ns)
+    known = _timers.get(str(transcript))
+    if known is None or known[0] != stamp:
+        known = _timers[str(transcript)] = (stamp, *_timers_in(transcript))
+    return known[2] > 0 or known[1] > now
 
 
 def queued_jobs(folder: Path) -> set[str]:

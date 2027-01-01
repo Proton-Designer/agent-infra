@@ -16,6 +16,7 @@ MB = refresh.MB
 NOW = datetime(2027, 1, 1, 12, tzinfo=UTC).timestamp()
 IDLE = "⏺ Done.\n\n──────────\n❯ \n──────────\n  ⏵⏵ auto mode on (shift+tab to cycle)\n"
 BUSY = IDLE.replace("shift+tab to cycle", "esc to interrupt")
+COMPACTING = "· Compacting conversation… (58s · ↓ 5.4k tokens)\n" + BUSY
 TYPED = IDLE.replace("❯ \n", "❯ half a sentence\n")
 DIALOG = " Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel\n"
 
@@ -63,6 +64,7 @@ def test_a_quiet_session_with_its_helpers_is_not_held(tmp_path):
     [
         ("", "window"),
         (BUSY, "turn is running"),
+        (COMPACTING, "compacting"),
         (TYPED, "typed"),
         (DIALOG, "question"),
     ],
@@ -89,6 +91,20 @@ def test_a_command_a_job_or_a_timer_holds_it(tmp_path):
     made = record("assistant", 5000, tool("CronCreate", cron="0 * * * *"))
     assert "timer" in why(tmp_path, lines=[made])[0]
     assert why(tmp_path, lines=[made, record("assistant", 4000, tool("CronDelete", id="1"))]) == []
+
+
+def test_an_unchanged_conversation_is_not_read_again(tmp_path):
+    path = conversation(tmp_path, record("assistant", 5000, tool("CronCreate", cron="0 * * * *")))
+    assert refresh.timer_set(path, NOW)
+    st = path.stat()
+    path.write_text(
+        path.read_text().replace("CronCreate", "CronDelete")
+    )  # same size, and the old stamp put back
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+    assert refresh.timer_set(path, NOW)
+    with path.open("a") as f:
+        f.write("\n")
+    assert not refresh.timer_set(path, NOW)
 
 
 def test_a_conversation_that_moved_lately_or_is_not_there_holds_it(tmp_path):
