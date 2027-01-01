@@ -113,18 +113,21 @@ class HubLink:
         refused, until, _ = self._refused
         return max(0.0, until - time.monotonic()) if token == refused else 0.0
 
-    def _answered(self, token: str, status: int) -> None:
+    def _note(self, token: str, status: int) -> None:
         """401 = the hub does not know the token or has revoked it: it rests, longer each time. Anything else clears that."""
         if status != 401:
             if token == self._refused[0]:
                 self._refused = ("", 0.0, 0.0)
-            return
-        if not self._rests_for(token):  # else: one of several asked at the same moment
+        elif not self._rests_for(token):  # else: one of several asked at the same moment
             refused, _, wait = self._refused
             wait = min(wait * 2, REFUSED_CAP_S) if token == refused else REFUSED_START_S
             self._refused = (token, time.monotonic() + wait, wait)
             log.warning("the hub refused this session's token", extra={"retry_s": int(wait)})
-        raise HubUnavailable(REFUSED)
+
+    def _answered(self, token: str, status: int) -> None:
+        self._note(token, status)
+        if status == 401:
+            raise HubUnavailable(REFUSED)
 
     def _token(self) -> str:
         """The session's token for one request; HubUnavailable when there is none to ask with now."""
@@ -159,9 +162,15 @@ class HubLink:
                 self.token_error = REFUSED
                 await self._sleep(min(rest, BACKOFF_CAP_S))  # a new token may come sooner
                 continue
+
+            async def heard(r: httpx2.Response, token: str = token) -> None:
+                self._note(token, r.status_code)  # the SDK's own error does not say which it was
+
             try:
+                http = self._http_factory({"authorization": f"Bearer {token}"})
+                http.event_hooks["response"].append(heard)
                 async with (
-                    self._http_factory({"authorization": f"Bearer {token}"}) as http,
+                    http,
                     streamable_http_client(self.url, http_client=http) as (r, w),
                     ClientSession(r, w) as session,
                 ):

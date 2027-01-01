@@ -87,6 +87,20 @@ async def test_no_other_answer_rests_the_token(rig, status):
     assert len(hub.asked) == 3
 
 
+async def test_a_session_that_only_connects_rests_too(rig, monkeypatch):
+    hub, clock, _, link = rig
+    day = clock.t + 24 * 3600
+
+    async def sleep(s: float) -> None:
+        clock.t += s
+        if clock.t >= day:
+            link._stop.set()
+
+    monkeypatch.setattr(link, "_sleep", sleep)
+    await link._run()
+    assert 24 <= len(hub.asked) <= 32  # was 2,884
+
+
 async def test_the_connection_waits_too_and_says_why(rig, monkeypatch):
     hub, _, token, link = rig
     await refused(link.pending())
