@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import urllib.request
+from pathlib import Path
 
 from scripts.breakit import copy, guard
 
@@ -20,15 +22,19 @@ exec /usr/bin/tail -n +1 -F "$f"
 """
 
 
+def socket_of(root: Path) -> Path:
+    """The copy's tmux socket: where its supervisor and hub-node find it too (TMUX_TMPDIR/tmux-<uid>/default)."""
+    return root / "tmux" / f"tmux-{os.getuid()}" / "default"
+
+
 def tmux(c: copy.Copy, *args: str) -> subprocess.CompletedProcess[str]:
+    """Always by the socket's own path: by TMUX_TMPDIR alone, a folder that is gone would mean the LIVE server."""
+    path = guard.inside(socket_of(c.root), c.root)
+    if not path.parent.is_dir():
+        raise guard.Refused(f"the copy's tmux folder is missing: {path.parent}")
+    argv = ["tmux", "-S", str(path), *args]
     return subprocess.run(
-        ["tmux", *args],
-        env=c.env(),
-        cwd=c.root,
-        capture_output=True,
-        text=True,
-        timeout=20,
-        check=False,
+        argv, env=c.env(), cwd=c.root, capture_output=True, text=True, timeout=20, check=False
     )
 
 
@@ -94,5 +100,5 @@ def ensure(c: copy.Copy) -> None:
 
 def end(c: copy.Copy) -> None:
     """The copy's tmux server (it outlives the supervisor's job)."""
-    if (c.root / "bin" / "claude").exists():
+    if (c.root / "bin" / "claude").exists() and socket_of(c.root).exists():
         tmux(c, "kill-server")

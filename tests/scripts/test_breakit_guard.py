@@ -8,10 +8,11 @@ import socket
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from scripts.breakit import guard, ledger
+from scripts.breakit import guard, ledger, team
 
 
 @pytest.mark.parametrize(
@@ -75,6 +76,7 @@ def test_only_the_drills_labels(name: str) -> None:
 
 
 def _env(root: Path, **more: str) -> dict[str, str]:
+    (root / "tmux").mkdir(exist_ok=True)
     base = {
         "HOME": str(root / "home"),
         "TMPDIR": str(root / "tmp"),
@@ -233,3 +235,30 @@ def test_a_second_drill_is_refused_while_one_runs(tmp_path: Path) -> None:
         ledger.only_one(tmp_path)
     os.close(held)
     os.close(ledger.only_one(tmp_path))
+
+
+def test_a_tmux_folder_that_is_not_there_is_refused(tmp_path: Path) -> None:
+    settings = _env(tmp_path)
+    (tmp_path / "tmux").rmdir()  # tmux would fall back to the live server's folder in /tmp
+    with pytest.raises(guard.Refused):
+        guard.env(settings, tmp_path)
+
+
+def test_every_tmux_call_names_the_copys_socket(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said: list[list[str]] = []
+
+    def run(argv: list[str], **kw: object) -> subprocess.CompletedProcess[str]:
+        said.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(team.subprocess, "run", run)
+    stand_in = SimpleNamespace(root=tmp_path.resolve(), env=dict)
+    with pytest.raises(guard.Refused):  # no socket folder: nothing is asked of tmux at all
+        team.tmux(stand_in, "kill-server")  # type: ignore[arg-type]
+    assert said == []
+    socket_path = team.socket_of(tmp_path.resolve())
+    socket_path.parent.mkdir(parents=True)
+    team.tmux(stand_in, "kill-server")  # type: ignore[arg-type]
+    assert said == [["tmux", "-S", str(socket_path), "kill-server"]]

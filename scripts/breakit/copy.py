@@ -112,6 +112,9 @@ class Copy:
         for name in ("home", "tmp", "tmux", "data", "logs", "jobs", "bin", "state"):
             (self.root / name).mkdir(parents=True, exist_ok=True)
         (self.root / "data" / "hub").mkdir(exist_ok=True)
+        (self.root / "tmux" / f"tmux-{os.getuid()}").mkdir(
+            mode=0o700, exist_ok=True
+        )  # tmux -S needs the folder
         self.data, self.logs = self.root / "data", self.root / "logs"
         self.db = self.data / "hub" / "hub.db"  # where ops looks for it
         shim = self.root / "bin" / "launchctl"

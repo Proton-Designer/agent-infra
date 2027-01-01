@@ -10,6 +10,7 @@ import time
 import urllib.error
 import urllib.request
 from datetime import timedelta
+from pathlib import Path
 
 from ops import backup, services
 from scripts.breakit import copy, guard
@@ -98,6 +99,9 @@ def log_grows(c: copy.Copy, r: Result) -> None:
 # --------------------------------------------------------------------------------------------------------------- the disk
 
 
+DISK_MB = 300
+
+
 def _attach(c: copy.Copy, size_mb: int):
     """A small disk of the drill's own, mounted in its folder."""
     image, mount = c.root / "small.dmg", guard.inside(c.root / "disk", c.root)
@@ -113,6 +117,20 @@ def _attach(c: copy.Copy, size_mb: int):
             raise RuntimeError(f"hdiutil {args[0]}: {done.stderr.strip()[-200:]}")
     c.ledger.mount(mount)
     return mount
+
+
+def fill(mount: Path, limit_mb: int) -> None:
+    """Write to the drill's small disk until it is full. Only on a mounted one, and never more than its size: on a lost mount
+    the same folder is the Mini's own disk."""
+    if not os.path.ismount(mount):
+        raise guard.Refused(f"no disk is mounted at {mount}: nothing is written")
+    with (mount / "ballast").open("wb") as f:
+        try:
+            for _ in range(limit_mb):
+                f.write(b"\0" * (1 << 20))
+                f.flush()
+        except OSError:
+            pass
 
 
 def _write_row(c: copy.Copy) -> str:
@@ -134,7 +152,7 @@ def _write_row(c: copy.Copy) -> str:
     "the disk under the hub's database filled to the last byte (a small disk image), then freed",
 )
 def disk_full(c: copy.Copy, r: Result) -> None:
-    mount = _attach(c, 300)
+    mount = _attach(c, DISK_MB)
     c.stop_job("hub")
     on_disk = mount / "hub.db"
     assert ops(c, "restore-check", str(c.data / "hub" / "hub.db")).returncode == 0
@@ -148,13 +166,7 @@ def disk_full(c: copy.Copy, r: Result) -> None:
         first = _write_row(c)
         ballast = mount / "ballast"
         t0 = time.time()
-        with ballast.open("wb") as f:
-            try:
-                while True:
-                    f.write(b"\0" * (1 << 20))
-                    f.flush()
-            except OSError:
-                pass
+        fill(mount, DISK_MB)
 
         def named() -> bool:
             return any(

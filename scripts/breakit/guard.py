@@ -106,6 +106,10 @@ def env(settings: Mapping[str, str], folder: Path) -> dict[str, str]:
     ):  # without these a process falls back to the live ones
         if not out.get(needed):
             raise Refused(f"the copy's environment has no {needed}")
+    if not Path(
+        out["TMUX_TMPDIR"]
+    ).is_dir():  # tmux then uses /tmp, where the live server's socket is, and says nothing
+        raise Refused(f"TMUX_TMPDIR is not a folder: {out['TMUX_TMPDIR']}")
     if "TMUX" in out:
         raise Refused("TMUX is set: tmux would talk to the server this drill runs in")
     return out
