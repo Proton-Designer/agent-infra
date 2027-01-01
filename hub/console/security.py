@@ -28,6 +28,7 @@ DETAIL_KEYS = (
     "action",
     "room",
     "state",
+    "more",  # a counted row: so many more of the same (hub/auth/denials.py)
 )  # scalar detail keys shown, nothing else
 TOGGLES = {  # name -> (slack_state key, label, what it stops)
     "ring": ("ring_off", "Spectre ring", "the one fixed sentence that wakes Instinct (pending rings are kept)"),
