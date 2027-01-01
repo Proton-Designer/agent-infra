@@ -3,6 +3,8 @@ checked with integrity_check and written 0600; the newest ones and one per day a
 
 from __future__ import annotations
 
+import contextlib
+import json
 import os
 import re
 import shutil
@@ -10,6 +12,7 @@ import sqlite3
 import time
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 PATTERN = re.compile(r"^hub-(\d{8}T\d{6}Z)\.db$")
 KEEP_NEWEST = 6  # every deploy makes one: these are the way back from the last few
@@ -55,12 +58,12 @@ def backup_sqlite(src: Path, dest_dir: Path, *, now: datetime | None = None) -> 
     return final
 
 
-def _ours(dest_dir: Path) -> list[Path]:
+def all_of(dest_dir: Path) -> list[Path]:
     """Our backups, oldest first."""
     return sorted((p for p in dest_dir.iterdir() if PATTERN.match(p.name)), key=lambda p: p.name)
 
 
-def _made_at(p: Path) -> datetime | None:
+def made_at(p: Path) -> datetime | None:
     try:
         return datetime.strptime(p.name, "hub-%Y%m%dT%H%M%SZ.db").replace(tzinfo=UTC)
     except ValueError:  # digits that are no date
@@ -71,7 +74,7 @@ def _kept(mine: list[Path], now: datetime) -> set[Path]:
     """The newest KEEP_NEWEST, and the newest of each of the last KEEP_DAYS local days that have one. Days are counted among the
     copies, not back from today: a wrong clock or weeks switched off cost no copy. One dated after now, or with no date that can be
     read, is kept and not counted."""
-    past = [(p, at) for p in mine if (at := _made_at(p)) and at <= now]
+    past = [(p, at) for p in mine if (at := made_at(p)) and at <= now]
     of_day = {at.astimezone().date(): p for p, at in past}  # the later one wins
     newest = {p for p, _ in past[-KEEP_NEWEST:]}
     daily = {of_day[d] for d in sorted(of_day)[-KEEP_DAYS:]}
@@ -84,7 +87,7 @@ def rotate(dest_dir: Path, keep: int | None = None, *, now: datetime | None = No
     for p in dest_dir.glob(".hub-*.db.partial"):
         if time.time() - p.stat().st_mtime > 86400:
             p.unlink(missing_ok=True)
-    mine = _ours(dest_dir)
+    mine = all_of(dest_dir)
     if keep is None:
         stay = _kept(mine, now or datetime.now(UTC)) | {*mine[-1:]}
     else:
@@ -95,8 +98,43 @@ def rotate(dest_dir: Path, keep: int | None = None, *, now: datetime | None = No
     return gone
 
 
+def failed(run_dir: Path, why: Exception) -> int:
+    """BACKUP-TOLD: `run/backup-fails.json` counts the failures in a row. The hub tells the lead of the first one
+    (hub/teams/backup_told.py); from the second on Ayman is told once, by scripts/heartbeat.sh, which needs no hub."""
+    from ops import dbguard  # it reads this module
+
+    path = run_dir / "backup-fails.json"
+    before = fails(path)
+    now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    # our own sentence, or the system's word for it: never a path
+    text = str(why) if isinstance(why, BackupError) else getattr(why, "strerror", None) or type(why).__name__  # fmt: skip
+    got = {"n": before.get("n", 0) + 1, "since": before.get("since", now), "why": str(text)[:200]}
+    run_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}")
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        json.dump(got, f)
+    os.replace(tmp, path)
+    if got["n"] >= 2:
+        dbguard.say(run_dir, "backup", "The hub's backup has failed twice in a row. The older backups are still there.")  # fmt: skip
+    return got["n"]
+
+
+def fails(path: Path) -> dict[str, Any]:
+    try:
+        got = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    return got if isinstance(got, dict) and isinstance(got.get("n"), int) else {}
+
+
+def worked(run_dir: Path) -> None:
+    for p in (run_dir / "backup-fails.json", run_dir / "say" / "backup.txt"):
+        with contextlib.suppress(OSError):
+            p.unlink(missing_ok=True)
+
+
 def latest(dest_dir: Path) -> Path | None:
-    mine = _ours(dest_dir)
+    mine = all_of(dest_dir)
     return mine[-1] if mine else None
 
 
