@@ -964,6 +964,15 @@ async def system_panel(db: Database, app_state: Any, items: list[dict[str, Any]]
         if gk == "safety" and not any(r["label"] == "Exposure (nothing public)" for r in rows):
             rows.insert(0, {"label": "Exposure (nothing public)", "text": "off", "state": "off"})
         groups.append({"title": title, "rows": rows})
+    try:  # phase 7, in practice: what would have a card
+        from hub.machines import incidents
+
+        would = await incidents.would_open(db)
+    except Exception:  # a missing table or a bad row must not break a page
+        would = []
+    if would:
+        rows = [{"label": "Would open a card", "text": t, "state": "off", "tip": ""} for t in would]
+        groups.append({"title": "What repeats", "rows": rows})
     healthy = sum(1 for g in groups for r in g["rows"] if r["state"] == "ok")
     return {"problems": problems, "n": len(problems), "groups": groups, "healthy": healthy}
 

@@ -469,7 +469,10 @@ def test_installer_prints_by_default_and_loads_two_weekly_jobs_with_no_keepalive
     }  # Monday daytime: nobody is woken at night
     for d, script in ((drills, "weekly-drills.sh"), (probe, "weekly-probe.sh")):
         assert "KeepAlive" not in d and d["RunAtLoad"] is False
-        assert d["ProgramArguments"] == ["/bin/bash", str(ROOT / "scripts" / script)]
+        assert d["ProgramArguments"] == [  # started through ops/job.py, which notes the run
+            str(ROOT / ".venv" / "bin" / "python"), str(ROOT / "ops" / "job.py"), script.removesuffix(".sh"),
+            "--every", "7d", "--", "/bin/bash", str(ROOT / "scripts" / script),
+        ]  # fmt: skip
     r, _ = installer(tmp_path, "--uninstall")
     assert r.returncode == 0 and not list(agents.glob("*.plist"))
 

@@ -15,6 +15,7 @@ import contextlib
 import json
 import os
 import re
+import sqlite3
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -63,12 +64,17 @@ def compose(
     when: datetime | None = None,
     slept: bool = False,
     counts: dict[str, int] | None = None,
+    parked: frozenset[str] = frozenset(),
 ) -> str:
     when = when or datetime.now(UTC)
-    ok = sum(p for _, p in items)
-    verdict = "PASS" if ok == len(items) else "FAIL"
-    body = " · ".join(f"{n} {'PASS' if p else 'FAIL'}" for n, p in items)
-    text = f"selftest {when:%Y-%m-%d %H:%M} UTC: {verdict} ({ok}/{len(items)}) {body}"
+    # a parked line that is red says so and is not counted: nobody has to act on it (hub_state `parked:<line>`)
+    counted = [(n, p) for n, p in items if p or n not in parked]
+    ok = sum(p for _, p in counted)
+    verdict = "PASS" if ok == len(counted) else "FAIL"
+    body = " · ".join(
+        f"{n} {'PASS' if p else 'PARKED' if n in parked else 'FAIL'}" for n, p in items
+    )
+    text = f"selftest {when:%Y-%m-%d %H:%M} UTC: {verdict} ({ok}/{len(counted)}) {body}"
     for k in ("stale", "retired"):  # FAIL means broken; stale/retired are listed, never red
         if counts and counts.get(k):
             text += f" · {k}: {counts[k]}"
@@ -77,6 +83,29 @@ def compose(
     if not SAFE_TEXT.match(text):  # belt and braces: the shape above cannot fail this
         raise ValueError("refusing to post unexpected text")
     return text
+
+
+def parked_lines(data: Path | None = None, now: datetime | None = None) -> frozenset[str]:
+    """The lines parked today, read from the hub's database without touching it; none when it cannot be read."""
+    data = data or Path(
+        os.environ.get("AGENT_INFRA_DATA")
+        or Path.home() / "Library" / "Application Support" / "agent-infra"
+    )
+    today = (now or datetime.now(UTC)).date().isoformat()
+    out = set()
+    try:
+        db = (data / "hub" / "hub.db").resolve().as_uri()
+        with contextlib.closing(sqlite3.connect(f"{db}?mode=ro", uri=True, timeout=5)) as c:
+            rows = c.execute(
+                "SELECT key, value FROM hub_state WHERE key LIKE 'parked:%'"
+            ).fetchall()
+        for key, value in rows:
+            until = json.loads(value).get("until")
+            if not until or today < str(until):
+                out.add(key.removeprefix("parked:"))
+    except (OSError, sqlite3.Error, ValueError, AttributeError):
+        return frozenset()
+    return frozenset(out)
 
 
 async def post(call: Any, text: str) -> None:
@@ -123,6 +152,7 @@ def main(argv: list[str] | None = None) -> int:
             parse_results(results),
             slept=SLEPT_LINE in results.splitlines(),
             counts=parse_counts(results),
+            parked=parked_lines(),
         )
     except (OSError, ValueError) as e:
         print(f"selftest_post: {e}", file=sys.stderr)
