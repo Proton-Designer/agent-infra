@@ -281,3 +281,33 @@ async def test_an_odd_line_or_note_is_passed_over_and_the_rest_still_counts(worl
     assert len(incidents.read_lines(run)) == 3 and incidents.read_jobs(run) == []
     await world.look()
     assert await world.panel() == ["Comes back: hub had to be repaired"]
+
+
+async def test_switched_on_what_lost_its_reason_leaves_the_page(world):
+    world.happened(*[line(f"s{n}:keeper") for n in range(5) for _ in range(3)])
+    await world.look()
+    assert (
+        "Comes back: more than a day's cards" in await world.panel()
+        and len(await world.panel()) == 4
+    )
+    world.switch("on")
+    await world.look(8 * DAY)  # a week later none of it is still a reason
+    assert await world.panel() == [] and await world.cards() == []
+
+
+async def test_what_practice_listed_today_does_not_use_up_the_days_cards(world):
+    world.happened(*[line(f"s{n}:keeper") for n in range(3) for _ in range(3)])
+    await world.look()
+    assert len(await world.panel()) == 3
+    world.switch("on")
+    await world.look()
+    titles = [t for t, _, _ in await world.cards()]
+    assert len(titles) == 3 and "Comes back: more than a day's cards" not in titles
+    assert await world.panel() == []
+
+
+async def test_in_practice_the_list_keeps_to_three_a_day(world):
+    world.happened(*[line(f"s{n}:keeper") for n in range(9) for _ in range(3)])
+    await world.look()
+    await world.look()
+    assert len(await world.panel()) == 4  # three, and the one that collects

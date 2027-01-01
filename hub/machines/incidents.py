@@ -319,17 +319,21 @@ async def look(db: Database, state: Any, at: datetime | None = None) -> None:
         else:
             open_.add(key)
     want = wanted(lines, jobs, after, at, await _posts(db, at), await parked(db, at))
-    if not on:  # a "would open" whose reason is gone is taken off the page
-        still = {w.key for w in want} | {MANY}
-        for key in open_ - still:
-            if rows[key]["task_id"] is None:
-                await _close(db, key, stamp)
+    practice = {k for k, r in rows.items() if r["closed_at"] is None and r["task_id"] is None}
     new = [w for w in want if w.key not in open_]
+    # switched on, only real cards count against the day; in practice what it would have opened does, as it would then
     used = sum(
-        1 for k, r in rows.items() if k != MANY and (got := _at(r["opened_at"])) and got.date() == at.date()
+        1 for k, r in rows.items()
+        if k != MANY and (r["task_id"] or not on) and (got := _at(r["opened_at"])) and got.date() == at.date()
     )  # fmt: skip
     room = max(0, A_DAY - used)
     opened, rest = new[:room], new[room:]
+    # a "would open" whose reason is gone is taken off the page, in practice and switched on alike
+    gone = practice - {w.key for w in want} - {MANY}
+    if MANY in practice and not rest:
+        gone.add(MANY)
+    for key in gone:
+        await _close(db, key, stamp)
     if rest and MANY not in open_:
         listed = "\n".join(f"- {w.title}" for w in rest[:40])
         body = f"More came back today than get a card of their own:\n{listed}\n\n{WHERE}"
