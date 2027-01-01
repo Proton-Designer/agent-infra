@@ -1340,11 +1340,15 @@ async def test_the_hooks_report_the_session_s_own_five_hour_figure_and_nothing_e
         assert (await e.run("prompt-submit", data, env=on))[1] == "" and await row() is None
         (lines / "sess-other.json").write_text('{"rate_limits": {}}')
         now = time.time()
+        answer = {"type": "assistant", "message": {"model": "claude-x"}}
+        answer["timestamp"] = datetime.fromtimestamp(now, UTC).isoformat()
+        (tmp_path / "t.jsonl").write_text(json.dumps(answer) + "\n")
         (lines / "sess-aaa.json").write_text(
             json.dumps(
                 {
                     "captured_at": now,
                     "cwd": "/SECRET/PATH",
+                    "transcript_path": str(tmp_path / "t.jsonl"),
                     "rate_limits": {"five_hour": {"used_percentage": 42, "resets_at": now + 900}},
                 }
             )
