@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import subprocess
 import sys
 import time
@@ -31,15 +32,20 @@ def backup_fails(c: copy.Copy, r: Result) -> None:
     assert ops(c, "backup").returncode == 0
     newest = backup.latest(folder)
     assert newest
-    folder.chmod(0o500)
+    os.chflags(
+        folder, stat.UF_IMMUTABLE
+    )  # the backup sets the folder's mode back itself, so a mode would not stop it
     t0 = time.time()
     try:
         time.sleep(1.1)  # the next file must have another name
         done = ops(c, "backup")
+        if not done.returncode:
+            raise RuntimeError("the fault did not bite: the backup was written")
         time.sleep(5)
-        r.says = f"the run ends {done.returncode}: {done.stderr.strip()[-100:] or 'no message'}; alarm address: {said_since(c, t0)}; #ops: nothing"
+        last = (done.stderr.strip().splitlines() or ["no message"])[-1][-120:]
+        r.says = f"the run ends {done.returncode}: {last}; alarm address: {said_since(c, t0)}; #ops: nothing"
     finally:
-        folder.chmod(0o700)
+        os.chflags(folder, 0)
     stamp = services.newest_backup_time(folder)
     assert stamp
     later = {h: services.backup_row(stamp, stamp + timedelta(hours=h)).state for h in (29, 31, 73)}
@@ -133,10 +139,10 @@ def fill(mount: Path, limit_mb: int) -> None:
             pass
 
 
-def _write_row(c: copy.Copy) -> str:
-    """One real write through the hub's API, as the owner."""
+def _write_row(c: copy.Copy, size: int = 20) -> str:
+    """One real write through the hub's API, as the owner: its status code."""
     url = guard.url(f"http://127.0.0.1:{copy.HUB_PORT}/v1/rooms/room-ops/messages")
-    req = urllib.request.Request(url, data=json.dumps({"body": "drill write"}).encode(), headers={"Authorization": f"Bearer {c.tokens['owner']}", "Content-Type": "application/json"})  # fmt: skip  # noqa: S310
+    req = urllib.request.Request(url, data=json.dumps({"body": "drill write ".ljust(size, "x")}).encode(), headers={"Authorization": f"Bearer {c.tokens['owner']}", "Content-Type": "application/json"})  # fmt: skip  # noqa: S310
     try:
         with urllib.request.urlopen(req, timeout=20) as got:  # noqa: S310
             return str(got.status)
@@ -164,35 +170,33 @@ def disk_full(c: copy.Copy, r: Result) -> None:
             raise RuntimeError("the hub did not start on the small disk")
         c.note_family("hub")
         first = _write_row(c)
-        ballast = mount / "ballast"
+        named_before = [x["part"] for x in c.answer()[1].get("late", [])]
         t0 = time.time()
         fill(mount, DISK_MB)
-
-        def named() -> bool:
-            return any(
-                "disk" in p.get("part", "") or "database" in p.get("part", "")
-                for p in c.answer()[1].get("late", [])
+        codes = []
+        for _ in range(28):  # under the send limit of 30 a minute
+            codes.append(_write_row(c, 15_000))
+            if not codes[-1].startswith("20"):
+                break
+        time.sleep(60)
+        late = [x["part"] for x in c.answer()[1].get("late", [])]
+        if codes[-1].startswith("20"):
+            raise RuntimeError(
+                f"the full disk did not stop a write in {len(codes)} of 15 KB: not a test of it"
             )
-
-        seen = copy.wait_for(named, 420, 5)
-        r.detected = (
-            f"{seen:.0f} s (/readyz: {[p['part'] for p in c.answer()[1].get('late', [])]})"
-            if seen is not None
-            else "not within 420 s"
-        )
-        full = _write_row(c)
-        ballast.unlink()
+        r.detected = f"write {len(codes)} of 15 KB fails with {codes[-1]}; /readyz: {late or 'ready'} (before the fill: {named_before or 'ready'})"
+        (mount / "ballast").unlink()
         took = copy.wait_for(lambda: _write_row(c).startswith("20"), 120, 3)
         r.recovered = (
-            f"writes work {took:.0f} s after space was freed"
+            f"writes work {took:.0f} s after the drill freed the space, without a restart"
             if took is not None
             else "writes still fail 120 s after space was freed"
         )
-        r.says = (
-            f"a write before: {first}, on the full disk: {full}; alarm address: {said_since(c, t0)}"
+        r.says = f"a write before: {first}; alarm address: {said_since(c, t0)}"
+        r.colour = RED
+        r.note = (
+            "nothing in the copy frees space: the sweeps and the resource manager are not run here"
         )
-        r.colour = GREEN if took is not None else RED
-        r.note = "nothing frees space by itself here; the sweeps belong to the resource manager"
     finally:
         c.stop_job("hub")
         subprocess.run(
