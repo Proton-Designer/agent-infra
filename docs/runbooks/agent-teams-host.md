@@ -67,6 +67,8 @@ already stay on the default server. Which team is where is `~/.local/state/agent
 * `send-to-agent.sh` and other scripts run from outside such a team find nothing by its session name; inside a pane they work.
 * Before switching on: the hub node and the supervisor run this release (a ring into such a team needs the server's socket in
   the member's record, which only the current hook writes).
+* **Before rolling back to a release from before this**, stop every team that has its own server (`servers.json` names them):
+  the older supervisor looks for their members on the default server, finds none and starts each one a second time.
 * Not tried on the real Mac: such a server is started by the supervisor, so macOS may ask again for file or privacy access
   for its members. Create one test team first and watch it through a piece of real work.
 

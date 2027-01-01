@@ -75,3 +75,20 @@ def test_a_lost_socket_of_a_teams_own_server_is_said_for_that_team(rig, monkeypa
     finally:
         os.kill(pid, supervisor.signal.SIGUSR1)  # the server of this test makes its socket again
         assert wait_for(lambda: os.path.exists(sock))
+
+
+def test_a_damaged_list_of_servers_is_read_from_its_good_copy_and_said_once(rig, monkeypatch):  # noqa: F811
+    s = made(rig, monkeypatch, on=True)
+    listed = rig.tmux.servers
+    for spoil in (
+        lambda: listed.write_text("{half"),
+        lambda: listed.write_text("[]"),
+        listed.unlink,
+    ):
+        spoil()
+        assert rig.tmux.label(s.tmux_session) == s.tmux_session and rig.tmux.damaged
+    for _ in range(3):
+        rig.now += 60
+        rig.sup.tick()
+    assert [e for e, _ in rig.events if e == "servers_file_damaged"] == ["servers_file_damaged"]
+    assert not [e for e, _ in rig.events if e == "member_restart"]

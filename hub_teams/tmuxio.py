@@ -29,16 +29,36 @@ class Tmux:
 
     def __init__(self, binary: str = "tmux", sleep=time.sleep, servers: Path | None = None):
         self.bin, self.sleep, self.servers = binary, sleep, servers
+        self.damaged = False  # the file of servers was last read from its good copy
 
     def labels(self) -> dict[str, str]:
+        """{session: server name}. A file that cannot be read, or is gone, is answered from the last good copy (`damaged` says
+        so): an own-server team must never be looked for on the default server, where its members would be started again.
+        With no copy either, it raises: not to be guessed."""
         if self.servers is None:
             return {}
+        good = self.servers.with_name(self.servers.name + ".good")
         try:
-            got = json.loads(self.servers.read_text())
-        except FileNotFoundError:
-            return {}
-        # a file that cannot be read is not "no file": an own-server team must not be looked for on the default server
-        return {s: n for s, n in got.items() if SESSION_RE.fullmatch(s) and SESSION_RE.fullmatch(n)}
+            got = self._names(self.servers)
+        except (OSError, ValueError) as e:
+            if isinstance(e, FileNotFoundError) and not good.exists():
+                return {}  # never written: every session is on the default server
+            got = self._names(good)
+            self.damaged = True
+            return got
+        self.damaged = False
+        return got
+
+    @staticmethod
+    def _names(path: Path) -> dict[str, str]:
+        got = json.loads(path.read_text())
+        if not isinstance(got, dict):
+            raise ValueError(f"{path.name} is not a table of sessions")
+        return {
+            s: n
+            for s, n in got.items()
+            if SESSION_RE.fullmatch(s) and isinstance(n, str) and SESSION_RE.fullmatch(n)
+        }
 
     def label(self, session: str) -> str:
         return self.labels().get(session, "")
@@ -57,9 +77,10 @@ class Tmux:
             got[session] = session
         elif got.pop(session, None) is None:
             return
-        tmp = self.servers.with_suffix(".tmp")
-        tmp.write_text(json.dumps(got))
-        tmp.replace(self.servers)
+        for path in (self.servers, self.servers.with_name(self.servers.name + ".good")):
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(json.dumps(got))
+            tmp.replace(path)
 
     def _run(self, *a: str, session: str = "") -> subprocess.CompletedProcess[str]:
         server = self.at(session) if session else []

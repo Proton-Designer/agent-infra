@@ -2202,11 +2202,19 @@ class TeamSupervisor:
                 continue  # said again at the next pass, until it was sent
             event["told"].add(lead)
 
+    def _say_if_servers_damaged(self) -> None:
+        """Which team is in which tmux server is read from the last good copy: said once for each time it happens."""
+        damaged = getattr(self.t, "damaged", False)
+        if damaged and not self.__dict__.get("_servers_said"):
+            self.log("servers_file_damaged", file=str(getattr(self.t, "servers", "")))
+        self._servers_said = damaged
+
     def tick(self) -> None:
         lost = self.socket_gone()  # first: a run taken up now would start a second tmux server
         self._socket_lost = {n: e for n, e in self._socket_lost.items() if n in lost}
         for name, pid in lost.items():
             self._lost_socket(name, pid, self.clock())
+        self._say_if_servers_damaged()
         self.note_server()
         try:
             if not lost:
