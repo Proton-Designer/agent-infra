@@ -13,9 +13,10 @@ HOST = "mini"  # the copy's hub tells a silent always-on machine apart by this n
 TEAM = "drillteam"
 SCOPES = "hub:read,hub:send,hub:teams,hub:directives,hub:provision"
 CLAUDE = """#!/bin/bash
-echo "stand-in for claude: $*"
-printf '\\n> \\n'
-exec /bin/sleep 86400
+# stands in for claude: what its window shows is a file, so a row can make it show a screen
+f="${0%/*}/screen-${AGENT_TEAM_AGENT:-none}"
+printf 'stand-in for claude\\n\\n\u276f \\n' > "$f"
+exec /usr/bin/tail -n +1 -F "$f"
 """
 
 
