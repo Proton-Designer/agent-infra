@@ -9,7 +9,7 @@ import sqlite3
 import sys
 import time
 import urllib.request
-from datetime import datetime
+from datetime import UTC, datetime
 
 from hub_node.actions import TMUX_TEXT
 from scripts.breakit import copy, guard, team
@@ -253,8 +253,8 @@ def _after_stop(c: copy.Copy, r: Result, tag: str, away_s: float) -> None:
         )
     _sql(
         c,
-        "INSERT INTO hub_state(key, value, updated_at) VALUES ('wake_alive', ?, '') ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        str(time.time() - away_s),
+        "INSERT INTO hub_state(key, value, updated_at) VALUES ('alive_probe', ?, '') ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        datetime.fromtimestamp(time.time() - away_s, UTC).isoformat(),
     )
     t0 = time.time()
     _restart_hub(c)

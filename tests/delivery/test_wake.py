@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 
+from hub import alive
 from hub.agents import service
 from hub.db.util import new_id
 from hub.delivery.wake import (
@@ -672,6 +673,17 @@ async def test_a_failure_from_before_the_member_registered_again_does_not_count(
     assert (await rig.hub.db.fetchone("SELECT wake FROM agents WHERE id='tm'"))["wake"]
 
 
+async def _hub_was_well(rig) -> None:
+    """What the hub's own check writes every minute (hub/alive.py `_database`)."""
+    at = rig.clock().isoformat()
+    async with rig.hub.db.write() as c:
+        await c.execute(
+            "INSERT INTO hub_state(key, value, updated_at, updated_by) VALUES (?,?,?,'alive')"
+            " ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (alive.PROBE_KEY, at, at),
+        )
+
+
 async def test_after_a_long_stop_the_rings_go_in_a_line_and_his_words_do_not_wait(rig):
     node = rig.hub.app.state.notifier.subscribe("node-mini")
     names = [f"tm{i}" for i in range(6)]
@@ -686,7 +698,7 @@ async def test_after_a_long_stop_the_rings_go_in_a_line_and_his_words_do_not_wai
             got += 1
         return got
 
-    await rig.d.tick()  # at work: it writes that it is
+    await _hub_was_well(rig)
     rig.clock.advance(700)
     await rig.d.after_a_stop()
     for name in names[:5]:
@@ -712,7 +724,7 @@ async def test_after_a_short_stop_nothing_waits_in_a_line(rig):
     for name in names:
         await rig.agent(name, {"type": "tmux", "target": {"session_id": SESSION}}, machine="mini")
     rooms = {name: await rig.dm("sender", name) for name in names}
-    await rig.d.tick()
+    await _hub_was_well(rig)
     rig.clock.advance(400)
     await rig.d.after_a_stop()
     for name in names:
