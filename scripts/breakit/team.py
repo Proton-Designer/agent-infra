@@ -51,18 +51,26 @@ def server_pid(c: copy.Copy) -> int | None:
     return int(got.stdout) if got.returncode == 0 and got.stdout.strip() else None
 
 
-def start_supervisor(c: copy.Copy) -> None:
+def supervisor_env(c: copy.Copy, **more: str) -> dict[str, str]:
     claude = c.root / "bin" / "claude"
     claude.write_text(CLAUDE)
     claude.chmod(0o755)
-    env = c.env(
+    return c.env(
         HUB_URL=f"http://127.0.0.1:{copy.HUB_PORT}",
         HUB_MACHINE=HOST,
         TEAM_CLAUDE=str(claude),
         TEAM_PROVISIONER_TOKEN=c.tokens["provisioner"],
         DRILL_TOKENS=str(c.data / "member-tokens"),
+        **more,
     )
-    c.start_job("team-supervisor", [sys.executable, "-m", "scripts.breakit.supervise"], env)
+
+
+def start_supervisor(c: copy.Copy, **more: str) -> None:
+    c.start_job(
+        "team-supervisor",
+        [sys.executable, "-m", "scripts.breakit.supervise"],
+        supervisor_env(c, **more),
+    )
 
 
 def _post(c: copy.Copy, path: str, body: dict) -> dict:
