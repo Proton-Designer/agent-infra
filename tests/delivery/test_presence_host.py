@@ -120,3 +120,70 @@ async def test_a_line_stored_before_this_change_is_not_kept(hub):
 @pytest.mark.parametrize("task", ["Fix <channel> escaping", "Check the hub inbox page", "<b>x</b>"])
 def test_a_real_task_that_only_looks_similar_is_kept(task):
     assert not NOT_A_TASK.match(task)
+
+
+NOW = "2999-01-01T00:00:00.000Z"  # a heartbeat that is always recent
+
+
+async def seen(hub, token, *, heartbeat: bool = True, beacon: tuple[str, int] | None = None) -> str:
+    async with hub.db.write() as c:
+        if heartbeat:
+            await c.execute("UPDATE presence SET heartbeat_at=? WHERE agent_id='m'", (NOW,))
+        if beacon:
+            at = in_seconds(-beacon[1])
+            await c.execute(
+                "INSERT OR REPLACE INTO agent_beacons(agent_id, state, at, since) VALUES ('m',?,?,?)",
+                (beacon[0], at, at),
+            )
+    return await status_of(hub, token, "m")
+
+
+async def test_an_old_stopped_signal_does_not_hide_a_member_its_host_sees_working(hub):
+    """Seen live: the lead read offline for 16 hours, with a heartbeat 7 s old and the host saying busy."""
+    token = await member(hub, "busy", said="idle")
+    assert await seen(hub, token, beacon=("stopped", 16 * 3600)) == "busy"
+    assert await seen(hub, token, heartbeat=False, beacon=("stopped", 16 * 3600)) == "busy"
+
+
+async def test_a_member_that_called_the_hub_a_minute_ago_reads_busy_while_its_turn_runs(hub):
+    """Seen live: both engineers read idle in the middle of a turn."""
+    token = await member(hub, "busy", said="idle")
+    assert await seen(hub, token) == "busy"
+    assert (
+        await seen(hub, token, beacon=("idle", 120)) == "busy"
+    )  # a turn started since, and no hook said so
+    assert (
+        await seen(hub, token, beacon=("idle", 1)) == "idle"
+    )  # the session itself, after the host looked
+
+
+async def test_what_it_said_of_being_blocked_stays_while_it_still_speaks(hub):
+    token = await member(hub, "busy", said="blocked")
+    assert await seen(hub, token) == "blocked"
+
+
+@pytest.mark.parametrize("state", ["down", "paused"])
+async def test_a_really_ended_or_paused_member_stays_offline_whoever_heartbeats_for_it(hub, state):
+    token = await member(hub, state, said="idle")
+    assert await seen(hub, token) == "offline"
+    assert await seen(hub, token, beacon=("stopped", 60)) == "offline"
+    assert (
+        await seen(hub, token, beacon=("working", 60)) == "offline"
+    )  # from before the host looked
+    assert await seen(hub, token, beacon=("working", 1)) == "busy"  # it is back, and said so itself
+
+
+async def test_a_stop_after_the_hosts_last_look_stands(hub):
+    token = await member(hub, "busy", said="idle", age=30)
+    assert await seen(hub, token, beacon=("stopped", 5)) == "offline"
+
+
+async def test_without_a_fresh_host_reading_a_stopped_signal_stands(hub):
+    token = await member(hub, "busy", said="idle", age=200)
+    assert await seen(hub, token, beacon=("stopped", 3600)) == "offline"
+
+
+async def test_a_seen_idle_member_with_an_old_stopped_signal_is_idle(hub):
+    token = await member(hub, "idle", said="idle")
+    assert await seen(hub, token, beacon=("stopped", 3600)) == "idle"
+    assert await seen(hub, token, heartbeat=False) == "idle"

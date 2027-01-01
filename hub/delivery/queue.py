@@ -50,6 +50,19 @@ def host_state_sql(agent: str, said: str, fresh: str) -> str:
     )
 
 
+def host_now_sql(agent: str, fresh: str) -> tuple[str, str]:
+    """(word, when) of the newest report newer than `fresh` that the member's own host made, whether or not the member is silent:
+    'busy' (in a turn), 'there' (it sees the session), 'gone' (down, or held by a pause), NULL when there is no fresh report or the
+    session has not its identity. `when` is that report's time: a hook's word from after it counts for more. Arguments are SQL."""
+    busy = ",".join(f"'{s}'" for s in BUSY_STATES)
+    row = f"FROM team_member_state hs WHERE hs.agent_id = {agent} AND hs.reported_at > {fresh} ORDER BY hs.reported_at DESC LIMIT 1"  # noqa: S608 (fixed text)
+    word = (
+        "(SELECT CASE WHEN hs.state IN ('down', 'paused') THEN 'gone' WHEN hs.identity IS NOT 'ok' THEN NULL"
+        f" WHEN hs.state IN ({busy}) THEN 'busy' ELSE 'there' END {row})"
+    )
+    return word, f"(SELECT hs.reported_at {row})"
+
+
 PRESENCE_TIERS = frozenset(
     {"owner", "local"}
 )  # who may learn whether another agent is there (docs/50 §3)
