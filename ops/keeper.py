@@ -201,6 +201,8 @@ def _look(s, mem: dict, a: Answer, world: World, out: Decision) -> None:
         m.update(bad=0, seen=a.pid)
     if a.tell:  # neither well nor to be repaired: said once, and nothing counts meanwhile
         _count_again(m)
+        if not all(_well(mem[n]) for n in s.needs if n in mem):
+            return  # what it needs is the fault: that one is named, not this one
         if not m["blocked"]:
             m["blocked"] = True
             on = s.name in world.on

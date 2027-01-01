@@ -482,3 +482,13 @@ def test_in_practice_a_held_database_is_only_written_down():
     m.is_ = {"hub": HELD}
     assert m.run(5) == [] and m.say == []
     assert [n["did"] for n in m.notes] == ["would say so"]
+
+
+def test_what_keeps_restarting_because_its_need_is_away_is_not_the_one_named():
+    m = Mini()
+    m.is_ = {"neo4j": SILENT, "brain-mcp": Answer(pid=100, tell="The Brain keeps restarting.")}
+    m.run(3)
+    assert m.say == [] and not any(n["service"] == "brain-mcp" for n in m.notes)
+    m.is_ = {"brain-mcp": Answer(pid=100, tell="The Brain keeps restarting.")}
+    m.run()
+    assert m.say == ["The Brain keeps restarting."]

@@ -23,7 +23,7 @@ from ops import supervise
 
 log = logging.getLogger("hub.clock")
 
-KEY = "clock_hold"  # hub_state: {wall, steady, boot, left}: both clocks when last looked, and the seconds still to hold
+KEY = "clock_hold"  # hub_state: {wall, steady, boot, left, jump, told}: both clocks at the last look, the seconds still to hold
 JUMP_S = 600
 HOLD_S = 24 * 3600
 SAVE_EVERY_S = 60
@@ -50,6 +50,10 @@ class Guard:
         self.seen: tuple[float, float] | None = None  # (wall, steady) at the last look
         self.left = 0.0
         self.saved = 0.0
+        self.jump, self.told = (
+            0.0,
+            True,
+        )  # the jump this hold is for, and whether its notice went out
         self._lock = asyncio.Lock()
 
     async def holds(self) -> bool:
@@ -65,14 +69,20 @@ class Guard:
             self.left = max(0.0, self.left - max(0.0, up - up_then))
             self.seen = (now, up)
             if abs(jump) > JUMP_S:
-                first = not self.left
+                if not self.left:  # one notice for one hold
+                    self.jump, self.told = jump, False
                 self.left = HOLD_S
                 await self._save(up)
                 log.error("the clock jumped by %d s: nothing is deleted or expired for a day", jump)
-                if first:
-                    await self._tell(jump)
             elif self.left or up - self.saved >= SAVE_EVERY_S:
                 await self._save(up)
+            if self.left and not self.told:
+                try:
+                    await self._tell(self.jump)
+                    self.told = True
+                    await self._save(up)
+                except Exception:  # noqa: BLE001  the hold stands; the notice is tried at the next look
+                    log.exception("the notice of a jumped clock could not be sent")
             return self.left > 0
 
     async def _row(self) -> dict[str, Any]:
@@ -89,6 +99,8 @@ class Guard:
         left, then = row.get("left"), (row.get("wall"), row.get("steady"))
         if isinstance(left, int | float):
             self.left = float(left)
+        if isinstance(row.get("jump"), int | float):
+            self.jump, self.told = float(row["jump"]), row.get("told") is not False
         # another boot's steady clock says nothing about this one's
         if (
             self.boot
@@ -99,7 +111,8 @@ class Guard:
 
     async def _save(self, up: float) -> None:
         assert self.seen is not None
-        value = {"wall": self.seen[0], "steady": self.seen[1], "boot": self.boot, "left": self.left}
+        value = {"wall": self.seen[0], "steady": self.seen[1], "boot": self.boot, "left": self.left,
+                 "jump": self.jump, "told": self.told}  # fmt: skip
         async with self.db.write() as c:
             await write(c, value)
         self.saved = up

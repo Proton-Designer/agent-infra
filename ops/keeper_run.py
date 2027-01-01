@@ -228,6 +228,7 @@ def _look_judge_act(data: str, run: str) -> None:
     for service, sentence in found.say:
         say(run, service, sentence)
     if found.step is not None:
+        supervise.mark_repair(run, found.step.service)
         failed = act(found.step, run)
         if failed:
             incident(

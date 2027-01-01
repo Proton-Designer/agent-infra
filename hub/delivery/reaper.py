@@ -172,7 +172,9 @@ async def reap_once(
     db: Database, notifier: Notifier, presence: Presence | None = None
 ) -> list[str]:
     """One pass. Returns the ids of agents expired. Safe to call repeatedly."""
-    rows = await db.fetchall(_DEAD_SQL, _dead_args())
+    # the clock jumped (hub/clockguard.py): nobody is expired and nothing is deleted; cards and presence are still looked after
+    held = await clockguard.holds()
+    rows = [] if held else await db.fetchall(_DEAD_SQL, _dead_args())
     dead = {r["id"] for r in rows}
     reaped: list[str] = []
     for r in rows:
@@ -205,6 +207,8 @@ async def reap_once(
             await dtasks.release(c, r["id"], now())
     if presence is not None:
         await presence.sweep_stale()
+    if held:
+        return reaped
     async with db.write() as c:  # TASK-183: receipts older than 30 days are not shown any more
         await c.execute("DELETE FROM receipt_events WHERE at < ?", (in_seconds(-30 * 86400),))
         await c.execute("DELETE FROM comms_stats WHERE at < ?", (in_seconds(-30 * 86400),))
@@ -224,7 +228,7 @@ async def run_forever(
         await asyncio.sleep(interval_s)
         with contextlib.suppress(Exception):
             try:
-                reaped = [] if await clockguard.holds() else await reap_once(db, notifier, presence)
+                reaped = await reap_once(db, notifier, presence)
                 if reaped:
                     log.info("reaped agents", extra={"agents": reaped})
                     if on_revoked is not None:  # their tokens were revoked: brain-mcp must forget

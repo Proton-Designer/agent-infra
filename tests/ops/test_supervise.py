@@ -421,3 +421,21 @@ def test_the_wrapper_writes_each_start_down(data):
         assert wait_for(lambda: [r["planned"] for r in supervise.starts(str(data / "run"), "hub")] == [False])  # fmt: skip
     finally:
         end(p)
+
+
+def test_the_start_after_a_repair_of_the_keeper_is_marked_and_only_that_one(data, monkeypatch):
+    run = str(data / "run")
+    monkeypatch.setattr(supervise, "planned_start", lambda *a: False)
+    for _ in range(3):
+        supervise.mark_repair(run, "hub")
+        supervise.note_start(run, "hub")
+    assert [r.get("by") for r in supervise.starts(run, "hub")] == ["keeper"] * 3
+    # they count for the off-site alarm, not for "starts nobody asked for"
+    assert (
+        supervise.flapping(run, "hub") == 3 and supervise.flapping(run, "hub", keepers=False) == 0
+    )
+    supervise.note_start(run, "hub")  # the mark was used up
+    supervise.mark_repair(run, "hub")
+    os.utime(data / "run" / "hub.repair", (1, 1))  # a step that did not work, long ago
+    supervise.note_start(run, "hub")
+    assert [r.get("by") for r in supervise.starts(run, "hub")][-2:] == [None, None]
