@@ -384,7 +384,11 @@ async def test_when_he_sends_it_the_card_says_the_words_are_not_his(pad):
     await pad.send_now(HIM, note, LATER)
     await pad.turn(LATER)
     ((_, _, body),) = await tasks(pad)
-    assert "not by Ayman, who then pressed Send" in body and "in Ayman's own words" not in body
+    assert (
+        body.startswith("Written by ")
+        and "not by Ayman, who then pressed Send" in body.splitlines()[0]
+    )
+    assert "in Ayman's own words" not in body
 
 
 async def test_connectors_cannot_fill_the_pad(pad):

@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from typing import Any
+from urllib.parse import urlsplit
 
 from hub import alive, clockguard
 from hub.agents import label
@@ -273,6 +274,33 @@ async def open_sign_ins(db: Database) -> list[dict[str, Any]]:
         (now(),),
     )
     return [dict(r) for r in rows]
+
+
+async def sign_ins_of(db: Database, agent_id: str) -> list[dict[str, Any]]:
+    """The live sign-ins of one agent, for the owner to read before a grant that reaches all of them: app, address, since when,
+    last used. No token and no id of one."""
+    out = []
+    for s in await open_sign_ins(db):
+        if s["agent_id"] != agent_id:
+            continue
+        app = await db.fetchone(
+            "SELECT client_name, client_id FROM oauth_requests WHERE id=?", (s["family"],)
+        )
+        used = await db.fetchone(
+            "SELECT MAX(t.last_used_at) AS at FROM oauth_refresh r JOIN tokens t ON t.id=r.token_id WHERE r.family=?",
+            (s["family"],),
+        )
+        out.append(
+            {
+                "app": (app["client_name"] if app else "") or "no name",
+                "from": urlsplit((app["client_id"] if app else None) or s["client_id"]).hostname
+                or "?",
+                "address": urlsplit(s["resource"]).path,
+                "signed_in": s["since"],
+                "last_used": (used["at"] if used else None) or s["refreshed"],
+            }
+        )
+    return out
 
 
 async def last_calls(db: Database) -> dict[str, str]:
