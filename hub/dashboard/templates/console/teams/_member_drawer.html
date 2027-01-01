@@ -1,6 +1,7 @@
 {% from "console/teams/_macros.html" import avatar, model, ctx, ctxlabel, pill %}
 <div class="t-wiz"><header class="dr-head"><div><div class="eyebrow">{{ m.role_title|upper }} · {{ team.name }}</div><h3>{{ m.name }}</h3></div><button type="button" class="t-x" data-close aria-label="Close">×</button></header>
 <div class="dr-body"><div class="row">{{ avatar(m.name, m.status, team.color) }}<span class="t-pill p-{{ m.status }}">{{ m.status }}</span>{{ model(m.model) }}<span class="muted">effort {{ m.effort }}</span></div>
+{% if m.status == "asleep" %}<h4>Asleep</h4><p class="muted">Its window is closed to save the machine. A message that matters opens it again.</p><form class="row" data-reassign action="/dashboard/agents/teams/{{ team.id }}/member/wake?node={{ m.agent_id|urlencode }}" data-qa="member-wake"><button type="submit" class="t-btn primary">Wake {{ m.name }}</button><span class="err" role="alert" hidden></span></form>{% endif %}
 <h4>Working on</h4><p>{{ m.working_on or "Nothing right now." }}</p>
 <h4>Context</h4><div class="row">{{ ctx(m.ctx_pct, m.ctx) }}<span title="{{ m.ctx.tip if m.ctx else "" }}">{{ ctxlabel(m.ctx_pct, m.ctx) }}</span></div>
 <h4>Hub identity</h4><p><code>{{ m.agent_id }}</code></p>

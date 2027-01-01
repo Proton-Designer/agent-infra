@@ -1,5 +1,6 @@
 """RM-6 step 2, part A: which unread message opens a sleeping member again. The first rule that fits one of them wins:
 
+  0  somebody pressed Wake (no message needed)
   1  it is from Ayman
   2  it gives the member a task or a review (or sends a task back)
   3  it answers a question of the member's own
@@ -42,7 +43,8 @@ _UNREAD = (
     f" AND {received.for_me_sql()} AND NOT {received.read_sql()} AND {quota.NOT_HELD_SQL}"
 )
 
-FROM_AYMAN, TASK, ANSWER, UNBLOCKED, NOW, WAITED = (
+BUTTON, FROM_AYMAN, TASK, ANSWER, UNBLOCKED, NOW, WAITED = (
+    "the Wake button",
     "a message from Ayman",
     "a task or review for it",
     "an answer to its question",
@@ -50,7 +52,7 @@ FROM_AYMAN, TASK, ANSWER, UNBLOCKED, NOW, WAITED = (
     "the sender said now",
     "a question has waited an hour",
 )
-ORDER = (FROM_AYMAN, TASK, ANSWER, UNBLOCKED, NOW, WAITED)
+ORDER = (BUTTON, FROM_AYMAN, TASK, ANSWER, UNBLOCKED, NOW, WAITED)  # the most important first
 
 
 def _iso(at: datetime) -> str:

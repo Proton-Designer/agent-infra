@@ -129,6 +129,12 @@ restarts nothing ("practice": leftovers only say what a later step would do). It
   typed words, question, a conversation that moved within an hour); the hub adds what only it knows (the setting, an unread message,
   an open question, a directive not yet answered, a card waiting for its verdict, a card worked on in the last 3 h) and keeps a line in `sleep_practice` on each
   change and every 10 minutes (7 days). The resource panel says who would sleep. With the hub out of reach no line is written.
+- Asleep and awake (RM-6 step 2): the supervisor can close one member to sleep (`sleep_member`; **nothing calls it yet**) and
+  opens it again by itself. While a member sleeps no crash check restarts it and no ring reaches it. It is opened, two at a
+  time, when a message or card gives a reason (docs/20-messaging-hub.md, "Asleep, and what wakes") or somebody presses Wake on
+  the team page: the same conversation (`--resume`), Remote Control as it was, then the ring. Two failed starts are told to
+  its lead and to Ayman, and it tries again after 5 minutes. Stop, Resume and a team Start or Stop end the sleep. Pausing the
+  manager stops only putting to sleep. With the hub out of reach sleepers stay asleep: nothing can reach them anyway.
 
 ### The clean pass (`python -m scripts.resources_clean`)
 

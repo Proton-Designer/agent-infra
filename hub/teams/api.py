@@ -822,18 +822,17 @@ async def sleepers(
     host = await provision._only_own_host(db, ctx, None) or host  # noqa: SLF001
     at = datetime.now(UTC)
     rows = await db.fetchall(
-        "SELECT agent_id, since FROM asleep WHERE host=? ORDER BY since", (host or "",)
+        "SELECT agent_id, since, asked FROM asleep WHERE host=? ORDER BY since", (host or "",)
     )
-    return {
-        "sleepers": [
-            {
-                "agent": r["agent_id"],
-                "since": r["since"],
-                "wake": await wake_rules.why_wake(db, r["agent_id"], r["since"], at),
-            }
-            for r in rows
-        ]
-    }
+    got = []
+    for r in rows:
+        why = await wake_rules.why_wake(db, r["agent_id"], r["since"], at)
+        why = wake_rules.BUTTON if r["asked"] else why
+        got.append({"agent": r["agent_id"], "since": r["since"], "wake": why})
+    # the host opens them in this order: the most important reason first, then who sleeps longest
+    order = {why: n for n, why in enumerate(wake_rules.ORDER)}
+    got.sort(key=lambda s: order.get(s["wake"] or "", len(order)))
+    return {"sleepers": got}
 
 
 @router.get("/v1/provision-runs/{run_id}")

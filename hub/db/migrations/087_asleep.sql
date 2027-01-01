@@ -3,5 +3,6 @@
 CREATE TABLE asleep (
   agent_id TEXT PRIMARY KEY,
   host TEXT NOT NULL,
-  since TEXT NOT NULL
+  since TEXT NOT NULL,
+  asked TEXT NOT NULL DEFAULT ''  -- who pressed Wake, '' nobody
 );

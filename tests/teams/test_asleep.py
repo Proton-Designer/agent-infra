@@ -8,7 +8,8 @@ from datetime import UTC, datetime, timedelta
 
 from hub.delivery import ladder, queue
 from hub.rules import service as rules
-from tests.console.test_console import login
+from hub.teams import wake_rules
+from tests.console.test_console import HX, login
 from tests.teams.conftest import hub, make_team  # noqa: F401
 
 E1 = "kg2-engineer-1"
@@ -81,3 +82,23 @@ async def test_nothing_rings_a_sleeper_and_nothing_gives_up_on_it(hub):
     await sleeper(team, asleep=False)
     assert not await rules.hold_wake(hub.db, E1)
     assert await ladder.sweep(hub.db, datetime.now(UTC) + timedelta(hours=31)), "the rungs go on"
+
+
+async def test_the_wake_button_is_the_owners_and_counts_before_any_message(hub):
+    team = await make_team(hub)
+    url = f"/dashboard/agents/teams/kg2/member/wake?node={E1}"
+    c = await login(hub)
+    assert (await c.post(url, headers=HX)).status_code == 409, "it is not asleep"
+    await sleeper(team)
+    await sleeper(team, agent="kg2-engineer-2")
+    r = await team.call("owner", "POST", "/v1/dm/kg2-engineer-2/messages", json={"body": "hi"})
+    assert r.status_code == 201, r.text
+    assert (await c.post(url)).status_code == 403  # no CSRF header
+    drawer = (await c.get(f"/dashboard/agents/teams/kg2/members/{E1}")).text
+    assert 'data-qa="member-wake"' in drawer
+    assert (await c.post(url, headers=HX)).status_code == 200
+    got = (await team.call("director", "GET", "/v1/sleepers?host=mini")).json()["sleepers"]
+    assert [(s["agent"], s["wake"]) for s in got] == [
+        (E1, wake_rules.BUTTON),
+        ("kg2-engineer-2", wake_rules.FROM_AYMAN),
+    ]
