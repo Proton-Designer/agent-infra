@@ -67,6 +67,21 @@ def test_the_version_that_passed_its_check_runs_and_a_broken_one_does_not_replac
     assert rig.run("report").stdout == "new ['report']\n"
 
 
+def test_the_adopted_copy_finds_the_release_that_runs_and_asks_its_check_of_what_is_published(rig):
+    """The copy has no scripts beside it: ops/door.py looks in <data>/deploy."""
+    assert rig.run("adopt").returncode == 0
+    check = rig.data / "deploy" / "scripts" / "tailscale-expose.sh"
+    check.parent.mkdir(parents=True)
+    check.write_text("#!/bin/sh\nexit 3\n")
+    check.chmod(0o755)
+    ask = "import sys; sys.path.insert(0, sys.argv[1]); import door; print(door.Look('', data=sys.argv[2]).published())"
+    r = subprocess.run(
+        [sys.executable, "-I", "-S", "-B", "-c", ask, str(rig.good), str(rig.data)],
+        env=rig.env, capture_output=True, text=True, timeout=60,
+    )  # fmt: skip
+    assert r.stdout == "gone\n", r.stderr
+
+
 def test_before_any_was_adopted_the_checkouts_own_runs(rig):
     assert rig.run().returncode == 0
     assert (rig.data / "run" / "keeper.json").exists() and not rig.good.exists()
