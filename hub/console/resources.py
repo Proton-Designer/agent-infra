@@ -26,6 +26,7 @@ LABELS = {
     "heat": "Heat and power",
     "screen": "Screen, browser and Messages",
     "plan": "Claude plan",
+    "docker": "Docker memory",
 }
 MUST_READ = ("memory", "disk")  # without these two, "calm" is not something anybody can say
 
