@@ -403,9 +403,10 @@ def test_more_than_a_day_of_failed_checks_is_counted_right_while_there_is_room(t
 
 
 def _failed(rig: Rig, n: int) -> None:
-    """As after n failed checks in a row."""
+    """As after n failed checks in a row (`fails` is a folder when the disk is full)."""
     at = time.mktime((2000, 1, 1, n // 60, n % 60, 0, 0, 0, -1))
-    (rig.data / "heartbeat" / "fails").write_text(f"{n}\n")
+    if not (rig.data / "heartbeat" / "fails").is_dir():
+        (rig.data / "heartbeat" / "fails").write_text(f"{n}\n")
     os.utime(rig.data / "heartbeat" / "count", (at, at))
 
 
@@ -434,16 +435,14 @@ def test_still_down_after_two_hours_rings_a_second_and_last_time(tmp_path, first
         rig.run(**on)
     assert rig.calls().count("ntfy") == 1
     assert "has not answered for 2 hours" in (tmp_path / "cfg_ntfy").read_text()
-    _failed(rig, 600) if not full_disk else None
+    _failed(rig, 600)
     rig.run(**on)
     assert rig.calls().count("ntfy") == 0  # the last one
     rig.down("hub", False)
     rig.run(**on)
     rig.down("hub")
     rig.run(**on)
-    _failed(rig, 130) if not full_disk else os.utime(
-        state / "count", (time.mktime((2000, 1, 1, 2, 10, 0, 0, 0, -1)),) * 2
-    )
+    _failed(rig, 130)
     rig.calls()
     rig.run(**on)
     assert "ntfy" in rig.calls()  # the next outage has its own
