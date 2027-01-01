@@ -1,0 +1,207 @@
+"""The day's numbers: taken from a real hub database, and a number that cannot be taken is None, never 0."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sqlite3
+import time
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from hub import alive
+from hub.db.util import new_id
+from ops import measure
+from ops.__main__ import main as ops_main
+from ops.paths import layout
+from tests.auth.conftest import hub  # noqa: F401
+
+START = datetime(2026, 12, 30, 6, 0, tzinfo=UTC)
+END = START + timedelta(days=1)
+
+
+def _at(s: float) -> str:
+    return (START + timedelta(seconds=s)).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+async def _message(db, room: str, sender: str, s: float, mentions=(), kind="text") -> int:
+    async with db.write() as c:
+        cur = await c.execute(
+            "INSERT INTO messages(id, room_id, sender_id, kind, body, mentions, created_at) VALUES (?,?,?,?,?,?,?)",
+            (new_id(), room, sender, kind, "x", json.dumps(list(mentions)), _at(s)),
+        )
+        return cur.lastrowid
+
+
+async def _read(db, room: str, agent: str, seq: int, s: float, kind="read") -> None:
+    async with db.write() as c:
+        await c.execute(
+            "INSERT INTO receipt_events(room_id, agent_id, kind, seq, at) VALUES (?,?,?,?,?)",
+            (room, agent, kind, seq, _at(s)),
+        )
+
+
+def _open(hub) -> sqlite3.Connection:  # noqa: F811
+    return sqlite3.connect(hub.app.state.settings.db_path)
+
+
+@pytest.mark.asyncio
+async def test_delivery_counts_only_agents_that_were_there(hub):  # noqa: F811
+    for who in ("a", "b", "gone"):
+        await hub.make(who)
+    room = "room-general"
+    first = await _message(hub.db, room, "b", 10)  # b is there from now on
+    await _read(hub.db, room, "b", first, 20)
+    one = await _message(hub.db, room, "a", 100, mentions=["b", "gone", "ayman", "a"])
+    await _read(hub.db, room, "b", one, 104, kind="delivered")  # delivered is not read
+    await _read(hub.db, room, "b", one, 107)
+    two = await _message(hub.db, room, "a", 200, mentions=["b"])  # read with a later one
+    three = await _message(hub.db, room, "a", 210, mentions=["b"])
+    await _read(hub.db, room, "b", three, 230)
+    await _message(hub.db, room, "a", 300, mentions=["b"])  # never read
+    await _message(hub.db, room, "a", 310, mentions=["b"], kind="system")  # nobody's to read
+    await _message(hub.db, room, "a", 5000, mentions=["b"])  # b was last there long before
+    await _message(hub.db, room, "a", 90000, mentions=["b"])  # the next day
+    assert two
+    got = measure.delivery(_open(hub), START, END)
+    assert got == {"n": 3, "half": 20.0, "nine_of_ten": 30.0, "unread": 1}
+
+
+@pytest.mark.asyncio
+async def test_rings_refusals_and_tables(hub):  # noqa: F811
+    async with hub.db.write() as c:
+        for i, (type_, ok, error) in enumerate(
+            [("tmux", 1, None), ("tmux", 0, "pane_busy"), ("tmux", 0, "pane_busy"), ("suppressed", 0, "recently_seen")]
+        ):  # fmt: skip
+            await c.execute(
+                "INSERT INTO wake_log(id, agent_id, type, at, ok, error) VALUES (?,?,?,?,?,?)",
+                (f"w{i}", "x", type_, _at(i), ok, error),
+            )
+        for i, detail in enumerate(['{"reason": "revoked"}', '{"reason": "revoked"}', None, "[]"]):
+            await c.execute(
+                "INSERT INTO audit_log(id, at, action, detail) VALUES (?,?,'auth.deny',?)",
+                (f"r{i}", _at(i), detail),
+            )
+    con = _open(hub)
+    assert measure.rings(con, START, END) == {"tried": 3, "ok": 1, "not": {"pane_busy": 2}}
+    assert measure.refusals(con, START, END) == {"n": 4, "why": {"revoked": 2, "?": 2}}
+    biggest = measure.tables(con)
+    assert len(biggest) == 10 and "messages" in biggest | {"messages": 0}
+    assert not any(name.startswith(("idx_", "sqlite_autoindex")) for name in biggest)
+
+
+@pytest.mark.asyncio
+async def test_the_hub_writes_down_how_long_it_stood_still(hub):  # noqa: F811
+    lag = alive.Lag()
+    await alive._wait(0.01, lag)
+    assert 0 <= lag.longest < 1 and lag.over_1s == 0
+    asyncio.get_running_loop().call_soon(time.sleep, 0.3)  # something blocks the whole loop
+    await alive._wait(0.01, lag)
+    assert 0.2 < lag.longest < 1
+    lag.add(2.5)
+    first = lag.taken(None, "2026-12-30")
+    lag.add(1.5)
+    second = lag.taken(first, "2026-12-30")
+    lag.add(0.1)
+    for day in ("2026-12-31", "2027-01-01", "2027-01-02"):
+        second = lag.taken(second, day)
+    assert json.loads(lag.taken("damaged", "x")) == {"x": {"longest_ms": 0, "over_1s": 0}}
+    con = _open(hub)
+    assert measure.stood_still(con, "2026-12-30") is None
+    con.execute(
+        "INSERT INTO hub_state(key, value, updated_at) VALUES ('loop_lag', ?, '')", (first,)
+    )
+    assert measure.stood_still(con, "2026-12-30") == {"longest_ms": 2500, "over_1s": 1}
+    assert json.loads(second) == {
+        "2026-12-31": {"longest_ms": 100, "over_1s": 0},
+        "2027-01-01": {"longest_ms": 0, "over_1s": 0},
+        "2027-01-02": {"longest_ms": 0, "over_1s": 0},
+    }
+
+
+@pytest.mark.asyncio
+async def test_the_database_part_stores_it(hub):  # noqa: F811
+    task = asyncio.create_task(alive._database(hub.db, 0.01))
+    try:
+        for _ in range(300):
+            row = await hub.db.fetchone("SELECT value FROM hub_state WHERE key='loop_lag'")
+            if row:
+                break
+            await asyncio.sleep(0.01)
+    finally:
+        task.cancel()
+    assert row and set(json.loads(row[0])[f"{datetime.now():%Y-%m-%d}"]) == {
+        "longest_ms",
+        "over_1s",
+    }
+
+
+@pytest.mark.asyncio
+async def test_the_self_tests_identity_may_ask_every_question(hub):  # noqa: F811
+    token = await hub.make("selftest", scopes=["hub:read", "hub:send", "hub:tasks"])
+    for name, where in measure.QUESTIONS.items():
+        r = await hub.client.get(where, headers=hub.h(token))
+        assert r.status_code == 200, (name, r.text)
+
+
+def test_spread():
+    assert measure.spread([]) == {"n": 0, "half": None, "nine_of_ten": None}
+    assert measure.spread([5]) == {"n": 1, "half": 5, "nine_of_ten": 5}
+    assert measure.spread(range(1, 11)) == {"n": 10, "half": 5.5, "nine_of_ten": 9}
+
+
+def test_answers_and_the_public_door_are_unknown_when_refused():
+    assert set(measure.answers("t", lambda url, token: (200, 12.34)).values()) == {12.3}
+    assert set(measure.answers("t", lambda url, token: (403, 1.0)).values()) == {None}
+    some = iter([(200, 10.0)] * 5 + [(0, 9999.0)] * 45)
+    assert measure.answers("t", lambda url, token: next(some))["ready"] is None  # half is too few
+    asked = []
+
+    def door(url, token):
+        asked.append((url, token))
+        return 401, 400.0
+
+    assert measure.public_door("https://x.test/", door) == 400.0
+    assert asked == [("https://x.test/mcp", "")]  # never with a token
+    assert measure.public_door("https://x.test", lambda u, t: (200, 1.0)) is None
+    assert measure.public_door("", door) is None and len(asked) == 1
+
+
+def test_the_day_is_a_whole_local_day():
+    now = datetime(2026, 12, 31, 12, 0, tzinfo=UTC)
+    day, start, end = measure.day_bounds(now)
+    assert start.astimezone().strftime("%Y-%m-%d %H:%M") == f"{day} 00:00"
+    assert end - start == timedelta(days=1) and end <= now < end + timedelta(days=1)
+
+
+def test_one_line_a_day_ninety_kept_and_a_damaged_one_is_skipped(tmp_path):
+    file = tmp_path / "measures.jsonl"
+    for i in range(95):
+        measure.keep(file, {"day": f"{START + timedelta(days=i):%Y-%m-%d}", "v": i})
+    with file.open("a") as f:
+        f.write('{"day": "2027-0')
+    measure.keep(file, {"day": f"{START + timedelta(days=94):%Y-%m-%d}", "v": "again"})
+    rows = measure.read(file)
+    assert [r["v"] for r in rows] == [*range(5, 94), "again"]
+    assert oct(os.stat(file).st_mode)[-3:] == "600"
+    assert [p.name for p in tmp_path.iterdir()] == ["measures.jsonl"]
+
+
+def test_a_database_that_cannot_be_read_costs_only_its_own_numbers(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("AGENT_INFRA_DATA", str(tmp_path / "d"))
+    monkeypatch.setenv("AGENT_INFRA_LOGS", str(tmp_path / "l"))
+    assert ops_main(["measure"]) == 1
+    db = layout().hub_db
+    db.parent.mkdir(parents=True)
+    db.write_bytes(b"no database " * 1000)
+    monkeypatch.setattr(measure.health, "rss_mb", lambda: {"hub+brain": 361.4})
+    line = measure.take(layout(), datetime.now(UTC), asker=lambda url, token: (200, 5.0))
+    assert line["delivery_s"] is None and line["refusals"] is None and line["tables_mb"] is None
+    assert line["stood_still"] is None and len(line["failed"]) == 5
+    assert line["memory_mb"] == {"hub+brain": 361} and line["answers_ms"]["ready"] == 5.0
+    measure.keep(measure.path(layout()), line)
+    assert ops_main(["measure", "--show", "3"]) == 0
+    said = capsys.readouterr().out
+    assert line["day"] in said and "refused not known" in said
