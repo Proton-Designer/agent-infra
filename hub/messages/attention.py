@@ -18,6 +18,7 @@ only recorded. No model, no content in any push."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import re
 from collections.abc import Callable
@@ -236,6 +237,8 @@ _HEARTBEAT = re.compile(r"^(\d{9,11}) (hub and brain|hub|brain)$")
 _SAID = re.compile(r"^(\d{9,11}) say:([\w.-]{1,60}) (.{1,500})$")
 # the hub itself or its database: the hub's own reserve, like "hub is down". Every other sentence is a push of the day's budget
 _SAID_RESERVE = frozenset({"database", "keeper-hub"})
+# one the heartbeat handed over instead of sending it (heartbeat/tell/<time>.<name>, beside `alerts`): it has not rung
+_HANDED = re.compile(r"^(\d{9,11})\.([\w.-]{1,60})$")
 
 
 async def collect(
@@ -316,6 +319,16 @@ async def collect(
                     data={"alert": "hub_down"},
                 )
             )
+    handed = await asyncio.to_thread(_handed, alerts.parent / "tell") if alerts else []
+    for _, at, name, text in handed:
+        found.append(
+            dict(
+                subject=f"said:{at}:{name}",  # as if it had been sent: whichever way it goes, it is raised once
+                cls=INTERRUPT,
+                text=text,
+                data={"alert": "said", "name": name},
+            )
+        )
     raised = 0
     for item in found:
 
@@ -329,7 +342,30 @@ async def collect(
         text, data = item.pop("text"), item.pop("data")
         if await system_posts.notify_owner(db, notifier, text, data, **item, first=new):
             raised += 1
+    for (
+        path,
+        at,
+        name,
+        _,
+    ) in handed:  # only what is stored: a file left there is sent by the heartbeat after 15 minutes
+        if await db.fetchone(
+            "SELECT 1 FROM attention_items WHERE subject_key=?", (f"said:{at}:{name}",)
+        ):
+            with contextlib.suppress(OSError):
+                await asyncio.to_thread(path.unlink, missing_ok=True)
     return raised
+
+
+def _handed(folder: Path) -> list[tuple[Path, str, str, str]]:
+    out = []
+    try:
+        for path in sorted(folder.expanduser().iterdir())[:50]:
+            if m := _HANDED.match(path.name):
+                if text := " ".join(path.read_text(errors="replace")[:500].split()):
+                    out.append((path, m.group(1), m.group(2), text))
+    except OSError:
+        pass  # no folder, or one file that went away: the next look
+    return out
 
 
 def _read(path: Path) -> list[str]:
