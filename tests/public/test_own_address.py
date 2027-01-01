@@ -780,14 +780,15 @@ async def test_retiring_beside_a_revoke_never_revives_the_agent(auto_rig):
 
 async def test_an_automatic_sign_in_at_an_own_address_does_not_keep_the_widgets_grant(auto_rig):
     rig, db = auto_rig, auto_rig.hub.db
-    await agents.create_permanent(
-        db, "ayman", id="plain-door", kind="claude_app", tier="public", scopes=["hub:read"]
-    )
-    slug = (await slots.create_for(db, "ayman", "plain-door"))["slug"]
+    await sign(
+        rig, "claude_app"
+    )  # signed in on the shared address, as every connector that can move was
+    door = (await db.fetchone("SELECT agent_id FROM oauth_grants WHERE slot=''"))["agent_id"]
+    slug = (await slots.create_for(db, "ayman", door))["slug"]
     await sign(rig, "claude_app", f"/a/{slug}/mcp", approve=True)
-    await agents.change_scopes(db, "ayman", "plain-door", ["hub:owner_view"], grant=True)
+    await agents.change_scopes(db, "ayman", door, ["hub:owner_view"], grant=True)
     await sign(rig, "claude_app", f"/a/{slug}/mcp", approve=True)  # he presses it: it stays
-    row = await db.fetchone("SELECT scopes FROM agents WHERE id='plain-door'")
+    row = await db.fetchone("SELECT scopes FROM agents WHERE id=?", (door,))
     assert "hub:owner_view" in row["scopes"]
     async with (
         db.write() as c
@@ -805,7 +806,7 @@ async def test_an_automatic_sign_in_at_an_own_address_does_not_keep_the_widgets_
     )
     if asked["status"] == "pending":
         await service.auto_approve(db, asked["id"], "claude_app")
-    row = await db.fetchone("SELECT scopes FROM agents WHERE id='plain-door'")
+    row = await db.fetchone("SELECT scopes FROM agents WHERE id=?", (door,))
     assert "hub:owner_view" not in row["scopes"] and "hub:read" in row["scopes"]
     told = await db.fetchall(
         "SELECT body FROM messages WHERE json_extract(data,'$.alert')='owner_view_lost'"
