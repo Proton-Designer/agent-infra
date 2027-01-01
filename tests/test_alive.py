@@ -7,6 +7,7 @@ import ast
 import asyncio
 import gc
 import importlib
+import socket
 import sqlite3
 import weakref
 from collections.abc import AsyncIterator
@@ -307,7 +308,45 @@ async def test_a_loop_that_ends_is_late_at_once_and_one_that_is_not_set_up_is_no
     alive.start("not set up", 3600, not_set_up())
     alive.follow("server", asyncio.create_task(not_set_up()))
     await SLEEP(0.01)
-    assert {p["part"] for p in hub.report()["late"]} == {"dead", "server"}
+    out = hub.report()
+    assert {p["part"] for p in out["late"]} == {"dead", "server"}
+    assert out["not_running"] == ["not set up"] and "not set up" not in out["not_heard_yet"]
+
+
+async def test_a_loop_that_returned_is_named_for_good_and_keeps_nothing_else_waiting():
+    now = [0.0]
+    hub = alive.open_hub()
+    hub.clock = lambda: now[0]
+
+    async def returns() -> None:
+        return
+
+    alive.start("bridge", 60, returns())
+    await SLEEP(0.01)
+    now[0] = 10_000.0
+    out = hub.report()
+    assert out["status"] == "ready" and out["late"] == [] and out["not_running"] == ["bridge"]
+    assert hub.heard_all()  # nobody waits for its first pass
+
+
+async def test_a_server_that_closes_while_the_hub_stops_is_no_error(caplog):
+    hub = alive.open_hub()
+    stop = asyncio.Event()
+
+    async def server() -> None:
+        await stop.wait()
+
+    async def breaks() -> None:
+        await stop.wait()
+        raise KeyError("x")
+
+    alive.follow("public endpoint", asyncio.create_task(server()))
+    alive.start("a loop", 60, breaks())
+    hub.stopping = True
+    stop.set()
+    await SLEEP(0.01)
+    errors = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+    assert errors == ["a loop has ended"]  # a real error is still said
 
 
 async def test_a_service_that_is_not_ours_is_named_and_does_not_count():
@@ -407,3 +446,16 @@ async def test_stopping_the_hub_on_purpose_sends_nothing(tmp_path, monkeypatch):
         async with app.router.lifespan_context(app):
             await SLEEP(0.1)
     assert sent == ["held"]
+
+
+async def test_a_normal_stop_of_the_hub_logs_no_error_for_the_public_endpoint(tmp_path, caplog):
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    where = str(tmp_path / "hub.db")
+    settings = Settings(_env_file=None, db_path=where, public_enabled=True, public_port=port)  # type: ignore[call-arg]
+    app = create_app(settings)
+    async with app.router.lifespan_context(app):
+        await SLEEP(0.2)
+        assert "public endpoint" in [p.name for p in app.state.alive.parts]
+    assert [r.getMessage() for r in caplog.records if r.levelname == "ERROR"] == []

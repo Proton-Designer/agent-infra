@@ -6,7 +6,8 @@
 A loop that catches its own errors beats only after a pass without one: a loop that fails at every turn is as dead as one that
 ended. One bad row that a pass skips and logs is not a failed pass; a step that did not run is. A loop that never beats is late once
 its limit is over, so forgetting the call shows by itself. A task that ends with an error is late at once; one that returns (a
-bridge that is not set up) says so in the log and no longer counts.
+bridge that could not set itself up) does not make the hub unready, but /readyz goes on naming it under `not_running`, so that a
+bridge that is off is not silence. While the hub is stopping, a task that ends is no fault (`stopping`).
 
 `outside`: this loop's work is asking somebody else's service (Gmail, Slack). When that service fails, the bridge has its own
 notice, and the hub is not the one that is down: /readyz names the loop, and the hub stays ready. Otherwise one lost sign-in would
@@ -57,6 +58,7 @@ class Part:
     heard: bool = False
     ended: bool = False
     outside: bool = False
+    returned: bool = False  # it ended by itself, without an error
 
 
 @dataclass
@@ -64,6 +66,7 @@ class Alive:
     clock: Callable[[], float] = time.monotonic
     wall: Callable[[], datetime] = lambda: datetime.now(UTC)
     parts: list[Part] = field(default_factory=list)
+    stopping: bool = False  # set first when the hub stops on purpose
 
     def add(self, name: str, limit_s: float, *, outside: bool = False) -> Part:
         part = Part(name, limit_s, self.clock(), self.wall(), outside=outside)
@@ -74,7 +77,7 @@ class Alive:
         part.since, part.at, part.heard = self.clock(), self.wall(), True
 
     def _is_late(self, p: Part) -> bool:
-        return p.ended or self.clock() - p.since > p.limit_s
+        return p.ended or (not p.returned and self.clock() - p.since > p.limit_s)
 
     def late(self) -> list[Part]:
         """What stops the hub from being ready, the shortest limit first: when the database is stuck, every loop is late soon
@@ -87,14 +90,15 @@ class Alive:
 
     def heard_all(self) -> bool:
         """Has every part done its work once since the start? Right after one nothing is late, and nothing is shown either."""
-        return all(p.heard or p.outside for p in self.parts)
+        return all(p.heard or p.outside or p.returned for p in self.parts)
 
     def report(self) -> dict[str, Any]:
         late = self.late()
         return {
             "status": "not ready" if late else "ready",
             "late": [_said(p) for p in late],
-            "not_heard_yet": [p.name for p in self.parts if not p.heard and not p.ended],
+            "not_heard_yet": [p.name for p in self.parts if not (p.heard or p.ended or p.returned)],
+            "not_running": [p.name for p in self.parts if p.returned],
             "late_elsewhere": [_said(p) for p in self.others_late()],
         }
 
@@ -176,10 +180,13 @@ def follow(name: str, task: asyncio.Task[None]) -> None:
 
 
 def _ended(hub: Alive, part: Part, always: bool, task: asyncio.Task[None]) -> None:
-    if not task.cancelled() and task.exception() is None and not always:
-        hub.parts.remove(part)
-        log.warning("%s: does not run (it returned); no longer watched", part.name)
-        return
+    if not task.cancelled() and task.exception() is None:
+        if hub.stopping:
+            return  # a server that was asked to close: it did as it was told
+        if not always:
+            part.returned = True
+            log.warning("%s: does not run (it returned)", part.name)
+            return
     part.ended = True
     if (
         not task.cancelled()

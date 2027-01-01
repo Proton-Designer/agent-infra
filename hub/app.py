@@ -363,6 +363,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 try:
                     yield
                 finally:
+                    app.state.alive.stopping = True  # before anything is asked to end
                     # first: parts that stop on purpose are no fault. What the push service holds stays there: a deploy is
                     # over long before it rings, and a hub that does not come back is what it is for
                     off_site.cancel()
