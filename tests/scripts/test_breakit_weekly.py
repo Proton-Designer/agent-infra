@@ -177,6 +177,10 @@ def test_tight_names_memory_disk_releases_and_full_checks(tmp_path, monkeypatch)
     assert weekly.tight(tmp_path) == ""
     held["heavy"] = {"what": "engineer: unit tests of the parser"}
     assert weekly.tight(tmp_path) == ""
+    held["heavy"] = {"what": "another team: release rehearsal", "cmd": "make checkpoint"}
+    assert weekly.tight(tmp_path) == ""
+    held["heavy"] = {"what": "?", "cmd": "bash -c 'cd x && make check'"}
+    assert "full check" in weekly.tight(tmp_path)
     held["heavy"] = {"what": "release 14: full check"}
     assert "full check" in weekly.tight(tmp_path)
     held.clear()

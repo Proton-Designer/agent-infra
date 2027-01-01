@@ -39,7 +39,8 @@ END_S = 300.0  # the copy's time to take itself down
 TRIES = 2  # a row that could not be run
 STOPS = 3  # a row that was stopped this often is left out of the round
 NOTHING = 3  # runs in a row with no result: the drill itself does not run, so the night ends
-BIG = re.compile(r"full check|make check|\brelease\b", re.IGNORECASE)
+# a full check, by its description or its command. A release itself is the deploy lane and its lock, not a word in a description
+BIG = re.compile(r"full check|make check\b", re.IGNORECASE)
 STOPPED, NOT_NOW = 74, 75  # `one`: stopped while running; not started
 RUN_DIR = re.compile(r"run-\d{6}")
 
@@ -101,7 +102,7 @@ def tight(data: Path) -> str:
     for slot in jobs.slot_names("heavy"):
         got = jobs.holder(slot)
         if BIG.search(f"{got.get('what', '')} {got.get('cmd', '')}"):
-            return "a full check or a release is running"
+            return f"a full check is running ({got.get('who', '?')})"
     return ""
 
 
