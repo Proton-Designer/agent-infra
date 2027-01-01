@@ -25,9 +25,13 @@ _HALF_LINK = re.compile(
     r"!?\[([^\[\]\n]+)\]\((?:https?://|mailto:)[^()\s]*(?=…|$)", re.MULTILINE
 )  # cut by whoever sent it
 _STRUCK = re.compile(r"~~(?=\S)([^\n]+?)(?<=\S)~~")
-_BOLD = re.compile(r"(?<![\w*])\*\*(?=[^\s*])([^\n]*?[^\s*])\*\*(?!\*)")
-# then a half of a pair, the backticks left over, and headings
-MARKS = re.compile(r"(?<![\w*])\*\*(?=[^\s*])|(?<=[^\s*])\*\*(?![\w*])|`+|^[ \t]*#{1,6}[ \t]+", re.MULTILINE)  # fmt: skip
+# `**` is also Python and paths (`**kwargs`, `hub/**/*.py`): a pair must stand as bold does, and a half of one goes only where
+# it is surely a mark: opening a line, or in a text that was already cut, and before a capital or a figure.
+_BOLD = re.compile(r"""(?<![^\s(\[{"'“‘—–:>-])\*\*(?=[^\s*/.,)\]])([^\n]*?[^\s*/(])\*\*(?![*/])""")
+_NEXT = r"""(?=[^\s*/.,)\]"'a-z_])"""
+_HALF_FIRST = re.compile(r"^([ \t]*(?:(?:#{1,6}|[->*])[ \t]+)?)\*\*" + _NEXT, re.MULTILINE)
+_HALF_CUT = re.compile(r"(?<!\S)\*\*" + _NEXT)
+MARKS = re.compile(r"`+|^[ \t]*#{1,6}[ \t]+", re.MULTILINE)  # backticks left over, and headings
 _KEPT = re.compile("\ue000(\\d+)\ue001")
 
 
@@ -42,6 +46,9 @@ def unmarked(text: str) -> str:
     out = _CODE.sub(keep, _FENCE.sub("", text))
     for pattern in (_LINK, _HALF_LINK, _STRUCK, _BOLD):
         out = pattern.sub(r"\1", out)
+    out = _HALF_FIRST.sub(r"\1", out)
+    if text.rstrip().endswith(("…", "...")):
+        out = _HALF_CUT.sub("", out)
     out = MARKS.sub("", out)
     out = _KEPT.sub(lambda m: kept[int(m[1])] if int(m[1]) < len(kept) else m[0], out)
     return out if out.strip() else text
@@ -49,7 +56,9 @@ def unmarked(text: str) -> str:
 
 def oneline(text: str | None, n: int) -> str:
     """The start of a message as one line: plain words, hidden characters shown, cut to n characters."""
-    t = reveal(" ".join(unmarked(text or "").split()))
+    t = " ".join(
+        reveal(unmarked(text or "")).split()
+    )  # shown before split, which would drop some of the hidden ones
     return t if len(t) <= n else t[: n - 1] + "…"
 
 

@@ -16,8 +16,26 @@ CASES = [
     ("## Release\nrun `make handin` first", "Release\nrun make handin first"),
     ("see [the page](https://example.com/a_(b)) today", "see the page today"),
     ("![a picture](https://example.com/x.png) attached", "a picture attached"),
-    ("half a mark: **Tasks can now", "half a mark: Tasks can now"),
-    ("and the other half** of it", "and the other half of it"),
+    ("**Tasks can now", "Tasks can now"),
+    ("- **Tasks can now", "- Tasks can now"),
+    ("half a mark: **Tasks can now…", "half a mark: Tasks can now…"),
+    ("(**bold**) and \"**quoted**\"", "(bold) and \"quoted\""),
+    # looks like a mark and is not one: it stays as it is
+    *(
+        (x, x)
+        for x in (
+            "hub/**/*.py",
+            "src/**/*.py and tests/**/*.py",
+            "**/*.js under src/**",
+            "def f(*args, **kwargs)",
+            "call f(**opts) twice",
+            "**kwargs are passed on…",
+            "call f(**Opts) now…",
+            'grep -r "**" .',
+            "a**b and c**d",
+            "and the other half** of it",
+        )
+    ),
     ("cut link [the page](https://exam", "cut link the page"),
     ("an open `backtick", "an open backtick"),
     ("```python\nprint(1)\n```", "\nprint(1)\n"),
