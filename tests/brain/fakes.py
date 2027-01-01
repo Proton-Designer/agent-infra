@@ -67,6 +67,9 @@ class FakeGraph:
     async def record_run(self, run: IndexerRun) -> None:
         self.runs.append(run)
 
+    async def note_count(self) -> int:
+        return len(self.notes)
+
     async def clear_all(self) -> None:
         self.notes.clear()
         self.folders.clear()

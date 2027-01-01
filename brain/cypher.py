@@ -330,6 +330,9 @@ LINK_FOLDER_PARENT = (
 )
 DELETE_FOLDER = "MATCH (f:Folder {drive_id: $id}) DETACH DELETE f"
 MERGE_RUN = "MERGE (r:IndexerRun {id: $id}) SET r += $props"
+NOTE_COUNT: LiteralString = (
+    "MATCH (n:Note) RETURN count(n) AS notes"  # from the store's own counter, no scan
+)
 COUNTS: LiteralString = (
     "CALL () { MATCH (n:Note) RETURN count(n) AS notes } "
     "CALL () { MATCH (:Note)-[r]->() WHERE type(r) <> 'SUGGESTED_LINK' RETURN count(r) AS links } "
