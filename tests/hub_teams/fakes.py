@@ -92,6 +92,9 @@ class FakeHub:
         self._maybe_fail("machine_metrics")
         self.machines = [*getattr(self, "machines", []), (host, metrics)]
 
+    def pause_order(self, host):
+        return None
+
     def job_line(self, host):
         return {}
 
