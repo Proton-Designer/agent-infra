@@ -16,6 +16,7 @@
 #   scripts/prod.sh logs [service]        tail the logs (default: all)
 #   scripts/prod.sh init-hub              first run only: create hub.db and print the ayman token ONCE
 #   scripts/prod.sh backup                run the backup now
+#   scripts/prod.sh set KEY VALUE         one setting into prod.env, written only if the file still loads afterwards
 #   scripts/prod.sh hub ARGS...           the hub admin CLI on the production db (agent list, token rotate ID, ...)
 #   scripts/prod.sh brain ARGS...         the brain CLI with the production env (rebuild, suggest-links, status); rebuild needs the indexer stopped; rebuild --diff does not
 #   scripts/prod.sh restore-check FILE    open a backup read-only: integrity_check + row counts (the restore drill)
@@ -489,6 +490,10 @@ case "$cmd" in
   backup)
     ops backup
     ;;
+  set)
+    [ "$#" -eq 2 ] || die "usage: prod.sh set KEY VALUE"
+    ops set "$1" "$2"
+    ;;
   restore-check)
     [ -n "${1:-}" ] || die "usage: prod.sh restore-check <backup file>"
     ops restore-check "$1"
@@ -504,7 +509,7 @@ case "$cmd" in
     ops hub "$@"
     ;;
   *)
-    sed -n "2,19p" "$0" | sed 's/^# \{0,1\}//'
+    sed -n "2,20p" "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

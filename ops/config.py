@@ -7,6 +7,7 @@ import re
 import stat
 import subprocess
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 
 from ops.paths import Layout
@@ -57,6 +58,75 @@ def load_prod_env(path: Path) -> dict[str, str]:
             raise ConfigError(f"prod.env line {n}: {k} looks like a secret; use a *_FILE path")
         out[k] = v
     return out
+
+
+GOOD_ENV = "prod.env.good"  # in <data>/run: the settings of the last start that stayed up
+FALLBACK_KEY = "HUB_SETTINGS_FALLBACK"  # read from that good copy: `on` uses it, anything else only says it would
+
+
+def load_site(prod_env: Path, say: Callable[[str], None]) -> tuple[dict[str, str], bool]:
+    """(settings, True when they are the good copy's). A prod.env that does not load stops the start, unless a good copy is there
+    and says to use it; `say` gets the wrong line either way (never a value)."""
+    try:
+        return load_prod_env(prod_env), False
+    except ConfigError as e:
+        good = prod_env.parent / "run" / GOOD_ENV
+        if not good.is_file():
+            raise
+        try:
+            kept = load_prod_env(good)
+        except ConfigError:
+            raise e from None
+        when = datetime.fromtimestamp(good.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
+        if kept.get(FALLBACK_KEY) != "on":
+            say(f"would start on the good copy of {when} ({FALLBACK_KEY} is not on): {e}")
+            raise
+        say(f"{e}; running on the good copy of {when}, fix prod.env")
+        return kept, True
+
+
+def settings_row(prod_env: Path) -> tuple[str, str]:
+    """ops health: does prod.env load, and if not, what do the services do at their next start?"""
+    try:
+        load_prod_env(prod_env)
+        return "ok", "prod.env loads"
+    except ConfigError as e:
+        said: list[str] = []
+        try:
+            load_site(prod_env, said.append)
+        except ConfigError:
+            return "down", f"{e}; the services will not start again until it is fixed"
+        return "warn", f"{e}; the services start on the good copy"
+
+
+def set_setting(prod_env: Path, key: str, value: str) -> None:
+    """Write KEY=VALUE (the last line of that key, or a new one) only if the whole file then loads; else ConfigError, unchanged."""
+    if not KEY.match(key) or "\n" in value or "\r" in value:
+        raise ConfigError("expected a HUB_*/BRAIN_*/NEO4J_* key and a value of one line")
+    old = ""
+    if prod_env.exists() or prod_env.is_symlink():
+        got = None if secure_file(prod_env) else read_private(prod_env)
+        if got is None:
+            raise ConfigError("prod.env: not a private regular file of ours")
+        old = got
+    lines = old.splitlines()
+    at = [i for i, x in enumerate(lines) if x.partition("=")[0].strip() == key]
+    if at:
+        lines[at[-1]] = f"{key}={value}"
+    else:
+        lines.append(f"{key}={value}")
+    tmp = prod_env.with_name(f".{prod_env.name}.{os.getpid()}")
+    try:
+        write_private(tmp, "\n".join(lines) + "\n")
+        load_prod_env(tmp)
+        os.replace(tmp, prod_env)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def write_private(p: Path, text: str) -> None:
+    with open(os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        f.write(text)
 
 
 def read_private(p: Path) -> str | None:
