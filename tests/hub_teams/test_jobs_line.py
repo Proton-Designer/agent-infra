@@ -233,6 +233,79 @@ def test_the_card_is_the_named_one_else_the_branchs(q):
     assert q.said(q.ticket(repo="/r", branch="other"))["card"] is None
 
 
+def test_without_a_binding_the_open_card_of_the_commit_counts_else_the_one_in_progress(q):
+    for card in (A, B, C):
+        q.card(card)
+    line = {**jobs._line_file(), "doing": {"x-1": B}, "branches": {"/r": {"bound": C}}}
+
+    def of(who="x-1", **entry):
+        return jobs._card_of({"who": who, **entry}, line)
+
+    assert of(card=A, repo="/r", branch="bound", commit_card=B) == A
+    assert of(repo="/r", branch="bound", commit_card=A) == C
+    assert of(repo="/r", branch="other", commit_card=A) == A
+    assert of(repo="/r", branch="other", commit_card="01" + "D" * 24) == B, "that card is done"
+    assert of(repo="/r", branch="other") == B
+    assert of(who="x-2") == ""
+
+
+@pytest.mark.parametrize(
+    "script,goes_to",
+    [
+        ("cd {d} && make check", True),
+        ('set -e\nD={d}; cd "$D" && pytest 2>&1 | tail -3', True),
+        ("cd {d}\nmake check; echo 'it is done", True),
+        ("echo first; cd {d}", False),
+        ("cd {d}/none && make check", False),
+        ("cd $UNSET && make check", False),
+    ],
+)
+def test_a_script_that_starts_with_cd_works_in_that_folder(tmp_path, script, goes_to):
+    d = str(tmp_path)
+    for shell in (["bash", "-c"], ["env", "A=1", "sh", "-lc"]):
+        assert jobs._run_folder([*shell, script.format(d=d)]) == (d if goes_to else ".")
+    assert jobs._run_folder(["python3", "-c", script.format(d=d)]) == "."
+
+
+def test_the_commits_of_the_branch_name_its_card_newest_first(q, tmp_path):
+    tree = tmp_path / "tree"
+
+    def git(*args):
+        who = ["-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(["git", "-C", str(tree), *who, *args], check=True, capture_output=True)
+
+    def commit(text):
+        git("commit", "--allow-empty", "-qm", text)
+
+    subprocess.run(["git", "init", "-q", "-b", "main", str(tree)], check=True)
+    commit(f"on main (card: {A})")
+    script = ["bash", "-c", f"cd {tree} && make check"]
+    assert "commit_card" not in jobs._where(script), "main's own commits name no job's card"
+    git("checkout", "-qb", "topic")
+    assert "commit_card" not in jobs._where(script)
+    commit(f"first (card: {B})")
+    commit(f"second (card: {C})")
+    commit("third, no card")
+    assert jobs._where(script)["commit_card"] == C
+    assert jobs._where(script)["branch"] == "topic"
+    git("checkout", "-qb", "release", "main")
+    git("merge", "-q", "--no-ff", "topic", "-m", "Merge topic")
+    assert "commit_card" not in jobs._where(script), "what was merged in is not this branch's work"
+
+
+def test_the_same_steps_in_another_wrapping_keep_their_length(q):
+    def wrapped(folder, tail):
+        script = f"cd /w/{folder} && make handin; a=$?; uv run --frozen pytest -q -n 4 tests/hub_teams {tail}"
+        return ["bash", "-c", script]
+
+    jobs._remember_length(wrapped("one", "> /tmp/1.log"), 700, "/r")
+    assert jobs._is_long(wrapped("two", "2>&1 | tail -3"), "/r")
+    assert not jobs._is_long(wrapped("two", ""), "/other")
+    assert not jobs._is_long(wrapped("two", "tests/teams"), "/r"), "more files is other work"
+    jobs._remember_length(["sh", "-c", "echo one"], 700, "/r")
+    assert not jobs._is_long(["sh", "-c", "echo two"], "/r"), "no step known: the exact command"
+
+
 def test_what_it_would_have_picked_stands_next_to_what_ran(q):
     q.card(A, urgent="owner")
     ran, urgent = q.ticket(waited=100), q.ticket(waited=5, who="y-1", card=A)

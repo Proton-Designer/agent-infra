@@ -100,8 +100,12 @@ have picked when that is another (test and build only; deploys keep their own sl
 runs on the commit somebody holds the turn to ship for, or it was started with `--card` of the card marked below), card whose review verdict is still missing or that another card waits on, the rest (short before long); equal ones
 take turns by team.
 
-- The card is `--card <id>`, else the card of the branch the job runs in (`uv run --directory` and `make -C` are followed; a
-  `cd` inside `sh -c` is not).
+- The folder the job works in is the one `uv run --directory`, `make -C` or the first `cd` of a `sh -c` script names, else
+  its own.
+- The card is `--card <id>`; else the card the hub has for that folder's branch; else the one named by `(card: <id>)` in the
+  branch's newest own commit that is not on main, if still open; else the card the member moved into progress last (24 h).
+- Long is a `make check`, or work that took 10 minutes or more last time: the same command, or for a script the same make
+  targets and pytest files in the same repository. Work never run before counts as short.
 - The supervisor writes `line.json` beside the queue every minute from `GET /v1/job-line`. Missing or older than 15 minutes:
   every job is "the rest", and the line says so (`line_file`). The log says `job_line_failed` once per kind of failure.
 - Urgent counts when Ayman or a team lead posted the card with that priority; a card's priority cannot be changed later.
