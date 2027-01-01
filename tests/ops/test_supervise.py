@@ -111,7 +111,8 @@ def test_ops_run_goes_through_the_supervisor():
     assert SUP.is_file() and supervise.GRACE_S < 5  # before launchd's own exit timeout
     src = (REPO / "ops" / "__main__.py").read_text()
     run = src[src.index("def cmd_run") : src.index("def _indexer_running")]
-    assert '"-I", "-S", str(REPO / "ops" / "supervise.py"), "--guard"' in run
+    flat = " ".join(run.split())  # however the formatter breaks the line
+    assert '"-I", "-S", str(REPO / "ops" / "supervise.py"), "--guard",' in flat
 
 
 def test_brain_mcp_stops_although_a_client_holds_its_stream_open(tmp_path):
