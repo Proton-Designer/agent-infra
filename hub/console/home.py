@@ -621,9 +621,10 @@ async def top_pills(
     if (
         await board_mode(db, app_state.settings.board) == "on"
     ):  # as the new Home lists them: "Assign" rows and questions too
-        from hub.console import board_view
+        from hub.console import board_view, claude_view
         from hub.projects import service as projects
 
+        count += len(await claude_view.waiting(db, app_state, now))
         open_ones = await projects.list_projects(db)
         count += sum(1 for p in open_ones if not p.owners and p.state == "open")
         count += sum(len(x) for x in await board_view.asked(app_state.board, now))

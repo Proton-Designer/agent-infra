@@ -74,7 +74,7 @@ def not_ready(label: str) -> str:
     except (OSError, ValueError):
         state = None
     if not isinstance(state, dict) or not state.get("oauthAccount"):
-        return f"the Claude account '{label}' is not signed in on this machine: open Terminal, run claude, then /login"
+        return f"the Claude account '{label}' is not signed in on this machine: in the hub, open Claude accounts and tap Sign in again"
     return ""
 
 
