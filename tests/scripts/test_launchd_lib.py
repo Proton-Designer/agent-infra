@@ -575,7 +575,9 @@ def test_the_record_is_found_by_the_services_name_whatever_stands_before_it(rig)
     run = rig.tmp / "run"
     mine = subprocess.Popen(["/bin/sleep", "60"], start_new_session=True)
     try:
-        supervise.write_record(str(run / "hub.json"), [{"pgid": mine.pid, "start": supervise.processes()[mine.pid][1]}])
+        supervise.write_record(
+            str(run / "hub.json"), [{"pgid": mine.pid, "start": supervise.processes()[mine.pid][1]}]
+        )
         for label in ("com.agent-infra.hub", "com.agent-infra-drill.hub"):
             out = subprocess.run(["bash", "-c", f'. "{LIB}"; launchd_recorded "$1"', "x", label], env={**os.environ, "AGENT_INFRA_DATA": str(rig.tmp)}, capture_output=True, text=True, timeout=30)  # fmt: skip
             assert out.stdout.split("|")[0] == str(mine.pid), (label, out.stderr)
