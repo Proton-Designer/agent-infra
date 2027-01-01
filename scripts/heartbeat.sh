@@ -16,7 +16,7 @@
 # prod.env (they are read, never sourced). The token is in the Keychain (item agent-hub-heartbeat, account heartbeat). Token and
 # URLs reach curl on stdin, so none of them shows in `ps`; nothing here prints them. The alert carries no hub content.
 # Exit 0 = healthy or off, 1 = a check or the ping failed, 2 = not set up (no token).
-# Env overrides (tests): CURL, SECURITY, MEMORY_PRESSURE, AGENT_INFRA_DATA, HUB_HEARTBEAT_HUB_URL, HUB_HEARTBEAT_BRAIN_URL.
+# Env overrides (tests): HEARTBEAT_MINUTE, HEARTBEAT_TELL_S, CURL, SECURITY, MEMORY_PRESSURE, AGENT_INFRA_DATA, HUB_HEARTBEAT_HUB_URL, HUB_HEARTBEAT_BRAIN_URL.
 set -uo pipefail
 CURL="${CURL:-curl}"; SECURITY="${SECURITY:-security}"; MEMORY_PRESSURE="${MEMORY_PRESSURE:-memory_pressure}"
 DATA="${AGENT_INFRA_DATA:-$HOME/Library/Application Support/agent-infra}"
@@ -107,7 +107,13 @@ hand_over() {  # NAME TEXT: whole or not at all
   local to="$STATE/tell/$(date +%s).$1"
   mkdir -p "$STATE/tell" && printf '%s\n' "$2" >"$STATE/tell.new" && mv "$STATE/tell.new" "$to"
 }
-if [ -n "$NTFY_URL" ]; then
+# A full disk: that a sentence was sent cannot be written down, and it would be sent again at every run. Then only in the first
+# minute of an hour.
+may_send() {
+  { printf 'x\n' >"$STATE/can-write"; } 2>/dev/null && [ -s "$STATE/can-write" ] && return 0
+  [ "${HEARTBEAT_MINUTE:-$(date +%M)}" = 00 ]
+}
+if [ -n "$NTFY_URL" ] && may_send; then
   for f in "$STATE"/said-*; do  # taken back: the same fault later is a new one
     [ ! -e "$f" ] || [ -e "$DATA/run/say/${f##*/said-}.txt" ] || rm -f "$f" "$STATE"/tell/*."${f##*/said-}"  # and not told late
   done

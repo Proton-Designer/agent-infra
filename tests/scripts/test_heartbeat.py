@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import plistlib
+import shutil
 import stat
 import subprocess
 import time
@@ -357,6 +358,22 @@ def test_what_the_hub_does_not_take_goes_straight_out_once_with_the_same_name(tm
     noted = (rig.data / "heartbeat" / "alerts").read_text().splitlines()
     assert len(noted) == 1 and noted[0].startswith(f"{at} say:keeper-librarian ")
     assert attention._SAID.match(noted[0])
+
+
+def test_with_a_full_disk_a_sentence_goes_out_once_an_hour_and_not_every_minute(tmp_path):
+    rig = Rig(tmp_path)
+    _say(rig, "backup", "The hub's backup has failed twice in a row.\n")
+    state = rig.data / "heartbeat"
+    for name in ("can-write", "said-backup"):  # as on a full disk: nothing can be written there
+        (state / name).mkdir(parents=True)
+    for minute in ("58", "59", "00", "01", "02"):
+        rig.run(HEARTBEAT_MINUTE=minute)
+    assert rig.calls().count("ntfy") == 1
+    for name in ("can-write", "said-backup"):
+        shutil.rmtree(state / name)
+    rig.run(HEARTBEAT_MINUTE="03")  # room again: sent, written down, and quiet
+    rig.run(HEARTBEAT_MINUTE="04")
+    assert rig.calls().count("ntfy") == 1
 
 
 def test_what_was_sent_is_not_sent_again_when_it_cannot_be_written_down(tmp_path):
