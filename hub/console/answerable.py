@@ -38,9 +38,16 @@ def asks(text: str) -> bool:
 # where a sentence ends for certain: before a capital, so "e.g. the", "no. 5" and "2. the" stay whole; a flattened list's
 # mark parts sentences only after a stop or a colon, so "the hub - or wait" stays whole
 _SENTENCE = re.compile(r"(?<=[.?!])\s+(?=[A-Z\"'(])|(?<=[.?!:])\s+[-*•]\s+")
+LONG = 140  # a message longer than this is not itself the question
 _POINTS_BACK = re.compile(
     r"(?:is (?:that|this)|ok|okay)\b", re.I
 )  # says nothing without the one before
+
+
+def question_of(text: str) -> str:
+    """The words a message is asked in, for Home and the widget alike: a long one (a report with a question somewhere in it)
+    gives the sentence that asks."""
+    return asking_sentence(text) if len(text) > LONG else text
 
 
 def asking_sentence(text: str) -> str:

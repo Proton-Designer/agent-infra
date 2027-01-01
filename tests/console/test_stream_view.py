@@ -105,3 +105,13 @@ async def test_a_message_that_asks_nothing_is_not_a_question(hub):
     assert (
         got["count"] == 0 and got["to_read"] == 1 and got["lanes"] == [] and len(got["read"]) == 1
     )
+
+
+def test_a_long_message_is_asked_in_its_asking_sentence():
+    from hub.console import answerable
+
+    report = (
+        "The shelves are up and every box is labelled. " * 4 + "Should the old ones go to the shed?"
+    )
+    assert answerable.question_of(report) == "Should the old ones go to the shed?"
+    assert answerable.question_of("Tea? Coffee is gone.") == "Tea? Coffee is gone."

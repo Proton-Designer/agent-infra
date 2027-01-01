@@ -153,7 +153,9 @@ async def deck(
             ask.append(r)
         elif r["row"]["key"] in titles:
             own = r["row"].get("type") == "agent"  # a chat row is titled by what is asked in it
-            ask.append(r | {"title": words(titles[r["row"]["key"]])} if own else r)
+            ask.append(
+                r | {"title": words(answerable.question_of(titles[r["row"]["key"]]))} if own else r
+            )
         else:
             read.append(r)
     return ask, read, found.to_read
