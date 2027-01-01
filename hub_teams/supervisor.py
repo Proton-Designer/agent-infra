@@ -47,6 +47,7 @@ from hub_teams.api import ApiError, HubApi
 from hub_teams.provision import Provisioner
 from hub_teams.registry import Registry
 from hub_teams.resources import control as resource_control
+from hub_teams.resources import refresh
 from hub_teams.resources import store as resource_store
 from hub_teams.spec import Member, SpecError, TeamSpec, parse_spec, spec_dict_from_hub
 from hub_teams.teardown import Teardown
@@ -181,6 +182,11 @@ WAKE_POLL_S = 2.0  # how often the hub is asked about sleepers, while there are 
 WAKE_IDLE_POLL_S = 30.0  # with none known here: only to put right what a lost report left
 WAKE_RETRY_S = 300.0  # after the second failed start
 NOT_STARTED_S = 60.0  # "not now" (the Claude config is busy) is a failed start only once it has lasted this long
+# a command asks only that the conversation is not moving right now; an hour of stillness is the automatic rule's, not a command's
+COMMAND_QUIET_S = 120.0
+RING_OWED_S = (
+    600.0  # after this an opened member's ring is left to the hub's own rings and the unread alarm
+)
 
 
 class TeamSupervisor:
@@ -910,25 +916,57 @@ class TeamSupervisor:
                 self.log("doorbell_error", team=slug, error=f"{type(e).__name__}: {str(e)[:120]}")
 
     # ------------------------------------------------------------------ RM-6: asleep and awake
-    def _report_asleep(self, agent_id: str, asleep: bool) -> None:
-        """Tell the hub; a report that does not arrive is made up for by the next look (`wake_sleepers`)."""
+    def _report_asleep(self, agent_id: str, asleep: bool) -> bool:
+        """Tell the hub; a report that does not arrive is made up for by the next look (`wake_sleepers`). False: it did not."""
         try:
             self.api.set_asleep(self.host, agent_id, asleep)
-        except ApiError as e:
+        except Exception as e:  # noqa: BLE001  a hub that is down is no ApiError, and must not stop an opening half way
             self.log("sleep_report_failed", member=agent_id, error=str(e)[:120])
+            return False
+        return True
 
-    def _forget_asleep(self, spec: TeamSpec, *agents: str) -> None:
-        """They are not asleep any more (opened, stopped by hand, or the whole team started or stopped)."""
+    def _forget_asleep(self, spec: TeamSpec, *agents: str) -> bool:
+        """They are not asleep any more (opened, stopped by hand, or the whole team started or stopped). False: the hub has not
+        heard of it yet."""
         mem = self.reg.memory(spec.slug)
         gone = [a for a in agents if mem.get("asleep", {}).pop(a, None) is not None]
         if not gone:
-            return
+            return True
         for a in gone:
             mem.get("wake_failed", {}).pop(a, None)
             mem.get("wake_waiting", {}).pop(a, None)
         self.reg.save_memory(spec.slug, mem)
-        for a in gone:
-            self._report_asleep(a, False)
+        return all([self._report_asleep(a, False) for a in gone])  # a list: every one is told
+
+    def _owe_ring(self, spec: TeamSpec, agent: str, owed: bool = True) -> None:
+        """Written down BEFORE a sleeper is opened: its ring must not live only in this process."""
+        mem = self.reg.memory(spec.slug)
+        if owed:
+            mem.setdefault("ring_owed", {})[agent] = self.clock()
+        elif mem.get("ring_owed", {}).pop(agent, None) is None:
+            return
+        self.reg.save_memory(spec.slug, mem)
+
+    def _ring_owed(self, members: dict[str, tuple[TeamSpec, Member, str]]) -> None:
+        """Opened, but its ring is not known to have arrived (this supervisor is new, or the hub was away): ring until it has.
+        One ring too many only makes it look at an empty inbox."""
+        for agent, (spec, m, status) in members.items():
+            mem = self.reg.memory(spec.slug)
+            since = mem.get("ring_owed", {}).get(agent)
+            if since is None or agent in mem.get("asleep", {}):
+                continue
+            done = self.clock() - since >= RING_OWED_S or agent in mem.get("stopped_members", [])
+            if not done and status == "running" and self.launcher.member_alive(spec, m):
+                result = self._ring_one(spec, m)
+                self.log("ring_again", team=spec.slug, member=agent, result=result)
+                done = result == "rung"
+                if not done:  # a start nobody waited for may stand at one of the questions that may be answered
+                    dialogs.answer_once(
+                        self.t.pane(spec.tmux_session, m.window, 40),
+                        lambda k, s=spec, x=m: self.t.key(s.tmux_session, x.window, k),
+                    )
+            if done:
+                self._owe_ring(spec, agent, False)
 
     def sleep_member(self, spec: TeamSpec, m: Member) -> bool:
         """Close ONE member to sleep: remembered here first, so no crash check opens it again, then closed and checked by
@@ -938,6 +976,7 @@ class TeamSupervisor:
             return False
         mem = self.reg.memory(spec.slug)
         mem.setdefault("asleep", {})[m.agent_id] = self.clock()
+        mem.get("ring_owed", {}).pop(m.agent_id, None)
         self.reg.save_memory(spec.slug, mem)
         try:
             self.launcher.stop_member(spec, m)
@@ -951,6 +990,51 @@ class TeamSupervisor:
         self._report_asleep(m.agent_id, True)
         self.log("asleep", team=spec.slug, member=m.agent_id)
         return True
+
+    def _sleep_on_command(self, spec: TeamSpec, m: Member, status: str) -> str:
+        """RM-6 step 3a: "" when this one member was closed to sleep, else why not, in words. Everything is asked now, of the
+        hub and of this machine, never taken from a practice line."""
+        if status != "running":
+            return f"not put to sleep: the team is {status}"
+        if resource_control.paused(self.reg.base):
+            return "not put to sleep: the resource manager is paused"
+        if refresh.releasing(jobs.state_dir()):
+            return "not put to sleep: a deploy is at work"
+        mem = self.reg.memory(spec.slug)
+        if m.agent_id in mem.get("asleep", {}):
+            return "not put to sleep: it is asleep already"
+        if m.agent_id in mem.get("stopped_members", []):
+            return "not put to sleep: it is stopped"
+        try:
+            why = self.api.sleep_reasons(self.host, m.agent_id)
+        except ApiError as e:
+            return f"not put to sleep: the hub could not be asked ({str(e)[:80]})"
+        # the screen and the processes last: a turn that began while the hub was asked is still seen
+        why = [*why, *self._holds(spec, m)]
+        if why:
+            return "not put to sleep: " + "; ".join(why)
+        try:
+            done = self.sleep_member(spec, m)
+        except launcher.StopIncomplete as e:
+            return f"not put to sleep: {str(e)[:200]}"
+        return (
+            "" if done else "not put to sleep: an adopted member, or the resource manager is paused"
+        )
+
+    def _holds(self, spec: TeamSpec, m: Member) -> list[str]:
+        """What this machine sees against closing the member now: the practice log's own look, made fresh."""
+        procs = self.procs()
+        claude = self._proc(spec, m, procs)
+        if claude is None:
+            return ["its claude was not found, so nothing can be said about it"]
+        member_dir = launcher.member_dir(spec, m)
+        sid = identity.restorable_session(member_dir, m.session_id, self._transcript)
+        candidate = refresh.Candidate(m.agent_id, spec.tmux_session, m.window, claude.pid, 0, claude.age_s, member_dir, m.session_id)  # fmt: skip
+        held, _ = refresh.held(
+            candidate, self._box(spec, m), procs, refresh.queued_jobs(jobs.state_dir()),
+            self._transcript(sid) if sid else None, self.clock(), COMMAND_QUIET_S,
+        )  # fmt: skip
+        return [words for _, words in held]
 
     def _sleepers_here(self) -> dict[str, tuple[TeamSpec, Member, str]]:
         """Every member of a team on this host, with its team's status: {agent: (spec, member, status)}."""
@@ -974,7 +1058,11 @@ class TeamSupervisor:
             for a, (spec, m, status) in members.items()
             if a in self.reg.memory(spec.slug).get("asleep", {})
         }
-        if now - self._asked_sleepers < (WAKE_POLL_S if mine else WAKE_IDLE_POLL_S):
+        owed = any(
+            a in self.reg.memory(spec.slug).get("ring_owed", {})
+            for a, (spec, _, _) in members.items()
+        )
+        if now - self._asked_sleepers < (WAKE_POLL_S if mine or owed else WAKE_IDLE_POLL_S):
             return
         self._asked_sleepers = now
         try:
@@ -987,6 +1075,9 @@ class TeamSupervisor:
             if self.launcher.member_alive(spec, m):
                 self._forget_asleep(spec, agent)
                 del mine[agent]
+        self._ring_owed(
+            members
+        )  # only now: the hub answers, so what the ring asks it to read can be read
         known = {s["agent"] for s in said}
         for agent in mine.keys() - known:
             self._report_asleep(agent, True)
@@ -1025,7 +1116,9 @@ class TeamSupervisor:
             )
             if taken:  # resumed by hand somewhere: a second process would corrupt it; the unread alarm tells of the wait
                 self.log("wake_skipped", team=spec.slug, member=m.agent_id, reason=taken)
-            elif self.launcher.start_member(spec, replace(m, session_id=sid or m.session_id)):
+                continue
+            self._owe_ring(spec, m.agent_id)
+            if self.launcher.start_member(spec, replace(m, session_id=sid or m.session_id)):
                 opened.append((spec, m, why))
             else:
                 self._wake_not_started(spec, m)
@@ -1035,8 +1128,12 @@ class TeamSupervisor:
                 self._close_again(spec, m)
                 self._wake_failed(spec, m)
         for spec, m, why in up:
-            self._forget_asleep(spec, m.agent_id)  # the hub lifts its hold on rings first
+            told = self._forget_asleep(spec, m.agent_id)  # the hub lifts its hold on rings first
             rung = self._ring_one(spec, m)
+            if (
+                rung == "rung" and told
+            ):  # else it stays owed: a member cannot read from a hub that is away
+                self._owe_ring(spec, m.agent_id, False)
             self.log("woken", team=spec.slug, member=m.agent_id, why=why, ring=rung)
 
     def _close_again(self, spec: TeamSpec, m: Member) -> None:
@@ -1174,7 +1271,7 @@ class TeamSupervisor:
             )
             return
         spec, was = loaded
-        if action in ("member_stop", "member_resume"):
+        if action in ("member_stop", "member_resume", "member_sleep"):
             self._member_action(rid, spec, action, payload)
             return
         if action == "start":
@@ -1215,6 +1312,8 @@ class TeamSupervisor:
         status = self.reg.status(spec.slug) or "running"
         if m is None:
             self._finish(rid, f"{who[:60] or 'that member'} is not in this team", action, status)
+        elif action == "member_sleep":
+            self._finish(rid, self._sleep_on_command(spec, m, status), action, status)
         elif status == "stopped":
             self._finish(rid, "the team is stopped: resume the whole team first", action, status)
         elif action == "member_stop":

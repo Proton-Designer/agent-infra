@@ -78,7 +78,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from string import Template
 
@@ -123,6 +123,8 @@ PEAK_EVERY_S = 5.0
 PEAK_EARLY_S = 30.0  # for this long it is looked at every second: a short job would otherwise be seen only while starting
 KIND_PEAKS, KINDS_KEPT = 5, 300  # the door's memory: this many peaks for this many kinds
 DOOR_BYTES = 2_000_000  # door.jsonl is moved aside past this; one older file is kept
+# a job that holds a test slot while others wait and does nothing: under this share of one core, for this long
+IDLE_CPU_PCT, IDLE_AFTER_S, IDLE_LOOK_S = 2, 300.0, 15.0
 clock = time.time  # tests put a virtual clock here
 USAGE = "usage: agent-job test|build|deploy [--urgent] [--card ID] [--what TEXT] -- <command...>  |  agent-job status [--json]  |  agent-job pass record|check <tree>  |  agent-job release --card ID|--off"
 
@@ -540,7 +542,7 @@ def _length_key(command: list[str], repo: str = "") -> str:
 
 def _lengths() -> dict[str, float]:
     got = _read(state_dir() / "lengths.json")
-    return {k: v for k, v in got.items() if isinstance(v, int | float)}
+    return {k: v for k, v in got.items() if isinstance(v, (int, float))}
 
 
 def _is_long(command: list[str], repo: str = "") -> bool:
@@ -583,7 +585,7 @@ def _line_file() -> dict:
     """The supervisor's file, {} when there is none or it is too old to go by."""
     got = _read(state_dir() / LINE_FILE)
     at = got.get("at")
-    if not isinstance(at, int | float) or clock() - at > LINE_STALE_S:
+    if not isinstance(at, (int, float)) or clock() - at > LINE_STALE_S:
         return {}
     return (
         got if all(isinstance(got.get(k), dict) for k in ("cards", "branches", "members")) else {}
@@ -1085,7 +1087,44 @@ def reap_group(pgid: int, slot: str, grace_s: float = 3.0) -> list[int]:
     return [pid for pid, _ in left]
 
 
-def _finish(child: subprocess.Popen, lane: str, started: float) -> tuple[int, int]:
+class _Idle:
+    """PRACTICE: says once that a job holds its slot and does nothing while others wait; nothing is stopped and nobody is told
+    but who reads the line's log or `status`. Only the job's own processes are seen: work it hands to another program (a
+    Docker machine) looks like nothing."""
+
+    def __init__(self, pid: int, slot: str, note: Path, entry: dict) -> None:
+        self.pid, self.slot, self.note, self.entry = pid, slot, note, entry
+        self.looked, self.since, self.said = clock(), None, False
+
+    def look(self) -> None:
+        now = clock()
+        if now - self.looked < IDLE_LOOK_S:
+            return
+        self.looked = now
+        cpu = job_cpu([self.pid]).get(self.pid)  # None: `ps` failed, so nothing is known
+        if cpu is None or cpu >= IDLE_CPU_PCT:
+            self.since = None
+            if self.entry.pop("idle_since", None) is not None:
+                self.note.write_text(json.dumps(self.entry))
+            return
+        self.since = now if self.since is None else self.since
+        waiting = len(_queue(self.slot))
+        if now - self.since < IDLE_AFTER_S or not waiting:
+            return
+        if "idle_since" not in self.entry:
+            self.entry["idle_since"] = self.since
+            self.note.write_text(json.dumps(self.entry))
+        if not self.said:
+            self.said = True
+            _door_line({
+                "at": now, "pid": os.getpid(), "who": self.entry.get("who"), "card": self.entry.get("card") or None,
+                "idle_s": round(now - self.since), "waiting": waiting, "would": "ask its owner",
+            })  # fmt: skip
+
+
+def _finish(
+    child: subprocess.Popen, lane: str, started: float, watch: Callable[[], None] | None = None
+) -> tuple[int, int]:
     """(exit code, peak memory in MB). A job that passes its lane's limit is stopped, the whole process group, and reported as 124."""
     limit = _setting(f"AGENT_JOBS_{lane.upper()}_LIMIT_S", LIMIT_S[lane], 1, 10**6)
     peak, looked = 0, 0.0
@@ -1096,6 +1135,12 @@ def _finish(child: subprocess.Popen, lane: str, started: float) -> tuple[int, in
         if clock() - looked >= (min(PEAK_EVERY_S, 1.0) if early else PEAK_EVERY_S):
             looked = clock()
             peak = max(peak, tree_memory_mb(child.pid))
+        if watch:
+            try:  # practice: it must never cost a job
+                watch()
+            except Exception as e:  # noqa: BLE001
+                _say(f"the look for an idle job failed: {type(e).__name__}")
+                watch = None
     if (rc := child.poll()) is not None:  # it ended by itself just as its time ran out
         return rc, peak
     _say(
@@ -1304,7 +1349,8 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False, car
             return 127
         if early:
             forward(early[0], None)
-        rc, peak = _finish(child, lane, started)
+        idle = _Idle(child.pid, slot, note, entry) if slot == HEAVY else None
+        rc, peak = _finish(child, lane, started, idle.look if idle else None)
         reap_group(child.pid, slot)
         rc = 128 - rc if rc < 0 else rc
         _leave_result(command, rc, started, session)
@@ -1467,6 +1513,8 @@ def main(argv: list[str]) -> int:
             )
             for e in lane["slots"]:
                 cpu = f" [{e['cpu_pct']}% CPU]" if "cpu_pct" in e else ""
+                if "idle_since" in e and lane["queued"]:
+                    cpu += f" - idle {round((clock() - e['idle_since']) / 60)} min while others wait: would ask {e.get('who', '?')}"
                 print(f"  running {_label(e)}{cpu}")
             if lane["peak_mb"]:
                 print(

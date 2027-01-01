@@ -111,3 +111,79 @@ def test_the_file_is_moved_aside_when_it_grows(host, monkeypatch):
         jobs._door_line({"n": n, "pad": "x" * 20})
     assert lines(host) == [{"n": 2, "pad": "x" * 20}]
     assert json.loads((host / "jobs" / "door.jsonl.1").read_text())["n"] == 1
+
+
+class Watched:
+    """One running job under a virtual clock: its CPU and who waits are what the test says."""
+
+    def __init__(self, host, monkeypatch) -> None:
+        self.now, self.queue = 1000.0, [host / "ticket"]
+        self.cpu: int | None = 0
+        monkeypatch.setattr(jobs, "clock", lambda: self.now)
+        monkeypatch.setattr(
+            jobs, "job_cpu", lambda pids: {} if self.cpu is None else {pids[0]: self.cpu}
+        )
+        monkeypatch.setattr(jobs, "_queue", lambda slot: self.queue)
+        (host / "jobs").mkdir(exist_ok=True)
+        self.note = host / "jobs" / "heavy.holder"
+        self.idle = jobs._Idle(4321, jobs.HEAVY, self.note, {"who": "eng", "card": "c1"})
+
+    def run(self, seconds: float) -> None:
+        end = self.now + seconds
+        while self.now < end:
+            self.now += jobs.IDLE_LOOK_S
+            self.idle.look()
+
+
+def test_a_job_that_does_nothing_for_five_minutes_while_others_wait_is_named_once(
+    host, monkeypatch
+):
+    job = Watched(host, monkeypatch)
+    job.cpu = 1
+    job.run(jobs.IDLE_AFTER_S - jobs.IDLE_LOOK_S)
+    assert not (host / "jobs" / "door.jsonl").exists() and not job.note.exists()
+    job.run(900)
+    (line,) = lines(host)
+    assert (line["who"], line["card"], line["would"], line["waiting"]) == (
+        "eng",
+        "c1",
+        "ask its owner",
+        1,
+    )
+    assert line["idle_s"] >= jobs.IDLE_AFTER_S and json.loads(job.note.read_text())["idle_since"]
+    job.cpu = 80  # it works again: status stops saying it, the line stays as it was
+    job.run(60)
+    assert "idle_since" not in json.loads(job.note.read_text()) and len(lines(host)) == 1
+
+
+@pytest.mark.parametrize("why", ["it works", "nobody waits", "ps failed"])
+def test_no_line_for_a_job_that_works_or_that_nobody_waits_for(host, monkeypatch, why):
+    job = Watched(host, monkeypatch)
+    if why == "it works":
+        job.cpu = jobs.IDLE_CPU_PCT
+    elif why == "nobody waits":
+        job.queue = []
+    else:
+        job.cpu = None
+    job.run(1200)
+    assert not (host / "jobs" / "door.jsonl").exists() and not job.note.exists()
+
+
+def test_a_burst_of_work_starts_the_five_minutes_again(host, monkeypatch):
+    job = Watched(host, monkeypatch)
+    for _ in range(4):
+        job.run(jobs.IDLE_AFTER_S - 60)
+        job.cpu = 50
+        job.run(jobs.IDLE_LOOK_S)
+        job.cpu = 0
+    assert not (host / "jobs" / "door.jsonl").exists()
+
+
+def test_status_says_which_running_job_is_idle(host, monkeypatch, capsys):
+    held = {"who": "eng", "lane": "test", "what": "a slow one", "since": jobs.clock() - 900, "pid": 1, "idle_since": jobs.clock() - 600}  # fmt: skip
+    empty = {"slots": [], "of": 1, "queued": [], "peak_mb": {}}
+    said = {jobs.HEAVY: {**empty, "slots": [held], "queued": [{"who": "other", "position": 1, "eta_s": None}]}, "deploy": empty,
+            "memory_pressure": 1, "memory_free_pct": 50, "disk_free_gb": None, "disk_hold": ""}  # fmt: skip
+    monkeypatch.setattr(jobs, "status", lambda: said)
+    assert jobs.main(["status"]) == 0
+    assert "idle 10 min while others wait: would ask eng" in capsys.readouterr().out

@@ -92,6 +92,13 @@ Not exercised live (covered by tests on a fake claude): compaction at a threshol
 New team asks for it when `HUB_PLAN_ACCOUNTS` names more than one (`main=@a,claude-b=@b`). The team's policy `claude_account` holds the label; the host turns it into its own folder (`main` = `~/.claude` with `CLAUDE_CONFIG_DIR` unset, `claude-b` = `~/.claude-b`) and refuses a start when nobody is signed in there. Usage pauses follow that account. A stopped team can be switched on its page: its next start continues from the RESUME_PLANs. Conversations stay in the account they were held in: the first start there begins new ones, and switching back reopens the old ones.
 On creation and on Start the host opens one window attached to the team's tmux session: Ghostty for `main`, Terminal for any other. Closing it stops nothing; none opens when the session is already on screen.
 
+## agent-job: a job that holds a slot and does nothing (practice)
+
+A test or build job whose processes used under 2% of a core for 5 minutes while another waits gets one line in `door.jsonl`
+(`"would": "ask its owner"`, with who, card, seconds idle and how many waited), and `agent-job status` says so while it lasts.
+Nothing is stopped and nobody is messaged. Only the job's own processes are seen: a job whose work runs in Docker or another
+program it does not start can look idle when it is not.
+
 ## agent-job: the order of the line by card (practice)
 
 The old order still decides every start (`--urgent` counts as before). Beside it, each start writes to
@@ -139,7 +146,9 @@ restarts nothing ("practice": leftovers only say what a later step would do). It
   typed words, question, a conversation that moved within an hour); the hub adds what only it knows (the setting, an unread message,
   an open question, a directive not yet answered, a card waiting for its verdict, a card worked on in the last 3 h) and keeps a line in `sleep_practice` on each
   change and every 10 minutes (7 days). The resource panel says who would sleep. With the hub out of reach no line is written.
-- Asleep and awake (RM-6 step 2): the supervisor can close one member to sleep (`sleep_member`; **nothing calls it yet**) and
+- Asleep and awake (RM-6 steps 2, 3a): the supervisor closes one member to sleep only on command (off until
+  `HUB_SLEEP_COMMAND_TEAMS` names the team; `curl -X POST -H "Authorization: Bearer $HUB_TOKEN"
+  "$HUB_URL/v1/teams/<team>/members/<agent>/sleep"` by that team's lead, then `GET /v1/provision-runs/<id>` for the answer) and
   opens it again by itself. While a member sleeps no crash check restarts it and no ring reaches it. It is opened, two at a
   time, when a message or card gives a reason (docs/20-messaging-hub.md, "Asleep, and what wakes") or somebody presses Wake on
   the team page: the same conversation (`--resume`), Remote Control as it was, then the ring. Two failed starts are told to
