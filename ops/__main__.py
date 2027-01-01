@@ -93,7 +93,11 @@ def cmd_run(a: argparse.Namespace) -> int:
         return 0
     os.chdir(lay.data)  # NOT the repo: pydantic's env_file=".env" would otherwise load a dev .env
     # through ops/supervise.py: the service runs in its own process group and nothing of it survives a stop
-    sup = [sys.executable, "-I", "-S", str(REPO / "ops" / "supervise.py"), *cmd]
+    takeover = site.get(
+        "HUB_TAKEOVER", "practice"
+    )  # what a start does with an older copy still running: on | practice | off
+    flags = ["--name", a.service, "--run-dir", str(lay.data / "run"), "--takeover", takeover if takeover in ("on", "off") else "practice"]  # fmt: skip
+    sup = [sys.executable, "-I", "-S", str(REPO / "ops" / "supervise.py"), *flags, "--", *cmd]
     os.execve(sup[0], sup, env)  # noqa: S606 (fixed argv, minimal env)
     return 0  # unreachable
 
