@@ -9,6 +9,9 @@
 #      per outage. With HUB_DEADMAN=on (docs/runbooks/off-site-alarm.md) a dead hub is left to that alarm, so it rings once, but only
 #      while the hub's /readyz said that the alarm is armed; the Brain is still told from here.
 #
+#      With HUB_HEARTBEAT_AGAIN=on a second and last line follows when it is still down after 120 failed checks (two hours), whoever
+#      rang first; between 23:00 and 07:00 it waits for 07:00.
+#
 #   4. the keeper (scripts/keeper.sh) leaves a sign of life at every run: older than 5 minutes, it is started again from here, and after
 #      three such starts Ayman is told. The keeper does the same for this program. Also while nothing else here is switched on.
 #
@@ -16,7 +19,7 @@
 # prod.env (they are read, never sourced). The token is in the Keychain (item agent-hub-heartbeat, account heartbeat). Token and
 # URLs reach curl on stdin, so none of them shows in `ps`; nothing here prints them. The alert carries no hub content.
 # Exit 0 = healthy or off, 1 = a check or the ping failed, 2 = not set up (no token).
-# Env overrides (tests): HEARTBEAT_MINUTE, HEARTBEAT_TELL_S, CURL, SECURITY, MEMORY_PRESSURE, AGENT_INFRA_DATA, HUB_HEARTBEAT_HUB_URL, HUB_HEARTBEAT_BRAIN_URL.
+# Env overrides (tests): HEARTBEAT_MINUTE, HEARTBEAT_HOUR, HEARTBEAT_TELL_S, CURL, SECURITY, MEMORY_PRESSURE, AGENT_INFRA_DATA, HUB_HEARTBEAT_HUB_URL, HUB_HEARTBEAT_BRAIN_URL.
 set -uo pipefail
 CURL="${CURL:-curl}"; SECURITY="${SECURITY:-security}"; MEMORY_PRESSURE="${MEMORY_PRESSURE:-memory_pressure}"
 DATA="${AGENT_INFRA_DATA:-$HOME/Library/Application Support/agent-infra}"
@@ -24,6 +27,7 @@ HUB="${HUB_HEARTBEAT_HUB_URL:-http://127.0.0.1:8700}"
 BRAIN="${HUB_HEARTBEAT_BRAIN_URL:-http://127.0.0.1:8710/healthz}"
 FAILS_BEFORE_ALERT=3
 FAILS_WHILE_READY=10
+FAILS_BEFORE_AGAIN=120
 STATE="$DATA/heartbeat"
 
 setting() {  # setting NAME: the environment wins, else the last NAME= line of prod.env, quotes stripped
@@ -92,21 +96,23 @@ request() {
 }
 
 # What must be remembered from one run to the next is also kept in the TIME of two files (tried on a full disk: nothing can be
-# written there, not even an empty file, but the time of a file that is there can be set). `count`: the minute of 1 Jan 2000 is the
-# number of failed checks in a row, 59 at most. `rang`: the year 2001 = this outage has been told.
+# written there, not even an empty file, but the time of a file that is there can be set). `count`: the minutes since
+# the start of 1 Jan 2000 are the number of failed checks in a row, 1439 at most. `rang`, `again`: the year 2001 = this outage has
+# been told, and told a second time.
 # shellcheck source=../integrations/launchd/lib.sh
 . "$(dirname "$0")/../integrations/launchd/lib.sh" 2>/dev/null || echo "heartbeat: integrations/launchd/lib.sh is not beside scripts/: with a full disk it cannot count" >&2
 year_of() { file_time "$1" %Y 2>/dev/null; }
 set_time() { { [ -e "$1" ] || : >"$1"; } 2>/dev/null; touch -c -t "$2" "$1" 2>/dev/null; }
 keep_fails() {
   { echo "$1" >"$STATE/fails"; } 2>/dev/null
-  set_time "$STATE/count" "2000010100$(printf %02d $(($1 > 59 ? 59 : $1)))"
+  local n=$(($1 > 1439 ? 1439 : $1))
+  set_time "$STATE/count" "20000101$(printf %02d%02d $((n / 60)) $((n % 60)))"
 }
 fails="$(cat "$STATE/fails" 2>/dev/null || echo 0)"
 case "$fails" in '' | *[!0-9]*) fails=0 ;; esac
 if [ "$(year_of "$STATE/count")" = 2000 ]; then
-  n=$((10#$(file_time "$STATE/count" %M)))
-  [ "$n" = 59 ] && [ "$fails" -gt 59 ] || fails="$n"
+  n=$((10#$(file_time "$STATE/count" %H) * 60 + 10#$(file_time "$STATE/count" %M)))
+  [ "$n" = 1439 ] && [ "$fails" -gt 1439 ] || fails="$n"
 fi
 
 # SAY: a sentence left in run/say/<name>.txt (ops/dbguard.py, ops/backup.py, the keeper) is passed on once; a new text again. Straight
@@ -178,6 +184,7 @@ fi
 if [ -z "$what" ]; then
   rm -f "$STATE/alerted"
   set_time "$STATE/rang" 200001010000
+  set_time "$STATE/again" 200001010000
   keep_fails 0
   [ -n "$PING_URL" ] || exit 0
   free="$("$MEMORY_PRESSURE" -Q 2>/dev/null | sed -n 's/.*free percentage: *\([0-9][0-9]*\)%.*/\1/p' | head -n 1)"
@@ -192,6 +199,18 @@ fi
 fails=$((fails + 1))
 keep_fails "$fails"
 echo "heartbeat: check failed ($what), $fails in a row" >&2
+if [ "$fails" -ge "$FAILS_BEFORE_AGAIN" ] && [ -n "$NTFY_URL" ] && [ "$(year_of "$STATE/again")" != 2001 ] && [ "$(setting HUB_HEARTBEAT_AGAIN)" = on ]; then
+  hour=$((10#${HEARTBEAT_HOUR:-$(date +%H)}))
+  if [ "$hour" -ge 7 ] && [ "$hour" -lt 23 ]; then
+    if request "$NTFY_URL" "header = \"Title: agent-infra is still down\"" \
+      "data = \"The $what on the Mac Mini has not answered for $((fails / 60)) hours. This is the last message about it.\""; then
+      set_time "$STATE/again" 200101010000
+      echo "$(date +%s) $what" >>"$STATE/alerts"
+    else
+      echo "heartbeat: the second alert could not be sent; trying again next run" >&2
+    fi
+  fi
+fi
 if [ -e "$STATE/offsite" ]; then
   case "$what:$ready" in
     # it finds itself well: a locked database it notices after 5 to 6 minutes and rings itself. Later than that it never will: said here

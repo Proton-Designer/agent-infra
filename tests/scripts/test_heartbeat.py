@@ -389,17 +389,88 @@ def test_with_a_full_disk_a_dead_hub_is_still_told_once_per_outage(tmp_path):
     assert rig.calls().count("ntfy") == 0  # two are not three
 
 
-def test_more_than_an_hour_of_failed_checks_is_counted_right_while_there_is_room(tmp_path):
+def test_more_than_a_day_of_failed_checks_is_counted_right_while_there_is_room(tmp_path):
     rig = Rig(tmp_path)
     rig.down("hub")
     rig.down("ntfy")
     rig.run()
-    (rig.data / "heartbeat" / "fails").write_text("75\n")
-    at = time.mktime((2000, 1, 1, 0, 59, 0, 0, 0, -1))
+    (rig.data / "heartbeat" / "fails").write_text("1500\n")
+    at = time.mktime((2000, 1, 1, 23, 59, 0, 0, 0, -1))
     os.utime(rig.data / "heartbeat" / "count", (at, at))
     rig.down("ntfy", False)
     rig.run()
-    assert "failed 76 checks in a row" in (tmp_path / "cfg_ntfy").read_text()
+    assert "failed 1501 checks in a row" in (tmp_path / "cfg_ntfy").read_text()
+
+
+def _failed(rig: Rig, n: int) -> None:
+    """As after n failed checks in a row."""
+    at = time.mktime((2000, 1, 1, n // 60, n % 60, 0, 0, 0, -1))
+    (rig.data / "heartbeat" / "fails").write_text(f"{n}\n")
+    os.utime(rig.data / "heartbeat" / "count", (at, at))
+
+
+@pytest.mark.parametrize("first", ["heartbeat", "off-site alarm"])
+@pytest.mark.parametrize("full_disk", [False, True])
+def test_still_down_after_two_hours_rings_a_second_and_last_time(tmp_path, first, full_disk):
+    rig = Rig(tmp_path)
+    on = {"HUB_HEARTBEAT_AGAIN": "on", "HEARTBEAT_HOUR": "14"}
+    if first == "off-site alarm":
+        on["HUB_DEADMAN"] = "on"
+        (tmp_path / "readyz").write_text(readyz("off-site alarm armed"))
+    rig.run(**on)
+    (tmp_path / "readyz").unlink(missing_ok=True)
+    state = rig.data / "heartbeat"
+    rig.down("hub")
+    for _ in range(4):
+        rig.run(**on)
+    assert rig.calls().count("ntfy") == (first == "heartbeat")
+    _failed(rig, 118)
+    if full_disk:  # only the time of a file can still be set
+        (state / "fails").unlink()
+        (state / "fails").mkdir()
+    rig.run(**on)
+    assert rig.calls().count("ntfy") == 0  # 119
+    for _ in range(3):
+        rig.run(**on)
+    assert rig.calls().count("ntfy") == 1
+    assert "has not answered for 2 hours" in (tmp_path / "cfg_ntfy").read_text()
+    _failed(rig, 600) if not full_disk else None
+    rig.run(**on)
+    assert rig.calls().count("ntfy") == 0  # the last one
+    rig.down("hub", False)
+    rig.run(**on)
+    rig.down("hub")
+    rig.run(**on)
+    _failed(rig, 130) if not full_disk else os.utime(
+        state / "count", (time.mktime((2000, 1, 1, 2, 10, 0, 0, 0, -1)),) * 2
+    )
+    rig.calls()
+    rig.run(**on)
+    assert "ntfy" in rig.calls()  # the next outage has its own
+
+
+def test_the_second_ring_waits_for_the_morning_and_is_off_by_default(tmp_path):
+    rig = Rig(tmp_path)
+    rig.run()
+    rig.down("hub")
+    for _ in range(3):
+        rig.run()
+    _failed(rig, 300)
+    rig.calls()
+    for hour in ("23", "00", "06"):
+        rig.run(HUB_HEARTBEAT_AGAIN="on", HEARTBEAT_HOUR=hour)
+    rig.run(HEARTBEAT_HOUR="12")  # not switched on
+    assert rig.calls().count("ntfy") == 0
+    rig.down("ntfy")
+    rig.run(
+        HUB_HEARTBEAT_AGAIN="on", HEARTBEAT_HOUR="07"
+    )  # could not be sent: again at the next run
+    rig.down("ntfy", False)
+    rig.calls()
+    for _ in range(2):
+        rig.run(HUB_HEARTBEAT_AGAIN="on", HEARTBEAT_HOUR="07")
+    assert rig.calls().count("ntfy") == 1
+    assert "has not answered for 5 hours" in (tmp_path / "cfg_ntfy").read_text()
 
 
 def test_with_a_full_disk_a_sentence_goes_out_once_an_hour_and_not_every_minute(tmp_path):
