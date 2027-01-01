@@ -199,6 +199,10 @@ SERVICE = "team-supervisor"
 PARTS = ["main", "members", "machine", "disk", "memory", "guard", "jobs"]
 
 
+SERVER_NOTE, REPAIR_SWITCH = "tmux-server.json", "tmux-repair.on"  # F9, in the state folder
+SOCKET_SAY_S = 5.0  # a lost socket file is said once it has been gone this long
+SOCKET_SAY_ON_S = 60.0  # with the repair switched on: only if it did not help within this
+
 # A hub that says no (ApiError) or is not there at all (the rest). A step that only tells the hub catches these, so that what the
 # host does by itself goes on: watching, starting a crashed member again, the signs of life
 HUB_AWAY = (ApiError, httpx.TransportError, ConnectionError, TimeoutError)
@@ -252,6 +256,7 @@ class TeamSupervisor:
         )
         self._last_report: dict[str, float] = {}
         self._healed: dict[tuple[str, str], float] = {}  # (team, member) -> last wake repair
+        self._socket_lost: dict[str, Any] | None = None  # the lost tmux socket being dealt with
         self._ring_results: dict[
             str, dict[str, str]
         ] = {}  # DELIVERY-LOOP C: team -> {member: rung | skipped:<why> | no_pane}, reported next
@@ -888,25 +893,29 @@ class TeamSupervisor:
         does not wait for the next tick."""
         until = clock() + seconds
         while True:
-            try:
-                self.handle_runs()
-            except Exception as e:  # noqa: BLE001  the supervisor itself never dies
-                self.log("tick_error", error=f"{type(e).__name__}: {str(e)[:120]}")
-            self.handle_doorbells()
-            try:
-                self.wake_sleepers()
-            except Exception as e:  # noqa: BLE001
-                self.log("wake_error", error=f"{type(e).__name__}: {str(e)[:120]}")
-            if flow := getattr(self, "signin", None):
-                flow.run_restarts(lambda label: signin_restart.restart(self, label))
-                try:
-                    self.signin_watch.step(self)
-                except Exception as e:  # noqa: BLE001  the supervisor itself never dies
-                    self.log("signin_watch_failed", error=type(e).__name__)
+            if not self.socket_gone():  # else nothing is taken up, rung or started: see socket_gone
+                self._between_ticks()
             left = until - clock()
             if left <= 0:
                 return
             sleep(min(max(poll, 0.2), left))
+
+    def _between_ticks(self) -> None:
+        try:
+            self.handle_runs()
+        except Exception as e:  # noqa: BLE001  the supervisor itself never dies
+            self.log("tick_error", error=f"{type(e).__name__}: {str(e)[:120]}")
+        self.handle_doorbells()
+        try:
+            self.wake_sleepers()
+        except Exception as e:  # noqa: BLE001
+            self.log("wake_error", error=f"{type(e).__name__}: {str(e)[:120]}")
+        if flow := getattr(self, "signin", None):
+            flow.run_restarts(lambda label: signin_restart.restart(self, label))
+            try:
+                self.signin_watch.step(self)
+            except Exception as e:  # noqa: BLE001  the supervisor itself never dies
+                self.log("signin_watch_failed", error=type(e).__name__)
 
     def handle_doorbells(self) -> None:
         """WAKE-IDLE-FAST: the hub's doorbell requests are fetched every second like the runs, not with the 30 s state report, so a
@@ -2097,41 +2106,76 @@ class TeamSupervisor:
         return t
 
     # ------------------------------------------------------------------ the per-team loop
-    def socket_gone(self) -> bool:
-        """F9: the tmux server runs but its socket file is gone, so every member would look dead and be started a second time.
-        While that is so nobody is looked at; `HUB_TMUX_REPAIR=on` asks the server to make the file again (SIGUSR1, tmux's own
-        way). Which process that is was written down while it answered: its pid AND start time, never a name."""
+    def note_server(self) -> None:
+        """F9: which process the tmux server is, written down while it answers: its pid AND start time, never a name."""
         ask = getattr(self.t, "server", None)
-        if ask is None:
-            return False
-        note = self.reg.base / "tmux-server.json"
-        if there := ask():
-            pid, sock = there
-            if info := jobs.proc_info(pid):
-                seen = json.dumps({"pid": pid, "start": info[0], "socket": sock})
-                if not note.is_file() or note.read_text() != seen:
-                    note.write_text(seen)
-            return False
+        if ask is None or not (there := ask()):
+            return
+        pid, sock = there
+        if info := jobs.proc_info(pid):
+            seen = json.dumps({"pid": pid, "start": info[0], "socket": sock})
+            note = self.reg.base / SERVER_NOTE
+            if not note.is_file() or note.read_text() != seen:
+                note.write_text(seen)
+
+    def socket_gone(self) -> int | None:
+        """The pid of a tmux server that runs while its socket file is gone. Every member would then look dead and be started a
+        second time in a second server, so while it is so nothing here is looked at, started or taken up. Only files and the
+        process table are read: cheap enough to ask every second."""
         try:
-            last = json.loads(note.read_text())
+            last = json.loads((self.reg.base / SERVER_NOTE).read_text())
             pid, start, sock = int(last["pid"]), float(last["start"]), str(last["socket"])
         except (OSError, ValueError, KeyError, TypeError):
-            return False
+            return None
+        if pid <= 1 or os.path.exists(sock):
+            return None
         info = jobs.proc_info(pid)
-        if pid <= 1 or os.path.exists(sock) or info is None or info[1] or abs(info[0] - start) > 1:
-            return False  # the server is gone (or the pid is another's by now): its members are dead for real
-        on = os.environ.get("HUB_TMUX_REPAIR") == "on"
+        if info is None or info[1] or abs(info[0] - start) > 1:
+            return None  # the server is gone (or the pid is another's by now): its members are dead for real
+        return pid
+
+    def _lost_socket(self, pid: int, now: float) -> None:
+        """One event: one line in the log, and one message to each team lead here with the command that repairs it. With the
+        repair switched on (`HUB_TMUX_REPAIR=on` in this process's environment, or the file `tmux-repair.on` in the state
+        folder) the server is asked to make the file again (SIGUSR1, tmux's own way) and the leads hear only if that did not
+        help for a minute."""
+        on = os.environ.get("HUB_TMUX_REPAIR") == "on" or (self.reg.base / REPAIR_SWITCH).exists()
+        event = self._socket_lost
+        if event is None or event["pid"] != pid:
+            event = self._socket_lost = {"pid": pid, "since": now, "told": set()}
+            did = "asked for it again" if on else "would ask for it again"
+            self.log("tmux_socket_gone", pid=pid, did=did)
         if on:
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.kill(pid, signal.SIGUSR1)
-        self.log(
-            "tmux_socket_gone",
-            pid=pid,
-            did="asked for it again" if on else "would ask for it again",
+        if now - event["since"] < (SOCKET_SAY_ON_S if on else SOCKET_SAY_S):
+            return  # a server that is just ending looks the same for a moment
+        tried = "It was asked to make the file again and has not. " if on else ""
+        text = (
+            f"tmux on {self.host}: the socket file of the running server is gone, so no team on this host is looked after "
+            f"until it is back (nothing is started or restarted). {tried}This one command on {self.host} brings it back: "
+            f"kill -USR1 {pid}. Please tell Ayman."
         )
-        return True
+        for slug in self.reg.slugs():
+            loaded = self.reg.load(slug)
+            if loaded is None or loaded[1] not in ("running", "paused"):
+                continue
+            lead = loaded[0].lead.agent_id
+            if lead in event["told"]:
+                continue
+            try:
+                self.api.send_dm(lead, text, {"kind": "tmux_socket_gone", "host": self.host})
+            except HUB_AWAY:
+                continue  # said again at the next pass, until it was sent
+            event["told"].add(lead)
 
     def tick(self) -> None:
+        if pid := self.socket_gone():  # first: a run taken up now would start a second tmux server
+            self._lost_socket(pid, self.clock())
+            beats.beat(SERVICE, "main")
+            return
+        self._socket_lost = None
+        self.note_server()
         try:
             self.handle_runs()
         except Exception as e:
@@ -2139,9 +2183,6 @@ class TeamSupervisor:
                 raise
             # what the hub asked for waits for it; the teams of this host are looked after all the same
             self.log("runs_skipped", error=f"{type(e).__name__}: {str(e)[:120]}")
-        if self.socket_gone():
-            beats.beat(SERVICE, "main")
-            return
         now, worked, failed = self.clock(), 0, 0
         for slug in self.reg.slugs():
             loaded = self.reg.load(slug)

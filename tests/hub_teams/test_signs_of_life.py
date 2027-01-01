@@ -190,11 +190,8 @@ def test_an_adopted_member_comes_back_once_while_the_hub_is_away(idrig, monkeypa
     assert idrig.host.opened == [E1]
 
 
-@needs_tmux
-def test_a_lost_socket_file_starts_nobody_twice_and_is_asked_for_again_when_switched_on(
-    rig,  # noqa: F811
-    monkeypatch,
-):
+def lose_the_socket(rig):  # noqa: F811
+    """A provisioned team whose tmux server was written down, then the server's socket file removed. Returns (pid, socket)."""
     assert rig.provision().ok
     s = rig.spec()
     assert wait_for(lambda: all(rig.launcher.member_alive(s, m) for m in s.members))
@@ -205,17 +202,52 @@ def test_a_lost_socket_file_starts_nobody_twice_and_is_asked_for_again_when_swit
         own + os.sep
     )  # never the server the real teams live in
     os.unlink(sock)
+    return pid, sock
+
+
+@needs_tmux
+def test_a_lost_socket_file_starts_nobody_twice_and_takes_up_no_run(rig, monkeypatch):  # noqa: F811
     monkeypatch.delenv("HUB_TMUX_REPAIR", raising=False)
-    rig.now += 60
-    rig.sup.tick()
-    assert not os.path.exists(sock)  # practice: only said
+    pid, sock = lose_the_socket(rig)
+    note = (rig.sup.reg.base / supervisor.SERVER_NOTE).read_text()
+    rig.hub.requested.append({"id": "while-gone", "action": "start"})
+    rig.hub.dms.clear()
+    for _ in range(3):
+        rig.now += 60
+        rig.sup.tick()
+        rig.sup.await_runs(0)
+    assert "while-gone" not in rig.hub.claimed and not os.path.exists(sock)
+    assert (rig.sup.reg.base / supervisor.SERVER_NOTE).read_text() == note  # no second server
+    assert not [e for e, _ in rig.events if e == "member_restart"]
+    # practice: one line in the log and one message to the lead for the whole event, with the command
     assert [k["did"] for e, k in rig.events if e == "tmux_socket_gone"] == [
         "would ask for it again"
     ]
-    monkeypatch.setenv("HUB_TMUX_REPAIR", "on")
-    rig.sup.tick()
+    said = [(to, text) for to, text, data in rig.hub.dms if data.get("kind") == "tmux_socket_gone"]
+    assert [to for to, _ in said] == [rig.spec().lead.agent_id]
+    assert f"kill -USR1 {pid}." in said[0][1]
+
+
+@needs_tmux
+def test_a_lost_socket_is_asked_for_when_switched_on_and_said_only_if_that_fails(rig, monkeypatch):  # noqa: F811
+    monkeypatch.delenv("HUB_TMUX_REPAIR", raising=False)
+    pid, sock = lose_the_socket(rig)
+    rig.hub.dms.clear()
+    (rig.sup.reg.base / supervisor.REPAIR_SWITCH).touch()  # the switch a person can set
+    with monkeypatch.context() as deaf:  # the server does not hear the ask
+        asked: list[int] = []
+        deaf.setattr(supervisor.os, "kill", lambda p, _sig: asked.append(p))
+        rig.sup.tick()
+        rig.now += 30
+        rig.sup.tick()
+        assert asked == [pid, pid] and not rig.hub.dms
+        rig.now += 31
+        rig.sup.tick()
+        assert [data["kind"] for _, _, data in rig.hub.dms] == ["tmux_socket_gone"]
+    rig.sup.tick()  # now it hears
     assert wait_for(lambda: os.path.exists(sock))
     assert rig.tmux.server()[0] == pid
     rig.now += 60
     rig.sup.tick()
+    assert len(rig.hub.dms) == 1
     assert not [e for e, _ in rig.events if e == "member_restart"]
