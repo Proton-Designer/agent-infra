@@ -35,7 +35,7 @@ class Files:
 
 
 def main() -> None:
-    window.show = lambda spec: None
+    window.show = lambda *_: None  # no terminal window for the copy's teams
     tokens = Path(os.environ["DRILL_TOKENS"])
     sup = runtime.build(store=Files(tokens))
     sup.launcher.token_cmd = f"cat {shlex.quote(str(tokens))}/{{agent}}"
