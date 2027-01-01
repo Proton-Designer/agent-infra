@@ -146,7 +146,8 @@ def repair_does_not_hold(c: copy.Copy, r: Result) -> None:
     os.kill(frozen[-1], signal.SIGSTOP)
 
     def terms() -> int:
-        return sum(x.startswith("hub: term") for x in keeper_lines(c)[before:])
+        # the restarts themselves: "it answers again" and "the repair did not help" are notes about one, with the same step
+        return sum(x.startswith("hub: term (it has not answered") for x in keeper_lines(c)[before:])
 
     def told() -> list[str]:
         assert c.alarms
