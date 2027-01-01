@@ -73,7 +73,7 @@ class Decision:
     notes: list = field(
         default_factory=list
     )  # for the list of incidents: {service, what, did, held}
-    say: list = field(default_factory=list)  # sentences for Ayman
+    say: list = field(default_factory=list)  # (service, sentence for Ayman)
 
 
 def fresh() -> dict:
@@ -283,7 +283,7 @@ def _begin(s, m: dict, a: Answer, world: World, out: Decision) -> None:
             out.notes.append(_note(s, why, "gave up", False))
             if not m["told"]:
                 m["told"] = True
-                out.say.append(_sentence(s, m))
+                out.say.append((s.name, _sentence(s, m)))
             return
     tried.append(world.now)
     m.update(phase="repairing", step=do, since=world.now, pid=a.pid)

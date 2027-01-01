@@ -36,7 +36,7 @@ class Mini:
             self.state = d.state
             self.steps += [(d.step.service, d.step.do)] if d.step else []
             self.notes += d.notes
-            self.say += d.say
+            self.say += [text for _, text in d.say]
             self.now += every
         return self.steps
 
