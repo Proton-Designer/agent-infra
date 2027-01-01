@@ -1,7 +1,8 @@
 """A stateful fake launchctl for the installer tests (TASK-071). Loaded jobs are files in <state>/loaded; behaviours are switched
 by files in <state>: eio=N (the next N bootstraps fail with EIO), always_fail, already (bootstrap says "already loaded"),
 noop (bootstrap exits 0 but loads nothing), never_gone (bootout does not unload), gone_after=N (the job still answers `print`
-for N more calls after bootout), not_running (a loaded job says state = waiting)."""
+for N more calls after bootout), not_running (a loaded job says state = waiting),
+waiting.LABEL (only that one does)."""
 
 from pathlib import Path
 
@@ -13,7 +14,7 @@ case "$1" in
   print)
     if [ -f "$S/gone_after" ]; then n=$(cat "$S/gone_after"); if [ "$n" -gt 0 ]; then echo $((n-1)) > "$S/gone_after"; echo "state = running"; exit 0; fi; fi
     [ -f "$S/loaded/$l" ] || {{ echo "Could not find service" >&2; exit 113; }}
-    if [ -f "$S/not_running" ]; then echo "state = waiting"; else echo "state = running"; echo "pid = 123"; fi ;;
+    if [ -f "$S/not_running" ] || [ -f "$S/waiting.$l" ]; then echo "state = waiting"; else echo "state = running"; echo "pid = 123"; fi ;;
   bootout)
     [ -f "$S/loaded/$l" ] || exit 3
     [ -f "$S/never_gone" ] || rm -f "$S/loaded/$l"; exit 0 ;;
