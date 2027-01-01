@@ -11,6 +11,7 @@ import time
 import urllib.request
 from datetime import datetime
 
+from hub_node.actions import TMUX_TEXT
 from scripts.breakit import copy, guard, team
 from scripts.breakit.rows import GREEN, RED, Result, hub_argv, keeper_lines, row, said_since
 
@@ -289,3 +290,123 @@ def storm_after_stop(c: copy.Copy, r: Result) -> None:
 )
 def planted_storm(c: copy.Copy, r: Result) -> None:
     _after_stop(c, r, "planted", 0)
+
+
+OWN = "drillown"
+
+
+@row(
+    "own-tmux-server",
+    "tmux sessions",
+    "a ring into a team with a tmux server of its own, then that server killed",
+)
+def own_tmux_server(c: copy.Copy, r: Result) -> None:
+    ensure(c)
+    team.ensure(c)
+    (c.root / "home" / ".claude").mkdir(
+        exist_ok=True
+    )  # the stand-ins name it as their config folder
+    switch = c.root / "state" / "teams" / "own-tmux.on"
+    switch.touch()
+    label = f"team-{OWN}"
+    sock = team.socket_of(c.root).parent / label
+
+    def own_windows() -> dict[str, str]:
+        out = team.on_own_server(
+            c, sock, "list-panes", "-a", "-F", "#{window_name} #{pane_pid}"
+        ).stdout
+        return dict(line.split() for line in out.splitlines())
+
+    try:
+        if not team.run_states(c, OWN):
+            team.create(c, OWN, "Own team")
+
+        def made() -> bool:
+            return ("_run", "succeeded") in team.run_states(c, OWN) and len(own_windows()) >= 2
+
+        if copy.wait_for(lambda: sock.exists() and made(), 360, 3) is None:
+            r.detected = "the team never came up in a server of its own"
+            r.recovered, r.says, r.colour = "not tried", "nothing", RED
+            return
+        apart = team.tmux(c, "has-session", "-t", f"={label}").returncode != 0
+        others = team.windows(c)
+        ((member,),) = _sql(
+            c, "SELECT id FROM agents WHERE id LIKE ? AND revoked_at IS NULL", f"{OWN}-engineer%"
+        )
+        registered = "SELECT COUNT(*) FROM agents WHERE id=? AND wake IS NOT NULL"
+        copy.wait_for(lambda: _sql(c, registered, member)[0][0], 180, 3)
+
+        def lines() -> dict[tuple[str, str], int]:
+            """How often each window of both teams shows the ring line, as {(session, window): count}."""
+            shot = ("capture-pane", "-p", "-J", "-S", "-200", "-t")
+            got = {}
+            for w in own_windows():
+                text = team.on_own_server(c, sock, *shot, f"={label}:={w}").stdout
+                got[label, w] = text.count(TMUX_TEXT[:25])
+            for w in others:
+                text = team.tmux(c, *shot, f"=team-{team.TEAM}:={w}").stdout
+                got[f"team-{team.TEAM}", w] = text.count(TMUX_TEXT[:25])
+            return got
+
+        before_lines = lines()  # what was typed before this row looked is not this row's
+        since = _sql(c, "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')")[0][0]
+        t0, sent = time.time(), 0.0
+
+        def rung() -> bool:
+            nonlocal sent
+            if time.time() - sent > 75:
+                sent = time.time()
+                _dm(c, c.tokens["owner"], member, "drill: are you there")
+            ok = "SELECT COUNT(*) FROM wake_log WHERE agent_id=? AND type='tmux' AND ok=1"
+            return _sql(c, ok, member)[0][0] > 0
+
+        took = copy.wait_for(rung, 240, 3)
+        after_lines = lines()
+        grew = [at for at, n in after_lines.items() if n > before_lines.get(at, 0)]
+        of = dict(
+            _sql(
+                c,
+                "SELECT tmux_target, agent_id FROM team_members WHERE team_id IN (?, ?)",
+                OWN,
+                team.TEAM,
+            )
+        )
+        rang = "SELECT COUNT(*) FROM wake_log WHERE agent_id=? AND type='tmux' AND ok=1 AND at>=?"
+        # a new line in a window whose member the hub rang nobody for would be a ring in the wrong server
+        stray = [
+            f"{s}:{w}" for s, w in grew if not _sql(c, rang, of.get(f"{s}:{w}", ""), since)[0][0]
+        ]
+        reached = any(s == label and of.get(f"{s}:{w}") == member for s, w in grew)
+        before = own_windows()
+        t1 = time.time()
+        team.on_own_server(c, sock, "kill-server")
+
+        def back() -> bool:
+            now = own_windows() if sock.exists() else {}
+            return len(now) >= 2 and not set(now.values()) & set(before.values())
+
+        again = copy.wait_for(back, 240, 3)
+        untouched = team.windows(c) == others
+        r.detected = (
+            f"ring typed {took:.0f} s after the message; in the member's own window: {reached}"
+            if took is not None
+            else "no ring reached the member within 240 s"
+        )
+        r.recovered = (
+            f"its members back {time.time() - t1:.0f} s after the server was killed"
+            if again is not None
+            else "its members did not come back within 240 s"
+        )
+        r.note = (
+            f"apart from the default server: {apart}; new lines where nobody was rung: {stray or 'nowhere'}; "
+            f"other team untouched: {untouched}"
+        )
+        r.says = said_since(c, t0)
+        good = (
+            apart and took is not None and reached and not stray and again is not None and untouched
+        )
+        r.colour = GREEN if good else RED
+    finally:
+        switch.unlink(missing_ok=True)
+        c.stop_job("team-supervisor")  # else it starts the team's server again
+        team.end_own_servers(c)

@@ -9,6 +9,7 @@ as running -> ok | failed; a failure stops the run and the finish call says whic
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from collections.abc import Callable
@@ -24,6 +25,9 @@ from hub_teams.spec import SpecError, TeamSpec, parse_spec, scopes_for, spec_dic
 
 KICKOFF_RING_TRIES, KICKOFF_RING_EVERY_S = 30, 1.5
 STEPS = ("validate", "identities", "charter", "grounding", "launch", "kickoff", "supervisor")
+
+
+OWN_SWITCH = "own-tmux.on"  # F8, in the state folder
 
 
 class StepFailed(Exception):
@@ -245,6 +249,7 @@ class Provisioner:
         spec: TeamSpec = box["spec"]
         if spec.adopted:
             return self._adopt(spec)
+        self._choose_server(spec)
         res = self.launcher.launch(spec)
         if res.failed:
             raise StepFailed("launch", "did not come up: " + ", ".join(res.failed))
@@ -257,6 +262,21 @@ class Provisioner:
                 pass  # informational for the console; never a reason to fail a launched team
         self.launcher.show_team(spec)
         return f"started {len(res.started)}, already up {len(res.already_up)}"
+
+    def _choose_server(self, spec: TeamSpec) -> None:
+        """F8: switched on, a team that is new to this host runs in a tmux server of its own. Decided once: a team that is
+        here already, or whose session the default server holds, stays where it is."""
+        tmux = self.launcher.t
+        choose = getattr(tmux, "own_server", None)
+        if (
+            choose is None
+            or self.registry.load(spec.slug) is not None
+            or tmux.label(spec.tmux_session)
+        ):
+            return
+        switched = os.environ.get("HUB_TEAM_OWN_TMUX") == "on"
+        on = switched or (self.registry.base / OWN_SWITCH).exists()
+        choose(spec.tmux_session, on and not tmux.has_session(spec.tmux_session))
 
     def _kickoff(self, box: dict[str, Any]) -> str:
         spec: TeamSpec = box["spec"]

@@ -522,12 +522,26 @@ def test_log_rotates_and_resume_target_is_well_formed(tmp_path, monkeypatch):
     monkeypatch.setenv("TMUX_PANE", "%7")
     assert m.write_session_record(sid, "/work/p", "cc-box-proj-1a2b") is True
     assert json.loads((tmp_path / "s" / f"{sid}.session.json").read_text())["tmux_pane"] == "%7"
+    monkeypatch.setenv("TMUX", "/private/tmp/tmux-501/team-a,4711,0")  # the server the pane is in
+    assert m.write_session_record(sid, "/work/p", "cc-box-proj-1a2b") is True
+    got = json.loads((tmp_path / "s" / f"{sid}.session.json").read_text())
+    assert got["tmux_socket"] == "/private/tmp/tmux-501/team-a"
+    monkeypatch.delenv("TMUX")
     monkeypatch.setenv("TMUX_PANE", "%7; rm -rf /")  # junk is never recorded
     assert m.write_session_record(sid, "/work/p", "cc-box-proj-1a2b") is True
     monkeypatch.delenv("TMUX_PANE")
     assert m.write_session_record(sid, "/work/p", "cc-box-proj-1a2b") is True
     rec = json.loads((tmp_path / "s" / f"{sid}.session.json").read_text())
-    assert set(rec) == {"session_id", "cwd", "config_dir", "token_file", "agent_id", "tmux_pane"}
+    assert set(rec) == {
+        "session_id",
+        "cwd",
+        "config_dir",
+        "token_file",
+        "agent_id",
+        "tmux_pane",
+        "tmux_socket",
+    }
+    assert rec["tmux_socket"] is None
     assert (
         rec["cwd"] == "/work/p"
         and rec["agent_id"] == "cc-box-proj-1a2b"

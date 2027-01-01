@@ -59,6 +59,19 @@ talks to is `docs/80-agent-teams-api.md` (§7 runs, §11 agents and room). Nothi
 * Live smoke (creates and revokes 3 hub agents and removes ~/dev/scratch-team): `uv run python scripts/teams-live-smoke.py --yes`.
 * Cloud teams (`claude_cloud`): not built; the spec parser refuses any kind but `claude_code` on a host.
 
+## A tmux server of its own for each new team (off)
+`touch ~/.local/state/agent-teams/own-tmux.on` (or `HUB_TEAM_OWN_TMUX=on` in the supervisor's launchd environment): a team
+CREATED after that runs in the server `team-<slug>`, so one server that ends takes one team with it. Teams that are there
+already stay on the default server. Which team is where is `~/.local/state/agent-teams/servers.json`.
+* Attach: `tmux -L team-<slug> attach -t team-<slug>` (plain `tmux attach` will not find it).
+* `send-to-agent.sh` and other scripts run from outside such a team find nothing by its session name; inside a pane they work.
+* Before switching on: the hub node and the supervisor run this release (a ring into such a team needs the server's socket in
+  the member's record, which only the current hook writes).
+* **Before rolling back to a release from before this**, stop every team that has its own server (`servers.json` names them):
+  the older supervisor looks for their members on the default server, finds none and starts each one a second time.
+* Not tried on the real Mac: such a server is started by the supervisor, so macOS may ask again for file or privacy access
+  for its members. Create one test team first and watch it through a piece of real work.
+
 ## Two repairs that ship in practice
 * **A lost tmux socket** (the server runs, its socket file is gone, for example after `/private/tmp` was cleaned). The supervisor takes up
   no run and starts nobody while it lasts, and sends each team lead here one message with the command: `kill -USR1 <server pid>`.
