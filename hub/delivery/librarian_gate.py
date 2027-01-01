@@ -53,10 +53,10 @@ def quota_block(gate: Gate, now: datetime) -> str | None:
     resets = None if u.five_hour_pct is None else u.five_hour_resets_at
     ended = age >= FIVE_HOUR_S if resets is None else resets <= t
     if not ended:
-        if resets is None and age > gate.stale_s:
-            return "usage data is stale"
         if u.five_hour_pct is None:
             return "5-hour quota not reported by Claude"
+        if resets is None and age > gate.stale_s:
+            return "usage data is stale"
         if u.five_hour_pct >= FIVE_HOUR_MAX:
             return f"5-hour quota at {u.five_hour_pct:.0f}% (limit {FIVE_HOUR_MAX:.0f}%)"
     if u.weekly_pct is None:
