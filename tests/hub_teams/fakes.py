@@ -113,6 +113,10 @@ class FakeHub:
             for a in sorted(getattr(self, "asleep", set()))
         ]
 
+    def sleep_reasons(self, host, agent_id):
+        self._maybe_fail("sleep_reasons")
+        return list(getattr(self, "against_sleep", []))
+
     def set_asleep(self, host, agent_id, asleep):
         self._maybe_fail("set_asleep")
         got = self.asleep = getattr(self, "asleep", set())

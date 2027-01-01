@@ -24,7 +24,7 @@ from hub.agents.label import owner_label
 from hub.auth.deps import AuthContext
 from hub.console import plan_meter, timefmt
 from hub.console import service as svc
-from hub.console.text import reveal
+from hub.console.text import oneline, reveal
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.delivery import hook_presence, ladder
@@ -74,8 +74,7 @@ def _zone(app_state: Any) -> ZoneInfo:
 
 
 def _text(s: str | None, n: int = SUMMARY_MAX) -> str:
-    one = " ".join(reveal(s or "").split())
-    return one if len(one) <= n else one[: n - 1] + "…"
+    return oneline(s, n)
 
 
 def is_test(agent_id: str | None, revoked: bool = False) -> bool:

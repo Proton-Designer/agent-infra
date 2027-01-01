@@ -297,6 +297,13 @@ Never: a `task_update`, a line of the hub's own, a copy (`cc`), a room post that
 member is next up, and it then reads it all in one go. A sender that said `now` 10 times or more in 24 hours and three times what
 others did is named to its lead, once a day.
 
+**Putting one to sleep by command** (RM-6 step 3a; nothing does it by itself): Ayman or the team's own lead, for a team named in
+`HUB_SLEEP_COMMAND_TEAMS`. Refused, with which reason, for anything the hub holds (an unread message, an open question, a card
+worked on or waiting for its verdict, a directive, always on), for anything its machine sees at that moment (a turn, typed text,
+a question on screen, a running command or job, a timer, a conversation that moved in the last 2 minutes), while the manager is
+paused, a deploy is at work or the team is not running. What is unread when the host reports the sleep arrived in between and
+opens it again at once, whatever its kind.
+
 While it sleeps nothing rings it, gives up on it or calls it hung. Ayman's own messages keep the path they had (they also open
 it), until the measured wakings have passed. A reason to open it that has stood as long as the unread alarm allows
 (`HUB_UNREAD_ALARM_S`) raises that alarm: a sleeper that cannot be opened is never silent. The host also says so itself after

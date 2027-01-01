@@ -23,6 +23,7 @@ from hub.teams import common as cm
 
 ACTIONS = (
     "create", "start", "stop", "pause", "resume", "edit", "archive", "delete", "member_stop", "member_resume",
+    "member_sleep",
 )  # fmt: skip
 STEP_STATES = ("pending", "running", "ok", "failed", "skipped")
 STEP = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
@@ -59,19 +60,20 @@ async def _run_host(db: Database, run: dict[str, Any]) -> str | None:
 
 
 BUTTON_ACTIONS = (
-    "create", "start", "stop", "pause", "resume", "archive", "delete", "member_stop", "member_resume",
+    "create", "start", "stop", "pause", "resume", "archive", "delete", "member_stop", "member_resume", "member_sleep",
 )  # fmt: skip
 # A start/stop/pause/resume no host took in this long is CANCELLED, for real: no host can list or claim it afterwards, so it
 # cannot run later behind the owner's back. Archive and delete never expire: they stay on the page until a host takes them.
 UNCLAIMED_STALE = timedelta(minutes=10)
-EXPIRES = ("start", "stop", "pause", "resume", "member_stop", "member_resume")
+EXPIRES = ("start", "stop", "pause", "resume", "member_stop", "member_resume", "member_sleep")
 ENDED = ("succeeded", "failed", "cancelled")
 EXPIRED_WHY = "no host took it within 10 minutes"
 _OPEN_SQL = (
     "SELECT p.run_id, p.action, p.at,"
     " EXISTS (SELECT 1 FROM provision_runs r WHERE r.run_id=p.run_id AND r.step='_run' AND r.state='running') AS claimed"
     " FROM provision_runs p WHERE p.team_id=? AND p.step='_run' AND p.state='requested'"
-    " AND p.action IN ('create','start','stop','pause','resume','archive','delete','member_stop','member_resume')"
+    " AND p.action IN ('create','start','stop','pause','resume','archive','delete','member_stop','member_resume',"
+    " 'member_sleep')"
     " AND NOT EXISTS (SELECT 1 FROM provision_runs q WHERE q.run_id=p.run_id AND q.step='_run'"
     " AND q.state IN ('succeeded','failed','cancelled'))"
     # a create no host has taken yet does not block: Stop is how a team that never gets set up is called off
@@ -454,7 +456,8 @@ async def finish_run(
     await _claimer_check(db, ctx, run, run_id)
     # an edit that failed (one added member did not start, say) is reported on the run: the team itself runs as it did
     if team_status is None and not (
-        result == "failed" and run["action"] in ("edit", "member_stop", "member_resume")
+        result == "failed"
+        and run["action"] in ("edit", "member_stop", "member_resume", "member_sleep")
     ):  # these leave the team as it was
         team_status = "failed" if result == "failed" else DEFAULT_STATUS.get(run["action"])
     ts = now()

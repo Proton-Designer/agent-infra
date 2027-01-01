@@ -1,6 +1,7 @@
 /* The new Home (docs/board/DESIGN-B.md), after docs/board/mockup-home. Colours from os.css tokens; the list, menu and form styles
    are board-next.css's. */
 .nb.hx{max-width:1180px}
+.t-page>.nb.hx{max-width:100%}/* on Work the projects share the page's edges with the teams and the pipeline */
 .hx{gap:18px}
 .h-root{display:grid;grid-template-columns:minmax(0,1fr);gap:18px;min-width:0;overflow-anchor:none}
 .h-big{font-size:26px!important;line-height:1.15;margin:2px 0 0!important}
