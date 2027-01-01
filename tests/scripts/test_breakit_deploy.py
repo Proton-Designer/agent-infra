@@ -3,6 +3,7 @@ reach the copy's jobs."""
 
 from __future__ import annotations
 
+import json
 import os
 import plistlib
 import subprocess
@@ -64,7 +65,8 @@ def test_a_live_label_becomes_the_copys(shim):
         ("bootout", "gui/{uid}/com.other.hub"),
         ("bootout", "system/com.agent-infra.hub"),
         ("bootout", "gui/{uid}"),
-        ("kickstart", "-k", "gui/{uid}/com.agent-infra.hub"),
+        ("kickstart", "-k", "gui/{uid}/com.apple.Finder"),
+        ("kickstart", "-p", "gui/{uid}/com.agent-infra.hub"),
         ("kill", "KILL", "gui/{uid}/com.agent-infra.hub"),
         ("remove", "com.agent-infra.hub"),
         ("unload", "/tmp/x.plist"),
@@ -90,6 +92,42 @@ def test_a_plist_is_loaded_only_as_a_copy_with_the_drills_label(shim, tmp_path):
     stranger.write_bytes(plistlib.dumps({"Label": "com.apple.x"}))
     for path in (outside, root / "link.plist", stranger):
         assert run("bootstrap", domain, str(path)) == (64, ""), path
+
+
+def test_the_keepers_signals_and_starts_reach_only_the_copys_jobs(shim):
+    _, run = shim
+    domain = f"gui/{os.getuid()}"
+    assert run("kill", "SIGTERM", f"{domain}/com.agent-infra.hub") == (
+        0,
+        f"kill SIGTERM {domain}/com.agent-infra-drill.hub",
+    )
+    assert run("kickstart", f"{domain}/com.agent-infra.keeper") == (
+        0,
+        f"kickstart {domain}/com.agent-infra-drill.keeper",
+    )
+    assert run("kickstart", "-k", f"{domain}/com.agent-infra.keeper") == (
+        0,
+        f"kickstart -k {domain}/com.agent-infra-drill.keeper",
+    )
+    assert run("kill", "SIGTERM", f"{domain}/sh.brew.ollama") == (64, "")
+
+
+def test_a_plist_of_a_release_script_gets_the_copys_settings_or_is_refused(shim, tmp_path):
+    """The keeper's installer writes a plist with a PATH only: as it is, the job would take the live data folder."""
+    root, run = shim
+    domain = f"gui/{os.getuid()}"
+    mine = root / "k.plist"
+    mine.write_bytes(
+        plistlib.dumps(
+            {"Label": "com.agent-infra.keeper", "EnvironmentVariables": {"PATH": "/bin"}}
+        )
+    )
+    assert run("bootstrap", domain, str(mine)) == (64, "")
+    forced = {"AGENT_INFRA_DATA": str(root / "data"), "LAUNCHCTL": str(root / "bin" / "launchctl")}
+    (root / "state" / "force_env.json").write_text(json.dumps(forced))
+    assert run("bootstrap", domain, str(mine))[0] == 0
+    loaded = plistlib.loads((root / "jobs" / "com.agent-infra-drill.keeper.plist").read_bytes())
+    assert loaded["EnvironmentVariables"] == {"PATH": "/bin", **forced}
 
 
 def test_the_asked_for_failures(shim):

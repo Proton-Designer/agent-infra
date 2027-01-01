@@ -44,7 +44,18 @@ def backup_fails(c: copy.Copy, r: Result) -> None:
             raise RuntimeError("the fault did not bite: the backup was written")
         time.sleep(5)
         last = (done.stderr.strip().splitlines() or ["no message"])[-1][-120:]
-        r.says = f"the run ends {done.returncode}: {last}; alarm address: {said_since(c, t0)}; #ops: nothing"
+        con = sqlite3.connect(f"file:{c.db}?mode=ro", uri=True, timeout=10)
+        since = datetime.fromtimestamp(t0, UTC).isoformat()[:19]
+        got = con.execute("SELECT body FROM messages WHERE created_at >= ?", (since,)).fetchall()
+        con.close()
+        told = "; ".join(str(body)[:90] for (body,) in got) or "nothing"
+        said = [str(body) for (body,) in got] + [
+            body for _, body in (c.alarms.since(t0) if c.alarms else [])
+        ]
+        heard = any(
+            "backup" in x.lower() for x in said
+        )  # the copy's other alarms (no Brain here) tell nothing of this fault
+        r.says = f"the run ends {done.returncode}: {last}; alarm address: {said_since(c, t0)}; messages: {told}"
     finally:
         os.chflags(folder, 0)
     stamp = services.newest_backup_time(folder)
@@ -52,8 +63,8 @@ def backup_fails(c: copy.Copy, r: Result) -> None:
     later = {h: services.backup_row(stamp, stamp + timedelta(hours=h)).state for h in (29, 31, 73)}
     r.detected = f"only when somebody asks for status (made-up clock: {', '.join(f'{h} h {s}' for h, s in later.items())})"
     r.recovered = "the next night's run, if the cause is gone by then"
-    r.colour = RED
-    r.note = "a failed backup is not told to anyone"
+    r.colour = GREEN if heard else RED
+    r.note = "one failure: the hub team's lead is told (no such team on the copy); twice in a row: backup-fails-told"
 
 
 @row("backup-damaged", "backups 03:15", "the newest backup file overwritten in the middle")
@@ -194,10 +205,9 @@ def disk_full(c: copy.Copy, r: Result) -> None:
             else "writes still fail 120 s after space was freed"
         )
         r.says = f"a write before: {first}; alarm address: {said_since(c, t0)}"
-        r.colour = RED
-        r.note = (
-            "nothing in the copy frees space: the sweeps and the resource manager are not run here"
-        )
+        told = [body.lower() for _, body in (c.alarms.since(t0) if c.alarms else [])]
+        r.colour = GREEN if any("disk" in x or "space" in x for x in told) else RED
+        r.note = "green = told of the disk; nothing in the copy frees space: the sweeps and the resource manager are not run here"
     finally:
         c.stop_job("hub")
         subprocess.run(

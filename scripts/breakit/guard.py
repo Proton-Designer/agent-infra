@@ -20,7 +20,7 @@ LIVE_FOLDERS = (
 )  # fmt: skip
 # settings that may name a folder or a file: each must lie in the copy's root
 PATH_KEYS = ("HOME", "TMPDIR", "TMUX_TMPDIR", "TEAMS_STATE_DIR", "AGENT_JOBS_DIR", "AGENT_INFRA_DATA", "AGENT_INFRA_LOGS",
-             "AGENT_INFRA_AGENTS", "CLAUDE_CONFIG_DIR")  # fmt: skip
+             "AGENT_INFRA_AGENTS", "AGENTS_DIR", "CLAUDE_CONFIG_DIR")  # fmt: skip
 PATH_ENDINGS = ("_PATH", "_FILE", "_DIR")  # of HUB_, BRAIN_, TEAM_ settings
 OWN_PREFIXES = ("HUB_", "BRAIN_", "NEO4J_", "TEAM_", "TEAMS_", "WATCHDOG_", "AGENT_")
 

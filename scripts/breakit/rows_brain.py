@@ -1,4 +1,4 @@
-"""Faults of the two Brain services on the copy: crash and freeze, watched by the same launchd and watchdog as the live ones."""
+"""Faults of the two Brain services on the copy: crash and freeze, watched by the same launchd and keeper as the live ones."""
 
 from __future__ import annotations
 
@@ -7,8 +7,8 @@ import signal
 import sys
 import time
 
-from scripts.breakit import copy
-from scripts.breakit.rows import GREEN, RED, Result, row, said_since, watchdog_lines
+from scripts.breakit import copy, rows_neo4j
+from scripts.breakit.rows import GREEN, RED, Result, keeper_lines, row, said_since
 
 SERVICES = {"brain-mcp": ("mcp", copy.BRAIN_PORT), "brain-indexer": ("indexer", copy.INDEXER_PORT)}
 
@@ -16,7 +16,7 @@ SERVICES = {"brain-mcp": ("mcp", copy.BRAIN_PORT), "brain-indexer": ("indexer", 
 def answering(c: copy.Copy, name: str) -> bool:
     return (
         c.answer("/healthz", SERVICES[name][1])[0] != 0
-    )  # a 503 is an answer, as the watchdog takes it
+    )  # a 503 is an answer, as the keeper takes it
 
 
 def ensure(c: copy.Copy, name: str, takeover: str = "practice", **settings: str) -> None:
@@ -70,22 +70,24 @@ def _crash(c: copy.Copy, r: Result, name: str) -> None:
 
 
 def _hang(c: copy.Copy, r: Result, name: str) -> None:
+    rows_neo4j.ensure(c)  # the keeper leaves the Brain alone while its database is not there
     ensure(c, name)
-    old, t0, before = c.family(name)[-1], time.time(), len(watchdog_lines(c))
+    old, t0, before = c.family(name)[-1], time.time(), len(keeper_lines(c))
     os.kill(old, signal.SIGSTOP)
     try:
         seen = copy.wait_for(
-            lambda: any(f"restarting {name}" in x for x in watchdog_lines(c)[before:]), 480, 1
+            lambda: any(x.startswith(f"{name}: term") for x in keeper_lines(c)[before:]), 540, 1
         )
         r.detected = (
-            f"{seen:.0f} s (watchdog: 5 checks, one a minute)"
+            f"{seen:.0f} s (keeper: 5 looks, one a minute)"
             if seen is not None
-            else "not by the watchdog within 480 s"
+            else "not by the keeper within 540 s"
         )
-        took = copy.wait_for(lambda: _again(c, name, old), 60 if seen is not None else 1)
+        took = copy.wait_for(lambda: _again(c, name, old), 120 if seen is not None else 1)
         c.note_family(name)
         r.recovered = f"{time.time() - t0:.0f} s" if took is not None else "not"
         r.says = said_since(c, t0)
+        r.note = "; ".join(x.split(" (")[0] for x in keeper_lines(c)[before:])[:200]
         r.colour = GREEN if took is not None else RED
     finally:
         if copy.ledger.started_at(old) is not None:
@@ -115,43 +117,33 @@ def indexer_hang(c: copy.Copy, r: Result) -> None:
 @row(
     "neo4j-gone-brain-mcp",
     "Neo4j",
-    "Neo4j gone while brain-mcp itself is fine: does the watchdog restart the healthy brain-mcp?",
+    "Neo4j gone (its job unloaded, no note) while brain-mcp is fine: is the healthy brain-mcp restarted?",
 )
 def neo4j_gone(c: copy.Copy, r: Result) -> None:
-    if c.loaded("neo4j"):
-        c.stop_job("neo4j")
+    rows_neo4j.ensure(c)
     if c.loaded("brain-mcp"):
         c.stop_job("brain-mcp")
-    ensure_slow = {"DRILL_REAL_PING": "1"}
+    ensure(c, "brain-mcp", DRILL_REAL_PING="1")
+    old, before = c.family("brain-mcp")[-1], len(keeper_lines(c))
+    c.stop_job("neo4j", note=False)
+    t0 = time.time()
     try:
-        ensure(c, "brain-mcp", **ensure_slow)
-    except RuntimeError:  # it does not answer within the drill's short look: the point of this row
-        c.note_family("brain-mcp")
-    t0, before = time.time(), len(watchdog_lines(c))
-    status = 0
-
-    def answers() -> bool:
-        nonlocal status
+        start = time.time()
         status = c.answer("/healthz", copy.BRAIN_PORT, timeout=60)[0]
-        return status != 0
-
-    took = copy.wait_for(answers, 90, 1)
-    start = time.time()
-    answers()
-    one = time.time() - start
-    seen = copy.wait_for(
-        lambda: any("restarting brain-mcp" in x for x in watchdog_lines(c)[before:]), 480, 5
-    )
-    r.detected = (
-        f"/healthz says {status} after {one:.0f} s; the watchdog waits 10 s and the heartbeat 5 s"
-    )
-    r.recovered = (
-        f"the watchdog restarts the healthy brain-mcp after {time.time() - t0:.0f} s, and again every 5 checks"
-        if seen is not None
-        else "brain-mcp is left alone, as a service that answers"
-    )
-    r.says = said_since(c, t0)
-    r.colour = RED if seen is not None else GREEN
-    if took is None:
-        r.note = "no answer at all within 90 s"
-    c.stop_job("brain-mcp")
+        one = time.time() - start
+        back = copy.wait_for(rows_neo4j.answering, 480, 5)
+        time.sleep(max(0, 420 - (time.time() - t0)))  # longer than brain-mcp's own 5 looks
+        lines = keeper_lines(c)[before:]
+        touched = [x for x in lines if x.startswith("brain-mcp")]
+        same = c.family("brain-mcp")[-1:] == [old]
+        r.detected = f"/healthz says {status} after {one:.0f} s; " + "; ".join(
+            x.split(" (")[0] for x in lines
+        )
+        r.recovered = (
+            f"Neo4j loaded again after {back:.0f} s" if back is not None else "Neo4j not back"
+        ) + ("; brain-mcp left alone" if same and not touched else "; brain-mcp was restarted")
+        r.says = said_since(c, t0)
+        r.colour = GREEN if back is not None and same and not touched else RED
+    finally:
+        c.note_family("neo4j")
+        c.stop_job("brain-mcp")

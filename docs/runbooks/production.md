@@ -94,6 +94,17 @@ nothing, a hub loop that has ended, an installed job that is not loaded without 
 - Who watches it: the heartbeat (no run for 5 minutes: it is started; after three such starts Ayman is told) and the hub (part "keeper"
   on `/readyz`, 10 minutes). The keeper does the same for the heartbeat.
 
+### Signs of life: what has no address to ask
+The team supervisor, hub-node, the librarian's watcher, the resource manager and the indexer leave `run/beats/<name>.json`, one time
+for each of their loops, written only after a pass without an error of their own (a hub that is away is not theirs). The keeper reads
+it: a part older than its limit (`ops/keeper_table.py`) counts as a service that does not answer, and its line in the report names
+the part. Nothing is judged for a file that the running process did not write, so an older release is left alone.
+- Names for `HUB_KEEPER_ON`: `team-supervisor,hub-node,librarian,resources`. Each stays practice until its lines were right for 7
+  days. The librarian's watcher is never loaded by the keeper, only restarted.
+- One supervisor a state folder (`supervise.lock`): a second one ends at once. An indexer whose loop ends takes the service with it
+  (exit 70), and launchd starts it again.
+- A team record that cannot be read is replaced by its last good copy (`teams/<team>.json.good`) and the team's lead is told.
+
 ## Backups and restore
 **Is the database whole?** Every start of the hub looks first (`ops/dbguard.py`, read only, under a second). A damaged one is said in the hub's log and, by the heartbeat and without the hub, on Ayman's phone: which backup is whole and how many messages would be missing. Nothing is put in place by itself and the start goes on as ever; to restore see "Restore" below. A backup that fails is told to the lead of team `agent-hub`; a second failure in a row goes to Ayman's phone.
 
