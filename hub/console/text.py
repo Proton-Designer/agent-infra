@@ -16,6 +16,13 @@ def reveal(text: str | None) -> str:
 
 # for one cut line of plain text, where Markdown marks would show as typed (`__` stays, names use it)
 MARKS = re.compile(r"\*\*|`|^#{1,6}\s+", re.MULTILINE)
+_LINK = re.compile(r"\[([^\[\]\n]+)\]\((?:https?://|mailto:|/)[^()\s]*\)")  # its words stay
+_STRUCK = re.compile(r"~~(?=\S)([^\n]+?)(?<=\S)~~")
+
+
+def unmarked(text: str) -> str:
+    """The words without the marks."""
+    return MARKS.sub("", _STRUCK.sub(r"\1", _LINK.sub(r"\1", text)))
 
 
 _CTRL = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f]")
