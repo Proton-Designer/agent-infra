@@ -91,3 +91,15 @@ Not exercised live (covered by tests on a fake claude): compaction at a threshol
 ## Which Claude account a team runs on (TEAM-ACCOUNT)
 New team asks for it when `HUB_PLAN_ACCOUNTS` names more than one (`main=@a,claude-b=@b`). The team's policy `claude_account` holds the label; the host turns it into its own folder (`main` = `~/.claude` with `CLAUDE_CONFIG_DIR` unset, `claude-b` = `~/.claude-b`) and refuses a start when nobody is signed in there. Usage pauses follow that account. A stopped team can be switched on its page: its next start continues from the RESUME_PLANs. Conversations stay in the account they were held in: the first start there begins new ones, and switching back reopens the old ones.
 On creation and on Start the host opens one window attached to the team's tmux session: Ghostty for `main`, Terminal for any other. Closing it stops nothing; none opens when the session is already on screen.
+
+## The resources program (`hub_teams/resources/`)
+
+A small program of its own: it reads memory, disk, CPU, programs and the plan, ties each process to an owner, and writes
+`resources.json` (every 10 s) and one line a minute to `health.jsonl`, both in `~/.local/state/agent-teams`. It stops, deletes and
+restarts nothing ("practice": leftovers only say what a later step would do). It needs no hub and no token.
+
+- Look once, writing nothing: `uv run --frozen python -m hub_teams.resources --once`
+- Install on a host: `integrations/launchd/install-resources.sh --load` (`--uninstall` removes it). Log: `~/Library/Logs/agent-infra/resources.log`.
+- While it writes, the supervisor takes no memory sample of its own; it still warns, and sends the file with its health report.
+  If the program stops for 3 minutes the supervisor samples again.
+- A figure that could not be read says "not known" and never lets the level fall.
