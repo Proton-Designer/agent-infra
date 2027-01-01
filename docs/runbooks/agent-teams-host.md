@@ -104,7 +104,9 @@ take turns by team.
   `cd` inside `sh -c` is not).
 - The supervisor writes `line.json` beside the queue every minute from `GET /v1/job-line`. Missing or older than 15 minutes:
   every job is "the rest", and the line says so (`line_file`). The log says `job_line_failed` once per kind of failure.
-- Urgent counts when Ayman or a team lead posted the card with that priority; a card's priority cannot be changed later.
+- Urgent counts when Ayman or the card's lead marked it: the last change of its priority, else the card as it was posted.
+  The lead changes it on their own team's open cards, Ayman on any open card: on the card in the console, with
+  `update_task(message_id, priority=...)` or `PUT /v1/tasks/{id}/priority`. Each change is an audit row `task.priority`.
 - While a job queued by an older copy of `agent-job` waits, the old order holds for all (`old_copy`).
 - A team that does not ship with the turn: its lead runs `agent-job release --card ID` (`--off` takes it back), and the jobs
   of the release check are started with that `--card`. One card per team; the mark ends after 6 h or when the card is done.

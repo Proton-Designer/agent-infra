@@ -51,7 +51,10 @@ async def test_the_lead_and_the_owner_reassign_an_open_card(hub, repo):
     popup = (await c_.get(f"/dashboard/work/tasks/{task}")).text
     assert 'data-qa="task-reassign"' in popup
     # the card's owner is preselected: a plain submit moves nothing
-    assert f'<option value="{other}" selected>' in popup and popup.count(" selected>") == 1
+    form = popup.split('data-qa="task-reassign"')[1].split("</form>")[
+        0
+    ]  # the priority has its own select
+    assert f'<option value="{other}" selected>' in form and form.count(" selected>") == 1
     url = f"/dashboard/work/tasks/{task}/reassign"
     assert (await c_.post(url, data={"assignee": E1})).status_code == 403  # no CSRF header
     assert (await c_.post(url, data={"assignee": E1}, headers=HX)).status_code == 200

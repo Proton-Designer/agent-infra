@@ -403,3 +403,28 @@ async def test_message_posting_tools_carry_the_readability_rule(env: Env):
         assert (tools[name].description or "").count(READABLE_LINE) == 1, name
     assert READABLE_LINE not in (tools["read_inbox"].description or "")
     assert len(READABLE_LINE.split()) <= 24  # about 30 tokens
+
+
+@with_env
+async def test_update_task_changes_a_priority_only_on_its_own(env: Env):
+    import pytest
+
+    from hub.teams import pipeline
+
+    calls = []
+
+    async def fake(db, state, who, task_id, priority):
+        calls.append((who.agent_id, task_id, priority))
+        return {"id": task_id, "priority": priority}
+
+    await env.agent("w1")
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(pipeline, "set_priority", fake)
+        async with env.session("w1") as w1:
+            got = await w1.call_tool("update_task", {"message_id": "T1", "priority": "urgent"})
+            assert not got.is_error and parse(got)["priority"] == "urgent"
+            both = await w1.call_tool(
+                "update_task", {"message_id": "T1", "priority": "low", "task_state": "working"}
+            )
+            assert both.is_error and "422" in str(parse(both))
+    assert calls == [("w1", "T1", "urgent")]
