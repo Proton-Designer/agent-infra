@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from ops import health as hl
+from ops import hold
 from tests.scripts import fake_launchctl
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -306,3 +307,34 @@ def test_stop_of_a_job_that_does_not_exist_is_refused(rig):
     for name in ("nothing", "../hub", ""):
         r = rig.run(name, "--why", "x", cmd="stop")
         assert r.returncode != 0 and off_note(rig) is None, name
+
+
+@pytest.mark.parametrize("cmd", ["restart", "stop", "start"])
+def test_nobody_restarts_or_stops_while_a_deploy_is_at_work_but_the_deploy_itself(rig, cmd):
+    args = ["hub", "--why", "x"] if cmd == "stop" else ["hub"]
+    rig.data.mkdir(parents=True, exist_ok=True)
+    fd = hold.take(str(rig.data))
+    assert fd is not None
+    try:
+        r = rig.run(*args, cmd=cmd)
+        assert r.returncode != 0 and "a deploy is at work" in r.stderr and rig.verbs() == []
+        assert off_note(rig) is None
+        r = rig.run(*args, cmd=cmd, AGENT_INFRA_HELD="123")  # the deploy's own child
+        assert r.returncode == 0, r.stderr
+    finally:
+        os.close(fd)
+
+
+def test_a_stop_that_does_not_happen_leaves_no_note(rig):
+    stuck = rig.bin / "stuck"
+    stuck.write_text(f'#!/bin/sh\n[ "$1" = bootout ] && exit 5\nexec "{rig.bin}/launchctl" "$@"\n')
+    stuck.chmod(0o755)
+    r = rig.run(
+        "hub",
+        "--why",
+        "x",
+        cmd="stop",
+        LAUNCHCTL=str(stuck),
+        AGENT_INFRA_OFF_DIR=str(rig.data / "run" / "off"),
+    )
+    assert r.returncode != 0 and "bootout failed" in r.stderr and off_note(rig) is None

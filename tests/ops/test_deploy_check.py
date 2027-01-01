@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from ops.deploy_check import indexer
+from ops.deploy_check import ended, indexer
 
 
 @pytest.mark.parametrize(
@@ -24,3 +24,9 @@ from ops.deploy_check import indexer
 )
 def test_the_word(body, says):
     assert indexer(body) == says
+
+
+def test_the_ended_loops_by_name():
+    body = '{"late": [{"part": "rules", "ended": false}, {"part": "mail bridge", "ended": true}, {"part": "a", "ended": true}]}'
+    assert ended(body) == ["a", "mail bridge"]
+    assert ended("") == ended("<html>") == ended("{}") == ended('{"late": 5}') == []

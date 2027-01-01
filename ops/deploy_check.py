@@ -1,5 +1,6 @@
 """A deploy must not roll back for somebody else's fault. `python3 -I -S ops/deploy_check.py indexer` reads the Brain indexer's
 /healthz answer on stdin and prints one word: ok | outside:<google|neo4j|network> | ours | unknown (nothing proven yet).
+`ops/deploy_check.py ended` reads the hub's /readyz answer and prints the names of the loops that have ended, one a line.
 Standard library only."""
 
 from __future__ import annotations
@@ -31,7 +32,18 @@ def indexer(body: str) -> str:
     return "unknown"
 
 
+def ended(body: str) -> list[str]:
+    try:
+        late = json.loads(body).get("late") or []
+        return sorted({str(p.get("part")) for p in late if p.get("ended") is True})
+    except (ValueError, AttributeError, TypeError):
+        return []
+
+
 if __name__ == "__main__":
-    if sys.argv[1:] != ["indexer"]:
-        sys.exit("usage: deploy_check.py indexer < healthz-body")
-    print(indexer(sys.stdin.read()))
+    if sys.argv[1:] == ["indexer"]:
+        print(indexer(sys.stdin.read()))
+    elif sys.argv[1:] == ["ended"]:
+        print("".join(f"{name}\n" for name in ended(sys.stdin.read())), end="")
+    else:
+        sys.exit("usage: deploy_check.py indexer|ended < body")
