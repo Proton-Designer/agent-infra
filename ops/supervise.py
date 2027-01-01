@@ -10,10 +10,13 @@ ONE-HUB: nothing of that happens when THIS process is killed alone, and the serv
 the group it starts is written to `<run-dir>/<service>.json`, and the next start looks: is a process of a recorded group still
 there (same boot, and not a stranger with the same number)? `--takeover on` ends it first, `practice` only writes that it would,
 `off` does neither. The file keeps EVERY group that still has a live process: a failed start must not make the next one forget
-the old service. `--members <file>` prints those process ids (launchd_reload's reap uses it)."""
+the old service. A group that ends while we watch is taken out again, so only a wrapper killed alone leaves one: a number that
+is left behind comes round again, and then names a stranger. `--members <file>` prints those process ids (launchd_reload's
+reap uses it)."""
 
 from __future__ import annotations
 
+import calendar
 import contextlib
 import json
 import os
@@ -72,8 +75,10 @@ def processes() -> dict[int, tuple[int, float]]:
         part = line.split(None, 3)
         with contextlib.suppress(ValueError, IndexError):
             if not part[2].startswith("Z"):
-                at = time.strptime(" ".join(part[3].split()), "%a %b %d %H:%M:%S %Y")
-                found[int(part[0])] = (int(part[1]), time.mktime(at))
+                at = time.strptime(
+                    " ".join(part[3].split()), "%a %b %d %H:%M:%S %Y"
+                )  # UTC: asked for above
+                found[int(part[0])] = (int(part[1]), float(calendar.timegm(at)))
     return found
 
 
@@ -128,6 +133,14 @@ def write_record(path: str, groups: list[dict]) -> None:
     os.replace(tmp, path)
 
 
+def forget(path: str, pgid: int) -> None:
+    """The group is over: out of the record, with every other group that has nobody left."""
+    record = read_record(path)
+    if record:
+        with contextlib.suppress(OSError):
+            write_record(path, [g for g in left_over(record) if g.get("pgid") != pgid])
+
+
 def _now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
@@ -174,12 +187,17 @@ def clear_the_way(
     if not old or takeover == "off":
         return old
     if takeover != "on":
-        print(
-            f"supervise: would end an older {name} that is still running (HUB_TAKEOVER=practice)",
-            file=sys.stderr,
-            flush=True,
-        )
-        incident(run_dir, name, "would end it before the start", None)
+        if new := [
+            g for g in old if not g.get("said")
+        ]:  # one line per group, not one at every failed start
+            print(
+                f"supervise: would end an older {name} that is still running (HUB_TAKEOVER=practice)",
+                file=sys.stderr,
+                flush=True,
+            )
+            incident(run_dir, name, "would end it before the start", None)
+            for g in new:
+                g["said"] = True
         return old
     print(f"supervise: ending an older {name} that is still running", file=sys.stderr, flush=True)
     stuck = end_groups(old, grace, asked)
@@ -209,12 +227,11 @@ def run(
         if asked:
             return 0
     child = subprocess.Popen(cmd, start_new_session=True)  # noqa: S603 (our own fixed argv)
-    if name and run_dir and (got := processes().get(child.pid)):
+    record = os.path.join(run_dir, f"{name}.json") if name and run_dir else ""
+    if record:
+        got = processes().get(child.pid)
         with contextlib.suppress(OSError):  # a full disk must not stop the service
-            write_record(
-                os.path.join(run_dir, f"{name}.json"),
-                [*older, {"pgid": child.pid, "start": got[1]}],
-            )
+            write_record(record, [*older, *([{"pgid": child.pid, "start": got[1]}] if got else [])])
     deadline: float | None = None
 
     def stop() -> float:
@@ -235,6 +252,8 @@ def run(
             if time.monotonic() >= deadline:
                 _signal_group(child.pid, signal.SIGKILL)
             time.sleep(POLL_S)
+    if record:
+        forget(record, child.pid)
     rc = child.returncode
     if asked and rc == -signal.SIGTERM:
         return 0  # we asked it to stop and it did

@@ -185,12 +185,13 @@ launchd_recorded() {
 launchd_reload() {
   local label="$1" plist="$2" mode="${3:-}" lc="${LAUNCHCTL:-launchctl}"
   local dom="gui/$(id -u)" gone_s="${LAUNCHD_GONE_S:-25}" tries="${LAUNCHD_TRIES:-3}" poll="${LAUNCHD_POLL_S:-1}" vs="${LAUNCHD_VERIFY_S:-5}"
-  local i out end pid tree=""
+  local i out end pid tree="" recorded=""
   if [ -n "${LAUNCHD_REAP:-}" ]; then
     pid="$("$lc" print "$dom/$label" 2>/dev/null | sed -n 's/^[[:space:]]*pid = \([0-9][0-9]*\).*/\1/p' | head -1)" || pid=""
     # never pid 1 or 0: their "tree" is every process on the machine
     [ -z "$pid" ] || [ "$pid" -le 1 ] || tree="$(launchd_tree "$pid")"
-    tree="$(printf '%s\n%s' "$tree" "$(launchd_recorded "$label")" | sed '/^$/d')"
+    recorded="$(launchd_recorded "$label")"
+    tree="$(printf '%s\n%s' "$tree" "$recorded" | sed '/^$/d')"
   fi
   "$lc" bootout "$dom/$label" >/dev/null 2>&1 || true
   end=$((SECONDS + gone_s))
@@ -201,6 +202,8 @@ launchd_reload() {
     fi
     sleep "$poll"
   done
+  # a service left without its wrapper got no signal from the bootout: ask it to stop before the reap kills it
+  for p in $(launchd_alive "$recorded"); do kill -TERM "$p" 2>/dev/null || true; done
   if [ -n "$tree" ]; then
     launchd_reap "$label" "$plist" "$tree" || return 1
   fi

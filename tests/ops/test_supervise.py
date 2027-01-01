@@ -164,8 +164,8 @@ def named(
     return p, int(out.read_text())
 
 
-def orphan(tmp_path: Path, script: str = CHAIN) -> int:
-    p, grandchild = named(tmp_path, "on", "first", script)
+def orphan(tmp_path: Path, script: str = CHAIN, mark: str = "first") -> int:
+    p, grandchild = named(tmp_path, "on", mark, script)
     p.kill()  # the wrapper alone: nothing tells the service
     p.wait()
     assert alive(grandchild)
@@ -210,7 +210,7 @@ def test_practice_only_says_it_would_and_does_not_forget_the_old_one_at_the_next
         assert alive(old)
         assert [(x["did"], x["held"]) for x in incidents(tmp_path)] == [
             ("would end it before the start", None)
-        ] * 2
+        ]  # one line a group
         record = json.loads((tmp_path / "run" / "hub.json").read_text())
         assert old in [
             pid for g in record["groups"] for pid in supervise.members(g, supervise.processes())
@@ -274,3 +274,48 @@ def test_a_first_start_without_a_record_just_starts(tmp_path):
         )
     finally:
         end(p, pids=(grandchild,))
+
+
+def groups(tmp_path: Path) -> list[int]:
+    return [g["pgid"] for g in json.loads((tmp_path / "run" / "hub.json").read_text())["groups"]]
+
+
+def test_a_clean_stop_leaves_no_entry_and_a_killed_wrapper_leaves_one(tmp_path):
+    p, grandchild = named(tmp_path, "on", "first")
+    group = os.getpgid(grandchild)
+    assert wait_for(lambda: groups(tmp_path) == [group])
+    end(p)
+    assert groups(tmp_path) == [] and not alive(grandchild)
+    old = orphan(tmp_path, mark="again")  # "first" still holds the stopped one's pid
+    try:
+        assert groups(tmp_path) == [os.getpgid(old)]
+    finally:
+        end(pids=(old,))
+
+
+def test_a_service_that_ends_by_itself_leaves_no_entry(tmp_path):
+    argv = [
+        "--name",
+        "hub",
+        "--run-dir",
+        str(tmp_path / "run"),
+        "--takeover",
+        "on",
+        "--",
+        "/bin/sh",
+        "-c",
+        "sleep 1; exit 3",
+    ]
+    assert subprocess.run([sys.executable, "-I", "-S", str(SUP), *argv], timeout=30).returncode == 3
+    assert groups(tmp_path) == []
+
+
+def test_the_start_time_does_not_depend_on_the_callers_time_zone(tmp_path, monkeypatch):
+    own = supervise.processes()[os.getpid()][1]
+    monkeypatch.setenv("TZ", "Pacific/Kiritimati")
+    time.tzset()
+    try:
+        assert supervise.processes()[os.getpid()][1] == own
+    finally:
+        monkeypatch.undo()
+        time.tzset()

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import re
+import signal
 import socket
 import subprocess
 import threading
@@ -448,7 +449,9 @@ def running(pid: int) -> bool:
 def test_a_service_written_down_by_supervise_is_reaped_although_it_hangs_under_no_job(rig):
     """ONE-HUB 1c: a wrapper killed alone leaves the service with parent 1 and the port; the record is what finds it."""
     rig.load()
-    left = subprocess.Popen(["/bin/sleep", "60"], start_new_session=True)
+    # it ignores SIGTERM, so that the reap's KILL is what ends it (the asking first: the test of its own below)
+    left = subprocess.Popen(["/bin/sh", "-c", "trap '' TERM; echo up; exec sleep 60"], stdout=subprocess.PIPE, text=True, start_new_session=True)  # fmt: skip
+    assert left.stdout and left.stdout.readline().strip() == "up"
     stranger = subprocess.Popen(["/bin/sleep", "60"], start_new_session=True)
     try:
         table = supervise.processes()
@@ -457,7 +460,8 @@ def test_a_service_written_down_by_supervise_is_reaped_although_it_hangs_under_n
             {"pgid": left.pid, "start": table[left.pid][1]},
             {"pgid": stranger.pid, "start": table[stranger.pid][1] - 100},  # the number belongs to somebody else by now
         ])  # fmt: skip
-        threading.Thread(target=left.wait, daemon=True).start()  # reaped here, or it stays a zombie under the test
+        # reaped here, or it stays a zombie under the test
+        threading.Thread(target=left.wait, daemon=True).start()
         r = rig.reload(LAUNCHD_REAP="1", LAUNCHD_REAP_S="1", AGENT_INFRA_DATA=str(rig.tmp))
         assert r.returncode == 0, r.stderr
         assert "left processes behind" in r.stderr and str(left.pid) in r.stderr
@@ -467,6 +471,56 @@ def test_a_service_written_down_by_supervise_is_reaped_although_it_hangs_under_n
             if p.poll() is None:
                 p.kill()
                 p.wait()
+
+
+def test_a_number_reused_by_a_stranger_after_a_clean_stop_is_left_alone(rig):
+    """The recorded number comes round again as a group whose leader has already gone: nothing there could tell them apart, so
+    a clean stop takes the number out of the record."""
+    rig.load()
+    shell = subprocess.Popen(
+        ["/bin/sh", "-c", "sleep 60 >/dev/null & echo $!"],
+        stdout=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    assert shell.stdout
+    stranger = int(shell.stdout.readline())
+    shell.wait()  # the group's leader is gone, a member lives on
+    try:
+        record = str(rig.tmp / "run" / "demo.json")
+        # as the service wrote it when it started
+        supervise.write_record(record, [{"pgid": shell.pid, "start": 0.0}])
+        # without the forget below it would be taken for ours
+        assert supervise.left_over(supervise.read_record(record))
+        supervise.forget(record, shell.pid)  # as run() does at the group's end
+        r = rig.reload(LAUNCHD_REAP="1", LAUNCHD_REAP_S="1", AGENT_INFRA_DATA=str(rig.tmp))
+        assert r.returncode == 0, r.stderr
+        assert running(stranger) and "left processes behind" not in r.stderr
+    finally:
+        if running(stranger):
+            os.kill(stranger, signal.SIGKILL)
+
+
+def test_a_left_over_service_is_asked_to_stop_before_it_is_killed(rig):
+    rig.load()
+    mark = rig.tmp / "asked"
+    code = f"trap 'touch {mark}; exit 0' TERM; echo up; while :; do sleep 0.1; done"
+    left = subprocess.Popen(
+        ["/bin/sh", "-c", code], stdout=subprocess.PIPE, text=True, start_new_session=True
+    )
+    assert left.stdout and left.stdout.readline().strip() == "up"
+    try:
+        supervise.write_record(
+            str(rig.tmp / "run" / "demo.json"),
+            [{"pgid": left.pid, "start": supervise.processes()[left.pid][1]}],
+        )
+        threading.Thread(target=left.wait, daemon=True).start()
+        r = rig.reload(LAUNCHD_REAP="1", LAUNCHD_REAP_S="5", AGENT_INFRA_DATA=str(rig.tmp))
+        assert r.returncode == 0, r.stderr
+        assert mark.exists() and "left processes behind" not in r.stderr
+    finally:
+        if left.poll() is None:
+            left.kill()
 
 
 def test_what_the_old_job_leaves_behind_is_killed_loudly_before_the_bootstrap(rig):
