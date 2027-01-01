@@ -116,7 +116,7 @@ Every 30 minutes, installed with the program above. **In practice it deletes not
    comes from a keep list their owner writes, named at install time (`RESOURCES_CLEAN_KEEP_IMAGES_FILE`, and the image names in
    `RESOURCES_CLEAN_IMAGE_NAMES`; tag = commit): lines `live <commit>`, `before <commit>`, `next <commit>`. With no file, a line
    that does not fit, no `live` or no `before`, or tags that do not match the list, none is removable; nor is an image newer than
-   the file or a week old or less. Volumes and build cache: Docker's totals are listed. Nothing of Docker is removed or pruned.
+   the file or younger than 24 hours. Volumes and build cache: Docker's totals are listed. Nothing of Docker is removed or pruned.
 2. finished work folders under `<repo>-wt/`: merged into the pushed main, clean, no process inside, untouched for 24 h;
 3. rebuildable caches (`.venv` with `uv.lock`, `node_modules` with `package-lock.json`) of folders untouched for 24 h: only under
    25 GB free, the longest idle first. A member's own base folder is never touched.

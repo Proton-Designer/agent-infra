@@ -55,7 +55,7 @@ IDLE_S = disk_sweep.STALE_S
 SAY_AGAIN_S = {"trim": 6 * 3600, "images": 86400, "folders": 86400, "caches": 86400}
 CACHES = {".venv": "uv.lock", "node_modules": "package-lock.json"}  # folder -> what rebuilds it
 ACTIONS = ("trim", "images", "folders", "caches")
-IMAGE_OLD_S = 7 * 86400
+IMAGE_OLD_S = 86400  # younger is never removable: the keep list can lag a new release
 KEEP_LINE = re.compile(r"(live|before|next) ([0-9a-f]{40})")
 REPORT, STATE, LOCK = "clean-report.json", "clean-state.json", "clean.lock"
 COLIMA_DISK = ".colima/_lima/_disks/colima/datadisk"
@@ -263,7 +263,7 @@ class Cleaner:
         return done.stdout.split("\n") if done.returncode == 0 else None
 
     def images(self) -> None:
-        """Listed only, by tag: images no container (running or stopped) was made from, built over a week ago, and what Docker
+        """Listed only, by tag: images no container (running or stopped) was made from, and what Docker
         says its volumes and build cache hold. None of it counts as removable."""
         if self.modes["images"] == "off":
             return

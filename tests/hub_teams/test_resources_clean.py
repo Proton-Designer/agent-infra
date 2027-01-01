@@ -420,11 +420,18 @@ def test_only_what_the_keep_list_leaves_is_called_removable(rig):
         assert got["removable"] == [] and got["why_none_is_removable"], bad
 
 
-def test_an_image_newer_than_the_keep_list_is_never_removable(rig):
-    after = time.strftime("%Y-%m-%d %H:%M:%S +0000", time.gmtime(time.time() + 3600))
+def test_an_image_newer_than_the_keep_list_or_than_a_day_is_never_removable(rig):
+    def built(at: float) -> str:
+        return time.strftime("%Y-%m-%d %H:%M:%S +0000", time.gmtime(at))
+
+    keep = f"live {LIVE}\nbefore {BEFORE}\n"
+    base = [picture_of(f"app:{LIVE}"), picture_of(f"app:{BEFORE}")]
     rig.now += 30 * DAY  # old enough by age; still built after the list was written
-    rig.pictures = [picture_of(f"app:{LIVE}"), picture_of(f"app:{BEFORE}"), picture_of(f"app:{OLDER}", built=after)]  # fmt: skip
-    assert listing(rig, f"live {LIVE}\nbefore {BEFORE}\n")["removable"] == []
+    rig.pictures = [*base, picture_of(f"app:{OLDER}", built=built(time.time() + 3600))]
+    assert listing(rig, keep)["removable"] == []
+    rig.now = time.time() + 60  # built before the list, an hour ago: too young
+    rig.pictures = [*base, picture_of(f"app:{OLDER}", built=built(time.time() - 3600))]
+    assert listing(rig, keep)["removable"] == []
 
 
 def test_a_lot_to_give_back_is_worth_a_trim_with_room_to_spare(rig, monkeypatch):
