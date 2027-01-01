@@ -45,6 +45,21 @@ def launchctl(*args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+def chain(repo: Path, argv: list[str]) -> list[str]:
+    """The live jobs' shape: launchd starts a parent (live: `uv run`), that runs ops/supervise.py, that runs the service. A
+    plain shell stands in for the parent, and `exit $?` keeps it from turning into its child."""
+    return [
+        "/bin/sh",
+        "-c",
+        '"$0" "$@"; exit $?',
+        sys.executable,
+        "-I",
+        "-S",
+        str(repo / "ops" / "supervise.py"),
+        *argv,
+    ]
+
+
 def job(name: str) -> str:
     return f"gui/{os.getuid()}/{guard.label(guard.LABEL_PREFIX + name)}"
 
@@ -211,8 +226,7 @@ class Copy:
         ):  # the one just stopped is still letting go
             time.sleep(0.2)
         guard.port(HUB_PORT, free=True)
-        wrapper = [sys.executable, "-I", "-S", str(self.repo / "ops" / "supervise.py")]
-        self.start_job("hub", [*wrapper, *(argv or self.hub_command())], self.env(**settings))
+        self.start_job("hub", chain(self.repo, argv or self.hub_command()), self.env(**settings))
 
     def start_watchdog(self, mode: str = "on", every: int = 60) -> None:
         env = self.env(

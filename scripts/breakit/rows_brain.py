@@ -41,7 +41,13 @@ def ensure(c: copy.Copy, name: str) -> None:
             NEO4J_URI="bolt://127.0.0.1:18787",
             BRAIN_NEO4J_URI="bolt://127.0.0.1:18787",
         )
-        c.start_job(name, [sys.executable, "-I", "-S", str(c.repo / "ops" / "supervise.py"), sys.executable, "-m", "scripts.breakit.brainrun", SERVICES[name][0]], env)  # fmt: skip
+        c.start_job(
+            name,
+            copy.chain(
+                c.repo, [sys.executable, "-m", "scripts.breakit.brainrun", SERVICES[name][0]]
+            ),
+            env,
+        )
     if copy.wait_for(lambda: answering(c, name), 90) is None:
         raise RuntimeError(f"the copy's {name} does not answer (see {c.logs / (name + '.log')})")
     c.note_family(name)

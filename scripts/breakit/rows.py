@@ -78,7 +78,7 @@ def hub_argv(c: copy.Copy) -> list[str]:
 
 def service_pid(c: copy.Copy) -> int:
     family = c.family("hub")
-    if len(family) < 2:
+    if len(family) < 3:
         raise RuntimeError("the copy's hub has no process under its wrapper")
     return family[-1]
 
@@ -90,7 +90,7 @@ def came_back(c: copy.Copy, r: Result, t0: float, old: int, limit_s: float) -> b
     def again() -> bool:
         family = c.family("hub")
         return (
-            len(family) >= 2
+            len(family) >= 3
             and family[-1] != old
             and copy.ledger.started_at(old) is None
             and c.up()
@@ -116,21 +116,40 @@ def hub_crash(c: copy.Copy, r: Result) -> None:
 
 
 @row(
+    "hub-job-pid-crash",
+    "hub (8700)",
+    "kill -9 of the process launchd started for the job (live: the outer `uv run`)",
+)
+def hub_job_pid_crash(c: copy.Copy, r: Result) -> None:
+    old, top, t0 = service_pid(c), c.pid("hub"), time.time()
+    assert top
+    os.kill(top, signal.SIGKILL)
+    back = came_back(c, r, t0, old, 90)
+    r.detected = (
+        "ops/supervise.py sees its parent go and ends the hub; launchd starts the job again"
+    )
+    r.says = said_since(c, t0)
+    r.colour = GREEN if back else RED
+
+
+@row(
     "hub-wrapper-crash",
     "hub (8700)",
-    "kill -9 of the wrapper above the hub (ops/supervise.py), the hub itself left running",
+    "kill -9 of ops/supervise.py alone, between launchd's process and the hub",
 )
 def hub_wrapper_crash(c: copy.Copy, r: Result) -> None:
-    family, t0 = c.family("hub"), time.time()
-    old = family[-1]
-    os.kill(family[0], signal.SIGKILL)
+    old, t0 = service_pid(c), time.time()
+    middle = [p for p in c.family("hub")[1:] if p != old]
+    assert middle, "the copy's chain has no wrapper"
+    os.kill(middle[0], signal.SIGKILL)
     back = came_back(c, r, t0, old, 90)
-    r.detected = "launchd sees the exit of the wrapper"
+    r.detected = "not looked for: the old hub still answers, so no check fails"
     r.says = said_since(c, t0)
     left = copy.ledger.started_at(old) is not None
     r.colour = GREEN if back else RED
     if left:
-        r.note = "the old hub keeps the port and still answers; the one launchd starts cannot run beside it"
+        r.note = "the old hub keeps the port and serves on; the job launchd restarts every 10 s cannot start beside it"
+        os.killpg(old, signal.SIGKILL)  # the drill's own: the rows after need the port
 
 
 def _hang(c: copy.Copy, r: Result, limit_s: float) -> None:
