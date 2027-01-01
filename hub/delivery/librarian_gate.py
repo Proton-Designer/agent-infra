@@ -1,7 +1,7 @@
 """The librarian quota gate (TASK-227, Brain v2 §8.5), used when HUB_LIBRARIAN_GATE=1 instead of the 4-hour timer.
 
 A pass runs only when ALL of these hold, checked in this order: there is work (the indexer reported changed notes since the last
-pass); the plan quota allows it (the statusline's usage file: 5-hour below 60%, weekly below 75%; missing or stale data means no);
+pass); the plan quota allows it (the statusline's figures: 5-hour below 60%, weekly below 75%; see quota_block for old ones);
 Ayman has been quiet for an hour (no message from him and no action of his in the audit log: an open console tab that only polls
 does not count); and no pass is running or waiting. Anything unreadable is a "no". Every decision goes to a small log file that
 `brain doctor` shows; a repeated identical decision is counted, not appended."""
@@ -22,29 +22,47 @@ from hub_teams import accounts, librarian_gate_log, policies
 log = logging.getLogger("hub.librarian")
 FIVE_HOUR_MAX = 60.0
 SEVEN_DAY_MAX = 75.0
+FIVE_HOUR_S = 5 * 3600  # a 5-hour window that held an answer has ended at most this long after it
 OWNER_IDLE_S = 3600
 BUSY_FRESH_S = 600
+# the indexer's report is a setting of its own and may be off for weeks: said once, not counted every few minutes
+NEVER_REPORTED = "no work: the indexer's report is switched off or has never come"
 
 
 @dataclass(frozen=True)
 class Gate:
     usage_file: Path
     log_file: Path
-    stale_s: float = 3600  # usage data older than this says nothing about now
+    stale_s: float = 3600  # usage data older than this says nothing about now, unless its 5-hour window is still open
 
 
 def quota_block(gate: Gate, now: datetime) -> str | None:
+    """The figures are as old as the account's last answer, and only an answer brings new ones: a gate that asked for fresh ones
+    would keep the librarian, whose pass is often the only thing that asks Claude, waiting for itself. So:
+    - inside the reading's 5-hour window its figures are the least that is used, however old;
+    - once that window has ended with no answer since, one pass may run on the weekly figure (its week not over, under the limit):
+      the pass's own answer brings a fresh reading.
+    A figure that is not there is never room to spare, and with no reading at all the answer stays no."""
     # TWO-ACCOUNTS: moved to another account, the librarian spends that one's quota: its figures are in that folder
     moved = accounts.folder("librarian")
     u = policies.read_usage(moved / "usage-state.json" if moved else gate.usage_file)
     if u is None or (u.five_hour_pct is None and u.weekly_pct is None):
         return "no usage data"
-    if now.timestamp() - u.captured_at > gate.stale_s:
+    t = now.timestamp()
+    age = t - u.captured_at
+    resets = None if u.five_hour_pct is None else u.five_hour_resets_at
+    ended = age >= FIVE_HOUR_S if resets is None else resets <= t
+    if not ended:
+        if resets is None and age > gate.stale_s:
+            return "usage data is stale"
+        if u.five_hour_pct is None:
+            return "5-hour quota not reported by Claude"
+        if u.five_hour_pct >= FIVE_HOUR_MAX:
+            return f"5-hour quota at {u.five_hour_pct:.0f}% (limit {FIVE_HOUR_MAX:.0f}%)"
+    if u.weekly_pct is None:
+        return "weekly quota not reported by Claude"
+    if ended and u.weekly_resets_at is not None and u.weekly_resets_at <= t:
         return "usage data is stale"
-    if u.five_hour_pct is None or u.weekly_pct is None:  # not known is not room to spare
-        return f"{'5-hour' if u.five_hour_pct is None else 'weekly'} quota not reported by Claude"
-    if u.five_hour_pct >= FIVE_HOUR_MAX:
-        return f"5-hour quota at {u.five_hour_pct:.0f}% (limit {FIVE_HOUR_MAX:.0f}%)"
     if u.weekly_pct >= SEVEN_DAY_MAX:
         return f"weekly quota at {u.weekly_pct:.0f}% (limit {SEVEN_DAY_MAX:.0f}%)"
     return None
@@ -90,7 +108,9 @@ async def decide(
     if changed <= 0:
         # when the indexer was last heard of stands there too: "no work" looked the same for a month in which it was never heard
         row = await db.fetchone("SELECT updated_at FROM hub_state WHERE key='librarian_changes'")
-        last = timefmt.at12(row["updated_at"]) if row else "never"
+        if row is None:
+            return NEVER_REPORTED
+        last = timefmt.at12(row["updated_at"])
         return f"no work: no changed note reported since the last pass (last report of the indexer: {last})"
     try:
         return (
@@ -110,6 +130,8 @@ def record(gate: Gate, blocked: str | None, changed: int, now: datetime) -> None
     decision, reason = (
         ("ran", f"{changed} notes changed") if blocked is None else ("skipped", blocked)
     )
+    if blocked == NEVER_REPORTED and rows and rows[-1].get("reason") == NEVER_REPORTED:
+        return
     if (
         rows
         and decision == "skipped"
