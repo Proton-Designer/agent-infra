@@ -22,6 +22,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import httpx
+
 from hub_teams import (
     accounts,
     blocked,
@@ -51,6 +53,7 @@ from hub_teams.resources import store as resource_store
 from hub_teams.spec import Member, SpecError, TeamSpec, parse_spec, spec_dict_from_hub
 from hub_teams.teardown import Teardown
 from hub_teams.tmuxio import SHELLS, Tmux
+from ops import beats
 
 ADOPTED_CHECKPOINT = (
     "Checkpoint before compaction: write your current task and stage, commits, uncommitted files, exact next step and decisions to "
@@ -181,6 +184,16 @@ WAKE_POLL_S = 2.0  # how often the hub is asked about sleepers, while there are 
 WAKE_IDLE_POLL_S = 30.0  # with none known here: only to put right what a lost report left
 WAKE_RETRY_S = 300.0  # after the second failed start
 NOT_STARTED_S = 60.0  # "not now" (the Claude config is busy) is a failed start only once it has lasted this long
+
+
+# phase 4: the sign of life the keeper reads (ops/beats.py), one part a loop (ops/keeper_table.py says how long each may be silent)
+SERVICE = "team-supervisor"
+PARTS = ["main", "members", "machine", "disk", "memory", "guard", "jobs"]
+
+
+def hub_away(e: BaseException) -> bool:
+    """A hub that is not there, or says no, is not this program's fault: its loop still did its pass."""
+    return isinstance(e, ApiError | httpx.TransportError | ConnectionError | TimeoutError)
 
 
 class TeamSupervisor:
@@ -1474,10 +1487,10 @@ class TeamSupervisor:
         self.t.kill_window(spec.tmux_session, m.window)
 
     # ------------------------------------------------------------------ heartbeat (its own thread: tick() blocks on settle/stop)
-    def heartbeat(self) -> None:
+    def heartbeat(self) -> bool:
         """Read-only member-state report for every team on this host. The main tick can sit for minutes inside a restart (settle_member
         waits up to 90 s per member) or a stop (45 s); the hub marks a team `down` after 90 s of silence, so this runs on its own thread."""
-        now = self.clock()
+        now, clean = self.clock(), True
         for slug in self.reg.slugs():
             loaded = self.reg.load(slug)
             if loaded is None:
@@ -1512,13 +1525,19 @@ class TeamSupervisor:
                     )
                 self._report(spec, now, status, facts)
             except Exception as e:  # noqa: BLE001  a heartbeat never raises
+                clean = clean and hub_away(e)
                 self.log("heartbeat_error", team=slug, error=f"{type(e).__name__}: {str(e)[:120]}")
+        return clean
 
     def start_heartbeat(self, every: float = REPORT_EVERY_S) -> threading.Thread:
         def loop() -> None:
             while True:
                 time.sleep(every)
-                self.heartbeat()
+                try:
+                    if self.heartbeat():
+                        beats.beat(SERVICE, "members")
+                except Exception as e:  # noqa: BLE001  the thread must not end: the next pass tries again
+                    self.log("heartbeat_error", error=f"{type(e).__name__}: {str(e)[:120]}")
 
         t = threading.Thread(target=loop, daemon=True, name="team-heartbeat")
         t.start()
@@ -1538,8 +1557,11 @@ class TeamSupervisor:
                     **self.signin_metrics(),
                 },
             )
+            beats.beat(SERVICE, "machine")
             return True
         except Exception as e:  # noqa: BLE001
+            if hub_away(e):
+                beats.beat(SERVICE, "machine")
             self.log("machine_report_failed", error=f"{type(e).__name__}: {str(e)[:120]}")
             return False
 
@@ -1604,7 +1626,10 @@ class TeamSupervisor:
             while True:
                 try:
                     self.check_memory(col)
+                    beats.beat(SERVICE, "memory")
                 except Exception as e:  # noqa: BLE001  tried again next time
+                    if hub_away(e):
+                        beats.beat(SERVICE, "memory")
                     self.log("memory_check_failed", error=f"{type(e).__name__}: {str(e)[:120]}")
                 time.sleep(every)
 
@@ -1633,8 +1658,11 @@ class TeamSupervisor:
             while True:
                 try:
                     self.write_job_line()
+                    beats.beat(SERVICE, "jobs")
                     failed = ""
                 except Exception as e:  # noqa: BLE001  tried again next time
+                    if hub_away(e):
+                        beats.beat(SERVICE, "jobs")
                     if type(e).__name__ != failed:  # once, not every minute of an outage
                         failed = type(e).__name__
                         self.log("job_line_failed", error=f"{failed}: {str(e)[:120]}")
@@ -1774,9 +1802,11 @@ class TeamSupervisor:
 
         def loop() -> None:
             while True:
+                clean = True
                 try:
                     self.check_tailnet_key(self.clock())
                 except Exception as e:  # noqa: BLE001  tried again next time
+                    clean = clean and hub_away(e)
                     self.log(
                         "tailnet_key_check_failed", error=f"{type(e).__name__}: {str(e)[:120]}"
                     )
@@ -1784,11 +1814,15 @@ class TeamSupervisor:
                     self.check_disk(self.clock())
                     self.check_scratch(self.clock())
                 except Exception as e:  # noqa: BLE001  tried again next time
+                    clean = clean and hub_away(e)
                     self.log("disk_check_failed", error=f"{type(e).__name__}: {str(e)[:120]}")
                 try:
                     self.check_signins(self.clock())
                 except Exception as e:  # noqa: BLE001  tried again next time
+                    clean = clean and hub_away(e)
                     self.log("signin_check_failed", error=f"{type(e).__name__}: {str(e)[:120]}")
+                if clean:
+                    beats.beat(SERVICE, "disk")
                 time.sleep(every)
 
         t = threading.Thread(target=loop, daemon=True, name="disk-watch")
@@ -1943,7 +1977,10 @@ class TeamSupervisor:
             while True:
                 try:
                     self.guard_cycle()
+                    beats.beat(SERVICE, "guard")
                 except Exception as e:  # noqa: BLE001  tried again next time
+                    if hub_away(e):
+                        beats.beat(SERVICE, "guard")
                     self.log("guard_sweep_failed", error=f"{type(e).__name__}: {str(e)[:120]}")
                 time.sleep(every)
 
@@ -1954,7 +1991,7 @@ class TeamSupervisor:
     # ------------------------------------------------------------------ the per-team loop
     def tick(self) -> None:
         self.handle_runs()
-        now = self.clock()
+        now, clean = self.clock(), True
         for slug in self.reg.slugs():
             loaded = self.reg.load(slug)
             if loaded is None:
@@ -1962,12 +1999,35 @@ class TeamSupervisor:
                 continue
             spec, status = loaded
             try:
+                self._say_if_damaged(spec)
                 if status in ("running", "paused"):
                     self.supervise(spec, status, policies.read_usage(self._usage_file(spec)), now)
                 if status == "stopped":
                     self._report(spec, now, status)
             except Exception as e:  # noqa: BLE001  one team's failure must not stop the others
+                clean = clean and hub_away(e)
                 self.log("team_error", team=slug, error=f"{type(e).__name__}: {str(e)[:120]}")
+            if clean:  # also between two teams: a pass with many restarts in it takes long
+                beats.beat(SERVICE, "main")
+        if clean:
+            beats.beat(SERVICE, "main")
+
+    def _say_if_damaged(self, spec: TeamSpec) -> None:
+        """The team's record is read from its last good copy: its lead is told, once for each time it happens."""
+        told = self.__dict__.setdefault("_damage_told", set())
+        if spec.slug not in self.reg.damaged:
+            told.discard(spec.slug)
+        elif spec.slug not in told:
+            self.log("registry_damaged", team=spec.slug)
+            self.api.send_dm(
+                spec.lead.agent_id,
+                f"The supervisor's record of team {spec.slug} on {self.host} cannot be read. It goes on with the last good copy. "
+                "Please tell Ayman.",
+                {},
+            )
+            told.add(
+                spec.slug
+            )  # only once it was sent: a hub that is away is asked again next time
 
     def _hosted_paused(self, spec: TeamSpec) -> set[str]:
         """Adopted team: the members under a usage pause (only ever the ones the host runs)."""

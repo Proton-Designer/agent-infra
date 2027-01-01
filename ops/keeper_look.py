@@ -15,6 +15,8 @@ import time
 from urllib.parse import urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import keeper_hands  # noqa: E402
+import supervise  # noqa: E402
 from keeper import Answer  # noqa: E402
 
 LIMIT_S = 5.0
@@ -28,12 +30,50 @@ ASK = {
     "brain-mcp": "http://127.0.0.1:8710/healthz",
     "brain-indexer": "http://127.0.0.1:8711/healthz",
     "ollama": "http://127.0.0.1:11434/api/version",
+    # no address: their sign of life says how they are
+    "team-supervisor": "",
+    "hub-node": "",
+    "librarian": "",
+    "resources": "",
 }
 
 
 def address(name: str) -> str:
     """KEEPER_ASK_HUB, KEEPER_ASK_BRAIN_MCP ...: another address (the drill's copy, tests)."""
     return os.environ.get("KEEPER_ASK_" + name.upper().replace("-", "_")) or ASK[name]
+
+
+def silent_part(s, pid: int) -> str:
+    """The part of its sign of life (ops/beats.py) that is older than it may be; "" when all are on time, and when there is
+    nothing to judge: no stamp (an older release), or one that this process did not write."""
+    data = os.environ.get("AGENT_INFRA_DATA") or os.path.expanduser(
+        "~/Library/Application Support/agent-infra"
+    )
+    try:
+        with open(os.path.join(data, "run", "beats", s.name + ".json")) as f:
+            stamp = json.load(f)
+        writer, boot, parts = int(stamp["pid"]), stamp["boot"], dict(stamp["parts"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+    if boot != supervise.boot_session() or not _under(writer, pid):
+        return ""
+    now = time.monotonic()
+    for part, limit in s.parts:
+        at = parts.get(part)
+        if isinstance(at, (int, float)) and now - at > limit:
+            return part
+    return ""
+
+
+def _under(child: int, top: int) -> bool:
+    """`child` is `top` or runs under it."""
+    up, seen = keeper_hands.parents(), set()
+    while child > 1 and child not in seen:
+        if child == top:
+            return True
+        seen.add(child)
+        child = up.get(child, 0)
+    return False
 
 
 def web(url: str, limit: float = LIMIT_S) -> str | None:
@@ -108,7 +148,10 @@ def look(s, agents: str) -> Answer:
     if not loaded:
         return Answer(loaded=loaded, installed=installed)
     ok, fault = question(s.name)
-    return Answer(ok=ok, fault=fault, installed=installed, pid=pid)
+    what = ""
+    if ok and s.parts and pid and (part := silent_part(s, pid)):
+        ok, what = False, f"its part `{part}` has been silent too long"
+    return Answer(ok=ok, fault=fault, installed=installed, pid=pid, what=what)
 
 
 def look_at_all(table: tuple, agents: str) -> dict:
