@@ -278,13 +278,16 @@ def ask_line(task_id: str, title: str, other: str = "") -> str:
     ) + (f" In the note, {evidence.RAN_HOW}." if gates.ON else "")
 
 
-async def waiting(db: Database, agent_id: str) -> list[Any]:
-    """Cards in review that wait for this agent's verdict (the session-start brief)."""
+async def waiting(db: Database, agent_id: str, *, asked_only: bool = False) -> list[Any]:
+    """Cards in review that wait for this agent's verdict (the session-start brief). `asked_only`: not a seat whose APPROVE
+    new work cleared and whose holder nobody has asked again."""
+    asked = " AND r.requested_at!=''" if asked_only else ""
     return await db.fetchall(
         "SELECT r.task_id AS id, COALESCE(t.title, '') AS title FROM both_card_reviews r JOIN tasks t ON t.message_id=r.task_id"
         " LEFT JOIN teams g ON g.id=t.team_id WHERE r.sha='' AND r.reviewer_id=? AND r.verdict IS NULL AND t.state='review'"
         " AND COALESCE(g.status, '') != 'archived'"
-        " AND NOT EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL) ORDER BY r.requested_at LIMIT 5",
+        " AND NOT EXISTS (SELECT 1 FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL)"
+        f"{asked} ORDER BY r.requested_at LIMIT 5",
         (agent_id,),
     )
 

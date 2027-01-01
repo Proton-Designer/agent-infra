@@ -114,8 +114,8 @@ def restart(
 def _member(sup: TeamSupervisor, spec: TeamSpec, status: str, m: Member, label: str) -> bool | None:
     """True = back, False = needed it and was not started, None = not this one's business."""
     mem = sup.reg.memory(spec.slug)
-    if m.agent_id in mem.get("stopped_members", []):
-        return None
+    if m.agent_id in mem.get("stopped_members", []) or m.agent_id in mem.get("asleep", {}):
+        return None  # RM-6: a sleeper starts with the new login when it is opened
     record = identity.read_record(launcher.member_dir(spec, m))
     sid = str(record.get("session_id") or m.session_id or "")
     transcript = sup._transcript(sid) if sid else None
