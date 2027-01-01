@@ -104,6 +104,12 @@ nothing, a hub loop that has ended, an installed job that is not loaded without 
 - Who watches it: the heartbeat (no run for 5 minutes: it is started; after three such starts Ayman is told) and the hub (part "keeper"
   on `/readyz`, 10 minutes). The keeper does the same for the heartbeat.
 
+### How the keeper's words reach Ayman
+The keeper leaves a sentence in `run/say/keeper-<service>.txt`; `scripts/heartbeat.sh` passes it on. About the hub, its database, the
+backup and the keeper itself: straight to the phone. About any other service: to the hub while `/readyz` says ready
+(`heartbeat/tell/<time>.<name>`), which raises it under the quiet hours and takes the file away. Not taken within 15 minutes, or the
+hub not ready: straight to the phone. Either way once.
+
 ### Signs of life: what has no address to ask
 The team supervisor, hub-node, the librarian's watcher, the resource manager and the indexer leave `run/beats/<name>.json`, one time
 for each of their loops, written only after a pass without an error of their own (a hub that is away is not theirs). The keeper reads
