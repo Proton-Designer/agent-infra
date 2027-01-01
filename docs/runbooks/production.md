@@ -73,10 +73,26 @@ kept 15 minutes for you. `python foundry/ship/turn.py show` says who has it.
 - `scripts/prod.sh stop <hub|brain-mcp|brain-indexer> --why "..."` switches one off on purpose until `scripts/prod.sh start <service>` or the next deploy loads it again. Switch things off this way, not with a bare `launchctl bootout`: the note in `run/off/` is how anything that loads missing jobs knows to leave it alone. A reload writes such a note for the time it takes; one that fails or is killed leaves a note that says "should run".
 - `scripts/prod.sh restart [hub|brain-mcp|brain-indexer]` (re-checks secrets, then bootout, waits until the job AND its ports are gone, bootstrap, waits for `/healthz`; see "Restarting the hub"), `scripts/prod.sh logs [service]`, `scripts/prod.sh uninstall` (removes plists; data and logs stay).
 - After changing code: `git pull && scripts/prod.sh install` (idempotent: re-renders, re-syncs, reloads).
-- Brain CLI with the production env: `scripts/prod.sh brain rebuild` (also `suggest-links`, `status`). It runs `python -m brain …` exactly as `ops run brain-indexer` builds it (same checks, minimal env, data dir as cwd, no healthz port). `rebuild` is refused while the indexer is running: `launchctl bootout gui/$(id -u)/com.agent-infra.brain-indexer`, run the rebuild, then `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.agent-infra.brain-indexer.plist`.
+- Brain CLI with the production env: `scripts/prod.sh brain rebuild` (also `suggest-links`, `status`). It runs `python -m brain …` exactly as `ops run brain-indexer` builds it (same checks, minimal env, data dir as cwd, no healthz port). `rebuild` is refused while the indexer is running: `scripts/prod.sh stop brain-indexer --why "a rebuild"`, run the rebuild, then `scripts/prod.sh start brain-indexer`.
 - Hub admin on the production DB: `scripts/prod.sh hub agent list`, `… agent create …`, `… agent revoke ID`, `… dashboard-login` (a short-lived owner cookie token for the dashboard).
 - Launchd keeps services up (`KeepAlive`, 10 s `ThrottleInterval`: launchd never starts a job twice within 10 s, which still caps a crash loop at 6 starts a minute; a clean stop (SIGTERM) now ends in under 2 s with exit 0, so a reload is a few seconds, not ~45). A service that exits 78 is refusing to start because a secret/config is missing: it waits 60 s before exiting (no hot restart loop) and prints the reason to `<service>.err.log`. Services run with the DATA dir as working directory (never the repo), so a developer `.env` is never loaded; a `.env` inside the data dir is refused.
 - `scripts/prod.sh status` also audits listening sockets: 7474, 7687, 8700, 8710, 8711 and 8720 must be bound to 127.0.0.1/[::1] only (Homebrew's Neo4j `server.default_listen_address` is the usual offender); anything else is a DOWN line.
+
+## The keeper: what is frozen, or switched off and forgotten
+launchd starts again what ends; the keeper (`scripts/keeper.sh`, once a minute) sees what launchd cannot: a service that runs and answers
+nothing, a hub loop that has ended, an installed job that is not loaded without a note in `run/off/`.
+- `scripts/keeper.sh report`: which services it may repair, how each is, the last 40 things it did or would have done.
+- `HUB_KEEPER_ON="hub,brain-mcp"` in prod.env names the services it may really repair. Every other one is practice: one line "would
+  restart it" per fault. Switch on one service at a time, after a day without a false line.
+- A repair: TERM, and KILL of exactly that service's processes when the same one is still there 45 s later (Neo4j: 90 s). At most one
+  service at a time, 2 an hour and 4 a day each (an ended loop has its own count, so it uses up nothing that a frozen service may need). Two repairs that did not hold for 30 minutes: it gives up, says so once (the heartbeat
+  sends it), and tries again quietly every 6 hours. An ended loop that two restarts did not bring back is told and left.
+- It keeps its hands off during a deploy, `prod.sh restart`, a pause, and the first 10 minutes after a boot; for a service whose own
+  need is silent (the Brain while Neo4j is gone); and for 15 minutes when the Mini is overloaded, because slow is not frozen.
+- `scripts/keeper.sh pause 2h "why"` and `resume`. Take it out with `integrations/launchd/install-keeper.sh --uninstall`.
+- Each deploy runs the new version's own check first. Fails it, the version before goes on (`run/keeper.good`) and deploy.log says so.
+- Who watches it: the heartbeat (no run for 5 minutes: it is started; after three such starts Ayman is told) and the hub (part "keeper"
+  on `/readyz`, 10 minutes). The keeper does the same for the heartbeat.
 
 ## Backups and restore
 **Is the database whole?** Every start of the hub looks first (`ops/dbguard.py`, read only, under a second). A damaged one is said in the hub's log and, by the heartbeat and without the hub, on Ayman's phone: which backup is whole and how many messages would be missing. Nothing is put in place by itself and the start goes on as ever; to restore see "Restore" below. A backup that fails is told to the lead of team `agent-hub`; a second failure in a row goes to Ayman's phone.

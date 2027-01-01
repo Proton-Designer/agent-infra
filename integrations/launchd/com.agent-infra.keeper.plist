@@ -1,14 +1,14 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- scripts/watchdog.sh every 60 s: restarts a hub or brain service that answers nothing. A periodic job, so no KeepAlive.
-     Install: integrations/launchd/install-watchdog.sh -->
+<!-- scripts/keeper.sh every 60 s: looks after the hub, the Brain and what they need. A periodic job, so no KeepAlive.
+     Install: integrations/launchd/install-keeper.sh -->
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>com.agent-infra.watchdog</string>
+  <key>Label</key><string>com.agent-infra.keeper</string>
   <key>ProgramArguments</key>
   <array>
     <string>/bin/bash</string>
-    <string>__REPO__/scripts/watchdog.sh</string>
+    <string>__REPO__/scripts/keeper.sh</string>
   </array>
   <key>WorkingDirectory</key><string>__REPO__</string>
   <key>EnvironmentVariables</key>
@@ -18,7 +18,7 @@
   <key>StartInterval</key><integer>60</integer>
   <key>RunAtLoad</key><true/>
   <key>ProcessType</key><string>Background</string>
-  <key>StandardOutPath</key><string>__HOME__/Library/Logs/agent-infra/watchdog.log</string>
-  <key>StandardErrorPath</key><string>__HOME__/Library/Logs/agent-infra/watchdog.log</string>
+  <key>StandardOutPath</key><string>__HOME__/Library/Logs/agent-infra/keeper.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/Library/Logs/agent-infra/keeper.log</string>
 </dict>
 </plist>

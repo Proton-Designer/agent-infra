@@ -50,7 +50,7 @@ def _age(path: str) -> float:
 
 
 def deploying(data: str, max_min: int | None = None) -> bool:
-    """`max_min`: also a held lock stops counting after that long (a hung deploy must not silence the watchdog for ever)."""
+    """`max_min`: also a held lock stops counting after that long (a hung deploy must not silence the keeper for ever)."""
     if held(data):
         return max_min is None or _age(lock_file(data)) < max_min * 60
     old = os.path.join(data, "deploy.lock")
