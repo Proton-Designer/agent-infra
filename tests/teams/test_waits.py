@@ -69,14 +69,23 @@ async def pause_hub(hub) -> None:
     await Limits.set_paused(hub.db, "ayman", True)
 
 
-def ticket(tmp_path, kind: str, who: str, pid: int | None = None, since: float = 0) -> None:
+def ticket(
+    tmp_path, kind: str, who: str, pid: int | None = None, since: float = 0, lane: str = "test"
+) -> None:
     """What agent-job itself writes: a queue ticket or the note of the job that holds the lane."""
     d = tmp_path / "jobs"
     pid = os.getpid() if pid is None else pid
-    entry = {"who": who, "lane": "test", "what": "pytest", "pid": pid, "since": datetime.now(UTC).timestamp() - since}  # fmt: skip
-    path = d / "heavy.queue" / f"{1:020d}.{pid}" if kind == "queued" else d / "heavy.holder"
+    entry = {"who": who, "lane": lane, "what": "pytest", "pid": pid, "since": datetime.now(UTC).timestamp() - since}  # fmt: skip
+    slot = "drill" if lane == "drill" else "heavy"
+    path = d / f"{slot}.queue" / f"{1:020d}.{pid}" if kind == "queued" else d / f"{slot}.holder"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(entry))
+
+
+def test_a_wait_in_the_drill_lane_is_called_a_drill(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_JOBS_DIR", str(tmp_path / "jobs"))
+    ticket(tmp_path, "queued", E1, lane="drill")
+    assert waits.jobs()[E1].what.startswith("a drill job, queued since")
 
 
 async def test_control_a_card_nobody_works_on_is_told_of(hub, repo):

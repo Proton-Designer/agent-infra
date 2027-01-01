@@ -84,7 +84,9 @@ def jobs() -> dict[str, Wait]:
     for how, notes in (("queued", queued), ("running", running)):
         for d in notes:
             since, who = _epoch(d.get("since")), str(d.get("who") or "")
-            lane = d.get("lane") if d.get("lane") in ("test", "build", "deploy") else "test"
+            lane = (
+                d.get("lane") if d.get("lane") in ("test", "build", "drill", "deploy") else "test"
+            )
             if since is None or not who or (who in found and found[who][0] >= since):
                 continue
             text = f"a {lane} job, {how} since {since.strftime('%d %b %H:%M')} UTC"
