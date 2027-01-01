@@ -92,6 +92,13 @@ Not exercised live (covered by tests on a fake claude): compaction at a threshol
 New team asks for it when `HUB_PLAN_ACCOUNTS` names more than one (`main=@a,claude-b=@b`). The team's policy `claude_account` holds the label; the host turns it into its own folder (`main` = `~/.claude` with `CLAUDE_CONFIG_DIR` unset, `claude-b` = `~/.claude-b`) and refuses a start when nobody is signed in there. Usage pauses follow that account. A stopped team can be switched on its page: its next start continues from the RESUME_PLANs. Conversations stay in the account they were held in: the first start there begins new ones, and switching back reopens the old ones.
 On creation and on Start the host opens one window attached to the team's tmux session: Ghostty for `main`, Terminal for any other. Closing it stops nothing; none opens when the session is already on screen.
 
+## agent-job: a job that holds a slot and does nothing (practice)
+
+A test or build job whose processes used under 2% of a core for 5 minutes while another waits gets one line in `door.jsonl`
+(`"would": "ask its owner"`, with who, card, seconds idle and how many waited), and `agent-job status` says so while it lasts.
+Nothing is stopped and nobody is messaged. Only the job's own processes are seen: a job whose work runs in Docker or another
+program it does not start can look idle when it is not.
+
 ## agent-job: the order of the line by card (practice)
 
 The old order still decides every start (`--urgent` counts as before). Beside it, each start writes to
