@@ -67,6 +67,8 @@ already stay on the default server. Which team is where is `~/.local/state/agent
 * `send-to-agent.sh` and other scripts run from outside such a team find nothing by its session name; inside a pane they work.
 * Before switching on: the hub node and the supervisor run this release (a ring into such a team needs the server's socket in
   the member's record, which only the current hook writes).
+* Not tried on the real Mac: such a server is started by the supervisor, so macOS may ask again for file or privacy access
+  for its members. Create one test team first and watch it through a piece of real work.
 
 ## Two repairs that ship in practice
 * **A lost tmux socket** (the server runs, its socket file is gone, for example after `/private/tmp` was cleaned). The supervisor takes up
