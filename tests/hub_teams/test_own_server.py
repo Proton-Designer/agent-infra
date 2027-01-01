@@ -9,6 +9,7 @@ import subprocess
 from hub_teams import provision, supervisor
 from hub_teams.tmuxio import SERVERS_FILE
 from tests.hub_teams.conftest import on_server
+from tests.hub_teams.fakes import hub_payload
 from tests.hub_teams.test_engine import needs_tmux, rig, wait_for  # noqa: F401
 
 pytestmark = needs_tmux
@@ -92,3 +93,29 @@ def test_a_damaged_list_of_servers_is_read_from_its_good_copy_and_said_once(rig,
         rig.sup.tick()
     assert [e for e, _ in rig.events if e == "servers_file_damaged"] == ["servers_file_damaged"]
     assert not [e for e, _ in rig.events if e == "member_restart"]
+
+
+def test_one_teams_lost_socket_does_not_stop_the_rings_of_the_others(rig, monkeypatch):  # noqa: F811
+    monkeypatch.delenv("HUB_TMUX_REPAIR", raising=False)
+    own = made(rig, monkeypatch, on=True)
+    (rig.reg.base / provision.OWN_SWITCH).unlink()
+    other = f"{rig.slug}b"
+    rig.hub.payloads["RUN2"] = hub_payload(other, str(rig.tmp / "projb"), "RUN2")
+    assert rig.prov.create("RUN2", rig.hub.payloads["RUN2"]).ok
+    default = rig.reg.load(other)[0]
+    assert wait_for(lambda: all(rig.launcher.member_alive(default, m) for m in default.members))
+    rig.sup.tick()
+    pid, sock = rig.tmux.server(own.tmux_session)
+    assert os.path.realpath(sock).startswith(os.path.realpath(os.environ["TMUX_TMPDIR"]) + os.sep)
+    typed: list[str] = []
+    monkeypatch.setattr(rig.tmux, "type", lambda session, *_a, **_kw: typed.append(session) or "")
+    rig.hub.doorbells = lambda host: [own.lead.agent_id, default.lead.agent_id]
+    os.unlink(sock)
+    try:
+        rig.sup.await_runs(0)
+        assert typed == [default.tmux_session]
+        assert {m.agent_id for m in default.members} == set(rig.sup._sleepers_here())
+    finally:
+        os.kill(pid, supervisor.signal.SIGUSR1)
+        assert wait_for(lambda: os.path.exists(sock))
+        rig.tmux.kill_session(default.tmux_session)

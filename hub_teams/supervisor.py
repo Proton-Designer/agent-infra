@@ -257,6 +257,9 @@ class TeamSupervisor:
         )
         self._last_report: dict[str, float] = {}
         self._healed: dict[tuple[str, str], float] = {}  # (team, member) -> last wake repair
+        self._lost_now: dict[
+            str, int
+        ] = {}  # tmux servers whose socket file is gone, as last looked
         self._socket_lost: dict[
             str, dict[str, Any]
         ] = {}  # per tmux server: the lost socket being dealt with
@@ -805,6 +808,8 @@ class TeamSupervisor:
         included: only into an EMPTY input box that is plainly waiting (a person's typed line, a dialog or permission prompt, a turn
         in progress or a compaction all refuse). What happened to each request is REPORTED to the hub with the next state report
         (`rung`, `skipped:<reason>` or `no_pane`): the hub retries a skip with backoff and never lets the message close silently."""
+        if self.unseen(spec):
+            return  # kept, and rung when its server can be seen again
         wanted = self._doorbells.pop(spec.slug, set())
         results = self._ring_results.setdefault(spec.slug, {})
         for m in spec.members:
@@ -896,16 +901,21 @@ class TeamSupervisor:
         does not wait for the next tick."""
         until = clock() + seconds
         while True:
-            if not self.socket_gone():  # else nothing is taken up, rung or started: see socket_gone
-                self._between_ticks()
+            self._lost_now = self.socket_gone()
+            self._between_ticks()
             left = until - clock()
             if left <= 0:
                 return
             sleep(min(max(poll, 0.2), left))
 
+    def unseen(self, spec: TeamSpec) -> bool:
+        """The team's tmux server has lost its socket file: nothing of it is looked at, rung, woken or restarted."""
+        return self.server_of(spec.tmux_session) in getattr(self, "_lost_now", {})
+
     def _between_ticks(self) -> None:
         try:
-            self.handle_runs()
+            if not getattr(self, "_lost_now", {}):  # a run taken up now could start a second server
+                self.handle_runs()
         except Exception as e:  # noqa: BLE001  the supervisor itself never dies
             self.log("tick_error", error=f"{type(e).__name__}: {str(e)[:120]}")
         self.handle_doorbells()
@@ -1074,6 +1084,8 @@ class TeamSupervisor:
         for slug in self.reg.slugs():
             if loaded := self.reg.load(slug):
                 spec, status = loaded
+                if self.unseen(spec):
+                    continue
                 out |= {m.agent_id: (spec, m, status) for m in spec.members}
         return out
 
@@ -2181,11 +2193,15 @@ class TeamSupervisor:
         if now - event["since"] < (SOCKET_SAY_ON_S if on else SOCKET_SAY_S):
             return  # a server that is just ending looks the same for a moment
         tried = "It was asked to make the file again and has not. " if on else ""
-        whose = f"team {name.removeprefix('team-')} is" if name else "no team on this host is"
+        whose = (
+            f"team {name.removeprefix('team-')} is"
+            if name
+            else "every team on the default server is"
+        )
         text = (
-            f"tmux on {self.host}: the socket file of the running server is gone, so {whose} not looked after "
-            f"until it is back (nothing is started or restarted). {tried}This one command on {self.host} brings it back: "
-            f"kill -USR1 {pid}. Please tell Ayman."
+            f"tmux on {self.host}: the socket file of a running server is gone, so {whose} not looked after until it is "
+            f"back, and no start, stop or change from the console is taken up on this host. {tried}This one command on "
+            f"{self.host} brings it back: kill -USR1 {pid}. Please tell Ayman."
         )
         for slug in self.reg.slugs():
             loaded = self.reg.load(slug)
@@ -2211,6 +2227,7 @@ class TeamSupervisor:
 
     def tick(self) -> None:
         lost = self.socket_gone()  # first: a run taken up now would start a second tmux server
+        self._lost_now = lost
         self._socket_lost = {n: e for n, e in self._socket_lost.items() if n in lost}
         for name, pid in lost.items():
             self._lost_socket(name, pid, self.clock())
@@ -2231,7 +2248,7 @@ class TeamSupervisor:
                 self.log("registry_unreadable", team=slug)
                 continue
             spec, status = loaded
-            if self.server_of(spec.tmux_session) in lost:
+            if self.unseen(spec):
                 continue  # its members cannot be seen, and would look dead
             try:
                 self._say_if_damaged(spec)
