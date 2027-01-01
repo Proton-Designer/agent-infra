@@ -202,6 +202,7 @@ PARTS = ["main", "members", "machine", "disk", "memory", "guard", "jobs"]
 SERVER_NOTE, REPAIR_SWITCH = "tmux-server.json", "tmux-repair.on"  # F9, in the state folder
 SOCKET_SAY_S = 5.0  # a lost socket file is said once it has been gone this long
 SOCKET_SAY_ON_S = 60.0  # with the repair switched on: only if it did not help within this
+SOCKET_ASK_S = 30.0  # with the repair switched on: the server is asked again this often
 
 # A hub that says no (ApiError) or is not there at all (the rest). A step that only tells the hub catches these, so that what the
 # host does by itself goes on: watching, starting a crashed member again, the signs of life
@@ -2122,8 +2123,10 @@ class TeamSupervisor:
         """The pid of a tmux server that runs while its socket file is gone. Every member would then look dead and be started a
         second time in a second server, so while it is so nothing here is looked at, started or taken up. Only files and the
         process table are read: cheap enough to ask every second."""
+        if (reg := getattr(self, "reg", None)) is None:
+            return None  # a supervisor put together without one (tests of the loop alone) has no server written down
         try:
-            last = json.loads((self.reg.base / SERVER_NOTE).read_text())
+            last = json.loads((reg.base / SERVER_NOTE).read_text())
             pid, start, sock = int(last["pid"]), float(last["start"]), str(last["socket"])
         except (OSError, ValueError, KeyError, TypeError):
             return None
@@ -2142,10 +2145,11 @@ class TeamSupervisor:
         on = os.environ.get("HUB_TMUX_REPAIR") == "on" or (self.reg.base / REPAIR_SWITCH).exists()
         event = self._socket_lost
         if event is None or event["pid"] != pid:
-            event = self._socket_lost = {"pid": pid, "since": now, "told": set()}
+            event = self._socket_lost = {"pid": pid, "since": now, "asked": 0.0, "told": set()}
             did = "asked for it again" if on else "would ask for it again"
             self.log("tmux_socket_gone", pid=pid, did=did)
-        if on:
+        if on and now - event["asked"] >= SOCKET_ASK_S:
+            event["asked"] = now
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.kill(pid, signal.SIGUSR1)
         if now - event["since"] < (SOCKET_SAY_ON_S if on else SOCKET_SAY_S):
