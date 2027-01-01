@@ -20,10 +20,12 @@ from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, live_row, render
 from hub.domains.mode import board_mode
 from hub.limits import get_limits
+from hub.machines import service as machine_service
 from hub.messages import service as messages
 from hub.rooms import service as rooms
 from hub.rooms.errors import HubError
 from hub.rooms.service import dm_room_id
+from hub.teams import common as teams_common
 from hub.teams import sleep
 from hub.trust import service as trust
 
@@ -95,6 +97,21 @@ async def machines_fragment(
 ) -> HTMLResponse:
     """TASK-203: the MACHINES rows of the left menu (and the More sheet on phones) with each machine's popover content."""
     return render(request, "console/_machines.html", machines=await machines.rows(get_db(request)))
+
+
+@router.post("/resources/{host}/pause", response_class=HTMLResponse)
+async def resources_pause(
+    host: str,
+    request: Request,
+    paused: str = Form(default="", max_length=1),
+    ctx: AuthContext = Depends(auth.owner),
+) -> HTMLResponse:
+    """RM-7: Pause or Resume the resource manager of one machine. The machine takes the order within seconds."""
+    auth.check_csrf(request)
+    if paused not in ("0", "1") or not teams_common.HOST.match(host):
+        raise HTTPException(422, detail={"code": "bad_request", "message": "bad pause order"})
+    await machine_service.order_pause(get_db(request), host, paused == "1", ctx.agent_id)
+    return await resources_fragment(request, ctx)
 
 
 @router.get("/fragments/resources", response_class=HTMLResponse)

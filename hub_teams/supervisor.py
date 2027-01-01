@@ -43,6 +43,7 @@ from hub_teams import (
 from hub_teams.api import ApiError, HubApi
 from hub_teams.provision import Provisioner
 from hub_teams.registry import Registry
+from hub_teams.resources import control as resource_control
 from hub_teams.resources import store as resource_store
 from hub_teams.spec import Member, SpecError, TeamSpec, parse_spec, spec_dict_from_hub
 from hub_teams.teardown import Teardown
@@ -1410,6 +1411,34 @@ class TeamSupervisor:
                 time.sleep(every)
 
         t = threading.Thread(target=loop, daemon=True, name="job-line")
+        t.start()
+        return t
+
+    # ------------------------------------------------------------------ the console's Pause for the resource manager (RM-7)
+    def apply_pause_order(self) -> bool:
+        """The console's button into this machine's pause file, which is what every action of the manager reads. With the hub
+        away the file stands as it is, and the local command still changes it."""
+        return resource_control.apply_order(
+            self.reg.base, self.api.pause_order(self.host), time.time()
+        )
+
+    def start_pause_watch(self, every: float = 5.0) -> threading.Thread:
+        def loop() -> None:
+            failed = ""
+            while True:
+                try:
+                    if self.apply_pause_order():
+                        self.log(
+                            "manager_pause_changed", paused=resource_control.paused(self.reg.base)
+                        )
+                    failed = ""
+                except Exception as e:  # noqa: BLE001  tried again at once
+                    if type(e).__name__ != failed:
+                        failed = type(e).__name__
+                        self.log("manager_pause_unread", error=f"{failed}: {str(e)[:120]}")
+                time.sleep(every)
+
+        t = threading.Thread(target=loop, daemon=True, name="manager-pause")
         t.start()
         return t
 

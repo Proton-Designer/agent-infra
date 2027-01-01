@@ -6,7 +6,8 @@
 DISK-LEAK: `--leaks` (every 30 min, com.agent-infra.disk-sweep-leaks) only removes headless Edge's com.microsoft.edgemac.*
 folders and pytest runs (not the newest 3) untouched for an hour, and tidies the agents' scratchpads (SCRATCH-SWEEP: build outputs, files older than
 3 days, then oldest first down to 2 GB; never a file open in a process or changed within the hour; a scratchpad that stays over the cap is
-written to scratch_over.json for the supervisor to tell Ayman).
+written to scratch_over.json for the supervisor to tell Ayman). With under 25 GB of disk free it also trims colima's disk, at most
+once an hour: Docker's freed space comes back only that way (27 GB in one day, 31 Dec 2026), and a trim deletes nothing.
 
 Removes, only when untouched for 24 h and used by no process: our folders in the user's temp directory (com.apple* apart),
 pytest's numbered run folders in pytest-of-*, and task worktrees that are merged into main and clean (`git worktree
@@ -51,6 +52,9 @@ SCRATCH_DAYS = 3  # files older than this go
 SCRATCH_CAP = 2 * 2**30  # a scratchpad is held to this, oldest first
 SCRATCH_KEEP_S = 3600  # nothing modified in the last hour is touched
 BUILD_DIRS = frozenset({"node_modules", ".venv", "__pycache__", "dist", "build", "target", ".pytest_cache", ".ruff_cache", ".pyright", ".mypy_cache", ".next", ".gradle"})  # fmt: skip
+TRIM_BELOW = 25 * 2**30  # free disk under which the 30-minute pass trims too
+TRIM_EVERY_S = 3600
+TRIM_FILE = "disk_trim"  # its age says when the last trim was tried
 OVER_FILE = "scratch_over.json"  # the supervisor reads it and tells Ayman
 TRIM = ["colima", "ssh", "--", "sudo", "fstrim", "/var/lib/docker"]  # sudo inside the VM only
 
@@ -389,6 +393,29 @@ def trim_colima(
     return done.returncode == 0
 
 
+def trim_when_low(
+    run_for_real: bool,
+    say: Callable[[str], None],
+    command: Callable[[list[str]], subprocess.CompletedProcess[str]],
+    free: int,
+    last: Path,
+    now: float,
+) -> None:
+    """The daily trim, earlier: when the disk is short and none was tried within the hour."""
+    if free >= TRIM_BELOW or (last.exists() and 0 <= now - last.stat().st_mtime < TRIM_EVERY_S):
+        return
+    if run_for_real:
+        try:  # before the trim: one that fails or hangs is not tried again on every pass
+            last.parent.mkdir(parents=True, exist_ok=True)
+            last.touch()
+            os.utime(last, (now, now))
+        except OSError as e:
+            say(f"no trim: could not note when it was tried: {e}")
+            return
+    say(f"disk low: {free / 2**30:.1f} GiB free")
+    trim_colima(run_for_real, say, command)
+
+
 def sweep(
     run_for_real: bool,
     temp_root: Path | None,
@@ -402,6 +429,8 @@ def sweep(
     full: bool = True,
     scratch_root: Path | None = None,
     over_file: Path | None = None,
+    free: Callable[[], int] | None = None,
+    trim_file: Path | None = None,
 ) -> None:
     now = time.time() if now is None else now
     uid = os.getuid() if uid is None else uid
@@ -429,6 +458,8 @@ def sweep(
                     why = worktrees.remove(repo, wt)
                 say(f"kept worktree {wt.path}: {why}" if why else f"{verb} worktree {wt.path}")
     if not full:
+        if free and trim_file:
+            trim_when_low(run_for_real, say, command, free(), trim_file, now)
         return
     trim_colima(run_for_real, say, command)
     listing = ["ps", "-axww", "-o", "uid=,pid=,etime=,args="]
@@ -466,6 +497,8 @@ def main(argv: list[str] | None = None) -> int:
         full=not args.leaks,
         scratch_root=scratch if scratch.is_dir() else None,
         over_file=state_dir() / OVER_FILE,
+        free=lambda: shutil.disk_usage(home).free,
+        trim_file=state_dir() / TRIM_FILE,
     )
     return 0
 
