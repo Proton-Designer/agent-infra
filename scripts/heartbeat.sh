@@ -121,12 +121,12 @@ if [ "$(year_of "$STATE/count")" = 2000 ]; then
 fi
 
 # SAY: a sentence left in run/say/<name>.txt (ops/dbguard.py, ops/backup.py, the keeper) is passed on once; a new text again. Straight
-# to the phone, whatever the hub does. Only the keeper's words about another service than the hub (keeper-<service>) are handed to the
+# to the phone, whatever the hub does. Only the keeper's words about another service than the hub (keeper-<service>) and `settings` (ops run on its last good settings) are handed to the
 # hub while it is ready (heartbeat/tell/<time>.<name>): it raises them under the quiet hours and the day's budget and takes the file
 # away (hub/messages/attention.py). A file still there after 15 minutes goes straight to the phone after all.
 TELL_S="${HEARTBEAT_TELL_S:-900}"
 for_the_hub() {
-  case "$1" in keeper-hub | keeper-python) return 1 ;; keeper-*) ;; *) return 1 ;; esac
+  case "$1" in keeper-hub | keeper-python) return 1 ;; keeper-* | settings) ;; *) return 1 ;; esac
   printf 'url = "%s"\n' "$HUB/readyz" | "$CURL" -q -s --max-time 5 --noproxy '127.0.0.1' -K - 2>/dev/null | grep -q '"status":"ready"'
 }
 # The hub reads `alerts` once it is back, to record what rang and count it against the day's push budget.
