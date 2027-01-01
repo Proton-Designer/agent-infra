@@ -9,7 +9,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from ops import backup, services
@@ -201,3 +201,61 @@ def disk_full(c: copy.Copy, r: Result) -> None:
             timeout=60,
             check=False,
         )
+
+
+# 14 backups is what the old rule keeps: fewer runs than this and it would keep yesterday's too, and the planted row could not fail
+RUNS = 15
+
+
+def _many_deploys(c: copy.Copy, r: Result, code: Path) -> None:
+    folder = c.data / "backups" / "hub"
+    for old in folder.glob("hub-*.db") if folder.is_dir() else []:
+        old.unlink()  # the copy's own: this row counts from a clean folder
+    yesterday = backup.backup_sqlite(
+        c.data / "hub" / "hub.db", folder, now=datetime.now(UTC) - timedelta(days=1)
+    )
+    t0 = time.time()
+    for _ in range(RUNS):
+        time.sleep(1.05)  # a name a second
+        done = subprocess.run([sys.executable, "-m", "ops", "backup"], cwd=c.root, env=c.env(PYTHONPATH=str(code)), capture_output=True, text=True, timeout=300, check=False)  # fmt: skip
+        if done.returncode:
+            raise RuntimeError(f"backup failed: {done.stderr[-200:]}")
+    kept = sorted(p.name for p in folder.glob("hub-*.db"))
+    r.detected = f"{RUNS} backups in a row, as that many deploys would make"
+    r.recovered = f"{len(kept)} files kept; yesterday's {'is still there' if yesterday.exists() else 'is GONE'}"
+    r.says = said_since(c, t0)
+    r.colour = GREEN if yesterday.exists() else RED
+
+
+def _new_rule(c: copy.Copy) -> Path:
+    code = Path(os.environ.get("DRILL_BACKUP_REPO") or c.repo)
+    if (
+        not os.environ.get("DRILL_BACKUP_REPO")
+        and "_kept" not in (c.repo / "ops" / "backup.py").read_text()
+    ):
+        code = c.repo.parent / "h2-backups"
+    if "_kept" not in (code / "ops" / "backup.py").read_text():
+        raise RuntimeError(f"no code with the per-day rule at {code} (set DRILL_BACKUP_REPO)")
+    return code
+
+
+@row(
+    "backup-many-deploys",
+    "backups 03:15",
+    "a day of many deploys: each makes a backup, and old ones are cleared out",
+)
+def many_deploys(c: copy.Copy, r: Result) -> None:
+    code = _new_rule(c)
+    _many_deploys(c, r, code)
+    r.note = f"rotation of {code.name}"
+
+
+@row(
+    "planted-old-rotation",
+    "planted check",
+    "the same day with the old rule (the newest 14): this row must turn red",
+)
+def planted_old_rotation(c: copy.Copy, r: Result) -> None:
+    if "_kept" in (c.repo / "ops" / "backup.py").read_text():
+        raise RuntimeError("this checkout already has the new rule: set the old one by hand")
+    _many_deploys(c, r, c.repo)
