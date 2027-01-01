@@ -22,6 +22,7 @@ from hub.mcp import (  # noqa: F401 (teams_tools registers its tools)
     board_tools,
     compact,
     keyed,
+    owner_view,
     skills,
     teams_tools,
     tool_lists,
@@ -99,7 +100,9 @@ def offered(reduced: bool) -> dict[str, Any]:
             if board_tools.offered(name, reduced):
                 out[name] = spec
             continue
-        if reduced and not spec.public:
+        if (
+            reduced and not spec.public and name not in owner_view.GATED
+        ):  # listed only with the grant
             continue
         if name in ("follow_room", "unfollow_room") and not admission.ON:
             continue  # TASK-230: they mean nothing while everything is delivered
@@ -125,6 +128,7 @@ def _build(reduced: bool) -> MCPServer:
         # a skill is offered only where every tool it names exists (cloud connectors have few of them)
         extensions=skills.extensions(offered(reduced)),
     )
+    server.cloud = reduced
     for name, spec in offered(reduced).items():
         # CHAT-PERSONAS: connectors get the optional persona; the local tool set is unchanged
         server.add_tool(

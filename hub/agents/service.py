@@ -10,7 +10,7 @@ from typing import Any
 
 import aiosqlite
 
-from hub.agents import alias, door, label, passport, services
+from hub.agents import alias, door, label, owner_view_lost, passport, services
 from hub.auth import scopes as sc
 from hub.auth.audit import audit
 from hub.auth.tokens import in_seconds, issue_token
@@ -561,6 +561,8 @@ async def change_scopes(
                 raise AgentError(422, "invalid_scopes", "refusing to remove admin from the owner")
             new = have - drop
             changed = sorted(have & drop)
+        if grant and sc.OWNER_VIEW in new:
+            await owner_view_lost.cleared(c, agent_id)
         if changed:
             await c.execute(
                 "UPDATE agents SET scopes=? WHERE id=?", (json.dumps(sorted(new)), agent_id)

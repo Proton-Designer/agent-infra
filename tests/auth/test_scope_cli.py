@@ -5,7 +5,9 @@ import sqlite3
 
 from typer.testing import CliRunner
 
+from hub.auth import scopes as sc
 from hub.cli import app
+from hub.console import register
 
 runner = CliRunner()
 
@@ -118,3 +120,24 @@ def test_the_owner_token_gets_hub_goals_and_the_change_applies_to_its_live_token
     assert "hub:goals" not in held(db, "ayman")
     assert runner.invoke(app, ["agent", "grant", "ayman", "hub:goals", "--db", db]).exit_code == 0
     assert "hub:goals" in held(db, "ayman")
+
+
+def test_no_default_set_holds_a_scope_only_the_owner_gives(tmp_path):
+    db = str(tmp_path / "d" / "hub.db")
+    assert runner.invoke(app, ["init", "--db", db]).exit_code == 0
+    r = runner.invoke(
+        app, ["agent", "create", "w", "--kind", "claude_app", "--tier", "public", "--db", db]
+    )
+    assert r.exit_code == 0, r.output
+    assert held(db) and not held(db) & sc.BY_OWNER_ONLY
+    assert sc.BY_OWNER_ONLY <= sc.TIER_MAX_SCOPES["public"]  # or the line above proves nothing
+    assert not set(register.default_scopes("public")) & sc.BY_OWNER_ONLY
+
+
+def test_the_owners_view_is_granted_only_after_the_sign_ins_were_listed(tmp_path):
+    db = setup(tmp_path, tier="public")
+    first = runner.invoke(app, ["agent", "grant", "w", "hub:owner_view", "--db", db])
+    assert first.exit_code == 2 and "live sign-ins of w" in first.output, first.output
+    assert "hub:owner_view" not in held(db)
+    again = runner.invoke(app, ["agent", "grant", "w", "hub:owner_view", "--yes", "--db", db])
+    assert again.exit_code == 0 and "hub:owner_view" in held(db), again.output

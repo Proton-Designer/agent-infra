@@ -18,7 +18,7 @@ from datetime import datetime
 from typing import Any
 from urllib.parse import urlsplit
 
-from hub.agents import brain_defaults, label
+from hub.agents import brain_defaults, label, owner_view_lost
 from hub.agents import service as agents
 from hub.auth import scopes as sc
 from hub.auth.audit import audit
@@ -383,8 +383,8 @@ async def _auto_scopes(db: Database, row: Any) -> list[str]:
         )
     existing = json.loads(grant["scopes"]) if grant else []
     existing = [
-        s for s in existing if s != brain_defaults.CONTENT
-    ]  # added again on approval (the tier ceiling would refuse it here)
+        s for s in existing if s != brain_defaults.CONTENT and s not in sc.BY_OWNER_ONLY
+    ]  # CONTENT is added again on approval (the tier ceiling would refuse it here); the owner's own grant drops, and is said
     return checked_grant(existing or list(AUTO_SCOPES))
 
 
@@ -421,6 +421,10 @@ async def _approve_in(
         raise OAuthError(
             "access_denied", "this sign-in on an agent's own address is Ayman's to approve"
         )
+    async with c.execute(  # who holds the owner's grant now: this approval writes scopes afresh
+        "SELECT id FROM agents WHERE instr(scopes, ?)", (f'"{sc.OWNER_VIEW}"',)
+    ) as cur:
+        had_view = {r["id"] for r in await cur.fetchall()}
     grant = await db.fetchone(
         "SELECT g.agent_id FROM oauth_grants g JOIN agents a ON a.id = g.agent_id"
         " WHERE g.client_id=? AND g.slot=? AND a.revoked_at IS NULL",
@@ -451,7 +455,13 @@ async def _approve_in(
     # TASK-121: the Brain defaults (content + the configured domains, personal/deen only for HUB_BRAIN_DEEN_AGENTS) on every approval
     if not keep:
         granted = brain_defaults.approve_scopes(granted, agent_id, auto=auto)
+    # one rule for every path: what Ayman alone grants stays only through an approval he pressed himself, at the agent's own
+    # address. The allow-list names the app, not the person who signs in with it.
+    if auto or not keep:
+        granted = [s for s in granted if s not in sc.BY_OWNER_ONLY]
     await c.execute("UPDATE agents SET scopes=? WHERE id=?", (json.dumps(granted), agent_id))
+    if agent_id in had_view and sc.OWNER_VIEW not in granted:
+        await owner_view_lost.noted(c, agent_id)
     await c.execute(
         "UPDATE oauth_requests SET status='approved', scopes_granted=?, agent_id=?, decided_at=? WHERE id=?",
         (json.dumps(granted), agent_id, now(), row["id"]),

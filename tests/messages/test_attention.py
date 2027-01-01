@@ -654,10 +654,11 @@ def test_nothing_reaches_the_owner_except_through_dispatch_owner():
         p.name for p in (HUB.parent / "scripts").glob("*.sh") if "NTFY" in p.read_text()
     )
     assert scripts == ["heartbeat.sh"]
-    assert (
-        'echo "$(date +%s) $what" >>"$STATE/alerts"'
-        in (HUB.parent / "scripts" / "heartbeat.sh").read_text()
-    )
+    text = (HUB.parent / "scripts" / "heartbeat.sh").read_text()
+    assert """note_alert() { ( printf '%s\\n' "$1" >>"$STATE/alerts" ) 2>/dev/null; }""" in text
+    # each of its rings is written down for the hub, at the latest where the next one begins
+    rings = re.split(r'request "\$NTFY_URL"', text)[1:]
+    assert len(rings) >= 4 and all('note_alert "$' in after for after in rings)
 
 
 async def test_a_question_whose_deadline_falls_in_the_night_is_not_put_off(on):

@@ -76,6 +76,7 @@ PASSES = [
     ("off-site alarm", "hub.delivery.deadman", "DeadMan.step"),
     ("connector sign-ins", "hub.oauth.families", "sweep"),
     ("what repeats", "hub.machines.incidents", "look"),
+    ("database upkeep", "hub.db.upkeep", "settle"),
 ]
 
 
@@ -130,6 +131,7 @@ async def test_every_loop_of_the_hub_reports_a_good_pass(tmp_path, monkeypatch):
             "free disk space (under 2 GB)": "disk",
             "keeper": "none",
             "memory of the macOS file-event service": "none",
+            "database upkeep": "none",
         }
         assert await heard(c, set()) == set()
         got = await c.get("/readyz")

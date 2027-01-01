@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Nightly hub.db backup (SQLite online backup, 14 kept, 0600). Rendered by `scripts/prod.sh install`.
+<!-- Nightly hub.db backup (SQLite online backup, 14 kept, 0600) and a clone of files and settings (ops/files_copy.py). Rendered by `scripts/prod.sh install`.
      StartCalendarInterval runs at 03:15; a Mac that was asleep runs it at wake. -->
 <plist version="1.0">
 <dict>
@@ -26,6 +26,7 @@
     <string>-m</string>
     <string>ops</string>
     <string>backup</string>
+    <string>--files</string>
   </array>
   <key>WorkingDirectory</key>
   <string>__REPO__</string>

@@ -149,10 +149,12 @@ def refusals(c: sqlite3.Connection, start: datetime, end: datetime) -> Numbers:
     )
     why: Counter[str] = Counter()
     for (detail,) in rows:
-        reason = None
+        reason, n = None, 1
         with contextlib.suppress(ValueError, TypeError, AttributeError):
-            reason = json.loads(detail).get("reason")
-        why[str(reason or "?")] += 1
+            got = json.loads(detail)
+            reason = got.get("reason")
+            n = int(got.get("more") or 1)  # a counted row (hub/auth/denials.py)
+        why[str(reason or "?")] += n
     return {"n": sum(why.values()), "why": dict(why.most_common(5))}
 
 

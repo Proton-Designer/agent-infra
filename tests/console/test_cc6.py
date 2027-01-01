@@ -243,6 +243,7 @@ async def test_audit_viewer_shows_fixed_fields_only_and_filters_safely(hub):
         secret="xoxb-LEAK",
     )
     await audit_row(hub, "w1", "oauth.approve", "client<script>", ok=True, kind="claude_app")
+    await audit_row(hub, "w3", "auth.deny", "/v1/x", reason="revoked", more=97, since="2027")
     c = await login(hub)
     html = (await c.get("/dashboard/security")).text
     assert (
@@ -251,6 +252,9 @@ async def test_audit_viewer_shows_fixed_fields_only_and_filters_safely(hub):
     for leak in ("ahk_SECRETVALUE", "K7P2QX", "xoxb-LEAK", "TEXT", "<script>"):
         assert leak not in html, leak  # detail keys are allow-listed; target is escaped
     assert "client&lt;script&gt;" in html
+    assert (
+        "more=97" in html and "since=" not in html
+    )  # a counted row does not look like one refusal
     frag = lambda **q: c.get("/dashboard/fragments/audit", params=q)  # noqa: E731
     assert (
         "auth.deny" in (await frag(actor="w2")).text
