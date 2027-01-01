@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI, Request, Response
 from starlette.middleware.gzip import GZipMiddleware
 
-from hub import alive, board, machine_memory
+from hub import alive, board, claude_signin, machine_memory
 from hub.agents import passport, personas
 from hub.agents.brain_hook import from_settings as brain_hook
 from hub.agents.personas_api import router as personas_router
@@ -33,6 +33,7 @@ from hub.console.board_trial_router import router as console_board_trial_router
 from hub.console.brain_graph_router import router as console_brain_graph_router
 from hub.console.brain_health_router import router as console_brain_health_router
 from hub.console.cc6_router import router as console_cc6_router
+from hub.console.claude_router import router as console_claude_router
 from hub.console.gates_router import router as console_gates_router
 from hub.console.home_next_router import router as console_home_next_router
 from hub.console.home_page import router as console_home_page_router
@@ -454,6 +455,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="Agent Hub", lifespan=lifespan)
     app.state.settings = settings
     app.state.notifier = Notifier()
+    app.state.signins = claude_signin.Attempts()  # memory only: a restart forgets them
     app.state.brain_cache = brain_hook(settings)
     app.state.auth_limiter = make_limiter()
     app.include_router(auth_router)
@@ -505,6 +507,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(console_agents_router)
     app.include_router(console_cc6_router)
     app.include_router(console_setup_router)
+    app.include_router(console_claude_router)  # Claude accounts: his own session only
     app.include_router(console_newtask_router)  # before: /work/tasks/new
     app.include_router(console_teams_router)
     app.include_router(console_home_next_router)  # the new Home; 404 while the Board is off

@@ -1,9 +1,10 @@
 {% extends "console/base_console.html" %}
 {% block title %}Setup · Agent Hub{% endblock %}
-{% block styles %}<link rel="stylesheet" href="{{ asset('board-next.css') }}"><link rel="stylesheet" href="{{ asset('board-settings.css') }}">{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{{ asset('board-next.css') }}"><link rel="stylesheet" href="{{ asset('board-settings.css') }}"><link rel="stylesheet" href="{{ asset('claude.css') }}">{% endblock %}
 {% block content %}
 <header class="wide set-intro" data-qa="setup-intro"><h2>Connect your apps</h2>
 <p class="muted">Checked live. No token and no alert address is ever shown here.{% if view.public_url %} Address for cloud apps: <code>{{ view.public_url }}</code>{% endif %}</p></header>
+<div class="wide">{% include "console/_claude_accounts.html" %}</div>
 <div class="wide">{% include "console/_setup.html" %}</div>
 <div class="wide">{% include "console/_cloud.html" %}</div>
 <div class="wide">{% include "console/_blocker_mode.html" %}</div>

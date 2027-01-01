@@ -7,6 +7,7 @@
 {% if error %}<p class="n-note bad" role="alert">{{ error }}</p>{% endif %}
 {% if sent %}<p class="n-note" role="status" data-qa="ny-sent">{{ sent }}</p>{% endif %}
 {% if not work %}<div class="h-cols"><div class="h-mainc">
+{% for a in b.signins %}<section class="ca-due" data-qa="signin-due"><p><b>Claude account {{ a.name }}</b> on {{ a.machine }}. <span class="{{ a.tone }}">{{ a.says }}</span></p><a class="ca-btn primary" id="si-{{ loop.index }}" href="/dashboard/setup#claude-accounts">Sign in again</a></section>{% endfor %}
 <section id="needs" aria-label="Needs you" data-qa="needs-card"><h2>Needs you <span class="n-n" data-qa="needs-count">{{ b.count }}</span></h2>
 {% macro nrow(r) %}<div class="h-ask" data-qa="ny-row" data-key="{{ r.key }}">
 <b class="h-tag k-{{ r.tone }}">{{ r.kind }}</b>

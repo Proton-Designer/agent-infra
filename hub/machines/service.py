@@ -13,6 +13,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
+from hub import claude_signin
 from hub.auth.deps import AuthContext
 from hub.console import timefmt
 from hub.db.conn import Database
@@ -264,7 +265,10 @@ def clean(m: Any) -> dict[str, Any]:
             and (size := _int(t.get("bytes"))) is not None
         ]
     out["resources"] = _resources(m.get("resources"))
-    return {k: v for k, v in out.items() if v not in (None, [])}
+    kept = {k: v for k, v in out.items() if v not in (None, [])}
+    if (accounts := claude_signin.clean_accounts(m.get("accounts"))) is not None:
+        kept["accounts"] = accounts  # [] is stored: it looked and there is none to offer
+    return kept
 
 
 def alarm_source(host: str) -> str | None:
@@ -353,7 +357,9 @@ async def report(
     if not await may_report(db, ctx, host):
         raise HubError(403, "only this machine's supervisor (or the owner) may report its health")
     clean_m = clean(metrics)
-    own = {k: v for k, v in clean_m.items() if k != "resources"}  # resources has its own caps
+    own = {
+        k: v for k, v in clean_m.items() if k not in ("resources", "accounts")
+    }  # each has its own caps
     if len(json.dumps(own, separators=(",", ":"))) > MAX_METRICS:
         raise HubError(422, "metrics too large")
     ts = now()
@@ -370,6 +376,10 @@ async def report(
             clean_m["resources"] = prev[
                 "resources"
             ]  # kept with its own time: "not known since ..."
+        if (
+            "accounts" not in clean_m and "accounts" in prev
+        ):  # no look yet since the supervisor started
+            clean_m["accounts"] = prev["accounts"]
         if clean_m.get("alert"):
             began = prev.get("alert_told") if prev.get("alert") else None
             clean_m["alert_told"] = began or ts

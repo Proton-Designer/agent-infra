@@ -1,0 +1,15 @@
+/* SIGNIN-FROM-HUB: the Claude accounts block and its line on Home. */
+.ca-box, .ca-due { background:var(--s1); border:1px solid var(--t-line, var(--s3)); border-radius:12px; padding:14px 16px; min-width:0; }
+.ca-box .n-list { max-height:32rem; overflow-y:auto; }
+.ca-row { padding:10px 12px; border-top:1px solid var(--t-line, var(--s3)); overflow-wrap:anywhere; }
+.ca-row:first-child { border-top:0; }
+.ca-row p { margin:6px 0; }
+.ca-row form { display:flex; flex-wrap:wrap; gap:8px; align-items:flex-end; }
+.ca-row label { display:flex; flex-direction:column; gap:4px; flex:1 1 260px; min-width:0; }
+.ca-row input[type="text"] { width:100%; min-height:44px; box-sizing:border-box; font-size:16px; }
+.ca-btn { display:inline-flex; align-items:center; justify-content:center; min-height:44px; padding:0 16px; border-radius:8px; border:1px solid var(--t-line, var(--s3)); background:var(--s1); color:var(--accent); font:inherit; font-weight:600; cursor:pointer; text-decoration:none; }
+.ca-btn.primary { background:var(--accent); border-color:var(--accent); color:var(--accent-fg); }
+.ca-btn.primary:hover { text-decoration:none; filter:brightness(1.08); }
+.ca-btn:disabled { opacity:.55; }
+.ca-due { display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; justify-content:space-between; margin-bottom:12px; }
+.ca-due p { margin:0; min-width:0; flex:1 1 220px; }

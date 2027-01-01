@@ -1,0 +1,4 @@
+<section id="claude-accounts" class="ca-box" aria-labelledby="ca-h" data-qa="claude-accounts"><h2 id="ca-h">Claude accounts</h2>
+<p class="muted">Sign in again here, before a login ends or after it has. You need only this page and Claude's own.</p>
+<div class="n-list n-scroll">{% for r in accounts %}{% include "console/_claude_account.html" %}{% else %}<p class="muted">No machine has reported its accounts yet.</p>{% endfor %}</div>
+</section>

@@ -14,7 +14,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from hub.auth.deps import AuthContext
-from hub.console import blocker_pass, board_view, home, needs_card, needs_sent, timefmt
+from hub.console import blocker_pass, board_view, claude_view, home, needs_card, needs_sent, timefmt
 from hub.console import board_owners_view as owners_view
 from hub.console.text import clean, reveal
 from hub.db.conn import Database
@@ -457,6 +457,8 @@ async def body(v: Ctx, *, owner: str = "") -> dict[str, Any]:
         "date": f"{local:%A}, {local:%B} {local.day}",
         "greeting": f"{hello}, Ayman",
         "needs": v.rows,
+        # SIGNIN-FROM-HUB: a login that ended or soon may. His own page only, like all of this one.
+        "signins": [a for a in await claude_view.accounts(v.db, v.now) if a["due"]],
         "sections": blocker_pass.sections(v.rows)[0],
         "later": blocker_pass.sections(v.rows)[1],
         "being_tried": sum(
