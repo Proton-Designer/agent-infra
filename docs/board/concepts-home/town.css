@@ -1,0 +1,21 @@
+/* Concept 2. The projects as a small town: how far each one is, who works, and which door you have to open. */
+main { display:grid; grid-template-columns:minmax(0,1fr) 380px; height:calc(100vh - 72px); min-height:560px; }
+#town { position:relative; overflow:hidden; touch-action:pan-y; } #town canvas { position:absolute; inset:0; width:100%; height:100%; display:block; cursor:grab; } #town canvas.held { cursor:grabbing; } #town canvas.on { cursor:pointer; }
+#labels button { position:absolute; left:0; top:0; white-space:nowrap; font-size:14px; line-height:1.2; padding:5px 10px; border-radius:99px; color:var(--fg); background:var(--s1); box-shadow:0 0 0 1px var(--line); will-change:transform; }
+#labels button:hover, #labels button.over { box-shadow:0 0 0 2px var(--accent); } #labels button.need { background:var(--warn); color:#14100a; font-weight:600; box-shadow:0 6px 18px rgba(0,0,0,.22); } :root[data-theme=light] #labels button.need { background:#ffc04d; }
+#labels button.need::after { content:""; position:absolute; left:50%; top:100%; width:2px; height:14px; margin-left:-1px; background:var(--warn); }
+.key { position:absolute; left:28px; bottom:20px; font-size:14px; color:var(--muted); pointer-events:none; }
+#list { overflow:auto; padding:18px 28px 40px 8px; } h1 { font-size:28px; line-height:1.2; letter-spacing:-.02em; font-weight:640; text-wrap:balance; margin-bottom:18px; } h2 { font-size:15px; color:var(--muted); font-weight:600; margin:30px 0 4px; }
+#needs { display:grid; gap:10px; } #needs button { width:100%; display:block; padding:14px 16px; border-radius:var(--r); background:var(--s1); border:1px solid var(--line2); } #needs button:hover, #needs button.over { border-color:var(--warn); } #needs strong { display:block; font-weight:600; font-size:17px; line-height:1.3; }
+#rest button { width:100%; display:flex; justify-content:space-between; gap:12px; align-items:center; min-height:48px; border-radius:8px; } #rest button:hover, #rest button.over { color:var(--accent); } #rest small { white-space:nowrap; } #rest li + li { border-top:1px solid var(--line); }
+/* the light version: no 3D at all, the same houses as a row of bars */
+.street { position:absolute; inset:0; display:flex; align-items:flex-end; gap:8px; padding:12px 20px 26px; overflow:auto hidden; scrollbar-width:none; } .street button { flex:1 0 26px; min-width:26px; display:flex; flex-direction:column-reverse; gap:3px; min-height:44px; justify-content:flex-start; position:relative; }
+.street i { height:12px; border-radius:3px; background:var(--s3); } .street i.on { background:var(--accent); } .street .need i:last-of-type { background:var(--warn); }
+.street .need::before { content:""; order:99; width:10px; height:10px; border-radius:50%; background:var(--warn); align-self:center; margin-bottom:4px; }
+@media (max-width:980px) { main { grid-template-columns:minmax(0,1fr); height:auto; } #town { height:46vh; min-height:320px; } #list { padding:18px 28px 60px; } }
+@media (max-width:700px) { #town { height:196px; min-height:0; } .key { display:none; } #list { padding:14px 20px 90px; } h1 { font-size:25px; } }
+
+[hidden] { display:none !important; } #needs { max-height:calc(5 * 88px); overflow:auto; scrollbar-width:thin; } #needs strong { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; } #rest { --row:48px; }
+#tabs { display:flex; margin:16px 0 14px; border-bottom:1px solid var(--line2); gap:18px; } #tabs button { min-height:44px; color:var(--muted); font-size:15px; font-weight:560; border-bottom:2px solid transparent; margin-bottom:-1px; } #tabs [aria-selected=true] { color:var(--fg); border-color:var(--accent); }
+#p-today { display:grid; gap:30px; } #list .part h2 { margin-top:0; }
+#needs { grid-template-columns:minmax(0,1fr); max-height:calc(7 * 87px); } .street i { height:10px; }
