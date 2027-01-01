@@ -26,7 +26,7 @@ SERVICES = ("hub", "brain-mcp", "brain-indexer")  # the ones that start from the
 MODULES = ("hub.app", "brain.mcp.__main__", "brain.cli")  # what they import
 OURS = ("hub", "brain", "ops", "hub_teams", "hub_node", "hub_channel")
 AGAIN_S = 86400
-PROBE_S = 15
+PROBE_S = 10  # a keeper run ends itself after 45 s; the imports take about 2
 SYNC_S = 600
 NO_PYTHON = "its Python is not there"
 
@@ -77,6 +77,15 @@ def _note(run: str, what: str, did: str, held: bool | None) -> None:
     except OSError:
         return
     print("keeper: {at} {key} {what}; {did}".format(**line), file=sys.stderr, flush=True)
+
+
+def _tell(run: str, memory: dict, why: str) -> None:
+    write(_memory(run), {**memory, "told": True})
+    say(
+        run,
+        f"The hub's Python folder on the Mac Mini is broken and the keeper could not mend it: {why}. "
+        "A deploy mends it, or `uv sync --frozen --no-dev` in the deploy folder.",
+    )
 
 
 def broken(deploy: str, run: str, imports: bool) -> str:
@@ -133,6 +142,9 @@ def plan(mode: str, data: str, run: str, ok: dict, off: frozenset, now: float) -
     tried = isinstance(at, (int, float)) and 0 <= now - at < AGAIN_S
     # a line practice wrote is not a try: the switch turned on the same day still gets one
     if tried and memory.get("release") == release(run) and (memory.get("real") or not real):
+        # no second try; but a folder that is broken (again, or still, after a try that never came to its end) is told once
+        if real and not memory.get("told"):
+            _tell(run, memory, "it is broken again after today's one try")
         return ""
     write(
         _memory(run), {"at": now, "release": release(run), "real": real, "why": why, "told": False}
@@ -200,12 +212,7 @@ def work(data: str, deploy: str) -> int:
                     break
         if failed:
             _note(run, f"the hub's Python folder is broken: {why}", f"not mended: {failed}", False)
-            write(_memory(run), {**read(_memory(run)), "told": True})
-            say(
-                run,
-                f"The hub's Python folder on the Mac Mini is broken and the keeper could not mend it: {failed}. "
-                "A deploy mends it, or `uv sync --frozen --no-dev` in the deploy folder.",
-            )
+            _tell(run, read(_memory(run)), failed)
             return 1
         _note(run, f"the hub's Python folder was broken: {why}", "ran uv sync", True)
         say(run, "")

@@ -112,6 +112,16 @@ def test_one_try_a_day_and_release(deploy):
     assert deploy.plan(now=NOW + 86460) == "run"
 
 
+def test_a_folder_broken_again_after_the_days_try_is_told_once(deploy, tmp_path, monkeypatch):
+    deploy.python.unlink()
+    _uv(tmp_path, deploy, monkeypatch)
+    assert deploy.plan() == "run" and _try(deploy) == 0 and deploy.said() == ""
+    deploy.python.unlink()
+    assert deploy.plan(now=NOW + 300) == "" and "broken again" in deploy.said()
+    os.unlink(deploy.run / "say" / "keeper-venv.txt")
+    assert deploy.plan(now=NOW + 360) == "" and deploy.said() == ""
+
+
 def test_the_sentence_is_taken_back_when_somebody_mended_it(deploy):
     vr.write(str(deploy.run / "venv.json"), {"at": NOW, "told": True})
     vr.say(str(deploy.run), "broken")
