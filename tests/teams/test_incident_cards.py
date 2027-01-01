@@ -215,10 +215,14 @@ def test_the_last_word_of_a_day_counts_and_a_run_slept_through_says_nothing():
 async def test_a_parked_line_gets_no_card_until_its_day_ends(world):
     world.switch("on")
     async with world.db.write() as c:
+        await c.execute(
+            "INSERT OR IGNORE INTO agents(id, kind, lifecycle, trust_tier, created_at)"
+            " VALUES ('selftest','sdk_worker','permanent','local','2027-01-01T00:00:00.000Z')"
+        )
         for ago in (2, 1, 0):
             at, body = post(ago, "FAIL (0/1) redteam-due FAIL")
             await c.execute(
-                "INSERT INTO messages(id, room_id, sender_id, kind, body, created_at) VALUES (?,'room-ops','selftest','chat',?,?)",
+                "INSERT INTO messages(id, room_id, sender_id, body, created_at) VALUES (?,'room-ops','selftest',?,?)",
                 (f"st{ago}", body, at),
             )
     assert "redteam-due" in await incidents.parked(
