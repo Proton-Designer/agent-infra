@@ -83,6 +83,57 @@ def _damaged(c: copy.Copy, r: Result, plant: str) -> None:
             if heard
             else f"nothing in {HEARD_S:.0f} s"
         )
+        r.colour = GREEN if took is not None else RED
+        r.note = "green = told; it restores nothing by design"
+    finally:
+        for extra in ("-wal", "-shm"):
+            c.db.with_name(c.db.name + extra).unlink(missing_ok=True)
+        shutil.copy2(keep, c.db)
+        _forget_said(c)
+
+
+@row(
+    "db-damaged-told",
+    "database file",
+    "the database damaged, then the hub started as `ops run hub` does",
+)
+def db_damaged_told(c: copy.Copy, r: Result) -> None:
+    _damaged(c, r, "")
+
+
+@row(
+    "planted-no-db-check",
+    "planted check",
+    "the same with the look before the start off: must turn red",
+)
+def planted_no_db_check(c: copy.Copy, r: Result) -> None:
+    _damaged(c, r, "no-check")
+
+
+def _backup_twice(c: copy.Copy, r: Result, silent: bool) -> None:
+    folder = c.data / "backups" / "hub"
+    assert ops(c, "backup").returncode == 0
+    _forget_said(c)
+    os.chflags(folder, stat.UF_IMMUTABLE)
+    t0 = time.time()
+    try:
+        for _ in range(2):
+            time.sleep(1.1)  # the next file must have another name
+            if silent:  # the same two runs with the note of a failure switched off
+                done = subprocess.run(
+                    [sys.executable, "-c", "import sys; from ops import backup; backup.failed = lambda *a: 0; from ops.__main__ import main; sys.exit(main(['backup']))"],
+                    cwd=c.root, env=c.env(), capture_output=True, text=True, timeout=300, check=False,
+                )  # fmt: skip
+            else:
+                done = ops(c, "backup")
+            if not done.returncode:
+                raise RuntimeError("the fault did not bite: the backup was written")
+        took = _heard(c, t0, "backup has failed twice")
+        r.detected = (
+            "by the backup run itself, on the second failure in a row"
+            if took is not None
+            else "not told"
+        )
         r.recovered = "the next night's run, if the cause is gone by then"
         r.says = (
             f"alarm address after {took:.0f} s"
