@@ -89,6 +89,8 @@ from hub.delivery.notify import Notifier
 from hub.items.push import PushError, Unreachable
 from hub.limits.manager import Limits
 from hub.messages import attention, system_posts
+from hub.rooms.errors import HubError
+from hub.rules import guard as rule_locks
 from hub.rules import service as rules
 from hub.teams import cloud
 
@@ -2484,37 +2486,42 @@ class WakeDispatcher:
     async def _lost_session(self, agent_id: str) -> None:
         """E4: the node has no record of the session the ring points at. Twice in a row since the target was registered = it is
         gone. The wake is taken away (`repair_targets`), so the sender hears that the agent cannot be rung, and the host of a
-        running member registers its present session (the member report's `no_wake`). Without the switch: only written down."""
-        row = await self.db.fetchone("SELECT wake FROM agents WHERE id=?", (agent_id,))
-        if row is None or not row["wake"]:
-            return
-        set_at = await self.db.fetchone(
-            "SELECT MAX(at) AS at FROM audit_log WHERE action='agent.wake' AND (agent_id=? OR target=?)",
-            (agent_id, agent_id),
-        )
-        since = (set_at["at"] if set_at else None) or ""
-        last = await self.db.fetchall(
-            "SELECT error FROM wake_log WHERE agent_id=? AND type='tmux' AND at>=? ORDER BY at DESC, rowid DESC LIMIT 2",
-            (agent_id, since),
-        )
-        if [r["error"] for r in last] != ["unknown_session", "unknown_session"]:
-            return
+        running member registers its present session (the member report's `no_wake`). Without the switch: only written down.
+        It is a wake change like any other, so the locked rules are looked at: one that would fall away keeps the target."""
         action = "wake.target_dropped" if self.repair_targets else "wake.target_would_drop"
-        async with self.db.write() as c:
-            if not self.repair_targets:  # said once for one registration
+        try:
+            async with rule_locks.guarded_agent_write(
+                self.db, "system", agent_id, "dropping a wake target that is gone"
+            ) as c:
+                async with c.execute("SELECT wake FROM agents WHERE id=?", (agent_id,)) as cur:
+                    row = await cur.fetchone()
+                if row is None or not row["wake"]:
+                    return
                 async with c.execute(
-                    "SELECT 1 FROM audit_log WHERE action=? AND target=? AND at>=?",
-                    (action, agent_id, since),
+                    "SELECT MAX(at) AS at FROM audit_log WHERE action='agent.wake' AND (agent_id=? OR target=?)",
+                    (agent_id, agent_id),
                 ) as cur:
-                    if await cur.fetchone():
+                    set_at = await cur.fetchone()
+                since = (set_at["at"] if set_at else None) or ""
+                async with c.execute(
+                    "SELECT error FROM wake_log WHERE agent_id=? AND type='tmux' AND at>=? ORDER BY at DESC, rowid DESC LIMIT 2",
+                    (agent_id, since),
+                ) as cur:
+                    if [r["error"] for r in await cur.fetchall()] != ["unknown_session"] * 2:
                         return
-            elif not (
-                await c.execute(
-                    "UPDATE agents SET wake=NULL WHERE id=? AND wake=?", (agent_id, row["wake"])
-                )
-            ).rowcount:  # registered anew a moment ago
-                return
-            await audit(c, "system", action, agent_id, {"why": "unknown_session"})
+                if self.repair_targets:
+                    await c.execute("UPDATE agents SET wake=NULL WHERE id=?", (agent_id,))
+                else:  # said once for one registration
+                    async with c.execute(
+                        "SELECT 1 FROM audit_log WHERE action=? AND target=? AND at>=?",
+                        (action, agent_id, since),
+                    ) as cur:
+                        if await cur.fetchone():
+                            return
+                await audit(c, "system", action, agent_id, {"why": "unknown_session"})
+        except HubError as e:
+            log.warning("%s: the wake target is kept: %s", agent_id, e)
+            return
         log.warning("%s: %s", action, agent_id)
 
     async def _codex_refused(self, wid: str) -> None:
