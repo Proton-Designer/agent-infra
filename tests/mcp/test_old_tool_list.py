@@ -247,7 +247,7 @@ async def test_his_page_says_which_list_an_app_has_and_pushes_nothing(env: Env):
     before = await state.db.fetchone("SELECT COUNT(*) AS n FROM messages")
     for name in ("gpt", "claude", "gem"):
         await older(env, name, "react", "get_message")
-    with pytest.MonkeyPatch.context() as mp:  # read in the same year: an earlier one is shown with it
+    with pytest.MonkeyPatch.context() as mp:  # the same year: an earlier one is shown with it
         mp.setattr(timefmt, "now", lambda: datetime(2026, 11, 28, 12, tzinfo=UTC))
         old = await card("gpt", "chatgpt")
     assert old and re.fullmatch(
