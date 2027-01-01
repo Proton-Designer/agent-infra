@@ -107,6 +107,19 @@ def test_a_stop_and_an_exit_code_pass_through_the_guard(tmp_path):
     assert wait_for(lambda: not alive(int(mark.read_text())))
 
 
+def test_a_guard_that_is_gone_before_its_child_looks_still_ends_the_service(tmp_path):
+    """The guard dies between the fork and the child's first look at its parent: held here until it has."""
+    early = tmp_path / "early.py"
+    early.write_text(
+        f"import os, sys, time\nsys.path.insert(0, {str(SUP.parent)!r})\nimport supervise\nreal = os.fork\n"
+        "def fork():\n    if real():\n        os._exit(0)\n    while os.getppid() != 1:\n        time.sleep(0.01)\n"
+        "    return 0\n"
+        "os.fork = fork\nsys.exit(supervise.main(['--guard', '--', '/bin/sleep', '30']))\n"
+    )
+    # the service holds the pipe: `run` returns only when nothing of it is left
+    subprocess.run([sys.executable, str(early)], capture_output=True, timeout=15)
+
+
 def test_ops_run_goes_through_the_supervisor():
     assert SUP.is_file() and supervise.GRACE_S < 5  # before launchd's own exit timeout
     src = (REPO / "ops" / "__main__.py").read_text()

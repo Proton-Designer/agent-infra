@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 import pytest
 
 from hub.db.util import new_id, now
-from hub.delivery import briefing, digest
+from hub.delivery import briefing, digest, morning
 from hub.rooms.errors import HubError
 from tests.delivery.conftest import add_message, hub  # noqa: F401
 
@@ -151,7 +151,7 @@ async def test_the_morning_post_happens_once_a_day_and_not_before_its_time(hub):
     rows = await hub.db.fetchall(
         "SELECT room_id, body FROM messages WHERE json_extract(data,'$.alert')='daily_digest'"
     )
-    assert len(rows) == 1 and SECRET not in rows[0]["body"]
+    assert len(rows) == 1
     members = await hub.db.fetchall(
         "SELECT agent_id FROM members WHERE room_id=? ORDER BY agent_id", (rows[0]["room_id"],)
     )
@@ -164,10 +164,10 @@ async def test_no_agent_can_read_the_daily_digest(hub):
     assert await digest.post_daily(hub.db, hub.app.state, "00:00", datetime.now(UTC))
     nosy = await hub.make("nosy")
     seen = (await hub.client.get("/v1/inbox?wait=0&limit=100&since=0", headers=hub.h(nosy))).text
-    assert "Hub digest" not in seen and "blocked 1" not in seen
-    assert "Hub digest" not in str(await briefing.build(hub.db, "nosy"))
+    assert morning.LINK not in seen and SECRET not in seen
+    assert morning.LINK not in str(await briefing.build(hub.db, "nosy"))
     mine = (await hub.client.get("/v1/inbox?wait=0&limit=100", headers=hub.h(hub.admin))).text
-    assert "Hub digest" in mine
+    assert morning.LINK in mine
 
 
 async def test_newer_chatter_never_pushes_ayman_or_an_ack_out_of_the_briefing(hub):

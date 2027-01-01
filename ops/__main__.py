@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from ops import backup as bk
-from ops import dbguard, measure, versions
+from ops import dbguard, files_copy, measure, schema_step, versions
 from ops import health as hl
 from ops import services as sv
 from ops.config import (
@@ -304,6 +304,19 @@ def cmd_backup(a: argparse.Namespace) -> int:
     gone = bk.rotate(lay.backups, a.keep)
     rotated = rotate_logs(lay.logs)
     print(f"backup {dest.name} ok; rotated out {len(gone)} old backup(s), {len(rotated)} log(s)")
+    if a.files:  # the nightly job only: a deploy must not stop for it
+        try:
+            print(files_copy.take(lay))
+        except OSError as e:
+            print(f"files: not copied: {type(e).__name__}", file=sys.stderr)
+            return 1  # the database's backup is good; the job's own note (ops/job.py) shows this
+    return 0
+
+
+def cmd_migrations(a: argparse.Namespace) -> int:
+    for name, why in schema_step.between(Path(a.repo), a.old, a.new):
+        if why or not a.breaking:
+            print(f"{name}: the older code {f'may not run on it ({why})' if why else 'can run on it'}")  # fmt: skip
     return 0
 
 
@@ -421,7 +434,14 @@ def main(args: list[str] | None = None) -> int:
         type=_keep,
         help="keep only the newest N (without it: the newest few and one per day)",
     )
+    b.add_argument("--files", action="store_true", help="also today's copy of files and settings")
     b.set_defaults(fn=cmd_backup)
+    mi = sub.add_parser("migrations")
+    mi.add_argument("old")
+    mi.add_argument("new")
+    mi.add_argument("--repo", default=".")
+    mi.add_argument("--breaking", action="store_true", help="only those older code may not run on")
+    mi.set_defaults(fn=cmd_migrations)
     rc = sub.add_parser("restore-check")
     rc.add_argument("file")
     rc.set_defaults(fn=cmd_restore_check)

@@ -1,0 +1,297 @@
+# ruff: noqa: F811
+"""MORNING-FIVE: Ayman's daily message is a few plain lines, only lines with something to say, and no ids."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from hub.agents import wakeless
+from hub.console import answerable, dod
+from hub.console import service as svc
+from hub.db.util import new_id, now
+from hub.delivery import digest, morning
+from tests.delivery.conftest import add_message, hub  # noqa: F401
+from tests.digest.test_digest import dm
+
+LATER = timedelta(minutes=1)
+
+
+@pytest.fixture(autouse=True)
+def quiet_machine(monkeypatch):
+    async def none(db, app_state, now=None):
+        return []
+
+    async def done(db, app_state):
+        return {"bad": 0, "sections": []}
+
+    monkeypatch.setattr(svc, "service_rows", none)  # this Mac's own services are not the test's
+    monkeypatch.setattr(dod, "dod_view", done)  # nor are this checkout's definition-of-done records
+
+
+async def healthy(hub) -> None:
+    hub.app.state.console_probe = lambda: {}
+    backups = svc.backup_dir(hub.app.state.settings.db_path)
+    backups.mkdir(parents=True, exist_ok=True)
+    (backups / f"hub-{datetime.now(UTC):%Y%m%dT%H%M%SZ}.db").write_bytes(b"x")
+
+
+async def card(hub, who: str, title: str, state: str, team: str | None = "t1") -> str:
+    task, _ = await add_message(
+        hub, "ayman", room=await dm(hub, who, "ayman"), body="b", kind="task", task=True
+    )
+    async with hub.db.write() as c:
+        await c.execute(
+            "UPDATE tasks SET state=?, assignee_id=?, team_id=?, title=?, updated_at=? WHERE message_id=?",
+            (state, who, team, title, now(), task),
+        )
+        await c.execute("UPDATE members SET last_read_seq=999999 WHERE agent_id='ayman'")
+    return task
+
+
+async def team(hub, tid: str, name: str) -> None:
+    async with hub.db.write() as c:
+        await c.execute(
+            "INSERT INTO teams(id, name, host, status, created_at, updated_at) VALUES (?,?,'mini','running',?,?)",
+            (tid, name, now(), now()),
+        )
+
+
+async def say(hub, went_on: int = 0) -> str:
+    return await morning.text(
+        hub.db, hub.app.state, "ayman", went_on, datetime.now(UTC).astimezone() + LATER
+    )
+
+
+def test_a_title_is_said_in_words():  # every text here is made up: this repo is public
+    assert morning.plain("AB-CD: paint the shed, both sides.") == "Paint the shed, both sides"
+    assert morning.plain("9f9f9 Water the plants (HIGH)") == "Water the plants"
+    assert (
+        morning.plain("Pick a shelf: https://example.test/x - How: measure it")
+        == "Pick a shelf: How: measure it"
+    )
+    # words that carry meaning stay
+    for title in (
+        "UTF-8 names on the map",
+        "SHA-256 of the photos",
+        "HTTP-2 for the shop",
+        "GPT-5 writes the menu",
+        "iOS: fix the tabs",
+    ):
+        assert morning.plain(title) == title
+    assert morning.plain("3 May picnic, 2.5 kg of rice") == "3 May picnic, 2.5 kg of rice"
+
+
+def test_what_needs_him_ends_at_a_clause_or_a_word():
+    assert morning.short("Boiler is low on oil: 20 litres. Order more") == "Boiler is low on oil"
+    assert (
+        morning.short("One free evening: paint, glue, then rest; after that nothing")
+        == "One free evening: paint, glue, then rest"
+    )
+    assert (
+        morning.short("Sign the form, then send it back to the office today", 25) == "Sign the form"
+    )
+    assert (
+        morning.short("Choose between the walnut and the birch shelving", 30)
+        == "Choose between the walnut and…"
+    )
+
+
+def test_only_a_title_he_would_understand_is_said():
+    assert (
+        morning.readable("Garden lights work again; Fence is painted", 60)
+        == "Garden lights work again"
+    )
+    for title in ("Design: the new shed", "Walk: the fence", "Review of the menu", "Test the bell", "hold file for the baker",
+                  "Fix garden.py", "Merge the six PRs", "agent-job holds too long", "x" * 61):  # fmt: skip
+        assert morning.readable(title, 60) == "", title
+
+
+def test_what_asks_something_and_what_is_only_news():
+    for text in (
+        "Which colour?",
+        "Please look at the plan",
+        "I am blocked until you sign in",
+        "Approve the order",
+        "",
+    ):
+        assert answerable.asks(text), text
+    for text in (
+        "The shelf is up. Nothing is needed from you.",
+        "A card cannot start before another is done.",
+        "Lights now switch on at dusk: https://example.test/?a=1",
+    ):
+        assert not answerable.asks(text), text
+
+
+async def test_news_is_only_something_to_read_and_a_fault_is_stuck(hub):
+    await healthy(hub)
+    for name in ("teller", "asker", "meter"):
+        await hub.make(name)
+    for who, body, data in (
+        ("teller", "The shelf is up.", None),
+        ("asker", "Which colour for the door?", None),
+        ("asker", "The paint has arrived.", None),
+        (
+            "meter",
+            "Disk low on the shed computer: 2 GiB free. Old photos take most of it.",
+            '{"kind":"disk_low"}',
+        ),
+    ):
+        mid, _ = await add_message(hub, who, room=await dm(hub, who, "ayman"), body=body)
+        async with hub.db.write() as c:
+            await c.execute("UPDATE messages SET data=? WHERE id=?", (data, mid))
+    lines = (await say(hub)).split("\n")
+    assert lines == [
+        "Needs you: 1",
+        "- Which colour for the door?",
+        "2 messages to read.",
+        "Stuck: Disk low on the shed computer.",
+        morning.OPEN_HOME,
+    ], lines
+
+
+async def test_a_sleeping_macbook_and_a_parked_check_are_not_stuck(hub, monkeypatch):
+    await healthy(hub)
+
+    async def checks(db, app_state):
+        rows = [
+            {
+                "label": "Daily self-test",
+                "state": "bad",
+                "detail": "6/7 passed; failing: redteam-due",
+            }
+        ]
+        return {"bad": 1, "sections": [{"title": "x", "rows": rows}]}
+
+    async def deaf(db):
+        return ["laptop-helper"]
+
+    monkeypatch.setattr(dod, "dod_view", checks)
+    monkeypatch.setattr(wakeless, "agents", deaf)
+    await hub.make("laptop-helper")
+    async with hub.db.write() as c:
+        await c.execute("UPDATE agents SET machine='macbook' WHERE id='laptop-helper'")
+    assert "Stuck" not in await say(hub)
+
+
+async def test_a_quiet_day_is_one_line(hub):
+    await healthy(hub)
+    text = await say(hub)
+    assert text.count("\n") == 0 and text.startswith("A quiet day:") and morning.OPEN_HOME in text
+
+
+async def test_a_busy_day_is_five_lines_of_names_and_titles(hub):
+    await healthy(hub)
+    await team(hub, "t1", "Agent Hub")
+    for name in ("worker-one", "worker-two"):
+        await hub.make(name)
+    for i in range(5):
+        await card(hub, "worker-one", f"Finished thing {i}", "completed")
+    asks = await card(hub, "worker-one", "Pick the colour", "input_required")
+    old = await card(hub, "worker-two", "Move the notes", "working")
+    await card(hub, "worker-two", "Draw the map", "working")
+    odd = await card(hub, "worker-two", "Fix garden.py", "working")
+    since = (datetime.now(UTC) - timedelta(hours=30)).isoformat().replace("+00:00", "Z")
+    async with hub.db.write() as c:
+        for task, kind, on, at in (
+            (asks, "owner", "ayman", now()),
+            (old, "agent", "worker-one", since),
+            (odd, "agent", "worker-one", since),
+        ):
+            await c.execute(
+                "INSERT INTO task_blockers(id, task_id, on_kind, on_id, reason, created_at) VALUES (?,?,?,?,'r',?)",
+                (new_id(), task, kind, on, at),
+            )
+    text = await say(hub, went_on=2)
+    assert text.split("\n") == [
+        "5 finished: Agent Hub 5. Among them: “Finished thing 4” and “Finished thing 3”.",
+        "Needs you: 1",
+        "- Pick the colour",
+        "2 questions no longer need you.",
+        "Stuck: “Move the notes” has waited over a day (Agent Hub); 1 card of Agent Hub has waited over a day.",
+        "Working now: Agent Hub: 1 task (Draw the map).",
+        morning.OPEN_HOME,
+    ]
+    assert "worker-" not in text and asks not in text and "%" not in text
+
+
+async def test_stuck_says_who_and_which_check_in_plain_words_and_the_two_worst_only(
+    hub, monkeypatch
+):
+    await healthy(hub)
+    await team(hub, "t1", "Agent Hub")
+
+    async def checks(db, app_state):
+        rows = [
+            {
+                "label": "Daily self-test",
+                "state": "bad",
+                "detail": "6/7 passed; failing: redteam-due, stale-code",
+            },
+            {"label": "Red-team: someone", "state": "stale", "detail": ""},
+            {"label": "Stack RAM", "state": "stale", "detail": ""},
+            {"label": "Backup restore drill", "state": "stale", "detail": ""},
+            {"label": "Graph rebuild drill", "state": "stale", "detail": ""},
+        ]
+        return {"bad": 5, "sections": [{"title": "x", "rows": rows}]}
+
+    async def deaf(db):
+        return ["worker-one", "zz-redteam"]
+
+    monkeypatch.setattr(dod, "dod_view", checks)
+    monkeypatch.setattr(wakeless, "agents", deaf)
+    await hub.make("worker-one")
+    line = next(x for x in (await say(hub)).split("\n") if x.startswith("Stuck:"))
+    # the failed check, then who cannot be woken; the two overdue tests are the least of it
+    assert (
+        line
+        == "Stuck: a service is still running old code; worker one cannot be woken; and 2 more."
+    ), line
+    assert "definition-of-done" not in line and "redteam" not in line
+
+
+async def test_the_message_sent_in_the_morning_is_the_short_one_and_the_agents_digest_is_not(hub):
+    await healthy(hub)
+    await hub.make("worker-one")
+    await card(hub, "worker-one", "A finished thing", "completed", team=None)
+    at = datetime.now(UTC) + LATER
+    assert await digest.post_daily(hub.db, hub.app.state, "00:00", at)
+    sent = await hub.db.fetchone(
+        "SELECT body FROM messages WHERE json_extract(data,'$.alert')='daily_digest'"
+    )
+    assert sent is not None and len(sent["body"].split("\n")) <= 7
+    assert "A finished thing" in sent["body"] and "Hub digest" not in sent["body"]
+    assert (await digest.build(hub.db, at=at))["text"].startswith("Hub digest\n")
+
+
+async def test_once_sent_nothing_is_built_again_that_day(hub, monkeypatch):
+    await healthy(hub)
+    at = datetime.now(UTC)
+    assert await digest.post_daily(hub.db, hub.app.state, "00:00", at)
+
+    async def built(*a):
+        raise AssertionError("built again")
+
+    monkeypatch.setattr(morning, "text", built)
+    assert not await digest.post_daily(hub.db, hub.app.state, "00:00", at)
+
+
+@pytest.mark.parametrize("status", ["paused", "stopped"])
+async def test_a_team_he_paused_or_stopped_is_neither_stuck_nor_working(hub, status):
+    await healthy(hub)
+    await team(hub, "t1", "Resting Crew")
+    await hub.make("worker-one")
+    await card(hub, "worker-one", "Draw the map", "working")
+    old = await card(hub, "worker-one", "Move the notes", "working")
+    since = (datetime.now(UTC) - timedelta(hours=30)).isoformat().replace("+00:00", "Z")
+    async with hub.db.write() as c:
+        await c.execute(
+            "INSERT INTO task_blockers(id, task_id, on_kind, on_id, reason, created_at) VALUES (?,?,'agent','worker-one','r',?)",
+            (new_id(), old, since),
+        )
+    assert "Resting Crew" in await say(hub)
+    async with hub.db.write() as c:
+        await c.execute("UPDATE teams SET status=? WHERE id='t1'", (status,))
+    assert "Resting Crew" not in await say(hub)
