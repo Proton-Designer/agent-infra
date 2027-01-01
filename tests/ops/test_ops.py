@@ -8,6 +8,7 @@ import sqlite3
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -366,7 +367,7 @@ def test_a_full_disk_stops_the_backup_and_the_logs_still_rotate(tmp_path, monkey
     lay.logs.mkdir(parents=True, exist_ok=True)
     (lay.logs / "hub.log").write_bytes(b"x" * (11 * 1024 * 1024))
     size = lay.hub_db.stat().st_size
-    room = type("Usage", (), {"free": 2 * size - 1})
+    room = SimpleNamespace(free=2 * size - 1)
     monkeypatch.setattr(bk.shutil, "disk_usage", lambda path: room)
     assert ops_main(["backup"]) == 1
     assert "not enough disk space" in capsys.readouterr().err
