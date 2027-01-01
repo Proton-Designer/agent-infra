@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from hub.auth.audit import audit
+from hub.console import timefmt
 from hub.db.conn import Database
 from hub.rooms.errors import HubError
 from hub.teams.forgotten import FORGOTTEN_S
@@ -142,7 +143,7 @@ async def tell_loud(db: Database, state: Any, at: datetime | None = None) -> lis
     from hub.teams import blockers, pipeline  # late: the pipeline reads this module's neighbours
 
     at = at or datetime.now(UTC)
-    since, day = _iso(at - timedelta(hours=24)), at.strftime("%Y-%m-%d")
+    since, day = _iso(at - timedelta(hours=24)), timefmt.ymd(_iso(at))
     said = {
         r["sender_id"]: r["n"]
         for r in await db.fetchall(
