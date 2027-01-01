@@ -238,3 +238,32 @@ async def test_a_parked_line_gets_no_card_until_its_day_ends(world):
     assert [t for t, _, _ in await world.cards()] == [
         "Comes back: the self-test line redteam-due is red"
     ]
+
+
+async def test_a_lead_that_is_not_an_agent_yet_leaves_the_card_unassigned(world):
+    async with world.db.write() as c:
+        await c.execute("UPDATE teams SET lead_agent_id='nobody-yet' WHERE id='agent-hub'")
+    world.switch("on")
+    world.happened(line(), line(), line())
+    await world.look()
+    ((_, assignee, _),) = await world.cards()
+    assert assignee is None
+
+
+async def test_a_card_that_fails_half_way_is_tried_once_a_day(world, monkeypatch):
+    from hub.teams import pipeline
+
+    tried = []
+
+    async def fails(*a, **k):
+        tried.append(1)
+        raise RuntimeError("half way")
+
+    monkeypatch.setattr(pipeline, "add_task", fails)
+    world.switch("on")
+    world.happened(line(), line(), line())
+    await world.look()
+    await world.look(timedelta(minutes=5))
+    assert len(tried) == 1
+    await world.look(timedelta(days=1, minutes=1))
+    assert len(tried) == 2

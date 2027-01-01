@@ -34,9 +34,22 @@ def _hub(c: copy.Copy, cards: str) -> None:
 
 
 def _team(c: copy.Copy) -> None:
-    if not _sql(c, "SELECT 1 FROM teams WHERE id=?", (HUB_TEAM,)):
+    """The hub's own team, set up as a live one is: its lead is an agent and can hold a card."""
+    team.supervisor(c)
+    if not team.run_states(c, HUB_TEAM):
         team.create(c, HUB_TEAM, "Agent Hub")
-        team._post(c, f"/v1/teams/{HUB_TEAM}/room/sync", {})
+    if copy.wait_for(lambda: ("_run", "succeeded") in team.run_states(c, HUB_TEAM), 360, 3) is None:
+        raise RuntimeError(
+            f"the copy's hub team was not set up: {team.run_states(c, HUB_TEAM)[-3:]}"
+        )
+    if pid := team.server_pid(c):
+        c.ledger.process(pid, "tmux server")
+    c.note_family("team-supervisor")
+
+
+def _held_by_the_lead(c: copy.Copy, part: str) -> bool:
+    rows = _sql(c, "SELECT title FROM tasks WHERE team_id=? AND assignee_id=?", (HUB_TEAM, f"{HUB_TEAM}-lead-1"))  # fmt: skip
+    return any(part in t for (t,) in rows)
 
 
 def _cards(c: copy.Copy, part: str) -> list[str]:
@@ -64,8 +77,8 @@ def _repeats(c: copy.Copy, r: Result, make: Callable[[], None], part: str, cards
         r.detected = f"{time.time() - t0:.0f} s after the hub's start" if seen is not None else f"not within {LOOK_S} s"  # fmt: skip
         r.says = "; ".join(got) or (f"would open: {'; '.join(would)}" if would else "nothing")
         r.recovered = "by design: a person acts on the card"
-        r.colour = GREEN if len(got) == 1 else RED
-        r.note = "green = one card for the hub's own team"
+        r.colour = GREEN if len(got) == 1 and _held_by_the_lead(c, part) else RED
+        r.note = "green = one card for the hub's own team, held by its lead"
     finally:
         c.stop_job("hub")  # the next row starts a plain one
 

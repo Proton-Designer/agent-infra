@@ -249,16 +249,30 @@ async def _close(db: Database, key: str, at: str) -> None:
         await c.execute("UPDATE incident_cards SET closed_at=? WHERE key=?", (at, key))
 
 
-async def _open(db: Database, state: Any, want: Want, before: str | None) -> str | None:
-    """The card's id, or None when it could not be made (no such team): tried again at the next look."""
+async def _open(db: Database, state: Any, want: Want, before: str | None, at: datetime) -> str | None:  # fmt: skip
+    """The card's id, or None when it could not be made (no such team): tried again at the next look. A failure half way (the
+    card's message is posted before the card is filled in) is tried once a day only, never at every look."""
     from hub.teams import pipeline
 
-    team = await db.fetchone("SELECT lead_agent_id FROM teams WHERE id=?", (TEAM,))
+    if not hasattr(state, "incident_failed"):
+        state.incident_failed = {}
+    failed: dict[str, datetime] = state.incident_failed
+    if want.key in failed and at - failed[want.key] < timedelta(days=1):
+        return None
+    # only a lead that is an agent can hold a card (a team still being set up has none yet)
+    lead = await db.fetchone(
+        "SELECT a.id FROM teams t JOIN agents a ON a.id=t.lead_agent_id AND a.revoked_at IS NULL WHERE t.id=?",
+        (TEAM,),
+    )
     body = want.body + (f"\n\nThe card before this one: {before}" if before else "")
     try:
-        made = await pipeline.add_task(db, state, HUB, TEAM, want.title, body, assignee=team["lead_agent_id"] if team else None)  # fmt: skip
+        made = await pipeline.add_task(db, state, HUB, TEAM, want.title, body, assignee=lead["id"] if lead else None)  # fmt: skip
     except HubError as e:
         log.warning("no card for what repeats: %s", str(e.detail)[:200])
+        return None
+    except Exception:
+        log.exception("a card for what repeats could not be made")
+        failed[want.key] = at
         return None
     return made["id"]
 
@@ -307,7 +321,7 @@ async def look(db: Database, state: Any, at: datetime | None = None) -> None:
         if not on:
             await _keep(db, w, None, stamp)
             log.info("would open: %s", w.title)
-        elif task_id := await _open(db, state, w, before):
+        elif task_id := await _open(db, state, w, before, at):
             await _keep(db, w, task_id, stamp)
 
 
