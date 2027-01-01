@@ -932,7 +932,8 @@ class TeamSupervisor:
 
     def sleep_member(self, spec: TeamSpec, m: Member) -> bool:
         """Close ONE member to sleep: remembered here first, so no crash check opens it again, then closed and checked by
-        process, then the hub is told. False: not done (never an adopted member's, and nothing while the manager is paused)."""
+        process, then the hub is told. False: not done (never an adopted member's, and nothing while the manager is paused).
+        Call it only where nobody holds the team's memory: `tick` keeps a copy and would save over the mark."""
         if spec.observed(m) or resource_control.paused(self.reg.base):
             return False
         mem = self.reg.memory(spec.slug)
@@ -980,12 +981,10 @@ class TeamSupervisor:
             said = [s for s in ask(self.host) if s.get("agent") in members]
         except Exception:  # noqa: BLE001  hub down: they sleep on, the next look tries again
             return
-        # remembered as asleep but running (opened by hand, or this supervisor ended before it closed it): it is awake, and
-        # opening it "again" would kill that window. Not a window a failed start of ours left: that one is tried again
+        # remembered as asleep but running (opened by hand, or this supervisor ended between the mark and the close): it is
+        # awake. Never reported asleep (the hub would hold its rings) and never opened "again" beside or over itself
         for agent, (spec, m, _) in list(mine.items()):
-            if agent not in self.reg.memory(spec.slug).get(
-                "wake_failed", {}
-            ) and self.launcher.member_alive(spec, m):
+            if self.launcher.member_alive(spec, m):
                 self._forget_asleep(spec, agent)
                 del mine[agent]
         known = {s["agent"] for s in said}
@@ -1033,11 +1032,19 @@ class TeamSupervisor:
         up = [(spec, m, why) for spec, m, why in opened if self.launcher.settle_member(spec, m)]
         for spec, m, _ in opened:
             if not any(m.agent_id == other.agent_id for _, other, _ in up):
+                self._close_again(spec, m)
                 self._wake_failed(spec, m)
         for spec, m, why in up:
             self._forget_asleep(spec, m.agent_id)  # the hub lifts its hold on rings first
             rung = self._ring_one(spec, m)
             self.log("woken", team=spec.slug, member=m.agent_id, why=why, ring=rung)
+
+    def _close_again(self, spec: TeamSpec, m: Member) -> None:
+        """A start that did not come up leaves nothing running: a window stuck on the way would count as awake."""
+        try:
+            self.launcher.stop_member(spec, m)
+        except (launcher.NotChecked, launcher.StopIncomplete) as e:
+            self.log("wake_close_failed", team=spec.slug, member=m.agent_id, error=str(e)[:120])
 
     def _wake_not_started(self, spec: TeamSpec, m: Member) -> None:
         """No window yet. Mostly "not now", tried again at the next look; only a wait that lasts counts as a failed start."""
@@ -1062,7 +1069,8 @@ class TeamSupervisor:
         lead = spec.lead.agent_id
         text = (
             f"{m.agent_id} ({m.role_title}) is asleep and does not open: two starts failed. A message for it waits. Its window "
-            f"is {spec.tmux_session}:{m.window}; the next try is in {int(WAKE_RETRY_S / 60)} minutes."
+            f"would be {spec.tmux_session}:{m.window}; it is tried again every {int(WAKE_RETRY_S / 60)} minutes, with no "
+            "further word from here: the alarm for unread messages follows if it stays closed."
         )
         data = {"kind": "team_wake_failed", "team_id": spec.slug, "agent_id": m.agent_id}
         for to in ["ayman"] if lead == m.agent_id else [lead, "ayman"]:

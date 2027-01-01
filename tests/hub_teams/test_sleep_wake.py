@@ -7,6 +7,7 @@ from __future__ import annotations
 import pytest
 
 from hub_teams import identity, launcher, signin_restart, supervisor
+from hub_teams.api import ApiError
 from hub_teams.resources import control
 from tests.hub_teams.test_engine import needs_tmux, rig, wait_for  # noqa: F401
 
@@ -104,6 +105,7 @@ def test_a_start_that_fails_twice_is_told_once_to_the_lead_and_to_ayman(rig):  #
     told = lambda: [to for to, _, data in rig.hub.dms if data.get("kind") == "team_wake_failed"]  # noqa: E731
     look(rig)
     assert told() == [] and rig.hub.asleep == {rig.eng}
+    assert windows(rig) == ["lead-0"], "a start that did not come up leaves no window"
     look(rig)
     assert told() == [rig.lead, "ayman"]
     for _ in range(3):
@@ -189,15 +191,40 @@ def test_it_opens_in_the_conversation_it_had_last_not_the_specs(rig, monkeypatch
 
 
 @needs_tmux
-def test_one_that_runs_though_remembered_asleep_is_awake_and_keeps_its_window(rig):  # noqa: F811
-    up(rig)
-    assert rig.sup.sleep_member(rig.spec(), member(rig, rig.eng))
-    assert rig.launcher.start_member(
-        rig.spec(), member(rig, rig.eng)
-    )  # by hand, or the close never happened
-    assert wait_for(lambda: rig.launcher.member_alive(rig.spec(), member(rig, rig.eng)))
-    pane = rig.tmux.pane_id(f"team-{rig.slug}", "engineer-1")
+@pytest.mark.parametrize("hub_told", [False, True])
+def test_one_that_runs_though_marked_asleep_is_awake_on_both_sides_and_not_started(rig, hub_told):  # noqa: F811
+    up(rig)  # as a supervisor leaves it that ended between the mark and the close
+    mem = rig.reg.memory(rig.slug)
+    mem.setdefault("asleep", {})[rig.eng] = rig.now
+    rig.reg.save_memory(rig.slug, mem)
+    if hub_told:
+        rig.hub.asleep.add(rig.eng)
     rig.hub.wakes = {rig.eng: "a message from Ayman"}
+    pane, before = rig.tmux.pane_id(f"team-{rig.slug}", "engineer-1"), starts(rig, rig.eng)
     look(rig)
     assert rig.hub.asleep == set() and not rig.reg.memory(rig.slug).get("asleep")
-    assert rig.tmux.pane_id(f"team-{rig.slug}", "engineer-1") == pane, "not killed and opened anew"
+    assert (
+        rig.tmux.pane_id(f"team-{rig.slug}", "engineer-1") == pane
+        and starts(rig, rig.eng) == before
+    )
+
+
+@needs_tmux
+def test_a_report_the_hub_missed_is_repeated_and_the_waiting_message_opens_it(rig):  # noqa: F811
+    up(rig)
+    real, lost = rig.hub.set_asleep, []
+
+    def once(*a):
+        if lost:
+            return real(*a)
+        lost.append(a)
+        raise ApiError(503, "unavailable", "the hub is busy")
+
+    rig.hub.set_asleep = once
+    assert rig.sup.sleep_member(rig.spec(), member(rig, rig.eng))
+    assert lost and rig.hub.asleep == set()
+    rig.hub.wakes = {rig.eng: "a message from Ayman"}  # it arrives before the hub knows
+    look(rig)
+    assert rig.hub.asleep == {rig.eng} and windows(rig) == ["lead-0"]
+    look(rig)
+    assert windows(rig) == ["engineer-1", "lead-0"] and rig.hub.asleep == set()
