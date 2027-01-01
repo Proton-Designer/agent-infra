@@ -135,13 +135,15 @@ hand_over() {  # NAME TEXT: whole or not at all
   local to="$STATE/tell/$(date +%s).$1"
   mkdir -p "$STATE/tell" && put "$STATE/tell.new" "$2" && mv "$STATE/tell.new" "$to"
 }
-# A full disk: that a sentence was sent cannot be written down, and it would be sent again at every run. Then only in the first
-# minute of an hour.
-may_send() {
-  put "$STATE/can-write" x && [ -s "$STATE/can-write" ] && return 0
+# That a sentence was sent is written down BEFORE it goes out, and read back: with a full disk it cannot be, and it would go out again
+# at every run. Then only in the first minute of an hour. (Trying the disk with another file is no help: one write goes through and
+# the next does not.)
+noted() {  # FILE RECORD
+  cp "$1" "$2" 2>/dev/null; cmp -s "$1" "$2" && return 0
+  rm -f "$2" 2>/dev/null
   [ "${HEARTBEAT_MINUTE:-$(date +%M)}" = 00 ]
 }
-if [ -n "$NTFY_URL" ] && may_send; then
+if [ -n "$NTFY_URL" ]; then
   for f in "$STATE"/said-*; do  # taken back: the same fault later is a new one
     [ ! -e "$f" ] || [ -e "$DATA/run/say/${f##*/said-}.txt" ] || rm -f "$f" "$STATE"/tell/*."${f##*/said-}"  # and not told late
   done
@@ -149,13 +151,13 @@ if [ -n "$NTFY_URL" ] && may_send; then
     [ -s "$f" ] || continue
     said="$STATE/said-$(basename "$f" .txt)"
     cmp -s "$f" "$said" && continue
+    noted "$f" "$said" || continue
     text="$(head -c 400 "$f" | tr -d '"\\\r' | tr '\n' ' ')"
     if for_the_hub "$(basename "$f" .txt)" && hand_over "$(basename "$f" .txt)" "$text"; then
-      cp "$f" "$said"
+      :
     elif request "$NTFY_URL" "header = \"Title: Agent Hub needs a look\"" "data = \"$text\""; then
-      cp "$f" "$said"
       note_alert "$(date +%s) say:$(basename "$f" .txt) $text"
-    else say "heartbeat: $(basename "$f" .txt): could not be sent; trying again next run"; fi
+    else rm -f "$said"; say "heartbeat: $(basename "$f" .txt): could not be sent; trying again next run"; fi
   done
   for f in "$STATE"/tell/*; do  # handed over, and the hub has not taken it
     [ -s "$f" ] || continue
