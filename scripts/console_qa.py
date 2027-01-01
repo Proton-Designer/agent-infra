@@ -391,11 +391,13 @@ def seed(base: str, db_path: Path, owner: str, tokens: dict[str, str]) -> None:
             "INSERT INTO provision_runs(id, team_id, run_id, action, step, state, detail, at) "
             f"VALUES ('qa-create-{state}','qa-team','qa-create','create','_run','{state}','{{}}',{now})"
         )
-    for agent, role in (("cc-mini-dev", "lead"), ("cc-macbook-dev", "engineer")):
+    # The team has no lead and no room, so its page opens the FIRST member's thread. The position says who that is: left to
+    # added_at, a clock tick between the two rows made it the other one (FEED-TWO-ROWS: a chat of 2 rows where 45 were filled).
+    for position, (agent, role) in enumerate((("cc-macbook-dev", "engineer"), ("cc-mini-dev", "lead"))):  # fmt: skip
         db.execute(
-            "INSERT INTO team_members(team_id,agent_id,role_title,role_key,model,added_at) "
-            f"VALUES ('qa-team',?,?,?,'m',{now})",
-            (agent, role.title(), role),
+            "INSERT INTO team_members(team_id,agent_id,role_title,role_key,model,position,added_at) "
+            f"VALUES ('qa-team',?,?,?,'m',?,{now})",
+            (agent, role.title(), role, position),
         )
     # UI-POLISH: two of the goals are directives, so Work > Directives shows its cards (one with progress, one without tasks)
     db.execute(

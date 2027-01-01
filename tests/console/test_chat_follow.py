@@ -214,6 +214,7 @@ def _run_chat_follow(ready_s: float, hold: bool = False, first_surface_only: boo
                         "location.href",
                         "document.title",
                         "document.readyState",
+                        "(document.querySelector('.msgp') || {dataset: {}}).dataset.with",  # WHOSE thread is shown
                         f"(document.querySelector({f}) || {{children: []}}).children.length",
                         "document.body.innerText.slice(0, 200)",
                     )
