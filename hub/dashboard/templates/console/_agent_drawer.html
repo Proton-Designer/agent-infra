@@ -45,6 +45,7 @@
 {% if t.role %}<dt>Role</dt><dd>{{ t.role }}</dd>{% endif %}
 {% if t.reports_to %}<dt>Reports to</dt><dd>{{ t.reports_to }}</dd>{% endif %}
 </dl></section>{% endif %}
+{% if d.kind in ("claude_code", "codex") and not d.protected %}<section class="dc" data-sleep hx-get="/dashboard/sleep/agent/{{ d.id|urlencode }}" hx-trigger="load" hx-swap="innerHTML"></section>{% endif %}
 {% if c and c.rooms %}<section class="dc"><h4>Rooms</h4><p>{{ c.rooms|join(", ") }}</p></section>{% endif %}
 <section class="dc"><h4>Token</h4><dl class="ap-dl">
 {% if c and c.token %}<dt>Age</dt><dd>{{ c.token.age }}{% if c.token.n > 1 %} <span class="muted">({{ c.token.n }} live tokens)</span>{% endif %}</dd><dt>Last used</dt><dd>{{ c.token.used }}{{ "" if c.token.used == "never" else " ago" }}</dd><dt>Expires</dt><dd>{{ c.token.expires }}</dd>{% else %}<dt>Token</dt><dd>no live token</dd>{% endif %}

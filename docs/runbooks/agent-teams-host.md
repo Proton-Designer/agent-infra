@@ -105,7 +105,13 @@ restarts nothing ("practice": leftovers only say what a later step would do). It
 - A figure that could not be read says "not known" and never lets the level fall.
 - Refresh, in practice (`refresh.py`): once a minute it asks which grown sessions and services could be restarted now, and restarts
   nothing. Each verdict with its reasons is in `refresh.jsonl`; what the panel shows goes to `did.jsonl` once a day for each.
-  `HUB_REFRESH=off` stops it looking. The growth lines (450 MB a session, 600 MB a service) are first values from one evening.
+  `HUB_REFRESH=off` stops it looking (and with it the "who may sleep" lines below). The growth lines (450 MB a session, 600 MB a service) are first values from one evening.
+- Who may sleep, in practice (RM-6 step 1): **nothing is put to sleep yet.** Each agent and team is "always on" or "sleeps when idle"
+  (the default), set on its page ("When idle"); an agent's own setting wins over its team's. First values: Jarvis, the Brain librarian
+  and team `agent-hub` are always on. The program sends what this machine holds against each member (turn, command, job, timer,
+  typed words, question, a conversation that moved within an hour); the hub adds what only it knows (the setting, an unread message,
+  an open question, a directive not yet answered, a card worked on in the last 3 h) and keeps a line in `sleep_practice` on each
+  change and every 10 minutes (7 days). The resource panel says who would sleep. With the hub out of reach no line is written.
 
 ### The clean pass (`python -m scripts.resources_clean`)
 

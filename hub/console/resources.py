@@ -11,6 +11,7 @@ from hub.console import timefmt
 from hub.console.text import reveal
 from hub.db.conn import Database
 from hub.machines import service
+from hub.teams import sleep
 
 STALE_S = 180  # older than this and the panel says "not known since ..."
 MAX_ROWS = 8
@@ -118,7 +119,13 @@ def _level(res: dict[str, Any], readings: list[dict[str, Any]]) -> tuple[str, st
     return name, why, since
 
 
-def panel(host: str, name: str, res: dict[str, Any] | None, at: datetime) -> dict[str, Any]:
+def panel(
+    host: str,
+    name: str,
+    res: dict[str, Any] | None,
+    at: datetime,
+    sleepers: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     out: dict[str, Any] = {"host": host, "name": name, "level": NOT_KNOWN, "fresh": False}
     read = _when(res.get("at")) if res else None
     if not res or not read:
@@ -157,7 +164,16 @@ def panel(host: str, name: str, res: dict[str, Any] | None, at: datetime) -> dic
         cost.append(f"{size(own['bytes'])} of memory")
     if own.get("cpu_pct") is not None:
         cost.append(f"{own['cpu_pct']:g}% of one core")
+    here = {m.get("agent") for m in res.get("members") or []}  # this machine's members only
     return out | {
+        "would_sleep": [
+            {
+                "agent": x["agent_id"],
+                "quiet": span(x["quiet_s"]) if x["quiet_s"] is not None else "",
+            }
+            for x in sleepers or []
+            if x["agent_id"] in here
+        ],
         "fresh": True,
         "level": level,
         "why": why,
@@ -185,8 +201,9 @@ def panel(host: str, name: str, res: dict[str, Any] | None, at: datetime) -> dic
 async def panels(db: Database) -> list[dict[str, Any]]:
     """The hub's own machine always, and any other that has sent a picture."""
     at = datetime.now(UTC)
+    sleepers = await sleep.would_now(db, at)
     return [
-        panel(m["host"], m["name"], res, at)
+        panel(m["host"], m["name"], res, at, sleepers)
         for m in await service.list_machines(db, at)
         if (res := m["metrics"].get("resources")) or m["host"] == service.OWN
     ]

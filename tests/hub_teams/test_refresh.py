@@ -210,3 +210,22 @@ def test_nothing_in_it_can_restart_anything():
         "killall",
     ):
         assert word not in source
+
+
+def test_the_hub_hears_of_every_member_with_its_codes_and_an_hour_of_quiet(tmp_path):
+    folder = tmp_path / ".claude" / "projects" / "p"
+    folder.mkdir(parents=True)
+    sid = "11111111-2222-3333-4444-555555555555"
+    (folder / f"{sid}.jsonl").write_text(record("assistant", 1800) + "\n")
+    r = looker(tmp_path, [member(tmp_path, agent="small", bytes=200 * MB, spec_sid=sid)])
+    r.look(NOW, [CLAUDE], {})
+    assert r.facts == [{"agent": "small", "why": ["talk"], "quiet_s": 1800}]
+    r.look(NOW + 1800, [CLAUDE], {})
+    assert r.facts == [{"agent": "small", "why": [], "quiet_s": 3600}]
+    r.jobs = lambda: {"small"}
+    r.screen = lambda s, w: TYPED
+    r.look(NOW + 1800, [CLAUDE], {})
+    assert r.facts[0]["why"] == ["typed", "job"]
+    r.members = lambda state, procs: []
+    r.look(NOW + 1900, [CLAUDE], {})
+    assert r.facts == []
