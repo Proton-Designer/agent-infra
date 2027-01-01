@@ -138,6 +138,14 @@ def test_the_keeper_sees_a_silent_part_as_silence_and_says_which(data, monkeypat
     assert d.notes[-1]["what"] == "its part `link` has been silent too long"
 
 
+def test_a_service_with_no_address_and_no_process_is_not_well(data, monkeypatch):
+    monkeypatch.setattr(kl, "job", lambda label: (True, 0))  # loaded, and it dies at every start
+    got = kl.look(ROWS["team-supervisor"], str(data))
+    assert not got.ok and got.fault == "silent" and got.what == "it is loaded and has no process"
+    monkeypatch.setattr(kl, "job", lambda label: (True, os.getpid()))
+    assert kl.look(ROWS["team-supervisor"], str(data)).ok
+
+
 def test_every_service_of_the_table_has_an_address_entry():
     assert {s.name for s in TABLE} == set(kl.ASK)
     assert all(s.parts for s in TABLE if not kl.ASK[s.name])
