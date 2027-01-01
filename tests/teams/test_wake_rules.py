@@ -14,7 +14,7 @@ E1, LEAD = "kg2-engineer-1", "kg2-lead-1"
 
 async def caught_up(hub) -> None:
     async with hub.db.write() as c:
-        await c.execute("UPDATE members SET last_read_seq=(SELECT MAX(seq) FROM messages) WHERE agent_id=?", (E1,))  # fmt: skip
+        await c.execute("UPDATE members SET last_read_seq=(SELECT COALESCE(MAX(seq), 0) FROM messages) WHERE agent_id=?", (E1,))  # fmt: skip
 
 
 async def asleep(hub, team) -> None:

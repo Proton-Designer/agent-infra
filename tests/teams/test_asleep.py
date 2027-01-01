@@ -64,31 +64,43 @@ async def test_the_team_card_says_asleep(hub):
     team = await make_team(hub)
     await sleeper(team)
     c = await login(hub)
-    page = (await c.get("/dashboard/agents/teams/kg2")).text
-    assert "data-asleep" in page and "t-dot s-asleep" in page
+    grid = (await c.get("/dashboard/fragments/work/teams/kg2/agents")).text
+    assert "data-asleep" in grid and "t-dot s-asleep" in grid
 
 
 async def test_nothing_rings_a_sleeper_and_nothing_gives_up_on_it(hub):
     team = await make_team(hub)
+    await ladder.sweep(hub.db)  # the ladder starts at what is newest now
     await sleeper(team)
-    r = await team.call("owner", "POST", f"/v1/dm/{E1}/messages", json={"body": "are you there"})
+    r = await team.call("lead", "POST", f"/v1/dm/{E1}/messages", json={"body": "from a lead"})
     assert r.status_code == 201, r.text
-    assert not await rules.hold_wake(hub.db, E1), "Ayman's own words keep the path they had"
-    async with hub.db.write() as c:
-        await c.execute("UPDATE members SET last_read_seq=(SELECT MAX(seq) FROM messages) WHERE agent_id=?", (E1,))  # fmt: skip
-        await c.execute("DELETE FROM ladder_items")
-        await c.execute("DELETE FROM ladder_doorbells")
-    r = await team.call("lead", "POST", f"/v1/dm/{E1}/messages", json={"body": "and from a lead"})
-    assert r.status_code == 201, r.text
-    assert await rules.hold_wake(hub.db, E1), "anybody else's: its host opens it, no ring does"
+    assert await rules.hold_wake(hub.db, E1), "its host opens it, no ring does"
+
+    async def rung() -> tuple[int, str | None]:
+        sql = "SELECT rung, undeliverable FROM ladder_items WHERE agent_id=?"
+        row = await hub.db.fetchone(sql, (E1,))
+        return row["rung"], row["undeliverable"]
+
     for hours in (1, 5, 30):
         await ladder.sweep(hub.db, datetime.now(UTC) + timedelta(hours=hours))
-    row = await hub.db.fetchone("SELECT MAX(rung) AS rung, MAX(undeliverable) AS lost FROM ladder_items WHERE agent_id=?", (E1,))  # fmt: skip
-    assert (row["rung"] or 0) < 1 and row["lost"] is None
+    assert await rung() == (1, None)
     assert await ladder.collect_doorbells(hub.db, [E1]) == []
     await sleeper(team, asleep=False)
     assert not await rules.hold_wake(hub.db, E1)
-    assert await ladder.sweep(hub.db, datetime.now(UTC) + timedelta(hours=31)), "the rungs go on"
+    await ladder.sweep(hub.db, datetime.now(UTC) + timedelta(hours=31))
+    assert (await rung())[0] > 1, "the rungs go on"
+
+
+async def test_aymans_own_words_keep_the_path_they_had(hub):
+    team = await make_team(hub)
+    await ladder.sweep(hub.db)
+    await sleeper(team)
+    r = await team.call("owner", "POST", f"/v1/dm/{E1}/messages", json={"body": "are you there"})
+    assert r.status_code == 201, r.text
+    assert not await rules.hold_wake(hub.db, E1)
+    await ladder.sweep(hub.db, datetime.now(UTC) + timedelta(hours=1))
+    row = await hub.db.fetchone("SELECT rung FROM ladder_items WHERE agent_id=?", (E1,))
+    assert row["rung"] > 1
 
 
 async def test_the_wake_button_is_the_owners_and_counts_before_any_message(hub):
