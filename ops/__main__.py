@@ -8,10 +8,12 @@ import shutil
 import sqlite3
 import sys
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 from ops import backup as bk
 from ops import health as hl
+from ops import measure
 from ops import services as sv
 from ops.config import EX_CONFIG, ConfigError, argv, check_service, load_prod_env, service_env
 from ops.logs import rotate_logs
@@ -200,6 +202,26 @@ def cmd_backup(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_measure(a: argparse.Namespace) -> int:
+    lay = layout()
+    file = measure.path(lay)
+    if a.show:
+        rows = measure.read(file)[-a.show :]
+        print("\n".join(measure.say(r) for r in rows) or "no day measured yet")
+        return 0
+    if not lay.hub_db.is_file():
+        print("measure: no hub database", file=sys.stderr)
+        return 1
+    try:
+        public = load_prod_env(lay.prod_env).get("HUB_PUBLIC_BASE_URL", "")
+    except (ConfigError, OSError):
+        public = ""
+    line = measure.take(lay, datetime.now(UTC), os.environ.get("HUB_TOKEN_SELFTEST", ""), public)
+    measure.keep(file, line)
+    print(measure.say(line))
+    return 0
+
+
 def cmd_restore_check(a: argparse.Namespace) -> int:
     try:
         counts = bk.restore_check(Path(a.file))
@@ -295,6 +317,9 @@ def main(args: list[str] | None = None) -> int:
     rc = sub.add_parser("restore-check")
     rc.add_argument("file")
     rc.set_defaults(fn=cmd_restore_check)
+    m = sub.add_parser("measure")
+    m.add_argument("--show", type=int, metavar="DAYS", help="print the last days, measure nothing")
+    m.set_defaults(fn=cmd_measure)
     sub.add_parser("health").set_defaults(fn=cmd_health)
     sub.add_parser("ram").set_defaults(fn=cmd_ram)
     for name, fn in (("ports", cmd_ports), ("url", cmd_url)):
