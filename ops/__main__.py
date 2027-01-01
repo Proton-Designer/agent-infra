@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 import shutil
+import sqlite3
 import sys
 import time
 from pathlib import Path
@@ -187,7 +188,10 @@ def cmd_backup(a: argparse.Namespace) -> int:
     lay = layout()
     try:
         dest = bk.backup_sqlite(lay.hub_db, lay.backups)
-    except bk.BackupError as e:
+    except (bk.BackupError, OSError, sqlite3.Error) as e:
+        rotate_logs(
+            lay.logs
+        )  # this job is the only one that does it: also on a night without a backup
         print(f"backup failed: {e}", file=sys.stderr)
         return 1
     gone = bk.rotate(lay.backups, a.keep)
@@ -282,7 +286,11 @@ def main(args: list[str] | None = None) -> int:
     hb.add_argument("args", nargs=argparse.REMAINDER)
     hb.set_defaults(fn=cmd_hub)
     b = sub.add_parser("backup")
-    b.add_argument("--keep", type=_keep, default=bk.KEEP)
+    b.add_argument(
+        "--keep",
+        type=_keep,
+        help="keep only the newest N (without it: the newest few and one per day)",
+    )
     b.set_defaults(fn=cmd_backup)
     rc = sub.add_parser("restore-check")
     rc.add_argument("file")
