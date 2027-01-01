@@ -54,6 +54,12 @@ file_mode() {
   printf '%o\n' "$((8#$m & 8#777))"
 }
 
+# file_time <path> <format>: when the file was last changed, local time, as `date` writes that format (%Y-%m-%d). GNU date reads a
+# file after -r as the Mac's does.
+file_time() {
+  date -r "$1" "+$2"
+}
+
 # epoch_today_at <epoch> <hour>: the epoch of <hour>:00:00 local time on the day <epoch> falls on.
 epoch_today_at() {
   case "$OSTYPE" in darwin*) date -j -r "$1" -v"$2"H -v0M -v0S +%s; return ;; esac

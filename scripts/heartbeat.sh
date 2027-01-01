@@ -94,7 +94,9 @@ request() {
 # What must be remembered from one run to the next is also kept in the TIME of two files (tried on a full disk: nothing can be
 # written there, not even an empty file, but the time of a file that is there can be set). `count`: the minute of 1 Jan 2000 is the
 # number of failed checks in a row, 59 at most. `rang`: the year 2001 = this outage has been told.
-year_of() { date -r "$1" +%Y 2>/dev/null; }
+# shellcheck source=../integrations/launchd/lib.sh
+. "$(dirname "$0")/../integrations/launchd/lib.sh" 2>/dev/null || echo "heartbeat: integrations/launchd/lib.sh is not beside scripts/: with a full disk it cannot count" >&2
+year_of() { file_time "$1" %Y 2>/dev/null; }
 set_time() { { [ -e "$1" ] || : >"$1"; } 2>/dev/null; touch -c -t "$2" "$1" 2>/dev/null; }
 keep_fails() {
   { echo "$1" >"$STATE/fails"; } 2>/dev/null
@@ -103,7 +105,7 @@ keep_fails() {
 fails="$(cat "$STATE/fails" 2>/dev/null || echo 0)"
 case "$fails" in '' | *[!0-9]*) fails=0 ;; esac
 if [ "$(year_of "$STATE/count")" = 2000 ]; then
-  n=$((10#$(date -r "$STATE/count" +%M)))
+  n=$((10#$(file_time "$STATE/count" %M)))
   [ "$n" = 59 ] && [ "$fails" -gt 59 ] || fails="$n"
 fi
 
