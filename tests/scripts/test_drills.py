@@ -580,3 +580,21 @@ def test_restart_drill_bootstrap_retries_a_service_that_is_still_shutting_down(r
         if ln.startswith("launchctl bootstrap") and ln.endswith("com.agent-infra.hub.plist")
     ]
     assert len(tries) == 3 and "com.agent-infra.hub" in rig.loaded()
+
+
+def test_restart_leaves_a_note_while_a_job_is_off_and_none_afterwards(rig):
+    """OFF-NOTES: whatever loads missing jobs again must leave the drill's alone, and load what the drill could not."""
+    off = rig.d.parent / "off"
+    seen = rig.d.parent / "seen"
+    inner = rig.bin / "launchctl"
+    spy = rig.wrapper(
+        "spy",
+        f'case "$1" in bootstrap) l="${{3##*/}}"; [ -f "{off}/${{l%.plist}}.json" ] && cat "{off}/${{l%.plist}}.json" >> "{seen}"; echo >> "{seen}" ;; esac\nexec "{inner}" "$@"\n',
+    )
+    r = rig.run("drill-restart.sh", "--yes", LAUNCHCTL=spy, AGENT_INFRA_OFF_DIR=str(off))
+    assert r.returncode == 0, r.stdout + r.stderr
+    during = [json.loads(x) for x in seen.read_text().splitlines() if x]
+    assert len(during) == len(ALL) and all(
+        n["why"] == "restart drill" and n["until"] > time.time() + 300 for n in during
+    )
+    assert list(off.glob("*.json")) == []
