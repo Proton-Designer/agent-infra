@@ -58,9 +58,8 @@ class IndexerError(Exception):
 
 class EventSink(Protocol):
     async def batch_summary(self, created: int, updated: int, deleted: int) -> None:
-        """Optional `#brain-updates` post: COUNTS ONLY ("indexer: 3 created, 2 updated, 1
-        deleted"). Never titles, paths or drive ids: every hub agent can read that channel, so an
-        event must not name what a domain-scoped reader may not see. Must never raise."""
+        """What a batch changed, COUNTS ONLY (brain/events.py): never titles, paths or drive ids. Notes a machine writes are
+        not in them. Must never raise."""
         ...
 
 
@@ -90,6 +89,7 @@ def _error_kind(parse_error: str) -> str:
 
 
 TOMBSTONE_DAYS = 30
+MACHINE_FOLDER = "_Agents"  # the top folder of the Brain that holds only what agents write
 
 
 def _now() -> str:
@@ -374,7 +374,7 @@ class Indexer:
         else:
             await self.state.resolve_findings("schema", f.drive_id)  # readable again
         self._run.changes += 1
-        self._count("updated" if prev and not prev.private else "created")
+        self._count("updated" if prev and not prev.private else "created", path)
         twins = await self.state.files_titled(key)
         if len(twins) > 1:
             warning = "duplicate_title: " + ",".join(sorted(twins))  # drive_ids, never titles
@@ -477,7 +477,7 @@ class Indexer:
         )
         if prev and not prev.private:
             self._run.changes += 1  # it was indexed: now it is gone
-            self._count("deleted")
+            self._count("deleted", prev.path)
         log.info("drive_id=%s is private: not indexed", f.drive_id)
         return False
 
@@ -490,8 +490,11 @@ class Indexer:
         if self.usage_db:
             await asyncio.to_thread(usage.forget_in, self.usage_db, drive_id)
 
-    def _count(self, kind: str) -> None:
-        self._counts[kind] = self._counts.get(kind, 0) + 1
+    def _count(self, kind: str, path: str) -> None:
+        """For the hub's review trigger. What the agents write themselves is not news to review: counted, their own notes (and
+        the librarian's own state note) would call a pass day after day with nothing to do."""
+        if path.split("/", 1)[0] != MACHINE_FOLDER:
+            self._counts[kind] = self._counts.get(kind, 0) + 1
 
     async def _forget_file(self, file_id: str, *, trashed: bool = False) -> None:
         prev = await self.state.get_file(file_id)
@@ -511,7 +514,7 @@ class Indexer:
             await self.graph.delete_note(file_id)  # incoming links become stubs (graph's job)
         await self.state.delete_file(file_id)
         self._run.changes += 1
-        self._count("deleted")
+        self._count("deleted", prev.path)
 
     # ------------------------------------------------------------------------------------
     # subtrees

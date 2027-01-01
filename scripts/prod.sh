@@ -131,6 +131,8 @@ case "$cmd" in
     ;;
   restart)
     t="${1:-}"
+    mkdir -p "$DATA" && : >"${DATA:?}/restart.lock"  # scripts/watchdog.sh: silence is expected meanwhile
+    trap 'rm -f -- "${DATA:?}/restart.lock"' EXIT
     if [ "$t" = neo4j ]; then  # our KeepAlive Neo4j agent (TASK-052; never `brew services restart`)
       # TASK-089 (087 S2): the same ordering as the other services, no `kickstart -k`: bootout, wait until the job AND its
       # loopback ports (bolt 7687, http 7474, https 7473) are gone, bootstrap, wait for the http endpoint (Neo4j needs 20-40 s).

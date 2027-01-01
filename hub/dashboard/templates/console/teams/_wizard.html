@@ -2,18 +2,21 @@
 <form class="t-wiz" id="wiz" hx-post="/dashboard/agents/teams" hx-target="#wiz-body" hx-swap="innerHTML" data-templates='{{ templates_json }}' data-max="{{ max_members }}" data-nolive>
 <header class="dr-head"><h3>New team</h3><button type="button" class="t-x" data-close aria-label="Close">×</button></header>
 <ol class="t-rail" aria-label="Steps">{% for i, s in [(1,"Basics"),(2,"Type & place"),(3,"Hierarchy"),(4,"Policies"),(5,"Review")] %}<li data-step="{{ i }}" title="{{ s }}"{% if i == 1 %} class="on"{% endif %}><i>{{ i }}</i><span>{{ s }}</span></li>{% endfor %}</ol>
-<div id="wiz-body" class="dr-body">
+<div id="wiz-body" data-words="{{ purpose_words }}" class="dr-body">
 {% if not src.available %}<p class="err">The teams service is not available on this hub yet, so a team cannot be created here.</p>{% endif %}
 <section data-pane="1">
 <label>Name <input name="name" maxlength="60" placeholder="Knowledge Graph 2.0" required autocomplete="off"></label>
 <input type="hidden" name="slug" value="">
 <p class="muted small">Room address <code data-room>#team-…</code> <span class="muted">· id <code data-slug>-</code></span></p>
-<fieldset class="t-colors"><legend>Color</legend>{% for c in colors %}<label class="sw c-{{ c }}" title="{{ c }}"><input type="radio" name="color" value="{{ c }}"{% if loop.first %} checked{% endif %}><i></i></label>{% endfor %}</fieldset>
-<label>Purpose <textarea name="purpose" rows="3" maxlength="600" placeholder="What is this team for?"></textarea></label>
-<label>Focus this week (optional) <input name="focus" maxlength="200"></label></section>
+<label>What is this team for? <textarea name="purpose" rows="3" maxlength="600" required placeholder="Builds and looks after the …"></textarea><span class="muted small">Every member reads this each time it starts.</span></label>
+<label>First job (optional) <textarea name="first_job" rows="3" maxlength="4000" placeholder="What should the lead start on right away?"></textarea></label>
+<label data-first-done hidden>First job is done when <textarea name="first_done" rows="2" maxlength="1000">The job above is finished and was tried for real, and the lead has reported what was done and what is still open.</textarea></label>
+<div class="t-quick" data-qa="team-quick"><b>It will be made like this</b><span data-quick>-</span><span class="muted small">Change any of it with “Change details”, now or later on the team’s page.</span></div></section>
 <section data-pane="2" hidden>
+<fieldset class="t-colors"><legend>Color</legend>{% for c in colors %}<label class="sw c-{{ c }}" title="{{ c }}"><input type="radio" name="color" value="{{ c }}"{% if loop.first %} checked{% endif %}><i></i></label>{% endfor %}</fieldset>
+<label>Focus this week (optional) <input name="focus" maxlength="200"></label>
 <fieldset><legend>Type</legend><label class="opt"><input type="radio" name="kind" value="claude_code" checked> Claude Code in a terminal</label><label class="opt off"><input type="radio" name="kind" value="cloud" disabled> Claude cloud <span class="muted">coming later</span></label></fieldset>
-<fieldset id="host-set" data-qa="host-set"><legend>Host</legend>{% for h in hosts %}<label class="opt"><input type="radio" name="host" value="{{ h.id }}"{% if loop.first %} checked{% endif %}{% if h.offered is false %} disabled{% endif %}> {{ h.label }}{% if h.state %} <span class="muted t-hoststate {{ 'on' if h.online else 'off' }}">{{ h.state }}</span>{% endif %}</label>{% endfor %}</fieldset>
+<fieldset id="host-set" data-qa="host-set"><legend>Host</legend>{% for h in hosts %}<label class="opt"><input type="radio" data-name="{{ h.label }}" name="host" value="{{ h.id }}"{% if loop.first %} checked{% endif %}{% if h.offered is false %} disabled{% endif %}> {{ h.label }}{% if h.state %} <span class="muted t-hoststate {{ 'on' if h.online else 'off' }}">{{ h.state }}</span>{% endif %}</label>{% endfor %}</fieldset>
 {% if accounts|length > 1 %}<fieldset data-qa="account-set"><legend>Claude account</legend>{% for a in accounts %}<label class="opt"><input type="radio" name="pol_claude_account" value="{{ a.id }}" data-name="{{ a.name }}"{% if loop.first %} checked{% endif %}> {{ a.name }} <span class="muted">opens in {{ a.app }}{% if a.used is not none %} · {{ a.used }}% of its 5-hour limit used{% endif %}</span></label>{% endfor %}</fieldset>{% endif %}
 <fieldset><legend>Directory</legend><select name="dirpick" aria-label="Directory"><option value="~/dev/">~/dev/ (new folder named after the team)</option></select>
 <input type="hidden" name="home_dir" value=""><p class="muted small">Will use <code data-dir>-</code></p><p class="t-note small" data-existing hidden>This folder already has a project: the team setup adds a .agent-team folder and a marked section to its CLAUDE.md (your text is kept).</p></fieldset></section>
@@ -43,5 +46,5 @@
 <input type="hidden" name="policies" value="{}"></section>
 <section data-pane="5" hidden><div id="review" class="t-review"></div></section>
 </div>
-<footer class="dr-foot"><span class="need muted" id="need"></span><button type="button" class="t-btn" data-back>Back</button><button type="button" class="t-btn primary" data-next>Next</button><button class="t-btn primary" data-create hidden{% if not src.available %} disabled{% endif %}>Create team</button></footer>
+<footer class="dr-foot"><span class="need muted" id="need"></span><button type="button" class="t-btn" data-back>Back</button><button type="button" class="t-btn primary" data-next>Next</button><button class="t-btn primary" data-create hidden{% if not src.available %} disabled data-off{% endif %}>Create team</button></footer>
 </form>

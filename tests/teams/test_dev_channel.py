@@ -16,3 +16,12 @@ async def test_the_hub_tells_the_host_only_when_the_setting_is_on(hub):
         assert (spec.status_code, told.status_code) == (200, 200), (spec.text, told.text)
         assert spec.json().get("team_dev_channel") is (True if on else None)
         assert told.json().get("team_dev_channel") is (True if on else None)
+
+
+async def test_the_hub_tells_the_host_his_names_for_the_accounts(hub):
+    """SIGNIN-WARN: what the host says to him names the account as he does."""
+    t = await make_team(hub)
+    hub.app.state.settings.plan_accounts = ["main=@one", "claude-b=@two", "bare"]
+    body = {"host": "mini", "members": []}
+    told = await t.call("owner", "PUT", "/v1/teams/kg2/member-state", json=body)
+    assert told.json()["account_names"] == {"main": "@one", "claude-b": "@two"}

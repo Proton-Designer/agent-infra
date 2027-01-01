@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Agent Hub hooks for Claude Code. Standard library only, so it runs under any `python3`.
 
-    hub_hook.py session-start | pre-compact | prompt-submit | tool | tool-failed | model-switch | permission | permission-ask | stop | doorbell | session-end | wait
+    hub_hook.py session-start | pre-compact | prompt-submit | tool | tool-failed | model-switch | permission | permission-ask | stop | stop-failed | doorbell | session-end | wait
     hub_hook.py rules-gate | rules-start | rules-prompt   (RULES.md: deny from the cached rules; the last two are for provisioned team members)
     hub_hook.py member-wake   (provisioned team members, SessionStart: register the tmux wake)
     hub_hook.py member-prompt | member-stop | member-doorbell   (provisioned team members: the peek of waiting messages, the idle doorbell)
@@ -41,7 +41,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
-VERSION = "0.2.20"  # as in .claude-plugin/plugin.json (a test holds them equal): a team member runs a copy without the manifest
+VERSION = "0.2.21"  # as in .claude-plugin/plugin.json (a test holds them equal): a team member runs a copy without the manifest
 MAX_REWAKES = 8  # Claude Code overrides a Stop hook that blocks more than this many times in a row
 DOORBELL_MAX_S = 1800.0
 PROMPT_MAX = 80
@@ -2140,7 +2140,10 @@ def cmd_member_stop(data: dict[str, Any]) -> int:
     when MORE is waiting than was last said, never while already continuing from a Stop hook, never for a quiet member."""
     sid = safe_session_id(data.get("session_id"))
     token = _rules_token(sid) if sid else None
-    if not token or data.get("stop_hook_active"):
+    if not token:
+        return 0
+    say_signed_in(token)
+    if data.get("stop_hook_active"):
         return 0
     if line := admission_line(data, token) or claim_line(data, token):
         print(json.dumps({"decision": "block", "reason": line}))
@@ -2834,6 +2837,39 @@ def struggle(data: dict[str, Any], state: dict[str, Any]) -> tuple[str, str] | N
     return ("the same error twice", words) if counts[key] >= 2 else None
 
 
+def _signed_out_mark(token: str) -> Path:
+    return state_dir() / f"signed-out-{hashlib.sha256(token.encode()).hexdigest()[:16]}"
+
+
+def cmd_stop_failed(data: dict[str, Any]) -> int:
+    """SIGNED-OUT-HOLD: the turn died on the login (StopFailure; nothing this prints is read). Tell the hub, so it keeps the
+    wakes instead of spending them on turns that fail."""
+    if data.get("error") != "authentication_failed":
+        return 0
+    sid = safe_session_id(data.get("session_id"))
+    token = _rules_token(sid) if sid else None
+    if not token:
+        return 0
+    try:
+        write_private(_signed_out_mark(token), "1")  # first: a turn that works then says "back"
+        call("POST", "/v1/agents/me/sign-in", token, {"ok": False}, 2.0)
+    except (HubError, OSError) as e:
+        log(f"stop-failed: {type(e).__name__}")
+    return 0
+
+
+def say_signed_in(token: str) -> None:
+    """The end of a turn that worked, after one that died on the login."""
+    try:
+        mark = _signed_out_mark(token)
+        if not mark.exists():
+            return
+        call("POST", "/v1/agents/me/sign-in", token, {"ok": True}, 2.0)
+        mark.unlink(missing_ok=True)
+    except (HubError, OSError) as e:
+        log(f"sign-in: {type(e).__name__}")  # the mark stays: the next turn says it
+
+
 def cmd_tool_failed(data: dict[str, Any]) -> int:
     note_command(data, True)
     record_evidence(data, True)
@@ -2956,6 +2992,7 @@ def cmd_stop(data: dict[str, Any]) -> int:
     token = session_token(safe_session_id(data.get("session_id")))
     if not token:
         return 0
+    say_signed_in(token)
     up = False
     try:
         set_status(token, "idle", None, timeout=2.0)
@@ -3362,6 +3399,7 @@ BEACONS = {
     "tool": "working",
     "permission": "blocked_permission",
     "stop": "idle",
+    "stop-failed": "idle",
     "session-end": "stopped",
 }
 BEACON_EVERY_S = 60.0
@@ -3459,7 +3497,7 @@ def beacon(event: str, data: dict[str, Any]) -> None:
         state = "working"
     if state is None or (event == "session-end" and data.get("reason") in ("clear", "resume")):
         return
-    always = event in ("permission", "stop", "session-end")
+    always = event in ("permission", "stop", "stop-failed", "session-end")
     try:
         mark = state_dir() / f"pid-{claude_pid()}.beacon"
         latest = state_dir() / f"pid-{claude_pid()}.beacon-latest"
@@ -3652,6 +3690,8 @@ COMMANDS = {
     "member-stop": cmd_member_stop,
     "member-doorbell": cmd_member_doorbell,
     "tool-failed": cmd_tool_failed,
+    "stop-failed": cmd_stop_failed,
+    "member-login-failed": cmd_stop_failed,
     "model-switch": cmd_model_switch,
     "permission": cmd_beacon_only,
     "permission-ask": cmd_permission_ask,

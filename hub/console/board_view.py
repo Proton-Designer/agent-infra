@@ -426,11 +426,6 @@ async def _settings(board: Board) -> dict[str, Any]:
     db = board.db
     lists = await mail.load_lists(db)
     speaking = await trust.speakers(db)
-    agents = await db.fetchall(  # the ones hub/trust takes as a speaker
-        "SELECT id FROM agents WHERE revoked_at IS NULL AND trust_tier != 'external' AND kind NOT IN ('human','system')"
-        " AND lifecycle='permanent' ORDER BY id"
-    )
-    ids = [a["id"] for a in agents]
     routes: dict[str, list[str]] = {"*": []}
     for r in await db.fetchall("SELECT * FROM item_routes ORDER BY area, position"):
         can = ", ".join(json.loads(r["can"]))
@@ -449,7 +444,7 @@ async def _settings(board: Board) -> dict[str, Any]:
             for k, (_, title, hint) in LISTS.items()
         ],
         "speakers": [
-            {"id": i, "on": i in speaking} for i in [*ids, *(s for s in speaking if s not in ids)]
+            {"id": i, "on": i in speaking} for i in await trust.candidates(db)
         ],
         "routes": [{"area": a, "lines": "\n".join(lines)} for a, lines in routes.items()],
         "subjects": [

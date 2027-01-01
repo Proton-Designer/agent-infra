@@ -23,7 +23,7 @@ from hub.rooms.errors import HubError
 from hub.rules import guard as rule_locks
 from hub.rules import service as rules
 from hub.teams import common as cm
-from hub.teams import identities, provision
+from hub.teams import directives, identities, provision
 from hub.teams import status as team_status
 
 MAX_MEMBERS = 40
@@ -446,6 +446,20 @@ async def create_team(
         tsession = None
     plan, merrs = _plan_members(slug or "t", spec.get("members"), mode == "adopted")
     errs += merrs
+    first = spec.get("first_job")
+    if first is not None:
+        try:
+            if not isinstance(first, dict) or not all(
+                isinstance(v, str | None) for v in first.values()
+            ):
+                raise HubError(
+                    422, "an object with title, definition_of_done and maybe details, all text"
+                )
+            first = directives.check_text(
+                first.get("title"), first.get("definition_of_done"), first.get("details")
+            )
+        except HubError as e:
+            errs.append(_bad("first_job", str(e.detail)))
     if mode == "adopted" and not errs:
         ids = [m["agent_id"] for m in plan]
         if len(set(ids)) != len(ids):
@@ -510,6 +524,11 @@ async def create_team(
                     " VALUES (?,?,?,?,?,?,?,?,?,?)",
                     (slug, m["agent_id"], m["role_title"], m["role_key"], by_key.get(m["parent_key"]) if m["parent_key"] else None, m["model"], m["effort"], m["position"], ts, f"{tsession}:{m['window']}" if m.get("window") else None),
                 )  # fmt: skip
+            if first:  # before the run: the host reads it when it writes the lead's kickoff
+                title, done, details = first
+                await directives.write_new(
+                    db, c, ctx, title, done, details, None, None, slug, [(None, slug)]
+                )
             run = await provision.create_run(c, slug, "create", ctx.agent_id)
             await audit(c, ctx.agent_id, "team.create", slug, {"members": len(plan), "host": host})
     except sqlite3.IntegrityError as e:
@@ -1329,6 +1348,9 @@ async def report_member_state(
         out["pipeline_truth"] = True
     if state.settings.team_autocompact_pct:
         out["team_autocompact_pct"] = state.settings.team_autocompact_pct
+    # SIGNIN-WARN: the names Ayman calls the accounts (HUB_PLAN_ACCOUNTS), for what the host tells him
+    pairs = (x.partition("=") for x in state.settings.plan_accounts)
+    out["account_names"] = {a.strip(): n.strip() for a, _, n in pairs if n.strip()}
     # COMPACT-ENFORCE: each member's `compact_at_pct` as the rules resolve it, for the host to compact an adopted team by
     out["compact_at"] = await _compact_at(db, sorted(active))
     return out

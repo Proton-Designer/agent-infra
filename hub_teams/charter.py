@@ -41,6 +41,19 @@ WORKFLOW_RULES = (
     "7. **Before adding a recurring check, say what it costs and what it has caught;** drop it when it stops paying off.\n"
     "8. **Ship each feature alone, within 30 minutes of passing.** No stacking on unfinished branches."
 )
+# QUIET-CONSOLE (roadmap item 4, Ayman 2026-12-30: agents act as if someone watched the console all day). In TEAM.md, which the managed
+# CLAUDE.md block imports and the SessionStart hook injects, and in ADOPTED.md. Not repeated in the block itself: that would cost its tokens twice.
+QUIET_CONSOLE = (
+    "**QUIET CONSOLE (owner's rule, leads included):** assume nobody is reading your terminal.\n"
+    '- Do not narrate tasks there: no report per task, no play-by-play, no "sent", "waiting" or "ready" lines. End a turn with one short line.\n'
+    '- Put it in your log instead, one line each time something is finished, decided or changes: `team-log "..."`; what is left: '
+    '`team-log todo "..."`, `team-log close <number>` (the tool is on your PATH; the log survives restarts and compaction).\n'
+    "- When Ayman asks for an update, or asked for one at a set time, the lead answers from the logs (`team-log show all`, `--hours N`): "
+    "the result first, in plain words, for someone who saw none of the work and does not know the card names.\n"
+    "- Still said in the terminal at once, in full: a blocker, anything that needs Ayman, something that went wrong and affects them, and the answer to what they asked. "
+    "While Ayman is talking with you in this window, answer normally.\n"
+    "- The log replaces chatter only. Cards, `block_task`, the end-of-task report to your parent and review files stay as they are."
+)
 OWNER_BRIEF_HEAD = """# OWNER-BRIEF
 The owner's orders and remarks for this team, in his own words (the lead appends; never paraphrase him, quote and date). Every member reads this
 at session start and after every compaction. Newest at the bottom.
@@ -143,6 +156,8 @@ Team `{spec.slug}` · host `{spec.host}` · home `{spec.home_dir}` · tmux sessi
 ## How we work (hard, same in every team)
 {WORKFLOW_RULES}
 
+{QUIET_CONSOLE}
+
 ## Work rules
 - One card building and one testing at a time. Move each through the pipeline stages honestly: backlog, in progress, blocked, review, complete.
 - Review by risk: low risk = one review by someone else; high risk (migrations, permissions, process launching, money, deletion) = code
@@ -160,6 +175,7 @@ Team `{spec.slug}` · host `{spec.host}` · home `{spec.home_dir}` · tmux sessi
 - `RESUME_PLAN-<you>.md` (current task and stage, commits, uncommitted files, exact next step, decisions, assumptions): update it at every
   task boundary and whenever you are asked to checkpoint.
 - `LANE-<you>.md`: durable notes about your area (patterns, gotchas, locations). Append when you learn something.
+- `LOG-<you>.md`: your updates and to-dos, written with `team-log`. The whole team can read it.
 - After a compaction or `/clear` the SessionStart hook re-injects who you are, this team, your RESUME_PLAN, your open tasks and the active
   directives. Then call `my_role()` (live truth: hierarchy can change) and `list_directives`, and continue. If you were idle, stay idle.
 
@@ -405,4 +421,6 @@ The supervisor does the same by itself; these steps are for doing it by hand.
 {NEVER_BLOCK} {USE_LANES}
 
 {WORKFLOW_RULES}
+
+{QUIET_CONSOLE}
 """

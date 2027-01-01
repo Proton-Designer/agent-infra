@@ -6,6 +6,7 @@ the backup is copied into a private temp dir and only the copy is opened for wri
 Checks (each a row, any FAIL = FAIL):
   newest     the newest `hub-<UTC>.db` in the backups dir, and its age (default < 36 h; backups run daily 03:15)
   integrity  PRAGMA integrity_check on the copy = ok
+  live       PRAGMA quick_check on the live db (read-only) = ok; a damaged one names the backup to restore
   schema     the backup's migration level equals the live db's; an OLDER backup must bring the copy up to the live
              level with the hub's own migrator (clean apply), a NEWER one is a FAIL
   rows       agents / rooms / messages / tasks: backup <= live (rows only grow) and > 0 (tasks only if live has any)
@@ -136,6 +137,7 @@ def drill(
             rows.append(("schema", "FAIL", f"cannot open the live db read-only: {e}"))
             return rows
         try:
+            rows.append(live_check(live, src.name))
             l_level, l_counts = level(live), counts(live)
         except sqlite3.Error as e:
             rows.append(("schema", "FAIL", f"cannot read the live db: {e}"))
@@ -196,6 +198,24 @@ def drill(
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return rows
+
+
+def live_check(live: sqlite3.Connection, restore_from: str) -> Row:
+    """Damage that no row count touches shows only when SQLite reads the whole file."""
+    try:
+        found = (live.execute("PRAGMA quick_check(1)").fetchone() or ("no answer",))[0]
+    except sqlite3.OperationalError as e:  # locked or unreachable says nothing about damage
+        return ("live", "FAIL", f"the live db could not be checked: {e}")
+    except sqlite3.DatabaseError as e:
+        found = str(e)
+    if found == "ok":
+        return ("live", "PASS", "quick_check = ok")
+    return (
+        "live",
+        "FAIL",
+        f"the live db is damaged ({' '.join(found.split())[:120]}): restore {restore_from},"
+        " docs/runbooks/production.md, Backups and restore",
+    )
 
 
 def render(rows: list[Row]) -> tuple[str, bool]:

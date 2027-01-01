@@ -698,3 +698,20 @@ async def test_indexer_db_is_owner_only(tmp_path):
     await st.set("k", "v")
     await st.close()
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+async def test_what_the_agents_write_themselves_is_not_counted(env):
+    """Item 15: Jarvis's and the librarian's own notes would call a review pass with nothing to review."""
+    d = env.drive
+    await env.idx.bootstrap()
+    agents = d.add_folder("_Agents", env.root)
+    jarvis = d.add_folder("Jarvis", agents)
+    env.events.items.clear()
+    note_id = d.add_file("Day.md", "v1", jarvis)
+    d.add_file("Mine.md", "a person wrote this", env.root)
+    await env.idx.poll_once()
+    assert env.events.items == [(1, 0, 0)] and "Day" in env.graph.titles()  # indexed all the same
+    d.edit(note_id, "v2")
+    d.trash(note_id)
+    await env.idx.poll_once()
+    assert env.events.items == [(1, 0, 0)]
