@@ -88,7 +88,9 @@ def test_set_writes_only_what_still_loads(tmp_path, monkeypatch, capsys):
     lay = files(tmp_path, monkeypatch, "# mine\nHUB_A=1\nHUB_B=2\nHUB_A=3\n")
     assert ops_main(["set", "HUB_A", "4"]) == 0
     assert lay.prod_env.read_text() == "# mine\nHUB_A=1\nHUB_B=2\nHUB_A=4\n"  # the last line wins
-    assert ops_main(["set", "HUB_NEW", "x"]) == 0 and lay.prod_env.read_text().endswith("HUB_NEW=x\n")
+    assert ops_main(["set", "HUB_NEW", "x"]) == 0 and lay.prod_env.read_text().endswith(
+        "HUB_NEW=x\n"
+    )
     assert lay.prod_env.stat().st_mode & 0o777 == 0o600
     before = lay.prod_env.read_text()
     for key, value in (("PATH", "/x"), ("HUB_X", "a\nHUB_B=9"), ("HUB_SIGNING_KEY", "hunter2")):

@@ -158,7 +158,9 @@ def cmd_brain(a: argparse.Namespace) -> int:
     args = [x for x in a.args if x != "--"] if a.args[:1] == ["--"] else list(a.args)
     lay = layout()
     try:
-        site, _ = load_site(lay.prod_env, lambda word: print(f"brain: {word}", file=sys.stderr, flush=True))
+        site, _ = load_site(
+            lay.prod_env, lambda word: print(f"brain: {word}", file=sys.stderr, flush=True)
+        )
     except ConfigError as e:
         print(f"brain: refusing to run: {e}", file=sys.stderr)
         return EX_CONFIG
