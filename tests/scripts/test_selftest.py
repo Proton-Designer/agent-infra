@@ -323,7 +323,10 @@ def test_the_plist_runs_at_0430_with_no_keepalive_and_loads_and_unloads(tmp_path
     d = plistlib.loads((agents / "com.agent-infra.selftest.plist").read_bytes())
     assert d["StartCalendarInterval"] == {"Hour": 4, "Minute": 30}
     assert "KeepAlive" not in d and d["RunAtLoad"] is False
-    assert d["ProgramArguments"] == ["/bin/bash", str(ROOT / "scripts" / "selftest.sh")]
+    assert d["ProgramArguments"] == [  # started through ops/job.py, which notes the run; exit 1 (a red line) is a run too
+        str(ROOT / ".venv" / "bin" / "python"), str(ROOT / "ops" / "job.py"), "selftest", "--every", "26h",
+        "--ok", "0,1", "--", "/bin/bash", str(ROOT / "scripts" / "selftest.sh"),
+    ]  # fmt: skip
     assert (
         "ahk_" not in (agents / "com.agent-infra.selftest.plist").read_text()
     )  # no secret in a plist

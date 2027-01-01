@@ -23,6 +23,7 @@ from typing import Any
 from hub import alive, clockguard
 from hub.auth import scopes as sc
 from hub.auth.deps import AuthContext
+from hub.console import timefmt
 from hub.console.dod import _ITEM, _SELFTEST, _data_dir
 from hub.db.conn import Database
 from hub.rooms.errors import HubError
@@ -103,10 +104,6 @@ def _said(line: dict) -> str:
     return SAID.get(str(line.get("did")), "a repair")
 
 
-def _when(t: datetime) -> str:
-    return t.strftime("%d %b %H:%M UTC")
-
-
 def red_nights(posts: Iterable[tuple[str, str]], now: datetime) -> dict[str, list[date]]:
     """Per self-test line that is red three nights running: those nights. `posts`: (when, text) of the self-test's lines in #ops,
     oldest first. The last word of a day counts. A run the Mac slept through says nothing."""
@@ -151,7 +148,7 @@ def wanted(
         if len(got) < TIMES:
             continue
         got.sort(key=lambda x: x[0])
-        last = "\n".join(f"- {_when(at)}: {_said(line)}" for at, line in got[-5:])
+        last = "\n".join(f"- {timefmt.at12(at)}: {_said(line)}" for at, line in got[-5:])
         body = f"{len(got)} times in the last 7 days. The last ones:\n{last}\n\n{WHERE}"
         out.append(Want(key, title_of(key), body))
     for job in jobs:
@@ -165,13 +162,13 @@ def wanted(
         if now - start <= timedelta(seconds=every * 4 / 3) + LATE:
             continue
         ran = "come to a good end" if job.get("good") else "come to a good end yet, first"
-        body = f"The job has not {ran} since {_when(since)}; it is meant to every {every / 3600:g} hours.\n\n{WHERE}"
+        body = f"The job has not {ran} since {timefmt.at12(since)}; it is meant to every {every / 3600:g} hours.\n\n{WHERE}"
         out.append(Want(key, title_of(key), body))
     for item, nights in sorted(red_nights(posts, now).items()):
         key = f"selftest:{item}"
         if item in parked or (key in after and nights[0] <= after[key].date()):
             continue
-        listed = ", ".join(d.strftime("%d %b") for d in nights)
+        listed = ", ".join(timefmt.md12(d.isoformat()) for d in nights)
         body = f"Red in the daily self-test 3 nights running: {listed}. Its line is in #ops.\n\n{WHERE}"
         out.append(Want(key, title_of(key), body))
     return out
@@ -296,8 +293,9 @@ async def look(db: Database, state: Any, at: datetime | None = None) -> None:
             if rows[key]["task_id"] is None:
                 await _close(db, key, stamp)
     new = [w for w in want if w.key not in open_]
-    today = stamp[:10]
-    used = sum(1 for k, r in rows.items() if k != MANY and r["opened_at"][:10] == today)
+    used = sum(
+        1 for k, r in rows.items() if k != MANY and (got := _at(r["opened_at"])) and got.date() == at.date()
+    )  # fmt: skip
     room = max(0, A_DAY - used)
     opened, rest = new[:room], new[room:]
     if rest and MANY not in open_:
