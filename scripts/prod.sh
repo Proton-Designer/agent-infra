@@ -379,6 +379,12 @@ case "$cmd" in
         fi
       done
     }
+    reload_backup() {  # a scheduled job keeps the arguments it was loaded with: its new plist counts only after a reload
+      local l=com.agent-infra.backup now
+      now="$("${LAUNCHCTL:-launchctl}" print "gui/$UID_/$l" 2>/dev/null)" || return 0  # not loaded: left alone
+      if printf '%s\n' "$now" | grep -q '^[[:space:]]*pid = '; then say "backup: it is running now, so it keeps its old plist until the next deploy"; return 0; fi
+      launchd_reload "$l" "$AGENTS/$l.plist" --scheduled || { say "backup: the nightly job is NOT reloaded (see above)"; return 1; }
+    }
     last_resort() {  # after a failed rollback nothing stays switched off: load what is not loaded, once, with what is there
       local s url bad=""
       for s in "${SERVICES[@]}"; do
@@ -400,6 +406,7 @@ case "$cmd" in
         if ( switch_to "$prev" ) && render_from "$DEPLOY" && restart_all "$DEPLOY"; then  # a subshell: its `die` ends it, not us
           mark rolled_back
           restart_long || true
+          reload_backup || true
           say "rolled back to ${prev:0:7}; all services healthy (migrations are forward-only: the pre-deploy backup is in $DATA/backups/hub)"
           [ -z "$breaks" ] || say "LOOK: the database keeps the new schema, and $(echo "$breaks" | tr '\n' ';') errors that were not there before come from that. Going back to the backup loses what was written since (docs/runbooks/production.md, Restore)"
           # PIPELINE-DERIVE: cards completed on what was just taken back go to review again (older code has no such command)
@@ -447,6 +454,7 @@ case "$cmd" in
       repoint_main "$lib" >"$lib.new" && mv -f "$lib.new" "$lib" && say "librarian brain_write config repointed ($lib)"
     fi
     restart_long || rc=1
+    reload_backup || rc=1
     if ! soak; then echo hub >"$DATA/deploy.failed"; rollback; exit 1; fi
     # the keeper's own new version, only where one runs already (or the watchdog it takes the place of). Never fails a deploy that is
     # live: a version that cannot work is not taken, and the one before goes on

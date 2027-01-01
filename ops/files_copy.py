@@ -53,7 +53,9 @@ def take(lay: Layout, now: datetime | None = None) -> str:
     if to.exists():
         return f"files: {to.name} is there already"
     half = at / f".{to.name}.partial"
-    shutil.rmtree(half, ignore_errors=True)  # of a run that was cut off
+    for cut_off in at.glob(".????-??-??.partial"):  # of a run that was killed
+        if not cut_off.is_symlink():
+            shutil.rmtree(cut_off, ignore_errors=True)
     half.mkdir(mode=0o700)
     try:
         files = lay.hub_db.parent / "attachments"

@@ -27,9 +27,10 @@ _OF = re.compile(
 
 
 def _statements(sql: str) -> list[str]:
-    bare = re.sub(r"--[^\n]*", "", sql)
-    bare = re.sub(r"/\*.*?\*/", "", bare, flags=re.S)
-    bare = re.sub(r"'(?:[^']|'')*'", "''", bare)  # a semicolon in a text ends nothing
+    # texts and comments in one pass, whichever begins first: a text may hold `--` or `;`, a comment an apostrophe
+    bare = re.sub(
+        r"('(?:[^']|'')*')|--[^\n]*|/\*.*?\*/", lambda m: "''" if m[1] else " ", sql, flags=re.S
+    )
     return [" ".join(s.split()) for s in bare.split(";") if s.strip()]
 
 

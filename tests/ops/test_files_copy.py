@@ -66,6 +66,14 @@ def test_fourteen_days_stay_and_nothing_that_is_not_ours_goes(lay, tmp_path):
     assert "notes" in left and "2026-01-01" in left and (elsewhere / "x").exists()
 
 
+def test_the_half_copy_of_a_killed_run_goes_with_the_next(lay):
+    half = files_copy.folder(lay) / ".2026-12-31.partial"
+    half.mkdir(parents=True)
+    (half / "x").write_text("x")
+    files_copy.take(lay, NOON)
+    assert [p.name for p in files_copy.folder(lay).iterdir()] == ["2027-01-02"]
+
+
 def test_a_copy_that_fails_leaves_no_half_day_and_the_older_ones(lay, monkeypatch):
     files_copy.take(lay, NOON)
     real = files_copy._clone

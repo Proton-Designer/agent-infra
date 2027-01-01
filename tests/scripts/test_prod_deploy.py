@@ -419,6 +419,34 @@ def _boots(rig, unit: str) -> int:
     )
 
 
+def test_a_deploy_reloads_the_nightly_backup_so_that_its_new_plist_counts(rig):
+    """launchd keeps the arguments a job was loaded with. On 1 Jan a deploy wrote a new plist and the old command went on."""
+    label = "com.agent-infra.backup"
+    assert rig.run("deploy", rig.a).returncode == 0
+    assert (
+        _boots(rig, "backup") == 0 and not (rig.state / "loaded" / label).exists()
+    )  # never loaded: left alone
+    (rig.state / "loaded" / label).touch()
+    (rig.state / f"waiting.{label}").touch()
+    assert rig.run("deploy", rig.b).returncode == 0
+    assert _boots(rig, "backup") == 1 and "<string>--files</string>" in rig.plist("backup")
+    (rig.state / f"waiting.{label}").unlink()  # it is at work: not cut off
+    r = rig.run("deploy", rig.a)
+    assert (
+        r.returncode == 0 and _boots(rig, "backup") == 1 and "backup: it is running now" in r.stdout
+    )
+
+
+def test_a_rollback_gives_the_nightly_backup_its_old_plist_back(rig):
+    label = "com.agent-infra.backup"
+    assert rig.run("deploy", rig.a).returncode == 0
+    (rig.state / "loaded" / label).touch()
+    (rig.state / f"waiting.{label}").touch()
+    (rig.tmp / "bad_sha").write_text(rig.b)
+    assert rig.run("deploy", rig.b).returncode == 1 and rig.head() == rig.a
+    assert _boots(rig, "backup") == 1 and (rig.state / "loaded" / label).exists()
+
+
 def test_every_deploy_restarts_every_long_running_job_of_the_deploy_dir(rig):
     assert rig.run("deploy", rig.a).returncode == 0
     for unit in ("hub-node", "team-supervisor", "something-new"):

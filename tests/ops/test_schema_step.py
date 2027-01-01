@@ -21,6 +21,8 @@ ROOT = Path(__file__).resolve().parents[2] / "hub" / "db" / "migrations"
         ("INSERT OR IGNORE INTO hub_state(key) VALUES ('x')", ""),
         ("-- DROP TABLE a;\n/* DROP TABLE b; */ CREATE TABLE c (x)", ""),
         ("DROP TABLE a", "drop table a"),
+        ("CREATE TABLE a (x DEFAULT '--'); DROP TABLE b", "drop table b"),
+        ("-- it doesn't matter\nDROP TABLE b; -- isn't it", "drop table b"),
         ("CREATE TABLE a (x); DROP TABLE b", "drop table b"),
         ("CREATE UNIQUE INDEX i ON older(x)", "create unique index"),
         ("INSERT INTO older VALUES (1)", "insert into older"),
