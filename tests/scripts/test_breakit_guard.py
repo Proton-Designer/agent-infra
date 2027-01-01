@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from scripts.breakit import guard, ledger, team
+from scripts.breakit import copy, guard, ledger, team
 
 
 @pytest.mark.parametrize(
@@ -262,3 +262,21 @@ def test_every_tmux_call_names_the_copys_socket(
     socket_path.parent.mkdir(parents=True)
     team.tmux(stand_in, "kill-server")  # type: ignore[arg-type]
     assert said == [["tmux", "-S", str(socket_path), "kill-server"]]
+
+
+def test_the_takeover_flags_go_only_to_code_that_takes_them(tmp_path: Path) -> None:
+    (tmp_path / "ops").mkdir()
+    script = tmp_path / "ops" / "supervise.py"
+    script.write_text("def run(cmd): ...\n")
+    assert "--name" not in copy.chain(tmp_path, ["svc"], "hub", tmp_path, "on")
+    script.write_text('options = {"--takeover": "off"}\n')
+    assert copy.chain(tmp_path, ["svc"], "hub", tmp_path, "on")[-8:] == [
+        "--name",
+        "hub",
+        "--run-dir",
+        str(tmp_path / "run"),
+        "--takeover",
+        "on",
+        "--",
+        "svc",
+    ]
