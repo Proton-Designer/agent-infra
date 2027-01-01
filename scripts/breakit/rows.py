@@ -84,11 +84,17 @@ def service_pid(c: copy.Copy) -> int:
 
 
 def came_back(c: copy.Copy, r: Result, t0: float, old: int, limit_s: float) -> bool:
-    """Wait for a NEW service process that answers /healthz; fills `recovered`."""
+    """Wait for a NEW service process that answers /healthz, with the old one gone (else the answer may be the old one's);
+    fills `recovered`."""
 
     def again() -> bool:
         family = c.family("hub")
-        return len(family) >= 2 and family[-1] != old and c.up()
+        return (
+            len(family) >= 2
+            and family[-1] != old
+            and copy.ledger.started_at(old) is None
+            and c.up()
+        )
 
     took = copy.wait_for(again, limit_s)
     c.note_family("hub")
@@ -124,7 +130,7 @@ def hub_wrapper_crash(c: copy.Copy, r: Result) -> None:
     left = copy.ledger.started_at(old) is not None
     r.colour = GREEN if back else RED
     if left:
-        r.note = "the old hub process is still running, with the port: the new one cannot start"
+        r.note = "the old hub keeps the port and still answers; the one launchd starts cannot run beside it"
 
 
 def _hang(c: copy.Copy, r: Result, limit_s: float) -> None:
