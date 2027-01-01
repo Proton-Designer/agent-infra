@@ -10,6 +10,9 @@
 #                                         and restarts every other KeepAlive job that runs from the deploy dir (scripts/stale-code.sh list)
 #   scripts/prod.sh status                the deployed sha + launchd state + every /healthz + Neo4j + RAM vs budget + Funnel exposure check
 #   scripts/prod.sh restart [service]     restart one service (hub|brain-mcp|brain-indexer|neo4j) or all of hub/brain-mcp/brain-indexer
+#   scripts/prod.sh stop <service> --why "..."   switch hub|brain-mcp|brain-indexer off on purpose: a note in $DATA/run/off says so
+#                                         until `start` (OFF-NOTES: whatever loads missing jobs again leaves this one alone)
+#   scripts/prod.sh start <service>       load it again and take the note away
 #   scripts/prod.sh logs [service]        tail the logs (default: all)
 #   scripts/prod.sh init-hub              first run only: create hub.db and print the ayman token ONCE
 #   scripts/prod.sh backup                run the backup now
@@ -128,6 +131,24 @@ case "$cmd" in
     # public exposure (ADR 0010): fails the status if anything but 127.0.0.1:8720 is funnelled
     scripts/tailscale-expose.sh check || rc=$?
     exit "${rc:-0}"
+    ;;
+  stop | start)
+    # OFF-NOTES: a job switched off here is left off until `start`; one booted out by hand is taken for forgotten
+    s="${1:-}"; why=""
+    [ "${2:-}" != --why ] || why="${3:-}"
+    case "$s" in "" | *[!a-z0-9-]*) die "usage: prod.sh $cmd <service>$([ "$cmd" = stop ] && echo ' --why "..."')" ;; esac
+    plist="$AGENTS/com.agent-infra.$s.plist"
+    [ -f "$plist" ] || die "$s: no such job ($plist is missing)"
+    if [ "$cmd" = stop ]; then
+      [ -n "$why" ] || die "stop needs --why: it is what the next person reads"
+      python3 -I -S ops/offnote.py write "com.agent-infra.$s" --until open --why "$why" || die "$s: the off-note could not be written: not stopped"
+      "${LAUNCHCTL:-launchctl}" bootout "gui/$UID_/com.agent-infra.$s" || die "$s: launchctl bootout failed (was it loaded?)"
+      echo ">> $s: stopped, and stays so until: scripts/prod.sh start $s"
+    else
+      scheduled=""; grep -q '<key>KeepAlive</key>' "$plist" || scheduled=--scheduled
+      LAUNCHD_WHY="start" LAUNCHD_REAP=1 launchd_reload "com.agent-infra.$s" "$plist" $scheduled || die "$s: NOT started (see above)"
+      echo ">> $s: started"
+    fi
     ;;
   restart)
     t="${1:-}"

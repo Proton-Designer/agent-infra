@@ -4,6 +4,7 @@ fake uv (only `ops ports|url` reach the real ops), a probe file per busy port, a
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -63,7 +64,7 @@ class Rig:
         (self.tmp / f"busy_{port}").write_text(str(probes))
 
     def run(
-        self, *args: str, real_timings: bool = False, **env: str
+        self, *args: str, real_timings: bool = False, cmd: str = "restart", **env: str
     ) -> subprocess.CompletedProcess[str]:
         e = {
             **os.environ, "PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.tmp / "home"),
@@ -84,7 +85,7 @@ class Rig:
             ):
                 e.pop(k, None)
         return subprocess.run(
-            ["bash", str(PROD), "restart", *args],
+            ["bash", str(PROD), cmd, *args],
             env=e,
             capture_output=True,
             text=True,
@@ -274,3 +275,34 @@ def test_a_hub_that_stops_cleanly_restarts_in_under_three_seconds_with_the_produ
     took = time.monotonic() - t
     assert r.returncode == 0, r.stdout + r.stderr
     assert took < 3.0, f"restart took {took:.1f}s"
+
+
+# ------------------------------------------------------------------------------------------- OFF-NOTES: stop | start
+
+
+def off_note(rig: Rig) -> dict | None:
+    path = rig.data / "run" / "off" / "com.agent-infra.hub.json"
+    return json.loads(path.read_text()) if path.exists() else None
+
+
+def test_stop_writes_an_open_note_and_start_takes_it_away(rig):
+    own = str(
+        rig.data / "run" / "off"
+    )  # prod.sh derives this from the data folder when nothing else is said
+    refused = rig.run("hub", cmd="stop", AGENT_INFRA_OFF_DIR=own)
+    assert refused.returncode != 0 and "--why" in refused.stderr and off_note(rig) is None
+    assert (rig.state / "loaded" / "com.agent-infra.hub").exists()
+    r = rig.run("hub", "--why", "moving the database", cmd="stop", AGENT_INFRA_OFF_DIR=own)
+    assert r.returncode == 0, r.stderr
+    got = off_note(rig)
+    assert got and got["until"] is None and got["why"] == "moving the database"
+    assert not (rig.state / "loaded" / "com.agent-infra.hub").exists()
+    r = rig.run("hub", cmd="start", AGENT_INFRA_OFF_DIR=own)
+    assert r.returncode == 0, r.stderr
+    assert off_note(rig) is None and (rig.state / "loaded" / "com.agent-infra.hub").exists()
+
+
+def test_stop_of_a_job_that_does_not_exist_is_refused(rig):
+    for name in ("nothing", "../hub", ""):
+        r = rig.run(name, "--why", "x", cmd="stop")
+        assert r.returncode != 0 and off_note(rig) is None, name
