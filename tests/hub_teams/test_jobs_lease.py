@@ -346,3 +346,23 @@ def test_the_supervisor_reports_a_wait_of_ten_minutes_or_more(world):
     world.ticket(ago=40 * MIN, who="eng2", why="holding: memory pressure is critical")
     got = sup.queue_metrics()["queue"]
     assert got["who"] == "eng2" and got["waited_s"] >= 40 * MIN and got["why"].endswith("critical")
+
+
+@pytest.mark.skipif(not Path("/usr/bin/python3").exists(), reason="no system Python here")
+def test_the_system_python_runs_it_when_its_files_have_entries(world):
+    """A session with no other Python on its PATH starts the tool with the system one (3.9 on the Mac), where a check written
+    as `int | float` raises: the job then never ran. Both files that are read that way have something in them here."""
+    folder = world.root / "jobs"
+    folder.mkdir(exist_ok=True)
+    (folder / "lengths.json").write_text(json.dumps({"abc": 5}))
+    (folder / jobs.LINE_FILE).write_text(json.dumps({"at": time.time(), "cards": {}, "branches": {}, "members": {}}))  # fmt: skip
+    ran = subprocess.run(
+        ["/usr/bin/python3", jobs.__file__, "test", "--", "/bin/echo", "the job ran"],
+        cwd=world.root,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert (ran.returncode, ran.stdout.strip()) == (0, "the job ran"), ran.stderr
+    assert "TypeError" not in ran.stderr

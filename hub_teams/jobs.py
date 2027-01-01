@@ -542,7 +542,7 @@ def _length_key(command: list[str], repo: str = "") -> str:
 
 def _lengths() -> dict[str, float]:
     got = _read(state_dir() / "lengths.json")
-    return {k: v for k, v in got.items() if isinstance(v, int | float)}
+    return {k: v for k, v in got.items() if isinstance(v, (int, float))}
 
 
 def _is_long(command: list[str], repo: str = "") -> bool:
@@ -585,7 +585,7 @@ def _line_file() -> dict:
     """The supervisor's file, {} when there is none or it is too old to go by."""
     got = _read(state_dir() / LINE_FILE)
     at = got.get("at")
-    if not isinstance(at, int | float) or clock() - at > LINE_STALE_S:
+    if not isinstance(at, (int, float)) or clock() - at > LINE_STALE_S:
         return {}
     return (
         got if all(isinstance(got.get(k), dict) for k in ("cards", "branches", "members")) else {}
