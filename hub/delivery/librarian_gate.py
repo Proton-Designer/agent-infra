@@ -40,8 +40,8 @@ def quota_block(gate: Gate, now: datetime) -> str | None:
     """The figures are as old as the account's last answer, and only an answer brings new ones: a gate that asked for fresh ones
     would keep the librarian, whose pass is often the only thing that asks Claude, waiting for itself. So:
     - inside the reading's 5-hour window its figures are the least that is used, however old;
-    - once that window has ended with no answer since, one pass may run on the weekly figure (its week not over, under the limit):
-      the pass's own answer brings a fresh reading.
+    - once that window has ended with no answer since, one pass may run on the weekly figure (under the limit, or its week over
+      too: a new week begins at 0): the pass's own answer brings a fresh reading, and the gate closes again if that is too high.
     A figure that is not there is never room to spare, and with no reading at all the answer stays no."""
     # TWO-ACCOUNTS: moved to another account, the librarian spends that one's quota: its figures are in that folder
     moved = accounts.folder("librarian")
@@ -62,7 +62,7 @@ def quota_block(gate: Gate, now: datetime) -> str | None:
     if u.weekly_pct is None:
         return "weekly quota not reported by Claude"
     if ended and u.weekly_resets_at is not None and u.weekly_resets_at <= t:
-        return "usage data is stale"
+        return None  # both windows of the last reading are over: its figures say nothing about now
     if u.weekly_pct >= SEVEN_DAY_MAX:
         return f"weekly quota at {u.weekly_pct:.0f}% (limit {SEVEN_DAY_MAX:.0f}%)"
     return None
