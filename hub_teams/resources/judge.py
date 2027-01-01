@@ -119,9 +119,9 @@ KEYS = (
     "network",
     "heat",
     "screen",
-    "plan",
     "docker",
-)  # the design page's ten, and the Docker machine (RM-1c)
+    "plan",
+)  # the design page's ten, and the Docker machine (RM-1c) before the plan
 
 
 def _row(key: str, used: float | None = None, free: int | None = None, text: str = "not known", unit: str | None = None,
