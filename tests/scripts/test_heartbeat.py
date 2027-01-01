@@ -360,6 +360,47 @@ def test_what_the_hub_does_not_take_goes_straight_out_once_with_the_same_name(tm
     assert attention._SAID.match(noted[0])
 
 
+def test_with_a_full_disk_a_dead_hub_is_still_told_once_per_outage(tmp_path):
+    rig = Rig(tmp_path)
+    rig.run()  # well, and there is room: what is needed later is there
+    state = rig.data / "heartbeat"
+    (state / "fails").unlink()
+    (
+        state / "fails"
+    ).mkdir()  # as on a full disk: it cannot be written; the time of a file can still be set
+
+    def outage() -> int:
+        rig.calls()
+        rig.down("hub")
+        for _ in range(6):
+            rig.run()
+            if (state / "alerted").is_file():  # it could not have been written there
+                (state / "alerted").unlink()
+        told = rig.calls().count("ntfy")
+        rig.down("hub", False)
+        rig.run()
+        return told
+
+    assert outage() == 1
+    assert outage() == 1  # the next outage is a new one
+    rig.down("hub")
+    rig.run()
+    rig.run()
+    assert rig.calls().count("ntfy") == 0  # two are not three
+
+
+def test_more_than_an_hour_of_failed_checks_is_counted_right_while_there_is_room(tmp_path):
+    rig = Rig(tmp_path)
+    rig.down("hub")
+    rig.down("ntfy")
+    rig.run()
+    (rig.data / "heartbeat" / "fails").write_text("75\n")
+    os.utime(rig.data / "heartbeat" / "count", (time.mktime((2000, 1, 1, 0, 59, 0, 0, 0, -1)),) * 2)
+    rig.down("ntfy", False)
+    rig.run()
+    assert "failed 76 checks in a row" in (tmp_path / "cfg_ntfy").read_text()
+
+
 def test_with_a_full_disk_a_sentence_goes_out_once_an_hour_and_not_every_minute(tmp_path):
     rig = Rig(tmp_path)
     _say(rig, "backup", "The hub's backup has failed twice in a row.\n")
