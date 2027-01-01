@@ -288,17 +288,18 @@ def _handed(rig: Rig) -> list[Path]:
     return sorted(folder.iterdir()) if folder.is_dir() else []
 
 
-def test_the_keepers_words_about_another_service_go_to_a_hub_that_is_ready(tmp_path):
+@pytest.mark.parametrize("name", ["keeper-librarian", "settings"])
+def test_the_keepers_words_about_another_service_go_to_a_hub_that_is_ready(tmp_path, name):
     rig = Rig(tmp_path)
     (tmp_path / "readyz").write_text(readyz(ARMED))
-    _say(rig, "keeper-librarian")
+    _say(rig, name)
     rig.run()
     rig.run()
     assert "ntfy" not in rig.calls()
     (one,) = _handed(rig)  # once
-    assert attention._HANDED.match(one.name) and one.name.endswith(".keeper-librarian")
+    assert attention._HANDED.match(one.name) and one.name.endswith(f".{name}")
     assert one.read_text() == "It does not answer. \n"
-    _say(rig, "keeper-librarian", "It does not answer, and restarting did not help.\n")
+    _say(rig, name, "It does not answer, and restarting did not help.\n")
     rig.run()
     assert "ntfy" not in rig.calls() and len(_handed(rig)) in (
         1,
@@ -328,12 +329,13 @@ def test_words_about_the_hub_its_data_and_the_keeper_itself_go_straight_out(tmp_
     assert rig.calls().count("ntfy") == (0 if name == "keeper" else 1) and _handed(rig) == []
 
 
+@pytest.mark.parametrize("name", ["keeper-librarian", "settings"])
 @pytest.mark.parametrize("says", [None, "not ready"])
-def test_with_the_hub_away_or_not_ready_they_go_straight_out_once(tmp_path, says):
+def test_with_the_hub_away_or_not_ready_they_go_straight_out_once(tmp_path, says, name):
     rig = Rig(tmp_path)
     if says:
         (tmp_path / "readyz").write_text(readyz(ARMED, says))
-    _say(rig, "keeper-librarian")
+    _say(rig, name)
     rig.run()
     rig.run()
     assert rig.calls().count("ntfy") == 1 and _handed(rig) == []
