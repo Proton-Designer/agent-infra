@@ -152,6 +152,6 @@ def danger(now: float) -> bool:
         if not 0 <= now - os.stat(path).st_mtime < LEVEL_FRESH_S:
             return False
         with open(path) as f:
-            return json.load(f).get("level") == "danger"
-    except (OSError, ValueError, AttributeError):
+            return json.load(f)["level"]["name"] == "danger"
+    except (OSError, ValueError, KeyError, TypeError):
         return False

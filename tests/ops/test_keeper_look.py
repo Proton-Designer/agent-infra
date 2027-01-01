@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from hub_teams.resources import store
 from ops import keeper_look as kl
 from ops.keeper_table import TABLE
 
@@ -147,9 +148,14 @@ def test_boot_age_and_danger(tmp_path, monkeypatch):
     assert kl.boot_age(1600.0) == 0.0  # not known: as if it had just started
     monkeypatch.setenv("TEAMS_STATE_DIR", str(tmp_path))
     assert kl.danger(time.time()) is False
-    (tmp_path / "resources.json").write_text('{"level": "danger"}')
-    assert kl.danger(time.time() + 1) is True
-    assert kl.danger(time.time() + 600) is False
+    # as the resources program itself writes it
+    for name, says in (("tight", False), ("danger", True)):
+        doc = {"at": "x", "level": {"name": name, "since": "x", "why": "x"}}
+        (tmp_path / store.FILE).write_text(store.dump(doc))
+        assert kl.danger(time.time() + 1) is says
+    assert kl.danger(time.time() + 600) is False  # an old word
+    (tmp_path / store.FILE).write_text("[]")
+    assert kl.danger(time.time() + 1) is False
 
 
 def test_it_is_written_for_the_oldest_python_it_may_meet():
