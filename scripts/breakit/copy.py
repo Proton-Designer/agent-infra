@@ -53,10 +53,11 @@ def chain(
     takeover: str = "practice",
 ) -> list[str]:
     """The live jobs' shape: launchd starts a parent (live: `uv run`), that runs ops/supervise.py, that runs the service. A
-    plain shell stands in for the parent, and `exit $?` keeps it from turning into its child."""
+    plain shell stands in for the parent, and `exit $?` keeps it from turning into its child. The flags go only to code that
+    takes them: an older supervise.py would try to run `--name`."""
     flags = (
         ["--name", name, "--run-dir", str(data / "run"), "--takeover", takeover, "--"]
-        if name and data
+        if name and data and "--takeover" in (repo / "ops" / "supervise.py").read_text()
         else []
     )
     wrapper = [
