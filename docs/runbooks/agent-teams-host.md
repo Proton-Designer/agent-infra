@@ -103,3 +103,6 @@ restarts nothing ("practice": leftovers only say what a later step would do). It
 - While it writes, the supervisor takes no memory sample of its own; it still warns, and sends the file with its health report.
   If the program stops for 3 minutes the supervisor samples again.
 - A figure that could not be read says "not known" and never lets the level fall.
+- Refresh, in practice (`refresh.py`): once a minute it asks which grown sessions and services could be restarted now, and restarts
+  nothing. Each verdict with its reasons is in `refresh.jsonl`; what the panel shows goes to `did.jsonl` once a day for each.
+  `HUB_REFRESH=off` stops it looking. The growth lines (450 MB a session, 600 MB a service) are first values from one evening.

@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from hub_teams import accounts, guard, history, host_metrics, jobs, policies, registry
-from hub_teams.resources import judge, owners, readings, store
+from hub_teams.resources import judge, owners, readings, refresh, store
 
 FAST_S = 10.0
 SLOW_S = 60.0
@@ -78,6 +78,10 @@ class Watch:
         self.left: list[dict[str, Any]] = []
         self.top: list[dict[str, Any]] = []
         self.plan: dict[str, float | None] = {}
+        # RM-3: "practice" writes what it would restart; "off" does not look. There is no "on" yet: nothing here restarts.
+        self.refresh = (
+            None if os.environ.get("HUB_REFRESH") == "off" else refresh.Refresh(state, self.home)
+        )
         self.ticks = host_metrics.cpu_ticks()
         self.cpu_pct: int | None = None
         self.own = (time.monotonic(), _own_cpu())
@@ -101,6 +105,11 @@ class Watch:
         exe = {p.pid: p.exe for p in procs}
         self.top = host_metrics.top_processes(rows, size.get, lambda pid: exe.get(pid, ""), history.TOP, look=len(rows))  # fmt: skip
         self.plan = weeks_used(now, self.home)
+        if self.refresh:
+            try:
+                self.refresh.look(now, procs, who)
+            except Exception as e:  # noqa: BLE001  the watching goes on without it
+                print(json.dumps({"event": "refresh_failed", "error": f"{type(e).__name__}: {str(e)[:200]}"}), flush=True)  # fmt: skip
 
     def tick(self) -> tuple[readings.Reading, dict[str, Any]]:
         """One cheap reading, judged: (the reading, the document to write)."""
@@ -139,7 +148,8 @@ class Watch:
         """The history line: the keys `history.over` reads, and the level."""
         return {"at": doc["at"], "mem_total": r.mem_total, "pressure": r.pressure, "compressor": r.compressor,
                 "swap_used": r.swap_used, "swapins": r.swapins, "swapouts": r.swapouts, "disk_free": r.disk_free,
-                "load": r.load, "procs": r.procs, "cpu_pct": self.cpu_pct, "level": doc["level"]["name"], "top": self.top}  # fmt: skip
+                "load": r.load, "procs": r.procs, "cpu_pct": self.cpu_pct, "level": doc["level"]["name"], "top": self.top,
+                "sessions": self.refresh.sizes if self.refresh else {}}  # fmt: skip
 
     def run_for(self, seconds: float | None, sleep: Callable[[float], None] = time.sleep) -> None:
         began, looked = self.clock(), None
@@ -173,6 +183,7 @@ def main(argv: list[str]) -> int:
     args = ap.parse_args(argv)
     watch = Watch(registry.state_dir(), os.environ.get("HUB_MACHINE") or "mini")
     if args.once:
+        watch.refresh = None  # it keeps a log: one look writes nothing
         watch.look()
         print(json.dumps(watch.tick()[1], indent=1))
         return 0
