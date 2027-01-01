@@ -10,9 +10,11 @@
 <section id="needs" aria-label="Needs you" data-qa="needs-card"><h2>Needs you <span class="n-n" data-qa="needs-count">{{ b.count }}</span></h2>
 {% macro nrow(r) %}<div class="h-ask" data-qa="ny-row" data-key="{{ r.key }}">
 <b class="h-tag k-{{ r.tone }}">{{ r.kind }}</b>
-<button type="button" class="h-open" id="ask-{{ r.id }}" data-drawer="/dashboard/home-next/ask/{{ r.key|urlencode }}" data-qa="ny-open"><strong>{{ r.title }}</strong><span>{% if r.project_name %}<b>{{ r.project_name }}</b>{% endif %}{% if r.who %}{% if r.project_name %} · {% endif %}{{ r.who }}{% endif %}{% if r.passed and r.passed.minutes %} · about {{ r.passed.minutes }} min{% endif %}{% if r.due %} · <span class="{{ 'c-bad' if r.due.now }}">Due {{ r.due.word }}</span>{% endif %}</span>{% if r.sent %}<span class="h-sent" data-qa="ny-sent-at">Sent {{ r.sent }}</span>{% endif %}</button>
+{% if r.href %}<a class="h-open" id="ask-{{ r.id }}" href="{{ r.href }}" data-qa="signin-due"><strong>{{ r.title }}</strong><span>{{ r.who }}</span></a>
+<a class="n-act ca-btn primary" id="act-{{ r.id }}" href="{{ r.href }}" aria-label="{{ r.button }}: {{ r.title }}">{{ r.button }}</a>
+</div>{% else %}<button type="button" class="h-open" id="ask-{{ r.id }}" data-drawer="/dashboard/home-next/ask/{{ r.key|urlencode }}" data-qa="ny-open"><strong>{{ r.title }}</strong><span>{% if r.project_name %}<b>{{ r.project_name }}</b>{% endif %}{% if r.who %}{% if r.project_name %} · {% endif %}{{ r.who }}{% endif %}{% if r.passed and r.passed.minutes %} · about {{ r.passed.minutes }} min{% endif %}{% if r.due %} · <span class="{{ 'c-bad' if r.due.now }}">Due {{ r.due.word }}</span>{% endif %}</span>{% if r.sent %}<span class="h-sent" data-qa="ny-sent-at">Sent {{ r.sent }}</span>{% endif %}</button>
 {% if r.kind == "Assign" %}{{ owner_menu(r.menu) }}{% else %}<button type="button" class="n-act primary" id="act-{{ r.id }}" data-drawer="/dashboard/home-next/ask/{{ r.key|urlencode }}" aria-label="{{ r.button }}: {{ r.title }}">{{ r.button }}</button>{% endif %}
-</div>{% endmacro %}
+</div>{% endif %}{% endmacro %}
 <div class="n-list n-scroll">
 {% for s in b.sections %}{% if s.title %}<h3 data-qa="ny-group">{{ s.title }}</h3>{% endif %}
 {% for r in s.rows %}{{ nrow(r) }}{% endfor %}{% endfor %}

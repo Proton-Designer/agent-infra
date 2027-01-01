@@ -14,7 +14,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from hub.auth.deps import AuthContext
-from hub.console import blocker_pass, board_view, home, needs_card, needs_sent, timefmt
+from hub.console import blocker_pass, board_view, claude_view, home, needs_card, needs_sent, timefmt
 from hub.console import board_owners_view as owners_view
 from hub.console.text import clean, reveal
 from hub.db.conn import Database
@@ -276,7 +276,22 @@ async def needs(v: Ctx) -> list[dict[str, Any]]:
         else:  # a fact question has no "since" (it keeps its place, last), but it has a time
             at = r["since"] or r.get("board", {}).get("asked_at")
         r["sent"] = timefmt.at12(at)
-    return out
+    return await _signins(v) + out  # a login that ended stops everything behind it: first
+
+
+async def _signins(v: Ctx) -> list[dict[str, Any]]:
+    """SIGNIN-FROM-HUB: one row per account that is signed out or due. It leads to the "Claude accounts" block."""
+    return [
+        {
+            "key": f"signin:{a['host']}:{a['label']}", "id": slug(f"signin:{a['host']}:{a['label']}"),
+            "kind": "Sign in", "tone": "warn" if a["signed_in"] else "bad",
+            "title": f"{a['name']}: {'the sign-in ends soon' if a['signed_in'] else 'not signed in'}",
+            "project": None, "project_name": "", "who": f"{a['machine']} · {a['says'].split('. ', 1)[-1]}", "due": None, "since": "",
+            "row": None, "ask_id": "", "button": "Sign in again", "href": "/dashboard/setup#claude-accounts",
+            "sent": "",
+        }
+        for a in await claude_view.waiting(v.db, v.state, v.now)
+    ]  # fmt: skip
 
 
 def _board_rows(v: Ctx) -> list[dict[str, Any]]:

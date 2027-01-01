@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import pytest
 
-from hub_teams import supervisor
+from hub_teams import signin_restart, supervisor
 from hub_teams.resources import control
 from tests.hub_teams.test_engine import needs_tmux, rig, wait_for  # noqa: F401
 
@@ -124,3 +124,11 @@ def test_stopped_by_hand_or_resumed_by_hand_it_sleeps_no_more(rig):  # noqa: F81
     assert windows(rig) == ["lead-0"], "stopped by hand: no message opens it"
     assert rig.sup.resume_member(rig.spec(), member(rig, rig.eng))
     assert windows(rig) == ["engineer-1", "lead-0"]
+
+
+@needs_tmux
+def test_a_renewed_login_leaves_a_sleeper_closed(rig):  # noqa: F811
+    up(rig)
+    assert rig.sup.sleep_member(rig.spec(), member(rig, rig.eng))
+    assert signin_restart._member(rig.sup, rig.spec(), "running", member(rig, rig.eng), "claude") is None  # fmt: skip
+    assert windows(rig) == ["lead-0"] and rig.hub.asleep == {rig.eng}

@@ -1,0 +1,23 @@
+{# One account and its sign-in. The names, the link and the errors are a machine's words: never mark them safe. #}
+{% set a = r.attempt %}{% set at = "/dashboard/accounts/" ~ r.host ~ "/" ~ r.label %}
+<div class="ca-row" data-qa="claude-account" data-account="{{ r.host }}/{{ r.label }}" data-state="{{ a.state if a else 'none' }}"{% if a and a.state in ("starting", "checking", "restarting") %} hx-get="{{ at }}/signin?a={{ a.id }}" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
+<p class="ca-who"><b>{{ r.name }}</b> <span class="muted">· {{ r.machine }}</span></p>
+{# after a sign-in the last report is older than the result: only the result is said #}
+{% if not a or a.state != "done" %}<p class="{{ r.tone }}" data-qa="ca-status">{{ r.says }}</p>{% endif %}
+{% if a and a.state == "done" %}<p class="ok" role="status" data-qa="ca-result">Signed in{% if r.signed_to %} until {{ r.signed_to }}{% endif %}. {% if a.not_back %}Not back yet: {{ a.not_back|join(", ") }}.{% else %}Everyone is back.{% endif %}</p>{% if a.error %}<p class="warn-text">{{ a.error }}</p>{% endif %}
+{% elif a and a.state == "failed" %}<p class="err" role="alert" data-qa="ca-error">{{ a.error }}</p>{% endif %}
+{% if not a or not a.open %}<p><button type="button" class="ca-btn{% if r.due %} primary{% endif %}" hx-post="{{ at }}/signin" hx-target="closest .ca-row" hx-swap="outerHTML" hx-disabled-elt="this">Sign in again</button></p>
+{% else %}
+{% if a.state == "starting" %}<p role="status">Starting. This takes a few seconds.</p>
+{% elif a.state == "checking" %}<p role="status">Checking the code.</p>
+{% elif a.state == "restarting" %}<p role="status">Signed in. Bringing its agents back.</p>
+{% elif a.state == "link" %}
+<p>1. <a class="ca-btn primary" href="{{ a.link }}" target="_blank" rel="noopener noreferrer" data-qa="ca-link">Open Claude's sign-in page</a></p>
+<form hx-post="{{ at }}/code" hx-target="closest .ca-row" hx-swap="outerHTML" hx-disabled-elt="find button"><input type="hidden" name="a" value="{{ a.id }}">
+<label>2. Paste the code it gives you<input type="text" name="code" id="ca-code-{{ r.host }}-{{ r.label }}" maxlength="600" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" required></label>
+<button type="submit" class="ca-btn primary">Send the code</button></form>
+{% if a.error %}<p class="err" role="alert" data-qa="ca-error">{{ a.error }}</p>{% endif %}{% endif %}
+{% if a.state in ("starting", "link") %}<p><button type="button" class="ca-btn" hx-post="{{ at }}/cancel" hx-vals='{"a": "{{ a.id }}"}' hx-target="closest .ca-row" hx-swap="outerHTML" hx-disabled-elt="this">Cancel</button></p>{% endif %}
+{% endif %}
+{% if said %}<p class="warn-text" role="alert" data-qa="ca-said">{{ said }}</p>{% endif %}
+</div>

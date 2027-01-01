@@ -95,6 +95,14 @@ class FakeHub:
     def pause_order(self, host):
         return None
 
+    def signins(
+        self, host: str
+    ) -> list[dict[str, Any]]:  # SIGNIN-FROM-HUB: none open unless a test says so
+        return []
+
+    def signin_state(self, host: str, attempt: str, body: dict[str, Any]) -> None:
+        self.calls.append(("signin_state", attempt, body.get("state")))
+
     def job_line(self, host):
         return {}
 

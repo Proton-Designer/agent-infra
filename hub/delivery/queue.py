@@ -20,7 +20,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from hub.db.conn import Database
-from hub.delivery import addressed, quota, received
+from hub.delivery import addressed, quota, received, signed_out
 from hub.limits.manager import Limits
 
 log = logging.getLogger("hub.queue")
@@ -228,6 +228,14 @@ async def delivery(
         }
     a = await availability(db, agent_id, now)
     state = str({"busy": "queued", "idle": "delivered"}.get(a["state"], a["state"]))
+    at = (now or datetime.now(UTC)).timestamp()
+    if state != "paused" and await signed_out.holds(db, agent_id, at):  # SIGNED-OUT-HOLD
+        return {
+            "agent": agent_id,
+            "state": "queued",
+            "note": "its Claude session is signed out: it reads this once Ayman has signed in again",
+            "check_after_s": 600,
+        }
     out: dict[str, Any] = {"agent": agent_id, "state": state}
     if state == "asleep":  # RM-6: said to the sender, with how to say "now"
         from hub.teams import wake_rules  # late: the teams package reads this module

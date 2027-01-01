@@ -10,7 +10,7 @@ from fastapi.responses import HTMLResponse, Response
 from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
-from hub.console import blocker_pass, home, service, setup
+from hub.console import blocker_pass, claude_view, home, service, setup
 from hub.console.compress import Compressed
 from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, render
@@ -42,6 +42,7 @@ async def setup_page(request: Request) -> Response:
         cloud=await _cloud(request),
         blockers=await _blockers(request),
         alerts=await _alerts(request),
+        accounts=await claude_view.rows(request),
     )
 
 

@@ -47,6 +47,12 @@ async def holds(db: Database, agent_id: str, at: float) -> bool:
     return row is not None and at - float(row["value"]) < RETRY_S
 
 
+async def marked(db: Database, at: float) -> set[str]:
+    """Every agent whose word still holds."""
+    rows = await db.fetchall("SELECT key, value FROM hub_state WHERE key LIKE ?", (KEY + "%",))
+    return {r["key"].removeprefix(KEY) for r in rows if at - float(r["value"]) < RETRY_S}
+
+
 async def lapse(db: Database, at: float) -> list[str]:
     """Forgets every word older than RETRY_S and releases what waited for it. Returns the agents with no wake waiting: theirs
     went into the turn that failed, so their unread mail has to be rung for anew."""

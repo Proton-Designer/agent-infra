@@ -22,7 +22,7 @@ from hub.console.service import ago
 from hub.console.text import reveal
 from hub.dashboard.router import _task_title
 from hub.db.conn import Database
-from hub.delivery import hook_presence, quota, unread
+from hub.delivery import hook_presence, quota, signed_out, unread
 from hub.messages import forward
 from hub.oauth import families
 from hub.oauth import identity as oauth_identity
@@ -131,6 +131,7 @@ def flags_of(
     holding: int = 0,
     disconnected: str = "",
     not_reading: tuple[int, int] | None = None,  # UNREAD-ALARM: (unread, minutes)
+    signed_out: bool = False,
 ) -> list[dict[str, str]]:
     """What is NOT normal about an agent, worst first (TASK-212b): shown on the card's status line, not only in Details."""
     out = []
@@ -143,6 +144,9 @@ def flags_of(
         out.append((f"Disconnected: reconnect in {disconnected}", "bad", tip))
     elif not token:
         out.append(("no token", "bad", "No live token (revoked or expired): it cannot connect"))
+    if signed_out:
+        tip = "Its Claude login ended: sign in again under Settings, System, Claude accounts"
+        out.append(("signed out", "bad", tip))
     if identity_lost:
         out.append(("needs attention", "bad", "Running without its hub identity"))
     if evidence and evidence["state"] == "blocked_permission" and not evidence["stale"]:  # TASK-232
@@ -179,6 +183,7 @@ def flags_of(
 
 # AGENTS-FOLD: stuck, or off when it should not be. A closed machine group is tinted for these (not a paused team or a lapsed token).
 STUCK_FLAGS = (
+    "signed out",
     "needs attention",
     "waits on a permission prompt",
     "blocked in a long command",
@@ -302,6 +307,7 @@ async def agent_cards(
     cut_off = {  # a cloud connector with no sign-in left, and its personas
         r["agent_id"] for r in await db.fetchall(CUT_OFF_SQL)
     }
+    out_now = await signed_out.marked(db, now.timestamp())  # SIGNED-OUT-HOLD
     five_hour = await quota.current(db, now)  # TASK-237: empty unless quota-aware delivery is on
     held = await quota.holding(db)
     silent = await unread.outages(db)
@@ -400,6 +406,7 @@ async def agent_cards(
             wake=_woke(w) if w else None,
             wake_age_s=_age_s(w["at"], now) if w else None,
             blocked=aid in blocked and aid in teams,
+            signed_out=aid in out_now,
             evidence=a["presence"].get("evidence"),
             holding=held.get(aid, 0),
             not_reading=(
