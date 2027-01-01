@@ -134,10 +134,10 @@ class Copy:
 
     def make_token(self, name: str, *args: str) -> str:
         said = self.cli(*args)
-        found = re.search(r"\b(?:hub|agt)_[A-Za-z0-9_\-]{20,}", said)
+        found = re.search(r"^token:\s+(\S+)$", said, re.M)  # as hub/cli.py prints it
         if not found:
             raise RuntimeError(f"no token in what `hub {' '.join(args[:2])}` said")
-        self.tokens[name] = found.group(0)
+        self.tokens[name] = found.group(1)
         return self.tokens[name]
 
     def start_job(
