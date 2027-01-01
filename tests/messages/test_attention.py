@@ -469,6 +469,14 @@ async def test_a_sentence_the_heartbeat_passed_on_is_recorded_with_its_name_and_
     assert await attention.pushes_today(on.db, NIGHT + timedelta(minutes=5)) == 2
 
 
+async def test_a_character_cut_in_half_does_not_stop_the_alarms(on, tmp_path):
+    alerts, at = tmp_path / "alerts", int(NIGHT.timestamp())
+    alerts.write_bytes(
+        f"{at} say:backup The caf".encode() + "é".encode()[:1] + f"\n{at + 60} hub\n".encode()
+    )
+    assert await attention.collect(on.db, None, NOON, alerts=alerts) == 2
+
+
 async def test_held_requests_are_told_to_him_without_a_ring(on):
     await on.make("w1")
     async with on.db.write() as c:

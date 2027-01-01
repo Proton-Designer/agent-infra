@@ -334,7 +334,9 @@ async def collect(
 
 def _read(path: Path) -> list[str]:
     try:
-        return path.expanduser().read_text().splitlines()
+        return (
+            path.expanduser().read_text(errors="replace").splitlines()
+        )  # a sentence may be cut inside a character
     except OSError:
         return []
 
