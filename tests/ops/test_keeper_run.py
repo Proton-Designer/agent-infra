@@ -345,6 +345,7 @@ def test_a_broken_python_folder_gets_its_try_and_nothing_else_is_judged(tmp_path
     monkeypatch.setenv("HUB_KEEPER_ON", "hub")
     rig.is_ = {"hub": SILENT}
     held = hold.take(str(rig.data))
+    assert held is not None
     rig.run(3)
     os.close(held)
     assert started == []  # never beside a deploy

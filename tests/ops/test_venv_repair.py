@@ -172,6 +172,7 @@ def test_no_sync_beside_a_deploy(deploy, tmp_path, monkeypatch):
     log = _uv(tmp_path, deploy, monkeypatch)
     assert deploy.plan() == "run"
     fd = hold.take(str(deploy.data))
+    assert fd is not None
     try:
         assert _try(deploy) == 0
     finally:
