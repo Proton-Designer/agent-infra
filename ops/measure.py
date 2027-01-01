@@ -196,6 +196,49 @@ def sizes(lay: Layout) -> Numbers:
     }
 
 
+# which process is which service: a part of its command. The `uv` shells and ops/supervise.py above one carry the same words
+# and are not it; the ports keep a drill's copy, which runs the same modules, out.
+SERVICES = (
+    ("hub", ("-m hub.serve", "--port 8700")),
+    ("brain-mcp", ("brain.mcp.__main__:build", "--port 8710")),
+    ("brain-indexer", ("-m brain run",)),
+    ("team-supervisor", ("-m hub_teams supervise",)),
+    ("hub-node", ("-m hub_node",)),
+    ("neo4j", ("java", "neo4j")),
+)
+
+
+def memory_each(procs: list[health.Proc]) -> Numbers | None:
+    """MB of each service by itself: one figure for all of them hides which one grows. A service not seen has no entry."""
+    got: defaultdict[str, float] = defaultdict(float)
+    for p in procs:
+        if p.wrapper or "supervise.py" in p.cmd:
+            continue
+        for name, marks in SERVICES:
+            if all(m in p.cmd for m in marks):
+                got[name] += p.mb
+                break
+    return {k: round(v) for k, v in got.items()} or None
+
+
+def supervisor_turns(state: Path, day: str) -> Numbers | None:
+    """How long the team supervisor's turns took that day, in ms, from its own log (`pass` lines: one a minute, and every slow
+    one, so `n` is not the number of turns). The log's times are local, as `day` is. None: no line of that day is left."""
+    got: list[float] = []
+    for name in ("supervisor.log.1", "supervisor.log"):
+        with contextlib.suppress(OSError), (state / name).open(errors="replace") as f:
+            for line in f:
+                if day not in line or '"pass"' not in line:
+                    continue
+                with contextlib.suppress(ValueError, KeyError, TypeError):
+                    row = json.loads(line)
+                    if row["event"] == "pass" and row["ts"].startswith(day):
+                        got.append(float(row["ms"]))
+    if not got:
+        return None
+    return {**spread(got), "longest": max(got), "over_2s": sum(ms >= 2000 for ms in got)}
+
+
 # ------------------------------------------------------------------------------------------------------- answers, in ms
 
 
@@ -261,6 +304,9 @@ def take(lay: Layout, now: datetime, token: str = "", public: str = "", asker=as
             c.close()
     add("sizes_mb", lambda: sizes(lay))
     add("memory_mb", lambda: {k: round(v) for k, v in health.rss_mb().items()} or None)
+    add("memory_each_mb", lambda: memory_each(health.processes()))
+    state = Path(os.environ.get("TEAMS_STATE_DIR") or lay.home / ".local" / "state" / "agent-teams")
+    add("supervisor_ms", lambda: supervisor_turns(state, day))
     add("answers_ms", lambda: answers(token, asker))
     add("public_door_ms", lambda: public_door(public, asker))
     if failed:

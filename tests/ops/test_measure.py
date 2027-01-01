@@ -14,7 +14,7 @@ import pytest
 from hub import alive
 from hub.console import timefmt
 from hub.db.util import new_id
-from ops import measure
+from ops import health, measure
 from ops.__main__ import main as ops_main
 from ops.paths import layout
 from tests.auth.conftest import hub  # noqa: F401
@@ -218,3 +218,50 @@ def test_a_database_that_cannot_be_read_costs_only_its_own_numbers(tmp_path, mon
     assert ops_main(["measure", "--show", "3"]) == 0
     said = capsys.readouterr().out
     assert line["day"] in said and "refused not known" in said
+
+
+def test_memory_is_counted_for_each_service_and_not_for_the_shells_above_it():
+    def proc(mb, cmd):
+        return health.Proc(1, 1, mb, cmd)
+
+    got = measure.memory_each(
+        [
+            proc(12, "uv run python -m hub.serve --host 127.0.0.1 --port 8700"),
+            proc(10, "/x/python -I -S /x/ops/supervise.py -- python -m hub.serve --port 8700"),
+            proc(89, "/x/python -m hub.serve --host 127.0.0.1 --port 8700"),
+            proc(70, "/x/python -m hub.serve --host 127.0.0.1 --port 18700"),  # a drill's copy
+            proc(23, "/x/python /x/uvicorn --factory brain.mcp.__main__:build --port 8710"),
+            proc(36, "/x/python -m brain run"),
+            proc(36, "/x/python -m hub_teams supervise"),
+            proc(9, "/x/python -m hub_teams.resources"),
+            proc(15, "/x/python -m hub_node"),
+            proc(2, "java -Dapp.name=neo4j"),
+            proc(54, "java -cp /opt/neo4j/lib/* Main"),
+        ]
+    )
+    assert got == {
+        "hub": 89, "brain-mcp": 23, "brain-indexer": 36, "team-supervisor": 36, "hub-node": 15, "neo4j": 56,
+    }  # fmt: skip
+    assert measure.memory_each([]) is None
+
+
+def test_the_supervisors_turns_of_one_day(tmp_path):
+    def line(ts, ms, event="pass"):
+        return json.dumps({"ts": ts, "event": event, "ms": ms})
+
+    (tmp_path / "supervisor.log.1").write_text(line("2026-12-31T00:00:01", 400) + "\n")
+    (tmp_path / "supervisor.log").write_text(
+        "\n".join(
+            [
+                line("2026-12-31T12:00:00", 600),
+                line("2026-12-31T23:59:59", 2500),
+                line("2027-01-01T00:00:05", 9000),  # the next day
+                line("2026-12-31T13:00:00", 7, "team"),
+                'half a line "pass" 2026-12-31',
+            ]
+        )
+    )
+    got = measure.supervisor_turns(tmp_path, "2026-12-31")
+    assert got == {"n": 3, "half": 600.0, "nine_of_ten": 2500.0, "longest": 2500.0, "over_2s": 1}
+    assert measure.supervisor_turns(tmp_path, "2026-12-29") is None
+    assert measure.supervisor_turns(tmp_path / "none", "2026-12-31") is None
