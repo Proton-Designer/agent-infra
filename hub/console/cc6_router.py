@@ -4,6 +4,7 @@ actor; turning something OFF is two-step enforced on the server (`confirm=yes`),
 
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import Any
 
@@ -14,7 +15,7 @@ from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
 from hub.console import agents as agents_view
-from hub.console import brain, dod, security, service
+from hub.console import brain, dod, security, service, speed
 from hub.console import confirm as step2
 from hub.console.compress import Compressed
 from hub.console.rules import pill_rows
@@ -125,6 +126,7 @@ async def _security_ctx(request: Request, f: dict[str, str] | None = None) -> di
         "audit": await security.audit_view(db, f or security.audit_filters("", "", "", "")),
         "exposure": security.exposure_view(st),
         "dod": await dod.dod_view(db, st),
+        "speed": await asyncio.to_thread(speed.speed_view, st.settings),
         "toggles": await security.toggles_view(db, st),
         "oauth_enabled": st.settings.public_oauth_enabled,
         "oauth": oauth,

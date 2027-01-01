@@ -49,7 +49,7 @@ CUT_OFF_SQL = (
     " AND agent_id NOT IN (SELECT agent_id FROM chains WHERE live=1)"
 )
 DEVICE_ORDER = ("Mac Mini", "MacBook", "Cloud", "Other")
-STATES = ("idle", "busy", "blocked", "away", "offline")
+STATES = ("idle", "busy", "blocked", "away", "asleep", "offline")
 CTX_KINDS = frozenset(
     {"claude_code", "subagent"}
 )  # run hub_channel: they report their own context (TASK-194)
@@ -432,17 +432,24 @@ async def agent_cards(
             "sessions",
         ):  # SEND-ONLY-FORWARD: who reads comes first, so a search does too
             d[k].sort(key=lambda c: bool(c["note"]))
-        d["online_sessions"] = sum(1 for c in d["sessions"] if c["status"] != "offline")
+        d["online_sessions"] = sum(
+            1 for c in d["sessions"] if c["status"] not in ("offline", "asleep")
+        )
         everyone = (
             d["agents"] + d["sessions"]
         )  # one count: a session is an agent that is here for a while
         d["total"] = len(everyone)
-        d["online"] = sum(1 for c in everyone if c["status"] != "offline")
+        d["online"] = sum(1 for c in everyone if c["status"] not in ("offline", "asleep"))
         d["busy"] = sum(1 for c in everyone if c["status"] == "busy")
         d["attention"] = sum(1 for c in d["agents"] + d["sessions"] if needs_attention(c))
     shown = [d for d in devices.values() if d["agents"] or d["sessions"] or d["services"]]
     total = sum(len(d["agents"]) + len(d["sessions"]) for d in shown)
-    online = sum(1 for d in shown for c in d["agents"] + d["sessions"] if c["status"] != "offline")
+    online = sum(
+        1
+        for d in shown
+        for c in d["agents"] + d["sessions"]
+        if c["status"] not in ("offline", "asleep")
+    )
     if not keep_services:  # services are listed on the Security page, not with the agents
         shown = [d for d in shown if d["agents"] or d["sessions"]]
     return {"devices": shown, "total": total, "online": online}

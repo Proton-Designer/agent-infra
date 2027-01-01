@@ -10,6 +10,7 @@ import pytest
 
 from hub.auth import scopes as sc
 from hub.auth.deps import AuthContext
+from hub.db.util import now
 from hub.delivery import hook_presence, quota
 from hub.messages import roles
 from hub.rooms.errors import HubError
@@ -107,6 +108,16 @@ async def test_then_the_least_loaded_and_then_in_turn(on):
     for n in ("r-a", "r-b"):
         await on.client.post("/v1/inbox/read", headers=on.h(t[n]), json={"up_to_seq": top})
     assert (await send(on, t["boss"])).json()["to"] == "r-a"  # given something longest ago
+
+
+async def test_a_sleeping_holder_comes_after_everybody_awake(on):
+    t = await team(on, "r-a", "r-b")
+    async with on.db.write() as c:
+        await c.execute(
+            "INSERT INTO asleep(agent_id, host, since) VALUES ('r-a', 'mini', ?)", (now(),)
+        )
+    for _ in range(2):  # though it then has more unread than the sleeper
+        assert (await send(on, t["boss"])).json()["to"] == "r-b"
 
 
 async def known(hub, role="reviewer"):

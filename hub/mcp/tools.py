@@ -541,7 +541,7 @@ async def send(
     now: Annotated[
         bool,
         Field(
-            description="ring at once instead of batching: only when the recipient must act before the next few minutes (4 per hour)"
+            description="ring at once instead of batching, and open a sleeping agent: only when the recipient must act before the next few minutes (4 per hour)"
         ),
     ] = False,
     attachments: Annotated[

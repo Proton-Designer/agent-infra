@@ -501,8 +501,14 @@ async def _insert(
                     *from_text,
                 ]  # typed by the sender: a send-only address is copied
         cc = [a for a in cc or [] if a not in mentions]  # a mention wins
-        # a DM rings at once anyway: it uses no allowance
-        ring_now, capped = ring_now and room["kind"] != "dm", False
+        # a DM rings at once anyway: it uses no allowance, except to open a reader who sleeps (RM-6)
+        if ring_now and room["kind"] == "dm":
+            async with c.execute(
+                "SELECT 1 FROM asleep z JOIN members x ON x.agent_id=z.agent_id WHERE x.room_id=? AND x.agent_id != ?",
+                (room["id"], ctx.agent_id),
+            ) as cur:
+                ring_now = await cur.fetchone() is not None
+        capped = False
         if ring_now:  # counted in the transaction, so two sends cannot both be the fourth
             async with c.execute(
                 "SELECT COUNT(*) FROM messages WHERE sender_id=? AND ring_now=1 AND created_at>?",
