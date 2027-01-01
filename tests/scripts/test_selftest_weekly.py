@@ -9,7 +9,7 @@ import plistlib
 import sqlite3
 import subprocess
 import threading
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -347,7 +347,7 @@ class DrillRig:
             **os.environ, "NEO4J_DRILL": str(self.bin / "neo4j"), "RESTART_DRILL": str(self.bin / "restart"),
             "WAKE_DRILL": str(self.bin / "wake"),
             "BUSY": str(self.bin / busy), "POST": str(self.bin / "post"), "SECURITY": str(self.bin / "security"),
-            "CAFFEINATE": "", "DRILL_DAY": "05", **env,
+            "CAFFEINATE": "", "DRILL_DAY": "05", "AGENT_INFRA_DATA": str(self.tmp / "data"), **env,
         }  # fmt: skip
         e.pop("HUB_TOKEN_SELFTEST", None)
         return subprocess.run(
@@ -551,6 +551,24 @@ def test_the_reboot_drill_is_monthly_the_graph_drill_weekly(drills):
     drills.log.unlink()
     drills.run("busy_no", DRILL_DAY="08")
     assert [c.split()[0] for c in drills.calls()] == ["neo4j", "wake"]
+
+
+@pytest.mark.parametrize(
+    "line, skipped",
+    [(0, True), (-1, False), (7, False), ("skip please\n", False), ("", False), (None, False)],
+)
+def test_the_reboot_drill_is_skipped_once_only_for_todays_date(drills, line, skipped):
+    if isinstance(line, int):  # days from today
+        line = f"{date.today() + timedelta(days=line):%Y-%m-%d}\n"
+    if line is not None:
+        flag = drills.tmp / "data" / "run" / "restart-drill.skip"
+        flag.parent.mkdir(parents=True)
+        flag.write_text(line)
+    r = drills.run("busy_no")
+    assert r.returncode == 0, r.stdout + r.stderr
+    ran = [c.split()[0] for c in drills.calls()]
+    assert ran == (["neo4j", "wake"] if skipped else ["neo4j", "restart", "wake"])
+    assert ("skipped once on Ayman's word" in r.stdout) is skipped
 
 
 def test_drill_restart_leaves_the_named_jobs_and_any_running_scheduled_job_alone():
