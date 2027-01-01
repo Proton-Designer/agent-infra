@@ -114,6 +114,10 @@ def readable(title: str, n: int) -> str:
     return words
 
 
+# a team Ayman paused or stopped is quiet on his word: nothing of it is stuck or being worked on
+RESTING = "('paused','stopped','archived')"
+
+
 def _raw(row: Any) -> str:
     return row["title"] or _task_title(row["body"], row["data"])
 
@@ -247,6 +251,7 @@ async def stuck(
     for r in await db.fetchall(
         _CARDS + "JOIN task_blockers b ON b.task_id=t.message_id AND b.resolved_at IS NULL"
         " WHERE b.on_kind != 'owner' AND b.created_at <= ? AND t.state NOT IN ('submitted','completed','failed','canceled')"
+        f" AND COALESCE(tm.status,'') NOT IN {RESTING}"
         " GROUP BY t.message_id ORDER BY MIN(b.created_at)",
         (_iso(at - STUCK_AFTER),),
     ):
@@ -271,7 +276,7 @@ async def working(db: Database) -> str:
     teams: dict[str, list[str]] = {}
     for r in await db.fetchall(
         _CARDS
-        + "WHERE t.state='working' AND tm.status != 'archived' AND NOT EXISTS (SELECT 1 FROM task_blockers b"
+        + f"WHERE t.state='working' AND tm.status NOT IN {RESTING} AND NOT EXISTS (SELECT 1 FROM task_blockers b"
         " WHERE b.task_id=t.message_id AND b.resolved_at IS NULL) ORDER BY t.updated_at DESC, t.message_id DESC"
     ):
         if not home.is_test(r["assignee_id"] or ""):

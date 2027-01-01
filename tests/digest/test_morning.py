@@ -276,3 +276,22 @@ async def test_once_sent_nothing_is_built_again_that_day(hub, monkeypatch):
 
     monkeypatch.setattr(morning, "text", built)
     assert not await digest.post_daily(hub.db, hub.app.state, "00:00", at)
+
+
+@pytest.mark.parametrize("status", ["paused", "stopped"])
+async def test_a_team_he_paused_or_stopped_is_neither_stuck_nor_working(hub, status):
+    await healthy(hub)
+    await team(hub, "t1", "Resting Crew")
+    await hub.make("worker-one")
+    await card(hub, "worker-one", "Draw the map", "working")
+    old = await card(hub, "worker-one", "Move the notes", "working")
+    since = (datetime.now(UTC) - timedelta(hours=30)).isoformat().replace("+00:00", "Z")
+    async with hub.db.write() as c:
+        await c.execute(
+            "INSERT INTO task_blockers(id, task_id, on_kind, on_id, reason, created_at) VALUES (?,?,'agent','worker-one','r',?)",
+            (new_id(), old, since),
+        )
+    assert "Resting Crew" in await say(hub)
+    async with hub.db.write() as c:
+        await c.execute("UPDATE teams SET status=? WHERE id='t1'", (status,))
+    assert "Resting Crew" not in await say(hub)
