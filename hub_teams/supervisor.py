@@ -39,6 +39,7 @@ from hub_teams import (
     selfwatch,
     signin_flow,
     signin_restart,
+    signin_watch,
     signins,
     tailnet_key,
 )
@@ -235,6 +236,7 @@ class TeamSupervisor:
         self.account_names: dict[
             str, str
         ] = {}  # label -> Ayman's name for it, as the hub last said
+        self.signin_watch = signin_watch.Watch(registry.base, clock)
         self.signin = signin_flow.Flow(
             host,
             api,
@@ -242,6 +244,7 @@ class TeamSupervisor:
             claude=lambda: getattr(self.launcher, "claude", "claude"),
             names=lambda: self.account_names,
             log=self.log,
+            renewed=self.signin_watch.ledger.noted,
         )
         self._live: dict[
             str, dict[str, bool]
@@ -853,6 +856,10 @@ class TeamSupervisor:
             self.handle_doorbells()
             if flow := getattr(self, "signin", None):
                 flow.run_restarts(lambda label: signin_restart.restart(self, label))
+                try:
+                    self.signin_watch.step(self)
+                except Exception as e:  # noqa: BLE001  the supervisor itself never dies
+                    self.log("signin_watch_failed", error=type(e).__name__)
             left = until - clock()
             if left <= 0:
                 return
@@ -1495,12 +1502,20 @@ class TeamSupervisor:
         self, now: float, read: Callable[[str], signins.Status | None] | None = None
     ) -> None:
         """SIGNIN-WARN: tell Ayman before a Claude login on this machine ends, and when an account is signed out."""
+        look = read or (lambda label: signins.read(label, self.launcher.claude))
+
+        def seen(label: str) -> signins.Status | None:
+            status = look(label)
+            if watch := getattr(self, "signin_watch", None):  # a renewal made by hand counts too
+                watch.ledger.see(label, status, datetime.fromtimestamp(now, UTC))
+            return status
+
         said = signins.check(
             self.reg.base / "signin_alert.json",
             self.host,
             datetime.fromtimestamp(now, UTC),
             lambda line, data: self.api.send_dm("ayman", line, data),
-            read or (lambda label: signins.read(label, self.launcher.claude)),
+            seen,
             names=self.account_names,
             log=self.log,
         )

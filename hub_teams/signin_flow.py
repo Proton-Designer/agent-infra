@@ -94,7 +94,9 @@ class Flow:
         log: Callable[..., None] = lambda *a, **kw: None,
         clock: Callable[[], float] = time.monotonic,
         look: Callable[[str, str], Look] = signins.look,
+        renewed: Callable[[str, signins.Status | None], None] = lambda label, status: None,
     ):
+        self.renewed = renewed
         self.host, self.api, self.base = host, api, base
         self.claude, self.names, self.log, self.clock, self.look = claude, names, log, clock, look
         self.open: dict[str, Attempt] = {}
@@ -138,12 +140,19 @@ class Flow:
         return got
 
     def _reconcile(self, wanted: list[dict[str, Any]]) -> None:
-        listed = set()
+        # what the hub no longer lists goes FIRST: a cancelled one must not make the next one "already open"
+        listed = {str(item.get("id") or "") for item in wanted}
+        for a in list(self.open.values()):
+            if a.id in listed or a.state in FINAL:
+                continue
+            if a.typed:
+                a.gone = True  # it may be writing the new login this moment
+            else:
+                self._drop(a)
         for item in wanted:
             aid, label, want = (str(item.get(k) or "") for k in ("id", "account", "want"))
             if not aid or aid in self.closed:
                 continue
-            listed.add(aid)
             a = self.open.get(aid)
             if a is None:
                 if want == "start":
@@ -158,13 +167,6 @@ class Flow:
                 self._drop(a)
             elif want == "code" and a.state == "link" and isinstance(item.get("code"), str):
                 self._type(a, item["code"])
-        for a in list(self.open.values()):
-            if a.id in listed or a.state in FINAL:
-                continue
-            if a.typed:
-                a.gone = True  # it may be writing the new login this moment
-            else:
-                self._drop(a)
 
     def _open(self, aid: str, label: str) -> None:
         busy = any(x.label == label and x.state not in FINAL for x in self.open.values())
@@ -249,14 +251,15 @@ class Flow:
             return self._fail(a, SAY_OTHER)
         renewed = bool(after and after.logged_in) and (
             ended == 0
-            if before is None
+            # nothing to compare the end date with: then the command itself must have succeeded
+            if before is None or (before.logged_in and before.expires is None)
             else not before.logged_in
-            or before.expires is None
-            or bool(after and after.expires and after.expires > before.expires)
+            or bool(after and after.expires and before.expires and after.expires > before.expires)
         )
         if renewed:
             a.until = after.expires.isoformat() if after and after.expires else None
             a.state = "restarting"
+            self.renewed(a.label, after)
             self.log("signin_done", account=a.label)
             return self._say(a, "restarting", until=a.until)
         if REFUSED in text:

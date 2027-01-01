@@ -15,8 +15,18 @@ from typing import Any
 
 import pytest
 
-from hub_teams import signin_flow, signin_restart, signin_term, signins
+from hub_teams import (
+    identity,
+    launcher,
+    signin_flow,
+    signin_restart,
+    signin_term,
+    signin_watch,
+    signins,
+)
 from hub_teams.api import ApiError
+from hub_teams.supervisor import TeamSupervisor
+from tests.hub_teams import test_adopted as adopted
 from tests.hub_teams.test_engine import needs_tmux, rig, wait_for  # noqa: F401
 
 FAKE = Path(__file__).parent / "fake_claude_login.py"
@@ -292,6 +302,27 @@ def test_two_for_one_account_and_an_account_nobody_has(box):
     assert box.flow.open["A1"].state == "link"
 
 
+@pytest.mark.parametrize("state", ["starting", "link"])
+def test_cancel_and_sign_in_again_within_one_poll_starts_the_new_one(box, state):
+    if state == "link":
+        to_link(box)
+    else:
+        box.hub.tap()
+        box.flow.step()
+    box.hub.attempts.clear()  # cancelled (or the hub restarted) ...
+    box.hub.tap("B")  # ... and tapped again before the host asked
+    step_until(box, lambda: box.hub.states("B") == ["link"])
+    assert list(box.flow.open) == ["B"]
+
+
+def test_a_refused_code_is_a_failure_even_when_the_old_login_has_no_end_date(box):
+    box.login.write_text('{"loggedIn": true, "authMethod": "claude.ai", "email": "owner@example.com", "orgId": "org-1"}')  # fmt: skip
+    to_link(box)
+    box.hub.paste("wrong#1")
+    step_until(box, lambda: not box.flow.open)
+    assert box.hub.last() == {"state": "failed", "error": signin_flow.SAY_REFUSED}
+
+
 def test_after_a_restart_of_the_host_an_open_attempt_is_closed_with_the_reason(box):
     box.hub.tap()
     box.hub.attempts["A1"]["want"] = "wait"
@@ -430,6 +461,7 @@ class Box2:
         self.ran: list[str] = []
         self.typed: list[str] = []
         self.killed: list[str] = []
+        self.sent: list[tuple[str, str]] = []  # what the standing check told
         self.now = datetime(2026, 12, 31, tzinfo=UTC).timestamp()
         self.supervised = supervised
         tmux = SimpleNamespace(
@@ -465,6 +497,9 @@ def test_the_librarian_is_restarted_by_its_own_script(tmp_path, monkeypatch, emp
     assert signin_restart.restart(b.sup, "claude-b", b.run) == ([], [], None)
     assert signin_restart.restart(b.sup, "main", b.run) == (["librarian"], [], None)
     assert b.ran == ["stop", "start"] and b.typed == ["librarian"]
+    b.ran.clear()
+    b.sessions.discard("librarian")  # someone stopped it on purpose
+    assert signin_restart.restart(b.sup, "main", b.run) == ([], [], None) and b.ran == []
 
 
 def test_jarvis_is_back_only_once_a_turn_of_it_has_worked(tmp_path, monkeypatch, empty_box):
@@ -539,3 +574,118 @@ def test_the_flow_says_done_only_when_the_slow_one_is_known(box):
     assert calls == ["main"]  # the agents are restarted once
     done = box.hub.last()
     assert (done["back"], done["error"]) == (["a", "jarvis-orch"], signin_restart.SAY_JARVIS_BACK)
+
+
+# ------------------------------------------------------------------ the standing check (early sign-in, made by hand, busy)
+
+
+def ledger_status(days: float) -> signins.Status:
+    return signins.Status(True, datetime(2027, 1, 1, tzinfo=UTC) + timedelta(days=days))
+
+
+def at(b: "Box2", seconds: float) -> str:
+    return datetime.fromtimestamp(b.now + seconds, UTC).isoformat()
+
+
+def watched(tmp_path: Path, b: "Box2") -> signin_watch.Watch:
+    """A supervisor's standing check over the fake always-on agents, and what it told Ayman."""
+    watch = signin_watch.Watch(tmp_path, lambda: b.now)
+    b.sent = []
+    b.sup.signin_watch, b.sup.host, b.sup.account_names = watch, "mini", {}
+    b.sup.api = SimpleNamespace(send_dm=lambda to, line, data: b.sent.append((to, line)))
+    return watch
+
+
+def later_step(b: "Box2", watch: signin_watch.Watch, seconds: float = 61) -> None:
+    b.now += seconds
+    watch.step(b.sup, b.run)
+
+
+def test_early_sign_in_and_the_failure_days_later_brings_jarvis_back_by_itself(tmp_path, monkeypatch, empty_box):  # fmt: skip
+    always_on(tmp_path, monkeypatch)
+    b = Box2()
+    watch = watched(tmp_path, b)
+    watch.ledger.see("main", ledger_status(2))
+    watch.ledger.see("main", ledger_status(30))  # signed in early, by hand in a terminal
+    later_step(b, watch)
+    assert b.killed == []  # everything still works: nothing is restarted
+    b.now += 3 * 86400
+    reply(tmp_path, JARVIS_HOME, at(b, 0), error="authentication_failed")
+    watch = watched(tmp_path, b)  # the supervisor was restarted in between
+    later_step(b, watch)
+    assert b.killed == ["jarvis-orch"] and b.sent == []
+    later_step(b, watch)
+    assert b.killed == ["jarvis-orch"]  # no turn of it yet: not again
+    b.sessions.add("jarvis-orch")
+    later_step(b, watch)
+    reply(tmp_path, JARVIS_HOME, at(b, 1), file="fails", error="authentication_failed")
+    later_step(b, watch)
+    later_step(b, watch)
+    assert b.killed == ["jarvis-orch"]  # one restart for one renewal
+    [(to, line)] = b.sent  # and said once
+    assert to == "ayman" and "jarvis-orch" in line and "not restarted again" in line
+
+
+def test_without_a_renewal_nothing_is_restarted(tmp_path, monkeypatch, empty_box):
+    always_on(tmp_path, monkeypatch, JARVIS_HOME)
+    b = Box2()
+    watch = watched(tmp_path, b)
+    watch.ledger.see("main", ledger_status(2))
+    later_step(b, watch)
+    watch.ledger.see("main", signins.Status(False, None))
+    later_step(b, watch)
+    assert b.killed == [] and b.sent == []
+    watch.ledger.see("main", ledger_status(2))  # signed in again after being out: a renewal
+    later_step(b, watch)
+    assert b.killed == ["jarvis-orch"]
+
+
+def test_one_that_was_busy_is_tried_again_when_it_is_free(tmp_path, monkeypatch, empty_box):
+    always_on(tmp_path, monkeypatch, JARVIS_HOME)
+    b = Box2()
+    watch = watched(tmp_path, b)
+    watch.ledger.noted("main", ledger_status(30))
+    monkeypatch.setattr(signin_restart.policies, "pane_busy", lambda pane: True)
+    later_step(b, watch)
+    assert b.killed == []
+    monkeypatch.setattr(signin_restart.policies, "pane_busy", lambda pane: False)
+    later_step(b, watch)
+    assert b.killed == ["jarvis-orch"]
+
+
+def test_the_adopted_teams_own_member_is_brought_back_days_after_an_early_sign_in(tmp_path, monkeypatch):  # fmt: skip
+    monkeypatch.setenv("HOME", str(tmp_path))
+    rig = adopted.Rig(tmp_path)
+    assert rig.prov.create("RUN1", adopted.payload(rig.home)).ok
+    spec = rig.reg.load("agent-hub")[0]  # type: ignore[index]
+    member = spec.member(adopted.E1)
+    sid = "11111111-2222-3333-4444-555555555555"
+    identity.write_record(launcher.member_dir(spec, member), sid, "hook", time.time())
+    projects = tmp_path / ".claude" / "projects"
+    (projects / "p").mkdir(parents=True)
+    now = [time.time()]
+    sup = TeamSupervisor("mini", rig.hub, rig.reg, rig.launcher, rig.prov, rig.tmux, tmp_path / "usage.json", projects, (tmp_path,), clock=lambda: now[0], log=lambda e, k: None)  # type: ignore[arg-type]  # fmt: skip
+    restored: list[tuple[str, str]] = []
+    free = [False]
+    monkeypatch.setattr(sup.launcher, "restore_member", lambda s, m, session: restored.append((m.agent_id, session)) or True)  # fmt: skip
+    monkeypatch.setattr(sup.launcher, "settle_member", lambda *a, **kw: True)
+    monkeypatch.setattr(sup.launcher, "token_available", lambda s, m: True)
+    monkeypatch.setattr(sup, "_free_to_type", lambda s, m: free[0])
+    monkeypatch.setattr(sup, "_tell", lambda *a, **kw: None)
+    sup.signin_watch.ledger.noted("main", ledger_status(30))
+
+    def step() -> None:
+        now[0] += 61
+        sup.signin_watch.step(sup)
+
+    step()
+    assert restored == []  # it works: left alone
+    row = {"type": "assistant", "error": "authentication_failed", "timestamp": datetime.fromtimestamp(now[0] + 3 * 86400, UTC).isoformat()}  # fmt: skip
+    (projects / "p" / f"{sid}.jsonl").write_text(json.dumps(row) + "\n")
+    now[0] += 3 * 86400
+    step()
+    assert restored == []  # busy, or something typed
+    free[0] = True
+    step()
+    step()
+    assert restored == [(adopted.E1, sid)]  # same conversation, once

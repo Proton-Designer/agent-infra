@@ -36,9 +36,6 @@ SAY_JARVIS_UNSEEN = "Jarvis was restarted but has not been seen working yet."
 SAY_JARVIS_LEFT = "Jarvis was not restarted: {why}."
 # what became of it, once known: (back, not back, a sentence for the page); None = look again shortly
 Later = Callable[[], "tuple[list[str], list[str], str] | None"]
-ANY_TIME = (
-    1.0  # login_live: "the last reply is a login failure", however long ago this session started
-)
 
 
 def account_of(transcript: Path) -> str:
@@ -47,8 +44,35 @@ def account_of(transcript: Path) -> str:
     return accounts.MAIN if folder == ".claude" else folder.lstrip(".")
 
 
-def failed_on_login(transcript: Path | None) -> bool:
-    return identity.login_live(transcript, ANY_TIME) is True
+def _last_turn(transcript: Path | None) -> tuple[str, float] | None:
+    """(its error or "", when) of the session's last reply; None when there is none to read. A reply that only says the API
+    failed for another reason is "api"."""
+    if transcript is None:
+        return None
+    try:
+        with transcript.open("rb") as f:
+            f.seek(max(0, transcript.stat().st_size - 256_000))
+            tail = f.read().decode(errors="replace").splitlines()
+    except OSError:
+        return None
+    for line in reversed(tail):
+        try:
+            row = json.loads(line)
+            if row.get("type") != "assistant" or row.get("isSidechain"):
+                continue
+            at = datetime.fromisoformat(str(row["timestamp"]).replace("Z", "+00:00")).timestamp()
+        except (ValueError, KeyError, AttributeError):
+            continue
+        if row.get("error") == "authentication_failed":
+            return "authentication_failed", at
+        return "api" if row.get("isApiErrorMessage") else "", at
+    return None
+
+
+def failed_at(transcript: Path | None) -> float | None:
+    """When the last turn failed on the login; None when it did not."""
+    turn = _last_turn(transcript)
+    return turn[1] if turn and turn[0] == "authentication_failed" else None
 
 
 def restart(
@@ -98,8 +122,12 @@ def _member(sup: TeamSupervisor, spec: TeamSpec, status: str, m: Member, label: 
     if transcript is None:
         return None
     own = account_of(transcript) if spec.observed(m) else spec.policies.claude_account
-    if own != label or not failed_on_login(transcript):
+    failed = failed_at(transcript) if own == label else None
+    if failed is None:
         return None
+    watch = getattr(sup, "signin_watch", None)  # one restart per renewal (signin_watch)
+    if watch and (verdict := watch.may(sup, m.agent_id, label, failed)) != "go":
+        return False if verdict == "again" else None
     if status != "running" or mem.get("paused") or sup._held(spec) or m.agent_id in mem.get("ops", {}):  # fmt: skip
         return False
     up = sup.t.has_session(spec.tmux_session) and m.window in sup.t.windows(spec.tmux_session)
@@ -115,9 +143,11 @@ def _member(sup: TeamSupervisor, spec: TeamSpec, status: str, m: Member, label: 
     )  # a prompt of a person's that failed is typed again
     mem.setdefault("login_relaunch", {})[m.agent_id] = now
     sup.reg.save_memory(spec.slug, mem)
+    if spec.observed(m) and not sup.launcher.token_available(spec, m):
+        return False
+    if watch:
+        watch.ledger.did(m.agent_id, label)
     if spec.observed(m):
-        if not sup.launcher.token_available(spec, m):
-            return False
         ok = sup.launcher.restore_member(spec, m, sid)
     else:
         ok = sup.launcher.start_member(spec, replace(m, session_id=sid))
@@ -139,11 +169,11 @@ def _newest(service: str) -> Path | None:
     return max(found, key=lambda p: p.stat().st_mtime) if found else None
 
 
-def _stopped(service: str, label: str) -> bool:
-    """It runs under this account and its last turn failed on the login."""
+def _stopped(service: str, label: str) -> float | None:
+    """When it stopped on the login, if it runs under this account and its last turn failed so."""
     folder = accounts.folder(service)
     own = folder.name.lstrip(".") if folder and folder.name != ".claude" else accounts.MAIN
-    return own == label and failed_on_login(_newest(service))
+    return failed_at(_newest(service)) if own == label else None
 
 
 def _in_use(sup: TeamSupervisor, session: str) -> str:
@@ -158,10 +188,15 @@ def _in_use(sup: TeamSupervisor, session: str) -> str:
 
 
 def _librarian(sup: TeamSupervisor, label: str, run: Callable[..., Any]) -> bool | None:
-    if not _stopped(LIBRARIAN, label):
-        return None
-    if sup.t.has_session(LIBRARIAN) and _in_use(sup, LIBRARIAN):
+    if (failed := _stopped(LIBRARIAN, label)) is None or not sup.t.has_session(LIBRARIAN):
+        return None  # no session: someone stopped it, or its own watchdog is about to start it
+    watch = getattr(sup, "signin_watch", None)
+    if watch and (verdict := watch.may(sup, LIBRARIAN, label, failed)) != "go":
+        return False if verdict == "again" else None
+    if _in_use(sup, LIBRARIAN):
         return False
+    if watch:
+        watch.ledger.did(LIBRARIAN, label)
     script = str(launcher.repo_root() / "scripts" / "librarian.sh")
     for step in ("stop", "start"):
         if run(["bash", script, step], capture_output=True, timeout=60, check=False).returncode:
@@ -178,35 +213,24 @@ def _librarian(sup: TeamSupervisor, label: str, run: Callable[..., Any]) -> bool
 
 
 def _turn_since(transcript: Path, since: float) -> bool | None:
-    """Did a turn after `since` work? True = yes, False = it failed on the login, None = no reply yet."""
-    try:
-        with transcript.open("rb") as f:
-            f.seek(max(0, transcript.stat().st_size - 256_000))
-            tail = f.read().decode(errors="replace").splitlines()
-    except OSError:
+    """Did a turn after `since` work? True = yes, False = it failed on the login, None = no reply that tells yet."""
+    turn = _last_turn(transcript)
+    if turn is None or turn[1] <= since or turn[0] == "api":
         return None
-    for line in reversed(tail):
-        try:
-            row = json.loads(line)
-            if row.get("type") != "assistant" or row.get("isSidechain"):
-                continue
-            if datetime.fromisoformat(str(row["timestamp"]).replace("Z", "+00:00")).timestamp() <= since:  # fmt: skip
-                return None
-        except (ValueError, KeyError, AttributeError):
-            continue
-        if row.get("error") == "authentication_failed":
-            return False
-        return None if row.get("isApiErrorMessage") else True
-    return None
+    return turn[0] == ""
 
 
 def _jarvis(sup: TeamSupervisor, label: str, run: Callable[..., Any]) -> Later | None:
     """None = not this one's business (another account, or it still works: left alone)."""
-    if not _stopped(JARVIS, label):
+    if (failed := _stopped(JARVIS, label)) is None:
         return None
 
     def left(why: str) -> Later:
         return lambda: ([], [JARVIS], SAY_JARVIS_LEFT.format(why=why))
+
+    watch = getattr(sup, "signin_watch", None)
+    if watch and (verdict := watch.may(sup, JARVIS, label, failed)) != "go":
+        return left("it is still signed out after a restart") if verdict == "again" else None
 
     # ending its session is safe only while something starts it again
     job = run(["launchctl", "print", f"gui/{os.getuid()}/{JARVIS_SERVICE}"], capture_output=True, text=True, timeout=10, check=False)  # fmt: skip
@@ -215,6 +239,8 @@ def _jarvis(sup: TeamSupervisor, label: str, run: Callable[..., Any]) -> Later |
     if sup.t.has_session(JARVIS) and (why := _in_use(sup, JARVIS)):
         return left(why)
     since = sup.clock()
+    if watch:
+        watch.ledger.did(JARVIS, label)
     if sup.t.has_session(JARVIS):
         sup.t.kill_session(JARVIS)
     sup.log("signin_restart", member=JARVIS)
