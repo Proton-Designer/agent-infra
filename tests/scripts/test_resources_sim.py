@@ -82,4 +82,6 @@ def test_replay_reads_the_two_records_and_trims_when_the_disk_was_short(tmp_path
     got, state = frame.Result(), tmp_path / "state"
     state.mkdir()
     trim.replay(readings, state, got)
-    assert got.broken == 0 and got.seen["trims"] == 3, got.seen  # the alarm, then twice under 25 GB
+    assert got.broken == 0 and got.seen["trims"] == 2, (
+        got.seen
+    )  # the alarm, then the first look under 25 GB that is due

@@ -257,7 +257,8 @@ class Cleaner:
         self._remember()  # before the machine is asked: a pass that dies half way must not trim again within the hour
         if self.command(["colima", "status"]).returncode != 0:
             return
-        room = trim_room(self.home, self.command, self.held or held_bytes)
+        made_up = {"held_of": self.held} if self.held else {}
+        room = trim_room(self.home, self.command, **made_up)
         if self.free() >= LOW and (room or 0) <= TRIM_OVER:
             return
         practice = self.modes["trim"] != "on"
