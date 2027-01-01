@@ -455,6 +455,13 @@ def tmux_pane() -> str | None:
     return pane if PANE_RE.match(pane) else None
 
 
+def tmux_socket() -> str | None:
+    """The socket of the tmux server this pane is in ($TMUX is `path,pid,session`): with more than one server a pane id alone
+    names nothing."""
+    path = env("TMUX").rsplit(",", 2)[0]
+    return path if path.startswith("/") and tmux_pane() else None
+
+
 def write_session_record(session_id: str, cwd: str, agent_id: str = "") -> bool:
     """`<session dir>/<session_id>.session.json` for hub_node (contract-resume.md): the node learns
     cwd, config_dir and the token file from THIS record, never from the hub. Atomic, 0600, in the
@@ -468,6 +475,7 @@ def write_session_record(session_id: str, cwd: str, agent_id: str = "") -> bool:
         "token_file": str(token_path(session_id)),
         "agent_id": agent_id,  # hub_node refuses a wake for a different agent (agent_mismatch)
         "tmux_pane": tmux_pane(),  # the node types only into THIS pane, never one the hub names
+        "tmux_socket": tmux_socket(),  # and only in the server it is in
     }
     write_private(session_record_path(session_id), json.dumps(rec))
     return True

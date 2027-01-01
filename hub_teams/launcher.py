@@ -603,9 +603,12 @@ class TeamLauncher:
             f'HUB_TOKEN="$({token_command(spec, m, self.token_cmd)} || true)"; [ -n "$HUB_TOKEN" ] || exit 3; '
             f"export HUB_TOKEN; exec python3 {q(str(hook))} member-wake"
         )
+        server = self.t.server()
         env = {
             **os.environ,
             "TMUX_PANE": pane,
+            # as inside the pane: the hook records which server it is in
+            "TMUX": f"{server[1]},{server[0]},0" if server else "",
             "HUB_URL": self.hub_url,
             "AGENT_TEAM_AGENT": m.agent_id,
             "AGENT_TEAM_DIR": str(spec.team_dir),
