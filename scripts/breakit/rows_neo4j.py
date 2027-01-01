@@ -8,8 +8,9 @@ import signal
 import time
 from pathlib import Path
 
+from ops import keeper_look as eyes
 from scripts.breakit import copy, guard
-from scripts.breakit.rows import GREEN, RED, Result, row, said_since, watchdog_lines
+from scripts.breakit.rows import GREEN, RED, Result, keeper_lines, row, said_since
 
 PORT = 18787
 NEO4J = "/opt/homebrew/opt/neo4j/bin/neo4j"
@@ -83,18 +84,21 @@ def neo4j_crash(c: copy.Copy, r: Result) -> None:
 @row("neo4j-hang", "Neo4j", "Neo4j frozen (SIGSTOP)")
 def neo4j_hang(c: copy.Copy, r: Result) -> None:
     ensure(c)
-    old, t0, before = c.family("neo4j")[-1], time.time(), len(watchdog_lines(c))
+    old, t0, before = c.family("neo4j")[-1], time.time(), len(keeper_lines(c))
     os.kill(old, signal.SIGSTOP)
+
+    def back() -> bool:
+        family = c.family("neo4j")
+        return bool(family) and copy.ledger.started_at(old) is None and eyes.bolt("127.0.0.1", PORT)
+
     try:
-        time.sleep(420)  # longer than the watchdog takes for the services it does watch
-        lines = [x for x in watchdog_lines(c)[before:] if "neo4j" in x]
-        restarted = c.family("neo4j")[-1:] not in ([], [old])
-        r.detected = (
-            lines[0][:120] if lines else "not within 420 s: the watchdog does not look at Neo4j"
-        )
-        r.recovered = "yes" if restarted else "no: nothing restarts a frozen Neo4j"
+        took = copy.wait_for(back, 660, 2)  # 5 looks, 90 s after TERM, then its start
+        c.note_family("neo4j")
+        lines = [x for x in keeper_lines(c)[before:] if x.startswith("neo4j")]
+        r.detected = "; ".join(x.split(" (")[0] for x in lines) or "not by the keeper"
+        r.recovered = f"{took:.0f} s" if took is not None else "not within 660 s"
         r.says = said_since(c, t0)
-        r.colour = GREEN if restarted else RED
+        r.colour = GREEN if took is not None else RED
     finally:
         if copy.ledger.started_at(old) is not None:
             os.kill(old, signal.SIGCONT)

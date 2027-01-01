@@ -17,26 +17,16 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from scripts.breakit import guard, ledger
+from scripts.breakit import deploy_tools, guard, ledger
 
 REPO = Path(__file__).resolve().parents[2]
 BASE = Path.home() / ".local" / "state" / "agent-infra-drill"
 HUB_PORT, BRAIN_PORT, INDEXER_PORT, ALARM_PORT = 18700, 18710, 18711, 18790
 PATH = "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
-# what scripts/watchdog.sh is given as launchctl: it knows the live labels, so this turns each into the drill's, and refuses
-# everything but looking and signalling
-LAUNCHCTL_SHIM = """#!{python}
-import os, sys
-verb, target = sys.argv[1], sys.argv[-1]
-if verb not in ("print", "kill"):
-    sys.exit(64)
-domain, _, label = target.rpartition("/")
-if not label.startswith("com.agent-infra."):
-    sys.exit(64)
-args = sys.argv[1:-1] + [domain + "/" + {prefix!r} + label.removeprefix("com.agent-infra.")]
-os.execv("/bin/launchctl", ["launchctl", *args])
-"""
+# the jobs the keeper looks after: each gets a second plist under its live label, where the keeper looks for "installed"
+KEPT = ("neo4j", "hub", "brain-mcp", "brain-indexer")
+KEEPER_ON = ",".join(KEPT)
 
 
 def launchctl(*args: str) -> subprocess.CompletedProcess[str]:
@@ -67,7 +57,14 @@ def chain(
         str(repo / "ops" / "supervise.py"),
         *flags,
     ]  # as `ops run` execs it
-    return ["/bin/sh", "-c", '"$0" "$@"; exit $?', *wrapper, *argv]
+    return ["/bin/sh", "-c", PARENT, *wrapper, *argv]
+
+
+# as `uv run` does: a TERM to the job is passed on and the parent waits for its child to end
+PARENT = (
+    '"$0" "$@" & c=$!; trap "kill -TERM $c 2>/dev/null" TERM; wait $c; s=$?; '
+    "while kill -0 $c 2>/dev/null; do wait $c; s=$?; done; exit $s"
+)
 
 
 def job(name: str) -> str:
@@ -119,7 +116,7 @@ class Copy:
         if left := self.ledger.end_all():  # what an earlier run that crashed left behind
             print("ended what an earlier run left:", ", ".join(left))
         self.root = self.base / time.strftime("run-%H%M%S")
-        for name in ("home", "tmp", "tmux", "data", "logs", "jobs", "bin", "state"):
+        for name in ("home", "tmp", "tmux", "data", "logs", "jobs", "bin", "state", "agents"):
             (self.root / name).mkdir(parents=True, exist_ok=True)
         (self.root / "data" / "hub").mkdir(exist_ok=True)
         (self.root / "tmux" / f"tmux-{os.getuid()}").mkdir(
@@ -127,9 +124,17 @@ class Copy:
         )  # tmux -S needs the folder
         self.data, self.logs = self.root / "data", self.root / "logs"
         self.db = self.data / "hub" / "hub.db"  # where ops looks for it
-        shim = self.root / "bin" / "launchctl"
-        shim.write_text(LAUNCHCTL_SHIM.format(python=sys.executable, prefix=guard.LABEL_PREFIX))
-        shim.chmod(0o755)
+        self.agents = self.root / "agents"
+        self.shim = self.root / "bin" / "launchctl"
+        self.shim.write_text(
+            deploy_tools.LAUNCHCTL.format(
+                python=sys.executable, root=str(self.root), prefix=guard.LABEL_PREFIX
+            )
+        )
+        self.shim.chmod(0o755)
+        forced = self.env()
+        del forced["PYTHONPATH"]
+        (self.root / "state" / "force_env.json").write_text(json.dumps(forced))
         self.tokens: dict[str, str] = {}
         self.alarms: Alarms | None = None
 
@@ -149,6 +154,14 @@ class Copy:
             "TEAMS_STATE_DIR": str(self.root / "state" / "teams"),
             "HUB_DB_PATH": str(self.db),
             "HUB_PORT": str(HUB_PORT),
+            # nothing of the copy may fall back to the live launchctl, plist folder or services
+            "LAUNCHCTL": str(self.root / "bin" / "launchctl"),
+            "AGENTS_DIR": str(self.root / "agents"),
+            "KEEPER_ASK_HUB": f"http://127.0.0.1:{HUB_PORT}/readyz",
+            "KEEPER_ASK_BRAIN_MCP": f"http://127.0.0.1:{BRAIN_PORT}/healthz",
+            "KEEPER_ASK_BRAIN_INDEXER": f"http://127.0.0.1:{INDEXER_PORT}/healthz",
+            "KEEPER_ASK_NEO4J": "bolt://127.0.0.1:18787",
+            "KEEPER_ASK_OLLAMA": "http://127.0.0.1:18799/",
         }
         return guard.env({**base, **more}, self.root)
 
@@ -184,6 +197,9 @@ class Copy:
         path = self.root / "jobs" / f"{label}.plist"
         path.write_bytes(plistlib.dumps(spec))
         self.ledger.job(label)
+        if name in KEPT:
+            live = f"com.agent-infra.{name}"
+            (self.agents / f"{live}.plist").write_bytes(plistlib.dumps({**spec, "Label": live}))
         return path
 
     def start_job(
@@ -192,11 +208,22 @@ class Copy:
         """A launchd job of the drill: kept alive, or run every `every` seconds."""
         path = self.job_file(name, argv, env, every)
         label = path.stem
+        self.off_note(name, False)
         done = launchctl("bootstrap", f"gui/{os.getuid()}", str(path))
         if done.returncode:
             raise RuntimeError(f"launchd did not take {label}: {done.stderr.strip()}")
 
-    def stop_job(self, name: str) -> None:
+    def off_note(self, name: str, on: bool) -> None:
+        """ "Off on purpose" (ops/offnote.py), as `prod.sh stop` writes it: without one the keeper loads the job again."""
+        path = self.data / "run" / "off" / f"com.agent-infra.{name}.json"
+        if not on:
+            path.unlink(missing_ok=True)
+        elif name in KEPT:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"by": "drill", "why": "a row", "until": None}))
+
+    def stop_job(self, name: str, note: bool = True) -> None:
+        self.off_note(name, note)
         launchctl("bootout", job(name))
         end = time.monotonic() + 15
         while self.loaded(name) and time.monotonic() < end:
@@ -252,17 +279,12 @@ class Copy:
         command = chain(self.repo, argv or self.hub_command(), "hub", self.data, takeover)
         self.start_job("hub", command, self.env(**settings))
 
-    def start_watchdog(self, mode: str = "on", every: int = 60) -> None:
-        env = self.env(
-            HUB_WATCHDOG=mode,
-            LAUNCHCTL=str(self.root / "bin" / "launchctl"),
-            HUB_HEARTBEAT_NTFY=f"http://127.0.0.1:{ALARM_PORT}/needs-you",
-            WATCHDOG_HUB_URL=f"http://127.0.0.1:{HUB_PORT}/readyz",
-            WATCHDOG_BRAIN_URL=f"http://127.0.0.1:{BRAIN_PORT}/healthz",
-            WATCHDOG_INDEXER_URL=f"http://127.0.0.1:{INDEXER_PORT}/healthz",
-        )
+    def start_keeper(self, on: str = KEEPER_ON, every: int = 60) -> None:
         self.start_job(
-            "watchdog", ["/bin/bash", str(self.repo / "scripts" / "watchdog.sh")], env, every=every
+            "keeper",
+            ["/bin/bash", str(self.repo / "scripts" / "keeper.sh")],
+            self.env(HUB_KEEPER_ON=on, KEEPER_PYTHONS=sys.executable),
+            every=every,
         )
 
     def start_heartbeat(self) -> None:
@@ -297,7 +319,7 @@ class Copy:
             self.hub_command("scripts.breakit.faulty_hub"),
             DRILL_FAULT=str(self.root / "state" / "fault"),
         )
-        self.start_watchdog()
+        self.start_keeper()
         self.start_heartbeat()
 
     # ------------------------------------------------------------------------------------------------------- look
@@ -333,6 +355,7 @@ class Copy:
         from scripts.breakit import team  # it imports this module
 
         team.end(self)
+        self.stop_job("keeper")  # first: it would load again what is ended after it
         ended = self.ledger.end_all()
         if self.alarms:
             self.alarms.close()
