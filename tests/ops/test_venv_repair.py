@@ -264,6 +264,15 @@ def test_what_the_release_itself_lacks_is_named_and_not_blamed_on_the_network(
     assert "network?" not in deploy.said()
 
 
+def test_a_reinstall_that_fails_is_not_the_releases_fault(deploy, tmp_path, monkeypatch):
+    """A half-there package with no cache and no network: the first two syncs find nothing amiss, only --reinstall fails."""
+    deploy.hub_imports("import a_package_that_is_not_there")
+    _stand_in(tmp_path, monkeypatch, 'case "$*" in *--reinstall*) exit 2 ;; esac; exit 0')
+    assert deploy.plan() == "run" and _try(deploy) == 1
+    assert "could not put the packages in again (no network?)" in deploy.said()
+    assert "the release" not in deploy.said()
+
+
 def test_no_sync_beside_a_deploy(deploy, tmp_path, monkeypatch):
     deploy.python.unlink()
     log = _uv(tmp_path, deploy, monkeypatch)

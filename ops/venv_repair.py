@@ -236,7 +236,7 @@ def work(data: str, deploy: str) -> int:
     try:
         why = read(_memory(run)).get("why") or "it was broken"
         uv = find_uv()
-        by_hand = BY_SYNC
+        by_hand, still = BY_SYNC, None
         if not uv:
             failed = "uv is not on this Mac"
         else:
@@ -249,9 +249,15 @@ def work(data: str, deploy: str) -> int:
             for extra in (["--offline"], [], ["--reinstall"]):
                 left = end - time.monotonic()
                 if left <= 0:
-                    failed = "uv did not finish in 10 minutes"
+                    failed, by_hand = "uv did not finish in 10 minutes", BY_SYNC
                     break
                 if not _sync(uv, deploy, extra, left):
+                    # only this one puts a half-there package in again: if it did not go through, the release is not to blame
+                    if extra == ["--reinstall"] and still and still.startswith(MISSING):
+                        failed, by_hand = (
+                            f"{still}, and uv could not put the packages in again (no network?)",
+                            BY_SYNC,
+                        )
                     continue
                 # a longer look than the keeper's own: nothing is compiled yet in a folder that was just filled
                 still = broken(deploy, run, imports=True, wait=60)
