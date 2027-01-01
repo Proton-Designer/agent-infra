@@ -108,14 +108,25 @@ def keeper_hang(c: copy.Copy, r: Result) -> None:
     t0 = time.time()
     try:
         took = copy.wait_for(lambda: _age_of(beat) > t0 + 5, 660, 2)
+        state = subprocess.run(["/bin/ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, timeout=10, check=False).stdout.strip()  # fmt: skip
+        asked = [x for x in _lines(c, "heartbeat.log") if "the keeper has not run" in x]
         assert c.alarms
         told = [body for _, body in c.alarms.since(t0) if "repairs the hub" in body]
         r.detected = "by the heartbeat: no run for 5 minutes" if told else "not told"
         r.recovered = f"{took:.0f} s" if took is not None else "not within 660 s: it stays frozen"
         r.says = said_since(c, t0)
-        r.colour = GREEN if took is not None else RED
+        # what ended the frozen run: a new run alone proves nothing while the old one still stands there
+        r.note = (f"frozen run {'gone' if not state else 'still there, ' + state}; the heartbeat asked for a start {len(asked)} time(s)")  # fmt: skip
+        r.colour = GREEN if took is not None and not state else RED
     finally:
         _wake([pid])
+
+
+def _lines(c: copy.Copy, name: str) -> list[str]:
+    try:
+        return (c.logs / name).read_text().splitlines()
+    except OSError:
+        return []
 
 
 @row("heartbeat-hang", "heartbeat", "one run of scripts/heartbeat.sh frozen (SIGSTOP)")
