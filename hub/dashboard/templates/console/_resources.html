@@ -12,7 +12,8 @@
 <ul class="rm-res">{% for r in p.readings %}<li{% if not r.known %} class="rm-none"{% endif %}><div class="rm-row"><b>{{ r.label }}</b><span>{{ r.text }}</span></div>
 {% if r.pct is not none %}<svg class="rm-bar" viewBox="0 0 100 6" preserveAspectRatio="none" role="img" aria-label="{{ r.label }} {{ r.pct|round|int }}% used"><rect class="trk" width="100" height="6"/><rect class="fill" width="{{ r.pct }}" height="6"/></svg>{% endif %}
 {% if r.forecast %}<div class="muted small">{{ r.forecast }}</div>{% endif %}</li>{% endfor %}</ul>
-<div class="rm-cols">
+{% for s in p.would_sleep %}<p class="muted small">Would sleep: {{ s.agent }}{% if s.quiet %} (quiet {{ s.quiet }}){% endif %}.</p>
+{% endfor %}<div class="rm-cols">
 <div><h3>Who uses the memory</h3>{% if p.owners %}<ul class="rm-list">{% for o in p.owners %}<li class="rm-row"><span>{{ o.owner }}{% if o.idle %} <span class="muted">{{ o.idle }}</span>{% endif %}</span><span>{{ o.size }}</span></li>{% endfor %}{% if p.more %}<li class="rm-row muted"><span>everything else</span><span>{{ p.more_size }}</span></li>{% endif %}</ul>{% else %}<p class="muted">Not known.</p>{% endif %}</div>
 <div><h3>Left behind</h3>{% if p.leftovers %}<ul class="rm-list">{% for x in p.leftovers %}<li><div class="rm-row"><span>{{ x.what }}{% if x.count > 1 %} × {{ x.count }}{% endif %}</span><span class="rm-tag">{{ x.would }}</span></div>
 <div class="muted small">{{ x.owner }} · {{ x.size }}{% if x.age %} · {{ x.age }} old{% endif %}{% if x.why %} · {{ x.why }}{% endif %}</div></li>{% endfor %}</ul>{% else %}<p class="muted">Nothing left behind.</p>{% endif %}</div>

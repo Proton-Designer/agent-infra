@@ -95,6 +95,9 @@ class FakeHub:
     def pause_order(self, host):
         return None
 
+    def job_line(self, host):
+        return {}
+
     def list_directives(self, team_id):
         return self.directives
 

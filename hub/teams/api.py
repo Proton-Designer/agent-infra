@@ -24,6 +24,7 @@ from hub.teams import (
     directives,
     discipline,
     files,
+    jobline,
     pipeline,
     provision,
     reports,
@@ -771,6 +772,20 @@ async def host_doorbells(
 
     host = await provision._only_own_host(db, ctx, None) or host  # noqa: SLF001
     return {"doorbells": await ladder.collect_for_host(db, host) if host else []}
+
+
+@router.get("/v1/job-line")
+async def host_job_line(
+    host: str | None = None,
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    """RM-4: the cards of this machine's teams as agent-job's queue needs them (the supervisor writes the answer to a local
+    file). The same callers as the doorbells."""
+    if not provision._can_drive(ctx):  # noqa: SLF001
+        raise HubError(403, "only a director/host identity can ask for the job line")
+    host = await provision._only_own_host(db, ctx, None) or host  # noqa: SLF001
+    return await jobline.for_host(db, host or "")
 
 
 @router.get("/v1/provision-runs/{run_id}")

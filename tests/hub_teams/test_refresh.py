@@ -74,6 +74,13 @@ def test_the_screen_holds_it(tmp_path, screen, said):
     assert len(got) == 1 and said in got[0]
 
 
+def test_an_empty_box_over_a_footer_with_a_shell_is_not_called_typed(tmp_path):
+    shell = IDLE.replace("(shift+tab to cycle)", "· 1 shell · ↓ to manage")
+    got = why(tmp_path, screen=shell)
+    assert got == ["its screen is not a plain empty prompt"]  # held, and not for a wrong reason
+    assert "typed" in why(tmp_path, screen=shell.replace("❯ \n", "❯ half\n"))[0]
+
+
 def test_a_command_a_job_or_a_timer_holds_it(tmp_path):
     shell = proc(
         102, 101, "/bin/zsh -c source /x/.claude/shell-snapshots/snapshot-zsh-1.sh && sleep 600"
@@ -210,3 +217,22 @@ def test_nothing_in_it_can_restart_anything():
         "killall",
     ):
         assert word not in source
+
+
+def test_the_hub_hears_of_every_member_with_its_codes_and_an_hour_of_quiet(tmp_path):
+    folder = tmp_path / ".claude" / "projects" / "p"
+    folder.mkdir(parents=True)
+    sid = "11111111-2222-3333-4444-555555555555"
+    (folder / f"{sid}.jsonl").write_text(record("assistant", 1800) + "\n")
+    r = looker(tmp_path, [member(tmp_path, agent="small", bytes=200 * MB, spec_sid=sid)])
+    r.look(NOW, [CLAUDE], {})
+    assert r.facts == [{"agent": "small", "why": ["talk"], "quiet_s": 1800}]
+    r.look(NOW + 1800, [CLAUDE], {})
+    assert r.facts == [{"agent": "small", "why": [], "quiet_s": 3600}]
+    r.jobs = lambda: {"small"}
+    r.screen = lambda s, w: TYPED
+    r.look(NOW + 1800, [CLAUDE], {})
+    assert r.facts[0]["why"] == ["typed", "job"]
+    r.members = lambda state, procs: []
+    r.look(NOW + 1900, [CLAUDE], {})
+    assert r.facts == []

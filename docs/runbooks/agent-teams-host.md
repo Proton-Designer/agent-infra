@@ -92,6 +92,23 @@ Not exercised live (covered by tests on a fake claude): compaction at a threshol
 New team asks for it when `HUB_PLAN_ACCOUNTS` names more than one (`main=@a,claude-b=@b`). The team's policy `claude_account` holds the label; the host turns it into its own folder (`main` = `~/.claude` with `CLAUDE_CONFIG_DIR` unset, `claude-b` = `~/.claude-b`) and refuses a start when nobody is signed in there. Usage pauses follow that account. A stopped team can be switched on its page: its next start continues from the RESUME_PLANs. Conversations stay in the account they were held in: the first start there begins new ones, and switching back reopens the old ones.
 On creation and on Start the host opens one window attached to the team's tmux session: Ghostty for `main`, Terminal for any other. Closing it stops nothing; none opens when the session is already on screen.
 
+## agent-job: the order of the line by card (practice)
+
+The old order still decides every start (`--urgent` counts as before). Beside it, each start writes to
+`~/.local/state/agent-jobs/door.jsonl` the job's card and rank, how many waited, and under `would` who the new order would
+have picked when that is another (test and build only; deploys keep their own slot and order): urgent card (Ayman's mark first, then the longest wait), waited over 1 h, release (the job
+runs on the commit somebody holds the turn to ship for, or it was started with `--card` of the card marked below), card whose review verdict is still missing or that another card waits on, the rest (short before long); equal ones
+take turns by team.
+
+- The card is `--card <id>`, else the card of the branch the job runs in (`uv run --directory` and `make -C` are followed; a
+  `cd` inside `sh -c` is not).
+- The supervisor writes `line.json` beside the queue every minute from `GET /v1/job-line`. Missing or older than 15 minutes:
+  every job is "the rest", and the line says so (`line_file`). The log says `job_line_failed` once per kind of failure.
+- Urgent counts when Ayman or a team lead posted the card with that priority; a card's priority cannot be changed later.
+- While a job queued by an older copy of `agent-job` waits, the old order holds for all (`old_copy`).
+- A team that does not ship with the turn: its lead runs `agent-job release --card ID` (`--off` takes it back), and the jobs
+  of the release check are started with that `--card`. One card per team; the mark ends after 6 h or when the card is done.
+
 ## The resources program (`hub_teams/resources/`)
 
 A small program of its own: it reads memory, disk, CPU, programs and the plan, ties each process to an owner, and writes
@@ -105,7 +122,13 @@ restarts nothing ("practice": leftovers only say what a later step would do). It
 - A figure that could not be read says "not known" and never lets the level fall.
 - Refresh, in practice (`refresh.py`): once a minute it asks which grown sessions and services could be restarted now, and restarts
   nothing. Each verdict with its reasons is in `refresh.jsonl`; what the panel shows goes to `did.jsonl` once a day for each.
-  `HUB_REFRESH=off` stops it looking. The growth lines (450 MB a session, 600 MB a service) are first values from one evening.
+  `HUB_REFRESH=off` stops it looking (and with it the "who may sleep" lines below). The growth lines (450 MB a session, 600 MB a service) are first values from one evening.
+- Who may sleep, in practice (RM-6 step 1): **nothing is put to sleep yet.** Each agent and team is "always on" or "sleeps when idle"
+  (the default), set on its page ("When idle"); an agent's own setting wins over its team's. First values: Jarvis, the Brain librarian
+  and team `agent-hub` are always on. The program sends what this machine holds against each member (turn, command, job, timer,
+  typed words, question, a conversation that moved within an hour); the hub adds what only it knows (the setting, an unread message,
+  an open question, a directive not yet answered, a card waiting for its verdict, a card worked on in the last 3 h) and keeps a line in `sleep_practice` on each
+  change and every 10 minutes (7 days). The resource panel says who would sleep. With the hub out of reach no line is written.
 
 ### The clean pass (`python -m scripts.resources_clean`)
 

@@ -11,6 +11,7 @@ from hub.console import timefmt
 from hub.console.text import reveal
 from hub.db.conn import Database
 from hub.machines import service
+from hub.teams import sleep
 
 STALE_S = 180  # older than this and the panel says "not known since ..."
 MAX_ROWS = 8
@@ -142,6 +143,7 @@ def panel(
     name: str,
     res: dict[str, Any] | None,
     at: datetime,
+    sleepers: list[dict[str, Any]] | None = None,
     order: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     out: dict[str, Any] = {
@@ -188,7 +190,16 @@ def panel(
         cost.append(f"{size(own['bytes'])} of memory")
     if own.get("cpu_pct") is not None:
         cost.append(f"{own['cpu_pct']:g}% of one core")
+    here = {m.get("agent") for m in res.get("members") or []}  # this machine's members only
     return out | {
+        "would_sleep": [
+            {
+                "agent": x["agent_id"],
+                "quiet": span(x["quiet_s"]) if x["quiet_s"] is not None else "",
+            }
+            for x in sleepers or []
+            if x["agent_id"] in here
+        ],
         "fresh": True,
         "pause": _pause(res.get("pause"), order),
         "acting": ", ".join(reveal(k) for k in res.get("on") or []),
@@ -218,8 +229,9 @@ def panel(
 async def panels(db: Database) -> list[dict[str, Any]]:
     """The hub's own machine always, and any other that has sent a picture."""
     at = datetime.now(UTC)
+    sleepers = await sleep.would_now(db, at)
     return [
-        panel(m["host"], m["name"], res, at, await service.pause_order(db, m["host"]))
+        panel(m["host"], m["name"], res, at, sleepers, await service.pause_order(db, m["host"]))
         for m in await service.list_machines(db, at)
         if (res := m["metrics"].get("resources")) or m["host"] == service.OWN
     ]

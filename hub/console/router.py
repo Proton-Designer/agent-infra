@@ -26,6 +26,7 @@ from hub.rooms import service as rooms
 from hub.rooms.errors import HubError
 from hub.rooms.service import dm_room_id
 from hub.teams import common as teams_common
+from hub.teams import sleep
 from hub.trust import service as trust
 
 log = logging.getLogger(__name__)
@@ -121,6 +122,41 @@ async def resources_fragment(
     return render(
         request, "console/_resources.html", resource_panels=await resources.panels(get_db(request))
     )
+
+
+async def _sleep_setting(
+    request: Request, kind: str, ident: str, saved: bool = False
+) -> HTMLResponse:
+    got = await sleep.setting(get_db(request), kind, ident) if kind in ("agent", "team") else None
+    if got is None:
+        raise HTTPException(404, detail={"code": "not_found", "message": "no such agent or team"})
+    return render(
+        request, "console/_sleep_setting.html", kind=kind, ident=ident, saved=saved, **got
+    )
+
+
+@router.get("/sleep/{kind}/{ident}", response_class=HTMLResponse)
+async def sleep_setting(
+    kind: str, ident: str, request: Request, ctx: AuthContext = Depends(auth.owner)
+) -> HTMLResponse:
+    """RM-6: "always on" or "sleeps when idle", of one agent or one team."""
+    return await _sleep_setting(request, kind, ident)
+
+
+@router.post("/sleep/{kind}/{ident}", response_class=HTMLResponse)
+async def sleep_save(
+    kind: str,
+    ident: str,
+    request: Request,
+    mode: str = Form(default="", max_length=10),
+    ctx: AuthContext = Depends(auth.owner),
+) -> HTMLResponse:
+    auth.check_csrf(request)
+    await _sleep_setting(request, kind, ident)  # 404 before anything is written
+    if mode not in ("", sleep.ALWAYS, sleep.SLEEPS):
+        raise HTTPException(422, detail={"code": "bad_request", "message": "bad setting"})
+    await sleep.set_mode(get_db(request), kind, ident, mode or None, ctx.agent_id)
+    return await _sleep_setting(request, kind, ident, saved=True)
 
 
 @router.get("/fragments/needs", response_class=HTMLResponse)

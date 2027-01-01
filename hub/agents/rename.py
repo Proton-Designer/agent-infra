@@ -29,10 +29,15 @@ ID_COLUMNS = frozenset(
         ("task_blockers", "on_id"),
         ("attention_items", "source"),
         ("card_second_reviews", "named_by"),
+        ("sleep_settings", "id"),
+        ("sleep_settings", "set_by"),
     }
 )
 # a column that holds an agent's id only in some rows: which ones
-ONLY = {("domain_owners", "owner_id"): " AND owner_kind='agent'"}
+ONLY = {
+    ("domain_owners", "owner_id"): " AND owner_kind='agent'",
+    ("sleep_settings", "id"): " AND kind='agent'",  # its other rows hold team ids
+}
 JSON_LISTS = (("messages", "mentions"), ("messages", "cc"), ("goals", "authors"))
 
 

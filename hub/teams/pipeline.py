@@ -707,6 +707,7 @@ async def move_task(
                 + (f"\n{note}" if note else "")
                 + f" (task {task_id})",
                 {"kind": "task_sent_back", "task_id": task_id, "team_id": team["id"]},
+                wrote=bool(note),
             )
     await _rollup(db, state, task_id)
     out = await get_task(db, ctx, task_id)
@@ -822,23 +823,29 @@ async def _card_dms_lately(db: Database, sender: str, to: str, data: dict[str, A
 
 
 async def _dm(
-    db: Database, state: Any, ctx: AuthContext, to: str, text: str, data: dict[str, Any]
-) -> bool:
-    """DM `to` from the acting agent (the commit rings the existing wake doorbell). Never raises."""
+    db: Database, state: Any, ctx: AuthContext, to: str, text: str, data: dict[str, Any], *,
+    wrote: bool = False,
+) -> bool:  # fmt: skip
+    """DM `to` about what `ctx` did (the commit rings the existing wake doorbell). Never raises.
+
+    `wrote`: the text holds words `ctx` typed (a note, a reason, a verdict). Without it the words are the hub's, and when Ayman is
+    the actor they go out as the hub: under his name the reader takes them as his own order. An agent's name on them carries no
+    authority, and keeps its send limit and the repeat reminder."""
     from hub.messages import service as messages
 
     try:
         if to == ctx.agent_id:
             return False
+        who = blockers.HUB if cm.is_owner(ctx) and not wrote else ctx
         try:
-            free = await _card_dms_lately(db, ctx.agent_id, to, data) < CARD_DMS_PER_HOUR
+            free = await _card_dms_lately(db, who.agent_id, to, data) < CARD_DMS_PER_HOUR
         except Exception:  # not counted: then it is an ordinary message, never an unlimited one
             cm.log.warning("card DMs not counted", extra={"to": to}, exc_info=True)
             free = False
         sent = await messages.send_dm(
-            db, ctx, to, text, data=data, limits=get_limits(state), card_event=free
+            db, who, to, text, data=data, limits=get_limits(state), card_event=free
         )
-        await messages.notify_committed(state, db, sent, ctx.agent_id)
+        await messages.notify_committed(state, db, sent, who.agent_id)
         return True
     except Exception as e:
         cm.log.warning("team DM failed", extra={"to": to, "err": str(e)[:200]})
@@ -929,6 +936,7 @@ async def notify_blocker(db: Database, state: Any, ctx: AuthContext, blocker_id:
         if await _dm(
             db, state, ctx, b["on_id"],
             f"Blocked: '{title}' ({team['name']}) is blocked on you. {b['reason']} (task {b['task_id']})", data,
+            wrote=True,
         ):  # fmt: skip
             sent.append(f"dm:{b['on_id']}")
     elif b["on_kind"] == "team":
@@ -938,7 +946,7 @@ async def notify_blocker(db: Database, state: Any, ctx: AuthContext, blocker_id:
         if target:
             text = f"Blocked: '{title}' ({team['name']}) is blocked on team {target['name']}. {b['reason']} (task {b['task_id']})"
             if target["lead_agent_id"] and await _dm(
-                db, state, ctx, target["lead_agent_id"], text, data
+                db, state, ctx, target["lead_agent_id"], text, data, wrote=True
             ):
                 sent.append(f"dm:{target['lead_agent_id']}")
             if target["room_id"]:
@@ -1217,11 +1225,12 @@ async def unblock_task(
                 + f" (task {task_id})"
             )
             data = {"kind": "task_unblocked", "task_id": task_id, "team_id": team["id"]}
+            typed = bool(note) and not quiet  # a quiet end carries the hub's own note
             for asked in await reviews.waiting_on(db, task_id) if back == "review" else []:
-                await _dm(db, state, ctx, asked, text, data)  # its turn again
+                await _dm(db, state, ctx, asked, text, data, wrote=typed)  # its turn again
             if r["assignee_id"]:
                 if not quiet:
-                    await _dm(db, state, ctx, r["assignee_id"], text, data)
+                    await _dm(db, state, ctx, r["assignee_id"], text, data, wrote=typed)
             elif team["room_id"]:
                 await _room_system(db, state, team["room_id"], text, team["lead_agent_id"])
     await cm.emit(

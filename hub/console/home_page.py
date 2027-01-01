@@ -15,7 +15,7 @@ from hub.auth.limiter import client_ip
 from hub.console import home, needs_card, service
 from hub.console.compress import Compressed
 from hub.console.home_cmd import CommandError, parse_command
-from hub.console.text import MARKS
+from hub.console.text import unmarked
 from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, render
 from hub.limits import get_limits
@@ -69,7 +69,7 @@ async def latest_reply(db: Any, owner_id: str) -> dict[str, Any] | None:
         "name": home.friendly_name(who, info.get(who)) if who else None,
         "href": f"/dashboard/channels/{cmd['room_id']}",
         "from": row["sender_id"] if row else (peer["agent_id"] if peer else None),
-        "text": service.trunc(MARKS.sub("", row["body"] or ""), REPLY_MAX) if row else None,
+        "text": service.trunc(unmarked(row["body"] or ""), REPLY_MAX) if row else None,
         "ago": service.ago(row["created_at"]) if row else None,
         "asked_ago": service.ago(cmd["created_at"]),
     }

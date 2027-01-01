@@ -1382,6 +1382,38 @@ class TeamSupervisor:
         t.start()
         return t
 
+    # ------------------------------------------------------------------ the cards behind agent-job's queue (RM-4)
+    def write_job_line(self) -> bool:
+        """`line.json` beside the queue: what the hub knows of each open card of this host's teams. Written only from an answer:
+        with the hub away the old file ages, and after 15 minutes every job is "the rest"."""
+        got = self.api.job_line(self.host)
+        if not all(isinstance(got.get(k), dict) for k in ("cards", "branches", "members")):
+            return False
+        path = jobs.state_dir() / jobs.LINE_FILE
+        tmp = path.with_suffix(f".{os.getpid()}")
+        tmp.write_text(json.dumps({**got, "at": time.time()}))  # the clock agent-job reads it by
+        tmp.replace(path)
+        return True
+
+    def start_job_line(self, every: float = 60.0) -> threading.Thread:
+        """Its own thread: a hub that answers slowly must delay nothing else."""
+
+        def loop() -> None:
+            failed = ""
+            while True:
+                try:
+                    self.write_job_line()
+                    failed = ""
+                except Exception as e:  # noqa: BLE001  tried again next time
+                    if type(e).__name__ != failed:  # once, not every minute of an outage
+                        failed = type(e).__name__
+                        self.log("job_line_failed", error=f"{failed}: {str(e)[:120]}")
+                time.sleep(every)
+
+        t = threading.Thread(target=loop, daemon=True, name="job-line")
+        t.start()
+        return t
+
     # ------------------------------------------------------------------ the console's Pause for the resource manager (RM-7)
     def apply_pause_order(self) -> bool:
         """The console's button into this machine's pause file, which is what every action of the manager reads. With the hub

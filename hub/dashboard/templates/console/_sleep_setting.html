@@ -1,0 +1,9 @@
+{# RM-6: may this agent or team be put to sleep when idle. Practice only: the setting is read by the practice log, nothing else. #}
+<h{{ 3 if kind == "team" else 4 }}>When idle</h{{ 3 if kind == "team" else 4 }}>
+<form class="ad-give" hx-post="/dashboard/sleep/{{ kind }}/{{ ident|urlencode }}" hx-target="closest [data-sleep]" hx-swap="innerHTML">
+<select name="mode" aria-label="When idle" data-qa="sleep-mode">
+{% if kind == "agent" %}<option value=""{% if not mode %} selected{% endif %}>Like {{ "its team" if team else "the default" }}: {{ "always on" if inherited == "always" else "sleeps when idle" }}</option>
+<option value="sleeps"{% if mode == "sleeps" %} selected{% endif %}>Sleeps when idle</option>{% else %}<option value=""{% if mode != "always" %} selected{% endif %}>Sleeps when idle</option>{% endif %}
+<option value="always"{% if mode == "always" %} selected{% endif %}>Always on</option>
+</select><button type="submit">Save</button></form>
+<p class="muted small">{% if saved %}Saved. {% endif %}Practice only for now: nothing is put to sleep.</p>
