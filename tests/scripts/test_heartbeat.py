@@ -288,17 +288,18 @@ def _handed(rig: Rig) -> list[Path]:
     return sorted(folder.iterdir()) if folder.is_dir() else []
 
 
-def test_the_keepers_words_about_another_service_go_to_a_hub_that_is_ready(tmp_path):
+@pytest.mark.parametrize("name", ["keeper-librarian", "settings"])
+def test_the_keepers_words_about_another_service_go_to_a_hub_that_is_ready(tmp_path, name):
     rig = Rig(tmp_path)
     (tmp_path / "readyz").write_text(readyz(ARMED))
-    _say(rig, "keeper-librarian")
+    _say(rig, name)
     rig.run()
     rig.run()
     assert "ntfy" not in rig.calls()
     (one,) = _handed(rig)  # once
-    assert attention._HANDED.match(one.name) and one.name.endswith(".keeper-librarian")
+    assert attention._HANDED.match(one.name) and one.name.endswith(f".{name}")
     assert one.read_text() == "It does not answer. \n"
-    _say(rig, "keeper-librarian", "It does not answer, and restarting did not help.\n")
+    _say(rig, name, "It does not answer, and restarting did not help.\n")
     rig.run()
     assert "ntfy" not in rig.calls() and len(_handed(rig)) in (
         1,
@@ -328,12 +329,13 @@ def test_words_about_the_hub_its_data_and_the_keeper_itself_go_straight_out(tmp_
     assert rig.calls().count("ntfy") == (0 if name == "keeper" else 1) and _handed(rig) == []
 
 
+@pytest.mark.parametrize("name", ["keeper-librarian", "settings"])
 @pytest.mark.parametrize("says", [None, "not ready"])
-def test_with_the_hub_away_or_not_ready_they_go_straight_out_once(tmp_path, says):
+def test_with_the_hub_away_or_not_ready_they_go_straight_out_once(tmp_path, says, name):
     rig = Rig(tmp_path)
     if says:
         (tmp_path / "readyz").write_text(readyz(ARMED, says))
-    _say(rig, "keeper-librarian")
+    _say(rig, name)
     rig.run()
     rig.run()
     assert rig.calls().count("ntfy") == 1 and _handed(rig) == []
@@ -409,19 +411,23 @@ printf "${{code:-200}}"
         f"trap '' XFSZ; ulimit -f 0; exec /bin/bash {ROOT}/scripts/heartbeat.sh 2>>{tmp_path}/log"
     )
 
-    def rings(runs: int) -> list[str]:
+    _say(rig, "backup", "The hub's backup has failed twice in a row.\n")  # waits all along
+
+    def rings(runs: int, minute: str = "30") -> list[str]:
         for d in calls.iterdir():
             d.rmdir()
         env = {k: v for k, v in os.environ.items() if not k.startswith("HUB_")}
         env |= {"CURL": str(rig.bin / "curl"), "SECURITY": str(rig.bin / "security"), "MEMORY_PRESSURE": str(rig.bin / "memory_pressure"),
                 "AGENT_INFRA_DATA": str(rig.data), "HUB_HEARTBEAT_URL": PING, "HUB_HEARTBEAT_NTFY": NTFY,
-                "HUB_HEARTBEAT_AGAIN": "on", "HEARTBEAT_HOUR": "12", "HEARTBEAT_MINUTE": "30"}  # fmt: skip
+                "HUB_HEARTBEAT_AGAIN": "on", "HEARTBEAT_HOUR": "12", "HEARTBEAT_MINUTE": minute}  # fmt: skip
         for _ in range(runs):
             subprocess.run(["/bin/bash", "-c", inner], env=env, timeout=30)
         return sorted(d.name.split(".")[0] for d in calls.iterdir())
 
     if hub == "well":
         assert rings(5) == ["ping"] * 5
+        assert rings(1, "00") == ["ntfy", "ping"]  # the sentence, once an hour
+        assert rings(3, "01") == ["ping"] * 3
         return
     for _ in range(2):  # each outage once
         down.mkdir()
@@ -520,13 +526,11 @@ def test_with_a_full_disk_a_sentence_goes_out_once_an_hour_and_not_every_minute(
     rig = Rig(tmp_path)
     _say(rig, "backup", "The hub's backup has failed twice in a row.\n")
     state = rig.data / "heartbeat"
-    for name in ("can-write", "said-backup"):  # as on a full disk: nothing can be written there
-        (state / name).mkdir(parents=True)
+    (state / "said-backup").mkdir(parents=True)  # as on a full disk: it cannot be written down
     for minute in ("58", "59", "00", "01", "02"):
         rig.run(HEARTBEAT_MINUTE=minute)
     assert rig.calls().count("ntfy") == 1
-    for name in ("can-write", "said-backup"):
-        shutil.rmtree(state / name)
+    shutil.rmtree(state / "said-backup")
     rig.run(HEARTBEAT_MINUTE="03")  # room again: sent, written down, and quiet
     rig.run(HEARTBEAT_MINUTE="04")
     assert rig.calls().count("ntfy") == 1
