@@ -141,7 +141,7 @@ def node_hub_back(c: copy.Copy, r: Result) -> None:
 
 # ------------------------------------------------------------------------------------- phase 10: where rings go, and when
 
-STALE = "00000000-0000-0000-0000-00000000dead"  # no session has it: hub-node finds no record
+STALE = "00000000-0000-4000-8000-00000000dead"  # shaped like a session id, and no session has it: no record
 
 
 def _dm(c: copy.Copy, token: str, to: str, text: str) -> None:
