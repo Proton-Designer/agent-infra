@@ -136,6 +136,7 @@ class Watch:
                 self.state
             ),  # step 1 only watches: the lines come from whatever acts (RM-2)
             "self": self.cost(),
+            "members": self.refresh.facts if self.refresh else [],
         }
 
     def cost(self) -> dict[str, Any]:
