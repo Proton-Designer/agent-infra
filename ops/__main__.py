@@ -5,12 +5,15 @@ from __future__ import annotations
 import argparse
 import os
 import shutil
+import sqlite3
 import sys
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 from ops import backup as bk
 from ops import health as hl
+from ops import measure
 from ops import services as sv
 from ops.config import EX_CONFIG, ConfigError, argv, check_service, load_prod_env, service_env
 from ops.logs import rotate_logs
@@ -90,7 +93,11 @@ def cmd_run(a: argparse.Namespace) -> int:
         return 0
     os.chdir(lay.data)  # NOT the repo: pydantic's env_file=".env" would otherwise load a dev .env
     # through ops/supervise.py: the service runs in its own process group and nothing of it survives a stop
-    sup = [sys.executable, "-I", "-S", str(REPO / "ops" / "supervise.py"), *cmd]
+    takeover = site.get(
+        "HUB_TAKEOVER", "practice"
+    )  # what a start does with an older copy still running: on | practice | off
+    flags = ["--name", a.service, "--run-dir", str(lay.data / "run"), "--takeover", takeover if takeover in ("on", "off") else "practice"]  # fmt: skip
+    sup = [sys.executable, "-I", "-S", str(REPO / "ops" / "supervise.py"), *flags, "--", *cmd]
     os.execve(sup[0], sup, env)  # noqa: S606 (fixed argv, minimal env)
     return 0  # unreachable
 
@@ -187,12 +194,35 @@ def cmd_backup(a: argparse.Namespace) -> int:
     lay = layout()
     try:
         dest = bk.backup_sqlite(lay.hub_db, lay.backups)
-    except bk.BackupError as e:
+    except (bk.BackupError, OSError, sqlite3.Error) as e:
+        rotate_logs(
+            lay.logs
+        )  # this job is the only one that does it: also on a night without a backup
         print(f"backup failed: {e}", file=sys.stderr)
         return 1
     gone = bk.rotate(lay.backups, a.keep)
     rotated = rotate_logs(lay.logs)
     print(f"backup {dest.name} ok; rotated out {len(gone)} old backup(s), {len(rotated)} log(s)")
+    return 0
+
+
+def cmd_measure(a: argparse.Namespace) -> int:
+    lay = layout()
+    file = measure.path(lay)
+    if a.show:
+        rows = measure.read(file)[-a.show :]
+        print("\n".join(measure.say(r) for r in rows) or "no day measured yet")
+        return 0
+    if not lay.hub_db.is_file():
+        print("measure: no hub database", file=sys.stderr)
+        return 1
+    try:
+        public = load_prod_env(lay.prod_env).get("HUB_PUBLIC_BASE_URL", "")
+    except (ConfigError, OSError):
+        public = ""
+    line = measure.take(lay, datetime.now(UTC), os.environ.get("HUB_TOKEN_SELFTEST", ""), public)
+    measure.keep(file, line)
+    print(measure.say(line))
     return 0
 
 
@@ -282,11 +312,18 @@ def main(args: list[str] | None = None) -> int:
     hb.add_argument("args", nargs=argparse.REMAINDER)
     hb.set_defaults(fn=cmd_hub)
     b = sub.add_parser("backup")
-    b.add_argument("--keep", type=_keep, default=bk.KEEP)
+    b.add_argument(
+        "--keep",
+        type=_keep,
+        help="keep only the newest N (without it: the newest few and one per day)",
+    )
     b.set_defaults(fn=cmd_backup)
     rc = sub.add_parser("restore-check")
     rc.add_argument("file")
     rc.set_defaults(fn=cmd_restore_check)
+    m = sub.add_parser("measure")
+    m.add_argument("--show", type=int, metavar="DAYS", help="print the last days, measure nothing")
+    m.set_defaults(fn=cmd_measure)
     sub.add_parser("health").set_defaults(fn=cmd_health)
     sub.add_parser("ram").set_defaults(fn=cmd_ram)
     for name, fn in (("ports", cmd_ports), ("url", cmd_url)):

@@ -749,6 +749,43 @@ async def _ask_review(
         )  # fmt: skip
 
 
+async def set_priority(
+    db: Database, state: Any, ctx: AuthContext, task_id: str, priority: str
+) -> dict[str, Any]:
+    """The card team's lead, or the owner for any card, raises or lowers an open card's priority. The audit row says which
+    of the two: the job line reads from it who marked a card urgent."""
+    r = await db.fetchone(
+        "SELECT team_id, state, priority FROM tasks WHERE message_id=?", (task_id,)
+    )
+    if r is None:
+        raise HubError(404, "task not found")
+    cm.need_tasks(ctx)
+    if not cm.is_owner(ctx):
+        if r["team_id"] is None:
+            raise HubError(404, "task not found")
+        team = await cm.visible_team(db, ctx, r["team_id"])
+        if not await cm.is_lead(db, ctx, team):
+            raise HubError(403, "only the lead of the card's team or Ayman changes its priority")
+    if priority not in cm.PRIORITIES:
+        raise HubError(422, f"priority one of {cm.PRIORITIES}")
+    if r["state"] not in ("submitted", "working", "input_required", "review"):
+        raise HubError(409, "that card is finished")
+    await get_limits(state).guard_paused(db, ctx)
+    old, by = r["priority"], "owner" if cm.is_owner(ctx) else "lead"
+    async with db.write() as c:
+        cur = await c.execute(
+            "UPDATE tasks SET priority=? WHERE message_id=? AND state=? AND priority IS ?",
+            (priority, task_id, r["state"], old),
+        )
+        if cur.rowcount != 1:
+            raise HubError(409, "the card changed meanwhile; look again")
+        detail = {"old": old, "new": priority, "by": by}
+        await audit(c, ctx.agent_id, "task.priority", task_id, detail)
+    if r["team_id"] is None:
+        return {"id": task_id, "priority": priority}
+    return await get_task(db, ctx, task_id, lite=True)
+
+
 async def reassign(
     db: Database, state: Any, ctx: AuthContext, task_id: str, assignee: str
 ) -> dict[str, Any]:

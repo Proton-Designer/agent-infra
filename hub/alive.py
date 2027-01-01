@@ -22,6 +22,8 @@ with it are not late when it wakes."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import json
 import logging
 import shutil
 import time
@@ -33,11 +35,14 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+from hub.console import timefmt
 from hub.db.conn import Database
 
 log = logging.getLogger("hub.alive")
 
 PROBE_KEY = "alive_probe"  # hub_state: the row the database check writes
+LAG_KEY = "loop_lag"  # hub_state: {local day: {"longest_ms", "over_1s"}}: how long the whole hub stood still (read by ops/measure.py)
+LAG_TICK_S = 1.0
 PROBE_S = 60.0
 PROBE_LIMIT_S = 300.0
 MIN_FREE = 2 * 1024**3  # bytes; the machine's own warning comes long before, at 20 GiB
@@ -182,9 +187,49 @@ def _ended(hub: Alive, part: Part, always: bool, task: asyncio.Task[None]) -> No
         log.error("%s has ended", part.name, exc_info=task.exception())
 
 
+class Lag:
+    """How long nothing in the hub could run: a sleep of a second that takes three was held up for two. The Mac asleep does not
+    count (the loop's clock stands still then)."""
+
+    def __init__(self) -> None:
+        self.longest = 0.0  # seconds, since the last `taken`
+        self.over_1s = 0
+
+    def add(self, late_s: float) -> None:
+        self.longest = max(self.longest, late_s)
+        self.over_1s += late_s > 1.0
+
+    def taken(self, before: str | None, day: str) -> str:
+        """What to store: the day's figures so far, with these added. Starts at nothing again."""
+        old: dict[str, Any] = {}
+        with contextlib.suppress(ValueError, TypeError):
+            old = json.loads(before or "{}")
+        days = old if isinstance(old, dict) else {}
+        had = days.get(day)
+        if not isinstance(had, dict) or not {"longest_ms", "over_1s"} <= had.keys():
+            had = {"longest_ms": 0, "over_1s": 0}
+        days[day] = {
+            "longest_ms": max(had["longest_ms"], round(self.longest * 1000)),
+            "over_1s": had["over_1s"] + self.over_1s,
+        }
+        self.longest, self.over_1s = 0.0, 0
+        return json.dumps({d: days[d] for d in sorted(days)[-3:]})
+
+
+async def _wait(every_s: float, lag: Lag) -> None:
+    """`every_s` of sleep, in steps of about a second that show how late the loop comes back to them."""
+    clock = asyncio.get_running_loop().time
+    steps = max(1, round(every_s / LAG_TICK_S))
+    for _ in range(steps):
+        before = clock()
+        await asyncio.sleep(every_s / steps)
+        lag.add(clock() - before - every_s / steps)
+
+
 async def _database(db: Database, every_s: float) -> None:
+    lag = Lag()
     while True:
-        await asyncio.sleep(every_s)
+        await _wait(every_s, lag)
         try:
             at = datetime.now(UTC).isoformat()
             async with db.write() as c:
@@ -192,6 +237,13 @@ async def _database(db: Database, every_s: float) -> None:
                     "INSERT INTO hub_state(key, value, updated_at, updated_by) VALUES (?,?,?,'alive')"
                     " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
                     (PROBE_KEY, at, at),
+                )
+                cur = await c.execute("SELECT value FROM hub_state WHERE key=?", (LAG_KEY,))
+                row = await cur.fetchone()
+                await c.execute(
+                    "INSERT INTO hub_state(key, value, updated_at, updated_by) VALUES (?,?,?,'alive')"
+                    " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+                    (LAG_KEY, lag.taken(row[0] if row else None, timefmt.ymd(at)), at),
                 )
             beat()
         except Exception as e:  # noqa: BLE001  the next pass tries again

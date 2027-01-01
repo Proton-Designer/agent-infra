@@ -93,5 +93,12 @@ cost() {
   (cd "$HERE/.." && uv run --frozen --no-dev python -m hub.cli cost --collect --days 2 --db "$db")
 }
 if [ "${COST-unset}" != "" ]; then cost || echo "selftest: cost collection failed (not a check)" >&2; fi
+# the day's numbers (speed, sizes, refusals), kept 90 days: measuring only, like the cost above. MEASURE="" off.
+measure() {
+  if [ -n "${MEASURE-}" ]; then "$MEASURE"; return; fi
+  [ -f "${AGENT_INFRA_DATA:-$HOME/Library/Application Support/agent-infra}/hub/hub.db" ] || return 0
+  (cd "$HERE/.." && uv run --frozen --no-dev python -m ops measure)
+}
+if [ "${MEASURE-unset}" != "" ]; then measure || echo "selftest: the day's numbers were not taken (not a check)" >&2; fi
 [ "$posted" = 0 ] || exit 1
 exit "$bad"

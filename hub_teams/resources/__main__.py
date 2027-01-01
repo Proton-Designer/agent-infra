@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from hub_teams import accounts, guard, history, host_metrics, jobs, policies, registry
-from hub_teams.resources import control, judge, owners, readings, refresh, store
+from hub_teams.resources import control, docker, judge, owners, readings, refresh, store
 
 FAST_S = 10.0
 SLOW_S = 60.0
@@ -65,6 +65,7 @@ class Watch:
     ) -> None:
         self.state, self.host, self.run, self.read, self.clock = state, host, run, read, clock
         self.home = home or Path.home()
+        self.docker = docker.Machine()
         before = store.load(state) or {}
         level = before.get("level") or {}
         try:
@@ -89,6 +90,7 @@ class Watch:
     def look(self) -> None:
         """The once-a-minute part."""
         now = self.clock()
+        self.docker.look()  # on a thread of its own: it may take seconds
         procs = owners.read_table(self.run)
         if not procs:
             self.table, self.left, self.top = [], [], []  # nothing known is nothing said
@@ -131,7 +133,7 @@ class Watch:
             "pause": control.pause_state(self.state),  # RM-7: what the panel says of the Pause
             "on": sorted(k for k, v in control.switches(self.state).items() if v["on"]),
             "level": {**level, "since": None if level["since"] is None else _iso(level["since"])},
-            "resources": judge.resources(r, self.cpu_pct, self.plan, disk, swap),
+            "resources": judge.resources(r, self.cpu_pct, self.plan, disk, swap, self.docker.now()),
             "owners": self.table,
             "leftovers": self.left,
             "did": store.did(
@@ -149,7 +151,11 @@ class Watch:
 
     def line(self, r: readings.Reading, doc: dict[str, Any]) -> dict[str, Any]:
         """The history line: the keys `history.over` reads, and the level."""
-        return {"at": doc["at"], "mem_total": r.mem_total, "pressure": r.pressure, "compressor": r.compressor,
+        got = self.docker.now()
+        inside = (
+            {} if got is None else {"docker_free": got[0], "docker_would": docker.would(got[0])}
+        )
+        return inside | {"at": doc["at"], "mem_total": r.mem_total, "pressure": r.pressure, "compressor": r.compressor,
                 "swap_used": r.swap_used, "swapins": r.swapins, "swapouts": r.swapouts, "disk_free": r.disk_free,
                 "load": r.load, "procs": r.procs, "cpu_pct": self.cpu_pct, "level": doc["level"]["name"], "top": self.top,
                 "sessions": self.refresh.sizes if self.refresh else {}}  # fmt: skip
@@ -188,6 +194,8 @@ def main(argv: list[str]) -> int:
     if args.once:
         watch.refresh = None  # it keeps a log: one look writes nothing
         watch.look()
+        if watch.docker.thread:
+            watch.docker.thread.join(3 * docker.TIMEOUT_S)  # one look, so wait for it
         print(json.dumps(watch.tick()[1], indent=1))
         return 0
     with store.only_one(watch.state) as mine:
