@@ -50,7 +50,9 @@ talks to is `docs/80-agent-teams-api.md` (§7 runs, §11 agents and room). Nothi
   checkpoint message, wait for a fresh `RESUME_PLAN-<agent>.md` and an idle pane, then `/compact keep: ...` (mode `compact`) or `/clear` (mode `rotate`; SessionStart reloads the charter). It never types mid-step. If the checkpoint never finishes: retry in 10 minutes, except at >=70% where it goes ahead.
 * **Usage**: reads `usage-state.json` in the folder of the team's Claude account (`~/.claude` for the first one). It is written by
   the status line script of that account; each member gets the account's `statusLine` in its own settings at its next start (a
-  member loads no user settings). `scripts/setup-account.sh` gives a second account that script. A file older than 15 min is ignored. At N% of the 5-hour window it tells busy members to checkpoint, writes `PAUSE`, and at `resets_at + 60 s` removes it and tells everyone to resume from `RESUME_PLAN`. Weekly guard: same, until the weekly reset. A manual pause never auto-resumes.
+  member loads no user settings). `scripts/setup-account.sh` gives a second account that script. Beside that file, `statusline-sessions/` holds each session's line: where it is there, the session
+  Claude answered last speaks, dated by that answer (its transcript), because a redraw re-stamps old figures. A reading older than
+  15 min is ignored. At N% of the 5-hour window it tells busy members to checkpoint, writes `PAUSE`, and at `resets_at + 60 s` removes it and tells everyone to resume from `RESUME_PLAN`. Weekly guard: same, until the weekly reset. A manual pause never auto-resumes.
 * **Reports**: `PUT /v1/teams/{id}/member-state` every 30 s: `idle | busy | compacting | paused | down` + ctx %.
 * **Edits** (a run with action `edit`): charter regenerated, identities created for new members, affected members notified by DM, removed members' windows closed, a model change restarts that member at its next idle moment.
 * `max_busy` is advisory in v1 (written into TEAM.md); the supervisor does not suspend members.
