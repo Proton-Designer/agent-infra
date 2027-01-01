@@ -48,7 +48,7 @@ from hub.rooms import service as rooms
 from hub.rooms.errors import HubError
 from hub.rules import service as rules
 from hub.teams import ask_owner as ask_owners
-from hub.teams import cards, ledger, reviews
+from hub.teams import cards, ledger, pipeline, reviews
 from hub.teams import common as cm
 from hub.teams import delivery as deliveries
 
@@ -1395,7 +1395,8 @@ async def claim_task(ctx: Context, message_id: str) -> Any:
     "optional note and result_ref (a brain pointer or URL, never content). Same state with a note "
     "records progress (no notice). The poster may "
     "cancel an unclaimed task. This is how work is reported (review or completed), not a plain send. "
-    "Illegal transitions return 409. Reviewer: verdict=APPROVE|CHANGES + note.",
+    "Illegal transitions return 409. Reviewer: verdict=APPROVE|CHANGES + note. "
+    "Team lead: priority (alone) changes an open card's priority.",
     adds=True,  # each change is one more entry in the task's thread
 )
 async def update_task(
@@ -1407,9 +1408,16 @@ async def update_task(
     note: Annotated[str | None, Field(max_length=2000)] = None,
     result_ref: Annotated[str | None, Field(max_length=1000)] = None,
     verdict: Annotated[str | None, Field(max_length=10)] = None,
+    priority: Annotated[
+        str | None, Field(max_length=10, description="low|normal|high|urgent")
+    ] = None,
 ) -> Any:
     who, state = hub_ctx(ctx)
     need(who, "hub:tasks")
+    if priority:
+        if task_state or note or result_ref or verdict:
+            raise HubError(422, "priority is changed on its own, with nothing else in the call")
+        return await pipeline.set_priority(state.db, state, who, message_id, priority)
     if verdict:
         return await reviews.verdict(state.db, state, who, message_id, verdict, note)
     out = await tasks.update_task(
