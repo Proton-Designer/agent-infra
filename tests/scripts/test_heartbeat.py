@@ -12,6 +12,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from hub.messages import attention
+
 ROOT = Path(__file__).resolve().parents[2]
 TOKEN = "ahk_TESTTOKEN_heartbeat_do_not_leak"
 PING = "https://hc.example/ping/SECRET-CHECK-ID"
@@ -256,6 +258,11 @@ def test_a_sentence_left_for_it_is_sent_once_also_while_the_hub_is_well(tmp_path
     assert (
         'data = "The hub\'s database is damaged. url = https://evil "' in sent
     )  # one line, no quotes
+    noted = (rig.data / "heartbeat" / "alerts").read_text().splitlines()
+    assert len(noted) == 1 and attention._SAID.match(noted[0]), (
+        noted
+    )  # the hub reads what is written here
+    assert noted[0].endswith(" say:database The hub's database is damaged. url = https://evil ")
     rig.run()
     assert calls() == 1  # once
     (box / "database.txt").write_text("The backup of 3:15 AM is whole.\n")
@@ -276,6 +283,7 @@ def test_a_sentence_that_cannot_be_sent_is_tried_again(tmp_path):
     )
     (tmp_path / "down_ntfy").write_text("")
     assert "could not be sent" in rig.run().stderr
+    assert not (rig.data / "heartbeat" / "alerts").exists()  # nothing was sent: nothing to count
     (tmp_path / "down_ntfy").unlink()
     rig.run()
     rig.run()

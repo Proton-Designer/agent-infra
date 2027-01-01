@@ -42,6 +42,8 @@ class Settings(BaseSettings):
     wake_ladder: bool = False
     # HUB_TEAM_DEV_CHANNEL: team launchers add Claude Code's development-channel flag (off: no flag, no security prompt)
     team_dev_channel: bool = False
+    # RM-6: teams (ids, comma-separated) whose owner or lead may put ONE member to sleep by command. Empty: nobody, ever
+    sleep_command_teams: str = ""
     # NATIVE-FIRST: team launchers set Claude Code's own auto-compaction as a safety net at about this % of the context window,
     # above the team's managed compaction (0 = off)
     team_autocompact_pct: int = Field(default=0, ge=0, le=90)
