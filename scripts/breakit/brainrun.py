@@ -32,7 +32,7 @@ def run_mcp() -> None:
 def run_indexer() -> None:
     from brain import service
     from brain.config import BrainSettings
-    from brain.drive import FakeDrive
+    from brain.drive import DriveError, FakeDrive
     from brain.indexer import Indexer
     from brain.rebuild_diff import MemoryGraph
 
@@ -55,7 +55,15 @@ def run_indexer() -> None:
         await loop
 
     Indexer.run_forever = run_until_told  # type: ignore[method-assign]
-    service.open_drive = lambda settings: FakeDrive()
+    away = Path(os.environ["AGENT_INFRA_DATA"]) / "google_away"
+
+    class Drive(FakeDrive):
+        def list_changes(self, *args, **kwargs):
+            if away.exists():  # Google cannot be reached: every look for changes fails
+                raise DriveError(503, "backendError")
+            return super().list_changes(*args, **kwargs)
+
+    service.open_drive = lambda settings: Drive()
     service.load_graph = lambda settings: Graph(strict=False)
     asyncio.run(service.serve(BrainSettings()))
 

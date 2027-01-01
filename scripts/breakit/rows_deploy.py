@@ -92,12 +92,12 @@ class Deploys:
             **more,
         )
 
-    def run(self, sha: str, soak: int = 0) -> subprocess.CompletedProcess[str]:
+    def run(self, sha: str, soak: int = 0, **more: str) -> subprocess.CompletedProcess[str]:
         for name in PORTS:
             self.c.ledger.job(guard.label(guard.LABEL_PREFIX + name))
         done = subprocess.run(
             ["/bin/bash", str(self.src / "scripts" / "prod.sh"), "deploy", sha],
-            cwd=self.src, env=self.env(DEPLOY_SOAK_S=str(soak), DEPLOY_SOAK_EVERY_S="2"), capture_output=True, text=True,
+            cwd=self.src, env=self.env(DEPLOY_SOAK_S=str(soak), DEPLOY_SOAK_EVERY_S="2", **more), capture_output=True, text=True,
             timeout=600, check=False, start_new_session=True,
         )  # fmt: skip
         with (self.c.logs / "deploys.log").open("a") as f:

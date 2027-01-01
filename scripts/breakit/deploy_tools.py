@@ -20,6 +20,9 @@ def flag(name):
     return os.path.join(ROOT, "state", name)
 
 def mapped(label):
+    # the one job of the keeper's table that is not ours by name: only a copy that made a stand-in of its own has one to reach
+    if label == "sh.brew.ollama" and os.path.exists(flag("ollama_standin")):
+        return DRILL + "ollama"
     if not label.startswith(LIVE) or "/" in label:
         refuse("label " + label)
     return DRILL + label[len(LIVE):]

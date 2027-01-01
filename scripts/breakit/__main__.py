@@ -16,6 +16,7 @@ from scripts.breakit import (  # noqa: F401 (rows_* register)
     copy,
     rows,
     rows_brain,
+    rows_days,
     rows_deploy,
     rows_files,
     rows_flaps,
