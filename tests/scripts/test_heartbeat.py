@@ -359,6 +359,20 @@ def test_what_the_hub_does_not_take_goes_straight_out_once_with_the_same_name(tm
     assert attention._SAID.match(noted[0])
 
 
+def test_what_was_sent_is_not_sent_again_when_it_cannot_be_written_down(tmp_path):
+    rig = Rig(tmp_path)
+    (tmp_path / "readyz").write_text(readyz(ARMED))
+    _say(rig, "keeper-librarian")
+    rig.run()
+    (one,) = _handed(rig)
+    one.rename(one.with_name(f"{int(time.time()) - 901}.keeper-librarian"))
+    (rig.data / "heartbeat" / "alerts").mkdir()  # cannot be written, as on a full disk
+    rig.calls()
+    rig.run()
+    rig.run()
+    assert rig.calls().count("ntfy") == 1 and _handed(rig) == []
+
+
 def test_a_sentence_that_cannot_be_sent_is_tried_again(tmp_path):
     rig = Rig(tmp_path)
     (rig.data / "run" / "say").mkdir(parents=True)

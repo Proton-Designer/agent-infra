@@ -131,7 +131,8 @@ if [ -n "$NTFY_URL" ]; then
     text="$(head -c 400 "$f" | tr -d '"\\\r' | tr '\n' ' ')"
     # the same time and name as in the file: a hub that did raise it in this moment does not raise it a second time
     if request "$NTFY_URL" "header = \"Title: Agent Hub needs a look\"" "data = \"$text\""; then
-      echo "$at say:$name $text" >>"$STATE/alerts" && rm -f "$f"
+      rm -f "$f"  # first: with a full disk the next line fails, and the phone must not ring every minute
+      echo "$at say:$name $text" >>"$STATE/alerts"
     else echo "heartbeat: $name: could not be sent; trying again next run" >&2; fi
   done
 fi
