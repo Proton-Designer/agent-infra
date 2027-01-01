@@ -236,7 +236,7 @@ class Cleaner:
         now = self.clock()
         last = self.memory.get(action) or {}
         again = SAY_AGAIN_S[action]
-        if practice and last.get("names") == names and now - last.get("at", 0) < again:
+        if practice and last.get("names") == names and 0 <= now - last.get("at", 0) < again:
             return
         self.memory[action] = {"at": now, "names": names}
         line = {"at": _iso(now), "what": what[:80], "freed": freed, "practice": practice}
@@ -248,7 +248,7 @@ class Cleaner:
         """`freed_by`, remembered while the work folder's own stamp stands."""
         sizes = self.memory.setdefault("sizes", {})
         was = sizes.get(str(path))
-        if was and was[0] == stamp and self.clock() - was[1] < SIZE_KEPT_S:
+        if was and was[0] == stamp and 0 <= self.clock() - was[1] < SIZE_KEPT_S:
             return was[2]
         size = freed_by(path)
         sizes[str(path)] = [stamp, self.clock(), size]
