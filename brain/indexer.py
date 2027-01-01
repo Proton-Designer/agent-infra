@@ -42,6 +42,7 @@ from brain.parser import (
     normalize_name,
 )
 from brain.ports import GraphSink, IndexerRun
+from brain.refill import Refill
 from brain.state import FileRow, FolderRow, IndexerState
 from brain.visibility import BROKEN_PREFIX, decide
 
@@ -181,7 +182,9 @@ class Indexer:
         abstract: bool = False,  # BRAIN_ABSTRACT: keep and watch the abstract/topics header fields (needs v2)
         usage_db: str | None = None,  # brain-mcp's usage log, to forget notes that go away
         proposals_db: str | None = None,  # the proposal store (TASK-246)
+        refill: str = "off",  # BRAIN_REFILL: an emptied graph (brain/refill.py)
     ) -> None:
+        self.refill = Refill(refill)
         self.v2, self.detectors = v2, detectors
         self.abstract = abstract and v2
         self.usage_db = usage_db
@@ -748,6 +751,7 @@ class Indexer:
                 await self.poll_once()
                 if self.alerts:
                     await self.alerts.recovered()
+                await self.refill.after_a_good_poll(self)
                 failures = 0
             except asyncio.CancelledError:
                 raise
