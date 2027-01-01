@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from hub.db.conn import Database
+from hub.messages import attention, system_posts
 from ops import supervise
 
 log = logging.getLogger("hub.clock")
@@ -104,9 +105,6 @@ class Guard:
         self.saved = up
 
     async def _tell(self, jump: float) -> None:
-        # here and not at the top: system_posts reads from the reaper, which asks this module (a circle at import)
-        from hub.messages import attention, system_posts
-
         way = "forward" if jump > 0 else "back"
         text = (
             f"The clock of the hub's machine jumped {way} by {abs(jump) / 3600:.1f} hours. For 24 hours nothing is deleted, "
