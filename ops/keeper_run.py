@@ -254,7 +254,13 @@ def look_at_the_door(data: str, run: str, now: float, quiet: str, free: bool) ->
     except ValueError:
         every = door.EVERY_S
     got = door.judge(
-        read(memory), door.Look(base, pid), now, free and door.NAME in named, quiet, every
+        read(memory),
+        door.Look(base, pid, data),
+        now,
+        free and door.NAME in named,
+        quiet,
+        every,
+        begin=lambda m: write(memory, m),
     )
     write(memory, got.memory)  # before the step, as for every step
     for note in got.notes:
@@ -264,6 +270,7 @@ def look_at_the_door(data: str, run: str, now: float, quiet: str, free: bool) ->
     if got.step:
         failed = hands.term(door.LABEL) if got.step == "term" else ""
         if got.step == "kill" and eyes.job(door.LABEL) == (True, pid):
+            # there is no wrapper record for tailscaled: with the file missing, only what runs below its pid is ended
             failed = hands.kill(pid, os.path.join(run, "tailscaled.json"))
         if failed:
             incident(run, {"service": "door", "what": failed, "did": f"{got.step} did not work", "held": False})  # fmt: skip

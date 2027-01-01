@@ -15,8 +15,11 @@ import copy
 import json
 import os
 import subprocess
+import threading
+import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -29,6 +32,7 @@ LONG_S = 3600  # cut off so long is said, whatever the reason
 KILL_AFTER_S = 45
 LIMIT_S = 5.0
 CHECK_LIMIT_S = 10.0
+LOOK_S = 25.0  # all the looks of one run together: the keeper's run ends itself at 45 s, and the services' looks come first
 FORWARDED = ("22", "5900")  # the ways into the Mini that go through tailscaled
 INTERNET = "https://one.one.one.one/ https://www.apple.com/library/test/success.html"
 
@@ -49,21 +53,68 @@ SHUT_TEXT = (
 LONG_TEXT = "Cloud agents have not been able to reach the hub from outside for over an hour. Found: {found}."
 
 
+class Late(Exception):
+    """The run's time for the door is used up: what was not looked at is not known, and nothing is done about it."""
+
+
+_NONE = object()
+
+
+def _within(seconds: float, ask: Callable[[], Any]) -> Any:
+    """What `ask` returns, or _NONE when it does not come back: a name lookup has no time limit of its own, and a program that
+    was killed can leave one behind that still holds its output. What is left behind dies with the keeper's run."""
+    got: list = []
+    thread = threading.Thread(target=lambda: got.append(ask()), daemon=True)
+    thread.start()
+    thread.join(seconds)
+    return got[0] if got else _NONE
+
+
+def _check_script(data: str) -> str:
+    """The check of what is published, of the release that runs. The keeper itself runs from <data>/run/keeper.good, where no
+    scripts are."""
+    deploy = os.environ.get("AGENT_INFRA_DEPLOY") or (data and os.path.join(data, "deploy"))
+    for root in (deploy, os.path.dirname(os.path.dirname(os.path.abspath(__file__)))):
+        path = os.path.join(root, "scripts", "tailscale-expose.sh") if root else ""
+        if os.path.isfile(path):
+            return path
+    return ""
+
+
 class Look:
     """The looks, each one asked only when the judgement needs it. The environment names other addresses (drill, tests)."""
 
-    def __init__(self, base: str, pid: int = 0) -> None:
-        self.base, self.pid = base.rstrip("/"), pid
+    def __init__(self, base: str, pid: int = 0, data: str = "") -> None:
+        self.base, self.pid, self.data = base.rstrip("/"), pid, data
+        self.until = 0.0  # set by the first look
+
+    def _ask(self, ask: Callable[[], Any], limit: float, otherwise: Any) -> Any:
+        """One look within its own limit (`otherwise` when it does not come back) and within the run's limit for all of them."""
+        self.until = self.until or time.monotonic() + LOOK_S
+        left = self.until - time.monotonic()
+        if left <= 0:
+            raise Late
+        got = _within(min(limit, left), ask)
+        if got is not _NONE:
+            return got
+        if left < limit:
+            raise Late
+        return otherwise
 
     def status(self) -> int:
         """The public address, without a token and without following a redirect. 0 = nothing came back."""
-        return _get(self.base + "/mcp")
+        url = self.base + "/mcp"
+        return self._ask(lambda: _get(url), LIMIT_S, 0)
 
     def internet(self) -> bool:
-        return any(_get(url) for url in (os.environ.get("DOOR_INTERNET") or INTERNET).split())
+        urls = (os.environ.get("DOOR_INTERNET") or INTERNET).split()
+        return any(self._ask(lambda u=url: _get(u), LIMIT_S, 0) for url in urls)
 
     def daemon(self) -> str:
         """ "ok", "silent" (it does not answer its own client), "stopped" (signed out or down), "" = cannot tell."""
+        return self._ask(self._daemon, LIMIT_S + 1, "silent")
+
+    def _daemon(self) -> str:
         cli = os.environ.get("TAILSCALE_BIN") or os.path.expanduser("~/.local/bin/ts")
         if not os.access(cli, os.X_OK):
             return ""
@@ -86,25 +137,37 @@ class Look:
     def local(self) -> bool:
         """The public app on the Mini itself: any answer."""
         port = os.environ.get("HUB_PUBLIC_PORT") or "8720"
-        return _get(os.environ.get("DOOR_LOCAL") or f"http://127.0.0.1:{port}/mcp") != 0
+        url = os.environ.get("DOOR_LOCAL") or f"http://127.0.0.1:{port}/mcp"
+        return self._ask(lambda: _get(url), LIMIT_S, 0) != 0
 
     def published(self) -> str:
         """ "ok", "gone" (nothing is funnelled), "wrong" (more than the public app is), "" = cannot tell."""
-        script = os.environ.get("DOOR_EXPOSE") or os.path.join(
-            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-            "scripts",
-            "tailscale-expose.sh",
-        )
+        return self._ask(self._published, CHECK_LIMIT_S + 1, "")
+
+    def _published(self) -> str:
+        script = os.environ.get("DOOR_EXPOSE") or _check_script(self.data)
+        if not script:
+            return ""
         try:
-            code = subprocess.run(  # noqa: S603
-                [script, "check", "--require"], capture_output=True, timeout=CHECK_LIMIT_S
-            ).returncode
+            got = subprocess.run(  # noqa: S603
+                [script, "check", "--require"],
+                capture_output=True,
+                text=True,
+                timeout=CHECK_LIMIT_S,
+            )
         except (OSError, subprocess.SubprocessError):
             return ""
-        return {0: "ok", 3: "gone", 1: "wrong"}.get(code, "")
+        if (
+            got.returncode == 1
+        ):  # it ends with 1 also when it could not look: only its FAIL lines mean what it says
+            return "wrong" if "FAIL" in got.stdout + got.stderr else ""
+        return {0: "ok", 3: "gone"}.get(got.returncode, "")
 
     def connected(self) -> bool:
         """Somebody is on 22 or 5900 through tailscaled. It cannot be told = somebody is."""
+        return self._ask(self._connected, LIMIT_S + 1, True)
+
+    def _connected(self) -> bool:
         if self.pid <= 1:
             return False  # no process: nobody is connected through it
         command = os.environ.get("DOOR_LSOF") or "/usr/sbin/lsof"
@@ -157,6 +220,7 @@ class Verdict:
 def fresh() -> dict:
     return {
         "probed": 0.0,
+        "looking": False,  # written before a look: still there = that run was ended in the middle of it
         "bad": 0,
         "since": 0.0,  # the first wrong answer of this time
         "told": "",  # what has been said of it
@@ -199,13 +263,22 @@ def _tell(out: Verdict, kind: str, text: str) -> None:
 
 
 def judge(
-    memory: Any, look: Any, now: float, may_act: bool, quiet: str = "", every: float = EVERY_S
+    memory: Any,
+    look: Any,
+    now: float,
+    may_act: bool,
+    quiet: str = "",
+    every: float = EVERY_S,
+    begin: Callable[[dict], None] | None = None,
 ) -> Verdict:
+    """`begin` writes the memory down before a look."""
     out = Verdict(_memory(copy.deepcopy(memory), now))
     m = out.memory
     if quiet:  # a deploy, a pause, a Mini that has just started: nothing is judged, and the count starts again
-        m.update(bad=0, term=0.0)
+        m.update(bad=0, term=0.0, looking=False)
         return out
+    if m["looking"]:  # that look had no answer
+        m.update(looking=False, bad=m["bad"] + 1, since=m["since"] or m["probed"])
     if m["term"]:
         if look.pid != m["pid"]:
             m["term"] = 0.0
@@ -217,25 +290,36 @@ def judge(
             return out
     if m["probed"] and now - m["probed"] < every:
         return out
-    m["probed"] = now
+    m.update(probed=now, looking=True)
+    if begin:
+        begin(dict(m))
+    try:
+        _looked(out, look, now, may_act)
+    except Late:
+        pass
+    m["looking"] = False
+    return out
+
+
+def _looked(out: Verdict, look: Any, now: float, may_act: bool) -> None:
+    m = out.memory
     status = look.status()
     if status == 401:
         if m["bad"] >= BAD or m["told"]:
             _line(out, "the public door answers again", "", True)
             out.say = ""
         m.update(bad=0, since=0.0, told="", noted="", tried=False, term=0.0)
-        return out
+        return
     if status == 200:  # no counting here: open is open
         _line(out, "the public door answers without a sign-in", "said so")
         _tell(out, "open", OPEN_TEXT)
-        return out
+        return
     m["bad"] += 1
     m["since"] = m["since"] or now
     if m["bad"] >= BAD:
         found = _find(out, look, now, may_act)
         if found and not m["told"] and now - m["since"] >= LONG_S:
             _tell(out, "long", LONG_TEXT.format(found=found))
-    return out
 
 
 def _find(out: Verdict, look: Any, now: float, may_act: bool) -> str:

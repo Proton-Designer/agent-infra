@@ -119,6 +119,9 @@ status`), the public app on 8720, what is published (`tailscale-expose.sh check 
 `tailscaled` is stopped (launchd starts it again) only when `HUB_KEEPER_ON` names it; else the line says "would restart it". Never
 while somebody is on 22 or 5900 through it, never twice within an hour. Before switching it on, read the "would" lines
 (`run/incidents.jsonl`, by "keeper", key `door:keeper`): every one should be a time a restart was the right thing.
+Also see once, with somebody connected through Tailscale to 5900 or 22, that `lsof -nP -a -p <pid of tailscaled> -iTCP
+-sTCP:ESTABLISHED` shows a line whose far end is `:5900` or `:22`: the keeper does not restart over such a line, and without
+one it would cut that connection.
 
 ### Signs of life: what has no address to ask
 The team supervisor, hub-node, the librarian's watcher, the resource manager and the indexer leave `run/beats/<name>.json`, one time

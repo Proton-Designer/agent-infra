@@ -6,8 +6,10 @@ from __future__ import annotations
 import http.server
 import json
 import os
+import socket
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -304,9 +306,92 @@ def test_what_is_published_is_read_from_the_check(tmp_path, monkeypatch):
     check = tmp_path / "expose"
     monkeypatch.setenv("DOOR_EXPOSE", str(check))
     assert door.Look("https://x").published() == ""
-    for code, want in ((0, "ok"), (3, "gone"), (1, "wrong"), (2, "")):
-        program(check, f'[ "$1 $2" = "check --require" ] || exit 9\nexit {code}\n')
-        assert door.Look("https://x").published() == want
+    for code, said, want in (
+        (0, "", "ok"),
+        (3, "", "gone"),
+        (1, "FAIL: 8443 is funnelled", "wrong"),
+        (1, "tailscale status failed", ""),  # it could not look: not a finding
+        (2, "", ""),
+    ):
+        body = f'[ "$1 $2" = "check --require" ] || exit 9\necho "{said}" >&2\nexit {code}\n'
+        program(check, body)
+        assert door.Look("https://x").published() == want, (code, said)
+
+
+def test_a_name_lookup_that_hangs_is_no_answer_within_the_limit_and_is_counted(monkeypatch):
+    release = threading.Event()
+
+    def hangs(*a, **k):
+        release.wait(60)
+        raise socket.gaierror("no name")
+
+    monkeypatch.setattr(socket, "getaddrinfo", hangs)
+    monkeypatch.setattr(door, "LIMIT_S", 0.2)
+    memory, written = {}, []
+    try:
+        for i in range(3):
+            began = time.monotonic()
+            got = door.judge(
+                memory,
+                door.Look("https://hub.example.invalid"),
+                1_000_000.0 + i * door.EVERY_S,
+                True,
+                begin=written.append,
+            )
+            assert time.monotonic() - began < 5, "the look waited for the lookup"
+            memory = got.memory
+    finally:
+        release.set()
+    assert (
+        memory["bad"] == 3
+        and not memory["looking"]
+        and [m["looking"] for m in written] == [True] * 3
+    )
+    assert [n["what"] for n in got.notes] == ["the public door is shut and there is no internet"]
+
+
+def test_a_run_ended_in_the_middle_of_a_look_counts_as_no_answer():
+    written: list = []
+    seen = Seen(401)
+
+    class Killed(Exception):
+        pass
+
+    def dies() -> int:
+        raise Killed
+
+    seen.status = dies  # type: ignore[method-assign]
+    with pytest.raises(Killed):
+        door.judge({}, seen, 1_000_000.0, True, begin=written.append)
+    got = door.judge(written[0], Seen(502), 1_000_060.0, True)  # a minute later: not due yet
+    assert (
+        got.memory["bad"] == 1 and got.memory["since"] == 1_000_000.0 and not got.memory["looking"]
+    )
+
+
+def test_the_run_has_one_limit_for_all_the_looks_and_past_it_nothing_is_done(monkeypatch):
+    monkeypatch.setattr(door, "LOOK_S", 0.5)
+    asked: list = []
+
+    class Slow(door.Look):
+        def status(self) -> int:
+            return self._ask(lambda: 502, 5.0, 0)
+
+        def internet(self) -> bool:
+            return self._ask(lambda: True, 5.0, False)
+
+        def daemon(self) -> str:
+            asked.append("daemon")
+            return self._ask(lambda: time.sleep(3) or "ok", 5.0, "silent")
+
+        def connected(self) -> bool:
+            asked.append("connected")
+            return False
+
+    memory = {**door.fresh(), "bad": door.BAD}
+    got = door.judge(memory, Slow("https://x", pid=4711), 1_000_000.0, True)
+    assert asked == ["daemon"] and not got.step and got.say is None and not got.notes
+    assert got.memory["restarts"] == [] and got.memory["bad"] == door.BAD + 1
 
 
 def test_it_stays_readable_by_apples_python():
