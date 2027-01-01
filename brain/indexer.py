@@ -13,7 +13,10 @@ summary and link structure leaves this module (ADR 0001).
 from __future__ import annotations
 
 import asyncio
+import errno
 import logging
+import socket
+import ssl
 import time
 import uuid
 from collections.abc import Awaitable, Callable
@@ -83,6 +86,27 @@ def safe_error(e: BaseException) -> str:
     return type(e).__name__
 
 
+_NEO4J_AWAY = ("ServiceUnavailable", "SessionExpired", "TransientError", "AuthError")
+_NETWORK = (ConnectionError, TimeoutError, socket.gaierror, ssl.SSLError)
+_NETWORK_NAMES = ("ServerNotFoundError", "TransportError")  # httplib2, google.auth
+_NETWORK_ERRNOS = (errno.ENETDOWN, errno.ENETUNREACH, errno.EHOSTDOWN, errno.EHOSTUNREACH)
+
+
+def error_source(e: BaseException) -> str:
+    """Whose fault a failed poll is, for a deploy that must not roll back for somebody else's: google, neo4j, network or ours.
+    When in doubt it is ours (a request of ours that Google calls bad, a wrong query)."""
+    if isinstance(e, DriveError):
+        return "ours" if e.status == 400 else "google"
+    name, module = type(e).__name__, type(e).__module__
+    if module.split(".")[0] == "neo4j":
+        return "neo4j" if name in _NEO4J_AWAY else "ours"
+    if isinstance(e, _NETWORK) or name in _NETWORK_NAMES:
+        return "network"
+    if isinstance(e, OSError) and e.errno in _NETWORK_ERRNOS:
+        return "network"
+    return "ours"
+
+
 def _error_kind(parse_error: str) -> str:
     """'frontmatter: ValueError: ...' -> 'frontmatter ValueError' (no document text in logs)."""
     return " ".join(parse_error.split(":")[:2]).strip()
@@ -105,6 +129,8 @@ class Health:
     last_success: float | None = None
     last_success_at: str | None = None
     last_error: str | None = None
+    error_source: str | None = None  # google | neo4j | network | ours, of the last error
+    last_try: float | None = None  # when the last poll ended, well or not
     notes: int = 0
 
     def __post_init__(self) -> None:
@@ -112,9 +138,10 @@ class Health:
 
     def ok_now(self) -> None:
         self.last_success, self.last_success_at, self.last_error = self.clock(), _now(), None
+        self.last_try, self.error_source = self.last_success, None
 
-    def failed(self, err: str) -> None:
-        self.last_error = err
+    def failed(self, err: str, source: str = "ours") -> None:
+        self.last_error, self.error_source, self.last_try = err, source, self.clock()
 
     def healthy(self, max_age: float = HEALTH_MAX_AGE_S) -> bool:
         ref = self.last_success if self.last_success is not None else self.started
@@ -127,6 +154,10 @@ class Health:
             "last_success_at": self.last_success_at,
             "seconds_since_success": age,
             "last_error": self.last_error,
+            "error_source": self.error_source,
+            "seconds_since_try": None
+            if self.last_try is None
+            else round(self.clock() - self.last_try, 1),
             "notes": self.notes,
         }
 
@@ -722,7 +753,7 @@ class Indexer:
                 raise
             except Exception as e:  # never let one bad batch end the service
                 failures += 1
-                self.health.failed(safe_error(e))
+                self.health.failed(safe_error(e), error_source(e))
                 log.error("poll failed (%d in a row): %s", failures, safe_error(e))
                 if self.alerts:
                     if isinstance(e, AuthExpired):

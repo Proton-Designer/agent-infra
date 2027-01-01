@@ -18,6 +18,8 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd -P)"
 LIB="$HERE/drill_lib.py"
+# shellcheck source=../integrations/launchd/lib.sh
+. "$HERE/../integrations/launchd/lib.sh"  # launchd_off: "off on purpose" notes, so that nothing loads a job again under the drill
 LAUNCHCTL="${LAUNCHCTL:-launchctl}"
 KILL_BIN="${KILL_BIN:-kill}"
 PROD_SH="${PROD_SH:-$HERE/prod.sh}"
@@ -81,10 +83,10 @@ row() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >>"$ROWS"; }
 boot_up() {  # bootstrap one label if it is down; up to 3 tries (a bootstrap right after a bootout can fail with EIO / "in progress")
   local n
   for n in 1 2 3; do
-    "$LAUNCHCTL" bootstrap "gui/$UID_" "$AGENTS_DIR/$1.plist" >/dev/null 2>&1 && return 0
-    loaded "$1" && return 0
+    if "$LAUNCHCTL" bootstrap "gui/$UID_" "$AGENTS_DIR/$1.plist" >/dev/null 2>&1 || loaded "$1"; then launchd_off clear "$1"; return 0; fi
     sleep "$POLL_S"
   done
+  launchd_off write "$1" --until now --why "the restart drill could not load it again"
   return 1
 }
 restore_all() {  # install order (ACTIVE), only the labels still in DOWN: the same order as the normal path
@@ -93,7 +95,8 @@ restore_all() {  # install order (ACTIVE), only the labels still in DOWN: the sa
     [ -n "$l" ] || continue
     still=0; for d in "${DOWN[@]:-}"; do [ "$d" = "$l" ] && still=1; done
     [ "$still" = 1 ] || continue
-    loaded "$l" || boot_up "$l" || echo "drill-restart: WARNING could not bootstrap $l again: $LAUNCHCTL bootstrap gui/$UID_ $AGENTS_DIR/$l.plist" >&2
+    if loaded "$l"; then launchd_off clear "$l"; continue; fi
+    boot_up "$l" || echo "drill-restart: WARNING could not bootstrap $l again: $LAUNCHCTL bootstrap gui/$UID_ $AGENTS_DIR/$l.plist" >&2
   done
   DOWN=()
 }
@@ -119,7 +122,8 @@ echo ">> private forwards before the drill: ${PORTS_BEFORE:-unknown (tailscale-e
 echo ">> A. bootout (reverse order)"
 for ((i=${#ACTIVE[@]}-1; i>=0; i--)); do
   l="${ACTIVE[$i]}"
-  if "$LAUNCHCTL" bootout "gui/$UID_/$l" >/dev/null 2>&1; then DOWN+=("$l"); else row "A:bootout $l" FAIL "launchctl bootout failed"; fi
+  launchd_off write "$l" --until +900 --why "restart drill"
+  if "$LAUNCHCTL" bootout "gui/$UID_/$l" >/dev/null 2>&1; then DOWN+=("$l"); else launchd_off clear "$l"; row "A:bootout $l" FAIL "launchctl bootout failed"; fi
 done
 sleep "$POLL_S"
 echo ">> A. bootstrap (install order)"

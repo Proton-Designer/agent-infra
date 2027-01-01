@@ -75,8 +75,10 @@ class Move:
 def _settling(after_deploy: bool) -> bool:
     """A deploy is being checked, so what is live is not known. prod.sh switches the deploy dir before its health checks: while
     it holds its lock, only its own call (made after they passed) may believe that head."""
+    from ops import hold
+
     deploy = truth.DEPLOY_DIR
-    return deploy is not None and not after_deploy and (deploy.parent / "deploy.lock").exists()
+    return deploy is not None and not after_deploy and hold.deploying(str(deploy.parent))
 
 
 async def heads(repo: str, after_deploy: bool = False) -> Head | None:
