@@ -320,7 +320,8 @@ def run(
     asked: list[int] = []
     for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(s, lambda n, _f: asked.append(n))
-    parent = parent or os.getppid()  # under a guard: its pid, taken before the fork, so a guard already gone is seen
+    # under a guard: its pid, taken before the fork, so a guard already gone is seen
+    parent = parent or os.getppid()
     older: list[dict] = []
     if name and run_dir:
         found = clear_the_way(name, run_dir, takeover, grace, asked)
