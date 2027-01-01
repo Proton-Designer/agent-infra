@@ -6,11 +6,15 @@ the hub down and survive a restart of the machine.
 PAUSE (`pause.json` in the supervisor's folder) stops every action of the manager; the watching goes on. Every action asks
 `paused` right before it acts, not only when its pass starts. No file: not paused. A file that cannot be read or understood:
 PAUSED. The button on the console is the same switch: the supervisor writes the order into the file (`apply_order`).
+AYMAN'S PAUSE (the button, or the command in a terminal that is no agent's) is lifted by Ayman only, the same two ways: an
+agent may always pause and may lift a pause an agent made, never his, and nothing an agent does outdates his button. Not a
+security line, a rule that holds against a mistake.
 
 SWITCHES (`switches.json`): an action is real only while BOTH Agent Hub leads have switched its kind on for the code that is
 running. "Its code" is a fingerprint of the files in FILES below; any change to one of them is another fingerprint, and the
 kind is in practice again until both have switched it on anew. Who switched it on, when and at which fingerprint is kept
-(`switches.jsonl` keeps the history). A switches file that cannot be read: nothing is on."""
+(`switches.jsonl` keeps the history). A switches file that cannot be read: nothing is on. The installed clean job's own
+settings can still hold a kind back (`installed_holds`): then it is not said to be on, and `switch` says how to lift that."""
 
 from __future__ import annotations
 
@@ -19,6 +23,7 @@ import fcntl
 import hashlib
 import json
 import os
+import plistlib
 import sys
 import time
 from collections.abc import Iterator
@@ -35,6 +40,8 @@ FILES = {
     "folders": (*_ALL, "foundry/ship/worktrees.py"),
     "caches": (*_ALL, "foundry/ship/worktrees.py"),
 }
+# the installed clean job; $RESOURCES_CLEAN_PLIST names another (tests)
+PLIST = "Library/LaunchAgents/com.agent-infra.resources-clean.plist"
 APPROVERS = (
     "lead,agent-hub-2-lead-1"  # the two Agent Hub leads; $RESOURCES_SWITCH_APPROVERS says otherwise
 )
@@ -72,36 +79,66 @@ def _write(path: Path, doc: dict[str, Any]) -> None:
 
 
 # ---------------------------------------------------------------------------------------------- pause
+def agent() -> str:
+    """Who of the agents is asking; "" in a terminal that is no agent's (Ayman's own)."""
+    return os.environ.get("AGENT_TEAM_AGENT") or (
+        "an agent session" if os.environ.get("CLAUDECODE") else ""
+    )
+
+
 def pause_state(folder: Path) -> dict[str, Any]:
-    """{"paused", "at", "by"}: what the file says now. `at` is when it was last changed, None when never or not known."""
+    """{"paused", "at", "by", "owner", "owner_at"}: what the file says now. `at` is when it was last changed, None when never or
+    not known; `owner`: the pause in force is Ayman's; `owner_at`: when he last paused or resumed."""
     try:
         d = json.loads((folder / PAUSE).read_text())
         if isinstance(d, dict) and isinstance(d.get("paused"), bool):
-            return {"paused": d["paused"], "at": str(d.get("at") or "") or None, "by": str(d.get("by") or "")[:70]}  # fmt: skip
+            return {"paused": d["paused"], "at": str(d.get("at") or "") or None, "by": str(d.get("by") or "")[:70],
+                    "owner": d["paused"] and d.get("owner") is not False, "owner_at": str(d.get("owner_at") or "") or None}  # fmt: skip
     except FileNotFoundError:
-        return {"paused": False, "at": None, "by": ""}
+        return {"paused": False, "at": None, "by": "", "owner": False, "owner_at": None}
     except (OSError, ValueError):
         pass
-    return {"paused": True, "at": None, "by": "an unreadable pause file"}
+    # it may have been his
+    return {
+        "paused": True,
+        "at": None,
+        "by": "an unreadable pause file",
+        "owner": True,
+        "owner_at": None,
+    }
 
 
 def paused(folder: Path) -> bool:
     return bool(pause_state(folder)["paused"])
 
 
-def set_pause(folder: Path, on: bool, by: str, at: float | None = None) -> None:
+def set_pause(
+    folder: Path, on: bool, by: str, at: float | None = None, by_agent: bool = False
+) -> bool:
+    """Pause or resume. False, and nothing written: an agent asked to lift Ayman's pause."""
     with _locked(folder, PAUSE):
-        _write(folder / PAUSE, {"paused": on, "at": _iso(time.time() if at is None else at), "by": by[:70]})  # fmt: skip
+        have = pause_state(folder)
+        if by_agent:
+            if not on and have["owner"]:
+                return False
+            if on == have["paused"]:
+                return True  # nothing to change: his pause stays his, and no later time outdates his button
+        stamp = _iso(time.time() if at is None else at)
+        doc = {"paused": on, "at": stamp, "by": by[:70], "owner": not by_agent,
+               "owner_at": have["owner_at"] if by_agent else stamp}  # fmt: skip
+        _write(folder / PAUSE, doc)
+    return True
 
 
 def apply_order(folder: Path, order: Any, now: float) -> bool:
-    """The console's order into the file, when it is newer than what the file holds: the later of button and command wins.
-    An unreadable file takes a pause, and a resume only while the order is fresh: an old one must not wake the manager."""
+    """The console's order (Ayman's) into the file. A pause: when newer than his own last word, whatever an agent did since.
+    A resume: when newer than what the file holds. An unreadable file takes a resume only while the order is fresh: an old one
+    must not wake the manager."""
     if not isinstance(order, dict) or not isinstance(order.get("paused"), bool):
         return False
     at = _at(order.get("at"))
     have = pause_state(folder)
-    if not at or at <= _at(have["at"]):
+    if not at or at <= _at(have["owner_at"]) or (not order["paused"] and at <= _at(have["at"])):
         return False
     unreadable = have["paused"] and have["at"] is None
     if unreadable and not order["paused"] and now - at > RESUME_ORDER_S:
@@ -146,6 +183,18 @@ def _history(folder: Path, what: str, kind: str, who: str, mark: str) -> None:
         f.write(json.dumps({"at": _iso(time.time()), "what": what, "kind": kind, "by": who, "fingerprint": mark}) + "\n")  # fmt: skip
 
 
+def installed_holds() -> dict[str, str]:
+    """Per kind, what the installed clean job's environment holds it at ("off", "practice"); a kind it leaves alone is not
+    named. No installed job, or one that cannot be read: nothing is held by it."""
+    path = Path(os.environ.get("RESOURCES_CLEAN_PLIST") or Path.home() / PLIST)
+    try:
+        env = dict(plistlib.loads(path.read_bytes())["EnvironmentVariables"])
+    except Exception:  # noqa: BLE001  missing, cut short or not a plist
+        return {}
+    said = {k: str(env.get(f"RESOURCES_CLEAN_{k.upper()}", "")).strip().lower() for k in FILES}
+    return {k: v for k, v in said.items() if v not in ("", "on")}
+
+
 def switch(folder: Path, kind: str, who: str, on: bool, root: Path = ROOT) -> tuple[bool, str]:
     """One lead's switch. (done, what to say)."""
     if kind not in FILES:
@@ -172,6 +221,11 @@ def switch(folder: Path, kind: str, who: str, on: bool, root: Path = ROOT) -> tu
     if not on:
         return True, f"{kind}: off, in practice"
     if switched_on(folder, kind, root):
+        if held := installed_holds().get(kind):
+            return True, (
+                f"{kind}: switched on for fingerprint {mark}, but the installed clean job holds it ({held}): it does not act "
+                "until integrations/launchd/install-resources.sh --load is run from the deployed checkout"
+            )
         return True, f"{kind}: ON for fingerprint {mark}. Tell Ayman."
     waiting = [x for x in approvers() if x not in _switches(folder)[kind]["by"]]
     return (
@@ -181,11 +235,12 @@ def switch(folder: Path, kind: str, who: str, on: bool, root: Path = ROOT) -> tu
 
 
 def switches(folder: Path, root: Path = ROOT) -> dict[str, dict[str, Any]]:
-    """Per kind: is it on for the running code, and what is on record."""
-    all_ = _switches(folder)
+    """Per kind: is it on for the running code (and not held by the installed job), and what is on record."""
+    all_, holds = _switches(folder), installed_holds()
     return {
         kind: {
-            "on": switched_on(folder, kind, root),
+            "on": switched_on(folder, kind, root) and kind not in holds,
+            "held": holds.get(kind, ""),
             "fingerprint": fingerprint(kind, root),
             "record": all_.get(kind),
         }
@@ -203,7 +258,10 @@ def main(argv: list[str]) -> int:
             print(json.dumps({"pause": pause_state(folder), "switches": switches(folder), "code": str(ROOT)}, indent=1))  # fmt: skip
             return 0
         case ["pause" | "resume" as word]:
-            set_pause(folder, word == "pause", who)
+            if not set_pause(folder, word == "pause", agent() or who, by_agent=bool(agent())):
+                have = pause_state(folder)
+                print(f"not resumed: Ayman paused it ({have['by']}, {have['at'] or 'time not known'}). Only Ayman resumes: on the console, or in a terminal of their own.")  # fmt: skip
+                return 2
             print("paused: no action runs, the watching goes on" if word == "pause" else "resumed")
             return 0
         case ["on" | "off" as word, kind]:

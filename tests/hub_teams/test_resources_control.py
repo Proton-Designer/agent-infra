@@ -4,6 +4,7 @@ on for the code that is running. Everything here works on folders the test makes
 from __future__ import annotations
 
 import json
+import plistlib
 import shutil
 import time
 import types
@@ -25,9 +26,15 @@ ISO = "2027-01-01T12:00:00.000Z"
 
 
 @pytest.fixture(autouse=True)
-def _own_settings(monkeypatch):
+def _own_settings(monkeypatch, tmp_path):
+    monkeypatch.setenv(
+        "RESOURCES_CLEAN_PLIST", str(tmp_path / "none.plist")
+    )  # this machine has one installed
     monkeypatch.delenv("RESOURCES_SWITCH_APPROVERS", raising=False)
     monkeypatch.delenv("AGENT_TEAM_AGENT", raising=False)
+    monkeypatch.delenv(
+        "CLAUDECODE", raising=False
+    )  # the suite itself usually runs inside an agent's session
 
 
 def two_finished(rig: Rig) -> list[Path]:  # noqa: F811
@@ -35,7 +42,13 @@ def two_finished(rig: Rig) -> list[Path]:  # noqa: F811
 
 
 def test_no_file_is_running_and_a_file_that_cannot_be_read_is_paused(tmp_path):
-    assert control.pause_state(tmp_path) == {"paused": False, "at": None, "by": ""}
+    assert control.pause_state(tmp_path) == {
+        "paused": False,
+        "at": None,
+        "by": "",
+        "owner": False,
+        "owner_at": None,
+    }
     for text in (
         "not json",
         '{"paused": "yes"}',
@@ -154,6 +167,66 @@ def test_the_later_of_button_and_command_wins(tmp_path):
         assert not control.apply_order(tmp_path, junk, now) and control.paused(tmp_path)
 
 
+def command(monkeypatch, tmp_path, word: str, who: str = "", claude: bool = False) -> int:
+    monkeypatch.setenv("TEAMS_STATE_DIR", str(tmp_path))
+    monkeypatch.delenv("AGENT_TEAM_AGENT", raising=False)
+    monkeypatch.delenv("CLAUDECODE", raising=False)
+    if who:
+        monkeypatch.setenv("AGENT_TEAM_AGENT", who)
+    if claude:
+        monkeypatch.setenv("CLAUDECODE", "1")
+    return control.main([word])
+
+
+def test_an_agent_never_lifts_aymans_pause(tmp_path, monkeypatch, capsys):
+    now = time.time()
+    assert control.apply_order(tmp_path, order(True, now - 100), now)
+    before = (tmp_path / control.PAUSE).read_text()
+    for who, claude in (("lead", False), ("", True), ("agent-hub-2-engineer-1", True)):
+        assert command(monkeypatch, tmp_path, "resume", who, claude) == 2
+        assert command(monkeypatch, tmp_path, "pause", who, claude) == 0, (
+            "an agent may always pause"
+        )
+        assert (tmp_path / control.PAUSE).read_text() == before, "and it stays his"
+    assert "Only Ayman resumes" in capsys.readouterr().out
+    assert command(monkeypatch, tmp_path, "resume") == 0 and not control.paused(tmp_path)
+
+
+def test_his_own_terminal_pauses_as_he_does(tmp_path, monkeypatch):
+    assert command(monkeypatch, tmp_path, "pause") == 0
+    assert command(monkeypatch, tmp_path, "resume", "lead") == 2 and control.paused(tmp_path)
+    now = time.time()
+    assert control.apply_order(tmp_path, order(False, now + 1), now + 1) and not control.paused(
+        tmp_path
+    )
+
+
+def test_an_agent_lifts_an_agents_pause_and_outdates_none_of_his(tmp_path, monkeypatch):
+    now = time.time()
+    assert command(monkeypatch, tmp_path, "pause", "lead") == 0
+    assert not control.apply_order(tmp_path, order(False, now - 50), now), (
+        "a Resume of his from before the agent paused"
+    )
+    assert control.paused(tmp_path)
+    assert command(
+        monkeypatch, tmp_path, "resume", "agent-hub-2-lead-1"
+    ) == 0 and not control.paused(tmp_path)
+    untouched = (tmp_path / control.PAUSE).read_text()
+    assert command(monkeypatch, tmp_path, "resume", "lead") == 0
+    assert (tmp_path / control.PAUSE).read_text() == untouched, (
+        "running already: nothing is written"
+    )
+    # Ayman pressed Pause before all that and it had not arrived: it still holds
+    assert control.apply_order(tmp_path, order(True, now - 100), now) and control.paused(tmp_path)
+    assert command(monkeypatch, tmp_path, "resume", "lead") == 2
+
+
+def test_an_agent_is_not_let_past_a_broken_file(tmp_path, monkeypatch):
+    (tmp_path / control.PAUSE).write_text("{broken")
+    assert command(monkeypatch, tmp_path, "resume", "lead") == 2 and control.paused(tmp_path)
+    assert command(monkeypatch, tmp_path, "resume") == 0 and not control.paused(tmp_path)
+
+
 def test_an_old_resume_never_wakes_a_manager_with_a_broken_file(tmp_path):
     now = time.time()
     (tmp_path / control.PAUSE).write_text("{broken")
@@ -233,6 +306,31 @@ def test_the_environment_can_only_hold_an_action_back(rig):  # noqa: F811
     control.switch(rig.state, "folders", LEADS[0], False)
     assert (mode(), mode(folders="on")) == ("practice", "practice")
     assert all(p.is_dir() for p in made)
+
+
+def test_a_kind_the_installed_job_holds_is_not_said_to_be_on(tmp_path, monkeypatch):
+    plist = tmp_path / "job.plist"
+    monkeypatch.setenv("RESOURCES_CLEAN_PLIST", str(plist))
+
+    def installed(**env: str) -> None:
+        plist.write_bytes(plistlib.dumps({"EnvironmentVariables": {f"RESOURCES_CLEAN_{k.upper()}": v for k, v in env.items()}}))  # fmt: skip
+
+    installed(
+        trim="practice", folders="", caches="off"
+    )  # as a job installed before the switches has it
+    said = [control.switch(tmp_path, kind, who, True)[1] for kind in control.FILES for who in LEADS]
+    assert (
+        "holds it (practice)" in said[1]
+        and "install-resources.sh --load" in said[1]
+        and "Tell Ayman" in said[3]
+    )
+    got = control.switches(tmp_path)
+    assert {k: (v["on"], v["held"]) for k, v in got.items()} == {
+        "trim": (False, "practice"), "folders": (True, ""), "caches": (False, "off")}  # fmt: skip
+    installed(trim="", folders="on", caches="")  # installed again
+    assert all(v["on"] for v in control.switches(tmp_path).values())
+    plist.write_text("<plist cut short")
+    assert control.installed_holds() == {}
 
 
 def test_the_report_says_the_pause_and_what_is_on(tmp_path):
