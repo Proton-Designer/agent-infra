@@ -94,8 +94,8 @@ async def _body_data(request: Request, v: view.Ctx) -> dict[str, Any]:
         )
         b["count"] = b["stream"]["count"]  # one number everywhere: what needs an answer
         b["teams"] = view.team_cards(v, b["stream"]["ask"])
-        only_read = {r["row"]["key"] for r in b["stream"]["read"] if r["row"]}
-        b["read_dismissable"] = [x for x in b["dismissable"] if x["key"] in only_read]
+        # only a chat row can be "only to read", and each of those may be dismissed
+        b["read_dismissable"] = [x["row"] for x in b["stream"]["read"] if x["row"]]
     return {
         "b": b,
         "part": "work" if work else "",

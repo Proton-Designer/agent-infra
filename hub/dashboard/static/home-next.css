@@ -119,3 +119,4 @@ button.h-item{background:none;border:0;border-radius:0;font-weight:400}button.h-
 @media (max-width:760px){.h-news a,.h-news .n-link{min-height:44px;display:inline-flex;align-items:center}}
 /* NIGHT-1 item 37: the way to a new project from Home */
 .h-new a{min-height:44px;display:inline-flex;align-items:center;font-size:13px}
+@media (max-width:760px){.h-paddelay summary{min-height:44px;line-height:44px;cursor:pointer}}
