@@ -109,7 +109,7 @@ def _level(res: dict[str, Any], readings: list[dict[str, Any]]) -> tuple[str, st
     """(name, why, since)"""
     level = res.get("level") or {}
     name, why = level.get("name"), reveal(level.get("why"))
-    since = timefmt.w12(level.get("since"))
+    since = level.get("since") or ""  # the template formats every time
     unread = [r["label"] for r in readings if r["key"] in MUST_READ and not r["known"]]
     if name == "calm" and unread:
         return NOT_KNOWN, f"{' and '.join(unread)} could not be read.", ""
@@ -134,12 +134,16 @@ def panel(host: str, name: str, res: dict[str, Any] | None, at: datetime) -> dic
     owners = sorted(res.get("owners") or [], key=lambda o: o.get("bytes") or 0, reverse=True)
     summed = [o for o in owners if o.get("kind") == "other"]  # the manager's own "others" row
     owners = [o for o in owners if o.get("kind") != "other"]
-    rest = owners[MAX_ROWS:] + summed
+    top, rest = owners[:MAX_ROWS], owners[MAX_ROWS:]
+    top += [
+        o for o in rest if o["owner"] == "unknown"
+    ]  # "unknown" is its own state: never summed away
+    rest = [o for o in rest if o["owner"] != "unknown"] + summed
     zone = ZoneInfo(timefmt.zone_name())
     today = at.astimezone(zone).date()
     did = [
         {
-            "time": timefmt.t12(d.get("at")),
+            "at": d.get("at"),
             "what": reveal(d["what"]),
             "freed": size(d["freed"]) if d.get("freed") else "",
             "practice": d.get("practice", True),
@@ -159,7 +163,7 @@ def panel(host: str, name: str, res: dict[str, Any] | None, at: datetime) -> dic
         "why": why,
         "since": since,
         "practice": res.get("mode") == "practice",
-        "read": timefmt.t12(res["at"]),
+        "read_at": res["at"],
         "readings": readings,
         "owners": [
             {
@@ -168,7 +172,7 @@ def panel(host: str, name: str, res: dict[str, Any] | None, at: datetime) -> dic
                 "procs": o.get("procs"),
                 "idle": f"idle {span(o['idle_s'])}" if (o.get("idle_s") or 0) >= 60 else "",
             }
-            for o in owners[:MAX_ROWS]
+            for o in top
         ],
         "more": bool(rest),
         "more_size": size(sum(o.get("bytes") or 0 for o in rest)),

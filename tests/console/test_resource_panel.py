@@ -30,7 +30,7 @@ def picture(ago: int = 0, **extra) -> dict:
         ],
         "owners": [{"owner": "<img src=x>", "kind": "agent", "bytes": GIB, "idle_s": 7200}]
         + [{"owner": f"o{i}", "kind": "app", "bytes": 1024**2 * (i + 1)} for i in range(11)]
-        + [{"owner": "others", "kind": "other", "bytes": 5 * GIB}],
+        + [{"owner": "others", "kind": "other", "bytes": 5 * GIB}, {"owner": "unknown", "kind": "unknown", "bytes": 1}],
         "leftovers": [
             {"what": "test browser", "owner": "unknown", "bytes": GIB, "age_s": 200000, "would": "list", "why": "no owner"},
         ]
@@ -76,7 +76,12 @@ async def test_a_full_picture(hub):
     assert "6 GB free for work" in h and "13 GB free" in h and "runs out in about 25 min" in h
     assert h.count("<li") >= 10 and "Claude plan" in h and "not known" in h
     assert h.count('class="rm-bar"') == 2, "no bar for a reading that failed"
-    assert "idle 2 h" in h and "everything else" in h and "others" not in h
+    assert (
+        "idle 2 h" in h
+        and "everything else" in h
+        and "others" not in h
+        and "<span>unknown</span>" in h
+    )
     assert "would close" in h and "listed only" in h and "2 days old" in h
     assert "old server × 3" in h and h.count("old server") == 1 and "3 GB" in h
     assert "close a test browser" in h and "1 GB would be freed" in h and "three days ago" not in h
