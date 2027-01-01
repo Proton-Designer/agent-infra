@@ -494,7 +494,7 @@ async def verdict(
                 extra={"told": told_to} if told_to else None,
             )
     if posted is None:
-        if to and not await pipeline._dm(db, state, ctx, to, his, {"kind": "late_changes", "card": task_id}):  # noqa: SLF001  # fmt: skip
+        if to and not await pipeline._dm(db, state, ctx, to, his, {"kind": "late_changes", "card": task_id}, wrote=True):  # noqa: SLF001  # fmt: skip
             async with (
                 db.write() as c
             ):  # it could not go as his message: not lost, the hub quotes him
@@ -510,6 +510,7 @@ async def verdict(
         await pipeline._dm(  # noqa: SLF001
             db, state, ctx, told_to, f"{said}\n(task {task_id})",
             {"kind": "task_verdict", "task_id": task_id, "verdict": value, "team_id": team["id"]},
+            wrote=True,
         )  # fmt: skip
     if value == "CHANGES":
         await cm.emit(

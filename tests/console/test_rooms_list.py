@@ -312,3 +312,12 @@ async def test_the_preview_shows_no_markdown_marks(hub):
     )
     hits = (await c.get("/dashboard/chat/find?q=23:30")).text
     assert "Report 23:30: hub.db" in hits and "**" not in hits
+
+
+async def test_the_preview_shows_the_words_of_a_link_and_of_struck_text(hub):
+    await agent(hub, "lead", "claude_code", "Lead")
+    await room(hub, "dm:ayman:lead", ["ayman", "lead"], kind="dm")
+    text = "read [the plan](https://example.com/p) not ~~the old one~~, a[0](x) ~~ stays"
+    await say(hub, "dm:ayman:lead", "lead", iso(), text)
+    page = (await (await login(hub)).get("/dashboard/channels")).text
+    assert "read the plan not the old one, a[0](x) ~~ stays" in page.split('"cprev"')[1]

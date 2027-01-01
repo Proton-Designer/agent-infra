@@ -71,6 +71,28 @@ _LINKING = (
 # what admission would send as a header only, or not at all, never climbs.
 # ROOM-ADDRESSING: whatever else makes it mine (Ayman's post, a reply to me), a copy for my information never climbs
 _FOR_ME = f"({admission.FULL_SQL} AND NOT {cc_sql(':me')})".replace(":me", "mem.agent_id")
+# NIGHT-20: the four notes of the hub that ask their reader to act on a card. `data` counts only because the sender is the hub.
+_HUB_ASKS = (
+    "(m.sender_id='system' AND m.kind='text' AND COALESCE(json_extract(m.data,'$.kind'),'') IN"
+    " ('task_sent_back','task_review','task_reassigned','task_unblocked'))"
+)
+
+
+def _turn(me: str) -> str:
+    """Over such a note `m`: is it still `me`'s turn on that card? Not when it is finished or blocked, was handed on, or the verdict
+    is in; and never for who lost it ("No longer yours" is the same kind as "Yours now")."""
+    asked = (
+        "t.state='review' AND EXISTS (SELECT 1 FROM both_card_reviews v WHERE v.task_id=t.message_id AND v.sha=''"
+        f" AND v.verdict IS NULL AND v.reviewer_id={me})"
+    )
+    holds = f"t.assignee_id={me}"
+    return (
+        "EXISTS (SELECT 1 FROM tasks t WHERE t.message_id=json_extract(m.data,'$.task_id') AND CASE json_extract(m.data,'$.kind')"
+        f" WHEN 'task_review' THEN {asked}"
+        f" WHEN 'task_sent_back' THEN t.state='working' AND {holds}"
+        f" WHEN 'task_reassigned' THEN t.state IN ('submitted','working') AND {holds}"
+        f" ELSE ({asked}) OR (t.state IN ('submitted','working') AND {holds}) END)"
+    )
 
 
 async def _enrol(db: Database, c: Any, at: datetime) -> None:
@@ -99,8 +121,10 @@ async def _enrol(db: Database, c: Any, at: datetime) -> None:
         " WHERE m.seq > ? AND m.seq <= ? AND "
         + _FOR_ME
         # task updates and status lines are not asks; the hub's own notices are not either, except a directive it delivers
+        # and a note that says it is the reader's turn on a card
         + " AND ("
         + _DIRECTIVE
+        + f" OR ({_HUB_ASKS} AND {_turn('mem.agent_id')})"
         + " OR (m.sender_id != 'system' AND m.kind IN ('text','task','handoff')))",
         (since, top),
     ) as cur:
@@ -131,7 +155,8 @@ _OVER = (
     " AND x.seq > m.seq AND x.sender_id=ladder_items.agent_id)))"
     " OR NOT EXISTS (SELECT 1 FROM messages m JOIN members mem ON mem.room_id=m.room_id AND mem.agent_id=ladder_items.agent_id"
     " JOIN agents a ON a.id=mem.agent_id AND a.revoked_at IS NULL WHERE m.seq=ladder_items.seq)"
-    f" OR EXISTS (SELECT 1 FROM messages m WHERE m.seq=ladder_items.seq AND {reminders.NOTHING_LEFT})"
+    f" OR EXISTS (SELECT 1 FROM messages m WHERE m.seq=ladder_items.seq AND ({reminders.NOTHING_LEFT}"
+    f" OR ({_HUB_ASKS} AND NOT {_turn('ladder_items.agent_id')})))"
 )
 
 

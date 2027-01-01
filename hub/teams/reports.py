@@ -306,8 +306,11 @@ async def send_pending(db: Database, state: Any) -> None:
                 "was ACCEPTED: the directive is done." if r["decision"] == "accepted"
                 else f"was SENT BACK. What is missing:\n{r['note']}"
             )  # fmt: skip
+            # an accept is the hub's sentence; a send back quotes what is missing in the decider's words
+            by = r["decided_by"]
+            hubs = r["decision"] == "accepted" and by == delivery.OWNER
             mid = await _dm(
-                db, state, await _voice(db, r["decided_by"]), r["reporter"],
+                db, state, delivery._ctx_for("system") if hubs else await _voice(db, by), r["reporter"],
                 f"Your report on directive {r['goal_id']} {word}",
                 {"kind": "decision", "directive_id": r["goal_id"], "report_id": r["id"], "decision": r["decision"]},
             )  # fmt: skip
