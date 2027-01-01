@@ -10,6 +10,9 @@
 #                                         and restarts every other KeepAlive job that runs from the deploy dir (scripts/stale-code.sh list)
 #   scripts/prod.sh status                the deployed sha + launchd state + every /healthz + Neo4j + RAM vs budget + Funnel exposure check
 #   scripts/prod.sh restart [service]     restart one service (hub|brain-mcp|brain-indexer|neo4j) or all of hub/brain-mcp/brain-indexer
+#   scripts/prod.sh stop <service> --why "..."   switch hub|brain-mcp|brain-indexer off on purpose: a note in $DATA/run/off says so
+#                                         until `start` (OFF-NOTES: whatever loads missing jobs again leaves this one alone)
+#   scripts/prod.sh start <service>       load it again and take the note away
 #   scripts/prod.sh logs [service]        tail the logs (default: all)
 #   scripts/prod.sh init-hub              first run only: create hub.db and print the ayman token ONCE
 #   scripts/prod.sh backup                run the backup now
@@ -129,6 +132,24 @@ case "$cmd" in
     scripts/tailscale-expose.sh check || rc=$?
     exit "${rc:-0}"
     ;;
+  stop | start)
+    # OFF-NOTES: a job switched off here is left off until `start`; one booted out by hand is taken for forgotten
+    s="${1:-}"; why=""
+    [ "${2:-}" != --why ] || why="${3:-}"
+    case "$s" in "" | *[!a-z0-9-]*) die "usage: prod.sh $cmd <service>$([ "$cmd" = stop ] && echo ' --why "..."')" ;; esac
+    plist="$AGENTS/com.agent-infra.$s.plist"
+    [ -f "$plist" ] || die "$s: no such job ($plist is missing)"
+    if [ "$cmd" = stop ]; then
+      [ -n "$why" ] || die "stop needs --why: it is what the next person reads"
+      python3 -I -S ops/offnote.py write "com.agent-infra.$s" --until open --why "$why" || die "$s: the off-note could not be written: not stopped"
+      "${LAUNCHCTL:-launchctl}" bootout "gui/$UID_/com.agent-infra.$s" || die "$s: launchctl bootout failed (was it loaded?)"
+      echo ">> $s: stopped, and stays so until: scripts/prod.sh start $s"
+    else
+      scheduled=""; grep -q '<key>KeepAlive</key>' "$plist" || scheduled=--scheduled
+      LAUNCHD_WHY="start" LAUNCHD_REAP=1 launchd_reload "com.agent-infra.$s" "$plist" $scheduled || die "$s: NOT started (see above)"
+      echo ">> $s: started"
+    fi
+    ;;
   restart)
     t="${1:-}"
     mkdir -p "$DATA" && : >"${DATA:?}/restart.lock"  # scripts/watchdog.sh: silence is expected meanwhile
@@ -162,12 +183,21 @@ case "$cmd" in
       url="$(ops url "$s")"
       # the hub used to drain open SSE/MCP streams for ~35 s (2026-11-23 00:20, 00:55); since hub.serve it cuts them after 2 s (measured restart: 6.3 s)
       LAUNCHD_REAP=1 LAUNCHD_FREE_PORTS="$ports" LAUNCHD_FREE_PORTS_S="${LAUNCHD_FREE_PORTS_S:-90}" launchd_reload "com.agent-infra.$s" "$plist" || { echo ">> $s: NOT restarted: it was booted out and is NOT running (see above)"; rc=1; continue; }
-      launchd_wait_healthy "com.agent-infra.$s" "$url" || { echo ">> $s: restarted but NOT healthy (see above)"; rc=1; continue; }
+      if ! launchd_wait_healthy "com.agent-infra.$s" "$url"; then
+        echo ">> $s: restarted but NOT healthy (see above)"; rc=1
+        [ -z "${AGENT_INFRA_UNHEALTHY:-}" ] || echo "$s" >"$AGENT_INFRA_UNHEALTHY"  # deploy: it started; only its answer is bad
+        continue
+      fi
       echo ">> $s: restarted, $url answers"
     done
     exit "${rc:-0}"
     ;;
   deploy)
+    # DEPLOY-LOCK: one deploy at a time. This script runs again as the child of ops/hold.py, which holds the lock
+    if [ "${AGENT_INFRA_HELD:-}" != "$PPID" ] && [[ " $* " != *" --dry-run "* ]]; then
+      mkdir_private "$DATA"
+      exec python3 -I -S "$REPO/ops/hold.py" run "$DATA" -- "$REPO/scripts/prod.sh" deploy "$@"
+    fi
     # TASK-176 (incident 2026-11-24 13:3x: prod read templates from the dev tree that a merge had just changed, every chat page 500'd).
     # Production runs from $DEPLOY, a detached git worktree changed ONLY here. Services are switched one at a time, each health-checked.
     dry=0; sha=""; unmerged=0
@@ -224,10 +254,18 @@ case "$cmd" in
       exit 0
     fi
     mkdirs
-    mkdir "$DATA/deploy.lock" 2>/dev/null || die "another deploy is running ($DATA/deploy.lock); remove it if it is stale"
-    trap 'rmdir "$DATA/deploy.lock" 2>/dev/null || true' EXIT
     dlog="$LOGS/deploy.log"
     say() { echo ">> $*"; printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >>"$dlog"; }
+    # the folder that older code knows (its deploys take it, its readers look for it); `ours` in it: the flock decides
+    old="$DATA/deploy.lock"
+    if [ -e "$old" ]; then
+      if [ -e "$old/ours" ]; then say "the last deploy was killed and left $old: taken away"
+      elif [ -n "$(find "$old" -maxdepth 0 -mmin +60 2>/dev/null)" ]; then say "$old is over 60 min old and nobody says whose it is: taken away"
+      else die "another deploy is running ($old); remove it if it is stale"; fi
+      rm -f "${old:?}/ours"; rmdir "${old:?}"
+    fi
+    mkdir "$old" && : >"$old/ours"
+    trap 'rm -f "${DATA:?}/deploy.lock/ours"; rmdir "${DATA:?}/deploy.lock" 2>/dev/null || true' EXIT
     in_deploy() { ( cd "$DEPLOY" && "$@" ); }
     render_from() {  # $1 = a checkout: write the prod plists pointing at it
       ( cd "$1" && uv run --frozen --no-dev python -m ops render --out "$AGENTS" --uv "$UV" >/dev/null )
@@ -241,10 +279,34 @@ case "$cmd" in
       fi
       in_deploy uv sync --frozen --no-dev >/dev/null
     }
+    mark() {  # run/deploy.json: how far this deploy got (written whole, swapped in). $1 = step, $2 = service
+      printf '{"from":"%s","to":"%s","step":"%s","service":"%s","at":"%s"}\n' "$prev" "$want" "$1" "${2:-}" "$(date -u +%FT%TZ)" \
+        >"$DATA/run/deploy.json.new" && mv -f "$DATA/run/deploy.json.new" "$DATA/run/deploy.json"
+    }
+    waits=""  # who the Brain's indexer waits for, when it was let through
+    indexer_waits_outside() {  # brain-indexer started but is red: proven to be somebody else's fault (Google, Neo4j, the network)?
+      local url end got
+      url="$(ops url brain-indexer)" || return 1
+      end=$((SECONDS + ${DEPLOY_INDEXER_WAIT_S:-90}))
+      while :; do
+        got="$("${CURL:-curl}" -sS --max-time 2 "$url" 2>/dev/null | python3 -I -S "$REPO/ops/deploy_check.py" indexer)" || got=unknown
+        case "$got" in
+          ok) return 0 ;;
+          outside:*) waits="${got#outside:}"; say "brain-indexer: red, but it waits for $waits: no reason to roll back"; return 0 ;;
+          ours) return 1 ;;
+        esac
+        [ "$SECONDS" -lt "$end" ] || return 1
+        sleep "${LAUNCHD_POLL_S:-1}"
+      done
+    }
     restart_all() {  # $1 = checkout whose prod.sh does the restarts; returns the first failing service on stdout's last line
-      local s
+      local s code bad="$DATA/run/deploy.unhealthy"
       for s in "${SERVICES[@]}"; do
-        "$1/scripts/prod.sh" restart "$s" || { echo "$s" >"$DATA/deploy.failed"; return 1; }
+        mark restarting "$s"; rm -f "$bad"; code=0
+        AGENT_INFRA_UNHEALTHY="$bad" "$1/scripts/prod.sh" restart "$s" || code=$?
+        [ "$code" != 0 ] || continue
+        if [ "$s" = brain-indexer ] && [ -f "$bad" ] && indexer_waits_outside; then continue; fi
+        echo "$s" >"$DATA/deploy.failed"; return 1
       done
     }
     # DEPLOY-RESTARTS-ALL: every long-running job that runs code from the deploy dir is restarted (hub, brain-* above, one by one;
@@ -263,37 +325,75 @@ case "$cmd" in
       done
       return "$fail"
     }
+    hub_numbers() {  # the job's and the hub's own process number (the hub writes it at each start): either changing = it died
+      printf '%s/%s' "$(pid_of hub)" "$(sed -n 's/.*"pid": *\([0-9]*\).*/\1/p' "$DATA/hub/hub.db.owner" 2>/dev/null | head -1)"
+    }
+    soak() {  # the new hub stays up, with every loop, for a while. Disk and other machines' loops do not count
+      local secs="${DEPLOY_SOAK_S:-120}" end url first now body silent=0
+      [ "$secs" -gt 0 ] || return 0
+      url="$(ops url hub)" || return 1; url="${url%/healthz}/readyz"
+      first="$(hub_numbers)"
+      mark soak hub
+      say "soak: watching the hub for ${secs}s"
+      end=$((SECONDS + secs))
+      while [ "$SECONDS" -lt "$end" ]; do
+        sleep "${DEPLOY_SOAK_EVERY_S:-5}"
+        now="$(hub_numbers)"
+        [ "$now" = "$first" ] || { say "soak: the hub did not stay up (process $first, now $now)"; return 1; }
+        body="$("${CURL:-curl}" -sS --max-time 5 "$url" 2>/dev/null)" || body=""
+        case "$body" in *'"ended":true'*) say "soak: a background loop of the hub has ended"; return 1 ;; esac
+        if [ -n "$body" ]; then silent=0
+        else silent=$((silent + 1)); [ "$silent" -lt 3 ] || { say "soak: the hub has stopped answering"; return 1; }
+        fi
+      done
+    }
+    last_resort() {  # after a failed rollback nothing stays switched off: load what is not loaded, once, with what is there
+      local s url bad=""
+      for s in "${SERVICES[@]}"; do
+        "${LAUNCHCTL:-launchctl}" print "gui/$UID_/com.agent-infra.$s" >/dev/null 2>&1 \
+          || LAUNCHD_REAP=1 launchd_reload "com.agent-infra.$s" "$AGENTS/com.agent-infra.$s.plist" || true
+        url="$(ops url "$s")" && launchd_wait_healthy "com.agent-infra.$s" "$url" || bad="$bad $s"
+      done
+      say "ROLLBACK FAILED too: not healthy:${bad:- none}. Check scripts/prod.sh status and the logs; the pre-deploy backup is in $DATA/backups/hub"
+    }
     drop_deploy_dir() {  # no deploy existed before this one: a failed first deploy must not leave the bad sha behind as "deployed"
       git -C "$REPO" worktree remove --force "$DEPLOY" >/dev/null 2>&1 || true
     }
     rollback() {
       say "ROLLBACK: $(cat "$DATA/deploy.failed" 2>/dev/null || echo '?') failed its check on ${want:0:7}"
       if [ -n "$prev" ]; then
-        if switch_to "$prev" && render_from "$DEPLOY" && restart_all "$DEPLOY"; then
+        if ( switch_to "$prev" ) && render_from "$DEPLOY" && restart_all "$DEPLOY"; then  # a subshell: its `die` ends it, not us
+          mark rolled_back
           restart_long || true
           say "rolled back to ${prev:0:7}; all services healthy (migrations are forward-only: the pre-deploy backup is in $DATA/backups/hub)"
           # PIPELINE-DERIVE: cards completed on what was just taken back go to review again (older code has no such command)
           "$DEPLOY/scripts/prod.sh" hub pipeline-derive 2>&1 | tee -a "$dlog" || true
         else
-          say "ROLLBACK FAILED too: check scripts/prod.sh status and the logs; the pre-deploy backup is in $DATA/backups/hub"
+          last_resort; mark failed
         fi
       else
-        render_from "$MAIN" && restart_all "$MAIN" && { drop_deploy_dir; say "rolled back to the dev tree $MAIN; all services healthy (deploy dir removed: nothing is deployed yet)"; } \
-          || say "ROLLBACK FAILED too: check scripts/prod.sh status and the logs"
+        if render_from "$MAIN" && restart_all "$MAIN"; then
+          mark rolled_back; drop_deploy_dir; say "rolled back to the dev tree $MAIN; all services healthy (deploy dir removed: nothing is deployed yet)"
+        else last_resort; mark failed
+        fi
       fi
     }
     say "deploy ${prev:+${prev:0:7} -> }${want:0:7} (deploy dir $DEPLOY)"
     switch_to "$want" || die "could not switch the deploy dir to ${want:0:7}"
+    mark switched
     mkdir -p "$DATA/deploy-plists.prev"; cp -p "$AGENTS"/com.agent-infra.*.plist "$DATA/deploy-plists.prev/" 2>/dev/null || true
     say "backup (before anything restarts or migrates)"
+    mark backup
     if ! in_deploy scripts/prod.sh backup; then
       if [ -n "$prev" ]; then switch_to "$prev" >/dev/null 2>&1 || true; else drop_deploy_dir; fi
+      mark failed
       die "backup failed: nothing was restarted"
     fi
     render_from "$DEPLOY"
     rm -f "$DATA/deploy.failed"
     if ! restart_all "$DEPLOY"; then rollback; exit 1; fi
     say "hub, brain-mcp and brain-indexer healthy on ${want:0:7}"
+    mark rest
     for u in "${EXTRAS[@]}"; do
       pl="$AGENTS/com.agent-infra.$u.plist"
       if [ -f "$pl" ] && mentions_main "$pl"; then
@@ -308,7 +408,9 @@ case "$cmd" in
       repoint_main "$lib" >"$lib.new" && mv -f "$lib.new" "$lib" && say "librarian brain_write config repointed ($lib)"
     fi
     restart_long || rc=1
-    say "deployed ${want:0:7}"
+    if ! soak; then echo hub >"$DATA/deploy.failed"; rollback; exit 1; fi
+    mark done
+    say "deployed ${want:0:7}${waits:+, the Brain indexer waits for $waits}"
     # TYPE-ONCE ship step: agents run the overnight-session skill's copies of the pane scripts, so they ship with the code.
     # Only where that skill is installed; never fails a deploy that is already live.
     skill="$HOME/.claude/skills/overnight-session/scripts"

@@ -68,8 +68,12 @@ forget() { # forget NAME KIND: drop one of this script's own marker files
 
 # expected_silence: true while a service may well not answer
 expected_silence() {
-  local boot
-  [ -z "$(find "$DATA/deploy.lock" "$DATA/restart.lock" -maxdepth 0 -mmin "-$MARK_MAX_MIN" 2>/dev/null)" ] || return 0
+  local boot rc=0
+  [ -z "$(find "$DATA/restart.lock" -maxdepth 0 -mmin "-$MARK_MAX_MIN" 2>/dev/null)" ] || return 0
+  # a deploy at work holds a lock (ops/hold.py), so one that was killed does not keep this quiet
+  python3 -I -S "$(dirname "$0")/../ops/hold.py" deploying "$DATA" --max-min "$MARK_MAX_MIN" >/dev/null 2>&1 || rc=$?
+  [ "$rc" != 0 ] || return 0
+  [ "$rc" = 1 ] || [ -z "$(find "$DATA/deploy.lock" -maxdepth 0 -mmin "-$MARK_MAX_MIN" 2>/dev/null)" ] || return 0 # it could not run: the folder decides
   boot="$("$SYSCTL" -n kern.boottime 2>/dev/null | sed -n 's/^{ sec = \([0-9][0-9]*\).*/\1/p')"
   [ -n "$boot" ] && [ $(($(date +%s) - boot)) -lt "$BOOT_GRACE_S" ]
 }
