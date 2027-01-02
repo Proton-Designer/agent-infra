@@ -7,6 +7,14 @@ import pytest
 from hub_teams import host_metrics as h
 from tests.hub_teams.fakes import FakeHub
 
+
+@pytest.fixture(autouse=True)
+def on_a_mac(request, monkeypatch):
+    """These are the readings of a Mac, wherever the tests run; tests/hub_teams/test_linux_metrics.py has the others."""
+    if "macos" not in request.keywords:
+        monkeypatch.setattr(h, "PLATFORM", "darwin")
+
+
 VM = """Mach Virtual Memory Statistics: (page size of 16384 bytes)
 Pages free:                                5230.
 Pages active:                            311240.
