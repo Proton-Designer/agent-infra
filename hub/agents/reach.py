@@ -70,7 +70,8 @@ def _service(a: Any) -> bool:
     """A background service: it has a token to do its own work, and nothing reads what is sent to it."""
     if a["id"] == "mini-worker" or _wake_type(a["wake"]) not in _CLIENT_WAKES:
         return False
-    return a["kind"] in ("system", "sdk_worker") or '"hub:provision"' in (a["scopes"] or "")
+    # each machine's team provisioner is team-provisioner or team-provisioner-<machine> (the scope is not proof: many have it)
+    return a["kind"] in ("system", "sdk_worker") or f"{a['id']}-".startswith("team-provisioner-")
 
 
 def _heard(a: Any, now: datetime, within_s: int) -> bool:
@@ -160,7 +161,7 @@ async def many(
 
     args = tuple(ids or [])
     agents = await db.fetchall(
-        "SELECT a.id, a.display_name, a.kind, a.wake, a.scopes, a.revoked_at, a.expires_at, p.connected, p.heartbeat_at,"
+        "SELECT a.id, a.display_name, a.kind, a.wake, a.revoked_at, a.expires_at, p.connected, p.heartbeat_at,"
         " b.at AS beacon_at, EXISTS(SELECT 1 FROM asleep z WHERE z.agent_id=a.id) AS asleep"
         " FROM agents a LEFT JOIN presence p ON p.agent_id=a.id LEFT JOIN agent_beacons b ON b.agent_id=a.id"
         + (" WHERE a.revoked_at IS NULL" if ids is None else only("a.id", "WHERE")),

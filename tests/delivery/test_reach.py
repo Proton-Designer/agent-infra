@@ -113,6 +113,12 @@ async def test_a_session_on_its_own_and_a_service(hub) -> None:
     await rang(hub, "closed", "tmux", -300, ok=0, error="unknown_session")
     await agent(hub, "deaf", "claude_code")
     await agent(hub, "svc", "sdk_worker", seen=0)
+    await agent(hub, "team-provisioner-mini", "claude_code", seen=0)
+    await sql(
+        hub,
+        """UPDATE agents SET scopes='["hub:provision","hub:read"]' WHERE id IN ('window','team-provisioner-mini')""",
+    )
+    assert await word(hub, "team-provisioner-mini") is None
     assert await word(hub, "window") == reach.RINGS
     assert await word(hub, "closed") == reach.GONE
     assert await word(hub, "deaf") == reach.OPENED
