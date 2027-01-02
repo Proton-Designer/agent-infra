@@ -379,6 +379,52 @@ def day_heavy_load(c: copy.Copy, r: Result) -> None:
     _day(c, r, _heavy_load, "team-supervisor")
 
 
+# longer than a sign of life of either may be silent (3 and 5 minutes), and three looks on top
+TEAM_SILENT_S = 600.0
+
+
+def _team_under_load(c: copy.Copy) -> str:
+    """The Mac at danger, and the supervisor and hub-node themselves silent all along: longer than their signs of life may be.
+    Neither may be restarted. Without the danger both are restarted (the rows supervisor-hang and node-hang)."""
+    level = c.root / "state" / "teams" / "resources.json"
+    names = ("team-supervisor", "hub-node")
+    pids = [service_of(c, n) for n in names]
+    seen: set[str] = set()
+    level.parent.mkdir(parents=True, exist_ok=True)
+    end = time.monotonic() + TEAM_SILENT_S
+    try:
+        level.write_text(json.dumps({"level": {"name": "danger"}}))
+        for pid in pids:
+            os.kill(pid, signal.SIGSTOP)
+        while time.monotonic() < end:
+            time.sleep(20)
+            level.write_text(json.dumps({"level": {"name": "danger"}}))
+            try:
+                memory = json.loads((c.data / "run" / "keeper.json").read_text())
+            except (OSError, ValueError):
+                continue
+            seen.update(n for n, m in memory.get("services", {}).items() if m.get("slow"))
+    finally:
+        for pid in pids:
+            if copy.ledger.started_at(pid) is not None:
+                os.kill(pid, signal.SIGCONT)
+        level.unlink(missing_ok=True)
+    if not set(names) <= seen:
+        raise RuntimeError(
+            f"the keeper found only these slow: {sorted(seen)}; the row shows nothing"
+        )
+    return f"{TEAM_SILENT_S / 60:.0f} minutes at danger with the supervisor and hub-node silent all along"
+
+
+@row(
+    "day-heavy-load-team",
+    "ordinary day",
+    "heavy load with the supervisor and hub-node themselves silent for 10 minutes",
+)
+def day_heavy_load_team(c: copy.Copy, r: Result) -> None:
+    _day(c, r, _team_under_load, "brain-mcp")
+
+
 def _quiet(c: copy.Copy) -> str:
     try:
         return str(json.loads((c.data / "run" / "keeper.json").read_text()).get("quiet") or "")
