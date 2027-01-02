@@ -472,6 +472,7 @@ EXEMPT = {
     "hub/oauth/families.py:connection_ended": "one sign-in ended, which cannot come back",
     "hub/oauth/server.py:auto_approve": "one approval of an app",
     "hub/oauth/service.py:post_owner_line": "one approval of an app",
+    "hub/scratch/follow.py:_tell": "once per wait, and once per card and state; written to hub_state before it is said",
     "hub/teams/ask_owner.py:create": "one question, with a limit per hour",
     "hub/teams/delivery.py:_ping": "one version of one directive, remembered on its row",
     "hub/teams/pipeline.py:notify_blocker": "one blocker that an agent put on one card",
@@ -497,6 +498,7 @@ SENDS: dict[str, int] = {
     "hub/items/sender.py:_line": 2,
     "hub/machines/vitals.py:_tell": 4,
     "hub/oauth/families.py:connection_ended": 2,
+    "hub/scratch/follow.py:_tell": 2,
     "hub_teams/signin_watch.py:_tell": 2,
     "hub_teams/supervisor.py:_wake_failed": 2,
 }
