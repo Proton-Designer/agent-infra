@@ -31,7 +31,20 @@
     if (key === shown && !again) return;  /* the card he is on stays as it is */
     shown = key; card.classList.add("wait");
     window.htmx.ajax("GET", "/dashboard/home-next/card/" + encodeURIComponent(key), { target: "#ph-card", swap: "innerHTML" })
-      .then(function () { card.classList.remove("wait"); card.style.transform = ""; });
+      .then(function () { card.classList.remove("wait"); card.style.transform = ""; segments(); });
+  }
+  /* which of the questions this is: a segment each up to ten, then "1 of 40" */
+  function segments() {
+    var c = card.querySelector(".ph-c"), at = cards.map(function (x) { return x.key; }).indexOf(shown), old = card.querySelector(".ph-bars");
+    if (old) old.remove();
+    var mid = c && c.querySelector(".ph-mid");  /* words that go on below are faded at the edge */
+    if (mid) { var fade = function () { mid.classList.toggle("more", mid.scrollHeight - mid.scrollTop - mid.clientHeight > 6); }; mid.onscroll = fade; window.requestAnimationFrame(fade); }
+    if (!c || at < 0 || cards.length < 2) return;
+    var bars = el("div", "ph-bars");
+    bars.setAttribute("aria-label", "Question " + (at + 1) + " of " + cards.length);
+    if (cards.length > 10) bars.appendChild(el("span", "", (at + 1) + " of " + cards.length));
+    else cards.forEach(function (_, i) { bars.appendChild(el("i", i === at ? "on" : "")); });
+    c.insertBefore(bars, c.firstChild);
   }
   function copy(name, into) {
     var from = data().querySelector('[data-ph="' + name + '"]');
@@ -51,12 +64,13 @@
       var known = pct !== "–";
       ring.querySelector("span").textContent = known ? pct + "%" : pct;
       ring.querySelector(".f").style.strokeDasharray = (known ? 119.4 * Math.min(100, pct) / 100 : 0) + " 119.4";
+      ring.classList.toggle("old", d.hasAttribute("data-plan-old"));
     }
     var was = shown;
     cards = [].map.call(d.querySelectorAll("[data-card]"), function (b) { return { key: b.getAttribute("data-card"), title: b.getAttribute("data-title"), under: b.getAttribute("data-under") }; });
     id("ph-all").hidden = !cards.length;
     copy("lanes", id("ph-lanes")); copy("today", id("ph-today")); copy("teams", id("ph-teams")); copy("news", id("ph-news")); copy("rest", id("ph-rest"));
-    deck(false);
+    deck(false); segments();
     if (was && shown !== was && !cards.some(function (c) { return c.key === was; })) say("Done. It no longer waits for you.");
   }
 

@@ -22,7 +22,7 @@ ANSWERS = """(() => { const c = document.querySelector('#ph-card .ph-choices').g
   b = document.getElementById('ph-ask').getBoundingClientRect(); return c.height >= 44 && c.bottom <= b.top + 1; })()"""
 
 
-@pytest.mark.parametrize("width, height, asks", [(390, 844, 3), (320, 568, 40), (430, 932, 0)])
+@pytest.mark.parametrize("width, height, asks", [(390, 844, 3), (320, 568, 40), (375, 667, 3), (430, 932, 0)])
 def test_the_phone_home_in_a_browser(monkeypatch, width: int, height: int, asks: int) -> None:
     monkeypatch.setenv("HUB_ASK_OWNER", "1")  # a question with choices is answered on the card
     exe = find_browser()
@@ -62,6 +62,13 @@ def test_the_phone_home_in_a_browser(monkeypatch, width: int, height: int, asks:
             qa.until(page, f"!!({KEY})", "a card")
             first = page.js(KEY)
             assert page.js(ANSWERS), "the answers are cut off"
+            # larger text: still no sideways scrolling, and the answers stay in view
+            page.js("document.documentElement.style.fontSize = '21px'; 1")
+            assert page.js(wide) <= width and page.js(ANSWERS), "cut off with larger text"
+            page.js("document.documentElement.style.fontSize = ''; 1")
+            # one segment for each question up to ten, then the place in words
+            bars = page.js("document.querySelector('#ph-card .ph-bars').textContent || document.querySelectorAll('#ph-card .ph-bars i').length")  # fmt: skip
+            assert bars == (f"1 of {total}" if total > 10 else total)
             # Later only changes the order, and Undo puts it back
             page.click("#ph-card [data-ph-later]")
             qa.until(page, f"{KEY} && {KEY} !== {first!r}", "the next card")

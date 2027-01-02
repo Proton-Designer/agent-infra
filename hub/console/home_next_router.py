@@ -268,12 +268,21 @@ async def ask_page(request: Request, key: str, ctx: AuthContext = Depends(_reade
 async def _card(
     request: Request, ctx: AuthContext, key: str, *, status: int = 200, error: str = ""
 ) -> HTMLResponse:
-    x = await view.ask_panel(await _load(request, ctx), key)
+    v = await _load(request, ctx)
+    x = await view.ask_panel(v, key)
     if x.get("item"):  # the title as the stream says it: no "(spec: …)" in it
         x["item"] = x["item"] | {"title": stream_view.tidy(x["item"]["title"])}
     if x.get("project"):
         x["project"] = x["project"] | {"name": stream_view.tidy(x["project"]["name"])}
-    page = render(request, "console/home/_phcard.html", x=x, key=key, error=error)
+    under, likely = "", []
+    if x.get("item") and not x.get("board"):
+        under = stream_view.under(x["item"], v.now)
+        if x["item"]["kind"] == "Assign":
+            idle = {t["name"] for t in view.team_cards(v) if t["word"] == "Idle"}
+            likely = stream_view.likely(x, idle)
+    page = render(
+        request, "console/home/_phcard.html", x=x, key=key, error=error, under=under, likely=likely
+    )
     page.status_code = status
     return page
 
