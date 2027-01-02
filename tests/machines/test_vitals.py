@@ -54,12 +54,15 @@ async def test_a_silent_machine_is_told_once_and_recovery_once(hub):
     assert await alerts(hub) == first
     await report(hub, "mini", NOW + timedelta(hours=4))
     await run(hub, NOW + timedelta(hours=4, seconds=30))
+    assert await alerts(hub) == first  # the all-clear waits until it has lasted for 15 minutes
+    await report(hub, "mini", NOW + timedelta(hours=4, minutes=15))
+    await run(hub, NOW + timedelta(hours=4, minutes=15, seconds=30))
     after = await alerts(hub)
     assert len(after) == 4 and sum("recovered" in a for a in after) == 2
-    await run(hub, NOW + timedelta(hours=4, minutes=2))
+    await run(hub, NOW + timedelta(hours=4, minutes=17))
     assert await alerts(hub) == after  # once
     # a second incident is a new incident
-    await run(hub, NOW + timedelta(hours=6))
+    await run(hub, NOW + timedelta(hours=7))
     assert len(await alerts(hub)) == 6
 
 
@@ -109,18 +112,22 @@ async def test_a_failed_notice_is_tried_again_and_a_sent_one_never_twice(hub, mo
     assert sorted(told) == ["machine_silent@dm:ayman:system", "machine_silent@room-ops"]
     await run(hub, NOW + timedelta(minutes=2))
     assert await alerts(hub) == told  # and only once
-    # the same for the recovery: a failed one is retried, the incident stays open until it is told
+    # the same for the recovery: a failed one is retried until it is told
     await report(hub, "mini", NOW + timedelta(minutes=10))
     boom["on"] = True
-    with pytest.raises(RuntimeError):
-        await run(hub, NOW + timedelta(minutes=10, seconds=10))
-    assert (
-        await hub.db.fetchone("SELECT 1 FROM hub_state WHERE key='machine_silent:mini'") is not None
-    )
+    for m in (10, 26):
+        await report(hub, "mini", NOW + timedelta(minutes=m))
+        with pytest.raises(RuntimeError):
+            await run(hub, NOW + timedelta(minutes=m, seconds=10))
+        if m == 10:  # good from here on
+            boom["on"] = False
+            await run(hub, NOW + timedelta(minutes=m, seconds=20))
+            boom["on"] = True
+    assert await alerts(hub) == told
     boom["on"] = False
-    await run(hub, NOW + timedelta(minutes=10, seconds=40))
+    await run(hub, NOW + timedelta(minutes=26, seconds=40))
     assert sum("recovered" in a for a in await alerts(hub)) == 2
-    await run(hub, NOW + timedelta(minutes=11))
+    await run(hub, NOW + timedelta(minutes=27))
     assert sum("recovered" in a for a in await alerts(hub)) == 2
 
 
@@ -186,9 +193,11 @@ async def test_a_core_service_down_over_five_minutes_is_told_once_and_recovery_o
     )["body"]
     assert "neo4j" in body and "5 minutes" in body
     await svc_run(hub, NOW + timedelta(minutes=95), [])
+    assert await svc_alerts(hub) == told  # the all-clear waits until it has lasted for 15 minutes
+    await svc_run(hub, NOW + timedelta(minutes=110), [])
     after = await svc_alerts(hub)
     assert len(after) == 4 and sum("recovered" in a for a in after) == 2
-    await svc_run(hub, NOW + timedelta(minutes=98), [])
+    await svc_run(hub, NOW + timedelta(minutes=113), [])
     assert await svc_alerts(hub) == after  # once
 
 

@@ -241,6 +241,7 @@ VALUES: tuple[Value, ...] = (
             "parked:",
             "recorder:",
             "recorder-told:",
+            "told:",
             "leftover:",
             "brain_blind:",
             "brain_decisions_since",
@@ -391,6 +392,11 @@ VALUES: tuple[Value, ...] = (
             "rule_agent_state",
         ),
     ),  # fmt: skip
+    Value(
+        "whether a chat history leaves out what was just given",
+        "setting",
+        "HUB_HISTORY_ONCE in prod.env",
+    ),
     Value(
         "the switches and choices",
         "setting",

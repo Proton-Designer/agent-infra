@@ -7,6 +7,7 @@ names teams or single cards (to try it with one)."""
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -21,6 +22,7 @@ AGAIN = timedelta(seconds=60)  # a folder is looked at, or tried for removal, th
 RETRY_MAKE = timedelta(minutes=10)  # one that could not be made
 OVER = ("completed", "canceled", "failed")
 FILES_MAX = 100
+COMPARE = re.compile(r"^https://github\.com/[\w.-]+/[\w.-]+/compare/[0-9a-f]+\.\.\.[0-9a-f]+$")
 NAMED: tuple[str, ...] = ()
 
 
@@ -78,6 +80,12 @@ def _clean(seen: dict[str, Any]) -> dict[str, Any]:
     if isinstance(seen.get("files"), list):
         out["files"] = [str(f)[:200] for f in seen["files"][:FILES_MAX]]
         out["more"] = seen["more"] if isinstance(seen.get("more"), int) else 0
+    for k in ("commits", "unpushed"):
+        if isinstance(seen.get(k), int):
+            out[k] = seen[k]
+    if "url" in seen:  # it becomes a link on the console: a GitHub comparison or nothing
+        url = str(seen["url"])[:300]
+        out["url"] = url if COMPARE.match(url) else ""
     if "gone" in seen:
         out["gone"] = seen["gone"] is True
     return out

@@ -11,6 +11,7 @@ import pytest
 from hub.agents import wakeless
 from hub.console import answerable, dod
 from hub.console import service as svc
+from hub.console.waiting import Waiting
 from hub.db.util import new_id, now
 from hub.delivery import digest, morning
 from hub.public.exposure import ExposureWatch
@@ -114,6 +115,11 @@ def test_a_cut_title_never_ends_inside_a_quotation_or_bracket():
         == "Read “the long book about…”"
     )
     assert morning.short("Keep (all) of “this”") == "Keep (all) of “this”"
+    assert morning.short('Screen 27" wide') == 'Screen 27" wide'
+    assert (
+        morning.short('Read "the long book about bees, wasps and all that stings"', 30)
+        == 'Read "the long book about…"'
+    )
 
 
 @pytest.mark.parametrize(("green", "said"), [(True, False), (False, True), (None, True)])
@@ -134,6 +140,13 @@ async def test_public_access_is_what_the_last_check_found_not_an_old_alert(hub, 
     if green is not None:  # None: the first check has not run yet
         await watch.tick()
     assert ("public access is failing" in await say(hub)) is said
+
+
+def test_a_chat_he_has_not_opened_for_a_day_is_one_short_clause():
+    assert morning.needs(Waiting(), 0, 0) == []
+    assert morning.needs(Waiting(), 0, 1) == [
+        "1 chat you have not opened for over a day has a message waiting."
+    ]
 
 
 def test_only_a_title_he_would_understand_is_said():

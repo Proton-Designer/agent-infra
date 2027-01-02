@@ -3,6 +3,7 @@ fails, at the live pace of one turn every 30 s."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -193,6 +194,31 @@ async def test_a_hub_that_restarts_every_30_seconds_does_not_send_every_time(rig
 
 
 # ---- alive, and not at work
+@pytest.mark.parametrize("case", ["full", "unreadable", "ended"])
+async def test_the_disk_is_called_full_only_when_it_was_read_and_is(
+    rig, tmp_path, monkeypatch, case
+):
+    """A full disk stops the database too, in the same moment, and the database stands first in the list: the disk is what to say.
+    A look at the disk that ended, or could not read it, knows nothing of its room."""
+    monkeypatch.setattr(alive, "MIN_FREE", 1 << 62)
+    hub = alive.open_hub()
+    database = hub.add("database writes", 0.05)
+    folder = tmp_path / "not there" if case == "unreadable" else tmp_path
+    task = alive.start("free disk space", 0.05, alive._disk(folder, 0.01), repair="disk")
+    await asyncio.sleep(0.1)
+    if case == "ended":
+        task.cancel()
+        await asyncio.sleep(0.01)
+    late = hub.late()
+    assert {p.name for p in late} == {"free disk space", "database writes"}
+    text = rig.dead._fault_text(late, rig.now)
+    if case == "full":
+        assert "disk is nearly full" in text and "Free some space" in text and late[0] != database
+    else:
+        assert "nearly full" not in text and "Stopped: database writes and 1 more" in text
+    task.cancel()
+
+
 async def test_a_loop_that_stops_is_named_at_once_and_once(rig):
     await rig.run(ct(11))
     rig.works = False

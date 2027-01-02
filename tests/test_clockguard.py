@@ -272,6 +272,7 @@ KEPT_ON = {
     "hub/gates/recorder.py:sweep": "the recorder's own markers",
     "hub/gates/service.py:check": "counters of the gates",
     "hub/messages/breaks.py:_forget": "counters of the loop breaker",
+    "hub/messages/say_once.py:bad": "when an alarm was last told; without it one message comes once more",
     "hub/messages/service.py:_insert": "ids of sends, so a repeat is known",
     "hub/news/service.py:collect": "a cache of a news feed",
     "hub/oauth/service.py:register_client": "client registrations that ran out, at a request",

@@ -67,6 +67,12 @@ class Part:
     outside: bool = False
     returned: bool = False  # it ended by itself, without an error
     repair: str = "restart"  # or "disk" / "none": a restart of the hub would not cure it
+    short: bool = False  # its last look read the disk, and there was too little room
+
+    @property
+    def disk_full(self) -> bool:
+        """Read, and short of room. A look that ended or could not read the disk knows nothing of its room."""
+        return self.short and not self.ended
 
 
 @dataclass
@@ -91,10 +97,11 @@ class Alive:
         return p.ended or (not p.returned and self.clock() - p.since > p.limit_s)
 
     def late(self) -> list[Part]:
-        """What stops the hub from being ready, the shortest limit first: when the database is stuck, every loop is late soon
-        after, and the database is what to say."""
+        """What stops the hub from being ready, the cause first: a disk found full before all, for with it nothing can be written and
+        the database is late at the same moment. Then the shortest limit: when the database is stuck, every loop is late soon after,
+        and the database is what to say."""
         out = [p for p in self.parts if self._is_late(p) and (p.ended or not p.outside)]
-        return sorted(out, key=lambda p: p.limit_s)
+        return sorted(out, key=lambda p: (not p.disk_full, p.limit_s))
 
     def others_late(self) -> list[Part]:
         return [p for p in self.parts if self._is_late(p) and p.outside and not p.ended]
@@ -128,6 +135,7 @@ def _said(p: Part) -> dict[str, Any]:
 # which hub the running code belongs to, and which part of it: a task inherits both from where it was started
 _HUB: ContextVar[Alive | None] = ContextVar("alive_hub", default=None)
 _MINE: ContextVar[Callable[[], None] | None] = ContextVar("alive_mine", default=None)
+_PART: ContextVar[Part | None] = ContextVar("alive_part", default=None)
 
 
 def open_hub() -> Alive:
@@ -178,11 +186,12 @@ def start(
     if hub is None:
         return asyncio.create_task(loop)
     part = hub.add(name, limit_s, outside=outside, repair=repair)
-    before = _MINE.set(partial(hub.beat, part))
+    before, outer = _MINE.set(partial(hub.beat, part)), _PART.set(part)
     try:
         task = asyncio.create_task(loop)  # it copies the context here
     finally:
         _MINE.reset(before)
+        _PART.reset(outer)
     task.add_done_callback(partial(_ended, hub, part, False))
     return task
 
@@ -314,15 +323,20 @@ async def note_start(db: Database, db_path: str, now: float | None = None) -> fl
 
 
 async def _disk(folder: Path, every_s: float) -> None:
+    mine = _PART.get()
     while True:
+        short = False
         try:
             free = (await asyncio.to_thread(shutil.disk_usage, folder)).free
-            if free >= MIN_FREE:
+            short = free < MIN_FREE
+            if not short:
                 beat()
             else:
                 log.error("only %d MB free on the hub's disk", free // 1024**2)
         except OSError as e:
             log.error("the hub's disk cannot be read: %s", type(e).__name__)
+        if mine is not None:
+            mine.short = short
         await asyncio.sleep(every_s)
 
 
