@@ -64,7 +64,7 @@
 {% include "console/_statusbar.html" %}
 </div>
 </header>
-{% block topreply %}<div id="hm-reply" class="hx-region top-reply" hx-get="/dashboard/fragments/home/reply" hx-trigger="refresh" hx-swap="innerHTML"></div>{% endblock %}
+{% block topreply %}<div id="hm-reply" class="top-reply" hx-get="/dashboard/fragments/home/reply" hx-trigger="refresh" hx-swap="innerHTML"></div>{% endblock %}
 <main class="page">{# Pages that do not draw the tab strip themselves. The Board's own tabs do (inside what their presses swap). #}
 {% if six and (active in ("agents","rules","security","setup") or (active == "board" and tab is not defined)) %}{% include "console/_board_tabs.html" %}{% endif %}
 {% block content %}{% endblock %}</main>

@@ -24,7 +24,11 @@
   });
   doc.addEventListener("keydown", function (e) { if (e.key === "Escape") sheet(false); });
   doc.addEventListener("hub:leave", function () { sheet(false); });
-  /* away from Home nothing is shown until something was sent from here */
+  /* away from Home nothing is shown until something was sent from here: other scripts ask #hm-reply to refresh on every hub event */
+  doc.addEventListener("htmx:beforeRequest", function (e) {
+    var box = e.detail.elt;
+    if (box && box.id === "hm-reply" && box.classList.contains("top-reply") && !box.firstElementChild) e.preventDefault();
+  });
   setInterval(function () {
     var box = doc.querySelector("#hm-reply.top-reply");
     if (box && box.firstElementChild && window.htmx && !doc.hidden) window.htmx.trigger(box, "refresh");

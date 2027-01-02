@@ -76,6 +76,12 @@ def test_the_ask_bar_is_on_every_page_and_chat_keeps_its_keys() -> None:
         qa.until(page, f"document.querySelector('{BAR}').value === '' && !!document.querySelector('#hm-reply .hm-reply')", "the send")  # fmt: skip
         assert sent("kept across pages") == 1
 
+        # a page nothing was sent from stays quiet when the hub's events ask the box to refresh (there is an answer to show)
+        page.goto(base + "/dashboard/work", 1.0)
+        page.js("htmx.trigger(document.getElementById('hm-reply'), 'refresh'); 1")
+        page.pump(1.0)
+        assert page.js("document.getElementById('hm-reply').childElementCount") == 0
+
         page.goto(base + "/dashboard/channels", 1.0)
         qa.until(page, f"!!document.querySelector('{BAR}')", "the bar on Chat")
         assert page.js("!document.activeElement.closest('.top-ask')")
