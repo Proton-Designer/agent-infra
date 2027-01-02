@@ -9,7 +9,8 @@ A release whose own tree already passed a full check needs no second one because
 live after hand-in and their tests, as if they had been shipped right after it, and the full check of both together follows.
 Red, or running for RUN_S without an answer: what was live before the first small one (or that release without them) is deployed
 again, all their cards go back, and nothing more goes this way until a full check of a later tree is green. A check that never got
-to run, or started too late to end (a long line of jobs), says nothing about them: nothing is taken back, the lead is told."""
+to run, still ran when the ship's own time was over, or was ended by somebody or by the job line says nothing about them: nothing
+is taken back, they stay live, the lead is told."""
 
 from __future__ import annotations
 

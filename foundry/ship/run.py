@@ -85,11 +85,9 @@ class NotRun(Exception):
     """The check had no fair try: this says nothing about what it was to check."""
 
 
-ENDED = (
-    127,
-    130,
-    143,
-)  # could not start, interrupted, terminated: `make` itself says 2 when a check is red
+# none of these is the check's answer, for `make` itself says 2 when it is red: the job line ended it at its time limit (124),
+# or it could not start (127), was interrupted (130), killed (137) or terminated (143)
+ENDED = (124, 127, 130, 137, 143)
 
 
 def _look_s() -> float:
@@ -106,10 +104,14 @@ def _in_its_time(job: subprocess.Popen[bytes], argv: list[str], until: float) ->
             raise TimeoutError
         if now >= until:
             raise NotRun(
-                "it started too late to end in time" if started else "it waited in the line of jobs"
+                "it was still running when this ship's time was over, so it was ended"
+                if started
+                else "it waited in the line of jobs until this ship's time was over"
             )
         with contextlib.suppress(subprocess.TimeoutExpired):
             rc = job.wait(max(0.1, min(_look_s(), until - now)))
+            if rc == 124:
+                raise NotRun("the job line ended it at its time limit")
             if rc < 0 or rc in ENDED:
                 raise NotRun("it was ended from outside, or could not start")
             return rc
@@ -418,8 +420,9 @@ def _not_checked(repo: str, head: str, book: between.Book, why: str) -> list[str
         book.write(got | {"checker": 0})
     line = (
         f"NO FULL CHECK yet: {head[:12]} is live, small cards {', '.join(between.cards(got))}, and their full check has no result"
-        f" ({why}). Nothing was taken back. Run `make check` on main. Green: the next ship closes this. Red: deploy"
-        f" {got['before'][:12]}, which was live before them, and send the cards back."
+        f" ({why}). Nothing was taken back: they stay live, unchecked, until a full check of main is run. Run `make check` on"
+        f" main. Green: the next ship closes this. Red: deploy {got['before'][:12]}, which was live before them, and send the"
+        " cards back."
     )
     try:
         from hubkit import Hub
