@@ -45,8 +45,13 @@ def restarted(rig) -> int:  # noqa: F811
 
 
 @needs_tmux
-def test_it_starts_again_with_new_settings_in_the_session_it_is_in(rig):  # noqa: F811
+def test_it_starts_again_with_new_settings_in_the_session_it_is_in(rig, monkeypatch):  # noqa: F811
+    # launch.sh looks for the conversation under the home folder (it clears CLAUDE_CONFIG_DIR): one of this test's own
+    monkeypatch.setenv("HOME", str(rig.tmp))
     up(rig)
+    own = rig.tmp / ".claude" / "projects" / "p"
+    own.mkdir(parents=True, exist_ok=True)
+    (own / f"{member(rig, rig.eng).session_id}.jsonl").write_text("{}\n")
     still(rig)
     assert free(rig)
     settings = launcher.member_dir(rig.spec(), member(rig, rig.eng)) / "settings.json"
@@ -90,8 +95,7 @@ def test_it_waits_while_anything_would_be_lost(rig, monkeypatch):  # noqa: F811
         rig.tmux.key(f"team-{rig.slug}", "engineer-1", key)
     assert wait_for(lambda: rig.sup._holds(rig.spec(), member(rig, rig.eng)))
     held()
-    for _ in "half":
-        rig.tmux.key(f"team-{rig.slug}", "engineer-1", "BSpace")
+    rig.tmux.key(f"team-{rig.slug}", "engineer-1", "Enter")  # sent: nothing is left in the box
     assert free(rig)
     ticks(rig)
     assert wait_for(lambda: len(starts(rig, rig.eng)) == before + 1) and queued(rig) == []
@@ -110,7 +114,7 @@ def test_after_a_clear_it_is_the_new_session_that_is_resumed(rig):  # noqa: F811
     sent = []
     real = rig.launcher.start_member
     rig.launcher.start_member = lambda s, m: sent.append(m.session_id) or real(s, m)  # type: ignore[method-assign]
-    rig.sup._holds = lambda spec, m: []  # type: ignore[method-assign]
+    rig.sup._held_now = lambda spec, m: []  # type: ignore[method-assign]
     assert ask(rig) == ("succeeded", "")
     ticks(rig)
     assert sent == [new]
@@ -119,14 +123,14 @@ def test_after_a_clear_it_is_the_new_session_that_is_resumed(rig):  # noqa: F811
 @needs_tmux
 def test_one_that_died_while_queued_is_started_once(rig):  # noqa: F811
     up(rig)
-    rig.sup._holds = lambda spec, m: ["held"]  # type: ignore[method-assign]
+    rig.sup._held_now = lambda spec, m: [("job", "held")]  # type: ignore[method-assign]
     assert ask(rig) == ("succeeded", "")
     before = len(starts(rig, rig.eng))
     rig.tmux.kill_window(f"team-{rig.slug}", "engineer-1")
     ticks(rig, 4)
     assert wait_for(lambda: len(starts(rig, rig.eng)) == before + 1)  # the crash restart
     assert queued(rig) == [] and restarted(rig) == 0
-    rig.sup._holds = lambda spec, m: []  # type: ignore[method-assign]
+    rig.sup._held_now = lambda spec, m: []  # type: ignore[method-assign]
     ticks(rig, 3)
     assert len(starts(rig, rig.eng)) == before + 1
 

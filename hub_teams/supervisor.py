@@ -1085,13 +1085,14 @@ class TeamSupervisor:
 
     def _may_restart(self, spec: TeamSpec, m: Member, mem: dict[str, Any], status: str) -> bool:
         """A planned restart (a model change, or one asked for) ends what the member runs in the background and empties its input
-        box, so it waits as a sleep command does: nothing typed, no dialog, no command, job or timer of its own, its conversation
-        still, and no deploy at work."""
+        box: never with something typed, a dialog, a command, job or timer of its own, or a deploy at work. One that was asked for
+        waits as a sleep command does: its conversation still too."""
         asked = m.agent_id in mem.get("restart_asked", [])
         if (asked and status != "running") or refresh.releasing(jobs.state_dir()):
             return False
-        # a member that has said nothing loses nothing to a new model; a restart that was asked for never starts a blank one
-        return not [code for code, _ in self._held_now(spec, m) if asked or code != "noresume"]
+        # a model change has never waited for a quiet conversation, and a member that has said nothing loses nothing to it
+        passed = () if asked else ("noresume", "talk")
+        return not [code for code, _ in self._held_now(spec, m) if code not in passed]
 
     def _restart_queued(self, spec: TeamSpec, m: Member, mem: dict[str, Any]) -> None:
         """Start a queued member again, with its files written anew, in the session it is in (the recorded one: `/clear` changes it).
