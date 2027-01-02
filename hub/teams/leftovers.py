@@ -157,10 +157,12 @@ async def _settle(
         if ask is None or (here is None and ask["answered_at"] is None):
             # no longer so (a new card, it came back): the question is taken away
             async with db.write() as c:
-                await c.execute(
+                cur = await c.execute(
                     "DELETE FROM owner_asks WHERE id=? AND answered_at IS NULL", (kept["ask"],)
                 )
-                await c.execute("DELETE FROM hub_state WHERE key=?", (r["key"],))
+                # nothing taken away: he answered between the read and this write, so the record stays for the next pass
+                if ask is None or cur.rowcount:
+                    await c.execute("DELETE FROM hub_state WHERE key=?", (r["key"],))
             continue
         answer, by = ask["answer"], ask["answered_by"]
         if ask["answered_at"] is None:
@@ -169,10 +171,15 @@ async def _settle(
                 continue
             answer, by = ask["default_option"], "default"
             async with db.write() as c:
-                await c.execute(
+                cur = await c.execute(
                     "UPDATE owner_asks SET answer=?, answered_by=?, answered_at=? WHERE id=? AND answered_at IS NULL",
                     (answer, by, _iso(now), kept["ask"]),
                 )
+            if (
+                not cur.rowcount
+            ):  # his answer landed first: never the default over it, the next pass reads it
+                open_ += 1
+                continue
         try:
             if here is not None and answer == YES_CLOSE:
                 await _close(db, state, who, by == "ayman", now)
