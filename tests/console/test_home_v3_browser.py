@@ -146,8 +146,9 @@ def test_the_new_home_in_a_browser(asks: int, nobodys: int) -> None:
         assert page.js("document.getElementById('nav-needs').textContent") == str(asks + nobodys)
         # the quiet story is not in the moving lines; three picks, two lines, and a copy to loop with
         assert page.js("document.querySelectorAll('.v3-tick').length") == 2
-        assert page.js("document.querySelectorAll('.v3-news [id^=ns-]').length") == 3
-        assert "quiet" not in page.js("document.querySelector('.v3-news').textContent")
+        assert page.js("document.querySelectorAll('.v3-news [id^=ns-]').length") == 4
+        for feed in ("Advancements", "Hype", "Quiet signal"):  # the first of each feed
+            assert feed in page.js("document.querySelector('.v3-news').textContent")
         moving = "getComputedStyle(document.querySelector('.v3-run')).animationName"
         assert page.js(moving) == "v3-run"
         page.send("Emulation.setEmulatedMedia", features=[{"name": "prefers-reduced-motion", "value": "reduce"}])  # fmt: skip

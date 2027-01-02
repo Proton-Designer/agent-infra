@@ -22,9 +22,8 @@ def headline(decisions: int, routing: int) -> str:
 
 
 def news_lines(news: dict[str, Any] | None) -> list[list[dict[str, Any]]]:
-    """The two moving lines under the headline: the day's picks, most important first, none from the quiet section."""
-    rows = [x for x in (news or {}).get("rows", []) if x["section"] != "quiet"]
-    rows = sorted(rows, key=lambda x: x["rank"])[:NEWS_LINES]
+    """The two moving lines under the headline: the first of each feed, then the second of each (as the news hand them over)."""
+    rows = (news or {}).get("rows", [])[:NEWS_LINES]
     return [line for line in (rows[0::2], rows[1::2]) if line]
 
 
