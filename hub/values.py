@@ -558,6 +558,11 @@ async def panel_words(db: Database, state: Any, now: datetime, since: datetime) 
 # one that is not listed fails tests/hub/test_values.py. (`setting`: this is the default of a setting. `kept`: on purpose.)
 FIXED: tuple[tuple[str, tuple[str, ...], str, str], ...] = (
     ("America/Chicago", ("config.py",), "setting", "the default of HUB_WAKE_TIMEZONE, which HUB_ATTENTION_TZ follows"),
+    ("https://mini.tail497910.ts.net:8443", ("config.py",), "setting", "the default of HUB_TAILNET_URL"),
+    ("macbook", ("console/agents.py", "console/setup.py", "machines/service.py"), "kept",
+     "the owner's laptop, enrolled under this machine name; another machine is there because it reports"),
+    ("MacBook", ("console/agents.py", "console/setup.py", "machines/service.py"), "kept", "how that laptop is called on the pages"),
+    ("macbook", ("console/teams_data.py",), "kept", "a made-up team of the sample data"),
     ("America/Chicago", ("collectors/config.py", "sorter/service.py", "items/sender.py", "messages/attention.py"), "setting",
      "a default that the setting replaces when the hub builds these parts"),
     ("America/Chicago", ("console/timefmt.py",), "kept", "the zone names that are written as CT"),

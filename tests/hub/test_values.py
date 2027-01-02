@@ -131,7 +131,21 @@ async def test_an_old_reading_is_said_and_a_fresh_or_switched_off_one_is_not(db)
 FIXED_NAMES = re.compile(
     r"^(jarvis-orch|jarvis|librarian|mini-worker|spectre|malachi|instinct|duet-persona|hub-cloud|agent-hub|mac-mini|mini)$"
     r"|^(America|Europe|Asia)/|^claude-(opus|sonnet|haiku|fable)-|/Users/|^gemma|^qwen|^llama"
+    r"|\.ts\.net|^(?i:macbook|macbook-pro|mbp)$"  # his own address; a machine of his
+    r"|^(agent-hub(-\d+)?|tenure-company-brain|ulm)-(lead|eng|engineer)(-?\d+)*$"  # a member of one of his teams
 )
+
+
+def test_the_guard_knows_an_address_a_machine_and_a_member_when_it_sees_one():
+    for planted in (
+        "https://other.tail1.ts.net/x",
+        "agent-hub-eng1",
+        "agent-hub-2-engineer-1",
+        "macbook",
+    ):
+        assert FIXED_NAMES.search(planted), planted
+    for words in ("team-lead", "lead", "macbook-node", "MacBook: Claude Code sessions"):
+        assert not FIXED_NAMES.search(words), words
 
 
 @pytest.mark.guard

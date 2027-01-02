@@ -193,6 +193,7 @@ async def build(
     rooms = await db.fetchall(
         "SELECT r.id, r.name, r.kind, r.topic, r.created_by, r.created_at, r.console_state, r.console_state_by, r.console_state_at,"
         " EXISTS(SELECT 1 FROM teams t WHERE t.room_id = r.id AND t.status != 'archived') AS team_live,"
+        " (SELECT t.name FROM teams t WHERE t.room_id = r.id AND r.topic = 'Team room: ' || t.name LIMIT 1) AS team_name,"
         " (SELECT COUNT(*) FROM messages y WHERE y.room_id = r.id) AS n_messages,"
         " (SELECT MAX(created_at) FROM messages x WHERE x.room_id = r.id) AS last_activity,"
         " (SELECT substr(b.body, 1, 160) FROM messages b WHERE b.room_id = r.id AND b.kind IN ('text','task','handoff') ORDER BY b.seq DESC LIMIT 1) AS last_body,"
@@ -290,7 +291,8 @@ async def build(
             avatar = initials(others[0].plain if others else label)
             q_names = [m.name for m in members] + [x for m in members for x in (m.id, *m.aliases)]
         else:
-            label = r["name"] or r["id"]
+            # a team's own room is shown by the team's name as it is now, not by its address
+            label = r["team_name"] or r["name"] or r["id"]
             chips = []
             avatar = "#"
             # members are searchable only in small rooms, never in the system feeds: there every name would match every search
@@ -306,7 +308,7 @@ async def build(
             "state": state, "state_at": r["console_state_at"] or "", "by": r["console_state_by"], "reopened": reopened, "pending": pending,
             "protected": protected, "test_room": test_room, "n_messages": r["n_messages"], "owner_in": any(m.owner for m in members),
             "note": "Reopened by a new message" if reopened else "", "pin": SYSTEM_ORDER.index(r["name"]) if r["name"] in SYSTEM_ORDER else len(SYSTEM_ORDER),
-            "q": " ".join([label, *q_names, r["topic"] or ""]).lower(),
+            "q": " ".join([label, r["name"] or "", *q_names, r["topic"] or ""]).lower(),
             "title": others[0].name if (r["kind"] == "dm" and section == "agents" and others) else label,
             "pinned": is_pinned,
             "preview": _preview(r, owner_id),
