@@ -5,7 +5,7 @@
 #      within 5 s, then brain-mcp's /healthz.
 #   2. only when both answer: ping HUB_HEARTBEAT_URL (a Healthchecks.io-style URL). The off-site service raises the alarm when the
 #      pings STOP, so a dead hub, a dead Mac and a dead network are all covered.
-#   3. after 3 failed checks in a row of the hub, or of the Brain (each is counted for itself): one line to HUB_HEARTBEAT_NTFY, a separate ntfy topic URL, never through the hub. Said once
+#   3. after 3 failed checks in a row of the hub, or of the Brain (each is counted for itself): one line to HUB_HEARTBEAT_NTFY, a separate ntfy topic URL, never through the hub. Also after 3 in a row that are neither's own (they fail by turns). Said once
 #      per outage. With HUB_DEADMAN=on (docs/runbooks/off-site-alarm.md) a dead hub is left to that alarm, so it rings once, but only
 #      while the hub's /readyz said that the alarm is armed; the Brain is still told from here.
 #
@@ -229,6 +229,10 @@ if [ -n "$what" ]; then hub_fails=$((hub_fails + 1)); else hub_fails=0; fi
 if request "$BRAIN"; then brain_fails=0; else what="${what:+$what and }brain"; brain_fails=$((brain_fails + 1)); fi
 keep_count .hub "$hub_fails"
 keep_count .brain "$brain_fails"
+# `turns`: failed checks in a row in which neither had three of its own. By turns, no count of one alone ever gets there.
+if [ -z "$what" ] || [ "$hub_fails" -ge "$FAILS_BEFORE_ALERT" ] || [ "$brain_fails" -ge "$FAILS_BEFORE_ALERT" ]; then turns=0
+else turns=$(($(count_of .turns) + 1)); fi
+keep_count .turns "$turns"
 
 # One alarm for one fault. A hub that is gone cannot answer: what it said last holds then.
 ready=""
@@ -264,8 +268,9 @@ say "heartbeat: check failed ($what), $fails in a row"
 if [ "$fails" -ge "$FAILS_BEFORE_AGAIN" ] && [ -n "$NTFY_URL" ] && [ "$(year_of "$STATE/again")" != 2001 ] && [ "$(setting HUB_HEARTBEAT_AGAIN)" = on ]; then
   hour=$((10#${HEARTBEAT_HOUR:-$(date +%H)}))
   if [ "$hour" -ge 7 ] && [ "$hour" -lt 23 ]; then
-    if request "$NTFY_URL" "header = \"Title: agent-infra is still down\"" \
-      "data = \"The $what on the Mac Mini has not answered for $((fails / 60)) hours. This is the last message about it.\""; then
+    still="The $what on the Mac Mini has not answered for $((fails / 60)) hours."
+    [ "$turns" -lt "$FAILS_BEFORE_ALERT" ] || still="The hub and the Brain on the Mac Mini have failed by turns for $((fails / 60)) hours."
+    if request "$NTFY_URL" "header = \"Title: agent-infra is still down\"" "data = \"$still This is the last message about it.\""; then
       set_time "$STATE/again" 200101010000
       set_time "$STATE/rang" 200101010000  # when the first could never be sent, this one is enough
       note_alert "$(date +%s) $what"
@@ -281,16 +286,20 @@ if [ -e "$STATE/offsite" ]; then
     hub*) say "heartbeat: left to the hub's off-site alarm"; exit 1 ;;
   esac
 fi
-# named: who has failed often enough for itself. Two failures of the hub and one of the Brain are not three of either.
+# named: who has failed often enough for itself. Two failures of the hub and one of the Brain are not three of either: by turns.
 down="" times=0
 if [ "$hub_fails" -ge "$FAILS_BEFORE_ALERT" ]; then down="hub" times="$hub_fails"; fi
 if [ "$brain_fails" -ge "$FAILS_BEFORE_ALERT" ]; then
   [ -n "$down" ] && [ "$times" -le "$brain_fails" ] || times="$brain_fails"
   down="${down:+$down and }brain"
 fi
+line="The $down on the Mac Mini failed $times checks in a row."
+if [ -z "$down" ] && [ "$turns" -ge "$FAILS_BEFORE_ALERT" ]; then
+  down="hub and brain" line="The hub and the Brain on the Mac Mini failed by turns, $turns checks in a row."
+fi
 if [ -n "$down" ] && [ -n "$NTFY_URL" ] && [ ! -e "$STATE/alerted" ] && [ "$(year_of "$STATE/rang")" != 2001 ]; then
   if request "$NTFY_URL" "header = \"Title: agent-infra is down\"" \
-    "data = \"The $down on the Mac Mini failed $times checks in a row.\""; then
+    "data = \"$line\""; then
     { : >"$STATE/alerted"; } 2>/dev/null
     set_time "$STATE/rang" 200101010000
     note_alert "$(date +%s) $down"

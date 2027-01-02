@@ -123,27 +123,89 @@ def test_a_failing_hub_or_brain_never_pings_and_three_in_a_row_alert_once(tmp_pa
     assert r.calls() == ["hub", "brain", "ntfy"]
 
 
-def test_two_failures_of_the_hub_and_one_of_the_brain_are_three_of_neither(tmp_path):
+BY_TURNS = "The hub and the Brain on the Mac Mini failed by turns, 3 checks in a row"
+
+
+def _only(r: Rig, who: str | None) -> None:
+    """From now on just `who` is down (None: both are well)."""
+    for name in ("hub", "brain"):
+        f = r.tmp / f"down_{name}"
+        f.write_text("") if name == who else f.unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize("full_disk", [False, True])
+def test_hub_and_brain_failing_by_turns_are_told_once_and_truthfully(tmp_path, full_disk):
+    """Two failures of the hub and one of the Brain are not three of either: neither is named, and it is not kept quiet."""
     r = Rig(tmp_path)
     r.run()
-    r.down("hub")
-    r.run()
-    r.run()
-    r.down("hub", False)
-    r.down("brain")
-    r.run()
+    if full_disk:  # only the time of a file can still be set
+        (r.data / "heartbeat" / "fails.turns").unlink()
+        (r.data / "heartbeat" / "fails.turns").mkdir()
+    for _ in range(2):  # the next outage is told anew
+        for who in ("hub", "brain"):
+            _only(r, who)
+            r.run()
+            assert "ntfy" not in r.calls()
+        _only(r, "hub")
+        r.run()
+        assert r.calls().count("ntfy") == 1
+        assert BY_TURNS in (tmp_path / "cfg_ntfy").read_text().splitlines()[-1]
+        for who in (
+            "brain",
+            "hub",
+            "brain",
+            "brain",
+            "brain",
+            "brain",
+        ):  # then three of one: the same outage
+            _only(r, who)
+            r.run()
+            assert "ntfy" not in r.calls()
+        _only(r, None)
+        assert r.run().returncode == 0
+        r.calls()
+
+
+def test_by_turns_is_told_while_the_off_site_alarm_is_armed(tmp_path):
+    r = Rig(tmp_path)
+    (tmp_path / "readyz").write_text(readyz(ARMED))
+    r.run(HUB_DEADMAN="on")
+    told = []
+    for who in ("hub", "brain", "hub", "brain"):
+        _only(r, who)
+        r.run(HUB_DEADMAN="on")
+        told.append(r.calls().count("ntfy"))
+    assert told == [0, 0, 0, 1]  # a run in which the hub failed is still left to its alarm
+    assert "failed by turns, 4 checks in a row" in (tmp_path / "cfg_ntfy").read_text()
+
+
+def test_a_hub_that_was_down_long_and_one_failure_of_the_brain_are_not_by_turns(tmp_path):
+    r = Rig(tmp_path)
+    (tmp_path / "readyz").write_text(readyz(ARMED))
+    r.run(HUB_DEADMAN="on")
+    (tmp_path / "readyz").unlink()
+    _only(r, "hub")
+    for _ in range(6):
+        r.run(HUB_DEADMAN="on")
+    _only(r, "brain")
+    (tmp_path / "readyz").write_text(readyz(ARMED))
+    for _ in range(2):
+        r.run(HUB_DEADMAN="on")
     assert "ntfy" not in r.calls()
-    r.run()
-    assert "ntfy" not in r.calls()
-    r.run()  # the Brain's own third
+
+
+def test_by_turns_for_two_hours_is_said_so_the_second_time_too(tmp_path):
+    r = Rig(tmp_path)
+    on = {"HUB_HEARTBEAT_AGAIN": "on", "HEARTBEAT_HOUR": "14"}
+    for who in ("hub", "brain", "hub"):
+        _only(r, who)
+        r.run(**on)
+    r.calls()
+    _failed(r, 119)
+    _only(r, "brain")
+    r.run(**on)
     assert r.calls().count("ntfy") == 1
-    said = (tmp_path / "cfg_ntfy").read_text()
-    assert (
-        "The brain on the Mac Mini failed 3 checks in a row" in said
-        and "hub" not in said.split('data = "')[1]
-    )
-    r.run()
-    assert "ntfy" not in r.calls()  # once
+    assert "have failed by turns for 2 hours" in (tmp_path / "cfg_ntfy").read_text()
 
 
 def test_three_failures_of_each_are_told_and_the_next_outage_anew(tmp_path):
