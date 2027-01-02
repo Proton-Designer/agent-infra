@@ -391,6 +391,11 @@ VALUES: tuple[Value, ...] = (
         ),
     ),  # fmt: skip
     Value(
+        "whether a chat history leaves out what was just given",
+        "setting",
+        "HUB_HISTORY_ONCE in prod.env",
+    ),
+    Value(
         "the switches and choices",
         "setting",
         "Ayman, on the console",

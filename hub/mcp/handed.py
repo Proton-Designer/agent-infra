@@ -40,6 +40,11 @@ def _print(env: dict[str, Any]) -> str:
     return hashlib.sha256(said.encode()).hexdigest()[:16]
 
 
+def _on(ctx: Any) -> bool:
+    """HUB_HISTORY_ONCE, on unless set off: off, nothing is remembered and nothing is left out."""
+    return app_of(ctx).state.settings.history_once
+
+
 def forget(agent_id: str) -> None:
     """It starts, or starts again: under each of its tokens, because a hook may hold another one than the tools."""
     for key in [k for k in _given if k[1] == agent_id]:
@@ -56,7 +61,7 @@ def left_out(ctx: Any, ids: list[str]) -> None:
 def gave(ctx: Any, whole: list[dict[str, Any]]) -> None:
     """`whole`: what it was just given in full. Not one with a file: its text may not have come along."""
     whole = [env for env in whole if not env.get("attachments")]
-    if not whole:
+    if not whole or not _on(ctx):
         return
     mine = _given.setdefault(_key(ctx), OrderedDict())
     _given.move_to_end(_key(ctx))
@@ -73,7 +78,7 @@ def gave(ctx: Any, whole: list[dict[str, Any]]) -> None:
 async def before(ctx: Any, shown: list[dict[str, Any]]) -> dict[str, int]:
     """id -> how many minutes ago, of those among `shown` that this connection has. Never one of Ayman's own."""
     mine, now = _given.get(_key(ctx)), clock()
-    if not mine:
+    if not mine or not _on(ctx):
         return {}
     out = {
         env["id"]: int((now - got[0]) // 60)
