@@ -326,7 +326,7 @@ async def approve(
     confirm_changed: bool = False,
 ) -> str:
     """Owner approves a pending request: the connector becomes (or stays) a public-tier agent."""
-    if kind not in CLIENT_KINDS:
+    if kind and kind not in CLIENT_KINDS:
         raise OAuthError("invalid_request", "unknown connector kind")
     await expire(db)
     row = await db.fetchone("SELECT * FROM oauth_requests WHERE id=? AND status='pending'", (rid,))
@@ -340,7 +340,26 @@ async def approve(
             "confirm_required",
             "the client's name or redirect URIs CHANGED since you approved it: tick the confirmation",
         )
+    # a connection that exists, or an address that is an agent's, has its kind; only a new one needs the owner to know it
+    kind = kind or await _known_kind(db, row["client_id"], _slot_of(row["resource"]))
+    if not kind:
+        raise OAuthError(
+            "invalid_request", "choose which app this is (Kind), then press Approve again"
+        )
     return await _approve_row(db, owner_id, row, granted, kind, "oauth.approve")
+
+
+async def _known_kind(db: Database, client_id: str, slot_slug: str) -> str:
+    """The kind of the agent this sign-in would be, when there is one already; else ""."""
+    grant = await db.fetchone(
+        "SELECT a.kind FROM oauth_grants g JOIN agents a ON a.id = g.agent_id"
+        " WHERE g.client_id=? AND g.slot=? AND a.revoked_at IS NULL",
+        (client_id, slot_slug),
+    )
+    if grant:
+        return grant["kind"]
+    slot = await slots.get(db, slot_slug)
+    return slot["kind"] if slot and slot["agent_id"] else ""
 
 
 async def auto_approve(db: Database, rid: str, kind: str) -> dict[str, Any]:
@@ -430,6 +449,10 @@ async def _approve_in(
         " WHERE g.client_id=? AND g.slot=? AND a.revoked_at IS NULL",
         (row["client_id"], slot_slug),
     )
+    had: set[str] | None = None  # what the connection could do until now
+    if grant:
+        async with c.execute("SELECT scopes FROM agents WHERE id=?", (grant["agent_id"],)) as cur:
+            had = set(json.loads((await cur.fetchone())["scopes"]))
     client = await cached_client(db, row["client_id"])
     uris = json.dumps(client["redirect_uris"] if client else [row["redirect_uri"]])
     # an agent that has an address keeps what it may do, whichever app signs in there (an app may register itself anew each time)
@@ -460,6 +483,8 @@ async def _approve_in(
     if auto or not keep:
         granted = [s for s in granted if s not in sc.BY_OWNER_ONLY]
     await c.execute("UPDATE agents SET scopes=? WHERE id=?", (json.dumps(granted), agent_id))
+    if had is not None and not auto:
+        await agents.follow_names(c, actor, agent_id, had, set(granted))
     if agent_id in had_view and sc.OWNER_VIEW not in granted:
         await owner_view_lost.noted(c, agent_id)
     await c.execute(
@@ -626,10 +651,16 @@ async def pending(db: Database) -> list[dict[str, Any]]:
             else None
         )
         app = _app_kind(r["client_id"]) or _app_kind(r["redirect_uri"])
+        asked = set((r["scope_requested"] or "").split())
         out.append(
             {
                 **dict(r),
                 "code": r["id"][-6:],
+                # the app is told by where its code goes, never by the name it gives; unknown: the owner chooses
+                "app_kind": await _known_kind(db, r["client_id"], _slot_of(r["resource"]))
+                or _app_kind(r["redirect_uri"])
+                or "",
+                "ticked": [s for s in ("hub:read", "hub:send") if s in asked] or ["hub:read"],
                 "host": urlsplit(r["client_id"]).hostname,
                 "registered": bool(
                     client and client.get("registered")
