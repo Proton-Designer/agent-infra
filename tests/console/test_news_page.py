@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
 
 from hub.items.store import iso
 from tests.console.test_console import HX, client
@@ -65,6 +66,25 @@ async def test_each_feed_by_its_name_and_the_first_lines_are_one_of_each(hub, c)
     assert "Maker one" in lines[0] and "A small note" in lines[0] and "The end is near" in lines[1]
     assert lines[1].index("The end is near") < lines[1].index("Maker two")
     assert "Quiet signal · Lab · speculation" in lines[0] and "Hype · Lab" in lines[1]
+
+
+async def test_a_feed_or_a_day_with_nothing_worth_it_says_so(hub, c):  # noqa: F811
+    news = hub.app.state.news
+    now = datetime.now(UTC)
+    today = now.astimezone(ZoneInfo(news.tz)).date().isoformat()
+    await story(hub, "a", day=today)
+    for feed in ("new", "talk"):  # the quiet one got no answer yet: nothing is said about it
+        await news._keep(f"news_day:{feed}", today, now)
+    page = plain((await c.get(URL)).text)
+    assert (
+        page.count("Nothing worth it today.") == 1 and "Hype" in page and "Quiet signal" not in page
+    )
+    async with hub.db.write() as w:
+        await w.execute("DELETE FROM news_picks")
+    for key in ("news_day:quiet", "news_day"):
+        await news._keep(key, today, now)
+    assert plain((await c.get(URL)).text).count("Nothing worth it today.") == 3
+    assert "Nothing worth it today" in (await c.get("/dashboard/home-next")).text
 
 
 async def test_the_switch(hub, c):  # noqa: F811

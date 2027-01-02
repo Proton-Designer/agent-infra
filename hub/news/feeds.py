@@ -20,7 +20,7 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 from hub.items.plan import clean
 
 MAX_BYTES, ABOUT_MAX = 4_000_000, 300
-# advancements, hype, quiet signal: chosen in this order, one story only in the first that takes it
+# advancements, hype, quiet signal: chosen in this order, each told what the ones before it took
 FEEDS = ("new", "talk", "quiet")
 AI = re.compile(
     r"\b(AI|A\.I\.|LLMs?|GPT\S*|Claude|Anthropic|OpenAI|Gemini|DeepMind|Llama|Mistral|Qwen|DeepSeek|Kimi|Grok|xAI|Nvidia|"
@@ -61,9 +61,11 @@ class Source:
 
 
 def in_feed(s: Source) -> tuple[str, ...]:
+    """Close readers stand in both of the calm feeds: they are often the first to write of a new price or version. An uploaded model
+    says only its name, which is no advancement yet: it can be a quiet signal at most."""
     if s.kind in ("press", "talk"):
         return ("talk",)
-    return ("new",) if s.kind == "lab" else ("new", "quiet") if s.first else ("quiet",)
+    return ("new",) if s.kind == "lab" else ("quiet",) if s.read is models else ("new", "quiet")
 
 
 def _item(
@@ -165,7 +167,15 @@ def models(s: Source, body: bytes) -> list[Item]:
     out = []
     for r in _rows(body):
         name = str(r.get("id") or "")
-        if got := _item(s, f"New model: {name}", f"/{name}", when(r.get("createdAt")), _number(r.get("likes"))):  # fmt: skip
+        does = str(r.get("pipeline_tag") or "").replace("-", " ")
+        if got := _item(
+            s,
+            f"New model: {name}",
+            f"/{name}",
+            when(r.get("createdAt")),
+            _number(r.get("likes")),
+            does,
+        ):
             out.append(got)
     return out
 

@@ -26,7 +26,6 @@ from hub.messages import system_posts
 from hub.news import choose, feeds
 from hub.news.choose import Asked, Candidate, Chooser
 from hub.news.feeds import FEEDS, FRESH, HN_FEW, SETTLED, SOURCES, Item, Source
-from hub.news.same import same_story
 from hub.rooms.errors import HubError
 from hub.sorter.service import ACCOUNT_KEY, pressure_high
 from hub.sorter.session import SorterDown
@@ -201,7 +200,8 @@ class News:
             if age > near and len(out) >= ENOUGH:
                 break
             out.append(
-                Candidate(r["id"], r["source"], r["title"], r["points"], r["about"], max(0, age.days), s.official, how(feed, s, r["points"], age))
+                Candidate(r["id"], r["source"], r["title"], r["points"], r["about"], max(0, age.days), s.official, how(feed, s, r["points"], age),
+                          s.read is feeds.papers)
             )  # fmt: skip
         return out
 
@@ -227,25 +227,25 @@ class News:
         return [r["title"] for r in rows]
 
     async def choose(self, now: datetime, day: str) -> bool:
-        """Each feed by a chooser of its own, one after the other. False: one of them has to be asked again."""
+        """Each feed by a chooser of its own, one after the other; one without an answer stops none. False: one has to be asked again."""
         account = await self._account()
         if account is None or await self.busy():
             return False
         for feed in FEEDS:
-            if await self._state(f"{DAY_KEY}:{feed}") == day:
-                continue
-            if not await self._choose(feed, account, now, day):
-                return False
+            if await self._state(f"{DAY_KEY}:{feed}") != day:
+                await self._choose(feed, account, now, day)
+        if not all(await self.chosen(day)):
+            return False
         await self._keep(DAY_KEY, day, now)
         return True
 
-    async def _choose(self, feed: str, account: str, now: datetime, day: str) -> bool:
+    async def chosen(self, day: str) -> list[bool]:
+        """For each feed: was this day's choice made (it may have found nothing worth it)?"""
+        return [await self._state(f"{DAY_KEY}:{feed}") == day for feed in FEEDS]
+
+    async def _choose(self, feed: str, account: str, now: datetime, day: str) -> None:
         told = await self._told(day)
-        items = [
-            c for c in await self.candidates(feed, now)
-            # the same product in the news again is another story; on one day it is the same
-            if not any(same_story(c.title, text, product=on == day) for on, text in told)
-        ]  # fmt: skip
+        items = await self.candidates(feed, now)
         picks: list[choose.Pick] = []
         if items:
             asked = Asked(
@@ -256,7 +256,7 @@ class News:
                 raw = await self.make(account).choose(asked)
             except SorterDown as e:
                 log.warning("news: no answer for %s (%s)", feed, e.kind)
-                return False
+                return
             picks = choose.check(raw, asked)
         async with self.db.write() as c:
             for n, p in enumerate(picks):
@@ -266,12 +266,13 @@ class News:
                 )
         await self._keep(f"{DAY_KEY}:{feed}", day, now)
         log.info("news: %s: %d of %d chosen", feed, len(picks), len(items))
-        return True
 
     # ---- for the page ----------------------------------------------------------------------------
     async def days(self, limit: int = 7) -> list[str]:
         rows = await self.db.fetchall("SELECT DISTINCT day FROM news_picks ORDER BY day DESC LIMIT ?", (limit,))  # fmt: skip
-        return [r["day"] for r in rows]
+        days = [r["day"] for r in rows]
+        last = await self._state(DAY_KEY)  # a day on which nothing was worth it is a day too
+        return sorted({*days, last}, reverse=True)[:limit] if last and last not in days else days
 
     async def shown(self, day: str) -> list[Shown]:
         rows = await self.db.fetchall(

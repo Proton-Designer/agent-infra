@@ -324,7 +324,7 @@ async def test_a_team_he_paused_or_stopped_is_neither_stuck_nor_working(hub, sta
     assert "Resting Crew" not in await say(hub)
 
 
-async def test_the_first_line_of_each_news_feed(hub):
+async def test_the_news_are_one_line_the_top_story_and_the_way_to_the_feeds(hub):
     await healthy(hub)
     async with hub.db.write() as c:  # the news belong to the new board
         await c.execute("INSERT INTO hub_state(key, value, updated_at) VALUES ('board_mode','on','')")  # fmt: skip
@@ -352,9 +352,19 @@ async def test_the_first_line_of_each_news_feed(hub):
     assert "AI news" not in await say(hub)  # yesterday's are no news
     await chosen(day.isoformat())
     said = await say(hub)
-    assert "- Advancements: A lamp that reads (Lamp Post)\n" in said and "Second of" not in said
-    assert "- Hype: The lamp " in said and "x.example" not in said and "**" not in said
-    assert "- Quiet signal: A small note (Lamp Post, speculation)\n" in said
+    [line] = [x for x in said.splitlines() if "news" in x.lower()]
+    assert line.startswith(
+        "AI news: A lamp that reads (Advancements, Lamp Post). [3 feeds in News]("
+    )
+    assert "Second of" not in said and "A small note" not in said
+    rows[:] = rows[2:]  # no advancement today: the next feed's first, its marks gone
+    await chosen(day.isoformat())
+    said = await say(hub)
+    assert "AI news: The lamp " in said and "(Hype, Lamp Post)" in said
+    assert "x.example" not in said and "**" not in said
+    rows[:] = rows[1:]
+    await chosen(day.isoformat())
+    assert "AI news: A small note (Quiet signal, Lamp Post, speculation)" in await say(hub)
     async with hub.db.write() as c:
         await c.execute("INSERT INTO hub_state(key, value, updated_at) VALUES ('news_mode','off','')")  # fmt: skip
     assert "AI news" not in await say(hub)

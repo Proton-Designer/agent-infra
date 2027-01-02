@@ -14,6 +14,7 @@ from hub.console.compress import Compressed
 from hub.console.home_next_router import _him, _on, _reader
 from hub.console.text import clean
 from hub.dashboard.router import render
+from hub.news.feeds import FEEDS
 from hub.news.service import News
 from hub.rooms.errors import HubError
 
@@ -31,6 +32,7 @@ CLAIMS = {
     "reported": "told by somebody else",
     "speculation": "a forecast, an opinion or a plan",
 }
+NOTHING = "Nothing worth it today"
 router = APIRouter(
     prefix="/dashboard/home-next/news",
     tags=["console"],
@@ -54,9 +56,12 @@ async def side(request: Request) -> dict[str, Any] | None:
     if not await news.on() or not (days := await news.days(1)):
         return None
     rows = await news.first(days[0])
+    none = {"id": "none", "line": NOTHING, "label": "AI news"}
     return {
         "day": _name(days[0], _today(news)),
-        "rows": [
+        "rows": [none]
+        if not rows
+        else [
             {
                 "id": x.id,
                 "line": clean(x.line, 220),
@@ -81,6 +86,10 @@ async def _panel(request: Request, day: str = "", **more: Any) -> HTMLResponse:
     today, days = _today(news), await news.days()
     day = day if day in days else (days[0] if days else "")
     rows = await news.shown(day) if day else []
+    # a feed of today that is still to be asked again is left out; one that found nothing says so
+    made = dict.fromkeys(SECTIONS, bool(day))
+    if day == today:
+        made = dict(zip(FEEDS, await news.chosen(day), strict=True))
     groups = [
         {
             "key": key, "name": name, "hint": hint,
@@ -98,7 +107,8 @@ async def _panel(request: Request, day: str = "", **more: Any) -> HTMLResponse:
         "console/home/_news.html",
         day=day,
         days=[{"key": d, "name": _name(d, today)} for d in days],
-        groups=[g for g in groups if g["rows"]],
+        groups=[g for g in groups if g["rows"] or made[g["key"]]],
+        nothing=NOTHING,
         on=await news.on(),
         **more,
     )
