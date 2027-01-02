@@ -53,6 +53,8 @@ def host(tmp_path, monkeypatch):
                         "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"}.items():  # fmt: skip
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(jobs, "AWAY_LOOK_S", 0.0)
+    # the other computer's job reads this test's memory and disk too: with the real ones it held while this machine was busy
+    monkeypatch.setattr(away, "KEEP_ENV", (*away.KEEP_ENV, "AGENT_JOBS_PRESSURE_FILE", "AGENT_JOBS_FREE_FILE", "AGENT_JOBS_MIN_FREE_GB"))  # fmt: skip
     remote = tmp_path / "someone" / "thing.git"
     remote.parent.mkdir()
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(remote)], check=True)
