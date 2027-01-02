@@ -4,8 +4,7 @@
 #   integrations/launchd/install-resources.sh --load       renders the plist into ~/Library/LaunchAgents and bootstraps it
 #   integrations/launchd/install-resources.sh --uninstall  boots it out and removes the plist
 # It installs the clean pass too (scripts.resources_clean), in practice. An action becomes real only when both Agent Hub
-# leads switch it on (`python -m hub_teams.resources.control on KIND`); RESOURCES_CLEAN_TRIM, _FOLDERS and _CACHES (off |
-# practice) given to --load can only hold one back. Old Docker images are only ever listed; RESOURCES_CLEAN_KEEP_IMAGES_FILE
+# leads switch it on (`python -m hub_teams.resources.control on caches`); RESOURCES_CLEAN_CACHES (off | practice) given to --load can only hold one back. Old Docker images are only ever listed; RESOURCES_CLEAN_KEEP_IMAGES_FILE
 # and RESOURCES_CLEAN_IMAGE_NAMES (comma separated) say which of them the list may call removable.
 # Env overrides (tests): AGENTS_DIR, LAUNCHCTL, SKIP_LINT, HUB_MACHINE.
 set -euo pipefail
@@ -32,9 +31,9 @@ TXT
     chmod 644 "$DEST"
     [ "${SKIP_LINT:-0}" = 1 ] || plist_lint "$DEST" >/dev/null
     launchd_reload "$LABEL" "$DEST" || exit 1
-    sed -e "s|__REPO__|$REPO|g" -e "s|__HOME__|$HOME|g" -e "s|__TRIM__|${RESOURCES_CLEAN_TRIM:-}|g" \
+    sed -e "s|__REPO__|$REPO|g" -e "s|__HOME__|$HOME|g" \
       -e "s|__KEEP_FILE__|${RESOURCES_CLEAN_KEEP_IMAGES_FILE:-}|g" -e "s|__IMAGE_NAMES__|${RESOURCES_CLEAN_IMAGE_NAMES:-}|g" \
-      -e "s|__FOLDERS__|${RESOURCES_CLEAN_FOLDERS:-}|g" -e "s|__CACHES__|${RESOURCES_CLEAN_CACHES:-}|g" \
+      -e "s|__CACHES__|${RESOURCES_CLEAN_CACHES:-}|g" \
       "$REPO/integrations/launchd/$CLEAN.plist" > "$CLEAN_DEST"
     chmod 644 "$CLEAN_DEST"
     [ "${SKIP_LINT:-0}" = 1 ] || plist_lint "$CLEAN_DEST" >/dev/null

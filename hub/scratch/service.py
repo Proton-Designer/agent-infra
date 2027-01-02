@@ -32,12 +32,12 @@ from hub.items.store import iso, when
 from hub.messages import system_posts
 from hub.projects import service as projects
 from hub.rooms.errors import HubError
-from hub.scratch import follow, router
+from hub.scratch import about, follow, router
 from hub.scratch.router import ME, Haiku, Lesson, Place, Question, Route, Who
 from hub.sorter import learning
 from hub.sorter.service import ACCOUNT_KEY, pressure_high
 from hub.sorter.session import SorterDown
-from hub.teams import assignable, pipeline, project_tasks
+from hub.teams import pipeline, project_tasks
 
 log = logging.getLogger("hub.scratch")
 
@@ -356,23 +356,22 @@ class Pad:
         )
 
     async def who(self) -> tuple[Who, ...]:
-        """Teams, then agents that work by themselves, then Ayman. One in a team gets its work from the team's lead."""
-        out = [
-            Who(f"team:{r['id']}", r["name"], " ".join(
-                x for x in (r["purpose"] or "", f"Now: {r['focus']}." if r["focus"] else "",
-                            "Stopped at the moment." if r["status"] == "stopped" else "") if x)[:400])
-            for r in await self.db.fetchall(
-                "SELECT id, name, purpose, focus, status FROM teams WHERE status!='archived' ORDER BY name"
+        """Teams, then agents that work by themselves, then Ayman. One in a team gets its work from the team's lead. What each is
+        for: its own sentence, else one from what is written (hub/scratch/about.py)."""
+        now_ = {
+            f"team:{r['id']}": (r["focus"], r["status"])
+            for r in await self.db.fetchall("SELECT id, focus, status FROM teams")
+        }
+        out = []
+        for x in await about.teams_about(self.db):
+            focus, status = now_[x.key]
+            what = (
+                about.said(x),
+                f"Now: {focus}." if focus else "",
+                "Stopped at the moment." if status == "stopped" else "",
             )
-        ]  # fmt: skip
-        now = datetime.now(UTC)
-        for r in await self.db.fetchall(
-            f"SELECT {assignable.COLUMNS}, a.agent_card FROM agents a WHERE NOT EXISTS (SELECT 1 FROM team_members m"  # noqa: S608
-            " JOIN teams t ON t.id=m.team_id WHERE m.agent_id=a.id AND m.removed_at IS NULL AND t.status!='archived')"
-            " ORDER BY a.id"
-        ):
-            if assignable.assignable_agent(dict(r), False, now):
-                out.append(Who(f"agent:{r['id']}", r["id"], _about(r["agent_card"])))
+            out.append(Who(x.key, x.name, " ".join(w for w in what if w)[:400]))
+        out += [Who(x.key, x.name, about.said(x)) for x in await about.agents_about(self.db)]
         return (*out, Who(ME, "You", "what only Ayman can do in person"))
 
     # ---- handing out -----------------------------------------------------------------------------
@@ -625,10 +624,11 @@ class Pad:
             await audit(c, ctx.agent_id, "scratch.forget", lesson_id)
 
     async def score(self, now: datetime, days: int = 30) -> tuple[int, int]:
-        """(right, all) of what Haiku decided by itself lately: right = nobody moved it. A question counts for neither."""
+        """(right, all) of the notes' tasks lately: right = Haiku handed it out and nobody moved it; all = also those moved and those
+        it did not decide but asked about, answered or not."""
         r = await self.db.fetchone(
             "SELECT SUM(by='haiku' AND state='sent') AS good, SUM(by='haiku' AND state='sent') + (SELECT COUNT(*) FROM"
-            " scratch_lessons WHERE was!='' AND at >= ?) AS n FROM scratch_routes WHERE at >= ?",
+            " scratch_lessons WHERE at >= ?) + SUM(by='haiku' AND state='ask') AS n FROM scratch_routes WHERE at >= ?",
             (iso(now - timedelta(days=days)), iso(now - timedelta(days=days))),
         )
         return (int(r["good"] or 0), int(r["n"] or 0)) if r else (0, 0)
@@ -653,7 +653,7 @@ def _stage(r: Any, names: dict[str, str]) -> str:
             return f"Being tried first by {who}" if r["tried"] == "trying" else "Waits for you"
         if r["on_kind"] == "team":
             name = names.get("team:" + r["on_id"], r["on_id"])
-            if r["on_status"] in ("stopped", "paused", "archived"):
+            if r["on_status"] in ("stopped", "archived"):
                 return f"Stuck: {name} is {r['on_status']}"
             return f"Blocked on {name}"
         return f"Stuck: {r['on_id']} is gone" if r["on_gone"] else f"Blocked on {r['on_id']}"
@@ -668,14 +668,6 @@ def _mark(route_id: str) -> str:
 
 def _lesson(title: str, details: str) -> str:
     return " ".join(f"{title}: {details}".split())[:300]
-
-
-def _about(card: str | None) -> str:
-    try:
-        got = json.loads(card) if card else {}
-    except ValueError:
-        return ""
-    return str(got.get("description") or "")[:300] if isinstance(got, dict) else ""
 
 
 async def _settle(c: aiosqlite.Connection, note_id: str, now: datetime) -> None:

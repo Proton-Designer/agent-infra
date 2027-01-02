@@ -79,7 +79,7 @@ _DEAD = (
     " JOIN task_blockers b ON b.task_id=t.message_id AND b.resolved_at IS NULL"
     " LEFT JOIN teams m ON b.on_kind='team' AND m.id=b.on_id LEFT JOIN agents a ON b.on_kind='agent' AND a.id=b.on_id"
     " WHERE n.created_at>=? AND r.state='sent' AND t.state IN ('input_required','review')"
-    " AND (m.status IN ('stopped','paused','archived') OR a.revoked_at IS NOT NULL)"
+    " AND (m.status IN ('stopped','archived') OR a.revoked_at IS NOT NULL)"  # a paused team comes back
     " AND NOT EXISTS (SELECT 1 FROM hub_state s WHERE s.key=? || b.id)"
 )
 
@@ -141,14 +141,15 @@ async def _one(db: Database, state: Any, r: Any, now: datetime) -> None:
     )
     await write(after, fails)  # before acting: a restart in between never acts twice
     try:
-        if r["state"] == "review":
+        if r["state"] == "review" and step != TELL:
             await _ring(db, state, r, f"Card {r['task']} is in review and nobody was asked to check it: complete it, or name a reviewer.")  # fmt: skip
         elif step in (0, 2):
             await _ring(db, state, r, f"Card {r['task']} waits for you and is not started: take it up, or say on it why not.")  # fmt: skip
         elif step == 1 and mate:
             await pipeline.reassign(db, state, blockers.HUB, r["task"], mate)
         else:
-            await _tell(db, state, f"From your scratch pad, nobody has picked up: {r['title']}", r["task"])  # fmt: skip
+            what = "nobody has checked" if r["state"] == "review" else "nobody has picked up"
+            await _tell(db, state, f"From your scratch pad, {what}: {r['title']}", r["task"])
     except Exception:
         # refused or broken: it counts, and in the end it is Ayman's
         await write(TELL if fails + 1 >= TRIES else step, fails + 1)

@@ -43,7 +43,8 @@ def _open(path: Path, limit_s: float, copy: bool = False) -> sqlite3.Connection:
 def state_of(path: Path, limit_s: float = LIMIT_S, copy: bool = False) -> str:
     try:
         with contextlib.closing(_open(path, limit_s, copy)) as con:
-            got = con.execute("PRAGMA quick_check(1)").fetchone()
+            # not quick_check: it never compares an index with its table, and older SQLite (3.40, on Linux) not even their counts
+            got = con.execute("PRAGMA integrity_check(1)").fetchone()
     except sqlite3.DatabaseError as e:
         return DAMAGED if _BROKEN.search(str(e)) else CANNOT_TELL
     except OSError:

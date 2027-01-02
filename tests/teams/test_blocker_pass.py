@@ -213,3 +213,217 @@ def test_what_is_due_now_never_waits_under_when_you_have_time():
     due = {"id": "b", "passed": {"level": "whenever"}, "due": {"now": True}}
     groups, later = bp.sections([idle, due])
     assert later == [idle] and [r for g in groups for r in g["rows"]] == [due]
+
+
+# ------------------------------------------------------------------------------------------------ item 19: none missed
+STOPPED = {
+    "Stopped here, the build server refuses my key": True,
+    "Nothing more I can do: the download link is dead": True,
+    "The page does not load on this machine, so the check did not happen": True,
+    "Finished the first half, starting on the second": False,
+    "All tests pass, writing the note now": False,
+}
+
+
+async def test_a_note_that_says_stopped_in_other_words_is_asked_about(hub, repo):  # noqa: F811
+    t = await setup(hub, repo)
+    cards = {}
+    for said in STOPPED:
+        cards[said] = await card(hub, t, said[:40], "in_progress")
+        await t.call("e1", "PUT", f"/v1/tasks/{cards[said]}/stage", json={"stage": "in_progress", "note": said})  # fmt: skip
+    read = []
+
+    class Reader:
+        async def ask(self, case):
+            return []
+
+        async def stopped(self, note):
+            read.append(note)
+            return STOPPED[note]
+
+    hub.app.state.blocker_haiku = Reader()
+    await bp.set_mode(hub.db, AYMAN, "on", datetime.now(UTC))
+    for _ in range(len(STOPPED) + 3):
+        await bp.turn(hub.db, hub.app.state)
+    asked = " ".join(await told(hub, E1, "blocker_unblocked_wait"))
+    assert {said for said, k in cards.items() if k in asked} == {s for s, v in STOPPED.items() if v}
+    assert sorted(read) == sorted(STOPPED)  # each note is read once
+
+
+def seeing(seen: list, who: str = "") -> object:
+    class Sees:
+        async def ask(self, case):
+            seen.append({k for k, _, _ in case.who})
+            return [{"kind": "an_agent_can", "level": "today", "minutes": 3, "his": False, "sure": True, "who": who,
+                     "try_what": "look at it"}]  # fmt: skip
+
+    return Sees()
+
+
+async def test_the_second_try_goes_outside_the_blocked_team_when_there_is_somebody(hub, repo):  # noqa: F811
+    from tests.teams.conftest import make_team
+
+    await plant(hub, repo, [PLANTED[5][0]])
+    other = await make_team(hub, "abc", "Other team")
+    async with hub.db.write() as c:
+        await c.execute("UPDATE teams SET status='running' WHERE id=?", ("abc",))
+    seen: list = []
+    hub.app.state.blocker_haiku = seeing(seen, "team:abc")
+    await bp.set_mode(hub.db, AYMAN, "on", datetime.now(UTC))
+    await bp.turn(hub.db, hub.app.state)
+    assert other and "team:abc" in seen[0] and "team:kg2" not in seen[0]
+    assert (await passes(hub))[PLANTED[5][0]]["state"] == "trying"
+
+
+async def waits_on_another(hub, repo) -> tuple:  # noqa: F811
+    """A card of kg2 that waits for the lead of another team, with somebody third who could try it."""
+    from tests.teams.conftest import make_team
+
+    t = await setup(hub, repo)
+    await make_team(hub, "abc", "Other team")
+    await hub.make("helper", scopes=["hub:read", "hub:send", "hub:tasks"])
+    lead = (await hub.db.fetchone("SELECT lead_agent_id AS a FROM teams WHERE id='abc'"))["a"]
+    k = await card(hub, t, "Needs their figures", "in_progress")
+    r = await t.call("e1", "POST", f"/v1/tasks/{k}/block", json={"on_kind": "agent", "on_id": lead, "reason": "the figures"})  # fmt: skip
+    assert r.status_code == 200, r.text
+    seen: list = []
+    hub.app.state.blocker_haiku = seeing(seen, "agent:helper")
+    await bp.set_mode(hub.db, AYMAN, "on", datetime.now(UTC))
+    return t, k, lead, seen
+
+
+@pytest.mark.parametrize("ends", ["completed", "failed"])
+async def test_an_agent_wait_is_tried_then_decided(hub, repo, ends):  # noqa: F811
+    t, k, lead, seen = await waits_on_another(hub, repo)
+    await bp.turn(hub.db, hub.app.state)
+    assert not seen  # the one waited for has its two hours first
+    later = datetime.now(UTC) + timedelta(hours=3)
+    for _ in range(3):
+        await bp.turn(hub.db, hub.app.state, later)
+    assert len(seen) == 1 and f"agent:{lead}" not in seen[0]
+    attempt = await hub.db.fetchone("SELECT attempt_task AS a FROM blocker_passes")
+    async with hub.db.write() as c:
+        await c.execute("UPDATE tasks SET state=? WHERE message_id=?", (ends, attempt["a"]))
+    for _ in range(2):
+        await bp.turn(hub.db, hub.app.state, later)
+    mine = (await hub.db.fetchone("SELECT lead_agent_id AS a FROM teams WHERE id='kg2'"))["a"]
+    said = await told(hub, mine, "blocker_tried_first")
+    if ends == "completed":
+        assert await stage_of(t, k) == "in_progress" and not said
+    else:
+        assert await stage_of(t, k) == "blocked"
+        assert len(said) == 1 and "could not do it" in said[0] and k in said[0]
+
+
+# ------------------------------------------------------------------------------------------------ Haiku does not answer
+class Away:
+    def __init__(self) -> None:
+        self.reads = self.sorts = 0
+        self.back = False
+
+    async def ask(self, case):
+        self.sorts += 1
+        if not self.back:
+            raise bp.SorterDown("timeout")
+        return [{"kind": "an_agent_can", "level": "today", "minutes": 3, "his": False, "sure": True, "who": "agent:helper",
+                 "try_what": "look"}]  # fmt: skip
+
+    async def stopped(self, note):
+        self.reads += 1
+        if not self.back:
+            raise bp.SorterDown("timeout")
+        return False
+
+
+async def test_notes_are_not_read_again_every_minute_while_haiku_is_away(hub, repo):  # noqa: F811
+    t = await setup(hub, repo)
+    for i in range(6):
+        k = await card(hub, t, f"Card {i}", "in_progress")
+        await t.call("e1", "PUT", f"/v1/tasks/{k}/stage", json={"stage": "in_progress", "note": f"step {i} in hand"})  # fmt: skip
+    hub.app.state.blocker_haiku = away = Away()
+    now = datetime.now(UTC)
+    await bp.set_mode(hub.db, AYMAN, "on", now)
+
+    async def at(minutes: int) -> int:
+        await bp.turn(hub.db, hub.app.state, now + timedelta(minutes=minutes))
+        return away.reads
+
+    assert [await at(m) for m in (0, 1, 2, 4)] == [1, 1, 1, 1]
+    assert [await at(m) for m in (6, 10, 20)] == [2, 2, 2]  # 5 minutes, then 15
+    assert [await at(m) for m in (22, 50, 83)] == [3, 3, 4]  # then 60
+    away.back = True
+    assert [await at(m) for m in (145, 146)] == [5, 6]  # it answers: one a minute again
+
+
+async def agent_wait(hub, t, lead: str, title: str) -> str:  # noqa: F811
+    k = await card(hub, t, title, "in_progress")
+    r = await t.call("e1", "POST", f"/v1/tasks/{k}/block", json={"on_kind": "agent", "on_id": lead, "reason": title})  # fmt: skip
+    assert r.status_code == 200, r.text
+    return k
+
+
+async def every_minute(hub, later, minutes) -> None:  # noqa: F811
+    for m in minutes:
+        await bp.turn(hub.db, hub.app.state, later + timedelta(minutes=m))
+
+
+async def lead_of(hub, team: str) -> str:  # noqa: F811
+    return (await hub.db.fetchone("SELECT lead_agent_id AS a FROM teams WHERE id=?", (team,)))["a"]
+
+
+async def test_one_failure_then_answers_is_tried_and_nobody_is_told(hub, repo):  # noqa: F811
+    t, k, lead, _ = await waits_on_another(hub, repo)
+    hub.app.state.blocker_haiku = away = Away()
+    later = datetime.now(UTC) + timedelta(hours=3)
+    await every_minute(hub, later, [0])
+    away.back = True
+    await every_minute(hub, later, range(1, 5))
+    assert away.sorts == 1 and not await passes(hub)
+    await every_minute(hub, later, range(5, 12))
+    assert away.sorts == 2 and (await passes(hub))["the figures"]["state"] == "trying"
+    assert not await told(hub, await lead_of(hub, "kg2"), "blocker_tried_first")
+
+
+async def test_a_busy_sorter_costs_the_wait_nothing(hub, repo, monkeypatch):  # noqa: F811
+    t, k, lead, _ = await waits_on_another(hub, repo)
+
+    async def busy(state):
+        return None
+
+    with monkeypatch.context() as m:
+        m.setattr(bp, "_haiku", busy)
+        later = datetime.now(UTC) + timedelta(hours=3)
+        await every_minute(hub, later, range(3))
+    assert not await passes(hub)
+    assert not await hub.db.fetchone("SELECT 1 FROM hub_state WHERE key LIKE 'blocker-unread:%'")
+    hub.app.state.blocker_haiku = away = Away()
+    away.back = True
+    await every_minute(hub, later, [3])
+    assert (await passes(hub))["the figures"]["state"] == "trying"
+    assert not await told(hub, await lead_of(hub, "kg2"), "blocker_tried_first")
+
+
+async def test_haiku_away_for_an_hour_tells_the_lead_once_and_the_wait_keeps_its_try(hub, repo):  # noqa: F811
+    t, k, lead, _ = await waits_on_another(hub, repo)
+    hub.app.state.blocker_haiku = away = Away()
+    later = datetime.now(UTC) + timedelta(hours=3)
+    mine = await lead_of(hub, "kg2")
+    await every_minute(hub, later, range(20))
+    assert away.sorts == 2 and not await told(hub, mine, "blocker_tried_first")
+    await every_minute(hub, later, range(20, 61))
+    assert away.sorts == 3 and len(await told(hub, mine, "blocker_tried_first")) == 1
+    away.back = True
+    await every_minute(hub, later, range(61, 90))
+    assert (await passes(hub))["the figures"]["state"] == "trying"
+    assert len(await told(hub, mine, "blocker_tried_first")) == 1
+
+
+async def test_an_unread_wait_does_not_hold_up_older_ones(hub, repo):  # noqa: F811
+    t, older, lead, _ = await waits_on_another(hub, repo)
+    await agent_wait(hub, t, lead, "Newer wait")
+    hub.app.state.blocker_haiku = away = Away()
+    later = datetime.now(UTC) + timedelta(hours=3)
+    await every_minute(hub, later, [0])
+    away.back = True
+    await every_minute(hub, later, [5])
+    assert set(await passes(hub)) == {"the figures"}

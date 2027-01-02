@@ -208,6 +208,14 @@ def test_a_worktree_a_process_stands_in_stays(repo, tmp_path):
     assert done.exists()
 
 
+@pytest.mark.parametrize("state", ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG"])  # fmt: skip
+def test_a_worktree_in_the_middle_of_git_work_stays(repo, tmp_path, state):
+    done = worktree(repo, "done")
+    (Path(git(done, "rev-parse", "--absolute-git-dir")) / state).write_text("x")
+    said = swept(tmp_path / "none", [repo], run=True)
+    assert done.is_dir() and "in the middle" in said
+
+
 def test_a_remove_git_refuses_puts_the_venv_link_back(repo, tmp_path, monkeypatch):
     wt = worktree(repo, "done")
     (wt / ".venv").symlink_to(tmp_path)
@@ -280,6 +288,45 @@ def test_low_disk_is_said_once_with_its_cause_again_after_a_day_and_anew_after_r
     assert check(1e9 + 600, 3) == 1 and check(1e9 + 700, 22) == 1 and check(1e9 + 800, 3) == 1
     assert check(1e9 + 1 + DISK_REPEAT_S, 3) == 2
     assert check(1e9 + 2 + DISK_REPEAT_S, 30) == 2 and check(1e9 + 3 + DISK_REPEAT_S, 3) == 3
+
+
+def test_when_builds_are_held_for_space_each_team_s_lead_is_told_what_may_go_and_nothing_is_cleared(
+    tmp_path,
+):
+    sent: list[tuple[str, str]] = []
+    away = [True]
+
+    def dm(to: str, text: str, data: dict) -> None:
+        if away[0] or (to == "blue-lead-1" and len(sent) < 3):
+            raise ConnectionError("cut off half way")
+        sent.append((to, text))
+
+    teams = {"blue": ("blue-lead-1", "running"), "red": ("red-lead-1", "stopped"), "one": ("lead", "running")}  # fmt: skip
+    reg = SimpleNamespace(base=tmp_path, slugs=lambda: list(teams),
+                          load=lambda t: (SimpleNamespace(lead=SimpleNamespace(agent_id=teams[t][0])), teams[t][1]))  # fmt: skip
+    sup = SimpleNamespace(reg=reg, host="mini", log=lambda *a, **k: None,
+                          api=SimpleNamespace(send_dm=dm))  # fmt: skip
+
+    def check(now: float, gb: float) -> int:
+        TeamSupervisor.check_build_room(sup, now, lambda: int(gb * 1e9))  # type: ignore[arg-type]
+        return len(sent)
+
+    assert check(1e9, 15.1) == 0
+    (tmp_path / "clean-report.json").write_text(json.dumps({"docker_listed_only": {"docker_by_its_count": ["Images\t50GB\t25GB", "Build Cache\t20.96GB\t13.55GB"]}}))  # fmt: skip
+    assert (
+        check(1e9 - 60, 14.2) == 0
+    )  # the hub is away: nobody heard it, and it is not marked as said
+    away[0] = False
+    assert (
+        check(1e9, 14.2) == 2
+    )  # one could not be reached: the others are told, and not a second time
+    assert sorted(to for to, _ in sent) == ["agent-hub-2-lead-1", "lead"]
+    text = sent[0][1]
+    assert "14.2 GB free" in text and "`docker builder prune --filter until=48h`" in text and "13.55GB" in text  # fmt: skip
+    assert "Never an image or a volume" in text
+    assert "under 12 tests and builds wait" in text
+    sent.append(("-", "-"))
+    assert check(1e9 + 600, 12) == 3 and check(1e9 + DISK_REPEAT_S, 12) == 6  # once a day
 
 
 def test_the_installer_changes_nothing_by_default_and_the_job_runs_for_real(tmp_path):

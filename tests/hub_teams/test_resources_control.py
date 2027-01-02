@@ -37,8 +37,9 @@ def _own_settings(monkeypatch, tmp_path):
     )  # the suite itself usually runs inside an agent's session
 
 
-def two_finished(rig: Rig) -> list[Path]:  # noqa: F811
-    return [rig.wt("done1"), rig.wt("done2")]
+def two_caches(rig: Rig) -> list[Path]:  # noqa: F811
+    rig.free = 10 * GIB  # short, and it stays so
+    return [rig.wt(n, ahead=True, venv=True) / ".venv" for n in ("work1", "work2")]
 
 
 def test_no_file_is_running_and_a_file_that_cannot_be_read_is_paused(tmp_path):
@@ -65,21 +66,6 @@ def test_no_file_is_running_and_a_file_that_cannot_be_read_is_paused(tmp_path):
     assert control.pause_state(tmp_path)["by"] == "an unreadable pause file"
 
 
-def test_a_folder_pass_under_way_stops_before_its_next_folder(rig, monkeypatch):  # noqa: F811
-    made = two_finished(rig)
-    real = clean.worktrees.remove
-
-    def remove_then_somebody_pauses(repo, wt):
-        why = real(repo, wt)
-        control.set_pause(rig.state, True, "ayman")
-        return why
-
-    monkeypatch.setattr(clean.worktrees, "remove", remove_then_somebody_pauses)
-    report = rig.run(folders="on")
-    assert sorted(p.exists() for p in made) == [False, True]
-    assert [k["why"] for k in report["kept"]] == ["paused"] and report["paused"] is True
-
-
 def test_a_cache_pass_under_way_stops_before_its_next_cache(rig, monkeypatch):  # noqa: F811
     made = [rig.wt(n, ahead=True, venv=True) for n in ("a1", "a2", "a3")]
     real = shutil.rmtree
@@ -97,42 +83,26 @@ def test_a_cache_pass_under_way_stops_before_its_next_cache(rig, monkeypatch):  
     assert [k["why"] for k in report["kept"]] == ["paused"]
 
 
-def test_a_pause_during_the_look_stops_the_trim(rig):  # noqa: F811
-    (rig.home / clean.COLIMA_DISK).parent.mkdir(parents=True)
-    (rig.home / clean.COLIMA_DISK).write_bytes(b"x" * 100_000)
-    rig.free = 10 * GIB
-    real = rig.command
-
-    def pause_while_it_measures(args):
-        if "df" in args:
-            control.set_pause(rig.state, True, "ayman")
-        return real(args)
-
-    rig.command = pause_while_it_measures
-    rig.run(trim="on")
-    assert not any("fstrim" in a for a in rig.ran)
-
-
 def test_paused_nothing_is_done_and_the_watching_goes_on(rig):  # noqa: F811
-    made = two_finished(rig)
+    made = two_caches(rig)
     control.set_pause(rig.state, True, "ayman")
-    report = rig.run(folders="on")
-    assert all(p.is_dir() for p in made) and report["modes"]["folders"] == "practice"
-    assert report["paused"] is True and len(report["would_or_did"]["folders"]) == 2
+    report = rig.run(caches="on")
+    assert all(p.is_dir() for p in made) and report["modes"]["caches"] == "practice"
+    assert report["paused"] is True and len(report["would_or_did"]["caches"]) == 2
     control.set_pause(rig.state, False, "ayman")
-    rig.run(folders="on")
+    rig.run(free=lambda: 10 * GIB + GIB * sum(not p.is_dir() for p in made), caches="on")
     assert not any(p.is_dir() for p in made)
 
 
 def test_an_unreadable_pause_file_stops_the_pass(rig):  # noqa: F811
-    made = two_finished(rig)
+    made = two_caches(rig)
     (rig.state / control.PAUSE).write_text("{broken")
-    rig.run(folders="on")
+    rig.run(caches="on")
     assert all(p.is_dir() for p in made)
 
 
 def test_with_the_hub_down_the_command_pauses_and_the_pass_obeys(rig, monkeypatch, capsys):  # noqa: F811
-    made = two_finished(rig)
+    made = two_caches(rig)
     monkeypatch.setenv("TEAMS_STATE_DIR", str(rig.state))
     monkeypatch.setenv("AGENT_TEAM_AGENT", "lead")
 
@@ -144,7 +114,7 @@ def test_with_the_hub_down_the_command_pauses_and_the_pass_obeys(rig, monkeypatc
         supervisor.TeamSupervisor.apply_pause_order(sup)
     assert control.main(["pause"]) == 0
     assert control.pause_state(rig.state)["by"] == "lead"
-    rig.run(folders="on")
+    rig.run(caches="on")
     assert all(p.is_dir() for p in made)
     assert control.main(["resume"]) == 0 and not control.paused(rig.state)
     assert control.main(["status"]) == 0 and '"paused": false' in capsys.readouterr().out
@@ -240,21 +210,23 @@ def test_an_old_resume_never_wakes_a_manager_with_a_broken_file(tmp_path):
 
 
 def test_an_action_is_on_only_when_both_leads_switched_it_on(tmp_path):
-    ok, said = control.switch(tmp_path, "trim", LEADS[0], True)
-    assert ok and "still in practice" in said and not control.switched_on(tmp_path, "trim")
+    ok, said = control.switch(tmp_path, "caches", LEADS[0], True)
+    assert ok and "still in practice" in said and not control.switched_on(tmp_path, "caches")
     for who in ("local command", "agent-hub-2-engineer-1", "ayman"):
-        assert not control.switch(tmp_path, "trim", who, True)[0]
-    assert not control.switched_on(tmp_path, "trim")
-    ok, said = control.switch(tmp_path, "trim", LEADS[1], True)
-    assert ok and "ON" in said and control.switched_on(tmp_path, "trim")
-    assert not control.switched_on(tmp_path, "folders")
-    record = control.switches(tmp_path)["trim"]["record"]
-    assert set(record["by"]) == set(LEADS) and record["fingerprint"] == control.fingerprint("trim")
+        assert not control.switch(tmp_path, "caches", who, True)[0]
+    assert not control.switched_on(tmp_path, "caches")
+    ok, said = control.switch(tmp_path, "caches", LEADS[1], True)
+    assert ok and "ON" in said and control.switched_on(tmp_path, "caches")
+    assert not control.switched_on(tmp_path, "refresh")
+    record = control.switches(tmp_path)["caches"]["record"]
+    assert set(record["by"]) == set(LEADS) and record["fingerprint"] == control.fingerprint(
+        "caches"
+    )
     history = [json.loads(x) for x in (tmp_path / control.HISTORY).read_text().splitlines()]
     assert [(h["what"], h["by"]) for h in history] == [("on", LEADS[0]), ("on", LEADS[1])]
     assert all(h["fingerprint"] and h["at"] for h in history)
-    assert control.switch(tmp_path, "trim", LEADS[0], False)[0]
-    assert not control.switched_on(tmp_path, "trim")
+    assert control.switch(tmp_path, "caches", LEADS[0], False)[0]
+    assert not control.switched_on(tmp_path, "caches")
     assert not control.switch(tmp_path, "nonsense", LEADS[0], True)[0]
     (tmp_path / control.SWITCHES).write_text("{broken")
     assert not any(v["on"] for v in control.switches(tmp_path).values())
@@ -278,33 +250,31 @@ def test_a_changed_file_sends_only_the_kinds_that_use_it_back_to_practice(tmp_pa
     for kind in control.FILES:
         for who in LEADS:
             control.switch(state, kind, who, True, root)
-    assert on_kinds(state, root) == ["trim", "folders", "caches"]
+    assert on_kinds(state, root) == ["caches", "refresh"]
     with (root / "foundry/ship/worktrees.py").open("a") as f:
         f.write("# a new rule\n")
-    assert on_kinds(state, root) == ["trim"]
-    control.switch(
-        state, "folders", LEADS[0], True, root
-    )  # one lead is not enough for the new code
-    assert on_kinds(state, root) == ["trim"]
-    control.switch(state, "folders", LEADS[1], True, root)
-    assert on_kinds(state, root) == ["trim", "folders"]
+    assert on_kinds(state, root) == ["refresh"]
+    control.switch(state, "caches", LEADS[0], True, root)  # one lead is not enough for the new code
+    assert on_kinds(state, root) == ["refresh"]
+    control.switch(state, "caches", LEADS[1], True, root)
+    assert on_kinds(state, root) == ["caches", "refresh"]
     (root / "scripts/disk_sweep.py").unlink()
-    assert on_kinds(state, root) == []
+    assert on_kinds(state, root) == ["refresh"]
 
 
 def test_the_environment_can_only_hold_an_action_back(rig):  # noqa: F811
-    made = two_finished(rig)
+    made = two_caches(rig)
     for who in LEADS:
-        control.switch(rig.state, "folders", who, True)
+        control.switch(rig.state, "caches", who, True)
 
     def mode(**env: str) -> str:
         return clean.Cleaner(rig.state, rig.home, [rig.repo], {f"RESOURCES_CLEAN_{k.upper()}": v for k, v in env.items()},
-                             command=rig.command, busy=rig.busy, free=lambda: rig.free).modes["folders"]  # fmt: skip
+                             command=rig.command, busy=rig.busy, free=lambda: rig.free).modes["caches"]  # fmt: skip
 
-    assert (mode(), mode(folders="on"), mode(folders="practice"), mode(folders="of"), mode(folders="off")) == (
+    assert (mode(), mode(caches="on"), mode(caches="practice"), mode(caches="of"), mode(caches="off")) == (
         "on", "on", "practice", "practice", "off")  # fmt: skip
-    control.switch(rig.state, "folders", LEADS[0], False)
-    assert (mode(), mode(folders="on")) == ("practice", "practice")
+    control.switch(rig.state, "caches", LEADS[0], False)
+    assert (mode(), mode(caches="on")) == ("practice", "practice")
     assert all(p.is_dir() for p in made)
 
 
@@ -315,30 +285,24 @@ def test_a_kind_the_installed_job_holds_is_not_said_to_be_on(tmp_path, monkeypat
     def installed(**env: str) -> None:
         plist.write_bytes(plistlib.dumps({"EnvironmentVariables": {f"RESOURCES_CLEAN_{k.upper()}": v for k, v in env.items()}}))  # fmt: skip
 
-    installed(
-        trim="practice", folders="", caches="off"
-    )  # as a job installed before the switches has it
-    said = [control.switch(tmp_path, kind, who, True)[1] for kind in control.FILES for who in LEADS]
-    assert (
-        "holds it (practice)" in said[1]
-        and "install-resources.sh --load" in said[1]
-        and "Tell Ayman" in said[3]
-    )
+    installed(trim="on", caches="practice")  # as a job installed before has it
+    said = [control.switch(tmp_path, "caches", who, True)[1] for who in LEADS]
+    assert "holds it (practice)" in said[1] and "install-resources.sh --load" in said[1]
     got = control.switches(tmp_path)
     assert {k: (v["on"], v["held"]) for k, v in got.items()} == {
-        "trim": (False, "practice"), "folders": (True, ""), "caches": (False, "off")}  # fmt: skip
-    installed(trim="", folders="on", caches="")  # installed again
-    assert all(v["on"] for v in control.switches(tmp_path).values())
+        "caches": (False, "practice"), "refresh": (False, "")}  # fmt: skip
+    installed(caches="")  # installed again
+    assert control.switches(tmp_path)["caches"]["on"]
     plist.write_text("<plist cut short")
     assert control.installed_holds() == {}
 
 
 def test_the_report_says_the_pause_and_what_is_on(tmp_path):
     for who in LEADS:
-        control.switch(tmp_path, "trim", who, True)
+        control.switch(tmp_path, "caches", who, True)
     control.set_pause(tmp_path, True, "lead")
     watch = program.Watch(
         tmp_path, "mini", run=lambda args: "", read=lambda at: reading(at), home=tmp_path
     )
     doc = watch.tick()[1]
-    assert (doc["pause"]["paused"], doc["pause"]["by"], doc["on"]) == (True, "lead", ["trim"])
+    assert (doc["pause"]["paused"], doc["pause"]["by"], doc["on"]) == (True, "lead", ["caches"])
