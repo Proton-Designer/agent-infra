@@ -12,6 +12,7 @@ the chats of one connector, so what its member may read, each of them could: a m
 from __future__ import annotations
 
 import functools
+import json
 import re
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
@@ -78,6 +79,48 @@ async def addable(db: Database) -> list[str]:
         " JOIN teams t ON t.id=m.team_id AND t.status!='archived' WHERE m.agent_id=a.id AND m.removed_at IS NULL) ORDER BY a.id"
     )
     return [r["id"] for r in await db.fetchall(sql)] if ON else []
+
+
+# ---- the right to tasks ------------------------------------------------------------------------------------------------------
+# A chat never has more than its connection has now, and never gets anything by itself: only Ayman's press on the team page gives
+# one chat "hub:tasks", and only as far as its connection has it. Nothing else calls `give_tasks`: no API, no tool.
+TASKS = "hub:tasks"
+
+
+async def _tasks(c: Any, agent_id: str) -> tuple[str, list[str], bool]:
+    """(its connection, its own scopes, does the connection have the right now). A chat with no name behind another is its own."""
+    async with c.execute(
+        "SELECT door_id FROM personas WHERE agent_id=? AND revoked_at IS NULL", (agent_id,)
+    ) as cur:
+        named = await cur.fetchone()
+    door = named["door_id"] if named else agent_id
+    scopes = {}
+    for who in (agent_id, door):
+        async with c.execute("SELECT scopes FROM agents WHERE id=? AND revoked_at IS NULL", (who,)) as cur:  # fmt: skip
+            row = await cur.fetchone()
+        scopes[who] = json.loads(row["scopes"]) if row else []
+    return door, scopes[agent_id], TASKS in scopes[door]
+
+
+async def offered(db: Database) -> list[dict[str, Any]]:
+    """What the team page offers, named chats first and whole connections last. `tasks`: "has", "gets" (by adding it), "none"."""
+    out = []
+    for agent_id in await addable(db):
+        async with db.read() as c:
+            door, mine, connected = await _tasks(c, agent_id)
+        tasks = "none" if not connected else "has" if TASKS in mine else "gets"
+        out.append({"id": agent_id, "whole": door == agent_id, "tasks": tasks})
+    return sorted(out, key=lambda x: (x["whole"], x["id"]))
+
+
+async def give_tasks(db: Database, ctx: AuthContext, agent_id: str) -> None:
+    """This one chat may take tasks, if its connection may. For the team page only: Ayman's own press."""
+    need_owner(ctx)
+    async with db.write() as c:
+        _, mine, connected = await _tasks(c, agent_id)
+        if connected and TASKS not in mine:
+            await c.execute("UPDATE agents SET scopes=? WHERE id=?", (json.dumps(sorted({*mine, TASKS})), agent_id))  # fmt: skip
+            await audit(c, ctx.agent_id, "agent.scope.cloud_member", agent_id, {"scope": TASKS})
 
 
 async def shown(db: Database, connector: str) -> bool:
