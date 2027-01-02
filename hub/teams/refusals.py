@@ -136,7 +136,7 @@ async def _block(db: Database, state: Any, team: Any, agent_id: str, at: str) ->
             (wait["id"] if wait else None, f["id"]),
         )
         if wait is None:
-            return  # it waits for something else, or is no longer worked on: the line on the card is enough
+            return  # by now it waits for something else, or nobody works on it: the line on the card is enough
         async with c.execute(
             "SELECT * FROM refusals WHERE blocker_id=? ORDER BY at", (wait["id"],)
         ) as cur:

@@ -210,6 +210,27 @@ async def test_a_lead_never_presses_for_itself(hub, t):
     assert got["file"]["name"] == refusals.FILE
 
 
+async def test_a_lead_that_took_the_card_over_does_not_press_either(hub, t):
+    k = await card(t, hub)
+    await report(t, fact())
+    async with hub.db.write() as c:  # refused to the engineer, held by the lead by now
+        await c.execute("UPDATE tasks SET assignee_id=? WHERE message_id=?", (LEAD, k))
+    assert (await press(t, k)).status_code == 403 and await answers(hub) == 0
+
+
+async def test_no_press_once_the_card_waits_for_something_else(hub, t):
+    k = await card(t, hub)
+    await report(t, fact())
+    r = await t.call("lead", "POST", f"/v1/tasks/{k}/unblock", json={"note": "worded anew"})
+    assert r.status_code == 200, r.text
+    assert (await press(t, k)).status_code == 409  # nothing waits
+    r = await t.call("e1", "POST", f"/v1/tasks/{k}/block", json={"on_kind": "agent", "on_id": E2, "reason": "needs the key"})  # fmt: skip
+    assert r.status_code == 200, r.text
+    assert (await press(t, k)).status_code == 409 and await answers(hub) == 0
+    shown = await refusals.on_card(hub.db, hub.app.state, AYMAN, k)
+    assert shown and len(shown["lines"]) == 1 and not shown["button"]
+
+
 async def test_the_sweeps_and_reports_never_give_a_card_on(hub, t, monkeypatch):
     k = await card(t, hub)
     given: list[Any] = []
