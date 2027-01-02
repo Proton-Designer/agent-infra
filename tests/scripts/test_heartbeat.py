@@ -123,6 +123,65 @@ def test_a_failing_hub_or_brain_never_pings_and_three_in_a_row_alert_once(tmp_pa
     assert r.calls() == ["hub", "brain", "ntfy"]
 
 
+def test_two_failures_of_the_hub_and_one_of_the_brain_are_three_of_neither(tmp_path):
+    r = Rig(tmp_path)
+    r.run()
+    r.down("hub")
+    r.run()
+    r.run()
+    r.down("hub", False)
+    r.down("brain")
+    r.run()
+    assert "ntfy" not in r.calls()
+    r.run()
+    assert "ntfy" not in r.calls()
+    r.run()  # the Brain's own third
+    assert r.calls().count("ntfy") == 1
+    said = (tmp_path / "cfg_ntfy").read_text()
+    assert (
+        "The brain on the Mac Mini failed 3 checks in a row" in said
+        and "hub" not in said.split('data = "')[1]
+    )
+    r.run()
+    assert "ntfy" not in r.calls()  # once
+
+
+def test_three_failures_of_each_are_told_and_the_next_outage_anew(tmp_path):
+    r = Rig(tmp_path)
+    r.run()
+    for _ in range(2):
+        r.down("hub")
+        r.down("brain")
+        for _ in range(5):
+            r.run()
+        assert r.calls().count("ntfy") == 1
+        assert (
+            "The hub and brain on the Mac Mini failed 3 checks"
+            in (tmp_path / "cfg_ntfy").read_text()
+        )
+        r.down("hub", False)
+        r.down("brain", False)
+        assert r.run().returncode == 0
+        r.calls()
+
+
+@pytest.mark.parametrize("full_disk", [False, True])
+def test_a_fault_counted_before_each_had_its_own_count_is_not_lost(tmp_path, full_disk):
+    r = Rig(tmp_path)
+    r.run()
+    state = r.data / "heartbeat"
+    for own in (".hub", ".brain"):  # as the version before left it: only the one count
+        (state / f"fails{own}").unlink(missing_ok=True)
+        (state / f"count{own}").unlink(missing_ok=True)
+        if full_disk:  # nothing new can be written there
+            (state / f"fails{own}").mkdir()
+    _failed(r, 2)
+    r.down("brain")
+    r.run()
+    assert r.calls().count("ntfy") == 1
+    assert "The brain on the Mac Mini failed 3 checks" in (tmp_path / "cfg_ntfy").read_text()
+
+
 def readyz(says: str, status: str = "ready") -> str:
     """The bytes the hub really answers with: its own route, its own words."""
     from fastapi.testclient import TestClient
@@ -445,9 +504,10 @@ def test_more_than_a_day_of_failed_checks_is_counted_right_while_there_is_room(t
     rig.down("hub")
     rig.down("ntfy")
     rig.run()
-    (rig.data / "heartbeat" / "fails").write_text("1500\n")
     at = time.mktime((2000, 1, 1, 23, 59, 0, 0, 0, -1))
-    os.utime(rig.data / "heartbeat" / "count", (at, at))
+    for own in ("", ".hub"):
+        (rig.data / "heartbeat" / f"fails{own}").write_text("1500\n")
+        os.utime(rig.data / "heartbeat" / f"count{own}", (at, at))
     rig.down("ntfy", False)
     rig.run()
     assert "failed 1501 checks in a row" in (tmp_path / "cfg_ntfy").read_text()

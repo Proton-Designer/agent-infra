@@ -28,7 +28,8 @@ def _hub(c: copy.Copy, quiet: str) -> None:
 
 
 def _heartbeat(c: copy.Copy) -> None:
-    """As copy.start_heartbeat, with a short wait before the words go straight out."""
+    """As copy.start_heartbeat, with a short wait before the words go straight out. A row that runs no Brain gets one that answers (the
+    drill's stand-in): else the heartbeat tells Ayman of a Brain that fails, in a row that broke nothing of it."""
     c.stop_job("heartbeat")
     base = f"http://127.0.0.1:{copy.ALARM_PORT}"
     env = c.env(
@@ -36,7 +37,11 @@ def _heartbeat(c: copy.Copy) -> None:
         HUB_HEARTBEAT_URL=f"{base}/ping",
         HUB_HEARTBEAT_NTFY=f"{base}/needs-you",
         HUB_HEARTBEAT_HUB_URL=f"http://127.0.0.1:{copy.HUB_PORT}",
-        HUB_HEARTBEAT_BRAIN_URL=f"http://127.0.0.1:{copy.BRAIN_PORT}/healthz",
+        HUB_HEARTBEAT_BRAIN_URL=(
+            f"http://127.0.0.1:{copy.BRAIN_PORT}/healthz"
+            if c.loaded("brain-mcp")
+            else f"{base}/no-brain-in-this-row"
+        ),
         HEARTBEAT_TELL_S=str(TELL_S),
     )
     c.start_job("heartbeat", ["/bin/bash", str(c.repo / "scripts" / "heartbeat.sh")], env, every=60)

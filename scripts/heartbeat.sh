@@ -5,7 +5,7 @@
 #      within 5 s, then brain-mcp's /healthz.
 #   2. only when both answer: ping HUB_HEARTBEAT_URL (a Healthchecks.io-style URL). The off-site service raises the alarm when the
 #      pings STOP, so a dead hub, a dead Mac and a dead network are all covered.
-#   3. after 3 failed checks in a row: one line to HUB_HEARTBEAT_NTFY, a separate ntfy topic URL, never through the hub. Said once
+#   3. after 3 failed checks in a row of the hub, or of the Brain (each is counted for itself): one line to HUB_HEARTBEAT_NTFY, a separate ntfy topic URL, never through the hub. Said once
 #      per outage. With HUB_DEADMAN=on (docs/runbooks/off-site-alarm.md) a dead hub is left to that alarm, so it rings once, but only
 #      while the hub's /readyz said that the alarm is armed; the Brain is still told from here.
 #
@@ -146,17 +146,28 @@ request() {
 # been told, and told a second time.
 year_of() { file_time "$1" %Y 2>/dev/null; }
 set_time() { { [ -e "$1" ] || : >"$1"; } 2>/dev/null; touch -c -t "$2" "$1" 2>/dev/null; }
-keep_fails() {
-  put "$STATE/fails" "$1"
-  local n=$(($1 > 1439 ? 1439 : $1))
-  set_time "$STATE/count" "20000101$(printf %02d%02d $((n / 60)) $((n % 60)))"
+# `fails` and `count` are the checks in a row that failed at all; `.hub` and `.brain` of them, those of the one alone.
+keep_count() {  # keep_count "" | .hub | .brain  N
+  put "$STATE/fails$1" "$2"
+  local n=$(($2 > 1439 ? 1439 : $2))
+  set_time "$STATE/count$1" "20000101$(printf %02d%02d $((n / 60)) $((n % 60)))"
 }
-fails="$(cat "$STATE/fails" 2>/dev/null || echo 0)"
-case "$fails" in '' | *[!0-9]*) fails=0 ;; esac
-if [ "$(year_of "$STATE/count")" = 2000 ]; then
-  n=$((10#$(file_time "$STATE/count" %H) * 60 + 10#$(file_time "$STATE/count" %M)))
-  [ "$n" = 1439 ] && [ "$fails" -gt 1439 ] || fails="$n"
-fi
+count_of() {  # count_of "" | .hub | .brain
+  local had n
+  had="$(cat "$STATE/fails$1" 2>/dev/null || echo 0)"
+  case "$had" in '' | *[!0-9]*) had=0 ;; esac
+  if [ "$(year_of "$STATE/count$1")" = 2000 ]; then
+    n=$((10#$(file_time "$STATE/count$1" %H) * 60 + 10#$(file_time "$STATE/count$1" %M)))
+    [ "$n" = 1439 ] && [ "$had" -gt 1439 ] || had="$n"
+  fi
+  printf '%s' "$had"
+}
+own_count() {  # own_count .hub | .brain: with no count of its own (the first run after this came, or a full disk since), all
+  if [ -e "$STATE/count$1" ]; then count_of "$1"; else printf '%s' "$fails"; fi
+}
+fails="$(count_of "")"
+hub_fails="$(own_count .hub)"
+brain_fails="$(own_count .brain)"
 
 # SAY: a sentence left in run/say/<name>.txt (ops/dbguard.py, ops/backup.py, the keeper) is passed on once; a new text again. Straight
 # to the phone, whatever the hub does. Only the keeper's words about another service than the hub (keeper-<service>) and `settings` (ops run on its last good settings) are handed to the
@@ -214,7 +225,10 @@ fi
 what=""
 if [ -n "$TOKEN" ]; then request "$HUB/v1/inbox/peek" "header = \"Authorization: Bearer $TOKEN\"" || what="hub"
 else request "$HUB/readyz" || what="hub"; fi
-request "$BRAIN" || what="${what:+$what and }brain"
+if [ -n "$what" ]; then hub_fails=$((hub_fails + 1)); else hub_fails=0; fi
+if request "$BRAIN"; then brain_fails=0; else what="${what:+$what and }brain"; brain_fails=$((brain_fails + 1)); fi
+keep_count .hub "$hub_fails"
+keep_count .brain "$brain_fails"
 
 # One alarm for one fault. A hub that is gone cannot answer: what it said last holds then.
 ready=""
@@ -233,7 +247,7 @@ if [ -z "$what" ]; then
   rm -f "$STATE/alerted"
   set_time "$STATE/rang" 200001010000
   set_time "$STATE/again" 200001010000
-  keep_fails 0
+  keep_count "" 0
   [ -n "$PING_URL" ] || exit 0
   free="$("$MEMORY_PRESSURE" -Q 2>/dev/null | sed -n 's/.*free percentage: *\([0-9][0-9]*\)%.*/\1/p' | head -n 1)"
   if [ -n "$free" ]; then
@@ -245,7 +259,7 @@ if [ -z "$what" ]; then
 fi
 
 fails=$((fails + 1))
-keep_fails "$fails"
+keep_count "" "$fails"
 say "heartbeat: check failed ($what), $fails in a row"
 if [ "$fails" -ge "$FAILS_BEFORE_AGAIN" ] && [ -n "$NTFY_URL" ] && [ "$(year_of "$STATE/again")" != 2001 ] && [ "$(setting HUB_HEARTBEAT_AGAIN)" = on ]; then
   hour=$((10#${HEARTBEAT_HOUR:-$(date +%H)}))
@@ -263,16 +277,23 @@ fi
 if [ -e "$STATE/offsite" ]; then
   case "$what:$ready" in
     # it finds itself well: a locked database it notices after 5 to 6 minutes and rings itself. Later than that it never will: said here
-    hub*'"status":"ready"'*) [ "$fails" -ge "$FAILS_WHILE_READY" ] || exit 1 ;;
+    hub*'"status":"ready"'*) [ "$hub_fails" -ge "$FAILS_WHILE_READY" ] || exit 1 ;;
     hub*) say "heartbeat: left to the hub's off-site alarm"; exit 1 ;;
   esac
 fi
-if [ "$fails" -ge "$FAILS_BEFORE_ALERT" ] && [ -n "$NTFY_URL" ] && [ ! -e "$STATE/alerted" ] && [ "$(year_of "$STATE/rang")" != 2001 ]; then
+# named: who has failed often enough for itself. Two failures of the hub and one of the Brain are not three of either.
+down="" times=0
+if [ "$hub_fails" -ge "$FAILS_BEFORE_ALERT" ]; then down="hub" times="$hub_fails"; fi
+if [ "$brain_fails" -ge "$FAILS_BEFORE_ALERT" ]; then
+  [ -n "$down" ] && [ "$times" -le "$brain_fails" ] || times="$brain_fails"
+  down="${down:+$down and }brain"
+fi
+if [ -n "$down" ] && [ -n "$NTFY_URL" ] && [ ! -e "$STATE/alerted" ] && [ "$(year_of "$STATE/rang")" != 2001 ]; then
   if request "$NTFY_URL" "header = \"Title: agent-infra is down\"" \
-    "data = \"The $what on the Mac Mini failed $fails checks in a row.\""; then
+    "data = \"The $down on the Mac Mini failed $times checks in a row.\""; then
     { : >"$STATE/alerted"; } 2>/dev/null
     set_time "$STATE/rang" 200101010000
-    note_alert "$(date +%s) $what"
+    note_alert "$(date +%s) $down"
   else
     say "heartbeat: the alert could not be sent; trying again next run"
   fi

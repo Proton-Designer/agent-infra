@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import json
+
 import httpx2
 import pytest
+from typer.testing import CliRunner
 
+from hub.cli import app
 from hub.config import Settings
 from hub.mcp import compact, handed
 from tests.mcp.conftest import Env, parse, with_env
@@ -17,6 +21,7 @@ ROOM = "#sample"
 def a_compact_hub_and_a_clock(monkeypatch):
     monkeypatch.setattr(compact, "FORMAT", "compact")
     handed._given.clear()
+    handed._left.clear()
     clock = {"t": 1000.0}
     monkeypatch.setattr(handed, "clock", lambda: clock["t"])
     HANDS.update(clock=clock)
@@ -202,3 +207,52 @@ async def test_switched_off_every_page_is_whole_and_nothing_is_remembered(env: E
         pages = [(await call(s, "get_history", room=ROOM))["messages"] for _ in range(2)]
         assert pages[0] == pages[1] and all(compact.is_whole(m) for m in pages[1])
         assert not handed._given
+
+
+async def numbers(env: Env) -> dict[str, list[int]]:
+    rows = await handed.report(env.app.state.db)
+    return {r["agent"]: [r["left_out"], r["chars_saved"], r["again"], r["asked"]] for r in rows}
+
+
+@with_env
+async def test_what_is_left_out_is_counted_and_what_is_fetched_again_soon(env: Env):
+    await sample(env, LONG, LONG + "2", LONG + "3")
+    async with env.session("bob") as s:
+        await call(s, "get_history", room=ROOM)
+        assert await numbers(env) == {}
+        pages = (await call(s, "get_history", room=ROOM))["messages"]
+        saved = (await numbers(env))["bob"][1]
+        assert abs(saved - 3 * len(LONG)) < 10  # the three texts, and nothing of the headers
+        assert await numbers(env) == {"bob": [3, saved, 0, 0]}
+        ids = [line.rsplit("id:", 1)[1] for line in pages]
+        HANDS["clock"]["t"] += 60
+        await call(s, "get_message", message_id=ids[0])
+        await call(s, "get_message", message_id=ids[0])  # once for each that was left out
+        await call(s, "get_history", room=ROOM, query=f"id:{ids[1]}")
+        assert await numbers(env) == {"bob": [3, saved, 2, 2]}
+        HANDS["clock"]["t"] += handed.AGAIN_S
+        await call(s, "get_message", message_id=ids[2])  # later than 5 minutes
+        assert await numbers(env) == {"bob": [3, saved, 2, 2]}
+    stored = json.dumps([dict(r) for r in await env.app.state.db.fetchall("SELECT * FROM hub_state WHERE key GLOB 'history-once:*'")])  # fmt: skip
+    assert "third index" not in stored and not any(i in stored for i in ids)
+
+
+@with_env
+async def test_the_next_page_counts_as_again_but_not_as_asked_and_a_new_start_as_neither(env: Env):  # fmt: skip
+    await sample(env, LONG)
+    async with env.session("bob") as s:
+        for _ in range(3):  # whole, left out, whole
+            await call(s, "get_history", room=ROOM)
+        assert (await numbers(env))["bob"][0::2] == [1, 1] and (await numbers(env))["bob"][3] == 0
+        await call(s, "get_history", room=ROOM)  # left out again
+        await call(s, "whoami")
+        await call(s, "get_history", room=ROOM)
+        assert (await numbers(env))["bob"][0::2] == [2, 1]
+
+
+def test_the_command_prints_the_days(tmp_path):
+    db = str(tmp_path / "hub.db")
+    got = CliRunner().invoke(app, ["stats", "history-once", "--db", db])
+    assert got.exit_code == 0 and "nothing was left out in the last 7 days" in got.output, (
+        got.output
+    )
