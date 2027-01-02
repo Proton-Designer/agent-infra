@@ -42,6 +42,7 @@ READS_BEFORE_WRITES = {
         messages/breaks.py:ring_due teams/service.py:create_team teams/truth.py:_follow_rebases
         domains/service.py:ensure_seeded""",
     LOOP: """
+        scratch/follow.py:turn
         board.py:clean,replies bridges/email_bridge.py:flush,poll_once,_handle collectors/calendar.py:run_once
         collectors/gmail.py:run_once collectors/loop.py:_switch delivery/wake.py:on_message
         sources/drive.py:run_once sources/imessage.py:run_once
@@ -52,6 +53,7 @@ READS_BEFORE_WRITES = {
         console/retention.py:purge_redteam_dms messages/attachments.py:copy_over gates/service.py:set_mode oauth/service.py:revoke_connection
         teams/service.py:delete_link teams/files.py:delete_file teams/directives.py:archive_directive""",
     LATEST: """
+        scratch/service.py:_not_running
         agents/personas_fields.py:note auth/deps.py:authenticate_token auth/router.py:introspect console/home.py:done console/home_page.py:command
         dashboard/router.py:do_assign messages/attachments.py:open_for messages/service.py:history
         oauth/service.py:create_request rooms/service.py:leave rules/service.py:hold_wake,loaded

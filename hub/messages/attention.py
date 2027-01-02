@@ -72,6 +72,7 @@ LEVELS = {
     "input": "today", "ask": "today", "stuck": "today", "unread": "today", "silent": "today", "machine": "today",
     "overload": "today", "oauth-disconnected": "today", "directive": "today", "gate-repair": "today", "codex-auth": "today",
     "service": "today", "ops": "today", "report": "today", "owner_view_lost": "today", "chatname": "today",
+    "pad-waits": "today",  # IDEA-CHAIN: a pad card nobody picked up
     "quota": "record", "queue-wait": "record", "unread-clear": "record", "reply": "record", "gate-admission": "record",
     "brain": "record", "daily_digest": "record", "doorbell_failed": "record", "doorbell_lapsed": "record",
     "hop_limit": "record", "pair_limit": "record", "msg": "record",
