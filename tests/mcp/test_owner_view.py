@@ -435,6 +435,40 @@ async def test_now_and_done_are_plain_words_and_counted_as_the_morning_message_d
         assert "secret words" not in str(out)
 
 
+async def test_no_id_reaches_a_line_of_now_and_done(tmp_path):
+    async with open_env(tmp_path) as env:
+        await set_up(env)
+        db = env.app.state.db
+        for who in ("garden-orch", "gate_2", "lead"):
+            await env.agent(who)
+        goal = await seed_project(env)
+        titles = [
+            "Finish 01MB0000000000000000000000 before dusk",
+            "Finish 01mb0000000000000000000001 before dusk",
+            "Close TASK-128 for good",
+            "Ask Garden-Orch about the seeds",
+            "Give gate_2 a new lock",
+            "Look at 361fdfeb once more",
+        ]
+        async with db.write() as c:
+            await c.execute("DELETE FROM tasks")
+        for project, title in [(None, t) for t in titles] + [(goal, titles[0]), (None, "Order lead paint")]:  # fmt: skip
+            async with env.session(LOCAL) as s:
+                bad, out = await call(s, "send", to_agent="ayman", text="x")
+                assert not bad, out
+            async with db.write() as c:
+                await c.execute(
+                    "INSERT INTO tasks(message_id, title, state, team_id, goal_id, assignee_id, claimed_at, updated_at)"
+                    " VALUES (?,?,'working','t1',?,?,?,?)",
+                    (out["id"], title, project, LOCAL, now(), now()),
+                )
+        name = (await db.fetchone("SELECT title FROM goals WHERE id=?", (goal,)))["title"]
+        async with env.session(DOOR) as s:
+            bad, out = await call(s, "now_done")
+        assert not bad and out["working_count"] == 8  # still counted
+        assert sorted(x["line"] for x in out["now"]) == sorted(["Order lead paint", name])
+
+
 async def test_nothing_going_on_is_two_zeros(tmp_path):
     async with open_env(tmp_path) as env:
         await set_up(env)

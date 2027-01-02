@@ -320,20 +320,35 @@ _CARDS = (
 )
 
 
-def _line(title: str, project: str | None) -> str:
-    """The task in words for a person, cut after a word; its project when its own title is not that; "" when neither is."""
+# a message or card id, a task number, a commit: nothing a person reads
+_ID = re.compile(
+    r"(?i:\b[0-9a-hjkmnp-tv-z]{26}\b)|\b(?:[A-Z]{2,}|[Tt]ask)-\d+\b|\b(?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{7,40}\b"
+)
+
+
+async def _agent_ids(db: Database) -> set[str]:
+    """Every agent's id and other names, in small letters. One that is a plain word ("lead") is a word in a title, not an id."""
+    rows = await db.fetchall("SELECT id FROM agents UNION SELECT alias FROM agent_aliases")
+    return {r["id"].lower() for r in rows if not r["id"].isalpha()}
+
+
+def _line(title: str, project: str | None, agent_ids: set[str]) -> str:
+    """The task in words for a person, cut after a word; its project when its own title is not that or names an id; "" when neither
+    will do."""
     for text in (title, project or ""):
+        if _ID.search(text) or agent_ids & set(re.findall(r"[\w-]+", text.lower())):
+            continue
         if words := readable(text, 500):
             return words if len(words) <= LINE else short(words, LINE - 1)
     return ""
 
 
-def _lines(rows: list[Any], at: str, key: str, hide: Callable[[str], str]) -> list[dict[str, Any]]:  # fmt: skip
+def _lines(rows: list[Any], at: str, key: str, hide: Callable[[str], str], ids: set[str]) -> list[dict[str, Any]]:  # fmt: skip
     out: list[dict[str, Any]] = []
     said: set[str] = set()
     for r in rows:
         # no title: never the message's own first line
-        line = _line(hide(r["title"] or _task_title("", r["data"])), hide(r["project"] or ""))
+        line = _line(hide(r["title"] or _task_title("", r["data"])), hide(r["project"] or ""), ids)
         if not line or line in said:
             continue
         said.add(line)
@@ -359,10 +374,11 @@ async def now_done(db: Database, state: Any, now: datetime | None = None) -> dic
     )  # fmt: skip
     doing, done = ([r for r in rows if not home.is_test(r["assignee_id"] or "")] for rows in (doing, done))  # fmt: skip
     hide = await _hider(db, state)
+    ids = await _agent_ids(db)
     return {
         "generated_at": _stamp(now),
         "working_count": len(doing),
-        "now": _lines(doing, "claimed_at", "since", hide),
+        "now": _lines(doing, "claimed_at", "since", hide, ids),
         "done_24h": len(done),
-        "done": _lines(done, "updated_at", "at", hide),
+        "done": _lines(done, "updated_at", "at", hide, ids),
     }
