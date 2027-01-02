@@ -229,6 +229,7 @@ VALUES: tuple[Value, ...] = (
             "recorder:",
             "recorder-told:",
             "leftover:",
+            "brain_blind:",
             "slot_call:",
             "signed_out:",
             "backup_fail_told",
