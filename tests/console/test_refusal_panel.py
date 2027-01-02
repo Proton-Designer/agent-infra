@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 import pytest
 
 from hub.teams import refusals
-from tests.console.test_console import HX
+from tests.console.test_console import HX, client
 from tests.console.test_new_task import setup
 
 pytestmark = pytest.mark.asyncio
@@ -41,6 +41,8 @@ async def test_ayman_presses_on_the_card_and_finds_the_answer_there(hub):
     assert (
         await c.post(f"{url}/another-model")
     ).status_code == 403  # not without his session's own form
+    bearer = HX | {"Authorization": f"Bearer {hub.admin}"}
+    assert (await client(hub.app).post(f"{url}/another-model", headers=bearer)).status_code == 401
     assert (await c.post(f"{url}/another-model", headers=HX)).status_code == 200
     panel = (await c.get(url)).text
     assert "By another model, not checked" in panel and refusals.FILE in panel

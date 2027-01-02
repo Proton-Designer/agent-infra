@@ -1,5 +1,5 @@
-"""Item 41, the whole way on a throwaway hub: a made-up conversation file, read by the machine's reader, told over real HTTP; the lead
-is refused the press, Ayman presses in a real browser, and the answer hangs on the card."""
+"""Item 41, the whole way on a throwaway hub: a made-up conversation file, read by the machine's reader, told over real HTTP; the card
+waits for its lead, Ayman presses in a real browser, and the answer hangs on the card."""
 
 from __future__ import annotations
 
@@ -7,8 +7,6 @@ import json
 import os
 import shutil
 import sqlite3
-import subprocess
-import sys
 import tempfile
 import time
 from datetime import UTC, datetime
@@ -24,7 +22,6 @@ from tests.console.test_chat_follow import qa
 
 pytestmark = pytest.mark.serial  # a real browser
 
-ROOT = Path(__file__).resolve().parents[2]
 LEAD, E1 = "kg-lead-1", "kg-engineer-1"
 SECRET = "the secret words of this conversation"
 
@@ -93,12 +90,6 @@ def test_from_the_conversation_file_to_the_answer_on_the_card(monkeypatch) -> No
             return k
 
         k = card("Paint the door")
-        cmd = [sys.executable, str(ROOT / "hub_teams/assets/hub_card.py"), "another-model", k]
-        for who in (E1, LEAD):  # neither its holder nor the lead: Ayman alone
-            env = os.environ | {"HUB_URL": base, "HUB_TOKEN": tok[who]}
-            no = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=30)
-            assert no.returncode == 1 and "only Ayman" in no.stderr
-
         browser = qa.start_browser(exe, tmp, 0)
         page = qa.Page(qa.browser_port(tmp, browser))
         page.origin = base

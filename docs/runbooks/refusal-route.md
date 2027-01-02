@@ -10,7 +10,7 @@ file is looked at for refusals, nothing is kept and no button is shown.
 2. **The card waits for its team's lead**, with "the model refused this task". The lead gets one message. A second refusal of the same card
    changes the count on that wait and sends nothing. If the agent had no card in work, only the line is kept.
 3. **One press: "Give it to another model".** Only Ayman has it, on the card in the console, for every model. No lead, no other agent and not
-   the hub can press. Without the press nothing happens. Beside the button stands whether the card stays on this Mac or to whom it is sent.
+   the hub can press, and there is no command and no `/v1` route for it. Without the press nothing happens. Beside the button stands whether the card stays on this Mac or to whom it is sent.
 4. **The answer is a file on the card**, marked "by another model, not checked". The lead gets one message. The card keeps waiting until the
    lead has read the answer and says how it goes on. No answer within a minute counts as failed (also when the hub restarted in the
    middle, after two minutes), and the button comes back.
@@ -70,6 +70,14 @@ Nothing of this is prepared or chosen. It needs, in this order:
 Then somebody writes a second implementation next to the stand-in. It has to say to whom it sends (`sends_to`), which the page shows beside the
 button. It gets a review of its own: it would be the first part of this
 that sends something out.
+
+Two things to build or settle on that day, not before:
+
+- **The press carries a fingerprint** of the title, the details and `sends_to`, as Ayman saw them. `give` refuses when it is not the same any
+  more: a card can be edited, or another model chosen, between the page being opened and the press. Today nothing is sent, so it does
+  not matter yet.
+- **"The next turn went well" can be about something else.** A ring or a short question that the agent answers before its machine's next
+  report also counts as such a turn (`over`). Then the refused card is not stopped and only has its line. Decide whether that is enough.
 
 **What would then leave the machine with each press:** the title and the details of that one card, as they stand on it. Details can hold
 names, file paths, links and pasted text, so read them first. **What would not:** the conversation, notes and comments on the card, other

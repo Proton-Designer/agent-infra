@@ -209,7 +209,7 @@ def may_press(ctx: AuthContext) -> bool:
 
 
 async def give(db: Database, state: Any, ctx: AuthContext, task_id: str) -> dict[str, Any]:
-    """The press. Only the two routes that a caller's own request reaches call this."""
+    """The press. Only the console's route calls this (his session and the form check); /v1 and hub-card have no way to it."""
     from hub.teams import pipeline
 
     if not on(state):

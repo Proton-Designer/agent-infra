@@ -29,7 +29,6 @@ from hub.teams import (
     jobline,
     pipeline,
     provision,
-    refusals,
     reports,
     reviews,
     service,
@@ -753,17 +752,6 @@ async def reassign(
 ) -> dict[str, Any]:
     """Lead or owner: give an open card to another member."""
     return await pipeline.reassign(db, _st(request), ctx, task_id, str(body.get("assignee") or ""))
-
-
-@router.post("/v1/tasks/{task_id}/another-model")
-async def another_model(
-    task_id: str,
-    request: Request,
-    ctx: AuthContext = Depends(current_agent),
-    db: Database = Depends(get_db),
-) -> dict[str, Any]:
-    """Item 41: the press "Give it to another model" on a card the model refused. Ayman only: every agent, a lead too, gets 403."""
-    return await refusals.give(db, _st(request), ctx, task_id)
 
 
 @router.post("/v1/tasks/{task_id}/block")

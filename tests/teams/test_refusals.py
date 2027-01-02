@@ -219,9 +219,10 @@ async def test_only_ayman_presses_whatever_the_model(hub, t, monkeypatch, model)
     monkeypatch.setattr(other_model, "chosen", model)
     k = await card(t, hub)
     await report(t, fact())
-    for who, code in (("lead", 403), ("e1", 403), ("e2", 403), ("director", 403), ("outsider", 404), ("lead_b", 404)):  # fmt: skip
-        r = await t.call(who, "POST", f"/v1/tasks/{k}/another-model")
-        assert r.status_code == code, who
+    work = frozenset({"hub:read", "hub:send", "hub:tasks", "hub:directives"})
+    for who, more, code in ((LEAD, (), 403), (E1, (), 403), (E2, (), 403), ("director", ("hub:teams",), 403), ("outsider", (), 404), ("zz-lead-1", (), 404)):  # fmt: skip
+        ctx = AuthContext(who, "claude_code", "local", "permanent", None, work | set(more), "t")
+        assert await press(hub, k, ctx) == code, who
     for who, tier in (("system", "owner"), ("adm", "owner"), ("ayman", "local")):
         ctx = AuthContext(who, "system", tier, "permanent", None, frozenset(sc.ALL_SCOPES), "t")
         assert await press(hub, k, ctx) == 403, who
@@ -238,6 +239,18 @@ async def test_only_ayman_presses_whatever_the_model(hub, t, monkeypatch, model)
     assert not (await shown(hub, k))["button"]
     assert await press(hub, k) == 409  # one press, one answer
     assert len(await waits(hub, k)) == 1  # it still waits: the lead checks the answer
+
+
+async def test_there_is_no_v1_route_to_press(hub, t):
+    k = await card(t, hub)
+    await report(t, fact())
+    for who in ("owner", "lead", "e1"):  # also with the owner's own token
+        r = await t.call(who, "POST", f"/v1/tasks/{k}/another-model")
+        assert r.status_code == 404 and r.json() == {"detail": "Not Found"}, r.text
+    assert await answers(hub) == 0 and (await shown(hub, k))["button"]  # it could be pressed
+    paths = {str(getattr(r, "path", "")) for r in hub.app.routes}
+    assert "/v1/tasks/{task_id}/block" in paths
+    assert not [p for p in paths if "model" in p and p.startswith("/v1/tasks")]
 
 
 async def test_no_press_once_the_card_waits_for_something_else(hub, t):
