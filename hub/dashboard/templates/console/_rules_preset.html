@@ -125,7 +125,7 @@
 <form class="r-form" hx-post="/dashboard/rules-do/activate" hx-target="#rules-root" hx-swap="outerHTML">
 <input type="hidden" name="ruleset" value="{{ rs.id }}">
 <label>For<select name="target" aria-label="Who">{% for v, name in targets %}<option value="{{ v }}">{{ name }}</option>{% endfor %}</select></label>
-<label>Until (optional, Central time)<input type="datetime-local" name="until"></label>
+<label>Until (optional, {{ zone_words() }})<input type="datetime-local" name="until"></label>
 <button type="submit" class="primary" data-qa="rules-activate">Activate…</button>
 </form>
 <p class="muted r-hint">{{ owner_note }}</p></div>

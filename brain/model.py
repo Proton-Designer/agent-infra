@@ -98,6 +98,8 @@ class DriveFile:
     web_url: str | None = None
     trashed: bool = False
     last_modifying_user: str | None = None  # display name, for hub #brain-updates events
+    # the last edit was made with this process's own sign-in (the service account the librarian writes with)
+    mine: bool = False
     # Filled in by the indexer from its folder cache (not from Drive):
     path: str | None = None  # path under the brain root including the file name
     folder_id: str | None = None  # the immediate parent inside the brain

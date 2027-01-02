@@ -408,7 +408,7 @@ class Indexer:
         else:
             await self.state.resolve_findings("schema", f.drive_id)  # readable again
         self._run.changes += 1
-        self._count("updated" if prev and not prev.private else "created", path)
+        self._count("updated" if prev and not prev.private else "created", path, f.mine)
         twins = await self.state.files_titled(key)
         if len(twins) > 1:
             warning = "duplicate_title: " + ",".join(sorted(twins))  # drive_ids, never titles
@@ -524,10 +524,11 @@ class Indexer:
         if self.usage_db:
             await asyncio.to_thread(usage.forget_in, self.usage_db, drive_id)
 
-    def _count(self, kind: str, path: str) -> None:
+    def _count(self, kind: str, path: str, mine: bool = False) -> None:
         """For the hub's review trigger. What the agents write themselves is not news to review: counted, their own notes (and
         the librarian's own state note) would call a pass day after day with nothing to do."""
-        if path.split("/", 1)[0] != MACHINE_FOLDER:
+        # ... and what the librarian mended (`mine`) is not news either: each pass that edits would call another
+        if path.split("/", 1)[0] != MACHINE_FOLDER and not mine:
             self._counts[kind] = self._counts.get(kind, 0) + 1
 
     async def _forget_file(self, file_id: str, *, trashed: bool = False) -> None:

@@ -7,6 +7,7 @@ import sqlite3
 from typing import Any
 
 from hub.auth.deps import AuthContext
+from hub.console import timefmt
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import new_id, now
@@ -277,7 +278,15 @@ async def ensure_dm(db: Database, ctx: AuthContext, to_agent: str, limits: Limit
     tier's "cannot open a DM" rule. Opening a new DM costs from the per-agent room-ops budget."""
     if to_agent == ctx.agent_id:
         raise HubError(422, "cannot DM yourself")
-    target = await get_live_agent(db, to_agent)
+    try:
+        target = await get_live_agent(db, to_agent)
+    except HubError:
+        # the sender learns that it was retired, and when, not that there never was such an agent
+        gone = await db.fetchone("SELECT revoked_at FROM agents WHERE id=?", (to_agent,))
+        if gone is None or not gone["revoked_at"] or ctx.tier == "external":
+            raise
+        when = timefmt.md12(timefmt.ymd(gone["revoked_at"]))
+        raise HubError(404, f"{to_agent} was retired on {when}: nothing was sent") from None
     room_id = dm_room_id(ctx.agent_id, to_agent)
     contacted = await db.fetchone(
         "SELECT 1 FROM messages WHERE room_id=? AND sender_id=? LIMIT 1", (room_id, to_agent)

@@ -255,9 +255,9 @@ async def test_wizard_directory_choices_and_host_state_come_from_the_machine_not
     assert "~/dev/proj-a" in opts and ".hidden" not in opts and "a file" not in opts
     assert "~/dev/proj-a" not in (await c.get("/dashboard/agents/teams/dirs?host=macbook")).text
     wiz = (await c.get("/dashboard/agents/teams/new")).text
-    # the macbook has no team-supervisor that ever reported to the hub: said so, and greyed out (TEAMS-ANY-MACHINE)
+    # a machine is listed once its team-supervisor has reported (tests/teams/test_any_machine.py)
     assert "this machine" not in wiz and "Mac mini</label>" in wiz
-    assert "no team-supervisor yet" in wiz
+    assert 'value="macbook"' not in wiz
 
 
 async def test_team_files_upload_download_and_the_refusals(hub):

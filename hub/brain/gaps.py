@@ -13,8 +13,9 @@ The notes come through `Notes`, three fields each and never a body (ADR 0001). `
 page does (tool `graph_snapshot`, the read-only console token). It sees what that token may see, and no aliases yet: the runbook says
 what the Brain has to add. When the notes cannot be read, the answer says why; it never says "no note" for want of an answer.
 
-HUB_BRAIN_GAPS off | on, off by default. on: once a day, and at most once a week one line in the daily digest. GET /v1/brain/gaps
-compares at once, whatever the switch says."""
+HUB_BRAIN_GAPS off | on | librarian, off by default. on: once a day, and at most once a week one line in the daily digest.
+librarian: once a day, and what it finds goes to the librarian with the card decisions (hub/brain/decisions.py) instead of the
+digest. GET /v1/brain/gaps compares at once, whatever the switch says."""
 
 from __future__ import annotations
 
@@ -194,7 +195,7 @@ async def _kept(db: Database) -> dict[str, Any]:
     return json.loads(row["value"]) if row and row["value"] else {}
 
 
-async def look(db: Database, notes: Notes, now: datetime, tz: ZoneInfo) -> bool:
+async def look(db: Database, notes: Notes, now: datetime, tz: ZoneInfo, tell: bool = True) -> bool:
     """The day's comparison, once. False = the notes could not be read: tried again in an hour."""
     kept, today = await _kept(db), now.astimezone(tz).date()
     if kept.get("day") == today.isoformat() and kept["found"]["why"] is None:
@@ -204,7 +205,9 @@ async def look(db: Database, notes: Notes, now: datetime, tz: ZoneInfo) -> bool:
         "say_on"
     )  # the day whose digest has the line; fixed here, so that reading the digest writes nothing
     anything = found["no_note"] or found["old"] or found["why"]
-    if anything and (say is None or today - date.fromisoformat(say) >= SAY_EVERY):
+    if not tell:
+        say = None
+    elif anything and (say is None or today - date.fromisoformat(say) >= SAY_EVERY):
         say = today.isoformat()
     async with db.write() as c:
         await c.execute(
@@ -219,10 +222,12 @@ async def look(db: Database, notes: Notes, now: datetime, tz: ZoneInfo) -> bool:
     return found["why"] is None
 
 
-async def loop(db: Database, notes: Notes, tz: str, every_s: float = LOOK_S) -> None:
+async def loop(
+    db: Database, notes: Notes, tz: str, every_s: float = LOOK_S, tell: bool = True
+) -> None:
     while True:
         try:
-            if await look(db, notes, datetime.now(UTC), ZoneInfo(tz)):
+            if await look(db, notes, datetime.now(UTC), ZoneInfo(tz), tell):
                 alive.beat()
         except Exception:
             log.exception("comparing projects with notes failed")

@@ -335,6 +335,10 @@ class Flow:
             return {}
         return got if isinstance(got, dict) else {}
 
+    def forget(self) -> None:
+        """The next report looks again."""
+        self._report = None
+
     def report(self) -> list[dict[str, Any]]:
         """Each account this machine can read: its label, Ayman's name for it, signed in or not, and the two dates. Nothing
         that says whose it is."""

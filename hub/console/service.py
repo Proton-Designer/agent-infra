@@ -548,22 +548,6 @@ async def online_agents(db: Database) -> list[dict[str, Any]]:
     return out
 
 
-async def active_goals(db: Database, ctx: AuthContext) -> list[dict[str, Any]]:
-    try:
-        rows = await goals.list_goals(db, ctx, "active", 8)
-    except Exception:  # a console without hub:goals/hub:read on its context still renders
-        return []
-    return [
-        {
-            "id": g["id"],
-            "title": reveal(reveal(g["title"])),
-            "done": g["progress"]["done"],
-            "total": g["progress"]["total"],
-        }
-        for g in rows
-    ]
-
-
 async def ops_alerts(db: Database, limit: int = 10) -> list[dict[str, Any]]:
     rows = await db.fetchall(
         "SELECT body, created_at FROM messages WHERE room_id IN ('room-ops','dm:ayman:system') AND kind='system'"
@@ -579,9 +563,7 @@ async def overview(db: Database, app_state: Any, ctx: AuthContext) -> dict[str, 
     from hub.dashboard.router import recent_messages
 
     return {
-        "needs": await needs_you(db, app_state, ctx.agent_id),
         "online": await online_agents(db),
-        "goals": await active_goals(db, ctx),
         "messages": (await recent_messages(db))[:10],
         "ops": await ops_alerts(db),
         "jarvis": await jarvis_tile(app_state),
