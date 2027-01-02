@@ -1164,7 +1164,8 @@ async def add_member(
     await cm.emit(state, db, "team.updated", {"team_id": team["id"]}, team["id"])
     if run:
         await provision.announce_run(state, db, run, team["host"])
-    await _say(db, state, team, f"{title} joined under {_called(rows, parent)}.")
+    by = "" if cm.is_owner(ctx) else f", added by {_called(rows, ctx.agent_id)}"
+    await _say(db, state, team, f"{title} joined under {_called(rows, parent)}{by}.")
     return next(m for m in await _members(db, team["id"]) if m["agent_id"] == agent_id)
 
 
@@ -1304,6 +1305,19 @@ async def remove_member(
         lead = team["lead_agent_id"]
         text += f" Its session keeps running: {lead}, stop it."
     await _say(db, state, team, text, lead)
+
+
+async def added_by_others(db: Database, since: str) -> list[dict[str, Any]]:
+    """Item 31: members somebody other than Ayman added and who are still there, newest first: Activity shows them with Remove."""
+    rows = await db.fetchall(
+        "SELECT a.at, a.agent_id AS by_id, t.id AS team_id, t.name AS team, m.agent_id, m.role_title FROM audit_log a"
+        " JOIN teams t ON t.id=a.target AND t.status!='archived' JOIN team_members m ON m.team_id=t.id"
+        " AND m.agent_id=json_extract(a.detail, '$.agent') AND m.removed_at IS NULL"
+        " WHERE a.action='team.member.add' AND a.at>? AND NOT EXISTS (SELECT 1 FROM agents o WHERE o.id=a.agent_id"
+        " AND o.trust_tier='owner') ORDER BY a.at DESC LIMIT 20",
+        (since,),
+    )
+    return [dict(r) for r in rows]
 
 
 async def room_sync(db: Database, state: Any, ctx: AuthContext, ref: str) -> dict[str, Any]:

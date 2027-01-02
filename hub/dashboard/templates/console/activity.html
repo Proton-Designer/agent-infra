@@ -19,6 +19,10 @@
 <a class="kpi {{ 'warn' if view.ops else '' }}" href="/dashboard/security"><div class="n">{{ view.ops|length }}</div><div class="l">recent alerts</div></a>
 </div></section>
 <section class="wide" id="needs"><h2>Needs you</h2>{% with needs=view.needs %}{% include "console/_needs.html" %}{% endwith %}<div class="hx-region quiet" id="team-needs" hx-get="/dashboard/fragments/needs-you" hx-trigger="load, refresh"></div></section>
+{% if added %}<section class="wide" data-added data-qa="lead-added"><h2>Added to a team without you <span class="muted">last 7 days</span></h2>
+{% for a in added %}<div class="line"><span class="muted" title="{{ a.at }}">{{ a.at|t12 }}</span> <b>{{ a.by_id }}</b> added {{ a.role_title }} (<code>{{ a.agent_id }}</code>) to {{ a.team }}
+<button type="button" class="t-btn" data-drawer="/dashboard/agents/teams/{{ a.team_id }}/member/remove?node={{ a.agent_id|urlencode }}">Remove…</button></div>{% endfor %}
+</section>{% endif %}
 <section class="wide"><h2>Online</h2>{% with online=view.online %}{% include "console/_online.html" %}{% endwith %}</section>
 <section><h2>Goals</h2>
 <div class="n-scroll" tabindex="0">{% for g in view.goals %}
@@ -33,5 +37,6 @@
 {% for m in view.messages %}<li data-id="{{ m.id }}"><div class="meta"><span class="who">{{ m.room }} · {{ m.from }}</span> · <time class="ts" datetime="{{ m.sent_at }}" title="{{ m.sent_at }}">{{ m.sent_at|t12 }}</time></div><div>{{ m.content }}</div></li>{% else %}<li class="muted">No messages yet.</li>{% endfor %}
 </ul>
 </section>
+<aside id="t-drawer" class="t-drawer" role="dialog" aria-modal="true" aria-label="Details" hidden></aside><div class="t-scrim" hidden></div>
 {% endblock %}
 {% block scripts %}<script src="{{ asset('teams_tree.js') }}"></script><script src="{{ asset('teams.js') }}"></script>{% endblock %}
