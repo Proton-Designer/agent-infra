@@ -52,6 +52,7 @@
     part("Trial: What it learned from you", "/dashboard/board/trial", "sorter examples"),
     part("Trial: What it sorted", "/dashboard/board/trial", "sorter results"),
     part("Trial: What it cost", "/dashboard/board/trial", "sorter usage"),
+    part("Trial: Who Haiku chooses from", "/dashboard/board/trial#h-who", "sorter router notes"),
     part("Agents: Machines", "/dashboard/agents#resources", "computers mini laptop memory cpu"),
     part("Agents: Sleep when idle", "/dashboard/agents", "sleep always on idle wake")
   ];
