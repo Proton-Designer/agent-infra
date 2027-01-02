@@ -3,7 +3,7 @@
 import ipaddress
 from typing import Annotated, Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
@@ -37,7 +37,7 @@ class Settings(BaseSettings):
     attention_budget: int = 8  # pushes a day
     attention_per_agent: int = 2  # of those, at most this many caused by any one agent
     attention_quiet: str = "23:00-07:00"
-    attention_tz: str = "America/Chicago"
+    attention_tz: str = ""  # empty = the hub's zone (wake_timezone)
     # written by scripts/heartbeat.sh when its alarm rings: recorded and counted once the hub is back
     heartbeat_alerts: str = "~/Library/Application Support/agent-infra/heartbeat/alerts"
     # TASK-234: escalate a message that stays unread (push, hook, team doorbell, restore, Ayman's card)
@@ -98,6 +98,8 @@ class Settings(BaseSettings):
     public_enabled: bool = False
     public_port: int = 8720
     public_base_url: str = ""
+    # this hub's machine on the tailnet: the one place its web address is written (links in messages, setup texts)
+    tailnet_url: str = "https://mini.tail497910.ts.net:8443"
     public_authorization_servers: Annotated[
         list[str], NoDecode
     ] = []  # default: the base URL itself
@@ -126,6 +128,8 @@ class Settings(BaseSettings):
     pipeline_truth: bool = False
     # PIPELINE-DERIVE: the hub moves cards itself from git (needs pipeline_truth)
     pipeline_derive: bool = False
+    # LEFTOVERS: ask "Finished?" of a project with every card done, and about a member gone for days (hub/teams/leftovers.py)
+    leftovers: bool = False
     # CARD-CLOCK: whoever a blocked card waits for is asked after a day, its lead after three; `shadow` only counts whom it would ask.
     # hub_state `blocked_clock_mode` overrides without a restart
     blocked_clock: Literal["off", "shadow", "on"] = "shadow"
@@ -256,6 +260,11 @@ class Settings(BaseSettings):
         if isinstance(v, str):
             return [h.strip() for h in v.split(",") if h.strip()]
         return v
+
+    @model_validator(mode="after")
+    def _one_zone(self) -> "Settings":
+        self.attention_tz = self.attention_tz or self.wake_timezone
+        return self
 
     @field_validator("host")
     @classmethod

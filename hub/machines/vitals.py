@@ -40,6 +40,11 @@ SWEPT_KEY = "vitals_swept"  # when the hub last looked: the only trace of the hu
 GAP_S = 300.0
 
 
+def back_since() -> datetime:
+    """When the hub was last back at work: its start, or the end of the last time it was away."""
+    return _started
+
+
 async def gap(db: Any, state: Any, at: datetime | None = None) -> None:
     """Runs before each sweep. The last look was more than GAP_S ago: the hub was off, or its machine slept. One #ops line says from
     when to when (no push: it is over), and the supervisors get the same time to report as after a start."""

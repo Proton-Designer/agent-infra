@@ -14,7 +14,7 @@ from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
 from hub.console import home, needs_card, service
 from hub.console.compress import Compressed
-from hub.console.home_cmd import CommandError, parse_command
+from hub.console.home_cmd import DEFAULT_TARGET, CommandError, parse_command
 from hub.console.text import unmarked
 from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, render
@@ -159,7 +159,7 @@ async def command(
         if agent is None or real == ctx.agent_id:
             raise CommandError(
                 f"No agent called @{target}."
-                if target != "jarvis-orch"
+                if target != DEFAULT_TARGET
                 else "Jarvis's orchestrator is not available on this hub."
             )
         sent = await messages.send_dm(

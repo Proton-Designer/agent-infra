@@ -17,6 +17,7 @@ from hub.agents.label import owner_label
 from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
+from hub.config import get_settings
 from hub.console import agents as view
 from hub.console import confirm as step2
 from hub.console import register, repairs, resources, service, stream_view
@@ -463,7 +464,8 @@ async def rotate(
 
 
 # ---------------------------------------------------------------- Register agent (TASK-184)
-TAILNET_MCP = "https://mini.tail497910.ts.net:8443/mcp"  # docs/hub-agent-guide.md: the tailnet address of the hub's MCP endpoint
+# docs/hub-agent-guide.md: the tailnet address of the hub's MCP endpoint (HUB_TAILNET_URL, read at start)
+TAILNET_MCP = f"{get_settings().tailnet_url.rstrip('/')}/mcp"
 
 
 def _hub_mcp_url(request: Request) -> str:

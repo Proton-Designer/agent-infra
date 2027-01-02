@@ -23,7 +23,7 @@ from hub import alive, machine_memory
 from hub.agents import services
 from hub.agents.label import owner_label
 from hub.auth.deps import AuthContext
-from hub.console import plan_meter, timefmt
+from hub.console import home_cmd, plan_meter, timefmt
 from hub.console import service as svc
 from hub.console.text import oneline, reveal
 from hub.db.audit import audit
@@ -123,7 +123,7 @@ async def _agent_info(db: Database) -> dict[str, dict[str, Any]]:
 def friendly_name(agent: str, info: dict[str, Any] | None) -> str:
     """A person-readable name with the verified id beside it (owner_label): "iMessage GTM tracker lead (id)" for a team
     member, else the display name, else the id alone."""
-    if agent == "jarvis-orch":
+    if agent == home_cmd.DEFAULT_TARGET:
         return owner_label(agent, "Jarvis")
     i = info or {}
     t, role = i.get("team"), (i.get("role") or "").strip()
@@ -844,6 +844,7 @@ PANEL = {
     "exposure": ("safety", "Exposure (nothing public)"), "backup": ("safety", "Last backup"), "dod": ("safety", "Definition-of-done checks"),
     "pipeline": ("safety", "Team pipelines"), "undeliverable": ("safety", "Messages that can be delivered"), "wakeless": ("safety", "Agents that can be woken"),
     "brain-blind": ("safety", "Agents that can read the Brain"),
+    "values": ("safety", "Values up to date"),
     "slack": ("bridges", "Slack (Spectre)"), "ring": ("bridges", "Slack ring (wakes Instinct)"), "email": ("bridges", "Email"),
 }  # fmt: skip
 GROUPS = (("core", "Core services"), ("safety", "Safety"), ("bridges", "Bridges"))
@@ -945,6 +946,24 @@ async def system_panel(db: Database, app_state: Any, items: list[dict[str, Any]]
                 "href": HEALTH_HREF,
             }
         )
+    try:  # VALUES: a reading past its age, or a stored value nobody listed, is said and never shown as current
+        from hub import values
+        from hub.machines import vitals
+
+        stale = await values.panel_words(db, app_state, datetime.now(UTC), vitals.back_since())
+    except Exception:  # a bad row must not break a page
+        log.warning("the values' ages could not be read", exc_info=True)
+        stale = ""
+    if stale:
+        items.append(
+            {
+                "key": "values",
+                "label": "values not up to date",
+                "state": svc.WARN,
+                "text": "not up to date",
+                "href": HEALTH_HREF,
+            }
+        )
     problems: list[dict[str, Any]] = []
     for it in items:
         # a paused hub and the expired ring session are Needs-you cards (a person must act), so not repeated as problems
@@ -973,6 +992,8 @@ async def system_panel(db: Database, app_state: Any, items: list[dict[str, Any]]
                 f"{r['key'].partition(':')[2]} cannot search or read the notes ({why.get(r['value'], 'unknown')})"
                 for r in blind[:3]
             )
+        elif it["key"] == "values":
+            text = stale
         elif it["key"] == "undeliverable":
             first = stuck_rings[0]
             text = (
