@@ -21,6 +21,8 @@ class Service:
     loads: bool = True  # may be loaded when it is installed, not loaded and nobody noted why
     # (part, seconds it may be silent) of the sign of life it leaves (ops/beats.py); () = it leaves none
     parts: tuple = ()
+    # not started by `ops run`, so nothing records its starts: the keeper counts the new processes it sees
+    counted: bool = False
 
 
 TABLE = (
@@ -51,6 +53,7 @@ TABLE = (
         "com.agent-infra.team-supervisor",
         "The team supervisor",
         silent_after=3,
+        counted=True,
         parts=(
             ("main", 15 * MINUTE),  # a team being set up may take that long
             ("members", 3 * MINUTE),
@@ -68,6 +71,7 @@ TABLE = (
         needs=("hub",),
         silent_after=3,
         parts=(("link", 5 * MINUTE),),
+        counted=True,
     ),
     # never loaded by the keeper: its installer leaves the job unloaded on purpose while its Keychain item is missing
     Service(

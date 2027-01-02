@@ -2,6 +2,7 @@
 {% block title %}Home · Agent Hub{% endblock %}
 {% block styles %}<link rel="stylesheet" href="{{ asset('teams.css') }}"><link rel="stylesheet" href="{{ asset('home.css') }}"><link rel="stylesheet" href="{{ asset('plan.css') }}"><link rel="stylesheet" href="{{ asset('board-next.css') }}"><link rel="stylesheet" href="{{ asset('home-next.css') }}"><link rel="stylesheet" href="{{ asset('home-map.css') }}"><link rel="stylesheet" href="{{ asset('claude.css') }}"><link rel="stylesheet" href="{{ asset('home-v3.css') }}"><link rel="stylesheet" href="{{ asset('home-phone.css') }}">{% endblock %}
 {% block topask %}{% if b.stream %}{% include "console/home/_askbar.html" %}{% endif %}{% endblock %}
+{% block topreply %}{% endblock %}
 {% block content %}
 {% if b.stream %}
 <div class="nb hx v3{{ ' phone' if b.phone_on }}">

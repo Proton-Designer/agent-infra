@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-NAMES = {"mini": "Mac mini", "macbook": "MacBook"}
+from hub.machines.service import shown
 
 
 def asleep_machine(team: dict[str, Any]) -> str:
@@ -17,5 +17,6 @@ def asleep_machine(team: dict[str, Any]) -> str:
     down = team.get("down")
     if not ((isinstance(state, dict) and state.get("key") == "down") or isinstance(down, dict)):
         return ""
-    host = str(team.get("host") or "")
-    return NAMES.get(host, host or "the machine")[:40]
+    machine = team.get("machine")  # with the name it reports (teams_db)
+    label = machine.get("label") if isinstance(machine, dict) else ""
+    return str(label or shown(str(team.get("host") or "")) or "the machine")[:40]

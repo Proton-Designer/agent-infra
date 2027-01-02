@@ -65,6 +65,7 @@ PASSES = [
     ("alerts to you", "hub.messages.attention", "collect"),
     ("dismissed notices", "hub.console.home", "forget_recovered"),
     ("board against git", "hub.teams.truth", "sweep"),
+    ("scope of changes", "hub.teams.scope", "sweep"),
     ("check for outside text", "hub.trust.service", "sweep"),
     ("facts", "hub.facts.watch", "sweep"),
     ("reminders", "hub.items.sender", "Sender.tick"),

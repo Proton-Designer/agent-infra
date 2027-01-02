@@ -110,7 +110,8 @@ async def scan_reviews(db: Database, at: datetime) -> list[dict[str, Any]]:
                 continue
             gone = await _gone(db, r["team_id"], who["reviewer"])
             # one who is gone can answer no more: there is nothing to wait for
-            overdue = "" if gone else await waits.judge(db, who["reviewer"], at, queue)
+            # no time after a job here: the card has waited a day already, and a reviewer who runs jobs would put it off all night
+            overdue = "" if gone else await waits.judge(db, who["reviewer"], at, queue, after_job=False)  # fmt: skip
             if overdue is not None:
                 silent.append({**who, "gone": gone, "overdue": overdue})
         if r["silent"] == "[]":  # with no reviewer named it is the lead's turn

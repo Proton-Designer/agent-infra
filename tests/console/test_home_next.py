@@ -15,7 +15,7 @@ from fastapi.routing import APIRoute
 
 from hub.agents import service as agents
 from hub.auth.deps import AuthContext
-from hub.console import timefmt
+from hub.console import stream_view, timefmt
 from hub.domains import service as domains
 from hub.projects import asks
 from hub.teams import ask_owner
@@ -641,6 +641,9 @@ async def test_the_phones_words_are_fetched_by_a_phone_and_not_sent_with_the_pag
     page = await get(c)
     theirs = 'id="ph-data" hidden data-say'
     assert 'id="ph"' in page and theirs not in page and "data-card=" not in page
+    # New project and New task stand in the phone's header and open the same forms on Work
+    assert 'id="ph-new"' in page and 'data-go-drawer="/dashboard/home-next/project/new"' in page
+    assert 'data-go-drawer="/dashboard/work/tasks/new"' in page
     assert theirs in await get(c, "/phone") and theirs not in await get(c, "/body")
     await stream_view.choose(hub.db, False, stream_view.PHONE_KEY)
     assert "data-off" in await get(c, "/phone") and 'id="ph"' not in await get(c)
@@ -682,3 +685,13 @@ async def test_a_refused_owner_on_the_card_says_why_on_the_card(hub, c):
     )
     assert r.status_code in (404, 409) and r.headers["HX-Retarget"] == "#ph-card"
     assert 'class="ph-c' in r.text and "Not done:" in r.text
+
+
+def test_a_first_choice_is_marked_only_when_something_speaks_for_it():
+    menu = {"groups": [{"rows": [("team:a", "Alpha", True), ("team:b", "Beta", True)]}]}
+    plain = stream_view.likely({"choices": [], "menu": menu}, set())
+    assert [(t["name"], t["sure"]) for t in plain] == [("Alpha", False), ("Beta", False)]
+    idle = stream_view.likely({"choices": [], "menu": menu}, {"Beta"})
+    assert (idle[0]["name"], idle[0]["sure"]) == ("Beta", True)
+    owns = stream_view.likely({"choices": [{"key": "team:a", "name": "Alpha", "why": "Owns Sheds."}]}, set())  # fmt: skip
+    assert owns[0]["sure"]

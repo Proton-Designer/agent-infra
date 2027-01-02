@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import os
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +24,7 @@ FIVE_HOUR_MAX = 60.0
 SEVEN_DAY_MAX = 75.0
 FIVE_HOUR_S = 5 * 3600  # a 5-hour window that held an answer has ended at most this long after it
 OWNER_IDLE_S = 3600
+PASSES_A_DAY = 4
 BUSY_FRESH_S = 600
 # the indexer's report is a setting of its own and may be off for weeks: said once, not counted every few minutes
 NEVER_REPORTED = "no work: the indexer's report is switched off or has never come"
@@ -66,6 +67,21 @@ def quota_block(gate: Gate, now: datetime) -> str | None:
     if u.weekly_pct >= SEVEN_DAY_MAX:
         return f"weekly quota at {u.weekly_pct:.0f}% (limit {SEVEN_DAY_MAX:.0f}%)"
     return None
+
+
+async def cap_block(db: Database, now: datetime) -> str | None:
+    """At most PASSES_A_DAY passes in 24 h, whatever is reported: what one costs of the plan is not yet measured."""
+    since = (now - timedelta(hours=24)).astimezone(UTC).isoformat(timespec="milliseconds")
+    row = await db.fetchone(
+        "SELECT COUNT(*) AS n FROM audit_log WHERE action='librarian.pass_due' AND at > ?",
+        (since.replace("+00:00", "Z"),),
+    )
+    n = row["n"] if row else 0
+    return (
+        f"{n} passes in the last 24 hours already (at most {PASSES_A_DAY})"
+        if n >= PASSES_A_DAY
+        else None
+    )
 
 
 def _age_s(ts: str | None, now: datetime) -> float | None:
@@ -114,7 +130,8 @@ async def decide(
         return f"no work: no changed note reported since the last pass (last report of the indexer: {last})"
     try:
         return (
-            quota_block(gate, now)
+            await cap_block(db, now)
+            or quota_block(gate, now)
             or await owner_block(db, now)
             or await lock_block(db, librarian, room, now)
         )

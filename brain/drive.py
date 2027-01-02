@@ -20,7 +20,7 @@ SCOPES = ["https://www.googleapis.com/auth/drive.readonly"]
 DOWNLOAD_CAP = 2_000_000  # a whole-file download never reads more than this (notes are <= 1 MB)
 FILE_FIELDS = (
     "id,name,mimeType,parents,md5Checksum,size,modifiedTime,createdTime,webViewLink,trashed,"
-    "lastModifyingUser(displayName)"
+    "lastModifyingUser(displayName,me)"
 )
 _RATE_REASONS = frozenset(
     {"userRateLimitExceeded", "rateLimitExceeded", "sharingRateLimitExceeded"}
@@ -111,6 +111,7 @@ def to_drive_file(raw: dict[str, Any]) -> DriveFile:
         web_url=raw.get("webViewLink"),
         trashed=bool(raw.get("trashed", False)),
         last_modifying_user=(raw.get("lastModifyingUser") or {}).get("displayName"),
+        mine=bool((raw.get("lastModifyingUser") or {}).get("me", False)),
     )
 
 
@@ -139,15 +140,25 @@ def convert_http_error(e: Any, *, token_call: bool = False) -> DriveError:
 class GoogleDrive:
     """DriveClient over a google-api-python-client `drive` v3 service (injectable for tests)."""
 
-    def __init__(self, service: Any) -> None:
+    def __init__(self, service: Any, own_sign_in: bool = False) -> None:
+        """`own_sign_in`: the sign-in is the Brain's own (the service account), so Drive's "me" is the Brain's writer. With a
+        person's sign-in "me" is that person, whose edits are exactly what must call a pass."""
         self._svc = service
+        self._own = own_sign_in
         self._lock = asyncio.Lock()  # httplib2 is not thread-safe: one call at a time
 
     @classmethod
-    def from_credentials(cls, credentials: Any) -> GoogleDrive:
+    def from_credentials(cls, credentials: Any, own_sign_in: bool = False) -> GoogleDrive:
         from googleapiclient.discovery import build
 
-        return cls(build("drive", "v3", credentials=credentials, cache_discovery=False))
+        service = build("drive", "v3", credentials=credentials, cache_discovery=False)
+        return cls(service, own_sign_in)
+
+    def _file(self, raw: dict[str, Any]) -> DriveFile:
+        got = to_drive_file(raw)
+        if not self._own:
+            got.mine = False
+        return got
 
     async def _run(self, fn: Callable[[], Any], *, token_call: bool = False) -> Any:
         from google.auth.exceptions import RefreshError
@@ -187,7 +198,7 @@ class GoogleDrive:
                     .execute()
                 )
             )
-            out.extend(to_drive_file(f) for f in res.get("files", []))
+            out.extend(self._file(f) for f in res.get("files", []))
             page = res.get("nextPageToken")
             if not page:
                 return out
@@ -205,7 +216,7 @@ class GoogleDrive:
             if e.status == 404:
                 return None
             raise
-        return to_drive_file(raw)
+        return self._file(raw)
 
     async def list_changes(self, page_token: str) -> ChangesPage:
         res = await self._run(
@@ -230,7 +241,7 @@ class GoogleDrive:
             Change(
                 c["fileId"],
                 bool(c.get("removed")),
-                to_drive_file(c["file"]) if c.get("file") else None,
+                self._file(c["file"]) if c.get("file") else None,
             )
             for c in res.get("changes", [])
         ]

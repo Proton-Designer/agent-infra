@@ -10,7 +10,7 @@ from fastapi.responses import HTMLResponse, Response
 from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
-from hub.console import blocker_pass, claude_view, home, service, setup
+from hub.console import blocker_pass, claude_view, home, service, setup, stream_view
 from hub.console.compress import Compressed
 from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, render
@@ -37,6 +37,7 @@ async def setup_page(request: Request) -> Response:
         view=await setup.setup_view(db, request.app.state, wait=setup.PAGE_WAIT_S),
         bar=bar,
         paused=bar["paused"],
+        new_home=await stream_view.on(db),
         kept=await home.hidden_events(db, request.app.state, got.agent_id),
         active="setup",
         cloud=await _cloud(request),

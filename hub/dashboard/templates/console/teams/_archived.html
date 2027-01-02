@@ -4,3 +4,4 @@
 {% elif folder %}<p class="muted">Archive folder on {{ team.host }}: <code>{{ team.home_dir }}/{{ folder }}</code></p>
 {% elif by_host %}<p class="muted">The host named no archive folder. The team's directory: <code>{{ team.home_dir }}</code></p>
 {% else %}<p class="muted">Only the hub's records were archived: nothing on {{ team.host }} was changed, and <code>{{ team.home_dir }}</code> stays.</p>{% endif %}</div>
+{% if team.mode != "adopted" %}<form data-member action="/dashboard/agents/teams/{{ team.id }}/back" data-qa="team-back-form"><p class="err" role="alert" hidden></p><button type="submit" class="t-btn">Bring the team back</button></form>{% endif %}

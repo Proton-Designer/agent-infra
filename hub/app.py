@@ -21,6 +21,7 @@ from hub.auth.denials import Denials
 from hub.auth.limiter import make_limiter
 from hub.auth.rotation import rotation_loop
 from hub.auth.router import router as auth_router
+from hub.brain import decisions as brain_decisions
 from hub.brain import gaps
 from hub.bridges.start import start_email_bridge
 from hub.config import Settings, get_settings
@@ -90,6 +91,7 @@ from hub.limits.api import router as limits_router
 from hub.logging import configure_logging
 from hub.machines import incidents, message_probe
 from hub.machines.api import router as machines_router
+from hub.machines.away import AwayJobs
 from hub.mcp import McpHub, board_tools
 from hub.mcp import skills as mcp_skills
 from hub.messages import attention, breaks, roles, system_posts
@@ -108,9 +110,10 @@ from hub.rooms.api import router as rooms_router
 from hub.rules import service as rules
 from hub.rules import tick as rules_tick
 from hub.rules.api import router as rules_router
+from hub.scratch import follow
 from hub.scratch import service as scratch
 from hub.scratch.router import ClaudeRouter
-from hub.teams import ask_owner, blocked_clock, derive, truth
+from hub.teams import ask_owner, blocked_clock, card_folders, cloud_members, derive, scope, truth
 from hub.teams.api import router as teams_router
 from hub.teams.binding_api import router as binding_router
 from hub.teams.cards import router as cards_router
@@ -301,6 +304,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await quota.switch_off(db, app.state.notifier)
         # TASK-242: always on, so what already waits for a role still goes out if the flag is turned off
         role_task = alive.start("messages to roles", 600, roles.loop(db, app.state))
+        attention.LEVEL_DEFAULT = settings.alert_levels
         attention.configure(
             settings.attention,
             settings.attention_budget,
@@ -327,8 +331,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         derive.ON = settings.pipeline_truth and settings.pipeline_derive
         blocked_clock.MODE = settings.blocked_clock
+        follow.DEFAULT = settings.idea_chain
+        card_folders.configure(settings.card_folders)
         truth_task = (
             alive.start("board against git", 2700, truth.loop(db, app.state))
+            if settings.pipeline_truth
+            else None
+        )
+        scope_task = (  # item 42: what a change did that its card did not ask, for its lead only
+            alive.start("scope of changes", 1800, scope.loop(db, settings))
             if settings.pipeline_truth
             else None
         )
@@ -364,12 +375,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 )
             )
         app.state.brain_notes = gaps.GraphNotes()
-        if settings.brain_gaps == "on":
+        if settings.brain_gaps != "off":
             ground.append(
                 alive.start(  # it asks brain-mcp, which has its own watcher
                     "projects against notes",
                     26 * 3600,
-                    gaps.loop(db, app.state.brain_notes, settings.wake_timezone),
+                    gaps.loop(
+                        db,
+                        app.state.brain_notes,
+                        settings.wake_timezone,
+                        tell=settings.brain_gaps == "on",  # librarian: no digest line
+                    ),
                     outside=True,
                 )
             )
@@ -427,6 +443,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 truth_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await truth_task
+            if scope_task is not None:
+                scope_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await scope_task
             role_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await role_task
@@ -500,6 +520,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.state.notifier = Notifier()
     app.state.signins = claude_signin.Attempts()  # memory only: a restart forgets them
+    app.state.away = AwayJobs()  # as above
     app.state.brain_cache = brain_hook(settings)
     app.state.auth_limiter = make_limiter()
     app.state.denials = Denials()
@@ -571,11 +592,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         settings.chat_keys
     )  # before the tool sets are built: they carry persona or not
     personas_requests.configure(settings.chat_names)
+    cloud_members.configure(settings.cloud_members)  # likewise
     chat_ties.configure(settings.chat_ties)
     mcp_skills.configure(
         settings.mcp_skills
     )  # likewise: the skills extension is part of a tool set
     board_tools.configure(facts=settings.facts != "off", items=settings.owners != "off")
+    brain_decisions.configure(settings.brain_decisions, settings.brain_gaps)
     app.state.mcp = McpHub(settings.mcp_allowed_hosts)
     app.state.mcp.mount(app)  # /mcp (Streamable HTTP); session managers start in the lifespan
     if settings.public_enabled:  # TASK-022: separate loopback port, reduced tools only
