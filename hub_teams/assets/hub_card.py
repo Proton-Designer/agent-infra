@@ -570,6 +570,12 @@ def judged(text: str) -> list[str]:
     return found
 
 
+# what a card was sent back for; the same words as hub/teams/reviews.py
+KINDS = ("check-was-red", "alarm-repeats", "request-hidden", "says-done", "no-limit", "right-too-wide", "test-proves-nothing", "other")  # fmt: skip
+KIND = re.compile(r"^[ \t]*[-*]?[ \t]*kind[ \t]*:[ \t]*(\S+)[ \t]*$", re.I | re.M)
+CHECK = re.compile(r"^[ \t]*[-*]?[ \t]*check[ \t]*:[ \t]*\S.*$", re.I | re.M)
+
+
 def verdict(card: str, value: str, review: str, sha: str = "") -> int:
     """The verdict goes on the work card itself: no review card."""
     tok = token()
@@ -582,6 +588,13 @@ def verdict(card: str, value: str, review: str, sha: str = "") -> int:
     except OSError:
         print(f"hub-card: cannot read the review file {review}", file=sys.stderr)
         return 1
+    kind = KIND.search(text)
+    named = kind is not None and kind[1].lower() in KINDS
+    if value == "CHANGES" and not named:  # said, never refused: the verdict matters more
+        print(f"hub-card: no kind of mistake named. Next time a line `kind: <word>` in the review file, one of: {', '.join(KINDS)}", file=sys.stderr)  # fmt: skip
+    check = CHECK.search(text)
+    if value == "CHANGES" and check is None:
+        print("hub-card: no missing check named. Next time a line `check: <at most 12 words>`: what would have caught it", file=sys.stderr)  # fmt: skip
     if not sha:
         found = judged(text)
         if len(found) != 1:  # never guessed: an old section's commit, or a probe's
@@ -591,6 +604,8 @@ def verdict(card: str, value: str, review: str, sha: str = "") -> int:
         sha = found[0]
     # the re-run and `same:` lines first: a long review is cut at the end, and the hub reads them
     lines = [m.group(0).strip() for m in (*RAN.finditer(text), *SAME.finditer(text))]
+    lines += [f"kind: {kind[1].lower()}"] if value == "CHANGES" and kind and named else []
+    lines += [check.group(0).strip()] if value == "CHANGES" and check else []
     head = "\n".join([f"review file: {path.resolve()}", *lines])
     body = {"verdict": value, "sha": sha, "note": f"{head}\n{text}"[:NOTE_MAX]}
     status, got = call(f"/v1/tasks/{urllib.parse.quote(card)}/verdict", body, tok, CLI_TIMEOUT_S)

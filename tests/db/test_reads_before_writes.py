@@ -44,7 +44,7 @@ READS_BEFORE_WRITES = {
     LOOP: """
         board.py:clean,replies bridges/email_bridge.py:flush,poll_once,_handle collectors/calendar.py:run_once
         collectors/gmail.py:run_once collectors/loop.py:_switch delivery/wake.py:on_message
-        sources/drive.py:run_once sources/imessage.py:run_once
+        machines/lessons.py:look sources/drive.py:run_once sources/imessage.py:run_once
         teams/coverage.py:_dead_twice,switched_on teams/truth.py:sweep teams/scope.py:sweep db/migrate.py:migrate""",
     LOCK: "messages/roles.py:_deliver teams/delivery.py:send_pending teams/reports.py:send_pending",
     FIXED: """

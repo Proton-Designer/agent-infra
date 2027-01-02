@@ -461,6 +461,7 @@ VALUES: tuple[Value, ...] = (
             "ladder_cursor",
             "news_day",
             "news_retry",
+            "lessons:week",
             "sorter_process",
             "idea-chain:",
             "collect_people",
