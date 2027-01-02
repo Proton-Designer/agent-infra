@@ -125,6 +125,28 @@ def test_what_asks_something_and_what_is_only_news():
         assert not answerable.asks(text), text
 
 
+def test_please_asks_only_when_something_is_asked_with_it():
+    for text in (
+        "Please check the shelf.",
+        "The shelf is up. Could the door wait, please?",
+        "One thing left, please, the key under the mat",
+        "Sign here please: https://example.test/form",
+        "Please https://example.test/form",
+        "I am waiting for the baker's list",
+        "Waiting on a yes",
+    ):
+        assert answerable.asks(text), text
+    for text in (
+        "**Shelves now hold two rows.** Nobody has tried it. Still paper labels only, please.",
+        "The wall is painted. Paper labels only, please",
+        "**Checked:** the lamp. Paper only, please.**",
+        "The shelf is built and waiting for its tests.",
+        "It is fixed and waiting to run again.",
+        "With 2,000 new cards waiting, the page is slow.",
+    ):
+        assert not answerable.asks(text), text
+
+
 async def test_news_is_only_something_to_read_and_a_fault_is_stuck(hub):
     await healthy(hub)
     for name in ("teller", "asker", "meter"):

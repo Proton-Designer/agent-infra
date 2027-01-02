@@ -21,9 +21,13 @@ _NOTHING = re.compile(
     r"no need to (?:reply|answer|do anything))\b",
     re.I,
 )
+# "please" asks when something is asked with it, not as the last word of a sentence ("... data only, please."; with a "?"
+# it is a question anyway). "waiting" does not ask in the shapes that real messages used about a thing and not about him.
 _ASKS = re.compile(
-    r"\?|\b(?:please|can you|could you|would you|will you|do you|should (?:i|we)|shall (?:i|we)|let me know|tell me|"
-    r"your (?:ok|okay|yes|approval|call|decision|answer|go[- ]ahead)|needs? (?:you|your)|from you|until you|waiting|blocked|stuck|"
+    r"\?|\b(?:please\b(?![\s)\]\"'*_`]*(?:[.!;…]|$))|"
+    r"can you|could you|would you|will you|do you|should (?:i|we)|shall (?:i|we)|let me know|tell me|"
+    r"your (?:ok|okay|yes|approval|call|decision|answer|go[- ]ahead)|needs? (?:you|your)|from you|until you|blocked|stuck|"
+    r"(?<!cards )waiting(?!\s+(?:for (?:its|their)\b|to run\b))|"
     r"(?:i|we) (?:cannot|can't)|needed|approve|confirm|decide|choose|pick one|reply|answer|sign in|say)\b",
     re.I,
 )
@@ -31,7 +35,7 @@ _ASKS = re.compile(
 
 def asks(text: str) -> bool:
     """A question or a request of him. An empty text is unsure, so it counts."""
-    said = _NOTHING.sub("", _URL.sub("", text or ""))
+    said = _NOTHING.sub("", _URL.sub(" url ", text or ""))  # "please <a link>" asks
     return not (text or "").strip() or bool(_ASKS.search(said))
 
 
