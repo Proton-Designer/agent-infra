@@ -224,18 +224,27 @@ def _say_red(cards: list[str], line: str) -> list[str]:
     """The cards go back to work and the team is told. Each is tried; what did not go through is said."""
     out = []
     try:
-        from hubkit import Hub
+        from hubkit import ApiError, Hub
 
         hub = Hub()
+        me = team = ""
+        with contextlib.suppress(Exception):  # the cards go back even so
+            me = hub.me()["agent_id"]
+            team = next(t["id"] for t in hub.teams() if t.get("lead_agent_id") == me)
         for card in cards:
             which = f"card {card}" if len(cards) > 1 else "card"
             try:
                 hub.move(card, "in_progress", note=line[:2000])
                 out.append(f"{which}: back to in progress")
             except Exception as e:  # noqa: BLE001
-                out.append(f"{which} NOT moved back ({str(e)[:120]}): move it yourself")
-        me = hub.me()["agent_id"]
-        team = next(t["id"] for t in hub.teams() if t.get("lead_agent_id") == me)
+                said = f"{which} NOT moved back ({str(e)[:120]}): move it yourself"
+                if isinstance(e, ApiError) and e.status == 409 and team:
+                    # going live completed it, and a complete card takes no more work
+                    with contextlib.suppress(Exception):
+                        title = f"Taken back, full check red: {card}"
+                        new = hub.add_task(team, title, line[:2000], me)
+                        said = f"{which} is complete: its repair is card {new.get('id', '?')}"
+                out.append(said)
         hub.send(f"#team-{team}", line, mentions=[me])
         out.append("told the team room")
     except Exception as e:  # noqa: BLE001

@@ -52,7 +52,19 @@ def line(world, hub, tmp_path, monkeypatch):
     monkeypatch.setenv("SHIP_BETWEEN", "1")
     monkeypatch.setenv("SHIP_BETWEEN_WAIT_S", "30")
     hub.api = dict(LEAD)
-    hub.posts = {"/v1/rooms/team-kg/messages": (200, {})}
+    hub.posts = {
+        "/v1/rooms/team-kg/messages": (200, {}),
+        "/v1/teams/kg/tasks": (201, {"id": "REPAIR"}),
+    }
+
+    def put(self) -> None:  # going live completed the card: the hub moves it nowhere
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.send_response(409)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"{}")
+
+    monkeypatch.setattr(hub, "do_PUT", put, raising=False)
     return world
 
 
@@ -154,6 +166,8 @@ def test_a_red_small_one_takes_all_small_ones_back(line, hub, tmp_path, monkeypa
     assert not got["ok"] and f"rolled back: {before[:12]} is live again" in got["line"], got
     assert live(tmp_path) == before and len(deploys(tmp_path)) == 3
     assert ONE in got["line"] and TWO in got["line"] and one.end()
+    repairs = [x["title"][-26:] for p, x in hub.sent if p == "/v1/teams/kg/tasks"]
+    assert repairs == [ONE, TWO] and "told the team room" in got["line"]
     assert json.loads(book(line).read_text())["red"]
     where = checks(tmp_path)[0].split()[1]
     assert "ship-check-" in where and not Path(where).exists()  # its own worktree, gone again
