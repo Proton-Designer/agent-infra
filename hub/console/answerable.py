@@ -21,15 +21,6 @@ _NOTHING = re.compile(
     r"no need to (?:reply|answer|do anything))\b",
     re.I,
 )
-# an open offer asks nothing: "If something bothers you, tell me.", "Anything that looks wrong: just say it.". One that names
-# a thing to approve, confirm, choose, decide or sign in to, or that ends in a question mark, still asks
-_DO = r"(?:approve|confirm|choose|decide|sign in|please)"
-_OFFER = re.compile(
-    r"(?:^|(?<=[.!?:\n]))[ \t*_>-]*(?:if (?:something|anything|it|that|there|you(?:'d| would)? (?:want|like|have|see|spot))\b|anything\b)"
-    rf"(?:(?!\b{_DO}\b)[^.?!\n])*?\b(?:tell me|say so|just say|write (?:it )?to me|let me know)\b"
-    rf"(?:(?!\b{_DO}\b)[^.?!\n])*(?=[.!]|$)",
-    re.I | re.M,
-)
 # "please" asks, also as the last word ("Restart it, please."); not in the one shape seen to ask nothing, "... only, please."
 # with nothing after it. "waiting" does not ask in the shapes that real messages used about a thing and not about him.
 _ASKS = re.compile(
@@ -67,7 +58,7 @@ def asks_now(text: str) -> bool:
 
 def asks(text: str) -> bool:
     """A question or a request of him. An empty text is unsure, so it counts."""
-    said = _OFFER.sub("", _NOTHING.sub("", _URL.sub(" url ", text or "")))  # "please <a link>" asks
+    said = _NOTHING.sub("", _URL.sub(" url ", text or ""))  # "please <a link>" asks
     return not (text or "").strip() or bool(_ASKS.search(said))
 
 
