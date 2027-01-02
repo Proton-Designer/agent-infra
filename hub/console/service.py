@@ -297,6 +297,12 @@ async def mark_test_dms_read(db: Database, owner_id: str) -> int:
     return touched
 
 
+def over(app_state: Any, alert: str | None) -> bool:
+    """A failure notice whose check has since come back green: it no longer waits for anybody."""
+    watch = getattr(app_state, "exposure_watch", None)
+    return alert == "public_exposure_failed" and getattr(watch, "last_ok", None) is True
+
+
 async def needs_you(db: Database, app_state: Any, owner_id: str) -> list[dict[str, Any]]:
     """The computed inbox (docs/70 §3). Each item: kind, text (constant or escaped data), ref (for ack), href."""
     items: list[dict[str, Any]] = []
@@ -379,7 +385,11 @@ async def needs_you(db: Database, app_state: Any, owner_id: str) -> list[dict[st
         " AND COALESCE(json_extract(data,'$.alert'),'') != 'daily_digest' ORDER BY json_extract(data,'$.open') IS 1 DESC, seq DESC LIMIT 60",
         (since,),
     ):
-        if r["id"] in acked or str(r["alert"] or "").endswith("_recovered"):
+        if (
+            r["id"] in acked
+            or str(r["alert"] or "").endswith("_recovered")
+            or over(app_state, r["alert"])
+        ):
             continue  # already seen, or an all-clear notice that needs no action
         if EXPIRED_LINE.match(
             r["body"] or ""
