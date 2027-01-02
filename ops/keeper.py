@@ -34,6 +34,10 @@ RESTARTS = (2, 4)  # an hour, a day
 LOADS = (3, 4)
 NOT_HELD = {"term": 2, "load": 3}  # so many that did not help: give up
 AGAIN_S = 6 * HOUR
+BORN, BORN_S = (
+    5,
+    1800,
+)  # so many new processes nobody asked for within half an hour: it does not stay up
 
 
 @dataclass(frozen=True)
@@ -98,6 +102,7 @@ def fresh() -> dict:
         "loops": [],  # restarts for an ended loop: they must not use up what a frozen service may need an hour later
         "loads": [],
         "seen": 0,  # the process of the last look
+        "born": [],  # when a new one was seen that the keeper had not asked for (`counted` services)
         "not_held": 0,
         "told": False,
     }
@@ -153,6 +158,7 @@ def decide(table: tuple, state: Any, answers: dict, world: World) -> Decision:
     if quiet:
         for m in mem.values():
             _count_again(m)
+            m["seen"] = 0  # whoever starts it now (a deploy, the Mac) is not it failing to stay up
         return out
     for s in table:
         a = answers.get(s.name)
@@ -201,17 +207,26 @@ def _look(s, mem: dict, a: Answer, world: World, out: Decision) -> None:
         return
     m["unloaded"] = 0
     if a.pid and a.pid != m["seen"]:  # a new process: its silence counts from its own start
+        if s.counted and m["seen"] and m["phase"] != "repairing":
+            m["born"].append(world.now)
         m.update(bad=0, seen=a.pid)
-    if a.tell:  # neither well nor to be repaired: said once, and nothing counts meanwhile
+    if not all(_well(mem[n]) for n in s.needs if n in mem):
+        m["born"] = []  # it may well end because what it needs is away
+    tell = a.tell
+    m["born"] = [t for t in m["born"] if world.now - t < BORN_S]
+    if not tell and not m["told"] and len(m["born"]) >= BORN:
+        # a new process looks well every time, so no silence would ever be counted
+        tell = f"{s.called} keeps restarting: {len(m['born'])} new starts in 30 minutes that nobody asked for. One more restart would not help, so I leave it."
+    if tell:  # neither well nor to be repaired: said once, and nothing counts meanwhile
         _count_again(m)
         if not all(_well(mem[n]) for n in s.needs if n in mem):
             return  # what it needs is the fault: that one is named, not this one
         if not m["blocked"]:
             m["blocked"] = True
             on = s.name in world.on
-            out.notes.append(_note(s, a.tell, "said so" if on else "would say so", None))
+            out.notes.append(_note(s, tell, "said so" if on else "would say so", None))
             if on:
-                out.say.append((s.name, a.tell))
+                out.say.append((s.name, tell))
         return
     m["blocked"] = False
     if a.late and m["part"] not in a.late:  # other parts than last time: the count starts again
