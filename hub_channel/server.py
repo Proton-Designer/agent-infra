@@ -282,13 +282,15 @@ class ChannelServer:
                 seen = self.link.connects
                 try:
                     shape = _shape(await self.link.list_tools(wait_s=self.settings.token_wait_s))
+                    if shape == self._given:
+                        self._told = ""
+                    elif shape != self._told:  # said once for each list that differs
+                        await self.notify("notifications/tools/list_changed")
+                        self._told = shape
                 except HubUnavailable:
                     continue
-                if shape == self._given:
-                    self._told = ""
-                elif shape != self._told:  # said once for each list that differs
-                    self._told = shape
-                    await self.notify("notifications/tools/list_changed")
+                except Exception as e:  # noqa: BLE001  looked at again next time: the watch lasts as long as the session
+                    log.error("tools watch failed", extra={"error": type(e).__name__})
 
         self._tools_watch = asyncio.create_task(watch())
 

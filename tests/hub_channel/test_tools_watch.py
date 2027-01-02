@@ -84,3 +84,20 @@ async def test_a_restart_that_breaks_no_connection_is_seen_at_the_next_look():
     await until(lambda: link.asked >= asked + 3)
     assert changed(out) == 1 and link.connects == 1
     server._tools_watch.cancel()  # type: ignore[union-attr]  # noqa: SLF001
+
+
+async def test_a_look_that_fails_some_other_way_does_not_end_the_watch():
+    server, link, out = await session(look_s=0.01)
+    real, broke = link.list_tools, []
+
+    async def once(wait_s: float = 5.0):
+        if not broke:
+            broke.append(True)
+            raise RuntimeError("x")
+        return await real(wait_s)
+
+    link.list_tools = once  # type: ignore[method-assign]
+    link.tools = [*(link.tools or []), NEW]
+    await until(lambda: changed(out) == 1)
+    assert broke
+    server._tools_watch.cancel()  # type: ignore[union-attr]  # noqa: SLF001

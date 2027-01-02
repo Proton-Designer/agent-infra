@@ -154,6 +154,35 @@ async def test_a_branch_cut_from_a_release_is_charged_with_its_own_files_only(hu
     assert (await outside(hub, team, task)).endswith("nothing found")
 
 
+async def test_work_merged_into_the_release_it_was_cut_from_is_still_charged_with_its_own_files(hub, repo):  # fmt: skip
+    team = await setup(hub, repo)
+    git(repo, "switch", "-qc", "h2-release9")
+    commit(repo, "theirs.txt")
+    git(repo, "switch", "-qc", "engineer-1-clock")
+    git(repo, "switch", "-q", "main")
+    task = await in_review(hub, team, repo, may="clock.txt", files=("clock.txt",))
+    git(repo, "switch", "-q", "h2-release9")
+    merge(repo, "engineer-1-clock", "Merge the clock")
+    git(repo, "switch", "-qc", "engineer-2-bell")
+    commit(repo, "bell.txt")
+    git(repo, "switch", "-q", "h2-release9")
+    merge(repo, "engineer-2-bell", "Merge the bell")  # and the release went on
+    git(repo, "switch", "-q", "main")
+    assert (await outside(hub, team, task)).endswith("nothing found")
+
+
+async def test_work_that_sits_on_a_release_s_own_line_is_not_called_merged_to_main(hub, repo):
+    team = await setup(hub, repo)
+    task = await in_review(hub, team, repo, may="clock.txt", files=("clock.txt",))
+    git(repo, "switch", "-qc", "h2-release9", "engineer-1-clock")
+    git(repo, "switch", "-qc", "engineer-2-bell")
+    commit(repo, "bell.txt")
+    git(repo, "switch", "-q", "h2-release9")
+    merge(repo, "engineer-2-bell", "Merge the bell")
+    git(repo, "switch", "-q", "main")
+    assert (await outside(hub, team, task)).endswith("nothing found")
+
+
 async def test_a_main_that_lags_behind_origin_is_not_the_cut_point(hub, repo):
     team = await setup(hub, repo)
     git(repo, "switch", "-qc", "ahead")

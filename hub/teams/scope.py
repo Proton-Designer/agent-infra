@@ -206,16 +206,32 @@ def _changed(names: str) -> list[tuple[str, str]]:
     return out
 
 
+async def _releases(repo: str, which: str) -> list[str]:
+    """The tips of the release branches that do (--contains=) or do not (--no-contains=) hold a commit."""
+    said = await truth.git(repo, "for-each-ref", which, "--format=%(objectname) %(refname)", "refs/heads", "refs/remotes")  # fmt: skip
+    rows = (row.split(" ", 1) for row in (said or "").splitlines())
+    return list(dict.fromkeys(tip for tip, ref in rows if RELEASE.search(ref.removeprefix("refs/heads/").removeprefix("refs/remotes/"))))  # fmt: skip
+
+
 async def cut_point(repo: str, sha: str) -> str:
-    """The commit this work was cut from: the newest one it shares with main (here or at origin) or with a release branch that
-    does not hold it. "": none can be told."""
+    """The commit this work was cut from: the newest one it shares with main (here or at origin), with a release branch that does
+    not hold it, or with a release branch that does as that branch was before the merge that brought it in. "": none can be told."""
     line = truth.trunk(repo)
-    refs = [line, f"origin/{line}", "main", "origin/main"]
-    held = await truth.git(repo, "for-each-ref", f"--no-contains={sha}", "--format=%(objectname) %(refname)", "refs/heads", "refs/remotes")  # fmt: skip
-    for row in (held or "").splitlines():
-        tip, ref = row.split(" ", 1)
-        if RELEASE.search(ref.removeprefix("refs/heads/").removeprefix("refs/remotes/")):
-            refs.append(tip)
+    refs = [
+        line,
+        f"origin/{line}",
+        "main",
+        "origin/main",
+        *await _releases(repo, f"--no-contains={sha}"),
+    ]
+    for tip in await _releases(repo, f"--contains={sha}"):
+        merges = (await truth.git(repo, "rev-list", "--ancestry-path", "--merges", "--first-parent", f"{sha}..{tip}") or "").split()  # fmt: skip
+        # the oldest one brought it in, unless the commit is on the release's own line: then nothing can be told from this branch
+        if (
+            merges
+            and await truth.git(repo, "merge-base", "--is-ancestor", sha, f"{merges[-1]}^1") is None
+        ):
+            refs.append(f"{merges[-1]}^1")
     shared = set()
     for ref in dict.fromkeys(refs):  # one git call for each that differs
         if got := (await truth.git(repo, "merge-base", ref, sha) or "").strip():
