@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from hub.mcp import compact
 from hub.mcp.output import UNTRUSTED_NOTE
 from hub.messages import forward, stats
@@ -194,6 +196,7 @@ def test_data_stays_on_one_line_and_cannot_pose_as_a_header_or_text():
     assert lines[1] == '| = {"forged":true}'  # a body line that looks like data stays text
 
 
+@pytest.mark.guard
 def test_a_tiny_message_with_data_is_not_cut_to_a_header():
     from hub.delivery import admission
 

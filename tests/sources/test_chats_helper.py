@@ -287,6 +287,7 @@ def test_the_reader_is_not_touched():
     assert "list.h" not in (FOLDER / "reader.c").read_text() + (FOLDER / "locked.h").read_text()
 
 
+@pytest.mark.guard
 def test_the_page_shows_the_command_install_sh_prints():
     import hashlib
     import subprocess

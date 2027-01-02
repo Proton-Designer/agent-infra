@@ -140,6 +140,7 @@ def test_a_keeper_that_cannot_work_does_not_take_the_watchdog_out(rig):
     assert not rig.log.exists() or "bootout" not in rig.log.read_text()
 
 
+@pytest.mark.guard
 def test_every_file_it_copies_is_all_the_program_needs():
     text = (ROOT / "scripts/keeper.sh").read_text()
     files = next(x for x in text.splitlines() if x.startswith("FILES=")).split('"')[1].split()

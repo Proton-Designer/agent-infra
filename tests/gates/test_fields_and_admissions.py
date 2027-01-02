@@ -70,6 +70,7 @@ def hook():
     return m
 
 
+@pytest.mark.guard
 def test_the_scan_finds_admissions_not_denials_and_the_plugin_agrees():
     h = hook()
     assert h.ADMIT_PATTERNS == admissions.PATTERNS

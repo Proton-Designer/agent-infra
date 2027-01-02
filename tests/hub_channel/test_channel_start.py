@@ -69,6 +69,7 @@ def test_without_a_usable_venv_uv_starts_it_as_before(tmp_path, broken):
     assert said == [f"uv {pid} run --directory {repo} python -m hub_channel"]
 
 
+@pytest.mark.guard
 def test_the_plugin_starts_it_by_the_same_line():
     plugin = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text())
     server = plugin["mcpServers"]["hub"]
