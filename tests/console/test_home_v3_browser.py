@@ -167,7 +167,8 @@ def test_the_new_home_in_a_browser(asks: int, nobodys: int) -> None:
             )
             page.click("#hx-close")
         if nobodys == 1:  # "Not needed" takes it off the list, and the count follows
-            page.click("[data-qa=route-row] button.n-link")
+            page.click("[data-qa=route-row] button.n-link")  # a delete asks first
+            page.click("[data-qa=route-row] .v3-sure button[type=submit]")
             qa.until(page, COUNT.format("route-row") + " === 0", "the item gone")
             qa.until(page, f"document.getElementById('nav-needs').textContent === '{asks}'", "the count")  # fmt: skip
         # left and opened again without a page load: the bar leaves with Home and comes back, and still sends

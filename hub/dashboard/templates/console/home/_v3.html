@@ -2,6 +2,9 @@
    scratch pad are outside, so a redraw neither restarts the one nor takes typed words from the other. Peer text is autoescaped. #}
 {% from "console/home/_macros.html" import chev, dismiss_all, snooze, dismiss %}
 {% from "console/_owner_menu.html" import owner_menu %}
+{# what deletes asks first: the toast's Undo lasts seconds only #}
+{% macro sure(url, fields, id, question, label) %}<button type="button" class="n-link" id="no-{{ id }}" popovertarget="nn-{{ id }}" aria-haspopup="dialog" aria-label="{{ label }}">Not needed</button>
+<div class="n-pop v3-sure" id="nn-{{ id }}" popover="auto" role="dialog" aria-label="{{ label }}"><p>{{ question }}</p><div class="v3-acts">{{ press(url, fields, "Delete", "del-" ~ id, "n-act", target="#hx-root" if url == "delete" else "#pad-list") }}<button type="button" class="n-link" popovertarget="nn-{{ id }}" popovertargetaction="hide">Keep</button></div></div>{% endmacro %}
 {% macro press(url, fields, word, id, cls="n-act", label="", target="#hx-root") %}<form hx-post="/dashboard/home-next/{{ url }}" hx-target="{{ target }}" hx-swap="outerHTML" hx-disabled-elt="find button">{% for k, val in fields.items() %}<input type="hidden" name="{{ k }}" value="{{ val }}">{% endfor %}<button type="submit" class="{{ cls }}" id="{{ id }}"{% if label %} aria-label="{{ label }}"{% endif %}>{{ word }}</button></form>{% endmacro %}
 <div id="hx-root" class="v3-root" data-owner="{{ b.owner }}" hx-get="/dashboard/home-next/body" hx-trigger="refresh, every 30s" hx-swap="outerHTML"{% if oob %} hx-swap-oob="true"{% endif %}>
 <div class="v3-main">
@@ -19,7 +22,7 @@
 {% for c in r.act %}{{ press("act", {"key": r.row.key, "task_id": r.row.task_id, "seen": r.row.stamp, "action": c.action}, c.name, "do-" ~ r.id ~ "-" ~ c.action, "n-act primary") }}{% endfor %}
 <button type="button" class="n-act{{ ' primary' if not r.choices and not r.act }}" id="act-{{ r.id }}" data-drawer="/dashboard/home-next/ask/{{ r.key|urlencode }}" data-qa="ny-open" aria-label="{{ "Reply" if r.row and r.kind != "Do" else r.button }}: {{ r.title }}">{{ "Reply" if r.row and r.kind != "Do" else r.button }}</button>{% endif %}
 </div>
-</article>{% else %}<p class="n-empty">Nothing is waiting for you.</p>{% endfor %}
+</article>{% else %}<p class="n-empty">No decisions open.</p>{% endfor %}
 {% if b.being_tried %}<p class="n-empty" data-qa="ny-trying">Being tried first: {{ b.being_tried }}</p>{% endif %}
 </div></section>
 
@@ -48,7 +51,7 @@
 {% if x.kind == "project" %}
 {% if x.owner %}{{ press("give", {"project": x.project, "owner": x.owner}, "Approve", "ap-" ~ x.id, "n-act primary", "Give " ~ x.title ~ " to " ~ x.to) }}{% endif %}
 <span class="v3-change">{{ owner_menu(x.menu) }}</span>
-{{ press("delete", {"project": x.project}, "Not needed", "no-" ~ x.id, "n-link", "Not needed: " ~ x.title) }}
+{{ sure("delete", {"project": x.project}, x.id, "Delete this project? Nothing of it will be started.", "Not needed: " ~ x.title) }}
 {% elif x.kind == "route" %}
 {% if x.owner %}{{ press("pad/route", {"id": x.id, "to": x.owner}, "Approve", "ap-" ~ x.id, "n-act primary", "Give " ~ x.title ~ " to " ~ x.to, "#pad-list") }}{% endif %}
 <button type="button" class="n-act" id="ch-{{ x.id }}" popovertarget="rp-{{ x.id }}" aria-haspopup="dialog">Change</button>
@@ -57,7 +60,7 @@
 {% else %}
 {{ press("pad/note", {"id": x.id, "do": "send"}, "Approve", "ap-" ~ x.id, "n-act primary", "Approve: " ~ x.title, "#pad-list") }}
 <a class="n-act" id="ch-{{ x.id }}" href="#scratch">Change</a>
-{{ press("pad/note", {"id": x.id, "do": "remove"}, "Not needed", "no-" ~ x.id, "n-link", "Not needed: " ~ x.title, "#pad-list") }}
+{{ sure("pad/note", {"id": x.id, "do": "remove"}, x.id, "Delete this note from the scratch pad?", "Not needed: " ~ x.title) }}
 {% endif %}
 </div>
 </article>{% else %}<p class="n-empty">Nothing new to approve.</p>{% endfor %}

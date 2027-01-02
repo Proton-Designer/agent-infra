@@ -64,7 +64,7 @@ async def _assign(v: view.Ctx, r: dict[str, Any]) -> dict[str, Any]:
         "source": ("No project yet · " if r["project_name"] == "No project yet" else "")
         + ("from the sorter" if p.found_by == "sorter" else "a new project"),
         "why": clean(p.why, 200) if p.why else "Nobody owns it, so nobody starts on it.",
-        "to": top["name"] if top else "", "owner": top["key"] if top else "", "menu": r["menu"],
+        "to": top["name"] if top else "", "owner": top["key"] if top else "", "menu": r["menu"] | {"label": "Change", "none": False},
     }  # fmt: skip
 
 

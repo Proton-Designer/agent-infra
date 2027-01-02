@@ -221,7 +221,7 @@ async def test_nobody_but_his_own_session_gets_in_or_presses(hub, c):
 # ---- the page
 async def test_an_empty_hub_says_so(hub, c):
     page = await get(c, "/body")
-    assert "Nothing is waiting for you." in page and "Nothing new to approve." in page
+    assert "No decisions open." in page and "Nothing new to approve." in page
     whole = await get(c)  # the two New buttons stand above what is redrawn
     assert rows(page) == [] and "New project" in whole and "New task" in whole
     assert "No projects here." in await get(
