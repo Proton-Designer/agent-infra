@@ -642,6 +642,10 @@ def test_the_lock_folder_of_a_running_browser_stays(tmp_path):
         with socket.socket(socket.AF_UNIX) as s:
             s.bind(str(link / lock.name / "SingletonSocket"))
             s.listen()
+            busy = worktrees.busy_paths()
+            assert (
+                busy and str(lock / "SingletonSocket") in busy
+            )  # `ship` and the resource manager ask it too
             swept(real, [], run=True, busy=worktrees.busy_paths)
             assert lock.exists()
         swept(real, [], run=True, busy=worktrees.busy_paths)
@@ -669,6 +673,10 @@ def unsaved_work(how: str, repo: Path, sp: Path) -> Path:
         git(repo, "worktree", "add", "-q", "--detach", str(c))
         commit(c, "late")
         return c
+    if how == "a locked worktree":
+        git(repo, "worktree", "add", "-q", "-b", "task", str(c))
+        git(repo, "worktree", "lock", str(c))
+        return c
     if how == "no remote at all":
         git(sp, "init", "-qb", "main", str(c))
         commit(c, "one")
@@ -685,6 +693,7 @@ def unsaved_work(how: str, repo: Path, sp: Path) -> Path:
         shutil.rmtree(sp / "w")
         return c
     inner = cloned(repo, c / "deep" / "er" if how == "deep inside" else c)
+    make(inner / ".venv" / "f")  # ignored, and a build folder: it stays with the rest
     if how in ("changed", "deep inside"):
         make(inner / ".gitignore", "changed")
     elif how == "untracked":
@@ -719,7 +728,7 @@ UNSAVED = (
     "changed", "deep inside", "untracked", "untracked, and git is told to hide it", "ignored, and no cache", "stashed",
     "a commit", "a commit on another branch", "a commit no branch has", "no remote at all", "a rebase half done",
     "its only other copy lies in the scratch folder too", "a bare copy", "a worktree with a commit no branch has",
-    "a worktree of it is elsewhere", "git cannot read it",
+    "a locked worktree", "a worktree of it is elsewhere", "git cannot read it",
 )  # fmt: skip
 
 

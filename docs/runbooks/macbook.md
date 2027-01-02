@@ -31,7 +31,9 @@ the hub every 30 s.
 
 `--teams` also sets up a clean-up every 30 minutes, **in practice**: it writes what it would remove to `~/Library/Logs/agent-infra/disk-sweep-leaks.log` and
 deletes nothing. It looks at three things only, unused for at least an hour and open in no program: unpack folders of Edge, folders of old
-test runs, and the scratch folders of agent sessions. When its list looks right, let it clean for real:
+test runs, and the scratch folders of agent sessions. In a scratch folder an entry with git work that is nowhere else stays (changed or
+new files, stashes, commits that no remote and no other repository here has). Every entry is named, also the ones it keeps for that reason.
+When its list looks right, let it clean for real:
 
 ```bash
 integrations/launchd/install-disk-sweep.sh --leaks              # for real (running the setup again keeps it so)

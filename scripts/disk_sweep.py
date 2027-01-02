@@ -5,8 +5,8 @@
 
 DISK-LEAK: `--leaks` (every 30 min, com.agent-infra.disk-sweep-leaks) only removes headless Edge's com.microsoft.edgemac.*
 folders and pytest runs (not the newest 3) untouched for an hour, and tidies the agents' scratchpads (SCRATCH-SWEEP: build outputs, files older than
-3 days, then oldest first down to 2 GB; never a file open in a process or changed within the hour; a scratchpad that stays over the cap is
-written to scratch_over.json for the supervisor to tell Ayman). With under 25 GB of disk free it also trims colima's disk, at most
+3 days, then oldest first down to 2 GB; never a file open in a process or changed within the hour, never git work that is nowhere else
+(foundry/ship/unsaved.py); a scratchpad that stays over the cap is written to scratch_over.json for the supervisor to tell Ayman). With under 25 GB of disk free it also trims colima's disk, at most
 once an hour: Docker's freed space comes back only that way (27 GB in one day, 31 Dec 2026), and a trim deletes nothing.
 
 Removes, only when untouched for 24 h and used by no process: our folders in the user's temp directory (com.apple* apart),
