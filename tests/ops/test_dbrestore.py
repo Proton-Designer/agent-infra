@@ -191,6 +191,19 @@ def test_one_look_alone_is_not_enough(live, monkeypatch):
     assert live.start() == "" and live.untouched(before)
 
 
+def test_the_long_check_alone_is_not_enough(live, monkeypatch):
+    """The first look finds nothing, the long check would (it also reads what the indexes say): nothing is replaced for that."""
+    hurt(live, "page")
+    real = dbguard.state_of
+    monkeypatch.setattr(
+        dbguard,
+        "state_of",
+        lambda p, *a, **k: dbguard.OK if p == live.db else real(p, *a, **k),
+    )
+    before = live.files()
+    assert live.start() == "" and live.untouched(before)
+
+
 def test_a_newer_backup_that_is_damaged_or_from_the_future_is_passed_over(live):
     break_it(live.newest)
     ahead = live.backups / f"hub-{datetime.fromtimestamp(NOW + 3600, UTC):%Y%m%dT%H%M%SZ}.db"
