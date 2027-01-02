@@ -97,11 +97,35 @@ def short(title: str, n: int = 70) -> str:
         alone = before[:1].isalpha() and len(before.split()) >= 4
         words = before if alone else f"{before}: {re.split(r'[.;] ', after)[0]}"
     if len(words) <= n:
-        return words
+        return _whole(words)
     clause = max(words.rfind(mark, 0, n) for mark in (". ", "; ", ", "))
     if clause >= n * 2 // 5:
-        return words[:clause]
-    return words[: words.rfind(" ", 0, n)].rstrip(" ,;:-") + "…"
+        return _whole(words[:clause])
+    return _whole(words[: words.rfind(" ", 0, n)].rstrip(" ,;:-") + "…")
+
+
+_CLOSES = {"(": ")", "[": "]", "{": "}", "“": "”", "«": "»", '"': '"'}
+
+
+def _open_marks(words: str) -> list[tuple[int, str]]:
+    """Each bracket or quotation mark that was opened and never closed: (where, what closes it)."""
+    opened: list[tuple[int, str]] = []
+    for i, char in enumerate(words):
+        if opened and char == opened[-1][1]:
+            opened.pop()
+        elif char in _CLOSES:
+            opened.append((i, _CLOSES[char]))
+    return opened
+
+
+def _whole(words: str) -> str:
+    """Nothing ends inside a bracket or a quotation: an unfinished bracket is left out, an unfinished quotation is closed."""
+    opened = _open_marks(words)
+    bracket = next((i for i, close in opened if close in ")]}" and i > 0), None)
+    if bracket is not None:
+        words = words[:bracket].rstrip(" ,;:-…") + "…"
+        opened = _open_marks(words)
+    return words + "".join(close for _, close in reversed(opened))
 
 
 def readable(title: str, n: int) -> str:

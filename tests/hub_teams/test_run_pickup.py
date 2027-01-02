@@ -6,6 +6,7 @@ from typing import Any
 
 from hub_teams.api import ApiError
 from hub_teams.supervisor import TeamSupervisor
+from tests.hub_teams.fakes import bare_supervisor
 
 
 class Clock:
@@ -18,10 +19,9 @@ class Clock:
 
 
 def supervisor(handle: Any, said: list[str]) -> TeamSupervisor:
-    sup = TeamSupervisor.__new__(TeamSupervisor)
+    sup = bare_supervisor()
     sup.handle_runs = handle  # type: ignore[method-assign]
     sup._log = lambda event, kw: said.append(event)
-    sup._folder_orders = {}
     return sup
 
 
@@ -45,8 +45,8 @@ def test_a_failing_look_does_not_stop_the_loop():
 
 def test_a_hub_that_is_down_is_said_once_not_every_second():
     said: list[str] = []
-    sup = TeamSupervisor.__new__(TeamSupervisor)
-    sup._log, sup._poll_error, sup.host = lambda event, kw: said.append(event), "", "mini"
+    sup = bare_supervisor()
+    sup._log = lambda event, kw: said.append(event)
 
     class Api:
         down = True

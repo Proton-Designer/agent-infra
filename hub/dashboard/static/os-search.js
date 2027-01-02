@@ -41,6 +41,18 @@
     part("Security: Access", "/dashboard/security#access", "tokens renew revoke who can reach"),
     part("Security: Switches", "/dashboard/security#switches", "pause stop public exposure bridge ring"),
     part("Security: Audit log", "/dashboard/security#audit-section", "history who did what"),
+    part("About you: What agents know about you", "/dashboard/board/about#b-facts", "facts memory"),
+    part("Who owns what: Who may speak for you", "/dashboard/board/owners#h-speak", "speakers agents"),
+    part("Who owns what: What counts as important", "/dashboard/board/owners#h-cats", "urgent categories"),
+    part("Who owns what: When two agents find the same thing", "/dashboard/board/owners", "duplicate"),
+    part("Agent rules: Gates", "/dashboard/rules#gates", "claims checks evidence"),
+    part("System: Connect your apps", "/dashboard/setup", "add app connector"),
+    part("System: Home", "/dashboard/setup", "home page style"),
+    part("Trial: How often it was right", "/dashboard/board/trial", "sorter accuracy"),
+    part("Trial: What it learned from you", "/dashboard/board/trial", "sorter examples"),
+    part("Trial: What it sorted", "/dashboard/board/trial", "sorter results"),
+    part("Trial: What it cost", "/dashboard/board/trial", "sorter usage"),
+    part("Trial: Who Haiku chooses from", "/dashboard/board/trial#h-who", "sorter router notes"),
     part("Agents: Machines", "/dashboard/agents#resources", "computers mini laptop memory cpu"),
     part("Agents: Sleep when idle", "/dashboard/agents", "sleep always on idle wake")
   ];

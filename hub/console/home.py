@@ -173,9 +173,10 @@ async def _only_answers(
 
 
 async def _gather(
-    db: Database, owner: str, now: datetime, left_out: Sequence[int] = ()
+    db: Database, owner: str, now: datetime, left_out: Sequence[int] = (), over: Sequence[str] = ()
 ) -> dict[str, Any]:
-    """`left_out`: unread messages that something else on the page already says (claude_view.told)."""
+    """`left_out`: unread messages that something else on the page already says (claude_view.told). `over`: failure notices
+    whose check has since come back green."""
     from hub.dashboard.router import _task_title
 
     info = await _agent_info(db)
@@ -316,7 +317,7 @@ async def _gather(
         (since,),
     ):
         body = r["body"] or ""
-        if r["id"] in acked or str(r["alert"] or "").endswith("_recovered"):
+        if r["id"] in acked or str(r["alert"] or "").endswith("_recovered") or r["alert"] in over:
             continue
         # NEEDS-SIGNAL: "Needs you: <task>" repeats the task's own row; an identity restore is already repaired
         if (
@@ -431,7 +432,8 @@ async def _needs_items(
 
     rows = on_home and await board_mode(db, app_state.settings.board) == "on"
     left_out = await claude_view.told(db, app_state, owner, now, shown=rows)
-    g = await _gather(db, owner, now, left_out)
+    over = [a for a in ("public_exposure_failed",) if svc.over(app_state, a)]
+    g = await _gather(db, owner, now, left_out, over)
     # hub-level cards (paused / OAuth / DoD / ring) reuse the existing computed inbox
     hubby: list[dict[str, Any]] = []
     paused = await db.fetchone("SELECT updated_at FROM hub_state WHERE key='paused'")

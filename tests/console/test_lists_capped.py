@@ -29,7 +29,9 @@ FIXED = {
     # the cards a page is made of
     r"(main\.page|div\.bh|div\.side-col\S*|div\.sys-cols|div\.n-panel|div#bn-root\S*|div\.r-pane\S*) > .*",
     r"(div\.t-page\S*|section(\.\S+|\[\S+\])?) > (section|details|div#stats|div#health|div\.row).*",
-    r"(div#board-root\S*|div#hx-panel\S*|div\.h-mainc|div#hx-root\S*) > section.*", r".* > div\.n-scroll", r"div#setup\S* > section.*", r"section\.wide > div\.card\.setup.*",
+    r"(div#board-root\S*|div#hx-panel\S*|div\.h-mainc|div#hx-root\S*) > section.*", r".* > div\.n-scroll", r"div#setup\S* > section.*",
+    # About you: three boxes at most (known, offered, noticed), each scrolls in itself
+    r"section\.r-card > div\.b-scroll.*", r"section\.wide > div\.card\.setup.*",
     # fixed sets: tiles, numbers, checks, services, settings, setup steps, policy lines
     r"(div\.t-stats|div\.wide\.sec-tiles|div#toggles\S*|div\.card\.setup|ol|dl\.t-pol) > .*",
     r"(ul#services\.sec-list|ul\.sec-checks|ul\.b-checks|ul\.r-chips|div\.sys-grp) > .*",

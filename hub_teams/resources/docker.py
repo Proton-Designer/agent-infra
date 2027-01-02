@@ -1,6 +1,6 @@
 """RM-1c: the memory inside the Docker machine (Colima), which macOS cannot see. That machine has a fixed 2 GB and no swap, so it
 can run out, and Linux kills a container, while the Mini says "normal". Read once a minute on a thread of its own, so the 10-second
-readings never wait for it; only while the machine runs, and never starting it. Watching only: the level does not count it yet."""
+readings never wait for it; only while the machine runs, and never starting it. Too little there makes the level "tight"."""
 
 from __future__ import annotations
 
@@ -46,7 +46,7 @@ def read(run: Run = _colima) -> tuple[int, int] | None:
 
 
 def would(free: int) -> str | None:
-    """The level this reading would set, once it counts."""
+    """How short it is. The level counts either as "tight" (judge.py)."""
     return "danger" if free < DANGER_BYTES else "tight" if free < TIGHT_BYTES else None
 
 

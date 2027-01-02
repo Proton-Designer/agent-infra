@@ -136,6 +136,7 @@ async def test_pipeline_tools_end_to_end_with_block_and_post(env: Env):
     tid = added["id"]
     mv, err = await call(env, "kg2-engineer-1", "move_task", task_id=tid, stage="in_progress")
     assert not err and mv["stage"] == "in_progress" and mv["title"] == "Build it"
+    assert mv["team"]  # the card notes hook asks for that team's own note
     bad, err = await call(env, "kg2-engineer-1", "move_task", task_id=tid, stage="blocked")
     assert err
     blocked, err = await call(

@@ -10,9 +10,9 @@ from typing import Any
 
 import pytest
 
-from hub_teams import supervisor
 from hub_teams.registry import Registry
 from hub_teams.spec import parse_spec
+from tests.hub_teams.fakes import bare_supervisor
 from tests.hub_teams.test_adopted import Rig, rig  # noqa: F401
 from tests.hub_teams.test_budget import base
 
@@ -61,10 +61,9 @@ def _sup(tmp_path):
     spec = parse_spec(base(tmp_path), roots=(tmp_path,))
     reg = Registry(tmp_path / "state", roots=(tmp_path,))
     reg.save(spec, "running")
-    sup: Any = supervisor.TeamSupervisor.__new__(supervisor.TeamSupervisor)
-    sup.reg, sup.host, sup.api, sup.logs = reg, "mini", Hub(), []
+    sup: Any = bare_supervisor()
+    sup.reg, sup.api, sup.logs = reg, Hub(), []
     sup._log = lambda e, kw: sup.logs.append((e, kw))
-    sup._record_asked, sup._record_differs = {}, {}
     return spec, sup
 
 
