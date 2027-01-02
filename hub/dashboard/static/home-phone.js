@@ -32,7 +32,7 @@
     if (key === shown && !again) return;  /* the card he is on stays as it is */
     shown = key; card.classList.add("wait");
     window.htmx.ajax("GET", "/dashboard/home-next/card/" + encodeURIComponent(key), { target: "#ph-card", swap: "innerHTML" })
-      .then(function () { card.classList.remove("wait"); card.style.transform = ""; segments(); });
+      .then(function () { card.classList.remove("wait"); card.style.transform = ""; segments(); waits(); });
   }
   /* which of the questions this is: a segment each up to ten, then "1 of 40" */
   function segments() {
@@ -55,6 +55,22 @@
     [].forEach.call(from.childNodes, function (n) { into.appendChild(n.cloneNode(true)); });
     window.htmx.process(into);
   }
+  /* the waiting chats show in whole rows, up to seven, as many as there is room for; beside a question one or two, so its
+     answers stay in sight. The rest scroll. */
+  function waits() {
+    var box = id("ph-waits"), rows = box.querySelectorAll("p");
+    if (!rows.length || !small.matches) { box.style.maxHeight = ""; return; }
+    var most = order().length ? (window.innerHeight < 700 ? 1 : 2) : 7;
+    var room = box.closest("section").getBoundingClientRect().bottom - box.getBoundingClientRect().top - 8;
+    var top = rows[0].offsetTop, height = rows[0].offsetHeight;
+    for (var i = 1; i < rows.length && i < most; i++) {
+      var to = rows[i].offsetTop - top + rows[i].offsetHeight;
+      if (to > room) break;
+      height = to;
+    }
+    box.style.maxHeight = height + "px";
+  }
+  window.addEventListener("resize", waits);
   var loading = false, again = false, retry = 0;
   function load() {  /* one at a time; a change while one is under way asks once more after it */
     if (loading) { again = true; return; }
@@ -87,8 +103,8 @@
     var was = shown;
     cards = [].map.call(d.querySelectorAll("[data-card]"), function (b) { return { key: b.getAttribute("data-card"), title: b.getAttribute("data-title"), under: b.getAttribute("data-under") }; });
     id("ph-all").hidden = !cards.length;
-    copy("waits", id("ph-waits")); copy("lanes", id("ph-lanes")); copy("today", id("ph-today")); copy("teams", id("ph-teams")); copy("news", id("ph-news")); copy("rest", id("ph-rest"));
-    deck(false); segments();
+    copy("waitsn", id("ph-waits-n")); copy("waits", id("ph-waits")); copy("lanes", id("ph-lanes")); copy("today", id("ph-today")); copy("teams", id("ph-teams")); copy("news", id("ph-news")); copy("rest", id("ph-rest"));
+    deck(false); segments(); waits();
     if (was && shown !== was && !cards.some(function (c) { return c.key === was; })) say("Done. It no longer waits for you.");
   }
 
