@@ -125,7 +125,8 @@ class Watch:
         self.cpu_pct, self.ticks = host_metrics.cpu_percent(self.ticks, ticks), ticks
         disk = judge.forecast([(x.at, x.disk_free) for x in self.seen], falling_runs_out=True)
         swap = judge.forecast([(x.at, x.swap_used) for x in self.seen], falling_runs_out=False)
-        level = self.level.step(r, disk["out_in_s"])
+        machine = self.docker.now()
+        level = self.level.step(r, disk["out_in_s"], machine[0] if machine else None)
         return r, {
             "v": 1,
             "at": _iso(now),
@@ -134,7 +135,7 @@ class Watch:
             "pause": control.pause_state(self.state),  # RM-7: what the panel says of the Pause
             "on": sorted(k for k, v in control.switches(self.state).items() if v["on"]),
             "level": {**level, "since": None if level["since"] is None else _iso(level["since"])},
-            "resources": judge.resources(r, self.cpu_pct, self.plan, disk, swap, self.docker.now()),
+            "resources": judge.resources(r, self.cpu_pct, self.plan, disk, swap, machine),
             "owners": self.table,
             "leftovers": self.left,
             "did": store.did(

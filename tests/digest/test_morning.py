@@ -13,6 +13,7 @@ from hub.console import answerable, dod
 from hub.console import service as svc
 from hub.db.util import new_id, now
 from hub.delivery import digest, morning
+from hub.public.exposure import ExposureWatch
 from tests.delivery.conftest import add_message, hub  # noqa: F401
 from tests.digest.test_digest import dm
 
@@ -97,6 +98,42 @@ def test_what_needs_him_ends_at_a_clause_or_a_word():
         morning.short("Choose between the walnut and the birch shelving", 30)
         == "Choose between the walnut and…"
     )
+
+
+def test_a_cut_title_never_ends_inside_a_quotation_or_bracket():
+    asked = "Who should take “Garden shed rebuild (spec, drawings and the long list of boards)”?"
+    assert morning.short(asked, 50) == "Who should take “Garden shed rebuild…”"
+    assert (
+        morning.short("Paint the fence (green, or the blue from last year) before spring comes", 30)
+        == "Paint the fence…"
+    )
+    assert (
+        morning.short(
+            "Read “the long book about bees, wasps and every other thing that stings”", 30
+        )
+        == "Read “the long book about…”"
+    )
+    assert morning.short("Keep (all) of “this”") == "Keep (all) of “this”"
+
+
+@pytest.mark.parametrize(("green", "said"), [(True, False), (False, True), (None, True)])
+async def test_public_access_is_what_the_last_check_found_not_an_old_alert(hub, green, said):
+    await healthy(hub)
+    hub.app.state.settings = hub.app.state.settings.model_copy(update={"public_enabled": True})
+
+    async def check() -> bool:
+        return bool(green)
+
+    async def failed() -> bool:
+        return False
+
+    await ExposureWatch(
+        hub.db, runner=failed
+    ).tick()  # the failure that was reported, then the hub restarted
+    watch = hub.app.state.exposure_watch = ExposureWatch(hub.db, runner=check)
+    if green is not None:  # None: the first check has not run yet
+        await watch.tick()
+    assert ("public access is failing" in await say(hub)) is said
 
 
 def test_only_a_title_he_would_understand_is_said():

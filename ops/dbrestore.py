@@ -21,7 +21,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from hub.db import owner
 from ops import backup, dbguard, hold, offnote
 
 OFF, PRACTICE, ON = "off", "practice", "on"
@@ -192,6 +191,9 @@ def _consider(db: Path, backups: Path, run_dir: Path, data: Path, how: str, now:
         return f"DB-RESTORE: the database is {wrong}, and the hub is switched off on purpose: nothing is done"
     if wrong == "missing" and _by_hand(db):
         return "DB-RESTORE: the database is missing beside a hub.db.bad: somebody is putting a copy back, nothing is done"
+    # here, not at the top: `ops` runs the deploy, the backup and the way back, and must load when hub/ cannot
+    from hub.db import owner
+
     try:
         lock = owner.take(str(db), wait_s=2.0)
     except owner.Taken as e:

@@ -475,7 +475,7 @@ async def oauth_approve(
     request: Request,
     scope: list[str] = Form(default=[]),
     domains: str = Form(default="", max_length=300),
-    kind: str = Form(default="claude_app", max_length=20),
+    kind: str = Form(default="", max_length=20),
     confirm_changed: str = Form(default="", max_length=5),
     ctx: AuthContext = Depends(auth.owner),
 ) -> HTMLResponse:

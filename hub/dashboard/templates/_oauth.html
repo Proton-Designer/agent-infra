@@ -17,11 +17,11 @@ Redirect URIs before: {{ p.old_uris|join(", ") or "(none)" }} → now: {{ p.new_
 <div class="muted">asked for: {{ p.scope_requested or "(nothing specific)" }} · resource {{ p.resource }} · all redirect URIs: {{ p.new_uris|join(", ") }}</div>
 {% if not p.speaks_as %}<div>
 {% for s in ["hub:read", "hub:send", "hub:tasks", "brain:read"] %}
-<label><input type="checkbox" name="scope" value="{{ s }}"{% if s == "hub:read" %} checked{% endif %}> {{ s }}</label>
+<label><input type="checkbox" name="scope" value="{{ s }}"{% if s in p.ticked %} checked{% endif %}> {{ s }}{% if s == "hub:read" %} <span class="muted">(reads the messages and tasks addressed to it)</span>{% elif s == "hub:send" %} <span class="muted">(sends messages and replies in its name)</span>{% endif %}</label>
 {% endfor %}
 </div>
 <div><label>Brain domains (comma separated, optional) <input name="domains" placeholder="projects,reference"></label>
-<label>Kind <select name="kind">{% for k in oauth.kinds %}<option>{{ k }}</option>{% endfor %}</select></label></div>{% endif %}
+<label>Kind <select name="kind" required><option value="">choose the app…</option>{% for k in oauth.kinds %}<option{% if k == p.app_kind %} selected{% endif %}>{{ k }}</option>{% endfor %}</select></label></div>{% endif %}
 <button>{% if p.speaks_as %}Approve{% else %}Approve as public agent{% endif %}</button>
 <button class="danger" type="button" hx-post="/dashboard/oauth/{{ p.id }}/deny" hx-target="#oauth-panel" hx-swap="outerHTML">Deny</button>
 </form>

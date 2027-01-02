@@ -23,7 +23,7 @@ READS_BEFORE_WRITES = {
     AGAIN: """
         agents/brain_defaults.py:sync agents/passport.py:backfill auth/rotation.py:check_rotation
         agents/personas_requests.py:_name,ask,decide,lapse
-        console/blocker_pass.py:_attempt,says_waiting,settle,sort_one,unconfirmed
+        console/blocker_pass.py:_escalate,_attempt,says_waiting,settle,sort_one,unconfirmed
         console/service.py:mark_test_dms_read collectors/loop.py:_purge delivery/ladder.py:_fast_track,sweep,_rearm,collect_doorbells
         delivery/librarian.py:check_librarian delivery/presence.py:sweep_stale delivery/quota.py:release
         delivery/digest.py:post_daily delivery/reaper.py:reap_once delivery/signed_out.py:lapse delivery/tasks.py:_update delivery/wake.py:_take facts/card.py:serve

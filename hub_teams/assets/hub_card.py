@@ -16,6 +16,8 @@
                                                                        first: then the card needs both verdicts
     hub-card verdict <card id> APPROVE|CHANGES <review file> [--sha X] (the card's named reviewer, owner): the commit judged
                                                                        is --sha, else the file's first @sha
+    hub-card restart <member>                                          (that team's lead) start a member of yours again, in its own
+                                                                       conversation, at its next idle moment; asked again: has it happened?
 
 Identity is this session's own hub token (HUB_TOKEN or HUB_TOKEN_FILE); without one the hook does nothing. The hook never fails or
 holds up git: a hub that is down or slow costs at most a second, and the commit is kept in a spool file (no token in it) that the next
@@ -435,6 +437,10 @@ def _after(flags: dict[str, str]) -> str:
     return f"live:{live}" if live else flags.get("--after", "")
 
 
+def _teams_in(brief: dict[str, Any]) -> list[str]:
+    return [t["team"] for t in brief.get("teams", [])]
+
+
 def dispatch(
     assignee: str,
     title: str,
@@ -454,7 +460,7 @@ def dispatch(
         status, got = call("/v1/agents/me/pipeline-brief", None, tok, CLI_TIMEOUT_S)
         if status != 200:
             return _failed(status, got)
-        teams = [t["team"] for t in got.get("teams", [])]
+        teams = _teams_in(got)
         if len(teams) != 1:
             print(
                 f"hub-card: say which team with --team ({', '.join(teams) or 'you are in none'})",
@@ -508,6 +514,78 @@ def reassign(card: str, assignee: str) -> int:
         return _failed(status, got)
     print("ok")
     return 0
+
+
+RESTART_TOLD = "queued, happens at the next idle moment"
+RESTART_KEPT_S = 86400.0
+
+
+def _restart_seen(team: str, member: str, asked: float) -> str:
+    """What this machine's supervisor wrote since `asked`: "done", "waits", "" when it has not taken it up, "?" when the file is
+    not here (the team runs on another machine)."""
+    base = Path(os.environ.get("TEAMS_STATE_DIR") or "~/.local/state/agent-teams").expanduser()
+    try:
+        mem = json.loads((base / "supervisor" / f"{team}.json").read_text())
+    except (OSError, ValueError):
+        return "?"
+    if float((mem.get("restarted") or {}).get(member) or 0) >= asked:
+        return "done"
+    return "waits" if member in (mem.get("restart_asked") or []) else ""
+
+
+def restart(member: str) -> int:
+    """The hub's own rules decide: only that team's lead (or Ayman), never the lead itself."""
+    tok = token()
+    if not tok:
+        print("hub-card: no hub token in this session (HUB_TOKEN)", file=sys.stderr)
+        return 1
+    status, got = call("/v1/agents/me/pipeline-brief", None, tok, CLI_TIMEOUT_S)
+    if status != 200:
+        return _failed(status, got)
+    record = state_dir() / "restarts.json"
+    try:
+        asked = {k: v for k, v in json.loads(record.read_text()).items() if time.time() - float(v) < RESTART_KEPT_S}  # fmt: skip
+    except (OSError, ValueError, TypeError, AttributeError):
+        asked = {}
+
+    def keep() -> None:
+        record.parent.mkdir(parents=True, exist_ok=True)
+        tmp = record.with_suffix(f".{os.getpid()}")
+        tmp.write_text(json.dumps(asked))
+        os.replace(tmp, record)
+
+    for team in _teams_in(got):
+        name = f"{team}/{member}"
+        if name not in asked:
+            continue
+        at = time.strftime("%H:%M", time.localtime(asked[name]))
+        seen = _restart_seen(team, member, asked[name])
+        if seen == "done" or (seen == "" and time.time() - asked[name] > 120):
+            del asked[name]
+            keep()
+        print(
+            {
+                "done": f"done: {member} was started again in its conversation (asked {at})",
+                "waits": f"not yet (asked {at}): it happens at the next idle moment",
+                "?": f"asked {at}; its machine is not this one, so it cannot be seen from here: see the team page",
+                "": f"its machine has not queued it (asked {at}): see the team page, or ask again",
+            }[seen]
+        )
+        return 0
+    refused: tuple[int, dict[str, Any]] = (404, {"detail": "you are in no team"})
+    for team in _teams_in(got):
+        path = f"/v1/teams/{urllib.parse.quote(team)}/members/{urllib.parse.quote(member)}/restart"
+        now = time.time()
+        status, got = call(path, {}, tok, CLI_TIMEOUT_S)
+        if status in (200, 201):
+            asked[f"{team}/{member}"] = now
+            keep()
+            print(RESTART_TOLD)
+            return 0
+        refused = (status, got)
+        if status != 404:  # 404: no such member there; perhaps in another team of the caller's
+            break
+    return _failed(*refused)
 
 
 NOT_ASKED = 4  # no token, no hub, or the pipeline is off: the message may still be delivered
@@ -657,6 +735,8 @@ def main(argv: list[str]) -> int:
                 flags.get("--kind", ""),
                 _after(flags),
             )
+    if len(argv) == 2 and argv[0] == "restart":
+        return restart(argv[1])
     if len(argv) == 3 and argv[0] == "parent":
         return parent(argv[1], argv[2])
     if len(argv) == 3 and argv[0] == "reassign":
@@ -670,7 +750,7 @@ def main(argv: list[str]) -> int:
     if argv[:1] == ["verdict"] and (len(argv) == 4 or (len(argv) == 6 and argv[4] == "--sha")):
         return verdict(argv[1], argv[2], argv[3], argv[5] if len(argv) == 6 else "")
     print(
-        'usage: hub-card new "title" | bind <card id> | dispatch <assignee> "title" --spec <path> [--team <id>] [--done-when X] [--may-touch Y] [--return-format Z] [--parent <card id>] [--kind report] [--after <card id> | --when-live <card id>] | parent <card id> <parent>|none | reassign <card id> <assignee> | verdict <card id> APPROVE|CHANGES <review file> [--sha X] | sent <member> --card <id>|--review <id>|--second-review <id>|--new "title" [--spec <path>]',
+        'usage: hub-card new "title" | bind <card id> | dispatch <assignee> "title" --spec <path> [--team <id>] [--done-when X] [--may-touch Y] [--return-format Z] [--parent <card id>] [--kind report] [--after <card id> | --when-live <card id>] | parent <card id> <parent>|none | reassign <card id> <assignee> | restart <member> | verdict <card id> APPROVE|CHANGES <review file> [--sha X] | sent <member> --card <id>|--review <id>|--second-review <id>|--new "title" [--spec <path>]',
         file=sys.stderr,
     )
     return 2

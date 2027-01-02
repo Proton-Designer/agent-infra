@@ -17,7 +17,10 @@ lane, first come, first served, but a job that took 10 minutes or more the last 
 first until it has waited 20 minutes: replayed over a week of real jobs this cut the long waits of short jobs by 28 percent.
 
 `drill` has one slot of its own, not one of the test slots: a fault drill runs for half an hour and mostly waits. It is niced and
-held for memory and disk like a test. It is not started from inside a test, build or deploy job.
+held for memory and disk like a test. It is not started from inside a test, build or deploy job. It takes the PLACE of one test
+(a second Neo4j beside two tests made macOS say "warn"): while it runs, one test slot fewer is given out, and a drill whose turn
+it is holds that place, so the next test waits for it. Tests without end cannot keep it out: it starts when one of those running
+ends (a hung one is stopped at its limit), and one test always goes on beside it.
 
 `short` is a place beside the test slots for one short test job: `test --short`, or recognised by itself: pytest on one to three
 named test files, no folder, no -n, no browser or Docker test, and not too long the last time. It also runs while memory is at
@@ -58,7 +61,7 @@ passed over until it runs again.
 A job that runs longer than its lane's limit ($AGENT_JOBS_<LANE>_LIMIT_S) is stopped (exit 124): a hung job must not hold a slot for good. A slot is an flock, so a holder that dies frees it by
 itself; waiting tickets of dead processes are dropped.
 
-Disk: no test or build job starts while the temp folder's volume has less than $AGENT_JOBS_MIN_FREE_GB (default 10) GB free: a full
+Disk: no test or build job starts while the temp folder's volume has less than $AGENT_JOBS_MIN_FREE_GB (default 12) GB free: a full
 disk fails every run on the host. Deploys are not held; a disk that cannot be read holds nothing.
 
 Urgent: `--urgent` (or AGENT_JOBS_URGENT=1) puts the job at the front of its lane's queue, behind only other urgent jobs; for a card the
@@ -152,6 +155,9 @@ NICED = (
     DRILL,
     SHORT,
 )  # these yield the CPU, wait for memory and disk, and leave nothing running in their process group
+DRILL_NEXT = (
+    "next-drill"  # the lock of the drill whose turn it is, until a test has made room for it
+)
 DOCKER = "docker"  # the Docker turn: a lock and a line of its own, beside the lanes' slots
 DOCKER_NEED_MB = 700  # what a full check takes in Docker's machine at its peak, and a little (measured, docs/runbooks)
 DOCKER_WAIT_S, DOCKER_LOOK_S = 600, 15  # wait this long for room at most; look this often
@@ -270,7 +276,7 @@ def memory_pressure() -> int:
         return 1
 
 
-MIN_FREE_GB = 10
+MIN_FREE_GB = 12  # 11 GB went in 15 minutes on 31 Dec 2026. At 15 the leads are told what may go (supervisor.BUILD_ROOM_GB)
 
 
 def free_disk_gb() -> float | None:
@@ -1021,6 +1027,25 @@ def holder(slot: str) -> dict:
     return _read(state_dir() / f"{slot}.holder") or {"who": "?", "what": "?"}
 
 
+def _slot_taken(slot: str) -> bool:
+    fd = _try_lock(slot)
+    if fd is not None:
+        os.close(fd)
+    return fd is None
+
+
+def _room_beside_drill(pool: str, mine: str = "") -> bool:
+    """A drill counts as one test: may one of `pool` start as far as that goes? `mine`: a test slot this job took just now. One
+    test may always run, and a test that the drill itself starts is the drill."""
+    if pool not in (HEAVY, DRILL):
+        return True
+    tests = sum(_slot_taken(n) for n in _all_names(HEAVY) if n != mine)
+    beside = max(1, len(slot_names(HEAVY)) - 1)
+    if pool == DRILL:
+        return tests <= beside
+    return tests < beside or DRILL in _held() or not (_slot_taken(DRILL) or _slot_taken(DRILL_NEXT))
+
+
 def _held() -> dict[str, int]:
     """The lanes a surrounding job of ours holds NOW. A value left in the environment of something that outlived its job names a
     pid that no longer holds the lane, so it counts for nothing."""
@@ -1112,6 +1137,8 @@ def _largest_containers() -> str:
 
 def _slot_free(pool: str) -> bool:
     """A job of this lane could start now, as far as slots go (`_wait_turn` takes them by the same rule)."""
+    if not _room_beside_drill(pool):
+        return False
     for i, name in enumerate(slot_names(pool)):
         if i and free_memory_pct() < _setting("AGENT_JOBS_MIN_FREE_PCT", 50, 1, 99):
             break
@@ -1434,10 +1461,15 @@ def _wait_turn(pool: str, ticket: Path, waited: list[Path] | None = None, outran
     said, last, noted = "", 0.0, 0.0
     names = slot_names(pool)
     entry = _read(ticket)
+    place: int | None = None  # a drill's hold on the place the next test makes
     while True:
-        if outranked and outranked():
-            raise _Outranked
+        gone = outranked is not None and outranked()
         queue = _queue(pool)
+        if place is not None and (gone or not queue or queue[0] != ticket):
+            os.close(place)
+            place = None
+        if gone:
+            raise _Outranked
         why = ""
         if not queue or queue[0] != ticket:
             short = "waiting in line"
@@ -1451,14 +1483,22 @@ def _wait_turn(pool: str, ticket: Path, waited: list[Path] | None = None, outran
             why = short = f"holding: memory pressure is {'critical' if level >= 4 else 'warn'}"
         elif pool in NICED and (full := low_disk()):
             why, short = full, "holding: disk is low"
+        elif (pool == DRILL and place is None and (place := _try_lock(DRILL_NEXT)) is None) or not _room_beside_drill(pool):  # fmt: skip
+            short = "waiting: a drill and the tests beside it leave no room"
+            why = short + _running_text(HEAVY)
         else:
             for i, name in enumerate(names):
                 if i and free_memory_pct() < _setting("AGENT_JOBS_MIN_FREE_PCT", 50, 1, 99):
                     break
                 fd = _try_lock(name)
+                if fd is not None and not _room_beside_drill(pool, name):
+                    os.close(fd)  # a drill took the place in this very moment
+                    break
                 if fd is not None:
                     if waited is not None:
                         waited[:] = queue
+                    if place is not None:
+                        os.close(place)
                     return fd, name
             short = "waiting: no free slot"
             why = short + _running_text(pool)

@@ -11,22 +11,18 @@ import tempfile
 import time
 from pathlib import Path
 
-from hub_teams import jobs, registry
-from scripts import resources_clean
-from scripts.resources_sim import frame, line, trim
+from hub_teams import jobs
+from scripts.resources_sim import frame, line
 
 FAULT_DAYS = (
     2000  # the rarest of them first shows after some 200 days; a run stops at the first broken rule
 )
 
 
-KINDS = {
-    "trim": (trim, resources_clean, "clean"),
-    "line": (line, jobs, "module"),
-}  # the kind, what it drives, how it takes it
+KINDS = {"line": (line, jobs, "module")}  # the kind, what it drives, how it takes it
 
 
-def planted(kind: str = "trim", days: int = FAULT_DAYS) -> dict[str, bool]:
+def planted(kind: str = "line", days: int = FAULT_DAYS) -> dict[str, bool]:
     """Each fault of one kind, and whether the simulation saw it."""
     sim, real, argument = KINDS[kind]
     out = {}
@@ -43,9 +39,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument(
         "--faults", action="store_true", help="plant each fault and see that it is caught"
     )
-    ap.add_argument(
-        "--replay", action="store_true", help="run over this machine's recorded disk readings"
-    )
+    ap.add_argument("--replay", action="store_true", help="run over this machine's recorded jobs")
     ap.add_argument("--kind", choices=[*KINDS, "all"], default="all")
     args = ap.parse_args(argv)
     began = time.monotonic()
@@ -74,16 +68,6 @@ def main(argv: list[str]) -> int:
             print("\n".join(rows))
             print(f"line replay: {replayed.broken} broken rules in {replayed.steps} picks")
             bad += replayed.broken
-    if args.replay and "trim" in kinds:
-        state = registry.state_dir()
-        readings = trim.recorded(state / "health.jsonl", state / "supervisor.log")
-        replayed = frame.Result()
-        with tempfile.TemporaryDirectory(prefix="resources-sim-") as tmp:
-            trim.replay(readings, Path(tmp), replayed)
-        print(f"replay: {replayed.broken} broken rules; {replayed.seen}")
-        for shown in replayed.shown:
-            print(f"  {shown}")
-        bad += replayed.broken
     print(f"all in {time.monotonic() - began:.1f} s")
     return 1 if bad else 0
 
