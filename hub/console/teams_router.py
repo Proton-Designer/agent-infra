@@ -51,7 +51,7 @@ from hub.machines import service as machines
 from hub.messages import attachments as atts
 from hub.messages import service as messages
 from hub.rooms.errors import HubError
-from hub.teams import cloud_members, moves, pipeline, sleep, truth
+from hub.teams import cloud_members, moves, pipeline, refusals, sleep, truth
 from hub.teams.api import read_upload
 from hub.teams.common import PRIORITIES, TITLE_MAX
 from hub.teams.service import (
@@ -923,6 +923,7 @@ async def _task_panel(
         outside = [p for p in await _people(src) if p[0] not in inside]
     projects = await loose.open_projects(get_db(request)) if edit else []
     files = (await atts.attach(get_db(request), [{"id": task_id}]))[0]["attachments"]
+    refused = await refusals.on_card(get_db(request), request.app.state, ctx, task_id)
     return render(
         request,
         "console/teams/_task_panel.html",
@@ -935,6 +936,7 @@ async def _task_panel(
         loose_edit=loose_edit,
         outside=outside,
         files=files,
+        refused=refused,
         prioritize=row is not None and t.get("stage") != "complete",
         priorities=PRIORITIES,
     )
@@ -1032,6 +1034,20 @@ async def task_set_priority(
     db = get_db(request)
     try:
         await pipeline.set_priority(db, request.app.state, ctx, _ok(task_id), priority)
+    except HubError as e:
+        said = e.detail.get("message") if isinstance(e.detail, dict) else e.detail
+        return _err(str(said), e.status_code)
+    return JSONResponse({"ok": True}, headers=SECURITY_HEADERS)
+
+
+@router.post("/work/tasks/{task_id}/another-model")
+async def task_another_model(
+    task_id: str, request: Request, ctx: AuthContext = Depends(auth.owner)
+) -> Response:
+    """Item 41: Ayman's press "Give it to another model" on a card the model refused."""
+    auth.check_csrf(request)
+    try:
+        await refusals.give(get_db(request), request.app.state, ctx, _ok(task_id))
     except HubError as e:
         said = e.detail.get("message") if isinstance(e.detail, dict) else e.detail
         return _err(str(said), e.status_code)

@@ -19,7 +19,7 @@ HISTORY = "audit_log"
 ID_NAMES = frozenset(
     "agent_id sender_id owner_id author_id assignee_id asker_id uploader_id door_id lead_agent_id parent_agent_id reviewer_id"
     " parent_id verdict_by created_by updated_by resolved_by answered_by asked_by decided_by added_by uploaded_by console_state_by"
-    " said_by superseded_by reporter sender actor inbox_to room_id".split()
+    " said_by pressed_by superseded_by reporter sender actor inbox_to room_id".split()
 )
 ID_COLUMNS = frozenset(
     {
