@@ -38,6 +38,12 @@ KINDS = ("sign_in", "money", "at_a_machine", "decision", "try_it", "an_agent_can
 NEVER_TRIED = ("sign_in", "money", "at_a_machine")
 LEVELS = ("now", "today", "whenever")
 ATTEMPT_S = 2 * 3600
+PAUSE_MIN = (5, 15, 60)  # Haiku did not answer: nothing is asked of it for this long, growing
+DOWN_KEY = "blocker-read:down"
+UNREAD_KEY = (
+    "blocker-unread:"  # + <blocker>: turns on which nobody could read a wait on an agent or a team
+)
+UNREAD_TURNS = 3  # after this many, the card's lead is told instead
 AFTER_S = 2 * 3600  # how long the agent or team waited for has before somebody else is asked to try
 UNCONFIRMED_S = 2 * 86400  # the lead was asked "is it still true?" and nobody answered
 WAIT_WORDS_S = 86400  # how far back a note that says "waiting" is looked for, and how often one card is asked about
@@ -246,12 +252,47 @@ async def set_mode(db: Database, ctx: AuthContext, to: str, at: datetime) -> Non
 _OPEN = (
     "SELECT b.id, b.task_id, b.reason, b.on_kind, b.on_id, t.title, t.assignee_id, t.team_id, m.name AS team, m.lead_agent_id AS lead"
     " FROM task_blockers b JOIN tasks t ON t.message_id=b.task_id LEFT JOIN teams m ON m.id=t.team_id"
+    " LEFT JOIN hub_state u ON u.key='blocker-unread:' || b.id"
     " WHERE b.resolved_at IS NULL AND t.state IN ('input_required','review')"
     " AND (b.on_kind='owner' OR (b.on_kind IN ('agent','team') AND b.until_kind IS NULL AND b.created_at <= ? AND (? = 'on'"
     " OR EXISTS (SELECT 1 FROM scratch_routes r JOIN scratch_notes n ON n.id=r.note_id JOIN hub_state h ON h.key='idea-chain:since'"
     " WHERE r.task_id=b.task_id AND n.created_at >= h.value))))"
-    " AND NOT EXISTS (SELECT 1 FROM blocker_passes p WHERE p.blocker_id=b.id) ORDER BY b.created_at DESC LIMIT 1"
+    " AND NOT EXISTS (SELECT 1 FROM blocker_passes p WHERE p.blocker_id=b.id) ORDER BY CAST(COALESCE(u.value,'0') AS INTEGER), b.created_at DESC LIMIT 1"
 )
+
+
+async def _put(db: Database, key: str, value: str, at: datetime) -> None:
+    async with db.write() as c:
+        await c.execute(
+            "INSERT INTO hub_state(key, value, updated_at) VALUES (?,?,?)"
+            " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            (key, value, _iso(at)),
+        )
+
+
+async def _down(db: Database) -> dict[str, Any]:
+    row = await db.fetchone("SELECT value FROM hub_state WHERE key=?", (DOWN_KEY,))
+    return json.loads(row["value"]) if row else {}
+
+
+async def _no_answer(db: Database, at: datetime, kind: str) -> None:
+    n = (await _down(db)).get("n", 0) + 1
+    until = at + timedelta(minutes=PAUSE_MIN[min(n, len(PAUSE_MIN)) - 1])
+    log.info("no Haiku: asked again later", extra={"kind": kind, "until": _iso(until)})
+    await _put(db, DOWN_KEY, json.dumps({"n": n, "until": _iso(until)}), at)
+
+
+async def _answered(db: Database) -> None:
+    if await _down(db):
+        async with db.write() as c:
+            await c.execute("DELETE FROM hub_state WHERE key=?", (DOWN_KEY,))
+
+
+async def _reader(db: Database, state: Any, at: datetime) -> Any:
+    """Haiku, unless it did not answer a moment ago."""
+    if (await _down(db)).get("until", "") > _iso(at):
+        return None
+    return await _haiku(state)
 
 
 async def _haiku(state: Any) -> Haiku | None:
@@ -318,13 +359,23 @@ async def sort_one(db: Database, state: Any, at: datetime) -> str | None:
         (b["team_id"], b["task_id"]),
     )
     raw: list[dict[str, Any]] = []
-    haiku = await _haiku(state)
+    # a wait on Ayman is looked at once and written down, answer or not: the pause is for what is asked again
+    again = b["on_kind"] != "owner"
+    haiku = await (_reader(db, state, at) if again else _haiku(state))
     if haiku is not None:
         try:
             raw = await haiku.ask(case)
+            if again:
+                await _answered(db)
         except SorterDown as e:
-            log.info("no Haiku for a blocker", extra={"kind": e.kind})
+            if again:
+                await _no_answer(db, at, e.kind)
+            else:
+                log.info("no Haiku for a blocker", extra={"kind": e.kind})
     found = judge(raw, case, stands_still=moving is None)
+    # a wait on Ayman he sees whoever read it; one on an agent or a team nobody read would never be tried
+    if found.read_by != "haiku" and b["on_kind"] != "owner" and not await _unread(db, state, b, at):
+        return None
     async with db.write() as c:
         cur = await c.execute(
             "INSERT OR IGNORE INTO blocker_passes(blocker_id, task_id, kind, level, minutes, who, try_what, read_by, at)"
@@ -353,6 +404,18 @@ async def sort_one(db: Database, state: Any, at: datetime) -> str | None:
     if found.who and (how == "on" or (how != "off" and await follow.pad_card(db, b["task_id"]))):
         await _attempt(db, state, b, found, at)
     return b["id"]
+
+
+async def _unread(db: Database, state: Any, b: Any, at: datetime) -> bool:
+    """One more turn on which nobody could read it. True at the last one: the card's lead is told, and the wait is done with."""
+    key = f"{UNREAD_KEY}{b['id']}"
+    row = await db.fetchone("SELECT value FROM hub_state WHERE key=?", (key,))
+    n = int(row["value"]) + 1 if row else 1
+    await _put(db, key, str(n), at)
+    if n < UNREAD_TURNS:
+        return False
+    await _escalate(db, state, b, "nobody could be asked to try it")
+    return True
 
 
 async def _attempt(db: Database, state: Any, b: Any, found: Found, at: datetime) -> None:
@@ -545,20 +608,17 @@ async def says_waiting(db: Database, state: Any, at: datetime) -> list[str]:
     )
     done: list[str] = []
     seen: set[str] = set()
-    reads = 1  # one Haiku session a turn; the other notes get theirs in the next minutes
+    reads = 1  # one Haiku session a turn, counted before it is asked; the other notes get theirs in the next minutes
     for r in rows:
         note = str(json.loads(r["detail"] or "{}").get("note") or "")
         if r["task"] in seen or not note.strip():
             continue
         seen.add(r["task"])  # the newest note of a card says how it stands
         if not _SAYS_WAITING.search(note):
-            if reads == 0:
+            if reads == 0 or await _was_read(db, r["task"], r["at"]):
                 continue
-            means = await _means_stopped(db, state, r["task"], r["at"], note)
-            if means is None:
-                continue  # read before, and asked then if it said so
-            reads -= 1
-            if not means:
+            reads = 0
+            if not await _means_stopped(db, state, at, r["task"], r["at"], note):
                 continue
         key = f"blocker-asked:{r['task']}"
         kept = await db.fetchone("SELECT value FROM hub_state WHERE key=?", (key,))
@@ -588,26 +648,25 @@ async def says_waiting(db: Database, state: Any, at: datetime) -> list[str]:
     return done
 
 
-async def _means_stopped(db: Database, state: Any, task: str, at: str, note: str) -> bool | None:
-    """ "Stopped" in any words, judged by meaning; each note once. None: read already, or nobody to read it now."""
-    key = f"blocker-read:{task}"
-    kept = await db.fetchone("SELECT value FROM hub_state WHERE key=?", (key,))
-    if kept and kept["value"] >= at:
-        return None
-    reader = getattr(await _haiku(state), "stopped", None)
+async def _was_read(db: Database, task: str, at: str) -> bool:
+    kept = await db.fetchone("SELECT value FROM hub_state WHERE key=?", (f"blocker-read:{task}",))
+    return bool(kept) and kept["value"] >= at
+
+
+async def _means_stopped(
+    db: Database, state: Any, now: datetime, task: str, at: str, note: str
+) -> bool:
+    """ "Stopped" in any words, judged by meaning; a note that was read is not read again. False also when nobody could read it."""
+    reader = getattr(await _reader(db, state, now), "stopped", None)
     if reader is None:
-        return None
+        return False
     try:
         means = await reader(note[:500])
     except SorterDown as e:
-        log.info("no Haiku for a note", extra={"kind": e.kind})
-        return None
-    async with db.write() as c:
-        await c.execute(
-            "INSERT INTO hub_state(key, value, updated_at) VALUES (?,?,?)"
-            " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
-            (key, at, at),
-        )
+        await _no_answer(db, now, e.kind)
+        return False
+    await _answered(db)
+    await _put(db, f"blocker-read:{task}", at, now)
     return bool(means)
 
 
