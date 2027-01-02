@@ -94,11 +94,12 @@ class AwayJobs:
         self._drop_old(now)
         if isinstance(done, dict):
             o = self.offers.get(str(done.get("id")))
-            if o and o.machine == machine and o.state in ("running", "lost"):
+            if o and o.machine == machine and o.state != "done":
                 o.state, o.result = "done", _result(done)
         mine = [o for o in self.offers.values() if o.machine == machine]
         for o in mine:
-            if o.state in ("running", "lost"):  # a machine that lost its job does not get it twice
+            # a machine that lost its job does not get it twice; one that still has it after a restart of the hub keeps it
+            if o.state in ("running", "lost") or (o.state == "offered" and o.id == running):
                 o.state, o.beat = ("running", now) if o.id == running else ("lost", o.beat)
         if running:
             return {"stop": not any(o.id == running and o.state == "running" for o in mine)}

@@ -27,6 +27,7 @@ from hub_teams import jobs
 CHECKOUT, MARK = "~/agent-infra-jobs", "agent-jobs"
 BUSY_S, IDLE_S = 3.0, 5.0
 TAIL_MAX = 8000
+LEFT_OUT = "NOT run on"  # what the run says when it left tests out that only a Mac can run
 SETUP_S = 600.0  # fetch and packages
 KEEP_ENV = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "XDG_RUNTIME_DIR")
 
@@ -150,7 +151,16 @@ class Taker:
             rc = child.wait()
             self._child = None
             out.seek(max(0, out.seek(0, os.SEEK_END) - 4 * TAIL_MAX))
-            return {"rc": rc, "tail": tail_of(out.read().decode(errors="replace")), "why": ""}
+            text = out.read().decode(errors="replace")
+            if (
+                rc == 0 and LEFT_OUT in text
+            ):  # tests/platform_rules.py: macOS tests are left out there, not failed
+                return {
+                    "rc": -1,
+                    "tail": tail_of(text),
+                    "why": "green, but not every test was run there",
+                }
+            return {"rc": rc, "tail": tail_of(text), "why": ""}
 
 
 class Carrier:

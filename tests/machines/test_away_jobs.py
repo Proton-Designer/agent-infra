@@ -77,6 +77,14 @@ def test_one_that_was_only_asleep_for_a_moment_still_brings_its_result(box):
     assert box.offer("mini", [offer()])[ID]["rc"] == 0
 
 
+def test_a_restart_of_the_hub_does_not_stop_or_repeat_what_runs():
+    box = AwayJobs()  # it knows nothing; the waiting machine says its offer again
+    box.offer("mini", [offer()])
+    assert box.take("workbench", ID, None, False) == {"stop": False}
+    assert box.take("workbench", None, DONE, True) == {}
+    assert box.offer("mini", [offer()])[ID]["rc"] == 0
+
+
 @pytest.mark.parametrize(
     "bad",
     [

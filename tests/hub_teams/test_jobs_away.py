@@ -380,6 +380,18 @@ def test_the_other_computer_checks_for_itself(host):
     assert ran(host) == []
 
 
+def test_green_with_tests_left_out_is_not_green(host):
+    """The words are those of tests/platform_rules.py, which a run on Linux ends with."""
+    rules = (Path(__file__).parents[1] / "platform_rules.py").read_text()
+    assert f"macOS only, {away.LEFT_OUT} " in rules
+    commit(
+        host / "work",
+        f"echo 'macOS only, {away.LEFT_OUT} linux (1): run these on the Mini'; exit 0\n",
+    )
+    got = taken(host)
+    assert got["rc"] == -1 and "not every test" in got["why"]
+
+
 def test_a_computer_without_the_checkout_takes_nothing(host):
     (host / "agent-infra-jobs" / ".git" / away.MARK).unlink()
     asked: list = []
