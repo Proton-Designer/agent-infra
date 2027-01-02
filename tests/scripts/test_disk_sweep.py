@@ -652,6 +652,28 @@ def test_the_lock_folder_of_a_running_browser_stays(tmp_path):
         assert not lock.exists()
 
 
+def test_the_word_linux_lsof_writes_behind_a_socket_is_not_part_of_its_path(monkeypatch):
+    """Lines as lsof prints them on Linux (`-Ft`: what the entry is, `-Fn`: its name), read on any machine."""
+    said = [
+        "p7", "f3", "tunix", "n/s/lock/SingletonSocket type=STREAM",
+        "f4", "tunix", "n/s/listens type=STREAM (LISTEN)",
+        "f5", "tunix", "n/s/odd type=STREAM type=SEQPACKET",  # a socket that is really called so: one ending goes
+        "f6", "tunix", "ntype=STREAM",  # one without a path
+        "f7", "tREG", "n/s/file type=STREAM",  # a file that is really called so
+        "f8", "tunix", "n/s/notes type=of thing",
+        "f9", "n/s/unsaid type=STREAM",  # lsof does not say what it is: as it stands
+    ]  # fmt: skip
+    monkeypatch.setattr(
+        worktrees.subprocess,
+        "run",
+        lambda args, **kw: subprocess.CompletedProcess(args, 0, "\n".join(said) + "\n", ""),
+    )
+    busy = worktrees.busy_paths()
+    assert busy and {"/s/lock/SingletonSocket", "/s/listens", "/s/odd type=STREAM"} <= busy
+    assert {"/s/file type=STREAM", "/s/notes type=of thing", "/s/unsaid type=STREAM"} <= busy
+    assert not {"/s/file", "/s/odd", "/s/notes", "/s/unsaid"} & busy
+
+
 # ------------------------------------------------------------------------------------------------ git work in a scratch folder
 def cloned(repo: Path, to: Path) -> Path:
     """A clean copy of a repository that lies outside the scratch folders."""
