@@ -29,11 +29,12 @@ from brain.mcp.auth import HubAuth
 from brain.usage import UsageLog
 from hub.agents.service import create_permanent
 from hub.brain import decisions
+from hub.delivery import handoffs
 from hub_teams import launcher
 from scripts import prove_track4_live
 from tests.brain.mcp_fakes import FakeReader, FakeSource, N
 from tests.hub_teams.test_brain_member import _spec
-from tests.mcp.conftest import Env, with_env
+from tests.mcp.conftest import Env, open_env
 from tests.teams.test_teams_mcp import call, setup
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -64,15 +65,14 @@ async def ok(env: Env, who: str, tool: str, **args):
     return out
 
 
-@with_env
-async def test_a_decision_made_on_one_card_is_shown_to_whoever_starts_the_next(env: Env):
-    await setup(env)
-    before = (decisions.TEAMS, decisions.PROJECTS)
-    decisions.configure("kg2")
-    try:
+async def test_a_decision_made_on_one_card_is_shown_to_whoever_starts_the_next(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(handoffs, "ON", True)  # HUB_HANDOFFS, on where the hub runs
+    async with open_env(tmp_path) as env:  # its settings leave both switches off
+        monkeypatch.setattr(decisions, "TEAMS", ("kg2",))  # HUB_BRAIN_DECISIONS
+        await setup(env)
         await proof(env)
-    finally:
-        decisions.TEAMS, decisions.PROJECTS = before
 
 
 async def proof(env: Env) -> None:

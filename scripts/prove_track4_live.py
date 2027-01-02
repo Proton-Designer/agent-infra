@@ -55,11 +55,11 @@ def check(
     usage = read_only(usage_db)
     try:
         asked = usage.execute(
-            "SELECT COUNT(*) FROM calls WHERE agent=? AND tool='find_notes' AND at>?",
+            "SELECT COUNT(*) FROM calls WHERE agent=? AND tool='find_notes' AND ts>?",
             (agent, since),
         ).fetchone()[0]
         opened = usage.execute(
-            "SELECT tool, at FROM reads WHERE agent=? AND drive_id=? AND at>? ORDER BY at LIMIT 1",
+            "SELECT tool FROM reads WHERE agent=? AND drive_id=? AND ts>? ORDER BY ts LIMIT 1",
             (agent, note, since),
         ).fetchone()
     finally:
