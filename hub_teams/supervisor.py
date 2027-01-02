@@ -1090,9 +1090,11 @@ class TeamSupervisor:
         asked = m.agent_id in mem.get("restart_asked", [])
         if (asked and status != "running") or refresh.releasing(jobs.state_dir()):
             return False
-        # a model change has never waited for a quiet conversation, and a member that has said nothing loses nothing to it
+        # a model change has never waited for a quiet conversation, and a member that has said nothing loses nothing to it. Its
+        # quiet time is 0, not skipped alone: a timer is only looked for once the conversation counts as quiet
         passed = () if asked else ("noresume", "talk")
-        return not [code for code, _ in self._held_now(spec, m) if code not in passed]
+        held = self._held_now(spec, m, COMMAND_QUIET_S if asked else 0.0)
+        return not [code for code, _ in held if code not in passed]
 
     def _restart_queued(self, spec: TeamSpec, m: Member, mem: dict[str, Any]) -> None:
         """Start a queued member again, with its files written anew, in the session it is in (the recorded one: `/clear` changes it).
@@ -1116,7 +1118,9 @@ class TeamSupervisor:
         """What this machine sees against closing the member now: the practice log's own look, made fresh."""
         return [words for _, words in self._held_now(spec, m)]
 
-    def _held_now(self, spec: TeamSpec, m: Member) -> list[tuple[str, str]]:
+    def _held_now(
+        self, spec: TeamSpec, m: Member, quiet_s: float = COMMAND_QUIET_S
+    ) -> list[tuple[str, str]]:
         """The same, each with its code."""
         procs = self.procs()
         claude = self._proc(spec, m, procs)
@@ -1127,7 +1131,7 @@ class TeamSupervisor:
         candidate = refresh.Candidate(m.agent_id, spec.tmux_session, m.window, claude.pid, 0, claude.age_s, member_dir, m.session_id)  # fmt: skip
         held, _ = refresh.held(
             candidate, self._box(spec, m), procs, refresh.queued_jobs(jobs.state_dir()),
-            self._transcript(sid) if sid else None, self.clock(), COMMAND_QUIET_S,
+            self._transcript(sid) if sid else None, self.clock(), quiet_s,
         )  # fmt: skip
         return held
 

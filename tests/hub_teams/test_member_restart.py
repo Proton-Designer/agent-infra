@@ -3,7 +3,9 @@ session. On a tmux server of its own with a stand-in claude."""
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
+from datetime import UTC, datetime
 
 from hub_teams import identity, launcher
 from hub_teams.resources import refresh
@@ -114,7 +116,7 @@ def test_after_a_clear_it_is_the_new_session_that_is_resumed(rig):  # noqa: F811
     sent = []
     real = rig.launcher.start_member
     rig.launcher.start_member = lambda s, m: sent.append(m.session_id) or real(s, m)  # type: ignore[method-assign]
-    rig.sup._held_now = lambda spec, m: []  # type: ignore[method-assign]
+    rig.sup._held_now = lambda spec, m, quiet_s=0: []  # type: ignore[method-assign]
     assert ask(rig) == ("succeeded", "")
     ticks(rig)
     assert sent == [new]
@@ -123,14 +125,14 @@ def test_after_a_clear_it_is_the_new_session_that_is_resumed(rig):  # noqa: F811
 @needs_tmux
 def test_one_that_died_while_queued_is_started_once(rig):  # noqa: F811
     up(rig)
-    rig.sup._held_now = lambda spec, m: [("job", "held")]  # type: ignore[method-assign]
+    rig.sup._held_now = lambda spec, m, quiet_s=0: [("job", "held")]  # type: ignore[method-assign]
     assert ask(rig) == ("succeeded", "")
     before = len(starts(rig, rig.eng))
     rig.tmux.kill_window(f"team-{rig.slug}", "engineer-1")
     ticks(rig, 4)
     assert wait_for(lambda: len(starts(rig, rig.eng)) == before + 1)  # the crash restart
     assert queued(rig) == [] and restarted(rig) == 0
-    rig.sup._held_now = lambda spec, m: []  # type: ignore[method-assign]
+    rig.sup._held_now = lambda spec, m, quiet_s=0: []  # type: ignore[method-assign]
     ticks(rig, 3)
     assert len(starts(rig, rig.eng)) == before + 1
 
@@ -160,3 +162,27 @@ def test_who_is_never_restarted(rig):  # noqa: F811
     said = rig.sup._restart_on_command(adopted, member(rig, rig.eng), "running")
     assert "adopted" in said and queued(rig) == []
     assert windows(rig) == ["engineer-1", "lead-0"]
+
+
+@needs_tmux
+def test_a_model_change_does_not_wait_for_quiet_but_does_not_cut_off_a_timer(rig):  # noqa: F811
+    up(rig)
+    path = rig.projects / "p" / f"{member(rig, rig.eng).session_id}.jsonl"
+
+    def said(*content: dict) -> None:
+        """The conversation's last word, 10 seconds ago."""
+        at = datetime.fromtimestamp(rig.now - 10, UTC).isoformat().replace("+00:00", "Z")
+        row = {"type": "assistant", "timestamp": at, "message": {"content": list(content)}}
+        path.write_text(json.dumps(row) + "\n")
+
+    said({"type": "tool_use", "name": "CronCreate", "input": {"cron": "0 * * * *"}})
+    mem = rig.reg.memory(rig.slug)
+    mem["restart_at_idle"] = [rig.eng]  # as a model change leaves it
+    rig.reg.save_memory(rig.slug, mem)
+    before = len(starts(rig, rig.eng))
+    ticks(rig, 3)
+    assert len(starts(rig, rig.eng)) == before
+    assert rig.reg.memory(rig.slug)["restart_at_idle"] == [rig.eng]
+    said()  # no timer, and still only 10 seconds ago
+    assert wait_for(lambda: ticks(rig) or rig.reg.memory(rig.slug)["restart_at_idle"] == [])
+    assert wait_for(lambda: len(starts(rig, rig.eng)) == before + 1)
