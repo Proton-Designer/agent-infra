@@ -19,9 +19,17 @@ from hub.rooms.errors import HubError
 
 ID, DAY = 64, 10
 SECTIONS = {
-    "new": ("New", "From the makers themselves"),
-    "talk": ("Talked about", "What many people discuss, exaggerated or not"),
-    "quiet": ("Quiet but important", "Hardly noticed"),
+    "new": ("Advancements", "Releases and discoveries, as their makers describe them"),
+    "talk": ("Hype", "The extreme, possibly dystopian side: what is claimed, not what is proven"),
+    "quiet": (
+        "Quiet signal",
+        "Behind the noise: what hardly anybody noticed. Each line says how sure it is",
+    ),
+}
+CLAIMS = {
+    "confirmed": "said by who did it, or an official record",
+    "reported": "told by somebody else",
+    "speculation": "a forecast, an opinion or a plan",
 }
 router = APIRouter(
     prefix="/dashboard/home-next/news",
@@ -45,11 +53,17 @@ async def side(request: Request) -> dict[str, Any] | None:
     news: News = request.app.state.news
     if not await news.on() or not (days := await news.days(1)):
         return None
-    rows = await news.shown(days[0])
+    rows = await news.first(days[0])
     return {
         "day": _name(days[0], _today(news)),
         "rows": [
-            {"id": x.id, "line": clean(x.line, 220), "source": clean(x.source, 60)} for x in rows
+            {
+                "id": x.id,
+                "line": clean(x.line, 220),
+                "source": clean(x.source, 60),
+                "feed": SECTIONS[x.section][0],
+            }
+            for x in rows
         ],
     }
 
@@ -70,7 +84,8 @@ async def _panel(request: Request, day: str = "", **more: Any) -> HTMLResponse:
             "key": key, "name": name, "hint": hint,
             "rows": [
                 {"id": x.id, "line": clean(x.line, 220), "why": clean(x.why, 160), "title": clean(x.title, 200),
-                 "source": clean(x.source, 60), "link": x.link, "at": x.at, "mark": x.mark}
+                 "source": clean(x.source, 60), "link": x.link, "at": x.at, "mark": x.mark,
+                 "claim": x.claim, "claim_hint": CLAIMS.get(x.claim or "", ""), "how": x.how}
                 for x in rows if x.section == key
             ],
         }

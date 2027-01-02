@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -321,3 +322,39 @@ async def test_a_team_he_paused_or_stopped_is_neither_stuck_nor_working(hub, sta
     async with hub.db.write() as c:
         await c.execute("UPDATE teams SET status=? WHERE id='t1'", (status,))
     assert "Resting Crew" not in await say(hub)
+
+
+async def test_the_first_line_of_each_news_feed(hub):
+    await healthy(hub)
+    async with hub.db.write() as c:  # the news belong to the new board
+        await c.execute("INSERT INTO hub_state(key, value, updated_at) VALUES ('board_mode','on','')")  # fmt: skip
+    desk = hub.app.state.news
+    day = datetime.now(ZoneInfo(desk.tz)).date()
+    rows = [
+        ("new", 0, "A lamp that reads", None), ("new", 1, "Second of its feed", None),
+        ("talk", 0, "The lamp [wants](https://x.example/a) **more**", None), ("quiet", 0, "A small note", "speculation"),
+    ]  # fmt: skip
+
+    async def chosen(on: str) -> None:
+        async with hub.db.write() as c:
+            await c.execute("DELETE FROM news_picks")
+            for n, (feed, place, line, claim) in enumerate(rows):
+                await c.execute(
+                    "INSERT OR IGNORE INTO news_items(id, source, kind, title, link, at, seen_at) VALUES (?,'Lamp Post','lab',?,?,?,?)",
+                    (str(n), line, f"https://n.example/{n}", now(), now()),
+                )
+                await c.execute(
+                    "INSERT INTO news_picks(item_id, day, section, position, line, claim) VALUES (?,?,?,?,?,?)",
+                    (str(n), on, feed, place, line, claim),
+                )
+
+    await chosen((day - timedelta(days=1)).isoformat())
+    assert "AI news" not in await say(hub)  # yesterday's are no news
+    await chosen(day.isoformat())
+    said = await say(hub)
+    assert "- Advancements: A lamp that reads (Lamp Post)\n" in said and "Second of" not in said
+    assert "- Hype: The lamp " in said and "x.example" not in said and "**" not in said
+    assert "- Quiet signal: A small note (Lamp Post, speculation)\n" in said
+    async with hub.db.write() as c:
+        await c.execute("INSERT INTO hub_state(key, value, updated_at) VALUES ('news_mode','off','')")  # fmt: skip
+    assert "AI news" not in await say(hub)

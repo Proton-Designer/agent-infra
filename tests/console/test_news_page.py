@@ -43,11 +43,27 @@ async def test_the_drawer_the_days_and_the_marks(hub, c):  # noqa: F811
     page = (await c.get(URL)).text
     assert "A model is out" in page and "you use it" in page and "Yesterday’s" not in page
     assert 'href="https://lab.example/b" target="_blank" rel="noopener noreferrer"' in page
-    assert "Quiet but important" in plain((await c.get(URL + "?day=2026-12-30")).text)
+    assert "Quiet signal" in plain((await c.get(URL + "?day=2026-12-30")).text)
     page = (await press(c, "/mark", id="b", to="more", day="2026-12-31")).text
     assert "✓ More like this" in page
     assert "✓" not in (await press(c, "/mark", id="b", to="clear", day="2026-12-31")).text
     assert "no longer there" in (await press(c, "/mark", id="gone", to="less")).text
+
+
+async def test_each_feed_by_its_name_and_the_first_lines_are_one_of_each(hub, c):  # noqa: F811
+    for n, (section, line) in enumerate((("new", "Maker one"), ("new", "Maker two"), ("talk", "The end is near"), ("quiet", "A small note"))):  # fmt: skip
+        await story(hub, str(n), section=section, line=line)
+    async with hub.db.write() as w:
+        await w.execute("UPDATE news_picks SET claim='speculation' WHERE section='quiet'")
+        await w.execute("UPDATE news_picks SET position=1 WHERE item_id='1'")
+    page = plain((await c.get(URL)).text)
+    assert page.index("Advancements") < page.index("Hype") < page.index("Quiet signal")
+    assert page.count("Speculation") == 1
+    for path in ("/body", ""):
+        home = plain((await c.get("/dashboard/home-next" + path)).text)
+        at = [home.index(x) for x in ("Maker one", "The end is near", "A small note", "Maker two")]
+        assert at == sorted(at), path
+        assert "Hype · Lab" in home
 
 
 async def test_the_switch(hub, c):  # noqa: F811

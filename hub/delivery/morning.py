@@ -8,6 +8,7 @@ import re
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from hub.agents import wakeless
 from hub.console import answerable, dod, home, needs_card
@@ -289,6 +290,27 @@ async def working(db: Database) -> str:
     return f"Working now: {'; '.join(said)}." if said else ""
 
 
+async def news(state: Any, at: datetime) -> list[str]:
+    """The first line of each news feed, when this morning's are chosen. Outside words: no address or mark in them does anything."""
+    try:
+        desk = getattr(state, "news", None)
+        if desk is None or not await desk.on():
+            return []
+        rows = await desk.first(at.astimezone(ZoneInfo(desk.tz)).date().isoformat())
+        first = {x.section: x for x in reversed(rows)}
+        names = {"new": "Advancements", "talk": "Hype", "quiet": "Quiet signal"}
+        out = []
+        for feed, name in names.items():
+            if x := first.get(feed):
+                words = re.sub(r"[\[\]<>`*_]", "", _URL.sub("", oneline(x.line, 220))).strip()
+                sure = f", {x.claim}" if x.claim else ""
+                out.append(f"- {name}: {words} ({x.source}{sure})")
+        return ["AI news:", *out] if out else []
+    except Exception:  # never costs him the message
+        log.exception("morning digest: news not read")
+        return []
+
+
 async def text(db: Database, state: Any, owner: str, went_on: int, at: datetime) -> str:
     start, end = _iso(at - timedelta(hours=24)), _iso(at)
     card = await needs_card.build(db, state, owner, at.astimezone(UTC))
@@ -300,8 +322,8 @@ async def text(db: Database, state: Any, owner: str, went_on: int, at: datetime)
         await working(db),
     ]
     lines = [x for x in lines if x]
+    told = await news(state, at)
     if not lines:
-        return (
-            f"A quiet day: nothing finished, nothing waits for you, nothing is stuck. {OPEN_HOME}"
-        )
-    return "\n".join([*lines, OPEN_HOME])
+        quiet = "A quiet day: nothing finished, nothing waits for you, nothing is stuck."
+        return "\n".join([quiet, *told, OPEN_HOME]) if told else f"{quiet} {OPEN_HOME}"
+    return "\n".join([*lines, *told, OPEN_HOME])

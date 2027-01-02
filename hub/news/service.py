@@ -1,15 +1,17 @@
-"""AI news: once an hour the feeds are read, once a morning Haiku chooses a few, Home shows them. No phone alert, no message.
+"""AI news: once an hour the feeds are read, once a morning Haiku chooses a few for each of the three feeds (advancements, hype,
+quiet signal). Home shows them and the morning message has the first of each. No phone alert, no message of its own.
 
-One pass is `turn`. A feed that fails is skipped until the next hour. No Claude account, or no answer: the choice waits half an
-hour, and yesterday's stays. Switched off (hub_state `news_mode`), nothing is read."""
+One pass is `turn`. A feed that fails is skipped until the next hour. No Claude account, or no answer: the feeds not yet chosen wait
+half an hour, and yesterday's stay. Switched off (hub_state `news_mode`), nothing is read."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -22,8 +24,9 @@ from hub.domains.mode import board_mode
 from hub.items.store import iso, when
 from hub.messages import system_posts
 from hub.news import choose, feeds
-from hub.news.choose import Candidate, Chooser
-from hub.news.feeds import FRESH, SOURCES, Item, Source
+from hub.news.choose import Asked, Candidate, Chooser
+from hub.news.feeds import FEEDS, FRESH, HN_FEW, SETTLED, SOURCES, Item, Source
+from hub.news.same import same_story
 from hub.rooms.errors import HubError
 from hub.sorter.service import ACCOUNT_KEY, pressure_high
 from hub.sorter.session import SorterDown
@@ -34,8 +37,10 @@ MODE_KEY, FETCHED_KEY, DAY_KEY, RETRY_KEY = "news_mode", "news_fetched", "news_d
 EVERY, RETRY = timedelta(hours=1), timedelta(minutes=30)
 HOUR = 6  # the choice is made at the first turn after this hour, in the hub's zone
 TICK_S, AT_ONCE, TIMEOUT_S = 60, 4, 20.0
-KEEP, LOOK_BACK = timedelta(days=30), timedelta(hours=40)
-PER_KIND = {"lab": 40, "press": 30, "talk": 25, "quiet": 45}
+KEEP, LOOK_BACK, QUIET_BACK = timedelta(days=30), timedelta(hours=40), timedelta(hours=72)
+# shown to a chooser: at most this many, this many of one source, and older ones only up to ENOUGH
+PER_FEED, PER_SOURCE, ENOUGH = 50, 8, 30
+TAKEN_DAYS = 3  # a story of these days is not told again
 MARKS = 15  # liked and disliked titles that are shown to the next choice
 
 Get = Callable[[str], Awaitable[bytes]]
@@ -52,6 +57,8 @@ class Shown:
     link: str
     at: str
     mark: str | None
+    claim: str | None = None
+    how: str = ""
 
 
 async def fetch(url: str) -> bytes:
@@ -68,6 +75,19 @@ async def fetch(url: str) -> bytes:
             if len(out) > feeds.MAX_BYTES:
                 raise ValueError("too large")
         return bytes(out)
+
+
+def how(feed: str, s: Source, points: int, age: timedelta) -> str:
+    """What put a story on this feed's list, in words for the page."""
+    days = max(1, round(age / timedelta(days=1)))
+    after = f"after {days} day{'' if days == 1 else 's'}"
+    if feed == "talk":
+        return f"many discuss it: {points} points {after}" if s.kind == "talk" else "in the press"
+    if feed == "quiet" and s.few:
+        return f"hardly noticed: {points} point{'' if points == 1 else 's'} {after}"
+    if s.official:
+        return "first-hand"
+    return "picked up by close readers"
 
 
 class News:
@@ -147,25 +167,53 @@ class News:
                     if i.at and not now - FRESH <= i.at <= now + timedelta(hours=1):
                         continue
                     await c.execute(
-                        "INSERT INTO news_items(id, source, kind, title, link, points, at, seen_at, old) VALUES (?,?,?,?,?,?,?,?,?)"
-                        " ON CONFLICT(id) DO UPDATE SET points=MAX(points, excluded.points), seen_at=excluded.seen_at",
+                        "INSERT INTO news_items(id, source, kind, title, link, points, at, seen_at, old, about) VALUES (:id,:source,:kind,:title,:link,:points,:at,:seen,:old,:about)"
+                        " ON CONFLICT(id) DO UPDATE SET points=MAX(points, excluded.points), seen_at=excluded.seen_at,"
+                        # noticed after all: it is talked about now
+                        " source=CASE WHEN source=:few AND excluded.kind='talk' THEN excluded.source ELSE source END,"
+                        " kind=CASE WHEN source=:few AND excluded.kind='talk' THEN 'talk' ELSE kind END",
                         # without dates, everything on the first look was there before
-                        (i.id, i.source, i.kind, i.title, i.link, i.points, iso(i.at or now), iso(now), int(i.at is None and not known)),
+                        {"id": i.id, "source": i.source, "kind": i.kind, "title": i.title, "link": i.link, "points": i.points, "at": iso(i.at or now),
+                         "seen": iso(now), "old": int(i.at is None and not known), "about": i.about, "few": HN_FEW},
                     )  # fmt: skip
             # what a page without dates still lists was seen just now, so it stays known
             await c.execute("DELETE FROM news_items WHERE seen_at < ? AND old=0", (iso(now - KEEP),))  # fmt: skip
         return len(got)
 
-    async def candidates(self, now: datetime) -> list[Candidate]:
+    async def candidates(self, feed: str, now: datetime) -> list[Candidate]:
+        """What this feed may choose from, newest first. On a slow day what came out earlier and was never shown."""
+        of = {s.name: s for s in self.sources if feed in feeds.in_feed(s)}
+        near = QUIET_BACK if feed == "quiet" else LOOK_BACK
+        # for the quiet feed: under how many points a source's story counts as unnoticed (0: it counts none)
+        few = {name: s.few if feed == "quiet" else 0 for name, s in of.items()}
+        rows = await self.db.fetchall(
+            "SELECT id, source, title, points, about, at FROM (SELECT i.*, ROW_NUMBER() OVER (PARTITION BY source ORDER BY"
+            " at >= :near DESC, points DESC, at DESC, i.id) AS place FROM news_items i JOIN (SELECT key, value AS few FROM json_each(:few)) f ON f.key=i.source"
+            " WHERE old=0 AND at >= :far AND at <= :now AND (few=0 OR (points < few AND at <= :settled))"
+            " AND NOT EXISTS (SELECT 1 FROM news_picks p WHERE p.item_id=i.id))"
+            " WHERE place <= :each ORDER BY at DESC, id LIMIT :most",
+            {"near": iso(now - near), "far": iso(now - FRESH), "now": iso(now + timedelta(hours=1)), "settled": iso(now - SETTLED),
+             "few": json.dumps(few), "each": PER_SOURCE, "most": PER_FEED},
+        )  # fmt: skip
         out: list[Candidate] = []
-        for kind, limit in PER_KIND.items():
-            rows = await self.db.fetchall(
-                "SELECT id, source, kind, title, points FROM news_items i WHERE kind=? AND old=0 AND at >= ?"
-                " AND NOT EXISTS (SELECT 1 FROM news_picks p WHERE p.item_id=i.id) ORDER BY at DESC, id LIMIT ?",
-                (kind, iso(now - LOOK_BACK), limit),
-            )
-            out += [Candidate(**dict(r)) for r in rows]
+        for r in rows:
+            age, s = now - (when(r["at"]) or now), of[r["source"]]
+            if age > near and len(out) >= ENOUGH:
+                break
+            out.append(
+                Candidate(r["id"], r["source"], r["title"], r["points"], r["about"], max(0, age.days), s.official, how(feed, s, r["points"], age))
+            )  # fmt: skip
         return out
+
+    async def _told(self, day: str) -> list[tuple[str, str]]:
+        """(day, words) of what was shown today and in the days before, in any feed."""
+        since = (date.fromisoformat(day) - timedelta(days=TAKEN_DAYS)).isoformat()
+        rows = await self.db.fetchall(
+            "SELECT p.day, p.line, i.title FROM news_picks p JOIN news_items i ON i.id=p.item_id WHERE p.day BETWEEN ? AND ?"
+            " ORDER BY p.day DESC, p.position",
+            (since, day),
+        )
+        return [(r["day"], text) for r in rows for text in dict.fromkeys((r["line"], r["title"]))]
 
     async def _account(self) -> str | None:
         chosen = await self._state(ACCOUNT_KEY)
@@ -179,26 +227,45 @@ class News:
         return [r["title"] for r in rows]
 
     async def choose(self, now: datetime, day: str) -> bool:
+        """Each feed by a chooser of its own, one after the other. False: one of them has to be asked again."""
         account = await self._account()
         if account is None or await self.busy():
             return False
-        items = await self.candidates(now)
+        for feed in FEEDS:
+            if await self._state(f"{DAY_KEY}:{feed}") == day:
+                continue
+            if not await self._choose(feed, account, now, day):
+                return False
+        await self._keep(DAY_KEY, day, now)
+        return True
+
+    async def _choose(self, feed: str, account: str, now: datetime, day: str) -> bool:
+        told = await self._told(day)
+        items = [
+            c for c in await self.candidates(feed, now)
+            # the same product in the news again is another story; on one day it is the same
+            if not any(same_story(c.title, text, product=on == day) for on, text in told)
+        ]  # fmt: skip
         picks: list[choose.Pick] = []
         if items:
+            asked = Asked(
+                feed, items, await self._marked("more"), await self._marked("less"), [text for on, text in told if on == day],
+                [text for on, text in told if on != day],
+            )  # fmt: skip
             try:
-                raw = await self.make(account).choose(items, await self._marked("more"), await self._marked("less"))  # fmt: skip
+                raw = await self.make(account).choose(asked)
             except SorterDown as e:
-                log.warning("news: no answer (%s)", e.kind)
+                log.warning("news: no answer for %s (%s)", feed, e.kind)
                 return False
-            picks = choose.check(raw, items)
+            picks = choose.check(raw, asked)
         async with self.db.write() as c:
             for n, p in enumerate(picks):
                 await c.execute(
-                    "INSERT OR IGNORE INTO news_picks(item_id, day, section, position, line, why) VALUES (?,?,?,?,?,?)",
-                    (p.id, day, p.section, n, p.line, p.why),
+                    "INSERT OR IGNORE INTO news_picks(item_id, day, section, position, line, why, claim, how) VALUES (?,?,?,?,?,?,?,?)",
+                    (p.id, day, feed, n, p.line, p.why, p.claim, p.how),
                 )
-        await self._keep(DAY_KEY, day, now)
-        log.info("news: %d of %d chosen", len(picks), len(items))
+        await self._keep(f"{DAY_KEY}:{feed}", day, now)
+        log.info("news: %s: %d of %d chosen", feed, len(picks), len(items))
         return True
 
     # ---- for the page ----------------------------------------------------------------------------
@@ -208,12 +275,22 @@ class News:
 
     async def shown(self, day: str) -> list[Shown]:
         rows = await self.db.fetchall(
-            "SELECT p.item_id AS id, p.section, p.line, p.why, i.title, i.source, i.link, i.at, p.mark FROM news_picks p"
+            "SELECT p.item_id AS id, p.section, p.line, p.why, i.title, i.source, i.link, i.at, p.mark, p.claim, p.how FROM news_picks p"
             " JOIN news_items i ON i.id=p.item_id WHERE p.day=?"
             " ORDER BY CASE p.section WHEN 'new' THEN 0 WHEN 'talk' THEN 1 ELSE 2 END, p.position",
             (day,),
         )
         return [Shown(**dict(r)) for r in rows]
+
+    async def first(self, day: str) -> list[Shown]:
+        """The first of each feed, then the second of each: whoever shows a few lines shows every feed."""
+        rows = await self.shown(day)
+        place: dict[str, int] = dict.fromkeys(FEEDS, 0)
+        out: list[tuple[int, int, Shown]] = []
+        for x in rows:
+            out.append((place[x.section], len(out), x))
+            place[x.section] += 1
+        return [x for _, _, x in sorted(out, key=lambda o: o[:2])]
 
     async def mark(self, ctx: AuthContext, item_id: str, mark: str | None, now: datetime) -> None:
         _only_him(ctx)

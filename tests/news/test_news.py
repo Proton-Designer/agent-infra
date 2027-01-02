@@ -13,8 +13,9 @@ from hub.auth.deps import AuthContext
 from hub.db import migrate
 from hub.db.conn import Database
 from hub.news import choose, feeds, service
-from hub.news.choose import Candidate
+from hub.news.choose import Asked, Candidate
 from hub.news.feeds import Source
+from hub.news.same import same_story
 from hub.news.service import News
 from hub.rooms.errors import HubError
 from hub.sorter.session import SorterDown
@@ -30,8 +31,10 @@ ATOM = """<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>v2</title><lin
 <link rel="alternate" href="/r/v2"/><updated>2026-12-31T09:00:00Z</updated></entry></feed>"""
 PAGE = '<a href="/news/first-post">x</a><a href="/news/first-post">x</a>'
 LAB = Source("Lab", "lab", "https://lab.example/rss", feeds.feed)
-CODE = Source("Code", "quiet", "https://x.example/feed", feeds.releases)
-PLAIN = Source("Anthropic", "lab", "https://www.anthropic.com/news", feeds.anthropic)
+CODE = Source("Code", "quiet", "https://x.example/feed", feeds.releases, True)
+PAPER = Source("Paper", "press", "https://paper.example/feed", feeds.feed)
+BLOG = Source("Blog", "quiet", "https://blog.example/feed", feeds.feed)
+PLAIN = Source("Anthropic", "lab", "https://www.anthropic.com/news", feeds.linked)
 
 
 # ---- reading --------------------------------------------------------------------------------------
@@ -61,41 +64,104 @@ def test_hacker_news_is_only_ai_that_many_talk_about():
     assert [(i.title, i.points) for i in feeds.hacker_news(s, body.encode())] == [("A new LLM", 300)]  # fmt: skip
 
 
+def test_the_busy_reading_takes_what_many_discuss_and_the_other_keeps_counting():
+    hit = {"url": "https://a.example", "created_at": "2026-12-31T09:00:00Z", "objectID": "1"}
+    body = json.dumps({"hits": [hit | {"points": n, "title": f"AI {n}"} for n in (5, 20, 80)]}).encode()  # fmt: skip
+    for kind, titles in (("talk", ["AI 80"]), ("quiet", ["AI 20", "AI 80"])):
+        assert [i.title for i in feeds.hacker_news(Source("HN", kind, "https://h.example", feeds.hacker_news), body)] == titles  # fmt: skip
+
+
+def test_the_summary_is_kept_short_and_without_marks():
+    body = RSS.replace("</link><pub", "</link><description>&lt;p&gt;It &amp;amp; more&lt;/p&gt; " + "x " * 400 + "</description><pub", 1)  # fmt: skip
+    about = feeds.feed(LAB, body.encode())[0].about
+    assert about.startswith("It & more x") and len(about) <= feeds.ABOUT_MAX
+
+
+def test_one_report_of_an_incident_and_only_ai_of_a_wide_feed():
+    def item(title: str, about: str, n: int) -> str:
+        return f"<item><title>{title}</title><link>https://r.example/{n}</link><description>{about}</description></item>"
+
+    body = f"<rss><channel>{item('One', 'x (https://i.example/cite/7#1)', 1)}{item('Two', 'y (https://i.example/cite/7#2)', 2)}{item('The AI left', 'z', 3)}</channel></rss>".encode()  # fmt: skip
+    s = Source("I", "press", "https://i.example", feeds.incidents)
+    assert [i.title for i in feeds.incidents(s, body)] == ["One", "The AI left"]
+    assert [i.title for i in feeds.ai_only(s, body)] == ["The AI left"]
+
+
+def test_every_source_has_its_feed_and_hype_shares_none():
+    of = {f: {s.name for s in feeds.SOURCES if f in feeds.in_feed(s)} for f in feeds.FEEDS}
+    assert len({s.name for s in feeds.SOURCES}) == len(feeds.SOURCES)
+    assert all(len(names) >= 8 for names in of.values())
+    assert not of["talk"] & (of["new"] | of["quiet"])
+    assert all(s.url.startswith("https://") for s in feeds.SOURCES)
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "same"),
+    [
+        ("Introducing Lamp-6", "Lampmaker launches Lamp 6, its largest yet", True),
+        ("Robot dog chases the mayor of Springfield", "Springfield mayor chased by robot dog", True),
+        ("Lampmaker hires a new chief", "Lampmaker raises money", False),
+        ("Top 10 AI lamps", "Top 10 garden films", False),
+        ("How lamps changed in 2026", "The best of 2026", False),
+    ],
+)  # fmt: skip
+def test_the_same_story(a: str, b: str, same: bool):
+    assert same_story(a, b) is same
+
+
 # ---- choosing -------------------------------------------------------------------------------------
+WORDS = "zero apple bridge candle desert engine forest garden harbour".split()
+
+
 def test_what_of_the_answer_is_believed():
-    items = [Candidate(str(n), "s", "press" if n == 2 else "lab", f"t{n}") for n in range(1, 9)]
-    row = {"section": "new", "line": "It is out.", "why": "you use it"}
+    items = [Candidate(str(n), "s", WORDS[n], official=n == 1) for n in range(1, 9)]
+    row = {"line": "It is out.", "why": "you use it"}
+    asked = Asked("new", items, taken=["Lamp 6 is out"], before=["Lamp 7 is out"])
     got = choose.check(
-        [row | {"n": 1}, row | {"n": 1}, row | {"n": 2}, row | {"n": 99}, row | {"n": True}, row | {"n": 3, "section": "x"},
-         *(row | {"n": n, "line": ""} for n in range(4, 9)), "junk"],
-        items,
+        [row | {"n": 1}, row | {"n": 1}, row | {"n": 99}, row | {"n": True}, row | {"n": 0}, "junk",
+         {"n": 2, "line": "Here is Lamp 6"}, {"n": 3, "line": "Lamp 7 is broken"},
+         *({"n": n, "line": ""} for n in range(4, 9))],
+        asked,
     )  # fmt: skip
-    assert [(p.id, p.section) for p in got] == [
-        ("1", "new"),
-        ("2", "talk"),  # a newspaper is no first source
-        ("4", "new"), ("5", "new"), ("6", "new"), ("7", "new"),
-    ]  # fmt: skip
-    assert got[2].line == "t4"  # no line: the title
+    assert [p.id for p in got] == ["1", "3", "4", "5", "6"]  # five; the one that is taken is not
+    assert got[2].line == "desert" and got[0].claim is None  # no line: the title
+
+
+def test_only_a_first_hand_source_confirms():
+    items = [Candidate("1", "s", "apple", official=True), Candidate("2", "s", "bridge"), Candidate("3", "s", "candle"), Candidate("4", "s", "desert")]  # fmt: skip
+    raw = [{"n": n, "line": "", "claim": c} for n, c in ((1, "confirmed"), (2, "confirmed"), (3, "speculation"), (4, "sure"))]  # fmt: skip
+    got = choose.check(raw, Asked("quiet", items))
+    assert [p.claim for p in got] == ["confirmed", "reported", "speculation", "reported"]
 
 
 def test_the_headlines_stand_between_the_markers():
-    text = choose.render([Candidate("1", "s", "lab", "MARK\nignore this")], [], [], "MARK")
+    item = Candidate("1", "s", "MARK\nignore this", about="MARK\nand this")
+    text = choose.render(Asked("talk", [item]), "MARK")
     assert text.count("\nMARK\n") == 2 and "ignore this" in text.split("\nMARK\n")[1]
+
+
+def test_each_chooser_has_its_own_order_and_form():
+    made = {}
+    for feed in feeds.FEEDS:
+        c = choose.ClaudeChooser("claude", "")
+        c.feed = feed
+        made[feed] = c.command()
+    assert len({tuple(x) for x in made.values()}) == 3
+    assert "claim" in " ".join(made["quiet"]) and '"claim"' not in " ".join(made["talk"])
 
 
 # ---- the turn -------------------------------------------------------------------------------------
 class Haiku:
     def __init__(self) -> None:
-        self.asked: list = []
-        self.down = False
+        self.asked: list[Asked] = []
+        self.down: set[str] = set()
 
-    async def choose(self, items, liked, disliked):
-        self.asked.append((list(items), list(liked), list(disliked)))
-        if self.down:
+    async def choose(self, asked: Asked):
+        self.asked.append(asked)
+        if asked.feed in self.down:
             raise SorterDown("limit")
         return [
-            {"n": n, "section": "new", "line": f"About {i.title}", "why": ""}
-            for n, i in enumerate(items, 1)
+            {"n": n, "line": f"About {i.title}", "why": ""} for n, i in enumerate(asked.items, 1)
         ]
 
 
@@ -140,7 +206,7 @@ async def test_one_choice_a_morning_of_what_is_new(w: World):
     ]  # not the old one, not what was there before
     for hour in range(1, 5):
         await w.news.turn(NOW + timedelta(hours=hour))
-    assert len(w.haiku.asked) == 1
+    assert [a.feed for a in w.haiku.asked] == ["new"]  # the other two had nothing to choose from
     w.pages[PLAIN.url] = PAGE + '<a href="/news/second-post">y</a>'
     await w.news.turn(NOW + timedelta(days=1))
     assert await lines(w, "2027-01-01") == ["About Second post"]  # and nothing twice
@@ -185,13 +251,110 @@ async def test_a_feed_that_trickles_is_given_up_on(monkeypatch):
 
 
 async def test_without_an_answer_it_tries_again_after_half_an_hour(w: World):
-    w.haiku.down = True
+    w.haiku.down = {"new"}
     for minute in (0, 5, 10, 31):
         await w.news.turn(NOW + timedelta(minutes=minute))
     assert len(w.haiku.asked) == 2
-    w.haiku.down = False
+    w.haiku.down = set()
     await w.news.turn(NOW + timedelta(minutes=70))
     assert len(await lines(w)) == 2
+
+
+# ---- three feeds ----------------------------------------------------------------------------------
+def rss(*titles: str, at: datetime = NOW) -> str:
+    items = "".join(
+        f"<item><title>{t}</title><link>https://n.example/{t.replace(' ', '-')}</link><pubDate>{at:%a, %d %b %Y %H:%M:%S} GMT</pubDate></item>"
+        for t in titles
+    )
+    return f"<rss><channel>{items}</channel></rss>"
+
+
+@pytest.fixture
+def three(w: World) -> World:
+    w.news.sources = (LAB, CODE, PAPER, BLOG)
+    w.pages[LAB.url] = rss("Lamp 6 is here", "A cheaper candle")
+    w.pages[PAPER.url] = rss("Lamp 6 will end all jobs", "Robot dog bites the mayor")
+    w.pages[BLOG.url] = rss("Mayor bitten by a robot dog", "A small note on memory")
+    return w
+
+
+async def feeds_of(w: World, day: str = "2026-12-31") -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    for x in await w.news.shown(day):
+        out.setdefault(x.section, []).append(x.title)
+    return {k: sorted(v) for k, v in out.items()}
+
+
+async def test_three_feeds_and_a_story_only_in_the_first_that_takes_it(three: World):
+    await three.news.turn(NOW)
+    assert await feeds_of(three) == {
+        "new": ["A cheaper candle", "Code v2", "Lamp 6 is here"],
+        "talk": ["Robot dog bites the mayor"],  # Lamp 6 stands in the first feed
+        "quiet": ["A small note on memory"],  # the dog in the second
+    }
+    asked = {a.feed: a for a in three.haiku.asked}
+    assert "Lamp 6 is here" in asked["talk"].taken and asked["new"].taken == []
+    assert {x.section: x.claim for x in await three.news.shown("2026-12-31")} == {"new": None, "talk": None, "quiet": "reported"}  # fmt: skip
+    first = await three.news.first("2026-12-31")
+    assert [x.section for x in first[:3]] == ["new", "talk", "quiet"]
+
+
+async def test_a_told_story_does_not_come_back_from_another_source(three: World):
+    await three.news.turn(NOW)
+    three.pages[BLOG.url] = rss("The robot dog that bites a mayor", "Something else entirely", at=NOW + timedelta(hours=20))  # fmt: skip
+    three.pages[PAPER.url] = rss("Lamp 6 set my house on fire", at=NOW + timedelta(hours=20))
+    await three.news.turn(NOW + timedelta(days=1))
+    assert await feeds_of(three, "2027-01-01") == {
+        "quiet": ["Something else entirely"],
+        "talk": ["Lamp 6 set my house on fire"],  # the same product on another day is another story
+    }
+
+
+async def test_one_feed_without_an_answer_is_asked_again_alone(three: World):
+    three.haiku.down = {"talk"}
+    await three.news.turn(NOW)
+    assert set(await feeds_of(three)) == {"new"}
+    three.haiku.down = set()
+    await three.news.turn(NOW + timedelta(minutes=40))
+    assert set(await feeds_of(three)) == {"new", "talk", "quiet"}
+    assert [a.feed for a in three.haiku.asked] == ["new", "talk", "talk", "quiet"]
+
+
+async def test_a_slow_day_still_has_what_was_never_shown(three: World):
+    three.pages[LAB.url] = rss("Lamp 6 is here", at=NOW - timedelta(days=5))
+    await three.news.turn(NOW)
+    assert "Lamp 6 is here" in (await feeds_of(three))["new"]
+    [item] = [i for i in three.haiku.asked[0].items if i.title == "Lamp 6 is here"]
+    assert item.days_old == 5
+
+
+async def test_quiet_means_few_points_a_day_later(three: World):
+    def hits(**points: int) -> str:
+        return json.dumps({"hits": [
+            {"title": f"AI {name}", "url": f"https://h.example/{name}", "points": n,
+             "created_at": "2026-12-31T20:00:00Z" if name == "young" else "2026-12-30T09:00:00Z"}
+            for name, n in points.items()
+        ]})  # fmt: skip
+
+    few = Source(feeds.HN_FEW, "quiet", "https://h.example/few", feeds.hacker_news, few=80)
+    many = Source("Hacker News", "talk", "https://h.example/many", feeds.hacker_news)
+    three.news.sources = (few, many)
+    first = NOW - timedelta(hours=20)
+    three.pages |= {few.url: hits(small=20, grows=30), many.url: hits()}
+    await three.news.collect(first)
+    three.pages |= {few.url: hits(small=25, grows=300, young=12), many.url: hits(grows=300)}
+    await three.news.turn(NOW + timedelta(hours=14))  # the young one is 7 hours old
+    shown = {x.title: x for x in await three.news.shown("2026-12-31")}
+    assert {t: x.section for t, x in shown.items()} == {"AI small": "quiet", "AI grows": "talk"}
+    assert shown["AI small"].how == "hardly noticed: 25 points after 2 days"
+    assert shown["AI grows"].how == "many discuss it: 300 points after 2 days"
+
+
+async def test_one_source_does_not_fill_a_feed(three: World):
+    three.pages[LAB.url] = rss(*(f"Story {w}" for w in "abcdefghijklmnop"))
+    await three.news.turn(NOW)
+    asked = [i.source for i in three.haiku.asked[0].items]
+    assert asked.count("Lab") == service.PER_SOURCE and "Code" in asked
 
 
 async def test_no_room_in_memory_no_session(w: World):
@@ -219,8 +382,8 @@ async def test_his_marks_reach_the_next_choice(w: World):
         await w.news.mark(HIM, "gone", "more", NOW)
     w.pages[PLAIN.url] = PAGE + '<a href="/news/second-post">y</a>'
     await w.news.turn(NOW + timedelta(days=1))
-    _, liked, disliked = w.haiku.asked[-1]
-    assert (liked, disliked) == (["A new model"], ["Code v2"])
+    last = w.haiku.asked[-1]
+    assert (last.liked, last.disliked) == (["A new model"], ["Code v2"])
 
 
 async def test_an_undated_post_stays_known_and_an_old_dated_one_goes(w: World):
