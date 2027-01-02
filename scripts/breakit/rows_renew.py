@@ -9,13 +9,13 @@ import sys
 import time
 from pathlib import Path
 
-from hub_teams.resources import control
-from scripts.breakit import copy, team
+from hub_teams.resources import control, renew
+from scripts.breakit import copy, rows_node, team
 from scripts.breakit.rows import GREEN, RED, Result, row
 
 HOLDS_MB, GROWN_MB = 160, 100
 STANDIN = """#!__PYTHON__
-import json, os, sys, time, urllib.request
+import json, os, subprocess, sys, time, urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -68,6 +68,10 @@ def box():
     sys.stdout.flush()
 
 
+# as the member's own SessionStart does: where its rings go from now on (a new start is a new pane)
+if hook := os.environ.get("AGENT_TEAM_DIR"):
+    subprocess.run(["python3", hook + "/bin/hub_hook.py", "member-wake"], text=True, capture_output=True, timeout=30,
+                   input=json.dumps({"session_id": sid, "cwd": os.getcwd()}))
 read()  # a new team's welcome: done with before it says it is there
 note("starts.jsonl", mode=mode)
 box()
@@ -96,9 +100,13 @@ def _renew(c: copy.Copy, r: Result, name: str, **plant: str) -> None:
         text = text.replace(f"__{key}__", value)
     claude.write_text(text)
     claude.chmod(0o755)
+    rows_node.ensure(c)  # it types the ring
     team.supervisor(c)  # its identity
     c.stop_job("team-supervisor")
     env = team.supervisor_env(c, DRILL_REFRESH_MB=str(GROWN_MB), **plant) | {"TEAM_CLAUDE": str(claude)}  # fmt: skip
+    (teams / renew.STATE).unlink(
+        missing_ok=True
+    )  # the row before this one had its turn: one in 10 minutes
     c.start_job("team-supervisor", [sys.executable, "-m", "scripts.breakit.supervise"], env)
     engineer, lead = f"{name}-engineer-1", f"{name}-lead-1"
     starts, read = state / "starts.jsonl", state / "read.jsonl"
@@ -107,7 +115,7 @@ def _renew(c: copy.Copy, r: Result, name: str, **plant: str) -> None:
         return [x for x in _lines(starts) if x["agent"] == engineer]
 
     try:
-        team.create(c, name, "Renew drill")
+        team.create(c, name, f"Drill {name}")
         if copy.wait_for(lambda: bool(mine()), 480, 2) is None:
             raise RuntimeError(f"the drill team did not come up: {team.run_states(c, name)[-3:]}")
         if pid := team.server_pid(c):
@@ -134,7 +142,7 @@ def _renew(c: copy.Copy, r: Result, name: str, **plant: str) -> None:
         r.recovered = f"next message read in {where}" if got else "the next message was not read"
 
         def said() -> str:
-            return next((str(x["what"]) for x in _lines(teams / "did.jsonl") if x.get("practice") is False), "")  # fmt: skip
+            return next((str(x["what"]) for x in _lines(teams / "did.jsonl") if x.get("practice") is False and engineer in str(x["what"])), "")  # fmt: skip
 
         copy.wait_for(lambda: bool(said()), 240, 2)
         again = len(mine()) - before
