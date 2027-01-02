@@ -93,6 +93,8 @@ def row(machine: tuple[int, int] | None) -> dict:
 def test_its_row_says_what_it_would_have_said_and_the_level_stays():
     assert row(None)["free"] is None and row(None)["text"] == "not known"
     assert row((GIB, 2 * GIB))["text"] == "1.0 GB free of 2.0 GB"
-    assert "would be" not in str(row((GIB, 2 * GIB)))
-    assert "would be tight" in str(row((400 * 1024**2, 2 * GIB)))
-    assert "would be danger" in str(row((100 * 1024**2, 2 * GIB)))
+    # one sentence for both levels: what it means, not a level's name
+    little = "too little for a new database"
+    assert little not in str(row((GIB, 2 * GIB)))
+    assert little in str(row((400 * 1024**2, 2 * GIB)))
+    assert little in str(row((100 * 1024**2, 2 * GIB)))
