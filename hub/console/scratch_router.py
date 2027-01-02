@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse
 
 from hub.auth.deps import AuthContext
+from hub.console import timefmt
 from hub.console.compress import Compressed
 from hub.console.home_next_router import _him, _on, _reader
 from hub.console.text import clean
@@ -45,7 +46,7 @@ def _row(n: Note, now: datetime) -> dict[str, Any]:
     return {
         "id": n.id, "text": text, "short": clean(text, 220), "long": len(text) > 220 or "\n" in text, "state": n.state,
         "word": n.said or (_goes_in(n, now) if n.state == "waiting" else WORD[n.state]), "tone": TONE.get(n.state, ""),
-        "source": clean(n.source, 60),
+        "source": clean(n.source, 60), "sent": timefmt.at12(n.created_at.isoformat()),
         "routes": [
             {
                 "id": r.id, "title": clean(r.title, 80), "name": clean(r.name, 80), "chosen": r.chosen, "state": r.state,
