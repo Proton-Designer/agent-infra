@@ -124,6 +124,8 @@ def test_only_a_member_with_the_right_on_a_switched_on_host_is_asked_to(tmp_path
         monkeypatch.setenv("BRAIN_CARD_NOTES", switch)
         for m in spec.members:
             env = launcher.render_settings(spec, m)["env"]
+            adopted = launcher.adopted_settings(spec, m).get("env", {})  # an adopted member too
+            assert ("BRAIN_CARD_NOTES" in adopted) == ("BRAIN_CARD_NOTES" in env)
             assert (
                 ("BRAIN_CARD_NOTES" in env)
                 == ("BRAIN_INDEX_NOTE" in env)
