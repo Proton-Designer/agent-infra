@@ -91,11 +91,8 @@ def both_spellings(busy: set[str]) -> set[str]:
     out = set(busy)
     for path in busy:
         out.add(os.path.realpath(path))
-        for short in ("/var/", "/tmp/", "/etc/"):  # macOS: links into /private
-            if path.startswith("/private" + short):
-                out.add(path.removeprefix("/private"))
-            elif path.startswith(short):
-                out.add("/private" + path)
+        if path.startswith(("/private/var/", "/private/tmp/")):  # macOS: /var and /tmp lead there
+            out.add(path.removeprefix("/private"))
     return out
 
 
