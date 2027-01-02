@@ -60,8 +60,11 @@ def test_a_reload_of_a_full_chat_does_not_move() -> None:
             moved.append(
                 (page.js("+window.__cls.toFixed(3)"), page.js("JSON.stringify(window.__moved)"))
             )
-        print("MOVED", moved[0])  # shown with -s, and by pytest when it fails
         assert max(v for v, _ in moved) < 0.02, moved
+        page.size(390, 844, True)
+        page.goto(base + "/dashboard/channels/dm:ayman:pal", 2.5)
+        phone = (page.js("+window.__cls.toFixed(3)"), page.js("JSON.stringify(window.__moved)"))
+        assert phone[0] < 0.02, phone
     finally:
         qa.stop(browser)
         qa.stop(hub)

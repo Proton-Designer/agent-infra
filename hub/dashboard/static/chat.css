@@ -135,5 +135,5 @@ ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg.found .mtext { box-shado
 @media (max-width:760px) { .cmp-field textarea, .cmp-mirror { font-size:16px; padding:10px 6px; } .cmp-btn, form[data-composer] .cmp-send { width:44px; height:44px; line-height:44px; } .cmp-left { gap:0; } .cmp-left, .cmp-right { padding-bottom:0; } .cmp { padding:3px 4px; border-radius:24px; } }
 
 /* a conversation is shown once chat.js has drawn its rows (no reflow under the reader's eyes); shown anyway after 2 s if that never happens */
-ul.bubbles[data-chat]:not(.chat-feed) { visibility:hidden; animation:chat-show 0s linear 2s forwards; }
+ul.bubbles[data-chat]:not(.chat-feed), ul.bubbles.settling { visibility:hidden; animation:chat-show 0s linear 2s forwards; }
 @keyframes chat-show { to { visibility:visible; } }
