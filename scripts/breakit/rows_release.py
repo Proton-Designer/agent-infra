@@ -169,7 +169,7 @@ FALLBACK = '[ "$seen" -ge 4 ]'  # scripts/heartbeat.sh: this many of its runs wi
 def _dying_keeper(c: copy.Copy, r: Result, no_way_back: bool) -> None:
     root = c.root / f"keeper-{r.key}"
     release, data = root / "release", root / "data"
-    for name in ("scripts", "ops"):
+    for name in ("scripts", "ops", "integrations/launchd"):
         shutil.copytree(copy.REPO / name, release / name, ignore=shutil.ignore_patterns("__pycache__", "breakit"))  # fmt: skip
     data.mkdir(mode=0o700)
     # the copy's environment: its launchctl and its LaunchAgents folder are the drill's own

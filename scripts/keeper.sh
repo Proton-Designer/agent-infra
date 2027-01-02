@@ -44,7 +44,9 @@ keeper() { "$python" -I -S -B "$@"; }
 # A run that began before the adoption may still write its sign of life just after it: only one a minute later counts.
 proven() {
   local mark beat
-  mark="$(date -r "$RUN/keeper.unproven" +%s 2>/dev/null)" && beat="$(date -r "$RUN/beats/keeper.json" +%s 2>/dev/null)" && [ $((beat - mark)) -ge 60 ]
+  # shellcheck source=../integrations/launchd/lib.sh
+  . "$REPO/integrations/launchd/lib.sh" 2>/dev/null  # here only: a run of the keeper must not need it
+  mark="$(file_time "$RUN/keeper.unproven" %s 2>/dev/null)" && beat="$(file_time "$RUN/beats/keeper.json" %s 2>/dev/null)" && [ $((beat - mark)) -ge 60 ]
 }
 case "${1:-}" in
   check) keeper "$REPO/ops/keeper_run.py" check ;;

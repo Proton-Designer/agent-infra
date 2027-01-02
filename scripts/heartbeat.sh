@@ -60,6 +60,9 @@ limit() {
 mkdir -p "$STATE" && chmod 700 "$STATE"
 trap ': >"$STATE/beat"' EXIT  # this run came to its end, whatever it found: the keeper looks at the age of this file
 
+# shellcheck source=../integrations/launchd/lib.sh
+. "$(dirname "$0")/../integrations/launchd/lib.sh" 2>/dev/null || say "heartbeat: integrations/launchd/lib.sh is not beside scripts/: with a full disk it cannot count"
+
 KEEPER_BEAT="$DATA/run/beats/keeper.json"  # gone when the keeper was taken out on purpose
 if [ -e "$KEEPER_BEAT" ] && [ -n "$(find "$KEEPER_BEAT" -mmin +5 2>/dev/null)" ]; then
   tries="$(cat "$STATE/keeper.tries" 2>/dev/null || echo 0)"
@@ -77,7 +80,7 @@ fi
 
 UNPROVEN="$DATA/run/keeper.unproven"  # written by scripts/keeper.sh adopt
 if [ -e "$UNPROVEN" ] && [ -e "$KEEPER_BEAT" ]; then
-  mark="$(date -r "$UNPROVEN" +%s 2>/dev/null)" && last="$(date -r "$KEEPER_BEAT" +%s 2>/dev/null)" || mark="" last=""
+  mark="$(file_time "$UNPROVEN" %s 2>/dev/null)" && last="$(file_time "$KEEPER_BEAT" %s 2>/dev/null)" || mark="" last=""
   if [ -n "$mark" ] && [ $((last - mark)) -ge 60 ]; then  # a run that began before the adoption ends within a minute of it
     rm -f "$UNPROVEN" "$STATE/keeper.unproven"
   elif [ -n "$mark" ]; then
@@ -141,8 +144,6 @@ request() {
 # written there, not even an empty file, but the time of a file that is there can be set). `count`: the minutes since
 # the start of 1 Jan 2000 are the number of failed checks in a row, 1439 at most. `rang`, `again`: the year 2001 = this outage has
 # been told, and told a second time.
-# shellcheck source=../integrations/launchd/lib.sh
-. "$(dirname "$0")/../integrations/launchd/lib.sh" 2>/dev/null || say "heartbeat: integrations/launchd/lib.sh is not beside scripts/: with a full disk it cannot count"
 year_of() { file_time "$1" %Y 2>/dev/null; }
 set_time() { { [ -e "$1" ] || : >"$1"; } 2>/dev/null; touch -c -t "$2" "$1" 2>/dev/null; }
 keep_fails() {
@@ -163,7 +164,7 @@ fi
 # away (hub/messages/attention.py). A file still there after 15 minutes goes straight to the phone after all.
 TELL_S="${HEARTBEAT_TELL_S:-900}"
 for_the_hub() {
-  case "$1" in keeper-hub | keeper-python | keeper-newcopy) return 1 ;; keeper-* | settings | keychain) ;; *) return 1 ;; esac
+  case "$1" in keeper-hub | keeper-python) return 1 ;; keeper-* | settings | keychain) ;; *) return 1 ;; esac
   printf 'url = "%s"\n' "$HUB/readyz" | "$CURL" -q -s --max-time 5 --noproxy '127.0.0.1' -K - 2>/dev/null | grep -q '"status":"ready"'
 }
 # The hub reads `alerts` once it is back, to record what rang and count it against the day's push budget.
