@@ -1,6 +1,6 @@
 <section id="alerts" class="t-card" data-qa="alert-levels"><h2>Alerts</h2>
 <p class="muted">Four levels. Only “now” rings. Shadow changes nothing and shows here how loud each alert would be.</p>
-<div class="n-list n-scroll">{% for name, words in alerts.levels.items() %}<p><b>{{ name }}</b> · {{ words }}</p>{% endfor %}</div>
+<div class="al-levels"><div class="n-list n-scroll">{% for name, words in alerts.levels.items() %}<p><b>{{ name }}</b> · {{ words }}</p>{% endfor %}</div></div>
 <div class="seg" role="group" aria-label="Alerts">{% for m, label in (("off", "Off"), ("shadow", "Shadow"), ("on", "On")) %}<button type="button" aria-pressed="{{ 'true' if alerts.mode == m else 'false' }}" hx-post="/dashboard/setup/alerts" hx-vals='{"mode": "{{ m }}"}' hx-target="#alerts" hx-swap="outerHTML">{{ label }}</button>{% endfor %}</div>
 <div class="n-list n-scroll">{% for r in alerts.rows %}<p><b>{{ {"msg": "message", "input": "question for you", "unread": "unread message"}.get(r.what, r.what) }}</b> · {{ r.level }} · {% if r.pushed_at %}rang {{ r.pushed_at|w12 }}{% elif r.state == "queued" %}waiting to ring{% elif r.state == "held" %}held: the day’s limit{% elif r.state == "repeat" %}same event, not again{% else %}listed, {{ r.created_at|w12 }}{% endif %}{% if r.repeats %} · {{ r.repeats }} more time(s){% endif %}</p>{% else %}<p class="muted">No alert yet.</p>{% endfor %}</div>
 </section>
