@@ -1,5 +1,5 @@
 """Item 41, the whole way on a throwaway hub: a made-up conversation file, read by the machine's reader, told over real HTTP; the lead
-presses with hub-card, Ayman presses in a real browser, and the answers hang on the cards."""
+is refused the press, Ayman presses in a real browser, and the answer hangs on the card."""
 
 from __future__ import annotations
 
@@ -92,32 +92,19 @@ def test_from_the_conversation_file_to_the_answer_on_the_card(monkeypatch) -> No
             assert got == [(LEAD,)]
             return k
 
-        # the lead, with the command
-        first = card("Paint the shed")
-        env = os.environ | {"HUB_URL": base, "HUB_TOKEN": tok[E1]}
-        cmd = [
-            sys.executable,
-            str(ROOT / "hub_teams/assets/hub_card.py"),
-            "another-model",
-            first,
-        ]
-        no = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=30)
-        assert no.returncode == 1 and "only Ayman" in no.stderr  # its own card: not by itself
-        yes = subprocess.run(
-            cmd, env=env | {"HUB_TOKEN": tok[LEAD]}, capture_output=True, text=True, timeout=30
-        )
-        assert yes.returncode == 0 and "not checked" in yes.stdout, yes.stderr
+        k = card("Paint the door")
+        cmd = [sys.executable, str(ROOT / "hub_teams/assets/hub_card.py"), "another-model", k]
+        for who in (E1, LEAD):  # neither its holder nor the lead: Ayman alone
+            env = os.environ | {"HUB_URL": base, "HUB_TOKEN": tok[who]}
+            no = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=30)
+            assert no.returncode == 1 and "only Ayman" in no.stderr
 
-        # Ayman, with the button
-        call(tok[LEAD], "POST", f"/v1/tasks/{first}/unblock", {"note": "read it"})
-        call(tok[E1], "PUT", f"/v1/tasks/{first}/stage", {"stage": "review"})
-        second = card("Paint the door")
         browser = qa.start_browser(exe, tmp, 0)
         page = qa.Page(qa.browser_port(tmp, browser))
         page.origin = base
         qa.login(page, base, owner)
         page.size(1280, 1000, False)
-        show = f"/dashboard/work/loose/{second}"
+        show = f"/dashboard/work/loose/{k}"
 
         def open_card() -> None:
             page.goto(f"{base}/dashboard/work", 1.0)
@@ -126,6 +113,9 @@ def test_from_the_conversation_file_to_the_answer_on_the_card(monkeypatch) -> No
             time.sleep(1)  # the drawer has slid in: a click lands where it was aimed
 
         open_card()
+        assert "stays on this Mac" in page.js(
+            "document.querySelector('[data-qa=other-where]').textContent"
+        )
         page.click("[data-qa=another-model] button")
         qa.until(page, "!document.querySelector('[data-qa=another-model]')", "the press")
         time.sleep(0.5)

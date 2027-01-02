@@ -8,8 +8,8 @@
                                                                        (lead) a card for them, which wakes them; the three
                                                                        fields default to those lines of the spec file
     hub-card reassign <card id> <assignee>                             (lead, owner)
-    hub-card another-model <card id>                                   (lead) a card the model refused goes to another model; its
-                                                                       answer comes back as a file on the card, not checked
+    hub-card another-model <card id>                                   (owner only; a lead is refused) a card the model refused goes
+                                                                       to another model; the answer is a file on the card, not checked
     hub-card parent <card id> <parent card id>|none                    (lead, owner) one step of a larger job; the parent's stage
                                                                        then follows its children. dispatch also takes --parent
     hub-card sent <member> --card <id> | --new "title" [--spec <path>] (send-to-agent.sh) a task typed into a pane is a card in

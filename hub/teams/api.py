@@ -762,7 +762,7 @@ async def another_model(
     ctx: AuthContext = Depends(current_agent),
     db: Database = Depends(get_db),
 ) -> dict[str, Any]:
-    """Item 41: the press "Give it to another model" on a card the model refused. The lead of its team (not for its own card) or Ayman."""
+    """Item 41: the press "Give it to another model" on a card the model refused. Ayman only: every agent, a lead too, gets 403."""
     return await refusals.give(db, _st(request), ctx, task_id)
 
 

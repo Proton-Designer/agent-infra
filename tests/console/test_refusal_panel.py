@@ -37,6 +37,7 @@ async def test_ayman_presses_on_the_card_and_finds_the_answer_there(hub):
     panel = (await c.get(url)).text
     assert "The model refused this task" in panel and "computer security" in panel
     assert 'data-qa="another-model"' in panel and "Give it to another model" in panel
+    assert "It stays on this Mac." in panel
     assert (
         await c.post(f"{url}/another-model")
     ).status_code == 403  # not without his session's own form
@@ -46,3 +47,22 @@ async def test_ayman_presses_on_the_card_and_finds_the_answer_there(hub):
     assert 'data-qa="another-model"' not in panel  # one press, one answer
     again = await c.post(f"{url}/another-model", headers=HX)
     assert again.status_code == 409 and "already" in again.text
+
+
+async def test_a_refusal_of_another_kind_says_so_and_has_no_button(hub):
+    c, pid = await setup(hub)
+    hub.app.state.settings.refusal_route = True
+    made = await c.post("/dashboard/work/tasks", headers=HX, data={"project": pid, "title": "Mix"})
+    card = made.json()["id"]
+    async with hub.db.write() as w:
+        await w.execute("UPDATE tasks SET state='working' WHERE message_id=?", (card,))
+    row = await hub.db.fetchone(
+        "SELECT team_id, assignee_id FROM tasks WHERE message_id=?", (card,)
+    )
+    team = await hub.db.fetchone("SELECT * FROM teams WHERE id=?", (row["team_id"],))
+    fact = [{"at": datetime.now(UTC).isoformat(), "model": "claude-opus-5-6", "kind": "bio"}]
+    await refusals.told(hub.db, hub.app.state, team, row["assignee_id"], fact)
+    url = f"/dashboard/work/tasks/{card}"
+    panel = (await c.get(url)).text
+    assert refusals.NOT_GIVEN in panel and 'data-qa="another-model"' not in panel
+    assert (await c.post(f"{url}/another-model", headers=HX)).status_code == 409

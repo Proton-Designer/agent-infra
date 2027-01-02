@@ -26,12 +26,16 @@ class Answer:
 
 class OtherModel(Protocol):
     name: str
+    sends_to: (
+        str | None
+    )  # None: it stays on this machine. Else who gets the title and the details, in words Ayman reads
 
     async def answer(self, card: Card) -> Answer: ...
 
 
 class StandIn:
     name = "stand-in on this machine"
+    sends_to: str | None = None
 
     async def answer(self, card: Card) -> Answer:
         return Answer(
@@ -41,6 +45,13 @@ class StandIn:
             "Nothing left this machine.\n\n"
             f"Title: {card.title}\n"
         )
+
+
+def where(model: OtherModel) -> str:
+    """Beside the button, before he presses."""
+    if model.sends_to is None:
+        return "It stays on this Mac."
+    return f"It sends the title and details to {model.sends_to}."
 
 
 def chosen() -> OtherModel:

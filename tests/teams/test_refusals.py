@@ -1,6 +1,6 @@
 # ruff: noqa: F811
-"""Item 41, the hub's side: a refusal is one line and one wait on the lead; another model gets the card only by a press of Ayman or
-the lead, gets its title and details only, and nothing leaves the machine. All refusals here are made up."""
+"""Item 41, the hub's side: a refusal is one line and one wait on the lead; another model gets the card only by a press of Ayman,
+gets its title and details only, and nothing leaves the machine. All refusals here are made up."""
 
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ from hub.auth.deps import AuthContext
 from hub.messages import attachments as atts
 from hub.rooms.errors import HubError
 from hub.teams import blockers, other_model, refusals
+from hub_teams.refusals import KINDS
 from tests.teams.conftest import hub, make_team  # noqa: F401
 
 LEAD, E1, E2 = "kg2-lead-1", "kg2-engineer-1", "kg2-engineer-2"
@@ -85,8 +86,18 @@ async def t(hub):
     return made
 
 
-async def press(t, k: str, who: str = "lead"):
-    return await t.call(who, "POST", f"/v1/tasks/{k}/another-model")
+async def press(hub, k: str, ctx: AuthContext = AYMAN) -> Any:
+    """The answer, or the status the press was refused with."""
+    try:
+        return await refusals.give(hub.db, hub.app.state, ctx, k)
+    except HubError as e:
+        return e.status_code
+
+
+async def shown(hub, k: str, ctx: AuthContext = AYMAN) -> dict[str, Any]:
+    got = await refusals.on_card(hub.db, hub.app.state, ctx, k)
+    assert got is not None
+    return got
 
 
 async def answers(hub) -> int:
@@ -99,15 +110,13 @@ async def test_off_nothing_is_kept_asked_for_or_shown(hub, t):
     got = await report(t, fact())
     assert "refusal_route" not in got
     assert await one(hub, "SELECT COUNT(*) FROM refusals") == 0 and not await waits(hub, k)
-    assert (await press(t, k)).status_code == 404
+    assert await press(hub, k) == 404
     hub.app.state.settings.refusal_route = True
     assert (await report(t))["refusal_route"] is True
     await report(t, fact())
     hub.app.state.settings.refusal_route = False  # switched off while a card waits
     assert await refusals.on_card(hub.db, hub.app.state, AYMAN, k) is None
-    with pytest.raises(HubError):
-        await refusals.give(hub.db, hub.app.state, AYMAN, k)
-    assert await answers(hub) == 0
+    assert await press(hub, k) == 404 and await answers(hub) == 0
 
 
 async def test_a_refusal_waits_for_the_lead_and_a_second_one_sends_nothing(hub, t):
@@ -119,7 +128,7 @@ async def test_a_refusal_waits_for_the_lead_and_a_second_one_sends_nothing(hub, 
     assert (wait["on_kind"], wait["on_id"], wait["created_by"]) == ("agent", LEAD, "system")
     assert wait["reason"].startswith("the model refused this task (claude-opus-5-6: computer security)")  # fmt: skip
     said = await to_lead(hub)
-    assert len(said) == 1 and f"hub-card another-model {k}" in said[0]
+    assert len(said) == 1 and "Ayman can give it to another model" in said[0]
     n = await one(hub, "SELECT COUNT(*) FROM messages")
     await report(t, first, fact(1, "bio"))
     (again,) = await waits(hub, k)
@@ -138,7 +147,7 @@ async def test_only_the_five_facts_are_kept_whatever_a_host_sends(hub, t):
         fact(9, SECRET, SECRET, explanation=SECRET, text=SECRET),
         fact(8, {"x": SECRET}, [SECRET]),
         {"at": SECRET, "model": SECRET, "kind": SECRET},
-        fact(7200),  # two hours old
+        fact(2 * 86400),  # two days old
         fact(-600),  # from the future
     )
     rows = await hub.db.fetchall("SELECT * FROM refusals")
@@ -150,8 +159,15 @@ async def test_only_the_five_facts_are_kept_whatever_a_host_sends(hub, t):
 
 
 async def test_a_refusal_without_a_card_or_on_a_card_that_waits_already(hub, t):
-    await report(t, fact(3))
+    told_before = fact(3)
+    await report(t, told_before)
     assert await one(hub, "SELECT task_id FROM refusals") is None and await to_lead(hub) == []
+    writes: list[int] = []
+    plain = hub.db.write
+    hub.db.write = lambda *a, **kw: writes.append(1) or plain(*a, **kw)
+    await refusals.told(hub.db, hub.app.state, {"id": "kg2"}, E1, [told_before])
+    del hub.db.write
+    assert writes == []  # known and settled: looked at, not written again
     k = await card(t, hub)
     await report(t, fact(3600 - 60))  # before it took the card up: not about this card
     assert not await waits(hub, k)
@@ -160,7 +176,7 @@ async def test_a_refusal_without_a_card_or_on_a_card_that_waits_already(hub, t):
     await report(t, fact())
     (wait,) = await waits(hub, k)
     assert wait["on_id"] == E2 and wait["reason"] == "needs the key"
-    assert (await press(t, k)).status_code == 409
+    assert len((await shown(hub, k))["lines"]) == 1 and await press(hub, k) == 409
 
 
 async def test_nothing_while_the_hub_is_paused_and_afterwards_it_is_caught_up(hub, t, monkeypatch):
@@ -177,45 +193,51 @@ async def test_nothing_while_the_hub_is_paused_and_afterwards_it_is_caught_up(hu
     assert len(await waits(hub, k)) == 1
 
 
-# ---- never without a press of Ayman or the lead -----------------------------------------------------------------------------------
-async def test_who_may_press(hub, t):
+async def test_work_that_went_on_or_an_old_refusal_is_a_line_and_stops_no_card(hub, t):
     k = await card(t, hub)
-    await report(t, fact())
-    for who, code in (("e1", 403), ("e2", 403), ("director", 403), ("outsider", 404), ("lead_b", 404)):  # fmt: skip
-        assert (await press(t, k, who)).status_code == code, who
-    for who in ("system", "adm"):  # the hub itself, and an owner-tier identity that is not Ayman
-        ctx = AuthContext(who, "system", "owner", "permanent", None, frozenset(sc.ALL_SCOPES), "t")
-        with pytest.raises(HubError) as e:
-            await refusals.give(hub.db, hub.app.state, ctx, k)
-        assert e.value.status_code == 403
-    assert await answers(hub) == 0
-    r = await press(t, k)
-    assert r.status_code == 200 and r.json()["checked"] is False, r.text
-    assert await one(hub, "SELECT pressed_by FROM other_model_answers") == LEAD
-    assert (await press(t, k)).status_code == 409  # one press, one answer
-    assert len(await waits(hub, k)) == 1  # it still waits: the lead checks the answer
-
-
-async def test_a_lead_never_presses_for_itself(hub, t):
-    k = await card(t, hub, "lead")
-    await report(t, fact(), who=LEAD)
-    (wait,) = await waits(hub, k)
-    assert "or Ayman can give it" in wait["reason"] and "hub-card" not in wait["reason"]
-    assert (await press(t, k)).status_code == 403
-    # its own refusal, on a card that somebody else holds by now
     async with hub.db.write() as c:
-        await c.execute("UPDATE tasks SET assignee_id=? WHERE message_id=?", (E2, k))
-    assert (await press(t, k)).status_code == 403 and await answers(hub) == 0
-    got = await refusals.give(hub.db, hub.app.state, AYMAN, k)
-    assert got["file"]["name"] == refusals.FILE
+        await c.execute("UPDATE tasks SET claimed_at=? WHERE message_id=?", (at(90000), k))
+    await report(t, fact(9, over=True), fact(7200, "bio"))
+    assert not await waits(hub, k) and await to_lead(hub) == []
+    assert len((await shown(hub, k))["lines"]) == 2
+    await report(t, fact(1))
+    (wait,) = await waits(
+        hub, k
+    )  # a new one does stop it; and the old line of another kind still counts
+    assert "It is not given on" in wait["reason"] and await press(hub, k) == 409
 
 
-async def test_a_lead_that_took_the_card_over_does_not_press_either(hub, t):
+# ---- never without a press of Ayman ------------------------------------------------------------------------------------------------
+class Abroad(other_model.StandIn):
+    """Made up: a model that leaves the machine. It sends nothing either; it only says so."""
+
+    sends_to = "a provider in another country"
+
+
+@pytest.mark.parametrize("model", [other_model.StandIn, Abroad])
+async def test_only_ayman_presses_whatever_the_model(hub, t, monkeypatch, model):
+    monkeypatch.setattr(other_model, "chosen", model)
     k = await card(t, hub)
     await report(t, fact())
-    async with hub.db.write() as c:  # refused to the engineer, held by the lead by now
-        await c.execute("UPDATE tasks SET assignee_id=? WHERE message_id=?", (LEAD, k))
-    assert (await press(t, k)).status_code == 403 and await answers(hub) == 0
+    for who, code in (("lead", 403), ("e1", 403), ("e2", 403), ("director", 403), ("outsider", 404), ("lead_b", 404)):  # fmt: skip
+        r = await t.call(who, "POST", f"/v1/tasks/{k}/another-model")
+        assert r.status_code == code, who
+    for who, tier in (("system", "owner"), ("adm", "owner"), ("ayman", "local")):
+        ctx = AuthContext(who, "system", tier, "permanent", None, frozenset(sc.ALL_SCOPES), "t")
+        assert await press(hub, k, ctx) == 403, who
+        assert not (await shown(hub, k, ctx))["button"]
+    assert await answers(hub) == 0
+    seen = await shown(hub, k)
+    assert seen["button"] and seen["where"] == (
+        "It sends the title and details to a provider in another country."
+        if model is Abroad
+        else "It stays on this Mac."
+    )
+    assert (await press(hub, k))["checked"] is False
+    assert await one(hub, "SELECT pressed_by FROM other_model_answers") == "ayman"
+    assert not (await shown(hub, k))["button"]
+    assert await press(hub, k) == 409  # one press, one answer
+    assert len(await waits(hub, k)) == 1  # it still waits: the lead checks the answer
 
 
 async def test_no_press_once_the_card_waits_for_something_else(hub, t):
@@ -223,12 +245,12 @@ async def test_no_press_once_the_card_waits_for_something_else(hub, t):
     await report(t, fact())
     r = await t.call("lead", "POST", f"/v1/tasks/{k}/unblock", json={"note": "worded anew"})
     assert r.status_code == 200, r.text
-    assert (await press(t, k)).status_code == 409  # nothing waits
+    assert await press(hub, k) == 409  # nothing waits
     r = await t.call("e1", "POST", f"/v1/tasks/{k}/block", json={"on_kind": "agent", "on_id": E2, "reason": "needs the key"})  # fmt: skip
     assert r.status_code == 200, r.text
-    assert (await press(t, k)).status_code == 409 and await answers(hub) == 0
-    shown = await refusals.on_card(hub.db, hub.app.state, AYMAN, k)
-    assert shown and len(shown["lines"]) == 1 and not shown["button"]
+    assert await press(hub, k) == 409 and await answers(hub) == 0
+    seen = await shown(hub, k)
+    assert len(seen["lines"]) == 1 and not seen["button"]
 
 
 async def test_the_sweeps_and_reports_never_give_a_card_on(hub, t, monkeypatch):
@@ -242,16 +264,22 @@ async def test_the_sweeps_and_reports_never_give_a_card_on(hub, t, monkeypatch):
     assert given == [] and await answers(hub) == 0 and len(await waits(hub, k)) == 1
 
 
-async def test_harmful_content_is_never_given_on(hub, t):
+# ---- a list of what may be given on: whatever is not on it may not ---------------------------------------------------------------------
+@pytest.mark.parametrize(
+    "kind", [*sorted(KINDS - {"cyber"}), "other", "not_said", "a_kind_of_tomorrow", None]
+)
+@pytest.mark.parametrize("first", [True, False])
+async def test_only_computer_security_is_given_on(hub, t, kind, first):
     k = await card(t, hub)
-    await report(t, fact(3, "general_harms"), fact(1))
+    two = (fact(3, kind), fact(1)) if first else (fact(3), fact(1, kind))
+    await report(t, *two)
     (wait,) = await waits(hub, k)
-    assert "not given to another model" in wait["reason"] and "hub-card" not in wait["reason"]
-    assert (await press(t, k)).status_code == 409
-    with pytest.raises(HubError):
-        await refusals.give(hub.db, hub.app.state, AYMAN, k)
-    shown = await refusals.on_card(hub.db, hub.app.state, AYMAN, k)
-    assert shown and shown["never"] and not shown["button"] and await answers(hub) == 0
+    assert wait["reason"].endswith("It is not given on: change the task or drop it")
+    seen = await shown(hub, k)
+    assert not seen["button"] and seen["not_given"] == (
+        "The model refused this. It is not given on: change the task or drop it."
+    )
+    assert await press(hub, k) == 409 and await answers(hub) == 0
 
 
 # ---- what another model gets, and that nothing leaves the machine -------------------------------------------------------------------
@@ -294,7 +322,7 @@ def test_the_stand_in_cannot_reach_a_network_or_start_a_program():
     assert type(other_model.chosen()) is other_model.StandIn
 
 
-async def test_no_answer_can_be_asked_for_again(hub, t, monkeypatch):
+async def test_no_answer_or_none_in_time_can_be_asked_for_again(hub, t, monkeypatch):
     k = await card(t, hub)
     await report(t, fact())
 
@@ -302,9 +330,58 @@ async def test_no_answer_can_be_asked_for_again(hub, t, monkeypatch):
         async def answer(self, card):
             raise RuntimeError("no")
 
-    with monkeypatch.context() as m:
-        m.setattr(other_model, "chosen", Broken)
-        assert (await press(t, k)).status_code == 502
-    assert await one(hub, "SELECT state FROM other_model_answers") == "failed"
-    assert (await press(t, k)).status_code == 200
+    class Slow(other_model.StandIn):
+        async def answer(self, card):
+            await asyncio.sleep(30)
+            return await super().answer(card)
+
+    for model in (Broken, Slow):
+        with monkeypatch.context() as m:
+            m.setattr(other_model, "chosen", model)
+            m.setattr(refusals, "ANSWER_S", 0.05)
+            assert await asyncio.wait_for(press(hub, k), 10) == 502
+        seen = await shown(hub, k)
+        assert seen["answers"][0]["state"] == "failed" and seen["button"]
+    assert isinstance(await press(hub, k), dict)
     assert await one(hub, "SELECT COUNT(*) FROM attachments WHERE message_id=?", k) == 1
+
+
+async def test_a_press_the_hub_did_not_live_to_answer_counts_as_failed(hub, t, monkeypatch):
+    k = await card(t, hub)
+    await report(t, fact())
+    asked, go_on = asyncio.Event(), asyncio.Event()
+
+    class Held(other_model.StandIn):
+        async def answer(self, card):
+            asked.set()
+            await go_on.wait()
+            return await super().answer(card)
+
+    async def lost() -> None:
+        async with hub.db.write() as c:
+            await c.execute(
+                "UPDATE other_model_answers SET pressed_at=?", (at(refusals.LOST_S + 1),)
+            )
+
+    with monkeypatch.context() as m:
+        m.setattr(other_model, "chosen", Held)
+        cut = asyncio.create_task(press(hub, k))
+        await asyncio.wait_for(asked.wait(), 10)
+        cut.cancel()  # the hub stops in the middle
+        await asyncio.gather(cut, return_exceptions=True)
+        assert await one(hub, "SELECT state FROM other_model_answers") == "asked"
+        assert not (await shown(hub, k))["button"] and await press(hub, k) == 409  # not yet
+        await lost()
+        seen = await shown(hub, k)
+        assert seen["button"] and seen["answers"][0]["state"] == "failed"
+        asked.clear()
+        slow = asyncio.create_task(press(hub, k))
+        await asyncio.wait_for(asked.wait(), 10)
+        await lost()
+    assert isinstance(await press(hub, k), dict)  # asked once more, and answered
+    go_on.set()
+    assert (
+        await asyncio.wait_for(slow, 10) == 502
+    )  # the earlier answer comes too late: it is not hung on the card
+    assert await one(hub, "SELECT state FROM other_model_answers") == "answered"
+    assert await one(hub, "SELECT COUNT(*) FROM attachments") == 1
