@@ -125,6 +125,7 @@ async def test_a_connector_without_any_name_yet_is_never_written_on_either(tmp_p
         assert (
             me["id"] == PLAIN
             and "register_self(name=" in me["a_name_of_your_own"]
+            and me["a_name_of_your_own"].startswith("You need no name for a question")
             and "you" not in me
         )
         assert (await ok(s, "register_self", purpose="searches the web"))["named"] is False
@@ -380,8 +381,18 @@ async def test_the_request_is_a_row_on_home_that_takes_his_tap_and_rings_once(tm
             assert (
                 "&lt;b&gt;" in panel.text and "<b>sets</b>" not in panel.text
             )  # the chat's words stay words
+            phone = await web.get("/dashboard/home-next/phone", headers=hx)
+            assert row_["key"] in phone.text and "One needs you" in phone.text, phone.text
+            card = await web.get(f"/dashboard/home-next/card/{row_['key']}", headers=hx)  # a phone
+            assert card.status_code == 200 and "&lt;b&gt;sets" in card.text, card.text
+            assert [card.text.count(f'value="{x}"') for x in ("yes", "keep", "no")] == [1, 1, 1]
             done = await web.post("/dashboard/home-next/chat-name", data=form, headers=hx)
             assert done.status_code == 200 and "has its name now" in done.text, done.text
+            late = await web.post(
+                "/dashboard/home-next/chat-name", data=form, headers=hx | {"x-home-card": "x"}
+            )
+            assert late.status_code == 409 and late.headers["HX-Retarget"] == "#ph-card"
+            assert "no longer waiting" in late.text
         assert (await row(env, "SELECT state FROM persona_requests"))["state"] == "keep"
         assert await home_next_view._name_rows(SimpleNamespace(db=db)) == []  # type: ignore[arg-type]
 

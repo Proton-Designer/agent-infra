@@ -98,6 +98,7 @@ async def _body_data(request: Request, v: view.Ctx) -> dict[str, Any]:
         b["teams"] = view.team_cards(v, b["stream"]["ask"])
         # only a chat row can be "only to read", and each of those may be dismissed
         b["read_dismissable"] = [x["row"] for x in b["stream"]["read"] if x["row"]]
+        b["phone_on"] = await stream_view.on(v.db, stream_view.PHONE_KEY)
     return {
         "b": b,
         "part": "work" if work else "",
@@ -240,10 +241,15 @@ async def page(request: Request) -> Response:
 
 @router.post("/home-next/style")
 async def style(
-    request: Request, to: Literal["stream", "old"] = Form(), ctx: AuthContext = Depends(_him)
+    request: Request,
+    to: Literal["stream", "old", "phone", "phone-old"] = Form(),
+    ctx: AuthContext = Depends(_him),
 ) -> Response:
-    """Which Home he sees: the stream, or the one before it."""
-    await stream_view.choose(get_db(request), to == "stream")
+    """Which Home he sees: the stream or the one before it; on a phone, the four screens or the page before them."""
+    if to.startswith("phone"):
+        await stream_view.choose(get_db(request), to == "phone", stream_view.PHONE_KEY)
+    else:
+        await stream_view.choose(get_db(request), to == "stream")
     async with get_db(request).write() as c:
         await audit(c, ctx.agent_id, "dashboard.home_style", to, {"ip": client_ip(request)})
     return Response(status_code=204, headers={"HX-Refresh": "true"})
@@ -254,9 +260,54 @@ async def body(request: Request, ctx: AuthContext = Depends(_reader)) -> HTMLRes
     return await _body(request, ctx)
 
 
+@router.get("/home-next/phone", response_class=HTMLResponse)
+async def phone_data(request: Request, ctx: AuthContext = Depends(_reader)) -> HTMLResponse:
+    """What the four screens of a phone show. Only the phone asks, so the page itself says nothing twice."""
+    data = await _body_data(request, await _load(request, ctx))
+    b = data["b"]
+    if not b.get("stream") or not b["phone_on"]:
+        return HTMLResponse('<div id="ph-data" hidden data-off="1"></div>')
+    b["phone"] = stream_view.phone(b)
+    return render(request, "console/home/_phone_data.html", **data)
+
+
 @router.get("/home-next/ask/{key}", response_class=HTMLResponse)
 async def ask_page(request: Request, key: str, ctx: AuthContext = Depends(_reader)) -> HTMLResponse:
     return await _panel(request, ctx, _ask_of(key[:KEY]))
+
+
+async def _card(
+    request: Request, ctx: AuthContext, key: str, *, status: int = 200, error: str = ""
+) -> HTMLResponse:
+    v = await _load(request, ctx)
+    row = next((r for r in v.rows if r["key"] == key), None)
+    if row and row.get("href"):  # a sign-in: no task behind it, one link
+        x: dict[str, Any] = {"gone": False, "link": True, "item": row}
+    else:
+        x = await view.ask_panel(v, key)
+    if x.get("item") and not x.get("link"):  # the title as the stream says it: no "(spec: …)" in it
+        x["item"] = x["item"] | {"title": stream_view.tidy(x["item"]["title"])}
+    if x.get("project"):
+        x["project"] = x["project"] | {"name": stream_view.tidy(x["project"]["name"])}
+    under, likely = "", []
+    if x.get("item") and not x.get("board") and not x.get("link"):
+        under = stream_view.under(x["item"], v.now)
+        if x["item"]["kind"] == "Assign":
+            idle = {t["name"] for t in view.team_cards(v) if t["word"] == "Idle"}
+            likely = stream_view.likely(x, idle)
+    page = render(
+        request, "console/home/_phcard.html", x=x, key=key, error=error, under=under, likely=likely
+    )
+    page.status_code = status
+    return page
+
+
+@router.get("/home-next/card/{key}", response_class=HTMLResponse)
+async def card_page(
+    request: Request, key: str, ctx: AuthContext = Depends(_reader)
+) -> HTMLResponse:
+    """One question as the phone's card: the drawer's data in a smaller frame."""
+    return await _card(request, ctx, key[:KEY])
 
 
 @router.get("/home-next/item/{item_id}", response_class=HTMLResponse)
@@ -293,6 +344,15 @@ async def _shown(request: Request, ctx: AuthContext, item: str, seen: str) -> di
     )  # fmt: skip
 
 
+async def _on_card(
+    request: Request, ctx: AuthContext, key: str, e: HubError | HTTPException
+) -> HTMLResponse:
+    """A refused press on the phone's card says why on the card."""
+    page = await _card(request, ctx, key, status=e.status_code, error=f"Not done: {_why(e)}")
+    page.headers["HX-Retarget"], page.headers["HX-Reswap"] = "#ph-card", "innerHTML"
+    return page
+
+
 async def _needs_press(
     request: Request,
     ctx: AuthContext,
@@ -307,6 +367,8 @@ async def _needs_press(
         said = await do()
     except (HubError, HTTPException) as e:
         status = e.status_code
+        if request.headers.get("x-home-card"):
+            return await _on_card(request, ctx, key, e)
         if from_panel:
             return _retarget(
                 await _panel(
@@ -493,6 +555,10 @@ async def chat_name(
     try:
         done = await personas_requests.decide(get_db(request), ctx.agent_id, request_id, answer)
     except (personas.PersonaError, agent_rows.AgentError) as e:
+        if request.headers.get("x-home-card"):
+            return await _on_card(
+                request, ctx, f"chatname:{request_id}", HTTPException(e.status, e.message)
+            )
         return _retarget(
             await _panel(
                 request, ctx, _ask_of(f"chatname:{request_id}"), status=e.status, error=f"Not done: {e.message}"
@@ -521,6 +587,8 @@ async def give(
             db, request.app.state, ctx, project, "add", who, datetime.now(UTC), if_free=True
         )
     except HubError as e:
+        if request.headers.get("x-home-card"):
+            return await _on_card(request, ctx, key, e)
         return _retarget(
             await _panel(request, ctx, _ask_of(key), status=e.status_code, error=f"Not done: {_why(e)}")
         )  # fmt: skip

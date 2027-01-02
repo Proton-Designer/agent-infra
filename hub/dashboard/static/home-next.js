@@ -40,7 +40,7 @@
   doc.addEventListener("htmx:beforeSwap", function (e) {
     var x = e.detail.xhr, path = e.detail.pathInfo && e.detail.pathInfo.requestPath;
     var source = e.detail.requestConfig && e.detail.requestConfig.elt;
-    if (x && mine(path) && [404, 409, 422, 429].indexOf(x.status) >= 0 && x.responseText.indexOf("hx-") >= 0) { e.detail.shouldSwap = true; e.detail.isError = false; }
+    if (x && mine(path) && [404, 409, 422, 429].indexOf(x.status) >= 0 && (x.responseText.indexOf("hx-") >= 0 || x.responseText.indexOf('class="ph-c') >= 0)) { e.detail.shouldSwap = true; e.detail.isError = false; }
     /* one already on its way when he opened something */
     if (source && source.id === "hx-root" && e.detail.requestConfig.verb === "get" && !loading && busy()) e.detail.shouldSwap = false;
   });
