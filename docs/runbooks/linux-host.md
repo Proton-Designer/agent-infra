@@ -1,0 +1,72 @@
+# A Linux computer as a host for agent teams
+
+For Ubuntu 24.04, on its own or inside Windows with WSL2. What a host does is in [agent-teams-host.md](agent-teams-host.md); the hub
+itself does not run here.
+
+## Set it up
+
+As the user the agents will run as (not root):
+
+```bash
+bash setup-linux.sh <machine> <hub-url> --dry-run     # says what it would do
+bash setup-linux.sh <machine> <hub-url>               # e.g. workbench https://hub.example.ts.net:8443
+```
+
+`scripts/setup-linux.sh` is enough on its own: without a checkout beside it, it clones one to `~/agent-infra` (`AGENT_INFRA_DIR`). It
+installs the packages, uv (one pinned version, checked against its sum), uv's own Python 3.12 with the hub's packages, and the services. A checkout that is there
+is used as it is, never updated. It may run again at any time and then changes only what is missing.
+
+It cannot do these for you. It lists what is left under NEEDS YOU; do it and run it again:
+
+1. The computer reaches the hub: join it to the tailnet.
+2. [Claude Code](https://code.claude.com/docs/en/setup) is installed, and signed in by running `claude` once as this user.
+3. The two hub tokens. The script prints the command for the hub's machine and the line that stores each token from a hidden prompt:
+
+| token of | file (0600, its folder 0700) |
+|---|---|
+| `node-<machine>` | `~/.local/state/agent-hub/node.token` |
+| `team-provisioner-<machine>` | `~/.local/state/agent-teams/tokens/team-provisioner` |
+
+## The services
+
+systemd user units, templates in `integrations/systemd/`, installed by `install-units.sh` into `~/.config/systemd/user`:
+
+| unit | what |
+|---|---|
+| `agent-infra-hub-node.service` | `python -m hub_node`: wakes and team launches |
+| `agent-infra-team-supervisor.service` | `python -m hub_teams supervise` |
+| `agent-infra-uv-cache.timer` | once a day: uv's cache is pruned, and emptied if need be, when it is over 5 GB (`UV_CACHE_MAX_GB` at set-up) |
+
+They run from the checkout's own `.venv`, start without a login (linger) and start again 10 seconds after a crash. A stop ends the
+service alone: the teams' tmux sessions go on.
+
+```bash
+systemctl --user status 'agent-infra-*'
+journalctl --user -u agent-infra-team-supervisor.service -f
+systemctl --user restart agent-infra-hub-node.service          # after an update of the checkout (git pull, uv sync --frozen --no-dev)
+integrations/systemd/install-units.sh --uninstall              # tokens and teams stay
+```
+
+From a shell without a login session (`sudo -u`), set `XDG_RUNTIME_DIR=/run/user/$(id -u)` first.
+
+## WSL2
+
+- **systemd has to be on.** In `/etc/wsl.conf` inside Linux: `[boot]` and under it `systemd=true`. Then `wsl --shutdown` in Windows and open it again.
+- **Windows stops an idle Linux, services or not.** Microsoft: "systemd services will NOT keep your WSL instance alive"
+  ([source](https://learn.microsoft.com/en-us/windows/wsl/systemd)). Users report that both of these in `%UserProfile%\.wslconfig` keep it
+  up, with WSL 2.5.9 ([source](https://github.com/microsoft/WSL/issues/13291)); this is not tried here:
+
+  ```ini
+  [general]
+  instanceIdleTimeout=-1
+  [wsl2]
+  vmIdleTimeout=-1
+  ```
+
+- After a restart of Windows nothing runs until something opens WSL once (a task at sign-in that runs `wsl.exe -d Ubuntu-24.04 true`).
+- The Machines page shows the memory Windows gives to WSL, not the whole computer's.
+
+## The Machines page
+
+The fields are those of a Mac, read from `/proc`, `/sys` and `systemctl` (`hub_teams/linux_metrics.py`). Left out when the machine has
+nothing to show: the battery, the processor's name on ARM. "Down" lists the two services above; one that waits for its restart counts as down.
