@@ -26,6 +26,7 @@ from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import now
 from hub.rooms.errors import HubError
+from hub.teams import common as cm
 
 ON = False
 # of the full set, what an engineer or a reviewer works with. Not here: what is a lead's, and what needs a machine of ours
@@ -38,8 +39,17 @@ HEARD_S = 15 * 60  # a call on the hub this recent: it is at work
 WHO = f"(a.trust_tier='public' AND a.kind IN ({','.join(repr(k) for k in door.KINDS)}))"  # on `agents a`
 _IN_TEAM = (
     "SELECT 1 FROM team_members m JOIN teams t ON t.id=m.team_id AND t.status!='archived' JOIN agents a ON a.id=m.agent_id"
-    f" AND a.revoked_at IS NULL AND {WHO} WHERE m.removed_at IS NULL AND "
+    f" AND a.revoked_at IS NULL AND {WHO} WHERE m.removed_at IS NULL AND m.cloud_ok=1 AND "
 )
+
+
+NO_REPORTS = "a cloud member has no reports"
+
+
+def need_owner(ctx: AuthContext) -> None:
+    """Every chat of that connector could read what the team reads (team_members.cloud_ok keeps that it was Ayman's word)."""
+    if not cm.is_owner(ctx):
+        raise HubError(403, "only the owner can add a cloud chat to a team")
 
 
 def configure(on: bool) -> None:
@@ -53,7 +63,7 @@ async def is_cloud(db: Database, agent_id: str) -> bool:
 
 
 async def is_member(db: Database, agent_id: str, team_id: str | None = None) -> bool:
-    """A cloud agent that is in a team (in this one)."""
+    """A cloud agent that Ayman put in a team (in this one)."""
     sql = _IN_TEAM + "m.agent_id=? AND (? IS NULL OR m.team_id=?)"
     return ON and await db.fetchone(sql, (agent_id, team_id, team_id)) is not None
 

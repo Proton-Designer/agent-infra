@@ -9,7 +9,8 @@ Switch: `HUB_CLOUD_MEMBERS=1` in `.env` (off by default; off, nothing below exis
    ([own-connections.md](own-connections.md)).
 2. With the owner token: `POST /v1/teams/<team>/members` with
    `{"agent_id": "<name>", "role_title": "Cloud engineer", "role_key": "engineer", "model": "opus", "parent_agent_id": "<the lead>"}`.
-   Only the owner can. Its host is not told: there is no window to start. The team's pages show it like any member.
+   Only the owner can, in every way a team gets members, and it leads nobody. A chat that later takes a name a team had kept for a
+   member is none until the owner adds it. Its host is not told: there is no window to start. The team's pages show it like any member.
 3. In the vendor's app, refresh the connector's tool list (an app reads it when the connector is added or refreshed).
 4. To let the hub start sessions for it (ring, take a card, restart): the cloud switch in Settings, and a saved task as its wake
    (`wake.type` = `routine`). Without them it works whenever its chat is open.

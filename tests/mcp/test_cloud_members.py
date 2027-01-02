@@ -233,6 +233,60 @@ async def test_only_ayman_adds_one_and_the_host_never_hears_of_it(tmp_path):
         assert r.status_code == 422 and "no reports" in r.text
 
 
+def adopted(*members: tuple[str, str | None]) -> dict[str, Any]:
+    return {
+        "id": "ad", "name": "Ad", "host": "mini", "mode": "adopted", "tmux_session": "ad",
+        "members": [
+            {"key": a, "agent_id": a, "role_title": a, "role_key": "engineer" if up else "lead", "model": "m", "window": a}
+            | ({"parent_key": up} if up else {})
+            for a, up in members
+        ],
+    }  # fmt: skip
+
+
+async def test_no_team_is_made_around_one_without_ayman(tmp_path):
+    async with scene(tmp_path, join=False) as x, x.env.session(DOOR) as s:
+        await x.env.agent(
+            "builder-host"
+        )  # with hub:teams, as a host's supervisor or a director has it
+        async with x.db.write() as c:
+            await c.execute("UPDATE agents SET machine='mini' WHERE id='builder-host'")
+        host = {"authorization": f"Bearer {x.env.tokens['builder-host']}"}
+        team = adopted(("ad-lead", None), (ME, "ad-lead"))
+        r = await x.owner.post("/v1/teams", json=team, headers=host)
+        assert r.status_code == 403 and "only the owner" in r.text, r.text
+        assert await x.db.fetchone("SELECT 1 FROM teams WHERE id='ad'") is None
+        for wrong in (adopted((ME, None), ("ad-x", ME)), adopted(("ad-lead", None), (ME, "ad-lead"), ("ad-x", ME))):  # fmt: skip
+            r = await x.owner.post("/v1/teams", json=wrong)
+            assert r.status_code == 422 and "no reports" in r.text, r.text
+        assert not cloud_members.TOOLS & await tools(s)
+        assert (await x.owner.post("/v1/teams", json=team)).status_code == 201
+        assert (await ok(s, "my_role", **AS_ME))["team_id"] == "ad"
+
+
+async def test_it_cannot_be_made_the_lead(tmp_path):
+    async with scene(tmp_path) as x:
+        r = await x.owner.patch("/v1/teams/kg", json={"lead_agent_id": ME})
+        assert r.status_code == 422 and "no reports" in r.text, r.text
+
+
+async def test_a_name_kept_for_a_member_gives_a_later_chat_nothing(tmp_path):
+    async with scene(tmp_path, join=False) as x, x.env.session(DOOR) as s:
+        lead = {"authorization": f"Bearer {x.env.tokens[LEAD]}"}
+        late = "kg-late"
+        assert (await add(x.owner, late, **lead)).status_code == 201  # nobody has that name yet
+        await make(x.env, late)
+        as_late = {"persona": late}
+        assert not cloud_members.TOOLS & await tools(s)
+        assert (await call(s, "my_role", **as_late))[0]
+        assert "team_work" not in await ok(s, "whoami", **as_late)
+        assert (await x.owner.post("/v1/teams/kg/room/sync")).status_code == 200
+        assert await x.db.fetchone("SELECT 1 FROM members m JOIN teams t ON t.room_id=m.room_id WHERE m.agent_id=?", (late,)) is None  # fmt: skip
+        assert (await x.owner.delete(f"/v1/teams/kg/members/{late}")).status_code == 204
+        assert (await add(x.owner, late)).status_code == 201  # now by Ayman
+        assert (await ok(s, "my_role", **as_late))["team_id"] == "kg"
+
+
 async def test_its_state_is_heard_of_lately_or_nothing(tmp_path):
     async with scene(tmp_path) as x:
 
