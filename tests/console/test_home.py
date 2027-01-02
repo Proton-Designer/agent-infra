@@ -333,9 +333,9 @@ async def test_the_items_and_their_stamps_come_from_one_look(hub, monkeypatch):
     c = await login(hub)
     real, calls = home._needs_items, []
 
-    async def gone_after_the_first(*a):
+    async def gone_after_the_first(*a, **kw):
         calls.append(1)
-        return await real(*a) if len(calls) == 1 else ([], 0, {})
+        return await real(*a, **kw) if len(calls) == 1 else ([], 0, {})
 
     monkeypatch.setattr(home, "_needs_items", gone_after_the_first)
     r = await c.get("/dashboard/api/home")
