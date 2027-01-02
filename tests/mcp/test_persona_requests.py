@@ -543,3 +543,22 @@ async def test_a_call_never_moves_the_end_of_a_name_that_has_ended(tmp_path):
         assert (await row(env, "SELECT expires_at FROM agents WHERE id='legion'"))[
             "expires_at"
         ] == gone
+
+
+async def test_a_name_he_makes_by_hand_answers_the_request_and_a_late_yes_changes_nothing(tmp_path):
+    async with env_with(tmp_path) as env, env.session(DOOR) as door:
+        await ask(door, "legion", "the words of the chat")
+        db = env.app.state.db
+        [wanted] = await names.waiting(db)
+        await personas.create(db, "ayman", "legion", DOOR, "his own words")
+        assert await names.waiting(db) == []
+        his = "SELECT purpose, expires_at FROM agents WHERE id='legion'"
+        with pytest.raises(personas.PersonaError):
+            await names.decide(db, "ayman", wanted["id"], "yes")
+        # and also when a request is still open all the same: a name in use is never rewritten
+        await sql(env, "UPDATE persona_requests SET state='waiting' WHERE id=?", wanted["id"])
+        with pytest.raises(personas.PersonaError) as refusal:
+            await names.decide(db, "ayman", wanted["id"], "yes")
+        assert refusal.value.code == "name_alive"
+        got = await row(env, his)
+        assert (got["purpose"], got["expires_at"]) == ("his own words", None)
