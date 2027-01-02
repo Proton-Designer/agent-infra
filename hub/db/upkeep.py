@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sqlite3
 import time
 from collections.abc import Callable
 
@@ -20,14 +21,21 @@ log = logging.getLogger("hub.db.upkeep")
 EVERY_S = 60.0
 FIRST_S = 300.0  # not in the busy first minutes of a start
 DAY_S = 24 * 3600.0
-# everything a plain `PRAGMA optimize` does, for all tables and not only those this connection has read from
-OPTIMIZE = "PRAGMA optimize=0x1fffe"
+# everything a plain `PRAGMA optimize` does, for all tables and not only those this connection has read from. Before SQLite 3.46
+# (Ubuntu 24.04 has 3.45) there is no "all tables": ANALYZE looks at each, and the limit keeps it to a few rows of each index there too
+OPTIMIZE = ("PRAGMA optimize=0x1fffe",)
+OLDER = ("PRAGMA analysis_limit=1000", "ANALYZE", "PRAGMA analysis_limit=0")
+
+
+def statements(version: tuple[int, ...] = sqlite3.sqlite_version_info) -> tuple[str, ...]:
+    return OPTIMIZE if version >= (3, 46, 0) else OLDER
 
 
 async def optimize(db: Database) -> None:
     began = time.monotonic()
     async with db.write() as c:
-        await c.execute(OPTIMIZE)
+        for sql in statements():
+            await c.execute(sql)
     log.info("the planner's numbers are fresh", extra={"ms": round((time.monotonic() - began) * 1000)})  # fmt: skip
 
 

@@ -127,7 +127,8 @@ def test_a_program_the_hub_starts_does_not_keep_the_lock(tmp_path):
     child = subprocess.Popen(["/bin/sleep", "30"], close_fds=False)
     try:
         os.close(held)
-        os.close(owner.take(str(tmp_path / "hub.db"), wait_s=0))
+        # Linux lets Popen return a moment before the new program has closed what it must not keep; it sleeps far longer than this
+        os.close(owner.take(str(tmp_path / "hub.db"), wait_s=5))
     finally:
         child.kill()
         child.wait()

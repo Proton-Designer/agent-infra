@@ -1,0 +1,11 @@
+# Keeps uv's download cache under a size (uv itself has no limit). Nothing that is installed needs the cache.
+[Unit]
+Description=Agent Hub: limit of uv's cache
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash __REPO__/integrations/systemd/uv-cache-limit.sh
+Environment=UV_BIN=__UV__
+Environment=UV_CACHE_MAX_GB=__CACHE_GB__
+Environment=PATH=__PATH__
+Nice=10

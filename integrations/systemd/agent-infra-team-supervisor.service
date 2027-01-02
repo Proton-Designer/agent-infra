@@ -1,0 +1,27 @@
+# team-supervisor on a Linux host: starts and keeps the teams' tmux windows. The Mac's twin is
+# integrations/launchd/com.agent-infra.team-supervisor.plist. install-units.sh fills the __NAMES__. No secret lives here: the
+# provisioner's token is a file only this user can read, and without it the unit is not started at all.
+[Unit]
+Description=Agent Hub: team-supervisor
+ConditionPathExists=__HOME__/.local/state/agent-teams/tokens/team-provisioner
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+WorkingDirectory=__REPO__
+ExecStart=__REPO__/.venv/bin/python -m hub_teams supervise
+Environment=HUB_URL=__HUB_URL__
+Environment=HUB_MACHINE=__MACHINE__
+Environment=TEAM_TICK_S=5
+Environment=VIRTUAL_ENV=__REPO__/.venv
+Environment=PATH=__PATH__
+UMask=0077
+Restart=always
+RestartSec=10
+# the teams' tmux servers are started from here and outlive it: a stop ends the supervisor alone, and a session that is killed
+# for memory does not take it along
+KillMode=process
+OOMPolicy=continue
+
+[Install]
+WantedBy=default.target

@@ -132,3 +132,22 @@ async def test_the_loop_optimizes_after_a_start_and_then_once_a_day(monkeypatch)
     with pytest.raises(Stop):
         await upkeep.loop(None, denials.Denials(), lambda: clock[0])  # type: ignore[arg-type]
     assert ran == [upkeep.FIRST_S + d * upkeep.DAY_S for d in range(3)]
+
+
+def test_every_version_of_sqlite_looks_at_all_tables_and_an_old_one_too(tmp_path):
+    """Ubuntu 24.04 has SQLite 3.45: there `PRAGMA optimize` leaves out the tables that this connection has not read from."""
+    assert upkeep.statements((3, 45, 1)) == upkeep.OLDER
+    assert upkeep.statements((3, 46, 0)) == upkeep.OPTIMIZE
+    for statements in {upkeep.OLDER, upkeep.statements()}:
+        c = sqlite3.connect(tmp_path / f"{len(statements)}.db", isolation_level=None)
+        for table in ("a", "b"):
+            c.execute(f"CREATE TABLE {table}(x)")
+            c.execute(f"CREATE INDEX {table}_x ON {table}(x)")
+            c.executemany(f"INSERT INTO {table} VALUES (?)", [(n,) for n in range(3000)])
+        c.close()
+        c = sqlite3.connect(tmp_path / f"{len(statements)}.db", isolation_level=None)
+        for sql in statements:
+            c.execute(sql)
+        assert {t for (t,) in c.execute("SELECT DISTINCT tbl FROM sqlite_stat1")} == {"a", "b"}
+        assert c.execute("PRAGMA analysis_limit").fetchone()[0] == 0  # the connection is as it was
+        c.close()

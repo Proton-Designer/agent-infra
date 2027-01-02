@@ -113,6 +113,8 @@ nothing, a hub loop that has ended, an installed job that is not loaded without 
   package is only half there), then `scripts/prod.sh restart`.
 - `scripts/keeper.sh pause 2h "why"` and `resume`. Take it out with `integrations/launchd/install-keeper.sh --uninstall`.
 - Each deploy runs the new version's own check first. Fails it, the version before goes on (`run/keeper.good`) and deploy.log says so.
+- Passes the check and then does not run: after four heartbeat runs without its sign of life the heartbeat puts the version before
+  back (`run/keeper.old`), once, and Ayman is told. The one that failed is kept in `run/keeper.bad`.
 - Who watches it: the heartbeat (no run for 5 minutes: it is started; after three such starts Ayman is told) and the hub (part "keeper"
   on `/readyz`, 10 minutes). The keeper does the same for the heartbeat.
 

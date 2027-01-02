@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -295,8 +296,10 @@ async def add_task(
     parent_id: str | None = None,
     attach: atts.Attach | None = None,
     after: str | None = None,
+    also: Callable[[Any, str], Awaitable[None]] | None = None,
 ) -> dict[str, Any]:
-    """`after` (<card> or live:<card>): it starts when that card is complete, or live. Until then it shows as blocked, nobody is rung."""
+    """`after` (<card> or live:<card>): it starts when that card is complete, or live. Until then it shows as blocked, nobody is rung.
+    `also`: the caller's writes that stand or fall with the new card, given its id."""
     from hub.messages import service as messages
 
     team = await cm.visible_team(db, ctx, team_ref)
@@ -362,20 +365,29 @@ async def add_task(
         )
     data = {"task": {"title": title.strip(), "spec": details, "inputs": []}}
     files = await attach(team["room_id"]) if attach else None
-    sent = await messages.send_message(
-        db, ctx, team["room_id"], f"{title.strip()}\n\n{details}" if details else title.strip(),
-        data=data, kind="task", task=True, limits=get_limits(state), mentions=[assignee] if assignee and not after else None, attachments=files,
-    )  # fmt: skip
-    async with db.write() as c:
+
+    async def stored(
+        c: Any, task_id: str
+    ) -> None:  # one write: nobody sees the card before it has its team
         await c.execute(
-            # the card can be claimed from the moment it was posted: whoever did so keeps it
-            "UPDATE tasks SET team_id=?, title=?, priority=COALESCE(?, priority), due_at=?, goal_id=?,"
-            " assignee_id=CASE WHEN state='submitted' THEN ? ELSE assignee_id END, parent_id=? WHERE message_id=?",
-            (team["id"], title.strip(), priority, due_at, directive_id, assignee, parent_id, sent["id"]),
+            "UPDATE tasks SET team_id=?, title=?, priority=COALESCE(?, priority), due_at=?, goal_id=?, assignee_id=?, parent_id=? WHERE message_id=?",
+            (team["id"], title.strip(), priority, due_at, directive_id, assignee, parent_id, task_id),
         )  # fmt: skip
         await audit(
-            c, ctx.agent_id, "task.add", sent["id"], {"team": team["id"], "assignee": assignee}
+            c, ctx.agent_id, "task.add", task_id, {"team": team["id"], "assignee": assignee}
         )
+        if also:
+            await also(c, task_id)
+
+    try:
+        sent = await messages.send_message(
+            db, ctx, team["room_id"], f"{title.strip()}\n\n{details}" if details else title.strip(),
+            data=data, kind="task", task=True, limits=get_limits(state), mentions=[assignee] if assignee and not after else None, attachments=files,
+            stored=stored,
+        )  # fmt: skip
+    except BaseException:
+        await atts.drop_unsent(db, state.settings, ctx, files)
+        raise
     if after:
         await blockers.wait_new(db, state, ctx, sent["id"], after)
     await messages.notify_committed(state, db, sent, ctx.agent_id)

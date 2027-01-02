@@ -146,3 +146,26 @@ def test_every_file_it_copies_is_all_the_program_needs():
     assert all((ROOT / "ops" / f).exists() for f in files)
     assert {p.name for p in (ROOT / "ops").glob("keeper*.py")} <= set(files)
     assert os.access(ROOT / "scripts/keeper.sh", os.X_OK)
+
+
+def _mtime(path: Path, seconds: float) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.touch()
+    os.utime(path, (seconds, seconds))
+
+
+def test_a_version_that_never_ran_does_not_take_the_place_of_the_last_that_did(rig):
+    run = rig.data / "run"
+    rig.release("import sys\nprint('one')\n")
+    assert rig.run("adopt").returncode == 0
+    assert not (run / "keeper.unproven").exists()  # nothing before it to go back to
+    rig.release("import sys\nprint('two')\n")
+    assert rig.run("adopt").returncode == 0 and (run / "keeper.unproven").exists()
+    rig.release("import sys\nprint('three')\n")
+    assert rig.run("adopt").returncode == 0  # two never left a sign of life
+    assert "one" in (run / "keeper.old" / "keeper_run.py").read_text()
+    mark = (run / "keeper.unproven").stat().st_mtime
+    _mtime(run / "beats" / "keeper.json", mark + 90)  # three has run
+    rig.release("import sys\nprint('four')\n")
+    assert rig.run("adopt").returncode == 0
+    assert "three" in (run / "keeper.old" / "keeper_run.py").read_text()
