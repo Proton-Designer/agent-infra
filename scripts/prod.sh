@@ -258,6 +258,10 @@ case "$cmd" in
         pl="$AGENTS/com.agent-infra.$u.plist"
         [ -f "$pl" ] && echo "   plist (render)  : $pl: repo path $(grep -o '/[^<]*agent-infra[^<]*' "$pl" | grep -v -E 'Logs|Application Support|/\.' | sort -u | head -1 || true) -> $DEPLOY" || echo "   plist (render)  : $pl (missing; rendered, not loaded)"
       done
+      for u in team-supervisor hub-node; do
+        pl="$AGENTS/com.agent-infra.$u.plist"
+        [ -f "$pl" ] && grep -q '<string>[^<]*/uv</string>' "$pl" && echo "   plist (no uv)   : $pl: rewritten to start from $DEPLOY/.venv/bin/python, then reloaded"
+      done
       for u in "${EXTRAS[@]}"; do
         pl="$AGENTS/com.agent-infra.$u.plist"
         if [ -f "$pl" ] && mentions_main "$pl"; then echo "   plist (repoint) : $pl: $MAIN -> $DEPLOY, then reload"; else echo "   plist (repoint) : $u: nothing to do ($( [ -f "$pl" ] && echo 'does not mention this checkout' || echo 'not installed'))"; fi
@@ -449,6 +453,13 @@ case "$cmd" in
         if "$REPO/scripts/stale-code.sh" list | grep -qx "$u"; then say "$u: repointed to $DEPLOY"
         elif launchd_reload "com.agent-infra.$u" "$pl"; then say "$u: repointed to $DEPLOY and reloaded"; else say "$u: repointed but NOT reloaded (see above)"; rc=1; fi
       fi
+    done
+    # START-CHAIN I9: the two long-running services that still start through uv start from the release's own Python from here on.
+    # restart_long, next, loads the new plist. Never fails a deploy: a plist that cannot be rewritten stays as it was
+    for u in team-supervisor hub-node; do
+      pl="$AGENTS/com.agent-infra.$u.plist"
+      [ -f "$pl" ] && grep -qF "$DEPLOY" "$pl" || continue
+      ops no-uv "$pl" 2>&1 | tee -a "$dlog" || true
     done
     lib="${LIBRARIAN_DIR:-$HOME/.agent-infra/librarian}/.mcp.json"
     if [ -f "$lib" ] && mentions_main "$lib"; then
