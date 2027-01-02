@@ -419,4 +419,5 @@ def _visible(row: dict[str, Any], ctx: AuthContext) -> dict[str, Any]:
     out = {k: v for k, v in row.items() if k != "scopes"}
     if ctx.tier in ("public", "external") and isinstance(out.get("presence"), dict):
         out["presence"] = {**out["presence"], "task": None, "eta": None}
+        out["presence"].pop("reach_note", None)  # it names a team and an agent
     return out

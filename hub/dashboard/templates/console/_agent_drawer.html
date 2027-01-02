@@ -18,7 +18,7 @@
 {% if pp and pp.parent_id %}<dt>Spawned by</dt><dd>{{ pp.parent_id }}</dd>{% endif %}
 </dl></section>
 {% if c %}<section class="dc"><h4>Status</h4><dl class="ap-dl">
-<dt>State</dt><dd>{% if c.reach and c.status == "offline" %}offline, {{ c.reach }}{% else %}{{ c.reach or c.status }}{% endif %}</dd>
+<dt>State</dt><dd>{{ c.status }}{% if c.reach %} · <span data-qa="reach">{{ c.reach }}</span>{% endif %}{% if c.how %} <span class="muted">{{ c.how }}</span>{% endif %}</dd>
 {% if c.probe %}<dt>Reachability</dt><dd>checked {{ c.probe.at }}: {% if c.probe.ok is none %}waiting{% elif c.probe.ok %}ok{% else %}did not read it{% endif %}</dd>{% endif %}
 {% if c.flags %}<dt>Attention</dt><dd>{% for f in c.flags %}<div><span class="badge ac-flag {{ f.level }}">{{ f.label }}</span> <span class="muted">{{ f.tip }}</span></div>{% endfor %}</dd>{% endif %}
 <dt>Seen</dt><dd>{{ c.seen }}{{ "" if c.seen == "never" else " ago" }}</dd>
@@ -52,7 +52,7 @@
 {% if pp %}<dt>Verification</dt><dd><code class="badge" title="verification number: ask the hub with verify_agent / whois">{{ pp.verification or "no number yet" }}</code>{% if pp.verification %} <button type="button" class="copy" data-copy="{{ pp.verification }}" aria-label="Copy the verification number">Copy</button>{% endif %}</dd>
 <dt>Lifetime</dt><dd>{{ pp.lifetime|replace("_", " ") }}{% if pp.state != "active" %} · <span class="badge danger">{{ pp.state }}</span>{% endif %}</dd>{% endif %}
 </dl></section>
-{% if pp and pp.purpose %}<section class="dc"><h4>Description</h4><p>{{ pp.purpose }} <span class="muted">{% if pp.purpose_declared %}(self-declared){% elif pp.purpose_source == "registration" %}(typed at registration){% elif pp.purpose_source == "team" %}(from its team role){% else %}(template default){% endif %}</span></p></section>{% endif %}
+{% if pp and pp.purpose %}<section class="dc"><h4>Description</h4><p>{{ pp.purpose }} <span class="muted">{% if pp.purpose_declared %}(self-declared){% elif pp.purpose_source == "registration" %}(typed at registration){% elif pp.purpose_source == "team" %}(from its team role){% elif pp.purpose_source == "service" %}(what the hub knows){% else %}(template default){% endif %}</span></p></section>{% endif %}
 <div class="row ap-links"><a class="btn" href="/dashboard/dm/{{ d.id|urlencode }}">Open DM</a>{% if t %}<a class="btn" href="/dashboard/agents/teams/{{ t.id|urlencode }}">Open team</a>{% endif %}</div>
 <section class="dc"><h4>Sent <span class="muted">untrusted peer content, plain text</span></h4>
 <div class="n-scroll" tabindex="0">{% for m in d.sent %}<div class="line"><span class="muted" title="{{ m.at }}">{{ m.ago }} ago · {{ m.room }}</span> {{ m.text }}</div>{% else %}<p class="muted">Nothing sent.</p>{% endfor %}</div>
