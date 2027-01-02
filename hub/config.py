@@ -6,7 +6,6 @@ from typing import Annotated, Literal
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
-
 # where this console and the hub's MCP endpoint are reached on the tailnet; the value of the one installation there is
 TAILNET_URL = "https://mini.tail497910.ts.net:8443"
 
