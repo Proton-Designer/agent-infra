@@ -103,6 +103,7 @@ async def world(hub, tmp_path, monkeypatch):  # noqa: F811
             got = await home.system_panel(hub.db, state, [])
             return [r["text"] for g in got["groups"] if g["title"] == "What repeats" for r in g["rows"]]  # fmt: skip
 
+    World.state = state
     return World()
 
 
@@ -311,3 +312,30 @@ async def test_in_practice_the_list_keeps_to_three_a_day(world):
     await world.look()
     await world.look()
     assert len(await world.panel()) == 4  # three, and the one that collects
+
+
+async def test_a_number_that_got_worse_only_says_so_until_its_own_switch_is_on(
+    world, tmp_path, monkeypatch
+):
+    lines = [
+        json.dumps(
+            {
+                "day": (NOW.astimezone().date() - timedelta(days=ago + 1)).isoformat(),
+                "answers_ms": {"ready": 900 if ago < 12 else 100},
+            }
+        )
+        for ago in range(60)
+    ]
+    (tmp_path / "data" / "measures.jsonl").write_text("\n".join(lines) + "\n")
+    world.switch("on")  # cards for what repeats are on; this one has its own switch
+    await world.look()
+    await world.look()
+    assert await world.panel() == ["Got worse: the hub's answer time"]
+    made = "SELECT title, assignee_id FROM tasks WHERE title LIKE 'Got worse:%'"
+    assert await world.db.fetchall(made) == []
+    monkeypatch.setattr(world.state.settings, "worse_cards", "on")
+    await world.look()
+    await world.look()
+    assert [tuple(r) for r in await world.db.fetchall(made)] == [
+        ("Got worse: the hub's answer time", "agent-hub-lead-1")
+    ]

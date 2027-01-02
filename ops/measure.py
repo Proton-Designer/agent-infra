@@ -272,10 +272,12 @@ def ask(url: str, token: str = "") -> tuple[int, float]:
     return status, (time.perf_counter() - t0) * 1000
 
 
-def answers(token: str, asker: Callable[[str, str], tuple[int, float]] = ask) -> Numbers:
+def answers(
+    token: str, asker: Callable[[str, str], tuple[int, float]] = ask, hub: str = HUB
+) -> Numbers:
     out: Numbers = {}
     for name, where in QUESTIONS.items():
-        got = [asker(HUB + where, "" if name == "ready" else token) for _ in range(ASKED)]
+        got = [asker(hub + where, "" if name == "ready" else token) for _ in range(ASKED)]
         good = [ms for status, ms in got if status == 200]
         # fewer good answers than half: the middle of the rest would say nothing
         out[name] = round(statistics.median(good), 1) if len(good) > ASKED / 2 else None
@@ -293,7 +295,9 @@ def public_door(base: str, asker: Callable[[str, str], tuple[int, float]] = ask)
 # ------------------------------------------------------------------------------------------------------------- the line
 
 
-def take(lay: Layout, now: datetime, token: str = "", public: str = "", asker=ask) -> Numbers:
+def take(
+    lay: Layout, now: datetime, token: str = "", public: str = "", asker=ask, hub: str = HUB
+) -> Numbers:
     day, start, end = day_bounds(now)
     line: Numbers = {"day": day, "at": _text(now) + "Z"}
     failed = []
@@ -324,7 +328,7 @@ def take(lay: Layout, now: datetime, token: str = "", public: str = "", asker=as
     add("memory_each_mb", lambda: memory_each(health.processes()))
     state = Path(os.environ.get("TEAMS_STATE_DIR") or lay.home / ".local" / "state" / "agent-teams")
     add("supervisor_ms", lambda: supervisor_turns(state, day))
-    add("answers_ms", lambda: answers(token, asker))
+    add("answers_ms", lambda: answers(token, asker, hub))
     add("public_door_ms", lambda: public_door(public, asker))
     if failed:
         line["failed"] = failed

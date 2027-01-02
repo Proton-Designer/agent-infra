@@ -296,7 +296,10 @@ def cmd_measure(a: argparse.Namespace) -> int:
         public = load_prod_env(lay.prod_env).get("HUB_PUBLIC_BASE_URL", "")
     except (ConfigError, OSError):
         public = ""
-    line = measure.take(lay, datetime.now(UTC), os.environ.get("HUB_TOKEN_SELFTEST", ""), public)
+    hub = os.environ.get("MEASURE_HUB") or measure.HUB  # a drill's copy has its own port
+    line = measure.take(
+        lay, datetime.now(UTC), os.environ.get("HUB_TOKEN_SELFTEST", ""), public, hub=hub
+    )
     measure.keep(file, line)
     print(measure.say(line))
     return 0

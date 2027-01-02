@@ -40,7 +40,7 @@ def _count(n: float | None, unit: str = "") -> str:
     return NOT_KNOWN if n is None else f"{n:,.0f}{unit}"
 
 
-def _rows(path: Path) -> list[dict[str, Any]]:
+def read_rows(path: Path) -> list[dict[str, Any]]:
     try:
         if path.stat().st_size > MAX_BYTES:
             return []
@@ -76,4 +76,4 @@ def _shown(row: dict[str, Any]) -> dict[str, str]:
 
 def speed_view(settings: Any) -> list[dict[str, str]]:
     """The last days, newest first; [] = nothing was measured yet."""
-    return [_shown(r) for r in reversed(_rows(_data_dir(settings) / "measures.jsonl")[-DAYS:])]
+    return [_shown(r) for r in reversed(read_rows(_data_dir(settings) / "measures.jsonl")[-DAYS:])]

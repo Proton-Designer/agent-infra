@@ -22,6 +22,7 @@ from scripts.breakit import (  # noqa: F401 (rows_* register)
     rows_guard,
     rows_incidents,
     rows_keeper,
+    rows_measure,
     rows_neo4j,
     rows_node,
     rows_onehub,

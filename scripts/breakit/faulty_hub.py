@@ -83,7 +83,20 @@ def arm_life(state: Path) -> None:
     clockguard.Guard.holds = holds  # type: ignore[method-assign]
 
 
+def arm_slow(ms: float) -> None:
+    """One request of the copy's hub, the list of agents, takes `ms` longer."""
+    from hub.app import app
+
+    @app.middleware("http")
+    async def slow(request: Any, call_next: Any) -> Any:
+        if request.url.path == "/v1/agents":
+            await asyncio.sleep(ms / 1000)
+        return await call_next(request)
+
+
 if __name__ == "__main__":
+    if os.environ.get("DRILL_SLOW_MS"):
+        arm_slow(float(os.environ["DRILL_SLOW_MS"]))
     arm_life(Path(os.environ["DRILL_FAULT"]).parent)
     arm(Path(os.environ["DRILL_FAULT"]))
     raise SystemExit(serve.main(sys.argv[1:]))
