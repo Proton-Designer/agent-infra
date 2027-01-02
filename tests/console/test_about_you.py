@@ -225,3 +225,12 @@ async def test_with_nothing_saved_the_hubs_own_names_are_offered_one_tap_each(hu
     )
     assert r.status_code == 200 and 'aria-label="Keep Blue' not in r.text
     assert await hub.db.fetchone("SELECT 1 FROM fact_subjects WHERE kind='venture'") is not None
+    # kept is counted and seen, right after the tap and after a reload
+    for said in (r.text, (await c.get("/dashboard/board/about")).text):
+        box = said.split('data-qa="board-facts"')[1].split('data-qa="board-offers"')[0].split("Saved lately")[0]  # fmt: skip
+        assert (
+            'data-qa="board-kept"' in box
+            and "Blue &lt;Kite&gt;" in box
+            and "Nothing yet" not in box
+        )
+        assert "1 thing agents know about you" in said

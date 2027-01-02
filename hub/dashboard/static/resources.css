@@ -11,7 +11,7 @@
 .rm-res li { display:flex; flex-direction:column; gap:4px; min-width:0; font-size:13px; }
 .rm-res li.rm-none { color:var(--muted); }
 .rm-row { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; min-width:0; }
-.rm-row > .rm-tag { flex:none; }
+.rm-row > .rm-tag, .rm-row > b { flex:none; }  /* a name ("Memory") is never broken inside the word: the value beside it wraps */
 .rm-row > span { min-width:0; overflow-wrap:anywhere; } .rm-row > span:last-child { text-align:right; font-variant-numeric:tabular-nums; }
 .rm-bar { display:block; width:100%; height:6px; border-radius:99px; overflow:hidden; } .rm-bar .trk { fill:var(--s3); } .rm-bar .fill { fill:var(--accent); }
 .rm-cols { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:16px 24px; padding-top:12px; border-top:1px solid var(--line); }
