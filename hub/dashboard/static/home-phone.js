@@ -91,7 +91,11 @@
   function open(kind) {
     var title = kind === "plan" ? "Claude plan" : "All " + cards.length, body = id("ph-sheet-body");
     sheet.querySelector("h3").textContent = title; body.textContent = "";
-    if (kind === "plan") { var from = data().querySelector('[data-ph="plan"]'); [].forEach.call(from.childNodes, function (n) { body.appendChild(n.cloneNode(true)); }); }
+    if (kind === "plan") {  /* the page's own plan meter, which this screen hides */
+      var meter = doc.querySelector("#hx-root .h-plans");
+      if (meter) [].forEach.call(meter.childNodes, function (n) { body.appendChild(n.cloneNode(true)); });
+      else body.appendChild(el("p", "n-empty", "No plan reading."));
+    }
     else {
       order().forEach(function (k) {
         var c = cards.filter(function (x) { return x.key === k; })[0], b = el("button", "ph-row");
@@ -115,6 +119,10 @@
     id("ph-text").placeholder = n ? "Add to scratch pad" : "Ask Jarvis, or @ an agent";
     if (!n) page.classList.remove("ph-notes");
   }
+  function above() {
+    var pad = id("scratch");
+    if (pad) pad.style.bottom = page.classList.contains("ph-notes") ? window.innerHeight - id("ph-ask").getBoundingClientRect().top + 6 + "px" : "";
+  }
   ph.addEventListener("click", function (e) {
     var t = e.target.closest("button, a");
     if (!t) return;
@@ -124,7 +132,7 @@
     else if (t.id === "ph-close") sheet.hidden = true;
     else if (t.id === "ph-undo") { toast.hidden = true; if (undo) undo(); }
     else if (t.id === "ph-mj") mode(false);
-    else if (t.id === "ph-mn") { if (note) page.classList.toggle("ph-notes"); else mode(true); }
+    else if (t.id === "ph-mn") { if (note) page.classList.toggle("ph-notes"); else mode(true); above(); }
   });
   id("ph-ask").addEventListener("submit", function (e) {  /* the words go through the forms Home already has: same routes, same checks */
     e.preventDefault();

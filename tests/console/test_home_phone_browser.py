@@ -22,7 +22,9 @@ ANSWERS = """(() => { const c = document.querySelector('#ph-card .ph-choices').g
   b = document.getElementById('ph-ask').getBoundingClientRect(); return c.height >= 44 && c.bottom <= b.top + 1; })()"""
 
 
-@pytest.mark.parametrize("width, height, asks", [(390, 844, 3), (320, 568, 40), (375, 667, 3), (430, 932, 0)])
+@pytest.mark.parametrize(
+    "width, height, asks", [(390, 844, 3), (320, 568, 40), (375, 667, 3), (430, 932, 0)]
+)
 def test_the_phone_home_in_a_browser(monkeypatch, width: int, height: int, asks: int) -> None:
     monkeypatch.setenv("HUB_ASK_OWNER", "1")  # a question with choices is answered on the card
     exe = find_browser()
@@ -95,6 +97,16 @@ def test_the_phone_home_in_a_browser(monkeypatch, width: int, height: int, asks:
             page.click("#ph-card .ph-choices form button")
             qa.until(page, f"({KEY}) && ({KEY}) !== 'ask:Q1'", "answered, the next one")
             assert page.js("document.querySelectorAll('#ph-data [data-card]').length") == total - 1
+        # the one box as the scratch pad: a note goes the pad's way, and the pencil pressed again shows it
+        page.click("#ph-mn")
+        page.js("document.getElementById('ph-text').value = 'order a lamp'; document.getElementById('ph-ask').requestSubmit(); 1")  # fmt: skip
+        qa.until(page, "document.getElementById('pad-list').textContent.includes('order a lamp')", "the note")  # fmt: skip
+        page.click("#ph-mn")
+        qa.until(page, "document.querySelector('.hx.ph-notes #scratch').offsetParent !== null || getComputedStyle(document.querySelector('.hx.ph-notes #scratch')).display !== 'none'", "the notes")  # fmt: skip
+        page.click("#ph-ring") if page.js("!document.getElementById('ph-ring').hidden") else None
+        page.js("document.getElementById('ph-sheet').hidden = true; 1")
+        page.click("#ph-mj")  # the bar stays in reach under the notes
+        assert page.js("!document.querySelector('.hx').classList.contains('ph-notes')")
         page.click(".ph-segs [role=tab]:nth-child(3)")
         qa.until(page, "!!document.querySelector('#ph-rest [data-qa=home-phone-old]')", "Teams")
         page.click("#ph-rest [data-qa=home-phone-old]")

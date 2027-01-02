@@ -269,13 +269,17 @@ async def _card(
     request: Request, ctx: AuthContext, key: str, *, status: int = 200, error: str = ""
 ) -> HTMLResponse:
     v = await _load(request, ctx)
-    x = await view.ask_panel(v, key)
-    if x.get("item"):  # the title as the stream says it: no "(spec: …)" in it
+    row = next((r for r in v.rows if r["key"] == key), None)
+    if row and row.get("href"):  # a sign-in: no task behind it, one link
+        x: dict[str, Any] = {"gone": False, "link": True, "item": row}
+    else:
+        x = await view.ask_panel(v, key)
+    if x.get("item") and not x.get("link"):  # the title as the stream says it: no "(spec: …)" in it
         x["item"] = x["item"] | {"title": stream_view.tidy(x["item"]["title"])}
     if x.get("project"):
         x["project"] = x["project"] | {"name": stream_view.tidy(x["project"]["name"])}
     under, likely = "", []
-    if x.get("item") and not x.get("board"):
+    if x.get("item") and not x.get("board") and not x.get("link"):
         under = stream_view.under(x["item"], v.now)
         if x["item"]["kind"] == "Assign":
             idle = {t["name"] for t in view.team_cards(v) if t["word"] == "Idle"}

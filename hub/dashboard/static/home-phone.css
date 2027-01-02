@@ -6,7 +6,7 @@
   /* the row of counts says what the headline says: its height goes to the card */
   body:has(.hx.phone) header.top { display:none; }
   .hx.phone > #hm-reply:not(:empty) { display:block !important; position:fixed; left:10px; right:10px; bottom:150px; z-index:45; max-height:45vh; overflow:auto; }
-  .hx.phone.ph-notes > #scratch { display:grid !important; position:fixed; left:0; right:0; bottom:0; z-index:60; max-height:75vh; overflow:auto; background:var(--s1); border-top:1px solid var(--line2); border-radius:22px 22px 0 0; padding:16px 16px calc(16px + env(safe-area-inset-bottom,0px)); }
+  .hx.phone.ph-notes > #scratch { display:grid !important; position:fixed; left:8px; right:8px; bottom:140px; z-index:60; max-height:55vh; overflow:auto; background:var(--s1); border:1px solid var(--line2); border-radius:22px; padding:16px; box-shadow:0 -12px 40px rgba(0,0,0,.25); }
   .hx.phone #ph { display:flex; flex-direction:column; position:fixed; left:0; right:0; top:env(safe-area-inset-top,0px); bottom:72px; z-index:30; background:var(--bg); }
   .ph-hd { display:flex; align-items:center; gap:10px; padding:8px 16px; }
   .ph-hd h2 { flex:1; min-width:0; margin:0; font-size:1.65rem; line-height:1.1; letter-spacing:-.02em; }
@@ -34,8 +34,8 @@
   .ph-choices button, .ph-choices a { display:block; width:100%; min-height:52px; padding:8px 14px; border:0; border-radius:14px; background:var(--s2); color:var(--fg); text-align:left; text-decoration:none; overflow-wrap:anywhere; }
   .ph-choices > :first-child button, .ph-choices > button:first-child, .ph-choices > button.primary, .ph-choices > a.primary, .ph-choices > form:first-child button { background:var(--accent); color:var(--accent-fg); }
   .ph-choices strong, .ph-choices small { display:block; } .ph-choices small { font-size:.85rem; opacity:.85; color:inherit; }
-  /* the lanes take what the card leaves: one that does not fit whole goes to a column that is not shown */
-  #ph-lanes { flex:1 1 0; min-height:0; max-height:124px; display:flex; flex-direction:column; flex-wrap:wrap; overflow:hidden; }
+  /* the lanes take what the card leaves */
+  #ph-lanes { flex:1 1 0; min-height:0; max-height:124px; overflow-y:auto; scrollbar-width:none; }
   .ph-lane { display:grid; grid-template-columns:132px minmax(0,1fr); gap:8px; align-items:center; width:100%; height:30px; font-size:.85rem; }
   .ph-lane span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .ph-lane svg { width:100%; height:26px; fill:none; stroke-linecap:round; }
