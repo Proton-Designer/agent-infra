@@ -11,12 +11,12 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from hub.console import answerable, needs_card
+from hub.console import answerable, home, needs_card
 from hub.console.agents_router import TAILNET_MCP
 from hub.dashboard.router import _task_title
 from hub.db.conn import Database
 from hub.delivery import plan
-from hub.delivery.morning import plain, short
+from hub.delivery.morning import RESTING, plain, readable, short
 from hub.messages import system_posts
 from hub.projects import service as projects
 
@@ -310,3 +310,75 @@ async def start_next(db: Database, state: Any, now: datetime | None = None) -> d
         if len(out) == STARTS:
             break
     return {"generated_at": _stamp(now), "tasks": out}
+
+
+# ---- what goes on, and what got done --------------------------------------------------------------------------------------
+LINES, LINE = 4, 40
+_CARDS = (
+    "SELECT t.title, t.assignee_id, t.claimed_at, t.updated_at, m.data, tm.name AS team, g.title AS project FROM tasks t"
+    " JOIN messages m ON m.id=t.message_id LEFT JOIN teams tm ON tm.id=t.team_id LEFT JOIN goals g ON g.id=t.goal_id "
+)
+
+
+# a message or card id, a task number, a commit: nothing a person reads
+_ID = re.compile(
+    r"(?i:\b[0-9a-hjkmnp-tv-z]{26}\b)|\b(?:[A-Z]{2,}|[Tt]ask)-\d+\b|\b(?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{7,40}\b"
+)
+
+
+async def _agent_ids(db: Database) -> set[str]:
+    """Every agent's id and other names, in small letters. One that is a plain word ("lead") is a word in a title, not an id."""
+    rows = await db.fetchall("SELECT id FROM agents UNION SELECT alias FROM agent_aliases")
+    return {r["id"].lower() for r in rows if not r["id"].isalpha()}
+
+
+def _line(title: str, project: str | None, agent_ids: set[str]) -> str:
+    """The task in words for a person, cut after a word; its project when its own title is not that or names an id; "" when neither
+    will do."""
+    for text in (title, project or ""):
+        if _ID.search(text) or agent_ids & set(re.findall(r"[\w-]+", text.lower())):
+            continue
+        if words := readable(text, 500):
+            return words if len(words) <= LINE else short(words, LINE - 1)
+    return ""
+
+
+def _lines(rows: list[Any], at: str, key: str, hide: Callable[[str], str], ids: set[str]) -> list[dict[str, Any]]:  # fmt: skip
+    out: list[dict[str, Any]] = []
+    said: set[str] = set()
+    for r in rows:
+        # no title: never the message's own first line
+        line = _line(hide(r["title"] or _task_title("", r["data"])), hide(r["project"] or ""), ids)
+        if not line or line in said:
+            continue
+        said.add(line)
+        out.append({"line": line, "team": hide(r["team"]) if r["team"] else None, key: _local(r[at] or r["updated_at"])})  # fmt: skip
+        if len(out) == LINES:
+            break
+    return out
+
+
+async def now_done(db: Database, state: Any, now: datetime | None = None) -> dict[str, Any]:
+    """Counted as the morning message counts: without teams that rest, blocked cards (now) and test agents. Only a card's title
+    or its project's name is shown, never a message or what an agent was asked."""
+    now = now or datetime.now(UTC)
+    doing = await db.fetchall(
+        _CARDS + f"WHERE t.state='working' AND tm.status NOT IN {RESTING} AND NOT EXISTS"
+        " (SELECT 1 FROM task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL)"
+        " ORDER BY COALESCE(t.claimed_at, t.updated_at) DESC, t.message_id DESC"
+    )
+    since = (now - timedelta(hours=24)).astimezone(UTC).isoformat(timespec="milliseconds")
+    done = await db.fetchall(
+        _CARDS + "WHERE t.state='completed' AND t.updated_at >= ? ORDER BY t.updated_at DESC, t.message_id DESC",
+        (since.replace("+00:00", "Z"),),
+    )  # fmt: skip
+    doing, done = ([r for r in rows if not home.is_test(r["assignee_id"] or "")] for rows in (doing, done))  # fmt: skip
+    hide = await _hider(db, state)
+    ids = await _agent_ids(db)
+    return {
+        "generated_at": _stamp(now),
+        "working_count": len(doing),
+        "now": _lines(doing, "claimed_at", "since", hide, ids),
+        "done_24h": len(done),
+        "done": _lines(done, "updated_at", "at", hide, ids),
+    }
