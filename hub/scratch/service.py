@@ -29,6 +29,7 @@ from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import new_id
 from hub.items.store import iso, when
+from hub.machines import service as machines
 from hub.messages import system_posts
 from hub.projects import service as projects
 from hub.rooms.errors import HubError
@@ -38,6 +39,7 @@ from hub.sorter import learning
 from hub.sorter.service import ACCOUNT_KEY, pressure_high
 from hub.sorter.session import SorterDown
 from hub.teams import pipeline, project_tasks
+from hub.teams import status as tstatus
 
 log = logging.getLogger("hub.scratch")
 
@@ -74,6 +76,7 @@ class RouteRow:
     task_id: str | None
     state: str
     stage: str  # of the task, in words; '' when there is none
+    waiting: bool = False  # nobody has started it: it can still be moved
 
 
 @dataclass(frozen=True)
@@ -582,7 +585,7 @@ class Pad:
         out = []
         for n in rows:
             routes = await self.db.fetchall(
-                "SELECT r.*, t.state AS stage, g.title AS project, b.on_kind, b.on_id, p.state AS tried, p.who,"
+                "SELECT r.*, t.state AS stage, t.team_id, t.assignee_id AS holder, g.title AS project, b.on_kind, b.on_id, p.state AS tried, p.who,"
                 " json_extract(s.value,'$.step') AS step, bt.status AS on_status, ba.revoked_at AS on_gone FROM scratch_routes r LEFT JOIN tasks t ON t.message_id=r.task_id"
                 " LEFT JOIN task_blockers b ON b.task_id=t.message_id AND b.resolved_at IS NULL"
                 " LEFT JOIN blocker_passes p ON p.blocker_id=b.id"
@@ -592,6 +595,11 @@ class Pad:
                 " LEFT JOIN goals g ON g.id=r.project_id WHERE r.note_id=? AND r.state!='undone' ORDER BY r.at, r.id",
                 (n["id"],),
             )
+            still = {
+                r["id"]: await self._why_not_started(r["team_id"])
+                for r in routes
+                if r["stage"] == "submitted" and r["team_id"]
+            }
             out.append(
                 Note(
                     n["id"], n["text"], n["state"], when(n["created_at"]) or now, when(n["send_at"]) or now, n["said"],
@@ -599,7 +607,8 @@ class Pad:
                         RouteRow(
                             r["id"], r["title"], r["chosen"], names.get(r["chosen"]) or r["chosen"].partition(":")[2],
                             r["project"] or "", tuple((g, names[g]) for g in json.loads(r["guesses"]) if g in names),
-                            r["why"], r["by"], r["task_id"], r["state"], _stage(r, names),
+                            r["why"], r["by"], r["task_id"], r["state"], _stage(r, names, still.get(r["id"], "")),
+                            r["stage"] in (None, "submitted"),
                         )
                         for r in routes
                     ),
@@ -607,6 +616,25 @@ class Pad:
                 )
             )  # fmt: skip
         return out
+
+    async def _why_not_started(self, team_id: str) -> str:
+        """Why nobody in this team starts anything now, in the team page's words; '' when it runs."""
+        t = await self.db.fetchone("SELECT status, host FROM teams WHERE id=?", (team_id,))
+        if t is None:
+            return ""
+        host = await machines.host_state(self.db, t["host"] or "")
+        members = await self.db.fetchall(
+            "SELECT COALESCE(p.status,'offline') AS status FROM team_members m LEFT JOIN presence p ON p.agent_id=m.agent_id"
+            " WHERE m.team_id=? AND m.removed_at IS NULL",
+            (team_id,),
+        )
+        down = host if host["known"] and not host["up"] else None
+        now_ = tstatus.derive(t["status"], [m["status"] for m in members], None, down)
+        if now_["key"] == "down":
+            return f"its team waits, {now_['reason']}"
+        if now_["key"] in ("stopped", "paused", "archived"):
+            return f"its team is {now_['key']}"
+        return ""
 
     async def lessons(self) -> list[dict[str, Any]]:
         names = {w.key: w.name for w in await self.who()}
@@ -645,8 +673,8 @@ STAGES = {
 }
 
 
-def _stage(r: Any, names: dict[str, str]) -> str:
-    """Where the task is, in words, and for one that stands still: on whom."""
+def _stage(r: Any, names: dict[str, str], why: str = "") -> str:
+    """Where the task is, in words, and for one that stands still: on whom, or `why`."""
     if r["on_kind"] and r["stage"] in ("input_required", "review"):
         if r["on_kind"] == "owner":
             who = names.get(r["who"] or "") or str(r["who"] or "").partition(":")[2]
@@ -659,6 +687,10 @@ def _stage(r: Any, names: dict[str, str]) -> str:
         return f"Stuck: {r['on_id']} is gone" if r["on_gone"] else f"Blocked on {r['on_id']}"
     if r["stage"] == "submitted" and r["step"] == follow.DONE_WITH:
         return "Not picked up"
+    if r["stage"] == "submitted" and r["holder"] == HIM.agent_id:
+        return "Waits for you"
+    if r["stage"] == "submitted" and why:
+        return f"{STAGES['submitted']}: {why}"
     return STAGES.get(r["stage"] or "", "")
 
 

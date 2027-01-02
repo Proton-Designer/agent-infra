@@ -11,10 +11,14 @@ import sys
 import threading
 import time
 from collections.abc import Coroutine
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import httpx
+
 from hub import alive, clockguard, serve
+from scripts.breakit import guard
 
 
 def _set_off(name: str, fault: Path) -> str:
@@ -116,8 +120,45 @@ def arm_slow(ms: float) -> None:
         return await call_next(request)
 
 
+class DrillPush:
+    """The off-site alarm's way out (hub/items/push.py), to the drill's own alarm address instead of ntfy: what rings at once goes
+    to `<url>`, what is only held for later to `<url>-held`."""
+
+    def __init__(self, url: str) -> None:
+        self.url = url
+
+    async def ready(self) -> bool:
+        return True
+
+    async def send(self, push_id: str, text: str, at: datetime | None, critical: bool) -> None:
+        async with httpx.AsyncClient(timeout=5) as http:
+            await http.post(self.url + ("-held" if at else ""), content=text.encode())
+
+    async def cancel(self, push_id: str) -> None: ...
+
+    async def find(self, push_id: str) -> bool:
+        return True
+
+
+def arm_push(url: str) -> None:
+    import hub.app
+
+    hub.app.NtfyPush = lambda *_: DrillPush(url)  # type: ignore[assignment,misc]
+
+
+async def _content(folder: Path, every_s: float) -> None:
+    """The planted check: the look at the disk always finds room."""
+    while True:
+        alive.beat()
+        await asyncio.sleep(every_s)
+
+
 if __name__ == "__main__":
     arm_slow_start(Path(os.environ["DRILL_FAULT"]).parent)
+    if os.environ.get("DRILL_PUSH"):
+        arm_push(guard.url(os.environ["DRILL_PUSH"]))
+    if os.environ.get("DRILL_NO_DISK_LOOK"):
+        alive._disk = _content
     if os.environ.get("DRILL_SLOW_MS"):
         arm_slow(float(os.environ["DRILL_SLOW_MS"]))
     if os.environ.get("DRILL_FORGET_RETURNED"):

@@ -148,7 +148,7 @@ async def test_a_lapse_is_alerted_once_and_resets_when_duet_reads(gh):
     assert len(await _ops(gh, "doorbell_lapsed")) == 1
     await _read(gh, room)  # Duet reads: reset
     await gh.d.tick()
-    gh.clock.advance(400)
+    gh.clock.advance(6 * 3600)  # sooner it is not said again
     await gh.say("sender", room)
     gh.clock.advance(21 * 60)
     await gh.d.tick()  # reminder again (the read reset the state)

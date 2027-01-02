@@ -172,6 +172,11 @@ async def test_a_pull_only_app_only_ever_gets_the_card_after_its_ttl(hub):
     assert "Has not read" not in json.dumps(
         await home._gather(hub.db, "ayman", base + timedelta(days=1))
     )
+    # it stands under To read, in words, once; after a day it says so
+    [line] = await home.chat_waits(hub.db, base + timedelta(hours=1))
+    assert line.startswith("duet has 1 message from ") and "waiting since " in line
+    assert line.endswith("(opens when you open that chat)")
+    assert "for over a day" in (await home.chat_waits(hub.db, base + timedelta(days=2)))[0]
 
 
 async def test_a_paused_hub_wakes_nobody(hub):

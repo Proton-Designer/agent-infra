@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import os
+import shutil
 import sqlite3
 import stat
+import struct
 import subprocess
 import sys
 import time
@@ -117,17 +121,25 @@ def log_grows(c: copy.Copy, r: Result) -> None:
 # --------------------------------------------------------------------------------------------------------------- the disk
 
 
-DISK_MB = 300
+DISK_MB = 2600  # a little over the hub's own line of 2 GB, so that its disk look is content before the fill
+REAL_MB = 300  # what the drill may take of the Mini's own disk; the image is sparse, the ballast is set aside and never written
+ROOM_GB = 15  # free on the Mini's disk, or the row does not start
+TOLD_S = 480  # the hub's disk look may be silent for 5 minutes, its alarm looks each half minute
+CLEAR_S = 240
 
 
-def _attach(c: copy.Copy, size_mb: int):
-    """A small disk of the drill's own, mounted in its folder."""
-    image, mount = c.root / "small.dmg", guard.inside(c.root / "disk", c.root)
+def real_free(at: Path) -> int:
+    return shutil.disk_usage(at).free
+
+
+def _attach(c: copy.Copy, size_mb: int) -> Path:
+    """A disk of the drill's own, mounted in its folder. Its image file holds only what is really written to it."""
+    image, mount = c.root / "small.sparseimage", guard.inside(c.root / "disk", c.root)
     mount.mkdir(exist_ok=True)
     for args in (
-        ["create", "-size", f"{size_mb}m", "-fs", "APFS", "-volname", "drill", str(image)],
+        ["create", "-size", f"{size_mb}m", "-type", "SPARSE", "-fs", "APFS", "-volname", "drill", str(image)],
         ["attach", str(image), "-mountpoint", str(mount), "-nobrowse"],
-    ):
+    ):  # fmt: skip
         done = subprocess.run(
             ["/usr/bin/hdiutil", *args], capture_output=True, text=True, timeout=120, check=False
         )
@@ -137,18 +149,33 @@ def _attach(c: copy.Copy, size_mb: int):
     return mount
 
 
-def fill(mount: Path, limit_mb: int) -> None:
-    """Write to the drill's small disk until it is full. Only on a mounted one, and never more than its size: on a lost mount
-    the same folder is the Mini's own disk."""
+def _set_aside(fd: int, size: int) -> None:
+    """The file system keeps `size` more bytes for this file; nothing is written (F_PREALLOCATE = 42, which
+    Python has no name for: all of it, from the end of the file, or an error)."""
+    fcntl.fcntl(fd, 42, struct.pack("=Iiqqq", 4, 3, 0, size, 0))
+
+
+def fill(mount: Path, real_mb: int = REAL_MB) -> None:
+    """Take all the room of the drill's own disk: set aside first, then written to the last byte. Only on a mounted one, never
+    more than its size set aside and `real_mb` written: on a lost mount the same folder is the Mini's own disk."""
     if not os.path.ismount(mount):
         raise guard.Refused(f"no disk is mounted at {mount}: nothing is written")
     with (mount / "ballast").open("wb") as f:
-        try:
-            for _ in range(limit_mb):
-                f.write(b"\0" * (1 << 20))
-                f.flush()
-        except OSError:
-            pass
+        size, left = 64 << 20, DISK_MB << 20
+        while size >= 4096 and left > 0:
+            try:
+                _set_aside(f.fileno(), size)
+                left -= size
+            except OSError:
+                size //= 4
+    with contextlib.suppress(OSError), (mount / "ballast-written").open("wb", buffering=0) as f:
+        for _ in range(real_mb * 16):
+            f.write(b"\0" * (64 << 10))
+
+
+def _empty(mount: Path) -> None:
+    for name in ("ballast", "ballast-written"):
+        (mount / name).unlink(missing_ok=True)
 
 
 def _write_row(c: copy.Copy, size: int = 20) -> str:
@@ -164,50 +191,92 @@ def _write_row(c: copy.Copy, size: int = 20) -> str:
         return type(e).__name__
 
 
-@row(
-    "disk-full",
-    "disk",
-    "the disk under the hub's database filled to the last byte (a small disk image), then freed",
-)
-def disk_full(c: copy.Copy, r: Result) -> None:
+def _kept(db: Path) -> tuple[int, str]:
+    """(how many of the drill's own writes the database holds, what its own check says)."""
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=10)
+    try:
+        n = con.execute("SELECT COUNT(*) FROM messages WHERE body LIKE 'drill write %'").fetchone()
+        return n[0], con.execute("PRAGMA integrity_check").fetchone()[0]
+    finally:
+        con.close()
+
+
+def _disk_full(c: copy.Copy, r: Result, **planted: str) -> None:
+    if real_free(c.root) < ROOM_GB << 30:
+        raise guard.Refused(f"under {ROOM_GB} GB free on the Mini's own disk: this row waits")
+    assert c.alarms
+    begun = time.time()  # the alarms of another row of this run do not count
     mount = _attach(c, DISK_MB)
     c.stop_job("hub")
     on_disk = mount / "hub.db"
     assert ops(c, "restore-check", str(c.data / "hub" / "hub.db")).returncode == 0
     backup.backup_sqlite(c.data / "hub" / "hub.db", mount / "seed")
     os.replace(backup.latest(mount / "seed"), on_disk)  # type: ignore[arg-type]
-    c.start_hub(hub_argv(c), DRILL_FAULT=str(c.root / "state" / "fault"), HUB_DB_PATH=str(on_disk))
+    # the live hub's off-site alarm is on (HUB_DEADMAN), and it is what tells Ayman of a part that stopped: on here as well
+    c.start_hub(
+        hub_argv(c), DRILL_FAULT=str(c.root / "state" / "fault"), HUB_DB_PATH=str(on_disk), HUB_DEADMAN="on",
+        DRILL_PUSH=f"http://127.0.0.1:{copy.ALARM_PORT}/phone", **planted,
+    )  # fmt: skip
     try:
         if copy.wait_for(c.up, 90) is None:
             raise RuntimeError("the hub did not start on the small disk")
         c.note_family("hub")
-        first = _write_row(c)
-        named_before = [x["part"] for x in c.answer()[1].get("late", [])]
+        had = _kept(on_disk)[0]
+        if not (first := _write_row(c)).startswith("20"):
+            raise RuntimeError(f"a write before the fill: {first}")
+        if copy.wait_for(c.ready, 240, 2) is None or c.alarms.since(begun, "/phone"):
+            raise RuntimeError(f"not a whole hub before the fill: {c.answer()[1]}")
         t0 = time.time()
-        fill(mount, DISK_MB)
+        fill(mount)
         codes = []
         for _ in range(28):  # under the send limit of 30 a minute
             codes.append(_write_row(c, 15_000))
             if not codes[-1].startswith("20"):
                 break
-        time.sleep(60)
-        late = [x["part"] for x in c.answer()[1].get("late", [])]
         if codes[-1].startswith("20"):
             raise RuntimeError(
                 f"the full disk did not stop a write in {len(codes)} of 15 KB: not a test of it"
             )
-        r.detected = f"write {len(codes)} of 15 KB fails with {codes[-1]}; /readyz: {late or 'ready'} (before the fill: {named_before or 'ready'})"
-        (mount / "ballast").unlink()
+        phone = lambda: c.alarms.since(t0, "/phone") if c.alarms else []  # noqa: E731
+        copy.wait_for(phone, TOLD_S, 2)
+        time.sleep(60)  # a second alarm about the same thing would come now
+        rang = phone()
+        late = [x["part"] for x in c.answer()[1].get("late", [])]
+        r.detected = (
+            f"write {len(codes)} of 15 KB fails with {codes[-1]}; "
+            + (
+                f"his phone after {rang[0][0] - t0:.0f} s"
+                if rang
+                else f"nothing on his phone within {TOLD_S} s"
+            )  # fmt: skip
+            + f"; /readyz: {late or 'ready'}"
+        )
+        r.says = "; ".join(body for _, body in rang) or "nothing"
+
+        t1 = time.time()
+        _empty(mount)
         took = copy.wait_for(lambda: _write_row(c).startswith("20"), 120, 3)
+        clear = copy.wait_for(lambda: len(phone()) > len(rang), CLEAR_S, 2)
+        kept, sound = _kept(on_disk)
+        confirmed = 1 + sum(x.startswith("20") for x in codes) + (took is not None)
         r.recovered = (
             f"writes work {took:.0f} s after the drill freed the space, without a restart"
             if took is not None
             else "writes still fail 120 s after space was freed"
+        ) + (f"; the all-clear {phone()[-1][0] - t1:.0f} s after it" if clear is not None else "; NO all-clear")  # fmt: skip
+        r.recovered += f"; {kept - had} of {confirmed} confirmed writes kept, database {sound}"
+        r.colour = (
+            GREEN
+            if len(rang) == 1
+            and "disk" in rang[0][1].lower()
+            and took is not None
+            and clear is not None
+            and "All clear" in phone()[-1][1]
+            and kept - had == confirmed
+            and sound == "ok"
+            else RED
         )
-        r.says = f"a write before: {first}; alarm address: {said_since(c, t0)}"
-        told = [body.lower() for _, body in (c.alarms.since(t0) if c.alarms else [])]
-        r.colour = GREEN if any("disk" in x or "space" in x for x in told) else RED
-        r.note = "green = told of the disk; nothing in the copy frees space: the sweeps and the resource manager are not run here"
+        r.note = "green = one alarm that names the disk, every confirmed write kept, back without a restart and an all-clear; what frees space (the sweeps, the resource manager) is not run here"
     finally:
         c.stop_job("hub")
         subprocess.run(
@@ -216,6 +285,21 @@ def disk_full(c: copy.Copy, r: Result) -> None:
             timeout=60,
             check=False,
         )
+        (c.root / "small.sparseimage").unlink(missing_ok=True)
+
+
+@row(
+    "disk-full",
+    "disk",
+    "the disk under the hub's database filled to the last byte (a small disk image), then freed",
+)
+def disk_full(c: copy.Copy, r: Result) -> None:
+    _disk_full(c, r)
+
+
+@row("planted-disk-unnamed", "planted check", "the same with the hub's look at its disk off: must turn red")  # fmt: skip
+def planted_disk_unnamed(c: copy.Copy, r: Result) -> None:
+    _disk_full(c, r, DRILL_NO_DISK_LOOK="1")
 
 
 # 14 backups is what the old rule keeps: fewer runs than this and it would keep yesterday's too, and the planted row could not fail

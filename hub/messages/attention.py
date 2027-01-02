@@ -60,7 +60,8 @@ PROMPT_AFTER_S = 30  # the terminal shows a permission prompt within this many s
 #   whenever  no push ever; folded on Home
 #   record    nobody has to do anything: the digest and Activity
 LEVEL_WORDS = {
-    "now": "Rings your phone (after quiet hours; at night only a dead hub).",
+    "now": "Rings your phone, after quiet hours. These ring at any hour: trouble with the hub or the Mini, a critical reminder or "
+    "mail, and a new message of yours that its agent has not read (a task from your scratch pad counts as one).",
     "today": "In Needs you. No ring.",
     "whenever": "In Needs you under When you have time. Never rings.",
     "record": "Nothing for you to do: the digest and Activity.",
@@ -561,8 +562,8 @@ async def judge(db: Database, seq: int, now: datetime | None = None) -> bool:
             return False
         until = quiet_until(now)
         levels = await level_mode(db) == "on"
-        # what may ring right now is not told by a line that still waits for the morning; with levels on, only a dead hub
-        # rings at night
+        # what may ring right now is not told by a line that still waits for the morning; with levels on, only
+        # the hub's own interrupts ring at night (a real outage, a critical reminder, a fresh unread message of his)
         at_night = (
             not levels
             and until is not None

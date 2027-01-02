@@ -35,7 +35,7 @@ from hub.delivery.inbox import fetch_inbox, mark_handed
 from hub.goals import service as goals
 from hub.limits import get_limits
 from hub.limits import manager as limits_manager
-from hub.mcp import compact, core_tools, slim, tool_lists
+from hub.mcp import compact, core_tools, handed, slim, tool_lists
 from hub.mcp.auth import agent_of, app_of, request_of, still_in
 from hub.mcp.output import MAX_OUTPUT_CHARS, UNTRUSTED_NOTE, cap_envelopes
 from hub.messages import attachments as files
@@ -226,6 +226,7 @@ async def whoami(
     ctx: Context,
 ) -> dict[str, Any]:
     who, state = hub_ctx(ctx)
+    handed.forget(who.agent_id)
     mine = [
         {"id": r["id"], "name": r["name"], "kind": r["kind"], "role": r["role"]}
         for r in await rooms.list_rooms(state.db, who)
@@ -719,6 +720,7 @@ async def _read(
     scoped: bool = False,
     show_all: bool = False,
     compacted: bool = False,
+    ctx: Context | None = None,
 ) -> dict[str, Any]:
     if (
         room is not None
@@ -753,6 +755,8 @@ async def _read(
         if len(shown) < 2 or _fits(out):
             break
         shown, truncated = shown[:-1], True  # the newest: it stays unread and comes next time
+    if ctx is not None:
+        _gave(ctx, out, shown)
     if mark:  # what is returned, and nothing more
         if scoped or mentions_only:
             await mark_handed(state.db, who.agent_id, shown)
@@ -764,12 +768,24 @@ async def _read(
 
 
 def _answer(
-    who: AuthContext, shown: list[dict[str, Any]], compacted: bool, whole: bool, **rest: Any
+    who: AuthContext,
+    shown: list[dict[str, Any]],
+    compacted: bool,
+    whole: bool,
+    given: dict[str, int] | None = None,
+    **rest: Any,
 ) -> dict[str, Any]:
     """These messages in the form this connection gets."""
     if compacted:
-        return compact.result(shown, me=who.agent_id, whole=whole, **rest)
+        return compact.result(shown, me=who.agent_id, whole=whole, given=given, **rest)
     return {"note": _note(shown), "messages": shown, **rest}
+
+
+def _gave(ctx: Context, out: dict[str, Any], shown: list[dict[str, Any]]) -> None:
+    """Remember which of these messages the answer holds whole (handed.py)."""
+    if "legend" in out:
+        handed.gave(ctx, [m for m, line in zip(shown, out["messages"], strict=True) if compact.is_whole(line)])  # fmt: skip
+        handed.left_out(ctx, [m["id"] for m, line in zip(shown, out["messages"], strict=True) if compact.is_left_out(line)])  # fmt: skip
 
 
 def _note(shown: list[dict[str, Any]]) -> str:
@@ -806,7 +822,15 @@ async def read_inbox(
     who, state = hub_ctx(ctx)
     need(who, "hub:read")
     return await _read(
-        state, who, limit, room, mentions_only, mark_read, show_all=all, compacted=compacted(ctx)
+        state,
+        who,
+        limit,
+        room,
+        mentions_only,
+        mark_read,
+        show_all=all,
+        compacted=compacted(ctx),
+        ctx=ctx,
     )
 
 
@@ -878,7 +902,15 @@ async def wait_for_message(
         mark = state.notifier.latest(who.agent_id)
         scoped = limits_manager.SCOPED_WAIT and room is None
         res = await _read(
-            state, who, 20, room, mentions_only, mark_read, scoped, compacted=compacted(ctx)
+            state,
+            who,
+            20,
+            room,
+            mentions_only,
+            mark_read,
+            scoped,
+            compacted=compacted(ctx),
+            ctx=ctx,
         )
         if res["messages"] or res["reactions"]:
             return {**res, "retry": False}
@@ -891,7 +923,8 @@ async def wait_for_message(
 
 @tool(
     "Read a room's history (newest page first within the window; I must be a member). What is for you (a DM, an @mention, Ayman's "
-    "words) comes whole, with the text of its small text files; of another long message the start, marked body:N. `before` is a seq cursor from `next_before`; `query` is a full-text search over bodies. "
+    "words) comes whole, with the text of its small text files; of another long message the start, marked body:N; of one you were given "
+    "in the last 15 minutes only its header, once, marked given:. `before` is a seq cursor from `next_before`; `query` is a full-text search over bodies. "
     'query="id:ID" instead opens that one message, with its data and its text files; query="file:ID" gives the text of a file on a '
     "message, a page at a time (`parts[].next` = the call for the next page). "
     "For context without the whole room: `thread` (a message id: its root and every reply) or `task` (a task id: the card, "
@@ -918,7 +951,7 @@ async def get_history(
     next_before = res["next_before"]
     if truncated and shown:
         next_before = shown[0]["seq"]
-    return await _pages(ctx, who, state, shown, False, next_before, truncated)
+    return await _pages(ctx, who, state, shown, False, next_before, truncated, searched=bool(query))
 
 
 async def _pages(
@@ -929,10 +962,14 @@ async def _pages(
     whole: bool,
     next_before: int | None = None,
     truncated: bool = False,
+    searched: bool = False,  # who searches wants the words that were found
 ) -> dict[str, Any]:
+    short = compacted(ctx)
+    given = await handed.before(ctx, shown) if short and not whole and not searched else {}
     while True:
-        out = _answer(who, shown, compacted(ctx), whole, next_before=next_before, truncated=truncated)  # fmt: skip
+        out = _answer(who, shown, short, whole, given, next_before=next_before, truncated=truncated)
         if len(shown) < 2 or _fits(out):
+            _gave(ctx, out, shown)
             return await _with_parts(state, who, out, shown, whole)
         shown, truncated = shown[1:], True  # the oldest is the first of the next page
         next_before = shown[0]["seq"]
@@ -964,7 +1001,9 @@ async def get_message(
 ) -> dict[str, Any]:
     who, state = hub_ctx(ctx)
     need(who, "hub:read")
-    return {"note": MSG_NOTE, "message": await _one(state, who, message_id)}
+    env = await _one(state, who, message_id)
+    handed.gave(ctx, [env])
+    return {"note": MSG_NOTE, "message": env}
 
 
 async def _one(state: Any, who: AuthContext, id: str) -> dict[str, Any]:
@@ -1254,6 +1293,7 @@ async def get_attachment(
 async def briefing(ctx: Context) -> dict[str, Any]:
     who, state = hub_ctx(ctx)
     need(who, "hub:read")
+    handed.forget(who.agent_id)
     return {
         **await tool_lists.news(state, who),
         **await briefings.build(state.db, who.agent_id),
@@ -1422,6 +1462,7 @@ async def post_task(
 async def claim_task(ctx: Context, message_id: str) -> Any:
     who, state = hub_ctx(ctx)
     need(who, "hub:tasks")
+    await cloud_members.need_work(state.db, who.agent_id)
     if who.tier in ("public", "external"):
         # Untrusted tiers may only take tasks addressed to them (a DM post_task), never pick
         # work out of shared queues.
@@ -1463,6 +1504,7 @@ async def update_task(
 ) -> Any:
     who, state = hub_ctx(ctx)
     need(who, "hub:tasks")
+    await cloud_members.need_work(state.db, who.agent_id)
     if priority:
         if task_state or note or result_ref or verdict:
             raise HubError(422, "priority is changed on its own, with nothing else in the call")

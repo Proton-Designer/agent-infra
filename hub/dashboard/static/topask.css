@@ -15,7 +15,7 @@
 .top .top-ask .hm-cmd { height:42px; margin:0; padding:0; display:grid; align-content:start; gap:0; }
 .top-ask .cmp { padding:2px 6px; } .top-ask textarea::placeholder { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 /* a narrower computer: the ask bar gets the room first; Teams and Agents are in the left menu */
-@media (min-width:761px) and (max-width:1300px) { .top-ask { flex-basis:360px; min-width:300px; } .top:has(.top-ask > *) .pl-i { display:none; } }
+@media (min-width:761px) and (max-width:1300px) { .top-ask { flex-basis:360px; min-width:300px; } .top:has(.top-ask > *) .pl-i { display:none; } .top:has(.top-ask > *) .tp > .pl { padding-right:11px; } }  /* without its (i) a pill keeps its edge */
 @media (min-width:761px) and (max-width:1240px) { .top:has(.top-ask > *) .tp:has([data-qa-id="teams"]), .top:has(.top-ask > *) .tp:has([data-qa-id="agents"]) { display:none; } }
 .top-ask-load { height:42px; }  /* its room from the first paint: the page does not move when it arrives */
 .top-reply { margin:8px 16px 0; }
