@@ -250,7 +250,7 @@ async def test_a_note_that_says_stopped_in_other_words_is_asked_about(hub, repo)
     assert sorted(read) == sorted(STOPPED)  # each note is read once
 
 
-def seeing(seen: list, who: str = "") -> object:
+def seeing(seen: list, who: str | None = "") -> object:
     class Sees:
         async def ask(self, case):
             seen.append({k for k, _, _ in case.who})
@@ -313,6 +313,46 @@ async def test_an_agent_wait_is_tried_then_decided(hub, repo, ends):  # noqa: F8
     else:
         assert await stage_of(t, k) == "blocked"
         assert len(said) == 1 and "could not do it" in said[0] and k in said[0]
+
+
+async def nobody_to_try(hub, who=None) -> None:  # noqa: F811
+    hub.app.state.blocker_haiku = seeing([], who)
+    for m in range(4):  # once, however often it is looked at
+        await bp.turn(hub.db, hub.app.state, datetime.now(UTC) + timedelta(hours=3, minutes=m))
+
+
+@pytest.mark.parametrize("mode", ["on", "shadow"])
+async def test_a_wait_nobody_could_try_is_told_to_the_cards_lead_once(hub, repo, mode):  # noqa: F811
+    _, k, _, _ = await waits_on_another(hub, repo)
+    await bp.set_mode(hub.db, AYMAN, mode, datetime.now(UTC))
+    await nobody_to_try(hub)
+    said = await told(hub, await lead_of(hub, "kg2"), "blocker_tried_first")
+    assert len(said) == (mode == "on")  # shadow changes nothing for anybody
+    assert all(k in s and "nobody was found who could try it" in s for s in said)
+
+
+async def test_a_try_that_is_refused_is_told_to_the_cards_lead_once(hub, repo, monkeypatch):  # noqa: F811
+    from hub.teams import project_tasks
+
+    await waits_on_another(hub, repo)
+
+    async def refuses(*a, **k):
+        raise HubError(409, "it takes no cards")
+
+    monkeypatch.setattr(project_tasks, "add_project_task", refuses)
+    await nobody_to_try(hub, "agent:helper")
+    said = await told(hub, await lead_of(hub, "kg2"), "blocker_tried_first")
+    assert len(said) == 1 and "cannot take a card" in said[0]
+
+
+async def test_a_lead_who_is_waited_for_hears_it_and_ayman_does_not(hub, repo):  # noqa: F811
+    t = await setup(hub, repo)
+    mine = await lead_of(hub, "kg2")
+    await agent_wait(hub, t, mine, "Which of the two")
+    await bp.set_mode(hub.db, AYMAN, "on", datetime.now(UTC))
+    await nobody_to_try(hub)
+    assert len(await told(hub, mine, "blocker_tried_first")) == 1
+    assert not await hub.db.fetchone("SELECT 1 FROM messages WHERE body LIKE 'Still blocked on%'")
 
 
 # ------------------------------------------------------------------------------------------------ Haiku does not answer

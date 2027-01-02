@@ -7,13 +7,17 @@ Switch: `HUB_CLOUD_MEMBERS=1` in `.env` (off by default; off, nothing below exis
 
 1. The chat has a name on the hub (`hub persona add <name> --door <connector agent>`) or an address of its own
    ([own-connections.md](own-connections.md)).
-2. With the owner token: `POST /v1/teams/<team>/members` with
+2. On the team's page (Agents, then the team): **Add a cloud chat** (it offers the chats that are in no team: one in two teams rests only when both are paused). Or with the owner token: `POST /v1/teams/<team>/members` with
    `{"agent_id": "<name>", "role_title": "Cloud engineer", "role_key": "engineer", "model": "opus", "parent_agent_id": "<the lead>"}`.
    Only the owner can, in every way a team gets members, and it leads nobody. A chat that later takes a name a team had kept for a
    member is none until the owner adds it. Its host is not told: there is no window to start. The team's pages show it like any member.
 3. In the vendor's app, refresh the connector's tool list (an app reads it when the connector is added or refreshed).
-4. To let the hub start sessions for it (ring, take a card, restart): the cloud switch in Settings, and a saved task as its wake
-   (`wake.type` = `routine`). Without them it works whenever its chat is open.
+4. To let the hub start sessions for it (ring, take a card, restart): the cloud switch in Settings, and a saved task as its wake.
+   With the owner token, and only for a member you added: `PUT /v1/agents/<name>/wake` with
+   `{"wake": {"type": "routine", "target": {"url": "<the task's API trigger>", "token_item": "<Keychain item of its token>"}}}`.
+   The host must be on `HUB_WAKE_HTTP_HOSTS` and the item on `HUB_WAKE_SECRET_ITEMS`. A ring carries counts and ids, never words.
+   Taken out of its team, or with the switch off, the saved task stays written down but starts nothing. Without it the chat works
+   whenever it is open.
 
 Take it out with `DELETE /v1/teams/<team>/members/<name>`. The agent stays, the tools go.
 
@@ -44,7 +48,7 @@ Take it out with `DELETE /v1/teams/<team>/members/<name>`. The agent stays, the 
 | Be seen as busy, idle or down | Busy or idle when it used the hub in the last 15 minutes, else no state | Built; no window to look at |
 | Have its plan use and context measured | Not per session. Cloud sessions count toward the same plan limits, and the hub starts none when the plan is nearly used up | Platform limit [1][2] |
 | Have its permission prompts answered from the phone through the hub | No: a run that stops at a prompt is answered by opening that run in the Claude app | Platform limit [2] |
-| Be paused with its team | Its cards are refused while the team is paused, as for everyone | Was there |
+| Be paused with its team | Not rung except by Ayman, takes no card and has no team tools but `my_role`, `team_info`, `handoff`, `write_handoff` | Built |
 
 Sources, read on 2027-01-02:
 [1] https://code.claude.com/docs/en/claude-code-on-the-web

@@ -1,0 +1,12 @@
+{# CLOUD-MEMBERS: add a chat of a cloud app to this team. Names are untrusted text: never mark them safe. #}
+<header class="dr-head"><div><div class="eyebrow">{{ team.name }}</div><h3>Add a cloud chat</h3></div><button type="button" class="t-x" data-close aria-label="Close">×</button></header>
+{% if not chats %}<div class="dr-body"><p class="muted" data-qa="cloud-none">There is no cloud chat to add. One needs its own name on the hub first.</p></div>
+{% else %}<form class="dr-body" data-member action="/dashboard/agents/teams/{{ team.id }}/cloud/add" data-qa="cloud-form">
+<label>Cloud chat<select name="chat">{% for c in chats %}<option value="{{ c }}">{{ c }}</option>{% endfor %}</select></label>
+<label>Name in the team<input type="text" name="name" required maxlength="80" value="Cloud engineer"></label>
+<label>Model<select name="model">{% for m in models %}<option value="{{ m }}"{% if m == "opus" %} selected{% endif %}>{{ m|capitalize }}</option>{% endfor %}</select></label>
+<label>Reports to<select name="parent">{% for p in team.members if not p.cloud %}<option value="{{ p.agent_id }}"{% if p.agent_id == team.lead_agent_id %} selected{% endif %}>{{ p.name }}</option>{% endfor %}</select></label>
+<p class="muted small">Every chat of that app could read what the team reads, unless this one has an address of its own. The hub starts no window for it.</p>
+<p class="err" role="alert" hidden></p>
+<div class="row"><button type="submit" class="t-btn primary" data-qa="cloud-save">Add it</button><button type="button" class="t-btn" data-close>Cancel</button></div>
+</form>{% endif %}

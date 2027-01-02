@@ -21,9 +21,6 @@ from typing import Any
 from scripts.breakit import copy, guard, member, rows_node, team
 from scripts.breakit.rows import GREEN, RED, Result, row
 
-ACCOUNT = "claude-drill"  # the made-up account's folder is HOME/.claude-drill of the copy
-TEAM = "drillsignin"
-MEMBERS = (f"{TEAM}-lead-1", f"{TEAM}-engineer-1")
 TOLD_S = 420  # the supervisor looks at every login each 5 minutes
 BACK_S = 180  # from the code to the last answer
 OWNER = "owner@example.com"
@@ -83,7 +80,7 @@ def _page(c: copy.Copy, path: str, form: dict[str, str] | None = None) -> str:
         return f"HTTP {e.code}"
 
 
-def _said(c: copy.Copy, after: float) -> list[str]:
+def _said(c: copy.Copy, account: str, after: float) -> list[str]:
     """What the owner was told of this account since `after`."""
     at = datetime.fromtimestamp(after, UTC).isoformat()[:19]
     con = sqlite3.connect(f"file:{c.db}?mode=ro", uri=True, timeout=10)
@@ -91,7 +88,7 @@ def _said(c: copy.Copy, after: float) -> list[str]:
         got = con.execute(
             "SELECT body FROM messages WHERE created_at >= ? AND json_extract(data,'$.kind')='claude_signin'"
             " AND json_extract(data,'$.account')=? ORDER BY seq",
-            (at, ACCOUNT),
+            (at, account),
         ).fetchall()
     finally:
         con.close()
@@ -109,10 +106,10 @@ def _board_on(c: copy.Copy) -> None:
     con.close()
 
 
-def _on_home(c: copy.Copy) -> bool:
+def _on_home(c: copy.Copy, account: str) -> bool:
     """Home has the account's item, and it leads to the sign-in."""
     html = _page(c, "/dashboard/home-next/body")
-    return ACCOUNT in html and "Sign in again" in html
+    return account in html and "Sign in again" in html
 
 
 def _state(html: str) -> str:
@@ -120,9 +117,9 @@ def _state(html: str) -> str:
     return got.group(1) if got else html[:80]
 
 
-def _sign_in(c: copy.Copy) -> str:
+def _sign_in(c: copy.Copy, account: str) -> str:
     """The person's part, on the hub's page: press, wait for the link, hand in the code. "" when it ended well, else why not."""
-    at = f"/dashboard/accounts/{team.HOST}/{ACCOUNT}"
+    at = f"/dashboard/accounts/{team.HOST}/{account}"
     _page(c, f"{at}/signin", {})
     if copy.wait_for(lambda: _state(_page(c, f"{at}/signin")) in ("link", "failed"), 60, 1) is None:
         return f"no link within 60 s: {_state(_page(c, f'{at}/signin'))}"
@@ -135,53 +132,57 @@ def _sign_in(c: copy.Copy) -> str:
     return "" if state == "done" else f"the page stands at '{state}'"
 
 
-def _ended(c: copy.Copy, r: Result, **planted: str) -> None:
+def _ended(c: copy.Copy, r: Result, tag: str = "", **planted: str) -> None:
+    """`tag`: a team and an account of its own for each row, for two rows of one run share the copy. An account that was told of
+    as signed out is not told of again for 6 hours."""
+    account, team_id = f"claude-drill{tag}", f"drillsignin{tag}"  # its folder: HOME/.<account>
+    members = (f"{team_id}-lead-1", f"{team_id}-engineer-1")
     now = datetime.now(UTC)
     _login(c, ".claude", now + timedelta(days=25))
-    _login(c, f".{ACCOUNT}", now + timedelta(days=25), id="first")
-    folder = c.root / "home" / f".{ACCOUNT}"
+    _login(c, f".{account}", now + timedelta(days=25), id="first")
+    folder = c.root / "home" / f".{account}"
     (folder / member.ENDED).unlink(missing_ok=True)
     _board_on(c)
     rows_node.ensure(c)
     _supervisor(c, **planted)
     try:
-        team.create(c, TEAM, "Drill sign-in team", policies={"claude_account": ACCOUNT})
+        team.create(c, team_id, f"Drill sign-in team{tag}", policies={"claude_account": account})
         ends = {("_run", "succeeded"), ("_run", "failed")}
-        copy.wait_for(lambda: bool(ends & set(team.run_states(c, TEAM))), 360, 2)
-        if ("_run", "succeeded") not in team.run_states(c, TEAM):
-            raise RuntimeError(f"the team did not start: {team.run_states(c, TEAM)[-3:]}")
+        copy.wait_for(lambda: bool(ends & set(team.run_states(c, team_id))), 360, 2)
+        if ("_run", "succeeded") not in team.run_states(c, team_id):
+            raise RuntimeError(f"the team did not start: {team.run_states(c, team_id)[-3:]}")
         if pid := team.server_pid(c):
             c.ledger.process(pid, "tmux server")
         c.note_family("team-supervisor")
-        before = {a: _ask(c, a, "Before: are you there?") for a in MEMBERS}
-        if copy.wait_for(lambda: all(_answered(c, a) >= {before[a]} for a in MEMBERS), 120) is None:
+        before = {a: _ask(c, a, "Before: are you there?") for a in members}
+        if copy.wait_for(lambda: all(_answered(c, a) >= {before[a]} for a in members), 120) is None:
             raise RuntimeError("the members did not answer while the login was good")
-        talk = {a: did(c, a, "answered")[-1]["session"] for a in MEMBERS}
+        talk = {a: did(c, a, "answered")[-1]["session"] for a in members}
 
         t0 = time.time()
-        _login(c, f".{ACCOUNT}", datetime.now(UTC) - timedelta(seconds=1), id="first")
+        _login(c, f".{account}", datetime.now(UTC) - timedelta(seconds=1), id="first")
         (folder / member.ENDED).write_text("first\n")
-        asked = {a: [_ask(c, a, "One, while signed out")] for a in MEMBERS}
-        noticed = copy.wait_for(lambda: all(did(c, a, "failed", t0) for a in MEMBERS), 120)
-        for a in MEMBERS:
+        asked = {a: [_ask(c, a, "One, while signed out")] for a in members}
+        noticed = copy.wait_for(lambda: all(did(c, a, "failed", t0) for a in members), 120)
+        for a in members:
             asked[a].append(_ask(c, a, "Two, while signed out"))
-        told = copy.wait_for(lambda: bool(_said(c, t0)), TOLD_S, 2)
-        on_home = copy.wait_for(lambda: _on_home(c), 30, 2) is not None
-        for a in MEMBERS:
+        told = copy.wait_for(lambda: bool(_said(c, account, t0)), TOLD_S, 2)
+        on_home = copy.wait_for(lambda: _on_home(c, account), 30, 2) is not None
+        for a in members:
             asked[a].append(_ask(c, a, "Three, while signed out"))
         time.sleep(20)  # long enough for a ring that should not come
-        wasted = {a: len(did(c, a, "failed", t0)) for a in MEMBERS}
+        wasted = {a: len(did(c, a, "failed", t0)) for a in members}
 
         t1 = time.time()
-        why = _sign_in(c)
+        why = _sign_in(c, account)
         all_in = copy.wait_for(
-            lambda: all(_answered(c, a) >= set(asked[a]) for a in MEMBERS),
+            lambda: all(_answered(c, a) >= set(asked[a]) for a in members),
             max(1.0, BACK_S - (time.time() - t1)),
         )
         back = time.time() - t1
-        answers = [x["seq"] for a in MEMBERS for x in did(c, a, "answered", t0)]
-        missing = sorted({s for a in MEMBERS for s in asked[a]} - set(answers))
-        same = all({x["session"] for x in did(c, a, "answered", t1)} == {talk[a]} for a in MEMBERS)
+        answers = [x["seq"] for a in members for x in did(c, a, "answered", t0)]
+        missing = sorted({s for a in members for s in asked[a]} - set(answers))
+        same = all({x["session"] for x in did(c, a, "answered", t1)} == {talk[a]} for a in members)
         r.detected = (
             ("both turns failed, " if noticed is not None else "NOT seen by the members, ")
             + (
@@ -196,12 +197,12 @@ def _ended(c: copy.Copy, r: Result, **planted: str) -> None:
             if all_in is not None
             else f"not within {BACK_S} s of the sign-in: {len(missing)} messages unanswered"
         ) + (f"; {why}" if why else "")
-        r.says = "; ".join(_said(c, t0)) or "nothing"
+        r.says = "; ".join(_said(c, account, t0)) or "nothing"
         r.note = f"green = told, at most 2 failed turns each ({', '.join(str(n) for n in wasted.values())}), and after the sign-in everything answered once by itself; the login itself is made up"
         ok = (
             told is not None
             and on_home
-            and len(_said(c, t0)) == 1
+            and len(_said(c, account, t0)) == 1
             and max(wasted.values()) <= 2
             and not why
             and all_in is not None
@@ -211,7 +212,7 @@ def _ended(c: copy.Copy, r: Result, **planted: str) -> None:
         r.colour = GREEN if ok else RED
     finally:
         c.stop_job("team-supervisor")
-        team.tmux(c, "kill-session", "-t", f"team-{TEAM}")
+        team.tmux(c, "kill-session", "-t", f"team-{team_id}")
 
 
 def _answered(c: copy.Copy, agent: str) -> set[int]:
@@ -225,4 +226,4 @@ def sign_in_expired(c: copy.Copy, r: Result) -> None:
 
 @row("planted-nobody-brought-back", "planted check", "the same, but nobody is started again after the sign-in: must turn red")  # fmt: skip
 def planted_not_back(c: copy.Copy, r: Result) -> None:
-    _ended(c, r, DRILL_NO_RETURN="1")
+    _ended(c, r, "-two", DRILL_NO_RETURN="1")
