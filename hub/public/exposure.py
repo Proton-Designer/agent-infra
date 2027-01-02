@@ -63,6 +63,17 @@ async def run_script(
         return False
 
 
+async def last_said(db: Database) -> str | None:
+    """The alert the watch posted last, also before a restart; None: it never posted one."""
+    row = await db.fetchone(
+        "SELECT json_extract(data,'$.alert') AS a FROM messages WHERE room_id=? AND kind='system'"
+        " AND json_extract(data,'$.alert') IN ('public_exposure_failed','public_exposure_recovered')"
+        " ORDER BY seq DESC LIMIT 1",
+        (system_posts.OPS_ROOM,),
+    )
+    return row["a"] if row else None
+
+
 class ExposureWatch:
     def __init__(
         self,
@@ -77,6 +88,7 @@ class ExposureWatch:
             notifier  # publish after the insert: the ntfy ping and live stream hang off it
         )
         self._failing = False
+        self._heard = False  # whether the last word given before this start has been read
         self.last_ok: bool | None = (
             None  # None until the first check ran (the Control Center shows it)
         )
@@ -89,6 +101,14 @@ class ExposureWatch:
         except Exception:  # a broken check is a failed check
             ok = False
         self.last_ok, self.last_at = ok, now()
+        if (
+            not self._heard
+        ):  # a failure said before a restart still stands: a green check then says "recovered"
+            with contextlib.suppress(Exception):  # read again at the next check
+                self._failing = (
+                    await last_said(self.db) == "public_exposure_failed" or self._failing
+                )
+                self._heard = True
         if not ok:
             t = self.clock()
             if self._last_alert is None or t - self._last_alert >= self.repeat_s:
