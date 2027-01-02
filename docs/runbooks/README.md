@@ -2,6 +2,7 @@
 
 | Runbook | What it is for |
 |---|---|
+| [idea-chain.md](idea-chain.md) | A scratch-pad note followed to "done": what `HUB_IDEA_CHAIN` turns on, how to stop it |
 | [enable-v2.md](enable-v2.md) | Switching on Brain v2 and Comms v2: every flag, order, how to check, how to roll back |
 | [production.md](production.md) | Mini under launchd: install, day to day, backups, secrets, Neo4j agent, hub-node install, daily self-test |
 | [off-site-alarm.md](off-site-alarm.md) | Is the hub at work (`/readyz`), and the message that rings Ayman's phone when it is not: switch, planned pause, limits |

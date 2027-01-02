@@ -62,3 +62,11 @@ async def test_the_list_says_what_each_alert_is_in_words(on):  # noqa: F811
     await item(on, attention.INTERRUPT, "input:1")
     page = (await (await login(on)).get("/dashboard/setup")).text
     assert "<b>question for you</b>" in page and "<b>input</b>" not in page
+
+
+async def test_the_setting_sets_the_mode_and_the_page_still_wins(on, monkeypatch):  # noqa: F811
+    assert await attention.level_mode(on.db) == "shadow"
+    monkeypatch.setattr(attention, "LEVEL_DEFAULT", "on", raising=False)
+    assert await attention.level_mode(on.db) == "on"
+    await attention.set_level_mode(on.db, "off", "ayman", NOON)
+    assert await attention.level_mode(on.db) == "off"
