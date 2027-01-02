@@ -16,6 +16,7 @@ release runs. macOS's file watching is only named: restarting it needs sudo. Jar
 from __future__ import annotations
 
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -41,6 +42,13 @@ QUIET_S = 900.0
 SLEEP_QUIET_S = 3600.0  # RM-6: idle this long before a member would sleep
 AGAIN_S = 86400.0  # the same thing is put in "what it did" once a day
 NOTE_S = 600.0  # an unchanged verdict is written to the practice log this often
+LATE_S = (
+    600.0  # a one-shot timer counts this long past its time: it fires when the session is next idle
+)
+RECURRING_S = (
+    31 * 86400.0
+)  # a repeating job expires 30 days after it was made (Claude Code, scheduled tasks)
+TIMER_TOOLS = ('"ScheduleWakeup"', '"CronCreate"', '"CronDelete"')
 LOG, STATE = "refresh.jsonl", "refresh_state.json"
 SCREEN = {
     "footer": "its screen is not a plain empty prompt", "busy": "a turn is running", "compacting": "it is compacting",
@@ -159,42 +167,89 @@ def last_word(transcript: Path) -> float | None:
 
 
 _timers: dict[
-    str, tuple[tuple[int, int], float, int]
-] = {}  # path -> (size and mtime, next wake-up, repeating jobs)
+    str, tuple[tuple[int, int], tuple[float, float, float]]
+] = {}  # path -> (size and mtime, what `_timers_in` found)
 
 
-def _timers_in(transcript: Path) -> tuple[float, int]:
-    wake, crons = 0.0, 0
+def _timers_in(transcript: Path) -> tuple[float, float, float]:
+    """(when the pending wake-up was set, until when it counts, until when the last scheduled cron counts); 0 = none. A time that
+    cannot be told counts for ever: better a member held than one closed that waits for its timer."""
+    wake = (0.0, 0.0)
+    crons: dict[str, tuple[str | None, float, float | None]] = {}  # call -> (job id, counts until, made)  # fmt: skip
+    deleting: dict[str, tuple[str, tuple[str | None, float, float | None]]] = {}
+    waiting: set[str] = set()  # CronCreate and CronDelete calls whose result is still to come
     with transcript.open(errors="replace") as f:
-        marked = (line for line in f if '"ScheduleWakeup"' in line or '"CronCreate"' in line or '"CronDelete"' in line)  # fmt: skip
-        for o in _records(marked):
-            content = (
-                (o.get("message") or {}).get("content") if o.get("type") == "assistant" else None
-            )
+        marked = (line for line in f if any(n in line for n in TIMER_TOOLS) or ('"tool_result"' in line and any(i in line for i in waiting)))  # fmt: skip
+        for n, o in enumerate(_records(marked)):
+            if (kind := o.get("type")) not in ("assistant", "user"):  # copies of requests too
+                continue
+            content = (o.get("message") or {}).get("content")
             for b in content if isinstance(content, list) else []:
-                if not isinstance(b, dict) or b.get("type") != "tool_use":
+                if not isinstance(b, dict):
+                    continue
+                if kind == "user" and b.get("type") == "tool_result":
+                    call = str(b.get("tool_use_id"))
+                    if call not in waiting:
+                        continue
+                    waiting.discard(call)
+                    gone = deleting.pop(call, None)
+                    if b.get("is_error"):
+                        if gone:  # not removed after all
+                            crons[gone[0]] = gone[1]
+                        else:  # never made
+                            crons.pop(call, None)
+                    elif call in crons:
+                        crons[call] = _cron_as_told(crons[call], o.get("toolUseResult"))
+                    continue
+                if kind != "assistant" or b.get("type") != "tool_use":
                     continue
                 name, args = b.get("name"), b.get("input") or {}
+                call, at = str(b.get("id") or f"#{n}"), _stamp(o)
                 if name == "CronCreate":
-                    crons += 1
+                    again = args.get("recurring") is not False
+                    crons[call] = (None, at + RECURRING_S if again and at else math.inf, at)
+                    waiting.add(call)
                 elif name == "CronDelete":
-                    crons -= 1
+                    ids = {v[0]: k for k, v in crons.items()}
+                    # a job whose id no result told is the one meant when no id matches
+                    if (key := ids.get(args.get("id"), ids.get(None))) is not None:
+                        deleting[call] = (key, crons.pop(key))
+                        waiting.add(call)
                 elif name == "ScheduleWakeup":
                     delay = args.get("delaySeconds")
-                    at = _stamp(o)
-                    wake = at + float(delay) if at and not args.get("stop") and isinstance(delay, int | float) else 0.0  # fmt: skip
-    return wake, crons
+                    if args.get("stop") or not isinstance(delay, int | float):
+                        wake = (0.0, 0.0)
+                    else:
+                        wake = (at, at + float(delay) + LATE_S) if at else (math.inf, math.inf)
+    return (*wake, max((until for _, until, _ in crons.values()), default=0.0))
 
 
-def timer_set(transcript: Path, now: float) -> bool:
-    """A wake-up still to come, or a repeating job made and not removed. A restart would lose either. A conversation can be
-    hundreds of MB, so one that did not change is not read again."""
+def _cron_as_told(cron: tuple[str | None, float, float | None], result: Any) -> tuple[str | None, float, float | None]:  # fmt: skip
+    """A scheduled cron with what its CronCreate answered: its id, and for a one-shot the time it fires."""
+    if not isinstance(result, dict):
+        return cron
+    _, until, made = cron
+    if result.get("recurring") is False:
+        fire = result.get("nextFireAt")
+        until = fire / 1000 + LATE_S if isinstance(fire, int | float) else math.inf
+    elif result.get("recurring") is True:
+        until = made + RECURRING_S if made else math.inf
+    ident = result.get("id")
+    return (ident if isinstance(ident, str) else None), until, made
+
+
+def timer_set(transcript: Path, now: float, started: float | None = None) -> bool:
+    """A wake-up or a scheduled job still to come: a restart or a sleep could lose it. A one-shot counts until its time is past,
+    a repeating job until it is removed or expires. Scheduled jobs outlive a restart (`--resume` brings them back), so when the
+    process started says nothing about them; a self-paced wake-up does not, so one set before `started` is gone. A conversation
+    can be hundreds of MB, so one that did not change is not read again."""
     st = transcript.stat()
     stamp = (st.st_size, st.st_mtime_ns)
     known = _timers.get(str(transcript))
     if known is None or known[0] != stamp:
-        known = _timers[str(transcript)] = (stamp, *_timers_in(transcript))
-    return known[2] > 0 or known[1] > now
+        known = _timers[str(transcript)] = (stamp, _timers_in(transcript))
+    woke, until, crons_until = known[1]
+    return now < crons_until or (now < until and (started is None or woke >= started - 60))
 
 
 def queued_jobs(folder: Path) -> set[str]:
@@ -296,7 +351,7 @@ def held(
         quiet = None if said is None else max(0.0, now - said)
         if quiet is None or quiet < quiet_s:
             why.append(("talk", f"its conversation moved in the last {quiet_s / 60:.0f} minutes"))
-        elif timer_set(transcript, now):
+        elif timer_set(transcript, now, now - c.age_s):
             why.append(("timer", "it has a timer set"))
     return why, quiet
 

@@ -193,6 +193,9 @@ WAKE_RETRY_S = 300.0  # after the second failed start
 NOT_STARTED_S = 60.0  # "not now" (the Claude config is busy) is a failed start only once it has lasted this long
 # a command asks only that the conversation is not moving right now; an hour of stillness is the automatic rule's, not a command's
 COMMAND_QUIET_S = 120.0
+RESTART_HELD_TELL_S = (
+    7200.0  # an asked restart that has waited this long is told to the team's lead, once
+)
 RING_OWED_S = (
     600.0  # after this an opened member's ring is left to the hub's own rings and the unread alarm
 )
@@ -1089,9 +1092,36 @@ class TeamSupervisor:
             return "not restarted: it is stopped"
         for key in ("restart_at_idle", "restart_asked"):
             mem[key] = [*(a for a in mem.get(key, []) if a != m.agent_id), m.agent_id]
+        mem.setdefault("restart_wait", {})[m.agent_id] = {"at": self.clock(), "told": False}
         self.reg.save_memory(spec.slug, mem)
         self.log("member_restart_queued", team=spec.slug, member=m.agent_id)
         return ""
+
+    def _say_if_held(self, spec: TeamSpec, m: Member, mem: dict[str, Any], status: str) -> None:
+        """An asked restart that has waited for hours: the team's lead is told once, with what holds it now."""
+        got = mem.setdefault("restart_wait", {}).setdefault(m.agent_id, {"at": self.clock(), "told": False})  # fmt: skip
+        waited = self.clock() - float(got["at"])
+        if status != "running" or got["told"] or waited < RESTART_HELD_TELL_S:
+            return
+        why = [words for _, words in self._held_now(spec, m)]
+        if refresh.releasing(jobs.state_dir()):
+            why.append("a release is running")
+        if not self.launcher.token_available(spec, m):
+            why.append("its hub token is not there to start it with")
+        if not why:
+            return  # nothing against it: it restarts in this pass or the next
+        try:
+            self.api.send_dm(
+                spec.lead.agent_id,
+                f"The restart asked for {m.agent_id} has waited {int(waited // 3600)} h: {'; '.join(why)}. It still happens by "
+                "itself at the first moment nothing is lost; this is said once.",
+                {"kind": "team_restart_held", "team_id": spec.slug, "agent_id": m.agent_id},
+            )
+        except HUB_AWAY as e:
+            self.log("restart_held_alert_failed", team=spec.slug, member=m.agent_id, error=str(e))
+            return
+        got["told"] = True
+        self.log("restart_held_alert", team=spec.slug, member=m.agent_id)
 
     def _may_restart(self, spec: TeamSpec, m: Member, mem: dict[str, Any], status: str) -> bool:
         """A planned restart (a model change, or one asked for) ends what the member runs in the background and empties its input
@@ -2516,6 +2546,8 @@ class TeamSupervisor:
                     {"agent_id": m.agent_id, "state": "down", "ctx_pct": None, "at": _iso(now)}
                 )
                 continue
+            if m.agent_id in mem.get("restart_asked", []):
+                self._say_if_held(spec, m, mem, status)
             pane = self._pane(spec, m)
             busy, compacting = policies.pane_busy(pane), policies.pane_compacting(pane)
             pct = self._pct(m, pane)
