@@ -4,9 +4,8 @@
 {% block styles %}<link rel="stylesheet" href="{{ asset('teams.css') }}">{% if b is defined %}<link rel="stylesheet" href="{{ asset('board-next.css') }}"><link rel="stylesheet" href="{{ asset('home-next.css') }}">{% endif %}{% endblock %}
 {% block content %}
 <div class="t-page">
-<header class="t-hero bare" data-qa="work-directives">{# one name for the page: the top bar; the sections below have their own #}
-<div class="row"><button type="button" class="t-btn primary" data-drawer="{{ '/dashboard/home-next/project/new' if b is defined else '/dashboard/work/directives/new' }}"><svg class="ic" aria-hidden="true"><use href="#os-work"/></svg> New project</button><button type="button" class="t-btn" data-qa="task-new" data-drawer="/dashboard/work/tasks/new?more=1">New task</button></div></header>
-<div class="t-teamhead"><h3 class="sub">Teams <span class="muted">A card opens the team's control panel</span></h3>{% if src.available and src.writable %}<button type="button" class="t-btn sm" data-qa="work-new-team" data-drawer="/dashboard/agents/teams/new">+ New team</button>{% endif %}</div>
+<header class="t-teamhead" data-qa="work-directives">{# the buttons stand in the first heading's line: a row of their own was empty height #}
+<h3 class="sub">Teams <span class="muted">A card opens the team's control panel</span></h3>{% if src.available and src.writable %}<button type="button" class="t-btn sm" data-qa="work-new-team" data-drawer="/dashboard/agents/teams/new">+ New team</button>{% endif %}<div class="row"><button type="button" class="t-btn primary" data-drawer="{{ '/dashboard/home-next/project/new' if b is defined else '/dashboard/work/directives/new' }}"><svg class="ic" aria-hidden="true"><use href="#os-work"/></svg> New project</button><button type="button" class="t-btn" data-qa="task-new" data-drawer="/dashboard/work/tasks/new?more=1">New task</button></div></header>
 <div class="hx-region" id="health" data-qa="work-teams" hx-get="/dashboard/fragments/teams-health" hx-trigger="refresh">{% include "console/teams/_health_cards.html" %}</div>
 {% if b is defined %}{# NIGHT-1 item 37: the projects as Home showed them; the list by directive stays, folded #}
 <div class="nb hx" data-qa="work-projects">{% include "console/home/_body.html" %}</div>
