@@ -182,12 +182,13 @@ async def rules(
 async def purpose(
     request: Request,
     key: str = Form(max_length=80),
-    text: str = Form(default="", max_length=2000),
+    text: str = Form(default="", max_length=20000),
+    was: str | None = Form(default=None, max_length=20000),
     state: view.State = Depends(_sent),
     ctx: AuthContext = Depends(owners._him),  # noqa: SLF001
 ) -> HTMLResponse:
     try:
-        await about.set_purpose(get_db(request), request.app.state, ctx, key, text)
+        await about.set_purpose(get_db(request), request.app.state, ctx, key, text, was)
     except HubError as e:
         said = {"at": "who", "bad": True, "text": f"Not saved: {_why(e)}."}
         return await _body(request, state, said=said, focus="h-who")

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Does a correction change the scratch pad's next decision? The forty held-back notes of router_cases.py go to the router twice:
-with no lesson, and with the ten corrections (each on another note) picked as the pad picks them. Prints right / asked / wrong.
+with no lesson, and with the ten corrections (each on another note) picked as the pad picks them. Prints right / asked / wrong, and apart
+from them the notes on which no Haiku answered.
 
     PYTHONPATH=. uv run python scripts/router_replay.py --account <claude config folder> [--binary claude]      80 Haiku sessions"""
 
@@ -17,6 +18,9 @@ from hub.scratch import router
 from hub.sorter.session import SorterDown
 from scripts.router_cases import CASES, WHO
 
+FAILED_MAX = 2  # more notes than this with no answer: the numbers say nothing
+NOTES = [note for _, _, notes in CASES.values() for note in notes]
+
 
 def lessons() -> list[router.Lesson]:
     return [router.Lesson(note, to) for to, note, _ in CASES.values()]
@@ -24,22 +28,28 @@ def lessons() -> list[router.Lesson]:
 
 async def replay(ask: router.Haiku, learned: list[router.Lesson]) -> dict[str, int]:
     who = tuple(router.Who(*w) for w in WHO)
-    out = {"right": 0, "asked": 0, "wrong": 0}
+    out = {"right": 0, "asked": 0, "wrong": 0, "failed": 0}
     for to, _, notes in CASES.values():
         for note in notes:
             q = router.Question(note, who, lessons=router.nearest(note, learned))
             try:
                 route = router.check(await ask.ask(q), q)[0]
             except SorterDown:
-                route = router.check([], q)[0]
+                out["failed"] += 1
+                continue
             out["asked" if route.to is None else "right" if route.to == to else "wrong"] += 1
     return out
+
+
+def line(name: str, got: dict[str, int]) -> str:
+    bad = ": not a result" if got["failed"] > FAILED_MAX else ""
+    return f"{name} {got} of {len(NOTES)}{bad}"
 
 
 async def run(binary: str, account: str) -> None:
     ask = router.ClaudeRouter(binary, account)
     for name, learned in (("before (no correction)", []), ("after (10 corrections)", lessons())):
-        print(name, await replay(ask, learned), "of 40", flush=True)
+        print(line(name, await replay(ask, learned)), flush=True)
 
 
 def main() -> None:

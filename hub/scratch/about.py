@@ -16,7 +16,8 @@ from hub.rooms.errors import HubError
 from hub.teams import assignable
 from hub.teams import service as teams
 
-MAX = 300
+MAX = 300  # of a sentence Haiku reads; the page always shows an own sentence whole
+LONG = 2000  # what Ayman may write, as long as a team's purpose may be
 NAMED = 3  # projects or roles named in a suggestion
 
 
@@ -54,7 +55,7 @@ async def teams_about(db: Database) -> list[About]:
     ):
         own = (r["purpose"] or "").strip()
         text = own or await _of_team(db, r["id"])
-        out.append(About(f"team:{r['id']}", r["name"], text[:MAX], not own))
+        out.append(About(f"team:{r['id']}", r["name"], text, not own))
     return out
 
 
@@ -73,25 +74,36 @@ async def agents_about(db: Database) -> list[About]:
         if not text:
             projects = await _titles(db, "SELECT g.title AS t FROM goal_assignees a JOIN goals g ON g.id=a.goal_id WHERE a.agent_id=? AND g.status='active'", r["id"])  # fmt: skip
             text = f"works on {', '.join(projects)}" if projects else ""
-        out.append(About(f"agent:{r['id']}", r["id"], text[:MAX], not own))
+        out.append(About(f"agent:{r['id']}", r["id"], text, not own))
     return out
 
 
 def said(a: About) -> str:
     """As the router reads it."""
     if not a.suggested or not a.text:
-        return a.text
-    return f"Suggested: {a.text}."
+        return a.text[:MAX]
+    return f"Suggested: {a.text[:MAX]}."
 
 
-async def set_purpose(db: Database, state: Any, ctx: AuthContext, key: str, text: str) -> None:
-    """Ayman's own sentence; empty: back to the suggested one."""
+def _words(text: str) -> str:
+    return "".join(text.split())  # a browser drops the line breaks of what it shows in one line
+
+
+async def set_purpose(
+    db: Database, state: Any, ctx: AuthContext, key: str, text: str, was: str | None = None
+) -> None:
+    """Ayman's own sentence; empty: back to the suggested one. What he was shown (`was`), saved as it is, writes nothing: a
+    suggestion goes on following the projects, and an old page does not undo a newer sentence."""
     if ctx.agent_id != system_posts.OWNER or ctx.kind != "human":
         raise HubError(403, "only Ayman can do this")
     kind, _, who = key.partition(":")
+    known = [*await teams_about(db), *await agents_about(db)]
+    now = next((a.text for a in known if a.key == key), None)
+    if any(x is not None and _words(x) == _words(text) for x in (was, now)):
+        return
     text = " ".join(text.split())
-    if len(text) > MAX:
-        raise HubError(422, f"at most {MAX} characters")
+    if len(text) > LONG:
+        raise HubError(422, f"at most {LONG} characters")
     if kind == "team":
         await teams.update_team(db, state, ctx, who, purpose=text)
         return
