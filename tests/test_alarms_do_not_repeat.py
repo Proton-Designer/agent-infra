@@ -7,12 +7,14 @@ the hosts), not by its name, and stands in one of three tables:
   REPEATS  does so too and still says more than that, with how much. Whoever mends one moves it to TABLE: its line here turns red
   EXEMPT   follows one event (a press, one ended sign-in), with why it cannot repeat itself
 
-A new sender goes into one of them. An all-clear is counted as well: it is a message too."""
+A new sender goes into one of them, and a second send inside a function that is listed changes its number in SENDS. An all-clear is
+counted as well: it is a message too."""
 
 from __future__ import annotations
 
 import ast
 import json
+from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -398,6 +400,30 @@ async def lost_identity(w: World) -> Look:
     return look
 
 
+async def dialog(w: World) -> Look:
+    """A lead's window at a dialog. The host looks every few seconds: here at the start and the end of each five minutes."""
+    from hub_teams import supervisor as s
+
+    host: Any = w.host(_since={}, resubmit=lambda *_: None, _login_live=lambda *_: None)
+    host._session_since = lambda *_: ("", 0.0)
+    host._for = MethodType(s.TeamSupervisor._for, host)
+    host.t = SimpleNamespace(has_session=lambda _: True, windows=lambda _: ["w"])
+    memory: dict[str, Any] = {}
+    host.reg.memory, host.reg.save_memory = lambda _: memory, lambda *_: None
+    w.patch.setattr(s.identity, "limit_stop", lambda *_: "")
+    w.patch.setattr(s.dialogs, "blocked_screen", lambda _: ("", ""))
+    w.patch.setattr(s.dialogs, "showing_dialog", bool)
+    w.patch.setattr(s.dialogs, "dialog_kind", lambda _: ("permission", "Bash"))
+    crew: Any = SimpleNamespace(**vars(CREW), members=[LEAD])
+
+    async def look(good: bool) -> None:
+        host._pane = lambda *_: "" if good else "a dialog"
+        for later in (0.0, s.DIALOG_ALERT_S + 60):
+            s.TeamSupervisor.check_dialogs(host, crew, w.epoch() + later)
+
+    return look
+
+
 # the function that calls a sender -> the drives of what decides there
 TABLE: dict[str, tuple[Callable[[World], Awaitable[Look]], ...]] = {
     "hub/auth/rotation.py:check_rotation": (old_token,),
@@ -418,6 +444,7 @@ REPEATS: dict[str, tuple[Callable[[World], Awaitable[Look]], int, int]] = {
     "hub/machines/service.py:_tell_owner": (overload, 12, 1),
     "hub/teams/identity.py:note_relaunch": (relaunch, 12, 12),
     "hub_teams/supervisor.py:_crashloop_alert": (crash_loop, 12, 12),
+    "hub_teams/supervisor.py:check_dialogs": (dialog, 12, 1),
     "hub_teams/supervisor.py:check_disk": (disk, 12, 1),
     "hub_teams/supervisor.py:check_scratch": (scratch, 12, 1),
 }
@@ -431,6 +458,11 @@ EXEMPT = {
     "hub/delivery/digest.py:post_daily": "a clock slot, once a day",
     "hub/delivery/unread.py:silent": "once per message shown; forgotten only at a sign of life (tests/delivery/test_unread_silent.py)",
     "hub/delivery/unread.py:sweep": "the all-clear of _alert, driven there",
+    "hub/delivery/wake.py:_check_lapses_inner": "20 minutes after a ring that nobody read, once until it is read",
+    "hub/delivery/wake.py:_email_wake": "through _owner_alert, driven there",
+    "hub/delivery/wake.py:_github_wake": "through _owner_alert, driven there",
+    "hub/delivery/wake.py:_send": "through _owner_alert, driven there",
+    "hub/delivery/wake.py:_webhook_wake": "through _owner_alert, driven there",
     "hub/delivery/wake.py:_codex_refused": "follows one wake, and not within an hour of the last",
     "hub/items/sender.py:_rang_by_itself": "what the push service delivered, each once",
     "hub/messages/attention.py:collect": "one line per dated line of a log or order",
@@ -438,8 +470,11 @@ EXEMPT = {
     "hub/oauth/families.py:_ran_out_long_ago": "one list of sign-ins that it closes",
     "hub/oauth/families.py:_warn": "once per sign-in, remembered in the audit log",
     "hub/oauth/families.py:connection_ended": "one sign-in ended, which cannot come back",
+    "hub/oauth/server.py:auto_approve": "one approval of an app",
     "hub/oauth/service.py:post_owner_line": "one approval of an app",
     "hub/teams/ask_owner.py:create": "one question, with a limit per hour",
+    "hub/teams/delivery.py:_ping": "one version of one directive, remembered on its row",
+    "hub/teams/pipeline.py:notify_blocker": "one blocker that an agent put on one card",
     "hub/teams/pipeline.py:_owner_line": "one step of one card",
     "hub_teams/provision.py:_kickoff": "a new team's first order, to its lead",
     "hub_teams/signin_watch.py:_tell": "once per restart of an agent, remembered in its ledger",
@@ -449,12 +484,25 @@ EXEMPT = {
     "hub_teams/supervisor.py:_say_if_held": "to the team's lead",
     "hub_teams/supervisor.py:_wake_failed": "the second failed start in a row, once",
     "hub_teams/supervisor.py:apply_edit": "to the agent that was edited",
-    "hub_teams/supervisor.py:check_dialogs": "only after minutes at one dialog, then once until it is gone",
     "hub_teams/supervisor.py:check_record": "to the team's lead",
     "hub_teams/supervisor.py:check_signins": "hub_teams/signins.py:due, driven above",
     "hub_teams/supervisor.py:send": "hub_teams/history.py:warn: once a day per line (tests/hub_teams/test_history.py)",
 }
-HUB_WAYS, HOST_WAYS = {"notify_owner", "dispatch_owner"}, {"send_dm"}
+# how often each of them sends, where it is not once: the calls in it, and for a helper (`_tell`) the calls of it in its own file
+SENDS: dict[str, int] = {
+    "hub/delivery/deadman.py:_line": 3,
+    "hub/delivery/unread.py:_alert": 3,
+    "hub/delivery/wake.py:_email_wake": 2,
+    "hub/delivery/wake.py:_webhook_wake": 2,
+    "hub/items/sender.py:_line": 2,
+    "hub/machines/vitals.py:_tell": 4,
+    "hub/oauth/families.py:connection_ended": 2,
+    "hub_teams/signin_watch.py:_tell": 2,
+    "hub_teams/supervisor.py:_wake_failed": 2,
+}
+# the two ways to his system DM, and the helpers that other functions and files send through
+HUB_WAYS = {"notify_owner", "dispatch_owner", "_owner_line", "post_owner_line", "_owner_alert"}
+HOST_WAYS = {"send_dm"}
 
 
 @pytest.fixture
@@ -502,30 +550,58 @@ async def test_what_still_repeats_is_known_and_gets_no_worse(world: World, name,
     assert await messages(world, drive, states) == (flaps if states is FLAPS else stays)
 
 
-def senders(tops: tuple[str, ...], ways: set[str]) -> set[str]:
-    found: set[str] = set()
+def senders(root: Path, tops: tuple[str, ...], ways: set[str]) -> dict[str, int]:
+    """Every function that sends -> how often (see SENDS)."""
+    found: Counter[str] = Counter()
+    for path in (p for top in tops for p in (root / top).rglob("*.py")):
+        text = path.read_text()
+        if not any(w in text for w in ways):
+            continue
+        calls: list[tuple[str, str]] = []  # (the function it stands in, what it calls)
 
-    def walk(node: ast.AST, path: str, inside: str) -> None:
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-            inside = node.name
-        if isinstance(node, ast.Call):
-            called = getattr(node.func, "attr", getattr(node.func, "id", ""))
-            if called in ways:
-                found.add(f"{path}:{inside}")
-        for child in ast.iter_child_nodes(node):
-            walk(child, path, inside)
+        def walk(node: ast.AST, inside: str, calls: list[tuple[str, str]] = calls) -> None:
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                inside = node.name
+            if isinstance(node, ast.Call):
+                calls.append((inside, getattr(node.func, "attr", getattr(node.func, "id", ""))))
+            for child in ast.iter_child_nodes(node):
+                walk(child, inside)
 
-    for top in tops:
-        for path in (ROOT / top).rglob("*.py"):
-            text = path.read_text()
-            if any(w in text for w in ways):
-                walk(ast.parse(text), path.relative_to(ROOT).as_posix(), "")
+        walk(ast.parse(text), "")
+        here = Counter(inside for inside, called in calls if called in ways)
+        for name, n in here.items():
+            helper = name.startswith("_") and name not in ways
+            used = sum(called == name for _, called in calls) if helper else 0
+            found[f"{path.relative_to(root).as_posix()}:{name}"] = n - 1 + max(1, used)
     return found
 
 
+def all_senders(root: Path) -> dict[str, int]:
+    return senders(root, ("hub",), HUB_WAYS) | senders(root, ("hub_teams", "hub_node"), HOST_WAYS)
+
+
 def test_every_sender_is_in_one_of_the_tables():
-    found = senders(("hub",), HUB_WAYS) | senders(("hub_teams", "hub_node"), HOST_WAYS)
+    found = all_senders(ROOT)
     known = [*TABLE, *REPEATS, *EXEMPT]
-    assert found - set(known) == set(), "say what it does when its state comes and goes"
-    assert set(known) - found == set(), "gone: take it out of its table"
+    assert set(found) - set(known) == set(), "say what it does when its state comes and goes"
+    assert set(known) - set(found) == set(), "gone: take it out of its table"
     assert len(known) == len(set(known))
+    assert {k: n for k, n in found.items() if n != 1} == SENDS, (
+        "it sends at another place too: is that driven?"
+    )
+
+
+@pytest.mark.parametrize(
+    "planted, where, n",
+    [
+        ("async def news(db):\n    await pipeline._owner_line(db, None, 'x', 'y')\n", "news", 1),
+        ("async def news(db):\n    await service.post_owner_line(db, 'x', 'y')\n", "news", 1),
+        ("async def news(db):\n    await notify_owner(db)\n    if db:\n        await notify_owner(db)\n", "news", 2),
+        ("async def _tell(db):\n    await notify_owner(db)\nasync def a(db):\n    await _tell(db)\nasync def b(db):\n    await _tell(db)\n", "_tell", 2),
+    ],
+    ids=["through the cards' line", "through the sign-ins' line", "a second send", "a second use of a helper"],
+)  # fmt: skip
+def test_a_planted_sender_is_found(tmp_path: Path, planted: str, where: str, n: int):
+    (tmp_path / "hub").mkdir()
+    (tmp_path / "hub" / "new.py").write_text(planted)
+    assert all_senders(tmp_path) == {f"hub/new.py:{where}": n}
