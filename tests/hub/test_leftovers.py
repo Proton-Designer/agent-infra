@@ -215,12 +215,6 @@ async def test_a_member_silent_on_purpose_is_never_asked_about(on):
     await set_("INSERT INTO asleep(agent_id, host, since) VALUES ('gone-one', 'mini', '')")
     assert await asked() == 0  # put to sleep
     await set_("DELETE FROM asleep")
-    await set_(
-        "INSERT INTO audit_log(id, at, agent_id, action, target, detail) VALUES ('a1', ?, 'host', 'sleep.awake', 'gone-one', '{}')",
-        _iso(NOW - timedelta(hours=2)),
-    )
-    assert await asked() == 0  # woken a moment ago, not heard yet
-    await set_("DELETE FROM audit_log WHERE id='a1'")
     for status in ("paused", "stopped"):
         await set_("UPDATE teams SET status=? WHERE id='agent-hub'", status)
         assert await asked() == 0
@@ -234,4 +228,10 @@ async def test_a_member_silent_on_purpose_is_never_asked_about(on):
     )
     assert await asked() == 0  # started again a moment ago
     await set_("UPDATE teams SET updated_at='' WHERE id='agent-hub'")
-    assert await asked() == 1
+    # woken a moment ago, not heard yet: the audit log keeps the row, so the same look three days later asks
+    await set_(
+        "INSERT INTO audit_log(id, at, agent_id, action, target, detail) VALUES ('a1', ?, 'host', 'sleep.awake', 'gone-one', '{}')",
+        _iso(NOW - timedelta(hours=2)),
+    )
+    assert await asked() == 0
+    assert await leftovers.sweep(on.db, st, NOW + timedelta(days=3)) == 1
