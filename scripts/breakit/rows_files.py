@@ -156,15 +156,16 @@ def _set_aside(fd: int, size: int) -> None:
 
 
 def fill(mount: Path, real_mb: int = REAL_MB) -> None:
-    """Take all the room of the drill's own disk: set aside first, then written to the last byte. Only on a mounted one, and never
-    more than `real_mb` written: on a lost mount the same folder is the Mini's own disk."""
+    """Take all the room of the drill's own disk: set aside first, then written to the last byte. Only on a mounted one, never
+    more than its size set aside and `real_mb` written: on a lost mount the same folder is the Mini's own disk."""
     if not os.path.ismount(mount):
         raise guard.Refused(f"no disk is mounted at {mount}: nothing is written")
     with (mount / "ballast").open("wb") as f:
-        size = 64 << 20
-        while size >= 4096:
+        size, left = 64 << 20, DISK_MB << 20
+        while size >= 4096 and left > 0:
             try:
                 _set_aside(f.fileno(), size)
+                left -= size
             except OSError:
                 size //= 4
     with contextlib.suppress(OSError), (mount / "ballast-written").open("wb", buffering=0) as f:

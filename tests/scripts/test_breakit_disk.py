@@ -31,6 +31,17 @@ def test_the_writing_stops_at_the_given_size(
     assert (tmp_path / "ballast-written").stat().st_size == 3 << 20
 
 
+def test_no_more_is_set_aside_than_the_small_disk_has(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Were it ever a larger disk, which never says no."""
+    monkeypatch.setattr(rows_files.os.path, "ismount", lambda path: True)
+    taken: list[int] = []
+    monkeypatch.setattr(rows_files, "_set_aside", lambda fd, size: taken.append(size))
+    rows_files.fill(tmp_path, 1)
+    assert rows_files.DISK_MB << 20 <= sum(taken) < (rows_files.DISK_MB + 64) << 20
+
+
 def test_the_row_waits_when_the_mini_itself_is_short(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
