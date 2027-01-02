@@ -284,3 +284,12 @@ async def test_fake_drive_applies_the_same_cap():
     with pytest.raises(DriveError):
         await d.download(big)
     assert len(await d.download(big, max_bytes=10)) == 10
+
+
+async def test_me_is_the_brains_own_edit_only_with_the_brains_own_sign_in():
+    """With a person's sign-in Drive's "me" is that person: their edits must still call a pass."""
+    raw = dict(RAW_NOTE, lastModifyingUser={"displayName": "Someone", "me": True})
+    for own in (False, True):
+        svc = _Service({("files", "list"): [{"files": [raw]}]})
+        [got] = await GoogleDrive(svc, own_sign_in=own).list_children("p1")
+        assert got.mine is own
