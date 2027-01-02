@@ -50,15 +50,14 @@ def _iso(at: datetime) -> str:
 
 async def since(db: Database, now: datetime) -> str:
     """When this was switched on; noted the first time anybody looks. The backlog before it is left alone."""
-    row = await db.fetchone("SELECT value FROM hub_state WHERE key=?", (SINCE_KEY,))
-    if row:
-        return row["value"]
     async with db.write() as c:
         await c.execute(
             "INSERT OR IGNORE INTO hub_state(key, value, updated_at) VALUES (?,?,?)",
             (SINCE_KEY, _iso(now), _iso(now)),
         )
-    return _iso(now)
+        async with c.execute("SELECT value FROM hub_state WHERE key=?", (SINCE_KEY,)) as cur:
+            row = await cur.fetchone()
+    return row["value"] if row else _iso(now)
 
 
 async def waiting(db: Database, now: datetime) -> list[dict[str, Any]]:
@@ -102,12 +101,13 @@ async def _compared(db: Database) -> tuple[str, dict[str, Any]]:
     return kept.get("day") or "", kept.get("found") or {}
 
 
-async def projects(db: Database) -> list[dict[str, Any]]:
+async def projects(db: Database, found: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     """Projects whose note is missing or old. `write`: one of the listed teams, so the librarian may write about it; the others
     are only named."""
     if not PROJECTS:
         return []
-    _day, found = await _compared(db)
+    if found is None:
+        _day, found = await _compared(db)
     marks = ",".join("?" * len(TEAMS))
     listed = (
         await db.fetchall(f"SELECT id, name FROM teams WHERE id IN ({marks})", TEAMS)
@@ -148,8 +148,8 @@ async def new(
     found = await waiting(db, now)
     out = {"note": NOTE, "waiting": len(found), "cards": found[: max(1, min(limit, 40))]}
     if PROJECTS:
-        out["projects"] = await projects(db)
-        day, _found = await _compared(db)
+        day, compared = await _compared(db)  # one reading: the day marked is the day of this list
+        out["projects"] = await projects(db, compared)
         async with db.write() as c:
             await c.execute(
                 "INSERT INTO hub_state(key, value, updated_at) VALUES (?,?,?)"
