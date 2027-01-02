@@ -182,6 +182,7 @@ async def test_shadow_is_beside_the_present_home_and_on_takes_its_place(hub, c):
     assert 'class="t-btn primary" data-drawer="/dashboard/home-next/project/new"' in work
 
 
+@pytest.mark.guard
 async def test_every_press_is_listed_here():
     from hub.console import home_next_router
 

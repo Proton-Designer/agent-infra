@@ -102,6 +102,7 @@ def test_the_meter_shows_the_line_and_no_sparkline(hot):
     assert "plan-projection" not in none
 
 
+@pytest.mark.guard
 def test_the_status_legend_folds_behind_a_key_at_phone_width_only():
     env = Environment(loader=FileSystemLoader(ROOT / "hub/dashboard/templates"), autoescape=True)
     html = env.from_string(

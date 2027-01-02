@@ -38,6 +38,7 @@ def test_the_rule(agent: dict, in_team: bool, want: bool) -> None:
     assert A.assignable_agent(agent, in_team, NOW) is want
 
 
+@pytest.mark.guard
 def test_it_does_not_depend_on_the_console() -> None:
     from pathlib import Path
 

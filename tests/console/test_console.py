@@ -309,6 +309,7 @@ async def _ops(hub, body, alert=None, mid=OPS):
         )
 
 
+@pytest.mark.guard
 async def test_ops_bodies_are_truncated_in_needs_and_ops_panels(hub):
     hub.app.state.console_probe = fake_probe()
     await _ops(hub, "A" * 15000, "x_alert")

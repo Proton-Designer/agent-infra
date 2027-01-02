@@ -99,6 +99,7 @@ def rig(tmp_path):
     return Rig(tmp_path)
 
 
+@pytest.mark.guard
 def test_the_plist_template_runs_neo4j_in_the_foreground_with_keepalive():
     d = plistlib.loads(
         PLIST.read_bytes()

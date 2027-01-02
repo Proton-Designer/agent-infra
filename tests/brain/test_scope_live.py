@@ -113,6 +113,7 @@ CALLS: list[tuple[str, dict[str, Any]]] = [
 ]  # fmt: skip
 
 
+@pytest.mark.guard
 def test_every_tool_a_caller_can_have_is_covered():
     covered = {name for name, _ in CALLS}
     optional = set(

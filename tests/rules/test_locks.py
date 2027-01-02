@@ -132,6 +132,7 @@ async def test_an_unlocked_team_row_is_not_turned_into_a_floor_by_the_team_setti
         assert (mine["value"], mine["locked"]) == (False, False)
 
 
+@pytest.mark.guard
 def test_no_rule_that_is_only_text_looks_enforced():
     from hub.console.rules import ENFORCEMENT
     from hub.rules.catalog import CATALOG

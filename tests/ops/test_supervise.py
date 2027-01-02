@@ -120,6 +120,7 @@ def test_a_guard_that_is_gone_before_its_child_looks_still_ends_the_service(tmp_
     subprocess.run([sys.executable, str(early)], capture_output=True, timeout=15)
 
 
+@pytest.mark.guard
 def test_ops_run_goes_through_the_supervisor():
     assert SUP.is_file() and supervise.GRACE_S < 5  # before launchd's own exit timeout
     src = (REPO / "ops" / "__main__.py").read_text()

@@ -105,6 +105,7 @@ def test_set_writes_only_what_still_loads(tmp_path, monkeypatch, capsys):
     assert lay.prod_env.read_text() == BAD
 
 
+@pytest.mark.guard
 def test_prod_sh_offers_set():
     text = (REPO / "scripts" / "prod.sh").read_text()
     assert 'ops set "$1" "$2"' in text and "scripts/prod.sh set KEY VALUE" in text
