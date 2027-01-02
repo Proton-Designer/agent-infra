@@ -184,11 +184,11 @@ async def _not_woken(db: Database) -> str:
     info = await home._agent_info(db)
     ids = [*await wakeless.agents(db), *(x["agent_id"] for x in await ladder.undeliverable(db))]
     # a machine that may sleep (any but HUB_ALWAYS_ON_MACHINES) and sleeps or is off is not something broken
-    may_sleep = tuple(_may_sleep(await machines.names(db)))
+    may_sleep = _may_sleep(await machines.names(db))
     away = {
         r["id"]
         for r in await db.fetchall("SELECT id, lower(machine) AS m FROM agents WHERE machine<>''")
-        if r["m"].startswith(may_sleep)
+        if any(h in r["m"] for h in may_sleep)
     }
     names = [
         _name(a, info)
