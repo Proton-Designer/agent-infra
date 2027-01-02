@@ -8,7 +8,7 @@ from typing import Any
 
 from hub_teams import charter, launcher
 from hub_teams.hooks import session_start as hook
-from hub_teams.supervisor import TeamSupervisor
+from tests.hub_teams.fakes import bare_supervisor
 from tests.hub_teams.test_spec_charter import spec_for
 
 # one distinctive phrase per rule (and the strict-checks note)
@@ -76,9 +76,7 @@ def test_an_existing_team_is_refreshed_without_touching_the_hubs_live_files(tmp_
 class Rig:
     def __init__(self, spec):
         self.events: list[tuple[str, dict[str, Any]]] = []
-        sup: Any = object.__new__(TeamSupervisor)
-        sup._bin_fresh = set()
-        sup._brain_said = {}
+        sup: Any = bare_supervisor()
         sup._log = lambda e, k: self.events.append((e, k))
         self.sup = sup
         self.spec = spec

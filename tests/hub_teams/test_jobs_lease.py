@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 from hub_teams import jobs
-from hub_teams.supervisor import TeamSupervisor
+from tests.hub_teams.fakes import bare_supervisor
 
 MIN = 60
 
@@ -339,7 +339,7 @@ def test_workers_come_from_the_machines_cores(world, monkeypatch, cores, workers
 
 
 def test_the_supervisor_reports_a_wait_of_ten_minutes_or_more(world):
-    sup = TeamSupervisor.__new__(TeamSupervisor)
+    sup = bare_supervisor()
     assert sup.queue_metrics() == {}
     world.ticket(ago=5 * MIN, why="waiting in line")
     assert sup.queue_metrics() == {}
