@@ -38,6 +38,7 @@
   .ph-choices:not(.pick) > :first-child button, .ph-choices:not(.pick) > button:first-child, .ph-choices > button.primary, .ph-choices > a.primary, .ph-choices:not(.pick) > form:first-child button, .ph-choices.pick > form > button.primary { background:var(--accent); color:var(--accent-fg); }
   .ph-choices strong, .ph-choices small { display:block; } .ph-choices small { font-size:.85rem; opacity:.85; color:inherit; }
   /* the lanes take what the card leaves */
+  #ph-waits { flex:none; max-height:66px; overflow-y:auto; } #ph-waits p { margin:0 0 6px; font-size:12.5px; color:var(--muted); }  /* a closed chat's message: to read, asks nothing */
   #ph-lanes { flex:1 1 0; min-height:0; max-height:124px; overflow-y:auto; scrollbar-width:none; }
   .ph-lane { display:grid; grid-template-columns:132px minmax(0,1fr); gap:8px; align-items:center; width:100%; height:30px; font-size:.85rem; }
   .ph-lane span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
