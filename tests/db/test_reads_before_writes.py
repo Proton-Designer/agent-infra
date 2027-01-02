@@ -52,7 +52,7 @@ READS_BEFORE_WRITES = {
         console/retention.py:purge_redteam_dms messages/attachments.py:copy_over gates/service.py:set_mode oauth/service.py:revoke_connection
         teams/service.py:delete_link teams/files.py:delete_file teams/directives.py:archive_directive""",
     LATEST: """
-        scratch/service.py:_not_running console/blocker_pass.py:_means_stopped
+        scratch/service.py:_not_running
         agents/personas_fields.py:note auth/deps.py:authenticate_token auth/router.py:introspect console/home.py:done console/home_page.py:command
         dashboard/router.py:do_assign messages/attachments.py:open_for messages/service.py:history
         oauth/service.py:create_request rooms/service.py:leave rules/service.py:hold_wake,loaded
