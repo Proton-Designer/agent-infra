@@ -37,8 +37,10 @@ def test_remove_in_activity_removes_the_member_a_lead_added() -> None:
         members = [{"key": "lead", "role_title": "Team lead", "role_key": "lead", "model": "opus"}]
         post(owner, "/v1/teams", {"id": "kg", "name": "Kg", "kind": "claude_code", "host": "mini", "home_dir": "/Users/someone/dev/kg", "purpose": "tries the button", "members": members})  # fmt: skip
         # after the team: an id that is taken already would give the lead another one
-        lead = qa.hub_cli(tmp, db, "agent", "create", LEAD, "--kind", "claude_code")
-        post(lead, "/v1/teams/kg/members", {"role_title": "Scribe", "role_key": "engineer", "model": "sonnet"})  # fmt: skip
+        lead = qa.hub_cli(
+            tmp, db, "agent", "create", LEAD, "--kind", "claude_code", "--machine", "mini"
+        )
+        post(lead, "/v1/teams/kg/members", {"role_title": "Scribe", "role_key": "engineer", "model": "sonnet", "parent_agent_id": LEAD})  # fmt: skip
 
         browser = qa.start_browser(exe, tmp, 0)
         page = qa.Page(qa.browser_port(tmp, browser))
