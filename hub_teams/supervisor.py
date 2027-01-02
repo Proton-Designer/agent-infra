@@ -2858,6 +2858,11 @@ class TeamSupervisor:
         if p:
             ra = float(p.get("resume_at") or 0)
             pause = {"reason": str(p.get("reason") or "")[:120], "resume_at": ra or None}
+        may_read = {m.agent_id: m for m in spec.members if m.brain}
+        for f in facts:
+            if f["state"] != "down" and f["agent_id"] in may_read:
+                md = launcher.member_dir(spec, may_read[f["agent_id"]])
+                f["brain"] = launcher.brain_state(md, launcher.brain_answers)
         events = set(self._events.get(spec.slug, ()))
         usage = self._usage_reading(spec)
         for f in facts:

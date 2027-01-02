@@ -1338,6 +1338,18 @@ async def report_member_state(
             if m.get("agent_id") not in active:
                 ignored += 1
                 continue
+            if (
+                "brain" in m
+            ):  # BRAIN-BLIND: a member that may read the Brain and cannot is said on the System panel
+                key = f"brain_blind:{m['agent_id']}"
+                if m["brain"] in ("missing", "silent"):
+                    await c.execute(
+                        "INSERT INTO hub_state(key, value, updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE"
+                        " SET value=excluded.value, updated_at=excluded.updated_at",
+                        (key, m["brain"], ts),
+                    )
+                else:
+                    await c.execute("DELETE FROM hub_state WHERE key=?", (key,))
             mine = own.get(m["agent_id"])
             if (
                 mine

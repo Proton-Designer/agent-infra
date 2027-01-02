@@ -828,6 +828,7 @@ PANEL = {
     "fseventsd": ("core", "macOS file events"), "librarian-start": ("core", "Brain librarian"),
     "exposure": ("safety", "Exposure (nothing public)"), "backup": ("safety", "Last backup"), "dod": ("safety", "Definition-of-done checks"),
     "pipeline": ("safety", "Team pipelines"), "undeliverable": ("safety", "Messages that can be delivered"), "wakeless": ("safety", "Agents that can be woken"),
+    "brain-blind": ("safety", "Agents that can read the Brain"),
     "slack": ("bridges", "Slack (Spectre)"), "ring": ("bridges", "Slack ring (wakes Instinct)"), "email": ("bridges", "Email"),
 }  # fmt: skip
 GROUPS = (("core", "Core services"), ("safety", "Safety"), ("bridges", "Bridges"))
@@ -910,6 +911,22 @@ async def system_panel(db: Database, app_state: Any, items: list[dict[str, Any]]
                 "href": HEALTH_HREF,
             }
         )
+    try:  # BRAIN-BLIND: reported by the host for a member that holds brain:read
+        blind = await db.fetchall(
+            "SELECT key, value FROM hub_state WHERE key LIKE 'brain_blind:%' ORDER BY key LIMIT 5"
+        )
+    except Exception:  # a bad row must not break a page
+        blind = []
+    if blind:
+        items.append(
+            {
+                "key": "brain-blind",
+                "label": "agents that cannot read the Brain",
+                "state": svc.WARN,
+                "text": f"{len(blind)} cannot",
+                "href": HEALTH_HREF,
+            }
+        )
     problems: list[dict[str, Any]] = []
     for it in items:
         # a paused hub and the expired ring session are Needs-you cards (a person must act), so not repeated as problems
@@ -928,6 +945,15 @@ async def system_panel(db: Database, app_state: Any, items: list[dict[str, Any]]
                 f"{deaf[0]} cannot be woken"
                 if len(deaf) == 1
                 else f"{len(deaf)} agents cannot be woken ({', '.join(deaf[:3])}{'...' if len(deaf) > 3 else ''})"
+            )
+        elif it["key"] == "brain-blind":
+            why = {
+                "missing": "its session has no Brain server",
+                "silent": "the Brain server does not answer",
+            }
+            text = "; ".join(
+                f"{r['key'].partition(':')[2]} cannot search or read the notes ({why.get(r['value'], 'unknown')})"
+                for r in blind[:3]
             )
         elif it["key"] == "undeliverable":
             first = stuck_rings[0]
