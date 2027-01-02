@@ -7,7 +7,8 @@ from hub.console import timefmt
 from hub.rules import schedule
 from hub.teams import service
 from tests.auth.conftest import hub  # noqa: F401
-from tests.hub.test_leftovers import _team
+from tests.console.test_console import fake_probe, login
+from tests.console.test_teams_db import make_team
 from tests.teams.test_teams_mcp import OWNER
 
 
@@ -19,23 +20,27 @@ def test_new_schedules_and_the_rules_form_follow_the_hubs_zone(monkeypatch):
     assert timefmt.zone_words() == "Central time"
 
 
-async def test_a_teams_own_room_takes_its_new_name_and_a_renamed_room_is_left(hub):  # noqa: F811
-    await _team(hub)
-    async with hub.db.write() as c:
-        await c.execute(
-            "INSERT INTO rooms(id, kind, name, created_at) VALUES ('room-x', 'group', 'Team room: Crew', '')"
-        )
-        await c.execute("UPDATE teams SET name='Crew', room_id='room-x' WHERE id='agent-hub'")
+async def test_a_renamed_team_is_shown_by_its_new_name_and_its_room_keeps_its_address(hub):  # noqa: F811
+    """The room is made the way every team's is (service.create_team), not by hand."""
+    hub.app.state.console_probe = fake_probe()
+    c = await login(hub)
+    await make_team(c)
 
-    async def name() -> str:
-        return (await hub.db.fetchone("SELECT name FROM rooms WHERE id='room-x'"))["name"]
+    async def room() -> tuple[str, str]:
+        r = await hub.db.fetchone("SELECT r.name, r.topic FROM rooms r JOIN teams t ON t.room_id=r.id WHERE t.id='real1'")  # fmt: skip
+        return r["name"], r["topic"]
 
-    await service.update_team(hub.db, None, OWNER, "agent-hub", name="Deck hands")
-    assert await name() == "Team room: Deck hands"
-    async with hub.db.write() as c:
-        await c.execute("UPDATE rooms SET name='Our corner' WHERE id='room-x'")
-    await service.update_team(hub.db, None, OWNER, "agent-hub", name="Riggers")
-    assert await name() == "Our corner"
+    assert await room() == ("team-real1", "Team room: Real One")
+    await service.update_team(hub.db, None, OWNER, "real1", name="Deck hands")
+    assert await room() == ("team-real1", "Team room: Deck hands")
+    rid = (await hub.db.fetchone("SELECT room_id FROM teams WHERE id='real1'"))["room_id"]
+    page = (await c.get(f"/dashboard/channels/{rid}")).text  # the list and the open room
+    assert "Team room: Deck hands" in page and "Team room: Real One" not in page
+    assert '<h2 class="cp-name">Team room: Deck hands</h2>' in page and "team-real1" in page
+    async with hub.db.write() as w:
+        await w.execute("UPDATE rooms SET topic='Our corner' WHERE name='team-real1'")
+    await service.update_team(hub.db, None, OWNER, "real1", name="Riggers")
+    assert await room() == ("team-real1", "Our corner")
 
 
 def test_quiet_hours_are_in_the_hubs_zone_unless_given_their_own():
