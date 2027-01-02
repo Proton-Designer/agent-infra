@@ -45,4 +45,6 @@
 .t-filter select{width:100%;min-height:44px;font-size:16px}
 .t-mode a,.n-empty a{display:inline-flex;align-items:center;min-height:44px}
 }
+.n-set.t-who{grid-template-columns:minmax(0,1fr) auto;align-items:end}.n-set.t-who>.n-txt{justify-self:stretch}.t-who input{display:block;width:100%;margin-top:6px}
+@media(max-width:760px){.n-set.t-who>.n-txt{grid-column:1/-1}.t-who input{min-height:44px;font-size:16px}}
 .t-rules{display:grid;gap:6px;margin-top:14px}.t-rules label{font-weight:600}.t-rules p{margin:0}.t-rules textarea{width:100%;font-size:16px;line-height:1.4;padding:10px 12px;resize:vertical}.t-week{white-space:nowrap}

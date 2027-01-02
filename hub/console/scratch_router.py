@@ -70,7 +70,7 @@ def _row(n: Note, now: datetime) -> dict[str, Any]:
             {
                 "id": r.id, "title": clean(r.title, 80), "name": clean(r.name, 80), "chosen": r.chosen, "state": r.state,
                 "project": clean(r.project, 80), "guesses": r.guesses, "why": clean(r.why, 200), "task": r.task_id,
-                "stage": r.stage, "movable": r.state == "sent" and r.stage in ("", "Not started yet", "Not picked up"),
+                "stage": r.stage, "movable": r.state == "sent" and r.waiting,
             }
             for r in n.routes
         ],
