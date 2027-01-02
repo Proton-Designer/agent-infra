@@ -109,7 +109,7 @@ nothing, a hub loop that has ended, an installed job that is not loaded without 
   itself. A folder or link that is gone is made anew. A Python that is there and does not start because the one it was made
   from is damaged is NOT mended by `uv sync` (it stops with an error): the keeper says so; mend or reinstall that Python, or
   move `.venv` aside and run the sync. `practice` (the default) writes one line "would run uv sync",
-  `off` nothing. One try a day and release; a try that failed is told. By hand: that same `uv sync` with `--reinstall` in the deploy folder, then
+  `off` nothing. One try a day and release; a try that failed is told. By hand: that same `uv sync` in the deploy folder, then
   `scripts/prod.sh restart`.
 - `scripts/keeper.sh pause 2h "why"` and `resume`. Take it out with `integrations/launchd/install-keeper.sh --uninstall`.
 - Each deploy runs the new version's own check first. Fails it, the version before goes on (`run/keeper.good`) and deploy.log says so.
