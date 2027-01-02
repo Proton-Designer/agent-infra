@@ -98,6 +98,8 @@ class Settings(BaseSettings):
     public_enabled: bool = False
     public_port: int = 8720
     public_base_url: str = ""
+    # this hub's machine on the tailnet: the one place its web address is written (links in messages, setup texts)
+    tailnet_url: str = "https://mini.tail497910.ts.net:8443"
     public_authorization_servers: Annotated[
         list[str], NoDecode
     ] = []  # default: the base URL itself

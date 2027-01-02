@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from hub.agents import service
+from hub.config import get_settings
 from hub.db.conn import Database
 from hub.db.util import now
 from hub.delivery.wake import WakePolicy
@@ -23,7 +24,14 @@ SCOPES = [
     "hub:send",
 ]  # no Brain scopes, no rooms/tasks: Muse reads and sends, nothing more
 ROOMS = ("spectre-desk", "agents-direct")
-MCP_URL = "https://mini.tail497910.ts.net/mcp"
+
+def _mcp_url() -> str:
+    """The public address (Muse is outside the tailnet): HUB_PUBLIC_BASE_URL, else the machine's name without the tailnet port."""
+    s = get_settings()
+    return f"{(s.public_base_url or s.tailnet_url.rsplit(':', 1)[0]).rstrip('/')}/mcp"
+
+
+MCP_URL = _mcp_url()
 DEFAULT_OUT = Path.home() / "Documents" / "Muse-Halford-Hub-Access.md"
 
 
