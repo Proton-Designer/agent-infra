@@ -106,8 +106,10 @@ async def check_librarian(
     # item 15: finished cards' decisions that wait are work for a pass, with or without a changed note
     cards_due = await decisions.due(db, now)
     projects_due = await decisions.projects_due(db)
-    timer_due = now - since >= interval and (changed > 0 or pass_when_idle)
-    early_due = changed >= early_changes or cards_due > 0 or projects_due > 0
+    # waiting cards keep waiting until he has judged them: without the gate's cap they call him by the timer, never at every look
+    work = cards_due > 0 or projects_due > 0
+    timer_due = now - since >= interval and (changed > 0 or pass_when_idle or work)
+    early_due = changed >= early_changes
     if (
         gate is not None
     ):  # TASK-227: all of work, quota, Ayman idle, lock free; every decision is logged
