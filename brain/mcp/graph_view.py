@@ -20,9 +20,7 @@ MAX_CHANGES = 500
 STUB_PREFIX = "stub:"
 STUB_REFERRERS = 5  # note ids listed per stub
 
-NODE_FIELDS = (
-    "id", "title", "type", "domain", "tags", "modified", "url", "status", "path", "aliases",
-)  # fmt: skip
+NODE_FIELDS = ("id", "title", "type", "domain", "tags", "modified", "url", "status", "path")
 HUB_TYPES = (
     "area",
     "concept",
@@ -79,10 +77,6 @@ def node(row: dict[str, Any]) -> dict[str, Any]:
         "is_hub": is_hub,
         "hub_level": level,
         "tags": [str(t)[:60] for t in tags[:20]] if isinstance(tags, list) else [],
-        # the other names a note answers to: how "Agent Hub 2" finds the note of "Agent Hub" (hub/brain/gaps.py)
-        "aliases": [str(a)[:80] for a in row["aliases"][:10]]
-        if isinstance(row.get("aliases"), list)
-        else [],
         "modified": row.get("modified") if isinstance(row.get("modified"), str) else None,
         "url": row.get("url") if isinstance(row.get("url"), str) else None,
         "superseded": row.get("status") == "superseded",

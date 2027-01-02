@@ -29,7 +29,7 @@ async def on(hub, monkeypatch):  # noqa: F811
     async with hub.db.write() as c:
         await system_posts._ensure_dm(c, "system", "ayman")  # noqa: SLF001
         await c.execute(
-            "INSERT OR IGNORE INTO rooms(id, kind, name, created_at) VALUES ('room-x','team','x','')"
+            "INSERT OR IGNORE INTO rooms(id, kind, name, created_at) VALUES ('room-x','group','x','')"
         )
         for team in ("crew", "other"):
             await c.execute(

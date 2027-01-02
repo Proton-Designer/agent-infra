@@ -56,7 +56,7 @@ POINTER = pointer_cols("n")
 # the graph view's node columns: pointer fields only (NO summary, NO text); the row shaping is an allow-list as well
 GRAPH_NODE_COLS = (
     "n.drive_id AS id, n.title AS title, n.type AS type, n.domain AS domain, n.tags AS tags, "
-    "n.modified_time AS modified, n.web_url AS url, n.status AS status, n.path AS path, n.aliases AS aliases"
+    "n.modified_time AS modified, n.web_url AS url, n.status AS status, n.path AS path"
 )
 
 
