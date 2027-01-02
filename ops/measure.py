@@ -113,6 +113,8 @@ def delivery(c: sqlite3.Connection, start: datetime, end: datetime) -> Numbers:
     for seq, room, sender, mentions, at, kind in messages:
         if at < lo or kind in ("system", "status", "task_update"):
             continue
+        if sender == "selftest-echo":  # the message probe answers itself at once: no agent waited
+            continue
         named = set(json.loads(mentions)) if mentions else set()
         sent = _seconds(at)
         for agent in (others.get(room, set()) | named) - people - {sender, "everyone"}:

@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import json
+import sqlite3
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from hub import mcp as _first  # noqa: F401  hub.delivery.inbox cannot be imported first (a cycle on main)
 from hub.agents import service as agents
 from hub.agents.service import create_permanent
 from hub.machines import incidents, message_probe
+from ops import measure
 from tests.delivery.conftest import hub  # noqa: F401
 
 
@@ -48,6 +52,10 @@ async def test_there_and_back_with_a_receiver_nobody_can_sign_in_as_or_pick(prob
     for _ in range(3):
         assert await message_probe.once(h.db, h.app.state) == ""
     assert written() == []
+    now = datetime.now(UTC)
+    with sqlite3.connect(h.app.state.settings.db_path) as c:  # not in the day's delivery figures
+        got = measure.delivery(c, now - timedelta(hours=1), now + timedelta(hours=1))
+    assert got == {"n": 0, "half": None, "nine_of_ten": None, "unread": 0}
     rows = await h.db.fetchall(
         "SELECT DISTINCT sender_id FROM messages WHERE body LIKE 'message probe %'"
     )
