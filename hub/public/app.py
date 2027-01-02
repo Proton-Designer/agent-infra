@@ -41,6 +41,7 @@ from hub.auth.deps import AuthContext, _deny, authenticate_token
 from hub.auth.limiter import is_proxied
 from hub.auth.secretfile import SecretFileError, read_secret_file
 from hub.config import Settings
+from hub.dashboard.router import pin_page
 from hub.limits.ratelimit import RateLimiter
 from hub.mcp import refused
 from hub.mcp.hub import McpHub
@@ -434,7 +435,8 @@ class ConsolePassthrough:
         has_cookie = b"hub_session=" in headers.get(b"cookie", b"")
         open_path = path.startswith(("/os", "/dashboard/static/"))
         if path == "/dashboard/login" or (not has_cookie and not open_path):
-            await RedirectResponse("/os/login", 303)(scope, receive, send)
+            to = "/os/login" if path == "/dashboard/login" else pin_page(Request(scope))
+            await RedirectResponse(to, 303)(scope, receive, send)
             return
 
         async def out(message: MutableMapping[str, Any]) -> None:
