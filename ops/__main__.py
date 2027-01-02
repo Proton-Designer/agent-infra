@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from ops import backup as bk
-from ops import dbguard, dbrestore, files_copy, measure, schema_step, versions
+from ops import dbguard, files_copy, measure, schema_step, versions
 from ops import health as hl
 from ops import services as sv
 from ops.config import (
@@ -149,6 +149,8 @@ def cmd_run(a: argparse.Namespace) -> int:
             print(f"{k}={'<set>' if 'PASSWORD' in k or 'TOKEN' in k else env[k]}")
         return 0
     if a.service == "hub":
+        from ops import dbrestore  # only the start of the hub needs it
+
         if word := dbguard.before_start(lay.hub_db, lay.backups, lay.data / "run"):
             print(word, file=sys.stderr, flush=True)
         if word := dbrestore.before_start(lay.hub_db, lay.backups, lay.data / "run", lay.data, site.get("HUB_AUTO_RESTORE")):  # fmt: skip

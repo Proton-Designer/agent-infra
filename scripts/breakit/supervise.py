@@ -3,7 +3,8 @@ drill's folder (the launcher's own `token_cmd`, made for scratch runs), so the K
 window. It starts no sweep or guard thread, because those act on the whole machine. Only the drill runs this.
 
 The file `state/main-stuck` stops the main loop where it stands, as a tmux call that never returns would (the other threads go
-on); DRILL_NO_BEATS leaves no sign of life."""
+on); DRILL_NO_BEATS leaves no sign of life. DRILL_REFRESH_MB is the size from which a stand-in counts as grown; with
+DRILL_NEW_SESSION a member that is started again gets a new conversation (planted)."""
 
 from __future__ import annotations
 
@@ -12,11 +13,14 @@ import shlex
 import sys
 import threading
 import time
+import uuid
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 
 from hub_teams import __main__ as entry
 from hub_teams import registry, runtime, signin_restart, supervisor, tailnet_key, window
+from hub_teams.resources import refresh
 from hub_teams.supervisor import DISK_EVERY_S, SERVICE, TeamSupervisor
 from ops import beats
 
@@ -76,6 +80,11 @@ def main() -> int:
     tokens = Path(os.environ["DRILL_TOKENS"])
     sup = runtime.build(store=Files(tokens))
     sup.launcher.token_cmd = f"cat {shlex.quote(str(tokens))}/{{agent}}"
+    if grown := os.environ.get("DRILL_REFRESH_MB"):
+        refresh.SESSION_BYTES = int(grown) * refresh.MB
+    if os.environ.get("DRILL_NEW_SESSION"):
+        start = sup.launcher.start_member
+        sup.launcher.start_member = lambda spec, m: start(spec, replace(m, session_id=str(uuid.uuid4())))  # type: ignore[method-assign]  # fmt: skip
     sup.start_heartbeat()
     sup.start_machine_reports()
     if os.environ.get("DRILL_SIGNINS"):

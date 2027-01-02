@@ -382,3 +382,5 @@ details[data-remember] .fold-hint::before { content:"Show"; } details[data-remem
 /* item 12: a team's "Down" is not broken in the middle; "Projects" does not sit on the team cards */
 .t-card.team .t-pill { flex-wrap:wrap; overflow-wrap:normal; word-break:normal; }
 .t-page > .nb { margin-top:12px; }
+/* Work: pressing a team shortens the page; it keeps its width when the scroll bar goes (SEGMENTED-UI) */
+html:has(.lteams) { scrollbar-gutter:stable; }

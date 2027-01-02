@@ -482,10 +482,12 @@ EXEMPT = {
     "hub_teams/signin_watch.py:_tell": "once per restart of an agent, remembered in its ledger",
     "hub_teams/supervisor.py:_lost_socket": "to the team's lead",
     "hub_teams/supervisor.py:_remember_failed": "once per failed prompt",
+    "hub_teams/supervisor.py:_renew_look": "to the team's lead, once per member that did not come back (its team is then off the list)",
     "hub_teams/supervisor.py:_say_if_damaged": "to the team's lead",
     "hub_teams/supervisor.py:_say_if_held": "to the team's lead",
     "hub_teams/supervisor.py:_wake_failed": "the second failed start in a row, once",
     "hub_teams/supervisor.py:apply_edit": "to the agent that was edited",
+    "hub_teams/supervisor.py:check_build_room": "to the leads, once a day (tests/scripts/test_disk_sweep.py)",
     "hub_teams/supervisor.py:check_record": "to the team's lead",
     "hub_teams/supervisor.py:send": "two of that name: history.warn, once a day per line (tests/hub_teams/test_history.py), and check_signins: signins.due",
 }

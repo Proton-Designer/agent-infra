@@ -158,8 +158,10 @@ class BrainMcp:
             )
         else:
             try:
-                q = Request(scope).query_params.get("q", "")
-                found = await tools.find_notes(self.state, access, q)
+                asked = Request(scope).query_params
+                found = await tools.find_notes(
+                    self.state, access, asked.get("q", ""), asked.get("team", "")
+                )
                 if self.state.usage:
                     self.state.usage.record(access.agent_id, "find_notes", {}, found)
                 response = JSONResponse({"trust": tools.TRUST, "note": tools.NOTE, "found": found})
