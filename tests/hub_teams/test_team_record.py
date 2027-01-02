@@ -134,7 +134,9 @@ def test_the_budget_never_pauses_an_adopted_team(tmp_path, monkeypatch):
     _, sup = test_budget._sup(tmp_path, procs, cpu, tags={100: agent})
     sup.reg.save(replace(spec, mode="adopted", session="agent-infra"), "running")
     loaded = sup.reg.load(spec.slug)
-    assert loaded and loaded[0].adopted  # else the budget looks at no team, and "not paused" says nothing
+    assert (
+        loaded and loaded[0].adopted
+    )  # else the budget looks at no team, and "not paused" says nothing
     monkeypatch.setattr(guard, "read_procs", lambda: procs)
     monkeypatch.setattr(budget, "read_cpu", lambda: cpu)
     monkeypatch.setattr(budget, "renice", lambda pids, value=19: pids)
