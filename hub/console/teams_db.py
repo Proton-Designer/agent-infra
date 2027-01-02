@@ -677,14 +677,22 @@ class DbTeams(td.TeamsSource):
         }
 
     async def hosts(self) -> list[dict[str, Any]]:
-        """Where a team can be made: this hub's machine and every other one that reports in, with its own name. One that is silent,
-        or has not both host services, is shown with the reason and cannot be picked."""
+        """Where a team can be made: this hub's machine and every other one that reports in, with its own name. One that lacks a
+        host service, or is silent though it should always run, is shown with the reason and cannot be picked; one that may sleep
+        and does can be, and says that the team starts when it wakes."""
         return [
             {
                 "id": h["host"],
                 "label": h["label"],
-                "online": h["ready"],
-                "state": h["why"] or ("online" if h["known"] else ""),
+                "online": h["ready"] and not h["asleep"],
+                "state": h["why"]
+                or (
+                    "asleep: the team starts when it wakes"
+                    if h["asleep"]
+                    else "online"
+                    if h["known"]
+                    else ""
+                ),
                 "offered": h["ready"],
             }
             for h in await machines.team_hosts(self.db)
