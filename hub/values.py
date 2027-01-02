@@ -118,6 +118,16 @@ VALUES: tuple[Value, ...] = (
         live=_news_on,
     ),  # fmt: skip
     Value(
+        "the morning choice of news",
+        "reading",
+        "hub/news/service.py, once a morning, for each feed",
+        keys=("news_day:",),
+        max_age=_m(30 * 60),  # one choice a day, after 6 AM: six hours of room
+        says="the list of an earlier morning",
+        told=True,
+        live=_news_on,
+    ),  # fmt: skip
+    Value(
         "who is at work",
         "reading",
         "each agent's heartbeat",

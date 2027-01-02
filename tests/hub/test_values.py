@@ -56,6 +56,7 @@ def code_keys() -> dict[str, str]:
     return found
 
 
+@pytest.mark.guard
 async def test_every_table_has_one_line(db):
     rows = await db.fetchall(
         "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
@@ -67,6 +68,7 @@ async def test_every_table_has_one_line(db):
     assert len(listed) == len(set(listed)), "a table in two lines"
 
 
+@pytest.mark.guard
 def test_every_key_in_the_code_has_a_line():
     keys = code_keys()
     assert len(keys) > 60
@@ -74,6 +76,7 @@ def test_every_key_in_the_code_has_a_line():
     assert missing == {}, "a new hub_state key: give it a line in hub/values.py"
 
 
+@pytest.mark.guard
 def test_names_built_from_a_key_and_an_agent_have_a_line_too():
     built = re.compile(r'f"\{(?:[a-z_]+\.)?([A-Z_]*(?:KEY|SHOWN)[A-Z_]*)\}:')
     names = {m for p in (ROOT / "hub").rglob("*.py") for m in built.findall(p.read_text())}
@@ -131,6 +134,7 @@ FIXED_NAMES = re.compile(
 )
 
 
+@pytest.mark.guard
 def test_a_value_written_into_the_code_is_listed_with_its_reason():
     used, missing = set(), []
     for path in sorted((ROOT / "hub").rglob("*.py")):
