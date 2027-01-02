@@ -336,8 +336,11 @@ async def look(db: Database, state: Any, at: datetime | None = None) -> None:
     measures = await asyncio.to_thread(speed.read_rows, run.parent / "measures.jsonl")
     want = wanted(lines, jobs, after, at, await _posts(db, at), await parked(db, at), measures)
     practice = {k for k, r in rows.items() if r["closed_at"] is None and r["task_id"] is None}
-    # what only would open never takes a real card's place in the day
-    new = sorted((w for w in want if w.key not in open_), key=lambda w: on and not live(w.key))
+    new = [w for w in want if w.key not in open_]
+    # switched on, what only would open is written down beside the day's three: it takes no card's place and never makes the
+    # card that lists what did not fit
+    only_would = [w for w in new if on and not live(w.key)]
+    new = [w for w in new if w not in only_would]
     # switched on, only real cards count against the day; in practice what it would have opened does, as it would then
     used = sum(
         1 for k, r in rows.items()
@@ -355,6 +358,7 @@ async def look(db: Database, state: Any, at: datetime | None = None) -> None:
         listed = "\n".join(f"- {w.title}" for w in rest[:40])
         body = f"More came back today than get a card of their own:\n{listed}\n\n{WHERE}"
         opened = [*opened, Want(MANY, f"{PREFIX}more than a day's cards", body)]
+    opened = [*opened, *only_would]
     for w in opened:
         before = rows[w.key]["task_id"] if w.key in rows else None
         if not live(w.key):
