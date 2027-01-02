@@ -1486,6 +1486,12 @@ async def report_member_state(
             )
         if got and before is not None and before["blocked_since"] is None:
             await team_blocked.announce(db, state, team, m["agent_id"], got[1])
+    if state.settings.refusal_route:  # item 41: a turn that ended as a refusal of the model
+        from hub.teams import refusals
+
+        for m in members:
+            if m.get("agent_id") in ok and m.get("refusals"):
+                await refusals.told(db, state, team, m["agent_id"], m["refusals"])
     for m in members:  # TASK-204: the host relaunched a member to give it its identity back
         if m.get("identity_relaunched") is True and m.get("agent_id") in ok:
             await team_identity.note_relaunch(db, state, team, m["agent_id"])
@@ -1526,6 +1532,8 @@ async def report_member_state(
         out["doorbells"] = await ladder.collect_doorbells(db, sorted(ok))
     if state.settings.team_dev_channel:
         out["team_dev_channel"] = True
+    if state.settings.refusal_route:  # only then does a host look for refusals
+        out["refusal_route"] = True
     if state.settings.pipeline_truth:
         out["pipeline_truth"] = True
     if state.settings.team_autocompact_pct:

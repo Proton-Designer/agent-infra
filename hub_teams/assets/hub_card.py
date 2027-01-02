@@ -8,6 +8,8 @@
                                                                        (lead) a card for them, which wakes them; the three
                                                                        fields default to those lines of the spec file
     hub-card reassign <card id> <assignee>                             (lead, owner)
+    hub-card another-model <card id>                                   (lead) a card the model refused goes to another model; its
+                                                                       answer comes back as a file on the card, not checked
     hub-card parent <card id> <parent card id>|none                    (lead, owner) one step of a larger job; the parent's stage
                                                                        then follows its children. dispatch also takes --parent
     hub-card sent <member> --card <id> | --new "title" [--spec <path>] (send-to-agent.sh) a task typed into a pane is a card in
@@ -510,6 +512,19 @@ def reassign(card: str, assignee: str) -> int:
     return 0
 
 
+def another_model(card: str) -> int:
+    tok = token()
+    if not tok:
+        print("hub-card: no hub token in this session (HUB_TOKEN)", file=sys.stderr)
+        return 1
+    path = f"/v1/tasks/{urllib.parse.quote(card)}/another-model"
+    status, got = call(path, {}, tok, CLI_TIMEOUT_S)
+    if status != 200:
+        return _failed(status, got)
+    print(f"ok: the answer is file {(got.get('file') or {}).get('id')} on the card, not checked")
+    return 0
+
+
 NOT_ASKED = 4  # no token, no hub, or the pipeline is off: the message may still be delivered
 
 
@@ -646,6 +661,8 @@ def main(argv: list[str]) -> int:
         return parent(argv[1], argv[2])
     if len(argv) == 3 and argv[0] == "reassign":
         return reassign(argv[1], argv[2])
+    if len(argv) == 2 and argv[0] == "another-model":
+        return another_model(argv[1])
     if argv[:1] == ["sent"] and len(argv) >= 4 and len(argv) % 2 == 0:
         flags = dict(zip(argv[2::2], argv[3::2]))  # noqa: B905  (Python 3.9; the count is even)
         one_of = {"--card", "--new", "--review", "--second-review"}
@@ -655,7 +672,7 @@ def main(argv: list[str]) -> int:
     if argv[:1] == ["verdict"] and (len(argv) == 4 or (len(argv) == 6 and argv[4] == "--sha")):
         return verdict(argv[1], argv[2], argv[3], argv[5] if len(argv) == 6 else "")
     print(
-        'usage: hub-card new "title" | bind <card id> | dispatch <assignee> "title" --spec <path> [--team <id>] [--done-when X] [--may-touch Y] [--return-format Z] [--parent <card id>] [--kind report] [--after <card id> | --when-live <card id>] | parent <card id> <parent>|none | reassign <card id> <assignee> | verdict <card id> APPROVE|CHANGES <review file> [--sha X] | sent <member> --card <id>|--review <id>|--second-review <id>|--new "title" [--spec <path>]',
+        'usage: hub-card new "title" | bind <card id> | dispatch <assignee> "title" --spec <path> [--team <id>] [--done-when X] [--may-touch Y] [--return-format Z] [--parent <card id>] [--kind report] [--after <card id> | --when-live <card id>] | parent <card id> <parent>|none | reassign <card id> <assignee> | another-model <card id> | verdict <card id> APPROVE|CHANGES <review file> [--sha X] | sent <member> --card <id>|--review <id>|--second-review <id>|--new "title" [--spec <path>]',
         file=sys.stderr,
     )
     return 2
