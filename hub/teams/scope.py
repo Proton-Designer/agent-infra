@@ -132,11 +132,13 @@ def by_rule(task: str, changed: list[tuple[str, str]], diff: str) -> list[Findin
         if letter == "D" and path.startswith("tests/"):
             out.append(Finding("removed", path, "This test file was deleted."))
     new = {path for letter, path in changed if letter == "A"}  # its own skips take nothing away
-    path = ""
+    path = before = ""
     for line in diff.splitlines():
+        # `if not browser: pytest.skip(...)`: runs where it can, as its neighbours do
+        where_it_can, before = before[1:].lstrip().startswith("if "), line
         if line.startswith("+++ "):
             path = line[4:].removeprefix("b/")
-        elif path.startswith("tests/") and path not in new and re.match(r"\+\s*(@pytest\.mark\.(skip|xfail)|pytest\.(skip|xfail)\()", line):  # fmt: skip
+        elif path.startswith("tests/") and path not in new and not where_it_can and re.match(r"\+\s*(@pytest\.mark\.(skip|xfail)|pytest\.(skip|xfail)\()", line):  # fmt: skip
             out.append(Finding("removed", path, "A test is skipped now.", line[1:].strip()[:200]))
     return out
 
