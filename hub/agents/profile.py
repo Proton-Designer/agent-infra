@@ -187,8 +187,9 @@ async def sheet(
     if waiting:
         summary = (await briefing.build(db, agent_id))["summary"]
         something = not summary.startswith("Nothing waiting")
-        shared = " (in the inbox every chat of this account shares)" if unnamed else ""
-        out["waiting"] = summary + shared + (f" Open cards: {mine}." if mine else "")
+        if unnamed:  # nothing here is "for you": it is what lies in the inbox all its chats share
+            summary = f"In the inbox every chat of this account shares: {summary.replace('Nothing waiting for you.', 'nothing.').replace(' for you,', ',')}"
+        out["waiting"] = summary + (f" Open cards: {mine}." if mine else "")
     out["brain"] = brain_line(scopes, tier)
     if unnamed:
         out["reach"] = "Nobody can write to this chat by name until it has one."

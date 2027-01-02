@@ -34,6 +34,7 @@ async def test_every_kind_of_agent_gets_its_sheet_in_one_call(tmp_path):
         assert (
             got["start"]["next_step"].startswith("Get a name")
             and "every chat" in got["start"]["waiting"]
+            and "for you" not in got["start"]["waiting"]
         )
 
         await ask(door, "legion")
