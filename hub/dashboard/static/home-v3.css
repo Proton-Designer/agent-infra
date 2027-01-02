@@ -60,3 +60,4 @@
 /* a pad item that waits for a person stands once: in Routing. The pad says so in one line */
 @media (min-width:761px) { .hx.v3 #scratch .pad-narrow { display:none; } .hx.v3 #scratch .h-padroute small { display:none; } .pad-wide { font-size:13px; } }
 @media (max-width:760px) { .pad-wide { display:none; } }
+.v3-list > .n-gl { margin:6px 0 0; font-size:13px; } .v3-later > summary { min-height:44px; display:flex; align-items:center; cursor:pointer; color:var(--muted); font-weight:600; } .v3-later[open] > .v3-row { margin-bottom:8px; }

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from hub.console import blocker_pass as bp
 from hub.console import needs_card
 from hub.dashboard.auth import COOKIE
@@ -157,6 +159,7 @@ async def test_a_note_that_says_waiting_gets_one_question(hub, repo):  # noqa: F
     assert len(await told(hub, E1, "blocker_unblocked_wait")) == 1
 
 
+@pytest.mark.guard
 async def test_home_groups_what_waits_and_not_needed_ends_it(hub, repo, monkeypatch):  # noqa: F811
     hub.app.state.settings.board = "shadow"
     t, cards = await plant(hub, repo, [PLANTED[0][0], PLANTED[4][0], PLANTED[5][0]])
