@@ -6,6 +6,7 @@ import ast
 import os
 import random
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -33,7 +34,7 @@ class Mini:
         for _ in range(looks):
             answers = {s.name: OK for s in TABLE} | self.is_
             d = decide(TABLE, self.state, answers, World(now=self.now, **{**self.world, **world}))
-            self.state = d.state
+            self.state: Any = d.state
             self.steps += [(d.step.service, d.step.do)] if d.step else []
             self.notes += d.notes
             self.say += [text for _, text in d.say]
