@@ -1454,6 +1454,11 @@ async def report_member_state(
     out["account_names"] = {a.strip(): n.strip() for a, _, n in pairs if n.strip()}
     # COMPACT-ENFORCE: each member's `compact_at_pct` as the rules resolve it, for the host to compact an adopted team by
     out["compact_at"] = await _compact_at(db, sorted(active))
+    # BRAIN-BLIND: who may read the Brain now. The host's saved copy of a team is fetched only when the team is made or edited,
+    # so a team older than this right, or a right given or taken since, reaches the member files through this list.
+    from hub.teams.provision import may_read_brain
+
+    out["brain"] = [a for a in sorted(active) if await may_read_brain(db, a)]
     return out
 
 

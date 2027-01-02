@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 from hub_teams import launcher
+from hub_teams.registry import Registry
 from hub_teams.spec import parse_spec, spec_dict_from_hub, spec_to_dict
+from hub_teams.supervisor import Supervisor
 from tests.hub_teams.test_spec_charter import hub_payload
 
 HUB = "http://127.0.0.1:8700"
@@ -47,3 +50,37 @@ def test_missing_silent_and_fine_are_told_apart(tmp_path):
     assert launcher.brain_state(tmp_path, lambda url: asked.append(url) or False) == "silent"
     assert asked == ["http://127.0.0.1:8710/healthz"]
     assert launcher.brain_state(tmp_path, lambda url: True) == "ok"
+
+
+def test_a_team_saved_without_the_right_gets_it_from_the_hubs_word(tmp_path, monkeypatch):
+    """The host saves a team when it is made or edited; the right can be newer than that copy."""
+    monkeypatch.delenv("BRAIN_URL", raising=False)
+    spec = _spec(tmp_path, False)
+    spec.team_dir.mkdir(parents=True)
+    reg = Registry(tmp_path / "state", roots=(tmp_path,))
+    reg.save(spec, "running")
+    who = spec.members[0].agent_id
+    written = []
+
+    def write_files(s, m):
+        written.append(m.agent_id)
+        launcher.write_member_files(s, m, HUB)
+
+    host = SimpleNamespace(
+        reg=reg,
+        launcher=SimpleNamespace(write_files=write_files),
+        log=lambda *a, **k: None,
+        _brain_said={},
+    )
+    assert Supervisor.brain_rights(host, spec, "running") is spec  # the hub has not said
+    host._brain_said[spec.slug] = {who}
+    got = Supervisor.brain_rights(host, spec, "running")
+    assert written == [who] and got.members[0].brain
+    assert reg.load(spec.slug)[0] == got
+    mcp = json.loads((launcher.member_dir(got, got.members[0]) / "mcp.json").read_text())
+    assert "brain" in mcp["mcpServers"]
+    assert Supervisor.brain_rights(host, got, "running") is got and written == [who]  # once
+    host._brain_said[spec.slug] = set()  # the right is taken back
+    assert not Supervisor.brain_rights(host, got, "running").members[0].brain
+    mcp = json.loads((launcher.member_dir(got, got.members[0]) / "mcp.json").read_text())
+    assert "brain" not in mcp["mcpServers"]
