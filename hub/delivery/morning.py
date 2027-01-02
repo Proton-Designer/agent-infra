@@ -179,7 +179,7 @@ async def finished(db: Database, start: str, end: str) -> str:
     return said + (f" Among them: {quoted}." if quoted else "")
 
 
-def needs(found: Waiting, went_on: int) -> list[str]:
+def needs(found: Waiting, went_on: int, old_chats: int = 0) -> list[str]:
     lines = []
     if n := found.count:
         lines.append(f"Needs you: {n}" + (", first two:" if n > 2 else ""))
@@ -191,6 +191,13 @@ def needs(found: Waiting, went_on: int) -> list[str]:
         one = went_on == 1
         rest.append(
             f"{went_on} question{'' if one else 's'} no longer need{'s' if one else ''} you."
+        )
+    if (
+        old_chats
+    ):  # a chat app's message waits until he opens that chat: said only once it is over a day old
+        one = old_chats == 1
+        rest.append(
+            f"{old_chats} chat{'' if one else 's'} you have not opened for over a day {'has' if one else 'have'} a message waiting."
         )
     return lines + ([" ".join(rest)] if rest else [])
 
@@ -351,9 +358,13 @@ async def text(db: Database, state: Any, owner: str, went_on: int, at: datetime)
     start, end = _iso(at - timedelta(hours=24)), _iso(at)
     found = await waiting(db, state, owner, at.astimezone(UTC))
     card = found.card
+    day_ago = _iso(at - timedelta(hours=24))
+    old_chats = len(
+        {x["agent_id"] for x in await ladder.stuck(db, at, chats=True) if x["since"] < day_ago}
+    )
     lines = [
         await finished(db, start, end),
-        *needs(found, went_on),
+        *needs(found, went_on, old_chats),
         await stuck(db, state, owner, card, found.faults, at.astimezone(UTC)),
         await working(db),
     ]
