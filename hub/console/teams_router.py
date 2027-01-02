@@ -527,7 +527,7 @@ async def cloud_form(
         request,
         "console/teams/_cloud_form.html",
         team=team,
-        chats=await cloud_members.addable(get_db(request), team["id"]),
+        chats=await cloud_members.addable(get_db(request)),
         models=MEMBER_MODELS,
     )
 
@@ -545,8 +545,8 @@ async def cloud_add(
     auth.check_csrf(request)
     src, team = await _cloud_team(request, tid, ctx)
     name = " ".join(name.split())
-    if chat not in await cloud_members.addable(get_db(request), team["id"]):
-        return _err("Pick a cloud chat that is not in this team.")
+    if chat not in await cloud_members.addable(get_db(request)):
+        return _err("Pick a cloud chat that is in no team.")
     if not name:
         return _err("Give it a name.")
     spec = {"agent_id": chat, "role_title": name, "role_key": "engineer", "model": model}
