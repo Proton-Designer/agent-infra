@@ -356,6 +356,7 @@ def test_uninstall_takes_away_what_was_made(mac: Mac):
     assert r.returncode == 1 and mac.made() == ["something"]
 
 
+@pytest.mark.guard
 def test_no_deploy_script_builds_or_installs_it():
     named = [
         str(p.relative_to(ROOT))

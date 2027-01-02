@@ -144,6 +144,7 @@ def test_rel_only_accepts_the_whitelist_and_structural_types():
         q.relation_to_notes("FRIEND_OF")
 
 
+@pytest.mark.guard
 def test_every_builder_emits_only_allowed_relationship_types():
     queries = [q.DELETE_OUTGOING, q.LINK_TO_NOTES, q.LINK_TO_STUBS, q.GENERIC_TO_NOTES,
                q.GENERIC_TO_STUBS, q.LINK_FOLDER, q.LINK_DOMAIN, q.LINK_TAGS, q.LINK_KEYS,
