@@ -113,9 +113,14 @@ def _open_marks(words: str) -> list[tuple[int, str]]:
     for i, char in enumerate(words):
         if opened and char == opened[-1][1]:
             opened.pop()
-        elif char in _CLOSES:
+        elif char in _CLOSES and (char != '"' or _opens(words, i)):
             opened.append((i, _CLOSES[char]))
     return opened
+
+
+def _opens(words: str, i: int) -> bool:
+    """A straight mark opens a quotation at the start of a word; after a number or a letter it is an inch mark or an end."""
+    return (i == 0 or words[i - 1] in " ([{") and words[i + 1 : i + 2].strip() != ""
 
 
 def _whole(words: str) -> str:

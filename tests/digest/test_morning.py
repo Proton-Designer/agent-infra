@@ -114,6 +114,8 @@ def test_a_cut_title_never_ends_inside_a_quotation_or_bracket():
         == "Read “the long book about…”"
     )
     assert morning.short("Keep (all) of “this”") == "Keep (all) of “this”"
+    assert morning.short('Screen 27" wide') == 'Screen 27" wide'
+    assert morning.short('Read "the long book about bees, wasps and all that stings"', 30) == 'Read "the long book about…"'
 
 
 @pytest.mark.parametrize(("green", "said"), [(True, False), (False, True), (None, True)])
