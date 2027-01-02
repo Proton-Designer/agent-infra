@@ -40,25 +40,25 @@ def _goes_in(note: Note, now: datetime) -> str:
     return f"Goes out in {left} s" if left < 60 else f"Goes out in {round(left / 60)} min"
 
 
-def _overall(n: Note) -> tuple[str, str]:
-    """The note in one word. One that went out says what has become of its tasks."""
+def _overall(n: Note) -> dict[str, str]:
+    """A note that went out says in one word what has become of its tasks; any other keeps its own."""
     stages = [r.stage for r in n.routes if r.state == "sent"]
-    if n.state == "sent" and stages:
-        if all(s == "Done" for s in stages):
-            return "Done", "ok"
-        if any(s in ("Waits for you", "Not picked up") for s in stages):
-            return "Needs you", "warn"
-        if any(s.startswith(("Blocked", "Being tried")) for s in stages):
-            return "Blocked", "go"
-    return WORD[n.state], TONE.get(n.state, "")
+    if n.state != "sent" or not stages:
+        return {}
+    if all(s == "Done" for s in stages):
+        return {"word": "Done", "tone": "ok"}
+    if any(s in ("Waits for you", "Not picked up") for s in stages):
+        return {"word": "Needs you", "tone": "warn"}
+    if any(s.startswith(("Blocked", "Being tried")) for s in stages):
+        return {"word": "Blocked", "tone": "go"}
+    return {}
 
 
 def _row(n: Note, now: datetime) -> dict[str, Any]:
     text = n.text.strip()
-    word, tone = _overall(n)
     return {
         "id": n.id, "text": text, "short": clean(text, 220), "long": len(text) > 220 or "\n" in text, "state": n.state,
-        "word": n.said or (_goes_in(n, now) if n.state == "waiting" else word), "tone": tone,
+        "word": n.said or (_goes_in(n, now) if n.state == "waiting" else WORD[n.state]), "tone": TONE.get(n.state, ""),
         "source": clean(n.source, 60),
         "routes": [
             {
@@ -68,7 +68,7 @@ def _row(n: Note, now: datetime) -> dict[str, Any]:
             }
             for r in n.routes
         ],
-    }  # fmt: skip
+    } | _overall(n)  # fmt: skip
 
 
 async def pad_data(request: Request, **more: Any) -> dict[str, Any]:
