@@ -47,7 +47,7 @@ def test_a_link_opened_without_a_session_ends_where_it_pointed(wanted: str, part
         page.click(".login-form [type=submit]")
         qa.until(page, f"location.pathname === {wanted!r} && location.hash === {part!r}", "the page asked for")  # fmt: skip
         if part:
-            qa.until(page, "document.activeElement.id === 'ph-text' || !document.getElementById('ph-text')", "the box")  # fmt: skip
+            qa.until(page, "document.activeElement?.id === 'ph-text' || (!!document.body && !document.getElementById('ph-text'))", "the box")  # fmt: skip
         assert not page.problems, page.problems
     finally:
         qa.stop(browser)
