@@ -5,7 +5,10 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import socket
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -586,3 +589,219 @@ def test_the_supervisor_tells_ayman_once_a_day_while_a_scratchpad_stays_over_its
         json.dumps({"at": 1, "over": {"/p/s/scratchpad": {"bytes": 3 * 2**30, "cap": 2 * 2**30}}})
     )
     assert check(1e9 + 4 + DISK_REPEAT_S) == 3  # it recovered in between: told anew
+
+
+# ------------------------------------------------------------------------- what a process names by another path of the same folder
+def test_a_path_counts_in_both_its_spellings(tmp_path):
+    real = make(tmp_path / "real" / "f")
+    (tmp_path / "link").symlink_to(real.parent)
+    got = worktrees.both_spellings({"/var/x/sock", "/private/tmp/y", str(tmp_path / "link" / "f")})
+    assert {"/var/x/sock", "/private/var/x/sock", "/private/tmp/y", "/tmp/y"} <= got
+    assert str(real.resolve()) in got
+
+
+def other_name(tmp_path: Path) -> tuple[Path, Path]:
+    """A folder, and a link that leads to it: as /private/var and /var."""
+    (tmp_path / "real").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "real")
+    return tmp_path / "real", tmp_path / "link"
+
+
+def test_every_pass_knows_a_folder_in_use_by_its_other_name(tmp_path, repo):
+    real, link = other_name(tmp_path)
+    names = ("com.microsoft.edgemac.X", "pytest-of-me/pytest-1", "old-build")
+    for name in names:
+        make(real / name / "f")
+    root = real / "claude-501"
+    pad = make(root / "-proj" / "sess" / "scratchpad" / "held" / "f").parent
+    done = worktree(repo, "done")
+    (tmp_path / "wt-link").symlink_to(done.parent)
+    held = {f"{link}/{name}/f" for name in names} | {
+        f"{link}/claude-501/-proj/sess/scratchpad/held/f",
+        f"{tmp_path}/wt-link/done/f",
+    }
+
+    def run(busy: set[str]) -> None:
+        quiet = lambda args: subprocess.CompletedProcess(args, 1, "", "")  # noqa: E731
+        disk_sweep.sweep(True, real, [repo], say=lambda _: None, busy=lambda: busy, command=quiet, now=time.time() + 9 * DAY, scratch_root=root)  # fmt: skip
+
+    run(held)
+    assert all((real / n / "f").exists() for n in names) and pad.exists() and done.exists()
+    run(set())
+    assert not any((real / n).exists() for n in names) and not pad.exists() and not done.exists()
+
+
+def test_the_lock_folder_of_a_running_browser_stays(tmp_path):
+    """Chromium's SingletonSocket, asked of the real lsof: it names the socket by the path it was bound with."""
+    with tempfile.TemporaryDirectory(
+        dir="/tmp", prefix="sw-"
+    ) as short:  # a socket's path may be 104 characters long
+        real, link = other_name(Path(short).resolve())
+        lock = real / "com.microsoft.edgemac.Y"
+        lock.mkdir()
+        with socket.socket(socket.AF_UNIX) as s:
+            s.bind(str(link / lock.name / "SingletonSocket"))
+            s.listen()
+            swept(real, [], run=True, busy=worktrees.busy_paths)
+            assert lock.exists()
+        swept(real, [], run=True, busy=worktrees.busy_paths)
+        assert not lock.exists()
+
+
+# ------------------------------------------------------------------------------------------------ git work in a scratch folder
+def cloned(repo: Path, to: Path) -> Path:
+    """A clean copy of a repository that lies outside the scratch folders."""
+    to.parent.mkdir(parents=True, exist_ok=True)
+    git(repo.parent, "clone", "-q", str(repo), str(to))
+    return to
+
+
+def commit(where: Path, name: str) -> None:
+    make(where / name)
+    git(where, "add", name)
+    git(where, "commit", "-qm", name)
+
+
+def unsaved_work(how: str, repo: Path, sp: Path) -> Path:
+    """An entry of the pad with work that is nowhere else; returns the entry."""
+    c = sp / "entry"
+    if how == "a worktree with a commit no branch has":
+        git(repo, "worktree", "add", "-q", "--detach", str(c))
+        commit(c, "late")
+        return c
+    if how == "no remote at all":
+        git(sp, "init", "-qb", "main", str(c))
+        commit(c, "one")
+        return c
+    if how == "its only other copy lies in the scratch folder too":
+        git(sp, "init", "-qb", "main", str(sp / "origin"))
+        commit(sp / "origin", "one")
+        return cloned(sp / "origin", c)
+    if how == "a bare copy":
+        git(repo.parent, "clone", "-q", "--bare", str(repo), str(c / "x.git"))
+        cloned(c / "x.git", sp / "w")
+        commit(sp / "w", "two")
+        git(sp / "w", "push", "-q", "origin", "main")
+        shutil.rmtree(sp / "w")
+        return c
+    inner = cloned(repo, c / "deep" / "er" if how == "deep inside" else c)
+    if how in ("changed", "deep inside"):
+        make(inner / ".gitignore", "changed")
+    elif how == "untracked":
+        make(inner / "new")
+    elif how == "untracked, and git is told to hide it":
+        make(inner / "new")
+        git(inner, "config", "status.showUntrackedFiles", "no")
+    elif how == "ignored, and no cache":
+        make(inner / ".env")
+    elif how == "stashed":
+        make(inner / ".gitignore", "changed")
+        git(inner, "stash", "-q")
+    elif how == "a commit":
+        commit(inner, "mine")
+    elif how == "a commit on another branch":
+        git(inner, "switch", "-qc", "side")
+        commit(inner, "mine")
+        git(inner, "switch", "-q", "main")
+    elif how == "a commit no branch has":
+        git(inner, "switch", "-q", "--detach")
+        commit(inner, "mine")
+    elif how == "a rebase half done":
+        (inner / ".git" / "rebase-merge").mkdir()
+    elif how == "a worktree of it is elsewhere":
+        git(inner, "worktree", "add", "-q", "--detach", str(sp.parents[3] / "outside-wt"))
+    elif how == "git cannot read it":
+        (inner / ".git" / "HEAD").write_text("nonsense")
+    return c
+
+
+UNSAVED = (
+    "changed", "deep inside", "untracked", "untracked, and git is told to hide it", "ignored, and no cache", "stashed",
+    "a commit", "a commit on another branch", "a commit no branch has", "no remote at all", "a rebase half done",
+    "its only other copy lies in the scratch folder too", "a bare copy", "a worktree with a commit no branch has",
+    "a worktree of it is elsewhere", "git cannot read it",
+)  # fmt: skip
+
+
+@pytest.mark.parametrize("how", UNSAVED)
+def test_git_work_that_is_nowhere_else_stays_in_a_scratch_folder(how, repo, tmp_path, aged, monkeypatch):  # fmt: skip
+    root, sp = scratch_root(tmp_path)
+    entry = unsaved_work(how, repo, sp)
+    before = sorted(str(p) for p in entry.rglob("*") if "/.git/" not in str(p))
+    aged(sp, 9 * 86400)
+    _, said = tidy(root, run=True)  # old
+    monkeypatch.setattr(disk_sweep, "SCRATCH_CAP", 1)
+    aged(sp, 2 * 86400)
+    _, more = tidy(root, run=True)  # over the cap, and its session has ended
+    assert sorted(str(p) for p in entry.rglob("*") if "/.git/" not in str(p)) == before, said + more
+    for lines in (said, more):
+        assert f"scratch {entry}: kept, " in lines and f"scratch {entry}: removed" not in lines
+
+
+def test_a_copy_with_nothing_of_its_own_goes_and_every_entry_is_named(repo, tmp_path, aged):
+    root, sp = scratch_root(tmp_path)
+    copy = cloned(repo, sp / "copy")
+    make(copy / "__pycache__" / "x.pyc")
+    pushed = cloned(repo, sp / "pushed")
+    git(pushed, "switch", "-qc", "side")
+    commit(pushed, "mine")
+    git(pushed, "push", "-q", "origin", "side")
+    linked = sp / "linked"
+    git(repo, "worktree", "add", "-q", "--detach", str(linked))
+    far = cloned(repo, sp / "far")
+    git(far, "remote", "set-url", "origin", "https://example.com/x.git")  # as last seen: no network
+    plain = make(sp / "notes.txt")
+    gone = (copy, pushed, linked, far, plain)
+    aged(sp, 9 * 86400)
+    _, said = tidy(root, run=False)
+    assert all(p.exists() for p in gone)
+    assert all(f"scratch {p}: would remove (" in said for p in gone), said
+    _, said = tidy(root, run=True)
+    assert not any(p.exists() for p in gone), said
+    assert all(f"scratch {p}: removed (" in said for p in gone) and (repo / ".gitignore").exists()
+
+
+def test_a_commit_that_another_repository_of_this_machine_has_is_no_loss(repo, tmp_path, aged):
+    root, sp = scratch_root(tmp_path)
+    c = cloned(repo, sp / "c")
+    commit(c, "mine")
+    git(repo, "fetch", "-q", str(c), "main:kept-here")
+    git(c, "remote", "remove", "origin")
+    aged(sp, 9 * 86400)
+    tidy(root, run=True)
+    assert c.exists()  # nobody was asked
+    disk_sweep.sweep_scratchpads(root, set(), NOW, os.getuid(), True, lambda _: None, claude_home=tmp_path / "none", repos=[repo])  # fmt: skip
+    assert not c.exists()
+
+
+def test_a_look_starts_no_program_that_a_copy_names(repo, tmp_path, aged):
+    root, sp = scratch_root(tmp_path)
+    c = cloned(repo, sp / "c")
+    ran = tmp_path / "ran"
+    git(c, "config", "core.fsmonitor", f"touch {ran}; false")
+    aged(sp, 9 * 86400)
+    tidy(root, run=False)
+    assert not ran.exists()
+
+
+def test_a_session_of_any_claude_account_counts_as_alive(tmp_path, aged, monkeypatch):
+    root, sp = scratch_root(tmp_path)
+    build = sized(sp / "app" / "node_modules" / "f.js", 4)
+    sized(sp / "app" / "main.js", 4)
+    aged(sp / "app", 2 * 86400)
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    (home / ".claude").mkdir(parents=True)
+    make(home / ".claude.json")  # a file, not an account's folder
+    talk = make(home / ".claude-b" / "projects" / "-Users-x-dev-proj" / "sess-1.jsonl")
+    lines: list[str] = []
+
+    def run() -> None:
+        disk_sweep.sweep_scratchpads(root, set(), NOW, os.getuid(), True, lines.append)
+
+    os.utime(talk, (NOW - 3 * HOUR, NOW - 3 * HOUR))
+    run()
+    assert build.exists()
+    os.utime(talk, (NOW - 30 * HOUR, NOW - 30 * HOUR))
+    run()
+    assert not build.exists() and (sp / "app" / "main.js").exists()

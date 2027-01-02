@@ -18,6 +18,7 @@ member's base worktree is never removed. When it cannot tell what is in use (lso
 from __future__ import annotations
 
 import argparse
+import contextlib
 import getpass
 import json
 import os
@@ -32,6 +33,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from foundry.ship import worktrees
+from foundry.ship.unsaved import unsaved
 from hub_teams.registry import state_dir
 
 STALE_S = 24 * 3600
@@ -191,17 +193,17 @@ class Unit:
 
 
 def session_ended(
-    sp: Path, units: list[Unit], busy: set[str], now: float, transcript: Path | None
+    sp: Path, units: list[Unit], busy: set[str], now: float, transcripts: Iterable[Path] = ()
 ) -> bool:
-    """No process stands in or has a file open in the pad, and neither the pad nor the session's transcript changed for a day."""
+    """No process stands in or has a file open in the pad, and neither the pad nor the session's transcript (looked for under every
+    Claude account of this machine) changed for a day."""
     root = str(sp)
     if any(b == root or b.startswith(root + "/") for b in busy):
         return False
     last = max((u.newest for u in units), default=0.0)
-    try:
-        last = max(last, transcript.stat().st_mtime) if transcript else last
-    except OSError:
-        pass
+    for transcript in transcripts:
+        with contextlib.suppress(OSError):
+            last = max(last, transcript.stat().st_mtime)
     return now - last >= 86400
 
 
@@ -220,25 +222,39 @@ def build_dirs(unit: Unit) -> list[Path]:
 
 
 def scratch_plan(
-    sp: Path, busy: set[str], now: float, transcript: Path | None = None
+    sp: Path,
+    busy: set[str],
+    now: float,
+    transcripts: Iterable[Path],
+    kept: Callable[[Path], str],
 ) -> tuple[list[tuple[Path, int, str]], int]:
     """(things to remove as (path, bytes, why), bytes that stay). Only whole units go: a top-level entry whose NEWEST file is older than
     SCRATCH_DAYS ("older than N days"), the oldest such units while the pad is over SCRATCH_CAP ("over the cap"), and, once the session has
     ended (session_ended), whole build-output folders inside the rest ("build output of an ended session"). A unit with a file open in a
-    process, or anything changed within SCRATCH_KEEP_S, is never touched, nor is anything of it."""
+    process, or anything changed within SCRATCH_KEEP_S, is never touched, nor is anything of it, nor is one that `kept` gives a reason
+    for (git work that is nowhere else), also over the cap."""
     used = used_folders(busy)
     try:
         names = sorted(os.listdir(sp))
     except OSError:
         return [], 0
     units = [Unit(sp / n, used) for n in names]
-    ended = session_ended(sp, units, busy, now, transcript)
+    ended = session_ended(sp, units, busy, now, transcripts)
+    reasons: dict[Path, str] = {}
+
+    def has_work(u: Unit) -> bool:
+        """Asked only about what would go now, and once: it costs a few git calls."""
+        if u.path not in reasons:
+            reasons[u.path] = kept(u.path)
+        return bool(reasons[u.path])
+
+    def stays(u: Unit) -> bool:
+        return u.open or now - u.newest < SCRATCH_KEEP_S or has_work(u)
+
     out: list[tuple[Path, int, str]] = []
     rest: list[Unit] = []
     for u in units:
-        if u.open or now - u.newest < SCRATCH_KEEP_S:
-            rest.append(u)
-        elif now - u.newest > SCRATCH_DAYS * 86400:
+        if now - u.newest > SCRATCH_DAYS * 86400 and not stays(u):
             out.append((u.path, u.size, f"older than {SCRATCH_DAYS} days"))
         else:
             rest.append(u)
@@ -246,7 +262,7 @@ def scratch_plan(
     for u in sorted(rest, key=lambda u: u.newest):  # oldest first
         if left <= SCRATCH_CAP:
             break
-        if u.open or now - u.newest < SCRATCH_KEEP_S:
+        if stays(u):
             continue
         out.append((u.path, u.size, "over the cap"))
         left -= u.size
@@ -255,7 +271,10 @@ def scratch_plan(
         for u in rest:
             if u.path in gone or u.open:
                 continue
-            for d in build_dirs(u):
+            found = build_dirs(u)
+            if found and has_work(u):
+                continue
+            for d in found:
                 inner = Unit(d, used)
                 if not inner.open and now - inner.newest >= SCRATCH_KEEP_S:
                     out.append((d, inner.size, "build output of an ended session"))
@@ -284,21 +303,30 @@ def sweep_scratchpads(
     say: Callable[[str], None],
     over_file: Path | None = None,
     claude_home: Path | None = None,
+    repos: Iterable[Path] = (),
 ) -> dict[str, dict[str, float]]:
     """Tidy every scratchpad of `uid`; the ones still over the cap afterwards (open or fresh data) are returned and, in a real run,
     written to `over_file` for the supervisor to report. Returns {path: {"bytes", "cap"}}."""
     verb = "removed" if run_for_real else "would remove"
-    claude_home = claude_home if claude_home is not None else Path.home() / ".claude"
+    homes = [claude_home] if claude_home else [p for p in Path.home().glob(".claude*") if p.is_dir()]  # fmt: skip
     over: dict[str, dict[str, float]] = {}
     for sp in scratchpads(root, uid) if root else []:
-        transcript = claude_home / "projects" / sp.parent.parent.name / f"{sp.parent.name}.jsonl"
-        plan, left = scratch_plan(sp, busy, now, transcript)
+        talk = Path("projects") / sp.parent.parent.name / f"{sp.parent.name}.jsonl"
+
+        def kept(entry: Path) -> str:
+            why = unsaved(entry, root or entry, repos)
+            if why:
+                say(f"scratch {entry}: kept, {why}")
+            return why
+
+        plan, left = scratch_plan(sp, busy, now, [h / talk for h in homes], kept)
         gone = 0
         by_why: dict[str, int] = {}
         for f, size, why in plan:
             if run_for_real and not remove_unit(f):
                 left += size
                 continue
+            say(f"scratch {f}: {verb} ({size / 2**20:.1f} MiB, {why})")
             gone += size
             by_why[why] = by_why.get(why, 0) + size
         if plan and gone:
@@ -435,7 +463,8 @@ def sweep(
     now = time.time() if now is None else now
     uid = os.getuid() if uid is None else uid
     verb = "removed" if run_for_real else "would remove"
-    open_paths = busy()
+    known = busy()
+    open_paths = None if known is None else worktrees.both_spellings(known)
     if open_paths is None:
         say("cannot tell what is in use (lsof failed): no folder is touched")
     else:
@@ -451,7 +480,9 @@ def sweep(
             say(f"{verb} temp {path} ({size / 2**20:.0f} MiB)")
             freed, count = freed + size, count + 1
         say(f"temp: {verb} {count} folders, {freed / 2**30:.1f} GiB")
-        sweep_scratchpads(scratch_root, open_paths, now, uid, run_for_real, say, over_file)
+        sweep_scratchpads(
+            scratch_root, open_paths, now, uid, run_for_real, say, over_file, repos=repos
+        )
         for repo in repos if full else []:
             for wt, why in stale_worktrees(repo, open_paths, now):
                 if not why and run_for_real:
