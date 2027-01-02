@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from ops import backup as bk
-from ops import dbguard, files_copy, measure, schema_step, versions
+from ops import dbguard, dbrestore, files_copy, measure, schema_step, versions
 from ops import health as hl
 from ops import services as sv
 from ops.config import (
@@ -148,8 +148,11 @@ def cmd_run(a: argparse.Namespace) -> int:
         for k in sorted(env):
             print(f"{k}={'<set>' if 'PASSWORD' in k or 'TOKEN' in k else env[k]}")
         return 0
-    if a.service == "hub" and (word := dbguard.before_start(lay.hub_db, lay.backups, lay.data / "run")):  # fmt: skip
-        print(word, file=sys.stderr, flush=True)
+    if a.service == "hub":
+        if word := dbguard.before_start(lay.hub_db, lay.backups, lay.data / "run"):
+            print(word, file=sys.stderr, flush=True)
+        if word := dbrestore.before_start(lay.hub_db, lay.backups, lay.data / "run", lay.data, site.get("HUB_AUTO_RESTORE")):  # fmt: skip
+            print(word, file=sys.stderr, flush=True)
     os.chdir(lay.data)  # NOT the repo: pydantic's env_file=".env" would otherwise load a dev .env
     # through ops/supervise.py: the service runs in its own process group and nothing of it survives a stop
     takeover = site.get(
@@ -302,10 +305,13 @@ def cmd_backup(a: argparse.Namespace) -> int:
             bk.failed(lay.data / "run", e)
         return 1
     bk.worked(lay.data / "run")
+    if a.hourly:
+        with contextlib.suppress(OSError):  # unmarked it is kept as a deploy's is
+            bk.mark_hourly(dest)
     gone = bk.rotate(lay.backups, a.keep)
     rotated = rotate_logs(lay.logs)
     print(f"backup {dest.name} ok; rotated out {len(gone)} old backup(s), {len(rotated)} log(s)")
-    if a.files:  # the nightly job only: a deploy must not stop for it
+    if a.files:  # the scheduled job only: a deploy must not stop for it; taken once a day
         try:
             print(files_copy.take(lay))
         except OSError as e:
@@ -463,6 +469,9 @@ def main(args: list[str] | None = None) -> int:
         help="keep only the newest N (without it: the newest few and one per day)",
     )
     b.add_argument("--files", action="store_true", help="also today's copy of files and settings")
+    b.add_argument(
+        "--hourly", action="store_true", help="the scheduled job's copy: rotated by itself"
+    )
     b.set_defaults(fn=cmd_backup)
     mi = sub.add_parser("migrations")
     mi.add_argument("old")

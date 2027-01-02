@@ -2,9 +2,33 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from hub_teams.api import AgentExists, ApiError
+from hub_teams.supervisor import TeamSupervisor
+
+NOWHERE = Path("/nonexistent/bare-supervisor")  # a check that writes under it fails loudly
+
+
+def bare_supervisor(base: Path = NOWHERE) -> Any:
+    """A supervisor for a test of one of its checks. `__init__` itself runs, so every field it sets is there at its start value,
+    new ones too. No hub, launcher or tmux (a use of one raises), no process is read or signalled and no account of this machine
+    is looked at; set on it what the check needs."""
+
+    def no_kill(pid: int, sig: int) -> None:
+        raise AssertionError(f"a bare supervisor tried to signal process {pid}")
+
+    none: Any = None
+    reg: Any = SimpleNamespace(base=base)
+    prov: Any = SimpleNamespace(store=None)
+    sup = TeamSupervisor(
+        "mini", none, reg, none, prov, none, base / "usage.json", roots=(), procs=lambda: []
+    )
+    sup.reaper.kill, sup.reaper.procs = no_kill, lambda: []
+    sup.signin.report = lambda: []
+    return sup
 
 
 class FakeHub:
