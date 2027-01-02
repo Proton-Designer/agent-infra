@@ -1397,8 +1397,8 @@ SEG_GROUPS: tuple[tuple[str, str, str], ...] = (
     ("loose-view", "/dashboard/work", ""),
     ("loose-team", "/dashboard/work", ""),
     ("loose-status", "/dashboard/work", ""),
-    ("brain-dim", "/dashboard/brain", ""),
-    ("brain-color", "/dashboard/brain", ""),
+    ("brain-dim", "/dashboard/brain", "view"),
+    ("brain-color", "/dashboard/brain", "view"),
     ("brain-tabs", "/dashboard/brain", ""),
 )
 # the options of one group: where each sits inside it, and how much room its words have at the sides
@@ -1434,6 +1434,8 @@ def seg_group(p: Any, base: str, key: str, path: str, opener: str, phone: bool) 
         )
     elif opener == "directive":
         p.click(q("directive-new"))
+    elif opener == "view" and phone:  # on a phone the choices of the graph stand behind one button
+        p.click(q("brain-view"))
     read = SEG_JS % json.dumps(sel)
     until(p, f"({read} || {{opts: []}}).opts.length > 1", f"the {key} options")
     p.pump(0.25)

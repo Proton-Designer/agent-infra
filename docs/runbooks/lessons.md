@@ -10,6 +10,15 @@ not proof, because the work differs from week to week.
 It reads the hub database only, changes nothing on the hub, calls no model and uses no plan. The file holds card titles and
 reviewers' words: never put it in a repository.
 
+## What comes back gets a card
+
+A CHANGES names its kind: `kind: <word>` in the review file (`hub-card verdict` lists the words when it is missing). Without one the
+verdict goes through all the same and is counted as not named. On Mondays from 06:00 a kind seen on two or more cards in 14 days
+becomes a card for the lead, at most 3 a week, with the cards, the commits that were sent back and the command that closes it.
+`other` never does. Beside the kind a CHANGES may name `check: <at most 12 words>`, the check that would have caught it; it is
+kept and `scripts/lessons.py` lists each with its cards. No card is made from those words. Only cards of the teams in `HUB_LESSON_TEAMS` count. `HUB_LESSON_CARDS=on` makes the cards; empty is practice:
+the System page says "would open: ...".
+
 ## A lesson is closed by a check that was seen to fail
 
     uv run python scripts/lesson_check.py --test tests/x.py::name --bad <sent-back commit> --good <mended commit>

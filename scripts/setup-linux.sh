@@ -5,7 +5,8 @@
 # (AGENT_INFRA_DIR, default ~/agent-infra) and goes on from there. A copy that is already there is used as it is, never updated.
 # It asks for the sudo password when packages are missing. It holds no secret and asks for none: what only you can do (Claude Code and
 # its sign-in, the two hub tokens) is listed at the end under NEEDS YOU; do it and run this again.
-# Env overrides (tests): AGENT_INFRA_URL, AGENT_INFRA_DIR, OS_RELEASE, SYSTEMD_DIR, UV_CACHE_MAX_GB.
+# UV_CACHE_MAX_GB=<number>|off: the daily limit of uv's cache (see install-units.sh). Env overrides (tests): AGENT_INFRA_URL,
+# AGENT_INFRA_DIR, OS_RELEASE, SYSTEMD_DIR.
 set -euo pipefail
 PACKAGES=(git tmux zsh jq procps lsof build-essential curl ca-certificates python3)
 UV_VERSION=0.14.0   # the release file is checked against these sums
@@ -17,7 +18,7 @@ DRY=0; args=()
 for a in "$@"; do
   case "$a" in
     --dry-run) DRY=1 ;;
-    -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,11p' "$0"; exit 0 ;;
     -*) echo "unknown option: $a" >&2; exit 2 ;;
     *) args+=("$a") ;;
   esac
@@ -74,6 +75,8 @@ install_uv() {
   mkdir -p "$HOME/.local/bin"
   install -m 755 "$tmp/$name/uv" "$tmp/$name/uvx" "$HOME/.local/bin/"
   rm -rf "$tmp"
+  # uv's cache is only ours to keep small where nobody had uv before (integrations/systemd/install-units.sh)
+  mkdir -p "$HOME/.local/state/agent-hub"; : >"$HOME/.local/state/agent-hub/uv-from-setup"
 }
 if command -v uv >/dev/null 2>&1; then echo "ok      $(uv --version) at $(command -v uv)"
 else act "install uv $UV_VERSION into ~/.local/bin" install_uv; fi
@@ -87,18 +90,38 @@ elif [ -e "$REPO" ]; then die "$REPO is there but is not this repository (or an 
 else act "clone $URL into $REPO" git clone -q "$URL" "$REPO"; fi
 
 say "5/7 Python and packages of the hub"
-# uv's own Python: the one of Ubuntu 24.04 brings SQLite 3.45
+changes() { # from what `uv sync --dry-run` says: "old -> new" per package that is there at another version than the lock's
+  awk '$1 == "-" || $1 == "+" || $1 == "~" { split($2, p, "=="); v = p[2] == "" ? "another build" : p[2] }
+    $1 == "-" { old[p[1]] = v } $1 == "+" { new[p[1]] = v } $1 == "~" { old[p[1]] = v; new[p[1]] = v " (installed again)" }
+    END { for (n in old) print "        " n " " old[n] " -> " (n in new ? new[n] : "removed") }' | sort
+}
 build_env() {
   cd "$REPO"
-  uv python install -q --managed-python 3.12
-  if [ -x .venv/bin/python ] && ! .venv/bin/python -c 'import sys; sys.exit("/uv/python/" not in sys.base_prefix + "/")'; then
-    echo "the .venv here uses another Python: built again with uv's own"
-    uv venv -q --clear --managed-python --python 3.12
+  if [ -x .venv/bin/python ] && .venv/bin/python -c "" 2>/dev/null; then
+    # an environment that works: it keeps its Python and what the lock does not name (--no-dev alone would take the dev tools away);
+    # a package that the lock names gets the lock's version, and that is said before it happens
+    local plan other sync=(uv sync --frozen --no-dev --inexact --python .venv/bin/python)
+    if "${sync[@]}" -q --check >/dev/null 2>&1; then echo "ok      the .venv here has what the hub needs: left as it is"
+    else
+      plan="$("${sync[@]}" --dry-run 2>&1)" || { echo "$plan" >&2; die "the .venv in $REPO cannot run the hub (see above) and is left as it is. Move it away, or set AGENT_INFRA_DIR to another folder"; }
+      other="$(changes <<<"$plan")"
+      [ -z "$other" ] || printf 'These packages in the .venv here change to the version in uv.lock:\n%s\n' "$other"
+      "${sync[@]}" -q || die "the packages could not be set in the .venv in $REPO (see above)"
+      if [ -n "$other" ]; then echo "set     the hub's packages as in uv.lock, $(wc -l <<<"$other") of them from another version (listed above); all others stay"
+      else echo "set     packages the hub was missing; the others stay as they were"; fi
+    fi
+  else # uv's own Python: the one of Ubuntu 24.04 brings SQLite 3.45
+    if [ -e .venv ] || [ -L .venv ]; then # one that does not run is never built over: somebody may want what is in it
+      local aside; aside=".venv.old-$(date +%Y%m%d-%H%M%S)"
+      mv -T .venv "$aside"
+      echo "set     the Python of the .venv here does not run: moved to $REPO/$aside, a new one is made"
+    fi
+    uv python install -q --managed-python 3.12
+    uv sync -q --frozen --no-dev --managed-python
   fi
-  uv sync -q --frozen --no-dev --managed-python
   .venv/bin/python -c 'import sqlite3, sys; print("ok      Python", sys.version.split()[0], "with SQLite", sqlite3.sqlite_version)'
 }
-act "python 3.12 and uv sync in $REPO" build_env
+act "python 3.12 and the hub's packages at the versions of uv.lock, in $REPO/.venv" build_env
 
 say "6/7 Claude Code"
 if command -v claude >/dev/null 2>&1; then

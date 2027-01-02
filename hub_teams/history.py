@@ -2,7 +2,8 @@
 nothing could say what grows. Lines go to `health.jsonl` in the supervisor's folder (numbers and the short process names of the
 machine report, never a command line): every minute from the resources program (hub_teams/resources/), every 5 minutes from the
 supervisor when that program is not running. Kept 30 days: every line for 48 h, then one per 5 minutes. When a figure stays over
-its line for 15 minutes, Ayman hears once and at most once a day: swap and compressed memory hover around a line by nature, so coming back under it does not
+its line for 15 minutes, the two Agent Hub leads hear it (Ayman when macOS says critical, and always for a Mac of their own, where
+no agent can close anything), at most once a day: swap and compressed memory hover around a line by nature, so coming back under it does not
 make the next crossing news. It warns only: nothing is stopped or removed.
 
 The lines are first values, to be tuned on a week of samples. The kernel's own pressure level alone warns late: on 31 Dec 2026
@@ -28,11 +29,23 @@ HELD = 3  # samples in a row: 15 minutes
 REPEAT_S = 86400.0
 TOP = 8
 GIB = 1024**3
-SWAP_GIB = 8.0
-COMPRESSOR_SHARE = 0.4  # of RAM
+# of RAM. Swap: 7 GB on a 16 GB Mac. It was 8 GB, which macOS reaches only when its swap files are full: in the first 33 h kept,
+# swap stood over 7 GB for three hours on end and over 8 GB for two minutes, and nobody was told
+SWAP_SHARE = 7 / 16
+COMPRESSOR_SHARE = 0.4
+DOCKER_FREE = 500 * 1024**2  # bytes a new program in Docker's machine can still get
 PROCESSES = 1800  # macOS allows one user 2666 here
+URGENT = {
+    "pressure",
+    "procs",
+}  # the machine is about to stop: Ayman hears it. The rest is the leads' to act on
 PRESSURE = 4  # critical. "warn" (2) holds for many minutes during ordinary test runs, when `agent-job` already holds new ones
 FILE, SAID = "health.jsonl", "health_alert.json"
+
+
+def leads_hosts() -> set[str]:
+    """The machines the leads can act on: the ones meant to run all the time, the same setting and default as the hub's."""
+    return {h.strip().lower() for h in os.environ.get("HUB_ALWAYS_ON_MACHINES", "mini").split(",") if h.strip()}  # fmt: skip
 
 
 def processes() -> int | None:
@@ -74,10 +87,13 @@ def over(s: dict[str, Any]) -> dict[str, str]:
     """The figures of one sample that are over their line: name -> what to say."""
     out: dict[str, str] = {}
     swap, comp, total = s.get("swap_used"), s.get("compressor"), s.get("mem_total")
-    if swap is not None and swap >= SWAP_GIB * GIB:
-        out["swap"] = f"swap {swap / GIB:.1f} GB"
+    if swap is not None and total and swap >= SWAP_SHARE * total:
+        out["swap"] = f"swap holds {swap / GIB:.1f} GB beside {total / GIB:.0f} GB of memory"
     if comp is not None and total and comp >= COMPRESSOR_SHARE * total:
         out["compressor"] = f"compressed memory takes {comp / GIB:.1f} of {total / GIB:.0f} GB"
+    docker = s.get("docker_free")
+    if docker is not None and docker < DOCKER_FREE:
+        out["docker"] = f"Docker's machine has {docker // 1024**2} MB free"
     if (s.get("pressure") or 1) >= PRESSURE:
         out["pressure"] = "macOS reports critical memory pressure"
     if (s.get("procs") or 0) >= PROCESSES:
@@ -144,21 +160,23 @@ def _ends_a_line(path: Path) -> bool:
         return f.read(1) == b"\n"
 
 
-def text(host: str, newest: list[dict[str, Any]]) -> str | None:
-    """The warning, when some figure was over its line in every line of the last 15 minutes: at least HELD of them, spanning 10
-    minutes or more (so lines from before a sleep or a stop never count)."""
+def held(newest: list[dict[str, Any]]) -> set[str]:
+    """The figures over their line in every line of the last 15 minutes: at least HELD of them, spanning 10 minutes or more (so
+    lines from before a sleep or a stop never count)."""
     if len(newest) < HELD:
-        return None
+        return set()
     try:
         first, last = (datetime.fromisoformat(newest[i]["at"]) for i in (0, -1))
     except (KeyError, ValueError, TypeError):
-        return None
+        return set()
     if (last - first).total_seconds() < EVERY_S * (HELD - 1) * 0.9:
-        return None
-    held = set.intersection(*(set(over(s)) for s in newest))
-    if not held:
-        return None
-    said = ", ".join(line for name, line in over(newest[-1]).items() if name in held)
+        return set()
+    return set.intersection(*(set(over(s)) for s in newest))
+
+
+def text(host: str, newest: list[dict[str, Any]], names: set[str]) -> str:
+    """The warning about the figures `names`."""
+    said = ", ".join(line for name, line in over(newest[-1]).items() if name in names)
     big = ", ".join(
         f"{p['name']} {p['bytes'] / GIB:.1f} GB" for p in (newest[-1].get("top") or [])[:3]
     )
@@ -173,21 +191,23 @@ def warn(
     now: float,
     send: Callable[[str, dict[str, Any]], None],
 ) -> bool:
-    """True when a warning was sent. The record is on disk: a restart does not say it again."""
+    """True when a warning was sent. The record is on disk: a restart does not say it again. What is about to stop the machine
+    (`urgent`) keeps a day of its own: an ordinary warning in the morning does not silence it in the evening."""
     said = folder / SAID
-    line = text(host, newest)
-    if (
-        line is None or now - datetime.fromisoformat(newest[-1]["at"]).timestamp() > EVERY_S * HELD
-    ):  # old lines are not news
-        return False
+    names = held(newest)
+    if not names or now - datetime.fromisoformat(newest[-1]["at"]).timestamp() > EVERY_S * HELD:
+        return False  # old lines are not news
+    urgent = bool(names & URGENT)
+    key = "urgent_at" if urgent else "at"
     try:
-        last = float(json.loads(said.read_text())["at"])
-    except (OSError, ValueError, KeyError, TypeError):
-        last = 0.0
+        record = json.loads(said.read_text())
+        last = float(record.get(key) or 0)
+    except (OSError, ValueError, AttributeError, TypeError):
+        record, last = {}, 0.0
     if now - last < REPEAT_S:
         return False
-    send(line, {"kind": "memory_high", "host": host})
-    said.write_text(json.dumps({"at": now}))  # only once it was really sent
+    send(text(host, newest, names), {"kind": "memory_high", "host": host, "urgent": urgent})
+    said.write_text(json.dumps({**record, key: now}))  # only once it was really sent
     return True
 
 

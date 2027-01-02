@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
+from hub_teams import history
 from hub_teams.resources import docker
 from hub_teams.resources.readings import Reading
 
@@ -16,6 +17,9 @@ LEVELS = ("calm", "busy", "tight", "danger")
 DOWN_AFTER_S = 300.0
 WARN_FOR_S = 600.0  # "warn" pressure is normal during test runs: it counts only when it lasts
 DISK_GIB = {"danger": 10, "tight": 15, "busy": 25}
+OVER_FOR_S = (
+    history.EVERY_S * history.HELD
+)  # swap and compressed memory hover: over their line this long is "tight"
 LOAD_FACTOR = 1.5
 RUN_OUT_S = 1800.0
 WINDOW_S = 1800.0  # the forecast looks at this much
@@ -56,11 +60,30 @@ class Level:
     def __init__(self, name: str | None = None, since: float = 0.0, why: str = "") -> None:
         self.name, self.since, self.why = name if name in LEVELS else None, since, why
         self.warn_since: float | None = None
+        self.over_since: dict[str, float] = {}
         self.lower_since: float | None = None
         self.lower_peak: tuple[str, str] = ("calm", "")
 
-    def triggers(self, r: Reading, disk_out_s: int | None) -> tuple[str, str]:
+    def _stayed_over(self, r: Reading) -> str:
+        """What the warning's own lines (`history.over`) say of swap and compressed memory once they stood for 15 minutes. A
+        reading that failed neither ends nor starts the time."""
+        over = history.over(
+            {"swap_used": r.swap_used, "compressor": r.compressor, "mem_total": r.mem_total}
+        )
+        for name, value in (("swap", r.swap_used), ("compressor", r.compressor)):
+            if name in over:
+                self.over_since.setdefault(name, r.at)
+            elif value is not None and r.mem_total:
+                self.over_since.pop(name, None)
+        return ", ".join(
+            said for name, said in over.items() if r.at - self.over_since[name] >= OVER_FOR_S
+        )
+
+    def triggers(
+        self, r: Reading, disk_out_s: int | None, docker_free: int | None = None
+    ) -> tuple[str, str]:
         """(level, why) that this one reading asks for."""
+        stayed = self._stayed_over(r)
         if r.pressure is not None and r.pressure >= 2:
             self.warn_since = self.warn_since if self.warn_since is not None else r.at
         else:
@@ -75,6 +98,11 @@ class Level:
             return "tight", f"the disk is forecast to fill in {_span(disk_out_s)}"
         if "tight" in full:
             return "tight", full["tight"]
+        if stayed:
+            return "tight", f"for 15 minutes now: {stayed}"
+        # never more than tight: "danger" is this Mac's own, and the keeper stops repairing while it lasts
+        if docker_free is not None and docker.would(docker_free):
+            return "tight", f"Docker's machine has {docker_free // 1024**2} MB free: what starts there may be killed"  # fmt: skip
         if self.warn_since is not None and r.at - self.warn_since >= WARN_FOR_S:
             return "busy", "memory has been tight for 10 minutes"
         if r.load is not None and r.cores and r.load > LOAD_FACTOR * r.cores:
@@ -83,8 +111,10 @@ class Level:
             return "busy", full["busy"]
         return "calm", "plenty of room"
 
-    def step(self, r: Reading, disk_out_s: int | None = None) -> dict[str, Any]:
-        want, why = self.triggers(r, disk_out_s)
+    def step(
+        self, r: Reading, disk_out_s: int | None = None, docker_free: int | None = None
+    ) -> dict[str, Any]:
+        want, why = self.triggers(r, disk_out_s, docker_free)
         missing = [n for n, v in (("memory", r.pressure), ("disk", r.disk_free)) if v is None]
         rank = LEVELS.index
         if self.name is None:
@@ -159,7 +189,7 @@ def resources(
     if machine:
         free, total = machine
         level = docker.would(free)
-        ahead = {"text": f"would be {level} (the level does not count it yet)"} if level else {}
+        ahead = {"text": "too little for a new database"} if level else {}
         got["docker"] = _row("docker", 100 - 100 * free / total, free, f"{free / GIB:.1f} GB free of {total / GIB:.1f} GB", "bytes", ahead)  # fmt: skip
     return [
         got.get(key) or _row(key, unit="bytes" if key in ("memory", "disk", "docker") else None)

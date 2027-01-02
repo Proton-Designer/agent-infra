@@ -70,7 +70,7 @@
 {% set need_account = said and said.bad and said.row == "sort-mode" and not sorting.account %}
 {% macro account_row() %}<div class="set-row" id="sort-account">
 <strong class="set-name">Claude account</strong>
-<div class="set-desc">{% if not sorting.accounts %}No account is offered yet: list their config folders in HUB_SORTER_ACCOUNTS.{% elif sorting.account %}Sorting counts toward this account’s plan limits.{% else %}Choose this first. Sorting counts toward its plan limits.{% endif %}</div>
+<div class="set-desc">{% if not sorting.accounts %}No Claude account has been set up for sorting on this computer yet.{% elif sorting.account %}Sorting counts toward this account’s plan limits.{% else %}Choose this first. Sorting counts toward its plan limits.{% endif %}</div>
 <div class="set-ctl"><form {{ go(at_url ~ "account", "select") }} hx-trigger="change"><select name="folder" id="sort-folder" aria-label="Claude account for sorting"{% if need_account %} data-focus{% endif %}><option value="">Not chosen</option>{% for a in sorting.accounts %}<option value="{{ a.value }}"{{ " selected" if a.value == sorting.account }}>{{ a.name }}</option>{% endfor %}</select></form></div>
 {{ note("sort-account") }}</div>{% endmacro %}
 <div class="n-list">

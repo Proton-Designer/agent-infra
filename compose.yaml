@@ -83,6 +83,7 @@ services:
       BRAIN_STATE_PATH: /state/indexer.db
       BRAIN_DISMISSALS_DB: /dismissals/dismissals.db
       BRAIN_PROPOSALS_DB: /dismissals/proposals.db  # a note that goes away takes its proposals
+      BRAIN_COMPANY_ANSWERS: /dismissals/company-answers.json  # `brain company-pointers` reads what brain-mcp wrote
       BRAIN_NEO4J_URI: bolt://neo4j:7687
       BRAIN_NEO4J_USER: neo4j
       BRAIN_NEO4J_PASSWORD: ${NEO4J_PASSWORD}
@@ -146,6 +147,7 @@ services:
       BRAIN_MCP_ALLOWED_HOSTS: ${BRAIN_MCP_ALLOWED_HOSTS:-}
       BRAIN_STATE_PATH: /state/indexer.db  # the indexer's findings, read only here
       BRAIN_DISMISSALS_DB: /dismissals/dismissals.db  # the one thing this service writes about findings (TASK-236)
+      BRAIN_COMPANY_ANSWERS: /dismissals/company-answers.json  # item 30: his offer / keep back; on the volume, so a rebuild keeps it
       BRAIN_PROPOSALS: ${BRAIN_PROPOSALS:-0}
       BRAIN_ACE: ${BRAIN_ACE:-0}
       BRAIN_LINK_SUGGEST: ${BRAIN_LINK_SUGGEST:-0}

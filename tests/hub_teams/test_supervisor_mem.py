@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from hub_teams import policies, selfwatch
-from hub_teams.supervisor import TeamSupervisor
+from tests.hub_teams.fakes import bare_supervisor
 
 MB = 1024 * 1024
 
@@ -89,10 +89,9 @@ def test_an_unchanged_transcript_is_not_read_again_and_a_changed_one_is(tmp_path
 
 
 def test_the_supervisor_records_every_pass_alerts_above_the_soft_limit_and_asks_to_leave_above_the_hard_one():
-    sup: Any = object.__new__(TeamSupervisor)
+    sup: Any = bare_supervisor()
     events: list[tuple[str, dict[str, Any]]] = []
     sup._log = lambda e, k: events.append((e, k))
-    sup.alert = None
     sup.mem_watch = selfwatch.SelfWatch(
         soft_mb=500, hard_mb=1500, hard_passes=3, min_age_s=0
     )  # (the age guard has its own test)

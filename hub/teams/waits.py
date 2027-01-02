@@ -140,7 +140,7 @@ async def of(
     return out
 
 
-async def _ended_at(db: Database, who: str, card: str) -> str:
+async def _ended_at(db: Database, who: str, card: str, jobs_too: bool) -> str:
     """When the newest such wait ended ("" = none on record)."""
     r = await db.fetchone(
         "SELECT MAX(at) AS at FROM (SELECT MAX(answered_at) AS at FROM owner_asks WHERE asker_id=:who"
@@ -149,17 +149,23 @@ async def _ended_at(db: Database, who: str, card: str) -> str:
         " UNION ALL SELECT updated_at FROM hub_state WHERE key='paused' AND updated_by IS NOT NULL)",
         {"who": who, "card": card},
     )
-    return max((r["at"] if r else None) or "", _job_ended(who))
+    return max((r["at"] if r else None) or "", _job_ended(who) if jobs_too else "")
 
 
 async def judge(
-    db: Database, who: str, at: datetime, queue: dict[str, Wait], card: str = ""
+    db: Database,
+    who: str,
+    at: datetime,
+    queue: dict[str, Wait],
+    card: str = "",
+    after_job: bool = True,
 ) -> str | None:
     """A card is quiet and it is the turn of `who`. None = rightly so: it waits, or a wait ended less than RESUME_S ago. Else somebody
-    is told, and this is which wait is overdue ("" = the hub knows of none)."""
+    is told, and this is which wait is overdue ("" = the hub knows of none). `after_job` False: a job that has ended gives no time
+    of its own (one queued or running still counts)."""
     held = await of(db, who, at, queue, card)
     if any(not w.due or w.due > _iso(at) for w in held):
         return None
-    if await _ended_at(db, who, card) >= _iso(at - timedelta(seconds=RESUME_S)):
+    if await _ended_at(db, who, card, after_job) >= _iso(at - timedelta(seconds=RESUME_S)):
         return None
     return " and ".join(sorted({w.what for w in held}))

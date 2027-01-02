@@ -570,20 +570,25 @@ def _words(text: str) -> set[str]:
     }
 
 
-async def find_notes(state: Any, access: Access, query: str) -> list[dict[str, str]]:
+async def find_notes(
+    state: Any, access: Access, query: str, team: str = ""
+) -> list[dict[str, str]]:
     """GET /find: at most FIND_MAX pointers for a card's title. The floor does not depend on the corpus (a search score does):
-    a note must share two telling words with the query in its title or summary, or the only one the query has."""
+    a note must share two telling words with the query in its title or summary, or the only one the query has.
+    `team`: the card's team. The note of exactly that name comes first: a card's title rarely shares a word with it."""
+    own = await state.reader.find(access, None, team[:120]) if team.strip() else None
+    found = [own] if own and not own.get("superseded") else []
     wanted = _words(query[:300])
-    if not wanted:
-        return []
-    rows = await state.reader.search(access, query[:300], FIND_POOL, None, [], "text")
-    need = min(2, len(wanted))
-    found = [
-        r
-        for r in rows
-        if not r.get("superseded")
-        and len(wanted & _words(f"{r.get('title') or ''} {r.get('summary') or ''}")) >= need
-    ]
+    if wanted:
+        rows = await state.reader.search(access, query[:300], FIND_POOL, None, [], "text")
+        need = min(2, len(wanted))
+        found += [
+            r
+            for r in rows
+            if not r.get("superseded")
+            and r["drive_id"] not in {f["drive_id"] for f in found[:1]}
+            and len(wanted & _words(f"{r.get('title') or ''} {r.get('summary') or ''}")) >= need
+        ]
     return [
         {
             "drive_id": str(r["drive_id"]),

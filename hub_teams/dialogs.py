@@ -192,6 +192,9 @@ def empty_prompt(pane: str) -> bool:
     return False
 
 
+GONE_S = 15.0  # longer than the launch script's own shell takes before it becomes claude
+
+
 def settle(
     get_pane: Callable[[], str],
     key: Callable[[str], None],
@@ -200,11 +203,19 @@ def settle(
     timeout: float = 90.0,
     poll: float = 1.5,
     on_dialog: Callable[[str], None] | None = None,
+    gone: Callable[[], bool] | None = None,
 ) -> bool:
     """Wait until the main prompt shows twice in a row, answering what `answer_once` may. False on timeout (a prompt nobody may
-    answer stays up)."""
-    end, clean = clock() + timeout, 0
+    answer stays up), and as soon as the member has been `gone` for GONE_S: the supervisor does nothing else while it waits here,
+    and a member that died while starting will never show a prompt."""
+    end, clean, down = clock() + timeout, 0, None
     while clock() < end:
+        if gone and gone():
+            down = clock() if down is None else down
+            if clock() - down >= GONE_S:
+                return False
+        else:
+            down = None
         p = get_pane()
         kind = answer_once(p, key, sleep)
         if kind:

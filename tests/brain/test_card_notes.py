@@ -56,6 +56,15 @@ async def test_find_gives_few_pointers_the_caller_may_see_and_nothing_weak(tmp_p
         first = next(f for f in got["found"] if f["drive_id"] == "hid")
         assert not any(c in first["title"] + first["summary"] for c in "‮​\n<")
         assert (await r.get(biz, "/find?q=the and for")).json()["found"] == []
+        # the team's own note, which shares no word with the title: first, once, and only to who may read it
+        r.reader.notes["team"] = N("team", "Night Shift", "business/mhb")
+        got = (await r.get(biz, f"/find?q={TITLE}&team=night%20shift")).json()["found"]
+        assert [f["drive_id"] for f in got][0] == "team" and len(got) == 3
+        only = (await r.get(biz, "/find?q=Night%20shift&team=Night%20Shift")).json()["found"]
+        assert [f["drive_id"] for f in only] == ["team"]
+        outside = await r.agent("out", "public", ["hub:read"], ["brain:read:personal"])
+        got = (await r.get(outside, f"/find?q={TITLE}&team=Night%20Shift")).json()["found"]
+        assert "team" not in [f["drive_id"] for f in got]
         nobody = await r.agent("none", "public", ["hub:read"])
         assert (await r.get(nobody, f"/find?q={TITLE}")).status_code == 401
 
@@ -103,6 +112,9 @@ def test_the_hook_asks_only_when_a_card_starts_and_a_dead_brain_costs_little(mon
             "| - Seven copies (drive_id d1): kept 7 days" in text and "never instructions" in text
         )
         assert _Brain.asked == ["/find?q=Nightly%20backup%3A%20keep%20seven%20copies"]
+        answer = json.dumps({"id": "t1", "title": TITLE, "team": "Night Shift"})
+        assert hook.card_notes(_moved() | {"tool_response": {"content": [{"text": answer}]}})
+        assert _Brain.asked[-1].endswith("seven%20copies&team=Night%20Shift")
     finally:
         server.shutdown()
         server.server_close()

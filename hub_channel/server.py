@@ -30,6 +30,7 @@ SUPPORTED_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 MAX_LINE = 4 * 1024 * 1024
 SEND_ID_KEEP_S = 600.0
 INIT_WAIT_S = 3.0  # how long `initialize` waits to learn the hub's message format
+TOOLS_LOOK_S = 300.0  # how often the hub's tools are held against the session's, connection or not
 
 try:  # the rule has one wording (TASK-214); hub_channel still starts without hub_teams
     from hub_teams.jobs import NEVER_BLOCK
@@ -107,6 +108,11 @@ class ChannelServer:
         self.protocol_version = SUPPORTED_VERSIONS[0]
         self._tasks: set[asyncio.Task[None]] = set()
         self._tools_changed_task: asyncio.Task[None] | None = None
+        self._given = self._told = (
+            ""  # the hub's tools as this session has them, and as it was last told of
+        )
+        self._tools_watch: asyncio.Task[None] | None = None
+        self.tools_look_s = TOOLS_LOOK_S
         self._send_takes_id = False
         self._send_ids: dict[
             str, tuple[str, float]
@@ -232,6 +238,8 @@ class ChannelServer:
             # (or the SessionStart hook's token) is there.
             self._schedule_tools_changed()
             return {"tools": []}
+        self._given, self._told = _shape(tools), ""
+        self._watch_tools()
         renderer = compact.renderer() if self.hub_compact() and not self.rule_given else None
         if (
             renderer is not None
@@ -259,6 +267,32 @@ class ChannelServer:
             await self.notify("notifications/tools/list_changed")
 
         self._tools_changed_task = asyncio.create_task(later())
+
+    def _watch_tools(self) -> None:
+        """A running session gets a new tool without a restart: at every new connection, and now and then (the hub keeps no
+        session, so a restart of it may break nothing), its list is held against the hub's."""
+        next_connect = getattr(self.link, "next_connect", None)
+        if next_connect is None or (self._tools_watch and not self._tools_watch.done()):
+            return
+
+        async def watch() -> None:
+            seen = self.link.connects
+            while True:
+                await next_connect(seen, self.tools_look_s)
+                seen = self.link.connects
+                try:
+                    shape = _shape(await self.link.list_tools(wait_s=self.settings.token_wait_s))
+                    if shape == self._given:
+                        self._told = ""
+                    elif shape != self._told:  # said once for each list that differs
+                        await self.notify("notifications/tools/list_changed")
+                        self._told = shape
+                except HubUnavailable:
+                    continue
+                except Exception as e:  # noqa: BLE001  looked at again next time: the watch lasts as long as the session
+                    log.error("tools watch failed", extra={"error": type(e).__name__})
+
+        self._tools_watch = asyncio.create_task(watch())
 
     async def _tools_call(self, params: dict[str, Any]) -> dict[str, Any]:
         name, args = params.get("name"), params.get("arguments") or {}
@@ -335,10 +369,16 @@ class ChannelServer:
         finally:
             for t in list(self._tasks):
                 t.cancel()
-            if self._tools_changed_task:
-                self._tools_changed_task.cancel()
+            for watcher in (self._tools_changed_task, self._tools_watch):
+                if watcher:
+                    watcher.cancel()
             with contextlib.suppress(Exception):
                 await asyncio.gather(*self._tasks, return_exceptions=True)
+
+
+def _shape(tools: list[dict[str, Any]]) -> str:
+    """What makes a list of tools another list: their names and what each takes."""
+    return json.dumps({str(t.get("name")): t.get("inputSchema") for t in tools}, sort_keys=True)
 
 
 class _MethodNotFound(Exception):

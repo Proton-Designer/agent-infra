@@ -355,7 +355,8 @@ async def _repost(
     assignee: str | None,
 ) -> tuple[dict[str, Any], str]:
     """A card is read, claimed and worked in the room it was posted in: for new hands it is cancelled and posted again there.
-    Both in one write: whatever fails, or if the hub stops in between, there is exactly one open card."""
+    Both in one write: whatever fails, or if the hub stops in between, there is exactly one open card. What fails after that write
+    is no error: the card has moved, so the rest is still done, and the second answer says what did not work."""
     if r["state"] not in ("submitted", "working"):
         raise HubError(409, "it is waiting on a review or an answer: finish that first")
     if await db.fetchone(
@@ -373,12 +374,15 @@ async def _repost(
     )
     attach = atts.copies(db, state.settings, ctx, task_id) if has_files else None  # they go with it
     told: list[dict[str, Any]] = []
+    now_id = ""
 
     async def hand_over(c: Any, new_id: str) -> None:
         line = await _cancel_in(c, ctx, task_id, "moved: posted again for its new holder", was=was)
         if line is None:
             raise HubError(409, "that task changed meanwhile; look again")
+        nonlocal now_id
         told.append(line)
+        now_id = new_id
         await audit(
             c,
             ctx.agent_id,
@@ -387,19 +391,63 @@ async def _repost(
             {"from": r["goal_id"], "to": project_id, "now": new_id},
         )
 
-    out = await add_project_task(
-        db, state, ctx, project_id, title, spec, assignee=assignee, priority=r["priority"], due_at=r["due_at"], attach=attach, also=hand_over,
-    )  # fmt: skip
-    await dtasks._announce(db, state.notifier, ctx.agent_id, told[0])  # noqa: SLF001
-    dropped = await _keep_checkers(db, ctx, out, checkers) if checkers else ""
+    missed: list[str] = []
+    try:
+        out = await add_project_task(
+            db, state, ctx, project_id, title, spec, assignee=assignee, priority=r["priority"], due_at=r["due_at"], attach=attach, also=hand_over,
+        )  # fmt: skip
+    except Exception:
+        new = await _moved(db, now_id)
+        if new is None:  # nothing was written: the old card is as it was
+            raise
+        cm.log.exception("a card moved, then something failed", extra={"task": now_id})
+        who = new["assignee_id"]
+        out = _answer(now_id, new["goal_id"], new["due_at"], new["team_id"], who, "")
+        # it may have been rung already: told twice is better than not at all
+        if who and who != ctx.agent_id:
+            words, data = f"Yours now: {title} (task {now_id})", {"kind": "task", "task_id": now_id}
+            if not await pipeline._dm(db, state, ctx, who, words, data):  # noqa: SLF001
+                missed.append(f"{who} could not be told")
+        if not missed:
+            missed.append("the hub had an error right after it")
+
+    async def then(what: str, step: Awaitable[Any]) -> Any:
+        try:
+            return await step
+        except Exception:
+            cm.log.exception("after a card moved", extra={"task": out["id"], "step": what})
+            missed.append(what)
+            return None
+
+    await then(
+        "its old room was not told",
+        dtasks._announce(db, state.notifier, ctx.agent_id, told[0]),  # noqa: SLF001
+    )
+    dropped = ""
+    if checkers:
+        names = ", ".join(checkers)
+        dropped = await then(
+            f"its checker was not carried over ({names})", _keep_checkers(db, ctx, out, checkers)
+        )
     old = r["assignee_id"]
     if old and old not in (ctx.agent_id, out["assignee_id"]):
         await pipeline._dm(  # noqa: SLF001
             db, state, ctx, old, f"No longer yours, moved: {r['title']} (task {task_id}, now {out['id']})",
             {"kind": "task_canceled", "task_id": task_id},
         )  # fmt: skip
-    await _changed(db, state, task_id, r["team_id"])
+    await then("open pages may show it late", _changed(db, state, task_id, r["team_id"]))
+    if missed:
+        dropped = f"{dropped or ''} It moved, but {'; '.join(missed)}.".strip()
     return out, dropped
+
+
+async def _moved(db: Database, new_id: str) -> Any:
+    """The card as it stands in its new place, or None: the write that moves it was not kept."""
+    if not new_id:
+        return None
+    return await db.fetchone(
+        "SELECT goal_id, due_at, team_id, assignee_id FROM tasks WHERE message_id=?", (new_id,)
+    )
 
 
 async def _keep_checkers(
@@ -417,6 +465,9 @@ async def _keep_checkers(
             )
             kept.append(who)
         except HubError:
+            continue
+        except Exception:  # the card has moved: the answer names who was not carried over
+            cm.log.exception("checker not carried over", extra={"task": out["id"]})
             continue
     dropped = [await _name(db, who) for who in checkers if who not in kept]
     return f"Its checker was dropped: {', '.join(dropped)}." if dropped else ""

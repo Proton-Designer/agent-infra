@@ -1,5 +1,6 @@
-"""RESOURCE-MANAGER step 3, refresh, in PRACTICE: what has grown too big, and may it be restarted now? It writes the answer
-and restarts nothing; nothing here can.
+"""RESOURCE-MANAGER step 3, refresh: what has grown too big, and may it be restarted now? It writes the answer and restarts
+nothing; nothing here can. Switched on (control.py), the supervisor acts by the rules of renew.py, and this stops saying what it
+would do for the teams that joined.
 
 A member's session is a candidate once its claude holds SESSION_BYTES. The line rests on one evening's readings (31 Dec 2026):
 sessions 18 h old held 171 to 176 MB, 4 days 343 to 398, 9 days 546 to 589, and the lead's earlier 160 at 16 h, 340 at 4 days,
@@ -28,7 +29,7 @@ from typing import Any
 
 from hub_teams import identity, jobs, launcher, screen
 from hub_teams.registry import Registry, state_dir
-from hub_teams.resources import owners, store
+from hub_teams.resources import control, owners, store
 from hub_teams.tmuxio import SERVERS_FILE, Tmux
 
 MB = 1024**2
@@ -66,6 +67,9 @@ class Candidate:
     age_s: float
     member_dir: Path
     spec_sid: str
+    acts: bool = (
+        False  # refresh is on for its team: no "would refresh" line beside what is really done
+    )
 
 
 def tmux_bin() -> str:
@@ -112,7 +116,8 @@ def members(
             if claude is None:
                 continue
             held = next(p for p in procs if p.pid == claude.pid)
-            out.append(Candidate(m.agent_id, spec.tmux_session, m.window, held.pid, held.bytes, held.age_s, launcher.member_dir(spec, m), m.session_id))  # fmt: skip
+            out.append(Candidate(m.agent_id, spec.tmux_session, m.window, held.pid, held.bytes, held.age_s, launcher.member_dir(spec, m), m.session_id,
+                                 control.on_for(state, "refresh", slug, spec.lead.agent_id) and m is not spec.lead))  # fmt: skip
     return out
 
 
@@ -401,7 +406,7 @@ class Refresh:
                 continue
             why = awake(c, shown, procs, busy, talk, now)
             what = f"would refresh {c.agent}: {c.bytes // MB} MB after {c.age_s / 86400:.0f} days, same conversation"
-            self._note(now, c.agent, why, what, c.bytes - FRESH_BYTES, {"mb": c.bytes // MB, "age_h": round(c.age_s / 3600), "session": sid})  # fmt: skip
+            self._note(now, c.agent, why, what, c.bytes - FRESH_BYTES, {"mb": c.bytes // MB, "age_h": round(c.age_s / 3600), "session": sid}, c.acts)  # fmt: skip
         used: dict[str, int] = {}
         for p in procs:
             if (w := who.get(p.pid)) and w.kind == "system" and w.owner in SERVICES:
@@ -421,13 +426,13 @@ class Refresh:
                 self._note(now, "fseventsd", [], what, 0, {"mb": p.bytes // MB})
         self.facts = facts
 
-    def _note(self, now: float, subject: str, why: list[str], what: str, freed: int, facts: dict[str, Any]) -> None:  # fmt: skip
+    def _note(self, now: float, subject: str, why: list[str], what: str, freed: int, facts: dict[str, Any], acts: bool = False) -> None:  # fmt: skip
         verdict = "; ".join(why) or "quiet: would refresh"
         before = self.noted.get(subject)
         if before is None or before[0] != verdict or now - before[1] >= NOTE_S:
             self.noted[subject] = (verdict, now)
             _add(self.state / LOG, {"at": _iso(now), "who": subject, "verdict": verdict, **facts})
-        if why:
+        if why or acts:
             return
         try:
             said = json.loads((self.state / STATE).read_text())

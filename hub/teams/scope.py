@@ -38,6 +38,9 @@ DIFF_MAX = 160_000  # characters shown to the model
 # a change may always bring its own tests and docs, and the line about a new setting
 ALWAYS = ("tests/*", "docs/*", ".env.example")
 KINDS = ("not_asked", "removed", "left_out", "contradicts")
+RULE = 2  # how the cut point is told: a card read by an earlier rule is read once more
+# a branch releases are made of: h2-release38, origin/h2-release36, release/2.1
+RELEASE = re.compile(r"(?:^|[-/])release(?:[-/]?v?\d[\d.]*)?$|(?:^|/)release/")
 
 SYSTEM = """You compare a code change with the task it was made for. Another model wrote the change. You have no tools: you only answer in the given JSON form.
 
@@ -203,15 +206,52 @@ def _changed(names: str) -> list[tuple[str, str]]:
     return out
 
 
+async def _releases(repo: str, which: str) -> list[str]:
+    """The tips of the release branches that do (--contains=) or do not (--no-contains=) hold a commit."""
+    said = await truth.git(repo, "for-each-ref", which, "--format=%(objectname) %(refname)", "refs/heads", "refs/remotes")  # fmt: skip
+    rows = (row.split(" ", 1) for row in (said or "").splitlines())
+    return list(dict.fromkeys(tip for tip, ref in rows if RELEASE.search(ref.removeprefix("refs/heads/").removeprefix("refs/remotes/"))))  # fmt: skip
+
+
+async def cut_point(repo: str, sha: str) -> str:
+    """The commit this work was cut from: the newest one it shares with main (here or at origin), with a release branch that does
+    not hold it, or with a release branch that does as that branch was before the merge that brought it in. "": none can be told."""
+    line = truth.trunk(repo)
+    refs = [
+        line,
+        f"origin/{line}",
+        "main",
+        "origin/main",
+        *await _releases(repo, f"--no-contains={sha}"),
+    ]
+    for tip in await _releases(repo, f"--contains={sha}"):
+        merges = (await truth.git(repo, "rev-list", "--ancestry-path", "--merges", "--first-parent", f"{sha}..{tip}") or "").split()  # fmt: skip
+        # the oldest one brought it in, unless the commit is on the release's own line: then nothing can be told from this branch
+        if (
+            merges
+            and await truth.git(repo, "merge-base", "--is-ancestor", sha, f"{merges[-1]}^1") is None
+        ):
+            refs.append(f"{merges[-1]}^1")
+    shared = set()
+    for ref in dict.fromkeys(refs):  # one git call for each that differs
+        if got := (await truth.git(repo, "merge-base", ref, sha) or "").strip():
+            shared.add(got)
+    ahead = {}
+    for base in shared:
+        if (n := (await truth.git(repo, "rev-list", "--count", f"{base}..{sha}") or "").strip()).isdigit():  # fmt: skip
+            ahead[base] = int(n)
+    return min(ahead, key=lambda b: (ahead[b], b)) if ahead else ""
+
+
 async def change(db: Database, repo: str, card: str, sha: str) -> Change | str:
-    """What the branch of this card brings, or why that cannot be told."""
+    """What the branch of this card brings, or why that cannot be told ("": nothing to say about it)."""
     if repo not in await truth.repos(db):
         return "its repository is not one the hub reads"
     if await truth.git(repo, "cat-file", "-e", f"{sha}^{{commit}}") is None:
         return "its commit is not in the repository"
-    base = (await truth.git(repo, "merge-base", truth.trunk(repo), sha) or "").strip()
+    base = await cut_point(repo, sha)
     if not base:
-        return "its commit has nothing in common with the main branch"
+        return ""
     if (await truth.git(repo, "rev-parse", f"{sha}^{{commit}}") or "").strip() == base:
         return "its commit is on the main branch already"
     said = await truth.git(repo, "log", "--no-merges", "--name-only", "--format=%x1e%H%x1f%s%n%b%x1f", f"{base}..{sha}")  # fmt: skip
@@ -259,10 +299,17 @@ def one_line(found: list[Finding]) -> list[Finding]:
 
 async def look(db: Database, settings: Any, card: Any) -> dict[str, Any]:
     """One card: what was found at its tip."""
-    out: dict[str, Any] = {"sha": card["tip"], "at": now(), "why": "", "found": [], "read_by": ""}
+    out: dict[str, Any] = {
+        "sha": card["tip"],
+        "rule": RULE,
+        "at": now(),
+        "why": "",
+        "found": [],
+        "read_by": "",
+    }
     got = await change(db, card["repo"], card["id"], card["tip"])
     if isinstance(got, str):
-        return out | {"why": got}
+        return out | {"why": got} | ({} if got else {"silent": True})
     task, unread = await task_of(card["body"] or "", [card["repo"], *settings.scope_spec_folders])
     notes = [unread] if unread else []
     found = one_line(by_rule(task, got.files, got.diff))
@@ -294,13 +341,23 @@ _TIPS = (  # cards in review, each with the tip of its newest branch if work of 
 
 async def sweep(db: Database, settings: Any) -> int:
     """Looks at each card in review once per commit. Returns how many it looked at."""
-    todo = [r for r in await db.fetchall(_TIPS) if cm.loads(r["known"], {}).get("sha") != r["tip"]]
+    todo = []
+    for r in await db.fetchall(_TIPS):
+        known = cm.loads(r["known"], {})
+        if known.get("sha") != r["tip"] or known.get("rule") != RULE:
+            todo.append(r)
     for card in todo[: 1 if settings.scope_reader == "on" else CARDS]:
         try:
             out = await look(db, settings, card)
         except Exception as e:  # noqa: BLE001  never an error on the card, and not tried again at this commit
             log.warning("scope check failed: %s", type(e).__name__)
-            out = {"sha": card["tip"], "at": now(), "why": "the check itself failed", "found": []}
+            out = {
+                "sha": card["tip"],
+                "rule": RULE,
+                "at": now(),
+                "why": "the check itself failed",
+                "found": [],
+            }
         async with db.write() as c:
             await c.execute(
                 "INSERT INTO hub_state(key, value, updated_at, updated_by) VALUES (?,?,?,'scope')"
@@ -331,7 +388,8 @@ async def of(db: Database, ids: list[str]) -> dict[str, dict[str, Any]]:
         "SELECT key, value FROM hub_state WHERE key IN (SELECT ?||value FROM json_each(?))",
         (KEY, json.dumps(ids)),
     )
-    return {r["key"].removeprefix(KEY): cm.loads(r["value"], {}) for r in rows}
+    got = {r["key"].removeprefix(KEY): cm.loads(r["value"], {}) for r in rows}
+    return {task: record for task, record in got.items() if not record.get("silent")}
 
 
 def shown(got: dict[str, Any]) -> dict[str, Any]:
