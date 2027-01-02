@@ -105,11 +105,15 @@ async def _post(
         files = await attach(
             (await rooms.ensure_dm(db, ctx, other or "system", get_limits(state)))["id"]
         )
-    sent = await messages.send_dm(
-        db, ctx, other or "system", f"{title}\n\n{spec}" if spec else title, kind="task", task=True,
-        data={"task": {"title": title, "spec": spec or title, "inputs": []}},
-        mentions=[other] if other else None, limits=get_limits(state), attachments=files,
-    )  # fmt: skip
+    try:
+        sent = await messages.send_dm(
+            db, ctx, other or "system", f"{title}\n\n{spec}" if spec else title, kind="task", task=True,
+            data={"task": {"title": title, "spec": spec or title, "inputs": []}},
+            mentions=[other] if other else None, limits=get_limits(state), attachments=files,
+        )  # fmt: skip
+    except BaseException:
+        await atts.drop_unsent(db, state.settings, ctx, files)
+        raise
     async with db.write() as c:
         await c.execute(
             "UPDATE tasks SET title=?, priority=COALESCE(?, priority), due_at=?, goal_id=?,"

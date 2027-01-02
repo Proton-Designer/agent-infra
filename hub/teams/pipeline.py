@@ -362,10 +362,14 @@ async def add_task(
         )
     data = {"task": {"title": title.strip(), "spec": details, "inputs": []}}
     files = await attach(team["room_id"]) if attach else None
-    sent = await messages.send_message(
-        db, ctx, team["room_id"], f"{title.strip()}\n\n{details}" if details else title.strip(),
-        data=data, kind="task", task=True, limits=get_limits(state), mentions=[assignee] if assignee and not after else None, attachments=files,
-    )  # fmt: skip
+    try:
+        sent = await messages.send_message(
+            db, ctx, team["room_id"], f"{title.strip()}\n\n{details}" if details else title.strip(),
+            data=data, kind="task", task=True, limits=get_limits(state), mentions=[assignee] if assignee and not after else None, attachments=files,
+        )  # fmt: skip
+    except BaseException:
+        await atts.drop_unsent(db, state.settings, ctx, files)
+        raise
     async with db.write() as c:
         await c.execute(
             # the card can be claimed from the moment it was posted: whoever did so keeps it

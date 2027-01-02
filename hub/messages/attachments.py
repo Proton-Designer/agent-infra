@@ -396,7 +396,16 @@ def uploads(db: Database, settings: Any, ctx: AuthContext, files: list[UploadFil
     """For a message whose room is only known when it is posted: the files are saved there, then."""
 
     async def into(room_id: str) -> list[str]:
-        return [(await save_upload(db, settings, ctx, {"id": room_id}, f))["id"] for f in files]
+        out: list[str] = []
+        try:
+            for f in files:
+                out.append((await save_upload(db, settings, ctx, {"id": room_id}, f))["id"])
+        except (
+            BaseException
+        ):  # one was refused: those before it do not wait for a message that never comes
+            await drop_unsent(db, settings, ctx, out)
+            raise
+        return out
 
     return into
 
@@ -409,36 +418,56 @@ def copies(db: Database, settings: Any, ctx: AuthContext, message_id: str) -> At
             "SELECT * FROM attachments WHERE message_id=? ORDER BY id", (message_id,)
         )
         root, out = attachments_root(settings), []
-        for r in rows:
-            src = root / r["room_id"].replace(":", "_") / r["id"]
-            if not src.is_file():
-                continue
-            aid = new_id()
-            dst = root / room_id.replace(":", "_") / aid
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            await asyncio.to_thread(shutil.copyfile, src, dst)
-            if preview_path(src).is_file():
-                await asyncio.to_thread(shutil.copyfile, preview_path(src), preview_path(dst))
-            async with db.write() as c:
-                await c.execute(
-                    "INSERT INTO attachments(id, room_id, uploader_id, name, mime, size, sha256, is_image, created_at)"
-                    " VALUES (?,?,?,?,?,?,?,?,?)",
-                    (
-                        aid,
-                        room_id,
-                        ctx.agent_id,
-                        r["name"],
-                        r["mime"],
-                        r["size"],
-                        r["sha256"],
-                        r["is_image"],
-                        now(),
-                    ),
-                )
-            out.append(aid)
+        try:
+            for r in rows:
+                src = root / r["room_id"].replace(":", "_") / r["id"]
+                if not src.is_file():
+                    continue
+                aid = new_id()
+                dst = root / room_id.replace(":", "_") / aid
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                await asyncio.to_thread(shutil.copyfile, src, dst)
+                if preview_path(src).is_file():
+                    await asyncio.to_thread(shutil.copyfile, preview_path(src), preview_path(dst))
+                async with db.write() as c:
+                    await c.execute(
+                        "INSERT INTO attachments(id, room_id, uploader_id, name, mime, size, sha256, is_image, created_at)"
+                        " VALUES (?,?,?,?,?,?,?,?,?)",
+                        (
+                            aid,
+                            room_id,
+                            ctx.agent_id,
+                            r["name"],
+                            r["mime"],
+                            r["size"],
+                            r["sha256"],
+                            r["is_image"],
+                            now(),
+                        ),
+                    )
+                out.append(aid)
+        except BaseException:
+            await drop_unsent(db, settings, ctx, out)
+            raise
         return out
 
     return copy_over
+
+
+async def drop_unsent(db: Database, settings: Any, ctx: AuthContext, ids: list[str] | None) -> None:
+    """Files saved for a message that was then refused: gone at once, rows and bytes, so they do not count as unsent. One that
+    did go out with a message stays."""
+    for aid in ids or []:
+        async with db.write() as c:
+            async with c.execute(
+                "DELETE FROM attachments WHERE id=? AND uploader_id=? AND message_id IS NULL RETURNING room_id",
+                (aid, ctx.agent_id),
+            ) as cur:
+                r = await cur.fetchone()
+        if r is not None:
+            path = attachments_root(settings) / r["room_id"].replace(":", "_") / aid
+            path.unlink(missing_ok=True)
+            preview_path(path).unlink(missing_ok=True)
 
 
 async def discard(db: Database, settings: Any, ctx: AuthContext, message_id: str) -> None:
