@@ -185,7 +185,7 @@ async def test_a_bad_finding_id_is_not_found(tmp_path, bad):
 
 
 async def test_the_brain_page_offers_a_marked_note_only_on_his_press(tmp_path):
-    reader = FakeReader(notes())
+    reader: Any = FakeReader(notes())
     marked = [
         {"drive_id": "m1", "title": "Pricing", "domain": "business", "tags": ["company"], "summary": "three tiers"},
         {"drive_id": "m2", "title": "Bank details", "domain": "business", "tags": ["company"], "summary": ""},
@@ -194,14 +194,15 @@ async def test_the_brain_page_offers_a_marked_note_only_on_his_press(tmp_path):
     async def business_notes(a):
         return marked
 
-    reader.business_notes = business_notes  # type: ignore[attr-defined]
+    reader.business_notes = business_notes
     answers = tmp_path / "answers.json"
-    auth = SimpleNamespace(is_service_token=lambda t: t == "svc")
+    auth: Any = SimpleNamespace(is_service_token=lambda t: t == "svc")
+    source: Any = FakeSource({})
     for on in (False, True):
         app = create_app(
-            reader, FakeSource({}), auth, admin_views=True, state_path=str(tmp_path / "s.db"),
+            reader, source, auth, admin_views=True, state_path=str(tmp_path / "s.db"),
             company_answers=str(answers) if on else None,
-        )  # type: ignore[arg-type]  # fmt: skip
+        )  # fmt: skip
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8710"
         ) as c:
