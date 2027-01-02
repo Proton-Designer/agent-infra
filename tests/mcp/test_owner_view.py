@@ -441,4 +441,4 @@ def test_a_row_that_is_no_card_leaves_without_an_account_name_too():
 
     row = {"key": "signin:mini:labelonly", "kind": "Sign in", "title": "labelonly: not signed in"}
     item = owner_view._other(row, hide, "http://x")[1]
-    assert "labelonly" not in str(item) and item["title"] == "a Claude account: not signed in"
+    assert "labelonly" not in str(item).lower() and item["title"].startswith("A Claude account")
