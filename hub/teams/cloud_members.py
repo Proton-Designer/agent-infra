@@ -156,12 +156,14 @@ async def restart(db: Database, state: Any, ctx: AuthContext, team: Any, agent_i
     from hub.teams import cloud
 
     at = datetime.now(UTC)
-    card = await db.fetchone(
-        "SELECT message_id AS id FROM tasks WHERE assignee_id=? AND team_id=? AND state IN ('working','submitted','review')"
-        " ORDER BY state='working' DESC, state='review' DESC, updated_at DESC LIMIT 1",
-        (agent_id, team["id"]),
-    )
-    async with cloud.starting:
+    async with (
+        cloud.starting
+    ):  # one start at a time, so two askers never get past the limits together
+        card = await db.fetchone(
+            "SELECT message_id AS id FROM tasks WHERE assignee_id=? AND team_id=? AND state IN ('working','submitted','review')"
+            " ORDER BY state='working' DESC, state='review' DESC, updated_at DESC LIMIT 1",
+            (agent_id, team["id"]),
+        )
         why = "" if await cloud.enabled(db) else "cloud_off"
         why = why or await cloud.may_start(db, at, instead_of=agent_id)
         if not why:
