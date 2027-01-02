@@ -41,7 +41,7 @@ def session_running(rig) -> str:  # noqa: F811
 
 
 def restarted(rig) -> int:  # noqa: F811
-    return sum(1 for e, _ in rig.events if e == "member_restart")
+    return sum(1 for e, _ in rig.events if e == "asked_restart")
 
 
 @needs_tmux
@@ -109,7 +109,7 @@ def test_after_a_clear_it_is_the_new_session_that_is_resumed(rig):  # noqa: F811
         (rig.projects / "p" / f"{member(rig, rig.eng).session_id}.jsonl").read_text()
     )
     identity.write_record(
-        launcher.member_dir(rig.spec(), member(rig, rig.eng)), new, "clear", rig.now
+        launcher.member_dir(rig.spec(), member(rig, rig.eng)), new, "hook", rig.now
     )
     sent = []
     real = rig.launcher.start_member

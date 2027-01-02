@@ -1110,7 +1110,7 @@ class TeamSupervisor:
         for key in ("restart_at_idle", "restart_asked"):
             mem[key] = [a for a in mem.get(key, []) if a != m.agent_id]
         self.launcher.settle_member(spec, m)
-        self.log("member_restart" if asked else "model_restart", team=spec.slug, member=m.agent_id)
+        self.log("asked_restart" if asked else "model_restart", team=spec.slug, member=m.agent_id)
 
     def _holds(self, spec: TeamSpec, m: Member) -> list[str]:
         """What this machine sees against closing the member now: the practice log's own look, made fresh."""
