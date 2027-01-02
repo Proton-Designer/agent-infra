@@ -75,8 +75,9 @@ def settle(c: copy.Copy) -> None:
     # with a time in it, so that the next run judges at once; empty limits, or one row's restarts would count against the next
     (c.data / "run").mkdir(exist_ok=True)
     (c.data / "run" / "keeper.json").write_text(json.dumps({"at": time.time(), "services": {}}))
-    # the starts of rows before this one: three would read as a hub that flaps, and the keeper would leave it alone
-    (c.data / "run" / "hub.starts").unlink(missing_ok=True)
+    # the starts of rows before this one: three would read as a service that flaps, and the keeper would leave it alone
+    for f in (c.data / "run").glob("*.starts"):
+        f.unlink()
     for f in (c.data / "run" / "say").glob("keeper*.txt"):
         f.unlink()
     shutil.rmtree(c.data / "heartbeat", ignore_errors=True)
