@@ -317,8 +317,8 @@ def _own_check(repo: str, head: str, logs: Path, until: float) -> tuple[bool | N
         _git(repo, "worktree", "remove", "--force", str(wt))  # made here, for this check only
 
 
-def _take_back(repo: str, book: between.Book, log: str, logs: Path) -> tuple[str, list[str]]:
-    """The small ones' full check is red: back to what was live before them, once, while one of them is still what runs."""
+def _take_back(repo: str, book: between.Book, why: str, logs: Path) -> tuple[str, list[str]]:
+    """Their full check is red, or did not come: back to what was live before them, once, while one of them is still what runs."""
     with book.locked():
         got = _book(book)
         if got is None:
@@ -336,7 +336,7 @@ def _take_back(repo: str, book: between.Book, log: str, logs: Path) -> tuple[str
         else:
             back = f"ROLLBACK FAILED ({logs / 'ship-rollback.log'}): look before doing anything"
     line = (
-        f"FULL CHECK RED after deploy: {got['heads'][-1][:12]} ({log}), small cards {', '.join(between.cards(got))}. {back}."
+        f"{why}: {got['heads'][-1][:12]}, small cards {', '.join(between.cards(got))}. {back}."
         " main still has them: repair it with a revert commit."
     )
     return line, _say_red(between.cards(got), line)
@@ -345,8 +345,8 @@ def _take_back(repo: str, book: between.Book, log: str, logs: Path) -> tuple[str
 def _follow(
     repo: str, head: str, book: between.Book, logs: Path, until: float, now: bool = False
 ) -> list[str]:
-    """`head` is live without a full check. Wait for a release to check it too; when none comes, check it here. Stop when red.
-    `now`: do not wait."""
+    """`head` is live without a full check. Wait for a release to check it too; when none comes, check it here. Stop when it is not
+    green in time. `now`: do not wait for a release."""
     start = time.time()
     while True:
         with book.locked():
@@ -360,24 +360,29 @@ def _follow(
             if _green(repo, _tree(repo, head)) is not None:
                 book.write(None)
                 return ["check passed"]
-            if (pid := int(got.get("checker") or 0)) and pid != os.getpid() and _alive(pid):
-                return [f"full check: runs already (pid {pid})"]
-            holder, waited = turn.peek(repo)["holder"], time.time() - start
+            first = between.since(got, start)
+            until = min(until, first + between.LIVE_S)
+            pid = int(got.get("checker") or 0)
+            # a check of an earlier one runs: this one is not in it, so its own comes after that
+            busy = bool(pid) and pid != os.getpid() and _alive(pid)
+            holder, waited = turn.peek(repo)["holder"], time.time() - first
             ships = bool(holder) and holder["kind"] == "ship"
-            if now or waited >= between.WAIT_S + (between.SHIP_S if ships else 0):
+            due = now or waited >= between.WAIT_S + (between.SHIP_S if ships else 0)
+            if time.time() >= until or (due and not busy):
                 book.write(got | {"checker": os.getpid()})
                 break
         time.sleep(min(5.0, between.WAIT_S / 5 + 0.1))
-    green, said = _own_check(repo, head, logs, until)
-    if green is False:
-        line, steps = _take_back(repo, book, said, logs)
-        raise Stop(" | ".join([line or "the full check is red, but a later one was green", *steps]))
+    green, said = None, "no full check in time"
+    if time.time() < until:
+        green, said = _own_check(repo, head, logs, until)
+    if not green:
+        why = "FULL CHECK RED after deploy" if green is False else "NO FULL CHECK after deploy"
+        line, steps = _take_back(repo, book, f"{why} ({said})", logs)
+        raise Stop(" | ".join([line or f"{why}, but a later one was green", *steps]))
     with book.locked():
-        got = _book(book)
-        if got and got.get("checker") == os.getpid():
-            # green for exactly this; what went live on top meanwhile waits for its own
-            book.write(None if green and got["heads"][-1] == head else got | {"checker": 0})
-    return ["check passed"] if green else [f"NOT CHECKED: {said}; the next release checks it, or run make check on main"]  # fmt: skip
+        if got := _book(book):
+            book.write(between.checked(got, head))
+    return ["check passed"]
 
 
 def ship(given: dict[str, Any]) -> dict[str, Any]:
@@ -515,11 +520,14 @@ def ship(given: dict[str, Any]) -> dict[str, Any]:
                 new: dict[str, Any] = got or {"before": before, "small": [], "heads": []}
                 if small:
                     new = new | {
-                        "small": [*new["small"], {"card": card, "head": head, "tests": tests}]
+                        "small": [
+                            *new["small"],
+                            {"card": card, "head": head, "tests": tests, "at": time.time()},
+                        ]
                     }
                 else:  # without them it is known to be good: that is what a red check goes back to
                     new = new | {"before": sha}
-                book.write(new | {"heads": [*new["heads"], head], "checker": 0})
+                book.write(new | {"heads": [*new["heads"], head]})
                 log = logs / "ship-deploy.log"
                 if not _step(repo, "deploy", [*deploy, head], log):
                     book.write(got)

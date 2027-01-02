@@ -30,6 +30,7 @@ sys.exit(subprocess.run(sys.argv[3:]).returncode)
 """
 CHECK = """check:
 \t@echo "$$(git rev-parse HEAD) $$(pwd)" >> {tmp}/checks
+\t@while [ -e {tmp}/slow ]; do sleep 0.05; done
 \t@! grep -rqs BAD hub
 \t@mkdir -p {tmp}/green && touch {tmp}/green/$$(git rev-parse HEAD^{{tree}})
 handin:
@@ -86,13 +87,17 @@ def checked(repo: Path, tmp_path: Path, sha: str) -> None:
     (tmp_path / "green" / git(repo, "rev-parse", f"{sha}^{{tree}}")).touch()
 
 
+def small_given(card: str) -> dict[str, Any]:
+    return {"card": card, "check": "after", "tests": [f"tests/test_{card[-2:].lower()}.py"], "execute": True}  # fmt: skip
+
+
 def small(repo: Path, hub: Any, card: str, text: str = "x = 1\n") -> tuple[str, dict[str, Any]]:
     """A small approved change, and what its ship is given."""
     name = card[-2:].lower()
     sha = branch(repo, name, {f"hub/console/{name}.py": text, f"tests/test_{name}.py": "x = 1\n"})
     rows = [{"sha": s, "reviewer": "eng", "verdict": "APPROVE", "by": "eng"} for s in ("", sha)]
     hub.api[f"/v1/tasks/{card}/reviews"] = {"reviews": rows}
-    return sha, {"card": card, "check": "after", "tests": [f"tests/test_{name}.py"], "execute": True}  # fmt: skip
+    return sha, small_given(card)
 
 
 class Ship(threading.Thread):
@@ -274,3 +279,40 @@ def test_a_small_one_under_the_leads_own_hold_leaves_the_hold(line, hub, tmp_pat
     assert got["ok"] and "check passed" in got["steps"], got
     holder = turn.peek(str(line))["holder"]
     assert holder["kind"] == "hold" and holder["card"] == TWO
+
+
+def test_no_full_check_in_time_takes_it_back(line, hub, tmp_path, monkeypatch):
+    before = live(tmp_path)
+    monkeypatch.setenv("SHIP_BETWEEN_WAIT_S", "1")
+    monkeypatch.setenv("SHIP_BETWEEN_LIVE_S", "6")
+    (tmp_path / "slow").touch()  # a check that hangs, or stands in a long line
+    got = ship(line, small(line, hub, ONE)[0], **small_given(ONE))["output"]
+    (tmp_path / "slow").unlink()
+    assert not got["ok"] and "NO FULL CHECK" in got["line"] and live(tmp_path) == before, got
+    assert "told the team room" in got["line"]
+
+
+def test_one_that_comes_while_an_earlier_one_is_checked_gets_its_own(line, hub, tmp_path, monkeypatch):  # fmt: skip
+    (tmp_path / "slow").touch()
+    monkeypatch.setenv("SHIP_BETWEEN_WAIT_S", "1")
+    one = goes_live(line, hub, tmp_path, ONE)
+    good = live(tmp_path)
+    until(lambda: checks(tmp_path))
+    two = goes_live(line, hub, tmp_path, TWO, "x = 'BAD'\n")
+    (tmp_path / "slow").unlink()
+    assert one.end()["ok"]
+    got = two.end()
+    # the first one was green by itself: it stays, and its card too
+    assert not got["ok"] and f"rolled back: {good[:12]} is live again" in got["line"], got
+    assert live(tmp_path) == good and ONE not in got["line"] and len(checks(tmp_path)) == 2
+
+
+@pytest.mark.parametrize("path", ["hub/db/migrations/999_x.sql", "hub/console/migrations/9.sql"])
+def test_a_migration_is_never_a_small_one(line, hub, tmp_path, path):
+    sha = branch(line, "mig", {path: "CREATE TABLE t (x TEXT);\n", "tests/test_a1.py": "x = 1\n"})
+    rows = [{"sha": s, "reviewer": "eng", "verdict": "APPROVE"} for s in ("", sha)]
+    hub.api[f"/v1/tasks/{ONE}/reviews"] = {"reviews": rows}
+    main = git(line, "rev-parse", "HEAD")
+    got = ship(line, sha, **small_given(ONE))["output"]
+    assert not got["ok"] and f"not allowed: {path} is" in got["line"], got
+    assert git(line, "rev-parse", "HEAD") == main and not deploys(tmp_path)

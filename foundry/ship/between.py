@@ -3,10 +3,11 @@
 A small one (`check: after`) goes live after `make handin` and its own tests and gives the turn back at once. What is live without a
 full check is written down here, in ship-between.json in the git folder: at most MOST small ones at a time. They are checked by
   * the full check of the next release, which tests a later tree with them in it; or
-  * their own, when no release started within WAIT_S: in a worktree of its own, so main stays free; the last small one runs it.
+  * their own, when no release started within WAIT_S of the first one: in a worktree of its own, so main stays free; the ship of the
+    newest one runs it.
 A release whose own tree already passed a full check needs no second one because of small ones that went live under it: it goes
 live after hand-in and their tests, as if they had been shipped right after it, and the full check of both together follows.
-Red: what was live before the first small one (or that release without them) is deployed again, all their cards go back, and
+Red, or no answer within LIVE_S of the first one: what was live before the first small one (or that release without them) is deployed again, all their cards go back, and
 nothing more goes this way until a full check of a later tree is green."""
 
 from __future__ import annotations
@@ -22,9 +23,10 @@ from typing import Any
 MOST = 3  # a red check has at most this many small causes
 WAIT_S = float(os.environ.get("SHIP_BETWEEN_WAIT_S") or 600)
 SHIP_S = 1800  # a release that runs when the wait is over gets this much longer to check them too
-LAST_S = (
-    5000  # the runner stops a ship after 5400 s: a check that is not done by then is not called red
-)
+LIVE_S = float(
+    os.environ.get("SHIP_BETWEEN_LIVE_S") or 4500
+)  # the longest one is live without a green full check, while its ship lives
+LAST_S = 4500  # the runner stops a ship after 5400 s: time is left to take them back
 
 
 def on() -> bool:
@@ -36,7 +38,7 @@ class Unreadable(Exception):
 
 
 class Book:
-    """{"before": what to go back to, "small": [{card, head, tests}], "heads": every commit that was live with them in it, the last
+    """{"before": what to go back to, "small": [{card, head, tests, at: when it went live}], "heads": every commit that was live with them in it, the last
     one newest, "checker": pid of a check of their own, "red": bool}"""
 
     def __init__(self, git_dir: Path) -> None:
@@ -93,3 +95,21 @@ def cards(got: dict[str, Any]) -> list[str]:
 
 def tests(got: dict[str, Any]) -> list[str]:
     return sorted({t for s in got["small"] for t in s["tests"]})
+
+
+def since(got: dict[str, Any], otherwise: float) -> float:
+    """When the first of them went live."""
+    return float(got["small"][0].get("at") or otherwise) if got["small"] else otherwise
+
+
+def checked(got: dict[str, Any], head: str) -> dict[str, Any] | None:
+    """The book after a green full check of `head`: None when nothing newer is live. Small ones that came after it stay, and a red
+    check of theirs goes back to `head`. With a release on top everything stays as it was: together they are not checked yet."""
+    at = got["heads"].index(head) + 1 if head in got["heads"] else 0
+    later = got["heads"][at:]
+    if not later:
+        return None
+    rest = [s for s in got["small"] if s["head"] in later]
+    if at == 0 or len(rest) < len(later):
+        return got | {"checker": 0}
+    return got | {"before": head, "small": rest, "heads": later, "checker": 0}
