@@ -32,7 +32,9 @@ def test_the_ask_bar_is_on_every_page_and_chat_keeps_its_keys() -> None:
         qa.hub_cli(
             tmp, db, "agent", "create", "jarvis-orch", "--kind", "sdk_worker", "--tier", "local"
         )
-        with sqlite3.connect(db) as c:  # the new Home, as he has it: one page with the other screens' bar
+        with sqlite3.connect(
+            db
+        ) as c:  # the new Home, as he has it: one page with the other screens' bar
             c.execute("INSERT INTO hub_state(key, value, updated_at) VALUES ('board_mode','on','')")
         hub, port = qa.start_hub_free(tmp, db)
         base = f"http://127.0.0.1:{port}"
