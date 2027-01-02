@@ -24,7 +24,7 @@ ROWS = """(() => { const box = document.getElementById('ph-waits'), b = box.getB
     cut: all.filter(r => r.top < b.bottom - 1 && r.bottom > b.bottom + 1).length, box: b.bottom <= document.getElementById('ph-ask').getBoundingClientRect().top + 1}); })()"""
 
 
-@pytest.mark.parametrize("width, height, least", [(390, 844, 6), (360, 640, 3), (320, 568, 1)])
+@pytest.mark.parametrize("width, height, least", [(390, 844, 6), (360, 640, 3), (320, 568, 2)])
 def test_waiting_chats_show_in_whole_rows_with_a_count(width: int, height: int, least: int) -> None:
     exe = find_browser()
     if not exe:
