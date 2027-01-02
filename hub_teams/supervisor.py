@@ -109,6 +109,9 @@ SHELL_DEAD_S = (
 TRANSCRIPT_FRESH_S = 60.0  # a transcript written this recently: someone is using the session
 LOST_ALERT_S = 900.0  # without its identity this long: say so (it may never look idle)
 # DISK-HYGIENE: said under Needs you below the first figure, again a day later while it lasts, over only above the second
+BUILD_ROOM_GB = (
+    15  # what may go in Docker is asked for here, a little before tests and builds are held
+)
 DISK_LOW = 20 * 2**30
 DISK_CLEAR = 25 * 2**30
 DISK_REPEAT_S = 86400.0
@@ -1271,22 +1274,28 @@ class TeamSupervisor:
         back = claude is not None and size is not None and identity.session_of(claude.command) == was["session"]  # fmt: skip
         if not back and now - float(was["at"]) < renew.GONE_S:
             return
-        renew.save(base, {**done, "open": None})
         before = int(was["bytes"])
         if back and size is not None:
+            renew.save(base, {**done, "open": None})
             renew.note(base, f"refreshed {agent}: {renew.mb(before)} to {renew.mb(size)} MB, same conversation", before - size, now)  # fmt: skip
             self.log("refreshed", team=spec.slug, member=agent, before_mb=renew.mb(before), after_mb=renew.mb(size))  # fmt: skip
             return
-        renew.note(base, f"{agent} did not come back after its refresh: its team is off the list", 0, now)  # fmt: skip
         lead = spec.lead.agent_id
         resource_control.join(base, "refresh", spec.slug, lead, lead, False)
+        try:
+            self.api.send_dm(
+                lead,
+                f"{agent} was started again because its session had grown, and is not back in its conversation after "
+                f"{int(renew.GONE_S // 60)} minutes. Please look at it. Your team is off the refresh list until you join it again.",
+                {"kind": "team_refresh_failed", "team_id": spec.slug, "agent_id": agent},
+            )
+        except HUB_AWAY as e:  # it stays open for an hour, so a later look says it
+            self.log("refresh_untold", team=spec.slug, member=agent, error=str(e)[:120])
+            if now - float(was["at"]) < 6 * renew.GAP_S:
+                return
+        renew.save(base, {**done, "open": None})
+        renew.note(base, f"{agent} did not come back after its refresh: its team is off the list", 0, now)  # fmt: skip
         self.log("refresh_failed", team=spec.slug, member=agent)
-        self.api.send_dm(
-            lead,
-            f"{agent} was started again because its session had grown, and is not back in its conversation after "
-            f"{int(renew.GONE_S // 60)} minutes. Please look at it. Your team is off the refresh list until you join it again.",
-            {"kind": "team_refresh_failed", "team_id": spec.slug, "agent_id": agent},
-        )
 
     def _holds(self, spec: TeamSpec, m: Member) -> list[str]:
         """What this machine sees against closing the member now: the practice log's own look, made fresh."""
@@ -2154,11 +2163,11 @@ class TeamSupervisor:
         self.log("disk_low", free=left)
 
     def check_build_room(self, now: float, free: Callable[[], int] = disk_free) -> None:
-        """Under the floor at which `agent-job` holds tests and builds: the Agent Hub leads and the lead of every team that runs
+        """Under BUILD_ROOM_GB, before `agent-job` holds tests and builds (jobs.MIN_FREE_GB): the Agent Hub leads and the lead of every team that runs
         here are told, once a day, what may go and by whom. Nothing of Docker is ever cleared from here."""
         said = self.reg.base / "build_room.json"
         left = free()
-        if left >= jobs.MIN_FREE_GB * 1e9:
+        if left >= BUILD_ROOM_GB * 1e9:
             return
         try:
             last = float(json.loads(said.read_text())["at"])
@@ -2173,7 +2182,7 @@ class TeamSupervisor:
         except (OSError, ValueError, KeyError, TypeError):
             cache = ""
         line = (
-            f"Disk on {self.host}: {left / 1e9:.1f} GB free, so tests and builds wait. What may go is Docker's build cache{cache}: "
+            f"Disk on {self.host}: {left / 1e9:.1f} GB free; under {jobs.MIN_FREE_GB} tests and builds wait. What may go is Docker's build cache{cache}: "
             "the lead whose builds filled it runs `docker builder prune --filter until=48h` (no -a), with nothing building, and "
             "lists `docker system df` before and after. Never an image or a volume."
         )
@@ -2181,7 +2190,9 @@ class TeamSupervisor:
         for who in dict.fromkeys([*resource_control.approvers(), *running]):
             try:
                 self.api.send_dm(who, line, {"kind": "build_room", "host": self.host})
-            except ApiError as e:  # one that is gone must not keep it from the others
+            except (
+                HUB_AWAY
+            ) as e:  # one that is gone must not keep it from the others, nor send it to them twice
                 self.log("build_room_untold", to=who, error=str(e)[:120])
         said.write_text(json.dumps({"at": now}))
         self.log("build_room", free=left)

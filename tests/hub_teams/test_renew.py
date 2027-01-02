@@ -142,14 +142,24 @@ def test_one_that_begins_to_work_in_that_moment_is_left_and_keeps_its_turn(grown
     assert events(grown, "refresh_put_off") and renew.load(grown.reg.base)["members"] == {}
 
 
+def away(*_a: object, **_kw: object) -> None:
+    raise ConnectionError("the hub is away")
+
+
 @needs_tmux
 def test_one_that_does_not_come_back_takes_its_team_off_the_list(grown):
     base, now = grown.reg.base, grown.now
     renew.taken(base, grown.eng, grown.slug, 500 << 20, "a-session-it-is-not-in", now)
     ticks(grown, 1, renew.SEEN_S + 1)
     assert renew.load(base)["open"] and control.joined(base, "refresh")  # it may still be starting
+    say, grown.hub.send_dm = grown.hub.send_dm, away
     ticks(grown, 1, renew.GONE_S)
-    assert control.joined(base, "refresh") == {} and did(grown)[-1]["what"].startswith(f"{grown.eng} did not come back")  # fmt: skip
+    assert (
+        control.joined(base, "refresh") == {} and renew.load(base)["open"]
+    )  # off at once; the lead is told when the hub is back
+    grown.hub.send_dm = say
+    ticks(grown, 1)
+    assert renew.load(base)["open"] is None and did(grown)[-1]["what"].startswith(f"{grown.eng} did not come back")  # fmt: skip
     assert [to for to, _, data in grown.hub.dms if data.get("kind") == "team_refresh_failed"] == [grown.lead]  # fmt: skip
     ticks(grown, 4, 900)
     assert len(starts(grown, grown.eng)) == grown.before

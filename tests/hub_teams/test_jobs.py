@@ -706,17 +706,17 @@ def test_a_disk_that_cannot_be_read_holds_nothing(env):
     assert s["disk_free_gb"] is None and s["disk_hold"] == ""
 
 
-def test_without_a_setting_heavy_work_waits_under_15_gb(env):
+def test_without_a_setting_heavy_work_waits_under_12_gb(env):
     disk = env.dir / "disk"
     env.env.pop("AGENT_JOBS_MIN_FREE_GB", None)
     env.env["AGENT_JOBS_DISK_FILE"] = str(disk)
-    disk.write_text("14.9")
+    disk.write_text("11.9")
     held = [job(env, lane, lane, secs=0) for lane in ("test", "drill")]
     assert wait(lambda: all(env.status()[q]["queued"] for q in ("heavy", "drill")))
-    assert env.status()["disk_hold"] == "holding: disk is low (14.9 GB free, floor 15 GB)"
+    assert env.status()["disk_hold"] == "holding: disk is low (11.9 GB free, floor 12 GB)"
     assert job(env, "deploy", "ship", secs=0).wait(15) == 0  # a deploy is never held
     assert lines(env) == ["start-ship", "end-ship"]
-    swap(disk, "15.0")
+    swap(disk, "12.0")
     assert [p.wait(15) for p in held] == [0, 0]
 
 
