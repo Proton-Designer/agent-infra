@@ -170,7 +170,7 @@ card that names the old one.
   whose plist is older is simply not watched.
 
 ## Backups and restore
-**Is the database whole?** Every start of the hub looks first (`ops/dbguard.py`, read only, under a second). A damaged one is said in the hub's log and, by the heartbeat and without the hub, on Ayman's phone: which backup is whole and how many messages would be missing. Nothing is put in place by itself and the start goes on as ever; to restore see "Restore" below. A backup that fails is told to the lead of team `agent-hub`; a second failure in a row goes to Ayman's phone.
+**Is the database whole?** Every start of the hub looks first (`ops/dbguard.py`, read only, under a second). A damaged one is said in the hub's log and, by the heartbeat and without the hub, on Ayman's phone: which backup is whole and how many messages would be missing. `HUB_AUTO_RESTORE` in prod.env (`ops/dbrestore.py`) says what happens then: `practice` (also unset) adds which backup would be put back and what would be lost, and touches nothing; `on` puts back the newest backup that is whole and not dated ahead, before the hub starts, moves the damaged file and its `-wal`/`-shm` aside as `hub.db.damaged-<time>*` (never deleted) and says what was lost; `off` does nothing. It acts only when two different looks call the file damaged and it holds the hub's owner lock; never during a deploy, never after `prod.sh stop hub`, never while a `hub.db.bad` stands beside a missing database, and once a day at most (damaged again: it says so and stops). It looks at a start of the hub only. To restore by hand see "Restore" below. A backup that fails is told to the lead of team `agent-hub`; a second failure in a row goes to Ayman's phone.
 
 **Is it getting slower?** The nightly self-test writes one line of numbers a day to `<data>/measures.jsonl` (90 days kept): how long a message waits until it is read (only between agents that were there), rings, refusals, the longest standstill of the hub, answer times, the public door, sizes, memory. Look: `cd <deploy> && uv run --frozen --no-dev python -m ops measure --show 14`. "not known" = it could not be measured, never zero.
 
@@ -180,10 +180,10 @@ Nightly 03:15 `com.agent-infra.backup` runs `python -m ops backup` (it also rota
 
 **Restore drill (do it once a quarter):**
 1. `scripts/prod.sh status`; note the newest `backups/hub/hub-*.db`.
-2. `launchctl bootout gui/$(id -u)/com.agent-infra.hub` (stop the hub; `uninstall` is not needed).
+2. `scripts/prod.sh stop hub --why "restoring the database"` (not `launchctl bootout`: without the note the keeper starts the hub again in the middle; `uninstall` is not needed).
 3. `mv "$DATA/hub/hub.db"{,.bad}` and delete `hub.db-wal`/`hub.db-shm`; `install -m 600 "$DATA/backups/hub/hub-<stamp>.db" "$DATA/hub/hub.db"`.
 4. `scripts/prod.sh restore-check "$DATA/hub/hub.db"` → `integrity ok; rows: agents=…` plausible (it opens the file read-only; you can also run it on a backup BEFORE restoring it).
-5. `scripts/prod.sh restart hub`; `scripts/prod.sh status`. Agents keep working (tokens are in the DB); messages after the backup are gone.
+5. `scripts/prod.sh start hub`; `scripts/prod.sh status`. Agents keep working (tokens are in the DB); messages after the backup are gone.
 
 ## Rotating secrets
 - **Rotation reminder:** the hub posts a #ops system message when a permanent agent's newest live token is older than `HUB_TOKEN_ROTATE_DAYS` (default 90; `0` turns it off; checked hourly, `HUB_TOKEN_ROTATION_CHECK_INTERVAL_S`), at most once a week per agent, each audited as `token.rotation_reminder`. Rotating resets the age.

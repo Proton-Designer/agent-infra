@@ -1,0 +1,292 @@
+"""A damaged database is put back from the newest whole backup before the hub starts, only when `HUB_AUTO_RESTORE` says `on`. It
+replaces data, so what matters most is when it does nothing, and that nothing is ever deleted."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import sqlite3
+import time
+from collections import namedtuple
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from hub.db import owner
+from ops import backup as bk
+from ops import dbguard, dbrestore, hold, offnote
+from tests.ops.test_dbguard import break_it, make
+
+T0 = datetime(2026, 12, 30, 18, 0, tzinfo=UTC)
+NOW = (T0 + timedelta(days=2)).timestamp()
+
+
+class Live:
+    def __init__(self, tmp: Path) -> None:
+        self.data = tmp / "d"
+        self.db = self.data / "hub" / "hub.db"
+        self.backups = self.data / "backups" / "hub"
+        self.run = self.data / "run"
+        make(self.db, 300)
+        self.older = bk.backup_sqlite(self.db, self.backups, now=T0)
+        make(self.db, 400)
+        self.newest = bk.backup_sqlite(self.db, self.backups, now=T0 + timedelta(days=1))
+        make(self.db, 412)
+
+    def start(self, word: str | None = "on", now: float = NOW) -> str:
+        return dbrestore.before_start(self.db, self.backups, self.run, self.data, word, now=now)
+
+    def said(self, name: str = "restore") -> str:
+        path = self.run / "say" / f"{name}.txt"
+        return path.read_text() if path.exists() else ""
+
+    def files(self) -> dict[str, bytes]:
+        """Everything in the database's folder but the lock file, by name."""
+        return {
+            p.name: p.read_bytes()
+            for p in self.db.parent.iterdir()
+            if not p.name.endswith(".owner")
+        }
+
+
+@pytest.fixture
+def live(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_INFRA_DATA", str(tmp_path / "d"))
+    monkeypatch.delenv("AGENT_INFRA_OFF_DIR", raising=False)
+    return Live(tmp_path)
+
+
+def count(db: Path) -> int:
+    con = sqlite3.connect(db)
+    try:
+        assert con.execute("PRAGMA quick_check(1)").fetchone()[0] == "ok"
+        return con.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
+    finally:
+        con.close()
+
+
+def aside(live: Live) -> dict[str, bytes]:
+    return {name: body for name, body in live.files().items() if ".damaged-" in name}
+
+
+def hurt(live: Live, how: str) -> None:
+    if how == "page":
+        break_it(live.db, page=3)
+    elif how == "header":
+        with live.db.open("r+b") as f:
+            f.write(os.urandom(100))
+    elif how == "empty":
+        live.db.write_bytes(b"")
+    elif how == "missing":
+        live.db.unlink()
+
+
+@pytest.mark.parametrize("how", ["page", "header", "empty", "missing"])
+def test_on_puts_back_the_newest_whole_backup_and_keeps_the_damaged_file(live, how):
+    hurt(live, how)
+    damaged = live.db.read_bytes() if live.db.exists() else None
+    line = live.start()
+    assert "put back" in line and live.newest.name in line
+    assert count(live.db) == 400 and os.stat(live.db).st_mode & 0o777 == 0o600
+    kept = aside(live)
+    assert (
+        ([v for k, v in kept.items() if not k.endswith(("-wal", "-shm"))] == [damaged])
+        if damaged is not None
+        else not kept
+    )
+    assert (
+        "was put back by itself" in live.said()
+        and "minutes" in live.said()
+        and "/" not in live.said()
+    )
+    assert live.said("database") == "" and not list(live.db.parent.glob(".*restoring"))
+    assert live.newest.exists() and live.older.exists()
+
+
+def test_the_wal_and_shm_are_moved_with_the_damaged_file(live):
+    hurt(live, "header")
+    live.db.with_name("hub.db-wal").write_bytes(b"w" * 40)
+    live.db.with_name("hub.db-shm").write_bytes(b"s" * 40)
+    live.start()
+    kept = aside(live)
+    assert (
+        sorted(k.split("Z")[-1] for k in kept) == ["", "-shm", "-wal"]
+        and b"w" * 40 in kept.values()
+    )
+    assert not live.db.with_name("hub.db-wal").exists() and count(live.db) == 400
+
+
+def test_what_is_lost_is_said_in_messages_and_minutes(live):
+    with live.db.open("r+b") as f:
+        f.seek(0)
+        f.write(os.urandom(100))
+    os.utime(live.db, (NOW, NOW))
+    live.start()
+    assert "an unknown number of messages and 1440 minutes" in live.said()
+
+
+@pytest.mark.parametrize("word", [None, "", "practice", "On please"])
+def test_practice_says_what_it_would_do_and_touches_nothing(live, word):
+    hurt(live, "page")
+    before = live.files()
+    line = live.start(word)
+    assert "(practice)" in line and live.newest.name in line
+    assert "would be put back" in live.said("database") and "nothing was changed" in live.said(
+        "database"
+    )
+    assert live.files() == before and not (live.run / "restore.json").exists()
+
+
+def test_off_does_nothing_at_all(live):
+    hurt(live, "page")
+    before = live.files()
+    assert (
+        live.start("off") == ""
+        and live.files() == before
+        and live.said() == live.said("database") == ""
+    )
+
+
+def test_a_whole_database_and_a_first_start_are_left_alone(live, tmp_path):
+    before = live.files()
+    assert live.start() == "" and live.files() == before
+    shutil.rmtree(live.backups)
+    live.db.write_bytes(b"")
+    assert (
+        live.start() == "" and live.db.read_bytes() == b""
+    )  # empty and no backup: what a first start makes
+    live.db.unlink()
+    assert live.start() == "" and not live.db.exists()
+
+
+def test_a_look_that_cannot_tell_is_never_damage(live, monkeypatch):
+    before = live.files()
+    monkeypatch.setattr(dbguard, "state_of", lambda *a, **k: dbguard.CANNOT_TELL)
+    assert live.start() == "" and live.files() == before
+
+
+def test_one_look_alone_is_not_enough(live, monkeypatch):
+    """The first look says damaged, the long check finds nothing: nothing is replaced."""
+    real = dbguard.state_of
+    monkeypatch.setattr(
+        dbguard,
+        "state_of",
+        lambda p, *a, **k: dbguard.DAMAGED if p == live.db else real(p, *a, **k),
+    )
+    before = live.files()
+    assert live.start() == "" and live.files() == before
+
+
+def test_a_newer_backup_that_is_damaged_or_from_the_future_is_passed_over(live):
+    break_it(live.newest)
+    ahead = live.backups / f"hub-{datetime.fromtimestamp(NOW + 3600, UTC):%Y%m%dT%H%M%SZ}.db"
+    shutil.copy2(live.older, ahead)
+    hurt(live, "page")
+    assert live.older.name in live.start() and count(live.db) == 300
+
+
+def test_no_whole_backup_changes_nothing_and_says_so(live):
+    break_it(live.newest)
+    break_it(live.older)
+    hurt(live, "page")
+    before = live.files()
+    assert "no backup of it is whole" in live.start() and live.files() == before
+
+
+def test_without_room_everything_stays(live, monkeypatch):
+    hurt(live, "page")
+    before = live.files()
+    use = namedtuple("use", "total used free")
+    monkeypatch.setattr(dbrestore.shutil, "disk_usage", lambda p: use(10, 9, 1))
+    assert "not enough disk space" in live.start() and live.files() == before
+    assert "Everything is as it was" in live.said() and not (live.run / "restore.json").exists()
+
+
+@pytest.mark.parametrize("fail_at", [1, 2, 3, 4])
+def test_a_restore_that_fails_half_way_puts_every_file_back(live, monkeypatch, fail_at):
+    hurt(live, "page")
+    live.db.with_name("hub.db-wal").write_bytes(b"w")
+    live.db.with_name("hub.db-shm").write_bytes(b"s")
+    before = live.files()
+    real, calls = os.rename, []
+
+    def rename(a, b):
+        calls.append(1)
+        if len(calls) == fail_at:
+            raise OSError("no")
+        return real(a, b)
+
+    got = dbrestore.pick(live.backups, NOW)
+    assert got
+    with pytest.raises(OSError):
+        dbrestore.put_back(live.db, got, "X", rename=rename)
+    assert live.files() == before
+
+
+def test_damaged_again_within_a_day_stops_and_says_so(live):
+    hurt(live, "page")
+    live.start()
+    hurt(live, "header")
+    before = live.files()
+    line = live.start(now=NOW + 3600)
+    assert "I stopped" in line and "I stopped" in live.said() and live.files() == before
+    assert "put back" in live.start(now=NOW + 90_000)  # another day
+
+
+def test_never_during_a_deploy(live):
+    hurt(live, "page")
+    before = live.files()
+    fd = hold.take(str(live.data))
+    assert fd is not None
+    try:
+        assert "a deploy is at work" in live.start() and live.files() == before
+    finally:
+        os.close(fd)
+
+
+def test_never_while_the_hub_is_switched_off_by_a_person_but_a_reloads_note_is_no_reason(live):
+    hurt(live, "page")
+    before = live.files()
+    offnote.write(dbrestore.LABEL, "restoring by hand", None, os.getpid())
+    assert "switched off on purpose" in live.start() and live.files() == before
+    offnote.write(dbrestore.LABEL, "a reload", time.time() + 60, os.getpid())
+    assert "put back" in live.start()
+
+
+def test_never_in_the_middle_of_a_restore_by_hand(live):
+    os.rename(live.db, live.db.with_name("hub.db.bad"))
+    before = live.files()
+    assert "somebody is putting a copy back" in live.start() and live.files() == before
+
+
+def test_never_while_another_hub_has_the_database(live, monkeypatch):
+    hurt(live, "page")
+    before = live.files()
+    monkeypatch.setattr(owner, "WAIT_S", 0)
+    fd = owner.take(str(live.db), wait_s=0)
+    try:
+        assert "another hub" in live.start() and live.files() == before
+    finally:
+        os.close(fd)
+    assert "put back" in live.start()  # and it let its own lock go each time
+
+
+def test_the_hubs_start_asks_with_the_setting(live, monkeypatch, capsys):
+    import ops.__main__ as m
+
+    started = []
+    monkeypatch.setattr(m, "load_prod_env", lambda path: {"HUB_AUTO_RESTORE": "on"})
+    monkeypatch.setattr(m, "check_service", lambda *a: [])
+    monkeypatch.setattr(m, "service_env", lambda *a: {})
+    monkeypatch.setattr(m.os, "execve", lambda *a: started.append(a[1]))
+    monkeypatch.setattr(m.os, "chdir", lambda p: None)
+    hurt(live, "page")
+    m.main(["run", "brain-mcp"])
+    assert "DB-RESTORE" not in capsys.readouterr().err
+    m.main(["run", "hub"])
+    assert (
+        "DB-RESTORE: put back" in capsys.readouterr().err
+        and len(started) == 2
+        and count(live.db) == 400
+    )
