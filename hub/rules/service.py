@@ -15,6 +15,7 @@ from typing import Any
 
 import aiosqlite
 
+from hub.console import timefmt
 from hub.db.conn import Database
 from hub.db.util import new_id, now
 from hub.delivery import addressed, received
@@ -854,7 +855,7 @@ async def _schedule_fields(
     db: Database, body: Mapping[str, Any], old: aiosqlite.Row | None
 ) -> dict[str, Any]:
     have: dict[str, Any] = (
-        dict(old) if old is not None else {"tz": schedule.DEFAULT_TZ, "enabled": 1}
+        dict(old) if old is not None else {"tz": timefmt.zone_name(), "enabled": 1}
     )
     if "ruleset" in body:
         rs = await _ruleset_row(db, body["ruleset"])

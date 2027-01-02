@@ -9,6 +9,7 @@ from hub.agents.label import owner_label
 from hub.auth.deps import AuthContext, get_db
 from hub.console import brain_health as bh
 from hub.console.compress import Compressed
+from hub.console.text import clean
 from hub.dashboard import auth
 from hub.dashboard.router import render
 from hub.db.audit import audit
@@ -109,3 +110,39 @@ async def decide_proposal(
     else:
         note = "Rejected."
     return await _proposals(request, note)
+
+
+async def _company(request: Request, note: str = "") -> HTMLResponse:
+    """Item 30: the marked notes he has not answered for. Off (no such route at brain-mcp) shows nothing at all."""
+    raw, why = await bh.call(request.app.state, "GET", "/admin/company")
+    rows = [
+        {"id": str(r.get("id") or ""), "title": clean(r.get("title") or "?", 120), "doubtful": r.get("doubtful") is True}
+        for r in (raw or {}).get("waiting") or []
+        if isinstance(r, dict) and bh.valid_note(str(r.get("id") or ""))
+    ]  # fmt: skip
+    return render(
+        request, "console/_brain_company.html", off=why == bh.OFF["off"], why=why, note=note,
+        c={"rows": rows, "offered": int(raw.get("offered") or 0), "kept": int(raw.get("kept") or 0)} if raw else None,
+    )  # fmt: skip
+
+
+@router.get("/company", response_class=HTMLResponse)
+async def company(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HTMLResponse:
+    return await _company(request)
+
+
+@router.post("/company/{note_id}/{answer}", response_class=HTMLResponse)
+async def answer_company(
+    request: Request, note_id: str, answer: str, ctx: AuthContext = Depends(auth.owner)
+) -> HTMLResponse:
+    auth.check_csrf(request)
+    if answer not in ("offer", "keep") or not bh.valid_note(note_id):
+        raise HTTPException(404, "no such note")
+    done, why = await bh.call(request.app.state, "POST", f"/admin/company/{note_id}/{answer}")
+    async with get_db(request).write() as c:
+        await audit(c, ctx.agent_id, f"brain.company.{answer}", note_id, None, ok=done is not None)
+    if done is None:
+        said = f"Nothing changed. {why}"
+    else:
+        said = "Offered." if answer == "offer" else "Kept back."
+    return await _company(request, said)

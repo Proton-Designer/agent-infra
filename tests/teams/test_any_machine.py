@@ -22,12 +22,15 @@ def iso(ago_s: float = 0) -> str:
     return t.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
-async def report(hub, host: str, ago_s: float = 0) -> None:
+RUNS = '{"services": {"down": []}}'
+
+
+async def report(hub, host: str, ago_s: float = 0, metrics: str = RUNS) -> None:
     async with hub.db.write() as c:
         await c.execute(
-            "INSERT INTO machines(host, last_report_at, metrics) VALUES (?,?,'{}')"
-            " ON CONFLICT(host) DO UPDATE SET last_report_at=excluded.last_report_at",
-            (host, iso(ago_s)),
+            "INSERT INTO machines(host, last_report_at, metrics) VALUES (?,?,?)"
+            " ON CONFLICT(host) DO UPDATE SET last_report_at=excluded.last_report_at, metrics=excluded.metrics",
+            (host, iso(ago_s), metrics),
         )
 
 
@@ -77,16 +80,124 @@ async def test_down_says_why_for_a_running_or_paused_team_and_never_for_a_stoppe
 async def test_the_wizard_offers_a_machine_once_its_supervisor_reported(hub):
     c = await login(hub)
     wiz = (await c.get("/dashboard/agents/teams/new", headers=HX)).text
-    assert 'value="macbook" disabled' in wiz and "scripts/setup-macbook.sh --teams" in wiz
+    assert 'value="macbook"' not in wiz and "once its two host services report" in wiz
     assert 'value="mini" checked>' in wiz  # the default
     await report(hub, "macbook")
     wiz = (await c.get("/dashboard/agents/teams/new", headers=HX)).text
-    assert 'value="macbook" disabled' not in wiz and ">online<" in wiz
+    assert 'value="macbook">' in wiz and ">online<" in wiz
     await report(hub, "macbook", ago_s=600)
     wiz = (await c.get("/dashboard/agents/teams/new", headers=HX)).text
-    assert (
-        'value="macbook" disabled' not in wiz and "asleep or offline since" in wiz
-    )  # still offered: its run waits
+    # it may sleep: still offered, its run waits, and the page says so
+    assert 'value="macbook">' in wiz and "asleep: the team starts when it wakes" in wiz
+
+
+async def test_a_silent_machine_can_be_picked_only_if_it_may_sleep_and_had_its_services(
+    hub, monkeypatch
+):
+    c = await login(hub)
+
+    async def order(team_id: str, host: str = "macbook") -> tuple[int, str]:
+        made = spec(id=team_id, name=team_id, host=host, home_dir=f"/Users/x/dev/{team_id}")
+        r = await hub.client.post("/v1/teams", headers=hub.h(hub.admin), json=made)
+        return r.status_code, r.text
+
+    async def refused(team_id: str, why: str, host: str = "macbook") -> None:
+        code, text = await order(team_id, host)
+        assert code == 422 and why in text, text
+        wiz = (await c.get("/dashboard/agents/teams/new", headers=HX)).text
+        assert f'value="{host}" disabled' in wiz and why in wiz
+        assert "starts when it wakes" not in wiz
+
+    await report(hub, "macbook", 600, '{"services": {"down": ["team-supervisor"]}}')
+    await refused("t-lacks", "not running there: team-supervisor")
+    await report(hub, "macbook", 600)
+    monkeypatch.setattr(machines, "ALWAYS_ON", frozenset({"mini", "macbook"}))
+    await refused("t-always", "silent since")  # meant to run always: its silence is a fault
+    monkeypatch.undo()
+    await report(hub, "mini", 600)
+    await refused_own(c, order)
+    await report(hub, "mini")
+
+    code, text = await order("t-sleeps")
+    assert code == 201, text
+    sup = await supervisor(hub, "team-provisioner-macbook", "macbook")  # it wakes and asks
+    got = await hub.client.get("/v1/provision-runs?state=requested", headers=sup)
+    assert [r["team_id"] for r in got.json()["runs"]] == ["t-sleeps"]
+
+
+async def test_a_machine_that_says_nothing_of_its_services_can_be_picked_with_a_note(
+    hub, monkeypatch
+):
+    c = await login(hub)
+
+    async def order(team_id: str) -> tuple[int, str]:
+        made = spec(id=team_id, name=team_id, host="macbook", home_dir=f"/Users/x/dev/{team_id}")
+        r = await hub.client.post("/v1/teams", headers=hub.h(hub.admin), json=made)
+        return r.status_code, r.text
+
+    async def page() -> str:
+        return (await c.get("/dashboard/agents/teams/new", headers=HX)).text
+
+    await report(hub, "macbook", metrics="{}")
+    wiz = await page()
+    assert 'value="macbook">' in wiz and machines.UNSAID in wiz and machines.ASLEEP not in wiz
+    assert (await order("t-older"))[0] == 201
+    await report(hub, "macbook", 600, "{}")  # and asleep: both are said
+    wiz = await page()
+    assert 'value="macbook">' in wiz and f"{machines.ASLEEP}; {machines.UNSAID}" in wiz
+    assert (await order("t-older-sleeps"))[0] == 201
+    monkeypatch.setattr(machines, "ALWAYS_ON", frozenset({"mini", "macbook"}))
+    code, text = await order("t-older-always")  # silent although it should always run: as before
+    wiz = await page()
+    assert code == 422 and "MacBook: silent since" in text
+    assert 'value="macbook" disabled' in wiz and machines.UNSAID not in wiz
+
+
+async def refused_own(c, order) -> None:
+    code, text = await order("t-own", "mini")
+    assert code == 422 and "Mac mini: silent since" in text
+    wiz = (await c.get("/dashboard/agents/teams/new", headers=HX)).text
+    assert 'value="mini" disabled' in wiz and 'value="macbook" checked>' in wiz
+
+
+async def test_a_third_machine_needs_no_line_in_the_code(hub):
+    """It reports in, with the name it gives itself: the wizard, the team, the Agents page and the refusals use it."""
+    c = await login(hub)
+    sup = await supervisor(hub, "team-provisioner-workbench", "workbench")
+    url, new = "/v1/machines/workbench/metrics", "/dashboard/agents/teams/new"
+
+    async def says(**metrics) -> str:
+        r = await hub.client.put(url, headers=sup, json={"metrics": {"cores": 8, **metrics}})
+        assert r.status_code == 200, r.text
+        return (await c.get(new, headers=HX)).text
+
+    wiz = await says(name="Bench <b>1", services={"down": []})
+    assert 'value="workbench">' in wiz and "> Workbench " in wiz  # not a name: its id does
+    wiz = await says(name="Work bench", services={"down": []})
+    assert 'data-name="Work bench"' in wiz and 'value="workbench">' in wiz
+    wiz = await says(name="Work bench", services={"down": ["hub-node"]})
+    assert 'value="workbench" disabled' in wiz and "not running there: hub-node" in wiz
+    made = spec(host="workbench")
+    r = await hub.client.post("/v1/teams", headers=hub.h(hub.admin), json=made)
+    assert r.status_code == 422 and "Work bench: not running there: hub-node" in r.text
+    wiz = await says(name="Work bench")  # an older supervisor: no word about its services
+    assert 'value="workbench">' in wiz and "an older version runs there" in wiz
+    await says(name="Work bench", services={"down": []})
+    t = await make_team(hub, host="workbench")
+    got = await hub.client.get("/v1/provision-runs?state=requested", headers=sup)
+    assert len(got.json()["runs"]) == 1  # its own supervisor is asked to build it
+    async with hub.db.write() as w:
+        await w.execute("UPDATE teams SET status='running' WHERE id='kg2'")
+        await w.execute("UPDATE agents SET machine='workbench' WHERE id='kg2-lead-1'")
+    assert "Work bench" in (await c.get("/dashboard/agents")).text
+    async with hub.db.write() as w:
+        await w.execute("UPDATE machines SET last_report_at=? WHERE host='workbench'", (iso(600),))
+    page = (await c.get("/dashboard/agents/teams/kg2")).text
+    assert "Work bench asleep or offline" in page
+    r = await t.call("owner", "POST", "/v1/teams/kg2/stop")
+    assert r.status_code == 409 and "Work bench is asleep" in r.text
+    r = await t.call("owner", "PATCH", "/v1/teams/kg2", json={"host": "nowhere"})
+    assert r.status_code == 422 and "no team-supervisor has reported from nowhere" in r.text
 
 
 async def test_a_team_cannot_be_made_on_a_machine_nobody_has_set_up(hub):

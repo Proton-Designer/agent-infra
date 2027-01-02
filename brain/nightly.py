@@ -7,12 +7,14 @@ only: no titles, no text, no model."""
 from __future__ import annotations
 
 import datetime as dt
+import json
 import logging
 import os
 import subprocess
 import sys
 import time
 from collections import Counter
+from pathlib import Path
 from typing import Any
 
 from brain import detectors, doctor, findings, index_note, rebuild_diff
@@ -120,6 +122,56 @@ def _ids(lines: list[str]) -> list[str]:
     return list(dict.fromkeys(found))[:IDS_IN_NOTICE]
 
 
+def _full(path: str) -> Path:
+    return Path(path).expanduser()
+
+
+def _there(path: str) -> bool:
+    return _full(path).is_file()
+
+
+def _write_report(path: str, report: dict[str, Any]) -> None:
+    out = Path(path).expanduser()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(report, indent=2) + "\n")
+
+
+async def score(questions_path: str, report_path: str, reader: Any, config: str) -> str:
+    """The owner's fixed questions against the search brain-mcp serves; the report is what the console's Brain tab shows.
+    No question file = off. A question that has no answering note yet must name an id that does not exist, or it is skipped."""
+    from brain.eval import questions, runner
+
+    if not _there(questions_path):
+        return "no question file"
+    asked = questions.load(_full(questions_path))
+    report = await runner.evaluate(reader, runner.caller(), asked, config)
+    _write_report(report_path, report)
+    return f"{report['configs'][config]['overall']['questions']} questions asked"
+
+
+async def ask_live(config: Any) -> str:
+    """`score` on the live graph with brain-mcp's own settings (`config` = BrainMcpSettings)."""
+    if not _there(config.eval_questions):
+        return "no question file"  # off: nothing is connected to, and no password is read
+    from neo4j import AsyncGraphDatabase
+
+    from brain.mcp.reader import Neo4jReader
+
+    embedder = None
+    if config.embeddings == "ollama":
+        from brain.embed import OllamaEmbedder
+
+        embedder = OllamaEmbedder(config.ollama_url, config.embed_model)
+    async with AsyncGraphDatabase.driver(
+        config.neo4j_uri,
+        auth=(config.neo4j_user, config.neo4j_secret()),
+        notifications_min_severity="OFF",
+    ) as driver:
+        reader = Neo4jReader(driver, config.neo4j_database, embedder)
+        served = "v2" if config.search == "hybrid" else "hybrid"
+        return await score(config.eval_questions, config.eval_report, reader, served)
+
+
 async def run(
     *,
     drive: Any,
@@ -133,6 +185,7 @@ async def run(
     notify: Any,  # async (kind, numbers, ids) -> bool
     now: dt.datetime,
     can_tell: bool = True,  # False: no hub is configured, so no notice can ever leave
+    ask: Any = None,  # async () -> str: the nightly questions
 ) -> dict[str, Any]:
     """One night. Returns the stored row. A step that fails is recorded in the row (class name only); the others still run."""
     day, errors = now.date().isoformat(), []
@@ -163,6 +216,14 @@ async def run(
     except Exception as e:  # noqa: BLE001
         errors.append(f"detectors:{type(e).__name__}")
         unexplained = unexplained or not isinstance(e, SLEEP_SHAPED)
+    asked = None
+    if ask is not None:
+        try:
+            asked = await ask()
+            log.info("nightly questions: %s", asked)
+        except Exception as e:  # noqa: BLE001  (a broken question file is said, the night goes on)
+            errors.append(f"eval:{type(e).__name__}")
+            unexplained = unexplained or not isinstance(e, SLEEP_SHAPED)
     notes, edges = await graph.detector_view()
     row = {"day": day, **graph_numbers(notes, edges)}
     row["open_findings"] = findings.counts(state_path)
@@ -171,6 +232,8 @@ async def run(
     if (slept := slept_total() - asleep_before) > SLEPT_S:  # said as sleep, never as an error
         row["slept_s"] = int(slept)
         log.warning("ran during sleep/DarkWake: the Mac slept %d s inside this run", slept)
+    if asked is not None:
+        row["eval"] = asked
     row["errors"] = errors
     history = [r for r in await state.scorecards(60) if r["day"] < day]
     await state.put_scorecard(day, row)
@@ -187,6 +250,7 @@ async def run(
 
 async def run_live(settings: Any, usage_db: str, now: dt.datetime | None = None) -> dict[str, Any]:
     from brain.events import HubEvents
+    from brain.mcp.config import BrainMcpSettings
     from brain.service import build
 
     hub = (
@@ -219,6 +283,7 @@ async def run_live(settings: Any, usage_db: str, now: dt.datetime | None = None)
             notify=notify,
             now=now or dt.datetime.now().astimezone(),
             can_tell=hub is not None,
+            ask=lambda: ask_live(BrainMcpSettings()),
         )
     except Exception:  # the whole night failed (no Drive, no graph): Ayman hears of that too
         await notify("nightly_failed", {"value": 1}, [])

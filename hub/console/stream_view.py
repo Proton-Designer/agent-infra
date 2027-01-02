@@ -255,7 +255,7 @@ def phone(b: dict[str, Any]) -> dict[str, Any]:
         if any((x["pid"], x["text"]) == (e["pid"], e["text"]) for x in events):
             continue
         events.append(e)
-    n = st["count"]
+    n = b.get("count", st["count"])  # the hub's one number, the pad's items too
     # the newest figure there is; an old one is shown dim, "–" only when there never was one
     readings = [
         (bool(p.get("stale")), w["used_pct"])

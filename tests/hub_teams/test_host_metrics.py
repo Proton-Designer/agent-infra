@@ -228,7 +228,7 @@ def test_services_down_is_loaded_and_running_not_just_loaded():
         "tailscaled",
     ]  # not listed at all = down too
     assert h.services_down("macbook", got) == []  # hub-node and the supervisor run
-    assert h.services_down("elsewhere", got) is None and h.services_down("mini", {}) is None
+    assert h.services_down("elsewhere", got) == [] and h.services_down("mini", {}) is None
 
 
 def test_the_hub_keeps_exactly_the_names_the_supervisor_can_report():
