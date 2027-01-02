@@ -60,6 +60,7 @@ class World:
     paused: bool = False
     off: frozenset = frozenset()  # services that somebody switched off on purpose
     on: frozenset = frozenset()  # services that may really be repaired
+    mending: bool = False  # the .venv gets its try in this run (ops/venv_repair.py)
 
 
 @dataclass(frozen=True)
@@ -129,6 +130,8 @@ def _number(x: Any) -> bool:
 
 def quiet_because(world: World, last: Any) -> str:
     """Why nothing is judged in this run; "" = it is."""
+    if world.mending:
+        return "the Python folder is being mended"
     if world.deploying:
         return "a deploy is at work"
     if world.paused:

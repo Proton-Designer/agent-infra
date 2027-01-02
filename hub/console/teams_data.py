@@ -78,7 +78,7 @@ def _clock(v: str) -> str:
     return f"{h % 12 or 12}{mins} {'AM' if h < 12 else 'PM'}"
 
 
-def describe_policies(p: dict[str, Any]) -> list[tuple[str, str]]:
+def describe_policies(p: dict[str, Any], no_five_hour: bool = False) -> list[tuple[str, str]]:
     """The policies as sentences a person reads (label, text); the raw values stay in the data."""
 
     def g(k: str) -> str:
@@ -112,7 +112,13 @@ def describe_policies(p: dict[str, Any]) -> list[tuple[str, str]]:
             "Usage",
             "No usage pause"
             if u in ("", "off")
-            else f"Pauses at {u}% of the 5-hour limit, resumes after reset",
+            else f"Pauses at {u}% of the 5-hour limit, resumes after reset"
+            + (
+                ". Claude does not report the 5-hour limit for this account now, so this pause cannot happen: Claude's own "
+                "limit message stops the team"
+                if no_five_hour
+                else ""
+            ),
         )
     )
     w = g("weekly_guard")

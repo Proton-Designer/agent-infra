@@ -80,7 +80,7 @@ async def test_the_gate_sees_them_and_says_when_the_indexer_was_last_heard(hub: 
     await lib.add_changes(hub.db, 3, T0)
     await check(hub, 5, gate)
     first, then = [r["reason"] for r in librarian_gate_log.read(gate.log_file)]
-    assert first.startswith("no work") and first.endswith("(last report of the indexer: never)")
+    assert first == "no work: the indexer's report is switched off or has never come"
     assert then == "no usage data"  # it got past "no work"
 
 

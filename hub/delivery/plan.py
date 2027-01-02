@@ -17,7 +17,11 @@ Weekly pace = used % of the week over elapsed % of the week. States:
   CONSERVE   5-hour >= 80 %, or the week is at or ahead of even pace (only once PACE_MIN_USED % is used: on the first day a few
              percent is many times "pace" and says nothing)
   NORMAL     otherwise
-  UNKNOWN    no fresh 5-hour figure"""
+  UNKNOWN    no fresh 5-hour figure (and the week alone says neither of the first two)
+
+Claude sends either window alone (it drops one once its reset time has passed). A missing one is never 0 and never "plenty": it is
+None and named in `not_reported`. A reading without the 5-hour window cannot be ordered by sign 1; it speaks for the week once no
+session has an open 5-hour window."""
 
 from __future__ import annotations
 
@@ -41,14 +45,35 @@ CALM_S = 1800  # an easing is only said once the louder state is this old: no li
 DEFAULT_ACCOUNT = "main"
 SAME_WINDOW_S = 120  # sessions of one account name the same reset a little differently
 RESET_AGREE = 2  # distinct sessions that must report the lower figure (inside one 5-hour window) for it to be a reset
-_READINGS = (
-    "SELECT agent_id, five_hour_pct, five_hour_resets_at, seven_day_pct, seven_day_resets_at, captured_at FROM agent_usage"
-    " WHERE account=?"
-)
+_ALIASES: dict[
+    str, str
+] = {}  # another name a machine gives an account (its Claude folder) -> the account's label
 UNKNOWN, NORMAL, CONSERVE, EXHAUSTED = "UNKNOWN", "NORMAL", "CONSERVE", "EXHAUSTED"
 RANK = {NORMAL: 0, CONSERVE: 1, EXHAUSTED: 2}
 
 router = APIRouter(tags=["presence"])
+
+
+def configure_aliases(pairs: list[str]) -> None:
+    """HUB_PLAN_ACCOUNT_ALIASES, "other name=label". A stated fact only: accounts are never matched by their figures."""
+    _ALIASES.clear()
+    for other, _, label in (x.partition("=") for x in pairs):
+        if other.strip() and label.strip():
+            _ALIASES[other.strip()] = label.strip()
+
+
+def canonical(account: str) -> str:
+    return _ALIASES.get(account, account)
+
+
+async def _readings(c: Any, account: str) -> list[Any]:
+    """Every session's reading of the account, under any of its names (old rows keep the name they came with)."""
+    names = [account, *(other for other, label in _ALIASES.items() if label == account)]
+    sql = (
+        "SELECT agent_id, five_hour_pct, five_hour_resets_at, seven_day_pct, seven_day_resets_at, captured_at FROM agent_usage"
+        f" WHERE account IN ({','.join('?' * len(names))})"
+    )
+    return list(await (await c.execute(sql, names)).fetchall())
 
 
 def _iso(d: datetime) -> str:
@@ -80,7 +105,12 @@ def window(
             newest is not None
         ):  # sessions of one window stamp its end a little differently: group like the week does
             floor = _iso(_t(newest) - timedelta(seconds=SAME_WINDOW_S))
-            open_ = [r for r in open_ if (r["five_hour_resets_at"] or "") >= floor]
+            open_ = [
+                r
+                for r in open_
+                if (r["five_hour_resets_at"] or "") >= floor
+                or (r["five_hour_resets_at"] is None and newest <= ts and r["captured_at"] > newest)
+            ]
     open_ = _after_reset(open_, pct)
     undated = [r for r in have if r[resets] is None and r["captured_at"] >= fresh]
     return max((r[pct] for r in open_ + undated), default=None), latest
@@ -103,7 +133,7 @@ async def record_series(c: Any, row: dict[str, Any], account: str, now: datetime
     account's figures (see `window`), not the one session's."""
     if now - _t(row["c"]) > timedelta(seconds=STALE_S):
         return  # an old file read again: not a point of the series
-    rows = await (await c.execute(_READINGS, (account,))).fetchall()
+    rows = await _readings(c, account)
     five, _ = window(rows, "five_hour_pct", "five_hour_resets_at", now)
     week, week_resets = window(rows, "seven_day_pct", "seven_day_resets_at", now)
     bucket = _iso(datetime.fromtimestamp(_t(row["c"]).timestamp() // BUCKET_S * BUCKET_S, UTC))
@@ -130,14 +160,14 @@ def judge(
         if elapsed > 0:
             ratio = week / elapsed
             ahead = week - elapsed
-    if five is None:
-        state = UNKNOWN
-    elif five >= FIVE_EXHAUSTED or (week or 0) >= WEEK_EXHAUSTED:
+    if (five or 0) >= FIVE_EXHAUSTED or (week or 0) >= WEEK_EXHAUSTED:
         state = EXHAUSTED
-    elif five >= FIVE_CONSERVE or (
+    elif (five or 0) >= FIVE_CONSERVE or (
         ratio is not None and ratio >= 1.0 and (week or 0) >= PACE_MIN_USED
     ):
         state = CONSERVE
+    elif five is None:
+        state = UNKNOWN
     else:
         state = NORMAL
     return {
@@ -153,7 +183,9 @@ async def usage(
 ) -> dict[str, Any]:
     """The account's figures, judged. Figures that cannot be trusted are None."""
     now = now or datetime.now(UTC)
-    rows = await db.fetchall(_READINGS, (account,))
+    account = canonical(account)
+    async with db.read() as c:
+        rows = await _readings(c, account)
     newest = max((r["captured_at"] for r in rows), default=None)
     age = None if newest is None else max(0, int((now - _t(newest)).total_seconds()))
     five = week = None
@@ -167,6 +199,9 @@ async def usage(
     return {
         "account": account,
         "state": said["state"],
+        "not_reported": []  # windows a fresh reading does not have
+        if five is None and week is None
+        else [name for name, v in (("five_hour", five), ("seven_day", week)) if v is None],
         "five_hour": None if five is None else {"used_pct": five, "resets_at": five_resets},
         "seven_day": None
         if week is None
@@ -184,12 +219,12 @@ async def usage(
 
 async def accounts(db: Database) -> list[str]:
     rows = await db.fetchall("SELECT DISTINCT account FROM agent_usage ORDER BY account")
-    return [r["account"] for r in rows]
+    return sorted({canonical(r["account"]) for r in rows})
 
 
 async def account_of(db: Database, agent_id: str) -> str | None:
     r = await db.fetchone("SELECT account FROM agent_usage WHERE agent_id=?", (agent_id,))
-    return None if r is None else r["account"]
+    return None if r is None else canonical(r["account"])
 
 
 async def saving(db: Database, agent_id: str, now: datetime | None = None) -> bool:
