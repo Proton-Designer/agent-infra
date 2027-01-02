@@ -452,3 +452,9 @@ async def test_each_state_of_the_node_row_is_worded_for_what_it_is():
         panel = await home.system_panel(None, None, console_service._service_items([row]))  # type: ignore[arg-type]
         (only,) = panel["problems"]
         assert said in only["text"] and ": " not in only["text"], (row.detail, only["text"])
+
+
+def test_a_task_update_does_not_break_home():
+    """Every task_update carries `task` as the card's id: Home reads it for questions and must not die of it."""
+    assert home._asks('{"task": "01X", "state": "completed"}') == []  # noqa: SLF001
+    assert home._asks('{"task": {"asks": ["Which colour?"]}}') == ["Which colour?"]  # noqa: SLF001
