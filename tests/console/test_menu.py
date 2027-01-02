@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from hub.console.board_trial_view import MODE_WORDS
 from hub.facts import service as facts
 from hub.trust import service as trust
 from tests.console.test_board_settings import put
@@ -20,7 +21,7 @@ SIX = [
 ]  # fmt: skip
 AGENTS_TABS = {"/dashboard/agents": "Agents", "/dashboard/board/owners": "Who owns what"}
 SETTINGS_TABS = {
-    "/dashboard/board/settings": "Source Ingestion", "/dashboard/rules": "Agent rules",
+    "/dashboard/board/settings": "Source Ingestion", "/dashboard/board/trial": "Trial", "/dashboard/rules": "Agent rules",
     "/dashboard/security": "Security", "/dashboard/setup": "System", "/dashboard/board/about": "About you",
 }  # fmt: skip
 
@@ -61,15 +62,19 @@ async def test_on_the_menu_is_the_six_and_every_old_page_is_a_tab(hub):
     assert (old.status_code, old.headers["location"]) == (303, "/dashboard")
 
 
-async def test_the_trial_tab_shows_only_while_the_sorter_is_not_off(hub):
+async def test_the_trial_page_stands_while_sorting_is_off_and_says_so_at_its_top(hub):
+    """Item 11: what Haiku chooses from and what it learned can be read and set before sorting is switched on."""
     await put(hub, "board_mode", "on")
     c = await login(hub)
-    assert "/dashboard/board/trial" not in _tabs((await c.get("/dashboard/rules")).text)
+    assert _tabs((await c.get("/dashboard/rules")).text)["/dashboard/board/trial"] == "Trial"
+    page = (await c.get("/dashboard/board/trial")).text
+    assert MODE_WORDS["off"] in page
     board = hub.app.state.board
     board.collect = replace(board.collect, sorter_accounts=("/claude/atlas",))
     await put(hub, "sorter_account", "/claude/atlas")
     await put(hub, "sorter_mode", "shadow")
-    assert _tabs((await c.get("/dashboard/rules")).text)["/dashboard/board/trial"] == "Trial"
+    page = (await c.get("/dashboard/board/trial")).text
+    assert MODE_WORDS["off"] not in page and MODE_WORDS["shadow"] in page
 
 
 async def _seed(hub) -> str:
