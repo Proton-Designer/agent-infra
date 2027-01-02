@@ -172,6 +172,27 @@ def test_the_new_home_in_a_browser(asks: int, nobodys: int) -> None:
             page.click("[data-qa=route-row] .v3-sure button[type=submit]")
             qa.until(page, COUNT.format("route-row") + " === 0", "the item gone")
             qa.until(page, f"document.getElementById('nav-needs').textContent === '{asks}'", "the count")  # fmt: skip
+        if not asks:  # a story of the news becomes a task, and the drawer then leads to it
+            news = "document.getElementById('ns-n0').click()"  # the line moves: not by the pointer
+            page.js(news)
+            qa.until(page, "!!document.getElementById('nw-n0-task')", "the news drawer")
+            page.click("#nw-n0-task")
+            qa.until(page, "!!document.querySelector('#ntform [name=news]')", "the form")
+            title = "document.querySelector('#ntform [name=title]').value"
+            assert page.js(title).startswith("Look into: Line 0")
+            page.js("document.querySelector('#ntform [name=project]').value = 'none'")
+            if shots:
+                page.shot(Path(shots) / "news-task.png")
+            page.click("#ntform [type=submit]")
+            qa.until(page, "!!document.querySelector('.nt-toast')", "said that it was added")
+            qa.until(page, "document.getElementById('t-drawer').hidden", "the drawer closed")
+            page.js(news)
+            qa.until(page, "!!document.querySelector('#nw-n0-task[data-drawer]')", "the way to the task")  # fmt: skip
+            if shots:
+                page.shot(Path(shots) / "news-made.png")
+            page.click("#nw-n0-task")
+            qa.until(page, "document.getElementById('t-drawer').textContent.includes('From News')", "the task")  # fmt: skip
+            page.goto(f"{base}/dashboard", 1.0)
         # left and opened again without a page load: the bar leaves with Home and comes back, and still sends
         page.js("window.__same = 1")
         page.click("a[href='/dashboard/work']")

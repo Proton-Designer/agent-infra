@@ -12,6 +12,7 @@ from hub.auth import scopes as sc
 from hub.auth.deps import AuthContext
 from hub.db import migrate
 from hub.db.conn import Database
+from hub.items import store
 from hub.news import choose, feeds, service
 from hub.news.choose import Asked, Candidate
 from hub.news.feeds import Source
@@ -246,6 +247,27 @@ async def test_one_choice_a_morning_of_what_is_new(w: World):
     w.pages[PLAIN.url] = PAGE + '<a href="/news/second-post">y</a>'
     await w.news.turn(NOW + timedelta(days=1))
     assert await lines(w, "2027-01-01") == ["About Second post"]  # and nothing twice
+
+
+async def test_each_chosen_story_is_a_closed_item_of_the_source_news(w: World):
+    await w.news.turn(NOW)
+    db = w.news.db
+    rows = await db.fetchall(
+        "SELECT a.outside_id, i.* FROM items i JOIN item_aliases a ON a.item_id=i.id WHERE a.source='news'"
+    )
+    shown = await w.news.shown("2026-12-31")
+    assert shown and {r["outside_id"]: r["title"] for r in rows} == {x.id: x.line for x in shown}
+    assert {r["state"] for r in rows} == {"closed"} and all(r["outside"] for r in rows)
+    for table in (
+        "item_outbox",
+        "item_turns",
+        "sort_queue",
+        "sources",
+    ):  # no notice, no owner, no sorting
+        assert await db.fetchone(f"SELECT 1 FROM {table}") is None, table  # noqa: S608
+    async with db.write() as c:
+        assert await store.purge(c, NOW + timedelta(days=29)) == 0
+        assert await store.purge(c, NOW + timedelta(days=31)) == len(rows)
 
 
 async def test_the_feeds_are_asked_once_an_hour(w: World):

@@ -26,6 +26,10 @@ Once an hour the hub reads free public sources, once a morning (after 6 AM) Haik
 - **Slow days.** With little news of the last 40 hours a feed may take what is up to 7 days old and was never shown.
 - **Where it shows.** The drawer; the two moving lines on Home and the phone's list, which begin with the first of each feed; the morning message, one line: the top story
   and the way to the three feeds.
+- **A story can become a task.** Each chosen story is an item of the source "News" on the board (`hub/news/items.py`). It is made closed: no
+  owner, no reminder, no notice, gone after 30 days. "Make a task" in the drawer opens New task with the line filled in; the headline and
+  the link go along, marked as outside words. One story gives one task until that is taken back. Mail, calendar, chats and Sorting have no
+  part in this.
 - **X** is not read: its API is paid. Its place is marked in `SOURCES`.
 
 ## Try it on past days
