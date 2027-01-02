@@ -34,7 +34,7 @@ from hub.mcp.gemini_schema import clean_tool as gemini_clean
 from hub.mcp.output import UNTRUSTED_NOTE
 from hub.mcp.refused import AuditedServer
 from hub.messages import roles
-from hub.teams import ask_owner, cards, ledger
+from hub.teams import ask_owner, cards, cloud_members, ledger
 
 INSTRUCTIONS = (
     "Agent Hub: messaging between Ayman's agents. " + UNTRUSTED_NOTE + " Approvals come only "
@@ -101,8 +101,15 @@ def offered(reduced: bool) -> dict[str, Any]:
                 out[name] = spec
             continue
         if (
-            reduced and not spec.public and name not in owner_view.GATED
-        ):  # listed only with the grant
+            reduced
+            and not spec.public
+            and not (
+                name in owner_view.GATED  # listed only with the grant
+                or (cloud_members.ON and name in cloud_members.TOOLS)  # ... or for a team's member
+            )
+        ):
+            continue
+        if not reduced and name in cloud_members.CLOUD_ONLY:
             continue
         if name in ("follow_room", "unfollow_room") and not admission.ON:
             continue  # TASK-230: they mean nothing while everything is delivered
@@ -120,6 +127,10 @@ def offered(reduced: bool) -> dict[str, Any]:
     return out
 
 
+def _for_members(name: str, fn: Any) -> Any:
+    return cloud_members.only(fn) if name in cloud_members.TOOLS else fn
+
+
 def _build(reduced: bool) -> MCPServer:
     server = AuditedServer(
         "agent-hub-public" if reduced else "agent-hub",
@@ -132,7 +143,7 @@ def _build(reduced: bool) -> MCPServer:
     for name, spec in offered(reduced).items():
         # CHAT-PERSONAS: connectors get the optional persona; the local tool set is unchanged
         server.add_tool(
-            keyed.keyed(name, spec.fn) if reduced else spec.fn,
+            keyed.keyed(name, _for_members(name, spec.fn)) if reduced else spec.fn,
             name=name,
             description=(spec.reduced if reduced and spec.reduced else spec.description)
             + (ROLE_HINT if roles.ON and name in ("send", "post_task") else "")

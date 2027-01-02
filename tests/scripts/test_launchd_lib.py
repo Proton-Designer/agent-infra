@@ -110,6 +110,7 @@ def test_always_failing_bootstrap_exits_1_with_the_manual_command(rig):
     )
 
 
+@pytest.mark.guard
 def test_the_default_wait_for_the_old_job_outlasts_launchds_20s_exit_timeout():
     s = LIB.read_text()
     m = re.search(r"LAUNCHD_GONE_S:-(\d+)", s)
@@ -185,6 +186,7 @@ def test_every_installer_sources_the_lib_and_calls_launchd_reload(name):
     )
 
 
+@pytest.mark.guard
 def test_prod_sh_installs_and_restarts_through_the_helper():
     s = (ROOT / "scripts" / "prod.sh").read_text()
     assert "launchd_reload" in s and not re.search(r"launchctl bootstrap", s)
@@ -567,6 +569,7 @@ def test_a_pid_whose_tree_is_every_process_is_never_reaped(rig, pid):
     assert not marker.exists() and rig.lines("bootstrap")
 
 
+@pytest.mark.guard
 def test_prod_restart_and_install_ask_for_the_reap():
     s = (ROOT / "scripts" / "prod.sh").read_text()
     # install, start, restart, and the last try after a failed rollback

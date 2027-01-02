@@ -272,6 +272,7 @@ def test_only_the_biggest_grown_service_and_never_during_a_release(tmp_path):
     assert any("file watching holds 5 GB" in s for s in said)
 
 
+@pytest.mark.guard
 def test_nothing_in_it_can_restart_anything():
     source = Path(refresh.__file__).read_text()
     for word in (

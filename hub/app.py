@@ -90,6 +90,7 @@ from hub.limits.api import router as limits_router
 from hub.logging import configure_logging
 from hub.machines import incidents, message_probe
 from hub.machines.api import router as machines_router
+from hub.machines.away import AwayJobs
 from hub.mcp import McpHub, board_tools
 from hub.mcp import skills as mcp_skills
 from hub.messages import attention, breaks, roles, system_posts
@@ -110,7 +111,7 @@ from hub.rules import tick as rules_tick
 from hub.rules.api import router as rules_router
 from hub.scratch import service as scratch
 from hub.scratch.router import ClaudeRouter
-from hub.teams import ask_owner, blocked_clock, derive, truth
+from hub.teams import ask_owner, blocked_clock, cloud_members, derive, truth
 from hub.teams.api import router as teams_router
 from hub.teams.binding_api import router as binding_router
 from hub.teams.cards import router as cards_router
@@ -500,6 +501,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.state.notifier = Notifier()
     app.state.signins = claude_signin.Attempts()  # memory only: a restart forgets them
+    app.state.away = AwayJobs()  # as above
     app.state.brain_cache = brain_hook(settings)
     app.state.auth_limiter = make_limiter()
     app.state.denials = Denials()
@@ -571,6 +573,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         settings.chat_keys
     )  # before the tool sets are built: they carry persona or not
     personas_requests.configure(settings.chat_names)
+    cloud_members.configure(settings.cloud_members)  # likewise
     chat_ties.configure(settings.chat_ties)
     mcp_skills.configure(
         settings.mcp_skills

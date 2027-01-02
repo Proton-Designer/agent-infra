@@ -203,6 +203,7 @@ async def test_a_supervisor_makes_member_identities_for_its_own_machines_teams_o
     assert r.status_code == 201, r.text
 
 
+@pytest.mark.guard
 def test_setup_macbook_has_an_opt_in_teams_step():
     from pathlib import Path
 

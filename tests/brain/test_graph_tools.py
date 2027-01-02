@@ -6,6 +6,8 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 
+import pytest
+
 from brain.mcp import graph_view as gv
 from brain.mcp import reader as rd
 from tests.brain.test_mcp_access import FULL, RESTRICTED, RecDriver
@@ -208,6 +210,7 @@ def test_edges_to_cut_nodes_are_dropped_and_duplicate_edges_collapse():
     ] is True
 
 
+@pytest.mark.guard
 async def test_every_graph_query_is_domain_scoped_parameterised_and_selects_no_text():
     drv = RecDriver()
     r = rd.Neo4jReader(drv)  # type: ignore[arg-type]

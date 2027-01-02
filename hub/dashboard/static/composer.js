@@ -23,6 +23,7 @@
     try {
       if (text === undefined) return localStorage.getItem("draft." + id) || "";
       if (text.trim()) localStorage.setItem("draft." + id, text); else localStorage.removeItem("draft." + id);
+      document.dispatchEvent(new CustomEvent("draft:changed"));
     } catch (e) { /* private mode: not kept */ }
     return "";
   }

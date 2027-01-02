@@ -129,15 +129,17 @@ def test_the_new_home_in_a_browser() -> None:
 
         # giving an unowned one away from the panel, on Home, where it asks for him
         page.goto(f"{base}/dashboard/home-next", 1.0)
-        wait("!!document.getElementById('st-g-assign-P2')", "the question at Now")
-        page.click("#st-g-assign-P2")
-        wait("!!document.querySelector('#t-drawer [data-qa=project-panel] [data-qa=owner-pick]')", "asks who")  # fmt: skip
-        pick = page.js("document.querySelector('#t-drawer [data-qa=owner-pick]').id")
+        routed = "[data-qa=routing] [data-key='assign:P2'] [data-qa=owner-pick]"
+        wait(f'!!document.querySelector("{routed}")', "the item in Routing")
+        pick = page.js(f'document.querySelector("{routed}").id')
         menu = "om-" + pick.removeprefix("pk-")
         page.click(f"#{pick}")
         wait(f"{OPEN} === '{menu}'", "its menu")
         page.click(f"[id='{menu}-agent:pal']")
-        wait("!!document.querySelector('#t-drawer [data-qa=project-panel]') && !document.querySelector('[data-key=\"assign:P2\"]') && !document.getElementById('st-g-assign-P2')", "given")  # fmt: skip
+        wait("""!document.querySelector('[data-key="assign:P2"]')""", "given")
+        page.goto(f"{base}/dashboard/work", 1.0)
+        page.click("#pr-P2")
+        wait("!!document.getElementById('hx-task')", "its panel")
 
         # an agent's task added there opens in the side panel
         page.js("document.getElementById('hx-task').value = 'Call the dentist'; 1")

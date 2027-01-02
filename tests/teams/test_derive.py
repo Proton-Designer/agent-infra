@@ -491,6 +491,7 @@ async def test_an_empty_branch_moved_onto_a_peers_work_counts_none_of_it(
     assert await state_of(hub, task) == "working"
 
 
+@pytest.mark.guard
 def test_the_migration_trusts_finished_cards_and_hook_reported_commits_only():
     sql = (ROOT / "hub/db/migrations/058_card_worked.sql").read_text()
     db = sqlite3.connect(":memory:")
