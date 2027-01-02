@@ -398,3 +398,33 @@ def test_the_printed_mini_commands_are_the_real_ones(rig):
         "scripts/prod.sh hub agent create node-macbook --kind sdk_worker --machine macbook --scopes hub:read"
         in r.stdout
     )
+
+
+# ---------------------------------------------------------------- teams on this Mac: what they leave behind
+def test_teams_bring_a_clean_up_that_only_lists_until_somebody_says_otherwise(rig):
+    rig.tool("tmux", "#!/bin/sh\nexit 0\n")
+    agents = rig.home / "Library" / "LaunchAgents"
+    sweep = agents / "com.agent-infra.disk-sweep-leaks.plist"
+    assert "install-disk-sweep.sh --leaks --practice" in rig.run("--dry-run", "--teams").stdout
+    assert not agents.exists()
+    r = rig.run("--teams", tokens=[LAUNCHER, NODE, "goodteams0123456789abcdef"])
+    assert r.returncode == 0, r.stdout + r.stderr
+    text = sweep.read_text()
+    assert "scripts/disk_sweep.py" in text and "--leaks" in text and "<string>--run</string>" not in text  # fmt: skip
+    assert "practice: it lists and deletes nothing" in r.stdout
+    # the daily one takes any old temp folder of the user's: not on a Mac somebody sits at
+    assert not (agents / "com.agent-infra.disk-sweep.plist").exists()
+
+    real = ROOT / "integrations" / "launchd" / "install-disk-sweep.sh"
+    done = subprocess.run([str(real), "--leaks"], env=rig.env(UV=str(rig.bin / "uv")), capture_output=True, text=True)  # fmt: skip
+    assert done.returncode == 0, done.stderr
+    assert "<string>--run</string>" in sweep.read_text()
+    assert not (agents / "com.agent-infra.disk-sweep.plist").exists()
+    again = rig.run("--teams", tokens=[])
+    assert again.returncode == 0 and "it cleans for real" in again.stdout
+    assert "<string>--run</string>" in sweep.read_text(), "a second setup must not switch it back"
+
+
+def test_without_teams_no_clean_up_is_set_up(rig):
+    assert full_run(rig).returncode == 0
+    assert not list((rig.home / "Library" / "LaunchAgents").glob("*disk-sweep*"))
