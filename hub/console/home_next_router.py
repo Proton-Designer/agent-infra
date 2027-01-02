@@ -555,6 +555,10 @@ async def chat_name(
     try:
         done = await personas_requests.decide(get_db(request), ctx.agent_id, request_id, answer)
     except (personas.PersonaError, agent_rows.AgentError) as e:
+        if request.headers.get("x-home-card"):
+            return await _on_card(
+                request, ctx, f"chatname:{request_id}", HTTPException(e.status, e.message)
+            )
         return _retarget(
             await _panel(
                 request, ctx, _ask_of(f"chatname:{request_id}"), status=e.status, error=f"Not done: {e.message}"
