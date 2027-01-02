@@ -3,7 +3,10 @@
 Other people's agents read the company brain, so nothing is offered unless all of these hold, and the answer to any doubt is no:
   - it is under Business;
   - Ayman marked that note: the tag `company`;
-  - nothing in its title, summary or tags reads as private or restricted (brain/visibility's words).
+  - nothing in its title, summary or tags reads as private or restricted (brain/visibility's words);
+  - and none of them names a private matter (money, health, law, dismissal, family, a phone number or address, "do not share",
+    a draft), and the note is not archived or superseded. The words below keep back far more than they must: that is meant.
+A marked note that is kept back is named by its id with the reason, never by its title.
 What is offered is a pointer (Drive id, title, type, when it changed). No summary, no body, no path, no links.
 
 This decides only. It sends nothing and grants nothing: the company side reads Drive with its own rights. Off unless
@@ -11,6 +14,7 @@ BRAIN_COMPANY_LINK is on."""
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping
 from typing import Any
 
@@ -19,21 +23,76 @@ from brain.visibility import sensitive
 MARK = "company"
 TOP = "business"
 OFF = "the company link is off (BRAIN_COMPANY_LINK)"
+PRIVATE_MATTER = "kept back: private matter"
+ARCHIVED = "kept back: archived or replaced"
+# Only for this offer: other people's agents read the other side. A word too many keeps a note back; one too few gives it away.
+_MATTER = re.compile(
+    r"\b(?:"
+    # money
+    r"bank\w*|iban|swift code|account (?:no|number|details)|(?:credit|debit) card|sort code|payroll|payslips?|salar\w*|wages?"
+    r"|bonus\w*|compensation|loans?|debts?|overdue|invoices?|payments?|owes?|owed|refunds?"
+    # health
+    r"|sick\w*|ill|illness\w*|health\w*|medic\w*|doctor|hospital\w*|diagnos\w*|therap\w*|surgery|pregnan\w*|maternity|paternity"
+    r"|parental leave|disabilit\w*|injur\w*"
+    # law
+    r"|lawsuits?|legal\w*|lawyers?|attorneys?|court|litigation|sue[ds]?|suing|dispute\w*|claims?|settlement|complaint\w*|police"
+    r"|subpoena|nda|breach\w*"
+    # dismissal and conduct
+    r"|dismiss\w*|fired|firing|terminat\w*|lay(?:ing)?[ -]?offs?|laid off|redundan\w*|resign\w*|disciplin\w*|grievance\w*"
+    r"|harass\w*|performance (?:review|plan|issue)s?"
+    # family
+    r"|famil\w*|wife|husband|spouse|son|daughter|child\w*|kids?|parents?|mother|father|brother|sister|wedding|divorc\w*|funeral"
+    # contact details and the author's own word
+    r"|phone\w*|mobile number|whatsapp|home address|do not (?:share|forward|distribute|circulate)|don'?t (?:share|forward)"
+    r"|not (?:to be shared|for (?:sharing|distribution|circulation))|drafts?"
+    r")\b",
+    re.IGNORECASE,
+)
+_NUMBER = re.compile(r"\+?\d[\d ().-]{7,}\d")  # a phone or account number written out
+_DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.\w+")
 
 
-def offered(note: Mapping[str, Any]) -> bool:
+def _private_matter(text: str) -> bool:
+    text = " ".join(_DATE.sub(" ", text.replace("_", " ")).split())
+    numbers = any(sum(c.isdigit() for c in m) >= 9 for m in _NUMBER.findall(text))
+    return bool(sensitive(text) or _MATTER.search(text) or _EMAIL.search(text) or numbers)
+
+
+def _marked(note: Mapping[str, Any]) -> bool:
     domain = str(note.get("domain") or "")
-    tags = [str(t).casefold() for t in note.get("tags") or []]
     if domain != TOP and not domain.startswith(TOP + "/"):
         return False
-    if MARK not in tags:
-        return False
+    return bool(note.get("drive_id")) and MARK in [
+        str(t).casefold() for t in note.get("tags") or []
+    ]
+
+
+def why_kept(note: Mapping[str, Any]) -> str:
+    """Why a marked Business note is not offered; "" when it is."""
+    tags = [str(t).casefold() for t in note.get("tags") or []]
     words = [
         str(note.get("title") or ""),
         str(note.get("summary") or ""),
         *(t for t in tags if t != MARK),
     ]
-    return bool(note.get("drive_id")) and not sensitive(" ".join(words))
+    if _private_matter(". ".join(words)):
+        return PRIVATE_MATTER
+    folders = str(note.get("path") or "").casefold().split("/")[:-1]
+    if str(note.get("status") or "").casefold() in ("archived", "superseded") or any(
+        "archive" in x for x in [*folders, *tags]
+    ):
+        return ARCHIVED
+    return ""
+
+
+def offered(note: Mapping[str, Any]) -> bool:
+    return _marked(note) and not why_kept(note)
+
+
+def kept_back(notes: Iterable[Mapping[str, Any]]) -> list[tuple[str, str]]:
+    """(drive_id, why) of every marked Business note that is not offered."""
+    return sorted((str(n["drive_id"]), why) for n in notes if _marked(n) and (why := why_kept(n)))
 
 
 def pointers(notes: Iterable[Mapping[str, Any]]) -> list[dict[str, str]]:

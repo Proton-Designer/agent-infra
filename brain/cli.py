@@ -252,7 +252,10 @@ def company_pointers_cmd() -> None:
     async def go() -> None:
         graph = load_graph(settings)
         try:
-            typer.echo(json.dumps(company.pointers(await graph.business_notes()), indent=2))
+            notes = await graph.business_notes()
+            typer.echo(json.dumps(company.pointers(notes), indent=2))
+            for drive_id, why in company.kept_back(notes):  # beside the list, never in it
+                typer.echo(f"{why}: {drive_id}", err=True)
         finally:
             await graph.close()
 

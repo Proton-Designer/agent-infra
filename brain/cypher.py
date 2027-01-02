@@ -344,7 +344,7 @@ COUNTS: LiteralString = (
 BUSINESS_NOTES: LiteralString = (
     "MATCH (n:Note) WHERE n.domain = 'business' OR n.domain STARTS WITH 'business/' "
     "RETURN n.drive_id AS drive_id, n.title AS title, n.type AS type, n.domain AS domain, n.tags AS tags, "
-    "n.summary AS summary, toString(n.modified_time) AS modified_time"
+    "n.summary AS summary, toString(n.modified_time) AS modified_time, n.status AS status, n.path AS path"
 )
 CLEAR_ALL: LiteralString = (
     "MATCH (n) WHERE n:Note OR n:Folder OR n:Tag OR n:Stub OR n:Domain OR n:NoteKey "
