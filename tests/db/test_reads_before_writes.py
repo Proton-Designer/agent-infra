@@ -43,6 +43,7 @@ READS_BEFORE_WRITES = {
         messages/breaks.py:ring_due teams/service.py:create_team teams/truth.py:_follow_rebases
         domains/service.py:ensure_seeded teams/leftovers.py:_drill,_settle""",
     LOOP: """
+        machines/vitals.py:sweep
         board.py:clean,replies bridges/email_bridge.py:flush,poll_once,_handle collectors/calendar.py:run_once
         collectors/gmail.py:run_once collectors/loop.py:_switch delivery/wake.py:on_message
         machines/lessons.py:look sources/drive.py:run_once sources/imessage.py:run_once

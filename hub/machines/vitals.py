@@ -98,14 +98,24 @@ async def sweep(db: Any, state: Any, at: datetime | None = None) -> None:
             )
             text = f"{label} has sent no health report for {int(age // 60)} minutes (last: {last}). {why}"
 
-            async def news(c: Any, host: str = host, last: str = last) -> bool:
+            async def news(c: Any, host: str = host, last: str = last, known: bool = mem is not None) -> bool:  # fmt: skip
+                if known:
+                    await say_once.seed(c, "machine", host, at)
                 await _put(c, KEY + host, last)
                 return (await say_once.bad(c, "machine", host, at)).tell
 
             await _tell(db, notifier, host, "machine_silent", text, first=news)
+        elif mem is None and age > DOWN_S:
+            if host in owed:  # late, and not silent for long enough to tell
+                async with db.write() as c:
+                    await say_once.shaky(c, "machine", host, at)
         elif age <= DOWN_S:
             if mem is not None:
-                await _forget(db, host)
+                async with db.write() as c:
+                    if mem["value"] != RETIRED:
+                        await say_once.seed(c, "machine", host, at)
+                        owed.append(host)
+                    await c.execute("DELETE FROM hub_state WHERE key=?", (KEY + host,))
             if host in owed:
 
                 async def over(c: Any, host: str = host) -> bool:
@@ -140,15 +150,30 @@ async def sweep_services(db: Any, state: Any, at: datetime | None = None) -> Non
                 "SELECT key, value FROM hub_state WHERE key LIKE ?", (f"{SERVICE_KEY}{host}:%",)
             )
         }
-        due = []
+        due, blips = [], []
         for name in sorted(down):
             if name not in kept:
                 await _set(db, f"{SERVICE_KEY}{host}:{name}", f"seen:{at.timestamp()}")
+                blips.append(name)
             elif at.timestamp() - float(kept[name][5:]) > SERVICE_DOWN_S:
                 due.append(name)
-        for name in kept:
-            if name not in down:
-                await _delete(db, f"{SERVICE_KEY}{host}:{name}")
+            else:
+                blips.append(name)
+        over = [n for n in kept if n not in down]
+        if over or blips:
+            async with db.write() as c:
+                for (
+                    name
+                ) in blips:  # not down for long enough to tell, but it is not running well either
+                    await say_once.shaky(c, "service", f"{host}:{name}", at)
+                for name in over:
+                    if kept[name].startswith("told:"):
+                        await say_once.seed(c, "service", f"{host}:{name}", at)
+                    await c.execute("DELETE FROM hub_state WHERE key=?", (f"{SERVICE_KEY}{host}:{name}",))  # fmt: skip
+        if old := [n for n in due if kept[n].startswith("told:")]:
+            async with db.write() as c:
+                for name in old:
+                    await say_once.seed(c, "service", f"{host}:{name}", at)
         label = shown(host, row["metrics"])
         new = [n for n in due if await say_once.due(db, "service", f"{host}:{n}", at)]
 

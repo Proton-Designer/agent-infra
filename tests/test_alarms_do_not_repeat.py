@@ -401,21 +401,29 @@ async def lost_identity(w: World) -> Look:
     return look
 
 
-async def dialog(w: World) -> Look:
-    """A lead's window at a dialog. The host looks every few seconds: here at the start and the end of each five minutes."""
+def at_dialogs(w: World) -> tuple[Any, Any, dict[str, Any]]:
+    """A host that looks at the lead's window, its team and the team's memory."""
     from hub_teams import supervisor as s
 
-    host: Any = w.host(_since={}, resubmit=lambda *_: None, _login_live=lambda *_: None)
+    host: Any = w.host(_since={}, _dialog_mark={}, resubmit=lambda *_: None, _login_live=lambda *_: None)  # fmt: skip
     host._session_since = lambda *_: ("", 0.0)
-    host._for = MethodType(s.TeamSupervisor._for, host)
+    for name in ("_for", "_this_dialog"):
+        setattr(host, name, MethodType(getattr(s.TeamSupervisor, name), host))
     host.t = SimpleNamespace(has_session=lambda _: True, windows=lambda _: ["w"])
     memory: dict[str, Any] = {}
     host.reg.memory, host.reg.save_memory = lambda _: memory, lambda *_: None
     w.patch.setattr(s.identity, "limit_stop", lambda *_: "")
+    return host, SimpleNamespace(**vars(CREW), members=[LEAD]), memory
+
+
+async def dialog(w: World) -> Look:
+    """A lead's window at a dialog. The host looks every few seconds: here at the start and the end of each five minutes."""
+    from hub_teams import supervisor as s
+
+    host, crew, _ = at_dialogs(w)
     w.patch.setattr(s.dialogs, "blocked_screen", lambda _: ("", ""))
     w.patch.setattr(s.dialogs, "showing_dialog", bool)
     w.patch.setattr(s.dialogs, "dialog_kind", lambda _: ("permission", "Bash"))
-    crew: Any = SimpleNamespace(**vars(CREW), members=[LEAD])
 
     async def look(good: bool) -> None:
         host._pane = lambda *_: "" if good else "a dialog"
@@ -456,7 +464,7 @@ EXEMPT = {
     "hub/delivery/digest.py:post_daily": "a clock slot, once a day",
     "hub/delivery/unread.py:silent": "once per message shown; forgotten only at a sign of life (tests/delivery/test_unread_silent.py)",
     "hub/delivery/unread.py:_all_clear": "the all-clear of _alert, driven there",
-    "hub/delivery/wake.py:_check_lapses_inner": "through _owner_alert, driven there",
+    "hub/delivery/wake.py:_tell_lapse": "through _owner_alert, driven there",
     "hub/delivery/wake.py:_email_wake": "through _owner_alert, driven there",
     "hub/delivery/wake.py:_github_wake": "through _owner_alert, driven there",
     "hub/delivery/wake.py:_send": "through _owner_alert, driven there",
@@ -495,6 +503,7 @@ SENDS: dict[str, int] = {
     "hub/delivery/deadman.py:_line": 3,
     "hub/delivery/unread.py:_alert": 3,
     "hub/delivery/wake.py:_email_wake": 2,
+    "hub/delivery/wake.py:_tell_lapse": 2,
     "hub/delivery/wake.py:_webhook_wake": 2,
     "hub/items/sender.py:_line": 2,
     "hub/machines/vitals.py:_tell": 4,
@@ -608,6 +617,44 @@ async def test_without_an_all_clear_the_six_hours_hold_however_long_it_was_good(
     assert await world.said() == 1
 
 
+@pytest.mark.parametrize("drive", [*CLEARS, overload, queue_wait], ids=lambda d: d.__name__)
+async def test_what_is_on_when_the_records_begin_is_not_repeated_and_keeps_its_all_clear(world: World, drive):  # fmt: skip
+    """The deploy: a hub without records told it; then also what a lost record would do."""
+    look = await drive(world)
+    for _ in range(3):
+        world.t += EVERY
+        await look(False)
+    assert await world.said() == 1
+    await world.run("DELETE FROM hub_state WHERE key LIKE 'told:%'")
+    for good in [False] * 3 + [True] * 6:
+        world.t += EVERY
+        await look(good)
+    assert await world.said() == (2 if drive in CLEARS else 1)
+
+
+@pytest.mark.parametrize("drive", CLEARS, ids=lambda d: d.__name__)
+async def test_an_all_clear_goes_out_also_when_it_ends_at_the_very_deploy(world: World, drive):
+    look = await drive(world)
+    for _ in range(3):
+        world.t += EVERY
+        await look(False)
+    await world.run("DELETE FROM hub_state WHERE key LIKE 'told:%'")
+    for _ in range(6):
+        world.t += EVERY
+        await look(True)
+    assert await world.said() == 2
+
+
+async def test_a_short_stop_of_a_service_starts_the_fifteen_minutes_again(world: World):
+    look = await service_down(world)
+    said = []
+    for good in [False] * 3 + [True] * 2 + [False] + [True] * 5:
+        world.t += EVERY
+        await look(good)
+        said.append(await world.said())
+    assert said[7] == 1 and said[-1] == 2  # without the stop it would have been said at look 6
+
+
 async def test_another_machine_agent_or_scratchpad_and_a_fuller_disk_do_not_wait(world: World):
     from hub.delivery.wake import WakeDispatcher
     from hub.machines import service
@@ -662,6 +709,38 @@ async def test_a_crash_loop_says_how_often_it_happened_in_the_meantime(world: Wo
         memory = json.loads(json.dumps(memory))  # as it is kept on disk
     since = s.say_once.local(world.epoch() + 3600)
     assert len(lines) == 2 and lines[1].endswith(f" It happened 6 times since {since}.")
+
+
+async def test_another_question_of_a_lead_is_told_and_the_same_one_is_not(world: World):
+    from hub_teams import supervisor as s
+    from tests.hub_teams.test_dialog_kind import INPUT_BOX, PERMISSION_BASH, QUESTION
+
+    host, crew, memory = at_dialogs(world)
+    other = QUESTION.replace("the graph rebuild drill", "the restore drill")
+
+    async def minutes(n: int, pane: Callable[[int], str]) -> int:
+        """How many messages came while the window showed this for n minutes (two looks a minute)."""
+        before = world.dms
+        for k in range(2 * n):
+            world.t += timedelta(seconds=30)
+            host._pane = lambda *_, k=k: pane(k)
+            s.TeamSupervisor.check_dialogs(host, crew, world.epoch())
+        return world.dms - before
+
+    assert await minutes(4, lambda _: QUESTION) == 1
+    assert await minutes(1, lambda _: INPUT_BOX) == 0
+    assert await minutes(4, lambda _: QUESTION) == 0  # the same one, back again
+    assert await minutes(1, lambda _: other) == 0  # its own two minutes, also with no pause between
+    assert await minutes(3, lambda _: other) == 1
+    assert await minutes(1, lambda _: INPUT_BOX) == 0
+    assert await minutes(3, lambda _: PERMISSION_BASH) == 1  # another kind
+    assert await minutes(4, lambda k: QUESTION if k % 2 else INPUT_BOX) == 0
+    assert await minutes(6 * 60, lambda _: INPUT_BOX) == 0
+    assert await minutes(3, lambda _: QUESTION) == 1  # hours later
+    assert len(memory["dialog_alert"]["pal"]) == 1 and "drill" not in json.dumps(memory)
+    await minutes(7 * 60, lambda _: INPUT_BOX)
+    moving = lambda k: QUESTION.replace("Tonight", f"In {k} seconds")  # noqa: E731
+    assert await minutes(60, moving) == 1  # a text that never stands still: once, by its kind
 
 
 def senders(root: Path, tops: tuple[str, ...], ways: set[str]) -> dict[str, int]:

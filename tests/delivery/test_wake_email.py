@@ -460,6 +460,31 @@ async def test_a_lapse_is_one_alert_and_no_second_mail_and_a_read_resets_it(em):
     assert len(await _alerts(em, "doorbell_lapsed")) == 2 and len(em.mail.sent) == 2
 
 
+@pytest.mark.parametrize("restart", [False, True])
+async def test_a_second_lapse_within_six_hours_is_told_when_they_are_over_if_it_lasts(em, restart):
+    em.d.retry_schedule = ()
+    room = await _agent(em)
+    for _ in range(2):
+        await em.say("sender", room)
+        em.clock.advance(21 * 60)
+        await em.d.tick()
+        assert len(await _alerts(em, "doorbell_lapsed")) == 1
+        if _ == 0:
+            await _read(em, room)
+            await em.d.tick()
+            em.clock.advance(400)
+    told = []
+    for _ in range(30):  # nobody writes to it and it reads nothing
+        em.clock.advance(3600)
+        if restart:
+            em.d._lapsed.clear()
+            em.d._lapse_loaded = False
+            await em.d._load_lapses()
+        await em.d.tick()
+        told.append(len(await _alerts(em, "doorbell_lapsed")))
+    assert told[4] == 1 and told[5] == 2 and told[-1] == 2
+
+
 async def test_no_alert_when_it_reads_in_time(em):
     room = await _agent(em)
     await em.say("sender", room)

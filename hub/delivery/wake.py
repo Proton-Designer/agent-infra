@@ -2086,7 +2086,9 @@ class WakeDispatcher:
         except Exception:  # never fail the wake loop over an audit row
             log.exception("email wake audit failed")
 
-    async def _owner_alert(self, text: str, alert: str, key: tuple[str, str]) -> None:
+    async def _owner_alert(
+        self, text: str, alert: str, key: tuple[str, str], event: bool = True
+    ) -> None:
         """One line to Ayman (it names agents and repos; the console's Needs-you lists it). The same (agent, reason) is not said
         again within 6 hours, and then with how often it happened (say_once)."""
         at = self._clock()
@@ -2094,7 +2096,7 @@ class WakeDispatcher:
         seq = None
         try:
             async with self.db.write() as c:
-                said = await say_once.bad(c, "doorbell", ":".join(key), at, event=True)
+                said = await say_once.bad(c, "doorbell", ":".join(key), at, event=event)
                 if said.tell:
                     seq = await system_posts.dispatch_owner(
                         c,
@@ -2305,6 +2307,10 @@ class WakeDispatcher:
                 del self._lapsed[
                     agent_id
                 ]  # it read, or did anything at all: the doorbell works again
+            elif await say_once.waits(
+                self.db, "doorbell", f"{agent_id}:lapsed"
+            ) and not await rules.hold_wake(self.db, agent_id):
+                await self._tell_lapse(agent_id, again=True)
         for agent_id, ring in list(self._rings.items()):
             if await self._has_read(agent_id, ring):
                 del self._rings[agent_id]
@@ -2342,30 +2348,33 @@ class WakeDispatcher:
             ):  # (the second case is an email ring: no reminder mail, straight to the alert)
                 del self._rings[agent_id]
                 self._lapsed[agent_id] = ring
-                if (await unread.outages(self.db)).get(agent_id, {}).get("alerted"):
-                    continue  # UNREAD-ALARM already told Ayman of this silence
-                row = await self.db.fetchone(
-                    "SELECT wake, inbox_to FROM agents WHERE id=?", (agent_id,)
-                )
-                if row and row["inbox_to"]:
-                    continue  # SEND-ONLY-FORWARD: another agent reads for it, and is watched itself
-                try:
-                    cfg = json.loads(row["wake"]) if row and row["wake"] else {}
-                    name = str(cfg.get("target", {}).get("name") or agent_id)
-                except ValueError:
-                    cfg, name = {}, agent_id
-                fix = (
-                    f"Check that {owner_label(agent_id, name)} is running and its webhook reaches it."
-                    if cfg.get("type") in WEBHOOK_TYPES
-                    else f"Check that the ring mail reached {owner_label(agent_id, name)} and that its run started."
-                    if cfg.get("type") in EMAIL_TYPES
-                    else f"Open {owner_label(agent_id, name)} once so it re-subscribes."
-                )
-                await self._owner_alert(
-                    f"{owner_label(agent_id, name)}'s doorbell may have lapsed: no read in 20 minutes after a ring. {fix}",
-                    "doorbell_lapsed",
-                    (agent_id, "lapsed"),
-                )
+                await self._tell_lapse(agent_id)
+
+    async def _tell_lapse(self, agent_id: str, again: bool = False) -> None:
+        """One line to Ayman. `again`: the same lapse still lasts, and one inside his 6 quiet hours is told when they are over."""
+        if (await unread.outages(self.db)).get(agent_id, {}).get("alerted"):
+            return  # UNREAD-ALARM already told Ayman of this silence
+        row = await self.db.fetchone("SELECT wake, inbox_to FROM agents WHERE id=?", (agent_id,))
+        if row and row["inbox_to"]:
+            return  # SEND-ONLY-FORWARD: another agent reads for it, and is watched itself
+        try:
+            cfg = json.loads(row["wake"]) if row and row["wake"] else {}
+            name = str(cfg.get("target", {}).get("name") or agent_id)
+        except ValueError:
+            cfg, name = {}, agent_id
+        fix = (
+            f"Check that {owner_label(agent_id, name)} is running and its webhook reaches it."
+            if cfg.get("type") in WEBHOOK_TYPES
+            else f"Check that the ring mail reached {owner_label(agent_id, name)} and that its run started."
+            if cfg.get("type") in EMAIL_TYPES
+            else f"Open {owner_label(agent_id, name)} once so it re-subscribes."
+        )
+        await self._owner_alert(
+            f"{owner_label(agent_id, name)}'s doorbell may have lapsed: no read in 20 minutes after a ring. {fix}",
+            "doorbell_lapsed",
+            (agent_id, "lapsed"),
+            event=not again,
+        )
 
     async def _http_wake(self, wtype: str, target: dict[str, Any], text: str) -> Sent:
         if code := await _refused(wtype, target, self.policy, self._resolve):

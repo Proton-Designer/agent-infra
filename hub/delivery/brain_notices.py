@@ -89,10 +89,25 @@ async def brain_changes(
     return {"counted": n, "waiting": await librarian.add_changes(db, n, datetime.now(UTC))}
 
 
+async def _seed(c: Any, now: datetime) -> None:
+    """An alarm that is open and has no record was told by a hub that kept none."""
+    async with c.execute(
+        "SELECT json_extract(data,'$.alert') AS alert, created_at FROM messages WHERE room_id=? AND sender_id='system'"
+        " AND json_extract(data,'$.open')=1",
+        (system_posts.OWNER_ROOM,),
+    ) as cur:
+        rows = list(await cur.fetchall())
+    for r in rows:
+        kind = str(r["alert"]).split(":")[1]
+        if kind in STANDS_STILL:
+            await say_once.seed(c, "brain", kind, min(now, datetime.fromisoformat(r["created_at"])))
+
+
 async def _end_outage(db: Database, now: datetime) -> dict[str, Any]:
     """The indexer polls again. Each open alarm leaves Needs you at once (its alert now ends in `_recovered`); the line that says so
     comes once it has lasted (`sweep`). Nothing open: nothing changes, so the indexer may report this after every start."""
     async with db.write() as c:
+        await _seed(c, now)
         await c.execute(
             "UPDATE messages SET data=json_set(json_remove(data,'$.open'), '$.alert',"
             " json_extract(data,'$.alert') || '_recovered')"
@@ -162,6 +177,7 @@ async def brain_notice(
     seq = None
     async with db.write() as c:
         if outage:
+            await _seed(c, now)
             told = not (await say_once.bad(c, "brain", notice.kind, now)).tell
             if told:
                 await _open_again(c, notice.kind)

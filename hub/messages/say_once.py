@@ -67,6 +67,31 @@ async def good(c: Any, alarm: str, subject: str, at: datetime, *, clear: bool = 
     return await _keep(c, key, had, rule.good(had, at.timestamp(), clear=clear))
 
 
+async def seed(c: Any, alarm: str, subject: str, at: datetime) -> None:
+    """This alarm is on and was told at `at`, as its owner's own note says; kept only where there is no record. So it is not told
+    again, and its all-clear still goes out."""
+    await c.execute(
+        "INSERT INTO hub_state(key, value, updated_at, updated_by) VALUES (?,?,?,'say_once') ON CONFLICT(key) DO NOTHING",
+        (f"{KEY}{alarm}:{subject}", json.dumps(rule.told(at.timestamp())), utc_now()),
+    )
+
+
+async def shaky(c: Any, alarm: str, subject: str, at: datetime) -> None:
+    key = f"{KEY}{alarm}:{subject}"
+    had = await _load(c, key)
+    await _keep(c, key, had, Said(False, rule.shaky(had, at.timestamp())))
+
+
+async def waits(db: Any, alarm: str, subject: str) -> bool:
+    """It happened again inside the 6 hours and was not told yet."""
+    return bool(
+        await db.fetchone(
+            "SELECT 1 FROM hub_state WHERE key=? AND json_extract(value,'$.n')>0",
+            (f"{KEY}{alarm}:{subject}",),
+        )
+    )
+
+
 async def owed(db: Any, alarm: str) -> list[str]:
     """The subjects that were told and have had no all-clear yet."""
     prefix = f"{KEY}{alarm}:"

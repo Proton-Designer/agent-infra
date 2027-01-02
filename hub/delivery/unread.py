@@ -326,6 +326,10 @@ async def sweep(db: Database, notifier: Any, cfg: Config, now: datetime | None =
     open_, held = await outages(db), await _get(db, HELD_KEY)
     before, held_before = json.dumps(open_, sort_keys=True), json.dumps(held, sort_keys=True)
     agents = await _agents(db)
+    if told := [a for a, o in open_.items() if o["alerted"]]:  # also by a hub that kept no record
+        async with db.write() as c:
+            for agent_id in told:
+                await say_once.seed(c, "unread", agent_id, now)
     quiet_since = await _get(db, SILENT_KEY)
     since = _iso(now - timedelta(seconds=LOOKBACK_S))
     due = _iso(now - timedelta(seconds=cfg.after_s))

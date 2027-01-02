@@ -87,6 +87,17 @@ def good(record: Any, now: float, *, clear: bool = True) -> Said:
     return Said(due, r, since=r["at"])
 
 
+def shaky(record: Any, now: float) -> Record:
+    """Not good, and not bad enough to be an alarm: the 15 minutes before an all-clear start again."""
+    r = _clean(record, now)
+    return r | {"good": now} if "good" in r else r
+
+
+def told(at: float) -> Record:
+    """The record of an alarm that was told before there were records, or whose record is gone."""
+    return {"at": at, "owed": 1}
+
+
 def often(said: Said, clock: str) -> str:
     """Put behind the line of an event: how often it happened while nothing was said. `clock` = `said.since` in words."""
     return f" It happened {said.times} times since {clock}." if said.times > 1 else ""

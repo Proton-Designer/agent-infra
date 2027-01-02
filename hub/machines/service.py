@@ -380,6 +380,8 @@ async def _queue_wait(
         told["leads"] = [*told.get("leads", []), lead["a"]]
         out.append((room, seq, lead["a"]))
     late = wait["waited_s"] >= OWNER_AFTER_S
+    if late and told.get("owner"):  # told by a hub that kept no record
+        await say_once.seed(c, "queue_wait", host, at)
     if late:
         told["owner"] = True  # he knows of it, from this report or from one in the last 6 hours
     if late and (await say_once.bad(c, "queue_wait", host, at)).tell:
@@ -437,6 +439,8 @@ async def report(
         )
         at = datetime.now(UTC)
         if clean_m.get("alert"):
+            if began:  # told by a hub that kept no record
+                await say_once.seed(c, "overload", host, at)
             return (await say_once.bad(c, "overload", host, at)).tell
         await say_once.good(c, "overload", host, at, clear=False)
         return False

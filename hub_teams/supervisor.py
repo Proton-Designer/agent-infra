@@ -95,6 +95,7 @@ IDLE_FOR_S = 60.0  # relaunch for identity only after this long idle with an emp
 IDENTITY_MAX_PER_H = (
     2  # then stop trying and say so: a bad token must not restart a member for ever
 )
+DIALOG_MOVES_S = 900.0
 DIALOG_ALERT_S = 120.0  # a member waiting at a dialog this long is said out loud
 LOGIN_RELAUNCH_S = 30.0  # a login-expired screen seen this long: relaunched (same session)
 LOGIN_AGAIN_S = 1800.0
@@ -344,6 +345,7 @@ class TeamSupervisor:
         self._events: dict[
             str, set[str]
         ] = {}  # team -> members relaunched for identity, not yet told to the hub
+        self._dialog_mark: dict[str, str] = {}  # agent -> the dialog its window showed last
         self._since: dict[
             tuple[str, str, str], float
         ] = {}  # (kind, team, agent) -> when first seen so
@@ -705,9 +707,33 @@ class TeamSupervisor:
                 member=m.agent_id,
             )
 
+    def _this_dialog(
+        self, spec: TeamSpec, m: Member, mark: str, kind: str, held: float, had: Any, now: float
+    ) -> tuple[str, float, dict[str, Any]]:
+        """(which dialog it is, how long it has stood there, the records of this lead's dialogs). Another dialog is another subject
+        with 2 minutes of its own. One whose text never stands still goes by its kind alone, after 15 minutes."""
+        kinds = dict(had) if isinstance(had, dict) else {}
+        if had is True:  # told by a supervisor that kept no record
+            kinds[mark] = say_once.told(now)
+        for k in [
+            k for k in kinds if k != mark
+        ]:  # not on the screen: over, and forgotten when its 6 hours are
+            kinds[k] = say_once.good(kinds[k], now, clear=False).record
+            if now - kinds[k].get("at", 0.0) >= say_once.QUIET_S:
+                del kinds[k]
+        if self._dialog_mark.get(m.agent_id) != mark:
+            self._dialog_mark[m.agent_id] = mark
+            self._for("dialog_text", spec, m, False, now)
+        stood = self._for("dialog_text", spec, m, True, now)
+        told_in_it = any(r.get("at", 0.0) > now - held for r in kinds.values())
+        if stood < DIALOG_ALERT_S and held >= DIALOG_MOVES_S and not told_in_it:
+            return kind, held, kinds
+        return mark, min(stood, held), kinds
+
     def check_dialogs(self, spec: TeamSpec, now: float) -> None:
         """A member never sits at a dialog unnoticed: after 2 minutes its lead gets one message per dialog, and Ayman for the lead one
-        per kind of dialog by the rule of say_once. Nothing is typed."""
+        per dialog by the rule of say_once: another question is told after its own 2 minutes, the same one that comes and goes is not
+        said again. Nothing is typed."""
         mem = self.reg.memory(spec.slug)
         told = mem.setdefault("dialog_alert", {})
         for m in spec.members:
@@ -732,6 +758,7 @@ class TeamSupervisor:
             leads = m.agent_id == spec.lead.agent_id
             had = told.get(m.agent_id)
             if not waiting:
+                self._dialog_mark.pop(m.agent_id, None)
                 if leads and isinstance(had, dict):
                     told[m.agent_id] = {
                         k: say_once.good(r, now, clear=False).record for k, r in had.items()
@@ -742,17 +769,21 @@ class TeamSupervisor:
             if screen == "login" and live and held >= LOGIN_RELAUNCH_S:  # proven, never a guess
                 if not policies.pane_busy(pane):  # never a member at work
                     self.relaunch_logged_out(spec, m, mem, now)
-            if held < DIALOG_ALERT_S or (had and not leads):
-                continue
-            to = "ayman" if leads else spec.lead.agent_id
             kind, tool = dialogs.dialog_kind(pane)
             if screen:
                 kind = f"{screen}_screen"
-            kinds: dict[str, Any] = had if isinstance(had, dict) else {}
-            said = say_once.bad(kinds.get(kind), now)
-            if leads and not said.tell:
-                told[m.agent_id] = kinds | {kind: said.record}
+            kinds: dict[str, Any] = {}
+            if leads:
+                mark = kind if screen else f"{kind}:{dialogs.fingerprint(pane)}"
+                mark, held, kinds = self._this_dialog(spec, m, mark, kind, held, had, now)
+                told[m.agent_id] = kinds
+            if held < DIALOG_ALERT_S or (had and not leads):
                 continue
+            said = say_once.bad(kinds.get(mark), now) if leads else None
+            if said and not said.tell:
+                kinds[mark] = said.record
+                continue
+            to = "ayman" if leads else spec.lead.agent_id
             try:
                 self.api.send_dm(
                     to,
@@ -777,7 +808,7 @@ class TeamSupervisor:
             except HUB_AWAY as e:
                 self.log("dialog_alert_failed", team=spec.slug, member=m.agent_id, error=str(e))
                 continue  # tried again next tick
-            told[m.agent_id] = kinds | {kind: said.record} if leads else True
+            told[m.agent_id] = kinds | {mark: said.record} if said else True
             self.log("member_dialog", team=spec.slug, member=m.agent_id)
         self.reg.save_memory(spec.slug, mem)
 
