@@ -239,6 +239,7 @@ VALUES: tuple[Value, ...] = (
             "parked:",
             "recorder:",
             "recorder-told:",
+            "told:",
             "leftover:",
             "brain_blind:",
             "brain_decisions_since",

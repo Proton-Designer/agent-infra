@@ -27,6 +27,7 @@ READS_BEFORE_WRITES = {
         console/service.py:mark_test_dms_read collectors/loop.py:_purge delivery/ladder.py:_fast_track,sweep,_rearm,collect_doorbells
         delivery/librarian.py:check_librarian delivery/presence.py:sweep_stale delivery/quota.py:release
         delivery/digest.py:post_daily delivery/reaper.py:reap_once delivery/signed_out.py:lapse delivery/tasks.py:_update delivery/wake.py:_take facts/card.py:serve
+        machines/vitals.py:sweep_services
         facts/service.py:settle facts/watch.py:sweep gates/recorder.py:sweep,_tell mcp/tool_lists.py:news
         messages/attachments.py:save_upload,sweep_pending messages/attention.py:release messages/forward.py:opened messages/reactions.py:toggle
         messages/roles.py:sweep oauth/service.py:poll,redeem_code,refresh oauth/identity.py:split_shared os/pin.py:check owners/service.py:tick
@@ -42,6 +43,7 @@ READS_BEFORE_WRITES = {
         messages/breaks.py:ring_due teams/service.py:create_team teams/truth.py:_follow_rebases
         domains/service.py:ensure_seeded teams/leftovers.py:_drill,_settle""",
     LOOP: """
+        machines/vitals.py:sweep
         board.py:clean,replies bridges/email_bridge.py:flush,poll_once,_handle collectors/calendar.py:run_once
         collectors/gmail.py:run_once collectors/loop.py:_switch delivery/wake.py:on_message
         machines/lessons.py:look sources/drive.py:run_once sources/imessage.py:run_once

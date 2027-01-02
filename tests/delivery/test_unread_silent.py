@@ -36,6 +36,8 @@ async def test_an_outage_found_in_shadow_is_told_once_after_the_alarm_is_switche
     assert "bob has not read 1 message(s)" in alert
     await read(rig, room, seq)
     await sweep(rig)
+    rig.clock.advance(900)  # said once it has lasted for 15 minutes
+    await sweep(rig)
     assert "read its messages again" in (await told(rig))[-1] and len(await told(rig)) == 2
 
 

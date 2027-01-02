@@ -95,9 +95,9 @@ async def test_a_short_silence_at_night_wakes_nobody_and_a_lasting_one_does(on):
     assert await alerts(on) == []
     await run(on, NIGHT + timedelta(minutes=55))
     assert await pushes(on, NIGHT) == ["machine:mini"]
-    await vitals._forget(
-        on.db, "mini"
-    )  # and a silence that began in the night is told when the day begins
+    # and a silence that began in the night is told when the day begins
+    await vitals._forget(on.db, "mini")
+    await vitals._delete(on.db, "told:machine:mini")
     morning = NIGHT.replace(hour=13, minute=0)  # 07:00
     await report(on, "mini", morning - timedelta(minutes=6))
     await run(on, morning)
