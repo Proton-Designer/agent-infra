@@ -432,6 +432,7 @@ def test_the_signature_ignores_token_counts_and_ages_but_sees_real_changes():
     assert oauth_signature(p, [{**c[0], "scopes": ["hub:read", "hub:send"]}]) != base
 
 
+@pytest.mark.guard
 def test_the_polling_wrappers_send_the_signature_and_swap_the_panel_in_place():
     root = Path(__file__).resolve().parents[2] / "hub" / "dashboard" / "templates"
     for f in (root / "console" / "_register_cloud.html", root / "console" / "security.html"):

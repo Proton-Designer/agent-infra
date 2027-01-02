@@ -347,6 +347,7 @@ def test_ops_health_cli_prints_the_rows_and_only_down_fails(tmp_path, monkeypatc
     assert cli.cmd_health(a) == 1 and "DOWN tailscaled" in capsys.readouterr().out
 
 
+@pytest.mark.guard
 @pytest.mark.parametrize(
     "name", ["hub-node", "mini-worker", "selftest", "tailscaled", "neo4j-agent", "librarian"]
 )

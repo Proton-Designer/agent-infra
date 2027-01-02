@@ -39,6 +39,7 @@ def test_only_what_adds_is_called_safe(sql, why):
     assert in_the_way(sql) == why
 
 
+@pytest.mark.guard
 def test_on_the_repos_own_migrations():
     said = {p.name[:3]: in_the_way(p.read_text()) for p in ROOT.glob("*.sql")}
     assert said["091"] == said["092"] == said["086"] == said["088"] == ""

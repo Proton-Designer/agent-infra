@@ -116,6 +116,7 @@ async def test_a_connector_that_can_renew_its_token_is_not_flagged(hub) -> None:
     assert ">Disconnected: reconnect in ChatGPT</span>" in card
 
 
+@pytest.mark.guard
 def test_the_side_panel_header_matches_the_panel_padding() -> None:
     css = (Path(__file__).resolve().parents[2] / "hub/dashboard/static/agents.css").read_text()
     assert (
