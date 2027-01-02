@@ -1292,14 +1292,17 @@ def _gb(mb: float) -> str:
 
 
 def stoppable_jobs() -> list[dict]:
-    """The running tests and drills a team member could end, biggest first. A release is not one of them."""
+    """The running tests and drills a team member could end, biggest first. A release is not one of them, its full check (a test
+    job, by the held turn or the lead's mark) included, and neither is a job somebody put ahead of the line as urgent."""
     members = {a for _, ids in _teams().values() for a in ids}
     drills = str(Path(os.environ.get("AGENT_JOBS_DRILL_BASE") or "~/.local/state/agent-infra-drill").expanduser())  # fmt: skip
-    out = []
+    out, line = [], _line_file()
     for pool in (HEAVY, DRILL):
         for job in _running(pool):
             who, pid = str(job.get("who", "?")), job.get("pid")
             if who not in members or not isinstance(pid, int):
+                continue
+            if job.get("urgent") or _released(job) or _marked(job, line):
                 continue
             mb = tree_memory_mb(pid, drills if pool == DRILL else "")
             if mb >= WORTH_STOPPING_MB:

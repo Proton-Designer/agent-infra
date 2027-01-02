@@ -104,6 +104,23 @@ def test_ayman_jarvis_a_release_and_a_small_job_are_never_picked(w):
     assert "no running test or drill can be stopped; the largest load is Docker (2.0 GB)" in w.sent[0][1]  # fmt: skip
 
 
+def test_a_release_s_full_check_and_an_urgent_job_are_never_picked(w):
+    w.on()
+    w.job(jobs.HEAVY, "lead", 2900, what="make check")  # the commit somebody holds the turn to ship
+    w.job(jobs.HEAVY, "waiter", 2800, what="make check")  # started with the card the lead marked
+    w.job(jobs.HEAVY, "tester", 2700, what="a fix in a hurry")
+    w.job(jobs.DRILL, "tester", 550)
+    held, marked, urgent = w.running[jobs.HEAVY]
+    held |= {"turn": "abc", "sha": "0123456789"}
+    (w.jobs / "turn-abc.json").write_text(json.dumps({"holder": {"sha": "0123456", "until": w.now + 60}}))  # fmt: skip
+    marked["card"] = "CARD"
+    line = {"at": w.now, "cards": {"CARD": {"team": "one"}}, "branches": {}, "members": {}}
+    (w.jobs / jobs.LINE_FILE).write_text(json.dumps(line))
+    (w.jobs / jobs.MARK_FILE).write_text(json.dumps({"one": {"card": "CARD", "at": w.now}}))
+    urgent["urgent"] = True
+    assert [(j["who"], j["lane"]) for j in jobs.stoppable_jobs()] == [("tester", "drill")]
+
+
 def test_nobody_writes_to_themselves(w, capsys):
     w.on()
     w.job(jobs.HEAVY, "waiter", 500)
