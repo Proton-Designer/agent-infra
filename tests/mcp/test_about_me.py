@@ -172,6 +172,11 @@ async def test_lists_and_whois_say_the_word_and_what_each_one_is_for(env: Env):
     await add_team(db, "member")
     async with db.write() as c:
         await c.execute("UPDATE teams SET status='stopped'")
+        await c.execute(  # a live session: its plugin's heartbeat
+            "INSERT INTO presence(agent_id, status, heartbeat_at) VALUES ('alice','idle',?)"
+            " ON CONFLICT(agent_id) DO UPDATE SET status='idle', heartbeat_at=excluded.heartbeat_at",
+            (now(),),
+        )
         await c.execute("""UPDATE agents SET wake='{"type":"tmux"}' WHERE id='member'""")
     async with env.session("alice") as a:
         rows = {x["id"]: x for x in parse(await a.call_tool("list_agents", {}))["agents"]}
