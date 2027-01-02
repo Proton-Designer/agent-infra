@@ -122,8 +122,12 @@ def _ids(lines: list[str]) -> list[str]:
     return list(dict.fromkeys(found))[:IDS_IN_NOTICE]
 
 
+def _full(path: str) -> Path:
+    return Path(path).expanduser()
+
+
 def _there(path: str) -> bool:
-    return Path(path).expanduser().is_file()
+    return _full(path).is_file()
 
 
 def _write_report(path: str, report: dict[str, Any]) -> None:
@@ -139,7 +143,7 @@ async def score(questions_path: str, report_path: str, reader: Any, config: str)
 
     if not _there(questions_path):
         return "no question file"
-    asked = questions.load(Path(questions_path).expanduser())
+    asked = questions.load(_full(questions_path))
     report = await runner.evaluate(reader, runner.caller(), asked, config)
     _write_report(report_path, report)
     return f"{report['configs'][config]['overall']['questions']} questions asked"
