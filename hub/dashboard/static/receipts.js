@@ -70,7 +70,8 @@
   function apply(ul, data) {
     var stick = stuck(ul), mine = Array.prototype.slice.call(ul.querySelectorAll(":scope > li.msg.me[data-id]")).slice(-30);
     var openIds = {}; Array.prototype.forEach.call(ul.querySelectorAll(".rcpt .rhead[aria-expanded='true']"), function (h) { var li = h.closest("li.msg"); if (li) openIds[li.getAttribute("data-id")] = 1; });
-    Array.prototype.forEach.call(ul.querySelectorAll(".rcpt"), function (r) { r.remove(); });
+    ul.setAttribute("data-rcpts", "");  // the room chat.js held for these lines is given back as they go in
+    Array.prototype.forEach.call(ul.querySelectorAll(".rcpt, .rcpt-room"), function (r) { r.remove(); });
     mine.forEach(function (li, i) {
       var id = li.getAttribute("data-id"), e = data.messages && data.messages[id];
       if (!e) { if (i !== mine.length - 1) return; e = { total: 1, recipients: [], read: 0, delivered: 0 }; }  // just sent, not on the server's list yet

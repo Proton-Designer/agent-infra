@@ -272,6 +272,14 @@
     // a message shows whole; only a really long one gets its own scroll (chat.css, .mtext.long)
     fresh.splice(0).filter(function (t) { return t.scrollHeight > LONG_PX; }).forEach(function (t) { t.classList.add("long"); });
     relayout(ul);
+    holdReceipts(ul);
+  }
+  // receipts.js adds a line under Ayman's own messages a moment after the rows are drawn: its room is held until then
+  function holdReceipts(ul) {
+    if (ul.hasAttribute("data-rcpts") || !ul.matches("[data-room]:not(.lib-feed)")) return;
+    Array.prototype.slice.call(ul.querySelectorAll(":scope > li.msg.me[data-id]")).slice(-30).forEach(function (li) {
+      var body = li.querySelector(".mbody"); if (body && !body.querySelector(".rcpt-room, .rcpt")) body.appendChild(el("div", "rcpt-room"));
+    });
   }
   function scan(root) { Array.prototype.forEach.call((root || doc).querySelectorAll("ul.bubbles[data-chat]"), enhance); }
   doc.addEventListener("DOMContentLoaded", function () { scan(); });
