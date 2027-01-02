@@ -29,6 +29,18 @@ K1, B = 1.2, 0.75
 PRIOR_MIN, PRIOR_MAX = 0.5, 1.2
 HIDDEN_FIELDS = ("aliases", "maturity", "verification", "successors", "abstract", "topics")
 _WORD = re.compile(r"[^\W_]+")
+# Words that say nothing about what is asked: PostgreSQL's English stop word list as it stands (src/backend/snowball/stopwords/english.stop)
+COMMON_WORDS = frozenset(
+    """
+    i me my myself we our ours ourselves you your yours yourself yourselves he him his himself she her hers herself it
+    its itself they them their theirs themselves what which who whom this that these those am is are was were be been
+    being have has had having do does did doing a an the and but if or because as until while of at by for with about
+    against between into through during before after above below to from up down in out on off over under again further
+    then once here there when where why how all any both each few more most other some such no nor not only own same so
+    than too very s t can will just don should now
+    """.split()
+)
+OWNER = "ayman"  # in many titles and most questions: his name says who asks, seldom what about
 
 
 def words(text: str) -> list[str]:
@@ -105,9 +117,15 @@ class Ranking:
         self.average = total / self.count or 1.0 if self.count else 1.0
 
     def bm25(self, query: str) -> list[str]:
-        """Ids of the notes matching any query word, best first (BM25 over weighted field counts)."""
+        """Ids of the notes matching any query word, best first (BM25 over weighted field counts). Common words and the owner's name
+        count only when the other words find nothing: "Ayman" alone, or a question made of common words, is still looked up."""
+        asked = set(words(query))
+        known = asked - COMMON_WORDS
+        return self._bm25(known - {OWNER}) or self._bm25(known) or self._bm25(asked)
+
+    def _bm25(self, terms: set[str]) -> list[str]:
         parts: dict[str, list[float]] = {}
-        for t in set(words(query)):
+        for t in terms:
             found = self.postings.get(t)
             if not found:
                 continue

@@ -29,6 +29,19 @@ rankings. The caller's domain/type/tag filters run INSIDE both queries before ra
 neither appears nor shifts anyone's rank (the vector index is asked for 500 neighbours and filtered, so a very narrow scope
 over a huge index can see fewer than `k` hits). Superseded notes still sort last. Output caps are unchanged (k ≤ 100).
 
+The v2 ranking (`BRAIN_SEARCH=hybrid`, `brain/search.py`) leaves common English words (PostgreSQL's stop word list) and the owner's name out
+of its text half, unless the other words find nothing. The exact-name lookup and the embedding get the whole question.
+
+## Open, for a decision: the prefixes of nomic-embed-text
+The model is made for texts that begin with what they are for: `search_query: ` before a question, `search_document: ` before a note
+([model card](https://huggingface.co/nomic-ai/nomic-embed-text-v1.5)). We send neither, and Ollama's `/api/embed` gets our text as it is. Adding
+them means:
+- the query side (brain-mcp) and the note side (indexer) change together: one with and one without compare badly;
+- every note is embedded again, with the rebuild of "Turning embeddings on in production"; until it is done the vector half is a mix;
+- the prefix belongs to this model only: another `BRAIN_EMBED_MODEL` has its own or none;
+- `SUGGESTED_LINK`'s threshold (0.85) was set on vectors without it and has to be looked at again.
+Measure first: `python -m brain.eval` with and without, on the same questions. Nothing of it is built.
+
 ## SUGGESTED_LINK (for your review)
 `scripts/brain-dev.sh suggest-links [--threshold 0.85] [--top-k 3]` recomputes `SUGGESTED_LINK {score, created_at}` edges for
 similar note pairs that are not already linked, then lists them; `--list` only prints. They are never real relations:

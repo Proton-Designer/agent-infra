@@ -33,6 +33,37 @@ def test_exact_title_or_alias_comes_first_and_title_outweighs_summary():
     assert ids(search.rank(corpus, "pricing", 8, type_="decision")) == []
 
 
+# ---- common question words and the owner's name (made-up notes) ----------------------------------------------------------------
+NOTES = [
+    row("owner", "Ayman", "what Ayman is about, what he did and does now"),
+    row("rules", "BRAIN-CONVENTIONS", "what goes where: what to do for a note, and about whom, for now", aliases=["Ayman's rules"]),
+    row("answer", "Security: hold", "security work stays as it is until spring"),
+    row("other", "Ayman's garden", "work in the garden"),
+    row("doors", "Doors", "the lock on each door"),
+]  # fmt: skip
+ASKED = "What did Ayman decide about security work for now?"
+
+
+def test_common_words_and_the_owners_name_do_not_outweigh_what_is_asked():
+    assert search.bm25(NOTES, ASKED) == ["answer", "other"] == search.bm25(NOTES, "security work")
+    assert ids(search.rank(NOTES, ASKED, 8))[0] == "answer"
+    assert ids(search.rank(NOTES, ASKED, 8, vector_ids=["owner", "answer"]))[:2] == ["answer", "owner"]  # fmt: skip
+
+
+def test_the_owners_name_alone_and_a_question_of_common_words_are_still_looked_up():
+    for asked in ("Ayman", "ayman?", "Who is Ayman?"):
+        assert ids(search.rank(NOTES, asked, 8))[0] == "owner", asked
+    assert search.rank(NOTES, "Ayman", 8)[0]["matched_by"] == ["exact", "text"]
+    assert set(search.bm25(NOTES, "what about now")) == {"owner", "rules"}
+    exact = [row("who", "What we do"), *NOTES]  # the exact name keeps every word
+    assert search.rank(exact, "what we do", 8)[0]["drive_id"] == "who"
+
+
+def test_when_the_other_words_find_nothing_the_name_counts_again():
+    assert search.bm25(NOTES, "What did Ayman say about zebras?") == search.bm25(NOTES, "Ayman")
+    assert search.bm25(NOTES, "zebras") == []
+
+
 def test_a_tag_on_more_than_ten_notes_counts_for_nothing():
     common = [row(f"c{i:02d}", f"Note {i}", tags=["reel"]) for i in range(11)]
     assert search.rank(common, "reel", 8) == []
