@@ -103,6 +103,7 @@ def test_one_at_a_time_and_an_ordinary_test_does_not_stand_behind_the_waiting_on
     w.end("second")
     wait_for(lambda: all(p.poll() is not None for p in w.procs))
     assert w.status()["docker"] == {"holder": None, "queued": []}
+    assert not (w.jobs / "docker.holder").exists()  # no note left to be read as a job still running
 
 
 def test_the_release_and_an_urgent_job_go_first(w):
@@ -144,6 +145,7 @@ def test_too_little_room_waits_and_says_so_until_there_is_room(w):
     w.docker.write_text("120")
     proc = w.job("eng1", "big", "--docker")
     wait_for(lambda: w.why("big").startswith("holding: Docker has 120 MB free, about 700 needed"))
+    wait_for(lambda: not (w.jobs / "docker.holder").exists())  # not ours between two looks
     w.job("eng2", "plain")  # nobody else is held by it
     wait_for(lambda: w.up("plain"))
     assert not w.up("big")

@@ -7,6 +7,7 @@ import contextlib
 import os
 import shutil
 import sqlite3
+import subprocess
 import sys
 import time
 from datetime import UTC, datetime
@@ -34,7 +35,7 @@ from ops.config import (
 )
 from ops.logs import rotate_logs
 from ops.paths import ALL_UNITS, SERVICES, Layout, layout
-from ops.render import RenderError, render
+from ops.render import RenderError, render, without_uv
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -313,6 +314,30 @@ def cmd_backup(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_no_uv(a: argparse.Namespace) -> int:
+    """A deploy rewrites an installed plist of hub-node or team-supervisor to start without uv, only when the release's own Python
+    can import the service. Says one line; a plist that needs nothing is not mentioned."""
+    plist = Path(a.plist)
+    new = without_uv(plist.read_bytes())
+    if new is None:
+        return 0
+    data, python, module = new
+    folder = python.parents[2]
+    try:
+        ok = subprocess.run([str(python), "-c", f"import {module}.__main__"], cwd=folder, capture_output=True, timeout=60, check=False).returncode == 0  # fmt: skip
+    except (OSError, subprocess.SubprocessError):
+        ok = False
+    if not ok:
+        print(f"{plist.stem}: still starts through uv: {python} cannot import {module}")
+        return 1
+    fresh = plist.with_name(plist.name + ".new")
+    fresh.write_bytes(data)
+    fresh.chmod(0o644)
+    os.replace(fresh, plist)  # whole, or as it was
+    print(f"{plist.stem}: starts without uv from now on")
+    return 0
+
+
 def cmd_migrations(a: argparse.Namespace) -> int:
     for name, why in schema_step.between(Path(a.repo), a.old, a.new):
         if why or not a.breaking:
@@ -455,6 +480,11 @@ def main(args: list[str] | None = None) -> int:
     st.add_argument("key")
     st.add_argument("value")
     st.set_defaults(fn=cmd_set)
+    nu = sub.add_parser(
+        "no-uv"
+    )  # hub-node and team-supervisor: start from the release's own Python
+    nu.add_argument("plist")
+    nu.set_defaults(fn=cmd_no_uv)
     sub.add_parser("versions").set_defaults(fn=cmd_versions)
     sub.add_parser("health").set_defaults(fn=cmd_health)
     sub.add_parser("ram").set_defaults(fn=cmd_ram)

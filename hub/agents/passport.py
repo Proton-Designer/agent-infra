@@ -20,7 +20,7 @@ from typing import Any
 
 import aiosqlite
 
-from hub.agents import alias, profile
+from hub.agents import alias, profile, reach
 from hub.agents.label import owner_label
 from hub.auth.audit import audit
 from hub.auth.tokens import in_seconds
@@ -278,13 +278,46 @@ def _clean_purpose(text: Any) -> str:
     return out
 
 
-def _reachability(r: Any) -> str | None:
-    from hub.agents.service import reachability
+def _reachability(r: Any, said: reach.Reach) -> str | None:
+    from hub.agents.service import _say_reach, reachability
 
     live = bool(r["connected"]) or (r["heartbeat_at"] or "") > in_seconds(-120)
-    return reachability(
-        r["kind"], r["wake"], (r["pstatus"] or "offline") if live else "offline", r["id"]
-    )
+    got = {
+        "reachability": reachability(
+            r["kind"], r["wake"], (r["pstatus"] or "offline") if live else "offline", r["id"]
+        )
+    }
+    _say_reach(got, said)
+    return got["reachability"]
+
+
+async def _purpose(
+    db: Database, r: Any, tpl: dict[str, Any] | None, outside: bool
+) -> tuple[str | None, str | None]:
+    """(one line, where it came from). `r`: id, kind, purpose, agent_card."""
+    typed = None if outside else profile.registered_purpose(r["agent_card"])
+    team = None if outside or r["purpose"] or typed else await profile.team_purpose(db, r["id"])
+    written = [
+        (r["purpose"], "declared"),
+        (typed, "registration"),
+        (team, "team"),
+        (profile.known_purpose(r["id"], r["kind"]), "service"),
+        ((tpl or {}).get("default_purpose"), "template"),
+    ]
+    return next(((p, s) for p, s in written if p), (None, None))
+
+
+async def purposes(db: Database) -> dict[str, str]:
+    """{id: what it is for}, as its identity card says it, for a list of agents (owner and local readers only)."""
+    out: dict[str, str] = {}
+    for r in await db.fetchall(
+        "SELECT id, kind, purpose, agent_card, agent_type FROM agents WHERE revoked_at IS NULL"
+    ):
+        tpl = TEMPLATES.get(r["agent_type"] or inferred_type(r["kind"], r["id"]) or "")
+        line, _ = await _purpose(db, r, tpl, outside=False)
+        if line:
+            out[r["id"]] = line
+    return out
 
 
 async def passport(db: Database, agent_id: str, outside: bool = False) -> dict[str, Any] | None:
@@ -314,15 +347,8 @@ async def passport(db: Database, agent_id: str, outside: bool = False) -> dict[s
         state = "expired"
     else:
         state = "active"
-    typed = None if outside else profile.registered_purpose(r["agent_card"])
-    team = None if outside or r["purpose"] or typed else await profile.team_purpose(db, r["id"])
-    written = [
-        (r["purpose"], "declared"),
-        (typed, "registration"),
-        (team, "team"),
-        ((tpl or {}).get("default_purpose"), "template"),
-    ]
-    purpose, source = next(((p, s) for p, s in written if p), (None, None))
+    purpose, source = await _purpose(db, r, tpl, outside)
+    said = await reach.one(db, r["id"])
     return {
         "agent_id": r["id"],
         "verification": r["passport_no"],
@@ -341,7 +367,9 @@ async def passport(db: Database, agent_id: str, outside: bool = False) -> dict[s
         "created_at": r["created_at"],
         "last_seen": r["heartbeat_at"],
         "parent_id": r["parent_id"],
-        "reachability": _reachability(r),
+        "reachability": _reachability(r, said),
+        **({"reach": said.word} if said.word else {}),
+        **({"reach_note": said.note} if said.note and not outside else {}),
     }
 
 

@@ -319,14 +319,33 @@ def render_settings(
     }
 
 
+# How a session starts hub_channel (`sh -c CHANNEL_START hub-channel --directory <repo> python -m hub_channel`): the checkout's
+# own .venv, which `exec` makes the helper itself, so no `uv` stays above it holding the lock of uv's cache for as long as the
+# session lives. `-P`: nothing in the session's folder is imported. Where that .venv cannot import the helper (none yet, broken,
+# or being synced by a deploy), `uv run` as before. The plugin's manifest holds the same line (a test keeps them equal).
+CHANNEL_START = (
+    'p="$2/.venv/bin/python"; if [ -x "$p" ] && PYTHONPATH="$2" "$p" -P -c "import hub_channel.__main__" 2>/dev/null; '
+    'then exec env PYTHONPATH="$2" "$p" -P -m hub_channel; fi; exec uv run "$@"'
+)
+
+
 def render_mcp(hub_url: str, hub_repo: Path, dev_channel: bool = False) -> dict:
     """The member's hub MCP server. Push is on only with the channel flag: a proxy that long-polls for a Claude that is not listening
     would count as presence, and the hub would not wake the member."""
     return {
         "mcpServers": {
             "hub": {
-                "command": "uv",
-                "args": ["run", "--directory", str(hub_repo), "python", "-m", "hub_channel"],
+                "command": "sh",
+                "args": [
+                    "-c",
+                    CHANNEL_START,
+                    "hub-channel",
+                    "--directory",
+                    str(hub_repo),
+                    "python",
+                    "-m",
+                    "hub_channel",
+                ],
                 "env": {
                     "HUB_URL": hub_url,
                     "HUB_CHANNEL_PUSH": "1" if dev_channel else "0",
@@ -406,7 +425,7 @@ def plugin_channel_block(hub_repo: Path) -> str:
     (then nothing changes: the doorbell and hooks stay). The member's own `hub` server keeps the tools; the plugin's copy only
     pushes (hub_channel/standdown.py tools_elsewhere)."""
     # "/." on purpose: Claude Code drops a plugin server whose command and arguments equal one from --mcp-config, and the member's own
-    # `hub` entry runs `uv run --directory <repo> ...`. Same directory, another string, so both start (seen live, 2.1.358).
+    # `hub` entry is the same line with `--directory <repo>`. Same directory, another string, so both start (seen live, 2.1.358).
     repo = shlex.quote(f"{hub_repo}/.")
     check = shlex.quote(str(hub_repo / "scripts" / "managed_channel_ok.py"))
     return f"""CHAN=()
