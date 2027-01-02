@@ -95,8 +95,6 @@ def test_the_map_in_a_browser() -> None:
             con.execute("INSERT INTO hub_state(key, value, updated_at) VALUES ('board_mode','shadow','')")  # fmt: skip
             # the phone page from before the four screens stays behind its switch: this test is of that page
             con.execute("INSERT INTO hub_state(key, value, updated_at) VALUES ('home_phone','old','')")  # fmt: skip
-            # the map stands on the old Home only; the new one has none
-            con.execute("INSERT INTO hub_state(key, value, updated_at) VALUES ('home_style','old','')")  # fmt: skip
             for i, name in enumerate(("Agent Hub", "Agent Hub 2", "Tenure")):
                 con.execute("INSERT INTO rooms(id, name, kind, created_by, created_at) VALUES (?,?,'group','ayman',?)", (f"r{i}", f"team-{i}", at))  # fmt: skip
                 con.execute("INSERT INTO teams(id, name, host, status, room_id, home_dir, created_at, updated_at) VALUES (?,?,'mini',?,?,'/tmp/x',?,?)", (f"t{i}", name, "running" if i < 2 else "stopped", f"r{i}", at, at))  # fmt: skip
@@ -137,8 +135,8 @@ def test_the_map_in_a_browser() -> None:
             qa.until(page, "document.getElementById('h-map').classList.contains('off')", "hidden")
             page.goto(f"{base}/dashboard/{'home-next' if mobile else 'agents'}", 1.0)
             assert page.js("document.getElementById('h-map').classList.contains('off')")
-            if mobile:  # on Home the command bar stays under the hidden map
-                assert page.js("document.querySelector('.h-hello form').getBoundingClientRect().width") > 200  # fmt: skip
+            if mobile:  # on Home the command bar stays when the map is hidden
+                assert page.js("document.querySelector('#hm-cmd').getBoundingClientRect().width") > 200  # fmt: skip
             page.click("#h-mapbtn")
         assert not page.problems, page.problems
     finally:

@@ -44,6 +44,8 @@
   .hx.v3 .v3-main, .hx.v3 > #scratch, .hx.v3 .v3-routing { grid-column:1; grid-row:auto; }
   .v3-side { justify-items:start; } .v3-new { justify-content:flex-start; }
 }
+@media (min-width:761px) { .hx.v3 > .v3-narrow { display:none; } }
+@media (max-width:760px) { .top-ask { flex-basis:100%; max-width:none; order:5; } }
 /* the bar stays one line high */
 .top-ask .cmp { padding:2px 6px; } .top-ask textarea::placeholder { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 @media (min-width:761px) and (max-width:1300px) { .top-ask { flex-basis:260px; min-width:260px; } }

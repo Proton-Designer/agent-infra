@@ -14,6 +14,8 @@
 <div class="h-tools v3-new" data-qa="home-new"><button type="button" class="primary" id="go-newp" data-go-page="/dashboard/work" data-go-drawer="/dashboard/home-next/project/new">New project</button><button type="button" id="go-newt" data-go-page="/dashboard/work" data-go-drawer="/dashboard/work/tasks/new">New task</button></div>
 </div>
 </header>
+{# the phone page before the four screens keeps its live map; a computer shows none (the map is on Agents) #}
+{% if not b.phone_on %}<section class="h-map v3-narrow" id="h-map" aria-label="Your hub, live"><div class="h-hello"><p class="h-mapsay" id="h-mapsay" data-qa="map-say"></p></div></section>{% endif %}
 <div id="hm-reply" class="hx-region v3-reply" hx-get="/dashboard/fragments/home/reply" hx-trigger="refresh, every 8s" hx-swap="innerHTML">{% if reply %}{% with error = None %}{% include "console/_home_reply.html" %}{% endwith %}{% endif %}</div>
 {% include "console/home/_pad_box.html" %}
 {% include "console/home/_body.html" %}
