@@ -594,7 +594,7 @@ async def stream(
         cm.BUS.close(q)
 
 
-async def _may_read_brain(db: Database, agent_id: str) -> bool:
+async def may_read_brain(db: Database, agent_id: str) -> bool:
     row = await db.fetchone(
         "SELECT scopes FROM agents WHERE id=? AND revoked_at IS NULL", (agent_id,)
     )
@@ -614,7 +614,7 @@ async def team_spec(db: Database, ctx: AuthContext, run_id: str) -> dict[str, An
         m
         | {
             "no_subagents": await _launch_without_subagents(db, m["agent_id"]),
-            "brain": await _may_read_brain(db, m["agent_id"]),
+            "brain": await may_read_brain(db, m["agent_id"]),
         }
         for m in team["members"]
     ]

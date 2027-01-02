@@ -14,7 +14,7 @@ from typing import Any
 
 from hub.agents.label import owner_label, short_labels
 from hub.auth.deps import AuthContext
-from hub.console import picker, timefmt
+from hub.console import claude_view, picker, timefmt
 from hub.console import teams_data as td
 from hub.db.conn import Database
 from hub.machines import service as machines
@@ -291,11 +291,13 @@ class DbTeams(td.TeamsSource):
         ms = [{**m, "short": short[m["agent_id"]]} for m in ms]
         host = await machines.host_state(self.db, str(t.get("host") or ""))
         down = host if host["known"] and not host["up"] else None
+        tid = str(t.get("id") or "")
+        out_of = await claude_view.teams_out(self.db, self.state, _now(), tid)
         if down and str(t.get("status") or "") in ("running", "paused"):
             ms = [
                 {**m, "status": "offline"} for m in ms
             ]  # a closed laptop: nobody there is working
-        else:
+        elif str(t.get("status") or "") != "provisioning":
             down = None
         out = {
             **t,
@@ -309,6 +311,7 @@ class DbTeams(td.TeamsSource):
             [m["status"] for m in ms],
             await tstatus.load_pause(self.db, str(t.get("id") or "")),
             down,
+            out_of.get(tid, ""),
         )  # TASK-196: the one label the card and the team page show
         out["machine"] = {
             "host": host["host"],
@@ -545,6 +548,7 @@ class DbTeams(td.TeamsSource):
             {"id": g["id"], "title": g["title"]} if g else None,
         )
         view["ledger"] = await ledger.shown(self.db, task_id)  # TASK-243
+        view["folder"] = t.get("folder")  # item 44
         view["handin"] = t.get("handin")
         view["late"] = late.marks(t)
         view["reviews"] = reviews.words(t.get("reviews", []))
@@ -677,47 +681,19 @@ class DbTeams(td.TeamsSource):
         }
 
     async def hosts(self) -> list[dict[str, Any]]:
-        """Where a team can be made: Mac mini (this hub's machine) always; another machine once ITS team-supervisor has reported.
-        `online` = reporting now; an asleep machine is still offered, and a run for it waits ("waiting for MacBook to wake")."""
-        out = []
-        for h, label in td.HOSTS:
-            st = await machines.host_state(self.db, h)
-            if h == "mini":
-                out.append(
-                    {
-                        "id": h,
-                        "label": label,
-                        "online": st["up"] or not st["known"],
-                        "state": ""
-                        if st["up"] or not st["known"]
-                        else f"asleep or offline since {td.ago(_hours_since(st['since']))} ago",
-                        "offered": True,
-                    }
-                )
-                continue
-            if not st["known"]:
-                out.append(
-                    {
-                        "id": h,
-                        "label": label,
-                        "online": False,
-                        "state": "no team-supervisor yet: install it with scripts/setup-macbook.sh --teams",
-                        "offered": False,
-                    }
-                )
-                continue
-            out.append(
-                {
-                    "id": h,
-                    "label": label,
-                    "online": st["up"],
-                    "state": "online"
-                    if st["up"]
-                    else f"asleep or offline since {td.ago(_hours_since(st['since']))} ago",
-                    "offered": True,
-                }
-            )
-        return out
+        """Where a team can be made: this hub's machine and every other one that reports in, with its own name. One that lacks a
+        host service, or is silent though it should always run, is shown with the reason and cannot be picked; one that may sleep
+        and does can be, with a note, and so can one whose older supervisor says nothing about its services."""
+        return [
+            {
+                "id": h["host"],
+                "label": h["label"],
+                "online": h["ready"] and not h["note"],
+                "state": h["why"] or h["note"] or ("online" if h["known"] else ""),
+                "offered": h["ready"],
+            }
+            for h in await machines.team_hosts(self.db)
+        ]
 
     async def save_file(self, tid: str, name: str, data: bytes) -> dict[str, Any]:
         try:

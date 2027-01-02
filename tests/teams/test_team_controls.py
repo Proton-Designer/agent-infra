@@ -422,4 +422,4 @@ def test_the_asleep_helper_reads_the_liveness_state():
     assert team_down.asleep_machine({"state": {"key": "running"}, "host": "macbook"}) == ""
     down = {"state": {"key": "down"}, "host": "macbook"}
     assert team_down.asleep_machine(down) == "MacBook"
-    assert team_down.asleep_machine({"state": {"key": "down"}, "host": "studio-1"}) == "studio-1"
+    assert team_down.asleep_machine({"state": {"key": "down"}, "host": "studio-1"}) == "Studio-1"

@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from hub_teams import guard, jobs
+from tests.hub_teams.fakes import bare_supervisor
 
 JOBS = Path(jobs.__file__)
 EDGE = "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"
@@ -282,7 +283,7 @@ def test_the_supervisor_cycle_runs_it_even_with_no_team_owner(monkeypatch):
 
     calls: list = []
     monkeypatch.setattr(guard, "read_procs", lambda: [P(5, 1, edge())])
-    sup: Any = object.__new__(TeamSupervisor)
+    sup: Any = bare_supervisor()
     sup.clock = lambda: 100.0  # type: ignore[method-assign]
     sup._owners = lambda: {}  # type: ignore[method-assign]
     sup.reaper = type(

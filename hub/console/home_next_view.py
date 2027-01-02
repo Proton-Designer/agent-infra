@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from hub.agents import personas_requests
@@ -19,6 +20,7 @@ from hub.console import blocker_pass, board_view, claude_view, home, needs_card,
 from hub.console import board_owners_view as owners_view
 from hub.console.text import clean, reveal
 from hub.db.conn import Database
+from hub.db.util import now
 from hub.domains import service as domains
 from hub.domains.mode import board_mode
 from hub.domains.service import Owner
@@ -147,6 +149,21 @@ def loose(p: Any) -> bool:
     return bool(p.unclear and not p.owners)
 
 
+async def light(db: Database, state: Any, card: dict[str, Any], now: datetime) -> Ctx:
+    """The rows of Needs you alone, from a card already built: for a count, without the rest of a page (and without the status
+    bar, which asks for this count itself)."""
+    async with db.read() as c:
+        choices = await domains.choices(c, now, outside=True)
+        tree = await domains.tree(c)
+    zone = ZoneInfo(timefmt.zone_of(state.settings))
+    v = Ctx(db, state, None, "", now, zone, {"needs": {"card": card}}, [], [], choices, tree, await home._agent_info(db))  # type: ignore[arg-type]  # fmt: skip
+    v.open = list(await projects.list_projects(db))
+    if await board_mode(db, state.settings.board) == "on":
+        v.board = await board_view.needs(state.board, now, timedelta(days=7))
+    v.rows = await needs(v)
+    return v
+
+
 async def load(
     db: Database, state: Any, ctx: AuthContext, cookie: str, *, hidden: bool = False
 ) -> Ctx:
@@ -218,13 +235,24 @@ def _question(r: dict[str, Any]) -> str:
     return r["title"]
 
 
+def _asked_below(r: dict[str, Any], unowned: set[str]) -> bool:
+    """A "nobody can take it" card of a project that has its own "Who should take it?" row."""
+    words = f"{r.get('title', '')} {r.get('message', '')}"
+    return (r["key"].split(":") + [""])[1] in unowned and (
+        "nobody can take it" in words or "waiting for a holder of" in words
+    )
+
+
 async def needs(v: Ctx) -> list[dict[str, Any]]:
     card = v.h["needs"]["card"]
     asked = await _ask_rows(v)
     goals = await _task_goals(v, [r["task_id"] for r in card["rows"] if r["task_id"]])
     by_id = {p.id: p for p in v.open}
     out: list[dict[str, Any]] = []
+    unowned = {p.id for p in v.open if not p.owners and p.state == "open"}
     for r in card["rows"]:
+        if r["type"] == "directive" and _asked_below(r, unowned):
+            continue  # a project nobody owns is asked about once, as "Who should take it?" (Routing)
         kind = {"review": "Review", "answer": "Answer", "do": "Do"}[r["kind"]]
         project = None
         deadline = None
@@ -278,7 +306,7 @@ async def needs(v: Ctx) -> list[dict[str, Any]]:
             at = r["since"] or r.get("board", {}).get("asked_at")
         r["sent"] = timefmt.at12(at)
     # a login that ended stops everything behind it: first. Then a chat that waits for a name.
-    return await _signins(v) + await _name_rows(v) + out
+    return await _signins(v) + await _connects(v) + await _name_rows(v) + out
 
 
 async def _signins(v: Ctx) -> list[dict[str, Any]]:
@@ -293,6 +321,28 @@ async def _signins(v: Ctx) -> list[dict[str, Any]]:
             "sent": "",
         }
         for a in await claude_view.waiting(v.db, v.state, v.now)
+    ]  # fmt: skip
+
+
+async def _connects(v: Ctx) -> list[dict[str, Any]]:
+    """A chat app that asks to connect waits for his Approve until it runs out. ONE row however many ask: anyone who reaches the
+    public address can ask, and must not be able to fill Home."""
+    rows = await v.db.fetchall(
+        "SELECT id, redirect_uri, created_at FROM oauth_requests WHERE status='pending' AND expires_at>? ORDER BY created_at",
+        (now(),),
+    )
+    if not rows:
+        return []
+    r = rows[-1]
+    where = clean(urlsplit(r["redirect_uri"]).hostname or "an app", 60)
+    return [
+        {
+            "key": "connect:pending", "id": slug("connect:pending"), "kind": "Approve", "tone": "warn",
+            "title": f"{where} wants to connect" if len(rows) == 1 else f"{len(rows)} requests to connect wait for you",
+            "project": None, "project_name": "", "who": f"code {r['id'][-6:]} · approve or deny it on Security", "due": None,
+            "since": r["created_at"], "row": None, "ask_id": "", "button": "Look", "href": "/dashboard/security#oauth-section",
+            "sent": timefmt.at12(r["created_at"]),
+        }
     ]  # fmt: skip
 
 
@@ -421,7 +471,9 @@ def team_cards(v: Ctx, asked: list[dict[str, Any]] | None = None) -> list[dict[s
     waiting = {r["row"]["team"]["id"] for r in rows if r["row"] and r["row"]["team"]}
     out = []
     for t in v.h["teams"]:
-        if t["id"] in waiting:
+        if t["signed_out"] == "all" or (t["signed_out"] and not t["directive"]):
+            word, tone = "Signed out", "c-bad"
+        elif t["id"] in waiting:
             word, tone = "Waiting for you", "c-warn"
         elif t["status"] == "running":
             word, tone = ("Working", "c-ok") if t["directive"] else ("Idle", "")

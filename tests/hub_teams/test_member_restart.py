@@ -67,6 +67,7 @@ def test_it_starts_again_with_new_settings_in_the_session_it_is_in(rig, monkeypa
     assert starts(rig, rig.eng)[-1] == "resume" and wait_for(lambda: session_running(rig) == sid)
     assert "SessionStart" in settings.read_text()
     assert queued(rig) == [] and restarted(rig) == 1
+    assert rig.reg.memory(rig.slug)["restarted"][rig.eng] > 0  # what `hub-card restart` reads
     ticks(rig, 3)
     assert len(starts(rig, rig.eng)) == before + 1  # once
 

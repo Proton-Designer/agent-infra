@@ -150,7 +150,7 @@
     else if (t.id === "ph-close") sheet.hidden = true;
     else if (t.id === "ph-undo") { toast.hidden = true; if (undo) undo(); }
     else if (t.id === "ph-mj") mode(false);
-    else if (t.id === "ph-mn") { if (note) page.classList.toggle("ph-notes"); else mode(true); above(); }
+    else if (t.id === "ph-mn") { if (note) page.classList.toggle("ph-notes"); else { mode(true); page.classList.add("ph-notes"); } above(); }
   });
   id("ph-ask").addEventListener("submit", function (e) {  /* the words go through the forms Home already has: same routes, same checks */
     e.preventDefault();

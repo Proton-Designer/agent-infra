@@ -3,19 +3,20 @@
 
 Practice is the default: it writes what it would do (`did.jsonl`, which the panel shows, and `clean-report.json`, which says why
 everything else stays) and changes nothing else. An action is real only while both Agent Hub leads have switched it on for the
-code that is running (`hub_teams/resources/control.py`); RESOURCES_CLEAN_TRIM / _FOLDERS / _CACHES can only hold one back
-(`off` skips it, `practice` or a typo keeps it in practice). Paused (same file): nothing is done, the pass still looks. The
-pause is asked again right before each step. In this order:
+code that is running (`hub_teams/resources/control.py`); RESOURCES_CLEAN_CACHES can only hold it back (`off` skips it,
+`practice` or a typo keeps it in practice). Paused (same file): nothing is done, the pass still looks. The pause is asked again
+right before each step.
 
-1. trim the Docker disk (it deletes nothing): under 25 GB free, or more than 5 GB to give back; at most once an hour.
-   Docker images no container was made from are LISTED in the report on every pass, by tag (a panel line only under 25 GB
-   free). Which would be removable comes from a keep
-   list their owner writes (RESOURCES_CLEAN_KEEP_IMAGES_FILE, for the names in RESOURCES_CLEAN_IMAGE_NAMES, tag = commit):
-   `live <commit>`, `before <commit>`, `next <commit>` lines. Anything unclear and none is. Nothing of Docker is removed or
-   pruned, whatever the switches say;
-2. finished work folders: merged into the pushed main, clean, no process inside, untouched for 24 h;
-3. rebuildable caches (.venv, node_modules, each with its lock file) of folders untouched for 24 h: only under 25 GB free, the
-   longest idle first, until there is enough.
+* Docker images no container was made from are LISTED in the report on every pass, by tag (a panel line only under 25 GB free).
+  Which would be removable comes from a keep list their owner writes (RESOURCES_CLEAN_KEEP_IMAGES_FILE, for the names in
+  RESOURCES_CLEAN_IMAGE_NAMES, tag = commit): `live <commit>`, `before <commit>`, `next <commit>` lines. Anything unclear and
+  none is. Nothing of Docker is removed or pruned, whatever the switches say;
+* rebuildable caches (.venv, node_modules, each with its lock file) of folders untouched for 24 h: only under 25 GB free, the
+  longest idle first, until there is enough.
+
+Finished work folders and the trim of Docker's disk are the disk sweep's (`scripts/disk_sweep.py`), for real and for longer than
+this pass exists: a merged, clean, unused work folder goes at 04:15, and the trim runs then and hourly under 25 GB. Two programs
+that do the same thing are one too many, so this one no longer knows either.
 
 A size here is what removing would really give back: APFS copies (uv makes them) share their blocks, so `du` says far more.
 A cache that would free less than 200 MB is left, and the pass stops clearing when a removal frees less than half of it.
@@ -51,13 +52,11 @@ from scripts import disk_sweep
 LOW = 25 * 1024**3
 MIN_CACHE = 200 * 1024**2  # a rebuild is not worth less
 SIZE_KEPT_S = 86400  # a folder that did not change is not walked again for a day
-TRIM_EVERY_S = 3600
-TRIM_OVER = 5 * 1024**3  # this much to give back is worth a trim even with room to spare
 IDLE_S = disk_sweep.STALE_S
 # a practice line is written again only after this long, or when what it names changed: the panel shows the last 8 lines
-SAY_AGAIN_S = {"trim": 6 * 3600, "images": 86400, "folders": 86400, "caches": 86400}
+SAY_AGAIN_S = {"images": 86400, "caches": 86400}
 CACHES = {".venv": "uv.lock", "node_modules": "package-lock.json"}  # folder -> what rebuilds it
-ACTIONS = ("trim", "images", "folders", "caches")
+ACTIONS = ("images", "caches")
 IMAGE_OLD_S = 86400  # younger is never removable: the keep list can lag a new release
 KEEP_LINE = re.compile(r"(live|before|next) ([0-9a-f]{40})")
 REPORT, STATE, LOCK = "clean-report.json", "clean-state.json", "clean.lock"
@@ -148,21 +147,6 @@ def keep_list(path: Path) -> tuple[set[str], set[str], float] | str:
     return {m[2] for m in got if m[1] != "next"}, {m[2] for m in got}, written
 
 
-def held_bytes(disk: Path) -> int:
-    return own_bytes(str(disk), disk.stat())
-
-
-def trim_room(home: Path, command: Callable[[list[str]], Any], held_of: Callable[[Path], int] = held_bytes) -> int | None:  # fmt: skip
-    """What a trim could give back, by reading only: what the image holds on this disk less what Docker uses inside it."""
-    done = command(["colima", "ssh", "--", "df", "-kP", "/var/lib/docker"])
-    try:
-        held = held_of(home / COLIMA_DISK)
-        used = int(done.stdout.strip().splitlines()[-1].split()[2]) * 1024
-    except (OSError, ValueError, IndexError):
-        return None
-    return max(0, held - used)
-
-
 class Cleaner:
     def __init__(
         self,
@@ -176,14 +160,12 @@ class Cleaner:
         free: Callable[[], int] | None = None,
         clock: Callable[[], float] = time.time,
         say: Callable[[str], None] = print,
-        held: Callable[[Path], int]
-        | None = None,  # what the disk image takes on this disk (the simulator's is made up)
     ) -> None:
         self.state, self.home, self.repos, self.command = state, home, repos, command
         self.keep_file = env.get("RESOURCES_CLEAN_KEEP_IMAGES_FILE", "").strip()
         names = env.get("RESOURCES_CLEAN_IMAGE_NAMES", "")
         self.image_names = {x.strip() for x in names.split(",") if x.strip()}
-        self.busy, self.clock, self.say, self.held = busy, clock, say, held
+        self.busy, self.clock, self.say = busy, clock, say
         self.free = free or (lambda: shutil.disk_usage(home).free)
         self.paused = lambda: control.paused(state)  # asked again before every real step
         self.modes = {a: self._mode(a, env, practice) for a in ACTIONS}
@@ -205,14 +187,12 @@ class Cleaner:
         return "on" if control.switched_on(self.state, action) else "practice"
 
     def run(self) -> None:
-        self.trim()
         self.images()
-        used = self.busy() if self.modes["folders"] != "off" or self.modes["caches"] != "off" else None  # fmt: skip
-        if used is None and (self.modes["folders"] != "off" or self.modes["caches"] != "off"):
+        used = self.busy() if self.modes["caches"] != "off" else None
+        if used is None and self.modes["caches"] != "off":
             self.say("cannot tell what is in use (lsof failed): no folder is touched")
         elif used is not None:
-            gone = self.folders(used)
-            self.caches(used, gone)
+            self.caches(used)
         report = {
             "at": _iso(self.clock()),
             "free_bytes": self.free(),
@@ -253,36 +233,6 @@ class Cleaner:
         size = freed_by(path)
         sizes[str(path)] = [stamp, self.clock(), size]
         return size
-
-    # 1
-    def trim(self) -> None:
-        if self.modes["trim"] == "off":
-            return
-        now = self.clock()
-        # a saved time that is still to come means the clock jumped back: go now, or it is held off until the clock catches up
-        if 0 <= now - self.memory.get("trim_tried", 0) < TRIM_EVERY_S:
-            return
-        self.memory["trim_tried"] = now
-        self._remember()  # before the machine is asked: a pass that dies half way must not trim again within the hour
-        if self.command(["colima", "status"]).returncode != 0:
-            return
-        made_up = {"held_of": self.held} if self.held else {}
-        room = trim_room(self.home, self.command, **made_up)
-        if self.free() >= LOW and (room or 0) <= TRIM_OVER:
-            return
-        practice = self.modes["trim"] != "on"
-        before = self.free()
-        if not practice and self.paused():
-            return
-        if not disk_sweep.trim_colima(not practice, self.say, self.command):
-            return
-        if practice:
-            freed = room or 0
-            self.say(f"a trim could give back up to {freed / 2**30:.1f} GB")
-        else:
-            freed = max(0, self.free() - before)
-        self.would["trim"] = [{"path": str(self.home / COLIMA_DISK), "bytes": freed}]
-        self.note("trim", [], "trim the Docker disk (deletes nothing)", freed)
 
     def _lines(self, args: list[str]) -> list[str] | None:
         done = self.command(args)
@@ -346,52 +296,6 @@ class Cleaner:
                 out.append(tag)
         return sorted(out), ""
 
-    # 2
-    def _stays(self, wt: worktrees.Worktree, found: list[worktrees.Worktree], used: set[str] | None) -> str:  # fmt: skip
-        if self.clock() - disk_sweep.last_worked(wt.path) < IDLE_S:
-            return "worked in within the last day"
-        return worktrees.kept_because(wt, found, used)
-
-    def folders(self, used: set[str]) -> set[Path]:
-        """The folders that went, or in practice would go."""
-        if self.modes["folders"] == "off":
-            return set()
-        real = self.modes["folders"] == "on"
-        out: list[dict[str, Any]] = []
-        gone: set[Path] = set()
-        freed = 0
-        for repo in self.repos:
-            found = worktrees.listed(repo)
-            for wt in found:
-                if wt.branch == "main" or not wt.path.is_dir():
-                    continue
-                # "pushed" and "merged" in one: its commit is part of main as the remote has it
-                if worktrees.git(repo, "merge-base", "--is-ancestor", wt.head, "refs/remotes/origin/main").returncode:  # fmt: skip
-                    continue
-                why = self._stays(wt, found, used)
-                if not why:
-                    size = self._size(wt.path, disk_sweep.last_worked(wt.path))
-                    if real:  # looked again right before: a process may have come in meanwhile
-                        why = self._stays(wt, worktrees.listed(repo), self.busy())
-                        if not why and self.paused():  # the last look before it goes
-                            why = "paused"
-                        if not why:
-                            before = self.free()
-                            why = worktrees.remove(repo, wt)
-                            freed += max(0, self.free() - before)
-                if why:
-                    self.kept.append({"path": str(wt.path), "why": why})
-                    continue
-                gone.add(wt.path)
-                out.append({"path": str(wt.path), "bytes": size})
-        if out:
-            names = sorted(Path(o["path"]).name for o in out)
-            self.would["folders"] = out
-            what = f"remove {len(out)} finished work folder{'s' if len(out) > 1 else ''}: {', '.join(names)}"
-            self.note("folders", names, what, freed if real else sum(o["bytes"] for o in out))
-        return gone
-
-    # 3
     def _rebuildable(self, used: set[str]) -> list[tuple[float, Path, Path]]:
         """(last worked in, the worktree, the cache folder), the longest idle first."""
         out = []
@@ -420,15 +324,13 @@ class Cleaner:
                         out.append((worked, wt.path, cache))
         return sorted(out)
 
-    def caches(self, used: set[str], gone: set[Path]) -> None:
+    def caches(self, used: set[str]) -> None:
         if self.modes["caches"] == "off" or self.free() >= LOW:
             return
         real = self.modes["caches"] == "on"
         out: list[dict[str, Any]] = []
         freed = expected = 0
         for worked, wt, cache in self._rebuildable(used):
-            if wt in gone:
-                continue  # the whole folder goes
             if self.free() + (0 if real else expected) >= LOW:
                 break
             size = self._size(cache, worked)

@@ -23,6 +23,39 @@
     go("Who owns what", "/dashboard/board/owners", "owners domains"),
     go("Settings: Trial", "/dashboard/board/trial", "sorter what it would do")
   ];
+  // each section and switch inside Settings, by its words: found by asking, not listed in the empty box
+  function part(label, href, also) { return { kind: "Inside Settings and Agents", label: label, href: href, also: also || "" }; }
+  var PARTS = [
+    part("Source Ingestion: Sources", "/dashboard/board/settings#s-sources", "connect mail calendar drive messages accounts"),
+    part("Source Ingestion: Sorting", "/dashboard/board/settings#s-sorting", "sorter haiku trial"),
+    part("Source Ingestion: Features", "/dashboard/board/settings#s-parts", "parts switches on off trial"),
+    part("Source Ingestion: Privacy, delete after", "/dashboard/board/settings#s-privacy", "retention keep days remove"),
+    part("System: Claude accounts", "/dashboard/setup#claude-accounts", "sign in login plan"),
+    part("System: Cloud sessions", "/dashboard/setup#cloud", "remote machine cost"),
+    part("System: Waits on you", "/dashboard/setup#blocker-pass", "blocker pass stuck"),
+    part("System: Alerts", "/dashboard/setup#alerts", "ring quiet levels phone notification sound"),
+    part("System: Test and system events", "/dashboard/setup#kept-h", "kept hidden notices"),
+    part("Security: Connections", "/dashboard/security#connections", "oauth approve deny cloud agents"),
+    part("Security: Safety tests", "/dashboard/security#health", "drills self-test attack"),
+    part("Security: Speed and size", "/dashboard/security#speed", "slow memory database"),
+    part("Security: Access", "/dashboard/security#access", "tokens renew revoke who can reach"),
+    part("Security: Switches", "/dashboard/security#switches", "pause stop public exposure bridge ring"),
+    part("Security: Audit log", "/dashboard/security#audit-section", "history who did what"),
+    part("About you: What agents know about you", "/dashboard/board/about#b-facts", "facts memory"),
+    part("Who owns what: Who may speak for you", "/dashboard/board/owners#h-speak", "speakers agents"),
+    part("Who owns what: What counts as important", "/dashboard/board/owners#h-cats", "urgent categories"),
+    part("Who owns what: When two agents find the same thing", "/dashboard/board/owners", "duplicate"),
+    part("Agent rules: Gates", "/dashboard/rules#gates", "claims checks evidence"),
+    part("System: Connect your apps", "/dashboard/setup", "add app connector"),
+    part("System: Home", "/dashboard/setup", "home page style"),
+    part("Trial: How often it was right", "/dashboard/board/trial", "sorter accuracy"),
+    part("Trial: What it learned from you", "/dashboard/board/trial", "sorter examples"),
+    part("Trial: What it sorted", "/dashboard/board/trial", "sorter results"),
+    part("Trial: What it cost", "/dashboard/board/trial", "sorter usage"),
+    part("Trial: Who Haiku chooses from", "/dashboard/board/trial#h-who", "sorter router notes"),
+    part("Agents: Machines", "/dashboard/agents#resources", "computers mini laptop memory cpu"),
+    part("Agents: Sleep when idle", "/dashboard/agents", "sleep always on idle wake")
+  ];
 
   function recent() { try { var v = JSON.parse(localStorage.getItem(RECENT) || "[]"); return Array.isArray(v) ? v.filter(safe).slice(0, 6) : []; } catch (e) { return []; } }
   function local(u) { return typeof u === "string" && u.indexOf("/dashboard") === 0; }
@@ -59,13 +92,27 @@
   });
 
   function matches(q) {
-    var words = q.toLowerCase().split(/\s+/);
-    return KNOWN.filter(function (it) { var hay = (it.label + " " + it.also).toLowerCase(); return words.every(function (w) { return hay.indexOf(w) >= 0; }); });
+    var words = q.toLowerCase().split(/\s+/), all = KNOWN.concat(PARTS);
+    function hay(it) { return (it.label + " " + it.also).toLowerCase(); }
+    var exact = all.filter(function (it) { var h = hay(it); return words.every(function (w) { return h.indexOf(w) >= 0; }); });
+    if (exact.length) return exact;
+    // one wrong, missing or extra letter is forgiven in a word of four letters or more
+    return all.filter(function (it) {
+      var h = hay(it), parts = h.split(/[^a-z0-9]+/);
+      return words.every(function (w) { return h.indexOf(w) >= 0 || (w.length >= 4 && parts.some(function (p) { return near(w, p); })); });
+    });
+  }
+  function near(a, b) {
+    if (Math.abs(a.length - b.length) > 1) return false;
+    var i = 0;
+    while (i < a.length && a[i] === b[i]) i++;
+    return a.slice(i + 1) === b.slice(i + 1) || a.slice(i) === b.slice(i + 1) || a.slice(i + 1) === b.slice(i);
   }
   function groups(q) {
     if (!q) {
       var r = recent().map(function (it) { var c = Object.assign({}, it); c.group = "Recent"; return c; });
-      return r.concat(KNOWN.filter(function (it) { return !it.theme; }));
+      var had = r.map(function (it) { return it.label; });  // an action opened lately stands once, under Recent
+      return r.concat(KNOWN.filter(function (it) { return !it.theme && had.indexOf(it.label) < 0; }));
     }
     return matches(q).concat(hits, notes);
   }

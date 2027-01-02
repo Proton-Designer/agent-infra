@@ -9,7 +9,8 @@ delete   = archive, then OPTIONALLY remove the team home. Only when (a) `confirm
            Otherwise the `delete` step says why it was skipped and the archive stands.
 
 Order matters for retries: the registry entry (which names the members) is dropped LAST, so a run killed at any point is simply run again
-and converges: a revoke that finds the agent gone (404), a Keychain item that is missing, a directory already moved are all "done".
+and converges: a revoke that finds the agent gone (404), a Keychain item that is missing, a directory already moved are all "done". A member the hub says has moved to another team
+(409 "moved") keeps its identity and its Keychain item.
 Steps reported to provision_runs: stop revoke keychain charter [delete] supervisor. Detail strings never carry tokens or message text.
 """
 
@@ -144,22 +145,28 @@ class Teardown:
         self.stop(spec)
         return "members stopped"
 
-    def _revoke(self, spec: TeamSpec) -> str:
+    def _revoke(self, spec: TeamSpec, moved: set[str]) -> str:
         done = gone = 0
         for m in spec.members:
             try:
                 self.api.revoke_agent(m.agent_id)
                 done += 1
             except ApiError as e:
+                if e.status == 409 and e.code == "moved":
+                    moved.add(m.agent_id)  # it is another team's now: not ours to end
+                    continue
                 if e.status != 404:
                     raise
                 gone += 1  # already revoked (an earlier, interrupted run)
-        return f"revoked {done}, already gone {gone}"
+        there = f", moved to another team {len(moved)}" if moved else ""
+        return f"revoked {done}, already gone {gone}{there}"
 
-    def _keychain(self, spec: TeamSpec) -> str:
-        for m in spec.members:
+    def _keychain(self, spec: TeamSpec, moved: set[str]) -> str:
+        """A moved member's item stays: it is the token that member runs with in its new team."""
+        mine = [m for m in spec.members if m.agent_id not in moved]
+        for m in mine:
             self.store.delete(m.agent_id)
-        return f"{len(spec.members)} Keychain items removed"
+        return f"{len(mine)} Keychain items removed"
 
     def _charter(self, spec: TeamSpec) -> str:
         home, src = spec.home_dir, spec.team_dir
@@ -226,10 +233,11 @@ class Teardown:
         if spec is None:
             self._step(rid, "stop", "ok", "nothing left on this host for this team")
             return Outcome(True, "", "nothing left on this host for this team")
+        moved: set[str] = set()  # the hub says so at each run's revoke, which comes before keychain
         try:
             self._run_step(rid, "stop", lambda: self._stop(spec))
-            self._run_step(rid, "revoke", lambda: self._revoke(spec))
-            self._run_step(rid, "keychain", lambda: self._keychain(spec))
+            self._run_step(rid, "revoke", lambda: self._revoke(spec, moved))
+            self._run_step(rid, "keychain", lambda: self._keychain(spec, moved))
             self._run_step(rid, "charter", lambda: self._charter(spec))
             if delete:
                 self._run_step(rid, "delete", lambda: self._delete(spec, confirm))

@@ -59,6 +59,7 @@ templates.env.filters.update(
     }
 )  # TASK-172: 12-hour times, CONSOLE-TIME-CT: in one zone
 templates.env.globals["console_tz"] = timefmt.zone_name
+templates.env.globals["zone_words"] = timefmt.zone_words
 templates.env.globals["asset"] = asset
 router = APIRouter(prefix="/dashboard", tags=["dashboard"], include_in_schema=False)
 
@@ -474,7 +475,7 @@ async def oauth_approve(
     request: Request,
     scope: list[str] = Form(default=[]),
     domains: str = Form(default="", max_length=300),
-    kind: str = Form(default="claude_app", max_length=20),
+    kind: str = Form(default="", max_length=20),
     confirm_changed: str = Form(default="", max_length=5),
     ctx: AuthContext = Depends(auth.owner),
 ) -> HTMLResponse:

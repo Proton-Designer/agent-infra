@@ -24,6 +24,7 @@ from hub.agents import alias
 from hub.agents import door as door_mod
 from hub.agents import service as agents
 from hub.agents.label import NAME_MAX, owner_label
+from hub.agents.label import unlabelled as unlabelled  # its callers ask this module
 from hub.auth import scopes as sc
 from hub.auth.audit import audit
 from hub.auth.deps import AuthContext
@@ -72,11 +73,6 @@ def labelled(shown: str, door_id: str) -> str:
     if len(suffix) > NAME_MAX - 12:
         suffix = " · persona"
     return shown[: NAME_MAX - len(suffix)].rstrip() + suffix
-
-
-def unlabelled(full: str) -> str:
-    """The name in what `labelled` made: what the agent is called once it is nobody's persona."""
-    return full.rpartition(" · persona")[0] or full
 
 
 async def doors(db: Database) -> list[dict[str, Any]]:

@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from hub_teams import host_metrics as h
-from tests.hub_teams.fakes import FakeHub
+from tests.hub_teams.fakes import FakeHub, bare_supervisor
 
 
 @pytest.fixture(autouse=True)
@@ -168,13 +168,12 @@ def test_collect_survives_every_command_failing_and_is_complete_with_captured_te
 
 
 def test_reporting_never_raises_into_the_supervisor():
-    from hub_teams.supervisor import TeamSupervisor
-
     hub = FakeHub()
     logged: list = []
-    sup = TeamSupervisor.__new__(TeamSupervisor)
-    sup.host, sup.api, sup.log = "mini", hub, lambda *a, **k: logged.append((a, k))
-    sup.alert = None  # set by __init__ (RUNAWAY-GUARD C)
+    sup = bare_supervisor()
+    sup.api, sup.log = hub, lambda *a, **k: logged.append((a, k))
+    # the report's other parts read this machine: not what is tried here
+    sup.queue_metrics = sup.signin_metrics = lambda: {}
 
     class Col:
         def collect(self):
@@ -228,7 +227,7 @@ def test_services_down_is_loaded_and_running_not_just_loaded():
         "tailscaled",
     ]  # not listed at all = down too
     assert h.services_down("macbook", got) == []  # hub-node and the supervisor run
-    assert h.services_down("elsewhere", got) is None and h.services_down("mini", {}) is None
+    assert h.services_down("elsewhere", got) == [] and h.services_down("mini", {}) is None
 
 
 def test_the_hub_keeps_exactly_the_names_the_supervisor_can_report():

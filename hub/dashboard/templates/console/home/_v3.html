@@ -40,7 +40,7 @@
 {% if b.skipped.n %}<details><summary id="f-skip">Skipped today: {{ b.skipped.n }}</summary><p class="n-hint">Haiku saw nothing to do in these.</p><div class="n-list n-scroll">{% for x in b.skipped.rows %}<div class="n-set tall"><span class="n-txt"><strong>{{ x.what }}</strong><small>{% if x.why %}{{ x.why }}{{ "." if x.why[-1] not in ".!?…" }} {% endif %}{% if x["from"] %}From {{ x["from"] }}.{% endif %}</small></span>{{ press("bring-back", {"result": x.id}, "Bring back", "bb-" ~ x.id, label="Bring back: " ~ x.what) }}</div>{% endfor %}</div></details>{% endif %}
 {% if b.skipped.private %}<span class="n-foot">{{ b.skipped.private }} private or unreadable today, not read.</span>{% endif %}
 {% if b.card.snoozed %}<span>{{ b.card.snoozed }} snoozed</span>{% endif %}
-<span class="h-go"><button type="button" class="n-link" id="st-style" data-qa="home-style" hx-post="/dashboard/home-next/style" hx-vals='{"to": "old"}' hx-swap="none">Old Home</button> {% if not b.phone_on %}<button type="button" class="n-link st-narrow" data-qa="home-phone-new" hx-post="/dashboard/home-next/style" hx-vals='{"to": "phone"}' hx-swap="none">New phone Home</button> {% endif %}{% if b.setup %}<a href="{{ b.setup.href }}">Setup: {{ b.setup.steps_left }} step{{ "s" if b.setup.steps_left != 1 }} left</a> {% endif %}<a href="/dashboard/activity">All activity</a></span>
+<span class="h-go">{% if not b.phone_on %}<button type="button" class="n-link st-narrow" data-qa="home-phone-new" hx-post="/dashboard/home-next/style" hx-vals='{"to": "phone"}' hx-swap="none">New phone Home</button> {% endif %}{% if b.setup %}<a href="{{ b.setup.href }}">Setup: {{ b.setup.steps_left }} step{{ "s" if b.setup.steps_left != 1 }} left</a> {% endif %}<a href="/dashboard/activity">All activity</a></span>
 </div>
 </div>
 
@@ -51,15 +51,16 @@
 <p class="v3-meta"><span>{{ x.source }}</span>{% if x.sent %}<span data-qa="ny-sent-at">Sent {{ x.sent }}</span>{% endif %}</p>
 <h3>{{ x.title }}</h3>
 <p class="v3-why">{{ x.why }}</p>
-{% if x.to %}<p class="v3-to">Would go to <b>{{ x.to }}</b></p>{% elif x.kind != "held" %}<p class="v3-to">No suggestion yet: pick who takes it.</p>{% endif %}
+{% if x.to %}<p class="v3-to">Would go to <b>{{ x.to }}</b></p>{% elif x.kind != "held" %}<p class="v3-to">Pick who takes it.</p>{% endif %}
 <div class="v3-acts">
 {% if x.kind == "project" %}
 {% if x.owner %}{{ press("give", {"project": x.project, "owner": x.owner}, "Approve", "ap-" ~ x.id, "n-act primary", "Give " ~ x.title ~ " to " ~ x.to) }}{% endif %}
+{% for g in x.offers %}{{ press("give", {"project": x.project, "owner": g.key}, g.name, "of-" ~ x.id ~ "-" ~ loop.index, "n-act", "Give " ~ x.title ~ " to " ~ g.name) }}{% endfor %}
 <span class="v3-change">{{ owner_menu(x.menu) }}</span>
 {{ sure("delete", {"project": x.project}, x.id, "Delete this project? Nothing of it will be started.", "Not needed: " ~ x.title) }}
 {% elif x.kind == "route" %}
 {% if x.owner %}{{ press("pad/route", {"id": x.id, "to": x.owner}, "Approve", "ap-" ~ x.id, "n-act primary", "Give " ~ x.title ~ " to " ~ x.to, "#pad-list") }}{% endif %}
-<button type="button" class="n-act" id="ch-{{ x.id }}" popovertarget="rp-{{ x.id }}" aria-haspopup="dialog">Change</button>
+<button type="button" class="n-act" id="ch-{{ x.id }}" popovertarget="rp-{{ x.id }}" aria-haspopup="dialog">{{ "Change" if x.owner else "Choose" }}</button>
 <div class="n-pop h-padpop" id="rp-{{ x.id }}" popover="auto" role="dialog" aria-label="Who gets {{ x.title }}">{% for w in b.pad_who %}{% if w.key != x.chosen %}{{ press("pad/route", {"id": x.id, "to": w.key}, w.name, "rw-" ~ x.id ~ "-" ~ loop.index, "n-opt", target="#pad-list") }}{% endif %}{% endfor %}</div>
 {{ press("pad/route", {"id": x.id, "to": "back"}, "Not needed", "no-" ~ x.id, "n-link", "Not needed, keep it as a note: " ~ x.title, "#pad-list") }}
 {% else %}

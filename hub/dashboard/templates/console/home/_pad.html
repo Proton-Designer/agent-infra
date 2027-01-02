@@ -14,16 +14,17 @@
 <b class="h-tag{{ ' k-' ~ n.tone if n.tone }}" data-qa="pad-state">{{ n.word }}</b></div>
 {% if n.source %}<small class="muted" data-qa="pad-source">From {{ n.source }}.{% if n.state == "held" %} It goes nowhere until you press Send now.{% endif %}</small>{% endif %}
 {% for r in n.routes %}<div class="h-padroute" data-qa="pad-route">
-{% if r.state == "ask" %}<span><strong>{{ r.title }}</strong><small>Who should get this?{% if r.why %} {{ r.why }}{% endif %}</small></span>
-<span class="h-tools">{% for key, name in r.guesses %}{{ press("route", "pg-" ~ r.id ~ "-" ~ loop.index, {"id": r.id, "to": key}, name, "n-act" ~ (" primary" if loop.first else ""), "Give it to " ~ name) }}{% endfor %}{{ everyone(r) }}{{ press("route", "pb-" ~ r.id, {"id": r.id, "to": "back"}, "Edit") }}</span>
+{% if r.state == "ask" %}<span><strong>{{ r.title }}</strong><small{{ ' class="pad-narrow"'|safe if pad.routed }}>Who should get this?{% if r.why %} {{ r.why }}{% endif %}</small></span>
+{% if pad.routed %}<a class="pad-wide" href="#h-routing" data-qa="pad-to-routing">Waits for you in Routing</a>{% endif %}<span class="h-tools{{ ' pad-narrow' if pad.routed }}">{% for key, name in r.guesses %}{{ press("route", "pg-" ~ r.id ~ "-" ~ loop.index, {"id": r.id, "to": key}, name, "n-act" ~ (" primary" if loop.first else ""), "Give it to " ~ name) }}{% endfor %}{{ everyone(r) }}{{ press("route", "pb-" ~ r.id, {"id": r.id, "to": "back"}, "Edit") }}</span>
 {% else %}<span><strong>{{ r.name or "Nobody" }}</strong><small>{{ r.title }}{% if r.project %} · {{ r.project }}{% endif %}{% if r.stage %} · {{ r.stage }}{% endif %}{% if r.why %}<br>{{ r.why }}{% endif %}</small></span>
 <span class="h-tools">{% if r.task %}<button type="button" class="n-link" id="po-{{ r.id }}" {{ task_opens({"id": r.task, "team": r.chosen.startswith("team:")}) }}>Open task</button>{% endif %}{% if r.movable %}{{ everyone(r) }}{{ press("route", "pb-" ~ r.id, {"id": r.id, "to": "back"}, "Take back") }}{% endif %}</span>{% endif %}
 </div>{% endfor %}
 {% if n.state in ["waiting", "held", "kept"] %}<div class="h-tools h-padacts">
 {% if n.state != "kept" %}<button type="button" class="n-link" id="pe-{{ n.id }}" data-pad-edit="px-{{ n.id }}" aria-expanded="false">Edit</button>{% endif %}
-{{ press("note", "ps-" ~ n.id, {"id": n.id, "do": "send"}, "Send now") }}
+{% set decided_there = pad.routed and n.state == "held" and n.source %}{% if decided_there %}<a class="pad-wide" href="#h-routing" data-qa="pad-to-routing">Waits for you in Routing</a>{% endif %}
+<span class="h-tools{{ ' pad-narrow' if decided_there }}">{{ press("note", "ps-" ~ n.id, {"id": n.id, "do": "send"}, "Send now") }}</span>
 {% if n.state == "waiting" %}{{ press("note", "ph-" ~ n.id, {"id": n.id, "do": "hold"}, "Hold") }}{% endif %}
-{{ press("note", "pr-" ~ n.id, {"id": n.id, "do": "remove"}, "Delete") }}</div>
+<span class="h-tools{{ ' pad-narrow' if decided_there }}">{{ press("note", "pr-" ~ n.id, {"id": n.id, "do": "remove"}, "Delete") }}</span></div>
 {% if n.state != "kept" %}<form id="px-{{ n.id }}" class="h-padform" hidden hx-post="/dashboard/home-next/pad/note" hx-target="#pad-list" hx-swap="outerHTML" hx-disabled-elt="find button"><input type="hidden" name="id" value="{{ n.id }}"><input type="hidden" name="do" value="edit"><textarea name="text" id="pxt-{{ n.id }}" rows="2" maxlength="{{ pad.max }}" aria-label="Change the note" required>{{ n.text }}</textarea><button type="submit" class="primary" id="pxs-{{ n.id }}">Save</button></form>{% endif %}
 {% elif n.state == "sent" %}<div class="h-tools h-padacts">{{ press("note", "pr-" ~ n.id, {"id": n.id, "do": "remove"}, "Clear", label="Clear from the pad, the task stays") }}</div>{% endif %}
 </article>{% endfor %}</div>{% endif %}

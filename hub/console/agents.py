@@ -23,6 +23,7 @@ from hub.console.text import reveal
 from hub.dashboard.router import _task_title
 from hub.db.conn import Database
 from hub.delivery import hook_presence, quota, signed_out, unread
+from hub.machines import service as machines
 from hub.messages import forward
 from hub.oauth import families
 from hub.oauth import identity as oauth_identity
@@ -48,7 +49,6 @@ CUT_OFF_SQL = (
     " SELECT agent_id FROM personas WHERE revoked_at IS NULL AND door_id IN (SELECT agent_id FROM dead)"
     " AND agent_id NOT IN (SELECT agent_id FROM chains WHERE live=1)"
 )
-DEVICE_ORDER = ("Mac Mini", "MacBook", "Cloud", "Other")
 STATES = ("idle", "busy", "blocked", "away", "asleep", "offline")
 CTX_KINDS = frozenset(
     {"claude_code", "subagent"}
@@ -88,8 +88,9 @@ def trunc(s: Any, n: int) -> str:
     )  # hidden/bidi characters shown, never rendered
 
 
-def device_of(a: dict[str, Any]) -> str:
-    """docs/70 §5: the machine for local agents; derived from tier/kind for public and external ones."""
+def device_of(a: dict[str, Any], names: dict[str, str]) -> str:
+    """docs/70 §5: the machine for local agents, by the name it goes by (`names`: the machines that report); derived from
+    tier/kind for public and external ones."""
     if a["trust_tier"] in ("public", "external") or a["id"] == "spectre":
         return (
             "Cloud"  # vendor apps and Spectre all run in someone's cloud, not on Ayman's machines
@@ -99,7 +100,13 @@ def device_of(a: dict[str, Any]) -> str:
         return "Mac Mini"
     if "macbook" in m:
         return "MacBook"
-    return "Other"
+    return names.get(m, "Other")
+
+
+def _groups(names: dict[str, str]) -> list[str]:
+    """The page's order: the two it began with, every other machine that reports, then what runs elsewhere."""
+    more = [device_of({"trust_tier": "local", "id": "", "machine": h}, names) for h in names]
+    return list(dict.fromkeys(["Mac Mini", "MacBook", *more, "Cloud", "Other"]))
 
 
 def is_plumbing(agent_id: str) -> bool:
@@ -313,9 +320,10 @@ async def agent_cards(
     silent = await unread.outages(db)
     probed = await unread.probes(db)
     notes = await forward.notes(db)
+    names = await machines.names(db)
     devices: dict[str, dict[str, Any]] = {
         d: {"name": d, "agents": [], "sessions": [], "services": [], "node": None}
-        for d in DEVICE_ORDER
+        for d in _groups(names)
     }
     for a in rows:
         aid = a["id"]
@@ -418,7 +426,7 @@ async def agent_cards(
             else None,
         )
         card["note"] = notes.get(aid, "")
-        dev = devices[device_of(a)]
+        dev = devices[device_of(a, names)]
         if card["plumbing"]:
             dev["services"].append(card)
         else:
@@ -479,9 +487,11 @@ def _card_of(cards: dict[str, Any], agent_id: str) -> dict[str, Any] | None:
     )
 
 
-def _head(a: dict[str, Any], card: dict[str, Any] | None, team: str) -> dict[str, Any]:
+def _head(
+    a: dict[str, Any], card: dict[str, Any] | None, team: str, names: dict[str, str]
+) -> dict[str, Any]:
     """The drawer's header: the name, then the id (always: a name is self-chosen), what it is and where it runs."""
-    device = device_of(a)
+    device = device_of(a, names)
     line = [a["id"], KIND_LABEL.get(a["kind"]) or a["kind"].replace("_", " ")]
     return {
         "name": short_labels({a["id"]: (a.get("display_name"), [team] if team else [])})[a["id"]],
@@ -499,7 +509,8 @@ async def header(db: Database, agent_id: str, now: datetime | None = None) -> di
         return None
     cards = await agent_cards(db, now or datetime.now(UTC), keep_services=True)
     mine = (await memberships(db)).get(agent_id)
-    return _head(a, _card_of(cards, agent_id), mine["team"] if mine else "")
+    team = mine["team"] if mine else ""
+    return _head(a, _card_of(cards, agent_id), team, await machines.names(db))
 
 
 async def drawer(db: Database, agent_id: str, now: datetime | None = None) -> dict[str, Any] | None:
@@ -530,7 +541,8 @@ async def drawer(db: Database, agent_id: str, now: datetime | None = None) -> di
     cards = await agent_cards(db, now, keep_services=True)
     card = _card_of(cards, agent_id)
     teams = await memberships(db)
-    head = _head(a, card, teams[agent_id]["team"] if agent_id in teams else "")
+    names = await machines.names(db)
+    head = _head(a, card, teams[agent_id]["team"] if agent_id in teams else "", names)
     team = None
     if agent_id in teams:
         t = teams[agent_id]
@@ -547,7 +559,7 @@ async def drawer(db: Database, agent_id: str, now: datetime | None = None) -> di
         "id": agent_id,
         "card": card,
         "team": team,
-        "device": device_of(a),
+        "device": device_of(a, names),
         "head": head,
         "via": (await oauth_identity.labels(db)).get(agent_id),  # TASK-222
         "pp": await passports.passport(db, agent_id),

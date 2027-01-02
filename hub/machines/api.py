@@ -96,6 +96,25 @@ async def post_signin(
     return {"ok": True}
 
 
+@router.post("/v1/machines/{host}/away-jobs")
+async def away_jobs(
+    host: str,
+    request: Request,
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    """AWAY: this machine's supervisor says which of its tests another machine may run, and what it runs for others itself."""
+    await _supervisor(db, ctx, host)
+    body = await _capped_json(request)
+    if not isinstance(body, dict):
+        raise HubError(422, "not an object")
+    away, offers, taker = request.app.state.away, body.get("offers"), body.get("taker")
+    out: dict[str, Any] = {"offers": away.offer(host, offers if isinstance(offers, list) else [])}
+    if isinstance(taker, dict):
+        out |= away.take(host, taker.get("running"), taker.get("done"), taker.get("ready") is True)
+    return out
+
+
 @router.get("/v1/machines")
 async def get_machines(
     ctx: AuthContext = Depends(current_agent), db: Database = Depends(get_db)

@@ -1,0 +1,10 @@
+{# item 30: a marked note is offered to the company only after Ayman saw its title and said so. Titles only. Off = nothing. #}
+{% if not off %}<div class="card bh-card" data-qa="brain-company"><h3>Offer to the company</h3>
+{% if note %}<p role="status">{{ note }}</p>{% endif %}
+{% if not c %}<p class="muted">{{ why }}</p>
+{% else %}<p class="muted">{{ c.rows|length }} to answer · {{ c.offered }} offered · {{ c.kept }} kept back</p>
+<ul class="bh-list bh-rows n-scroll" tabindex="0">
+{% for r in c.rows %}<li><div><b>{{ r.title }}</b>{% if r.doubtful %} <span class="badge r-lock">look twice</span>{% endif %}</div>
+<div class="bh-acts"><button type="button" hx-post="/dashboard/brain/company/{{ r.id }}/offer" hx-target="#bh-company" hx-swap="innerHTML" aria-label="Offer: {{ r.title }}">Offer</button><button type="button" hx-post="/dashboard/brain/company/{{ r.id }}/keep" hx-target="#bh-company" hx-swap="innerHTML" aria-label="Keep back: {{ r.title }}">Keep back</button></div></li>
+{% else %}<li class="muted">Nothing to answer.</li>{% endfor %}
+</ul>{% endif %}</div>{% endif %}

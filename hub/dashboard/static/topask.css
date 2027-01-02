@@ -1,0 +1,36 @@
+/* The one ask bar of the top bar, on every page (item 12). Home draws it with the page; the others load it. */
+.hm-cmd { display:block; flex:1; min-width:0; }
+/* before composer.js has wrapped the textarea the form already has the bar's one-row shape, so nothing below it moves */
+.hm-cmd:has(> textarea) { display:flex; align-items:center; gap:6px; } .hm-cmd > textarea { flex:1; min-width:0; resize:none; } .hm-cmd .cmp { border-radius:12px; padding:4px 6px 4px 12px; } .hm-cmd textarea { font-size:14px; }
+#hm-reply:empty { display:none; }
+.hm-reply { display:flex; gap:14px; align-items:baseline; border:1px solid var(--line2); border-radius:12px; padding:10px 14px; background:var(--s1); font-size:13px; }
+.hm-reply.err { color:var(--bad); font-weight:600; } .hm-rtxt { flex:1 1 0; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; } .hm-reply .hm-link { flex:none; }
+/* a phone: the reply itself, two lines of it, above the link (one cut line showed only the sender's name) */
+@media (max-width:760px) { .hm-reply { flex-direction:column; align-items:flex-start; gap:6px; } .hm-rtxt { flex:none; max-width:100%; white-space:normal; display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; } }
+.top-ask { flex:1 1 320px; max-width:620px; min-width:0; margin:0 auto; } .top-ask:empty { display:none; }
+.top-ask .hm-cmd { margin:0; width:100%; } .top-ask textarea { max-height:30vh; }
+.top:has(.top-ask > *) .status { flex:0 1 auto; }
+@media (max-width:760px) { .top-ask { flex-basis:100%; max-width:none; order:5; } }
+/* the bar stays one line high, on the same middle line as Search and the pills */
+.top .top-ask .hm-cmd { height:42px; margin:0; padding:0; display:grid; align-content:start; gap:0; }
+.top-ask .cmp { padding:2px 6px; } .top-ask textarea::placeholder { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+/* a narrower computer: the ask bar gets the room first; Teams and Agents are in the left menu */
+@media (min-width:761px) and (max-width:1300px) { .top-ask { flex-basis:360px; min-width:300px; } .top:has(.top-ask > *) .pl-i { display:none; } }
+@media (min-width:761px) and (max-width:1240px) { .top:has(.top-ask > *) .tp:has([data-qa-id="teams"]), .top:has(.top-ask > *) .tp:has([data-qa-id="agents"]) { display:none; } }
+.top-ask-load { height:42px; }  /* its room from the first paint: the page does not move when it arrives */
+.top-reply { margin:8px 16px 0; }
+.ask-open { display:none; }
+/* a phone: the bar is not in the header. One button beside Search opens it as a sheet above the tabs */
+@media (max-width:760px) {
+  .top:has(.top-ask > *) .ask-open { display:inline-grid; place-items:center; order:2; min-width:44px; min-height:44px; padding:0; color:var(--muted); background:var(--s1); border:1px solid var(--line2); border-radius:var(--r-sm); }
+  .ask-open[aria-expanded="true"] { color:var(--accent); border-color:var(--accent); }
+  .top .top-ask { display:none; }
+  .top .top-ask.open { display:block; position:fixed; left:10px; right:10px; bottom:calc(var(--tab) + 16px + env(safe-area-inset-bottom,0px)); z-index:55; padding:10px; background:var(--s1); border:1px solid var(--line2); border-radius:16px; box-shadow:var(--shadow-lg); }
+  .top .top-ask.open .hm-cmd { height:auto; }
+  .top:has(.top-ask.open) { -webkit-backdrop-filter:none; backdrop-filter:none; }  /* a blurred header would hold the sheet inside itself */
+}
+/* one line from 1180 to 1920, also with the sign of a running rule: the counts keep their width, the sign and the bar give way */
+@media (min-width:761px) {
+  .top:has(.top-ask > *) .status { flex:0 0 auto; } .top:has(.top-ask > *) .pills { flex-wrap:nowrap; }
+  .top:has(.top-ask > *) .mode-host { flex:0 1 auto; min-width:0; } .top:has(.top-ask > *) .mode-text { display:inline-block; min-width:0; max-width:22ch; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+}

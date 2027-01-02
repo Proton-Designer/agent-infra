@@ -13,6 +13,7 @@
 <div id="bv-canvas" class="bv-canvas" aria-label="Knowledge graph" role="img"></div>
 <canvas id="bv-labels" class="bv-labels" aria-hidden="true"></canvas>
 <div class="bv-tools"><div class="bv-toolbar" role="toolbar" aria-label="Graph controls">
+<button type="button" id="bv-view" data-qa="brain-view" aria-expanded="false">View</button>
 <div class="seg" role="group" aria-label="Dimensions" data-qa="seg" data-qa-id="brain-dim"><button type="button" id="bv-3d" aria-pressed="true">3D</button><button type="button" id="bv-2d" aria-pressed="false">2D</button></div>
 <div class="seg" role="group" aria-label="Color by" data-qa="seg" data-qa-id="brain-color"><button type="button" data-color="domain" aria-pressed="true" title="Color by domain">Domain</button><button type="button" data-color="type" aria-pressed="false" title="Color by note type">Type</button></div>
 <button type="button" id="bv-size" aria-pressed="true" title="Node size follows the number of links">Size by links</button>
@@ -44,6 +45,7 @@
 <div id="bh-top" hx-get="/dashboard/brain/health" hx-trigger="load, every 60s" hx-swap="innerHTML"><p class="muted">Loading Brain health…</p></div>
 <div id="bh-findings" hx-get="/dashboard/brain/findings" hx-trigger="load" hx-swap="innerHTML"><p class="muted">Loading findings…</p></div>
 <div id="bh-proposals" hx-get="/dashboard/brain/proposals" hx-trigger="load" hx-swap="innerHTML"><p class="muted">Loading proposals…</p></div>
+<div id="bh-company" hx-get="/dashboard/brain/company" hx-trigger="load" hx-swap="innerHTML"></div>
 </div>
 </section>
 {% endblock %}

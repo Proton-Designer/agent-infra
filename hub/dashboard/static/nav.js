@@ -150,7 +150,11 @@
       a.innerHTML = b.innerHTML; if (win.htmx) win.htmx.process(a);
     });
     var ta = doc.querySelector(".top-ask"), tb = next.querySelector(".top-ask");  // NEW-HOME: Home's ask bar lives in the header
-    if (ta && tb && win.htmx && (ta.firstElementChild || tb.firstElementChild)) win.htmx.swap(ta, tb.innerHTML, { swapStyle: "innerHTML", swapDelay: 0, settleDelay: 0 });
+    var kept = ta && tb && ta.querySelector("form") && tb.firstElementChild;  // one bar: what is typed in it stays
+    if (ta && tb && !kept && win.htmx && (ta.firstElementChild || tb.firstElementChild)) win.htmx.swap(ta, tb.innerHTML, { swapStyle: "innerHTML", swapDelay: 0, settleDelay: 0 });
+    var cur = doc.querySelector(".top-reply"), want = next.querySelector(".top-reply");  // Home has its own place for the answer
+    if (cur && !want) cur.remove();
+    else if (want && !cur) { var box = doc.importNode(want, true); doc.querySelector(".top").after(box); if (win.htmx) win.htmx.process(box); }
     [".side .nav a", ".tabbar a, .tabbar button"].forEach(function (sel) { copyLinks(next, sel); });
   }
   var loadedOnce = {}, ready = Promise.resolve();

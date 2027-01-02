@@ -68,7 +68,7 @@
 {% if b.coming %}<section data-qa="coming"><h2>Coming up</h2><div class="n-list n-scroll">{% for e in b.coming %}{% if e.label %}<b class="n-gl">{{ e.label }}</b>{% endif %}
 {% if e.id %}<button type="button" class="h-mini h-item" id="it-{{ e.id }}" data-drawer="/dashboard/home-next/item/{{ e.id }}" data-qa="coming-item"><span><strong>{{ e.title }}</strong><small>{{ e.when }}{% if e.critical %} · <span class="c-bad">critical</span>{% endif %}</small></span></button>
 {% else %}<div class="h-mini"><span><strong>{{ e.title }}</strong><small>{{ e.when }}</small></span></div>{% endif %}{% endfor %}</div></section>{% endif %}
-{% if b.news %}<section data-qa="news"><h2>AI news <small class="n-hint">{{ b.news.day }}</small></h2><div class="n-list n-scroll">{% for x in b.news.rows %}<button type="button" class="h-mini h-item" id="ns-{{ x.id }}" data-drawer="/dashboard/home-next/news"><span><strong>{{ x.line }}</strong><small>{{ x.source }}</small></span></button>{% endfor %}</div></section>{% endif %}
+{% if b.news %}<section data-qa="news"><h2>AI news <small class="n-hint">{{ b.news.day }}</small></h2><div class="n-list n-scroll">{% for x in b.news.rows %}<button type="button" class="h-mini h-item" id="ns-{{ x.id }}" data-drawer="/dashboard/home-next/news"><span><strong>{{ x.line }}</strong><small>{{ x.label }}</small></span></button>{% endfor %}</div></section>{% endif %}
 {% if b.plan %}<section class="h-plans">{% with plan = b.plan, brief = false %}{% include "console/_plan_meter.html" %}{% endwith %}</section>{% endif %}
 </aside></div>
 {% endif %}

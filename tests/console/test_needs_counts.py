@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from hub.console import chat, needs_card
+from hub.console import chat, needs_card, waiting
 from hub.console import service as console_service
 from tests.console.test_console import login
 from tests.delivery.conftest import add_message, hub  # noqa: F401
@@ -123,7 +123,7 @@ def test_an_agents_own_none_from_you_is_no_ask_in_that_message_only():
     "first, later",
     [
         (
-            "Needs you: the two windows on the Mini, tonight or tomorrow.",
+            "Needs you: the two forms on the desk, today or tomorrow.",
             "Tonight nothing is needed from you.",
         ),
         (
@@ -146,3 +146,20 @@ async def test_a_later_report_never_takes_an_earlier_question_off_home(hub, firs
             )
     row = {"type": "agent", "key": "agent:pal", "title": "x", "message": ""}
     assert [r["title"] for r in (await split(hub.db, "ayman", [row])).answer] == [first]
+
+
+async def test_a_project_nobody_owns_is_asked_about_once(hub):  # noqa: F811
+    at = "2026-01-01T00:00:00.000Z"
+    async with hub.db.write() as c:
+        await c.execute(
+            "INSERT OR REPLACE INTO hub_state(key, value, updated_at) VALUES ('board_mode','on','')"
+        )
+        await c.execute(
+            "INSERT INTO goals(id, title, status, brain_refs, created_at, updated_at, definition_of_done, authors)"
+            " VALUES ('P1', 'The shed', 'active', '[]', ?, ?, 'done', '[\"ayman\"]')",
+            (at, at),
+        )
+        await c.execute("INSERT INTO project_info(goal_id, updated_at) VALUES ('P1', '')")
+    got = await waiting.waiting(hub.db, hub.app.state, "ayman")
+    assert [r["key"] for r in got.routing] == ["assign:P1"] and got.decisions == []
+    assert got.count == 1

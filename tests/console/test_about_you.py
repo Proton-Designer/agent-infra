@@ -174,3 +174,54 @@ async def test_a_name_is_added_and_removed_without_retyping_the_list(hub):
     assert (
         "is not a mail address" in said and 'value="not an address"' in said
     )  # what was typed stays
+
+
+async def test_every_stored_fact_is_listed_and_a_noticed_one_takes_one_yes(hub):
+    await put(hub, "board_mode", "on")
+    await put(hub, facts.MODE_KEY, "on")
+    cfg = facts.Config(mode="on", tz="America/Chicago")
+    now = datetime.now(UTC)
+    await facts.add_subject(hub.db, HIM, "Blue Kite", "venture", [], now)
+    for attribute, value in (("status", "live"), ("stage", "first sales"), ("place", "Austin")):
+        out = await facts.remember(hub.db, HIM, facts.Remember("Blue Kite", attribute, value, facts.Category.VENTURE), now, cfg)  # fmt: skip
+        assert out.result == "saved", out
+    c = await login(hub)
+    page = (await c.get("/dashboard/board/about")).text
+    assert "Blue Kite · stage: first sales." in page and "Blue Kite · place: Austin." in page
+    assert 'data-qa="board-group">Blue Kite</h3>' in page
+    said = await press(
+        c,
+        "fact",
+        **form(page, "fact", "change", attribute="stage") | {"value": "growing", "at": "x"},
+    )
+    assert "Blue Kite · stage: growing." in said
+    # what an agent picked up is offered, and one yes makes it a fact
+    async with hub.db.write() as w:
+        await w.execute(
+            "INSERT INTO facts(id, subject_id, attribute, value, category, kind, source, state, said_by, said_at, created_at)"
+            " SELECT 'claim1', subject_id, 'partner', 'Dana', category, kind, 'guess', 'claim', 'jarvis', ?, ? FROM facts WHERE attribute='stage' AND state='current'",
+            (facts.iso(now), facts.iso(now)),
+        )
+    page = (await c.get("/dashboard/board/about")).text
+    assert 'data-qa="board-noticed"' in page and 'aria-label="Yes: Blue Kite · partner: Dana."' in page  # fmt: skip
+    said = await press(c, "fact", **form(page, "fact", "change", attribute="partner"))
+    assert 'data-qa="board-noticed"' not in said and "Blue Kite · partner: Dana." in said
+
+
+async def test_with_nothing_saved_the_hubs_own_names_are_offered_one_tap_each(hub):  # noqa: F811
+    await put(hub, "board_mode", "on")
+    c = await login(hub)
+    at = "2026-01-01T00:00:00.000Z"
+    async with hub.db.write() as w:
+        await w.execute("INSERT INTO domains(id, name, created_at, updated_at) VALUES ('d1', 'Blue <Kite>', ?, ?)", (at, at))  # fmt: skip
+    assert await hub.db.fetchone("SELECT 1 FROM facts") is None
+    page = (await c.get("/dashboard/board/about")).text
+    assert 'data-qa="board-offers"' in page and "Blue &lt;Kite&gt;" in page
+    assert (
+        await hub.db.fetchone("SELECT 1 FROM fact_subjects WHERE kind='venture'") is None
+    )  # nothing without the tap
+    r = await c.post(
+        "/dashboard/board-do/subject", data={"name": "Blue <Kite>", "kind": "venture"}, headers=HX
+    )
+    assert r.status_code == 200 and 'aria-label="Keep Blue' not in r.text
+    assert await hub.db.fetchone("SELECT 1 FROM fact_subjects WHERE kind='venture'") is not None

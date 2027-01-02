@@ -8,6 +8,7 @@
     agent-job stays ID TIME|--off            something left running that must stay until then
     agent-job release --card ID | --off      a team lead marks the card of the release being checked (teams without the turn)
     agent-job pass record | pass check <tree>
+    agent-job away [off | practice MACHINE | on MACHINE]     may another computer take a test that waits here (off at first)
 
 Lanes: `test` and `build` share a small pool of slots per host (niced). The first slot is always usable; extra ones
 ($AGENT_JOBS_TEST_SLOTS, default 2 in all) are given out only while at least $AGENT_JOBS_MIN_FREE_PCT (default 50) percent of memory is
@@ -16,7 +17,10 @@ lane, first come, first served, but a job that took 10 minutes or more the last 
 first until it has waited 20 minutes: replayed over a week of real jobs this cut the long waits of short jobs by 28 percent.
 
 `drill` has one slot of its own, not one of the test slots: a fault drill runs for half an hour and mostly waits. It is niced and
-held for memory and disk like a test. It is not started from inside a test, build or deploy job.
+held for memory and disk like a test. It is not started from inside a test, build or deploy job. It takes the PLACE of one test
+(a second Neo4j beside two tests made macOS say "warn"): while it runs, one test slot fewer is given out, and a drill whose turn
+it is holds that place, so the next test waits for it. Tests without end cannot keep it out: it starts when one of those running
+ends (a hung one is stopped at its limit), and one test always goes on beside it.
 
 `short` is a place beside the test slots for one short test job: `test --short`, or recognised by itself: pytest on one to three
 named test files, no folder, no -n, no browser or Docker test, and not too long the last time. It also runs while memory is at
@@ -24,6 +28,9 @@ named test files, no folder, no -n, no browser or Docker test, and not too long 
 $AGENT_JOBS_SHORT_MB (700); past either it is ended, told "not short, run it normally", and the same work goes to the test slots
 by itself the next time. While an urgent full check or release check waits in the test line, or any full check for 20 minutes, no
 short job starts. A command that needs Docker is never short, whatever is asked.
+`make handin` (alone, or as `bash -c "make handin > file 2>&1"`) is short but not small: 20 to 60 s and about 2.7 GB. It stands in the
+test line like any test and keeps its place there; meanwhile it may take the place for short jobs, only while macOS says memory is
+normal and as much is free as it used at most in its last runs, and only when no short job waits for that place.
 
 An idle job: one that holds a test slot, uses under 2 percent of a core for 5 minutes while others wait, is said in `status` and in
 door.jsonl. With `agent-job ask on` its owner also gets one hub message from a job that waits (sent with that job's own hub token),
@@ -54,7 +61,7 @@ passed over until it runs again.
 A job that runs longer than its lane's limit ($AGENT_JOBS_<LANE>_LIMIT_S) is stopped (exit 124): a hung job must not hold a slot for good. A slot is an flock, so a holder that dies frees it by
 itself; waiting tickets of dead processes are dropped.
 
-Disk: no test or build job starts while the temp folder's volume has less than $AGENT_JOBS_MIN_FREE_GB (default 10) GB free: a full
+Disk: no test or build job starts while the temp folder's volume has less than $AGENT_JOBS_MIN_FREE_GB (default 12) GB free: a full
 disk fails every run on the host. Deploys are not held; a disk that cannot be read holds nothing.
 
 Urgent: `--urgent` (or AGENT_JOBS_URGENT=1) puts the job at the front of its lane's queue, behind only other urgent jobs; for a card the
@@ -83,6 +90,15 @@ lead marked with `agent-job release`: one per team, for 6 h or until the card is
 the rest (short before long); equal ones take turns by team. No file, or one older than 15 minutes: every job is the rest. While
 any ticket of an older version waits, the old order holds. Deploys keep their own slot and order. The old order still decides
 every start.
+
+Another computer (off at first; one setting, `agent-job away`): a test job that has waited $AGENT_JOBS_AWAY_AFTER_S (20 s) may be
+offered to MACHINE, and KEEPS ITS PLACE HERE. Whatever comes first counts: green there ends the wait; its turn here starts it here
+as ever, and the offer is taken back. So a computer that is off, asleep, slow or gone costs nobody a second, and a red there is never
+believed: the job runs here. The place for short jobs comes first: a short job goes there, starts at once when it is free, and is
+offered like any other only when it waits there. Only what has no effect outside its checkout may go: pytest on named test files of a clean checkout
+whose commit the remote has, no full check, release, Docker, browser, serial or macOS test (`away_args`, `_may_go`). This file only
+writes the offer into $STATE/away and reads the answer; the host's supervisor carries both (hub_teams/away.py). `practice`:
+nothing is offered, door.jsonl says what would be and why not. AGENT_JOBS_HERE=1 keeps one job here.
 
 Nesting (a job that calls agent-job, directly or through a script) never queues behind itself: the job's children carry
 AGENT_JOBS_HELD, and a lane the same job tree already holds is entered at once. A test/build inside a deploy is refused: two
@@ -132,12 +148,16 @@ HEAVY, DRILL = "heavy", "drill"
 SHORT = "short"  # its own slot and line; its jobs are of the lane `test`
 SHORT_MB, SHORT_FILES = 700, 3
 SHORT_TOLD = "not short, run it normally (`agent-job test -- ...`)"
+HANDIN, HANDIN_MB = "handin", 2700  # its peak, until runs of it are on record
 POOLS = sorted({*LANES.values(), SHORT})
 NICED = (
     HEAVY,
     DRILL,
     SHORT,
 )  # these yield the CPU, wait for memory and disk, and leave nothing running in their process group
+DRILL_NEXT = (
+    "next-drill"  # the lock of the drill whose turn it is, until a test has made room for it
+)
 DOCKER = "docker"  # the Docker turn: a lock and a line of its own, beside the lanes' slots
 DOCKER_NEED_MB = 700  # what a full check takes in Docker's machine at its peak, and a little (measured, docs/runbooks)
 DOCKER_WAIT_S, DOCKER_LOOK_S = 600, 15  # wait this long for room at most; look this often
@@ -166,6 +186,7 @@ CARD_OF_COMMIT = re.compile(rf"\(card: ({CARD_ID.pattern})\)")  # as a commit me
 _ASSIGN = re.compile(r"[A-Za-z_]\w*=")
 LIMIT_S = {
     SHORT: 180,
+    HANDIN: 600,  # in the place for short jobs; 35 recorded runs took 55 s at most
     "test": 7200,
     "build": 7200,
     "drill": 7200,
@@ -194,8 +215,12 @@ LEFT_AGE_S, LEFT_AGAIN_S = (
     86400,
     86400,
 )  # what a member left running, older than this: its owner is asked once a day
+# AWAY: the other computer. The setting, how long a job waits first, how often it looks, when a silent offer is void
+AWAY_FILE, AWAY_DIR, AWAY_HERE = "away.json", "away", "AGENT_JOBS_HERE"
+AWAY_AFTER_S, AWAY_LOOK_S, AWAY_TOUCH_S, AWAY_STALE_S = 20, 1.0, 5.0, 30.0
+MACHINE = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 clock = time.time  # tests put a virtual clock here
-USAGE = "usage: agent-job test|build|drill|deploy [--urgent] [--docker] [--card ID] [--what TEXT] -- <command...>  |  agent-job test --short -- <command...>  |  agent-job status [--json]  |  agent-job ask [on|off]  |  agent-job stays ID TIME|--off  |  agent-job pass record|check <tree>  |  agent-job release --card ID|--off"
+USAGE = "usage: agent-job test|build|drill|deploy [--urgent] [--docker] [--card ID] [--what TEXT] -- <command...>  |  agent-job test --short -- <command...>  |  agent-job status [--json]  |  agent-job ask [on|off]  |  agent-job stays ID TIME|--off  |  agent-job pass record|check <tree>  |  agent-job release --card ID|--off  |  agent-job away [off|practice MACHINE|on MACHINE]"
 
 
 def state_dir() -> Path:
@@ -251,7 +276,7 @@ def memory_pressure() -> int:
         return 1
 
 
-MIN_FREE_GB = 10
+MIN_FREE_GB = 12  # 11 GB went in 15 minutes on 31 Dec 2026. At 15 the leads are told what may go (supervisor.BUILD_ROOM_GB)
 
 
 def free_disk_gb() -> float | None:
@@ -722,6 +747,39 @@ def _is_short(command: list[str], repo: str = "") -> bool:
     return _lengths().get(_length_key(command, repo), 0) < 0.8 * LIMIT_S[SHORT]
 
 
+def _is_handin(command: list[str]) -> bool:
+    """`make handin` and no other work beside it. Settings given on the line (WORKERS=12) could make it bigger: then no."""
+    script, made = _script(command), False
+    for words in _segments(script) if script else [list(command)]:
+        plain: list[str] = []
+        skip = False
+        for w in words if script else []:  # where a script sends its output is no work
+            if skip or (sent := re.match(r"\d*[<>]+", w)):
+                skip = not skip and bool(sent) and sent.end() == len(w)
+                continue
+            plain.append(w)
+        words = plain if script else words
+        if script and (not words or words[0].isdigit() or words[0] in _AROUND):
+            if "WORKERS" in " ".join(words):
+                return False
+            continue
+        rest = words[1:] if os.path.basename(words[0]) == "make" else []
+        if (rest[2:] if rest[:1] == ["-C"] else rest) != ["handin"] or made:
+            return False
+        made = True
+    return made
+
+
+def _handin_beside() -> int | None:
+    """The lock of the place for short jobs for a hand-in check that waits in the test line, or None: it goes on waiting there."""
+    if memory_pressure() != 1 or low_disk() or _queue(SHORT) or _check_goes_first():
+        return None
+    need = max(_kind_peaks().get("make handin") or [HANDIN_MB])
+    if _total_mb() * free_memory_pct() // 100 < need:
+        return None
+    return _try_lock(SHORT)
+
+
 def _check_goes_first() -> bool:
     """A full check stands in the test line that the memory of one short job after another could hold there: an urgent one or the
     release's at once, any other after LONG_AGE_S. `long`: an older copy of this tool writes no `check`."""
@@ -969,6 +1027,25 @@ def holder(slot: str) -> dict:
     return _read(state_dir() / f"{slot}.holder") or {"who": "?", "what": "?"}
 
 
+def _slot_taken(slot: str) -> bool:
+    fd = _try_lock(slot)
+    if fd is not None:
+        os.close(fd)
+    return fd is None
+
+
+def _room_beside_drill(pool: str, mine: str = "") -> bool:
+    """A drill counts as one test: may one of `pool` start as far as that goes? `mine`: a test slot this job took just now. One
+    test may always run, and a test that the drill itself starts is the drill."""
+    if pool not in (HEAVY, DRILL):
+        return True
+    tests = sum(_slot_taken(n) for n in _all_names(HEAVY) if n != mine)
+    beside = max(1, len(slot_names(HEAVY)) - 1)
+    if pool == DRILL:
+        return tests <= beside
+    return tests < beside or DRILL in _held() or not (_slot_taken(DRILL) or _slot_taken(DRILL_NEXT))
+
+
 def _held() -> dict[str, int]:
     """The lanes a surrounding job of ours holds NOW. A value left in the environment of something that outlived its job names a
     pid that no longer holds the lane, so it counts for nothing."""
@@ -1060,6 +1137,8 @@ def _largest_containers() -> str:
 
 def _slot_free(pool: str) -> bool:
     """A job of this lane could start now, as far as slots go (`_wait_turn` takes them by the same rule)."""
+    if not _room_beside_drill(pool):
+        return False
     for i, name in enumerate(slot_names(pool)):
         if i and free_memory_pct() < _setting("AGENT_JOBS_MIN_FREE_PCT", 50, 1, 99):
             break
@@ -1150,21 +1229,247 @@ def _docker_turn(ticket: Path) -> int:
         time.sleep(POLL_S)
 
 
+_AWAY_PLAIN = re.compile(
+    r"-q|-qq|-x|-v|-vv|-s|-ra|-rs|--timeout=\d{1,4}|--durations=\d{1,3}|--tb=(short|long|line|no|native|auto)"
+)
+_AWAY_WORDS = re.compile(r"[\w .()-]{1,200}")
+_AWAY_PATH = re.compile(r"tests(/[\w-][\w.-]*)+(::[\w.,:\[\] -]{1,200})?")
+
+
+_HERE_ONLY = re.compile(
+    r"mark\s*\.\s*(macos|serial)\b|browser_page|\bfind_browser\b|testcontainers|docker_env"
+)
+
+
+def away_args(command: list[str]) -> tuple[list[str], str]:
+    """The pytest arguments of a command another computer may run, or ([], why not). Everything not known here is refused: the
+    other computer asks the same question again and builds its own command from the answer."""
+    words = list(command)
+    if os.path.basename(words[0] if words else "") == "uv" and words[1:2] == ["run"]:
+        words = words[2:]
+        while words and words[0].startswith("-"):
+            if words[0] == "--directory" and len(words) > 1:
+                words = words[2:]
+            elif words[0] in ("--frozen", "--locked", "--no-sync", "-q", "--quiet"):
+                words = words[1:]
+            else:
+                return [], "an option of uv that is not known here"
+    program = os.path.basename(words[0]) if words else ""
+    if re.fullmatch(r"python[\d.]*", program) and words[1:3] == ["-m", "pytest"]:
+        words = words[3:]
+    elif program == "pytest":
+        words = words[1:]
+    else:
+        return [], "not a plain pytest command"
+    out, paths = [], 0
+    while words:
+        word, rest = words[0], words[1:]
+        if word in ("-p", "-k", "-n") and rest:
+            fine = {"-p": rest[0] == "no:cacheprovider", "-k": bool(_AWAY_WORDS.fullmatch(rest[0]))}
+            if not fine.get(word, bool(re.fullmatch(r"auto|\d{1,2}", rest[0]))):
+                return [], f"a value of {word} that is not known here"
+            # how many workers is the other computer's own question
+            out, words = out if word == "-n" else [*out, word, rest[0]], rest[1:]
+            continue
+        if _AWAY_PATH.fullmatch(word) and ".." not in word.split("::")[0]:
+            paths += 1
+        elif not _AWAY_PLAIN.fullmatch(word):
+            return [], "an argument of pytest that is not known here"
+        out, words = [*out, word], rest
+    return (out, "") if paths else ([], "no test files named")
+
+
+def _git(folder: str, *args: str) -> str | None:
+    try:
+        done = subprocess.run(["git", "-C", folder, *args], capture_output=True, text=True, timeout=5)  # fmt: skip
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
+def repo_name(folder: str) -> str:
+    """`owner/name` of the checkout's origin; "" when it has none. Never the address: it can hold a password."""
+    found = re.search(
+        r"[/:]([\w.-]+/[\w.-]+?)(\.git)?/?$", _git(folder, "remote", "get-url", "origin") or ""
+    )
+    return found[1] if found else ""
+
+
+def _may_go(command: list[str], entry: dict, docker: bool) -> tuple[dict, str]:
+    """What another computer needs to run this job, or ({}, why it stays here)."""
+    if entry.get("lane") != "test" or docker:
+        return {}, "not a plain test job"
+    args, why = away_args(command)
+    if not args:
+        return {}, why
+    if os.environ.get(AWAY_HERE) == "1" or (os.environ.get("PYTEST_ADDOPTS") or "").strip():
+        return {}, f"{AWAY_HERE} or PYTEST_ADDOPTS is set"
+    if _released(entry) or _marked(entry, _line_file()):
+        return {}, "a release is decided here"
+    folder = Path(_run_folder(command)).resolve()
+    if _git(str(folder), "rev-parse", "--show-prefix") != "":
+        return {}, "not at the top of a checkout"
+    for path in (folder / a.split("::")[0] for a in args if a.startswith("tests/")):
+        files = sorted(path.rglob("*.py")) if path.is_dir() else [path]
+        if not files or not all(f.is_file() for f in files):
+            return {}, "no such test file"
+        for f in files:
+            if _HERE_ONLY.search(f.read_text(errors="replace")):
+                return {}, "a macOS, browser, Docker or serial test"
+    sha, repo = _git(str(folder), "rev-parse", "HEAD") or "", repo_name(str(folder))
+    if not re.fullmatch(r"[0-9a-f]{40}", sha) or not repo:
+        return {}, "no commit or no remote"
+    if not _clean(str(folder)):
+        return {}, "changes that are not committed"
+    if not _git(str(folder), "branch", "-r", "--contains", sha):
+        return {}, "the commit is not pushed"
+    return {"repo": repo, "commit": sha, "args": args}, ""
+
+
+def away_setting() -> tuple[str, str]:
+    """(off | practice | on, the machine)."""
+    got = _read(state_dir() / AWAY_FILE)
+    mode, machine = str(got.get("mode")), str(got.get("machine"))
+    return (
+        (mode, machine)
+        if mode in ("practice", "on") and MACHINE.fullmatch(machine)
+        else ("off", "")
+    )
+
+
+class _DoneThere(Exception):
+    """Another computer ran this waiting job, and it was green."""
+
+    def __init__(self, ran_s: float, offered: float) -> None:
+        super().__init__()
+        self.ran_s, self.offered = ran_s, offered
+
+
+class _Away:
+    """One waiting job and the other computer. It never delays the turn here and never costs the job anything."""
+
+    def __init__(self, command: list[str], entry: dict, docker: bool) -> None:
+        self.command, self.entry, self.docker = command, entry, docker
+        self.looked = self.touched = self.offered = 0.0
+        self.offer: Path | None = None
+        self.job: dict = {}
+        self.over = False  # nothing more to ask: it stays here
+
+    def look(self) -> None:
+        """Called on every pass of the wait. Raises `_DoneThere` when the job is done; any other trouble ends the asking."""
+        if self.over or clock() - self.looked < AWAY_LOOK_S:
+            return
+        self.looked = clock()
+        try:
+            self._look()
+        except _DoneThere:
+            raise
+        except Exception as e:  # noqa: BLE001
+            _say(
+                f"another computer could not be asked: {type(e).__name__}; the job stays in line here"
+            )
+            self.end()
+
+    def _look(self) -> None:
+        mode, machine = away_setting()
+        if self.offer is None:
+            if mode == "off" or clock() - self.entry["since"] < _setting("AGENT_JOBS_AWAY_AFTER_S", AWAY_AFTER_S, 0, 86400):  # fmt: skip
+                return
+            job, why = _may_go(self.command, self.entry, self.docker)
+            _door_line({"at": clock(), "pid": os.getpid(), "who": self.entry.get("who"), "away": machine, "mode": mode,
+                        "could": bool(job), "why_not": why or None})  # fmt: skip
+            if not job or mode != "on":
+                self.over = True
+                return
+            folder = state_dir() / AWAY_DIR
+            folder.mkdir(mode=0o700, exist_ok=True)
+            ident = hashlib.sha256(os.urandom(32)).hexdigest()[:32]
+            offer = folder / f"{ident}.json"
+            self._write(offer, {"id": ident, "machine": machine, "at": clock(), **job})
+            self.offer, self.job, self.offered = offer, job, clock()
+            self.touched = self.offered
+            _say(f"offered to {machine}; the place in line here is kept")
+            return
+        if mode != "on":
+            return self.end()
+        if clock() - self.touched >= AWAY_TOUCH_S:
+            os.utime(self.offer)  # somebody still waits for it
+            self.touched = clock()
+        got = _read(self.offer.with_suffix(".answer"))
+        if got.get("state") != "done":
+            return
+        rc, tail = got.get("rc"), str(got.get("tail") or "")
+        if rc == 0 and type(rc) is int:
+            if _may_go(self.command, self.entry, self.docker)[0] != self.job:
+                _say(f"green on {machine}, but this checkout has changed since: the job runs here")
+                return self.end()
+            print(tail, flush=True)
+            _say(f"green on {machine} at {self.job['commit'][:12]}; not run here")
+            self.end()
+            raise _DoneThere(float(got.get("ran_s") or 0), self.offered)
+        red = "; ".join(x[:160] for x in tail.splitlines() if x.startswith(("FAILED", "ERROR")))[
+            :600
+        ]
+        _say(
+            f"not green on {machine} ({red or got.get('why') or f'exit {rc}'}): that is not believed, the job runs here"
+        )
+        self.end()
+
+    @staticmethod
+    def _write(path: Path, doc: dict) -> None:
+        tmp = path.with_suffix(f".{os.getpid()}")
+        tmp.write_text(json.dumps(doc))
+        tmp.replace(path)
+
+    def end(self) -> None:
+        """Take the offer back: whoever runs it there is told to stop."""
+        self.over = True
+        if self.offer is not None:
+            self.offer.unlink(missing_ok=True)
+            self.offer.with_suffix(".answer").unlink(missing_ok=True)
+
+
+def away_said() -> str:
+    """`agent-job away`: the setting, and what the last waits would have given."""
+    mode, machine = away_setting()
+    out = [f"another computer for waiting tests: {mode}" + (f" ({machine})" if machine else "")]
+    could, why = 0, {}
+    with contextlib.suppress(OSError):
+        for line in (state_dir() / "door.jsonl").read_text().splitlines():
+            if '"could"' not in line:
+                continue
+            with contextlib.suppress(ValueError):
+                d = json.loads(line)
+                could += bool(d.get("could"))
+                if d.get("why_not"):
+                    why[d["why_not"]] = why.get(d["why_not"], 0) + 1
+    if could or why:
+        out.append(f"jobs that waited long enough: {could + sum(why.values())}, could go: {could}")
+        out += [f"  stays here {n}x: {w}" for w, n in sorted(why.items(), key=lambda x: -x[1])]
+    return "\n".join(out)
+
+
 class _Outranked(Exception):
     """The Docker turn this job holds is due to another: it goes back to the Docker line."""
 
 
-def _wait_turn(pool: str, ticket: Path, waited: list[Path] | None = None, outranked: Callable[[], bool] | None = None) -> tuple[int, str]:  # fmt: skip
+def _wait_turn(pool: str, ticket: Path, waited: list[Path] | None = None, outranked: Callable[[], bool] | None = None, away: _Away | None = None, beside: Callable[[], int | None] | None = None) -> tuple[int, str]:  # fmt: skip
     """Block until this ticket is next, the machine has room (heavy lane) and a slot is ours; returns (lock fd, slot name) and
     puts into `waited` the tickets that waited then. While it waits, the ticket says why and since when. Raises `_Outranked` when
-    `outranked` says that the Docker turn this job holds is due to another."""
+    `outranked` says that the Docker turn this job holds is due to another, and `_DoneThere` when another computer was faster.
+    `beside`: asked while no slot is ours; its lock is that of the place for short jobs."""
     said, last, noted = "", 0.0, 0.0
     names = slot_names(pool)
     entry = _read(ticket)
+    place: int | None = None  # a drill's hold on the place the next test makes
     while True:
-        if outranked and outranked():
-            raise _Outranked
+        gone = outranked is not None and outranked()
         queue = _queue(pool)
+        if place is not None and (gone or not queue or queue[0] != ticket):
+            os.close(place)
+            place = None
+        if gone:
+            raise _Outranked
         why = ""
         if not queue or queue[0] != ticket:
             short = "waiting in line"
@@ -1178,17 +1483,27 @@ def _wait_turn(pool: str, ticket: Path, waited: list[Path] | None = None, outran
             why = short = f"holding: memory pressure is {'critical' if level >= 4 else 'warn'}"
         elif pool in NICED and (full := low_disk()):
             why, short = full, "holding: disk is low"
+        elif (pool == DRILL and place is None and (place := _try_lock(DRILL_NEXT)) is None) or not _room_beside_drill(pool):  # fmt: skip
+            short = "waiting: a drill and the tests beside it leave no room"
+            why = short + _running_text(HEAVY)
         else:
             for i, name in enumerate(names):
                 if i and free_memory_pct() < _setting("AGENT_JOBS_MIN_FREE_PCT", 50, 1, 99):
                     break
                 fd = _try_lock(name)
+                if fd is not None and not _room_beside_drill(pool, name):
+                    os.close(fd)  # a drill took the place in this very moment
+                    break
                 if fd is not None:
                     if waited is not None:
                         waited[:] = queue
+                    if place is not None:
+                        os.close(place)
                     return fd, name
             short = "waiting: no free slot"
             why = short + _running_text(pool)
+        if beside and (fd := beside()) is not None:
+            return fd, SHORT
         if entry.get("why") != short:
             entry["why"], entry["why_since"] = short, clock()
             if not short.startswith(MEMORY_HELD):
@@ -1213,6 +1528,8 @@ def _wait_turn(pool: str, ticket: Path, waited: list[Path] | None = None, outran
         if key != said or clock() - last >= SAY_EVERY_S:
             said, last = key, clock()
             _say(why)
+        if away:
+            away.look()
         time.sleep(POLL_S)
 
 
@@ -1915,7 +2232,13 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False, car
     docker = docker or _needs_docker(
         command
     )  # never short: its memory is in Docker's machine, where nobody here sees it
-    if lane == "test" and not docker and (short or _is_short(command, where.get("repo", ""))):
+    handin = lane == "test" and not docker and _is_handin(command)
+    if (
+        lane == "test"
+        and not docker
+        and not handin
+        and (short or _is_short(command, where.get("repo", "")))
+    ):
         slot = SHORT
     entry = {
         "who": os.environ.get("AGENT_TEAM_AGENT") or os.environ.get("USER") or "?",
@@ -1945,8 +2268,10 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False, car
     mine: int | None = None
     dmine: int | None = None
     note = state_dir() / f"{slot}.holder"
-    fd, child, started = None, None, 0.0
+    fd, name, child, started = None, slot, None, 0.0
     docker = slot != "deploy" and DOCKER not in held and docker
+    # the place for short jobs comes first: only a job that waits, in either line, is offered to another computer
+    away = _Away(command, entry, docker) if slot in (HEAVY, SHORT) else None
     dticket, dfd = state_dir() / f"{DOCKER}.queue" / ticket.name, None
     starting, early = False, []  # a stop that lands while the job is being started
 
@@ -1972,7 +2297,7 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False, car
                 dfd = _docker_turn(dticket)
             mine = _make_ticket(ticket, entry)
             try:
-                fd, name = _wait_turn(slot, ticket, waiting, (lambda: _docker_line()[:1] != [dticket]) if docker else None)  # fmt: skip
+                fd, name = _wait_turn(slot, ticket, waiting, (lambda: _docker_line()[:1] != [dticket]) if docker else None, away, _handin_beside if handin else None)  # fmt: skip
                 break
             except _Outranked:
                 ticket.unlink(missing_ok=True)
@@ -1980,6 +2305,8 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False, car
                 if dfd is not None:
                     _end_turn(dfd)
                 mine, dfd = None, None
+        if away:
+            away.end()  # its turn came first
         note = state_dir() / f"{name}.holder"
         if docker:
             dticket.unlink(missing_ok=True)
@@ -1987,7 +2314,7 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False, car
         started = clock()
         order: dict = {}
         try:  # practice, as below: it must never cost a job
-            if slot == HEAVY:  # deploys keep their own slot and order
+            if slot == HEAVY and name != SHORT:  # deploys keep their own slot and order
                 order = _said_of_line(slot, waiting, ticket)
         except Exception as e:  # noqa: BLE001
             _say(f"the order by card could not be worked out: {type(e).__name__}")
@@ -2022,7 +2349,8 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False, car
         if early:
             forward(early[0], None)
         idle = _Idle(child.pid, slot, note, entry) if slot == HEAVY else None
-        rc, peak = _finish(child, SHORT if slot == SHORT else lane, started, idle.look if idle else None)  # fmt: skip
+        limits = SHORT if slot == SHORT else HANDIN if name == SHORT else lane
+        rc, peak = _finish(child, limits, started, idle.look if idle else None)  # fmt: skip
         reap_group(child.pid, slot)
         rc = 128 - rc if rc < 0 else rc
         _leave_result(command, rc, started, session)
@@ -2041,12 +2369,19 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False, car
         if kind:
             with contextlib.suppress(Exception):  # as above
                 if peak:
-                    _remember_peak(kind, peak)
+                    _remember_peak("make handin" if handin else kind, peak)
                 _door_line({"at": clock(), "pid": os.getpid(), "kind": kind, "peak_mb": peak or None, "rc": rc, "done": True})  # fmt: skip
         return rc
+    except _DoneThere as there:
+        # dated at the offer: what was edited since is newer than this result
+        _leave_result(command, 0, there.offered, session)
+        _history(entry, queued_at, clock() - there.ran_s, clock(), 0, bool(session or os.environ.get(SESSION)))  # fmt: skip
+        return 0
     except KeyboardInterrupt:
         return 130
     finally:
+        if away:
+            away.end()
         ticket.unlink(missing_ok=True)
         dticket.unlink(missing_ok=True)
         if dfd is not None:
@@ -2057,7 +2392,7 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False, car
         if fd is not None:
             note.unlink(missing_ok=True)
             os.close(fd)
-            _remember(slot, clock() - started)
+            _remember(SHORT if name == SHORT else slot, clock() - started)
         for s, h in old.items():
             signal.signal(s, h)
 
@@ -2188,6 +2523,13 @@ def main(argv: list[str]) -> int:
         print(
             f"asking the owner of an idle job, and about memory and leftovers: {'on' if switch.exists() else 'off'}"
         )
+        return 0
+    if argv[:1] == ["away"] and (argv[1:] in ([], ["off"]) or (
+        len(argv) == 3 and argv[1] in ("practice", "on") and MACHINE.fullmatch(argv[2])
+    )):  # fmt: skip
+        if argv[1:]:
+            _Away._write(state_dir() / AWAY_FILE, {"mode": argv[1], "machine": "".join(argv[2:])})
+        print(away_said())
         return 0
     if argv[:1] == ["stays"] and len(argv) == 3:
         rc, text = mark_stays(argv[1], argv[2])

@@ -120,11 +120,12 @@ async def split(db: Database, owner: str, rows: list[dict[str, Any]]) -> Split:
             out.answer.append(row)
             continue
         said = await db.fetchall(
-            "SELECT m.body, m.kind, m.data, m.requires_ack FROM members mb JOIN rooms r ON r.id=mb.room_id AND r.kind='dm'"
+            "SELECT m.seq, m.body, m.kind, m.data, m.requires_ack FROM members mb JOIN rooms r ON r.id=mb.room_id AND r.kind='dm'"
             " JOIN messages m ON m.room_id=mb.room_id AND m.seq > mb.last_read_seq"
             " WHERE mb.agent_id=? AND m.sender_id=? ORDER BY m.seq",
             (owner, row["key"].removeprefix("agent:")),
         )
+        said = [m for m in said if m["seq"] not in row.get("left_out", ())]
         asked = ""
         for m in said:
             data = _data(m["data"])

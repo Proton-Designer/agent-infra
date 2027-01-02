@@ -6,6 +6,8 @@ from __future__ import annotations
 import logging
 import re
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from typing import Any
 
 import httpx
 import pytest
@@ -13,9 +15,12 @@ import pytest
 from hub import claude_signin
 from hub.agents import service as agents
 from hub.console import agents as agent_view
+from hub.console import answerable, home, home_next_view, needs_card
 from hub.delivery import queue, signed_out
+from hub.teams import status as tstatus
 from tests.console.test_board_settings import put
 from tests.console.test_console import login
+from tests.console.test_teams_db import make_team
 
 pytestmark = pytest.mark.asyncio
 
@@ -42,7 +47,9 @@ async def make(hub, agent_id: str, scopes: list[str], machine: str | None = "min
 
 
 async def report(hub, headers, accounts: list | None, host: str = "mini") -> None:
-    metrics = {"cores": 12} | ({} if accounts is None else {"accounts": accounts})
+    metrics = {"cores": 12, "services": {"down": []}} | (
+        {} if accounts is None else {"accounts": accounts}
+    )
     r = await hub.client.put(
         f"/v1/machines/{host}/metrics", headers=headers, json={"metrics": metrics}
     )
@@ -353,3 +360,122 @@ async def test_a_signed_out_agent_is_said_on_its_row_and_to_the_sender(hub, sup,
     assert "signed out" in flags["bob"] and "signed out" not in flags["team-provisioner"]
     await signed_out.mark(hub.db, "bob", True)
     assert "signed out" not in (await queue.delivery(hub.db, "bob", 1)).get("note", "")
+
+
+OUT = "Signed out: the Claude account Max main on mini. Its agents cannot work until you sign in again: in the hub, open Claude accounts and tap Sign in again."
+
+
+async def tell(hub, who, text: str = OUT, **data) -> None:
+    """The supervisor's message, as hub_teams/signins.py sends it."""
+    said = {"kind": "claude_signin", "host": "mini", "account": "main", **data}
+    r = await hub.client.post(
+        "/v1/dm/ayman/messages", headers=who, json={"body": text, "data": said}
+    )
+    assert r.status_code in (200, 201), r.text
+
+
+async def asks(hub) -> list[str]:
+    """What the phone's widget and the morning message ask him."""
+    card = await needs_card.build(hub.db, hub.app.state, "ayman", datetime.now(UTC))
+    found = await answerable.split(hub.db, "ayman", card["rows"])
+    return [r["title"] for r in found.answer]
+
+
+async def ago(hub, minutes: int) -> None:
+    """Everything he was written is this old."""
+    at = (datetime.now(UTC) - timedelta(minutes=minutes)).isoformat(timespec="milliseconds")
+    async with hub.db.write() as con:
+        await con.execute("UPDATE messages SET created_at=?", (at.replace("+00:00", "Z"),))
+
+
+@pytest.fixture
+async def writer(hub) -> dict[str, str]:
+    """The supervisor with leave to write to him, as on a real machine."""
+    made = await make(hub, "prov-w", ["hub:read", "hub:send", "hub:teams", "hub:provision"])
+    return hub.h(made.token)
+
+
+async def test_a_sign_out_is_one_item_with_its_button_and_goes_by_itself(hub, writer, c):
+    base = needs((await c.get("/dashboard")).text)[0]
+    await report(hub, writer, [account(signed_in=False)])
+    await tell(hub, writer)
+    page = (await c.get("/dashboard")).text
+    assert needs(page) == (base + 1, base + 1)
+    assert page.count('data-qa="signin-due"') == 1 and "cannot work until" not in page
+    assert any("Signed out" in x for x in await asks(hub))  # no row there: the message is it
+
+    a = attempt_of(await press(c, "signin"))
+    await said(hub, writer, a, state="done", until=iso(30))
+    page = (await c.get("/dashboard")).text  # before the machine's next report
+    assert needs(page) == (base, base) and "cannot work until" not in page
+    hub.app.state.signins = claude_signin.Attempts()
+    await report(hub, writer, [account(days=30)])
+    await ago(hub, minutes=10)
+    page = (await c.get("/dashboard")).text
+    assert needs(page) == (base, base) and "cannot work until" not in page
+    assert await asks(hub) == []
+
+
+async def test_the_message_stays_when_no_row_says_it(hub, writer, c):
+    await tell(hub, writer)  # the machine's list still says "signed in", from before the message
+    assert "cannot work until" in (await c.get("/dashboard")).text
+    await tell(hub, writer, "Signed out: another one. It cannot work until then.", account="gone")
+    await ago(hub, minutes=10)
+    page = (await c.get("/dashboard")).text
+    assert "another one" in page and "cannot work until you" not in page
+
+
+async def test_a_home_without_the_row_keeps_the_message(hub, writer, c):
+    await put(hub, "board_mode", "off")
+    await report(hub, writer, [account(signed_in=False)])
+    await tell(hub, writer)
+    card = await needs_card.build(hub.db, hub.app.state, "ayman", datetime.now(UTC), on_home=True)
+    assert any("cannot work until" in r["title"] for r in card["rows"])
+
+
+async def test_what_is_about_an_agent_stays(hub, writer, c):
+    await report(hub, writer, [account(signed_in=False)])
+    await tell(hub, writer, "bob on mini is still signed out. Look at it, please.", agent="bob")
+    await tell(hub, writer)  # newer: it must not become the title
+    page = (await c.get("/dashboard")).text
+    assert "bob on mini is still signed out" in page and "cannot work until" not in page
+    assert page.count('data-qa="signin-due"') == 1
+
+
+async def test_a_team_without_a_sign_in_says_signed_out(hub, sup, c):
+    await make_team(c)
+    async with hub.db.write() as con:
+        await con.execute("UPDATE teams SET status='running'")
+    team = (await hub.db.fetchone("SELECT id FROM teams"))["id"]
+
+    async def words() -> tuple[str, str]:
+        ctx: Any = SimpleNamespace(agent_id="ayman", tier="owner")
+        v: Any = SimpleNamespace(h=await home.build(hub.db, hub.app.state, ctx), rows=[])
+        page = (await c.get(f"/dashboard/work/teams/{team}")).text
+        pill = re.search(r'class="t-pill p-(\w+)" title', page)
+        assert pill, page[:400]
+        return home_next_view.team_cards(v)[0]["word"], pill[1]
+
+    assert await words() == ("Idle", "idle")
+    member = (await hub.db.fetchone("SELECT agent_id FROM team_members LIMIT 1"))["agent_id"]
+    await signed_out.mark(hub.db, member, False)  # its last turn failed: before the account is seen
+    assert await words() == ("Signed out", "signed_out")
+    await signed_out.mark(hub.db, member, True)
+    await report(hub, sup, [account(), account("b", signed_in=False)])  # not the team's account
+    assert await words() == ("Idle", "idle")
+    await report(hub, sup, [account(signed_in=False)])
+    assert await words() == ("Signed out", "signed_out")
+    a = attempt_of(await press(c, "signin"))
+    await said(hub, sup, a, state="done", until=iso(30))
+    assert await words() == ("Idle", "idle")
+
+
+async def test_signed_out_beside_the_other_words():
+    def says(states: list[str], out: str, down: dict | None = None, status: str = "running") -> str:
+        return tstatus.derive(status, states, None, down, out)["label"]
+
+    assert says(["busy"], "all") == "Signed out"  # nobody can work on that account
+    assert says(["busy"], "some") == "Working" and says(["idle"], "some") == "Signed out"
+    assert says(["paused"], "all") == "Paused"
+    assert says([], "all", {"label": "MacBook"}) == "Down"
+    assert says([], "all", status="stopped") == "Stopped"

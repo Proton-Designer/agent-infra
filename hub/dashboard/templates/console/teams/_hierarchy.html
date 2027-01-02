@@ -6,3 +6,5 @@
 <div class="work muted">{{ m.working_on or ("asleep · " ~ m.last_active if m.status == "asleep" else "idle · " ~ m.last_active if m.status != "offline" else "offline · " ~ m.last_active) }}</div></div>
 {% set kids = team.members|selectattr("parent_agent_id", "equalto", m.agent_id)|list %}{% if kids %}<ul>{% for k in kids %}{{ node(k) }}{% endfor %}</ul>{% endif %}</li>{% endmacro %}
 <div class="t-org" data-qa="team-chart" aria-label="Team hierarchy" data-tree="{{ tree_json }}" data-members="/dashboard/agents/teams/{{ team.id }}/member"><ul>{% for r in team.members|selectattr("parent_agent_id", "none") %}{{ node(r) }}{% endfor %}</ul></div>
+{% if retired %}<details data-qa="team-retired"><summary>Retired ({{ retired|length }})</summary>
+{% for r in retired %}<form class="row" data-member action="/dashboard/agents/teams/{{ team.id }}/member/back" data-qa="member-back-form"><input type="hidden" name="node" value="{{ r.agent_id }}"><span>{{ r.role_title }}</span><span class="muted">{{ r.agent_id }}</span><button type="submit" class="t-btn sm">Bring back</button><span class="err" role="alert" hidden></span></form>{% endfor %}</details>{% endif %}

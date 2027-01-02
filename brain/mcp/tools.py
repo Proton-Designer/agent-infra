@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import re
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -554,6 +555,48 @@ async def read_note(
         **({"stale": True, "stale_note": budget.STALE_NOTE} if ptr.get("stale") else {}),
         **extra,
     )
+
+
+FIND_MAX, FIND_POOL = 3, 10
+_FIND_COMMON = frozenset(
+    "the and for with from that this into onto when then than them they what which where while piece item card task "
+    "team agent agents build built make made must does done fix add new old one two not are was were has have".split()
+)
+
+
+def _words(text: str) -> set[str]:
+    return {
+        w for w in re.findall(r"[^\W_]+", text.casefold()) if len(w) > 2 and w not in _FIND_COMMON
+    }
+
+
+async def find_notes(
+    state: Any, access: Access, query: str, team: str = ""
+) -> list[dict[str, str]]:
+    """GET /find: at most FIND_MAX pointers for a card's title. The floor does not depend on the corpus (a search score does):
+    a note must share two telling words with the query in its title or summary, or the only one the query has.
+    `team`: the card's team. The note of exactly that name comes first: a card's title rarely shares a word with it."""
+    own = await state.reader.find(access, None, team[:120]) if team.strip() else None
+    found = [own] if own and not own.get("superseded") else []
+    wanted = _words(query[:300])
+    if wanted:
+        rows = await state.reader.search(access, query[:300], FIND_POOL, None, [], "text")
+        need = min(2, len(wanted))
+        found += [
+            r
+            for r in rows
+            if not r.get("superseded")
+            and r["drive_id"] not in {f["drive_id"] for f in found[:1]}
+            and len(wanted & _words(f"{r.get('title') or ''} {r.get('summary') or ''}")) >= need
+        ]
+    return [
+        {
+            "drive_id": str(r["drive_id"]),
+            "title": index_note.clean(r.get("title"), 120),
+            "summary": index_note.clean(r.get("summary"), 200),
+        }
+        for r in found[:FIND_MAX]
+    ]
 
 
 INDEX_TOOL = "brain_index"  # offered only with BRAIN_INDEX_NOTE=1 (TASK-220)

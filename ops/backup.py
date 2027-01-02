@@ -16,6 +16,9 @@ from typing import Any
 
 PATTERN = re.compile(r"^hub-(\d{8}T\d{6}Z)\.db$")
 KEEP_NEWEST = 6  # every deploy makes one: these are the way back from the last few
+# the hourly job marks its copies, and they are counted by themselves: they must never push a deploy's copy out
+KEEP_HOURLY = 3
+HOURLY = ".hourly"  # an empty file beside the copy
 KEEP_DAYS = 14  # and the newest of each day, or a day of many deploys pushes the older nights out
 
 
@@ -70,13 +73,23 @@ def made_at(p: Path) -> datetime | None:
         return None
 
 
+def _mark(copy: Path) -> Path:
+    return copy.with_name(copy.name + HOURLY)
+
+
+def mark_hourly(copy: Path) -> None:
+    _mark(copy).touch(mode=0o600)
+
+
 def _kept(mine: list[Path], now: datetime) -> set[Path]:
-    """The newest KEEP_NEWEST, and the newest of each of the last KEEP_DAYS local days that have one. Days are counted among the
+    """The newest KEEP_NEWEST that the hourly job did not make, the newest KEEP_HOURLY that it did, and the newest of each of the last KEEP_DAYS local days that have one. Days are counted among the
     copies, not back from today: a wrong clock or weeks switched off cost no copy. One dated after now, or with no date that can be
     read, is kept and not counted."""
     past = [(p, at) for p in mine if (at := made_at(p)) and at <= now]
     of_day = {at.astimezone().date(): p for p, at in past}  # the later one wins
-    newest = {p for p, _ in past[-KEEP_NEWEST:]}
+    hourly = [p for p, _ in past if _mark(p).exists()]
+    others = [p for p, _ in past if p not in set(hourly)]
+    newest = {*others[-KEEP_NEWEST:], *hourly[-KEEP_HOURLY:]}
     daily = {of_day[d] for d in sorted(of_day)[-KEEP_DAYS:]}
     return {*mine} - {p for p, _ in past} | newest | daily
 
@@ -95,6 +108,9 @@ def rotate(dest_dir: Path, keep: int | None = None, *, now: datetime | None = No
     gone = [p for p in mine if p not in stay]
     for p in gone:
         p.unlink()
+    for mark in dest_dir.glob(f"hub-*.db{HOURLY}"):  # also of a copy that was removed by hand
+        if not mark.with_name(mark.name.removesuffix(HOURLY)).exists():
+            mark.unlink(missing_ok=True)
     return gone
 
 

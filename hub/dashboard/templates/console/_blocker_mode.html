@@ -1,5 +1,5 @@
 <section id="blocker-pass" class="t-card" data-qa="blocker-pass"><h2>Waits on you</h2>
 <p class="muted">Each wait is read once. An agent may try it for two hours before you see it. Shadow only lists what it would do.</p>
-<p>{% for m, label in (("off", "Off"), ("shadow", "Shadow"), ("on", "On")) %}<button type="button" class="t-btn{% if blockers.mode == m %} primary{% endif %}" aria-pressed="{{ 'true' if blockers.mode == m else 'false' }}" hx-post="/dashboard/setup/blockers" hx-vals='{"mode": "{{ m }}"}' hx-target="#blocker-pass" hx-swap="outerHTML">{{ label }}</button> {% endfor %}</p>
+<div class="seg" role="group" aria-label="Waits on you">{% for m, label in (("off", "Off"), ("shadow", "Shadow"), ("on", "On")) %}<button type="button" aria-pressed="{{ 'true' if blockers.mode == m else 'false' }}" hx-post="/dashboard/setup/blockers" hx-vals='{"mode": "{{ m }}"}' hx-target="#blocker-pass" hx-swap="outerHTML">{{ label }}</button>{% endfor %}</div>
 <div class="n-list n-scroll">{% for r in blockers.rows %}<p><b>{{ r.kind|replace("_", " ") }}</b> · {{ r.level }}{% if r.who %} · try: {{ r.who }}{% endif %}{% if r.state != "sorted" %} · {{ r.state }}{% endif %}{% if r.read_by == "words" %} · read without Haiku{% endif %}<br><span class="muted">{{ r.reason }}</span></p>{% else %}<p class="muted">Nothing has been read yet.</p>{% endfor %}</div>
 </section>

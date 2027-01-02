@@ -10,12 +10,13 @@ from typing import Any
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse
 
-from hub.auth.deps import AuthContext
-from hub.console import timefmt
+from hub.auth.deps import AuthContext, get_db
+from hub.console import stream_view, timefmt
 from hub.console.compress import Compressed
 from hub.console.home_next_router import _him, _on, _reader
 from hub.console.text import clean
 from hub.dashboard.router import render
+from hub.domains.mode import board_mode
 from hub.rooms.errors import HubError
 from hub.scratch.service import DELAYS, NOTE_MAX, Note, Pad
 
@@ -41,6 +42,24 @@ def _goes_in(note: Note, now: datetime) -> str:
     return f"Goes out in {left} s" if left < 60 else f"Goes out in {round(left / 60)} min"
 
 
+def _overall(n: Note) -> dict[str, str]:
+    """A note that went out says in one word what has become of its tasks; any other keeps its own."""
+    stages = [r.stage for r in n.routes if r.state == "sent"]
+    if n.state != "sent" or not stages:
+        return {}
+    if all(s == "Done" for s in stages):
+        return {"word": "Done", "tone": "ok"}
+    if any(
+        s in ("Waits for you", "Not picked up", "Failed") or s.startswith("Stuck") for s in stages
+    ):
+        return {"word": "Needs you", "tone": "warn"}
+    if any(s.startswith("Being tried") for s in stages):
+        return {"word": "Being tried", "tone": "go"}
+    if any(s.startswith("Blocked") for s in stages):
+        return {"word": "Blocked", "tone": "go"}
+    return {}
+
+
 def _row(n: Note, now: datetime) -> dict[str, Any]:
     text = n.text.strip()
     return {
@@ -51,11 +70,16 @@ def _row(n: Note, now: datetime) -> dict[str, Any]:
             {
                 "id": r.id, "title": clean(r.title, 80), "name": clean(r.name, 80), "chosen": r.chosen, "state": r.state,
                 "project": clean(r.project, 80), "guesses": r.guesses, "why": clean(r.why, 200), "task": r.task_id,
-                "stage": r.stage, "movable": r.state == "sent" and r.stage in ("", "Not started yet"),
+                "stage": r.stage, "movable": r.state == "sent" and r.stage in ("", "Not started yet", "Not picked up"),
             }
             for r in n.routes
         ],
-    }  # fmt: skip
+    } | _overall(n)  # fmt: skip
+
+
+async def note_rows(state: Any, now: datetime) -> list[dict[str, Any]]:
+    """The pad's notes as its list shows them."""
+    return [_row(n, now) for n in await state.pad.notes(now)]
 
 
 async def pad_data(request: Request, **more: Any) -> dict[str, Any]:
@@ -63,6 +87,9 @@ async def pad_data(request: Request, **more: Any) -> dict[str, Any]:
     pad: Pad = request.app.state.pad
     now = datetime.now(UTC)
     good, total = await pad.score(now)
+    db = get_db(request)
+    # the new computer Home decides in Routing; there the pad only says so (a phone has no Routing and keeps the buttons)
+    routed = await board_mode(db, request.app.state.settings.board) == "on" and await stream_view.on(db)  # fmt: skip
     return {
         "pad": {
             "notes": [_row(n, now) for n in await pad.notes(now)],
@@ -72,6 +99,7 @@ async def pad_data(request: Request, **more: Any) -> dict[str, Any]:
             "score": {"good": good, "all": total},
             "lessons": len(await pad.lessons()),
             "max": NOTE_MAX,
+            "routed": routed,
             **more,
         }
     }

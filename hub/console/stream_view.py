@@ -255,7 +255,7 @@ def phone(b: dict[str, Any]) -> dict[str, Any]:
         if any((x["pid"], x["text"]) == (e["pid"], e["text"]) for x in events):
             continue
         events.append(e)
-    n = st["count"]
+    n = b.get("count", st["count"])  # the hub's one number, the pad's items too
     # the newest figure there is; an old one is shown dim, "–" only when there never was one
     readings = [
         (bool(p.get("stale")), w["used_pct"])
@@ -312,14 +312,16 @@ def small_lane(x: dict[str, Any]) -> dict[str, Any]:
 
 
 def likely(x: dict[str, Any], idle: set[str]) -> list[dict[str, str]]:
-    """Who could take it, the likeliest first: the drawer's suggestions; with none, the teams, those with nothing to do first."""
+    """Who could take it, the likeliest first: the drawer's suggestions; with none, the teams, those with nothing to do first.
+    `sure`: something speaks for the first one, and only then a screen marks it as the suggestion (the phone and Routing)."""
     if x["choices"]:
-        return x["choices"][:3]
+        return [c | {"sure": bool(c.get("why"))} for c in x["choices"][:3]]
     teams = [
         {
             "key": value,
             "name": label,
             "why": "A team with nothing to do now." if label in idle else "A team.",
+            "sure": label in idle,
         }
         for group in (x.get("menu") or {}).get("groups", [])
         for value, label, able in group["rows"]
