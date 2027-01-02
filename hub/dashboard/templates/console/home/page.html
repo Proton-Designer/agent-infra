@@ -1,25 +1,39 @@
 {% extends "console/base_console.html" %}
 {% block title %}Home · Agent Hub{% endblock %}
-{% block styles %}<link rel="stylesheet" href="{{ asset('teams.css') }}"><link rel="stylesheet" href="{{ asset('home.css') }}"><link rel="stylesheet" href="{{ asset('plan.css') }}"><link rel="stylesheet" href="{{ asset('board-next.css') }}"><link rel="stylesheet" href="{{ asset('home-next.css') }}"><link rel="stylesheet" href="{{ asset('home-map.css') }}"><link rel="stylesheet" href="{{ asset('claude.css') }}"><link rel="stylesheet" href="{{ asset('home-stream.css') }}"><link rel="stylesheet" href="{{ asset('home-phone.css') }}">{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{{ asset('teams.css') }}"><link rel="stylesheet" href="{{ asset('home.css') }}"><link rel="stylesheet" href="{{ asset('plan.css') }}"><link rel="stylesheet" href="{{ asset('board-next.css') }}"><link rel="stylesheet" href="{{ asset('home-next.css') }}"><link rel="stylesheet" href="{{ asset('home-map.css') }}"><link rel="stylesheet" href="{{ asset('claude.css') }}"><link rel="stylesheet" href="{{ asset('home-v3.css') }}"><link rel="stylesheet" href="{{ asset('home-phone.css') }}">{% endblock %}
+{% block topask %}{% if b.stream %}{% include "console/home/_askbar.html" %}{% endif %}{% endblock %}
 {% block content %}
-<div class="nb hx{{ ' stream' if b.stream }}{{ ' phone' if b.phone_on }}">
-<section class="h-map" id="h-map" aria-label="Your hub, live">
-<div class="h-hello">
-<div><p class="n-foot">{{ b.date }}</p>{% if b.stream %}<h2 class="h-big st-only" id="st-say" data-qa="stream-say">{{ b.stream.headline }}</h2>{% endif %}<h2 class="h-big{{ ' st-hide' if b.stream }}">{{ b.greeting }}</h2><p class="h-mapsay" id="h-mapsay" data-qa="map-say"></p></div>
-<form id="hm-cmd" data-qa="home-command" class="post hm-cmd" data-composer data-mentions='{{ mentionable|tojson }}' hx-post="/dashboard/home/command" hx-target="#hm-reply" hx-swap="innerHTML">
-<input type="hidden" name="mentions" value="">
-<textarea name="body" rows="1" maxlength="16000" placeholder="Ask Jarvis, or @ an agent…" aria-label="Ask Jarvis or message an agent" required></textarea>
-<button class="primary" aria-label="Send"><svg class="ic" aria-hidden="true"><use href="#os-send"/></svg></button>
-</form>
+{% if b.stream %}
+<div class="nb hx v3{{ ' phone' if b.phone_on }}">
+<header class="v3-hero">
+<div class="v3-head"><p class="n-foot">{{ b.date }}</p><h2 class="h-big" id="v3-say" data-qa="v3-say">{{ b.headline }}</h2></div>
+<div class="v3-side">
+{% if b.news_lines %}<div class="v3-news" data-qa="news" aria-label="Today’s news">
+{% for line in b.news_lines %}<div class="v3-tick"><div class="v3-run">{% for copy in (false, true) %}<span class="v3-copy"{% if copy %} aria-hidden="true"{% endif %}>{% for x in line %}<button type="button" data-drawer="/dashboard/home-next/news"{% if copy %} tabindex="-1"{% else %} id="ns-{{ x.id }}"{% endif %}><b>{{ x.source }}</b> {{ x.line }}</button>{% endfor %}</span>{% endfor %}</div></div>{% endfor %}
+</div>{% endif %}
+<div class="h-tools v3-new" data-qa="home-new"><button type="button" class="primary" id="go-newp" data-go-page="/dashboard/work" data-go-drawer="/dashboard/home-next/project/new">New project</button><button type="button" id="go-newt" data-go-page="/dashboard/work" data-go-drawer="/dashboard/work/tasks/new">New task</button></div>
 </div>
-</section>
-{% if b.stream %}<div id="st-hours" aria-hidden="true"></div>
-<section id="st-box" aria-label="Your projects over the day" data-qa="stream" data-ogl="{{ asset('vendor/ogl-1.0.11.parts.min.js') }}"><div id="st-over"></div></section>{% endif %}
-<div id="hm-reply" class="hx-region" hx-get="/dashboard/fragments/home/reply" hx-trigger="refresh, every 8s" hx-swap="innerHTML">{% if reply %}{% with error = None %}{% include "console/_home_reply.html" %}{% endwith %}{% endif %}</div>
+</header>
+{# the phone page before the four screens keeps its live map; a computer shows none (the map is on Agents) #}
+{% if not b.phone_on %}<section class="h-map v3-narrow" id="h-map" aria-label="Your hub, live"><div class="h-hello"><p class="h-mapsay" id="h-mapsay" data-qa="map-say"></p></div></section>{% endif %}
+<div id="hm-reply" class="hx-region v3-reply" hx-get="/dashboard/fragments/home/reply" hx-trigger="refresh, every 8s" hx-swap="innerHTML">{% if reply %}{% with error = None %}{% include "console/_home_reply.html" %}{% endwith %}{% endif %}</div>
 {% include "console/home/_pad_box.html" %}
 {% include "console/home/_body.html" %}
 {% if b.phone_on %}{% include "console/home/_phone.html" %}{% endif %}
 </div>
+{% else %}
+<div class="nb hx">
+<section class="h-map" id="h-map" aria-label="Your hub, live">
+<div class="h-hello">
+<div><p class="n-foot">{{ b.date }}</p><h2 class="h-big">{{ b.greeting }}</h2><p class="h-mapsay" id="h-mapsay" data-qa="map-say"></p></div>
+{% include "console/home/_askbar.html" %}
+</div>
+</section>
+<div id="hm-reply" class="hx-region" hx-get="/dashboard/fragments/home/reply" hx-trigger="refresh, every 8s" hx-swap="innerHTML">{% if reply %}{% with error = None %}{% include "console/_home_reply.html" %}{% endwith %}{% endif %}</div>
+{% include "console/home/_pad_box.html" %}
+{% include "console/home/_body.html" %}
+</div>
+{% endif %}
 <aside id="t-drawer" class="t-drawer h-drawer" role="dialog" aria-modal="true" aria-label="Details" hidden></aside><div class="t-scrim" hidden></div>
 {% endblock %}
-{% block scripts %}<script src="{{ asset('teams_tree.js') }}"></script><script src="{{ asset('teams.js') }}"></script><script src="{{ asset('home.js') }}"></script><script src="{{ asset('board-next.js') }}"></script><script src="{{ asset('home-next.js') }}"></script><script src="{{ asset('home-map.js') }}"></script><script src="{{ asset('newtask.js') }}"></script>{% if b.stream %}<script src="{{ asset('home-stream.js') }}"></script>{% endif %}{% if b.phone_on %}<script src="{{ asset('home-phone.js') }}"></script>{% endif %}{% endblock %}
+{% block scripts %}<script src="{{ asset('teams_tree.js') }}"></script><script src="{{ asset('teams.js') }}"></script><script src="{{ asset('home.js') }}"></script><script src="{{ asset('board-next.js') }}"></script><script src="{{ asset('home-next.js') }}"></script><script src="{{ asset('home-map.js') }}"></script><script src="{{ asset('newtask.js') }}"></script>{% if b.phone_on %}<script src="{{ asset('home-phone.js') }}"></script>{% endif %}{% endblock %}
