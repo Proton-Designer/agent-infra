@@ -27,6 +27,7 @@ from hub.console.teams_router import source
 from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, _public_origin, render
 from hub.domains.mode import board_mode
+from hub.machines import service as machines
 from hub.mcp import tool_lists
 from hub.messages import forward, roles
 from hub.oauth import families, slots
@@ -476,13 +477,14 @@ def _hub_mcp_url(request: Request) -> str:
     return TAILNET_MCP
 
 
-def _reg(request: Request, name: str, **kw: object) -> HTMLResponse:
+async def _reg(request: Request, name: str, **kw: object) -> HTMLResponse:
     r = render(
         request,
         name,
         kinds=register.LOCAL_KINDS,
         tiers=register.TIERS,
-        machines=register.MACHINES,
+        # the machines that report in; before the first report the two it began with
+        machines=[*(await machines.names(get_db(request)) or dict(machines.KNOWN)), "other"],
         **kw,
     )
     r.headers["Cache-Control"] = "no-store"
@@ -492,12 +494,14 @@ def _reg(request: Request, name: str, **kw: object) -> HTMLResponse:
 @router.get("/agents/register", response_class=HTMLResponse)
 async def register_drawer(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HTMLResponse:
     teams = source(request, ctx).available
-    return _reg(request, "console/_register.html", step="choose", f=None, error="", teams=teams)
+    return await _reg(
+        request, "console/_register.html", step="choose", f=None, error="", teams=teams
+    )
 
 
 @router.get("/agents/register/local", response_class=HTMLResponse)
 async def register_local(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HTMLResponse:
-    return _reg(request, "console/_register_local.html", f=None, error="")
+    return await _reg(request, "console/_register_local.html", f=None, error="")
 
 
 @router.get("/agents/register/cloud", response_class=HTMLResponse)
@@ -511,7 +515,7 @@ async def register_cloud(request: Request, ctx: AuthContext = Depends(auth.owner
         if st.settings.public_oauth_enabled
         else None
     )
-    return _reg(
+    return await _reg(
         request,
         "console/_register_cloud.html",
         origin=origin,
@@ -538,7 +542,7 @@ async def register_create(
     )
     form, error = register.validate(id, display_name, kind, tier, machine, purpose)
     if form is None:
-        return _reg(request, "console/_register_local.html", f=None, error=error, v=typed)
+        return await _reg(request, "console/_register_local.html", f=None, error=error, v=typed)
     db = get_db(request)
     try:
         made = await agents.create_permanent(
@@ -555,7 +559,7 @@ async def register_create(
         )
     except agents.AgentError as e:
         msg = "That id is already taken." if e.status == 409 else e.message
-        return _reg(request, "console/_register_local.html", f=None, error=msg, v=typed)
+        return await _reg(request, "console/_register_local.html", f=None, error=msg, v=typed)
     async with db.write() as c:
         await audit(
             c,
@@ -564,7 +568,7 @@ async def register_create(
             form.id,
             {"kind": form.kind, "tier": form.tier, "ip": client_ip(request)},
         )
-    return _reg(
+    return await _reg(
         request,
         "console/_register_done.html",
         f=form,

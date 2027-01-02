@@ -680,47 +680,26 @@ class DbTeams(td.TeamsSource):
         }
 
     async def hosts(self) -> list[dict[str, Any]]:
-        """Where a team can be made: Mac mini (this hub's machine) always; another machine once ITS team-supervisor has reported.
-        `online` = reporting now; an asleep machine is still offered, and a run for it waits ("waiting for MacBook to wake")."""
-        out = []
-        for h, label in td.HOSTS:
-            st = await machines.host_state(self.db, h)
-            if h == "mini":
-                out.append(
-                    {
-                        "id": h,
-                        "label": label,
-                        "online": st["up"] or not st["known"],
-                        "state": ""
-                        if st["up"] or not st["known"]
-                        else f"asleep or offline since {td.ago(_hours_since(st['since']))} ago",
-                        "offered": True,
-                    }
-                )
-                continue
-            if not st["known"]:
-                out.append(
-                    {
-                        "id": h,
-                        "label": label,
-                        "online": False,
-                        "state": "no team-supervisor yet: install it with scripts/setup-macbook.sh --teams",
-                        "offered": False,
-                    }
-                )
-                continue
-            out.append(
-                {
-                    "id": h,
-                    "label": label,
-                    "online": st["up"],
-                    "state": "online"
-                    if st["up"]
-                    else f"asleep or offline since {td.ago(_hours_since(st['since']))} ago",
-                    "offered": True,
-                }
-            )
-        return out
+        """Where a team can be made: this hub's machine and every other one that reports in, with its own name. One that lacks a
+        host service, or is silent though it should always run, is shown with the reason and cannot be picked; one that may sleep
+        and does can be, and says that the team starts when it wakes."""
+        return [
+            {
+                "id": h["host"],
+                "label": h["label"],
+                "online": h["ready"] and not h["asleep"],
+                "state": h["why"]
+                or (
+                    "asleep: the team starts when it wakes"
+                    if h["asleep"]
+                    else "online"
+                    if h["known"]
+                    else ""
+                ),
+                "offered": h["ready"],
+            }
+            for h in await machines.team_hosts(self.db)
+        ]
 
     async def save_file(self, tid: str, name: str, data: bytes) -> dict[str, Any]:
         try:

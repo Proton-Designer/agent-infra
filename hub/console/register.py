@@ -28,7 +28,6 @@ TIERS: tuple[tuple[str, str], ...] = (
 )
 # Default grants: `local` is the CLI's tier maximum minus the powers that are never handed down; `external` is its whole ceiling.
 _NEVER = frozenset({"agents:spawn", "hub:provision", "hub:teams", "auth:introspect", "admin"})
-MACHINES = ("mini", "macbook", "other")
 VENDORS: tuple[tuple[str, str, str], ...] = (
     (
         "Claude",
