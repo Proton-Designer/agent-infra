@@ -47,9 +47,13 @@ def _overall(n: Note) -> dict[str, str]:
         return {}
     if all(s == "Done" for s in stages):
         return {"word": "Done", "tone": "ok"}
-    if any(s in ("Waits for you", "Not picked up") for s in stages):
+    if any(
+        s in ("Waits for you", "Not picked up", "Failed") or s.startswith("Stuck") for s in stages
+    ):
         return {"word": "Needs you", "tone": "warn"}
-    if any(s.startswith(("Blocked", "Being tried")) for s in stages):
+    if any(s.startswith("Being tried") for s in stages):
+        return {"word": "Being tried", "tone": "go"}
+    if any(s.startswith("Blocked") for s in stages):
         return {"word": "Blocked", "tone": "go"}
     return {}
 

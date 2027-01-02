@@ -584,9 +584,11 @@ class Pad:
         for n in rows:
             routes = await self.db.fetchall(
                 "SELECT r.*, t.state AS stage, g.title AS project, b.on_kind, b.on_id, p.state AS tried, p.who,"
-                " json_extract(s.value,'$.step') AS step FROM scratch_routes r LEFT JOIN tasks t ON t.message_id=r.task_id"
+                " json_extract(s.value,'$.step') AS step, bt.status AS on_status, ba.revoked_at AS on_gone FROM scratch_routes r LEFT JOIN tasks t ON t.message_id=r.task_id"
                 " LEFT JOIN task_blockers b ON b.task_id=t.message_id AND b.resolved_at IS NULL"
                 " LEFT JOIN blocker_passes p ON p.blocker_id=b.id"
+                " LEFT JOIN teams bt ON b.on_kind='team' AND bt.id=b.on_id"
+                " LEFT JOIN agents ba ON b.on_kind='agent' AND ba.id=b.on_id"
                 " LEFT JOIN hub_state s ON s.key='idea-chain:' || t.message_id || ':submitted' AND t.state='submitted'"
                 " LEFT JOIN goals g ON g.id=r.project_id WHERE r.note_id=? AND r.state!='undone' ORDER BY r.at, r.id",
                 (n["id"],),
@@ -650,8 +652,11 @@ def _stage(r: Any, names: dict[str, str]) -> str:
             who = names.get(r["who"] or "") or str(r["who"] or "").partition(":")[2]
             return f"Being tried first by {who}" if r["tried"] == "trying" else "Waits for you"
         if r["on_kind"] == "team":
-            return f"Blocked on {names.get('team:' + r['on_id'], r['on_id'])}"
-        return f"Blocked on {r['on_id']}"
+            name = names.get("team:" + r["on_id"], r["on_id"])
+            if r["on_status"] in ("stopped", "paused", "archived"):
+                return f"Stuck: {name} is {r['on_status']}"
+            return f"Blocked on {name}"
+        return f"Stuck: {r['on_id']} is gone" if r["on_gone"] else f"Blocked on {r['on_id']}"
     if r["stage"] == "submitted" and r["step"] == follow.DONE_WITH:
         return "Not picked up"
     return STAGES.get(r["stage"] or "", "")

@@ -226,8 +226,8 @@ class Settings(BaseSettings):
     sorter: Literal["off", "shadow", "on"] = "off"
     sorter_accounts: Annotated[list[str], NoDecode] = []  # config folders of Claude accounts
     sorter_claude: str = "claude"  # the CLI, best as an absolute path
-    # IDEA-CHAIN: a scratch-pad card that stands still is rung again, given on, and then told to the owner; a wait on the owner
-    # is tried by another agent first (hub/scratch/follow.py). hub_state idea_chain_mode on|off overrides without a restart
+    # IDEA-CHAIN, only cards from the scratch pad (docs/runbooks/idea-chain.md): one that stands still is rung again, given on,
+    # then told to the owner; its wait on the owner is tried by another agent first. hub_state idea_chain_mode on|off overrides
     idea_chain: bool = False
     drive_own_accounts: Annotated[list[str], NoDecode] = []  # the hub's own service account(s)
     # the folder of the Messages reader, the one program with Full Disk Access (docs/board/MINI-SETUP.md E)

@@ -10,7 +10,7 @@ from hub.console import blocker_pass
 from hub.console.scratch_router import _row
 from hub.rooms.errors import HubError
 from hub.scratch import follow
-from hub.teams import pipeline
+from hub.teams import blocked_clock, pipeline
 from tests.scratch.conftest import HIM, answer
 
 NOW = datetime(2026, 12, 31, 9, tzinfo=UTC)
@@ -30,7 +30,19 @@ async def shown(pad, at: datetime = LATER) -> dict:
     return _row((await pad.notes(at))[0], at)
 
 
-async def teammate(pad) -> None:
+async def switch_on(pad, at: datetime = NOW - timedelta(minutes=1)) -> None:
+    """The switch, on since before the note of the test."""
+    await sql(
+        pad, "INSERT INTO hub_state(key, value, updated_at) VALUES (?, 'on', '')", follow.MODE_KEY
+    )
+    await follow.turn(pad.db, pad.state, at)
+
+
+async def present(pad, agent: str, status: str = "idle") -> None:
+    await sql(pad, "INSERT OR REPLACE INTO presence(agent_id, status) VALUES (?,?)", agent, status)
+
+
+async def teammate(pad, status: str = "idle") -> None:
     await pad.hub.make("build-eng", scopes=["hub:read", "hub:send", "hub:tasks"])
     async with pad.db.write() as c:
         await c.execute("INSERT INTO members(room_id, agent_id, role, joined_at) VALUES ('r-build','build-eng','member','2026-12-31')")  # fmt: skip
@@ -38,6 +50,7 @@ async def teammate(pad) -> None:
             "INSERT INTO team_members(team_id, agent_id, role_title, role_key, model, effort, position, added_at)"
             " VALUES ('build','build-eng','Engineer','eng','sonnet','high',1,'2026-12-31')"
         )
+    await present(pad, "build-eng", status)
 
 
 async def sql(pad, q: str, *args) -> None:
@@ -118,11 +131,9 @@ async def test_with_the_switch_off_nothing_happens_to_a_card_that_stands_still(p
 
 
 async def test_a_card_nobody_picks_up_is_rung_again_then_goes_to_a_teammate_then_to_ayman(pad):
+    await switch_on(pad)
     _, card = await handed(pad)
     await teammate(pad)
-    await sql(
-        pad, "INSERT INTO hub_state(key, value, updated_at) VALUES (?, 'on', '')", follow.MODE_KEY
-    )
     start = datetime.now(UTC)
 
     async def at(minutes: int) -> None:
@@ -150,10 +161,8 @@ async def test_a_card_nobody_picks_up_is_rung_again_then_goes_to_a_teammate_then
 
 
 async def test_own_work_handed_in_with_nobody_named_to_check_is_rung_once(pad):
+    await switch_on(pad)
     _, card = await handed(pad)
-    await sql(
-        pad, "INSERT INTO hub_state(key, value, updated_at) VALUES (?, 'on', '')", follow.MODE_KEY
-    )
     await sql(pad, "UPDATE tasks SET state='review' WHERE message_id=?", card)
     for minutes in (follow.AGAIN_MIN + 1, 5 * follow.AGAIN_MIN):
         await follow.turn(pad.db, pad.state, datetime.now(UTC) + timedelta(minutes=minutes))
@@ -161,18 +170,6 @@ async def test_own_work_handed_in_with_nobody_named_to_check_is_rung_once(pad):
 
 
 # ------------------------------------------------------------------------------------------------ the second try
-async def test_the_chain_switch_turns_the_second_try_on_unless_that_was_switched_off(pad):
-    assert await blocker_pass.mode(pad.db) == "shadow"
-    await sql(
-        pad, "INSERT INTO hub_state(key, value, updated_at) VALUES (?, 'on', '')", follow.MODE_KEY
-    )
-    assert await blocker_pass.mode(pad.db) == "on"
-    await sql(
-        pad, "INSERT INTO hub_state(key, value, updated_at) VALUES ('blocker_pass_mode', 'off', '')"
-    )
-    assert await blocker_pass.mode(pad.db) == "off"
-
-
 async def test_the_second_try_is_never_given_to_the_one_who_is_stuck(pad):
     _, card = await handed(pad)
     ctx = HIM.__class__("build-lead", "sdk_worker", "local", "permanent", None, HIM.scopes, "t")
@@ -201,3 +198,152 @@ async def test_giving_a_note_to_somebody_who_cannot_take_it_says_so(pad):
     with pytest.raises(HubError, match="could not go there.*no room"):
         await pad.choose(HIM, route.id, "team:build", LATER)
     assert (await pad.notes(LATER))[0].state == "ask"
+
+
+# ------------------------------------------------------------------------------------------------ what a restart, a refusal or an old card may not do
+def later(minutes: int) -> datetime:
+    return datetime.now(UTC) + timedelta(minutes=minutes)
+
+
+async def walk(pad, times: int, start: int = 1) -> None:
+    for i in range(start, start + times):
+        await follow.turn(pad.db, pad.state, later(i * (follow.AGAIN_MIN + 1)))
+
+
+async def told_ayman(pad) -> int:
+    q = "SELECT COUNT(*) AS n FROM messages WHERE sender_id='system' AND body LIKE '%scratch pad%'"
+    return (await pad.db.fetchone(q))["n"]
+
+
+class Died(BaseException):
+    """The process ends: nothing in the hub catches it."""
+
+
+async def test_a_hub_that_dies_after_giving_a_card_on_does_not_give_it_back(pad, monkeypatch):
+    await switch_on(pad)
+    _, card = await handed(pad)
+    await teammate(pad)
+    await present(pad, "build-lead")
+    real = pipeline.reassign
+
+    async def gives_and_dies(*args):
+        await real(*args)
+        raise Died("the hub stopped here")
+
+    monkeypatch.setattr(pipeline, "reassign", gives_and_dies)
+    await walk(pad, 1)
+    with pytest.raises(Died):
+        await walk(pad, 1, 2)
+    monkeypatch.setattr(pipeline, "reassign", real)
+    await walk(pad, 3, 3)
+    assert await holder(pad, card) == "build-eng"
+    assert await rings(pad, "build-lead") == 1
+
+
+async def test_a_step_that_is_refused_ends_at_ayman(pad, monkeypatch):
+    await switch_on(pad)
+    await handed(pad)
+    await teammate(pad)
+
+    async def refused(*args):
+        raise HubError(409, "no")
+
+    monkeypatch.setattr(pipeline, "reassign", refused)
+    await walk(pad, 9)
+    assert await told_ayman(pad) == 1
+    assert (await shown(pad))["word"] == "Needs you"
+
+
+async def test_a_teammate_who_is_offline_is_not_given_the_card(pad):
+    await switch_on(pad)
+    _, card = await handed(pad)
+    await teammate(pad, "offline")
+    await walk(pad, 4)
+    assert (await holder(pad, card), await told_ayman(pad)) == ("build-lead", 1)
+
+
+async def test_one_card_that_breaks_does_not_stop_the_next(pad, monkeypatch):
+    await switch_on(pad)
+    await handed(pad)
+    pad.haiku.says = [answer(title="Another", to="agent:solo")]
+    await pad.add(HIM, "another", NOW)
+    await pad.turn(LATER)
+    real = follow._ring
+
+    async def breaks_for_the_lead(db, state, r, text):
+        if r["holder"] == "build-lead":
+            raise RuntimeError("broken")
+        await real(db, state, r, text)
+
+    monkeypatch.setattr(follow, "_ring", breaks_for_the_lead)
+    await walk(pad, 1)
+    assert await rings(pad, "solo") == 1
+
+
+async def test_cards_that_stood_before_the_switch_was_on_are_left_alone(pad):
+    await handed(pad)
+    await switch_on(pad, LATER + timedelta(minutes=1))
+    await walk(pad, 4)
+    assert (await rings(pad, "build-lead"), await told_ayman(pad)) == (0, 0)
+
+
+async def test_a_task_that_failed_needs_you(pad):
+    _, card = await handed(pad)
+    await sql(pad, "UPDATE tasks SET state='failed' WHERE message_id=?", card)
+    got = await shown(pad)
+    assert (got["word"], got["tone"]) == ("Needs you", "warn")
+
+
+async def blocked(pad, card: str, kind: str, on: str, reason: str = "somebody has to look") -> None:
+    ctx = HIM.__class__("build-lead", "sdk_worker", "local", "permanent", None, HIM.scopes, "t")
+    await pipeline.block_task(pad.db, pad.state, ctx, card, kind, on, reason)
+
+
+def finds_solo(pad) -> None:
+    class Haiku:
+        async def ask(self, case):
+            return [{"kind": "an_agent_can", "his": False, "minutes": 5, "level": "today", "who": "agent:solo",
+                     "try_what": "look", "sure": True}]  # fmt: skip
+
+    pad.state.blocker_haiku = Haiku()
+
+
+async def tries(pad) -> int:
+    q = "SELECT COUNT(*) AS n FROM blocker_passes WHERE state='trying'"
+    return (await pad.db.fetchone(q))["n"]
+
+
+@pytest.mark.parametrize("from_the_pad", [True, False])
+async def test_the_switch_tries_only_waits_of_cards_from_the_pad(pad, from_the_pad):
+    await switch_on(pad)
+    if from_the_pad:
+        _, card = await handed(pad)
+    else:
+        boss = HIM.__class__(
+            "build-lead", "sdk_worker", "local", "permanent", None, HIM.scopes, "t"
+        )
+        out = await pipeline.add_task(pad.db, pad.state, boss, "build", "Their own", "", assignee="build-lead")  # fmt: skip
+        card = out["id"]
+    await blocked(pad, card, "owner", "ayman")
+    finds_solo(pad)
+    await blocker_pass.sort_one(pad.db, pad.state, datetime.now(UTC))
+    assert await tries(pad) == int(from_the_pad)
+    assert await blocker_pass.mode(pad.db) == "shadow"
+    assert await blocked_clock.mode(pad.db) == "shadow"
+    if from_the_pad:
+        assert (await shown(pad))["word"] == "Being tried"
+
+
+async def test_blocked_on_a_team_that_is_stopped_needs_you_and_says_so_once(pad):
+    await switch_on(pad)
+    _, card = await handed(pad)
+    await sql(
+        pad,
+        "INSERT INTO teams(id, name, color, purpose, kind, host, policies, status, created_by, created_at, updated_at)"
+        " VALUES ('docs','Docs','blue','writes','claude_code','mini','{}','stopped','ayman','','')",
+    )
+    await blocked(pad, card, "team", "docs", "their leaflet first")
+    await walk(pad, 3)
+    got = await shown(pad)
+    assert (got["word"], got["routes"][0]["stage"]) == ("Needs you", "Stuck: Docs is stopped")
+    assert await told_ayman(pad) == 1

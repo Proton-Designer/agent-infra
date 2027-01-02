@@ -185,11 +185,7 @@ def _iso(at: datetime) -> str:
 
 async def mode(db: Database) -> str:
     row = await db.fetchone("SELECT value FROM hub_state WHERE key=?", (MODE_KEY,))
-    if row and row["value"] in MODES:
-        return row["value"]
-    return (
-        "on" if await follow.on(db) else "shadow"
-    )  # IDEA-CHAIN: the chain includes the second try
+    return row["value"] if row and row["value"] in MODES else "shadow"
 
 
 async def set_mode(db: Database, ctx: AuthContext, to: str, at: datetime) -> None:
@@ -285,7 +281,9 @@ async def sort_one(db: Database, state: Any, at: datetime) -> str | None:
             b["task_id"],
             {"kind": found.kind, "level": found.level, "who": found.who},
         )
-    if found.who and await mode(db) == "on":
+    how = await mode(db)
+    # IDEA-CHAIN: a card from the scratch pad gets its second try with that switch, unless the pass is off altogether
+    if found.who and (how == "on" or (how != "off" and await follow.pad_card(db, b["task_id"]))):
         await _attempt(db, state, b, found, at)
     return b["id"]
 
