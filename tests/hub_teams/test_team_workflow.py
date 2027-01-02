@@ -78,6 +78,7 @@ class Rig:
         self.events: list[tuple[str, dict[str, Any]]] = []
         sup: Any = object.__new__(TeamSupervisor)
         sup._bin_fresh = set()
+        sup._brain_said = {}
         sup._log = lambda e, k: self.events.append((e, k))
         self.sup = sup
         self.spec = spec
