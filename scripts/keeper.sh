@@ -8,7 +8,8 @@
 #   scripts/keeper.sh check               can the keeper of THIS checkout work? Writes nothing
 #   scripts/keeper.sh adopt               check, then make it the one that runs (every deploy does this)
 #
-# It runs from <data>/run/keeper.good, the last version that passed its own check: a bad release never gets to repair anything.
+# It runs from <data>/run/keeper.good, the last version that passed its own check: a bad release never gets to repair anything. One
+# that passes the check and then leaves no sign of life is replaced by the one before (keeper.old), once, by scripts/heartbeat.sh.
 # This file only looks for a Python that works, so that the keeper outlives a broken environment; with none it says so (run/say).
 # Env overrides (tests): AGENT_INFRA_DATA, KEEPER_PYTHONS (one path a line).
 set -uo pipefail
@@ -40,6 +41,11 @@ fi
 rm -f -- "${RUN:?}/say/keeper-python.txt"
 
 keeper() { "$python" -I -S -B "$@"; }
+# A run that began before the adoption may still write its sign of life just after it: only one a minute later counts.
+proven() {
+  local mark beat
+  mark="$(date -r "$RUN/keeper.unproven" +%s 2>/dev/null)" && beat="$(date -r "$RUN/beats/keeper.json" +%s 2>/dev/null)" && [ $((beat - mark)) -ge 60 ]
+}
 case "${1:-}" in
   check) keeper "$REPO/ops/keeper_run.py" check ;;
   adopt)
@@ -48,9 +54,15 @@ case "${1:-}" in
     mkdir -p "$RUN" && rm -rf -- "${RUN:?}/keeper.new" && mkdir "$RUN/keeper.new" || exit 1
     for f in $FILES; do cp "$REPO/ops/$f" "$RUN/keeper.new/$f" || exit 1; done
     keeper "$RUN/keeper.new/keeper_run.py" check >/dev/null || { echo "keeper: the copy does not work: the one before stays" >&2; exit 1; }
-    rm -rf -- "${RUN:?}/keeper.old"
+    # The one running has not shown yet that it works (the mark is still there and no run of it left its sign of life a minute
+    # later): it does not take the place of the one before, which is the last that is known to have worked.
+    if [ -e "$RUN/keeper.unproven" ] && [ -d "$RUN/keeper.old" ] && ! proven; then rm -rf -- "${GOOD:?}"
+    else rm -rf -- "${RUN:?}/keeper.old"; fi
     [ ! -d "$GOOD" ] || mv "$GOOD" "$RUN/keeper.old"  # a run in this moment takes the checkout's
-    mv "$RUN/keeper.new" "$GOOD" && echo "keeper: this version runs from now on"
+    mv "$RUN/keeper.new" "$GOOD" || exit 1
+    rm -f -- "$DATA/heartbeat/keeper.unproven" "$RUN/say/keeper-newcopy.txt"
+    [ ! -d "$RUN/keeper.old" ] || : >"$RUN/keeper.unproven"  # from here on scripts/heartbeat.sh waits for its sign of life
+    echo "keeper: this version runs from now on"
     ;;
   *)
     from="$GOOD"
