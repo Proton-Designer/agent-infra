@@ -15,6 +15,7 @@
     var rows = $$(":scope > li.msg[data-seq]", ul), edge = side === "before" ? rows[0] : rows[rows.length - 1]; if (!edge) return;
     var b = $("button", li), said = side === "before" ? "Earlier messages" : "Later messages"; li.__busy = true; b.textContent = "Loading\u2026";
     win.Live.page("/dashboard/chat/more/" + encodeURIComponent(ul.getAttribute("data-room")) + "?" + side + "=" + edge.getAttribute("data-seq")).then(function (page) {
+      ul.removeAttribute("data-settling");  // however it ended: the rows below go in before anything is painted
       li.__busy = false; b.textContent = said;
       var got = page && $("ul.more", page); if (!got) { li.__failed = true; b.textContent = "Could not load. Try again"; return; }
       li.__failed = false;
@@ -26,6 +27,14 @@
       if (end) { win.Chat.keep(ul, function () { li.remove(); }); if (side === "after") ul.removeAttribute("data-past"); }  // the newest are here: it is live again
     });
   }
+  // a conversation opened near its top fetches the earlier messages at once and shows when they are in. Whoever hides it
+  // also asks: a feed that did not scroll fires no scroll event, and one behind the phone's list has no height
+  pane.addEventListener("chat:placed", function (e) {
+    var ul = e.target; if (ul.id !== "feed" || !ul.clientHeight || ul.scrollTop >= 300) return;
+    var li = $(':scope > li[data-more="before"]', ul); if (!li || li.__busy || li.__failed) return;
+    ul.setAttribute("data-settling", ""); more(ul, "before");
+    if (!li.__busy) ul.removeAttribute("data-settling");  // nothing to ask with
+  });
   pane.addEventListener("click", function (e) { var b = e.target.closest && e.target.closest(".more-b"); if (b) { b.parentNode.__failed = false; more(feed(), b.parentNode.getAttribute("data-more")); } });
   pane.addEventListener("scroll", function (e) {  // reading up fetches the next stretch before the top is reached
     var ul = e.target; if (!ul || ul.id !== "feed") return;

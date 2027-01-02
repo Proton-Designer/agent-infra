@@ -92,6 +92,7 @@ form[data-composer] .cmp-send:disabled { opacity:.35; cursor:default; } form[dat
 form[data-composer] > .ok, form[data-composer] > .err { display:block; padding:4px 8px 0; font-size:12.5px; }
 .reply-bar { margin-bottom:6px; }
 
+ul.bubbles .rcpt-room { height:19px; }  /* the receipt line to come: its 3px margin and 16px */
 /* ---- read receipts + "working on it" (TASK-183): a quiet status line under Ayman's own messages, a typing-style row at the bottom */
 ul.bubbles:is(.bubbles,#feed,#msgfeed) .rcpt { display:flex; flex-direction:column; align-items:flex-start; gap:3px; margin:3px 0 0; min-height:16px; font-size:11.5px; line-height:16px; color:var(--muted); }
 ul.bubbles:is(.bubbles,#feed,#msgfeed) .rcpt .rhead { all:unset; box-sizing:border-box; display:inline-flex; align-items:center; gap:5px; max-width:100%; color:inherit; font:inherit; line-height:16px; border-radius:6px; }
@@ -133,3 +134,7 @@ ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg.found .mtext { box-shado
 /* touch: the buttons of a message come with a tap on it, and are big enough for a finger */
 @media (hover:none) { ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg .mact { display:none; } ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg.acts .mact { display:flex; opacity:1; } ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .act { min-width:44px; height:44px; line-height:44px; font-size:18px; } ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .act.mid { font-size:12px; } .more-b { min-height:44px; padding:12px 20px; } }
 @media (max-width:760px) { .cmp-field textarea, .cmp-mirror { font-size:16px; padding:10px 6px; } .cmp-btn, form[data-composer] .cmp-send { width:44px; height:44px; line-height:44px; } .cmp-left { gap:0; } .cmp-left, .cmp-right { padding-bottom:0; } .cmp { padding:3px 4px; border-radius:24px; } }
+
+/* a conversation is shown once chat.js has drawn its rows (no reflow under the reader's eyes); shown anyway after 2 s if that never happens */
+ul.bubbles[data-chat]:not([data-drawn]), ul.bubbles[data-settling] { visibility:hidden; animation:chat-show 0s linear 2s forwards; }
+@keyframes chat-show { to { visibility:visible; } }

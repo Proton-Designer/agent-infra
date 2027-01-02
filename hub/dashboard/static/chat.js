@@ -216,6 +216,7 @@
   function enhance(ul) {
     if (!ul || ul.__chatLive) { if (ul) pass(ul, false); return; }
     ul.__chatLive = true; ul.classList.add("chat-feed");
+    ul.setAttribute("data-drawn", "");  // an attribute: htmx puts the old `class` back on a swapped-in #feed while it settles
     var pill = jumpPill(ul), first = true;
     pass(ul, false);
     // newly appended rows (live events, the composer's own send): enhance, regroup, follow only when at the bottom
@@ -243,6 +244,7 @@
     else if (nd && nd.getBoundingClientRect().top < top) up(nd.getBoundingClientRect().top - top - 8);
     ul.__stick = atBottom(ul) && !ul.hasAttribute("data-past");
     pill.hidden = ul.__stick; if (!pill.hidden) pill.textContent = "\u2193 Jump to latest";
+    ul.dispatchEvent(new CustomEvent("chat:placed", { bubbles: true }));  // chat-more.js: opened near the top?
   }
   // change the feed without moving what the reader looks at
   function keep(ul, change) {
@@ -269,6 +271,14 @@
     // a message shows whole; only a really long one gets its own scroll (chat.css, .mtext.long)
     fresh.splice(0).filter(function (t) { return t.scrollHeight > LONG_PX; }).forEach(function (t) { t.classList.add("long"); });
     relayout(ul);
+    holdReceipts(ul);
+  }
+  // receipts.js adds a line under Ayman's own messages a moment after the rows are drawn: its room is held until then
+  function holdReceipts(ul) {
+    if (ul.hasAttribute("data-rcpts") || !ul.matches("[data-room]:not(.lib-feed)")) return;
+    Array.prototype.slice.call(ul.querySelectorAll(":scope > li.msg.me[data-id]")).slice(-30).forEach(function (li) {
+      var body = li.querySelector(".mbody"); if (body && !body.querySelector(".rcpt-room, .rcpt")) body.appendChild(el("div", "rcpt-room"));
+    });
   }
   function scan(root) { Array.prototype.forEach.call((root || doc).querySelectorAll("ul.bubbles[data-chat]"), enhance); }
   doc.addEventListener("DOMContentLoaded", function () { scan(); });
