@@ -40,7 +40,8 @@ END_S = 300.0  # the copy's time to take itself down
 TRIES = 2  # a row that could not be run
 STOPS = 3  # a row that was stopped this often is left out of the round
 NOTHING = 3  # runs in a row with no result: the drill itself does not run, so the night ends
-# a full check, by its description or its command. A release itself is the deploy lane and its lock, not a word in a description
+# a full check by its words, beside the queue's own two signs of a release's check (the commit being shipped, a lead's mark).
+# A release itself is the deploy lane and its lock, not a word in a description
 BIG = re.compile(r"full check|make check\b", re.IGNORECASE)
 STOPPED, NOT_NOW = 74, 75  # `one`: stopped while running; not started
 
@@ -95,9 +96,11 @@ def tight(data: Path) -> str:
         return "a release is being put on"
     if any(jobs.holder(slot) for slot in jobs.slot_names("deploy")):
         return "a release is being put on"
+    line = jobs._line_file()
     for slot in jobs.slot_names("heavy"):
         got = jobs.holder(slot)
-        if BIG.search(f"{got.get('what', '')} {got.get('cmd', '')}"):
+        words = f"{got.get('what', '')} {got.get('cmd', '')}"
+        if BIG.search(words) or jobs._released(got) or jobs._marked(got, line):
             return f"a full check is running ({got.get('who', '?')})"
     return ""
 

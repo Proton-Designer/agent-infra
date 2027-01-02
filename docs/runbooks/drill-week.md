@@ -34,7 +34,8 @@ touch "$HOME/Library/Application Support/agent-infra/run/drill-week.on"        #
 .venv/bin/python -m scripts.breakit.weekly show                                # where the round stands
 ```
 
-Off: remove `drill-week.on`. A run that is under way ends after its row. Take the job away:
+Off: remove `drill-week.on`. A run that is under way ends after its row. Stopping its job in the queue does not end the round:
+that row counts as no result and is tried again. Take the job away:
 `integrations/launchd/install-drill-week.sh --uninstall`.
 
 `.venv/bin/python -m scripts.breakit down` ends whatever an earlier run of the copy left at work.

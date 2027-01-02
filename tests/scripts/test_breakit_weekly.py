@@ -183,6 +183,15 @@ def test_tight_names_memory_disk_releases_and_full_checks(tmp_path, monkeypatch)
     assert "full check" in weekly.tight(tmp_path)
     held["heavy"] = {"what": "release 14: full check"}
     assert "full check" in weekly.tight(tmp_path)
+    held["heavy"] = {"what": "?", "turn": "k", "sha": "abcdef1234"}  # the commit being shipped
+    (tmp_path / "jobs").mkdir(exist_ok=True)
+    turn = {"holder": {"sha": "abcdef1234", "until": time.time() + 600}}
+    (tmp_path / "jobs" / "turn-k.json").write_text(json.dumps(turn))
+    assert "full check" in weekly.tight(tmp_path)
+    held["heavy"] = {"what": "?", "card": "C1"}  # a lead's mark
+    assert weekly.tight(tmp_path) == ""
+    monkeypatch.setattr(weekly.jobs, "_marked", lambda e, _line: e.get("card") == "C1")
+    assert "full check" in weekly.tight(tmp_path)
     held.clear()
     held["deploy"] = {"what": "prod deploy"}
     assert "release" in weekly.tight(tmp_path)
