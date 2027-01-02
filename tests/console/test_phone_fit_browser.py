@@ -36,10 +36,13 @@ def test_the_counts_and_the_settings_tabs_fit_a_phone() -> None:
         qa.login(page, base, owner)
         page.goto(base + "/dashboard/board/settings", 1.0)
         qa.until(page, "!!document.querySelector('.pills .tp b')", "the counts")
-        page.js("document.querySelectorAll('.pills .tp b').forEach(b => b.textContent = '12/14'.slice(0, b.id === 'pill-teams' ? 5 : 2)); 1")  # fmt: skip
-        assert (
-            page.js("(e => e.scrollWidth - e.clientWidth)(document.querySelector('.pills'))") <= 0
-        )
+        seen = "[...document.querySelectorAll('.pills .tp')].every(t => t.getBoundingClientRect().right <= 390)"
+        rows = "new Set([...document.querySelectorAll('.pills .tp')].map(t => Math.round(t.getBoundingClientRect().top))).size"
+        counts = "['%s','%s','%s','%s'].forEach((v, i) => document.querySelectorAll('.pills .tp b')[i].textContent = v); 1"
+        page.js(counts % ("1", "3/4", "0", "6"))  # an ordinary day: one line
+        assert page.js(seen) and page.js(rows) == 1
+        page.js(counts % ("12", "12/14", "15", "12"))  # a busy one: nothing cut
+        assert page.js(seen) and page.js("document.documentElement.scrollWidth") <= 390
         assert page.js("[...document.querySelectorAll('nav.n-tabs a')].every(a => a.getBoundingClientRect().right <= 390)")  # fmt: skip
     finally:
         qa.stop(browser)

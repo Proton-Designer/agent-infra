@@ -324,11 +324,10 @@ button.copy { min-height:26px; padding:0 8px; font-size:11.5px; border-radius:6p
 /* at most one explanation at a time: the pointed-at pill wins over another that is focused or open */
 @media (hover:hover) { .pills:has(.tp:hover) .tp:not(:hover) .tp-tip { display:none; } }
 .sys-more { display:none; }
-/* phone: one row under the title that scrolls sideways; the explanation is held to the screen's width (fixed: the row's scroller cannot clip it) */
+/* phone: under the title; the explanation is held to the screen's width */
 @media (max-width:760px) {
-  .status .pills { flex:1; flex-wrap:nowrap; justify-content:flex-start; overflow-x:auto; scrollbar-width:none; gap:4px; }
-  /* all four fit a 390 px phone */
-  .status .pills { gap:3px; }
+  /* all four stand on one line of a 390 px phone; longer counts take a second line, never a cut one */
+  .status .pills { flex:1; flex-wrap:wrap; justify-content:flex-start; gap:3px; }
   .status .tp { font-size:12px; } .status .tp > .pl { padding-left:7px; gap:3px; } .status .pl-i { min-width:14px; padding:0 4px 0 1px; }
   .status > .sys-pill { flex:none; } /* its summary is hidden: it must not take half the row (TASK-178 gave it flex:1) */
   /* flex-start: its "auto" top is the pill's top, so the margin puts it BELOW the pill (centred, it covered the pill) */
