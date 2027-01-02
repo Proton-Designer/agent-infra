@@ -20,6 +20,13 @@ talks to is `docs/80-agent-teams-api.md` (§7 runs, §11 agents and room). Nothi
 2. `integrations/launchd/install-team-supervisor.sh <host>`: renders and loads `com.agent-infra.team-supervisor`. Without the token it renders but does not load.
 3. MacBook: install hub-node as usual (`install-hub-node.sh`); it already allows `team_launch`. The hub asks it with `{"action":"team_launch","target":{"run_id":"<ULID>"}}`.
 
+### A Linux host (no Keychain)
+Tokens are files, one per agent, in `~/.local/state/agent-teams/tokens/` (`TEAMS_STATE_DIR/tokens`): the folder 0700, each file
+0600, both the supervisor's user. A file or folder that is not private is not read, and the reason is said without the token.
+Store the provisioner's token as the file `team-provisioner` there (write it with `umask 077`; never pass it as an argument).
+Managed settings are `/etc/claude-code/managed-settings.json`. A Mac keeps using the Keychain and never reads these files.
+Not there yet: service units and a setup script, and the readings of the Machines page.
+
 ## What a member is
 * Identity `<team>-<role>-<n>`, kind `claude_code`, tier local; scopes: lead/manager `hub:read hub:send hub:rooms hub:tasks hub:directives`, others `hub:read hub:send hub:tasks`.
   `hub:directives` without `hub:teams` = directives for the holder's OWN team only; members never get `hub:teams` (cross-team powers: owner, admin, `team-provisioner`, `jarvis-orch`, an explicit chief of staff). Jarvis (TASK-153): the `jarvis-orch` identity needs `hub:teams` + `hub:directives` added once by the lead/owner before `team_post` to any team / `create_directive` work.
@@ -158,6 +165,23 @@ take turns by team.
 - While a job queued by an older copy of `agent-job` waits, the old order holds for all (`old_copy`).
 - A team that does not ship with the turn: its lead runs `agent-job release --card ID` (`--off` takes it back), and the jobs
   of the release check are started with that `--card`. One card per team; the mark ends after 6 h or when the card is done.
+
+## agent-job: Docker is given out to one big user at a time
+
+Docker's machine is small (2 GB, no swap): what runs out of memory there is killed, and the Mini still says "normal".
+
+- A test, build or drill job that needs a large part of it says `agent-job test --docker -- ...`. A `make check` counts as one
+  without the word, also inside `bash -c`. Small test containers in ordinary tests need nothing.
+- One such job runs at a time. The others wait in a line of their own, before they join the test queue, so nothing else stands
+  behind them: urgent first, then the release, then by arrival. One that has the turn and still waits for a test slot gives it
+  back to an urgent or release job.
+- Before its turn starts the free memory in Docker's machine is read (`colima ssh -- free`). Under 700 MB it waits and names the
+  two largest containers; after 10 minutes it starts anyway and says so. No answer from colima holds nobody. Nothing in Docker
+  is stopped or removed.
+- `agent-job status` says who has Docker and who waits for it.
+- `AGENT_JOBS_DOCKER_NEED_MB` and `AGENT_JOBS_DOCKER_WAIT_S` change the two numbers for one job.
+- Measured on 1 Jan 2027, one full check: its Neo4j held 540 MiB at most and Docker's free memory fell from 1455 to 977 MB. The
+  graph tests can start one Neo4j per test worker, so two at once would take about twice that.
 
 ## The resources program (`hub_teams/resources/`)
 
