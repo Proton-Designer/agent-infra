@@ -28,6 +28,8 @@ a.t-card:active, button.t-card:active { transform:scale(.985); transition-durati
 .t-card.team .name { font-size:15px; } .t-card.team .focus { margin:6px 0 12px; min-height:20px; }
 .t-card.team .foot { justify-content:space-between; flex-wrap:nowrap; } .t-card.team .busy { color:var(--ok); } .t-card .warn { color:var(--warn); }
 .t-card.team .open { color:var(--accent); font-weight:600; font-size:13px; }
+/* a long state ("Down · a machine is away · since 3:53") wraps inside its card */
+.t-card.team > .row:first-child { flex-wrap:wrap; } .t-card.team .t-pill { white-space:normal; max-width:100%; min-width:0; border-radius:12px; }
 .t-card.newteam { border:2px dashed var(--t-line); box-shadow:none; background:transparent; display:grid; place-items:center; min-height:112px; color:var(--accent); font-weight:600; }
 .t-empty { text-align:center; padding:28px; }
 .t-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); gap:14px; }
@@ -346,7 +348,7 @@ details[data-remember] .fold-hint::before { content:"Show"; } details[data-remem
 #drows { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; align-items:start; }
 #drows > .t-empty, #drows > .t-count { grid-column:1 / -1; }
 #drows .t-card.drow { margin-bottom:0; min-width:0; }
-.t-card.team.t-newteam { font:inherit; color:var(--fg2, var(--fg)); cursor:pointer; min-height:96px; display:flex; align-items:center; justify-content:center; border-style:dashed; }
+.t-teamhead { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
 @media (max-width:900px) { #drows { grid-template-columns:minmax(0,1fr); } }
 .lcard .w-in { display:block; color:var(--muted, var(--fg2)); font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .t-loosef select { max-width:100%; }
@@ -365,6 +367,6 @@ details[data-remember] .fold-hint::before { content:"Show"; } details[data-remem
 .t-wiz section[data-pane="1"] > * + * { margin-top:14px; } .t-wiz section[data-pane="1"] > label + p { margin-top:6px; }
 
 /* NIGHT-1 item 37 */
-.t-asdir { margin:14px 0; } .t-asdir > summary { cursor:pointer; min-height:44px; display:flex; align-items:center; color:var(--muted); font-weight:600; font-size:13.5px; }
+.t-asdir { margin:14px 0; border:1px solid var(--t-line); border-radius:12px; background:var(--t-card); padding:0 18px; } .t-asdir[open] { padding-bottom:14px; } .t-asdir > summary { cursor:pointer; min-height:44px; display:flex; align-items:center; color:var(--muted); font-weight:600; font-size:13.5px; }
 /* the title of the task it waits for, as it was written */
 .t-chip[data-waits] { text-transform:none; }
