@@ -110,7 +110,7 @@ from hub.rules import tick as rules_tick
 from hub.rules.api import router as rules_router
 from hub.scratch import service as scratch
 from hub.scratch.router import ClaudeRouter
-from hub.teams import ask_owner, blocked_clock, derive, truth
+from hub.teams import ask_owner, blocked_clock, derive, scope, truth
 from hub.teams.api import router as teams_router
 from hub.teams.binding_api import router as binding_router
 from hub.teams.cards import router as cards_router
@@ -332,6 +332,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if settings.pipeline_truth
             else None
         )
+        scope_task = (  # item 42: what a change did that its card did not ask, for its lead only
+            alive.start("scope of changes", 1800, scope.loop(db, settings))
+            if settings.pipeline_truth
+            else None
+        )
         ground: list[asyncio.Task[None]] = []
         if settings.reaper_interval_s > 0:  # tests turn the background loops off with it
             parts.start()
@@ -427,6 +432,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 truth_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await truth_task
+            if scope_task is not None:
+                scope_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await scope_task
             role_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await role_task

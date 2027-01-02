@@ -24,7 +24,7 @@ from hub.messages import attachments as atts
 from hub.messages import attention, system_posts
 from hub.rooms.errors import HubError
 from hub.rooms.service import dm_room_id
-from hub.teams import blockers, cardtruth, late, reviews
+from hub.teams import blockers, cardtruth, late, reviews, scope
 from hub.teams import common as cm
 
 VOICE_MAX_AGE_S = (
@@ -165,7 +165,17 @@ async def get_task(
 
         if line := await evidence.handin_line(db, r["assignee_id"], task_id):
             out["handin"] = line
+        if (found := await _scope(db, ctx, r["team_id"], [task_id])) and not lite:
+            out["scope"] = scope.shown(found[task_id])
     return out
+
+
+async def _scope(
+    db: Database, ctx: AuthContext, team_id: str, ids: list[str]
+) -> dict[str, dict[str, Any]]:
+    """Item 42: what the scope check found on these cards, for the lead of their team and nobody else."""
+    team = await db.fetchone("SELECT id, lead_agent_id FROM teams WHERE id=?", (team_id,))
+    return await scope.of(db, ids) if team and await cm.is_lead(db, ctx, team) else {}
 
 
 async def _open_then_done(
@@ -210,6 +220,10 @@ async def list_pipeline(
             continue
         out[j["stage"]].append(j)
     out["complete"] = out["complete"][: 200 if include_complete == "all" else 20]
+    found = await _scope(db, ctx, team["id"], [j["id"] for j in out["review"]])
+    for j in out["review"]:
+        if line := scope.short(found.get(j["id"], {})):
+            j["scope"] = line
     result: dict[str, Any] = {"stages": out, "counts": counts}
     if await cardtruth.is_held(
         db, team["id"]

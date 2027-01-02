@@ -226,6 +226,8 @@ class Settings(BaseSettings):
     sorter: Literal["off", "shadow", "on"] = "off"
     sorter_accounts: Annotated[list[str], NoDecode] = []  # config folders of Claude accounts
     sorter_claude: str = "claude"  # the CLI, best as an absolute path
+    # item 42: a change in review is also read by another model than its writer's (hub/teams/scope.py); by rule it always is
+    scope_reader: Literal["off", "on"] = "off"
     drive_own_accounts: Annotated[list[str], NoDecode] = []  # the hub's own service account(s)
     # the folder of the Messages reader, the one program with Full Disk Access (docs/board/MINI-SETUP.md E)
     messages_reader: str = "/Library/agent-infra-messages"

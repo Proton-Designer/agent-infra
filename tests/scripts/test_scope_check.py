@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from scripts.scope_check import Finding, allowed, believed, by_rule, inside
+from hub.teams.scope import Finding, allowed, believed, by_rule, inside
 
 TASK = """Fix the clock.
 may_touch: hub/clock.py, hub/console/home*, docs (only the clock page)
