@@ -57,16 +57,57 @@ def _hook():
     return hook
 
 
+def _answered(folder, at: str) -> str:
+    """A transcript whose last answer from Claude was at `at`, with an API error after it."""
+    lines = [
+        {"type": "assistant", "timestamp": at, "message": {"model": "claude-x"}},
+        {
+            "type": "assistant",
+            "timestamp": "2099-01-01T00:00:00Z",
+            "message": {"model": "<synthetic>"},
+        },
+        {"type": "user"},
+    ]
+    path = folder / "transcript.jsonl"
+    path.write_text("".join(json.dumps(x) + "\n" for x in lines))
+    return str(path)
+
+
+def test_the_hook_dates_a_reading_by_the_last_answer_and_takes_one_window(monkeypatch, tmp_path):
+    hook = _hook()
+    monkeypatch.setenv("HUB_STATUSLINE_DIR", str(tmp_path))
+    answered = 1798797600.0  # 2027-01-01T10:00:00Z
+    session = {
+        "rate_limits": {"seven_day": {"used_percentage": 21}},
+        "captured_at": answered + 36000,  # redrawn ten hours later
+        "transcript_path": _answered(tmp_path, "2027-01-01T10:00:00.000Z"),
+    }
+    saved = tmp_path / "s1.json"
+    saved.write_text(json.dumps(session))
+    got = hook.usage_reading("s1")
+    assert (got["captured_at"], got["seven_day_pct"], got["five_hour_pct"]) == (answered, 21, None)
+    for broken in (
+        {**session, "rate_limits": {}},  # neither window
+        {**session, "transcript_path": str(tmp_path / "gone.jsonl")},
+        {k: v for k, v in session.items() if k != "transcript_path"},
+    ):
+        saved.write_text(json.dumps(broken))
+        assert hook.usage_reading("s1") is None  # never as new as its redraw
+
+
 def test_a_sessions_figures_are_read_from_its_own_config_folder(monkeypatch, tmp_path):
     hook = _hook()
     for name in ("HUB_STATUSLINE_DIR", "HUB_ACCOUNT", "CLAUDE_CONFIG_DIR"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
+    transcript = _answered(tmp_path, "2027-01-01T10:00:00Z")
     for folder, pct in ((".claude", 11), (".claude-b", 77)):
         d = tmp_path / folder / "statusline-sessions"
         d.mkdir(parents=True)
         limits = {"five_hour": {"used_percentage": pct}}
-        (d / "s1.json").write_text(json.dumps({"rate_limits": limits, "captured_at": 1}))
+        (d / "s1.json").write_text(
+            json.dumps({"rate_limits": limits, "captured_at": 1, "transcript_path": transcript})
+        )
     assert (hook.usage_reading("s1")["five_hour_pct"], hook.account_label()) == (11, "main")
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / ".claude-b"))
     assert (hook.usage_reading("s1")["five_hour_pct"], hook.account_label()) == (77, "claude-b")

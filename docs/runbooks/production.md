@@ -102,6 +102,15 @@ nothing, a hub loop that has ended, an installed job that is not loaded without 
 - **After a restart of the Mac** (`ops/keeper_boot.py`): from its first look on, the keeper writes down when each service was first well
   and whether every other job of ours is loaded. All there, or 15 minutes over: one line in `run/boots.jsonl`, and the report shows it.
   What is missing then is one sentence to Ayman, taken back when it does come. It repairs nothing: that stays with the rules above.
+- **A broken `.venv` of the deploy folder** (`ops/venv_repair.py`): no `.venv/bin/python` that can be run, or a service is not well
+  and that Python does not start or what it imports is missing (a fault in this project's own code does not count).
+  `HUB_VENV_REPAIR=on` in prod.env: one `uv sync --frozen --no-dev` there (from uv's cache first, then with the network, last
+  with every package put in again; 10 minutes for all of it), holding the deploy lock; launchd then starts the services by
+  itself. A folder or link that is gone is made anew. A Python that is there and does not start because the one it was made
+  from is damaged is NOT mended by `uv sync` (it stops with an error): the keeper says so; mend or reinstall that Python, or
+  move `.venv` aside and run the sync. `practice` (the default) writes one line "would run uv sync",
+  `off` nothing. One try a day and release; a try that failed is told. By hand: that same `uv sync` in the deploy folder (with `--reinstall` when a
+  package is only half there), then `scripts/prod.sh restart`.
 - `scripts/keeper.sh pause 2h "why"` and `resume`. Take it out with `integrations/launchd/install-keeper.sh --uninstall`.
 - Each deploy runs the new version's own check first. Fails it, the version before goes on (`run/keeper.good`) and deploy.log says so.
 - Who watches it: the heartbeat (no run for 5 minutes: it is started; after three such starts Ayman is told) and the hub (part "keeper"
