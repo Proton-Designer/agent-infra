@@ -22,8 +22,10 @@ import contextlib
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -99,9 +101,37 @@ def read_procs() -> list[Proc]:
     return out
 
 
-def read_tags() -> dict[int, str]:
+def proc_tags(proc: Path = Path("/proc")) -> dict[int, str]:
+    """`read_tags` from Linux's /proc. An environment that cannot be read (another user's process, or one that is gone) is nobody's.
+    Only the tag is kept: the environment holds the hub token."""
+    tags: dict[int, str] = {}
+    try:
+        entries = list(proc.iterdir())
+    except OSError:
+        return {}
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        try:
+            items = (entry / "environ").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        for item in items:
+            name, _, value = item.partition(b"=")
+            if name != b"AGENT_TEAM_AGENT":
+                continue
+            m = TAG_RE.search("AGENT_TEAM_AGENT=" + value.decode("ascii", "replace"))
+            if m and m.group(1).encode() == value:
+                tags[int(entry.name)] = m.group(1)
+            break
+    return tags
+
+
+def read_tags(platform: str = sys.platform, proc: Path = Path("/proc")) -> dict[int, str]:
     """pid -> the member agent id in that process's environment (only processes whose environment `ps` shows AND carries the tag).
-    {} when `ps` fails. Each line is reduced to the tag at once: the environment holds the hub token."""
+    {} when `ps` fails. Each line is reduced to the tag at once: the environment holds the hub token. Linux's `ps` has no `-E`."""
+    if platform != "darwin":
+        return proc_tags(proc)
     try:
         r = subprocess.run(
             ["ps", "-axwwE", "-o", "pid=,command="],
@@ -329,12 +359,18 @@ def named_by_outsider(procs: list[Proc], tree: set[int], port: int, profile: str
     return False
 
 
+def lsof_path(platform: str = sys.platform) -> str:
+    if platform == "darwin":
+        return "/usr/sbin/lsof"
+    return shutil.which("lsof") or "/usr/bin/lsof"
+
+
 def client_pids(port: int) -> set[int] | None:
     """Pids with an ESTABLISHED connection to this local port (both ends show up: the browser's and its client's); None when lsof
     fails, which means "cannot tell" and nothing is reaped."""
     try:
         r = subprocess.run(
-            ["/usr/sbin/lsof", "-nP", f"-iTCP:{port}", "-sTCP:ESTABLISHED", "-Fp"],
+            [lsof_path(), "-nP", f"-iTCP:{port}", "-sTCP:ESTABLISHED", "-Fp"],
             capture_output=True, text=True, errors="replace", timeout=20,
         )  # fmt: skip
     except (OSError, subprocess.TimeoutExpired):

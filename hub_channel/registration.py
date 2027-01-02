@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -16,7 +17,16 @@ from typing import Any
 from hub_channel.standdown import ON, Parents, _is_claude, _ps
 
 PLUGIN_CHANNEL = "plugin:agent-hub@agent-infra"
-MANAGED = Path("/Library/Application Support/ClaudeCode/managed-settings.json")
+
+
+def managed_path(platform: str = sys.platform) -> Path:
+    """Where Claude Code reads managed settings on this system."""
+    if platform == "darwin":
+        return Path("/Library/Application Support/ClaudeCode/managed-settings.json")
+    return Path("/etc/claude-code/managed-settings.json")
+
+
+MANAGED = managed_path()
 
 
 @dataclass(frozen=True)
