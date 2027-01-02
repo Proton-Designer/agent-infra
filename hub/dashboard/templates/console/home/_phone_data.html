@@ -3,6 +3,7 @@
 {% set p = b.phone %}
 <div id="ph-data" hidden data-say="{{ p.say }}" data-sub="{{ p.sub }}"{% if p.plan is not none %} data-plan="{{ p.plan }}"{% endif %}{% if p.plan_old %} data-plan-old="1"{% endif %}>
 {% for c in p.cards %}<b data-card="{{ c.key }}" data-title="{{ c.title }}" data-under="{{ c.under }}"></b>{% endfor %}
+<div data-ph="waits">{% for w in b.chat_waits|default([]) %}<p data-qa="chat-waits">{{ w }}</p>{% endfor %}</div>
 <div data-ph="lanes">{% for l in p.lanes %}<div class="ph-lane{{ ' wait' if l.waits }}"><span>{{ l.name }}</span><svg viewBox="0 0 220 26" preserveAspectRatio="xMaxYMid meet" aria-hidden="true"><path class="band" d="{{ l.wave1 }}"/><path class="one" d="{{ l.wave1 }}"/><path class="two" d="{{ l.wave2 }}"/>{% if l.tail %}<path class="tail" d="{{ l.tail }}"/>{% endif %}{% for x in l.marks %}<circle class="dot" cx="{{ x }}" cy="13" r="3.5"/>{% endfor %}<circle class="end" cx="210" cy="13" r="5"/></svg></div>{% endfor %}</div>
 <div data-ph="today">{% for e in p.coming %}<li class="soon"><strong>{{ e.title }}</strong><small>{{ e.at|d12 }}</small></li>{% endfor %}
 {% if p.cards %}<li class="nw"><button type="button" data-ph-go="0"><strong>{{ p.say }}</strong><small>Now</small></button></li>{% endif %}

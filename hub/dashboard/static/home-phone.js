@@ -87,7 +87,7 @@
     var was = shown;
     cards = [].map.call(d.querySelectorAll("[data-card]"), function (b) { return { key: b.getAttribute("data-card"), title: b.getAttribute("data-title"), under: b.getAttribute("data-under") }; });
     id("ph-all").hidden = !cards.length;
-    copy("lanes", id("ph-lanes")); copy("today", id("ph-today")); copy("teams", id("ph-teams")); copy("news", id("ph-news")); copy("rest", id("ph-rest"));
+    copy("waits", id("ph-waits")); copy("lanes", id("ph-lanes")); copy("today", id("ph-today")); copy("teams", id("ph-teams")); copy("news", id("ph-news")); copy("rest", id("ph-rest"));
     deck(false); segments();
     if (was && shown !== was && !cards.some(function (c) { return c.key === was; })) say("Done. It no longer waits for you.");
   }
