@@ -69,8 +69,9 @@ async def test_a_decision_made_on_one_card_is_shown_to_whoever_starts_the_next(
     tmp_path, monkeypatch
 ):
     monkeypatch.setattr(handoffs, "ON", True)  # HUB_HANDOFFS, on where the hub runs
-    async with open_env(tmp_path) as env:  # its settings leave both switches off
-        monkeypatch.setattr(decisions, "TEAMS", ("kg2",))  # HUB_BRAIN_DECISIONS
+    monkeypatch.setenv("HUB_BRAIN_DECISIONS", "kg2")  # the tools are offered from the start
+    monkeypatch.setattr(decisions, "TEAMS", ())  # put back afterwards
+    async with open_env(tmp_path) as env:
         await setup(env)
         await proof(env)
 
