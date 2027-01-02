@@ -142,6 +142,32 @@ class BrainMcp:
                 response = JSONResponse({"detail": "graph unavailable"}, 503)
         await response(scope, receive, send)
 
+    async def find(self, scope: Any, receive: Any, send: Any) -> None:
+        """GET /find?q=: the few notes that bear on a card's title, for the hook that runs when a card starts."""
+        access = await self._authenticate(scope, receive, send)
+        if access is None:
+            return
+        wait = (
+            0.0
+            if access.admin or self.state.limiter is None
+            else self.state.limiter.try_acquire(access.agent_id)
+        )
+        if wait > 0:
+            response = JSONResponse(
+                {"detail": "rate limit exceeded"}, 429, headers={"Retry-After": str(int(wait) + 1)}
+            )
+        else:
+            try:
+                q = Request(scope).query_params.get("q", "")
+                found = await tools.find_notes(self.state, access, q)
+                if self.state.usage:
+                    self.state.usage.record(access.agent_id, "find_notes", {}, found)
+                response = JSONResponse({"trust": tools.TRUST, "note": tools.NOTE, "found": found})
+            except Exception as e:  # class name only: driver messages can carry query text
+                log.error("find failed", extra={"error": type(e).__name__})
+                response = JSONResponse({"detail": "graph unavailable"}, 503)
+        await response(scope, receive, send)
+
     async def _authenticate(self, scope: Any, receive: Any, send: Any) -> Access | None:
         """The caller's access, or None after the refusal has been sent."""
         header = Request(scope).headers.get("authorization", "")
@@ -221,6 +247,16 @@ class _Index:
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         await self.mcp.index(scope, receive, send)
+
+
+class _Find:
+    """GET /find."""
+
+    def __init__(self, mcp: BrainMcp) -> None:
+        self.mcp = mcp
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        await self.mcp.find(scope, receive, send)
 
 
 def create_app(
@@ -367,6 +403,7 @@ def create_app(
             Route("/internal/cache/clear", clear_cache, methods=["POST"]),
             Route("/mcp", endpoint=mcp),
             Route("/index", endpoint=_Index(mcp), methods=["GET"]),
+            Route("/find", endpoint=_Find(mcp), methods=["GET"]),
             *(views if admin_views else []),
             *(proposal_views if admin_views and proposals_db else []),
         ],

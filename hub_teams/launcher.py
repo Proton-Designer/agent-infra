@@ -21,9 +21,11 @@ import signal
 import stat
 import subprocess
 import time
+import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from hub_teams import accounts, dialogs, identity, trust
 from hub_teams import secrets as stores
@@ -315,7 +317,16 @@ def render_settings(
                 },
             ],
         },
-        "env": {"AGENT_TEAM_DIR": str(spec.team_dir), "AGENT_TEAM_AGENT": m.agent_id},
+        "env": {
+            "AGENT_TEAM_DIR": str(spec.team_dir),
+            "AGENT_TEAM_AGENT": m.agent_id,
+            # BRAIN_CARD_NOTES=1 on the host: a member that holds brain:read is shown the notes when a card starts
+            **(
+                {"BRAIN_CARD_NOTES": "1", "BRAIN_INDEX_NOTE": "1"}
+                if m.brain and os.environ.get("BRAIN_CARD_NOTES") == "1"
+                else {}
+            ),
+        },
     }
 
 
@@ -329,10 +340,12 @@ CHANNEL_START = (
 )
 
 
-def render_mcp(hub_url: str, hub_repo: Path, dev_channel: bool = False) -> dict:
+def render_mcp(hub_url: str, hub_repo: Path, dev_channel: bool = False, brain: str = "") -> dict:
     """The member's hub MCP server. Push is on only with the channel flag: a proxy that long-polls for a Claude that is not listening
-    would count as presence, and the hub would not wake the member."""
-    return {
+    would count as presence, and the hub would not wake the member.
+
+    `brain`: the local Brain server's address, for a member that holds brain:read; it signs in with the same hub token."""
+    got = {
         "mcpServers": {
             "hub": {
                 "command": "sh",
@@ -354,6 +367,37 @@ def render_mcp(hub_url: str, hub_repo: Path, dev_channel: bool = False) -> dict:
             }
         }
     }
+    if brain:
+        got["mcpServers"]["brain"] = {
+            "type": "http",
+            "url": brain,
+            "headers": {"Authorization": "Bearer ${HUB_TOKEN}"},
+        }
+    return got
+
+
+def brain_address(hub_url: str) -> str:
+    """The Brain server a member on this machine can reach; "" for a host whose hub is elsewhere (the server listens locally only)."""
+    if urlsplit(hub_url).hostname not in ("127.0.0.1", "localhost"):
+        return ""
+    return (os.environ.get("BRAIN_URL") or "http://127.0.0.1:8710").rstrip("/") + "/mcp"
+
+
+def brain_state(md: Path, answers: Callable[[str], bool]) -> str:
+    """Can this member read the Brain it may read? "ok", "missing" (its config has no Brain server) or "silent" (no answer)."""
+    try:
+        url = json.loads((md / "mcp.json").read_text())["mcpServers"]["brain"]["url"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return "missing"
+    return "ok" if answers(url.removesuffix("/mcp") + "/healthz") else "silent"
+
+
+def brain_answers(url: str) -> bool:
+    try:
+        with urllib.request.urlopen(url, timeout=3) as r:  # noqa: S310 (a local http address the hub's own files name)
+            return r.status == 200
+    except (OSError, ValueError):
+        return False
 
 
 def token_command(spec: TeamSpec, m: Member, token_cmd: str = "") -> str:
@@ -562,7 +606,16 @@ def write_member_files(
     if spec.observed(m):
         (md / ADOPTED_SETTINGS).write_text(json.dumps(adopted_settings(spec), indent=1) + "\n")
     (md / "mcp.json").write_text(
-        json.dumps(render_mcp(hub_url, hub_repo or repo_root(), dev_channel), indent=1) + "\n"
+        json.dumps(
+            render_mcp(
+                hub_url,
+                hub_repo or repo_root(),
+                dev_channel,
+                brain_address(hub_url) if m.brain else "",
+            ),
+            indent=1,
+        )
+        + "\n"
     )
     sh = md / "launch.sh"
     sh.write_text(
