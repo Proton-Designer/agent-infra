@@ -294,9 +294,10 @@ def test_when_builds_are_held_for_space_each_team_s_lead_is_told_what_may_go_and
     tmp_path,
 ):
     sent: list[tuple[str, str]] = []
+    away = [True]
 
     def dm(to: str, text: str, data: dict) -> None:
-        if to == "blue-lead-1" and len(sent) < 3:
+        if away[0] or (to == "blue-lead-1" and len(sent) < 3):
             raise ConnectionError("cut off half way")
         sent.append((to, text))
 
@@ -312,6 +313,10 @@ def test_when_builds_are_held_for_space_each_team_s_lead_is_told_what_may_go_and
 
     assert check(1e9, 15.1) == 0
     (tmp_path / "clean-report.json").write_text(json.dumps({"docker_listed_only": {"docker_by_its_count": ["Images\t50GB\t25GB", "Build Cache\t20.96GB\t13.55GB"]}}))  # fmt: skip
+    assert (
+        check(1e9 - 60, 14.2) == 0
+    )  # the hub is away: nobody heard it, and it is not marked as said
+    away[0] = False
     assert (
         check(1e9, 14.2) == 2
     )  # one could not be reached: the others are told, and not a second time

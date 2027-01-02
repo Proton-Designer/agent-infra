@@ -2187,13 +2187,17 @@ class TeamSupervisor:
             "lists `docker system df` before and after. Never an image or a volume."
         )
         running = [got[0].lead.agent_id for t in self.reg.slugs() if (got := self.reg.load(t)) and got[1] == "running"]  # fmt: skip
+        told = False
         for who in dict.fromkeys([*resource_control.approvers(), *running]):
             try:
                 self.api.send_dm(who, line, {"kind": "build_room", "host": self.host})
+                told = True
             except (
                 HUB_AWAY
             ) as e:  # one that is gone must not keep it from the others, nor send it to them twice
                 self.log("build_room_untold", to=who, error=str(e)[:120])
+        if not told:  # the hub is away: nobody has heard it, so the next look says it
+            return
         said.write_text(json.dumps({"at": now}))
         self.log("build_room", free=left)
 
