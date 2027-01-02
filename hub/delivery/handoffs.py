@@ -16,6 +16,7 @@ from hub.auth.deps import AuthContext, current_agent, get_db
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import now
+from hub.mcp import handed
 from hub.messages import stats as comms_stats
 from hub.rooms.errors import HubError
 from hub.teams import common as cm
@@ -226,6 +227,8 @@ async def handoff_brief(
         out["text"] = ""
         if request.app.state.settings.compact_keep:
             out["keep"] = await keep(db, ctx.agent_id)
+    else:
+        handed.forget(ctx.agent_id)  # it resumes: what it had read may be gone
     if out["text"]:  # what a resume costs in context: `hub stats comms`
         await comms_stats.record(db, ctx.agent_id, "hook.handoff-brief", out["text"])
     return out

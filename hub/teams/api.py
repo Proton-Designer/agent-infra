@@ -16,6 +16,7 @@ from sse_starlette.sse import EventSourceResponse
 
 from hub.auth.deps import AuthContext, current_agent, get_db
 from hub.db.conn import Database
+from hub.mcp import handed
 from hub.rooms.errors import HubError
 from hub.teams import (
     card_folders,
@@ -640,6 +641,7 @@ async def pipeline_brief(
 ) -> dict[str, Any]:
     """TASK-188: the live block a team member gets at every SessionStart (startup, clear, compact): its teams, its open pipeline tasks and
     the rule. Identity from the token only; no message content."""
+    handed.forget(ctx.agent_id)
     return await discipline.brief(db, ctx.agent_id)
 
 
