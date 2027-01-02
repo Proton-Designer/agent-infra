@@ -48,6 +48,7 @@ class Line:
         self.d.git("checkout", "-q", "-B", "main", self.d.a)
         (self.d.src / "Makefile").write_text(MAKEFILE.format(count=self.count, word=WORD, python=sys.executable))  # fmt: skip
         self.before = self.d.commit("the drill's own full check")
+        self._reviews(True)
         self.d.start_at(self.before)
         if copy.wait_for(c.ready, 240, 2) is None:
             raise RuntimeError("the copy's hub is not ready after the first deploy")
@@ -57,6 +58,15 @@ class Line:
         self.engineer = next(n for n in names if "-engineer-" in n)
         self.token = {n: (tokens / n).read_text().strip() for n in (self.lead, self.engineer)}
         self.out: dict[str, Path] = {}
+
+    def _reviews(self, on: bool) -> None:
+        """The deployed hub knows reviews on cards, as the live one does; the other deploy rows run without."""
+        path = self.c.root / "state" / "deploy.json"
+        given = json.loads(path.read_text())
+        given["env"].pop("HUB_PIPELINE_TRUTH", None)
+        if on:
+            given["env"]["HUB_PIPELINE_TRUTH"] = "1"
+        path.write_text(json.dumps(given))
 
     def hub(self, who: str) -> Hub:
         return Hub(guard.url(f"http://127.0.0.1:{copy.HUB_PORT}"), self.token[who])
@@ -133,6 +143,7 @@ class Line:
 
     def end(self) -> None:
         self.d.git("checkout", "-q", "-f", "-B", "main", self.tip)  # the drill's own clone
+        self._reviews(False)
         self.d.end()
 
 
