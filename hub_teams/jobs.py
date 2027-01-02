@@ -46,7 +46,7 @@ passed over until it runs again.
 A job that runs longer than its lane's limit ($AGENT_JOBS_<LANE>_LIMIT_S) is stopped (exit 124): a hung job must not hold a slot for good. A slot is an flock, so a holder that dies frees it by
 itself; waiting tickets of dead processes are dropped.
 
-Disk: no test or build job starts while the temp folder's volume has less than $AGENT_JOBS_MIN_FREE_GB (default 10) GB free: a full
+Disk: no test or build job starts while the temp folder's volume has less than $AGENT_JOBS_MIN_FREE_GB (default 15) GB free: a full
 disk fails every run on the host. Deploys are not held; a disk that cannot be read holds nothing.
 
 Urgent: `--urgent` (or AGENT_JOBS_URGENT=1) puts the job at the front of its lane's queue, behind only other urgent jobs; for a card the
@@ -232,7 +232,7 @@ def memory_pressure() -> int:
         return 1
 
 
-MIN_FREE_GB = 10
+MIN_FREE_GB = 15  # 11 GB went in 15 minutes on 31 Dec 2026: 10 left no time to act
 
 
 def free_disk_gb() -> float | None:
