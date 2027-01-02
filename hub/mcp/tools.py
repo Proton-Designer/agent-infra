@@ -226,7 +226,7 @@ async def whoami(
     ctx: Context,
 ) -> dict[str, Any]:
     who, state = hub_ctx(ctx)
-    handed.forget(ctx)
+    handed.forget(who.agent_id)
     mine = [
         {"id": r["id"], "name": r["name"], "kind": r["kind"], "role": r["role"]}
         for r in await rooms.list_rooms(state.db, who)
@@ -785,6 +785,7 @@ def _gave(ctx: Context, out: dict[str, Any], shown: list[dict[str, Any]]) -> Non
     """Remember which of these messages the answer holds whole (handed.py)."""
     if "legend" in out:
         handed.gave(ctx, [m for m, line in zip(shown, out["messages"], strict=True) if compact.is_whole(line)])  # fmt: skip
+        handed.left_out(ctx, [m["id"] for m, line in zip(shown, out["messages"], strict=True) if compact.is_left_out(line)])  # fmt: skip
 
 
 def _note(shown: list[dict[str, Any]]) -> str:
@@ -923,7 +924,7 @@ async def wait_for_message(
 @tool(
     "Read a room's history (newest page first within the window; I must be a member). What is for you (a DM, an @mention, Ayman's "
     "words) comes whole, with the text of its small text files; of another long message the start, marked body:N; of one you were given "
-    "in the last 15 minutes only its first line, marked given:. `before` is a seq cursor from `next_before`; `query` is a full-text search over bodies. "
+    "in the last 15 minutes only its header, once, marked given:. `before` is a seq cursor from `next_before`; `query` is a full-text search over bodies. "
     'query="id:ID" instead opens that one message, with its data and its text files; query="file:ID" gives the text of a file on a '
     "message, a page at a time (`parts[].next` = the call for the next page). "
     "For context without the whole room: `thread` (a message id: its root and every reply) or `task` (a task id: the card, "
@@ -950,7 +951,7 @@ async def get_history(
     next_before = res["next_before"]
     if truncated and shown:
         next_before = shown[0]["seq"]
-    return await _pages(ctx, who, state, shown, False, next_before, truncated)
+    return await _pages(ctx, who, state, shown, False, next_before, truncated, searched=bool(query))
 
 
 async def _pages(
@@ -961,9 +962,10 @@ async def _pages(
     whole: bool,
     next_before: int | None = None,
     truncated: bool = False,
+    searched: bool = False,  # who searches wants the words that were found
 ) -> dict[str, Any]:
     short = compacted(ctx)
-    given = await handed.before(ctx, shown) if short and not whole else {}
+    given = await handed.before(ctx, shown) if short and not whole and not searched else {}
     while True:
         out = _answer(who, shown, short, whole, given, next_before=next_before, truncated=truncated)
         if len(shown) < 2 or _fits(out):
@@ -1291,7 +1293,7 @@ async def get_attachment(
 async def briefing(ctx: Context) -> dict[str, Any]:
     who, state = hub_ctx(ctx)
     need(who, "hub:read")
-    handed.forget(ctx)
+    handed.forget(who.agent_id)
     return {
         **await tool_lists.news(state, who),
         **await briefings.build(state.db, who.agent_id),

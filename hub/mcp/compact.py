@@ -37,7 +37,7 @@ MARKERS = {
     "body:": 'body:N = only the start of N characters: get_message(id) or get_history(room, query="id:ID") has all of it',
     "data:": 'data: = it has data not shown here: get_message(id) or get_history(room, query="id:ID") has it',
     "data=": "data= names the data on its = line",
-    "given:": 'given:Nm = you were given this whole N minutes ago, so only its first line: get_message(id) or get_history(room, query="id:ID") has it again',
+    "given:": 'given:Nm = you were given this whole N minutes ago, so its text is left out this once: ask again, or get_message(id) or get_history(room, query="id:ID")',
     "re:": "re:ID = a reply in the thread of message ID: get_history(thread=ID)",
     "ack-wanted": "ack-wanted = the sender asks for ack(id)",
     "cc:": "cc: = who has it only for information",
@@ -205,6 +205,10 @@ def is_whole(line: str) -> bool:
     return not any(
         w.startswith(("body:", "data:", "given:")) for w in line.split("\n", 1)[0].split()
     )
+
+
+def is_left_out(line: str) -> bool:
+    return any(w.startswith("given:") for w in line.split("\n", 1)[0].split())
 
 
 def result(

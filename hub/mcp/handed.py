@@ -1,10 +1,14 @@
-"""What one connection was given whole in the last 15 minutes: get_history shows such a message by its first line only, because chats
-ask for the same page again and again. Ids, times and a fingerprint, in this process's memory: no text, and after a restart every
+"""What one connection was given whole in the last 15 minutes: get_history shows such a message by its header only (no text), because
+chats ask for the same page again and again. Ids, times and a fingerprint, in this process's memory: no text, and after a restart every
 message is simply shown whole again.
 
 The endpoint keeps no session (hub/mcp/hub.py is stateless), so "one connection" = the same token and the same agent. Nothing is
-remembered for a connector that several chats speak through without a name: what one of them was given, another never saw. `whoami`
-and `briefing` forget: they are what an agent calls when it starts, or starts again without what it had read."""
+remembered for a connector that several chats speak through without a name: what one of them was given, another never saw.
+
+A reader can lose what it read and the hub does not see it: a chat is compacted, a subagent reads with its parent's token, an answer
+never arrives. So a message is left out ONCE: after that it is whole again, and whoever asks a second time has it. Where the hub does
+see a new start it forgets at once: `whoami`, `briefing`, and the two briefs that the hooks of a Claude Code agent fetch at a start,
+/clear, compaction and resume (`GET /v1/agents/me/pipeline-brief`, `/handoff-brief`)."""
 
 from __future__ import annotations
 
@@ -36,8 +40,17 @@ def _print(env: dict[str, Any]) -> str:
     return hashlib.sha256(said.encode()).hexdigest()[:16]
 
 
-def forget(ctx: Any) -> None:
-    _given.pop(_key(ctx), None)
+def forget(agent_id: str) -> None:
+    """It starts, or starts again: under each of its tokens, because a hook may hold another one than the tools."""
+    for key in [k for k in _given if k[1] == agent_id]:
+        del _given[key]
+
+
+def left_out(ctx: Any, ids: list[str]) -> None:
+    """Shown by their header now: the next time they are whole."""
+    mine = _given.get(_key(ctx), {})
+    for id in ids:
+        mine.pop(id, None)
 
 
 def gave(ctx: Any, whole: list[dict[str, Any]]) -> None:
