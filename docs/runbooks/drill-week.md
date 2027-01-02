@@ -5,7 +5,7 @@ Every row of the break-it drill, on its own copy, once a week, at night. It ship
 ## What it costs
 | | |
 |---|---|
-| Time | about 5 minutes a row, on average; some take 20. A round of about 100 rows is about 8 hours: two nights |
+| Time | about 5 minutes a row, on average; some take 20. A row is stopped after an hour; `day-google-away` may take 1 h 50 and opens its round. A round of about 100 rows is about 8 hours: two nights |
 | Memory | a few hundred MB while a row runs (216 MB resident in the row that was measured, with its own Neo4j); nothing between rows |
 | Disk | up to about 250 MB while a row runs. A run in which every row ends as it should removes its own folder, by hand too (`--keep` keeps it); any other keeps it (1 to 250 MB, over 1 GB for a row that builds a Python folder) under `~/.local/state/agent-infra-drill/` |
 | The drill queue | it holds the one drill slot while a row runs, and is in the queue like any other job between rows |

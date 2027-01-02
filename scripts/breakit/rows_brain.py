@@ -19,31 +19,36 @@ def answering(c: copy.Copy, name: str) -> bool:
     )  # a 503 is an answer, as the keeper takes it
 
 
+def environment(c: copy.Copy, **settings: str) -> dict[str, str]:
+    """What the copy's Brain is started with; its hub token and secret files are made on the way."""
+    if "brain" not in c.tokens:
+        c.make_token("brain", "agent", "create", "brain-service", "--kind", "sdk_worker", "--tier", "local", "--scopes", "auth:introspect")  # fmt: skip
+    secret = c.data / "secrets"
+    secret.mkdir(mode=0o700, exist_ok=True)
+    for file, value in (("brain_service_token", c.tokens["brain"]), ("neo4j_password", "none")):
+        (secret / file).write_text(value)
+        (secret / file).chmod(0o600)
+    return (
+        c.env(
+            BRAIN_HOST="127.0.0.1",
+            BRAIN_PORT=str(copy.BRAIN_PORT),
+            BRAIN_HEALTHZ_HOST="127.0.0.1",
+            BRAIN_HEALTHZ_PORT=str(copy.INDEXER_PORT),
+            BRAIN_HUB_URL=f"http://127.0.0.1:{copy.HUB_PORT}",
+            BRAIN_SERVICE_TOKEN_FILE=str(secret / "brain_service_token"),
+            BRAIN_NEO4J_PASSWORD_FILE=str(secret / "neo4j_password"),
+            BRAIN_STATE_PATH=str(c.data / "indexer.db"),
+            BRAIN_ROOT_FOLDER_ID="drill",
+            NEO4J_URI="bolt://127.0.0.1:18787",
+            BRAIN_NEO4J_URI="bolt://127.0.0.1:18787",
+        )
+        | settings
+    )
+
+
 def ensure(c: copy.Copy, name: str, takeover: str = "practice", **settings: str) -> None:
     if not c.loaded(name):
-        if "brain" not in c.tokens:
-            c.make_token("brain", "agent", "create", "brain-service", "--kind", "sdk_worker", "--tier", "local", "--scopes", "auth:introspect")  # fmt: skip
-        secret = c.data / "secrets"
-        secret.mkdir(mode=0o700, exist_ok=True)
-        for file, value in (("brain_service_token", c.tokens["brain"]), ("neo4j_password", "none")):
-            (secret / file).write_text(value)
-            (secret / file).chmod(0o600)
-        env = (
-            c.env(
-                BRAIN_HOST="127.0.0.1",
-                BRAIN_PORT=str(copy.BRAIN_PORT),
-                BRAIN_HEALTHZ_HOST="127.0.0.1",
-                BRAIN_HEALTHZ_PORT=str(copy.INDEXER_PORT),
-                BRAIN_HUB_URL=f"http://127.0.0.1:{copy.HUB_PORT}",
-                BRAIN_SERVICE_TOKEN_FILE=str(secret / "brain_service_token"),
-                BRAIN_NEO4J_PASSWORD_FILE=str(secret / "neo4j_password"),
-                BRAIN_STATE_PATH=str(c.data / "indexer.db"),
-                BRAIN_ROOT_FOLDER_ID="drill",
-                NEO4J_URI="bolt://127.0.0.1:18787",
-                BRAIN_NEO4J_URI="bolt://127.0.0.1:18787",
-            )
-            | settings
-        )
+        env = environment(c, **settings)
         command = [sys.executable, "-m", "scripts.breakit.brainrun", SERVICES[name][0]]
         c.start_job(name, copy.chain(c.repo, command, name, c.data, takeover), env)
     if copy.wait_for(lambda: answering(c, name), 90) is None:

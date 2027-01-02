@@ -50,10 +50,12 @@ class Deploys:
         self.bin = c.root / "deploybin"
         self.bin.mkdir(exist_ok=True)
         self.agents = c.agents
+        from scripts.breakit.rows_venv import _uv, _uv_dirs  # here: that module registers its rows
+
         settings = c.root / "state" / "deploy.json"
         settings.write_text(json.dumps({
             "ports": PORTS, "db": str(c.db), "root": str(c.root), "data": str(c.data), "python": sys.executable,
-            "drill": str(copy.REPO), "env": c.env(),
+            "drill": str(copy.REPO), "env": c.env(), "uv": _uv(), "uv_env": _uv_dirs(),
         }))  # fmt: skip
         for name, text in (
             (
@@ -92,12 +94,12 @@ class Deploys:
             **more,
         )
 
-    def run(self, sha: str, soak: int = 0) -> subprocess.CompletedProcess[str]:
+    def run(self, sha: str, soak: int = 0, **more: str) -> subprocess.CompletedProcess[str]:
         for name in PORTS:
             self.c.ledger.job(guard.label(guard.LABEL_PREFIX + name))
         done = subprocess.run(
             ["/bin/bash", str(self.src / "scripts" / "prod.sh"), "deploy", sha],
-            cwd=self.src, env=self.env(DEPLOY_SOAK_S=str(soak), DEPLOY_SOAK_EVERY_S="2"), capture_output=True, text=True,
+            cwd=self.src, env=self.env(DEPLOY_SOAK_S=str(soak), DEPLOY_SOAK_EVERY_S="2", **more), capture_output=True, text=True,
             timeout=600, check=False, start_new_session=True,
         )  # fmt: skip
         with (self.c.logs / "deploys.log").open("a") as f:

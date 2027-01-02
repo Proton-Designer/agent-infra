@@ -36,6 +36,9 @@ NIGHT = ((0, 0), (4, 0))
 MIN_FREE_GB = float(os.environ.get("DRILL_WEEK_MIN_FREE_GB") or 20)
 LOOK_S = 20.0  # how often a row under way looks whether the Mini got tight
 ROW_LIMIT_S = 3600.0
+# rows that take longer on purpose, and how long they may. They open a round, so that they are over before the night's other
+# work; each stays under the drill lane's own limit with the copy's time to go
+LONG_ROWS = {"day-google-away": 6600.0}  # Google away for a whole hour, then a freeze
 END_S = 300.0  # the copy's time to take itself down
 TRIES = 2  # a row that could not be run
 STOPS = 3  # a row that was stopped this often is left out of the round
@@ -156,14 +159,16 @@ def one(row: str, out: Path, data: Path, any_time: bool, argv: list[str] | None 
     proc = subprocess.Popen(
         argv or _drill(row, "--out", str(out)), cwd=REPO, preexec_fn=_heed_sigint
     )
-    end = time.monotonic() + ROW_LIMIT_S
+    end = time.monotonic() + LONG_ROWS.get(row, ROW_LIMIT_S)
     why = ""
     while not why:
         try:
             proc.wait(timeout=LOOK_S)
             break
         except subprocess.TimeoutExpired:
-            why = tight(data) or ("the row took over an hour" if time.monotonic() > end else "")
+            why = tight(data) or (
+                "the row took longer than a row may" if time.monotonic() > end else ""
+            )
     if why:
         print(f"weekly drill: {row} stopped: {why}", flush=True)
         proc.send_signal(signal.SIGINT)  # the drill's own `finally` takes the copy down
@@ -191,7 +196,7 @@ def start(data: Path, state: dict, now: float, rows: list[str]) -> dict:
     return {
         "started": now,
         "dir": str(folder),
-        "left": rows,
+        "left": sorted(rows, key=lambda r: r not in LONG_ROWS),
         "done": {},
         "tries": {},
         "stops": {},

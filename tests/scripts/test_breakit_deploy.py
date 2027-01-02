@@ -137,3 +137,21 @@ def test_the_asked_for_failures(shim):
     (root / "state" / "fail_bootstrap_hub").write_text("1")
     assert run("bootstrap", f"gui/{os.getuid()}", str(mine)) == (5, "")
     assert run("bootstrap", f"gui/{os.getuid()}", str(mine))[0] == 0
+
+
+def test_a_deploys_sync_is_done_by_the_real_uv_without_a_network(tmp_path: Path):
+    """The stand-in release needs a real .venv, or the keeper says its Python folder is broken and an ordinary day turns red."""
+    said = tmp_path / "said"
+    real = tmp_path / "uv.real"
+    real.write_text(f'#!/bin/sh\necho "$@ offline=$UV_OFFLINE cache=$UV_CACHE_DIR" >> "{said}"\n')
+    real.chmod(0o755)
+    settings = tmp_path / "deploy.json"
+    settings.write_text(json.dumps({"uv": str(real), "uv_env": {"UV_CACHE_DIR": "/the/cache"}}))
+    shim_uv = tmp_path / "uv"
+    shim_uv.write_text(deploy_tools.UV.format(python=sys.executable, settings=str(settings)))
+    shim_uv.chmod(0o755)
+    done = subprocess.run(
+        [str(shim_uv), "sync", "--frozen", "--no-dev"], capture_output=True, text=True, timeout=30
+    )
+    assert done.returncode == 0, done.stderr
+    assert said.read_text().strip() == "sync --frozen --no-dev offline=1 cache=/the/cache"
