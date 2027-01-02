@@ -50,6 +50,7 @@ from hub_teams import (
     signin_restart,
     signin_watch,
     signins,
+    small_ones,
     tailnet_key,
 )
 from hub_teams.api import ApiError, HubApi
@@ -290,6 +291,7 @@ class TeamSupervisor:
             log=lambda s: self.log("teardown", msg=s),
         )
         self._last_report: dict[str, float] = {}
+        self._small_ones_asked = float("-inf")
         self._healed: dict[tuple[str, str], float] = {}  # (team, member) -> last wake repair
         self._record_asked: dict[
             str, float
@@ -2689,8 +2691,26 @@ class TeamSupervisor:
                 worked += 1
             if worked:  # also between two teams: a pass with many restarts in it takes long
                 beats.beat(SERVICE, "main")
+        try:
+            self.check_small_ones(now)
+        except Exception as e:  # noqa: BLE001  it is asked again in five minutes, and holds nobody up
+            self.log("small_ones_failed", error=f"{type(e).__name__}: {str(e)[:120]}")
         if worked or not failed:  # a pass that came to its end, unless every team in it failed
             beats.beat(SERVICE, "main")
+
+    def check_small_ones(self, now: float) -> None:
+        """Small changes that are live without a full check and whose ship is gone: one line to the lead (small_ones.py)."""
+        if now - self._small_ones_asked < small_ones.EVERY_S:
+            return
+        self._small_ones_asked = now
+        loaded = [self.reg.load(slug) for slug in self.reg.slugs()]
+        running = [spec for spec, status in filter(None, loaded) if status in ("running", "paused")]
+        for lead in small_ones.tell(
+            running,
+            now,
+            lambda to, line: self.api.send_dm(to, line, {"kind": "small_ones_unchecked"}),
+        ):
+            self.log("small_ones_unchecked", told=lead)
 
     def _say_if_damaged(self, spec: TeamSpec) -> None:
         """The team's record is read from its last good copy: its lead is told, once for each time it happens."""

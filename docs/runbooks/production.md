@@ -59,6 +59,7 @@ kept 15 minutes for you. `python foundry/ship/turn.py show` says who has it.
 
 - Keep main still before shipping (a full check on the merged tree): `turn.py hold --card ID --sha SHA --why "full check"`. It
   lasts 60 minutes (hold again to renew), ends with your session, and your own ship uses it. `turn.py give` drops it.
+- Small ones between two releases: see below (`SHIP_BETWEEN=1`; unset = as before).
 - Crash or lost session: the turn frees itself. `turn.py wait` in the background ends when it is your turn.
 - Stuck: `take_over: "<reason>"` in ship's input (or `--take-over` on `hold`) takes a hold or passes the line. The reason is
   written to `turn.log` beside agent-job's state (`~/.local/state/agent-jobs`). A running ship is never taken over: it is named
@@ -77,6 +78,30 @@ kept 15 minutes for you. `python foundry/ship/turn.py show` says who has it.
 - Hub admin on the production DB: `scripts/prod.sh hub agent list`, `… agent create …`, `… agent revoke ID`, `… dashboard-login` (a short-lived owner cookie token for the dashboard).
 - Launchd keeps services up (`KeepAlive`, 10 s `ThrottleInterval`: launchd never starts a job twice within 10 s, which still caps a crash loop at 6 starts a minute; a clean stop (SIGTERM) now ends in under 2 s with exit 0, so a reload is a few seconds, not ~45). A service that exits 78 is refusing to start because a secret/config is missing: it waits 60 s before exiting (no hot restart loop) and prints the reason to `<service>.err.log`. Services run with the DATA dir as working directory (never the repo), so a developer `.env` is never loaded; a `.env` inside the data dir is refused.
 - `scripts/prod.sh status` also audits listening sockets: 7474, 7687, 8700, 8710, 8711 and 8720 must be bound to 127.0.0.1/[::1] only (Homebrew's Neo4j `server.default_listen_address` is the usual offender); anything else is a DOWN line.
+
+### Small changes between two big releases (`SHIP_BETWEEN=1`, off unless set for whoever ships)
+What counts as small is `foundry/ship/low_risk.py`, unchanged. `check: after` gives the turn back as soon as the change is live, and goes
+first in the line, but not before somebody who was told that the turn is kept. At most 3 are live without a full check. The next
+release's check covers them; with no release within 10 minutes of the first one they get their own, in a worktree beside the
+repository. A release that passed its full check by itself needs no second one BEFORE it goes live because of them, so main need not be
+kept still for it. `ship-between.json` in the git folder says what is live unchecked.
+
+- **Each green by itself, red together.** A release without a check of its own is checked together with the small ones before it goes
+  live: red, and it does not go live. The small ones then get a check of their own at once; green, and they stay. A release that
+  passed by itself goes live on top of them after hand-in and their tests, and the check of both follows: red, and the release alone
+  is deployed (the exact commit that was green); the small ones go back, also when the fault is in neither of the two alone.
+- **Who is told of a red one:** the team's room, with the lead named; whoever shipped, as the answer of the ship; and each small card goes
+  back to work. A card that going live completed cannot go back: the lead gets a repair card for it. Ayman is not told. A release that
+  was red and never went live is told only to whoever shipped it, as before.
+- **How long a bad one can be live:** usually the 10 minutes' wait, the line and one full check. At most 75 minutes from the first
+  unchecked one, then it is taken back also without an answer, plus the time of that one deploy. **This holds only while the ship's
+  process lives.** When its session ends or the machine restarts, nothing is taken back by itself; the team supervisor sees the open
+  note after 95 minutes and tells the lead of whoever shipped, once (`hub_teams/small_ones.py`).
+- **Database migrations:** a small one that brings one is refused before the merge (`hub/db/`, and any path with "migration" in it).
+  So going back never leaves the database ahead of the code by a small one's doing. A release's own migration stays with its code:
+  going back stops at that release, never before it.
+- After a red one no small one goes until a later full check is green, and a docs-only change is checked too. Repair main with a
+  revert commit, shipped the usual way.
 
 ## The keeper: what is frozen, or switched off and forgotten
 launchd starts again what ends; the keeper (`scripts/keeper.sh`, once a minute) sees what launchd cannot: a service that runs and answers

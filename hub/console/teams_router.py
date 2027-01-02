@@ -51,7 +51,7 @@ from hub.machines import service as machines
 from hub.messages import attachments as atts
 from hub.messages import service as messages
 from hub.rooms.errors import HubError
-from hub.teams import moves, pipeline, refusals, sleep, truth
+from hub.teams import cloud_members, moves, pipeline, refusals, sleep, truth
 from hub.teams.api import read_upload
 from hub.teams.common import PRIORITIES, TITLE_MAX
 from hub.teams.service import (
@@ -336,6 +336,7 @@ async def team_overview(tid: str, request: Request) -> Response:
         team=team,
         td=td,
         no_five_hour=no_five_hour,
+        cloud_on=cloud_members.ON,
         **await chrome(request, got, "agents"),
     )
 
@@ -501,6 +502,56 @@ async def member_save(
                     return _err(
                         f"{name} was added, but {me['name']} could not be moved under it: {e}"
                     )
+    except td.Busy as e:
+        return _err(str(e), 409)
+    except td.TeamsError as e:
+        return _err(str(e))
+    return JSONResponse({"ok": True}, headers=SECURITY_HEADERS)
+
+
+async def _cloud_team(request: Request, tid: str, ctx: AuthContext) -> tuple[Any, dict[str, Any]]:
+    src: Any = source(request, ctx)
+    team = await src.team(_ok(tid)) if cloud_members.ON and hasattr(src, "add_member") else None
+    if team is None or team["status"] == "archived":
+        raise HTTPException(404, detail={"code": "not_found", "message": "no such page"})
+    return src, team
+
+
+@router.get("/agents/teams/{tid}/cloud", response_class=HTMLResponse)
+async def cloud_form(
+    tid: str, request: Request, ctx: AuthContext = Depends(auth.owner)
+) -> HTMLResponse:
+    """CLOUD-MEMBERS: Ayman's own press is what makes a cloud chat a member."""
+    _, team = await _cloud_team(request, tid, ctx)
+    return render(
+        request,
+        "console/teams/_cloud_form.html",
+        team=team,
+        chats=await cloud_members.addable(get_db(request)),
+        models=MEMBER_MODELS,
+    )
+
+
+@router.post("/agents/teams/{tid}/cloud/add", response_class=HTMLResponse)
+async def cloud_add(
+    tid: str,
+    request: Request,
+    chat: str = Form(default="", max_length=64),
+    name: str = Form(default="", max_length=80),
+    model: str = Form(default="", max_length=80),
+    parent: str = Form(default="", max_length=64),
+    ctx: AuthContext = Depends(auth.owner),
+) -> Response:
+    auth.check_csrf(request)
+    src, team = await _cloud_team(request, tid, ctx)
+    name = " ".join(name.split())
+    if chat not in await cloud_members.addable(get_db(request)):
+        return _err("Pick a cloud chat that is in no team.")
+    if not name:
+        return _err("Give it a name.")
+    spec = {"agent_id": chat, "role_title": name, "role_key": "engineer", "model": model}
+    try:
+        await src.add_member(tid, spec | {"parent_agent_id": parent})
     except td.Busy as e:
         return _err(str(e), 409)
     except td.TeamsError as e:
