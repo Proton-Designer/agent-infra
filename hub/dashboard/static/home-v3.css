@@ -29,8 +29,9 @@
 .hx.v3 .v3-routing { grid-column:2; grid-row:4; min-width:0; }
 .v3-main h2, .v3-routing h2 { margin:0 0 8px; }
 .v3-list > .n-empty { margin:0; padding-left:0; padding-right:0; }
-.v3-list { display:grid; gap:8px; max-height:1040px; overflow:auto; /* about seven rows */ align-content:start; }
-.v3-routing .v3-list { max-height:1100px; }
+.v3-list { display:grid; gap:8px; overflow:auto; align-content:start; }
+/* about seven rows, then scroll (.n-scroll alone stops far sooner) */
+.v3-main .v3-list.n-scroll { max-height:1040px; } .v3-routing .v3-list.n-scroll { max-height:1100px; }
 .v3-row { background:var(--s1); border:1px solid var(--line); border-radius:12px; padding:12px 14px; display:grid; gap:5px; min-width:0; }
 .v3-row h3 { margin:0; font-size:15px; font-weight:600; overflow-wrap:anywhere; }
 .v3-meta { margin:0; display:flex; flex-wrap:wrap; gap:4px 10px; align-items:center; font-size:12px; color:var(--muted); }
