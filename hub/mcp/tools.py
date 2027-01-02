@@ -1462,6 +1462,7 @@ async def post_task(
 async def claim_task(ctx: Context, message_id: str) -> Any:
     who, state = hub_ctx(ctx)
     need(who, "hub:tasks")
+    await cloud_members.need_work(state.db, who.agent_id)
     if who.tier in ("public", "external"):
         # Untrusted tiers may only take tasks addressed to them (a DM post_task), never pick
         # work out of shared queues.
@@ -1503,6 +1504,7 @@ async def update_task(
 ) -> Any:
     who, state = hub_ctx(ctx)
     need(who, "hub:tasks")
+    await cloud_members.need_work(state.db, who.agent_id)
     if priority:
         if task_state or note or result_ref or verdict:
             raise HubError(422, "priority is changed on its own, with nothing else in the call")

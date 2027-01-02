@@ -92,7 +92,7 @@ from hub.messages import attention, say_once, system_posts
 from hub.rooms.errors import HubError
 from hub.rules import guard as rule_locks
 from hub.rules import service as rules
-from hub.teams import cloud
+from hub.teams import cloud, cloud_members
 
 log = logging.getLogger("hub.wake")
 
@@ -144,6 +144,9 @@ CODEX_ON = os.environ.get("HUB_CODEX_APPSERVER", "") in ("1", "true", "on")
 _THREAD = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 CODEX_AUTH_REJECTED = "codex_auth_rejected"  # hub_node/codex.py says it
 HTTP_TYPES = _via("http")
+CLOUD_WAKES = frozenset(
+    {"routine", "cloud_session"}
+)  # what starts a cloud session, or goes into one
 UNSUPPORTED_TYPES = _via("none yet")
 EMAIL_TYPES = _via("email")
 GITHUB_TYPES = _via("github")
@@ -443,11 +446,20 @@ class WakePolicy:
             raise ValueError("target.token_item is not on this hub's HUB_WAKE_SECRET_ITEMS list")
 
     def authorize(
-        self, wake: dict[str, Any], *, tier: str, admin: bool, self_set: bool = False
+        self,
+        wake: dict[str, Any],
+        *,
+        tier: str,
+        admin: bool,
+        self_set: bool = False,
+        cloud_member: bool = False,
     ) -> None:
         """Raise PermissionError (403) or ValueError (422) if this setter may not install `wake`.
 
-        - public / external identities: only `none` (bridges are admin-configured, phase 4)
+        - public / external identities: only `none` (bridges are admin-configured, phase 4). They come in from outside, so nothing
+          of theirs may make the hub call an address, type on a machine or start a session that uses the plan. One exception:
+          `cloud_member`, a public agent that Ayman put in a team, for which Ayman sets the start of its own saved task
+          (CLOUD-MEMBERS; the caller establishes both, and it is asked again at every ring: cloud_members.may_ring)
         - routine / ntfy / email / sms / slack: admin only; HTTP ones also need the allowlists
         - resume / tmux: the owner/local agent itself (a session registering its own target at
           SessionStart) or an admin; hub_node re-validates against what it recorded for the session
@@ -476,7 +488,8 @@ class WakePolicy:
             if not admin:
                 raise PermissionError("github_comment wakes can only be configured by an admin")
             return
-        if tier in ("public", "external"):
+        member = cloud_member and tier == "public" and wtype in CLOUD_WAKES
+        if tier in ("public", "external") and not member:
             raise PermissionError("public and external identities cannot have a wake type")
         if wtype in HTTP_TYPES | UNSUPPORTED_TYPES | WEBHOOK_TYPES:
             if not admin:
@@ -1764,6 +1777,9 @@ class WakeDispatcher:
             sent = Sent(False, "unsupported_type" if wtype in UNSUPPORTED_TYPES else "codex_off")
             await self._answered(wid, False, sent.error)
             return sent
+        if wtype in CLOUD_WAKES and not await cloud_members.may_ring(self.db, agent_id):
+            await self._answered(wid, False, "not_a_member")
+            return Sent(False, "not_a_member")
         if wtype == "cloud_session" and not await cloud.enabled(self.db):
             await self._answered(wid, False, "cloud_off")
             return Sent(False, "cloud_off")
@@ -2425,6 +2441,10 @@ class WakeDispatcher:
         """One start of this agent's saved task, for hub.teams.cloud. `text` is ids only (ADR 0008)."""
         if await Limits.is_paused(self.db):
             return Sent(False, "hub_paused")
+        if not await cloud_members.may_ring(self.db, agent_id):
+            return Sent(False, "not_a_member")
+        if await cloud_members.rests(self.db, agent_id):
+            return Sent(False, "team_paused")
         if await rules.is_quiet(
             self.db, agent_id
         ):  # refused, not kept: whoever asked is told, and can ask again

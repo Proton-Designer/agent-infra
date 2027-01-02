@@ -34,6 +34,8 @@ TOOLS = frozenset(
     "my_role team_info list_pipeline add_pipeline_task move_task block_task unblock_task ask_owner write_handoff handoff ledger_add "
     "ledger_read get_card list_directives get_directive get_directive_file ask_directive report_directive bind_branch".split()
 )
+# what is left while the team is paused: to see that it is, and to leave its state (a local member may write its RESUME_PLAN then)
+WHILE_PAUSED = frozenset({"my_role", "team_info", "handoff", "write_handoff"})
 CLOUD_ONLY = frozenset({"bind_branch"})  # a local member's git hook does this
 HEARD_S = 15 * 60  # a call on the hub this recent: it is at work
 WHO = f"(a.trust_tier='public' AND a.kind IN ({','.join(repr(k) for k in door.KINDS)}))"  # on `agents a`
@@ -68,10 +70,53 @@ async def is_member(db: Database, agent_id: str, team_id: str | None = None) -> 
     return ON and await db.fetchone(sql, (agent_id, team_id, team_id)) is not None
 
 
+async def addable(db: Database, team_id: str) -> list[str]:
+    """The cloud chats the team page offers: every one the hub knows that is not in this team."""
+    sql = (
+        f"SELECT a.id FROM agents a WHERE a.revoked_at IS NULL AND {WHO} AND NOT EXISTS (SELECT 1 FROM team_members m"  # noqa: S608
+        " WHERE m.agent_id=a.id AND m.team_id=? AND m.removed_at IS NULL) ORDER BY a.id"
+    )
+    return [r["id"] for r in await db.fetchall(sql, (team_id,))] if ON else []
+
+
 async def shown(db: Database, connector: str) -> bool:
     """Does this connector list the team tools: is it, or a named chat behind it, in a team?"""
     sql = _IN_TEAM + "(m.agent_id=? OR m.agent_id IN (SELECT agent_id FROM personas WHERE door_id=? AND revoked_at IS NULL))"  # fmt: skip
     return ON and await db.fetchone(sql, (connector, connector)) is not None
+
+
+async def may_ring(db: Database, agent_id: str) -> bool:
+    """May the hub start or ring a cloud session of this agent? Asked at every ring: a public agent only while it is a member, so
+    the saved task of one that Ayman took out of its team, or with the switch off, starts nothing."""
+    row = await db.fetchone("SELECT trust_tier FROM agents WHERE id=?", (agent_id,))
+    return row is not None and (
+        row["trust_tier"] not in ("public", "external") or await is_member(db, agent_id)
+    )
+
+
+async def rests(db: Database, agent_id: str) -> bool:
+    """A cloud member all of whose teams are paused or stopped. A local member's window is then held by its host (the pause gate) or
+    closed; this is the same for one that has no host: no rings but Ayman's (rules.hold_wake), no work (`need_work`)."""
+    if not ON:
+        return False
+    row = await db.fetchone(
+        "SELECT COUNT(*) AS n, SUM(status IN ('paused','stopped')) AS held FROM teams WHERE id IN"
+        " (SELECT m.team_id " + _IN_TEAM.removeprefix("SELECT 1 ") + "m.agent_id=?)",
+        (agent_id,),
+    )
+    return row is not None and row["n"] > 0 and row["held"] == row["n"]
+
+
+PAUSED = (
+    "your team is paused: take no card and start nothing. Write your handoff and end your turn; "
+    "you are rung when it goes on"
+)
+
+
+async def need_work(db: Database, agent_id: str) -> None:
+    """Refuses real work while its team is paused, as the pause gate does for a local member."""
+    if await rests(db, agent_id):
+        raise HubError(409, PAUSED)
 
 
 def only(fn: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
@@ -84,6 +129,8 @@ def only(fn: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
         if not await is_member(state.db, who.agent_id):
             await tools._audit(state, who, fn.__name__, kw, False, "not in a team")  # noqa: SLF001
             raise ToolError("403: this tool is for members of an agent team, and you are in none")
+        if fn.__name__ not in WHILE_PAUSED and await rests(state.db, who.agent_id):
+            raise ToolError(f"409: {PAUSED}")
         return await fn(ctx, **kw)
 
     return call
@@ -156,6 +203,8 @@ SAYS = {
     "cloud_conserve": "the Claude plan is nearly used up",
     "no_saved_task": "it has no saved task the hub can start: open its chat and say go; its first call gives it its handoff",
     "hub_paused": "the hub is paused",
+    "team_paused": "its team is paused",
+    "not_a_member": "it is in no team now",
     "quiet_rule": "a rule keeps it quiet now",
 }
 
