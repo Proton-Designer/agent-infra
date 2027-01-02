@@ -176,7 +176,8 @@ def describe(state: dict[str, Any], who: str = "") -> str:
             out += f", runs out in {max(0, int(holder['until'] - clock())) // 60} min"
     if line:
         out += "; in line: " + ", ".join(
-            f"{i}. {w['who']}{' (you)' if w['who'] == who else ''}" for i, w in enumerate(line, 1)
+            f"{i}. {w['who']}{' (small)' if w.get('small') else ''}{' (you)' if w['who'] == who else ''}"
+            for i, w in enumerate(line, 1)
         )
     return out
 
@@ -216,9 +217,11 @@ def take(
     why: str = "",
     take_over: str = "",
     minutes: int = 60,
+    small: bool = False,
 ) -> dict[str, Any]:
     """The turn, as a "ship" or a "hold"; Busy (with the place in line) when it is another's. The returned dict is what `done`
-    takes: its "lock" is the open lock of a ship's turn."""
+    takes: its "lock" is the open lock of a ship's turn. `small` (between.py): it goes before the big ones in line, which wait a
+    few minutes for it, but never before one that was told that the turn is kept for it."""
     session = _session()
     fd, before = None, None
     with _state(repo) as state:
@@ -227,6 +230,14 @@ def take(
             bool(holder) and holder["who"] == who and holder["kind"] == "hold"
         )  # a hold turns into its own ship, or renews
         refused = ""
+        if small and not take_over:
+            line = [w for w in line if w["who"] != who or w.get("told")]
+            if all(w["who"] != who for w in line):
+                at = 0
+                while at < len(line) and (line[at].get("small") or line[at].get("told")):
+                    at += 1
+                line.insert(at, {"who": who, "small": True})
+            state["line"] = line
         if (
             take_over and holder and holder["kind"] == "ship"
         ):  # settled above, so its process is alive

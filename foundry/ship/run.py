@@ -8,19 +8,23 @@ deploy, then the full check on that tree at once. It needs main to be exactly wh
 only this change is judged. A red check puts the card back, tells the team and deploys the sha that was
 live before, once, if nothing newer went live since; main is never reset: the repair is a revert commit. One such release at a
 time: ship-after.json in the git folder holds until its check, or one of a later tree, is green.
+SHIP_BETWEEN=1 (between.py) lets small ones go between two big releases instead: the turn is given back as soon as one is live.
 After the check and before the deploy it tells the hub, which records the ship as the lead's review of the card ("reviewed by shipping"),
 so that the deploy completes the card. The hub decides whether it counts; no answer from it ever stops a ship."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
-import low_risk  # this folder's own files, so the approval hash covers them
+import between  # this folder's own files, so the approval hash covers them
+import low_risk
 import turn
 import worktrees
 
@@ -52,7 +56,10 @@ def _job(repo: str, kind: str, command: list[str]) -> list[str]:
     return [str(queue), kind, "--", *command] if queue.is_file() else command
 
 
-def _step(repo: str, kind: str, command: list[str], log: Path) -> bool:
+def _step(
+    repo: str, kind: str, command: list[str], log: Path, at: str = "", seconds: float | None = None
+) -> bool:
+    """`at`: run it in this worktree of the repository. `seconds`: TimeoutError when it is not done by then, and it is ended."""
     env = {k: v for k, v in os.environ.items() if k not in NOT_FOR_STEPS}
     env["JARVIS_MUTE"] = "1"
     # agent-job still records the step's exit for the caller's session, which the step itself does not get. Only a copy of
@@ -63,9 +70,14 @@ def _step(repo: str, kind: str, command: list[str], log: Path) -> bool:
     if sid and argv != command and "AGENT_JOBS_SESSION" in Path(argv[0]).read_text():
         env["AGENT_JOBS_SESSION"] = sid
     with log.open("w") as out:
-        return subprocess.run(
-            argv, cwd=repo, env=env, stdout=out, stderr=subprocess.STDOUT, check=False
-        ).returncode == 0  # fmt: skip
+        job = subprocess.Popen(argv, cwd=at or repo, env=env, stdout=out, stderr=subprocess.STDOUT)
+        try:
+            return job.wait(seconds) == 0
+        except subprocess.TimeoutExpired:
+            job.terminate()  # agent-job ends what it started
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                job.wait(30)
+            raise TimeoutError from None
 
 
 def _agent_job(repo: str) -> list[str] | None:
@@ -208,18 +220,20 @@ def _reviews(card: str) -> list[dict[str, Any]]:
         raise Stop(f"the hub did not say who approved the card ({type(e).__name__})") from None
 
 
-def _say_red(card: str, line: str) -> list[str]:
-    """The card goes back to work and the team is told. Each is tried; what did not go through is said."""
+def _say_red(cards: list[str], line: str) -> list[str]:
+    """The cards go back to work and the team is told. Each is tried; what did not go through is said."""
     out = []
     try:
         from hubkit import Hub
 
         hub = Hub()
-        try:
-            hub.move(card, "in_progress", note=line[:2000])
-            out.append("card: back to in progress")
-        except Exception as e:  # noqa: BLE001
-            out.append(f"card NOT moved back ({str(e)[:120]}): move it yourself")
+        for card in cards:
+            which = f"card {card}" if len(cards) > 1 else "card"
+            try:
+                hub.move(card, "in_progress", note=line[:2000])
+                out.append(f"{which}: back to in progress")
+            except Exception as e:  # noqa: BLE001
+                out.append(f"{which} NOT moved back ({str(e)[:120]}): move it yourself")
         me = hub.me()["agent_id"]
         team = next(t["id"] for t in hub.teams() if t.get("lead_agent_id") == me)
         hub.send(f"#team-{team}", line, mentions=[me])
@@ -247,8 +261,114 @@ def _after_red(
         f"FULL CHECK RED after deploy: card {card}, {head[:12]} ({log}). {back}. Previous sha: {before or 'unknown'}."
         " main still has the change: repair it with a revert commit."
     )
-    steps += _say_red(card, line)
+    steps += _say_red([card], line)
     return line, steps
+
+
+# ------------------------------------------------------------------------------- small ones between two releases (between.py)
+def _tree(repo: str, sha: str) -> str:
+    return _out(repo, "rev-parse", f"{sha}^{{tree}}")
+
+
+def _book(book: between.Book) -> dict[str, Any] | None:
+    try:
+        return book.read()
+    except between.Unreadable as e:
+        raise Stop(str(e)) from None
+
+
+def _only_small(repo: str, sha: str, main: str, got: dict[str, Any] | None) -> bool:
+    """A full check passed for `sha` by itself, and all that came onto main since it was taken from there are small ones that are
+    live and written down."""
+    if not got or got.get("red"):
+        return False
+    base = _git(repo, "merge-base", sha, main).stdout.strip()
+    came = (
+        _git(repo, "rev-list", "--first-parent", f"{base}..{main}").stdout.split() if base else []
+    )
+    return (
+        bool(came)
+        and set(came) <= {s["head"] for s in got["small"]}
+        and _green(repo, _tree(repo, sha)) is not None
+    )
+
+
+def _own_check(repo: str, head: str, logs: Path, until: float) -> tuple[bool | None, str]:
+    """The full check of `head` in a worktree of its own: (True green, False red, None not known, what to say)."""
+    wt, log = Path(f"{repo}-wt", f"ship-check-{head[:12]}-{os.getpid()}"), logs / "ship-check.log"
+    made = _git(repo, "worktree", "add", "--detach", str(wt), head)
+    if made.returncode:
+        return None, f"no worktree for the full check: {made.stderr.strip()[-200:]}"
+    try:
+        green = _step(repo, "test", ["make", "check"], log, str(wt), max(1.0, until - time.time()))
+        return green, str(log)
+    except TimeoutError:
+        return None, "the full check was not done in time"
+    finally:
+        _git(repo, "worktree", "remove", "--force", str(wt))  # made here, for this check only
+
+
+def _take_back(repo: str, book: between.Book, log: str, logs: Path) -> tuple[str, list[str]]:
+    """The small ones' full check is red: back to what was live before them, once, while one of them is still what runs."""
+    with book.locked():
+        got = _book(book)
+        if got is None:
+            return "", []
+        if got.get("red"):
+            return "the small ones were taken back already", []
+        before, live = got["before"], _live()
+        book.write(got | {"red": True})
+        if live not in got["heads"]:
+            back = f"NOT rolled back: {live[:12] or 'something unknown'} is live now"
+        elif _step(
+            repo, "deploy", ["./scripts/prod.sh", "deploy", before], logs / "ship-rollback.log"
+        ):
+            back = f"rolled back: {before[:12]} is live again"
+        else:
+            back = f"ROLLBACK FAILED ({logs / 'ship-rollback.log'}): look before doing anything"
+    line = (
+        f"FULL CHECK RED after deploy: {got['heads'][-1][:12]} ({log}), small cards {', '.join(between.cards(got))}. {back}."
+        " main still has them: repair it with a revert commit."
+    )
+    return line, _say_red(between.cards(got), line)
+
+
+def _follow(
+    repo: str, head: str, book: between.Book, logs: Path, until: float, now: bool = False
+) -> list[str]:
+    """`head` is live without a full check. Wait for a release to check it too; when none comes, check it here. Stop when red.
+    `now`: do not wait."""
+    start = time.time()
+    while True:
+        with book.locked():
+            got = _book(book)
+            if got is None:
+                return ["full check passed with a later release"]
+            if got.get("red"):
+                raise Stop("the small ones were taken back: their full check is red")
+            if got["heads"][-1] != head:
+                return ["full check: comes with the one that went live after it"]
+            if _green(repo, _tree(repo, head)) is not None:
+                book.write(None)
+                return ["check passed"]
+            if (pid := int(got.get("checker") or 0)) and pid != os.getpid() and _alive(pid):
+                return [f"full check: runs already (pid {pid})"]
+            holder, waited = turn.peek(repo)["holder"], time.time() - start
+            ships = bool(holder) and holder["kind"] == "ship"
+            if now or waited >= between.WAIT_S + (between.SHIP_S if ships else 0):
+                book.write(got | {"checker": os.getpid()})
+                break
+        time.sleep(min(5.0, between.WAIT_S / 5 + 0.1))
+    green, said = _own_check(repo, head, logs, until)
+    if green is False:
+        line, steps = _take_back(repo, book, said, logs)
+        raise Stop(" | ".join([line or "the full check is red, but a later one was green", *steps]))
+    with book.locked():
+        got = _book(book)
+        if got and got.get("checker") == os.getpid():
+            # green for exactly this; what went live on top meanwhile waits for its own
+            book.write(None if green and got["heads"][-1] == head else got | {"checker": 0})
+    return ["check passed"] if green else [f"NOT CHECKED: {said}; the next release checks it, or run make check on main"]  # fmt: skip
 
 
 def ship(given: dict[str, Any]) -> dict[str, Any]:
@@ -257,6 +377,8 @@ def ship(given: dict[str, Any]) -> dict[str, Any]:
     claimed: Path | None = None  # the hold to give up if nothing went live
     mine: dict[str, Any] | None = None  # the turn to ship (turn.py)
     merged_in = False
+    until = time.time() + between.LAST_S
+    follow = ""  # live, and its full check is still to come
     try:
         if _out(repo, "symbolic-ref", "--short", "HEAD") != "main":
             raise Stop("the repository is not on main")
@@ -265,14 +387,21 @@ def ship(given: dict[str, Any]) -> dict[str, Any]:
         sha = _out(repo, "rev-parse", "--verify", f"{given['sha']}^{{commit}}")
         if _git(repo, "merge-base", "--is-ancestor", sha, "HEAD").returncode == 0:
             raise Stop(f"{sha[:12]} is already on main")
+        after = given.get("check") == "after"
+        small = after and between.on()
         if given.get("execute"):
             try:
                 mine = turn.take(
-                    repo, turn.who_am_i(), card, sha, "ship", take_over=given.get("take_over", "")
+                    repo,
+                    turn.who_am_i(),
+                    card,
+                    sha,
+                    "ship",
+                    take_over=given.get("take_over", ""),
+                    small=small,
                 )
             except turn.Busy as e:
                 raise Stop(str(e)) from None
-        after = given.get("check") == "after"
         tests = list(given.get("tests") or [])
         logs = Path(_out(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))
         state = logs / AFTER
@@ -281,6 +410,19 @@ def ship(given: dict[str, Any]) -> dict[str, Any]:
         # since a merge would change the tree under it
         if held and (after or "still running" in held):
             raise Stop(held)
+        book = between.Book(logs)
+        with book.locked():
+            got = _book(book)
+            if got and _green(repo, _out(repo, "rev-parse", "HEAD^{tree}")) is not None:
+                got = None  # all of main passed a full check since
+                if given.get("execute"):
+                    book.write(None)
+        if small and (why := between.refused(got)):
+            raise Stop(why)
+        if after and got and not small:
+            raise Stop(
+                "small ones are live and their full check is still to come: ship the usual way"
+            )
         if after:
             # a deploy takes all of main: anything there that is not live would go out with this change, judged by nobody
             live, main = _live(), _out(repo, "rev-parse", "HEAD")
@@ -315,6 +457,8 @@ def ship(given: dict[str, Any]) -> dict[str, Any]:
                     " ".join(deploy),
                     " ".join(check) + " (red: card back, team told, the previous sha deployed)",
                 ]
+            if small:
+                steps[-1] = f"give the turn back; the next release's full check covers it, or its own after {between.WAIT_S / 60:.0f} min (red: all small ones back)"  # fmt: skip
             if (now := turn.peek(repo))["holder"] or now["line"]:
                 steps.insert(0, f"first, the turn: {turn.describe(now, turn.who_am_i())}")
             return {
@@ -322,7 +466,9 @@ def ship(given: dict[str, Any]) -> dict[str, Any]:
                 "line": "dry run: nothing was changed (execute: true to ship)",
                 "steps": steps,
             }
-        if after:
+        main = _out(repo, "rev-parse", "HEAD")
+        under = not after and between.on() and _only_small(repo, sha, main, got)
+        if after and not small:
             _claim(state, card)
             claimed = state
         merged = _git(repo, "merge", "--no-ff", "-m", message, sha)
@@ -335,7 +481,45 @@ def ship(given: dict[str, Any]) -> dict[str, Any]:
         head = _out(repo, "rev-parse", "HEAD")
         steps.append(f"merged {sha[:12]} as {head[:12]}")
         tree = _out(repo, "rev-parse", "HEAD^{tree}")
-        if after:
+        if small or (under and _green(repo, tree) is None):
+            own = quick[1] if small else [*quick[1], *between.tests(got or {"small": []})]
+            if under:
+                steps.append(f"check skipped: {sha[:12]} by itself passed a full make check; only small ones came under it ({', '.join(between.cards(got or {'small': []}))})")  # fmt: skip
+            for name, command in (("handin", quick[0]), ("tests", own)):
+                log = logs / f"ship-{name}.log"
+                if not _step(repo, "test", command, log):
+                    raise Stop(f"{name} failed ({log}): {head[:12]} is on main, NOT deployed")
+                steps.append(f"{name} passed")
+            if under:
+                steps.append(_reviewed(card, sha))
+            with book.locked():
+                got = _book(book)  # asked again: the tests take a while
+                if got and got.get("red"):
+                    raise Stop(
+                        f"the small ones before it were red meanwhile: {head[:12]} is on main, NOT deployed"
+                    )
+                before = _live()
+                if before != main:
+                    raise Stop(
+                        f"what is live changed meanwhile ({before[:12] or 'unknown'}): {head[:12]} is on main, NOT deployed"
+                    )
+                new: dict[str, Any] = got or {"before": before, "small": [], "heads": []}
+                if small:
+                    new = new | {
+                        "small": [*new["small"], {"card": card, "head": head, "tests": tests}]
+                    }
+                else:  # without them it is known to be good: that is what a red check goes back to
+                    new = new | {"before": sha}
+                book.write(new | {"heads": [*new["heads"], head], "checker": 0})
+                log = logs / "ship-deploy.log"
+                if not _step(repo, "deploy", [*deploy, head], log):
+                    book.write(got)
+                    raise Stop(
+                        f"deploy failed ({log}): {head[:12]} is on main, deploy FAILED: look before doing anything"
+                    )
+            steps.append("deploy passed")
+            follow = head
+        elif after:
             for name, command in (("handin", quick[0]), ("tests", quick[1])):
                 log = logs / f"ship-{name}.log"
                 if not _step(repo, "test", command, log):
@@ -382,7 +566,8 @@ def ship(given: dict[str, Any]) -> dict[str, Any]:
                 if name == "deploy":  # before it: the deploy is what completes an approved card
                     steps.append(_reviewed(card, sha))
                 if name == "check":
-                    if _docs_only(repo, head):
+                    # what is not checked yet, or was red, must not go out unseen with a docs change
+                    if not got and not state.exists() and _docs_only(repo, head):
                         steps.append(
                             "check skipped: the merge changed only docs (no code to lint or test)"
                         )
@@ -391,8 +576,20 @@ def ship(given: dict[str, Any]) -> dict[str, Any]:
                         steps.append(
                             f"check skipped: tree {tree[:12]} already passed a full make check ({passed})"
                         )
+                        with book.locked():
+                            book.write(None)
                         continue
-                if not _step(repo, kind, command, log):
+                with book.locked() if name == "deploy" else contextlib.nullcontext():
+                    went = _step(repo, kind, command, log)
+                if not went:
+                    if name == "check" and got and not got.get("red"):
+                        # whose fault? The small ones that are live get a check of their own, now, and main is free meanwhile
+                        turn.done(repo, mine or {})
+                        mine = None
+                        try:
+                            steps += _follow(repo, got["heads"][-1], book, logs, until, now=True)
+                        except Stop as e:
+                            steps.append(str(e))
                     live = (
                         "NOT deployed"
                         if name == "check"
@@ -404,6 +601,14 @@ def ship(given: dict[str, Any]) -> dict[str, Any]:
                     state.unlink(
                         missing_ok=True
                     )  # a full check of a later tree: the red one is over
+                    with book.locked():
+                        book.write(None)
+        if follow:
+            turn.done(
+                repo, mine or {}, restore=small
+            )  # a small one went out under its lead's own hold: that stays
+            mine = None  # the next small one, or the next release, goes on while this one waits for its check
+            steps += _follow(repo, follow, book, logs, until)
         steps += _tidy(repo, sha)
         return {"ok": True, "line": f"shipped {head[:12]} for card {card}", "steps": steps}
     except Stop as e:
