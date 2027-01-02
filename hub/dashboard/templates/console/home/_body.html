@@ -36,7 +36,7 @@
 <div class="h-quiet">
 {% if not b.stream and b.dismissable|length > 1 %}{{ dismiss_all(b.dismissable, "rows") }}{% endif %}
 {% if b.card.snoozed %}<span>{{ b.card.snoozed }} snoozed</span>{% endif %}
-<span class="h-go"><button type="button" class="n-link" id="st-style" data-qa="home-style" hx-post="/dashboard/home-next/style" hx-vals='{"to": "{{ "old" if b.stream else "stream" }}"}' hx-swap="none">{{ "Old Home" if b.stream else "New Home" }}</button> {% if b.setup %}<a href="{{ b.setup.href }}">Setup: {{ b.setup.steps_left }} step{{ "s" if b.setup.steps_left != 1 }} left</a>{% endif %}<a href="/dashboard/activity">All activity</a></span>
+<span class="h-go"><button type="button" class="n-link" id="st-style" data-qa="home-style" hx-post="/dashboard/home-next/style" hx-vals='{"to": "{{ "old" if b.stream else "stream" }}"}' hx-swap="none">{{ "Old Home" if b.stream else "New Home" }}</button> {% if b.stream and not b.phone_on %}<button type="button" class="n-link st-narrow" data-qa="home-phone-new" hx-post="/dashboard/home-next/style" hx-vals='{"to": "phone"}' hx-swap="none">New phone Home</button> {% endif %}{% if b.setup %}<a href="{{ b.setup.href }}">Setup: {{ b.setup.steps_left }} step{{ "s" if b.setup.steps_left != 1 }} left</a>{% endif %}<a href="/dashboard/activity">All activity</a></span>
 </div>
 {% if b.card.system_items %}<section class="h-sys" id="system">
 <button type="button" class="n-link n-parts{{ ' st-hide' if b.stream }}" id="f-system" data-toggle="hx-system" aria-expanded="false">{{ chev() }}{{ b.card.system_items|length }} system item{{ "s need" if b.card.system_items|length != 1 else " needs" }} a look</button>

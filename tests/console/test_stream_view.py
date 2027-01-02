@@ -115,3 +115,20 @@ def test_a_long_message_is_asked_in_its_asking_sentence():
     )
     assert answerable.question_of(report) == "Should the old ones go to the shed?"
     assert answerable.question_of("Tea? Coffee is gone.") == "Tea? Coffee is gone."
+
+
+def test_the_phones_day_gives_one_row_for_steps_of_a_card_in_a_row():
+    steps = [
+        {"t": -50, "text": "“Lamp” started", "card": "a"},
+        {"t": -40, "text": "“Lamp” sent for review", "card": "a"},
+        {"t": -30, "text": "“Shelf” approved", "card": "b"},
+        {"t": -20, "text": "“Shelf” approved", "card": "c"},
+        {"t": -10, "text": "“Lamp” approved", "card": "a"},
+    ]
+    lane = {"id": "p", "name": "Shed", "events": steps, "gates": [], "working": 1, "start": -50}
+    got = stream_view.phone({"stream": {"lanes": [lane], "ask": [], "count": 0}})
+    assert [e["text"] for e in got["events"]] == [
+        "“Lamp” approved",
+        "“Shelf” approved",
+        "“Lamp” sent for review",
+    ]
