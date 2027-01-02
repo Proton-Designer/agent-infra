@@ -16,7 +16,7 @@ from hub_teams.assets import hub_card
 
 class Hub(BaseHTTPRequestHandler):
     seen: list[str] = []
-    answer = (200, {"run": {"id": "R"}})
+    answer: tuple[int, dict] = (200, {"run": {"id": "R"}})
 
     def _say(self, status: int, body: dict) -> None:
         out = json.dumps(body).encode()
