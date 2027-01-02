@@ -156,20 +156,22 @@ def _quoted(text: str, n: int = BRIEF_TEXT) -> str:
     return '"' + clean(text, n).replace('"', "'") + '"'
 
 
-async def brief(db: Database, agent_id: str) -> dict[str, Any]:
+async def brief(db: Database, agent_id: str, *, waiting: bool = False) -> dict[str, Any]:
     """Pointers to the caller's OWN open tasks (identity from the token), for the session's context after a compaction or resume:
-    id, title, the last handoff's goal and first next step, a few open files. {"text": "", "tasks": []} when off or nothing is open."""
+    id, title, the last handoff's goal and first next step, a few open files. {"text": "", "tasks": []} when off or nothing is open.
+    `waiting`: also the cards given to them that nobody has started (again)."""
     empty: dict[str, Any] = {"enabled": ON, "text": "", "tasks": []}
     if not ON:
         return empty
+    states = (*OPEN, "submitted") if waiting else OPEN
     rows = await db.fetchall(
         "SELECT t.message_id AS id, t.state, t.title, m.data, h.author_id, h.goal, h.files, h.next_steps"
         " FROM tasks t JOIN messages m ON m.id=t.message_id"
         " JOIN members mem ON mem.room_id=m.room_id AND mem.agent_id=t.assignee_id"  # still allowed to see it
         " LEFT JOIN task_handoffs h ON h.task_id=t.message_id"
-        f" WHERE t.assignee_id=? AND t.state IN ({','.join('?' * len(OPEN))})"
+        f" WHERE t.assignee_id=? AND t.state IN ({','.join('?' * len(states))})"
         " ORDER BY CASE t.state WHEN 'working' THEN 0 WHEN 'review' THEN 1 ELSE 2 END, t.updated_at DESC LIMIT ?",
-        (agent_id, *OPEN, BRIEF_TASKS),
+        (agent_id, *states, BRIEF_TASKS),
     )
     if not rows:
         return empty

@@ -136,6 +136,8 @@ class Member:
         None  # start with Claude Code Remote Control; None = on for a team's lead only
     )
 
+    brain: bool = False  # the hub says this identity may read the Brain (brain:read): it is given the local Brain server
+
     @property
     def is_lead(self) -> bool:
         return self.parent is None
@@ -335,6 +337,7 @@ def parse_spec(
                 m.get("no_subagents") if isinstance(m.get("no_subagents"), bool) else None,
                 managed,
                 m.get("remote_control") if isinstance(m.get("remote_control"), bool) else None,
+                bool(m.get("brain")),
             )
         )
     taken = [m.window for m in members if not m.managed]
@@ -447,7 +450,7 @@ def spec_dict_from_hub(
         raise SpecError("spec payload has no team/run")
     members = []
     for m in payload.get("members") or team.get("members") or []:
-        if not isinstance(m, dict) or m.get("removed_at"):
+        if not isinstance(m, dict) or m.get("removed_at") or m.get("cloud"):  # no window here
             continue
         members.append(
             {
@@ -464,6 +467,7 @@ def spec_dict_from_hub(
                 "managed": bool(m.get("managed")),
                 "no_subagents": m.get("no_subagents"),
                 "remote_control": m.get("remote_control"),
+                "brain": bool(m.get("brain")),
             }
         )
     pol = payload.get("policies") or team.get("policies")
@@ -513,6 +517,7 @@ def spec_to_dict(spec: TeamSpec) -> dict[str, Any]:
                 "managed": m.managed,
                 "no_subagents": m.no_subagents,
                 "remote_control": m.remote_control,
+                "brain": m.brain,
             }
             for m in spec.members
         ],

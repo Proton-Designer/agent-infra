@@ -10,6 +10,7 @@ registry files, so a restarted supervisor continues where it was.
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -28,6 +29,7 @@ import httpx
 
 from hub_teams import (
     accounts,
+    away,
     blocked,
     budget,
     charter,
@@ -72,6 +74,9 @@ PAUSE_TEXT = "Usage pause: " + CHECKPOINT
 RESUME_TEXT = "Resume: re-read .agent-team/TEAM.md, your ROLE file and RESUME_PLAN-{agent}.md, then continue from its exact next step. If it says idle, stay idle."
 CHARTER_TEXT = "The team charter changed ({what}). Re-read .agent-team/TEAM.md and your ROLE file, and call my_role() for the live hierarchy."
 REPORT_EVERY_S = 30.0
+# the host's record of a team against the hub's: asked this often, said once when they stay different this long
+RECORD_EVERY_S, RECORD_SAY_S = 120.0, 600.0
+TEAM_STATES = ("running", "paused", "stopped")
 QUEUE_REPORT_S = 600  # JOBS-LEASE: a shorter wait is not reported
 CHECKPOINT_WAIT_S = 300.0
 COMPACT_WAIT_S = 1200.0
@@ -264,6 +269,10 @@ class TeamSupervisor:
         )
         self._last_report: dict[str, float] = {}
         self._healed: dict[tuple[str, str], float] = {}  # (team, member) -> last wake repair
+        self._record_asked: dict[
+            str, float
+        ] = {}  # team -> when the hub was last asked for its status
+        self._record_differs: dict[str, tuple[float, bool]] = {}  # team -> (different since, said)
         self._lost_now: dict[
             str, int
         ] = {}  # tmux servers whose socket file is gone, as last looked
@@ -1911,6 +1920,28 @@ class TeamSupervisor:
         t.start()
         return t
 
+    # ------------------------------------------------------------------ a test that waits here may run elsewhere (AWAY)
+    def start_away(self) -> threading.Thread:
+        """Its own thread: a slow hub, or a job of another machine that is being prepared, must delay nothing else."""
+        carrier = away.Carrier(lambda body: self.api.away_jobs(self.host, body))
+
+        def loop() -> None:
+            failed = ""
+            while True:
+                wait = away.IDLE_S
+                try:
+                    wait = carrier.round()
+                    failed = ""
+                except Exception as e:  # noqa: BLE001  the jobs run where they wait; tried again next time
+                    if type(e).__name__ != failed:
+                        failed = type(e).__name__
+                        self.log("away_jobs_failed", error=f"{failed}: {str(e)[:120]}")
+                time.sleep(wait)
+
+        t = threading.Thread(target=loop, daemon=True, name="away-jobs")
+        t.start()
+        return t
+
     # ------------------------------------------------------------------ the console's Pause for the resource manager (RM-7)
     def apply_pause_order(self) -> bool:
         """The console's button into this machine's pause file, which is what every action of the manager reads. With the hub
@@ -2123,7 +2154,15 @@ class TeamSupervisor:
                 )
             else:
                 loaded = self.reg.load(team)
-                if loaded and loaded[1] == "running":
+                if loaded and loaded[0].adopted:
+                    # only observed: never paused from here (its processes are reniced above)
+                    self.log(
+                        "team_over_share",
+                        team=team,
+                        cores=round(used[team], 1),
+                        share=round(share, 1),
+                    )
+                elif loaded and loaded[1] == "running":
                     reason = f"CPU budget: {used[team]:.1f} cores for {int(budget.PAUSE_AFTER_S // 60)}+ min (share {share:.1f} of {cores})"
                     self.pause_team(loaded[0], reason, now + budget.PAUSE_FOR_S)
                     self.log("team_paused_budget", team=team, reason=reason)
@@ -2363,6 +2402,7 @@ class TeamSupervisor:
                     self.supervise(spec, status, policies.read_usage(self._usage_file(spec)), now)
                 if status == "stopped":
                     self._report(spec, now, status)
+                self.check_record(spec, now)
             except Exception as e:  # noqa: BLE001  one team's failure must not stop the others
                 failed += not hub_away(e)
                 self.log("team_error", team=slug, error=f"{type(e).__name__}: {str(e)[:120]}")
@@ -2486,11 +2526,79 @@ class TeamSupervisor:
         if changed:
             self.log("charter_refreshed", team=spec.slug, files=changed[:12])
 
+    def _unpause_adopted(self, spec: TeamSpec) -> None:
+        """An adopted team is only observed: no command pauses or resumes it, and none of the host's ways out of a pause is taken
+        for it. A pause the host recorded all the same (the CPU budget did, and it stayed for days) is taken back. Nothing is typed
+        into its windows, and a line about the pause that is still owed to one is dropped."""
+        mem = self.reg.memory(spec.slug)
+        was = mem.pop("paused", None) or {}
+        self.reg.save_memory(spec.slug, mem)
+        flag = spec.team_dir / "PAUSE"
+        try:
+            ours = was and json.loads(flag.read_text()).get("reason") == was.get("reason")
+        except (OSError, ValueError, AttributeError):
+            ours = False
+        if ours:
+            flag.unlink(missing_ok=True)
+        for m in spec.members:
+            owed = self._owed(spec, m)
+            try:
+                if owed.read_text() == PAUSE_TEXT:
+                    owed.unlink()
+            except OSError:
+                pass
+        self.reg.set_status(spec.slug, "running")
+        self.log("adopted_unpaused", team=spec.slug, reason=str(was.get("reason") or "")[:120])
+
+    def check_record(self, spec: TeamSpec, now: float) -> None:
+        """The host's record of this team against the hub's. A pause of the host's own with a time to end is no difference (the hub
+        is told why, its status stays). Any other that stays for RECORD_SAY_S is said once to the lead; nothing is started, stopped
+        or resumed from here, since either side may be the one a person asked for."""
+        ask = getattr(self.api, "team_status", None)  # a hub client without it: nothing to compare
+        if ask is None or now - self._record_asked.get(spec.slug, -RECORD_EVERY_S) < RECORD_EVERY_S:
+            return
+        self._record_asked[spec.slug] = now
+        ours = self.reg.status(spec.slug)
+        try:
+            theirs = ask(spec.slug)
+        except HUB_AWAY:
+            return  # know nothing: the count goes on from where it was
+        held = (self.reg.memory(spec.slug).get("paused") or {}) if ours == "paused" else {}
+        if (
+            ours not in TEAM_STATES
+            or theirs not in TEAM_STATES
+            or ours == theirs
+            # its lead's pause_team is written on the hub only, by design: the host never pauses an adopted team
+            or (spec.adopted and theirs == "paused")
+            or float(held.get("resume_at") or 0) > now
+        ):
+            self._record_differs.pop(spec.slug, None)
+            return
+        since, said = self._record_differs.get(spec.slug, (now, False))
+        self._record_differs[spec.slug] = (since, said)
+        if said or now - since < RECORD_SAY_S:
+            return
+        text = (
+            f"Team {spec.slug}: {self.host} has it as {ours}, the hub as {theirs}, for {int((now - since) // 60)} minutes. "
+            f"While {self.host} has it as {ours}, it is looked after as {ours}. Pause or resume it in the console to set both."
+        )
+        try:
+            self.api.send_dm(
+                spec.lead.agent_id, text, {"kind": "team_record_differs", "team_id": spec.slug}
+            )
+        except HUB_AWAY:
+            return  # said at the next pass
+        self._record_differs[spec.slug] = (since, True)
+        self.log("team_record_differs", team=spec.slug, here=ours, hub=theirs)
+
     def supervise(
         self, spec: TeamSpec, status: str, usage: policies.Usage | None, now: float
     ) -> None:
         self.refresh_bin(spec)
         self.refresh_hooks(spec)
+        if spec.adopted and status == "paused":
+            self._unpause_adopted(spec)
+            status = "running"
         if status in ("running", "paused"):
             self._retry_owed(spec)
         if spec.adopted:
@@ -2858,6 +2966,12 @@ class TeamSupervisor:
         if p:
             ra = float(p.get("resume_at") or 0)
             pause = {"reason": str(p.get("reason") or "")[:120], "resume_at": ra or None}
+        may_read = {m.agent_id: m for m in spec.members if m.brain}
+        answers = functools.cache(launcher.brain_answers)  # one address for all: asked once a pass
+        for f in facts:
+            if f["state"] != "down" and f["agent_id"] in may_read:
+                md = launcher.member_dir(spec, may_read[f["agent_id"]])
+                f["brain"] = launcher.brain_state(md, answers)
         events = set(self._events.get(spec.slug, ()))
         usage = self._usage_reading(spec)
         for f in facts:

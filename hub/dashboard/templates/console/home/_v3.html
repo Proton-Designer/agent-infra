@@ -1,0 +1,74 @@
+{# NEW-HOME: the Decision board and Routing. Redrawn by each press and every 30 s, as the body before it was; the news lines and the
+   scratch pad are outside, so a redraw neither restarts the one nor takes typed words from the other. Peer text is autoescaped. #}
+{% from "console/home/_macros.html" import chev, dismiss_all, snooze, dismiss %}
+{% from "console/_owner_menu.html" import owner_menu %}
+{# what deletes asks first: the toast's Undo lasts seconds only #}
+{% macro sure(url, fields, id, question, label) %}<button type="button" class="n-link" id="no-{{ id }}" popovertarget="nn-{{ id }}" aria-haspopup="dialog" aria-label="{{ label }}">Not needed</button>
+<div class="n-pop v3-sure" id="nn-{{ id }}" popover="auto" role="dialog" aria-label="{{ label }}"><p>{{ question }}</p><div class="v3-acts">{{ press(url, fields, "Delete", "del-" ~ id, "n-act", target="#hx-root" if url == "delete" else "#pad-list") }}<button type="button" class="n-link" popovertarget="nn-{{ id }}" popovertargetaction="hide">Keep</button></div></div>{% endmacro %}
+{% macro press(url, fields, word, id, cls="n-act", label="", target="#hx-root") %}<form hx-post="/dashboard/home-next/{{ url }}" hx-target="{{ target }}" hx-swap="outerHTML" hx-disabled-elt="find button">{% for k, val in fields.items() %}<input type="hidden" name="{{ k }}" value="{{ val }}">{% endfor %}<button type="submit" class="{{ cls }}" id="{{ id }}"{% if label %} aria-label="{{ label }}"{% endif %}>{{ word }}</button></form>{% endmacro %}
+{# one decision: the question whole, one line why, its buttons #}
+{% macro decision(r) %}<article class="v3-row" data-qa="ny-row" data-key="{{ r.key }}">
+<p class="v3-meta"><b class="h-tag k-{{ r.tone }}">{{ r.kind }}</b>{% if r.who %} <span>{{ r.who }}</span>{% endif %}{% if r.project_name %}<span>{{ r.project_name }}</span>{% endif %}{% if r.passed and r.passed.minutes %}<span>about {{ r.passed.minutes }} min</span>{% endif %}{% if r.holds %}<span class="v3-holds">holds up “{{ r.holds }}”</span>{% endif %}{% if r.due %}<span class="{{ 'c-bad' if r.due.now }}">Due {{ r.due.word }}</span>{% endif %}{% if r.sent %}<span data-qa="ny-sent-at">Sent {{ r.sent }}</span>{% endif %}</p>
+<h3>{{ r.title }}</h3>
+{% if r.why and r.why != r.title %}<p class="v3-why">{{ r.why }}</p>{% endif %}
+<div class="v3-acts">
+{% if r.href %}<a class="n-act ca-btn primary" id="act-{{ r.id }}" href="{{ r.href }}" aria-label="{{ r.button }}: {{ r.title }}" data-qa="signin-due">{{ r.button }}</a>
+{% else %}{% for c in r.choices %}{{ press("answer", {"key": r.row.key, "ask_id": r.row.ask.id, "choice": c.n}, c.name, "ch-" ~ r.id ~ "-" ~ c.n, "n-act" ~ (" primary" if loop.first)) }}{% endfor %}
+{% for c in r.act %}{{ press("act", {"key": r.row.key, "task_id": r.row.task_id, "seen": r.row.stamp, "action": c.action}, c.name, "do-" ~ r.id ~ "-" ~ c.action, "n-act primary") }}{% endfor %}
+<button type="button" class="n-act{{ ' primary' if not r.choices and not r.act }}" id="act-{{ r.id }}" data-drawer="/dashboard/home-next/ask/{{ r.key|urlencode }}" data-qa="ny-open" aria-label="{{ "Reply" if r.row and r.kind != "Do" else r.button }}: {{ r.title }}">{{ "Reply" if r.row and r.kind != "Do" else r.button }}</button>{% endif %}
+</div>
+</article>{% endmacro %}
+<div id="hx-root" class="v3-root" data-owner="{{ b.owner }}" hx-get="/dashboard/home-next/body" hx-trigger="refresh, every 30s" hx-swap="outerHTML"{% if oob %} hx-swap-oob="true"{% endif %}>
+<div class="v3-main">
+{% if error %}<p class="n-note bad" role="alert">{{ error }}</p>{% endif %}
+{% if sent %}<p class="n-note" role="status" data-qa="ny-sent">{{ sent }}</p>{% endif %}
+<section id="needs" aria-label="Decision board" data-qa="needs-card"><h2>Decision board <span class="n-n" data-qa="needs-count">{{ b.decisions|length }}</span></h2>
+<div class="v3-list n-scroll" data-qa="decisions">
+{% for s in b.groups %}{% if s.title %}<h3 class="n-gl" data-qa="ny-group">{{ s.title }}</h3>{% endif %}
+{% for r in s.rows %}{{ decision(r) }}{% endfor %}{% endfor %}
+{% if not b.decisions %}<p class="n-empty">No decisions open.</p>{% endif %}
+{% if b.whenever %}<details class="v3-later" data-qa="ny-later"><summary id="f-later">When you have time ({{ b.whenever|length }})</summary>{% for r in b.whenever %}{{ decision(r) }}{% endfor %}</details>{% endif %}
+{% if b.being_tried %}<p class="n-empty" data-qa="ny-trying">Being tried first: {{ b.being_tried }}</p>{% endif %}
+</div></section>
+
+<div class="v3-quiet">
+{% set read = b.stream.read %}
+{% if read %}<details data-qa="v3-read"><summary id="f-read">To read {{ read|length }}</summary><div class="n-list n-scroll">{% if b.read_dismissable %}<div class="h-line">{{ dismiss_all(b.read_dismissable, "read") }}</div>{% endif %}{% for r in read %}<button type="button" class="h-mini h-item" id="rd-{{ r.id }}" data-qa="read-row" data-key="{{ r.key }}" data-drawer="/dashboard/home-next/ask/{{ r.key|urlencode }}"><span><strong>{{ r.title }}</strong><small>{{ r.who }}{% if r.sent %} · <span data-qa="ny-sent-at">Sent {{ r.sent }}</span>{% endif %}</small></span></button>{% endfor %}</div></details>{% endif %}
+{% if b.card.system_items %}<details id="system"><summary id="f-system">System {{ b.card.system_items|length }}</summary><div class="n-list n-scroll"><div class="h-line">{{ dismiss_all(b.card.system_items, "system") }}<a href="/dashboard/security">View</a></div>{% for n in b.card.system_items %}<div class="h-line" data-qa="ny-system"><span>{{ n.text }}</span>{{ snooze(n, "sys-" ~ loop.index) }}{{ dismiss(n, "sys-" ~ loop.index) }}</div>{% endfor %}</div></details>{% endif %}
+{% if b.card.notices %}<details><summary id="f-notes">Notices {{ b.card.notices|length }}</summary><div class="n-list n-scroll"><div class="h-line">{{ dismiss_all(b.card.notices, "notes") }}</div>{% for n in b.card.notices %}<div class="h-line" data-qa="ny-notice"><details class="h-note"><summary id="nt-{{ loop.index }}">{{ n.preview }}</summary><div>{{ n.text }}</div></details><span class="h-age">{{ n.age }}</span>{{ snooze(n, "note-" ~ loop.index) }}{{ dismiss(n, "note-" ~ loop.index, qa="ny-notice-done") }}</div>{% endfor %}</div></details>{% endif %}
+{% if b.coming %}<details data-qa="coming"><summary id="f-coming">Coming up {{ b.coming|selectattr("title")|list|length }}</summary><div class="n-list n-scroll">{% for e in b.coming %}{% if e.label %}<b class="n-gl">{{ e.label }}</b>{% endif %}{% if e.id %}<button type="button" class="h-mini h-item" id="it-{{ e.id }}" data-drawer="/dashboard/home-next/item/{{ e.id }}" data-qa="coming-item"><span><strong>{{ e.title }}</strong><small>{{ e.when }}{% if e.critical %} · <span class="c-bad">critical</span>{% endif %}</small></span></button>{% else %}<div class="h-mini"><span><strong>{{ e.title }}</strong><small>{{ e.when }}</small></span></div>{% endif %}{% endfor %}</div></details>{% endif %}
+{% if b.skipped.n %}<details><summary id="f-skip">Skipped today: {{ b.skipped.n }}</summary><p class="n-hint">Haiku saw nothing to do in these.</p><div class="n-list n-scroll">{% for x in b.skipped.rows %}<div class="n-set tall"><span class="n-txt"><strong>{{ x.what }}</strong><small>{% if x.why %}{{ x.why }}{{ "." if x.why[-1] not in ".!?…" }} {% endif %}{% if x["from"] %}From {{ x["from"] }}.{% endif %}</small></span>{{ press("bring-back", {"result": x.id}, "Bring back", "bb-" ~ x.id, label="Bring back: " ~ x.what) }}</div>{% endfor %}</div></details>{% endif %}
+{% if b.skipped.private %}<span class="n-foot">{{ b.skipped.private }} private or unreadable today, not read.</span>{% endif %}
+{% if b.card.snoozed %}<span>{{ b.card.snoozed }} snoozed</span>{% endif %}
+<span class="h-go"><button type="button" class="n-link" id="st-style" data-qa="home-style" hx-post="/dashboard/home-next/style" hx-vals='{"to": "old"}' hx-swap="none">Old Home</button> {% if not b.phone_on %}<button type="button" class="n-link st-narrow" data-qa="home-phone-new" hx-post="/dashboard/home-next/style" hx-vals='{"to": "phone"}' hx-swap="none">New phone Home</button> {% endif %}{% if b.setup %}<a href="{{ b.setup.href }}">Setup: {{ b.setup.steps_left }} step{{ "s" if b.setup.steps_left != 1 }} left</a> {% endif %}<a href="/dashboard/activity">All activity</a></span>
+</div>
+</div>
+
+<section id="h-routing" class="v3-routing" aria-label="Routing" data-qa="routing"><h2>Routing <span class="n-n" data-qa="routing-count">{{ b.routing|length }}</span></h2>
+{% if not b.sorting_on %}<p class="n-hint" data-qa="sorting-off">Sorting is off, so nothing is read from mail, messages or Drive. <a href="/dashboard/board/settings">Sorting settings</a></p>{% endif %}
+<div class="v3-list n-scroll">
+{% for x in b.routing %}<article class="v3-row" data-qa="route-row" data-kind="{{ x.kind }}" data-key="{{ x.key|default(x.id) }}">
+<p class="v3-meta"><span>{{ x.source }}</span>{% if x.sent %}<span data-qa="ny-sent-at">Sent {{ x.sent }}</span>{% endif %}</p>
+<h3>{{ x.title }}</h3>
+<p class="v3-why">{{ x.why }}</p>
+{% if x.to %}<p class="v3-to">Would go to <b>{{ x.to }}</b></p>{% elif x.kind != "held" %}<p class="v3-to">No suggestion yet: pick who takes it.</p>{% endif %}
+<div class="v3-acts">
+{% if x.kind == "project" %}
+{% if x.owner %}{{ press("give", {"project": x.project, "owner": x.owner}, "Approve", "ap-" ~ x.id, "n-act primary", "Give " ~ x.title ~ " to " ~ x.to) }}{% endif %}
+<span class="v3-change">{{ owner_menu(x.menu) }}</span>
+{{ sure("delete", {"project": x.project}, x.id, "Delete this project? Nothing of it will be started.", "Not needed: " ~ x.title) }}
+{% elif x.kind == "route" %}
+{% if x.owner %}{{ press("pad/route", {"id": x.id, "to": x.owner}, "Approve", "ap-" ~ x.id, "n-act primary", "Give " ~ x.title ~ " to " ~ x.to, "#pad-list") }}{% endif %}
+<button type="button" class="n-act" id="ch-{{ x.id }}" popovertarget="rp-{{ x.id }}" aria-haspopup="dialog">Change</button>
+<div class="n-pop h-padpop" id="rp-{{ x.id }}" popover="auto" role="dialog" aria-label="Who gets {{ x.title }}">{% for w in b.pad_who %}{% if w.key != x.chosen %}{{ press("pad/route", {"id": x.id, "to": w.key}, w.name, "rw-" ~ x.id ~ "-" ~ loop.index, "n-opt", target="#pad-list") }}{% endif %}{% endfor %}</div>
+{{ press("pad/route", {"id": x.id, "to": "back"}, "Not needed", "no-" ~ x.id, "n-link", "Not needed, keep it as a note: " ~ x.title, "#pad-list") }}
+{% else %}
+{{ press("pad/note", {"id": x.id, "do": "send"}, "Approve", "ap-" ~ x.id, "n-act primary", "Approve: " ~ x.title, "#pad-list") }}
+<a class="n-act" id="ch-{{ x.id }}" href="#scratch">Change</a>
+{{ sure("pad/note", {"id": x.id, "do": "remove"}, x.id, "Delete this note from the scratch pad?", "Not needed: " ~ x.title) }}
+{% endif %}
+</div>
+</article>{% else %}<p class="n-empty">Nothing new to approve.</p>{% endfor %}
+</div></section>
+{% if toast %}<div class="h-toast" id="hx-toast" role="status"><span>{{ toast.text }}</span>{% if toast.change %}<form hx-post="/dashboard/home-next/undo" hx-target="#hx-root" hx-swap="outerHTML" hx-disabled-elt="find button"><input type="hidden" name="change" value="{{ toast.change }}"><button type="submit" id="hx-undo" class="h-undo">Undo</button></form>{% endif %}</div>{% endif %}
+</div>

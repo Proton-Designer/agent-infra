@@ -11,8 +11,17 @@ from pydantic import Field
 
 from hub.mcp.tools import hub_ctx, tool
 from hub.rooms.errors import HubError
+from hub.teams import (
+    cloud_members,
+    delivery,
+    directives,
+    pipeline,
+    reports,
+    reviews,
+    service,
+    truth,
+)
 from hub.teams import common as cm
-from hub.teams import delivery, directives, pipeline, reports, reviews, service
 
 CAP = 60  # rows returned per list
 STAGE_ORDER = ("in_progress", "blocked", "review", "backlog", "complete")
@@ -121,14 +130,17 @@ async def _role(state: Any, who: Any, row: Any) -> dict[str, Any]:
 )
 async def my_role(ctx: Context) -> dict[str, Any]:
     who, state = hub_ctx(ctx)
+    found = await roles(state, who)
+    return {"team": None} if not found else found[0] if len(found) == 1 else {"teams": found}
+
+
+async def roles(state: Any, who: Any) -> list[dict[str, Any]]:
+    """The caller's place in each team that is not archived."""
     rows = await state.db.fetchall(
         "SELECT m.team_id FROM team_members m JOIN teams t ON t.id=m.team_id WHERE m.agent_id=? AND m.removed_at IS NULL AND t.status!='archived' ORDER BY m.added_at",
         (who.agent_id,),
     )
-    if not rows:
-        return {"team": None}
-    roles = [await _role(state, who, r) for r in rows]
-    return roles[0] if len(roles) == 1 else {"teams": roles}
+    return [await _role(state, who, r) for r in rows]
 
 
 @tool(
@@ -569,3 +581,21 @@ async def team_post(
 ) -> dict[str, Any]:
     who, state = hub_ctx(ctx)
     return await service.team_post(state.db, state, who, team, text, mention)
+
+
+@tool(
+    "Say which branch my card's work is on, after each push: `branch` as it is called on GitHub, `commit` its last commit (40 "
+    "characters), `repo` the repository's name. The reviewer looks at that commit, and the card is done when it is on main.",
+    public=False,  # only a cloud member has it (hub/teams/cloud_members.py): a local one's git hook does this
+)
+async def bind_branch(
+    ctx: Context,
+    task_id: Annotated[str, Field(max_length=80)],
+    repo: Annotated[str, Field(min_length=1, max_length=120)],
+    branch: Annotated[str, Field(min_length=1, max_length=120)],
+    commit: Annotated[str, Field(min_length=40, max_length=40)],
+) -> dict[str, Any]:
+    who, state = hub_ctx(ctx)
+    if not truth.ON:
+        raise HubError(404, "branches are not bound to cards here (HUB_PIPELINE_TRUTH is off)")
+    return await cloud_members.bind(state.db, state, who, task_id, repo, branch, commit)
