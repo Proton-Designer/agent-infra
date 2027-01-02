@@ -190,6 +190,14 @@ async def test_the_plans_say_two_and_what_the_second_needs_and_no_account_name(
                 second["measured"] and second["five_hour_used_pct"] == 7.0 and not second["current"]
             )
         assert "private-name-b" not in str(second) and LOCAL not in str(out)
+        plan.configure_aliases(["folder-of-main=main"])  # another name of the main plan
+        try:
+            await reading(OTHER, "folder-of-main", 55.0, 0)
+            async with env.session(DOOR) as s:
+                first, second = (await call(s, "plan_usage"))[1]["plans"]
+            assert first["five_hour_used_pct"] == 55.0 and second["five_hour_used_pct"] == 7.0
+        finally:
+            plan.configure_aliases([])
 
 
 @pytest.mark.parametrize("account", ["main", "other"])
