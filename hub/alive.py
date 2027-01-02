@@ -91,10 +91,11 @@ class Alive:
         return p.ended or (not p.returned and self.clock() - p.since > p.limit_s)
 
     def late(self) -> list[Part]:
-        """What stops the hub from being ready, the shortest limit first: when the database is stuck, every loop is late soon
-        after, and the database is what to say."""
+        """What stops the hub from being ready, the cause first: a full disk before all, for with it nothing can be written and the
+        database is late at the same moment. Then the shortest limit: when the database is stuck, every loop is late soon after,
+        and the database is what to say."""
         out = [p for p in self.parts if self._is_late(p) and (p.ended or not p.outside)]
-        return sorted(out, key=lambda p: p.limit_s)
+        return sorted(out, key=lambda p: (p.repair != "disk", p.limit_s))
 
     def others_late(self) -> list[Part]:
         return [p for p in self.parts if self._is_late(p) and p.outside and not p.ended]
