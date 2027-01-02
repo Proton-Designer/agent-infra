@@ -1,0 +1,24 @@
+{# HOME-PHONE (760 px and below): four screens by tab or swipe. This frame is never redrawn: static/home-phone.js fills it from
+   _phone_data.html (fetched into #ph-data below), so the screen, the card and typed words stay. Until it is there: "Loading". #}
+<div id="ph" data-qa="phone-home">
+<div id="ph-data" hidden></div>
+<span id="ph-fetch" hidden hx-request='{"timeout": 15000}'></span>
+<div class="ph-hd"><h2><span id="ph-say" data-qa="ph-say">Home</span><small id="ph-sub"></small></h2>
+<button type="button" id="ph-find" data-act="palette" aria-label="Search everything"><svg class="ic" aria-hidden="true"><use href="#os-search"/></svg></button>
+<button type="button" id="ph-all" class="n-link" data-ph-sheet="all">See all</button>
+<button type="button" id="ph-ring" data-ph-sheet="plan" aria-label="Claude plan" hidden><svg viewBox="0 0 44 44" aria-hidden="true"><circle class="t" cx="22" cy="22" r="19"/><circle class="f" cx="22" cy="22" r="19"/></svg><span></span></button></div>
+<div class="ph-segs" role="tablist"><button type="button" role="tab" aria-selected="true">Now</button><button type="button" role="tab">Today</button><button type="button" role="tab">Teams</button><button type="button" role="tab">News</button></div>
+<div id="ph-pages" data-noswipe>
+<section aria-label="Now"><div id="ph-deck"><div id="ph-card" data-qa="ph-card"><article class="ph-c loading" data-qa="ph-wait"><p class="n-hint">Loading…</p></article></div></div><div id="ph-lanes"></div></section>
+<section aria-label="Today"><ol id="ph-today"><li class="n-hint">Loading…</li></ol></section>
+<section aria-label="Teams"><div id="ph-teams"><p class="n-hint">Loading…</p></div><div id="ph-rest"></div></section>
+<section aria-label="News"><div id="ph-news"><p class="n-hint">Loading…</p></div></section>
+</div>
+<div id="ph-toast" role="status" hidden><span></span><button type="button" id="ph-undo">Undo</button></div>
+<form id="ph-ask" class="ph-bar">
+<div class="ph-who"><button type="button" id="ph-mj" aria-pressed="true" aria-label="Ask Jarvis"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4l1.8 5.2L18 11l-5.2 1.8L11 18l-1.8-5.2L4 11l5.2-1.8zM18.5 16v5M16 18.5h5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></button><button type="button" id="ph-mn" aria-pressed="false" aria-label="Scratch pad; press again to see the notes"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19l1-4L16.500 4.500a2.100 2.100 0 013 3L9 18l-4 1zM14 7l3 3M13 20h7" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>
+<input type="text" id="ph-text" aria-label="Ask Jarvis, or keep a note" placeholder="Ask Jarvis, or @ an agent" autocomplete="off" enterkeyhint="send">
+<button type="submit" class="primary" aria-label="Send"><svg class="ic" aria-hidden="true"><use href="#os-send"/></svg></button>
+</form>
+<div id="ph-sheet" role="dialog" aria-modal="true" hidden><div class="ph-sh"><h3></h3><button type="button" class="n-link" id="ph-close">Close</button></div><div id="ph-sheet-body" class="n-scroll"></div></div>
+</div>

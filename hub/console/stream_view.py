@@ -19,6 +19,7 @@ LANE_EVENTS_MAX = 24
 TITLE = 60
 NOWHERE = ""  # the lane of what belongs to no project
 STYLE_KEY = "home_style"  # hub_state: "old" = the Home as it was; anything else = the stream. One press goes back
+PHONE_KEY = "home_phone"  # the four screens of a phone; "old" = the phone Home before them
 NUMBERS = ("No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten")
 
 
@@ -59,7 +60,7 @@ async def events(
     since = (at - timedelta(hours=HOURS)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
     marks = ",".join("?" * len(project_ids))
     rows = await db.fetchall(
-        "SELECT a.at, a.action, a.detail, t.goal_id, COALESCE(t.title, substr(m.body, 1, 200)) AS title FROM audit_log a"
+        "SELECT a.at, a.action, a.detail, a.target, t.goal_id, COALESCE(t.title, substr(m.body, 1, 200)) AS title FROM audit_log a"
         " JOIN tasks t ON t.message_id=a.target JOIN messages m ON m.id=t.message_id"
         " WHERE a.at >= ? AND a.action IN ('task.stage','task.review.verdict')"
         f" AND t.goal_id IN ({marks}) ORDER BY a.at DESC, a.id DESC LIMIT ?",
@@ -75,7 +76,14 @@ async def events(
         lane = out.setdefault(r["goal_id"], [])
         if words and len(lane) < LANE_EVENTS_MAX:
             then = datetime.fromisoformat(r["at"].replace("Z", "+00:00"))
-            lane.insert(0, {"t": min(0, round((then - at).total_seconds() / 60)), "text": words})
+            lane.insert(
+                0,
+                {
+                    "t": min(0, round((then - at).total_seconds() / 60)),
+                    "text": words,
+                    "card": r["target"],
+                },
+            )
     return out
 
 
@@ -92,17 +100,18 @@ async def at_work(db: Database, project_ids: list[str]) -> dict[str, int]:
     return {r["goal_id"]: r["n"] for r in rows}
 
 
-async def on(db: Database) -> bool:
-    row = await db.fetchone("SELECT value FROM hub_state WHERE key=?", (STYLE_KEY,))
+async def on(db: Database, key: str = STYLE_KEY) -> bool:
+    """On unless he went back to the old one."""
+    row = await db.fetchone("SELECT value FROM hub_state WHERE key=?", (key,))
     return row is None or row["value"] != "old"
 
 
-async def choose(db: Database, stream: bool) -> None:
+async def choose(db: Database, stream: bool, key: str = STYLE_KEY) -> None:
     async with db.write() as c:
         await c.execute(
             "INSERT INTO hub_state(key, value, updated_at) VALUES (?,?,?)"
             " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
-            (STYLE_KEY, "stream" if stream else "old", now()),
+            (key, "stream" if stream else "old", now()),
         )
 
 
@@ -213,3 +222,107 @@ async def build(
         "ask": ask,
         "hours": HOURS,
     }
+
+
+def ago(minutes_past: int) -> str:
+    m = -minutes_past
+    return "just now" if m < 1 else f"{m} min ago" if m < 60 else f"{round(m / 60)} h ago"
+
+
+def phone(b: dict[str, Any]) -> dict[str, Any]:
+    """HOME-PHONE: the same stream, cut for the four screens of a phone. The cards come in the order of Needs you; two small
+    lanes, those that wait first; the day's steps, newest first."""
+    st = b["stream"]
+    cards = [
+        {"key": r["key"], "title": r["title"], "under": r["under"]}
+        for lane in st["lanes"]
+        for r in lane["gates"]
+    ]
+    order = {r["key"]: n for n, r in enumerate(st["ask"])}
+    cards.sort(key=lambda c: order.get(c["key"], len(order)))
+    events: list[dict[str, Any]] = []
+    for e in sorted(
+        (
+            e | {"name": lane["name"], "pid": lane["id"], "ago": ago(e["t"])}
+            for lane in st["lanes"]
+            for e in lane["events"]
+        ),
+        key=lambda e: -e["t"],
+    ):
+        # several steps of one card in a row give one row, its newest; the same words are not said twice
+        if events and events[-1]["card"] == e["card"]:
+            continue
+        if any((x["pid"], x["text"]) == (e["pid"], e["text"]) for x in events):
+            continue
+        events.append(e)
+    n = st["count"]
+    # the newest figure there is; an old one is shown dim, "–" only when there never was one
+    readings = [
+        (bool(p.get("stale")), w["used_pct"])
+        for p in b.get("plan") or []
+        for w in (p.get("five"), p.get("week"))
+        if w and w.get("used_pct") is not None
+    ]
+    old, pct = min(readings, key=lambda x: x[0]) if readings else (False, None)
+    return {
+        "cards": cards,
+        "say": "All clear"
+        if not n
+        else f"{NUMBERS[n] if n < len(NUMBERS) else n} need{'s' if n == 1 else ''} you",
+        "sub": f"{sum(1 for x in st['lanes'] if x['working'])} projects move without you",
+        "lanes": [small_lane(x) for x in st["lanes"][:4]],
+        "events": events[:30],
+        # furthest first: the soonest stands next to "Now"
+        "coming": [
+            {"title": e["title"], "at": e["at"]}
+            for e in (b.get("coming") or [])
+            if e.get("title") and e.get("at")
+        ][:3][::-1],
+        "plan": round(pct) if pct is not None else "–" if b.get("plan") else None,
+        "plan_old": old,
+    }
+
+
+def wave(x0: float, x1: float, amp: int) -> str:
+    """A gentle wave from x0 to x1 on the middle line of a small lane."""
+    d, x = f"M{x0:.0f} 13", x0
+    while x < x1:
+        step = min(30, x1 - x)
+        d += f" q{step / 2:.0f} {amp} {step:.0f} 0"
+        x, amp = x + step, -amp
+    return d
+
+
+def small_lane(x: dict[str, Any]) -> dict[str, Any]:
+    """One lane of the phone's small stream, 220 wide: where its steps were, and amber at the end when it waits."""
+    now_x = 210.0
+
+    def at(t: int) -> float:
+        return max(8.0, now_x + t / (HOURS * 60) * (now_x - 8))
+
+    start = at(x.get("start") or -90)
+    return {
+        "name": x["name"],
+        "waits": bool(x["gates"]),
+        "wave1": wave(start, now_x, 7),
+        "wave2": wave(start, now_x, -7),
+        "tail": wave(max(start, now_x - 70), now_x, 5) if x["gates"] else "",
+        "marks": [round(at(e["t"])) for e in x["events"][-8:]],
+    }
+
+
+def likely(x: dict[str, Any], idle: set[str]) -> list[dict[str, str]]:
+    """Who could take it, the likeliest first: the drawer's suggestions; with none, the teams, those with nothing to do first."""
+    if x["choices"]:
+        return x["choices"][:3]
+    teams = [
+        {
+            "key": value,
+            "name": label,
+            "why": "A team with nothing to do now." if label in idle else "A team.",
+        }
+        for group in (x.get("menu") or {}).get("groups", [])
+        for value, label, able in group["rows"]
+        if able and value.startswith("team:")
+    ]
+    return sorted(teams, key=lambda t: t["name"] not in idle)[:3]

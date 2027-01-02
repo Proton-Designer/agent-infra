@@ -287,5 +287,5 @@
     })();
   }
   if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", boot); else boot();
-  win.HubNav = { go: go };
+  win.HubNav = { go: go, ready: function () { return ready; } };  // ready(): the screen showing has run its scripts, so its buttons are heard
 })();
