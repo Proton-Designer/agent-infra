@@ -22,7 +22,7 @@ from hub import alive, machine_memory
 from hub.agents import services
 from hub.agents.label import owner_label
 from hub.auth.deps import AuthContext
-from hub.console import plan_meter, timefmt
+from hub.console import home_cmd, plan_meter, timefmt
 from hub.console import service as svc
 from hub.console.text import oneline, reveal
 from hub.db.audit import audit
@@ -122,7 +122,7 @@ async def _agent_info(db: Database) -> dict[str, dict[str, Any]]:
 def friendly_name(agent: str, info: dict[str, Any] | None) -> str:
     """A person-readable name with the verified id beside it (owner_label): "iMessage GTM tracker lead (id)" for a team
     member, else the display name, else the id alone."""
-    if agent == "jarvis-orch":
+    if agent == home_cmd.DEFAULT_TARGET:
         return owner_label(agent, "Jarvis")
     i = info or {}
     t, role = i.get("team"), (i.get("role") or "").strip()

@@ -533,3 +533,31 @@ async def panel_words(db: Database, state: Any, now: datetime, since: datetime) 
         + "; ".join(names[:3])
         + (f"; and {len(names) - 3} more" if len(names) > 3 else "")
     )
+
+
+# ---- values written into the code (item 9) ---------------------------------------------------------------------------------
+# A name, a zone or a model written into hub/ is a value nobody can change from outside. Each is listed here with why it stays;
+# one that is not listed fails tests/hub/test_values.py. (`setting`: this is the default of a setting. `kept`: on purpose.)
+FIXED: tuple[tuple[str, tuple[str, ...], str, str], ...] = (
+    ("America/Chicago", ("config.py",), "setting", "the default of HUB_WAKE_TIMEZONE and HUB_ATTENTION_TZ"),
+    ("America/Chicago", ("collectors/config.py", "sorter/service.py", "items/sender.py", "messages/attention.py"), "setting",
+     "a default that the setting replaces when the hub builds these parts"),
+    ("America/", ("collectors/travel.py",), "kept", "the zones of airports: a table about the world, not a choice"),
+    ("jarvis-orch", ("console/home_cmd.py", "agents/label.py"), "kept", "Ayman's one assistant, enrolled under this id"),
+    ("jarvis", ("agents/label.py", "console/service.py", "console/teams_data.py", "teams/pipeline.py"), "kept",
+     "Jarvis's own name and project, as enrolled"),
+    ("librarian", ("agents/passport.py", "console/brain_graph_router.py", "console/cc6_router.py", "console/home.py",
+                   "delivery/librarian.py", "delivery/librarian_gate.py", "machines/service.py"), "kept",
+     "a fixed role: one librarian, enrolled under this id"),  # fmt: skip
+    ("mini-worker", ("agents/passport.py", "agents/reach.py", "agents/service.py", "console/agents.py", "console/home.py",
+                     "console/service.py"), "kept", "a fixed role, enrolled under this id"),  # fmt: skip
+    ("spectre", ("agents/passport.py", "agents/reach.py", "agents/service.py", "bridges/", "config.py", "console/agents.py",
+                 "console/rooms_view.py", "console/service.py", "console/teams_data.py", "messages/attachments.py",
+                 "oauth/service.py", "teams/delivery.py"), "kept", "the Slack peer, one agent with its own bridge"),  # fmt: skip
+    ("mini", ("console/", "machines/service.py", "messages/attachments.py", "teams/service.py"), "kept",
+     "the one always-on host; another machine is named by a team's `host`"),
+    ("mac-mini", ("console/agents.py",), "kept", "another spelling of the always-on host"),
+    ("agent-hub", ("machines/incidents.py", "mcp/hub.py", "teams/backup_told.py", "teams/leftovers.py"), "kept",
+     "the hub's own team: its lead hears of the hub's faults"),
+    ("/Users/", ("console/teams_data.py",), "kept", "a pattern that reads paths, not a path"),
+)  # fmt: skip

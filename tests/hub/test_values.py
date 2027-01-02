@@ -123,3 +123,34 @@ async def test_an_old_reading_is_said_and_a_fresh_or_switched_off_one_is_not(db)
     assert "the board may be behind git" in await values.panel_words(db, state, now, long_ago)
     await put("made_up_value", now)
     assert "nobody listed (made_up_value)" in await values.panel_words(db, state, now, long_ago)
+
+
+FIXED_NAMES = re.compile(
+    r"^(jarvis-orch|jarvis|librarian|mini-worker|spectre|malachi|instinct|duet-persona|hub-cloud|agent-hub|mac-mini|mini)$"
+    r"|^(America|Europe|Asia)/|^claude-(opus|sonnet|haiku|fable)-|/Users/|^gemma|^qwen|^llama"
+)
+
+
+def test_a_value_written_into_the_code_is_listed_with_its_reason():
+    used, missing = set(), []
+    for path in sorted((ROOT / "hub").rglob("*.py")):
+        name = path.relative_to(ROOT / "hub").as_posix()
+        if name == "values.py":
+            continue
+        for node in ast.walk(ast.parse(path.read_text())):
+            if not (isinstance(node, ast.Constant) and isinstance(node.value, str)):
+                continue
+            if not FIXED_NAMES.search(node.value):
+                continue
+            hits = [
+                n
+                for n, (text, files, _, _) in enumerate(values.FIXED)
+                if (node.value == text or (text.endswith("/") and text in node.value))
+                and any(name == f or (f.endswith("/") and name.startswith(f)) for f in files)
+            ]
+            used.update(hits)
+            if not hits:
+                missing.append(f"{name}:{node.lineno} {node.value[:40]}")
+    assert missing == [], "a fixed value: make it a setting, derive it, or list it in hub/values.py"
+    assert [values.FIXED[n][0] for n in range(len(values.FIXED)) if n not in used] == []
+    assert all(kind in ("setting", "kept") and why for _, _, kind, why in values.FIXED)

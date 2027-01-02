@@ -9,9 +9,11 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from hub.config import Settings
+
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
-DEFAULT_TZ = "America/Chicago"
+DEFAULT_TZ = str(Settings.model_fields["wake_timezone"].default)  # one default, in hub/config.py
 OVERLAP_HORIZON_DAYS = 400  # every DST combination of two zones happens within it
 
 
