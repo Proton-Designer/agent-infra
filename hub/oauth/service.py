@@ -57,6 +57,8 @@ AUTO_KINDS = (
     ("gemini.google.com", "gemini"),
     ("perplexity.ai", "perplexity"),
 )
+# where an app takes its code, when that is not a host of its own name: this exact host only, and only to pre-pick the form's kind
+CODE_HOSTS = {"oauth-redirect.googleusercontent.com": "gemini"}
 
 
 CLAUDE_CLIENT_ID = "https://claude.ai/oauth/mcp-oauth-client-metadata"
@@ -80,6 +82,13 @@ def _app_kind(url: str) -> str | None:
         if host == suffix or host.endswith("." + suffix):
             return kind
     return None
+
+
+def _redirect_kind(url: str) -> str:
+    """The app a code sent to this address goes to, when the hub knows it; else ""."""
+    u = urlsplit(url)
+    exact = CODE_HOSTS.get((u.hostname or "").lower()) if u.scheme == "https" else None
+    return exact or _app_kind(url) or ""
 
 
 VERIFIER = re.compile(r"^[A-Za-z0-9\-._~]{43,128}$")
@@ -349,15 +358,19 @@ async def approve(
     return await _approve_row(db, owner_id, row, granted, kind, "oauth.approve")
 
 
-async def _known_kind(db: Database, client_id: str, slot_slug: str) -> str:
-    """The kind of the agent this sign-in would be, when there is one already; else ""."""
-    grant = await db.fetchone(
-        "SELECT a.kind FROM oauth_grants g JOIN agents a ON a.id = g.agent_id"
+async def _existing(db: Database, client_id: str, slot_slug: str) -> Any:
+    """The agent this app is already, at this address: its kind and what it holds now; else None."""
+    return await db.fetchone(
+        "SELECT a.kind, a.scopes FROM oauth_grants g JOIN agents a ON a.id = g.agent_id"
         " WHERE g.client_id=? AND g.slot=? AND a.revoked_at IS NULL",
         (client_id, slot_slug),
     )
-    if grant:
-        return grant["kind"]
+
+
+async def _known_kind(db: Database, client_id: str, slot_slug: str) -> str:
+    """The kind of the agent this sign-in would be, when there is one already; else ""."""
+    if there := await _existing(db, client_id, slot_slug):
+        return there["kind"]
     slot = await slots.get(db, slot_slug)
     return slot["kind"] if slot and slot["agent_id"] else ""
 
@@ -651,16 +664,21 @@ async def pending(db: Database) -> list[dict[str, Any]]:
             else None
         )
         app = _app_kind(r["client_id"]) or _app_kind(r["redirect_uri"])
-        asked = set((r["scope_requested"] or "").split())
+        # a connection that exists is ticked as it stands, whatever the app asks: one Approve never gives back what he took away
+        there = await _existing(db, r["client_id"], _slot_of(r["resource"]))
+        if there:
+            ticked = [x for x in GRANTABLE if x in json.loads(there["scopes"])]
+        else:
+            asked = set((r["scope_requested"] or "").split())
+            ticked = [x for x in ("hub:read", "hub:send") if x in asked] or ["hub:read"]
         out.append(
             {
                 **dict(r),
                 "code": r["id"][-6:],
                 # the app is told by where its code goes, never by the name it gives; unknown: the owner chooses
                 "app_kind": await _known_kind(db, r["client_id"], _slot_of(r["resource"]))
-                or _app_kind(r["redirect_uri"])
-                or "",
-                "ticked": [s for s in ("hub:read", "hub:send") if s in asked] or ["hub:read"],
+                or _redirect_kind(r["redirect_uri"]),
+                "ticked": ticked,
                 "host": urlsplit(r["client_id"]).hostname,
                 "registered": bool(
                     client and client.get("registered")
