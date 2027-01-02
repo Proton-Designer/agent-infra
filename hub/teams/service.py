@@ -1270,6 +1270,19 @@ async def remove_member(
     await _say(db, state, team, text, lead)
 
 
+async def added_by_others(db: Database, since: str) -> list[dict[str, Any]]:
+    """Item 31: members somebody other than Ayman added and who are still there, newest first: Activity shows them with Remove."""
+    rows = await db.fetchall(
+        "SELECT a.at, a.agent_id AS by_id, t.id AS team_id, t.name AS team, m.agent_id, m.role_title FROM audit_log a"
+        " JOIN teams t ON t.id=a.target AND t.status!='archived' JOIN team_members m ON m.team_id=t.id"
+        " AND m.agent_id=json_extract(a.detail, '$.agent') AND m.removed_at IS NULL"
+        " WHERE a.action='team.member.add' AND a.at>? AND NOT EXISTS (SELECT 1 FROM agents o WHERE o.id=a.agent_id"
+        " AND o.trust_tier='owner') ORDER BY a.at DESC LIMIT 20",
+        (since,),
+    )
+    return [dict(r) for r in rows]
+
+
 async def room_sync(db: Database, state: Any, ctx: AuthContext, ref: str) -> dict[str, Any]:
     """Join every READY active member to the team room (lead = admin). Idempotent. Director/host/owner only."""
     team = await cm.visible_team(db, ctx, ref)

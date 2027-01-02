@@ -3,7 +3,7 @@ this module renders it (HTML fragments the page refreshes over the existing SSE)
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
@@ -22,6 +22,7 @@ from hub.limits import get_limits
 from hub.messages import service as messages
 from hub.rooms.errors import HubError
 from hub.teams import ask_owner
+from hub.teams import service as teams
 
 router = APIRouter(
     prefix="/dashboard", tags=["console"], include_in_schema=False, route_class=Compressed
@@ -310,9 +311,11 @@ async def activity_page(request: Request) -> Response:
     view = await service.overview(db, request.app.state, got)
     from hub.console.router import _chrome
 
+    week = (datetime.now(UTC) - timedelta(days=7)).isoformat(timespec="milliseconds")
     return render(
         request,
         "console/activity.html",
         view=view,
+        added=await teams.added_by_others(db, week.replace("+00:00", "Z")),
         **await _chrome(request, got, "overview", view["needs"]),
     )
