@@ -270,6 +270,7 @@ def test_a_reinstall_that_fails_is_not_the_releases_fault(deploy, tmp_path, monk
     _stand_in(tmp_path, monkeypatch, 'case "$*" in *--reinstall*) exit 2 ;; esac; exit 0')
     assert deploy.plan() == "run" and _try(deploy) == 1
     assert "could not put the packages in again (no network?)" in deploy.said()
+    assert "--no-dev --reinstall`" in deploy.said()  # a plain sync would do nothing
     assert "the release" not in deploy.said()
 
 
