@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from hub.agents import alias
@@ -183,6 +183,14 @@ def owner_only_policies(ctx: AuthContext, policies: Any) -> None:
 
 
 # ------------------------------------------------------------------------------------ serialisers
+def _gone_since(heard: str | None, now_: datetime) -> str | None:
+    """The day a member was last heard, once that is two days ago."""
+    if not heard:
+        return None
+    at = datetime.fromisoformat(heard.replace("Z", "+00:00"))
+    return f"{at.day} {at:%b}" if now_ - at > timedelta(days=2) else None
+
+
 async def _members(
     db: Database, team_id: str, *, include_removed: bool = False
 ) -> list[dict[str, Any]]:
@@ -193,7 +201,9 @@ async def _members(
         " (SELECT t.title FROM tasks t WHERE t.team_id=m.team_id AND t.assignee_id=m.agent_id AND t.state='working'"
         "  ORDER BY t.updated_at DESC LIMIT 1) AS p_title,"
         " (SELECT u.since FROM pipeline_untracked u WHERE u.team_id=m.team_id AND u.agent_id=m.agent_id) AS untracked_since,"
-        " (SELECT z.since FROM asleep z WHERE z.agent_id=m.agent_id) AS asleep_since"
+        " (SELECT z.since FROM asleep z WHERE z.agent_id=m.agent_id) AS asleep_since,"
+        " (SELECT p.heartbeat_at FROM presence p JOIN agents a ON a.id=p.agent_id AND a.kind='claude_code'"
+        "  WHERE p.agent_id=m.agent_id AND p.connected=0) AS heard"
         " FROM team_members m LEFT JOIN team_member_state s ON s.team_id=m.team_id AND s.agent_id=m.agent_id"
         " WHERE m.team_id=?"
         + ("" if include_removed else " AND m.removed_at IS NULL")
@@ -217,6 +227,7 @@ async def _members(
                 status = "down"
         if r["asleep_since"]:
             status = "asleep"  # RM-6: its window is closed on purpose: not down, not offline
+        gone = _gone_since(r["heard"], ts) if not r["asleep_since"] else None
         out.append({
             "team_id": r["team_id"], "agent_id": r["agent_id"], "role_title": r["role_title"], "role_key": r["role_key"],
             "parent_agent_id": r["parent_agent_id"], "model": r["model"], "effort": r["effort"], "position": r["position"],
@@ -224,7 +235,9 @@ async def _members(
             "agent_ready": bool(r["ready"]), "status": status, "managed": bool(r["managed"]),
             "ctx": (cv := agent_ctx.choose(r["ctx_pct"] if status else None, r["reported_at"], own.get(r["agent_id"]), ts)),
             "ctx_pct": cv["pct"],
-            "working_on": r["p_title"] or (r["working_on"] if status else None), "last_active": r["last_active"], "reported_at": r["reported_at"],
+            # gone for days: said wherever members are listed, so nobody counts it as at work
+            "working_on": f"gone since {gone}" if gone else r["p_title"] or (r["working_on"] if status else None),
+            "gone_since": gone, "last_active": r["last_active"], "reported_at": r["reported_at"],
             "pipeline_task": r["p_title"], "untracked_since": r["untracked_since"],
             "identity_lost": bool(status and status != "down" and r["identity"] == "lost"),
             "blocked_waiting": r["blocked_waiting"] if status and status != "down" and r["blocked_since"] else None,

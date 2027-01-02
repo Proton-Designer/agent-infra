@@ -184,3 +184,16 @@ async def test_an_overdue_restart_drill_is_told_to_the_lead_once(on, tmp_path, m
     await leftovers.sweep(on.db, on.app.state, NOW + timedelta(days=1))
     told = await on.db.fetchall("SELECT body FROM messages WHERE body LIKE 'The restart drill%'")
     assert len(told) == 1 and "49 days ago" in told[0]["body"]
+
+
+async def test_a_member_gone_for_days_says_so_in_the_list(on):
+    from hub.teams import service
+
+    await _team(on)
+    async with on.db.write() as c:
+        await c.execute(
+            "UPDATE presence SET heartbeat_at='2026-12-31T02:00:00.000Z' WHERE agent_id='gone-one'"
+        )
+    got = {m["agent_id"]: m for m in await service._members(on.db, "agent-hub")}  # noqa: SLF001
+    assert got["gone-one"]["working_on"] == "gone since 31 Dec"
+    assert got["gone-one"]["gone_since"] == "31 Dec"
