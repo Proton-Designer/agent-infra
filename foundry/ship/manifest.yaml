@@ -1,6 +1,6 @@
 name: ship
 description: >-
-  Lead only, to ship reviewed work: merge <sha> into main with its card trailer, run make check, deploy; stops at the first failure. The hub records your ship as your review of the card (not for a card you wrote). execute false (the default) only says what it would do. check after (small low-risk changes only, tests named): deploy first, full check at once, rolled back when red. One ship at a time: when another has the turn you get your place in line; take_over (a reason) takes a hold or the line, never a running ship (turn.py).
+  Lead only, to ship reviewed work: merge <sha> into main with its card trailer, run make check, deploy; stops at the first failure. The hub records your ship as your review of the card (not for a card you wrote). execute false (the default) only says what it would do. check after (small low-risk changes only, tests named): deploy first, full check at once (SHIP_BETWEEN=1: with the next release), rolled back when red. One ship at a time: when another has the turn you get your place in line; take_over (a reason) takes a hold or the line, never a running ship (turn.py).
 owner: lead
 side_effect: irreversible
 timeout_s: 5400

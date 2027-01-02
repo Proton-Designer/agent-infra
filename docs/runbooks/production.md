@@ -59,6 +59,12 @@ kept 15 minutes for you. `python foundry/ship/turn.py show` says who has it.
 
 - Keep main still before shipping (a full check on the merged tree): `turn.py hold --card ID --sha SHA --why "full check"`. It
   lasts 60 minutes (hold again to renew), ends with your session, and your own ship uses it. `turn.py give` drops it.
+- Small ones between two releases (`SHIP_BETWEEN=1` in the environment of whoever ships; unset = as before). `check: after` then gives
+  the turn back as soon as the change is live, and goes first in the line. At most 3 are live without a full check. The next release's
+  check covers them; with no release within 10 minutes they get their own, in a worktree beside the repository. A release that passed
+  its full check by itself needs no second one because of them, so main need not be kept still for it. What counts as small is
+  `foundry/ship/low_risk.py`, unchanged. Red: what was live before them is deployed again, each card goes back (a completed one gets a
+  repair card), and no small one goes until a later full check is green. `ship-between.json` in the git folder says what is live unchecked.
 - Crash or lost session: the turn frees itself. `turn.py wait` in the background ends when it is your turn.
 - Stuck: `take_over: "<reason>"` in ship's input (or `--take-over` on `hold`) takes a hold or passes the line. The reason is
   written to `turn.log` beside agent-job's state (`~/.local/state/agent-jobs`). A running ship is never taken over: it is named
