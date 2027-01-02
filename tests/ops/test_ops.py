@@ -23,7 +23,7 @@ from ops.config import (
     load_prod_env,
     service_env,
 )
-from ops.paths import ALL_UNITS, Layout
+from ops.paths import ALL_UNITS, Layout, layout
 from ops.render import RenderError, render, validate
 from tests.launchd_lib import plist_is_valid
 
@@ -63,7 +63,7 @@ def test_rendered_plists_are_absolute_loopback_and_secret_free(tmp_path, unit):
     text = data.decode()
     assert "0.0.0.0" not in text and "__" not in text
     if unit == "backup":
-        assert pl["StartCalendarInterval"] == {"Hour": 3, "Minute": 15} and pl["RunAtLoad"] is False
+        assert pl["StartCalendarInterval"] == {"Minute": 15} and pl["RunAtLoad"] is False  # hourly
     else:
         assert pl["RunAtLoad"] is True and pl["KeepAlive"] is True and pl["ThrottleInterval"] >= 10
         assert pl["ProgramArguments"][-3:] == ["ops", "run", unit]
@@ -748,3 +748,29 @@ def test_the_listener_audit_does_not_need_usr_sbin_on_path(monkeypatch):
     health.audit_listeners()
     if os.path.exists("/usr/sbin/lsof"):
         assert ran == ["/usr/sbin/lsof"]
+
+
+def test_a_day_of_hourly_copies_leaves_the_deploys_own_where_it_is(tmp_path):
+    at = datetime(2027, 1, 2, 16, 5, tzinfo=UTC)
+    deploy = tmp_path / f"hub-{at:%Y%m%dT%H%M%SZ}.db"
+    deploy.write_bytes(b"x")
+    for hour in range(30):
+        t = at.replace(minute=15) + timedelta(hours=hour)
+        made = tmp_path / f"hub-{t:%Y%m%dT%H%M%SZ}.db"
+        made.write_bytes(b"x")
+        bk.mark_hourly(made)
+        bk.rotate(tmp_path, now=t)
+    assert deploy.exists()
+    hourly = [p for p in bk.all_of(tmp_path) if p != deploy]
+    assert made in hourly and len(hourly) <= bk.KEEP_HOURLY + 2  # the newest three and one a day
+    assert {m.name for m in tmp_path.glob("*.hourly")} == {p.name + ".hourly" for p in hourly}
+
+
+def test_only_the_scheduled_job_marks_its_copy(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_INFRA_DATA", str(tmp_path / "d"))
+    monkeypatch.setenv("AGENT_INFRA_LOGS", str(tmp_path / "l"))
+    lay = layout()
+    lay.hub_db.parent.mkdir(parents=True)
+    sqlite3.connect(lay.hub_db).execute("CREATE TABLE t(x)").connection.close()
+    assert ops_main(["backup"]) == 0 and not list(lay.backups.glob("*.hourly"))
+    assert ops_main(["backup", "--hourly"]) == 0 and len(list(lay.backups.glob("*.hourly"))) == 1

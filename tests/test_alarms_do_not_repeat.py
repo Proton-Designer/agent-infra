@@ -472,6 +472,7 @@ EXEMPT = {
     "hub/oauth/families.py:connection_ended": "one sign-in ended, which cannot come back",
     "hub/oauth/server.py:auto_approve": "one approval of an app",
     "hub/oauth/service.py:post_owner_line": "one approval of an app",
+    "hub/scratch/follow.py:_tell": "once per wait, and once per card and state; written to hub_state before it is said",
     "hub/teams/ask_owner.py:create": "one question, with a limit per hour",
     "hub/teams/delivery.py:_ping": "one version of one directive, remembered on its row",
     "hub/teams/pipeline.py:notify_blocker": "one blocker that an agent put on one card",
@@ -485,8 +486,7 @@ EXEMPT = {
     "hub_teams/supervisor.py:_wake_failed": "the second failed start in a row, once",
     "hub_teams/supervisor.py:apply_edit": "to the agent that was edited",
     "hub_teams/supervisor.py:check_record": "to the team's lead",
-    "hub_teams/supervisor.py:check_signins": "hub_teams/signins.py:due, driven above",
-    "hub_teams/supervisor.py:send": "hub_teams/history.py:warn: once a day per line (tests/hub_teams/test_history.py)",
+    "hub_teams/supervisor.py:send": "two of that name: history.warn, once a day per line (tests/hub_teams/test_history.py), and check_signins: signins.due",
 }
 # how often each of them sends, where it is not once: the calls in it, and for a helper (`_tell`) the calls of it in its own file
 SENDS: dict[str, int] = {
@@ -497,8 +497,10 @@ SENDS: dict[str, int] = {
     "hub/items/sender.py:_line": 2,
     "hub/machines/vitals.py:_tell": 4,
     "hub/oauth/families.py:connection_ended": 2,
+    "hub/scratch/follow.py:_tell": 2,
     "hub_teams/signin_watch.py:_tell": 2,
     "hub_teams/supervisor.py:_wake_failed": 2,
+    "hub_teams/supervisor.py:send": 2,
 }
 # the two ways to his system DM, and the helpers that other functions and files send through
 HUB_WAYS = {"notify_owner", "dispatch_owner", "_owner_line", "post_owner_line", "_owner_alert"}

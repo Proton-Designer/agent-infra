@@ -41,7 +41,7 @@ from hub.db.util import new_id
 HUB, OWNER = "hub", "ayman"
 OWNER_ACTED = "owner_acted"
 SOURCES = frozenset(
-    {"calendar_event", "ical", "gmail", "message_id", "flight", "meeting", "system"}
+    {"calendar_event", "ical", "gmail", "message_id", "flight", "meeting", "system", "news"}
 )
 KINDS = frozenset({"calendar", "flight", "mail", "recording", "forwarded", "report", "system"})
 LIVE = ("candidate", "open", "assigned", "owned")

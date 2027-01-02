@@ -24,6 +24,7 @@ from hub.domains.mode import board_mode
 from hub.items.store import iso, when
 from hub.messages import system_posts
 from hub.news import choose, feeds
+from hub.news import items as news_items
 from hub.news.choose import Asked, Candidate, Chooser
 from hub.news.feeds import FEEDS, FRESH, HN_FEW, SETTLED, SOURCES, Item, Source
 from hub.rooms.errors import HubError
@@ -264,6 +265,10 @@ class News:
                     "INSERT OR IGNORE INTO news_picks(item_id, day, section, position, line, why, claim, how) VALUES (?,?,?,?,?,?,?,?)",
                     (p.id, day, feed, n, p.line, p.why, p.claim, p.how),
                 )
+                async with c.execute("SELECT title, source, link, at FROM news_items WHERE id=?", (p.id,)) as cur:  # fmt: skip
+                    r = await cur.fetchone()
+                if r:  # an item of the source "News": it can become a task
+                    await news_items.land(c, news_items.Story(p.id, p.line, **dict(r)), now)
         await self._keep(f"{DAY_KEY}:{feed}", day, now)
         log.info("news: %s: %d of %d chosen", feed, len(picks), len(items))
 

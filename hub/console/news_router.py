@@ -14,6 +14,7 @@ from hub.console.compress import Compressed
 from hub.console.home_next_router import _him, _on, _reader
 from hub.console.text import clean
 from hub.dashboard.router import render
+from hub.news import items as news_items
 from hub.news.feeds import FEEDS
 from hub.news.service import News
 from hub.rooms.errors import HubError
@@ -86,6 +87,7 @@ async def _panel(request: Request, day: str = "", **more: Any) -> HTMLResponse:
     today, days = _today(news), await news.days()
     day = day if day in days else (days[0] if days else "")
     rows = await news.shown(day) if day else []
+    tasks = await news_items.tasks(news.db, [x.id for x in rows])
     # a feed of today that is still to be asked again is left out; one that found nothing says so
     made = dict.fromkeys(SECTIONS, bool(day))
     if day == today:
@@ -96,7 +98,7 @@ async def _panel(request: Request, day: str = "", **more: Any) -> HTMLResponse:
             "rows": [
                 {"id": x.id, "line": clean(x.line, 220), "why": clean(x.why, 160), "title": clean(x.title, 200),
                  "source": clean(x.source, 60), "link": x.link, "at": x.at, "mark": x.mark,
-                 "claim": x.claim, "claim_hint": CLAIMS.get(x.claim or "", ""), "how": x.how}
+                 "claim": x.claim, "claim_hint": CLAIMS.get(x.claim or "", ""), "how": x.how, "task": tasks.get(x.id)}
                 for x in rows if x.section == key
             ],
         }
