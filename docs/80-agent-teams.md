@@ -92,6 +92,10 @@ Create = a **provision run** with visible steps; each step idempotent and retrya
    - CLAUDE.md imports (reloaded by Claude Code after compaction);
    - a **SessionStart hook** (startup | clear | compact) that injects: who you are (agent id, role, reports_to, direct
      reports), TEAM.md summary, your RESUME_PLAN, open pipeline tasks assigned to you, active directives;
+   - a **helper (subagent) of a member gets none of that**. Its compaction fires the same hooks, with the session's id, folder
+     and environment; only `agent_id` in the hook's input tells them apart (recorded on Claude Code 2.1.358, in
+     `tests/claude_code/recorded/`). There the hooks say one line, "You are a helper of <agent>; go on with the order your
+     starter gave you.", and register nothing;
    - `my_role()` MCP tool as the live source of truth (hierarchy can change after creation).
 5. **Launch** on the host: tmux session `team-<slug>`, one window per member (named by role), each
    `claude --model <m> --session-id <fixed uuid> --name <agent>` with the hub plugin (token env), permission mode per policy,

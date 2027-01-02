@@ -7,7 +7,9 @@ Switch: `HUB_CLOUD_MEMBERS=1` in `.env` (off by default; off, nothing below exis
 
 1. The chat has a name on the hub (`hub persona add <name> --door <connector agent>`) or an address of its own
    ([own-connections.md](own-connections.md)).
-2. On the team's page (Agents, then the team): **Add a cloud chat** (it offers the chats that are in no team: one in two teams rests only when both are paused). Or with the owner token: `POST /v1/teams/<team>/members` with
+2. On the team's page (Agents, then the team): **Add a cloud chat** (it offers the chats that are in no team: one in two teams rests only when both are paused). Nothing is chosen for you; a whole connection, which is every chat of it without a
+   name, stands at the end of the list. If the chat cannot take tasks and its connection can, your press gives that one chat the right; if
+   the connection cannot, it is not added: connect the app again with "tasks" ticked. The API gives no rights. A chat taken out of the team keeps the right, never more than its connection has. Or with the owner token: `POST /v1/teams/<team>/members` with
    `{"agent_id": "<name>", "role_title": "Cloud engineer", "role_key": "engineer", "model": "opus", "parent_agent_id": "<the lead>"}`.
    Only the owner can, in every way a team gets members, and it leads nobody. A chat that later takes a name a team had kept for a
    member is none until the owner adds it. Its host is not told: there is no window to start. The team's pages show it like any member.

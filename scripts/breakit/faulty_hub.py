@@ -102,6 +102,13 @@ def arm_life(state: Path) -> None:
     clockguard.Guard.holds = holds  # type: ignore[method-assign]
 
 
+def arm_slow_start(state: Path) -> None:
+    """`slow` in the drill's state folder: this one start takes that many seconds before it serves."""
+    if (seconds := _read(state / "slow")) is not None:
+        (state / "slow").unlink(missing_ok=True)
+        time.sleep(seconds)
+
+
 def arm_slow(ms: float) -> None:
     """One request of the copy's hub, the list of agents, takes `ms` longer."""
     from hub.app import app
@@ -147,6 +154,7 @@ async def _content(folder: Path, every_s: float) -> None:
 
 
 if __name__ == "__main__":
+    arm_slow_start(Path(os.environ["DRILL_FAULT"]).parent)
     if os.environ.get("DRILL_PUSH"):
         arm_push(guard.url(os.environ["DRILL_PUSH"]))
     if os.environ.get("DRILL_NO_DISK_LOOK"):

@@ -247,6 +247,9 @@ class Settings(BaseSettings):
     idea_chain: bool = False
     # item 44: teams, or single cards to try it with, whose started cards get a work folder and branch; empty = off
     card_folders: str = ""
+    # item 41: a turn the model refused puts its card with the lead, with a button "Give it to another model" (a stand-in on this
+    # machine until a provider is chosen: docs/runbooks/refusal-route.md). Off: nothing is read, kept or shown
+    refusal_route: bool = False
     # item 40: get_history leaves out, once, the text a connection was just given (hub/mcp/handed.py); off = every message whole
     history_once: bool = True
     # item 42: a change in review is also read by another model than its writer's (hub/teams/scope.py); by rule it always is

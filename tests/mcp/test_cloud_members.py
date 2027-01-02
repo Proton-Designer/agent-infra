@@ -9,6 +9,7 @@ import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -16,11 +17,14 @@ import pytest
 
 from hub.agents.service import AgentError, create_permanent, set_wake_for
 from hub.auth import scopes as sc
+from hub.auth.deps import AuthContext
 from hub.delivery import handoffs
 from hub.delivery.wake import Sent, WakePolicy
+from hub.rooms.errors import HubError
 from hub.rules import tick as rules_tick
 from hub.teams import cloud, cloud_members, ledger, truth
 from hub_teams import spec as host_spec
+from tests.console.test_console import HX, login
 from tests.delivery.test_wake import ROUTINE_URL
 from tests.mcp.conftest import Env
 from tests.mcp.test_personas import DOOR, call, env_with, make, ok
@@ -576,3 +580,87 @@ async def test_the_page_offers_only_a_chat_that_is_in_no_team(tmp_path):
     async with scene(tmp_path) as x:
         offered = await cloud_members.addable(x.db)
         assert ME not in offered and OTHER in offered
+
+
+# ---- the right to tasks: only Ayman's press on the page gives it, to that one chat, as far as its connection has it ----------------
+async def rights(x: Scene, who: str) -> list[str]:
+    return json.loads(
+        (await x.db.fetchone("SELECT scopes FROM agents WHERE id=?", (who,)))["scopes"]
+    )
+
+
+async def without_tasks(x: Scene, *who: str) -> None:
+    for one in who:
+        kept = json.dumps([s for s in await rights(x, one) if s != "hub:tasks"])
+        async with x.db.write() as c:
+            await c.execute("UPDATE agents SET scopes=? WHERE id=?", (kept, one))
+
+
+async def press(x: Scene, chat: str) -> httpx.Response:
+    """Ayman on the team page: signed in there, not a token on the API."""
+    token = x.owner.headers["authorization"].split()[1]
+    c = await login(SimpleNamespace(app=x.env.app, admin=token))
+    data = {"chat": chat, "name": "Cloud engineer", "model": "opus", "parent": LEAD}
+    head = {**HX, "X-CSRF-Token": c.cookies.get("hub_csrf") or ""}
+    return await c.post("/dashboard/agents/teams/kg/cloud/add", data=data, headers=head)
+
+
+async def test_the_press_gives_the_one_chat_the_right_and_no_other_chat_of_the_connection(tmp_path):
+    async with scene(tmp_path, join=False) as x, x.env.session(DOOR) as s:
+        await without_tasks(x, ME, OTHER)  # both were named while the connection had no right
+        r = await press(x, ME)
+        assert r.status_code == 200, r.text
+        assert "hub:tasks" in await rights(x, ME)
+        assert "hub:tasks" not in await rights(x, OTHER)
+        mine = await x.card("Paint the fence", ME)
+        await ok(s, "claim_task", message_id=mine, **AS_ME)
+        bad, said = await call(
+            s, "claim_task", message_id=await x.card("Oil it", None), persona=OTHER
+        )
+        assert bad and "hub:tasks" in str(said), said
+
+
+async def test_a_right_the_connection_lacks_is_not_passed_on(tmp_path):
+    async with scene(tmp_path, join=False) as x:
+        await without_tasks(x, DOOR, ME)
+        r = await press(x, ME)
+        assert r.status_code == 422 and "its connection has no right to tasks" in r.text, r.text
+        assert "hub:tasks" not in await rights(x, ME)
+        assert not await x.db.fetchone("SELECT 1 FROM team_members WHERE agent_id=?", (ME,))
+        await cloud_members.give_tasks(x.db, await owner_ctx(x), ME)
+        assert "hub:tasks" not in await rights(x, ME)
+
+
+async def test_the_api_and_an_agent_give_no_right(tmp_path):
+    async with scene(tmp_path, join=False) as x:
+        await without_tasks(x, ME)
+        assert (await add(x.owner)).status_code == 201
+        assert "hub:tasks" not in await rights(x, ME)
+        lead = await owner_ctx(x, LEAD)
+        with pytest.raises(HubError):
+            await cloud_members.give_tasks(x.db, lead, ME)
+        assert "hub:tasks" not in await rights(x, ME)
+
+
+async def test_named_chats_are_offered_first_and_a_whole_connection_says_what_it_is(tmp_path):
+    async with scene(tmp_path, join=False) as x:
+        got = [(o["id"], o["whole"]) for o in await cloud_members.offered(x.db)]
+        assert [w for _, w in got] == sorted(w for _, w in got)
+        assert (ME, False) in got and (DOOR, True) in got
+        await without_tasks(x, ME)
+        assert (
+            next(o for o in await cloud_members.offered(x.db) if o["id"] == ME)["tasks"] == "gets"
+        )
+        token = x.owner.headers["authorization"].split()[1]
+        c = await login(SimpleNamespace(app=x.env.app, admin=token))
+        page = (await c.get("/dashboard/agents/teams/kg/cloud")).text
+        assert '<option value="" selected disabled>' in page
+        assert f"{DOOR}: every chat of this connection without a name" in page
+        assert page.index(f'value="{ME}"') < page.index(f'value="{DOOR}"')
+
+
+async def owner_ctx(x: Scene, who: str = "ayman") -> AuthContext:
+    row = await x.db.fetchone(
+        "SELECT id, kind, trust_tier, lifecycle, parent_id, scopes FROM agents WHERE id=?", (who,)
+    )
+    return AuthContext(row["id"], row["kind"], row["trust_tier"], row["lifecycle"], row["parent_id"], frozenset(json.loads(row["scopes"])), "t")  # fmt: skip

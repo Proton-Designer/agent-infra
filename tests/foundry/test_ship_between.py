@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from hub_teams import small_ones
 from tests.foundry.test_turn import turn
 from tests.test_foundry import LEAD, box, golden, hub, ship  # noqa: F401
 from tests.test_ship_after import TEST, deploys, git, world  # noqa: F401
@@ -21,11 +22,23 @@ ONE, TWO, THREE, FOUR = (f"01ARZ3NDEKTSV4RRFFQ69G5F{x}" for x in ("A1", "A2", "A
 
 # what agent-job does for a ship: it runs the command, and it knows which trees passed
 JOBS = """#!{python}
-import os, subprocess, sys
+import json, os, subprocess, sys, time
+if sys.argv[1] == "status":
+    at = "{tmp}/slot"
+    print(json.dumps({{"test": {{"slots": [json.load(open(at))] if os.path.exists(at) else []}}, "disk_hold": ""}}))
+    sys.exit(0)
 if sys.argv[1] == "pass":
     ok = os.path.exists("{tmp}/green/" + sys.argv[3])
     print('{{"who": "t", "where": "t"}}' if ok else "no")
     sys.exit(0 if ok else 1)
+if sys.argv[3:] == ["make", "check"]:
+    if os.path.exists("{tmp}/ended"):  # somebody stops it in the line
+        sys.exit(143)
+    while os.path.exists("{tmp}/full"):  # all places are taken: it waits in the line
+        time.sleep(0.05)
+    with open("{tmp}/slot.new", "w") as f:
+        json.dump({{"pid": os.getpid(), "since": time.time()}}, f)
+    os.replace("{tmp}/slot.new", "{tmp}/slot")
 sys.exit(subprocess.run(sys.argv[3:]).returncode)
 """
 CHECK = """check:
@@ -281,15 +294,91 @@ def test_a_small_one_under_the_leads_own_hold_leaves_the_hold(line, hub, tmp_pat
     assert holder["kind"] == "hold" and holder["card"] == TWO
 
 
-def test_no_full_check_in_time_takes_it_back(line, hub, tmp_path, monkeypatch):
+def test_a_check_that_runs_without_an_answer_takes_it_back(line, hub, tmp_path, monkeypatch):
     before = live(tmp_path)
     monkeypatch.setenv("SHIP_BETWEEN_WAIT_S", "1")
-    monkeypatch.setenv("SHIP_BETWEEN_LIVE_S", "6")
-    (tmp_path / "slow").touch()  # a check that hangs, or stands in a long line
+    monkeypatch.setenv("SHIP_BETWEEN_RUN_S", "3")
+    (tmp_path / "slow").touch()  # a check that hangs
     got = ship(line, small(line, hub, ONE)[0], **small_given(ONE))["output"]
     (tmp_path / "slow").unlink()
     assert not got["ok"] and "NO FULL CHECK" in got["line"] and live(tmp_path) == before, got
-    assert "told the team room" in got["line"]
+    assert "told the team room" in got["line"] and json.loads(book(line).read_text())["told"]
+
+
+def test_the_wait_in_the_line_of_jobs_is_not_the_checks_time(line, hub, tmp_path, monkeypatch):
+    monkeypatch.setenv("SHIP_BETWEEN_WAIT_S", "1")
+    monkeypatch.setenv("SHIP_BETWEEN_RUN_S", "3")
+    (tmp_path / "full").touch()
+    one = goes_live(line, hub, tmp_path, ONE)
+    now = live(tmp_path)
+    until(lambda: json.loads(book(line).read_text()).get("checker"))
+    time.sleep(5)  # longer than it may run
+    assert not one.out
+    (tmp_path / "full").unlink()
+    assert one.end()["ok"] and "check passed" in one.out["steps"], one.out
+    assert live(tmp_path) == now and not book(line).exists()
+
+
+@pytest.mark.parametrize(
+    ("stop", "why"),
+    [("full", "waited in the line"), ("slow", "started too late"), ("ended", "ended from outside")],
+)
+def test_a_check_with_no_fair_try_takes_nothing_back_and_says_so(line, hub, tmp_path, monkeypatch, stop, why):  # fmt: skip
+    """It never got a place, got one too late to end before the ship itself must, or was stopped."""
+    monkeypatch.setenv("SHIP_BETWEEN_WAIT_S", "1")
+    monkeypatch.setenv("SHIP_BETWEEN_LAST_S", "8")
+    (tmp_path / stop).touch()
+    got = ship(line, small(line, hub, ONE)[0], **small_given(ONE))["output"]
+    (tmp_path / stop).unlink()
+    assert not got["ok"] and "Nothing was taken back" in got["line"], got
+    assert why in got["line"]
+    assert live(tmp_path) == git(line, "rev-parse", "HEAD") and len(deploys(tmp_path)) == 1
+    left = json.loads(book(line).read_text())
+    assert not left.get("red") and not left["checker"]
+    sent = [(p, x) for p, x in hub.sent if p != "/v1/messages"]
+    assert [p for p, _ in sent if "messages" in p] == ["/v1/rooms/team-kg/messages"]
+    assert not [p for p, _ in sent if p.endswith("/tasks")]  # no card goes back
+    # the next release's check covers it
+    assert ship(line, branch(line, "big", {"hub/b.py": "b = 1\n"}), execute=True)["output"]["ok"]
+    assert not book(line).exists()
+
+
+def test_a_ship_that_ends_while_it_takes_them_back_is_told_by_the_supervisor(line, hub, tmp_path, monkeypatch):  # fmt: skip
+    """The note says "told" only when the team was told how it ended: until then the supervisor does not keep quiet."""
+    prod, seen = line / "scripts" / "prod.sh", tmp_path / "at-deploy"
+    prod.write_text(prod.read_text().replace("#!/bin/sh\n", f"#!/bin/sh\ncp {book(line)} {seen}\n", 1))  # fmt: skip
+    git(line, "commit", "-qam", "its deploy keeps the note as it was")
+    git(tmp_path / "deploy", "checkout", "-q", "--detach", "main")
+    monkeypatch.setenv("SHIP_BETWEEN_WAIT_S", "1")
+    got = ship(line, small(line, hub, ONE, "x = 'BAD'\n")[0], **small_given(ONE))["output"]
+    assert not got["ok"] and "rolled back" in got["line"] and len(deploys(tmp_path)) == 2, got
+    after, much_later = book(line).read_text(), time.time() + 2 * small_ones.LATE_S
+    assert small_ones.left(book(line).parent, much_later) is None
+    book(line).write_text(seen.read_text())  # as it stood when the way back began
+    assert small_ones.left(book(line).parent, time.time()) is None  # it may still be at it
+    found = small_ones.left(book(line).parent, much_later)
+    assert found and found.red and found.cards == (ONE,)
+    assert json.loads(after)["told"]
+
+
+def test_a_red_one_nobody_could_be_told_of_is_not_marked_told(line, hub, tmp_path, monkeypatch):
+    monkeypatch.setenv("SHIP_BETWEEN_WAIT_S", "1")
+    hub.posts = {"/v1/rooms/team-kg/messages": (500, {})}
+    got = ship(line, small(line, hub, ONE, "x = 'BAD'\n")[0], **small_given(ONE))["output"]
+    assert "nobody was told" in got["line"], got
+    note = json.loads(book(line).read_text())
+    assert note["red"] and not note.get("told")
+
+
+def test_a_damaged_note_stops_a_ship_and_says_what_to_do(line, hub, tmp_path):
+    book(line).write_text('{"before": ')
+    sha = branch(line, "big", {"hub/b.py": "b = 1\n"})
+    got = ship(line, sha, execute=True)["output"]
+    assert not got["ok"] and not deploys(tmp_path), got
+    for words in ("ship-between.json is damaged", "make check", "prod.sh deploy", "move the file"):
+        assert words in got["line"], got
+    book(line).unlink()
+    assert ship(line, sha, execute=True)["output"]["ok"]
 
 
 def test_one_that_comes_while_an_earlier_one_is_checked_gets_its_own(line, hub, tmp_path, monkeypatch):  # fmt: skip

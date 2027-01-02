@@ -42,6 +42,7 @@ from hub_teams import (
     jobs,
     launcher,
     policies,
+    refusals,
     say_once,
     screen,
     selfwatch,
@@ -338,6 +339,7 @@ class TeamSupervisor:
             log=self.log,
             renewed=self.signin_watch.ledger.noted,
         )
+        self._refusal_route = False  # item 41: look for refusals at all? the hub's last answer says
         self._live: dict[
             str, dict[str, bool]
         ] = {}  # team -> agent id -> on the hub (last report's answer)
@@ -3244,12 +3246,15 @@ class TeamSupervisor:
 
     def _blocked_s(self, spec: TeamSpec, agent_id: str) -> int:
         """TASK-214: seconds the member has been inside one foreground tool call (0 unless that is long)."""
+        tr = self._member_transcript(spec, agent_id)
+        return blocked.blocked_seconds(tr, time.time()) if tr else 0
+
+    def _member_transcript(self, spec: TeamSpec, agent_id: str) -> Path | None:
         m = next((x for x in spec.members if x.agent_id == agent_id), None)
         if m is None:
-            return 0
+            return None
         sid = identity.read_record(launcher.member_dir(spec, m)).get("session_id") or m.session_id
-        tr = self._transcript(str(sid)) if sid else None
-        return blocked.blocked_seconds(tr, time.time()) if tr else 0
+        return self._transcript(str(sid)) if sid else None
 
     def _usage_file(self, spec: TeamSpec) -> Path:
         """The figures of the account the team runs on: a full window of one account never pauses a team on the other."""
@@ -3311,6 +3316,10 @@ class TeamSupervisor:
                 n := self._blocked_s(spec, f["agent_id"])
             ):  # idle: a call cut off by a restart
                 f["blocked_s"] = n
+            if self._refusal_route and f["state"] != "down":  # item 41
+                tr = self._member_transcript(spec, f["agent_id"])
+                if found := refusals.of(tr, f["state"] == "idle"):
+                    f["refusals"] = found
         rings = dict(self._ring_results.get(spec.slug, {}))
         try:
             # the doorbell outcomes ride along only when there are some (an older hub or a test double never sees the key)
@@ -3332,6 +3341,7 @@ class TeamSupervisor:
         if isinstance(out, dict):
             self.launcher.dev_channel = out.get("team_dev_channel") is True
             self.launcher.pipeline_truth = out.get("pipeline_truth") is True
+            self._refusal_route = out.get("refusal_route") is True
             self.launcher.autocompact_pct = int(out.get("team_autocompact_pct") or 0)
             if isinstance(named := out.get("account_names"), dict):
                 self.account_names = {str(k): str(v) for k, v in named.items()}

@@ -210,6 +210,8 @@ VALUES: tuple[Value, ...] = (
             "evidence",
             "incident_cards",
             "blocker_passes",
+            "refusals",
+            "other_model_answers",
             "loop_breaks",
             "wake_log",
             "wake_held",
