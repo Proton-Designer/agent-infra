@@ -59,6 +59,37 @@ async def _exists(conn: aiosqlite.Connection, agent_id: str) -> bool:
         return await cur.fetchone() is not None
 
 
+async def join_seeded(conn: aiosqlite.Connection, id: str, ts: str) -> None:
+    """Put a permanent agent into the seeded rooms: a new one, and a chat name that comes back after it ended."""
+    # Same rule as eng2's join_system_rooms: every seeded system channel (a background service only those it posts in); only #general wakes. The read cursor starts
+    # at "now" (TASK-084): a new agent does not see the hub's history as unread (it stays readable with get_history);
+    # without this a woken session spent its whole turn paging through backlog from before it existed.
+    # TASK-186: only PERMANENT agents join the shared system rooms. A temporary session (cc-mini-*, spawned children, ...) lives for hours
+    # and used to leave 16 "left (expired)" lines and a dead membership in every room; it reaches the hub through DMs and rooms it is invited to.
+    await conn.execute(
+        "INSERT OR IGNORE INTO members(room_id, agent_id, role, joined_at, notify, last_read_seq) "
+        "SELECT id, ?, 'member', ?, CASE name WHEN '#general' THEN 'mentions' "
+        "WHEN '#brain-inbox' THEN CASE WHEN ? = 'librarian' THEN 'all' ELSE 'none' END ELSE 'none' END, "
+        "COALESCE((SELECT MAX(seq) FROM messages), 0) "
+        "FROM rooms WHERE created_by='system' AND kind='channel' AND archived_at IS NULL"
+        + (
+            " AND name IN (SELECT value FROM json_each(?))"
+            if services.is_service(id)
+            else " AND name <> '#selftest'"  # the hidden self-test room is joined by the selftest service only
+        ),
+        (
+            id,
+            ts,
+            id,
+            *(
+                [json.dumps(services.SERVICE_CHANNELS.get(id, ()))]
+                if services.is_service(id)
+                else []
+            ),
+        ),
+    )
+
+
 async def _insert_agent(
     conn: aiosqlite.Connection,
     *,
@@ -134,34 +165,8 @@ async def _insert_agent(
         "UPDATE agents SET lifetime=? WHERE id=?", (passport.lifetime_for(lifecycle), id)
     )
     await passport.assign(conn, id)
-    # Same rule as eng2's join_system_rooms: every seeded system channel (a background service only those it posts in); only #general wakes. The read cursor starts
-    # at "now" (TASK-084): a new agent does not see the hub's history as unread (it stays readable with get_history);
-    # without this a woken session spent its whole turn paging through backlog from before it existed.
-    # TASK-186: only PERMANENT agents join the shared system rooms. A temporary session (cc-mini-*, spawned children, ...) lives for hours
-    # and used to leave 16 "left (expired)" lines and a dead membership in every room; it reaches the hub through DMs and rooms it is invited to.
     if lifecycle == "permanent":
-        await conn.execute(
-            "INSERT OR IGNORE INTO members(room_id, agent_id, role, joined_at, notify, last_read_seq) "
-            "SELECT id, ?, 'member', ?, CASE name WHEN '#general' THEN 'mentions' "
-            "WHEN '#brain-inbox' THEN CASE WHEN ? = 'librarian' THEN 'all' ELSE 'none' END ELSE 'none' END, "
-            "COALESCE((SELECT MAX(seq) FROM messages), 0) "
-            "FROM rooms WHERE created_by='system' AND kind='channel' AND archived_at IS NULL"
-            + (
-                " AND name IN (SELECT value FROM json_each(?))"
-                if services.is_service(id)
-                else " AND name <> '#selftest'"  # the hidden self-test room is joined by the selftest service only
-            ),
-            (
-                id,
-                ts,
-                id,
-                *(
-                    [json.dumps(services.SERVICE_CHANNELS.get(id, ()))]
-                    if services.is_service(id)
-                    else []
-                ),
-            ),
-        )
+        await join_seeded(conn, id, ts)
     _, token = await issue_token(conn, id, token_expires_at)
     return Created(id=id, token=token, expires_at=expires_at)
 

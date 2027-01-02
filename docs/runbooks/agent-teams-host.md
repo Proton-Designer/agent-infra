@@ -175,6 +175,9 @@ Docker's machine is small (2 GB, no swap): what runs out of memory there is kill
 - One such job runs at a time. The others wait in a line of their own, before they join the test queue, so nothing else stands
   behind them: urgent first, then the release, then by arrival. One that has the turn and still waits for a test slot gives it
   back to an urgent or release job.
+- One whose own lane has no free slot (a drill behind a long drill) stands behind one that could start now, and gives the turn
+  back for it; a later job of its own lane that needs no Docker may then take the slot before it. The release's check keeps
+  the turn while it waits.
 - Before its turn starts the free memory in Docker's machine is read (`colima ssh -- free`). Under 700 MB it waits and names the
   two largest containers; after 10 minutes it starts anyway and says so. No answer from colima holds nobody. Nothing in Docker
   is stopped or removed.

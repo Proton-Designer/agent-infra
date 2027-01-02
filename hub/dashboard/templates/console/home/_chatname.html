@@ -1,0 +1,9 @@
+{# CHAT-NAMES: a chat asks for a name of its own. The purpose is the chat's own words: autoescaped, never marked safe. #}
+{% set q = x.chatname %}
+{% call dhead(x.item.title) %}<small><b class="k-{{ x.item.tone }}">{{ x.item.kind }}</b></small>{% endcall %}
+{% if error %}<p class="n-note bad" role="alert" data-qa="panel-error">{{ error }}</p>{% endif %}
+<section class="h-answer" data-part="answer" data-qa="chat-name"><h3>Your answer</h3>
+<p class="n-foot">On {{ q.door_label }}. Written by the chat: {{ q.purpose }}</p>
+{% if q.used_before %}<p class="n-foot" data-qa="chat-name-used">This name was {{ q.used_before }}. With a yes the chat gets its history.</p>{% endif %}
+<p class="n-foot">If you do nothing it gets no name. "For now" ends after a week without a call.</p>
+<form class="h-reply" hx-post="/dashboard/home-next/chat-name" hx-target="#hx-root" hx-swap="outerHTML" hx-disabled-elt="find button"><input type="hidden" name="request_id" value="{{ q.id }}"><button type="submit" name="answer" value="yes" class="primary">Yes, for now</button><button type="submit" name="answer" value="keep">Yes, keep</button><button type="submit" name="answer" value="no">No</button></form></section>

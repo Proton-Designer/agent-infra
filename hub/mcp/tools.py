@@ -22,7 +22,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import CallToolResult, ImageContent, TextContent
 from pydantic import Field
 
-from hub.agents import owner_view_lost, passport, personas, profile
+from hub.agents import owner_view_lost, passport, personas, personas_requests, profile
 from hub.agents import service as agents
 from hub.agents.label import owner_label
 from hub.auth.deps import AuthContext
@@ -324,7 +324,8 @@ async def list_agent_types(ctx: Context) -> dict[str, Any]:
 
 @tool(
     "Fill MY passport from a type template and/or set my one-line purpose (max 200 chars): register_self(type, purpose). The type "
-    "must fit my kind (and the librarian / mini-worker types are reserved for those ids). It changes no kind, tier or scope.",
+    "must fit my kind (and the librarian / mini-worker types are reserved for those ids). It changes no kind, tier or scope. A "
+    "chat that has no name of its own on a shared connector asks for one here: register_self(name, purpose), then Ayman taps once.",
 )
 async def register_self(
     ctx: Context,
@@ -332,10 +333,21 @@ async def register_self(
         str | None, Field(max_length=64, description="a template id from list_agent_types")
     ] = None,
     purpose: Annotated[str | None, Field(max_length=400)] = None,
+    name: Annotated[
+        str | None,
+        Field(max_length=40, description="only for a chat with no name yet: the one you ask for"),
+    ] = None,
 ) -> dict[str, Any]:
     who, state = hub_ctx(ctx)
     need(who, "hub:read")
     try:
+        if personas.ON and await personas_requests.shared(
+            state.db, who
+        ):  # never written on the connector itself
+            try:
+                return await personas_requests.ask(state.db, who, name, purpose)
+            except personas.PersonaError as e:
+                raise HubError(e.status, e.message) from e
         card = await passport.register_self(state.db, who.agent_id, type, purpose)
     except passport.PassportError as e:
         raise HubError(e.status, e.message) from e
