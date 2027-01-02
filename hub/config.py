@@ -201,7 +201,9 @@ class Settings(BaseSettings):
     lesson_cards: str = (
         ""  # "on": on Mondays a kind of send-back seen twice gets a card; else "would open"
     )
-    lesson_teams: str = "agent-hub"  # the teams whose reviews count for it, by id, with commas
+    lesson_teams: str = (
+        "agent-hub,agent-hub-2"  # the teams whose reviews count for it, by id, with commas
+    )
     worse_cards: str = ""  # "on": a card too when a number of the daily line got worse (needs incident_cards on); else practice
     # B3: a test message to the hub's own receiver and back each hour. "on": misses only "would open"; "cards": a card too
     message_probe: str = ""
