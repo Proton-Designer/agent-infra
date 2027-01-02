@@ -159,3 +159,44 @@ async def test_a_named_chat_is_told_about_itself_and_the_shared_connector_is_not
             assert (await ok(door, "briefing", persona=duet))["about_me"] == me
             for tool in ("whoami", "briefing"):
                 assert "about_me" not in await ok(door, tool)
+
+
+@with_env
+async def test_lists_and_whois_say_the_word_and_what_each_one_is_for(env: Env):
+    await env.agent("alice")
+    await env.agent("member")
+    await env.agent("node-mini", kind="sdk_worker")
+    await env.agent("chat", kind="claude_app", tier="public")
+    await env.agent("cloud", kind="chatgpt", tier="public")
+    db = env.app.state.db
+    await add_team(db, "member")
+    async with db.write() as c:
+        await c.execute("UPDATE teams SET status='stopped'")
+        await c.execute("""UPDATE agents SET wake='{"type":"tmux"}' WHERE id='member'""")
+    async with env.session("alice") as a:
+        rows = {x["id"]: x for x in parse(await a.call_tool("list_agents", {}))["agents"]}
+        assert rows["alice"]["reach"] == "rings"
+        assert rows["member"]["reach"] == "gone" and "is stopped" in rows["member"]["reach_note"]
+        assert "reachability" not in rows["member"]  # it said "reachable (doorbell)"
+        assert rows["chat"]["reach"] == "reads when opened"
+        assert rows["chat"]["reachability"].startswith("on demand")  # the older words stay
+        assert "reach" not in rows["node-mini"]  # a service reads nothing
+        assert rows["node-mini"]["purpose"].startswith("Service: hub-node on mini")
+        assert rows["member"]["purpose"].startswith("Engineer 1 of the team Hub Team")
+        card = parse(await a.call_tool("whois", {"agent_id": "member"}))["passport"]
+        assert card["reach"] == "gone" and "is stopped" in card["reach_note"]
+        assert card["reachability"] is None
+        card = parse(await a.call_tool("whois", {"agent_id": "node-mini"}))["passport"]
+        assert card["purpose_source"] == "service" and "reach" not in card
+    async with env.session("cloud") as s:  # an outside caller: the word, no team name
+        rows = parse(await s.call_tool("list_agents", {}))["agents"]
+        assert {x["id"]: x.get("reach") for x in rows}["member"] == "gone"
+        assert not any("reach_note" in x or "purpose" in x for x in rows)
+        card = parse(await s.call_tool("whois", {"agent_id": "member"}))["passport"]
+        assert card["reach"] == "gone" and "reach_note" not in card
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=env.app), base_url="http://127.0.0.1:8700"
+    ) as c:
+        auth = {"authorization": f"Bearer {env.tokens['cloud']}"}
+        r = await c.get("/v1/agents/member", headers=auth)
+        assert r.json()["presence"]["reach"] == "gone" and "stopped" not in r.text, r.text

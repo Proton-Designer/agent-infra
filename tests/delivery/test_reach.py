@@ -128,6 +128,24 @@ async def test_a_session_on_its_own_and_a_service(hub) -> None:
     assert "deaf" not in await reach.many(hub.db)
 
 
+async def test_a_bridged_agent_rings_when_it_answered_what_was_sent_to_it(hub) -> None:
+    boss = await hub.make("boss", scopes=WORK)
+    await agent(hub, "slack", "spectre")
+    first = await reach.one(hub.db, "slack")
+    assert first.word == reach.OPENED and "Slack bridge" in first.note
+    sent = await dm(hub, boss, "slack")  # on its way: nothing to judge yet
+    assert await word(hub, "slack") == reach.OPENED
+    await sql(hub, "UPDATE messages SET created_at=? WHERE id=?", (iso(-4000), sent["id"]))
+    assert await word(hub, "slack") == reach.OPENED  # not answered in time
+    row = await hub.db.fetchone("SELECT room_id FROM messages WHERE id=?", (sent["id"],))
+    await sql(
+        hub,
+        "INSERT INTO messages(id, room_id, sender_id, kind, body, created_at) VALUES ('reply1',?,'slack','text','ok',?)",
+        (row["room_id"], iso(-3990)),
+    )
+    assert await word(hub, "slack") == reach.RINGS
+
+
 async def test_the_sender_is_told_at_once_with_the_sentence_that_wakes_a_chat(hub) -> None:
     boss = await hub.make("boss", scopes=[*WORK, "hub:rooms"])
     await agent(hub, "chat", "claude_app", seen=-10)

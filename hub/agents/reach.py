@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from hub.agents.label import owner_label
+from hub.agents.profile import is_provisioner
 from hub.db.conn import Database
 
 RINGS, OPENED, GONE = "rings", "reads when opened", "gone"
@@ -70,8 +71,7 @@ def _service(a: Any) -> bool:
     """A background service: it has a token to do its own work, and nothing reads what is sent to it."""
     if a["id"] == "mini-worker" or _wake_type(a["wake"]) not in _CLIENT_WAKES:
         return False
-    # each machine's team provisioner is team-provisioner or team-provisioner-<machine> (the scope is not proof: many have it)
-    return a["kind"] in ("system", "sdk_worker") or f"{a['id']}-".startswith("team-provisioner-")
+    return a["kind"] in ("system", "sdk_worker") or is_provisioner(a["id"])
 
 
 def _heard(a: Any, now: datetime, within_s: int) -> bool:
@@ -113,8 +113,8 @@ def _member(a: Any, teams: list[Any], now: datetime) -> Reach | None:
 
 
 async def _answered(db: Database, agent_id: str, rings: list[Any], now: datetime) -> bool:
-    """`rings`: its doorbells that went out, newest first. The newest one old enough to judge decides; a newer one that was read
-    already counts at once."""
+    """`rings`: its doorbells that went out, newest first (with a room, a message a bridge carried to it: a reply there answers
+    too). The newest one old enough to judge decides; a newer one that was answered already counts at once."""
     for r in rings:
         at = datetime.fromisoformat(r["at"].replace("Z", "+00:00"))
         until = _iso(at + timedelta(seconds=ANSWER_S))
@@ -123,9 +123,27 @@ async def _answered(db: Database, agent_id: str, rings: list[Any], now: datetime
             (r["at"], until, agent_id),
         ):
             return True
+        if r["room_id"] and await db.fetchone(
+            "SELECT 1 FROM messages WHERE room_id=? AND seq>? AND sender_id=? AND created_at <= ? LIMIT 1",
+            (r["room_id"], r["seq"], agent_id, until),
+        ):
+            return True
         if until < _iso(now):
             return False
     return False
+
+
+async def _bridged(db: Database, a: Any, now: datetime) -> Reach:
+    """A bridge carries its messages (Slack) and records no doorbell: what was sent to it and whether it answered is the proof."""
+    carried = await db.fetchall(
+        "SELECT m.created_at AS at, m.room_id, m.seq FROM members mem JOIN rooms r ON r.id=mem.room_id"
+        " JOIN messages m ON m.room_id=mem.room_id WHERE mem.agent_id=? AND m.sender_id != ? AND m.created_at > ?"
+        " AND (r.kind='dm' OR m.mentions LIKE ?) ORDER BY m.seq DESC LIMIT 5",
+        (a["id"], a["id"], _iso(now - timedelta(seconds=LATELY_S)), f'%"{a["id"]}"%'),
+    )
+    if await _answered(db, a["id"], carried, now):
+        return _RINGS
+    return _later("the Slack bridge passes it on; no proof that it was read")
 
 
 async def _session(db: Database, a: Any, rings: list[Any], now: datetime) -> Reach:
@@ -133,6 +151,8 @@ async def _session(db: Database, a: Any, rings: list[Any], now: datetime) -> Rea
     wake, kind = _wake_type(a["wake"]), a["kind"]
     if a["connected"] or (kind in ("claude_code", "voice") and _heard(a, now, LIVE_S)):
         return _RINGS
+    if kind == "spectre":
+        return await _bridged(db, a, now)
     if kind == "human" and wake not in _CLIENT_WAKES:
         return _RINGS
     if kind == "claude_code" and wake in _HUB_RINGS:
@@ -178,7 +198,7 @@ async def many(
         teams.setdefault(t["agent_id"], []).append(t)
     rings: dict[str, list[Any]] = {}
     for r in await db.fetchall(
-        "SELECT agent_id, type, ok, error, at FROM wake_log WHERE at > ? AND type != 'suppressed'"
+        "SELECT agent_id, type, ok, error, at, '' AS room_id, 0 AS seq FROM wake_log WHERE at > ? AND type != 'suppressed'"
         + only("agent_id")
         + " ORDER BY at DESC",
         (_iso(now - timedelta(seconds=LATELY_S)), *args),
