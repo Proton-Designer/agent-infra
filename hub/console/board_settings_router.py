@@ -56,7 +56,7 @@ async def _body(request: Request, *, row: str = "", **more: Any) -> HTMLResponse
     data = await view.page(board._board(request), await _ctx(request), board._now())  # noqa: SLF001
     six = await board_mode(get_db(request), request.app.state.settings.board) == "on"
     # the tab strip is drawn again too: with the same tabs as on the whole page
-    data["bar"] = {"menu_six": six, "trial_tab": six and data["sorting"]["mode"] != "off"}
+    data["bar"] = {"menu_six": six, "trial_tab": six}
     return render(request, "console/_board_settings.html", **data, **more)
 
 

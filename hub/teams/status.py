@@ -59,6 +59,8 @@ def derive(
             resumes_at = datetime.fromtimestamp(ra, UTC).isoformat(timespec="seconds")
         if reason == "manual":
             reason = "paused by Ayman or the team lead (stays paused until resumed)"
+    if down and status == "provisioning":  # its first run waits for the machine: say so
+        reason = f"starts when the {down['label']} wakes"
     if down and status in (
         "running",
         "paused",

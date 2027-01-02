@@ -4,6 +4,7 @@ Its router stands before teams_router's: /work/tasks/new would else be read as a
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request
@@ -17,6 +18,7 @@ from hub.dashboard import auth
 from hub.dashboard.router import SECURITY_HEADERS, render
 from hub.db.conn import Database
 from hub.messages import attachments
+from hub.news import items as news_items
 from hub.rooms.errors import HubError
 from hub.teams import blockers, directives, pipeline, project_tasks
 
@@ -95,14 +97,17 @@ async def new_task(
     request: Request,
     project: str = "",
     more: str = "",
+    news: str = "",
     ctx: AuthContext = Depends(auth.owner),
 ) -> HTMLResponse:
     project = project if ID.match(project) else ""
+    story = await news_items.story(get_db(request), news) if ID.match(news) else None
     return render(
         request,
         "console/teams/_new_task.html",
         projects=await _projects(request, ctx),
         more=more == "1",
+        story=story,
         cards=await _open_cards(get_db(request)),
         g=await _goes(request, ctx, project),
     )
@@ -143,7 +148,7 @@ async def _named_card(db: Any, typed: str) -> str | None:
 # the fields of the form, each with the most it may hold
 FIELDS = {
     "project": 64, "title": 300, "details": 4000, "done_when": 300, "assignee": 64, "owner": 72, "priority": 8, "due": 10,
-    "start": 12, "reviewer": 64, "after": 300, "after_live": 1,
+    "start": 12, "reviewer": 64, "after": 300, "after_live": 1, "news": 64,
 }  # fmt: skip
 MAX_REQUEST = attachments.MAX_PER_MESSAGE * attachments.MAX_FILE + attachments.FRAMING
 
@@ -199,6 +204,7 @@ async def _create(
     reviewer: str,
     after: str,
     after_live: str,
+    news: str,
 ) -> Response:
     db, state = get_db(request), request.app.state
     project = project.strip()
@@ -210,6 +216,13 @@ async def _create(
     if not title.strip():
         return _err("say what needs doing")
     title, details = project_tasks.shorten(title, details)
+    also = None
+    if news:  # a story from the News drawer: its headline and link go with the task, marked as outside words
+        story = await news_items.story(db, news) if ID.match(news) else None
+        if story is None:
+            return _err("that story is no longer there", 404)
+        details = "\n\n".join(x for x in (details.strip(), news_items.words(story)) if x)
+        also = news_items.became_task(story, ctx.agent_id, datetime.now(UTC))
     owned = False
     try:
         waits = None
@@ -242,6 +255,7 @@ async def _create(
             done_when=done_when,
             reviewer=reviewer or None,
             after=waits,
+            also=also,
             attach=attachments.uploads(db, request.app.state.settings, ctx, files)
             if files
             else None,

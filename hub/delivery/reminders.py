@@ -60,6 +60,7 @@ ASKS: dict[str, str] = {
     "backlog_list": "t.state='submitted'",
     "blocked_cards": _WAITS,
     "blocker_passed": _WAITS,
+    "pad_waits": "t.state IN ('submitted','review')",
     "task_blocked": _WAITS,
     "needs_you": _WAITS,
     "input_required": f"{_OPEN} AND NOT (t.state='submitted' AND EXISTS ({_WAIT}))",  # the update that says a card waits, for whoever it rings

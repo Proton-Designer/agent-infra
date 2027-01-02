@@ -90,7 +90,7 @@
 @media (prefers-reduced-motion:reduce) { .cf-car { transition:none; } }
 
 .cp-sub #feed-state { display:none; } .ctop .rl-chip { display:none; }
-@media (hover:none), (max-width:800px) { #rooms .crl { padding-right:44px; } #rooms .crl .unread { position:absolute; right:44px; bottom:10px; } }
+@media (hover:none), (max-width:800px) { #rooms .crl { padding-right:44px; } #rooms .crl .unread { position:absolute; right:44px; bottom:10px; } #rooms .rl-row.has-unread .cprev { padding-right:46px; }  /* the number has its own room beside the words */ }
 
 .cg-h .rl-pick, .cfold > summary .rl-pick { width:28px; align-self:center; }
 /* touch screens and narrow windows: no hover, so the toolbar is a small row UNDER the bubble instead of beside it */

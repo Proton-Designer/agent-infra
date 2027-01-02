@@ -4,7 +4,7 @@
 <a class="rl-link crl" data-qa="room-link" data-qa-id="{{ r.id }}" href="/dashboard/channels/{{ r.id }}" hx-get="/dashboard/chat/pane/{{ r.id }}" hx-target="#cpane" hx-swap="innerHTML" hx-push-url="/dashboard/channels/{{ r.id }}">
 <span class="cav t{{ (r.title|length) % 5 }}{% if not r.dm %} ch{% endif %}" aria-hidden="true">{{ r.avatar }}{% if r.online %}<i class="od"></i>{% endif %}</span>
 <span class="cbody"><span class="ctop"><b class="ctitle">{{ r.title }}</b>{% for c in r.chips[:1] %}<span class="rl-chip">{{ c }}</span>{% endfor %}{% if r.last_ts %}<span class="ctime" data-dt="{{ r.last_ts }}">{{ r.last_ts|ctime }}</span>{% endif %}</span>
-<span class="cprev">{% if r.reason %}<span class="rl-why">{{ r.reason }}</span> {% endif %}{{ r.preview or r.topic or "No messages yet" }}</span></span>{% if r.unread %}<span class="unread" title="unread">{{ r.unread }}</span>{% endif %}</a>
+<span class="cprev">{% if r.reason %}<span class="rl-why">{{ r.reason }}</span> {% endif %}{{ r.preview or ("Team room" if r.topic == "Team room: " ~ r.title else r.topic) or "No messages yet" }}</span></span>{% if r.unread %}<span class="unread" title="unread">{{ r.unread }}</span>{% endif %}</a>
 <button type="button" class="cmenu" aria-haspopup="menu" aria-expanded="false" aria-label="Actions for {{ r.title }}" title="More">⋯</button>
 <div class="cmenu-pop" role="menu" hidden>
 <button type="button" role="menuitem" hx-post="/dashboard/chat/pin/{{ r.id }}" hx-vals='{"on":"{{ 0 if r.pinned else 1 }}"}' hx-swap="none">{{ "Unpin" if r.pinned else "Pin" }}</button>

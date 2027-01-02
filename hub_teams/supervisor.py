@@ -54,7 +54,7 @@ from hub_teams.api import ApiError, HubApi
 from hub_teams.provision import Provisioner
 from hub_teams.registry import Registry
 from hub_teams.resources import control as resource_control
-from hub_teams.resources import refresh
+from hub_teams.resources import refresh, renew
 from hub_teams.resources import store as resource_store
 from hub_teams.spec import Member, SpecError, TeamSpec, parse_spec, spec_dict_from_hub
 from hub_teams.teardown import Teardown
@@ -109,6 +109,9 @@ SHELL_DEAD_S = (
 TRANSCRIPT_FRESH_S = 60.0  # a transcript written this recently: someone is using the session
 LOST_ALERT_S = 900.0  # without its identity this long: say so (it may never look idle)
 # DISK-HYGIENE: said under Needs you below the first figure, again a day later while it lasts, over only above the second
+BUILD_ROOM_GB = (
+    15  # what may go in Docker is asked for here, a little before tests and builds are held
+)
 DISK_LOW = 20 * 2**30
 DISK_CLEAR = 25 * 2**30
 DISK_REPEAT_S = 86400.0
@@ -285,6 +288,8 @@ class TeamSupervisor:
         ] = {}  # DELIVERY-LOOP C: team -> {member: rung | skipped:<why> | no_pane}, reported next
         self._folder_orders: dict[str, tuple[Path, dict[str, Any]]] = {}  # item 44
         self._doorbells: dict[str, set[str]] = {}  # TASK-234: team -> members the hub asks to ring
+        self._renew_at: dict[str, float] = {}  # RM-3: team -> when its members were last looked at
+        self._renew_said: dict[str, str] = {}  # agent -> what held it, logged when that changes
         self._brain_said: dict[
             str, set[str]
         ] = {}  # team -> members the hub says may read the Brain
@@ -1178,8 +1183,119 @@ class TeamSupervisor:
             return
         for key in ("restart_at_idle", "restart_asked"):
             mem[key] = [a for a in mem.get(key, []) if a != m.agent_id]
+        if asked:  # `hub-card restart`, asked again, reads it
+            mem.setdefault("restarted", {})[m.agent_id] = time.time()
         self.launcher.settle_member(spec, m)
         self.log("asked_restart" if asked else "model_restart", team=spec.slug, member=m.agent_id)
+
+    # ------------------------------------------------------------------ RM-3: a session that has grown is started again
+    def _renew_pick(self, spec: TeamSpec, mem: dict[str, Any], status: str, now: float) -> str:
+        """The one member queued for a new start now, "" for none (`resources/renew.py` says when)."""
+        base = self.reg.base
+        if (
+            status != "running"
+            or now - self._renew_at.get(spec.slug, 0.0) < renew.LOOK_S
+            or not resource_control.on_for(base, "refresh", spec.slug, spec.lead.agent_id)
+            or resource_control.paused(base)
+        ):
+            return ""
+        self._renew_at[spec.slug] = now
+        done = renew.load(base)
+        still_open = isinstance(done["open"], dict) and now - float(done["open"]["at"]) < 6 * renew.GAP_S  # fmt: skip
+        if still_open or now - done["last"] < renew.GAP_S or mem.get("restart_at_idle"):
+            return ""
+        if refresh.releasing(jobs.state_dir()):
+            return ""
+        busy = {*mem.get("ops", {}), *mem.get("stopped_members", []), *mem.get("asleep", {}), *mem.get("ring_owed", {})}  # fmt: skip
+        procs, grown = self.procs(), []
+        for m in spec.members:
+            if spec.observed(m) or m.agent_id in busy or not renew.may_ever(m.agent_id, spec.lead.agent_id):  # fmt: skip
+                continue
+            if now - float(done["members"].get(m.agent_id) or 0) < renew.AGAIN_S:
+                continue
+            claude = self._proc(spec, m, procs)
+            size = host_metrics.footprint_of(claude.pid) if claude else None
+            if size is not None and size >= refresh.SESSION_BYTES:
+                grown.append((size, m))
+        for size, m in sorted(grown, key=lambda x: -x[0]):
+            sid = identity.restorable_session(launcher.member_dir(spec, m), m.session_id, self._transcript)  # fmt: skip
+            why = self._renew_held(spec, m, sid)
+            if why != self._renew_said.get(m.agent_id):
+                self._renew_said[m.agent_id] = why
+                if why:
+                    self.log("refresh_held", team=spec.slug, member=m.agent_id, why=why[:200])
+            # asked last: a pause that came while the hub was asked
+            if why or not sid or resource_control.paused(base):
+                continue
+            renew.taken(base, m.agent_id, spec.slug, size, sid, now)
+            for key in ("restart_at_idle", "restart_asked"):
+                mem[key] = [*mem.get(key, []), m.agent_id]
+            return m.agent_id
+        return ""
+
+    def _renew_held(self, spec: TeamSpec, m: Member, sid: str | None) -> str:
+        """Why this member is not started again now; "" when nothing is against it."""
+        talk = self._transcript(sid) if sid else None
+        here = [words for _, words in self._held_now(spec, m, refresh.QUIET_S)]
+        if talk is not None:
+            plan = spec.team_dir / f"RESUME_PLAN-{m.agent_id}.md"
+            here += [w for w in [renew.handoff(plan, refresh.last_word(talk))] if w]
+        if here:
+            return "; ".join(here)
+        try:
+            return "; ".join(self.api.sleep_reasons(self.host, m.agent_id))
+        except HUB_AWAY as e:
+            return f"the hub could not be asked ({type(e).__name__})"
+
+    def _renew_settle(self, agent: str, mem: dict[str, Any], now: float) -> None:
+        """After the pass: closed and opened again, or nothing happened and it does not stay queued."""
+        if agent not in mem.get("restart_asked", []):
+            return
+        for key in ("restart_at_idle", "restart_asked"):
+            mem[key] = [a for a in mem.get(key, []) if a != agent]
+        mem.get("restart_wait", {}).pop(agent, None)
+        renew.put_off(self.reg.base, agent, now)
+        self.log("refresh_put_off", member=agent)
+
+    def _renew_look(self, spec: TeamSpec, mem: dict[str, Any], status: str, now: float) -> None:
+        """Did the last one come back in its conversation, and what did it free? Also while paused or switched off."""
+        base = self.reg.base
+        done = renew.load(base)
+        was = done["open"]
+        if not isinstance(was, dict) or was.get("team") != spec.slug or now - float(was["at"]) < renew.SEEN_S:  # fmt: skip
+            return
+        agent = str(was["agent"])
+        m = next((x for x in spec.members if x.agent_id == agent), None)
+        if m is None or status != "running" or agent in mem.get("stopped_members", []) or agent in mem.get("asleep", {}):  # fmt: skip
+            renew.save(base, {**done, "open": None})  # closed by somebody since: nothing to judge
+            return
+        claude = self._proc(spec, m, self.procs())
+        size = host_metrics.footprint_of(claude.pid) if claude else None
+        back = claude is not None and size is not None and identity.session_of(claude.command) == was["session"]  # fmt: skip
+        if not back and now - float(was["at"]) < renew.GONE_S:
+            return
+        before = int(was["bytes"])
+        if back and size is not None:
+            renew.save(base, {**done, "open": None})
+            renew.note(base, f"refreshed {agent}: {renew.mb(before)} to {renew.mb(size)} MB, same conversation", before - size, now)  # fmt: skip
+            self.log("refreshed", team=spec.slug, member=agent, before_mb=renew.mb(before), after_mb=renew.mb(size))  # fmt: skip
+            return
+        lead = spec.lead.agent_id
+        resource_control.join(base, "refresh", spec.slug, lead, lead, False)
+        try:
+            self.api.send_dm(
+                lead,
+                f"{agent} was started again because its session had grown, and is not back in its conversation after "
+                f"{int(renew.GONE_S // 60)} minutes. Please look at it. Your team is off the refresh list until you join it again.",
+                {"kind": "team_refresh_failed", "team_id": spec.slug, "agent_id": agent},
+            )
+        except HUB_AWAY as e:  # it stays open for an hour, so a later look says it
+            self.log("refresh_untold", team=spec.slug, member=agent, error=str(e)[:120])
+            if now - float(was["at"]) < 6 * renew.GAP_S:
+                return
+        renew.save(base, {**done, "open": None})
+        renew.note(base, f"{agent} did not come back after its refresh: its team is off the list", 0, now)  # fmt: skip
+        self.log("refresh_failed", team=spec.slug, member=agent)
 
     def _holds(self, spec: TeamSpec, m: Member) -> list[str]:
         """What this machine sees against closing the member now: the practice log's own look, made fresh."""
@@ -1893,8 +2009,22 @@ class TeamSupervisor:
         now = self.clock()
 
         def send(line: str, data: dict[str, Any]) -> None:
-            self.api.send_dm("ayman", line, data)
+            """Room that runs short is the leads' to act on, on a machine where they can; Ayman hears when that one is about to
+            stop, and all of their own Mac's: a plain message, which never rings the phone (attention.py: no class, no push)."""
+            failed: Exception | None = None
+            theirs = self.host.lower() not in history.leads_hosts()
+            to = ("ayman",) if data["urgent"] or theirs else resource_control.approvers()
+            for who in to:
+                try:
+                    self.api.send_dm(who, line, data)
+                except Exception as e:  # noqa: BLE001  one of them unreachable: the other still hears it
+                    failed = e
+                else:
+                    sent_to.append(who)
+            if failed and not sent_to:
+                raise failed
 
+        sent_to: list[str] = []
         if resource_store.fresh(self.reg.base, now):
             newest = history.tail(self.reg.base / history.FILE)
             sent = history.warn(self.reg.base, self.host, newest, now, send)
@@ -2032,6 +2162,45 @@ class TeamSupervisor:
         said.write_text(json.dumps({"at": now}))  # only once it was really sent
         self.log("disk_low", free=left)
 
+    def check_build_room(self, now: float, free: Callable[[], int] = disk_free) -> None:
+        """Under BUILD_ROOM_GB, before `agent-job` holds tests and builds (jobs.MIN_FREE_GB): the Agent Hub leads and the lead of every team that runs
+        here are told, once a day, what may go and by whom. Nothing of Docker is ever cleared from here."""
+        said = self.reg.base / "build_room.json"
+        left = free()
+        if left >= BUILD_ROOM_GB * 1e9:
+            return
+        try:
+            last = float(json.loads(said.read_text())["at"])
+        except (OSError, ValueError, KeyError, TypeError):
+            last = 0.0
+        if now - last < DISK_REPEAT_S:
+            return
+        try:  # the clean pass's own list of half an hour ago at most
+            listed = json.loads((self.reg.base / "clean-report.json").read_text())
+            rows = [str(x).split("\t") for x in listed["docker_listed_only"]["docker_by_its_count"]]
+            cache = next((f", by Docker's count {r[2]} of it unused" for r in rows if r[0] == "Build Cache" and len(r) > 2), "")  # fmt: skip
+        except (OSError, ValueError, KeyError, TypeError):
+            cache = ""
+        line = (
+            f"Disk on {self.host}: {left / 1e9:.1f} GB free; under {jobs.MIN_FREE_GB} tests and builds wait. What may go is Docker's build cache{cache}: "
+            "the lead whose builds filled it runs `docker builder prune --filter until=48h` (no -a), with nothing building, and "
+            "lists `docker system df` before and after. Never an image or a volume."
+        )
+        running = [got[0].lead.agent_id for t in self.reg.slugs() if (got := self.reg.load(t)) and got[1] == "running"]  # fmt: skip
+        told = False
+        for who in dict.fromkeys([*resource_control.approvers(), *running]):
+            try:
+                self.api.send_dm(who, line, {"kind": "build_room", "host": self.host})
+                told = True
+            except (
+                HUB_AWAY
+            ) as e:  # one that is gone must not keep it from the others, nor send it to them twice
+                self.log("build_room_untold", to=who, error=str(e)[:120])
+        if not told:  # the hub is away: nobody has heard it, so the next look says it
+            return
+        said.write_text(json.dumps({"at": now}))
+        self.log("build_room", free=left)
+
     def check_scratch(self, now: float) -> None:
         """SCRATCH-SWEEP: one DM a day while a scratchpad on this machine stays over its cap after the sweep (scripts/disk_sweep.py
         writes scratch_over.json; its absence means all is within the cap)."""
@@ -2124,6 +2293,7 @@ class TeamSupervisor:
                     )
                 try:
                     self.check_disk(self.clock())
+                    self.check_build_room(self.clock())
                     self.check_scratch(self.clock())
                 except Exception as e:  # noqa: BLE001  tried again next time
                     clean = clean and hub_away(e)
@@ -2699,6 +2869,8 @@ class TeamSupervisor:
         # members: crash restarts, compaction, pending model restarts
         facts: list[dict[str, Any]] = []
         compacting_now = any(op.get("phase") for op in mem.get("ops", {}).values())
+        self._renew_look(spec, mem, status, now)
+        renewing = self._renew_pick(spec, mem, status, now)
         for m in spec.members:
             alive = self.launcher.member_alive(spec, m)
             if not alive:
@@ -2762,6 +2934,8 @@ class TeamSupervisor:
                 )
             )
             facts.append({"agent_id": m.agent_id, "state": state, "ctx_pct": pct, "at": _iso(now)})
+        if renewing:
+            self._renew_settle(renewing, mem, now)
         self.reg.save_memory(spec.slug, mem)
         self._report(spec, now, status, facts)
         self.ring_doorbells(spec, status, mem)

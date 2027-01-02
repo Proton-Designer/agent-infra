@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from hub_teams import launcher
-from hub_teams.supervisor import TeamSupervisor
+from tests.hub_teams.fakes import bare_supervisor
 
 SRC = launcher.repo_root() / "scripts" / "git-hooks" / "pipeline-refs"
 
@@ -19,8 +19,7 @@ SRC = launcher.repo_root() / "scripts" / "git-hooks" / "pipeline-refs"
 class Rig:
     def __init__(self, truth: bool = True):
         self.events: list[tuple[str, dict[str, Any]]] = []
-        sup: Any = object.__new__(TeamSupervisor)
-        sup._hooks_fresh = set()
+        sup: Any = bare_supervisor()
         sup._log = lambda e, k: self.events.append((e, k))
         sup.launcher = SimpleNamespace(pipeline_truth=truth)
         self.sup = sup

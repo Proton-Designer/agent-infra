@@ -42,6 +42,24 @@ def _goes_in(note: Note, now: datetime) -> str:
     return f"Goes out in {left} s" if left < 60 else f"Goes out in {round(left / 60)} min"
 
 
+def _overall(n: Note) -> dict[str, str]:
+    """A note that went out says in one word what has become of its tasks; any other keeps its own."""
+    stages = [r.stage for r in n.routes if r.state == "sent"]
+    if n.state != "sent" or not stages:
+        return {}
+    if all(s == "Done" for s in stages):
+        return {"word": "Done", "tone": "ok"}
+    if any(
+        s in ("Waits for you", "Not picked up", "Failed") or s.startswith("Stuck") for s in stages
+    ):
+        return {"word": "Needs you", "tone": "warn"}
+    if any(s.startswith("Being tried") for s in stages):
+        return {"word": "Being tried", "tone": "go"}
+    if any(s.startswith("Blocked") for s in stages):
+        return {"word": "Blocked", "tone": "go"}
+    return {}
+
+
 def _row(n: Note, now: datetime) -> dict[str, Any]:
     text = n.text.strip()
     return {
@@ -52,11 +70,11 @@ def _row(n: Note, now: datetime) -> dict[str, Any]:
             {
                 "id": r.id, "title": clean(r.title, 80), "name": clean(r.name, 80), "chosen": r.chosen, "state": r.state,
                 "project": clean(r.project, 80), "guesses": r.guesses, "why": clean(r.why, 200), "task": r.task_id,
-                "stage": r.stage, "movable": r.state == "sent" and r.stage in ("", "Not started yet"),
+                "stage": r.stage, "movable": r.state == "sent" and r.stage in ("", "Not started yet", "Not picked up"),
             }
             for r in n.routes
         ],
-    }  # fmt: skip
+    } | _overall(n)  # fmt: skip
 
 
 async def note_rows(state: Any, now: datetime) -> list[dict[str, Any]]:

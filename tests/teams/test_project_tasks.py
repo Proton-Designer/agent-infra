@@ -440,6 +440,46 @@ async def test_a_hub_that_stops_in_the_middle_of_a_move_leaves_the_one_card(
     assert await rows(hub) == before
 
 
+@pytest.mark.parametrize(
+    "fails", ["reading the new card", "telling the board", "the checker", "nothing"]
+)
+async def test_a_card_that_moved_is_no_error_whatever_fails_after_it(
+    hub,  # noqa: F811
+    to_move,
+    monkeypatch,
+    fails,
+):
+    """The move is written: the caller hears that and what did not work, and the new holder is told all the same."""
+    task, second = to_move
+    checker = "kg2-engineer-2"
+    monkeypatch.setattr(reviews.truth, "ON", True)
+    async with hub.db.write() as c:
+        await c.execute("UPDATE tasks SET state='submitted' WHERE message_id=?", (task,))
+    await reviews.request(hub.db, OWNER, task, checker, again=False)
+
+    async def broken(*a, **kw):
+        raise RuntimeError("the disk is full")
+
+    if fails == "reading the new card":
+        monkeypatch.setattr(pipeline, "get_task", broken)
+    elif fails == "telling the board":
+        monkeypatch.setattr(project_tasks.cm, "emit", broken)
+    elif fails == "the checker":
+        monkeypatch.setattr(reviews, "check_reviewer", broken)
+    out = await project_tasks.set_task_project(hub.db, hub.app.state, OWNER, task, second)
+    new = await row(hub, out["id"])
+    assert (new["state"], new["team_id"], new["goal_id"]) == ("submitted", "other", second)
+    assert new["assignee_id"] == out["assignee_id"] == "other-lead-1" and out["team_id"] == "other"
+    assert (await row(hub, task))["state"] == "canceled"
+    assert "Moved to the Other team team" in out["note"] and checker in out["note"]
+    early = fails in ("reading the new card", "telling the board")
+    assert ("It moved, but" in out["note"]) is early, out["note"]
+    told = await hub.db.fetchall(
+        "SELECT body FROM messages WHERE room_id LIKE 'dm:%' AND room_id LIKE '%other-lead-1%' AND body LIKE 'Yours now:%'"
+    )
+    assert len(told) == int(early) and all(out["id"] in r["body"] for r in told)
+
+
 async def test_a_card_that_changes_while_it_is_moved_stays_and_no_second_one_appears(
     hub,  # noqa: F811
     to_move,

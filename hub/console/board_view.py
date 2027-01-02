@@ -168,6 +168,7 @@ async def page(board: Board, now: datetime, query: str = "") -> dict[str, Any]:
         "changes": await _changes(board),
         "items": items,
         "known": await _known(board, now),
+        "offers": await _offers(board.db),
         "noticed": await _noticed(board, now),
         "card": await board.db.fetchone("SELECT text, built_at FROM fact_cards"),
         "query": query,
@@ -273,6 +274,22 @@ async def _known(board: Board, now: datetime) -> list[dict[str, Any]]:
         {"now": facts.iso(now), "him": facts.OWNER},
     )
     return [_fact(board, r, f"fact-{i}") | {"doubt": bool(r["unconfirmed_since"])} for i, r in enumerate(rows)]  # fmt: skip
+
+
+async def _offers(db: Database) -> list[dict[str, str]]:
+    """Names the hub already holds that are not saved about him yet: his domains and his teams. Nothing is saved without a tap."""
+    saved = {r["norm"] for r in await db.fetchall("SELECT norm FROM fact_aliases")}
+    rows = await db.fetchall(
+        "SELECT name, 'venture' AS kind, 0 AS o, position AS p FROM domains WHERE parent_id IS NULL"
+        " UNION ALL SELECT name, 'project', 1, 0 FROM teams WHERE status != 'archived' ORDER BY o, p, name LIMIT 30"
+    )
+    out: list[dict[str, str]] = []
+    for r in rows:
+        norm = words.key(r["name"])
+        if norm and norm not in saved:
+            saved.add(norm)
+            out.append({"name": clean(r["name"], 80), "kind": r["kind"]})
+    return out
 
 
 async def category_of(db: Database, subject: str, attribute: str) -> facts.Category:

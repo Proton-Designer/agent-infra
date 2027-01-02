@@ -110,6 +110,7 @@ from hub.rooms.api import router as rooms_router
 from hub.rules import service as rules
 from hub.rules import tick as rules_tick
 from hub.rules.api import router as rules_router
+from hub.scratch import follow
 from hub.scratch import service as scratch
 from hub.scratch.router import ClaudeRouter
 from hub.teams import ask_owner, blocked_clock, card_folders, cloud_members, derive, scope, truth
@@ -303,6 +304,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await quota.switch_off(db, app.state.notifier)
         # TASK-242: always on, so what already waits for a role still goes out if the flag is turned off
         role_task = alive.start("messages to roles", 600, roles.loop(db, app.state))
+        attention.LEVEL_DEFAULT = settings.alert_levels
         attention.configure(
             settings.attention,
             settings.attention_budget,
@@ -329,6 +331,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         derive.ON = settings.pipeline_truth and settings.pipeline_derive
         blocked_clock.MODE = settings.blocked_clock
+        follow.DEFAULT = settings.idea_chain
         card_folders.configure(settings.card_folders)
         truth_task = (
             alive.start("board against git", 2700, truth.loop(db, app.state))

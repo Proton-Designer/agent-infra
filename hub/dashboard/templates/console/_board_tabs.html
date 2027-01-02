@@ -16,5 +16,6 @@
 <nav class="n-tabs" aria-label="{{ label }}">
 {% for key, words, href in items %}<a href="{{ href }}"{% if key == here %} class="on" aria-current="page"{% endif %}>{{ words }}</a>{% endfor %}
 </nav>
+{% if here == "agents" and label == "Agents" %}<button type="button" class="t-btn primary sm tab-add" data-qa="agent-add" data-drawer="/dashboard/agents/register">+ Add</button>{% endif %}
 {% if alerts_on is defined %}{% include "console/_board_bell.html" %}{% endif %}
 </div>
