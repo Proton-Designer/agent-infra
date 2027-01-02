@@ -3,7 +3,7 @@
 <section class="h-padbox" id="scratch" aria-labelledby="pad-h" data-qa="pad">
 <div class="n-bar"><h2 id="pad-h">Scratch pad</h2><span class="n-hint">Write it down. Haiku turns it into tasks and hands them out.</span></div>
 <form id="pad-form" class="h-padform" hx-post="/dashboard/home-next/pad/add" hx-target="#pad-list" hx-swap="outerHTML" hx-disabled-elt="find button">
-<textarea id="pad-text" name="text" rows="1" maxlength="{{ pad.max }}" placeholder="An idea, a task, or several at once…" aria-label="Write a note" enterkeyhint="done" required></textarea>
+<textarea id="pad-text" name="text" rows="1" maxlength="{{ pad.max }}" placeholder="{{ 'A note or a task…' if b.stream is defined else 'An idea, a task, or several at once…' }}" aria-label="Write a note" enterkeyhint="done" required></textarea>
 <button type="submit" class="primary" id="pad-add">Add</button>
 </form>
 {% include "console/home/_pad.html" %}

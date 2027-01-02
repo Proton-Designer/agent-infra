@@ -19,7 +19,7 @@ from fastapi.responses import HTMLResponse, Response
 from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
 from hub.console import board_owners_view as owners_view
-from hub.console import home, needs_card
+from hub.console import home, needs_card, stream_view
 from hub.console import home_next_view as view
 from hub.console.compress import Compressed
 from hub.console.text import clean
@@ -86,9 +86,19 @@ async def _body_data(request: Request, v: view.Ctx) -> dict[str, Any]:
     from hub.console.news_router import side as news_side
 
     owner = request.headers.get("x-home-owner", "")[:KEY]
+    work = request.headers.get("x-home-part") == "work"
+    b = await view.body(v, owner=owner) | {"news": await news_side(request)}
+    if not work and await stream_view.on(v.db):
+        b["stream"] = await stream_view.build(
+            v.db, v.ctx.agent_id, v.rows, [p for p in v.open if p.state != "done"], v.now
+        )
+        b["count"] = b["stream"]["count"]  # one number everywhere: what needs an answer
+        b["teams"] = view.team_cards(v, b["stream"]["ask"])
+        # only a chat row can be "only to read", and each of those may be dismissed
+        b["read_dismissable"] = [x["row"] for x in b["stream"]["read"] if x["row"]]
     return {
-        "b": await view.body(v, owner=owner) | {"news": await news_side(request)},
-        "part": "work" if request.headers.get("x-home-part") == "work" else "",
+        "b": b,
+        "part": "work" if work else "",
         "show_hidden": request.headers.get("x-home-hidden") == "1",
     }
 
@@ -224,6 +234,17 @@ async def page(request: Request) -> Response:
     data = await page_context(request, got)
     say_count(chrome["bar"], data["b"]["count"])
     return render(request, "console/home/page.html", **data, **chrome)
+
+
+@router.post("/home-next/style")
+async def style(
+    request: Request, to: Literal["stream", "old"] = Form(), ctx: AuthContext = Depends(_him)
+) -> Response:
+    """Which Home he sees: the stream, or the one before it."""
+    await stream_view.choose(get_db(request), to == "stream")
+    async with get_db(request).write() as c:
+        await audit(c, ctx.agent_id, "dashboard.home_style", to, {"ip": client_ip(request)})
+    return Response(status_code=204, headers={"HX-Refresh": "true"})
 
 
 @router.get("/home-next/body", response_class=HTMLResponse)

@@ -5,6 +5,8 @@
   "use strict";
   var doc = document, box = doc.getElementById("h-map");
   if (!box || !doc.createElement("canvas").getContext) return;
+  /* HOME-STREAM: on a wide screen the stream is Home's picture and this map is on Agents */
+  if (doc.querySelector(".hx.stream") && window.matchMedia("(min-width: 761px)").matches) return;
   var canvas = doc.createElement("canvas"), g = canvas.getContext("2d"), tip = doc.createElement("div"), btn = doc.createElement("button");
   var list = doc.createElement("nav"), say = doc.getElementById("h-mapsay");
   var OFF = "os-map-off", still = window.matchMedia("(prefers-reduced-motion: reduce)");

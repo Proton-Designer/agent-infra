@@ -38,19 +38,25 @@ def asks(text: str) -> bool:
 # where a sentence ends for certain: before a capital, so "e.g. the", "no. 5" and "2. the" stay whole; a flattened list's
 # mark parts sentences only after a stop or a colon, so "the hub - or wait" stays whole
 _SENTENCE = re.compile(r"(?<=[.?!])\s+(?=[A-Z\"'(])|(?<=[.?!:])\s+[-*•]\s+")
+LONG = 140  # a message longer than this is not itself the question
 _POINTS_BACK = re.compile(
     r"(?:is (?:that|this)|ok|okay)\b", re.I
 )  # says nothing without the one before
 
 
+def question_of(text: str) -> str:
+    """The words a message is asked in, for Home and the widget alike: a long one (a report with a question somewhere in it)
+    gives its question, if it has one."""
+    return asking_sentence(text) if len(text) > LONG else text
+
+
 def asking_sentence(text: str) -> str:
-    """The sentence of a long text that asks: the first with a question mark, else the first `asks` takes. The whole text when
-    none does (it counted for another reason, such as a required ack) or when the pick reads like the middle of one."""
+    """The first sentence of a long text that has a question mark. The whole text when none has one (a report with a "please"
+    in it is still told from its start) or when the pick reads like the middle of a sentence."""
     parts = [p.strip() for p in _SENTENCE.split(text or "") if p.strip()]
-    found = [i for i, p in enumerate(parts) if asks(p)]
-    if not found:
+    i = next((i for i, p in enumerate(parts) if "?" in _URL.sub("", p)), None)
+    if i is None:
         return text
-    i = next((i for i in found if "?" in _URL.sub("", parts[i])), found[0])
     chosen = parts[i]
     if chosen[0].islower() or chosen[0].isdigit():
         return text
