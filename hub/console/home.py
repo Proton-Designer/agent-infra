@@ -605,6 +605,15 @@ def pills(t: dict[str, Any], rows: list[dict[str, Any]], teams: list[dict[str, A
     ]  # fmt: skip
 
 
+async def _only_to_read(db: Database, owner: str, rows: list[dict[str, Any]]) -> int:
+    """HOME-STREAM: one number everywhere. With the stream on, a row that asks nothing (news, a fault) is not counted."""
+    from hub.console import answerable, stream_view
+
+    if not await stream_view.on(db):
+        return 0
+    return len(rows) - len((await answerable.split(db, owner, rows)).answer)
+
+
 async def top_pills(
     db: Database, app_state: Any, owner: str, system: dict[str, Any], now: datetime
 ) -> tuple[int, list[dict[str, Any]]]:
@@ -627,6 +636,7 @@ async def top_pills(
         open_ones = await projects.list_projects(db)
         count += sum(1 for p in open_ones if not p.owners and p.state == "open")
         count += sum(len(x) for x in await board_view.asked(app_state.board, now))
+        count -= await _only_to_read(db, owner, card["rows"])
     t = tiles(card["rows"], teams, await _online_count(db), system)
     t["needs"]["n"] = count
     pushes = await attention.status(db) if attention.ON else None
