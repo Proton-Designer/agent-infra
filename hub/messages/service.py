@@ -301,6 +301,8 @@ async def send_message(
     check: Callable[[Any], Awaitable[None]]
     | None = None,  # the caller's own rule, run inside the write that stores the message; raises to refuse
     card_event: bool = False,  # hub code telling of a card event (see migration 077): outside the loop limits
+    stored: Callable[[Any, str], Awaitable[None]]
+    | None = None,  # the caller's writes that stand or fall with this message (its id): run in its write, not for a repeat
 ) -> dict[str, Any]:
     if "hub:send" not in ctx.scopes:
         await rooms.deny(db, ctx, "message.send", room_ref, (403, "missing scope hub:send"))
@@ -373,6 +375,7 @@ async def send_message(
             from_hub or ctx.agent_id == "system",
             check=check,
             card_event=card_event,
+            stored=stored,
         )  # fmt: skip
     except _Break as e:
         code = "hop_limit" if e.stop.rec.kind == "hop" else "pair_limit"
@@ -433,6 +436,7 @@ async def _insert(
     hubs_words: bool = False,  # written by hub code: its text is not read for @names
     check: Callable[[Any], Awaitable[None]] | None = None,
     card_event: bool = False,
+    stored: Callable[[Any, str], Awaitable[None]] | None = None,
 ) -> dict[str, Any]:
     explicit = mentions  # SEND-ONLY-FORWARD copies go for names the sender typed, not for @everyone
     async with db.write() as c:
@@ -615,6 +619,8 @@ async def _insert(
         await audit(c, ctx.agent_id, "message.send", room["id"], {"id": msg_id, "seq": seq})
         # SEND-ONLY-FORWARD: after the attachments and the audit of the original, in the same transaction
         extra = await forward.apply(c, ctx, room, seq, explicit)
+        if stored:
+            await stored(c, msg_id)
         # LAST: nothing that can fail comes after the row that says "this was sent"
         if client_msg_id:
             await c.execute(

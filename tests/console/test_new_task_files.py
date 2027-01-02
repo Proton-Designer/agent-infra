@@ -3,11 +3,15 @@ copied along when the task is posted again for somebody else."""
 
 from __future__ import annotations
 
+import io
+
 import pytest
 
 from hub.auth import scopes as sc
 from hub.auth.deps import AuthContext
 from hub.messages import attachments
+from hub.messages import service as messages
+from hub.rooms.errors import HubError
 from hub.teams import project_tasks
 from tests.console.test_console import HX
 from tests.console.test_new_task import setup
@@ -172,3 +176,68 @@ async def test_line_breaks_of_a_multipart_form_count_and_are_stored_as_one(hub):
     assert r.status_code == 200, r.text
     got = await hub.db.fetchone("SELECT body, data FROM messages WHERE id=?", (r.json()["id"],))
     assert "\r" not in got["body"] and "\\r" not in got["data"]
+
+
+async def waiting(hub, tmp_path):
+    """Files no message has: their names, and how many files lie on the disk."""
+    rows = await hub.db.fetchall("SELECT name FROM attachments WHERE message_id IS NULL")
+    disk = [p for p in (tmp_path / "attachments").rglob("*") if p.is_file()]
+    return [r["name"] for r in rows], len(disk)
+
+
+async def chat_upload(hub):
+    """A file he sent up for a chat and has not sent yet: nobody else's business."""
+    from starlette.datastructures import UploadFile
+
+    room = await hub.db.fetchone("SELECT id FROM rooms LIMIT 1")
+    up = UploadFile(io.BytesIO(b"for the chat"), filename="chat.txt")
+    await attachments.save_upload(hub.db, hub.app.state.settings, OWNER, {"id": room["id"]}, up)
+
+
+@pytest.mark.parametrize("where", ["team project", "no project"])
+async def test_a_post_that_is_refused_leaves_no_file_waiting(hub, tmp_path, monkeypatch, where):
+    c, pid = await setup(hub)
+    await chat_upload(hub)
+
+    async def refuse(*a, **k):
+        raise HubError(429, "slow down")
+
+    monkeypatch.setattr(messages, "_insert", refuse)
+    project = pid if where == "team project" else "none"
+    for _ in range(12):  # twice the files that fit under the limit of unsent ones
+        r = await post(c, ("a.pdf", PDF), ("b.txt", b"two"), project=project, title="Too fast")
+        assert r.status_code == 429 and "slow down" in r.text, r.text
+    assert await waiting(hub, tmp_path) == (["chat.txt"], 1)
+    monkeypatch.undo()
+
+
+async def test_a_file_refused_while_saving_takes_those_before_it_along(hub, tmp_path, monkeypatch):
+    c, pid = await setup(hub)
+    monkeypatch.setattr(attachments, "MAX_PENDING", 2)
+    await chat_upload(hub)
+    r = await post(c, ("a.pdf", PDF), ("b.txt", b"two"), project=pid, title="One too many")
+    assert r.status_code == 409 and "unsent attachments" in r.text, r.text
+    assert await waiting(hub, tmp_path) == (["chat.txt"], 1)
+
+
+async def test_a_move_that_is_refused_leaves_no_copy_waiting(hub, tmp_path, monkeypatch):
+    c, pid = await setup(hub)
+    first = (await post(c, ("brief.pdf", PDF), project=pid, title="Stays")).json()["id"]
+    await hub.make("helper")
+
+    async def refuse(*a, **k):
+        raise HubError(429, "slow down")
+
+    monkeypatch.setattr(messages, "_insert", refuse)
+    with pytest.raises(HubError, match="slow down"):
+        await project_tasks.set_task_holder(hub.db, hub.app.state, OWNER, first, "helper")
+    assert await waiting(hub, tmp_path) == ([], 1)  # the card's own file is the one on the disk
+    assert len(await files_of(hub, first)) == 1
+
+
+async def test_what_went_out_is_never_dropped(hub, tmp_path):
+    c, pid = await setup(hub)
+    first = (await post(c, ("brief.pdf", PDF), project=pid, title="Sent")).json()["id"]
+    [row] = await files_of(hub, first)
+    await attachments.drop_unsent(hub.db, hub.app.state.settings, OWNER, [row["id"]])
+    assert (await c.get(f"/dashboard/attachments/{row['id']}")).content == PDF

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 
 import pytest
 
@@ -373,3 +374,109 @@ async def test_a_moved_card_keeps_its_checker_or_says_it_was_dropped(hub, monkey
     out = await project_tasks.set_task_project(hub.db, hub.app.state, OWNER, task, theirs)
     assert "dropped" not in out["note"]
     assert [x["reviewer_id"] for x in await reviews.named(hub.db, out["id"])] == [checker]
+
+
+@pytest.fixture
+async def to_move(hub):  # noqa: F811
+    """A card somebody works on, and the project of another team it is to go to."""
+    await make_team(hub)
+    await make_team(hub, "other", "Other team")
+    first, second = (
+        await project(hub, {"team_id": "kg2"}),
+        await project(hub, {"team_id": "other"}, "Second"),
+    )
+    task = (await add(hub, first, assignee=E1))["id"]
+    await pipeline.move_task(hub.db, hub.app.state, agent(E1), task, "in_progress")
+    return task, second
+
+
+async def rows(hub):  # noqa: F811
+    got = await hub.db.fetchall(
+        "SELECT message_id, state, assignee_id, team_id, goal_id FROM tasks ORDER BY message_id"
+    )
+    n = await hub.db.fetchone(
+        "SELECT (SELECT COUNT(*) FROM messages) m, (SELECT COUNT(*) FROM audit_log) a"
+    )
+    return [tuple(r) for r in got], tuple(n)
+
+
+@pytest.mark.parametrize("step", ["the old card", "the new card", "the commit"])
+async def test_a_hub_that_stops_in_the_middle_of_a_move_leaves_the_one_card(
+    hub,  # noqa: F811
+    to_move,
+    monkeypatch,
+    step,
+):
+    """Whatever the hub had written when it stopped, the database is read as another process finds it afterwards."""
+    task, second = to_move
+    before = await rows(hub)
+
+    class Stopped(BaseException):
+        pass
+
+    async def stop(*a, **kw):
+        raise Stopped
+
+    if step == "the old card":  # the new one is stored, the old one still open
+        monkeypatch.setattr(project_tasks, "_cancel_in", stop)
+    elif step == "the new card":  # the old one is cancelled, its line not written
+        monkeypatch.setattr(project_tasks.dtasks, "_record_update", stop)
+    else:  # everything is written, nothing committed
+        real = project_tasks.audit
+        file = (await hub.db.fetchone("PRAGMA database_list"))["file"]
+
+        async def last(c, who, action, target, detail=None):
+            await real(c, who, action, target, detail)
+            if action == "task.project":
+                with sqlite3.connect(file) as other:  # what anybody else sees meanwhile
+                    assert other.execute(
+                        "SELECT state FROM tasks WHERE message_id=?", (task,)
+                    ).fetchone() == ("working",)
+                raise Stopped
+
+        monkeypatch.setattr(project_tasks, "audit", last)
+    with pytest.raises(Stopped):
+        await project_tasks.set_task_project(hub.db, hub.app.state, OWNER, task, second)
+    assert await rows(hub) == before
+
+
+async def test_a_card_that_changes_while_it_is_moved_stays_and_no_second_one_appears(
+    hub,  # noqa: F811
+    to_move,
+    monkeypatch,
+):
+    task, second = to_move
+    real = pipeline.add_task
+
+    async def meanwhile(*a, **kw):
+        async with hub.db.write() as c:
+            await c.execute("UPDATE tasks SET state='review' WHERE message_id=?", (task,))
+        return await real(*a, **kw)
+
+    monkeypatch.setattr(pipeline, "add_task", meanwhile)
+    said = await refused(
+        409, project_tasks.set_task_project(hub.db, hub.app.state, OWNER, task, second)
+    )
+    assert "changed meanwhile" in said
+    cards, _ = await rows(hub)
+    assert [(c[0], c[1]) for c in cards] == [(task, "review")]
+
+
+async def test_a_new_card_is_never_seen_without_its_team_and_holder(hub, monkeypatch):  # noqa: F811
+    await make_team(hub)
+    pid = await project(hub, {"team_id": "kg2"})
+    from hub.messages import service as messages
+
+    seen = []
+    real = messages.send_message
+
+    async def after(*a, **kw):
+        sent = await real(*a, **kw)
+        r = await row(hub, sent["id"])
+        seen.append((r["team_id"], r["assignee_id"], r["goal_id"]))
+        return sent
+
+    monkeypatch.setattr(messages, "send_message", after)
+    await add(hub, pid, assignee=E1)
+    await add(hub, None, assignee=E1)
+    assert seen == [("kg2", E1, pid), (None, E1, None)]

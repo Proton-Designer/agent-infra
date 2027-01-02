@@ -68,26 +68,30 @@ def state(hub) -> Any:
 
 
 # ----- cards
-async def test_a_card_claimed_while_it_is_being_added_stays_with_who_claimed_it(hub, monkeypatch):
+@pytest.mark.parametrize("given", [True, False])
+async def test_a_card_claimed_while_it_is_being_added_stays_with_who_claimed_it(hub, monkeypatch, given):  # fmt: skip
+    """The card is stored together with its team and its holder. So the earliest claim there can be finds either a card that is
+    somebody's already, and is refused, or one that is nobody's, and then nothing that comes after takes it away again."""
     t = await make_team(hub)
     from hub.messages import service as messages
 
     send = messages.send_message
+    claims: list[int] = []
 
     async def and_claimed(db, ctx, *a, **kw):
         sent = await send(db, ctx, *a, **kw)
         if kw.get("task"):
-            r = await t.call("e2", "POST", f"/v1/tasks/{sent['id']}/claim")
-            assert r.status_code == 200, r.text
+            claims.append((await t.call("e2", "POST", f"/v1/tasks/{sent['id']}/claim")).status_code)
         return sent
 
     monkeypatch.setattr(messages, "send_message", and_claimed)
-    r = await t.call(
-        "lead", "POST", "/v1/teams/kg2/tasks", json={"title": "Wire it", "assignee": E1}
-    )
+    body = {"title": "Wire it"} | ({"assignee": E1} if given else {})
+    r = await t.call("lead", "POST", "/v1/teams/kg2/tasks", json=body)
     assert r.status_code == 201, r.text
     row = await hub.db.fetchone("SELECT state, assignee_id, team_id FROM tasks")
-    assert tuple(row) == ("working", E2, "kg2")
+    assert (claims, tuple(row)) == (
+        ([409], ("submitted", E1, "kg2")) if given else ([200], ("working", E2, "kg2"))
+    )
 
 
 async def test_a_card_moved_by_two_at_once_moves_once(hub):
