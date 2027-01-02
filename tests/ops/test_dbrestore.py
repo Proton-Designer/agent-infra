@@ -16,6 +16,7 @@ import pytest
 from hub.db import owner
 from ops import backup as bk
 from ops import dbguard, dbrestore, hold, offnote
+from ops.config import Site
 from tests.ops.test_dbguard import break_it, make
 
 T0 = datetime(2026, 12, 30, 18, 0, tzinfo=UTC)
@@ -48,6 +49,18 @@ class Live:
             for p in self.db.parent.iterdir()
             if not p.name.endswith(".owner")
         }
+
+    def untouched(self, before: dict[str, bytes]) -> bool:
+        """The database and all that was beside it are byte for byte as before. A read-only look at a WAL database may leave its
+        index (-shm) and an empty -wal behind: nothing else may be new."""
+        now = self.files()
+        new = set(now) - set(before)
+        wal = f"{self.db.name}-wal"
+        return (
+            all(now.get(name) == body for name, body in before.items())
+            and new <= {wal, f"{self.db.name}-shm"}
+            and (wal not in new or now[wal] == b"")
+        )
 
 
 @pytest.fixture
@@ -135,7 +148,7 @@ def test_practice_says_what_it_would_do_and_touches_nothing(live, word):
     assert "would be put back" in live.said("database") and "nothing was changed" in live.said(
         "database"
     )
-    assert live.files() == before and not (live.run / "restore.json").exists()
+    assert live.untouched(before) and not (live.run / "restore.json").exists()
 
 
 def test_off_does_nothing_at_all(live):
@@ -143,14 +156,14 @@ def test_off_does_nothing_at_all(live):
     before = live.files()
     assert (
         live.start("off") == ""
-        and live.files() == before
+        and live.untouched(before)
         and live.said() == live.said("database") == ""
     )
 
 
 def test_a_whole_database_and_a_first_start_are_left_alone(live, tmp_path):
     before = live.files()
-    assert live.start() == "" and live.files() == before
+    assert live.start() == "" and live.untouched(before)
     shutil.rmtree(live.backups)
     live.db.write_bytes(b"")
     assert (
@@ -163,7 +176,7 @@ def test_a_whole_database_and_a_first_start_are_left_alone(live, tmp_path):
 def test_a_look_that_cannot_tell_is_never_damage(live, monkeypatch):
     before = live.files()
     monkeypatch.setattr(dbguard, "state_of", lambda *a, **k: dbguard.CANNOT_TELL)
-    assert live.start() == "" and live.files() == before
+    assert live.start() == "" and live.untouched(before)
 
 
 def test_one_look_alone_is_not_enough(live, monkeypatch):
@@ -175,7 +188,7 @@ def test_one_look_alone_is_not_enough(live, monkeypatch):
         lambda p, *a, **k: dbguard.DAMAGED if p == live.db else real(p, *a, **k),
     )
     before = live.files()
-    assert live.start() == "" and live.files() == before
+    assert live.start() == "" and live.untouched(before)
 
 
 def test_a_newer_backup_that_is_damaged_or_from_the_future_is_passed_over(live):
@@ -191,7 +204,7 @@ def test_no_whole_backup_changes_nothing_and_says_so(live):
     break_it(live.older)
     hurt(live, "page")
     before = live.files()
-    assert "no backup of it is whole" in live.start() and live.files() == before
+    assert "no backup of it is whole" in live.start() and live.untouched(before)
 
 
 def test_without_room_everything_stays(live, monkeypatch):
@@ -199,7 +212,7 @@ def test_without_room_everything_stays(live, monkeypatch):
     before = live.files()
     use = namedtuple("use", "total used free")
     monkeypatch.setattr(dbrestore.shutil, "disk_usage", lambda p: use(10, 9, 1))
-    assert "not enough disk space" in live.start() and live.files() == before
+    assert "not enough disk space" in live.start() and live.untouched(before)
     assert "Everything is as it was" in live.said() and not (live.run / "restore.json").exists()
 
 
@@ -221,7 +234,7 @@ def test_a_restore_that_fails_half_way_puts_every_file_back(live, monkeypatch, f
     assert got
     with pytest.raises(OSError):
         dbrestore.put_back(live.db, got, "X", rename=rename)
-    assert live.files() == before
+    assert live.untouched(before)
 
 
 def test_damaged_again_within_a_day_stops_and_says_so(live):
@@ -230,7 +243,7 @@ def test_damaged_again_within_a_day_stops_and_says_so(live):
     hurt(live, "header")
     before = live.files()
     line = live.start(now=NOW + 3600)
-    assert "I stopped" in line and "I stopped" in live.said() and live.files() == before
+    assert "I stopped" in line and "I stopped" in live.said() and live.untouched(before)
     assert "put back" in live.start(now=NOW + 90_000)  # another day
 
 
@@ -240,7 +253,7 @@ def test_never_during_a_deploy(live):
     fd = hold.take(str(live.data))
     assert fd is not None
     try:
-        assert "a deploy is at work" in live.start() and live.files() == before
+        assert "a deploy is at work" in live.start() and live.untouched(before)
     finally:
         os.close(fd)
 
@@ -249,7 +262,7 @@ def test_never_while_the_hub_is_switched_off_by_a_person_but_a_reloads_note_is_n
     hurt(live, "page")
     before = live.files()
     offnote.write(dbrestore.LABEL, "restoring by hand", None, os.getpid())
-    assert "switched off on purpose" in live.start() and live.files() == before
+    assert "switched off on purpose" in live.start() and live.untouched(before)
     offnote.write(dbrestore.LABEL, "a reload", time.time() + 60, os.getpid())
     assert "put back" in live.start()
 
@@ -257,7 +270,7 @@ def test_never_while_the_hub_is_switched_off_by_a_person_but_a_reloads_note_is_n
 def test_never_in_the_middle_of_a_restore_by_hand(live):
     os.rename(live.db, live.db.with_name("hub.db.bad"))
     before = live.files()
-    assert "somebody is putting a copy back" in live.start() and live.files() == before
+    assert "somebody is putting a copy back" in live.start() and live.untouched(before)
 
 
 def test_never_while_another_hub_has_the_database(live, monkeypatch):
@@ -266,7 +279,7 @@ def test_never_while_another_hub_has_the_database(live, monkeypatch):
     monkeypatch.setattr(owner, "WAIT_S", 0)
     fd = owner.take(str(live.db), wait_s=0)
     try:
-        assert "another hub" in live.start() and live.files() == before
+        assert "another hub" in live.start() and live.untouched(before)
     finally:
         os.close(fd)
     assert "put back" in live.start()  # and it let its own lock go each time
@@ -276,7 +289,7 @@ def test_the_hubs_start_asks_with_the_setting(live, monkeypatch, capsys):
     import ops.__main__ as m
 
     started = []
-    monkeypatch.setattr(m, "load_prod_env", lambda path: {"HUB_AUTO_RESTORE": "on"})
+    monkeypatch.setattr(m, "load_site", lambda path, log: Site({"HUB_AUTO_RESTORE": "on"}, None))
     monkeypatch.setattr(m, "check_service", lambda *a: [])
     monkeypatch.setattr(m, "service_env", lambda *a: {})
     monkeypatch.setattr(m.os, "execve", lambda *a: started.append(a[1]))
