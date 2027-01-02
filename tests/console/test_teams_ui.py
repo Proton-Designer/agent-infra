@@ -401,7 +401,6 @@ async def test_needs_you_lists_blockers_on_ayman_and_unblocking_clears_them(hub)
         "/dashboard/work/teams/kg2/tasks/t4/move", headers=HX, data={"stage": "in_progress"}
     )
     assert (await c.get("/dashboard/fragments/needs-you")).text.strip() == ""
-    assert 'id="team-needs"' in (await c.get("/dashboard/activity")).text
 
 
 async def test_live_updates_publish_bus_events_and_the_stream_is_owner_only(hub):

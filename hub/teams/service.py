@@ -8,12 +8,13 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from hub.agents import alias
 from hub.agents import service as agents
 from hub.auth.deps import AuthContext
+from hub.console import timefmt
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import new_id, now
@@ -22,8 +23,8 @@ from hub.machines import service as machines
 from hub.rooms.errors import HubError
 from hub.rules import guard as rule_locks
 from hub.rules import service as rules
+from hub.teams import card_folders, cloud_members, directives, identities, provision
 from hub.teams import common as cm
-from hub.teams import directives, identities, provision
 from hub.teams import status as team_status
 
 MAX_MEMBERS = 40
@@ -183,6 +184,14 @@ def owner_only_policies(ctx: AuthContext, policies: Any) -> None:
 
 
 # ------------------------------------------------------------------------------------ serialisers
+def _gone_since(heard: str | None, now_: datetime) -> str | None:
+    """The day a member was last heard, once that is two days ago."""
+    if not heard:
+        return None
+    at = datetime.fromisoformat(heard.replace("Z", "+00:00"))
+    return timefmt.on12(heard) if now_ - at > timedelta(days=2) else None
+
+
 async def _members(
     db: Database, team_id: str, *, include_removed: bool = False
 ) -> list[dict[str, Any]]:
@@ -193,7 +202,11 @@ async def _members(
         " (SELECT t.title FROM tasks t WHERE t.team_id=m.team_id AND t.assignee_id=m.agent_id AND t.state='working'"
         "  ORDER BY t.updated_at DESC LIMIT 1) AS p_title,"
         " (SELECT u.since FROM pipeline_untracked u WHERE u.team_id=m.team_id AND u.agent_id=m.agent_id) AS untracked_since,"
-        " (SELECT z.since FROM asleep z WHERE z.agent_id=m.agent_id) AS asleep_since"
+        " (SELECT z.since FROM asleep z WHERE z.agent_id=m.agent_id) AS asleep_since,"
+        f" EXISTS (SELECT 1 FROM agents a WHERE a.id=m.agent_id AND {cloud_members.WHO}) AS cloud,"
+        " (SELECT x.status FROM teams x WHERE x.id=m.team_id) AS team_status,"
+        " (SELECT p.heartbeat_at FROM presence p JOIN agents a ON a.id=p.agent_id AND a.kind='claude_code'"
+        "  WHERE p.agent_id=m.agent_id AND p.connected=0) AS heard"
         " FROM team_members m LEFT JOIN team_member_state s ON s.team_id=m.team_id AND s.agent_id=m.agent_id"
         " WHERE m.team_id=?"
         + ("" if include_removed else " AND m.removed_at IS NULL")
@@ -217,14 +230,25 @@ async def _members(
                 status = "down"
         if r["asleep_since"]:
             status = "asleep"  # RM-6: its window is closed on purpose: not down, not offline
+        cloud = (
+            bool(r["cloud"]) and cloud_members.ON
+        )  # no window on any host: the host's spec leaves it out
+        if cloud:
+            status = await cloud_members.status(db, r["agent_id"], ts, bool(r["p_title"]))
+        # a cloud chat (it says its own state), asleep, or a team paused or stopped on purpose: silent, not gone
+        meant = cloud or r["asleep_since"] or r["team_status"] != "running"
+        gone = None if meant else _gone_since(r["heard"], ts)
         out.append({
             "team_id": r["team_id"], "agent_id": r["agent_id"], "role_title": r["role_title"], "role_key": r["role_key"],
             "parent_agent_id": r["parent_agent_id"], "model": r["model"], "effort": r["effort"], "position": r["position"],
             "tmux_target": r["tmux_target"], "session_id": r["session_id"], "added_at": r["added_at"], "removed_at": r["removed_at"],
             "agent_ready": bool(r["ready"]), "status": status, "managed": bool(r["managed"]),
+            **({"cloud": True, "cloud_ok": bool(r["cloud_ok"])} if cloud else {}),
             "ctx": (cv := agent_ctx.choose(r["ctx_pct"] if status else None, r["reported_at"], own.get(r["agent_id"]), ts)),
             "ctx_pct": cv["pct"],
-            "working_on": r["p_title"] or (r["working_on"] if status else None), "last_active": r["last_active"], "reported_at": r["reported_at"],
+            # gone for days: said wherever members are listed, so nobody counts it as at work
+            "working_on": f"gone since {gone}" if gone else r["p_title"] or (r["working_on"] if status else None),
+            "gone_since": gone, "last_active": r["last_active"], "reported_at": r["reported_at"],
             "pipeline_task": r["p_title"], "untracked_since": r["untracked_since"],
             "identity_lost": bool(status and status != "down" and r["identity"] == "lost"),
             "blocked_waiting": r["blocked_waiting"] if status and status != "down" and r["blocked_since"] else None,
@@ -417,10 +441,9 @@ async def create_team(
         errs.append(_bad("kind", f"one of {cm.KINDS}"))
     host = spec.get("host") or ""
     if not cm.HOST.match(host):
-        errs.append(_bad("host", "a node id like mini, macbook"))
-    elif host != "mini" and not (await machines.host_state(db, host))["known"]:
-        # nobody there to run it: the supervisor on that machine has never reported (install it first)
-        errs.append(_bad("host", f"no team-supervisor has reported from {host} yet"))
+        errs.append(_bad("host", "the id of a machine that reports to the hub"))
+    elif why := await machines.no_team_there(db, host):
+        errs.append(_bad("host", why))  # nobody there to run it
     home = spec.get("home_dir")
     if home is not None:
         try:
@@ -469,6 +492,12 @@ async def create_team(
             errs.append(_bad("members", "duplicate agent_id"))
         if other := await _in_a_team(db, ids):
             errs.append(_bad("members", f"{other} already belongs to another team"))
+    clouds = {m["agent_id"] for m in plan if await cloud_members.is_cloud(db, m["agent_id"])}
+    if clouds:
+        cloud_members.need_owner(ctx)
+        ups = {m["parent_key"] for m in plan}
+        if any(m["agent_id"] in clouds and (not m["parent_key"] or m["key"] in ups) for m in plan):
+            errs.append(_bad("members", cloud_members.NO_REPORTS))
     if not errs and await db.fetchone("SELECT 1 FROM teams WHERE id=?", (slug,)):
         raise HubError(409, {"code": "conflict", "message": f"team id {slug} is already taken"})
     if not errs and await db.fetchone(
@@ -523,9 +552,9 @@ async def create_team(
             )  # fmt: skip
             for m in plan:
                 await c.execute(
-                    "INSERT INTO team_members(team_id, agent_id, role_title, role_key, parent_agent_id, model, effort, position, added_at, tmux_target)"
-                    " VALUES (?,?,?,?,?,?,?,?,?,?)",
-                    (slug, m["agent_id"], m["role_title"], m["role_key"], by_key.get(m["parent_key"]) if m["parent_key"] else None, m["model"], m["effort"], m["position"], ts, f"{tsession}:{m['window']}" if m.get("window") else None),
+                    "INSERT INTO team_members(team_id, agent_id, role_title, role_key, parent_agent_id, model, effort, position, added_at, tmux_target, cloud_ok)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                    (slug, m["agent_id"], m["role_title"], m["role_key"], by_key.get(m["parent_key"]) if m["parent_key"] else None, m["model"], m["effort"], m["position"], ts, f"{tsession}:{m['window']}" if m.get("window") else None, int(m["agent_id"] in clouds)),
                 )  # fmt: skip
             if first:  # before the run: the host reads it when it writes the lead's kickoff
                 title, done, details = first
@@ -579,8 +608,11 @@ async def update_team(
             v = v.strip()
         elif k == "color" and v not in cm.COLORS:
             raise HubError(422, f"color one of {cm.COLORS}")
-        elif k == "host" and not cm.HOST.match(str(v)):
-            raise HubError(422, "bad host")
+        elif k == "host":
+            if not cm.HOST.match(str(v)):
+                raise HubError(422, "bad host")
+            if v != team["host"] and (why := await machines.no_team_there(db, v)):
+                raise HubError(422, why)
         elif k == "home_dir" and v is not None:
             cm.check_home_dir_value(v)
         elif k == "status":
@@ -601,6 +633,8 @@ async def update_team(
         elif k == "lead_agent_id":
             if not await cm.member_of(db, team["id"], str(v)):
                 raise HubError(422, "the lead must be an active member")
+            if await cloud_members.is_cloud(db, str(v)):
+                raise HubError(422, f"{cloud_members.NO_REPORTS}: it cannot be the lead")
         elif k == "room_id":
             if not await db.fetchone("SELECT 1 FROM rooms WHERE id=?", (v,)):
                 raise HubError(422, "room not found")
@@ -626,6 +660,13 @@ async def update_team(
                 f"UPDATE teams SET {cols}, updated_at=? WHERE id=?",
                 (*sets.values(), ts, team["id"]),
             )
+            if (
+                "name" in sets
+            ):  # the team's own room is called after it; a room renamed by hand is left alone
+                await c.execute(
+                    "UPDATE rooms SET name=? WHERE id=? AND name=?",
+                    (f"Team room: {sets['name']}", team["room_id"], f"Team room: {team['name']}"),
+                )
             if "lead_agent_id" in sets:  # the lead is the single root
                 await c.execute(
                     "UPDATE team_members SET parent_agent_id=NULL, role_key='lead' WHERE team_id=? AND agent_id=?",
@@ -842,24 +883,30 @@ MEMBER_ACTIONS = ("stop", "resume")
 
 
 async def stopped_members(db: Database, team_id: str) -> set[str]:
-    """TEAMS-MEMBER-STOP: the members whose LAST finished stop/resume run was a stop (a team Stop or Start clears them all). Derived from the run history: nothing else stores it."""
+    """TEAMS-MEMBER-STOP: the members whose LAST finished stop/resume run was a stop (a team Stop or Start clears them all). Derived
+    from the run history: nothing else stores it. An edit run that brought an agent in says how it arrived, and counts from the
+    moment it was asked for: a stop Ayman gave before a move is not lost while the host is still at it."""
     rows = await db.fetchall(
         "SELECT p.action, p.detail FROM provision_runs p WHERE p.team_id=? AND p.step='_run' AND p.state='requested'"
-        " AND p.action IN ('start','stop','member_stop','member_resume') AND EXISTS (SELECT 1 FROM provision_runs q"
-        " WHERE q.run_id=p.run_id AND q.step='_run' AND q.state='succeeded') ORDER BY p.at, p.rowid",
+        " AND (p.action='edit' OR (p.action IN ('create','start','stop','member_stop','member_resume') AND EXISTS (SELECT 1"
+        " FROM provision_runs q WHERE q.run_id=p.run_id AND q.step='_run' AND q.state='succeeded'))) ORDER BY p.at, p.rowid",
         (team_id,),
     )
     out: set[str] = set()
     for r in rows:
-        if r["action"] in ("start", "stop"):
-            out.clear()  # the whole team went down (nothing is "stopped by hand" then) or Start brought every member back
+        if r["action"] in ("create", "start", "stop"):
+            out.clear()  # the whole team went down (nothing is "stopped by hand" then) or a start brought every member back
             continue
         try:
-            who = str((json.loads(r["detail"] or "{}").get("options") or {}).get("member") or "")
+            opts = json.loads(r["detail"] or "{}").get("options") or {}
         except ValueError:
             continue
+        if r["action"] == "edit":
+            who, held = str(opts.get("arrived") or ""), opts.get("stopped") is True
+        else:
+            who, held = str(opts.get("member") or ""), r["action"] == "member_stop"
         if who:
-            (out.add if r["action"] == "member_stop" else out.discard)(who)
+            (out.add if held else out.discard)(who)
     return out
 
 
@@ -953,6 +1000,10 @@ async def member_restart(
     team = await cm.visible_team(db, ctx, ref)
     if not (cm.is_owner(ctx) or await cm.is_lead(db, ctx, team)):
         raise HubError(403, "only Ayman or this team's own lead can restart a member")
+    if await cloud_members.is_member(db, agent_id, team["id"]):
+        if team["status"] != "running":
+            raise HubError(409, f"not restarted: the team is {team['status']}")
+        return await cloud_members.restart(db, state, ctx, team, agent_id)
     if team["mode"] == "adopted":
         raise HubError(409, "an adopted team's members are not restarted from the hub")
     if team["status"] != "running":
@@ -1071,6 +1122,11 @@ async def add_member(
     if parent is None or parent not in {r["agent_id"] for r in rows}:
         raise HubError(422, "parent_agent_id must be an active member of this team")
     agent_id = spec.get("agent_id")
+    in_cloud = bool(agent_id) and await cloud_members.is_cloud(db, str(agent_id))
+    if in_cloud:
+        cloud_members.need_owner(ctx)
+    if await cloud_members.is_cloud(db, parent):
+        raise HubError(422, f"{cloud_members.NO_REPORTS}: pick another parent_agent_id")
     # on an adopted team a member the hub makes up is the host's to start and stop; a named one already runs by itself
     managed = int(team["mode"] == "adopted" and agent_id is None)
     if managed and not cm.is_owner(
@@ -1099,7 +1155,7 @@ async def add_member(
             return made
         if not cm.AGENT_ID.match(agent_id):
             raise HubError(422, "bad agent_id")
-        if not agent_id.startswith(team["id"] + "-"):
+        if not in_cloud and not agent_id.startswith(team["id"] + "-"):
             raise HubError(
                 422,
                 f"agent_id must start with the team slug ({team['id']}-): the provisioner can only create such ids",
@@ -1120,16 +1176,22 @@ async def add_member(
         agent_id = await free_id()
         await c.execute(
             "INSERT INTO team_members(team_id, agent_id, role_title, role_key, parent_agent_id, model, effort, position, added_at,"
-            " managed) VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(team_id, agent_id) DO UPDATE SET role_title=excluded.role_title,"
+            " managed, cloud_ok) VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(team_id, agent_id) DO UPDATE SET role_title=excluded.role_title,"
             " role_key=excluded.role_key, parent_agent_id=excluded.parent_agent_id, model=excluded.model, effort=excluded.effort,"
-            " removed_at=NULL, added_at=excluded.added_at, managed=excluded.managed",
-            (team["id"], agent_id, title, rk, parent, model, spec.get("effort"), int(spec.get("position", len(rows))), ts, managed),
+            " removed_at=NULL, added_at=excluded.added_at, managed=excluded.managed, cloud_ok=excluded.cloud_ok",
+            (team["id"], agent_id, title, rk, parent, model, spec.get("effort"), int(spec.get("position", len(rows))), ts, managed, int(in_cloud)),
         )  # fmt: skip
-        run = await provision.create_run(c, team["id"], "edit", ctx.agent_id)
+        run = None
+        if in_cloud:  # nothing for the host to do
+            await cloud_members.join_room(c, team["room_id"], agent_id)
+        else:
+            run = await provision.create_run(c, team["id"], "edit", ctx.agent_id)
         await audit(c, ctx.agent_id, "team.member.add", team["id"], {"agent": agent_id})
     await cm.emit(state, db, "team.updated", {"team_id": team["id"]}, team["id"])
-    await provision.announce_run(state, db, run, team["host"])
-    await _say(db, state, team, f"{title} joined under {_called(rows, parent)}.")
+    if run:
+        await provision.announce_run(state, db, run, team["host"])
+    by = "" if cm.is_owner(ctx) else f", added by {_called(rows, ctx.agent_id)}"
+    await _say(db, state, team, f"{title} joined under {_called(rows, parent)}{by}.")
     return next(m for m in await _members(db, team["id"]) if m["agent_id"] == agent_id)
 
 
@@ -1175,6 +1237,8 @@ async def update_member(
         np = f["parent_agent_id"]
         if np not in {r["agent_id"] for r in rows}:
             raise HubError(422, "parent must be an active member")
+        if await cloud_members.is_cloud(db, np):
+            raise HubError(422, f"{cloud_members.NO_REPORTS}: pick another parent")
         if _would_cycle(rows, agent_id, np):
             raise HubError(409, "that would create a cycle in the hierarchy")
     cols = ", ".join(f"{k}=?" for k in f)  # keys validated against `allowed`
@@ -1269,6 +1333,19 @@ async def remove_member(
     await _say(db, state, team, text, lead)
 
 
+async def added_by_others(db: Database, since: str) -> list[dict[str, Any]]:
+    """Item 31: members somebody other than Ayman added and who are still there, newest first: Activity shows them with Remove."""
+    rows = await db.fetchall(
+        "SELECT a.at, a.agent_id AS by_id, t.id AS team_id, t.name AS team, m.agent_id, m.role_title FROM audit_log a"
+        " JOIN teams t ON t.id=a.target AND t.status!='archived' JOIN team_members m ON m.team_id=t.id"
+        " AND m.agent_id=json_extract(a.detail, '$.agent') AND m.removed_at IS NULL"
+        " WHERE a.action='team.member.add' AND a.at>? AND NOT EXISTS (SELECT 1 FROM agents o WHERE o.id=a.agent_id"
+        " AND o.trust_tier='owner') ORDER BY a.at DESC LIMIT 20",
+        (since,),
+    )
+    return [dict(r) for r in rows]
+
+
 async def room_sync(db: Database, state: Any, ctx: AuthContext, ref: str) -> dict[str, Any]:
     """Join every READY active member to the team room (lead = admin). Idempotent. Director/host/owner only."""
     team = await cm.visible_team(db, ctx, ref)
@@ -1280,6 +1357,10 @@ async def room_sync(db: Database, state: Any, ctx: AuthContext, ref: str) -> dic
     async with db.write() as c:
         for m in await _members(db, team["id"]):
             if not m["agent_ready"]:
+                continue
+            if m.get("cloud"):
+                if m["cloud_ok"]:
+                    await cloud_members.join_room(c, team["room_id"], m["agent_id"])
                 continue
             role = "admin" if m["agent_id"] == team["lead_agent_id"] else "member"
             # TASK-172: team members hear EVERY message in their team room (notify='all'), not only @mentions: the owner posting
@@ -1454,6 +1535,13 @@ async def report_member_state(
     out["account_names"] = {a.strip(): n.strip() for a, _, n in pairs if n.strip()}
     # COMPACT-ENFORCE: each member's `compact_at_pct` as the rules resolve it, for the host to compact an adopted team by
     out["compact_at"] = await _compact_at(db, sorted(active))
+    if host and (folders := await card_folders.orders(db, team["id"], str(host))):
+        out["card_folders"] = folders
+    # BRAIN-BLIND: who may read the Brain now. The host's saved copy of a team is fetched only when the team is made or edited,
+    # so a team older than this right, or a right given or taken since, reaches the member files through this list.
+    from hub.teams.provision import may_read_brain
+
+    out["brain"] = [a for a in sorted(active) if await may_read_brain(db, a)]
     return out
 
 

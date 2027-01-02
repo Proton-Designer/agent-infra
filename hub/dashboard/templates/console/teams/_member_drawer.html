@@ -11,4 +11,9 @@
 {% if team.mode != "adopted" and team.status in ("running", "paused") %}<h4>This member</h4>
 {% if held %}<p class="muted">Stopped by you: its terminal is closed and it will not restart on its own.</p><p><button type="button" class="t-btn primary" data-post="/dashboard/agents/teams/{{ team.id }}/member/resume?node={{ m.agent_id|urlencode }}" data-busy="Resuming…" data-closes data-qa="member-resume" title="{{ off('resume') or 'Bring the same session back: same folder and identity' }}"{% if asleep %} disabled aria-disabled="true"{% endif %}>Resume {{ m.name }}</button></p>
 {% else %}<p class="muted">Stop closes only this member's terminal and process. The rest of the team keeps working.</p><p><button type="button" class="t-btn" data-post="/dashboard/agents/teams/{{ team.id }}/member/stop?node={{ m.agent_id|urlencode }}" data-busy="Stopping…" data-closes data-qa="member-stop" title="{{ off('stop') or 'Close this member only: no terminal or process of it is left running' }}"{% if asleep %} disabled aria-disabled="true"{% endif %}>Stop {{ m.name }}</button></p>{% endif %}{% endif %}
+{% if others %}<h4>Move to another team</h4>
+<form data-member action="/dashboard/agents/teams/{{ team.id }}/member/move" data-qa="member-move-form"><input type="hidden" name="node" value="{{ m.agent_id }}">
+<p class="muted">Keeps its name, messages and history. Its open cards in this team go back to the pipeline.</p>
+<p class="err" role="alert" hidden></p>
+<div class="row"><select name="to" aria-label="Team to move to">{% for t in others %}<option value="{{ t.id }}">{{ t.name }}</option>{% endfor %}</select><button type="submit" class="t-btn" data-qa="member-move-go">Move</button></div></form>{% endif %}
 <p><a class="t-btn sm" href="/dashboard/work/teams/{{ team.id|urlencode }}">Open team pipeline</a></p></div></div>

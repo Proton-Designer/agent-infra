@@ -57,4 +57,7 @@
 /* a narrower computer: the ask bar gets the room first; Teams and Agents are in the left menu */
 @media (min-width:761px) and (max-width:1300px) { .top-ask { flex-basis:360px; min-width:300px; } .top:has(.top-ask > *) .pl-i { display:none; } }
 @media (min-width:761px) and (max-width:1240px) { .top:has(.top-ask > *) .tp:has([data-qa-id="teams"]), .top:has(.top-ask > *) .tp:has([data-qa-id="agents"]) { display:none; } }
+/* a pad item that waits for a person stands once: in Routing. The pad says so in one line */
+@media (min-width:761px) { .hx.v3 #scratch .pad-narrow { display:none; } .pad-wide { font-size:13px; } }
+@media (max-width:760px) { .pad-wide { display:none; } }
 .v3-list > .n-gl { margin:6px 0 0; font-size:13px; } .v3-later > summary { min-height:44px; display:flex; align-items:center; cursor:pointer; color:var(--muted); font-weight:600; } .v3-later[open] > .v3-row { margin-bottom:8px; }

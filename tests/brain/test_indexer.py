@@ -741,3 +741,16 @@ def test_whose_fault_a_failed_poll_is(error, source):
     h = Health()
     h.failed(safe_error(error), error_source(error))
     assert h.report()["error_source"] == source and h.report()["seconds_since_try"] is not None
+
+
+async def test_the_librarians_own_edit_calls_no_pass(env):
+    d = env.drive
+    theirs = d.add_file("Theirs.md", "one", env.root)
+    ours = d.add_file("Ours.md", "one", env.root)
+    await env.idx.bootstrap()
+    env.events.items.clear()
+    d._nodes[ours].file.mine = True  # noqa: SLF001  last edited with the indexer's own sign-in
+    d.edit(theirs, "two")
+    d.edit(ours, "two")
+    await env.idx.poll_once()
+    assert env.events.items == [(0, 1, 0)]

@@ -18,6 +18,7 @@ from hub.console.text import clean
 
 TIMEOUT_S = 8.0
 STATES = ("open", "dismissed", "resolved")
+_NOTE_ID = re.compile(r"[A-Za-z0-9_-]{1,80}")  # a Drive id
 _FINDING = re.compile(r"^[0-9a-f]{24}$")
 OFF = {
     "unconfigured": "The hub has no brain service token configured (HUB_BRAIN_SERVICE_TOKEN_FILE).",
@@ -192,6 +193,10 @@ def shape_proposals(raw: dict[str, Any], labels: dict[str, str]) -> dict[str, An
             }
         )
     return {"rows": rows, "counts": _counts(raw.get("counts"))}
+
+
+def valid_note(note_id: str) -> bool:
+    return bool(_NOTE_ID.fullmatch(note_id))
 
 
 def valid_finding(finding_id: str) -> bool:

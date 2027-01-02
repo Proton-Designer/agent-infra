@@ -59,6 +59,7 @@ templates.env.filters.update(
     }
 )  # TASK-172: 12-hour times, CONSOLE-TIME-CT: in one zone
 templates.env.globals["console_tz"] = timefmt.zone_name
+templates.env.globals["zone_words"] = timefmt.zone_words
 templates.env.globals["asset"] = asset
 router = APIRouter(prefix="/dashboard", tags=["dashboard"], include_in_schema=False)
 
