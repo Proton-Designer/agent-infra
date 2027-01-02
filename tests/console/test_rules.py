@@ -4,7 +4,8 @@ removing a rule says how many agents it reaches before anything is written."""
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -14,6 +15,11 @@ from hub.agents.label import short_labels
 from hub.console import rules as view
 from tests.console.rules_fake import HOSTILE, Fake, rule
 from tests.console.test_console import HX, client, login
+
+# the day after tomorrow, 8:00 in Texas: a fixed day was in the past one morning, and "until" has to lie ahead
+_UNTIL = (datetime.now(ZoneInfo("America/Chicago")) + timedelta(days=2)).replace(hour=8, minute=0)
+UNTIL = _UNTIL.strftime("%Y-%m-%dT%H:%M")
+UNTIL_UTC = _UNTIL.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:00Z")
 
 
 @pytest.fixture
@@ -123,7 +129,7 @@ async def test_pill_is_empty_until_a_mode_is_on_and_switching_goes_through_the_a
         data={
             "ruleset": "night",
             "target": "team:alpha",
-            "until": "2027-01-02T08:00",
+            "until": UNTIL,
             "confirm": "yes",
         },
         headers=HX,
@@ -131,7 +137,7 @@ async def test_pill_is_empty_until_a_mode_is_on_and_switching_goes_through_the_a
     assert r.status_code == 200 and r.headers["HX-Trigger"] == "rules-changed"
     assert "Overnight build on Alpha team" in r.text and "switched by hand" in r.text
     assert fake.writes() == [
-        ("POST", "/activate", {"ruleset": "night", "target": "team:alpha", "until": "2027-01-02T14:00:00Z"})
+        ("POST", "/activate", {"ruleset": "night", "target": "team:alpha", "until": UNTIL_UTC})
     ]  # fmt: skip
     pill = (await c.get("/dashboard/fragments/rules-pill")).text
     assert "mode-pill" in pill and "Overnight build · Alpha team · until" in pill
@@ -151,11 +157,11 @@ async def test_pill_is_empty_until_a_mode_is_on_and_switching_goes_through_the_a
 async def test_a_switch_and_back_to_default_say_whom_they_reach_and_what_changes_first(hub, fake):
     await team(hub)
     c = await login(hub)
-    form = {"ruleset": "night", "target": "all", "until": "2027-01-02T08:00"}
+    form = {"ruleset": "night", "target": "all", "until": UNTIL}
     r = await c.post("/dashboard/rules-do/activate", data=form, headers=HX)
     for part in ("Switch everyone to Overnight build?", "Affects 2 agents", "<h4>Starts</h4>",
-                 "Notifying the owner: urgent only (2 agents)", "Until 2027-01-02 08:00 Central time.",
-                 'name="until" value="2027-01-02T08:00"', 'name="confirm" value="yes"'):  # fmt: skip
+                 "Notifying the owner: urgent only (2 agents)", f"Until {UNTIL.replace('T', ' ')} Central time.",
+                 f'name="until" value="{UNTIL}"', 'name="confirm" value="yes"'):  # fmt: skip
         assert part in r.text, part
     assert fake.writes() == [] and "HX-Trigger" not in r.headers
     # a team target narrows who is reached to that team

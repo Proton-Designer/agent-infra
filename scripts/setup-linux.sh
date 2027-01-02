@@ -113,7 +113,8 @@ build_env() {
   else # uv's own Python: the one of Ubuntu 24.04 brings SQLite 3.45
     if [ -e .venv ] || [ -L .venv ]; then # one that does not run is never built over: somebody may want what is in it
       local aside; aside=".venv.old-$(date +%Y%m%d-%H%M%S)"
-      mv -T .venv "$aside"
+      [ ! -e "$aside" ] || die "$REPO/$aside is already there: run this once more"  # never moved INTO a folder
+      mv .venv "$aside"
       echo "set     the Python of the .venv here does not run: moved to $REPO/$aside, a new one is made"
     fi
     uv python install -q --managed-python 3.12
