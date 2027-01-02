@@ -17,6 +17,7 @@
 | [phase1-demo.md](phase1-demo.md) | Phase 1 Done-when: two Claude Code sessions, one hub |
 | [phase2-demo.md](phase2-demo.md) | Phase 2 Done-when: the Drive brain as a graph |
 | [phase4-public-endpoint.md](phase4-public-endpoint.md) | The public MCP endpoint (Funnel, OAuth) |
+| [cloud-members.md](cloud-members.md) | A named cloud chat as a member of an agent team: switch it on, and what it can do compared with a local member |
 | [own-connections.md](own-connections.md) | Moving an agent from a shared connector to a connection of its own: ChatGPT, Gemini, claude.ai, step by step |
 | [hybrid-search.md](hybrid-search.md) | Embeddings and hybrid brain search |
 | [google-docs.md](google-docs.md) | Google Docs as brain notes |

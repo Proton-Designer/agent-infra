@@ -10,11 +10,13 @@ from typing import Any
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse
 
-from hub.auth.deps import AuthContext
+from hub.auth.deps import AuthContext, get_db
+from hub.console import stream_view, timefmt
 from hub.console.compress import Compressed
 from hub.console.home_next_router import _him, _on, _reader
 from hub.console.text import clean
 from hub.dashboard.router import render
+from hub.domains.mode import board_mode
 from hub.rooms.errors import HubError
 from hub.scratch.service import DELAYS, NOTE_MAX, Note, Pad
 
@@ -45,7 +47,7 @@ def _row(n: Note, now: datetime) -> dict[str, Any]:
     return {
         "id": n.id, "text": text, "short": clean(text, 220), "long": len(text) > 220 or "\n" in text, "state": n.state,
         "word": n.said or (_goes_in(n, now) if n.state == "waiting" else WORD[n.state]), "tone": TONE.get(n.state, ""),
-        "source": clean(n.source, 60),
+        "source": clean(n.source, 60), "sent": timefmt.at12(n.created_at.isoformat()),
         "routes": [
             {
                 "id": r.id, "title": clean(r.title, 80), "name": clean(r.name, 80), "chosen": r.chosen, "state": r.state,
@@ -57,11 +59,19 @@ def _row(n: Note, now: datetime) -> dict[str, Any]:
     }  # fmt: skip
 
 
+async def note_rows(state: Any, now: datetime) -> list[dict[str, Any]]:
+    """The pad's notes as its list shows them."""
+    return [_row(n, now) for n in await state.pad.notes(now)]
+
+
 async def pad_data(request: Request, **more: Any) -> dict[str, Any]:
     """What `_pad.html` shows; also asked for by the whole page (home_next_router)."""
     pad: Pad = request.app.state.pad
     now = datetime.now(UTC)
     good, total = await pad.score(now)
+    db = get_db(request)
+    # the new computer Home decides in Routing; there the pad only says so (a phone has no Routing and keeps the buttons)
+    routed = await board_mode(db, request.app.state.settings.board) == "on" and await stream_view.on(db)  # fmt: skip
     return {
         "pad": {
             "notes": [_row(n, now) for n in await pad.notes(now)],
@@ -71,6 +81,7 @@ async def pad_data(request: Request, **more: Any) -> dict[str, Any]:
             "score": {"good": good, "all": total},
             "lessons": len(await pad.lessons()),
             "max": NOTE_MAX,
+            "routed": routed,
             **more,
         }
     }

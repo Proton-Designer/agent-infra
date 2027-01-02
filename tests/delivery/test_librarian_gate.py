@@ -189,3 +189,20 @@ def test_old_figures_neither_stick_the_librarian_nor_let_it_run_blind(
     reading(gate.usage_file, **kw)
     got = quota_block(gate, T0)
     assert got is None if why is None else got is not None and got.startswith(why), got
+
+
+async def test_at_most_four_passes_in_a_day(hub: Hub, tmp_path):
+    gate = await ready(hub, tmp_path)
+    await lib.add_changes(hub.db, 1, T0)
+    usage(gate.usage_file, T0)
+    async with hub.db.write() as c:
+        for n in range(4):
+            await c.execute(
+                "INSERT INTO audit_log(id, at, action) VALUES (?, ?, 'librarian.pass_due')",
+                (f"01PASS{n:020}", lib._ts(T0 - timedelta(hours=n + 2))),  # noqa: SLF001
+            )
+    assert await check(hub, gate, T0) is None
+    assert reasons(gate)[-1] == "4 passes in the last 24 hours already (at most 4)"
+    later = T0 + timedelta(hours=23)
+    usage(gate.usage_file, later)
+    assert await check(hub, gate, later) is not None  # the day has moved on

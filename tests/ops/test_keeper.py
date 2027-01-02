@@ -281,6 +281,7 @@ def test_the_memory_given_in_is_not_changed():
     assert repr(m.state) == before
 
 
+@pytest.mark.guard
 def test_it_is_written_for_the_oldest_python_it_may_meet():
     for name in ("keeper", "keeper_table"):
         ast.parse(Path(kp.__file__).with_name(f"{name}.py").read_text(), feature_version=(3, 9))
@@ -492,3 +493,56 @@ def test_what_keeps_restarting_because_its_need_is_away_is_not_the_one_named():
     m.is_ = {"brain-mcp": Answer(pid=100, tell="The Brain keeps restarting.")}
     m.run()
     assert m.say == ["The Brain keeps restarting."]
+
+
+@pytest.mark.parametrize("name", ["hub-node", "team-supervisor"])
+def test_one_that_does_not_stay_up_is_said_once_though_each_new_process_looks_well(name):
+    m = Mini()
+    m.run()
+    for pid in range(
+        200, 220
+    ):  # dies every 40 seconds: every look finds another process, and it answers
+        m.is_ = {name: Answer(ok=True, pid=pid)}
+        m.run()
+    assert m.steps == [] and len(m.say) == 1
+    assert "keeps restarting" in m.say[0] and ROWS[name].called in m.say[0]
+    m.is_ = {name: Answer(ok=True, pid=219)}
+    m.run(35)
+    assert len(m.say) == 1 and not m.state["services"][name]["blocked"]
+
+
+@pytest.mark.parametrize("every", [6, 7])
+def test_one_that_dies_every_few_minutes_is_said_once_not_again_and_again(every):
+    m = Mini()
+    for minute in range(240):
+        m.is_ = {"team-supervisor": Answer(ok=True, pid=200 + minute // every)}
+        m.run()
+    assert len(m.say) == 1 and m.state["services"]["team-supervisor"]["blocked"]
+
+
+def test_starts_in_a_deploy_or_by_the_keeper_or_while_the_hub_is_away_are_not_counted():
+    m = Mini()
+    m.run()
+    for pid in range(200, 220, 2):
+        m.is_ = {"hub-node": Answer(ok=True, pid=pid)}
+        m.run(deploying=True)
+        m.run()
+    assert m.say == []
+    m.is_ = {"team-supervisor": SILENT}
+    m.run(3)
+    m.is_ = {"team-supervisor": Answer(ok=True, pid=300)}
+    m.run()
+    assert m.state["services"]["team-supervisor"]["born"] == []
+    for pid in range(400, 420):
+        m.is_ = {"hub": SILENT, "hub-node": Answer(ok=True, pid=pid)}
+        m.run()
+    assert not any("wakes agents" in text for text in m.say)
+
+
+def test_only_the_two_whose_starts_nothing_records_are_counted():
+    assert {s.name for s in TABLE if s.counted} == {"hub-node", "team-supervisor"}
+    m = Mini()
+    for pid in range(200, 220):
+        m.is_ = {"ollama": Answer(ok=True, pid=pid)}
+        m.run()
+    assert m.say == []

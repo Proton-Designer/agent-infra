@@ -265,10 +265,10 @@ def parse_launchctl_list(text: str) -> dict[str, bool]:
 
 
 def services_down(host: str, listing: dict[str, bool]) -> list[str] | None:
-    """The short names of this host's core services that are not loaded and running; None = this host has no list, or launchctl said
+    """The short names of this host's core services that are not loaded and running; None = launchctl said
     nothing (an empty listing is not 'everything is down')."""
-    core = CORE_SERVICES.get(host)
-    if core is None or not listing:
+    core = CORE_SERVICES.get(host, (_HUB_NODE, _SUPERVISOR))  # any other machine is a host of teams
+    if not listing:
         return None
     return [name for name, labels in core if not any(listing.get(lb) for lb in labels)]
 
@@ -326,6 +326,8 @@ class Collector:
 
     def collect(self) -> dict[str, Any]:
         out = dict(self._static_facts())
+        if name := os.environ.get("HUB_MACHINE_NAME", "").strip():
+            out["name"] = name[:40]  # what the hub calls this machine
         out |= linux_metrics.readings(self.run) if PLATFORM == "linux" else self._mac()
         ticks = cpu_ticks()
         if (cpu := cpu_percent(self._ticks, ticks)) is not None:

@@ -49,7 +49,10 @@ class HubApi(Protocol):
         rings: dict[str, str] | None = None,
     ) -> dict[str, Any] | None: ...
     def list_directives(self, team_id: str) -> list[dict[str, Any]]: ...
+    def team_status(self, team_id: str) -> str: ...
     def job_line(self, host: str) -> dict[str, Any]: ...
+    def away_jobs(self, host: str, body: dict[str, Any]) -> dict[str, Any]: ...
+    def card_folder(self, team_id: str, card: str, host: str, seen: dict[str, Any]) -> None: ...
     def sleepers(self, host: str) -> list[dict[str, Any]]: ...
     def set_asleep(self, host: str, agent_id: str, asleep: bool) -> None: ...
     def sleep_reasons(self, host: str, agent_id: str) -> list[str]: ...
@@ -99,6 +102,9 @@ class HttpHubApi:
         if r.status_code == 204 or not r.content:
             return {}
         return r.json()
+
+    def team_status(self, team_id: str) -> str:
+        return str(self._req("GET", f"/v1/teams/{quote(team_id, safe='')}").get("status") or "")
 
     def list_requested_runs(self, host: str) -> list[dict[str, Any]]:
         return self._req(
@@ -175,6 +181,14 @@ class HttpHubApi:
             body["doorbell_results"] = rings
         return self._req("PUT", f"/v1/teams/{quote(team_id, safe='')}/member-state", body)
 
+    def card_folder(self, team_id: str, card: str, host: str, seen: dict[str, Any]) -> None:
+        """Item 44: what this host made, saw or removed for a card."""
+        self._req(
+            "PUT",
+            f"/v1/teams/{quote(team_id, safe='')}/card-folders/{quote(card, safe='')}",
+            {"host": host, "seen": seen},
+        )
+
     def sleepers(self, host: str) -> list[dict[str, Any]]:
         """RM-6: the members this host closed to sleep, most urgent first, each with why to open it now (or None)."""
         got = self._req("GET", "/v1/sleepers", params={"host": host}).get("sleepers", [])
@@ -211,6 +225,10 @@ class HttpHubApi:
         self._req(
             "POST", f"/v1/hosts/{quote(host, safe='')}/signins/{quote(attempt, safe='')}", body
         )
+
+    def away_jobs(self, host: str, body: dict[str, Any]) -> dict[str, Any]:
+        """AWAY: what waits on this machine for another, and what this one runs for others (hub_teams/away.py)."""
+        return self._req("POST", f"/v1/machines/{quote(host, safe='')}/away-jobs", body)
 
     def job_line(self, host: str) -> dict[str, Any]:
         return self._req("GET", "/v1/job-line", params={"host": host})

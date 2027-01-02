@@ -47,10 +47,11 @@ from hub.delivery import plan
 from hub.delivery import tasks as dtasks
 from hub.gates import directive_fields
 from hub.limits import get_limits
+from hub.machines import service as machines
 from hub.messages import attachments as atts
 from hub.messages import service as messages
 from hub.rooms.errors import HubError
-from hub.teams import pipeline, sleep, truth
+from hub.teams import moves, pipeline, sleep, truth
 from hub.teams.api import read_upload
 from hub.teams.common import PRIORITIES, TITLE_MAX
 from hub.teams.service import (
@@ -184,14 +185,14 @@ async def wizard(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HT
 
 @router.get("/agents/teams/dirs", response_class=HTMLResponse)
 async def wizard_dirs(
-    request: Request, host: str = "mini", ctx: AuthContext = Depends(auth.owner)
+    request: Request, host: str = "", ctx: AuthContext = Depends(auth.owner)
 ) -> HTMLResponse:
     """The directory choices for the wizard: new folder under ~/dev named after the team, or an existing folder (listed from this
     machine, names only, never hidden or linked entries). A host other than this machine offers only the typed defaults."""
     home = Path.home()
     base = home / "dev"
     opts = ["~/dev/"]
-    if host == "mini" and base.is_dir():
+    if host in ("", machines.OWN) and base.is_dir():
         try:
             names = sorted(
                 p.name
@@ -381,7 +382,13 @@ async def hierarchy(
         }
         for m in ms
     ]
-    return render(request, "console/teams/_hierarchy.html", team=team, tree_json=json.dumps(tree))
+    return render(
+        request,
+        "console/teams/_hierarchy.html",
+        team=team,
+        tree_json=json.dumps(tree),
+        retired=[] if team.get("mode") == "adopted" else await moves.retired(get_db(request), tid),
+    )
 
 
 # ---------------------------------------------------------------- members of an existing team (TEAM-MEMBERS-UI)
@@ -614,6 +621,53 @@ async def team_remove(
     except td.TeamsError as e:
         return _err(str(e))
     return render(request, "console/teams/_controls.html", team=await _controls(src, tid, request))
+
+
+async def _moved(request: Request, does: Any) -> Response:
+    try:
+        await does(get_db(request), request.app.state)
+    except HubError as e:
+        return _err(str(e.detail), e.status_code)
+    return JSONResponse({"ok": True}, headers=SECURITY_HEADERS)
+
+
+@router.post("/agents/teams/{tid}/member/move", response_class=HTMLResponse)
+async def member_move(
+    tid: str,
+    request: Request,
+    node: str = Form(default="", max_length=64),
+    to: str = Form(default="", max_length=64),
+    parent: str = Form(default="", max_length=64),
+    ctx: AuthContext = Depends(auth.owner),
+) -> Response:
+    """To another team, with its name, messages and history."""
+    auth.check_csrf(request)
+    return await _moved(
+        request,
+        lambda db, state: moves.move_member(
+            db, state, ctx, _ok(tid), _ok(node), _ok(to), parent or None
+        ),
+    )
+
+
+@router.post("/agents/teams/{tid}/member/back", response_class=HTMLResponse)
+async def member_back(
+    tid: str,
+    request: Request,
+    node: str = Form(default="", max_length=64),
+    ctx: AuthContext = Depends(auth.owner),
+) -> Response:
+    auth.check_csrf(request)
+    return await _moved(
+        request,
+        lambda db, state: moves.bring_back_member(db, state, ctx, _ok(tid), _ok(node)),
+    )
+
+
+@router.post("/agents/teams/{tid}/back", response_class=HTMLResponse)
+async def team_back(tid: str, request: Request, ctx: AuthContext = Depends(auth.owner)) -> Response:
+    auth.check_csrf(request)
+    return await _moved(request, lambda db, state: moves.bring_back_team(db, state, ctx, _ok(tid)))
 
 
 @router.post("/agents/teams/{tid}/member/{action}", response_class=HTMLResponse)
@@ -1077,6 +1131,19 @@ async def member_drawer(
     reports = [x for x in team["members"] if x["parent_agent_id"] == aid]
     stopped = getattr(source(request, ctx), "stopped_members", None)
     held = aid in await stopped(_ok(tid)) if stopped else False
+    # where it can move: a team of the hub's own on the same machine; a lead only when it is alone
+    others = []
+    if team.get("mode") != "adopted" and (
+        aid != team["lead_agent_id"] or len(team["members"]) == 1
+    ):
+        others = [
+            t
+            for t in await source(request, ctx).teams()
+            if t["id"] != team["id"]
+            and t.get("status") != "archived"
+            and t.get("mode") != "adopted"
+            and t.get("host") == team.get("host")
+        ]
     return render(
         request,
         "console/teams/_member_drawer.html",
@@ -1086,6 +1153,7 @@ async def member_drawer(
         reports=reports,
         held=held,
         asleep=team_down.asleep_machine(team),
+        others=others,
     )
 
 

@@ -50,6 +50,9 @@ class FakeReader:
 
     vector_enabled = False
 
+    async def business_notes(self, a):
+        return []
+
     async def search(self, a, query, k, type_, tags, mode="hybrid"):
         q = query.casefold()
         hits = [

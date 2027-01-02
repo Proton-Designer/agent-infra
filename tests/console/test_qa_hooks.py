@@ -7,6 +7,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 from tests.console.test_console import login
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -40,6 +42,7 @@ BUILT = {
 }
 
 
+@pytest.mark.guard
 def test_every_hook_the_browser_qa_uses_is_in_a_template_that_is_rendered():
     assert len(NAMED) > 20, "the script's hooks could not be read"
     live = live_templates()
@@ -89,6 +92,7 @@ async def test_the_pages_carry_the_hooks_that_are_there_before_any_script_runs(h
     assert 'class="t-loosef" hidden' in work
 
 
+@pytest.mark.guard
 def test_the_browser_qa_selects_by_hook_only():
     clicks = re.findall(r"p\.(?:click|type_text)\(\s*([^,)]+)", SCRIPT)
     selected = re.findall(r"\b(?:appear|there|text_of)\(p, ([^,)]+)", SCRIPT)

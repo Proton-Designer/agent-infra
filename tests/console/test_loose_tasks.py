@@ -274,6 +274,7 @@ async def test_open_tasks_are_never_capped_and_the_empty_state_names_hidden_test
     assert "No open tasks." in h and "1 test task hidden" in h
 
 
+@pytest.mark.guard
 def test_the_phone_board_stacks_instead_of_clipping():
     css = (
         Path(__file__).resolve().parents[2] / "hub" / "dashboard" / "static" / "teams.css"

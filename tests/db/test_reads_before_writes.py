@@ -45,7 +45,7 @@ READS_BEFORE_WRITES = {
         board.py:clean,replies bridges/email_bridge.py:flush,poll_once,_handle collectors/calendar.py:run_once
         collectors/gmail.py:run_once collectors/loop.py:_switch delivery/wake.py:on_message
         sources/drive.py:run_once sources/imessage.py:run_once
-        teams/coverage.py:_dead_twice,switched_on teams/truth.py:sweep db/migrate.py:migrate""",
+        teams/coverage.py:_dead_twice,switched_on teams/truth.py:sweep teams/scope.py:sweep db/migrate.py:migrate""",
     LOCK: "messages/roles.py:_deliver teams/delivery.py:send_pending teams/reports.py:send_pending",
     FIXED: """
         agents/muse.py:setup agents/passport.py:register_self agents/service.py:set_wake_for
@@ -55,7 +55,7 @@ READS_BEFORE_WRITES = {
         agents/personas_fields.py:note auth/deps.py:authenticate_token auth/router.py:introspect console/home.py:done console/home_page.py:command
         dashboard/router.py:do_assign messages/attachments.py:open_for messages/service.py:history
         oauth/service.py:create_request rooms/service.py:leave rules/service.py:hold_wake,loaded
-        teams/blocking.py:unlinked_merge teams/cards.py:decide_card teams/directives.py:assign_directive
+        teams/blocking.py:unlinked_merge teams/cards.py:decide_card teams/cloud_members.py:restart teams/directives.py:assign_directive
         teams/service.py:lead_lifecycle teams/derive.py:_record trust/api.py:mark""",
 }
 

@@ -10,6 +10,7 @@ registry files, so a restarted supervisor continues where it was.
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -28,8 +29,10 @@ import httpx
 
 from hub_teams import (
     accounts,
+    away,
     blocked,
     budget,
+    card_folders,
     charter,
     dialogs,
     guard,
@@ -72,6 +75,9 @@ PAUSE_TEXT = "Usage pause: " + CHECKPOINT
 RESUME_TEXT = "Resume: re-read .agent-team/TEAM.md, your ROLE file and RESUME_PLAN-{agent}.md, then continue from its exact next step. If it says idle, stay idle."
 CHARTER_TEXT = "The team charter changed ({what}). Re-read .agent-team/TEAM.md and your ROLE file, and call my_role() for the live hierarchy."
 REPORT_EVERY_S = 30.0
+# the host's record of a team against the hub's: asked this often, said once when they stay different this long
+RECORD_EVERY_S, RECORD_SAY_S = 120.0, 600.0
+TEAM_STATES = ("running", "paused", "stopped")
 QUEUE_REPORT_S = 600  # JOBS-LEASE: a shorter wait is not reported
 CHECKPOINT_WAIT_S = 300.0
 COMPACT_WAIT_S = 1200.0
@@ -264,6 +270,10 @@ class TeamSupervisor:
         )
         self._last_report: dict[str, float] = {}
         self._healed: dict[tuple[str, str], float] = {}  # (team, member) -> last wake repair
+        self._record_asked: dict[
+            str, float
+        ] = {}  # team -> when the hub was last asked for its status
+        self._record_differs: dict[str, tuple[float, bool]] = {}  # team -> (different since, said)
         self._lost_now: dict[
             str, int
         ] = {}  # tmux servers whose socket file is gone, as last looked
@@ -273,7 +283,11 @@ class TeamSupervisor:
         self._ring_results: dict[
             str, dict[str, str]
         ] = {}  # DELIVERY-LOOP C: team -> {member: rung | skipped:<why> | no_pane}, reported next
+        self._folder_orders: dict[str, tuple[Path, dict[str, Any]]] = {}  # item 44
         self._doorbells: dict[str, set[str]] = {}  # TASK-234: team -> members the hub asks to ring
+        self._brain_said: dict[
+            str, set[str]
+        ] = {}  # team -> members the hub says may read the Brain
         self._asked_sleepers = 0.0  # RM-6: when the hub was last asked about sleepers
         self._compact_at: dict[
             str, dict[str, int]
@@ -933,6 +947,10 @@ class TeamSupervisor:
             self.log("tick_error", error=f"{type(e).__name__}: {str(e)[:120]}")
         self.handle_doorbells()
         try:
+            self.handle_card_folders()
+        except Exception as e:  # noqa: BLE001  the supervisor itself never dies
+            self.log("card_folder_error", error=f"{type(e).__name__}: {str(e)[:120]}")
+        try:
             self.wake_sleepers()
         except Exception as e:  # noqa: BLE001
             self.log("wake_error", error=f"{type(e).__name__}: {str(e)[:120]}")
@@ -942,6 +960,15 @@ class TeamSupervisor:
                 self.signin_watch.step(self)
             except Exception as e:  # noqa: BLE001  the supervisor itself never dies
                 self.log("signin_watch_failed", error=type(e).__name__)
+
+    def handle_card_folders(self) -> None:
+        """Item 44: the hub's folder orders, carried out with git and reported card by card."""
+        while self._folder_orders:
+            slug, (home, orders) = self._folder_orders.popitem()
+            for card, seen in card_folders.carry_out(home, orders):
+                if error := seen.get("error"):
+                    self.log("card_folder_failed", team=slug, card=card, error=error[:120])
+                self.api.card_folder(slug, card, self.host, seen)
 
     def handle_doorbells(self) -> None:
         """WAKE-IDLE-FAST: the hub's doorbell requests are fetched every second like the runs, not with the 30 s state report, so a
@@ -1671,11 +1698,17 @@ class TeamSupervisor:
         old_ids = {m.agent_id: m for m in old.members} if old else {}
         mem = self.reg.memory(new.slug)
         down: list[str] = []  # added members that did not come up
+        arrived, held = self._arrival(payload)
+        if arrived:  # what was said of it here before it left counts no more
+            for key in ("stopped_members", "unchecked_members"):
+                mem[key] = [a for a in mem.get(key, []) if a != arrived]
+            if held:
+                mem["stopped_members"] = sorted({*mem["stopped_members"], arrived})
         for m in new.members:
             prev = old_ids.get(m.agent_id)
             if prev is None:
-                if new.observed(m):
-                    continue
+                if new.observed(m) or (held and m.agent_id == arrived):
+                    continue  # stopped before it came: Resume starts it
                 if status == "running":
                     down += self.launcher.launch(new, [m]).failed
                 elif status == "paused":
@@ -1700,6 +1733,13 @@ class TeamSupervisor:
         self.reg.save_memory(new.slug, mem)
         self.api.step(rid, "charter", "ok", f"{len(changed)} files regenerated")
         return f"added but not up: {', '.join(down)}" if down else ""
+
+    @staticmethod
+    def _arrival(payload: dict[str, Any]) -> tuple[str, bool]:
+        """Who an edit run brought into this team (moved or brought back), and whether Ayman had stopped it."""
+        raw = (payload.get("run") or {}).get("options")
+        opts = raw if isinstance(raw, dict) else {}
+        return str(opts.get("arrived") or ""), opts.get("stopped") is True
 
     def _retire(self, spec: TeamSpec, m: Member) -> None:
         """A member the host runs leaves: its session ends, and its identity must not outlive it (revoke; 404 = already gone) nor
@@ -1809,6 +1849,7 @@ class TeamSupervisor:
     ) -> threading.Thread:
         """Its own thread: a slow command or an unreachable hub can never delay the supervisor loop or the heartbeat."""
         col = collector or host_metrics.Collector(host=self.host)
+        self._collector = col
 
         def loop() -> None:
             while True:
@@ -1818,6 +1859,12 @@ class TeamSupervisor:
         t = threading.Thread(target=loop, daemon=True, name="machine-metrics")
         t.start()
         return t
+
+    def say_accounts(self) -> None:
+        """The health report now, with a new look at the accounts: what the last one says of them can be 5 minutes old."""
+        if col := getattr(self, "_collector", None):
+            self.signin.forget()
+            self.report_machine(col)
 
     def signin_metrics(self) -> dict[str, Any]:
         """SIGNIN-FROM-HUB: this machine's accounts, for the hub's page. Never in the way of the report."""
@@ -1908,6 +1955,28 @@ class TeamSupervisor:
                 time.sleep(every)
 
         t = threading.Thread(target=loop, daemon=True, name="job-line")
+        t.start()
+        return t
+
+    # ------------------------------------------------------------------ a test that waits here may run elsewhere (AWAY)
+    def start_away(self) -> threading.Thread:
+        """Its own thread: a slow hub, or a job of another machine that is being prepared, must delay nothing else."""
+        carrier = away.Carrier(lambda body: self.api.away_jobs(self.host, body))
+
+        def loop() -> None:
+            failed = ""
+            while True:
+                wait = away.IDLE_S
+                try:
+                    wait = carrier.round()
+                    failed = ""
+                except Exception as e:  # noqa: BLE001  the jobs run where they wait; tried again next time
+                    if type(e).__name__ != failed:
+                        failed = type(e).__name__
+                        self.log("away_jobs_failed", error=f"{failed}: {str(e)[:120]}")
+                time.sleep(wait)
+
+        t = threading.Thread(target=loop, daemon=True, name="away-jobs")
         t.start()
         return t
 
@@ -2002,11 +2071,15 @@ class TeamSupervisor:
                 watch.ledger.see(label, status, datetime.fromtimestamp(now, UTC))
             return status
 
+        def send(line: str, data: dict[str, Any]) -> None:
+            self.say_accounts()  # first: Home's row with the button is there before the message
+            self.api.send_dm("ayman", line, data)
+
         said = signins.check(
             self.reg.base / "signin_alert.json",
             self.host,
             datetime.fromtimestamp(now, UTC),
-            lambda line, data: self.api.send_dm("ayman", line, data),
+            send,
             seen,
             names=self.account_names,
             log=self.log,
@@ -2123,7 +2196,15 @@ class TeamSupervisor:
                 )
             else:
                 loaded = self.reg.load(team)
-                if loaded and loaded[1] == "running":
+                if loaded and loaded[0].adopted:
+                    # only observed: never paused from here (its processes are reniced above)
+                    self.log(
+                        "team_over_share",
+                        team=team,
+                        cores=round(used[team], 1),
+                        share=round(share, 1),
+                    )
+                elif loaded and loaded[1] == "running":
                     reason = f"CPU budget: {used[team]:.1f} cores for {int(budget.PAUSE_AFTER_S // 60)}+ min (share {share:.1f} of {cores})"
                     self.pause_team(loaded[0], reason, now + budget.PAUSE_FOR_S)
                     self.log("team_paused_budget", team=team, reason=reason)
@@ -2363,6 +2444,7 @@ class TeamSupervisor:
                     self.supervise(spec, status, policies.read_usage(self._usage_file(spec)), now)
                 if status == "stopped":
                     self._report(spec, now, status)
+                self.check_record(spec, now)
             except Exception as e:  # noqa: BLE001  one team's failure must not stop the others
                 failed += not hub_away(e)
                 self.log("team_error", team=slug, error=f"{type(e).__name__}: {str(e)[:120]}")
@@ -2486,11 +2568,100 @@ class TeamSupervisor:
         if changed:
             self.log("charter_refreshed", team=spec.slug, files=changed[:12])
 
+    def _unpause_adopted(self, spec: TeamSpec) -> None:
+        """An adopted team is only observed: no command pauses or resumes it, and none of the host's ways out of a pause is taken
+        for it. A pause the host recorded all the same (the CPU budget did, and it stayed for days) is taken back. Nothing is typed
+        into its windows, and a line about the pause that is still owed to one is dropped."""
+        mem = self.reg.memory(spec.slug)
+        was = mem.pop("paused", None) or {}
+        self.reg.save_memory(spec.slug, mem)
+        flag = spec.team_dir / "PAUSE"
+        try:
+            ours = was and json.loads(flag.read_text()).get("reason") == was.get("reason")
+        except (OSError, ValueError, AttributeError):
+            ours = False
+        if ours:
+            flag.unlink(missing_ok=True)
+        for m in spec.members:
+            owed = self._owed(spec, m)
+            try:
+                if owed.read_text() == PAUSE_TEXT:
+                    owed.unlink()
+            except OSError:
+                pass
+        self.reg.set_status(spec.slug, "running")
+        self.log("adopted_unpaused", team=spec.slug, reason=str(was.get("reason") or "")[:120])
+
+    def check_record(self, spec: TeamSpec, now: float) -> None:
+        """The host's record of this team against the hub's. A pause of the host's own with a time to end is no difference (the hub
+        is told why, its status stays). Any other that stays for RECORD_SAY_S is said once to the lead; nothing is started, stopped
+        or resumed from here, since either side may be the one a person asked for."""
+        ask = getattr(self.api, "team_status", None)  # a hub client without it: nothing to compare
+        if ask is None or now - self._record_asked.get(spec.slug, -RECORD_EVERY_S) < RECORD_EVERY_S:
+            return
+        self._record_asked[spec.slug] = now
+        ours = self.reg.status(spec.slug)
+        try:
+            theirs = ask(spec.slug)
+        except HUB_AWAY:
+            return  # know nothing: the count goes on from where it was
+        held = (self.reg.memory(spec.slug).get("paused") or {}) if ours == "paused" else {}
+        if (
+            ours not in TEAM_STATES
+            or theirs not in TEAM_STATES
+            or ours == theirs
+            # its lead's pause_team is written on the hub only, by design: the host never pauses an adopted team
+            or (spec.adopted and theirs == "paused")
+            or float(held.get("resume_at") or 0) > now
+        ):
+            self._record_differs.pop(spec.slug, None)
+            return
+        since, said = self._record_differs.get(spec.slug, (now, False))
+        self._record_differs[spec.slug] = (since, said)
+        if said or now - since < RECORD_SAY_S:
+            return
+        text = (
+            f"Team {spec.slug}: {self.host} has it as {ours}, the hub as {theirs}, for {int((now - since) // 60)} minutes. "
+            f"While {self.host} has it as {ours}, it is looked after as {ours}. Pause or resume it in the console to set both."
+        )
+        try:
+            self.api.send_dm(
+                spec.lead.agent_id, text, {"kind": "team_record_differs", "team_id": spec.slug}
+            )
+        except HUB_AWAY:
+            return  # said at the next pass
+        self._record_differs[spec.slug] = (since, True)
+        self.log("team_record_differs", team=spec.slug, here=ours, hub=theirs)
+
+    def brain_rights(self, spec: TeamSpec, status: str) -> TeamSpec:
+        """The saved team follows the hub on who may read the Brain; the files of a member that differs are written again (its
+        session takes them at its next start). Nothing changes until the hub has said."""
+        may = self._brain_said.get(spec.slug)
+        changed = (
+            []
+            if may is None
+            else [m.agent_id for m in spec.members if m.brain != (m.agent_id in may)]
+        )
+        if not changed or not spec.team_dir.is_dir():
+            return spec
+        members = tuple(replace(m, brain=m.agent_id in (may or ())) for m in spec.members)
+        spec = replace(spec, members=members)
+        for m in spec.members:
+            if m.agent_id in changed:
+                self.launcher.write_files(spec, m)
+        self.reg.save(spec, status)  # after the files: a write that failed is tried again
+        self.log("brain_rights_written", team=spec.slug, members=changed)
+        return spec
+
     def supervise(
         self, spec: TeamSpec, status: str, usage: policies.Usage | None, now: float
     ) -> None:
+        spec = self.brain_rights(spec, status)
         self.refresh_bin(spec)
         self.refresh_hooks(spec)
+        if spec.adopted and status == "paused":
+            self._unpause_adopted(spec)
+            status = "running"
         if status in ("running", "paused"):
             self._retry_owed(spec)
         if spec.adopted:
@@ -2858,6 +3029,12 @@ class TeamSupervisor:
         if p:
             ra = float(p.get("resume_at") or 0)
             pause = {"reason": str(p.get("reason") or "")[:120], "resume_at": ra or None}
+        may_read = {m.agent_id: m for m in spec.members if m.brain}
+        answers = functools.cache(launcher.brain_answers)  # one address for all: asked once a pass
+        for f in facts:
+            if f["state"] != "down" and f["agent_id"] in may_read:
+                md = launcher.member_dir(spec, may_read[f["agent_id"]])
+                f["brain"] = launcher.brain_state(md, answers)
         events = set(self._events.get(spec.slug, ()))
         usage = self._usage_reading(spec)
         for f in facts:
@@ -2895,6 +3072,10 @@ class TeamSupervisor:
             self.launcher.autocompact_pct = int(out.get("team_autocompact_pct") or 0)
             if isinstance(named := out.get("account_names"), dict):
                 self.account_names = {str(k): str(v) for k, v in named.items()}
+            if isinstance(may := out.get("brain"), list):
+                self._brain_said[spec.slug] = {
+                    str(a) for a in may
+                }  # written by the main loop (brain_rights)
             got = out.get("compact_at")
             limits = (
                 {str(a): v for a, v in got.items() if isinstance(v, int)}
@@ -2905,6 +3086,8 @@ class TeamSupervisor:
             self.launcher.compact_at.update(limits)
             if isinstance(out.get("no_wake"), list) and status == "running":
                 self.heal_wakes(spec, out["no_wake"], now)
+        if isinstance(orders := out.get("card_folders") if isinstance(out, dict) else None, dict):
+            self._folder_orders[spec.slug] = (Path(spec.home_dir), orders)  # done between ticks
         ring = out.get("doorbells") if isinstance(out, dict) else None
         if isinstance(
             ring, list

@@ -162,7 +162,7 @@ class Watch:
         name = sup.account_names.get(label) or repr(label)
         line = words.format(agent=agent, host=sup.host, account=name)
         try:
-            sup.api.send_dm("ayman", line, {"kind": "claude_signin", "host": sup.host, "account": label})  # fmt: skip
+            sup.api.send_dm("ayman", line, {"kind": "claude_signin", "host": sup.host, "account": label, "agent": agent})  # fmt: skip
         except Exception as e:  # noqa: BLE001  said at the next look
             sup.log("signin_notice_failed", member=agent, error=type(e).__name__)
         else:

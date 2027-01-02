@@ -21,7 +21,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from brain import findings, proposals
+from brain import company, findings, proposals
 from brain.mcp import admin, tools
 from brain.mcp.access import Access
 from brain.mcp.auth import AuthUnavailable, HubAuth
@@ -142,6 +142,32 @@ class BrainMcp:
                 response = JSONResponse({"detail": "graph unavailable"}, 503)
         await response(scope, receive, send)
 
+    async def find(self, scope: Any, receive: Any, send: Any) -> None:
+        """GET /find?q=: the few notes that bear on a card's title, for the hook that runs when a card starts."""
+        access = await self._authenticate(scope, receive, send)
+        if access is None:
+            return
+        wait = (
+            0.0
+            if access.admin or self.state.limiter is None
+            else self.state.limiter.try_acquire(access.agent_id)
+        )
+        if wait > 0:
+            response = JSONResponse(
+                {"detail": "rate limit exceeded"}, 429, headers={"Retry-After": str(int(wait) + 1)}
+            )
+        else:
+            try:
+                q = Request(scope).query_params.get("q", "")
+                found = await tools.find_notes(self.state, access, q)
+                if self.state.usage:
+                    self.state.usage.record(access.agent_id, "find_notes", {}, found)
+                response = JSONResponse({"trust": tools.TRUST, "note": tools.NOTE, "found": found})
+            except Exception as e:  # class name only: driver messages can carry query text
+                log.error("find failed", extra={"error": type(e).__name__})
+                response = JSONResponse({"detail": "graph unavailable"}, 503)
+        await response(scope, receive, send)
+
     async def _authenticate(self, scope: Any, receive: Any, send: Any) -> Access | None:
         """The caller's access, or None after the refusal has been sent."""
         header = Request(scope).headers.get("authorization", "")
@@ -223,6 +249,16 @@ class _Index:
         await self.mcp.index(scope, receive, send)
 
 
+class _Find:
+    """GET /find."""
+
+    def __init__(self, mcp: BrainMcp) -> None:
+        self.mcp = mcp
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        await self.mcp.find(scope, receive, send)
+
+
 def create_app(
     reader: BrainReader,
     source: NoteSource,
@@ -240,6 +276,7 @@ def create_app(
     admin_views: bool = False,
     eval_report: str = "data/brain-eval/report.json",
     proposals_db: str | None = None,
+    company_answers: str | None = None,  # item 30: None = the company link is off
 ) -> Starlette:
     state = BrainState(
         reader,
@@ -333,6 +370,30 @@ def create_app(
             log.error("proposal view failed", extra={"error": type(e).__name__})
             return JSONResponse({"detail": "unavailable"}, 503)
 
+    async def company_view(request: Request) -> JSONResponse:
+        """Item 30: GET /admin/company, POST /admin/company/{note}/offer|keep (the Brain page, for Ayman). Titles only."""
+        if refused := refuse(request, "admin-view"):
+            return refused
+        assert company_answers is not None  # the routes exist only with the link on
+        try:
+            notes = await state.reader.business_notes(admin.owner_access())
+            if request.method == "POST":
+                wanted, answer = request.path_params["note"], request.path_params["answer"]
+                note = next((n for n in notes if str(n.get("drive_id")) == wanted), None)
+                if note is None:
+                    return JSONResponse({"detail": "not found"}, 404)
+                try:
+                    await asyncio.to_thread(company.decide, company_answers, note, answer)
+                except ValueError:
+                    return JSONResponse({"done": False}, 409)
+                log.info("company note answered by the owner", extra={"answer": answer})
+                return JSONResponse({"done": True})
+            answers = await asyncio.to_thread(company.load_answers, company_answers)
+            return JSONResponse(company.page(notes, answers))
+        except Exception as e:  # class name only
+            log.error("company view failed", extra={"error": type(e).__name__})
+            return JSONResponse({"detail": "unavailable"}, 503)
+
     pinging: asyncio.Task[bool] | None = None
 
     async def healthz(_: Request) -> JSONResponse:
@@ -361,14 +422,20 @@ def create_app(
         Route("/admin/proposals", proposal_view, methods=["GET"]),
         Route("/admin/proposals/{proposal}/{verb}", proposal_view, methods=["POST"]),
     ]
+    company_views = [
+        Route("/admin/company", company_view, methods=["GET"]),
+        Route("/admin/company/{note}/{answer}", company_view, methods=["POST"]),
+    ]
     return Starlette(
         routes=[
             Route("/healthz", healthz),
             Route("/internal/cache/clear", clear_cache, methods=["POST"]),
             Route("/mcp", endpoint=mcp),
             Route("/index", endpoint=_Index(mcp), methods=["GET"]),
+            Route("/find", endpoint=_Find(mcp), methods=["GET"]),
             *(views if admin_views else []),
             *(proposal_views if admin_views and proposals_db else []),
+            *(company_views if admin_views and company_answers else []),
         ],
         lifespan=lifespan,
     )

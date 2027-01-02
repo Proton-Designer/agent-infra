@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import logging
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
@@ -13,7 +14,17 @@ from hub.agents.label import plain
 from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
-from hub.console import brain, channels, chat, machines, resources, search, service
+from hub.console import (
+    brain,
+    channels,
+    chat,
+    machines,
+    plan_meter,
+    resources,
+    search,
+    service,
+    timefmt,
+)
 from hub.console.compress import Compressed
 from hub.console.rules import pill_rows
 from hub.dashboard import auth
@@ -89,6 +100,17 @@ async def statusbar_fragment(
     request: Request, ctx: AuthContext = Depends(auth.owner)
 ) -> HTMLResponse:
     return render(request, "console/_statusbar.html", **await _chrome(request, ctx))
+
+
+@router.get("/fragments/side-plan", response_class=HTMLResponse)
+async def side_plan_fragment(
+    request: Request, ctx: AuthContext = Depends(auth.owner)
+) -> HTMLResponse:
+    """The two Claude plans in the left menu, on every page; a press shows the whole plan box."""
+    settings = request.app.state.settings
+    zone = ZoneInfo(timefmt.zone_of(settings))
+    plan = await plan_meter.meters(get_db(request), request.app.state, zone)
+    return render(request, "console/_side_plan.html", plan=plan)
 
 
 @router.get("/fragments/machines", response_class=HTMLResponse)

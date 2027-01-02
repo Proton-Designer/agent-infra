@@ -270,6 +270,7 @@ def test_a_hub_that_cannot_write_is_looked_at_from_outside(server, tmp_path, mon
         assert kl.look(hub, str(tmp_path)).tell.startswith("Another program holds")
 
 
+@pytest.mark.guard
 def test_it_is_written_for_the_oldest_python_it_may_meet():
     ast.parse(Path(kl.__file__).read_text(), feature_version=(3, 9))
 

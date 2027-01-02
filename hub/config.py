@@ -3,7 +3,7 @@
 import ipaddress
 from typing import Annotated, Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
@@ -37,7 +37,7 @@ class Settings(BaseSettings):
     attention_budget: int = 8  # pushes a day
     attention_per_agent: int = 2  # of those, at most this many caused by any one agent
     attention_quiet: str = "23:00-07:00"
-    attention_tz: str = "America/Chicago"
+    attention_tz: str = ""  # empty = the hub's zone (wake_timezone)
     # written by scripts/heartbeat.sh when its alarm rings: recorded and counted once the hub is back
     heartbeat_alerts: str = "~/Library/Application Support/agent-infra/heartbeat/alerts"
     # TASK-234: escalate a message that stays unread (push, hook, team doorbell, restore, Ayman's card)
@@ -78,6 +78,8 @@ class Settings(BaseSettings):
     librarian_pass_when_idle: bool = False
     # TASK-227: HUB_LIBRARIAN_GATE=1 replaces the timer: a pass only with work, quota headroom, Ayman idle 1 h and no pass running
     librarian_gate: bool = False
+    # item 15: teams whose finished cards' decisions go to the librarian (a comma-separated list); empty = off
+    brain_decisions: str = ""
     librarian_dir: str = "~/.agent-infra/librarian"  # AGENT-HOMES: a startup question it is stopped at is listed in System
     librarian_usage_file: str = "~/.claude/usage-state.json"  # written by the statusline
     librarian_usage_stale_s: float = 3600  # older usage data = skip
@@ -98,6 +100,8 @@ class Settings(BaseSettings):
     public_enabled: bool = False
     public_port: int = 8720
     public_base_url: str = ""
+    # this hub's machine on the tailnet: the one place its web address is written (links in messages, setup texts)
+    tailnet_url: str = "https://mini.tail497910.ts.net:8443"
     public_authorization_servers: Annotated[
         list[str], NoDecode
     ] = []  # default: the base URL itself
@@ -112,6 +116,8 @@ class Settings(BaseSettings):
     oauth_split_shared: bool = False
     # CHAT-PERSONAS: several identities behind one cloud connector; a chat passes `persona` (a name) on each call
     chat_keys: bool = False
+    # CLOUD-MEMBERS (item 14): a named cloud chat can be a member of an agent team, with the team tools on its connector
+    cloud_members: bool = False
     # CHAT-NAMES (item 32): may an unnamed chat on a shared connector ask for a name of its own? off | ask (the owner's one tap)
     # | self (by itself: built, and used only on his word)
     chat_names: str = "ask"
@@ -124,6 +130,8 @@ class Settings(BaseSettings):
     pipeline_truth: bool = False
     # PIPELINE-DERIVE: the hub moves cards itself from git (needs pipeline_truth)
     pipeline_derive: bool = False
+    # LEFTOVERS: ask "Finished?" of a project with every card done, and about a member gone for days (hub/teams/leftovers.py)
+    leftovers: bool = False
     # CARD-CLOCK: whoever a blocked card waits for is asked after a day, its lead after three; `shadow` only counts whom it would ask.
     # hub_state `blocked_clock_mode` overrides without a restart
     blocked_clock: Literal["off", "shadow", "on"] = "shadow"
@@ -194,7 +202,7 @@ class Settings(BaseSettings):
     deadman: Literal["off", "on"] = "off"
 
     # once a day: live projects against the notes of the Brain; at most one line a week in the daily digest (hub/brain/gaps.py)
-    brain_gaps: Literal["off", "on"] = "off"
+    brain_gaps: Literal["off", "on", "librarian"] = "off"
 
     # what repeats opens a card (hub/machines/incidents.py): `on` opens it; anything else only says "would open" on the System page
     incident_cards: str = ""
@@ -226,6 +234,13 @@ class Settings(BaseSettings):
     sorter: Literal["off", "shadow", "on"] = "off"
     sorter_accounts: Annotated[list[str], NoDecode] = []  # config folders of Claude accounts
     sorter_claude: str = "claude"  # the CLI, best as an absolute path
+    # item 44: teams, or single cards to try it with, whose started cards get a work folder and branch; empty = off
+    card_folders: str = ""
+    # item 42: a change in review is also read by another model than its writer's (hub/teams/scope.py); by rule it always is
+    scope_reader: Literal["off", "on"] = "off"
+    scope_spec_folders: Annotated[
+        list[str], NoDecode
+    ] = []  # where a card's "Spec:" file may be, beside its repository
     drive_own_accounts: Annotated[list[str], NoDecode] = []  # the hub's own service account(s)
     # the folder of the Messages reader, the one program with Full Disk Access (docs/board/MINI-SETUP.md E)
     messages_reader: str = "/Library/agent-infra-messages"
@@ -235,6 +250,7 @@ class Settings(BaseSettings):
     @field_validator(
         "collect_calendars",
         "sorter_accounts",
+        "scope_spec_folders",
         "plan_accounts",
         "plan_account_aliases",
         "drive_own_accounts",
@@ -254,6 +270,11 @@ class Settings(BaseSettings):
         if isinstance(v, str):
             return [h.strip() for h in v.split(",") if h.strip()]
         return v
+
+    @model_validator(mode="after")
+    def _one_zone(self) -> "Settings":
+        self.attention_tz = self.attention_tz or self.wake_timezone
+        return self
 
     @field_validator("host")
     @classmethod

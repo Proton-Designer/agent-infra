@@ -343,6 +343,7 @@ def test_a_crash_loop_is_reported_once_per_window(rig):
     assert len([d for d in rig.hub.dms if d[2].get("kind") == "team_member_crashloop"]) == 2
 
 
+@pytest.mark.guard
 def test_launch_script_honours_claude_config_dir():
     from hub_teams import launcher
 
@@ -369,3 +370,38 @@ def test_the_newest_archive_folder_is_the_last(tmp_path):
         (tmp_path / (ARCHIVE_PREFIX + tail)).mkdir()
     got = [p.name.removeprefix(ARCHIVE_PREFIX) for p in archived_dirs(tmp_path)]
     assert got == ["20261124", "20261128", "20261128-2", "20261128-10"]
+
+
+@needs_tmux
+def test_a_member_that_moved_away_keeps_its_identity_and_token(rig):
+    provisioned(rig)
+    revoke = rig.hub.revoke_agent
+
+    def hub_says(agent_id):
+        if agent_id == rig.eng:
+            raise ApiError(409, "moved", "it is a member of another team now")
+        revoke(agent_id)
+
+    rig.hub.revoke_agent = hub_says
+    out = make_td(rig).run("ARCH1", rig.slug)
+    assert out.ok, out
+    assert rig.eng in rig.hub.agents and rig.store.get(rig.eng)  # it runs with that token there
+    assert rig.lead not in rig.hub.agents and rig.store.get(rig.lead) is None
+    assert rig.reg.load(rig.slug) is None
+
+
+@needs_tmux
+@pytest.mark.parametrize("stopped", [True, False])
+def test_an_arrival_stays_stopped_when_it_was(rig, stopped):
+    lead = [m for m in rig.payload("RUN1")["members"] if m["agent_id"] == rig.lead]
+    assert rig.provision(members=lead).ok
+    # what this team once remembered of it counts no more: the run says how it arrives
+    rig.reg.save_memory(rig.slug, {"stopped_members": [] if stopped else [rig.eng]})
+    payload = rig.payload("E1", action="edit")
+    payload["run"]["options"] = {"arrived": rig.eng, "stopped": stopped}
+    rig.hub.payloads["E1"] = payload
+    rig.hub.requested = [{"id": "E1", "action": "edit"}]
+    rig.sup.handle_runs()
+    [eng] = [m for m in rig.spec().members if m.agent_id == rig.eng]
+    assert rig.launcher.member_alive(rig.spec(), eng) is not stopped
+    assert rig.reg.memory(rig.slug).get("stopped_members", []) == ([rig.eng] if stopped else [])

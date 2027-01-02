@@ -33,6 +33,29 @@ _ASKS = re.compile(
 )
 
 
+# an agent's own word that it needs nothing: "From you: nothing.", or only the open question (asked elsewhere). Only these
+# fixed sentences are read as no ask, and only in the message they stand in: they never settle what another message asked,
+# and anything else on the line ("nothing yet, but can you ...") stays and asks. A question that goes missing is the fault
+_END = r"(?=[*_]*[ \t]*(?:\.|$))"
+_LATER = r"(?: (?:right now|for now|now|yet|tonight|today))?"
+_NONE_NOW = re.compile(
+    rf"\bfrom you\b[^:\n]{{0,40}}:[*_ ]*nothing{_LATER}{_END}"
+    rf"|\bnothing (?:is |else is )?needed from you{_LATER}{_END}"
+    r"|\bfrom you\b[^:\n]{0,40}:[*_ ]*only the (?:one )?open question\b"
+    r"(?:(?!\b(?:but|except|also|please|and|plus|sign|approve|send|confirm|decide|choose|pick|restart|tell|reply)\b)[^.?!;\n])*"
+    r"(?=\.|$)(?:\.[*_ ]*(?:with )?no answer\b[^.?!\n]*)?",
+    re.I | re.M,
+)
+
+
+def asks_now(text: str) -> bool:
+    """asks(), without the sentence in which an agent says it needs nothing."""
+    rest = _NONE_NOW.sub("", text)
+    if rest != text and not rest.strip(" \t\n.*_-"):
+        return False
+    return asks(rest)
+
+
 def asks(text: str) -> bool:
     """A question or a request of him. An empty text is unsure, so it counts."""
     said = _NOTHING.sub("", _URL.sub(" url ", text or ""))  # "please <a link>" asks
@@ -97,18 +120,22 @@ async def split(db: Database, owner: str, rows: list[dict[str, Any]]) -> Split:
             out.answer.append(row)
             continue
         said = await db.fetchall(
-            "SELECT m.body, m.kind, m.data, m.requires_ack FROM members mb JOIN rooms r ON r.id=mb.room_id AND r.kind='dm'"
+            "SELECT m.seq, m.body, m.kind, m.data, m.requires_ack FROM members mb JOIN rooms r ON r.id=mb.room_id AND r.kind='dm'"
             " JOIN messages m ON m.room_id=mb.room_id AND m.seq > mb.last_read_seq"
             " WHERE mb.agent_id=? AND m.sender_id=? ORDER BY m.seq",
             (owner, row["key"].removeprefix("agent:")),
         )
+        said = [m for m in said if m["seq"] not in row.get("left_out", ())]
         asked = ""
         for m in said:
             data = _data(m["data"])
             if data.get("kind") in FAULT_KINDS or data.get("alert"):
                 out.faults.append(m["body"] or "")
             elif (
-                m["requires_ack"] or m["kind"] == "task" or home._asks(m["data"]) or asks(m["body"])
+                m["requires_ack"]
+                or m["kind"] == "task"
+                or home._asks(m["data"])
+                or asks_now(m["body"] or "")
             ):
                 asked = m["body"] or row["title"]
             else:

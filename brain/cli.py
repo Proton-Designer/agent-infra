@@ -252,7 +252,11 @@ def company_pointers_cmd() -> None:
     async def go() -> None:
         graph = load_graph(settings)
         try:
-            typer.echo(json.dumps(company.pointers(await graph.business_notes()), indent=2))
+            notes = await graph.business_notes()
+            answers = company.load_answers(settings.company_answers)
+            typer.echo(json.dumps(company.pointers(notes, answers), indent=2))
+            for drive_id, why in company.kept_back(notes, answers):  # beside the list, never in it
+                typer.echo(f"{why}: {drive_id}", err=True)
         finally:
             await graph.close()
 
@@ -260,6 +264,47 @@ def company_pointers_cmd() -> None:
         asyncio.run(go())
     except IndexerError as e:
         raise _fail(str(e)) from e
+
+
+def _business_notes(settings: Any) -> list[dict[str, Any]]:
+    async def go() -> list[dict[str, Any]]:
+        graph = load_graph(settings)
+        try:
+            return await graph.business_notes()
+        finally:
+            await graph.close()
+
+    try:
+        return asyncio.run(go())
+    except IndexerError as e:
+        raise _fail(str(e)) from e
+
+
+@app.command("company-review")
+def company_review_cmd() -> None:
+    """The marked notes you have not answered for yet, by title, the ones to look at twice first (item 30). Sends nothing."""
+    settings = get_settings()
+    notes = _business_notes(settings)
+    waiting = company.to_ask(notes, company.load_answers(settings.company_answers))
+    for note, doubtful in waiting:
+        typer.echo(
+            f"{'LOOK TWICE  ' if doubtful else ''}{note['drive_id']}  {note.get('title') or ''}"
+        )
+    typer.echo(f"{len(waiting)} to answer: brain company-decide <id> offer|keep")
+
+
+@app.command("company-decide")
+def company_decide_cmd(drive_id: str, answer: str) -> None:
+    """Say `offer` or `keep` for one marked note. It holds until the note's title, summary or tags change."""
+    settings = get_settings()
+    note = next((n for n in _business_notes(settings) if str(n.get("drive_id")) == drive_id), None)
+    if note is None:
+        raise _fail("no Business note with that id")
+    try:
+        company.decide(settings.company_answers, note, answer)
+    except ValueError as e:
+        raise _fail(str(e)) from e
+    typer.echo(f"{answer}: {note.get('title') or drive_id}")
 
 
 @app.command()
