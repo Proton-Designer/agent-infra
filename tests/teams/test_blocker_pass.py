@@ -362,28 +362,68 @@ async def agent_wait(hub, t, lead: str, title: str) -> str:  # noqa: F811
     return k
 
 
-async def test_a_wait_haiku_did_not_read_is_tried_later(hub, repo):  # noqa: F811
+async def every_minute(hub, later, minutes) -> None:  # noqa: F811
+    for m in minutes:
+        await bp.turn(hub.db, hub.app.state, later + timedelta(minutes=m))
+
+
+async def lead_of(hub, team: str) -> str:  # noqa: F811
+    return (await hub.db.fetchone("SELECT lead_agent_id AS a FROM teams WHERE id=?", (team,)))["a"]
+
+
+async def test_one_failure_then_answers_is_tried_and_nobody_is_told(hub, repo):  # noqa: F811
     t, k, lead, _ = await waits_on_another(hub, repo)
     hub.app.state.blocker_haiku = away = Away()
     later = datetime.now(UTC) + timedelta(hours=3)
-    await bp.turn(hub.db, hub.app.state, later)
-    assert not await passes(hub)
+    await every_minute(hub, later, [0])
     away.back = True
-    await bp.turn(hub.db, hub.app.state, later + timedelta(minutes=6))
+    await every_minute(hub, later, range(1, 5))
+    assert away.sorts == 1 and not await passes(hub)
+    await every_minute(hub, later, range(5, 12))
+    assert away.sorts == 2 and (await passes(hub))["the figures"]["state"] == "trying"
+    assert not await told(hub, await lead_of(hub, "kg2"), "blocker_tried_first")
+
+
+async def test_a_busy_sorter_costs_the_wait_nothing(hub, repo, monkeypatch):  # noqa: F811
+    t, k, lead, _ = await waits_on_another(hub, repo)
+
+    async def busy(state):
+        return None
+
+    with monkeypatch.context() as m:
+        m.setattr(bp, "_haiku", busy)
+        later = datetime.now(UTC) + timedelta(hours=3)
+        await every_minute(hub, later, range(3))
+    assert not await passes(hub)
+    assert not await hub.db.fetchone("SELECT 1 FROM hub_state WHERE key LIKE 'blocker-unread:%'")
+    hub.app.state.blocker_haiku = away = Away()
+    away.back = True
+    await every_minute(hub, later, [3])
     assert (await passes(hub))["the figures"]["state"] == "trying"
+    assert not await told(hub, await lead_of(hub, "kg2"), "blocker_tried_first")
 
 
-async def test_an_unread_wait_does_not_hold_up_older_ones_and_ends_with_the_lead(hub, repo):  # noqa: F811
-    t, older, lead, _ = await waits_on_another(hub, repo)
-    newer = await agent_wait(hub, t, lead, "Newer wait")
-    hub.app.state.blocker_haiku = Away()
+async def test_haiku_away_for_an_hour_tells_the_lead_once_and_the_wait_keeps_its_try(hub, repo):  # noqa: F811
+    t, k, lead, _ = await waits_on_another(hub, repo)
+    hub.app.state.blocker_haiku = away = Away()
     later = datetime.now(UTC) + timedelta(hours=3)
-    for m in range(5):
-        await bp.turn(hub.db, hub.app.state, later + timedelta(minutes=m))
-    mine = (await hub.db.fetchone("SELECT lead_agent_id AS a FROM teams WHERE id='kg2'"))["a"]
-    said = await told(hub, mine, "blocker_tried_first")
-    assert len(said) == 1 and newer in said[0]  # the third turn without a reader
-    for m in range(5, 12):
-        await bp.turn(hub.db, hub.app.state, later + timedelta(minutes=m))
-    said = " ".join(await told(hub, mine, "blocker_tried_first"))
-    assert older in said and said.count(newer) == 1
+    mine = await lead_of(hub, "kg2")
+    await every_minute(hub, later, range(20))
+    assert away.sorts == 2 and not await told(hub, mine, "blocker_tried_first")
+    await every_minute(hub, later, range(20, 61))
+    assert away.sorts == 3 and len(await told(hub, mine, "blocker_tried_first")) == 1
+    away.back = True
+    await every_minute(hub, later, range(61, 90))
+    assert (await passes(hub))["the figures"]["state"] == "trying"
+    assert len(await told(hub, mine, "blocker_tried_first")) == 1
+
+
+async def test_an_unread_wait_does_not_hold_up_older_ones(hub, repo):  # noqa: F811
+    t, older, lead, _ = await waits_on_another(hub, repo)
+    await agent_wait(hub, t, lead, "Newer wait")
+    hub.app.state.blocker_haiku = away = Away()
+    later = datetime.now(UTC) + timedelta(hours=3)
+    await every_minute(hub, later, [0])
+    away.back = True
+    await every_minute(hub, later, [5])
+    assert set(await passes(hub)) == {"the figures"}

@@ -41,9 +41,11 @@ ATTEMPT_S = 2 * 3600
 PAUSE_MIN = (5, 15, 60)  # Haiku did not answer: nothing is asked of it for this long, growing
 DOWN_KEY = "blocker-read:down"
 UNREAD_KEY = (
-    "blocker-unread:"  # + <blocker>: turns on which nobody could read a wait on an agent or a team
+    "blocker-unread:"  # + <blocker>: times Haiku was asked about this wait and gave no answer
 )
-UNREAD_TURNS = 3  # after this many, the card's lead is told instead
+UNREAD_TURNS = (
+    3  # at this many the card's lead is told, once; the wait is still tried when Haiku answers
+)
 AFTER_S = 2 * 3600  # how long the agent or team waited for has before somebody else is asked to try
 UNCONFIRMED_S = 2 * 86400  # the lead was asked "is it still true?" and nobody answered
 WAIT_WORDS_S = 86400  # how far back a note that says "waiting" is looked for, and how often one card is asked about
@@ -248,13 +250,13 @@ async def set_mode(db: Database, ctx: AuthContext, to: str, at: datetime) -> Non
 
 
 # a wait on Ayman at once; one on an agent or a team, with nothing of its own that ends it, after AFTER_S: while the pass is on, or
-# for a card of the scratch pad's chain
+# for a card of the scratch pad's chain, and only while there is a Haiku to ask (so that it stands in front of nobody meanwhile)
 _OPEN = (
     "SELECT b.id, b.task_id, b.reason, b.on_kind, b.on_id, t.title, t.assignee_id, t.team_id, m.name AS team, m.lead_agent_id AS lead"
     " FROM task_blockers b JOIN tasks t ON t.message_id=b.task_id LEFT JOIN teams m ON m.id=t.team_id"
     " LEFT JOIN hub_state u ON u.key='blocker-unread:' || b.id"
     " WHERE b.resolved_at IS NULL AND t.state IN ('input_required','review')"
-    " AND (b.on_kind='owner' OR (b.on_kind IN ('agent','team') AND b.until_kind IS NULL AND b.created_at <= ? AND (? = 'on'"
+    " AND (b.on_kind='owner' OR (? AND b.on_kind IN ('agent','team') AND b.until_kind IS NULL AND b.created_at <= ? AND (? = 'on'"
     " OR EXISTS (SELECT 1 FROM scratch_routes r JOIN scratch_notes n ON n.id=r.note_id JOIN hub_state h ON h.key='idea-chain:since'"
     " WHERE r.task_id=b.task_id AND n.created_at >= h.value))))"
     " AND NOT EXISTS (SELECT 1 FROM blocker_passes p WHERE p.blocker_id=b.id) ORDER BY CAST(COALESCE(u.value,'0') AS INTEGER), b.created_at DESC LIMIT 1"
@@ -341,7 +343,8 @@ async def _others(db: Database, pad: Any, b: Any) -> tuple[tuple[str, str, str],
 async def sort_one(db: Database, state: Any, at: datetime) -> str | None:
     """The newest open wait with no pass: one row, and in mode on its one attempt. The blocker's id, or None."""
     how = await mode(db)
-    b = await db.fetchone(_OPEN, (_iso(at - timedelta(seconds=AFTER_S)), how))
+    reader = await _reader(db, state, at)
+    b = await db.fetchone(_OPEN, (reader is not None, _iso(at - timedelta(seconds=AFTER_S)), how))
     if b is None:
         return None
     pad = getattr(state, "pad", None)
@@ -361,21 +364,20 @@ async def sort_one(db: Database, state: Any, at: datetime) -> str | None:
     raw: list[dict[str, Any]] = []
     # a wait on Ayman is looked at once and written down, answer or not: the pause is for what is asked again
     again = b["on_kind"] != "owner"
-    haiku = await (_reader(db, state, at) if again else _haiku(state))
+    haiku = reader if again else reader or await _haiku(state)
     if haiku is not None:
         try:
             raw = await haiku.ask(case)
-            if again:
-                await _answered(db)
         except SorterDown as e:
-            if again:
-                await _no_answer(db, at, e.kind)
-            else:
-                log.info("no Haiku for a blocker", extra={"kind": e.kind})
+            log.info("no Haiku for a blocker", extra={"kind": e.kind})
     found = judge(raw, case, stands_still=moving is None)
-    # a wait on Ayman he sees whoever read it; one on an agent or a team nobody read would never be tried
-    if found.read_by != "haiku" and b["on_kind"] != "owner" and not await _unread(db, state, b, at):
-        return None
+    # a wait on Ayman he sees whoever read it; one on an agent or a team stays open until Haiku has answered about it
+    if again:
+        if found.read_by != "haiku":
+            await _no_answer(db, at, "blocker")
+            await _unread(db, state, b, at)
+            return None
+        await _answered(db)
     async with db.write() as c:
         cur = await c.execute(
             "INSERT OR IGNORE INTO blocker_passes(blocker_id, task_id, kind, level, minutes, who, try_what, read_by, at)"
@@ -406,16 +408,14 @@ async def sort_one(db: Database, state: Any, at: datetime) -> str | None:
     return b["id"]
 
 
-async def _unread(db: Database, state: Any, b: Any, at: datetime) -> bool:
-    """One more turn on which nobody could read it. True at the last one: the card's lead is told, and the wait is done with."""
+async def _unread(db: Database, state: Any, b: Any, at: datetime) -> None:
+    """Haiku was asked about this wait and did not answer. At the third time the card's lead is told, once."""
     key = f"{UNREAD_KEY}{b['id']}"
     row = await db.fetchone("SELECT value FROM hub_state WHERE key=?", (key,))
     n = int(row["value"]) + 1 if row else 1
     await _put(db, key, str(n), at)
-    if n < UNREAD_TURNS:
-        return False
-    await _escalate(db, state, b, "nobody could be asked to try it")
-    return True
+    if n == UNREAD_TURNS:
+        await _escalate(db, state, b, "no second try yet, because Haiku did not answer three times")
 
 
 async def _attempt(db: Database, state: Any, b: Any, found: Found, at: datetime) -> None:
