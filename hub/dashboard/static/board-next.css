@@ -100,7 +100,7 @@ nav.n-tabs{overflow-x:auto;overflow-y:hidden;scrollbar-width:none}nav.n-tabs::-w
 .n-tabs a{display:inline-flex;align-items:center;min-height:44px;padding:0 14px;font-size:15px;color:var(--muted);border-bottom:2px solid transparent;text-decoration:none}
 .n-tabs a.on{color:var(--fg);border-color:var(--accent)}
 /* every tab of Settings has the same width and the strip the same place, so going from tab to tab moves nothing but the content */
-html:has(nav.n-tabs){scrollbar-gutter:stable}.n-tabrow{position:relative;grid-column:1/-1;min-width:0}nav.n-tabs{min-width:0}nav.n-tabs a{white-space:nowrap}
+html:has(nav.n-tabs),html:has(.lteams){scrollbar-gutter:stable}.n-tabrow{position:relative;grid-column:1/-1;min-width:0}nav.n-tabs{min-width:0}nav.n-tabs a{white-space:nowrap}
 /* one left edge on every Settings page, whether the tabs stand in the page or inside the narrow column */
 .page:has(nav.n-tabs[aria-label=Settings]){max-width:1028px;margin-left:0}
 .page>.nb:has(nav.n-tabs[aria-label=Settings]){margin-left:0}
