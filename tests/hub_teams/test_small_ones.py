@@ -19,7 +19,7 @@ def note(folder: Path, at: float, **more) -> None:
 
 
 def told(rig: Rig) -> list:
-    return [d for d in rig.hub.dms if "without a full check" in d[1]]
+    return [d for d in rig.hub.dms if "small changes" in d[1].lower()]
 
 
 @pytest.fixture
@@ -45,10 +45,26 @@ def test_an_open_note_past_the_limit_is_told_to_the_lead_once(team: Rig):
     assert len(look(team, small_ones.LATE_S + 1)) == 2
 
 
-@pytest.mark.parametrize("more", [{"red": True}, {"small": []}, {"small": None}])
+@pytest.mark.parametrize("more", [{"red": True, "told": True}, {"small": []}, {"small": None}])
 def test_nothing_is_said_when_they_were_taken_back_or_there_are_none(team: Rig, more):
     note(team.home / ".git", team.now, **more)
     assert look(team, small_ones.LATE_S + 1) == []
+
+
+def test_a_red_one_whose_ship_ended_before_the_team_was_told_is_told_once(team: Rig):
+    note(team.home / ".git", team.now, red=True, red_at=team.now)
+    assert look(team) == []  # it may still be taking them back
+    (said,) = look(team, small_ones.BACK_S)
+    assert said[0] == LEAD and "RED" in said[1] and "a" * 12 in said[1]
+    assert len(look(team, small_ones.LATE_S)) == 1
+
+
+def test_an_open_one_that_was_told_and_then_turns_red_is_told_again(team: Rig):
+    at = team.now
+    note(team.home / ".git", at)
+    assert len(look(team, small_ones.LATE_S + 1)) == 1
+    note(team.home / ".git", at, red=True, red_at=team.now)
+    assert len(look(team, small_ones.BACK_S + 1)) == 2
 
 
 def test_a_hub_that_is_away_is_told_later(team: Rig, monkeypatch):

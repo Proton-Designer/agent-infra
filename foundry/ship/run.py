@@ -57,9 +57,10 @@ def _job(repo: str, kind: str, command: list[str]) -> list[str]:
 
 
 def _step(
-    repo: str, kind: str, command: list[str], log: Path, at: str = "", seconds: float | None = None
+    repo: str, kind: str, command: list[str], log: Path, at: str = "", until: float | None = None
 ) -> bool:
-    """`at`: run it in this worktree of the repository. `seconds`: TimeoutError when it is not done by then, and it is ended."""
+    """`at`: run it in this worktree of the repository. `until`: not longer than that, nor RUN_S of running (_in_its_time); then it
+    is ended."""
     env = {k: v for k, v in os.environ.items() if k not in NOT_FOR_STEPS}
     env["JARVIS_MUTE"] = "1"
     # agent-job still records the step's exit for the caller's session, which the step itself does not get. Only a copy of
@@ -72,12 +73,61 @@ def _step(
     with log.open("w") as out:
         job = subprocess.Popen(argv, cwd=at or repo, env=env, stdout=out, stderr=subprocess.STDOUT)
         try:
-            return job.wait(seconds) == 0
-        except subprocess.TimeoutExpired:
+            return (job.wait() if until is None else _in_its_time(job, argv, until)) == 0
+        except (TimeoutError, NotRun):
             job.terminate()  # agent-job ends what it started
             with contextlib.suppress(subprocess.TimeoutExpired):
                 job.wait(30)
-            raise TimeoutError from None
+            raise
+
+
+class NotRun(Exception):
+    """The check had no fair try: this says nothing about what it was to check."""
+
+
+ENDED = (
+    127,
+    130,
+    143,
+)  # could not start, interrupted, terminated: `make` itself says 2 when a check is red
+
+
+def _look_s() -> float:
+    return min(5.0, between.WAIT_S / 5 + 0.1)
+
+
+def _in_its_time(job: subprocess.Popen[bytes], argv: list[str], until: float) -> int:
+    """Its exit. TimeoutError when it ran for RUN_S; NotRun when `until` came first or somebody ended it. The wait for a place in the line of jobs is
+    not running: agent-job says when a job got its place."""
+    started = 0.0 if argv[0].endswith("agent-job") else time.time()
+    while True:
+        now = time.time()
+        if started and now - started >= between.RUN_S:
+            raise TimeoutError
+        if now >= until:
+            raise NotRun(
+                "it started too late to end in time" if started else "it waited in the line of jobs"
+            )
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            rc = job.wait(max(0.1, min(_look_s(), until - now)))
+            if rc < 0 or rc in ENDED:
+                raise NotRun("it was ended from outside, or could not start")
+            return rc
+        started = started or _started(argv[0], job.pid)
+
+
+def _started(agent_job: str, pid: int) -> float:
+    """When this job got its place; 0 while it waits, or when that cannot be asked."""
+    try:
+        done = subprocess.run(
+            [agent_job, "status", "--json"], capture_output=True, text=True, timeout=20, check=False
+        )
+        lanes = [x for x in json.loads(done.stdout).values() if isinstance(x, dict)]
+        return next(
+            float(s["since"]) for x in lanes for s in x.get("slots") or [] if s.get("pid") == pid
+        )
+    except (OSError, ValueError, TypeError, KeyError, StopIteration, AttributeError, subprocess.TimeoutExpired):  # fmt: skip
+        return 0.0
 
 
 def _agent_job(repo: str) -> list[str] | None:
@@ -220,6 +270,15 @@ def _reviews(card: str) -> list[dict[str, Any]]:
         raise Stop(f"the hub did not say who approved the card ({type(e).__name__})") from None
 
 
+TOLD = "told the team room"
+
+
+def _me(hub: Any) -> tuple[str, str]:
+    """(who ships, the team they lead)."""
+    me = hub.me()["agent_id"]
+    return me, next(t["id"] for t in hub.teams() if t.get("lead_agent_id") == me)
+
+
 def _say_red(cards: list[str], line: str) -> list[str]:
     """The cards go back to work and the team is told. Each is tried; what did not go through is said."""
     out = []
@@ -229,8 +288,7 @@ def _say_red(cards: list[str], line: str) -> list[str]:
         hub = Hub()
         me = team = ""
         with contextlib.suppress(Exception):  # the cards go back even so
-            me = hub.me()["agent_id"]
-            team = next(t["id"] for t in hub.teams() if t.get("lead_agent_id") == me)
+            me, team = _me(hub)
         for card in cards:
             which = f"card {card}" if len(cards) > 1 else "card"
             try:
@@ -246,7 +304,7 @@ def _say_red(cards: list[str], line: str) -> list[str]:
                         said = f"{which} is complete: its repair is card {new.get('id', '?')}"
                 out.append(said)
         hub.send(f"#team-{team}", line, mentions=[me])
-        out.append("told the team room")
+        out.append(TOLD)
     except Exception as e:  # noqa: BLE001
         out.append(f"nobody was told ({type(e).__name__}): tell the lead yourself")
     return out
@@ -303,16 +361,16 @@ def _only_small(repo: str, sha: str, main: str, got: dict[str, Any] | None) -> b
 
 
 def _own_check(repo: str, head: str, logs: Path, until: float) -> tuple[bool | None, str]:
-    """The full check of `head` in a worktree of its own: (True green, False red, None not known, what to say)."""
+    """The full check of `head` in a worktree of its own: (True green, False red, None no answer, what to say). NotRun: it had no
+    fair try."""
     wt, log = Path(f"{repo}-wt", f"ship-check-{head[:12]}-{os.getpid()}"), logs / "ship-check.log"
     made = _git(repo, "worktree", "add", "--detach", str(wt), head)
     if made.returncode:
-        return None, f"no worktree for the full check: {made.stderr.strip()[-200:]}"
+        raise NotRun(f"no worktree for it: {made.stderr.strip()[-200:]}")
     try:
-        green = _step(repo, "test", ["make", "check"], log, str(wt), max(1.0, until - time.time()))
-        return green, str(log)
+        return _step(repo, "test", ["make", "check"], log, str(wt), until), str(log)
     except TimeoutError:
-        return None, "the full check was not done in time"
+        return None, f"the full check ran for {between.RUN_S / 60:.0f} minutes without an answer"
     finally:
         _git(repo, "worktree", "remove", "--force", str(wt))  # made here, for this check only
 
@@ -326,7 +384,7 @@ def _take_back(repo: str, book: between.Book, why: str, logs: Path) -> tuple[str
         if got.get("red"):
             return "the small ones were taken back already", []
         before, live = got["before"], _live()
-        book.write(got | {"red": True})
+        book.write(got | {"red": True, "red_at": time.time()})
         if live not in got["heads"]:
             back = f"NOT rolled back: {live[:12] or 'something unknown'} is live now"
         elif _step(
@@ -339,7 +397,40 @@ def _take_back(repo: str, book: between.Book, why: str, logs: Path) -> tuple[str
         f"{why}: {got['heads'][-1][:12]}, small cards {', '.join(between.cards(got))}. {back}."
         " main still has them: repair it with a revert commit."
     )
-    return line, _say_red(between.cards(got), line)
+    said = _say_red(between.cards(got), line)
+    if TOLD in said:  # else the supervisor tells the lead
+        with book.locked():
+            if (got := _book(book)) and got.get("red"):
+                book.write(got | {"told": True})
+    return line, said
+
+
+def _not_checked(repo: str, head: str, book: between.Book, why: str) -> list[str]:
+    """Their own check had no fair try. They stay live, and the lead is told what to do."""
+    with book.locked():
+        got = _book(book)
+        if got is None:
+            return ["full check passed with a later release"]
+        if got.get("red"):
+            raise Stop("the small ones were taken back: their full check is red")
+        if got["heads"][-1] != head:
+            return ["full check: comes with the one that went live after it"]
+        book.write(got | {"checker": 0})
+    line = (
+        f"NO FULL CHECK yet: {head[:12]} is live, small cards {', '.join(between.cards(got))}, and their full check has no result"
+        f" ({why}). Nothing was taken back. Run `make check` on main. Green: the next ship closes this. Red: deploy"
+        f" {got['before'][:12]}, which was live before them, and send the cards back."
+    )
+    try:
+        from hubkit import Hub
+
+        hub = Hub()
+        me, team = _me(hub)
+        hub.send(f"#team-{team}", line, mentions=[me])
+        said = TOLD
+    except Exception as e:  # noqa: BLE001
+        said = f"nobody was told ({type(e).__name__}): tell the lead yourself"
+    raise Stop(f"{line} | {said}")
 
 
 def _follow(
@@ -361,7 +452,6 @@ def _follow(
                 book.write(None)
                 return ["check passed"]
             first = between.since(got, start)
-            until = min(until, first + between.LIVE_S)
             pid = int(got.get("checker") or 0)
             # a check of an earlier one runs: this one is not in it, so its own comes after that
             busy = bool(pid) and pid != os.getpid() and _alive(pid)
@@ -371,10 +461,13 @@ def _follow(
             if time.time() >= until or (due and not busy):
                 book.write(got | {"checker": os.getpid()})
                 break
-        time.sleep(min(5.0, between.WAIT_S / 5 + 0.1))
-    green, said = None, "no full check in time"
-    if time.time() < until:
+        time.sleep(_look_s())
+    try:
+        if time.time() >= until:
+            raise NotRun("the check of an earlier one did not end")
         green, said = _own_check(repo, head, logs, until)
+    except NotRun as e:
+        return _not_checked(repo, head, book, str(e))
     if not green:
         why = "FULL CHECK RED after deploy" if green is False else "NO FULL CHECK after deploy"
         line, steps = _take_back(repo, book, f"{why} ({said})", logs)

@@ -1,7 +1,8 @@
 """SHIP-BETWEEN: small changes that are live without a full check, when nobody looks after them any more.
 
-Their ship checks them or takes them back within 75 minutes (foundry/ship/between.py), but only while its process lives. The
-supervisor reads the note it leaves in the git folder, and when that is still open well past the limit it tells the lead, once.
+Their ship checks them, takes them back or says that it could not (foundry/ship/between.py), but only while its process lives. The
+supervisor reads the note it leaves in the git folder and tells the lead, once: when the note is still open well past the ship's
+time, and when it says that they are being taken back and not that the team was told how that ended.
 It checks nothing and takes nothing back: with the ship gone, somebody has to look first."""
 
 from __future__ import annotations
@@ -16,8 +17,9 @@ from hub_teams.spec import TeamSpec
 
 NOTE, TOLD = "ship-between.json", "ship-between.told"
 EVERY_S = 300.0
-# the ship's own 75 minutes (between.LIVE_S), then the turn to deploy and the deploy that takes them back
+# after the newest went live: the ship's own 75 minutes (between.LAST_S), then the turn to deploy and the deploy that takes them back
 LATE_S = 4500.0 + 1200.0
+BACK_S = 1800.0  # after a red check: the deploy of what was live before, and telling the team
 
 
 @dataclass(frozen=True)
@@ -26,6 +28,7 @@ class Left:
     cards: tuple[str, ...]
     by: str  # who shipped the newest
     before: str  # what was live before them
+    red: bool  # their check was red, and nobody said how taking them back ended
 
 
 def git_folder(home: Path) -> Path | None:
@@ -41,20 +44,41 @@ def git_folder(home: Path) -> Path | None:
 
 
 def left(folder: Path, now: float) -> Left | None:
-    """What the note says is live unchecked for too long. None also when they were taken back: then the team was told by the ship."""
+    """What the note says is live unchecked for too long, or was red and perhaps not taken back. None when the ship told the team
+    that it took them back."""
     try:
         got = json.loads((folder / NOTE).read_text())
-        small = got["small"]
-        if got.get("red") or not small or now - float(small[0]["at"]) < LATE_S:
+        small, red = got["small"], bool(got.get("red"))
+        if not small or (red and got.get("told")):
+            return None
+        newest = float(small[-1]["at"])
+        if now < (float(got.get("red_at") or newest) + BACK_S if red else newest + LATE_S):
             return None
         return Left(
             float(small[0]["at"]),
             tuple(str(s["card"]) for s in small),
             str(small[-1].get("by") or ""),
             str(got["before"]),
+            red,
         )
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None  # no note, or not one a ship would read either: the next ship says so
+
+
+def _line(found: Left) -> str:
+    since, cards = f"{datetime.fromtimestamp(found.since):%-I:%M %p}", ", ".join(found.cards)
+    if found.red:
+        return (
+            f"The full check of small changes that went live from {since} on was RED, and the ship that was taking them back ended "
+            f"before it said how that went. They may still be live. Cards: {cards}. Please look at once: when the live commit is not "
+            f"{found.before[:12]} (live before them) or a later green one, deploy {found.before[:12]}, send the cards back and "
+            "repair main with a revert commit."
+        )
+    return (
+        f"Small changes are live without a full check since {since}, longer than a ship may take, and the ship that looked after them "
+        f"seems to have ended. Cards: {cards}. Please run the full check of main. Green: the next ship closes this. Red: deploy "
+        f"{found.before[:12]}, which was live before them, and send the cards back."
+    )
 
 
 def tell(teams: Iterable[TeamSpec], now: float, send: Callable[[str, str], None]) -> list[str]:
@@ -69,18 +93,12 @@ def tell(teams: Iterable[TeamSpec], now: float, send: Callable[[str, str], None]
         found = left(folder, now)
         if found is None:
             continue
-        mark = folder / TOLD
-        if mark.exists() and mark.read_text() == str(found.since):
+        mark, which = folder / TOLD, f"{found.since}{' red' if found.red else ''}"
+        if mark.exists() and mark.read_text() == which:
             continue
         theirs = [s for s in specs if found.by in {m.agent_id for m in s.members}]
         lead = (theirs or specs)[0].lead.agent_id
-        send(
-            lead,
-            f"Small changes are live without a full check since {datetime.fromtimestamp(found.since):%-I:%M %p}, longer than the 75 "
-            f"minutes allowed, and the ship that looked after them seems to have ended. Cards: {', '.join(found.cards)}. Please run "
-            f"the full check of main. Green: the next ship closes this. Red: deploy {found.before[:12]}, which was live before "
-            "them, and send the cards back.",
-        )
-        mark.write_text(str(found.since))  # only once it was sent
+        send(lead, _line(found))
+        mark.write_text(which)  # only once it was sent
         told.append(lead)
     return told

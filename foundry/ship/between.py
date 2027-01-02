@@ -7,8 +7,9 @@ full check is written down here, in ship-between.json in the git folder: at most
     newest one runs it.
 A release whose own tree already passed a full check needs no second one because of small ones that went live under it: it goes
 live after hand-in and their tests, as if they had been shipped right after it, and the full check of both together follows.
-Red, or no answer within LIVE_S of the first one: what was live before the first small one (or that release without them) is deployed again, all their cards go back, and
-nothing more goes this way until a full check of a later tree is green."""
+Red, or running for RUN_S without an answer: what was live before the first small one (or that release without them) is deployed
+again, all their cards go back, and nothing more goes this way until a full check of a later tree is green. A check that never got
+to run, or started too late to end (a long line of jobs), says nothing about them: nothing is taken back, the lead is told."""
 
 from __future__ import annotations
 
@@ -23,10 +24,12 @@ from typing import Any
 MOST = 3  # a red check has at most this many small causes
 WAIT_S = float(os.environ.get("SHIP_BETWEEN_WAIT_S") or 600)
 SHIP_S = 1800  # a release that runs when the wait is over gets this much longer to check them too
-LIVE_S = float(
-    os.environ.get("SHIP_BETWEEN_LIVE_S") or 4500
-)  # the longest one is live without a green full check, while its ship lives
-LAST_S = 4500  # the runner stops a ship after 5400 s: time is left to take them back
+RUN_S = float(
+    os.environ.get("SHIP_BETWEEN_RUN_S") or 2700
+)  # how long their own check may run; the wait for a place is not counted
+LAST_S = float(
+    os.environ.get("SHIP_BETWEEN_LAST_S") or 4500
+)  # the runner stops a ship after 5400 s: time is left to take them back
 
 
 def on() -> bool:
@@ -39,7 +42,10 @@ class Unreadable(Exception):
 
 class Book:
     """{"before": what to go back to, "small": [{card, head, tests, at: when it went live, by: who shipped it}], "heads": every commit that was live with them in it, the last
-    one newest, "checker": pid of a check of their own, "red": bool}"""
+    one newest, "checker": pid of a check of their own, "red": bool, "red_at": when it was seen, "told": bool}
+
+    "red" is written before anything is taken back, "told" only when the team was told how that ended: red and not told means the ship
+    died in between, and the supervisor tells the lead (hub_teams/small_ones.py)."""
 
     def __init__(self, git_dir: Path) -> None:
         self.path = git_dir / "ship-between.json"
@@ -57,7 +63,12 @@ class Book:
         except FileNotFoundError:
             return None
         except (OSError, ValueError, KeyError, TypeError, IndexError):
-            raise Unreadable(f"{self.path} cannot be read: look at it, then remove it") from None
+            raise Unreadable(
+                f"{self.path} is damaged, and no ship goes until it is gone. It said which small changes are live without a full"
+                " check. What to do: 1. run `make check` on main. 2. Green: move the file away and ship again. Red: first deploy the"
+                " last commit that passed a full check (`scripts/prod.sh deploy <commit>`), then move the file away and repair main"
+                " with a revert commit."
+            ) from None
         return got
 
     def write(self, got: dict[str, Any] | None) -> None:
