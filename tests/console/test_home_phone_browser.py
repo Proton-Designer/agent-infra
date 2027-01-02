@@ -220,3 +220,46 @@ def test_the_widgets_add_a_note_link_opens_the_scratch_pad(width: int, height: i
         qa.stop(browser)
         qa.stop(hub)
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_a_change_while_a_card_is_on_its_way_still_reaches_the_phone() -> None:
+    """The phone's words are asked for while the card's request is still out: they are waited for, not taken as arrived."""
+    exe = find_browser()
+    if not exe:
+        pytest.skip("no browser")
+    tmp = Path(tempfile.mkdtemp(prefix="phone-race-")).resolve()
+    hub = browser = None
+    try:
+        db = tmp / "hub.db"
+        owner = qa.hub_cli(tmp, db, "init")
+        qa.hub_cli(tmp, db, "agent", "create", "pal", "--kind", "sdk_worker", "--tier", "local")
+        _seed(db, 4, 3)
+        hub, port = qa.start_hub_free(tmp, db)
+        base = f"http://127.0.0.1:{port}"
+        browser = qa.start_browser(exe, tmp, 0)
+        page = qa.Page(qa.browser_port(tmp, browser))
+        page.origin = base
+        qa.login(page, base, owner)
+        page.size(390, 844, True)
+        page.goto(f"{base}/dashboard/home-next", 2.0)
+        qa.until(page, f"!!({KEY})", "a card")
+        said = "document.getElementById('ph-say').textContent"
+        before = page.js(said)
+        page.send("Network.enable")
+        page.send("Network.emulateNetworkConditions", offline=False, latency=2000, downloadThroughput=-1, uploadThroughput=-1)  # fmt: skip
+        page.click("#ph-card [data-ph-later]")  # the next card is asked for
+        con = sqlite3.connect(db)
+        with con:
+            con.execute(
+                "INSERT INTO owner_asks(id, asker_id, question, options, default_option, deadline, created_at)"
+                " VALUES ('Q9','pal','Round or square?','[\"Round\", \"Square\"]','Round','2099-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z')"
+            )
+        con.close()
+        page.js("document.getElementById('hx-root').dispatchEvent(new CustomEvent('htmx:afterSettle', {bubbles: true})); 1")  # fmt: skip
+        qa.until(page, f"{said} !== {before!r}", "the new question counted", 15)
+        assert not page.js("document.getElementById('ph').textContent.includes('Could not load')")
+        assert not page.problems, page.problems
+    finally:
+        qa.stop(browser)
+        qa.stop(hub)
+        shutil.rmtree(tmp, ignore_errors=True)

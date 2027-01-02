@@ -64,7 +64,8 @@
       if (data() && data().hasAttribute("data-say")) apply(); else if (!data() || !data().hasAttribute("data-off")) failed();
       if (again) { again = false; load(); }
     };
-    window.htmx.ajax("GET", "/dashboard/home-next/phone", { target: "#ph-data", swap: "outerHTML" }).then(done, done);
+    /* a source of its own: sharing one with the card's request, htmx would queue this and call it done at once */
+    window.htmx.ajax("GET", "/dashboard/home-next/phone", { source: id("ph-fetch"), target: "#ph-data", swap: "outerHTML" }).then(done, done);
   }
   function failed() {  /* nothing came: say so where "Loading" stood and ask again */
     var w = ph.querySelector('[data-qa="ph-wait"] p');
