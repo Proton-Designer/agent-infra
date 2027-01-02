@@ -3,6 +3,7 @@ cloud session is started: the trigger is a fake."""
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 from collections.abc import AsyncIterator
@@ -431,6 +432,11 @@ async def later(x: Scene) -> None:
     ahead[0] += 700
     wake._now = lambda: real(wake) + ahead[0]
     await wake.tick()
+    for _ in range(200):  # the hub's own tick may have taken it first, and be posting it still
+        if not await x.db.fetchone("SELECT 1 FROM wake_log WHERE error='pending'"):
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("a ring was never answered")
 
 
 async def test_the_owner_sets_its_saved_task_and_then_a_restart_and_a_ring_start_it(tmp_path):
@@ -476,12 +482,16 @@ async def test_every_other_public_agent_and_every_other_setter_stays_refused(tmp
         assert await wake_of(x, agent) is None
 
 
-async def test_one_that_is_no_member_any_more_is_neither_rung_nor_started(tmp_path):
+@pytest.mark.parametrize("how", ["taken out", "switch off"])
+async def test_one_that_is_no_member_any_more_is_neither_rung_nor_started(tmp_path, how):
     async with scene(tmp_path) as x:
         posted = vendor(x)
         assert (await set_wake(x)).status_code == 200
         await cloud.set_enabled(x.db, True, "ayman")
-        assert (await x.owner.delete(f"/v1/teams/kg/members/{ME}")).status_code == 204
+        if how == "taken out":
+            assert (await x.owner.delete(f"/v1/teams/kg/members/{ME}")).status_code == 204
+        else:
+            cloud_members.configure(False)
         await says(x, LEAD)
         assert (await x.env.app.state.wake.fire_cloud(ME, "start")).error == "not_a_member"
         row = await x.db.fetchone("SELECT ok, error FROM wake_log WHERE agent_id=? ORDER BY rowid DESC LIMIT 1", (ME,))  # fmt: skip
@@ -520,7 +530,7 @@ async def test_while_its_team_is_paused_it_is_not_rung_and_takes_no_card(tmp_pat
         await says(x, LEAD)
         assert posted == []
         r = await x.owner.post(f"/v1/teams/kg/members/{ME}/restart")
-        assert r.status_code == 409 and "its team is paused" in r.text
+        assert r.status_code == 409 and f"the team is {status}" in r.text
         await says(x, "ayman")  # Ayman's own words reach it, as they reach a local member
         assert len(posted) == 1
         await ok(s, "read_inbox", **AS_ME)
