@@ -445,7 +445,8 @@ async def status_bar(
     paused = await Limits.is_paused(db)
     items = [_item("hub", "hub", WARN if paused else OK, "paused" if paused else "✓")]
     items += [h("neo4j", "graph"), h("brain-indexer", "indexer")]
-    # exposure: the watch posts #ops alerts; the last one decides (no alert yet = nothing known to be wrong)
+    # exposure: the last check decides. The #ops alert counts only until the first check has run (or where none runs): the
+    # "recovered" one is never posted when the hub restarted in between (no alert = nothing known to be wrong)
     if not s.public_enabled:
         items.append(_item("exposure", "exposure", OFF, "off"))
     else:
@@ -456,7 +457,7 @@ async def status_bar(
         failing = bool(last and last["a"] == "public_exposure_failed")
         watch = getattr(app_state, "exposure_watch", None)
         last_ok = getattr(watch, "last_ok", "n/a")
-        if failing or last_ok is False:
+        if last_ok is False or (failing and last_ok is not True):
             items.append(_item("exposure", "exposure", BAD, "FAILING"))
         elif last_ok is None:
             items.append(_item("exposure", "exposure", WARN, "not checked yet"))
