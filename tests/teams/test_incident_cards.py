@@ -339,3 +339,24 @@ async def test_a_number_that_got_worse_only_says_so_until_its_own_switch_is_on(
     assert [tuple(r) for r in await world.db.fetchall(made)] == [
         ("Got worse: the hub's answer time", "agent-hub-lead-1")
     ]
+
+
+async def test_what_only_would_open_never_makes_the_card_for_what_did_not_fit(world, tmp_path):
+    lines = [
+        json.dumps(
+            {
+                "day": (NOW.astimezone().date() - timedelta(days=ago + 1)).isoformat(),
+                "answers_ms": {"ready": 900 if ago < 12 else 100},
+            }
+        )
+        for ago in range(60)
+    ]
+    (tmp_path / "data" / "measures.jsonl").write_text("\n".join(lines) + "\n")
+    world.switch("on")  # the got-worse switch stays off
+    for name in ("hub", "brain-mcp", "brain-indexer"):  # three real ones: the day is full
+        world.happened(*(line(f"{name}:keeper") for _ in range(3)))
+    await world.look()
+    await world.look()
+    assert len(await world.cards()) == 3
+    assert await world.db.fetchall("SELECT 1 FROM tasks WHERE title LIKE '%more than a day%'") == []
+    assert await world.panel() == ["Got worse: the hub's answer time"]
