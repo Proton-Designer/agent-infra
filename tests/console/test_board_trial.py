@@ -118,6 +118,7 @@ async def counts(hub) -> list[int]:
     return [await one(hub, f"SELECT COUNT(*) FROM {t}") for t in COUNTED]  # noqa: S608
 
 
+@pytest.mark.guard
 async def test_every_press_is_listed_here():
     paths = {r.path.removeprefix(DO) for r in board_trial_router.router.routes if "POST" in r.methods}  # type: ignore[attr-defined]  # fmt: skip
     assert paths == set(POSTS)

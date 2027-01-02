@@ -431,6 +431,7 @@ def test_the_run_has_one_limit_for_all_the_looks_and_past_it_nothing_is_done(mon
     assert got.memory["restarts"] == [] and got.memory["bad"] == door.BAD + 1
 
 
+@pytest.mark.guard
 def test_it_stays_readable_by_apples_python():
     got = (
         subprocess.run(  # noqa: S603

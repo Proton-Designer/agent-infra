@@ -280,6 +280,7 @@ async def test_a_denied_confirm_is_audited_without_the_token(hub):
     )["n"] == 2
 
 
+@pytest.mark.guard
 def test_every_confirm_form_disables_its_button_while_the_request_is_in_flight():
     import pathlib
 

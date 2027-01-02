@@ -161,6 +161,7 @@ def test_serve_refuses_a_non_loopback_host():
         main(["--host", "0.0.0.0"])
 
 
+@pytest.mark.guard
 def test_prod_plist_throttle_is_ten_seconds_and_hub_runs_through_hub_serve():
     tmpl = (ROOT / "integrations/launchd/prod/service.plist.tmpl").read_text()
     assert re.search(
