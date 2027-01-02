@@ -131,10 +131,14 @@ async def _block(db: Database, state: Any, team: Any, agent_id: str, at: str) ->
             )  # fmt: skip
             wait = await _wait(db, card)
     async with db.write() as c:
-        await c.execute(
-            "UPDATE refusals SET settled=1, blocker_id=? WHERE id=?",
-            (wait["id"] if wait else None, f["id"]),
+        bid = wait["id"] if wait else None
+        cur = await c.execute(
+            "UPDATE refusals SET settled=1, blocker_id=? WHERE id=? AND settled=0 AND (? IS NULL OR EXISTS"
+            " (SELECT 1 FROM task_blockers WHERE id=? AND resolved_at IS NULL))",
+            (bid, f["id"], bid, bid),
         )
+        if cur.rowcount != 1:
+            return  # that wait ended a moment ago: the next report looks again
         if wait is None:
             return  # by now it waits for something else, or nobody works on it: the line on the card is enough
         async with c.execute(
@@ -233,7 +237,7 @@ async def give(db: Database, state: Any, ctx: AuthContext, task_id: str) -> dict
         await pipeline._dm(  # noqa: SLF001
             db, state, blockers.HUB, lead,
             f"Another model answered the refused card '{card['title']}'. Nobody has checked the answer: read the file {file['id']}"
-            f" (get_attachment), then say how the card goes on (task {task_id})",
+            f" on the card, then say how the card goes on (task {task_id})",
             {"kind": "other_model_answer", "task_id": task_id, "team_id": team["id"]},
         )  # fmt: skip
     return {"id": task_id, "file": file, "by": model.name, "checked": False}
