@@ -53,6 +53,20 @@ def test_a_reload_of_a_full_chat_does_not_move() -> None:
         page.origin = base
         qa.login(page, base, owner)
         page.send("Page.addScriptToEvaluateOnNewDocument", source=SHIFT)
+
+        def tap(
+            said: str,
+        ) -> (
+            None
+        ):  # the newest chat of the phone's list shows at once, not when the 2 s safety net does
+            page.size(390, 844, True)
+            page.goto(base + "/dashboard/channels?list=1", 1.5)
+            page.click(".rl-link")
+            page.pump(1.0)
+            seen = page.js("(() => { const f = document.getElementById('feed'); return getComputedStyle(f).visibility + ' ' + f.querySelectorAll('li.msg').length; })()")  # fmt: skip
+            assert seen.startswith("visible ") and seen != "visible 0", (said, seen)
+
+        tap("many unread")
         page.size(1440, 900, False)
         moved = []
         for _ in range(4):
@@ -65,6 +79,16 @@ def test_a_reload_of_a_full_chat_does_not_move() -> None:
         page.goto(base + "/dashboard/channels/dm:ayman:pal", 2.5)
         phone = (page.js("+window.__cls.toFixed(3)"), page.js("JSON.stringify(window.__moved)"))
         assert phone[0] < 0.02, phone
+        tap("none unread")
+        # a message opened from the search does not jump
+        page.size(1440, 900, False)
+        page.goto(base + "/dashboard/channels/dm:ayman:pal?m=m030", 2.5)
+        found = (page.js("+window.__cls.toFixed(3)"), page.js("JSON.stringify(window.__moved)"))
+        assert found[0] < 0.02, found
+        page.size(390, 844, True)
+        page.goto(base + "/dashboard/channels/dm:ayman:pal?m=m030", 2.5)
+        found = (page.js("+window.__cls.toFixed(3)"), page.js("JSON.stringify(window.__moved)"))
+        assert found[0] < 0.02, found
     finally:
         qa.stop(browser)
         qa.stop(hub)

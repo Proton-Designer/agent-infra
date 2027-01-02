@@ -216,6 +216,7 @@
   function enhance(ul) {
     if (!ul || ul.__chatLive) { if (ul) pass(ul, false); return; }
     ul.__chatLive = true; ul.classList.add("chat-feed");
+    ul.setAttribute("data-drawn", "");  // an attribute: htmx puts the old `class` back on a swapped-in #feed while it settles
     var pill = jumpPill(ul), first = true;
     pass(ul, false);
     // newly appended rows (live events, the composer's own send): enhance, regroup, follow only when at the bottom
@@ -243,8 +244,7 @@
     else if (nd && nd.getBoundingClientRect().top < top) up(nd.getBoundingClientRect().top - top - 8);
     ul.__stick = atBottom(ul) && !ul.hasAttribute("data-past");
     pill.hidden = ul.__stick; if (!pill.hidden) pill.textContent = "\u2193 Jump to latest";
-    // opening this near the top fetches the earlier messages at once: the feed stays out of sight until they are in
-    if (ul.scrollTop < 300 && ul.querySelector(':scope > li[data-more="before"]')) ul.classList.add("settling");
+    ul.dispatchEvent(new CustomEvent("chat:placed", { bubbles: true }));  // chat-more.js: opened near the top?
   }
   // change the feed without moving what the reader looks at
   function keep(ul, change) {
@@ -257,7 +257,6 @@
   function insert(ul, rows, before) {
     if (!rows.length) return;
     keep(ul, function () { ul.__quiet = true; rows.forEach(function (li) { ul.insertBefore(li, before); }); pass(ul); });
-    ul.classList.remove("settling");
   }
   // a page left open for days does not grow for ever: the oldest rows go while the reader is at the end, and can be fetched again
   function trim(ul) {
