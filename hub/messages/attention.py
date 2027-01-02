@@ -71,13 +71,13 @@ LEVELS = {
     "needs-you": "today",  # the blocker pass says more, when there is one
     "input": "today", "ask": "today", "stuck": "today", "unread": "today", "silent": "today", "machine": "today",
     "overload": "today", "oauth-disconnected": "today", "directive": "today", "gate-repair": "today", "codex-auth": "today",
-    "service": "today", "ops": "today", "report": "today", "owner_view_lost": "today",
+    "service": "today", "ops": "today", "report": "today", "owner_view_lost": "today", "chatname": "today",
     "quota": "record", "queue-wait": "record", "unread-clear": "record", "reply": "record", "gate-admission": "record",
     "brain": "record", "daily_digest": "record", "doorbell_failed": "record", "doorbell_lapsed": "record",
     "hop_limit": "record", "pair_limit": "record", "msg": "record",
     # raised with no subject of their own, so the alert's name is the subject
     "hub_alive": "now", "hub_down": "now", "hub_quiet": "now", "permission_wait": "now", "oauth-replay": "now", "clock-jump": "now",
-    "codex_auth": "today", "gate_repair": "today", "item_answer": "today", "item_turn": "today", "ladder_stuck": "today",
+    "chat_name": "today", "codex_auth": "today", "gate_repair": "today", "item_answer": "today", "item_turn": "today", "ladder_stuck": "today",
     "machine_overload": "today", "oauth-expiring": "today", "oauth-ran-out": "today", "owner_ask": "today",
     "token-rotation": "today", "unreachable": "today", "unread_alarm": "today", "unread_silent": "today",
     "board_reply": "record", "gate_admission": "record", "item_withdrawn": "record", "librarian-pass-due": "record",
@@ -248,6 +248,7 @@ async def collect(
     end of the wake ladder (234), requests held for a usage window (237), and the hub-down alarm that rang him while the hub
     could not (238: `alerts` is the file heartbeat.sh writes; it already rang, so it is only recorded and counted), and the
     sentences it passed on for other programs."""
+    from hub.agents import personas_requests
     from hub.delivery import hook_presence, ladder, quota, unread
     from hub.messages import system_posts
 
@@ -262,6 +263,15 @@ async def collect(
                 source=agent,
                 text=f"{await _name(db, agent)} waits on a permission prompt since {hook_presence.local_hhmm(since)}.",
                 data={"alert": "permission_wait", "agent": agent},
+            )
+        )
+    for r in await personas_requests.waiting(db) if personas_requests.on() else []:
+        found.append(  # CHAT-NAMES: once per request, kept for the morning in quiet hours like any question
+            dict(
+                subject=f"chatname:{r['id']}",
+                cls=QUESTION,
+                text=f"A chat on {r['door_label']} asks for the name {r['name']}. Yes or no is on Home; if you do nothing it gets no name.",
+                data={"alert": "chat_name", "request": r["id"]},
             )
         )
     silent = await unread.outages(db)  # already told by the unread alarm: one alert per outage

@@ -1,0 +1,36 @@
+# A chat asks for a name of its own (CHAT-NAMES, item 32)
+
+Every chat of one vendor account speaks through the same connector. Without a name it is "an unnamed chat": its mail lies in an
+inbox every such chat reads. Now it can ask for a name, and you say yes with one tap.
+
+## What happens
+1. The chat calls `whoami` and is told how to ask.
+2. It calls `register_self(name="legion", purpose="sets up the laptop")`. An app with an old list of our tools does not know
+   `name`: then `register_self(purpose="legion: sets up the laptop")`.
+3. Console > Agents > Chat personas shows the request, with the purpose marked as written by the chat. **Yes, for now**,
+   **Yes, keep** or **No**.
+4. After a yes the chat passes `persona: "legion"` on every call. The hub told it so when it asked; nothing is pasted by hand.
+
+## Rules
+- A request gives nothing. A name that waits, was refused or has ended cannot read, send or be read as.
+- A name never has more rights than its connector and never your trust. Only you answer (console, or `POST
+  /v1/personas/requests/{id}` with your token).
+- "For now" ends after 7 days without a call; the hub revokes it and a sender is told nobody will read it. The same name from the
+  same connector comes back by a new request and one tap, as the same agent. **Messages it had not read go to the connector's
+  inbox**, as for any child of a connector that ends.
+- One connector asks for at most 6 names a day. A request for a name used here before says so ("used before, until ...").
+- `self` never brings back a name you took away yourself: that one waits for your tap.
+- At most 3 requests of one connector wait; an unanswered one lapses after 7 days; a No holds for a day.
+- The hub cannot tell the chats of one account apart. A name is a label, not a wall: another chat of the account that learns it
+  can pass it.
+- A connector signed in at an agent's own address (`/a/<name>/mcp`) is that one agent's: `register_self` works as before.
+
+## Settings (`prod.env`)
+- `HUB_CHAT_KEYS=1`: named chats at all.
+- `HUB_CHAT_NAMES=ask` (default): as above. `off`: a chat cannot ask; `register_self` from an unnamed chat writes nothing.
+  `self`: a name is given without a tap. Do not set `self` without deciding that chats may name themselves.
+
+## Field notes (does an app say which chat is calling?)
+For 7 days from the first call the hub counts, per connector kind, which `_meta` keys and header names arrive. Never a value.
+Then it stops by itself and the record stays. `off` also stops it. Read it (read only):
+`sqlite3 "file:$HOME/Library/Application%20Support/agent-infra/hub/hub.db?mode=ro" "SELECT value FROM hub_state WHERE key='chat_fields'"`

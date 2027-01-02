@@ -13,6 +13,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from hub.agents import personas_requests
 from hub.auth.deps import AuthContext
 from hub.console import blocker_pass, board_view, claude_view, home, needs_card, needs_sent, timefmt
 from hub.console import board_owners_view as owners_view
@@ -276,7 +277,8 @@ async def needs(v: Ctx) -> list[dict[str, Any]]:
         else:  # a fact question has no "since" (it keeps its place, last), but it has a time
             at = r["since"] or r.get("board", {}).get("asked_at")
         r["sent"] = timefmt.at12(at)
-    return await _signins(v) + out  # a login that ended stops everything behind it: first
+    # a login that ended stops everything behind it: first. Then a chat that waits for a name.
+    return await _signins(v) + await _name_rows(v) + out
 
 
 async def _signins(v: Ctx) -> list[dict[str, Any]]:
@@ -291,6 +293,22 @@ async def _signins(v: Ctx) -> list[dict[str, Any]]:
             "sent": "",
         }
         for a in await claude_view.waiting(v.db, v.state, v.now)
+    ]  # fmt: skip
+
+
+async def _name_rows(v: Ctx) -> list[dict[str, Any]]:
+    """CHAT-NAMES: one row for each chat that asks for a name of its own; its panel has the three taps."""
+    if not personas_requests.on():
+        return []
+    return [
+        {
+            "key": f"chatname:{r['id']}", "id": slug(f"chatname:{r['id']}"), "kind": "Decide", "tone": TONES["Decide"],
+            "title": f"A chat asks for the name “{r['name']}”", "project": None, "project_name": "",
+            "who": " · ".join(x for x in (clean(r["door_label"], 60), r["used_before"], "if you do nothing it gets no name") if x), "due": None, "since": r["created_at"],
+            "row": None, "ask_id": "", "button": "Decide", "sent": timefmt.at12(r["created_at"]),
+            "chatname": {**r, "purpose": clean(r["purpose"], 200), "door_label": clean(r["door_label"], 60)},
+        }
+        for r in await personas_requests.waiting(v.db)
     ]  # fmt: skip
 
 
@@ -548,6 +566,8 @@ async def ask_panel(v: Ctx, key: str) -> dict[str, Any]:
     item = next((r for r in v.rows if r["key"] == key), None)
     if item is None:
         return {"gone": True}
+    if item.get("chatname"):
+        return {"gone": False, "item": item, "chatname": item["chatname"]}
     if item.get("board"):
         return {
             "gone": False,

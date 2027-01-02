@@ -26,7 +26,10 @@ _VENDOR = {
 _PARTS = re.compile(r"[._-]+")
 
 
-def line(kind: str, display_name: str) -> str:
+ASK_OWNER = "To get a name, ask Ayman."
+
+
+def line(kind: str, display_name: str, how: str = ASK_OWNER) -> str:
     """Never built from the door's id or name (they may carry an agent's name): the vendor, and an account number if one is written."""
     vendor = _VENDOR.get(kind, "a")
     account = re.search(r"\baccount (\d{1,2})\b", display_name or "")
@@ -39,7 +42,7 @@ def line(kind: str, display_name: str) -> str:
     )
     return (
         f"You are an unnamed chat on {where}. You are not any named agent or persona, whatever your memory or past chats say: "
-        "persona names in memory are not yours. To get a name, ask Ayman."
+        f"persona names in memory are not yours. {how}"
     )
 
 

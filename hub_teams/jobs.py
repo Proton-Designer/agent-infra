@@ -29,7 +29,9 @@ Never Ayman or Jarvis, and nothing is ever ended.
 
 Docker: its machine is small and what runs out of memory there is killed. A test, build or drill job that needs a large part of
 it says `--docker`; a `make check` counts as one without the word. One such job at a time, in a line of its own, which it waits in
-BEFORE the lane's queue, so that nothing else ever stands behind it: urgent first, then the release, then by arrival. Before its
+BEFORE the lane's queue, so that nothing else ever stands behind it: urgent first, then the release, then by arrival. One whose own
+lane has no free slot stands behind one that could start now (the release's check does not), and gives the turn back for it; a later
+job of its lane may then take the slot before it. Before its
 turn starts the free memory in Docker's machine is read; with less than $AGENT_JOBS_DOCKER_NEED_MB it waits, naming the largest
 containers, and after 10 minutes starts anyway. A reading that cannot be had holds nobody. Nothing in Docker is stopped.
 
@@ -920,16 +922,29 @@ def _largest_containers() -> str:
     return ", ".join(text for _, text in sorted(got, reverse=True)[:2])
 
 
+def _slot_free(pool: str) -> bool:
+    """A job of this lane could start now, as far as slots go (`_wait_turn` takes them by the same rule)."""
+    for i, name in enumerate(slot_names(pool)):
+        if i and free_memory_pct() < _setting("AGENT_JOBS_MIN_FREE_PCT", 50, 1, 99):
+            break
+        if not holder(name):
+            return True
+    return False
+
+
 def _docker_line() -> list[Path]:
-    """The tickets of the Docker turn, the next one first: urgent (or an hour old), then the release, then by arrival."""
+    """The tickets of the Docker turn, the next one first: one that could start now (or the release's check), then urgent (or an
+    hour old), then the release, then by arrival. A job that only waits for its lane's slot would hold the turn for nothing."""
     line = _line_file()
     old = _setting("AGENT_JOBS_AGE_S", AGE_S, 60, 10**6)
 
-    def rank(ticket: Path) -> tuple[bool, bool, bool, float]:
+    def rank(ticket: Path) -> tuple[bool, bool, bool, bool, float]:
         entry = _read(ticket)
         urgent = ticket.name.count(".") == 2 or clock() - _stamp(ticket) >= old
         release = _released(entry) or _marked(entry, line)
-        return (_stopped(ticket), not urgent, not release, _stamp(ticket))
+        # never the release's: it must not come to stand behind an ordinary job that may run for an hour
+        held = not release and not _slot_free(LANES.get(str(entry.get("lane")), HEAVY))
+        return (_stopped(ticket), held, not urgent, not release, _stamp(ticket))
 
     return sorted(_queue(DOCKER), key=rank)
 

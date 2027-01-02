@@ -22,6 +22,7 @@ LATEST = "it writes a record, or a value of which the latest is right: twice or 
 READS_BEFORE_WRITES = {
     AGAIN: """
         agents/brain_defaults.py:sync agents/passport.py:backfill auth/rotation.py:check_rotation
+        agents/personas_requests.py:_name,ask,decide,lapse
         console/blocker_pass.py:_attempt,says_waiting,settle,sort_one,unconfirmed
         console/service.py:mark_test_dms_read collectors/loop.py:_purge delivery/ladder.py:_fast_track,sweep,_rearm,collect_doorbells
         delivery/librarian.py:check_librarian delivery/presence.py:sweep_stale delivery/quota.py:release
@@ -51,7 +52,7 @@ READS_BEFORE_WRITES = {
         console/retention.py:purge_redteam_dms messages/attachments.py:copy_over gates/service.py:set_mode oauth/service.py:revoke_connection
         teams/service.py:delete_link teams/files.py:delete_file teams/directives.py:archive_directive""",
     LATEST: """
-        auth/deps.py:authenticate_token auth/router.py:introspect console/home.py:done console/home_page.py:command
+        agents/personas_fields.py:note auth/deps.py:authenticate_token auth/router.py:introspect console/home.py:done console/home_page.py:command
         dashboard/router.py:do_assign messages/attachments.py:open_for messages/service.py:history
         oauth/service.py:create_request rooms/service.py:leave rules/service.py:hold_wake,loaded
         teams/blocking.py:unlinked_merge teams/cards.py:decide_card teams/directives.py:assign_directive

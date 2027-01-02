@@ -164,6 +164,7 @@ KNOWN_READERS: dict[str, int] = {
     "mcp/keyed.py": 1,  # hands the row of personas.shared_door to that line
     "console/rules.py": 2,  # layer tree and pickers: through owner_label
     "messages/attention.py": 2,  # owner lines: through owner_label
+    "agents/personas_requests.py": 1,  # the connector a chat name is asked on: through owner_label
     "console/brain_health_router.py": 2,  # proposal authors: through owner_label
     "agents/passport.py": 4,
     "agents/reach.py": 2,  # the sentence that wakes a chat: through owner_label
