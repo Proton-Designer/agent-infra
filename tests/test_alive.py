@@ -28,6 +28,7 @@ SLEEP = asyncio.sleep
 # tasks that are no loops of the hub: each belongs to one request, one connection or one piece of work, or is watched another way
 OTHER_TASKS = {
     "alive.py": 2,  # `start` itself
+    "app.py": 1,  # one #ops line for a loop that returned: one write, then it ends
     "teams/provision.py": 1,  # one provisioning run; hub/teams/provision.py sweep_silent watches it
     "public/server.py": 1,  # followed in hub/app.py ("public endpoint")
     "delivery/stream.py": 2,  # one open stream

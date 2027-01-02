@@ -75,6 +75,7 @@ class Alive:
     wall: Callable[[], datetime] = lambda: datetime.now(UTC)
     parts: list[Part] = field(default_factory=list)
     stopping: bool = False  # set first when the hub stops on purpose
+    on_return: Callable[[], None] | None = None  # says that a part stopped by itself
 
     def add(
         self, name: str, limit_s: float, *, outside: bool = False, repair: str = "restart"
@@ -202,6 +203,8 @@ def _ended(hub: Alive, part: Part, always: bool, task: asyncio.Task[None]) -> No
         if not always:
             part.returned = True
             log.warning("%s: does not run (it returned)", part.name)
+            if hub.on_return is not None:
+                hub.on_return()
             return
     part.ended = True
     if (

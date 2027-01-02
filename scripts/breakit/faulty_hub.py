@@ -1,5 +1,5 @@
-"""The copy's hub, with one more thing: a loop of it can be ended or stalled from outside, by writing `end <loop name>` or
-`stall <loop name>` to the file DRILL_FAULT. The file is removed when the fault is set off, so a restarted hub is whole again.
+"""The copy's hub, with one more thing: a loop of it can be ended, stalled or made to return from outside, by writing
+`end <loop name>`, `stall <loop name>` or `return <loop name>` to the file DRILL_FAULT. The file is removed when the fault is set off, so a restarted hub is whole again.
 Only the drill runs this."""
 
 from __future__ import annotations
@@ -18,12 +18,12 @@ from hub import alive, clockguard, serve
 
 
 def _set_off(name: str, fault: Path) -> str:
-    """ "end" or "stall" when the file asks for it of this loop, which also removes the file; else ""."""
+    """ "end", "stall" or "return" when the file asks for it of this loop, which also removes the file; else ""."""
     try:
         said = fault.read_text().strip()
     except OSError:
         return ""
-    if said not in (f"end {name}", f"stall {name}"):
+    if said not in (f"end {name}", f"stall {name}", f"return {name}"):
         return ""
     fault.unlink(missing_ok=True)
     return said.split(" ", 1)[0]
@@ -39,6 +39,8 @@ async def under_test(
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
+                if what == "return":
+                    return  # no error: the loop simply is not there any more
                 if what == "end":
                     raise RuntimeError("the drill ended this loop")
                 await asyncio.Event().wait()  # no pass, no error, no end
@@ -57,6 +59,19 @@ def arm(fault: Path) -> None:
         return real(name, limit_s, under_test(name, loop, fault), **kw)
 
     alive.start = start
+
+
+def arm_forget() -> None:
+    """The planted check: a loop that returns is dropped from the list, as the hub did before it named them."""
+    real = alive._ended
+
+    def ended(hub: alive.Alive, part: alive.Part, always: bool, task: asyncio.Task[None]) -> None:
+        if not always and not task.cancelled() and task.exception() is None:
+            hub.parts.remove(part)
+            return
+        real(hub, part, always, task)
+
+    alive._ended = ended
 
 
 def _read(file: Path) -> float | None:
@@ -97,6 +112,8 @@ def arm_slow(ms: float) -> None:
 if __name__ == "__main__":
     if os.environ.get("DRILL_SLOW_MS"):
         arm_slow(float(os.environ["DRILL_SLOW_MS"]))
+    if os.environ.get("DRILL_FORGET_RETURNED"):
+        arm_forget()
     arm_life(Path(os.environ["DRILL_FAULT"]).parent)
     arm(Path(os.environ["DRILL_FAULT"]))
     raise SystemExit(serve.main(sys.argv[1:]))

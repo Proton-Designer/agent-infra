@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections import Counter
 from pathlib import Path
@@ -53,6 +54,7 @@ def test_the_shared_room_path_takes_a_key_not_text():
         "machine_silent",
         "machine_recovered",
         "hub_away",
+        "loop_returned",
         "service_down",
         "service_recovered",
         "plan_normal",
@@ -107,3 +109,31 @@ async def test_a_hub_without_an_owner_posts_nothing_rather_than_somewhere_else(t
         assert await db.fetchone("SELECT 1 FROM messages WHERE body=?", (SECRET,)) is None
     finally:
         await db.close()
+
+
+@pytest.mark.asyncio
+async def test_a_loop_that_returned_is_said_in_ops_and_a_dead_one_is_not(tmp_path):
+    from hub import alive  # here: imported first, it closes a cycle in the imports above
+
+    async def returns() -> None:
+        return
+
+    async def dies() -> None:
+        raise RuntimeError("no")
+
+    async with hub(tmp_path) as (_c, db):
+        watch = alive.open_hub()
+        said: list[asyncio.Task[None]] = []
+        watch.on_return = lambda: said.append(
+            asyncio.create_task(system_posts.say_shared(db, None, "loop_returned"))
+        )
+        alive.start("bridge", 60, returns())
+        alive.start("dead", 60, dies())
+        await asyncio.sleep(0.01)
+        await asyncio.gather(*said)
+        rows = await db.fetchall(
+            "SELECT room_id, body FROM messages WHERE kind='system' AND body LIKE 'A part of the hub%'"
+        )
+        assert [(r["room_id"], r["body"]) for r in rows] == [
+            (system_posts.OPS_ROOM, system_posts.SHARED_TEXT["loop_returned"])
+        ]

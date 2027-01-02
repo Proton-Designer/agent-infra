@@ -46,6 +46,36 @@ def render(unit: str, *, repo: Path, uv: str, lay: Layout, path_env: str) -> byt
     return out
 
 
+MODULES = {"hub_node", "hub_teams"}  # the two services that were still started through uv
+
+
+def without_uv(data: bytes) -> tuple[bytes, Path, str] | None:
+    """An installed plist of hub-node or team-supervisor that starts through `uv run`, as one that starts the release's own Python:
+    (the new plist, that Python, the module). None for any other plist, one already without uv included. What `uv run` gave the
+    process and everything it starts (the .venv first on PATH, VIRTUAL_ENV) stays."""
+    try:
+        pl = plistlib.loads(data)
+        args = [str(a) for a in pl["ProgramArguments"]]
+        at = args.index("python")
+        module = args[at + 2]
+    except Exception:  # noqa: BLE001  not a plist of that shape
+        return None
+    if Path(args[0]).name != "uv" or args[1] != "run" or args[at + 1] != "-m" or module not in MODULES:  # fmt: skip
+        return None
+    head = args[2:at]
+    folder = head[head.index("--directory") + 1] if "--directory" in head else str(pl.get("WorkingDirectory") or "")  # fmt: skip
+    if not folder.startswith("/"):
+        return None
+    venv = Path(folder) / ".venv"
+    python = venv / "bin" / "python"
+    env = dict(pl.get("EnvironmentVariables") or {})
+    env["VIRTUAL_ENV"] = str(venv)
+    env["PATH"] = f"{venv / 'bin'}:{env.get('PATH') or '/usr/bin:/bin'}"
+    pl["ProgramArguments"] = [str(python), *args[at + 1 :]]
+    pl["EnvironmentVariables"] = env
+    return plistlib.dumps(pl), python, module
+
+
 def validate(unit: str, data: bytes) -> dict:
     """Raise RenderError unless the plist is safe to install: parses, fully rendered, absolute
     program/paths, no secret-looking environment, nothing bound beyond loopback."""

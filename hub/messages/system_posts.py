@@ -53,6 +53,10 @@ SHARED_TEXT = {
     "service_down": "A core service on a machine has been down for over five minutes. Ayman has been told; see the Machines page.",
     "service_recovered": "A core service that had been down is running again.",
     "machine_recovered": "A machine that had gone quiet is reporting again.",
+    "loop_returned": (
+        "A part of the hub stopped by itself and does nothing until the hub starts again. "
+        "/readyz names it under not_running; hub.log says when."
+    ),
     "hub_away": "The hub was away for a while (off, asleep or held up): nothing was watched or sent in that time.",
     # PLAN-METER: said once per change of state
     "plan_normal": "Plan usage is back to NORMAL.",
@@ -125,6 +129,17 @@ async def insert_shared(
             source=attention.HUB if rings else None,  # its own reserve: never behind agents
         )
     return seq
+
+
+async def say_shared(db: Database, notifier: Any, alert: str) -> None:
+    """One fixed line in #ops, on its own. Never raises: saying something must not take the hub down."""
+    try:
+        async with db.write() as c:
+            seq = await insert_shared(c, alert)
+    except Exception:
+        log.warning("%s not posted", alert, exc_info=False)
+        return
+    await published(notifier, OPS_ROOM, seq)
 
 
 async def dispatch_owner(
