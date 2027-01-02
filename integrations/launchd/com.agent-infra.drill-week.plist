@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- The weekly drill (phase 12): nightly at 00:30, scripts/breakit/weekly.py goes on with the week's round of the break-it drill on
-     its own copy. Does nothing unless <data>/run/drill-week.on exists. Runs no row after 05:30 (a Mac asleep at 00:30 runs it at
+     its own copy. Does nothing unless <data>/run/drill-week.on exists. Runs no row after 04:00 (a Mac asleep at 00:30 runs it at
      wake: by day it starts nothing). No KeepAlive: it is a job. Install: integrations/launchd/install-drill-week.sh -->
 <plist version="1.0">
 <dict>

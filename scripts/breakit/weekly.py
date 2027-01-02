@@ -7,7 +7,7 @@
   python -m scripts.breakit.weekly show            where the round stands
 
 Switched on by the file <data>/run/drill-week.on. A round is every row once; the next starts seven days after the one before
-began. No row starts outside the night (00:00 to 05:30), or while the Mini is tight: short of memory, under 20 GB of disk, a
+began. No row starts outside the night (00:00 to 04:00), or while the Mini is tight: short of memory, under 20 GB of disk, a
 release or a full check at work. A row under way is stopped when the Mini gets tight, and the next night begins with it. A row
 that did not end as it should (a planted one should be red) is a line in run/incidents.jsonl. The table is
 <data>/run/drill-week/<date>/table.md. Only the copy is touched: this file starts the drill, nothing else."""
@@ -26,12 +26,13 @@ from pathlib import Path
 
 from hub_teams import jobs
 from ops import hold, incidents
-from scripts.breakit import copy
+from scripts.breakit.rows import expected
 
 REPO = Path(__file__).resolve().parents[2]
 EVERY_S = 7 * 86400
 SLACK_S = 6 * 3600  # a round begun at 00:40 may be followed by one begun at 00:30 a week later
-NIGHT = ((0, 0), (5, 30))  # no row starts outside it; one under way may end after it
+# no row starts outside it, one under way may end after it: the self-test and the daily numbers run at about 04:40
+NIGHT = ((0, 0), (4, 0))
 MIN_FREE_GB = float(os.environ.get("DRILL_WEEK_MIN_FREE_GB") or 20)
 LOOK_S = 20.0  # how often a row under way looks whether the Mini got tight
 ROW_LIMIT_S = 3600.0
@@ -42,7 +43,6 @@ NOTHING = 3  # runs in a row with no result: the drill itself does not run, so t
 # a full check, by its description or its command. A release itself is the deploy lane and its lock, not a word in a description
 BIG = re.compile(r"full check|make check\b", re.IGNORECASE)
 STOPPED, NOT_NOW = 74, 75  # `one`: stopped while running; not started
-RUN_DIR = re.compile(r"run-\d{6}")
 
 
 def data_dir() -> Path:
@@ -73,10 +73,6 @@ def save(data: Path, state: dict) -> None:
     tmp = path.with_suffix(".new")
     tmp.write_text(json.dumps(state, indent=1))
     os.replace(tmp, path)
-
-
-def expected(row: str) -> str:
-    return "red" if row.startswith("planted") else "green"
 
 
 def all_rows() -> list[str]:
@@ -140,19 +136,6 @@ def _lines(out: Path) -> int:
         return 0
 
 
-def clear(record: dict, row: str, before: set[Path], base: Path) -> Path | None:
-    """The folder this run of a row made goes when the row ended as it should: a round must not fill the disk. Only a folder that
-    was not there before this run, directly under the drill's own base; a row that went wrong keeps its folder."""
-    name = str(record.get("run", "")).split(" ")[-1]
-    folder = base / name
-    if record.get("colour") != expected(row) or not RUN_DIR.fullmatch(name):
-        return None
-    if folder in before or folder.is_symlink() or not folder.is_dir():
-        return None
-    shutil.rmtree(folder, ignore_errors=True)
-    return folder
-
-
 def _drill(*args: str) -> list[str]:
     return [sys.executable, "-m", "scripts.breakit", *args]
 
@@ -167,7 +150,6 @@ def one(row: str, out: Path, data: Path, any_time: bool, argv: list[str] | None 
     if why := not_now(data, any_time):
         print(f"weekly drill: {row} not started: {why}", flush=True)
         return NOT_NOW
-    before, had = set(copy.BASE.glob("run-*")), _lines(out)
     proc = subprocess.Popen(
         argv or _drill(row, "--out", str(out)), cwd=REPO, preexec_fn=_heed_sigint
     )
@@ -190,7 +172,6 @@ def one(row: str, out: Path, data: Path, any_time: bool, argv: list[str] | None 
             if argv is None:  # it could not take its copy down itself
                 subprocess.run(_drill("down"), cwd=REPO, timeout=END_S, check=False)
         return STOPPED
-    clear(_record(out, row, had), row, before, copy.BASE)
     return 0
 
 

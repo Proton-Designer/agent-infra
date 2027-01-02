@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import shutil
 import sys
 import time
 from collections import namedtuple
@@ -11,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from scripts.breakit import __main__ as drill
 from scripts.breakit import table, weekly
 
 ROWS = ["alpha", "beta", "planted-gamma"]
@@ -222,25 +222,41 @@ def test_one_looks_again_before_it_starts(data, tmp_path, monkeypatch):
     assert weekly.one("alpha", tmp_path / "out", data, False, argv) == weekly.NOT_NOW
 
 
-def test_only_the_folder_this_run_made_goes_and_only_after_a_row_as_it_should_be(tmp_path):
-    base = tmp_path / "base"
-    old, new, other = base / "run-000001", base / "run-000002", tmp_path / "run-000003"
-    for folder in (old, new, other):
-        (folder / "data").mkdir(parents=True)
-    (base / "run-000004").symlink_to(other)
+@pytest.mark.parametrize(
+    ("colours", "args", "reused", "kept"),
+    [
+        (("green", "red"), [], False, False),
+        (("red", "red"), [], False, True),  # a row that went wrong keeps its logs
+        (("green", "green"), [], False, True),  # a planted one that did not turn red
+        (("green", "red"), ["--keep"], False, True),
+        (("green", "red"), [], True, True),  # the folder was there before this run
+    ],
+)
+def test_a_run_as_it_should_be_removes_its_own_folder(
+    tmp_path, monkeypatch, colours, args, reused, kept
+):
+    root = tmp_path / "run-000001"
+    (root / "logs").mkdir(parents=True)
 
-    def rec(name: str, colour: str = "green") -> dict:
-        return {"run": f"01 Jan 00:40 {name}", "colour": colour}
+    class Fake:
+        def __init__(self):
+            self.root, self.reused = root, reused
 
-    assert weekly.clear(rec("run-000001"), "alpha", {old}, base) is None  # was there before
-    assert weekly.clear(rec("run-000002", "red"), "alpha", {old}, base) is None
-    assert weekly.clear(rec("run-000004"), "alpha", {old}, base) is None  # a link
-    assert weekly.clear(rec("../run-000003"), "alpha", set(), base) is None  # outside the base
-    assert weekly.clear({}, "alpha", set(), base) is None
-    assert old.exists() and new.exists() and other.exists()
-    assert weekly.clear(rec("run-000002"), "alpha", {old}, base) == new
-    assert not new.exists() and old.exists() and (other / "data").exists()
-    shutil.rmtree(base)
+        def prepare(self):
+            pass
+
+        def close(self):
+            return []
+
+    def row_of(colour):
+        return ("keeper", "x", lambda _c, r: setattr(r, "colour", colour))
+
+    fakes = {"alpha": row_of(colours[0]), "planted-gamma": row_of(colours[1])}
+    monkeypatch.setattr(drill.copy, "Copy", Fake)
+    monkeypatch.setattr(drill.rows, "ROWS", fakes)
+    monkeypatch.setattr(drill.rows, "settle", lambda _c: None)
+    assert drill.main([*fakes, "--out", str(tmp_path / "out"), *args]) == 0
+    assert root.exists() is kept
 
 
 def test_the_round_takes_every_row_the_drill_knows():

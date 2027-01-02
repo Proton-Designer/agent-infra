@@ -7,12 +7,12 @@ Every row of the break-it drill, on its own copy, once a week, at night. It ship
 |---|---|
 | Time | about 5 minutes a row, on average; some take 20. A round of about 100 rows is about 8 hours: two nights |
 | Memory | a few hundred MB while a row runs (216 MB resident in the row that was measured, with its own Neo4j); nothing between rows |
-| Disk | up to about 250 MB while a row runs. A row that ends as it should leaves nothing; any other keeps its folder (1 to 250 MB) under `~/.local/state/agent-infra-drill/` |
+| Disk | up to about 250 MB while a row runs. A run in which every row ends as it should removes its own folder, by hand too (`--keep` keeps it); any other keeps it (1 to 250 MB, over 1 GB for a row that builds a Python folder) under `~/.local/state/agent-infra-drill/` |
 | The drill queue | it holds the one drill slot while a row runs, and is in the queue like any other job between rows |
 
 ## What it does
 - 00:30 every night: goes on with the week's round. A round is every row once; the next begins a week after the last began.
-- No row starts before midnight or after 05:30, or while the Mini is tight: short of memory, under 20 GB of disk free, a release
+- No row starts before midnight or after 04:00 (the self-test and the daily numbers run at about 04:40), or while the Mini is tight: short of memory, under 20 GB of disk free, a release
   or a full check at work. A row under way is stopped when that happens and is the first of the next night. A row stopped three
   times, or that cannot be run twice, is left out of the round and noted.
 - `DRILL_WEEK_MIN_FREE_GB` changes the 20 GB line for a run by hand.

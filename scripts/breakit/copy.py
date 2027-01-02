@@ -116,6 +116,7 @@ class Copy:
         if left := self.ledger.end_all():  # what an earlier run that crashed left behind
             print("ended what an earlier run left:", ", ".join(left))
         self.root = self.base / time.strftime("run-%H%M%S")
+        self.reused = self.root.exists()  # an earlier day's run of the same second: never removed
         for name in ("home", "tmp", "tmux", "data", "logs", "jobs", "bin", "state", "agents"):
             (self.root / name).mkdir(parents=True, exist_ok=True)
         (self.root / "data" / "hub").mkdir(exist_ok=True)
