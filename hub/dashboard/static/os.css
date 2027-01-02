@@ -49,6 +49,8 @@ h3 { font-size:13px; margin:14px 0 8px; } h4 { font-size:12px; margin:12px 0 6px
 .nav a { display:flex; align-items:center; gap:10px; padding:8px 10px; border-radius:var(--r-sm); color:var(--muted); font-weight:500; text-decoration:none; min-height:36px; }
 .nav a:hover { background:var(--s2); color:var(--fg); } .nav a.on { background:var(--accent-soft); color:var(--accent); }
 .nav .badge-n { margin-left:auto; background:var(--bad); color:#fff; border-radius:10px; font-size:11px; padding:0 6px; line-height:18px; font-weight:600; }
+/* a low window (a phone turned, a half-height laptop window): the menu scrolls, so its foot can be reached */
+@media (max-height:760px) { .side { overflow-y:auto; overflow-x:hidden; scrollbar-width:thin; } .side > * { flex-shrink:0; } }
 /* the foot takes the rest of the menu from the first paint and fills from the bottom: plans and machines arriving later move nothing */
 .side-foot { flex:1 1 auto; justify-content:flex-end; display:flex; flex-direction:column; gap:4px; }
 .side-foot .side-plan, .side-foot .machines { border-top:1px solid var(--line); padding-top:8px; } .side-foot button { justify-content:flex-start; gap:10px; width:100%; }
