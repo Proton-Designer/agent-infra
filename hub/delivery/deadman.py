@@ -355,9 +355,12 @@ class DeadMan:
         first, more = late[0], len(late) - 1
         since = self._clock(first.at, now)
         if first.disk_full:  # a restart would not help, and he can do something
+            # what is only late goes on once there is room; what ended does not
+            gone = ", ".join(p.name for p in late if p.ended)
             return (
                 f"The Agent Hub runs, but its disk is nearly full (under 2 GB free, since about {since}): new messages may not be "
-                "saved. Free some space on the Mini; it goes on by itself."
+                "saved. Free some space on the Mini"
+                + (f". Stopped as well: {gone}." if gone else "; it goes on by itself.")
             )
         also = f" and {more} more" if more else ""
         return (

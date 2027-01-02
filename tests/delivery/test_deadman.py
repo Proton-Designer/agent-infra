@@ -219,6 +219,23 @@ async def test_the_disk_is_called_full_only_when_it_was_read_and_is(
     task.cancel()
 
 
+async def test_a_part_that_ended_is_named_beside_a_full_disk_and_one_that_is_only_late_is_not(rig):
+    """A late part goes on once there is room. One that ended does not: for it nothing goes on by itself."""
+    disk = rig.alive.add("free disk space", 300, repair="disk")
+    late = rig.alive.add("database writes", 300)
+    disk.short = True
+    text = rig.dead._fault_text([disk, late], rig.now)
+    assert "disk is nearly full" in text and "it goes on by itself" in text
+    assert "database writes" not in text
+    gone = [rig.alive.add(name, 600) for name in ("wakes", "rules")]
+    for part in gone:
+        part.ended = True
+    text = rig.dead._fault_text([disk, late, *gone], rig.now)
+    assert "disk is nearly full" in text and "Free some space on the Mini." in text
+    assert "Stopped as well: wakes, rules." in text
+    assert "by itself" not in text and "database writes" not in text
+
+
 async def test_a_loop_that_stops_is_named_at_once_and_once(rig):
     await rig.run(ct(11))
     rig.works = False
