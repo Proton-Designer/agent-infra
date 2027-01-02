@@ -58,11 +58,46 @@ async def said(db: Database, owner: str, query: str, limit: int) -> list[dict[st
     return out
 
 
+def _near(a: str, b: str) -> bool:
+    """One wrong, missing or extra letter apart."""
+    if abs(len(a) - len(b)) > 1:
+        return False
+    i = next((i for i, (x, y) in enumerate(zip(a, b, strict=False)) if x != y), min(len(a), len(b)))
+    return a[i + 1 :] == b[i + 1 :] or a[i:] == b[i + 1 :] or a[i + 1 :] == b[i:]
+
+
+async def _meant(db: Database, owner: str, q: str) -> str:
+    """The question with each word the hub does not hold replaced by one it does, one letter apart."""
+    rows = await db.fetchall(
+        "SELECT name AS t FROM teams WHERE status != 'archived' UNION ALL SELECT id FROM agents WHERE revoked_at IS NULL"
+        " UNION ALL SELECT title FROM goals WHERE archived_at IS NULL UNION ALL SELECT title FROM (SELECT title FROM tasks ORDER BY updated_at DESC LIMIT 1000)"
+        " UNION ALL SELECT body FROM (SELECT body FROM messages WHERE kind IN ('text','task','handoff') ORDER BY seq DESC LIMIT 1000)"
+    )
+    texts = [str(r["t"] or "") for r in rows] + [
+        str(r["label"]) for r in await channels.rooms_list(db, owner)
+    ]
+    known = {w for t in texts for w in re.findall(r"\w+", t.casefold())}
+    out = []
+    for word in q.casefold().split():
+        if len(word) >= 4 and not any(w.startswith(word) for w in known):
+            word = min((w for w in known if _near(word, w)), default=word)
+        out.append(word)
+    return " ".join(out)
+
+
 async def find(db: Database, owner: str, query: str) -> list[dict[str, Any]]:
-    """[{kind, label, hint, href?, drawer?}] in the order the groups are shown. Nothing for an empty question."""
+    """[{kind, label, hint, href?, drawer?}] in the order the groups are shown. Nothing for an empty question. A question that
+    finds nothing is asked once more with a wrong letter mended."""
     q = " ".join(query.split())[:80]
     if not q:
         return []
+    got = await _find(db, owner, q)
+    if not got and len(q) >= 4 and (meant := await _meant(db, owner, q)) != q.casefold():
+        return await _find(db, owner, meant)
+    return got
+
+
+async def _find(db: Database, owner: str, q: str) -> list[dict[str, Any]]:
     like, out = _like(q), []
 
     def add(kind: str, label: Any, hint: Any = "", **where: str) -> None:

@@ -24,7 +24,7 @@ from hub.messages import attachments as atts
 from hub.messages import attention, system_posts
 from hub.rooms.errors import HubError
 from hub.rooms.service import dm_room_id
-from hub.teams import blockers, cardtruth, late, reviews
+from hub.teams import blockers, cardtruth, late, reviews, scope
 from hub.teams import common as cm
 
 VOICE_MAX_AGE_S = (
@@ -156,8 +156,17 @@ async def get_task(
 
     if handoffs.ON and not lite:
         out["handoff"] = await handoffs.stored(db, task_id)  # TASK-233
+    from hub.brain import decisions as brain_decisions  # lazy, as above
+
+    if became := await brain_decisions.of(db, task_id):
+        out["brain"] = became  # item 15: what became of its decisions
     from hub.teams import ledger  # lazy, as above
 
+    if not lite:
+        from hub.teams import card_folders  # lazy: it messages through this module
+
+        if folder := await card_folders.of(db, task_id):
+            out["folder"] = folder  # item 44: the branch and what changed in it
     if pointer := await ledger.for_task(db, task_id):
         out["ledger"] = pointer  # TASK-243: read this, not the thread
     if not lite and r["state"] == "review":
@@ -165,7 +174,17 @@ async def get_task(
 
         if line := await evidence.handin_line(db, r["assignee_id"], task_id):
             out["handin"] = line
+        if (found := await _scope(db, ctx, r["team_id"], [task_id])) and not lite:
+            out["scope"] = scope.shown(found[task_id])
     return out
+
+
+async def _scope(
+    db: Database, ctx: AuthContext, team_id: str, ids: list[str]
+) -> dict[str, dict[str, Any]]:
+    """Item 42: what the scope check found on these cards, for the lead of their team and nobody else."""
+    team = await db.fetchone("SELECT id, lead_agent_id FROM teams WHERE id=?", (team_id,))
+    return await scope.of(db, ids) if team and await cm.is_lead(db, ctx, team) else {}
 
 
 async def _open_then_done(
@@ -210,6 +229,10 @@ async def list_pipeline(
             continue
         out[j["stage"]].append(j)
     out["complete"] = out["complete"][: 200 if include_complete == "all" else 20]
+    found = await _scope(db, ctx, team["id"], [j["id"] for j in out["review"]])
+    for j in out["review"]:
+        if line := scope.short(found.get(j["id"], {})):
+            j["scope"] = line
     result: dict[str, Any] = {"stages": out, "counts": counts}
     if await cardtruth.is_held(
         db, team["id"]
@@ -945,6 +968,11 @@ async def _send_voice(db: Database, state: Any, ctx: AuthContext, b: Any) -> boo
     tz = getattr(getattr(state, "settings", None), "wake_timezone", "UTC")
     if _in_quiet_hours(cm.loads(team["policies"], {}), tz):
         return False
+    # item 27: with levels on, only a wait whose level is "now" is said aloud; one not yet known is asked about again by the sweep
+    if await attention.level_mode(db) == "on":
+        level = await attention.level_of(db, f"needs-you:{b['task_id']}", datetime.now(UTC))
+        if level != "now":
+            return False
     title = _task_json(r, lite=True)["title"]
     async with db.write() as c:  # claim first: two sweeps/requests can never both speak it
         cur = await c.execute(
@@ -1208,8 +1236,14 @@ async def unblock_task(
     quiet: bool = False,
     only: str | None = None,
 ) -> dict[str, Any]:
-    """`quiet`: its holder is not messaged (it has just been told by other means). `only`: the one blocker (its id) that may end here."""
-    r, team = await _load(db, ctx, task_id)
+    """`quiet`: its holder is not messaged (it has just been told by other means). `only`: the one blocker (its id) that may end here.
+    Whoever the card waits for may end that wait also from outside its team, and is told only its id and stage."""
+    outsider = False
+    try:
+        r, team = await _load(db, ctx, task_id)
+    except HubError:
+        r, team = await _load_waited_for(db, ctx, task_id)
+        outsider = True
     cm.need_tasks(ctx)
     if only and r["b_id"] != only:
         raise HubError(409, "it waits for something else by now")
@@ -1221,8 +1255,10 @@ async def unblock_task(
         raise HubError(409, "task is not blocked")
     # it goes on where it was; in progress needs somebody who works on it
     back = "review" if r["state"] == "review" else "working" if r["assignee_id"] else "submitted"
-    on_me = (r["on_kind"] == "agent" and r["on_id"] == ctx.agent_id) or (
-        r["on_kind"] == "owner" and cm.is_owner(ctx)
+    on_me = (
+        outsider
+        or (r["on_kind"] == "agent" and r["on_id"] == ctx.agent_id)
+        or (r["on_kind"] == "owner" and cm.is_owner(ctx))
     )
     if not (
         on_me
@@ -1303,7 +1339,31 @@ async def unblock_task(
         },
         team["id"],
     )
+    if outsider:
+        return {"id": task_id, "stage": stage_of(back, False)}
     return await get_task(db, ctx, task_id)
+
+
+async def _load_waited_for(db: Database, ctx: AuthContext, task_id: str) -> tuple[Any, Any]:
+    """The card for somebody outside its team, only while it waits for that agent or for a team that agent leads; else 404."""
+    r = await db.fetchone(PIPELINE_SELECT + " WHERE t.message_id=?", (task_id,))
+    waited = (
+        r is not None
+        and r["team_id"] is not None
+        and r["state"] != "submitted"
+        and (
+            (r["on_kind"] == "agent" and r["on_id"] == ctx.agent_id)
+            or (
+                r["on_kind"] == "team"
+                and (other := await db.fetchone("SELECT * FROM teams WHERE id=?", (r["on_id"],)))
+                is not None
+                and await cm.is_lead(db, ctx, other)
+            )
+        )
+    )
+    if not waited:
+        raise HubError(404, "task not found")
+    return r, await cm.team_row(db, r["team_id"])
 
 
 async def owner_resume(

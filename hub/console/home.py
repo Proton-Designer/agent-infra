@@ -14,6 +14,7 @@ import hashlib
 import json
 import logging
 import re
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -22,7 +23,7 @@ from hub import alive, machine_memory
 from hub.agents import services
 from hub.agents.label import owner_label
 from hub.auth.deps import AuthContext
-from hub.console import plan_meter, timefmt
+from hub.console import home_cmd, plan_meter, timefmt
 from hub.console import service as svc
 from hub.console.text import oneline, reveal
 from hub.db.audit import audit
@@ -122,7 +123,7 @@ async def _agent_info(db: Database) -> dict[str, dict[str, Any]]:
 def friendly_name(agent: str, info: dict[str, Any] | None) -> str:
     """A person-readable name with the verified id beside it (owner_label): "iMessage GTM tracker lead (id)" for a team
     member, else the display name, else the id alone."""
-    if agent == "jarvis-orch":
+    if agent == home_cmd.DEFAULT_TARGET:
         return owner_label(agent, "Jarvis")
     i = info or {}
     t, role = i.get("team"), (i.get("role") or "").strip()
@@ -136,7 +137,8 @@ def _asks(data_json: str | None) -> list[str]:
         d = json.loads(data_json) if data_json else None
     except ValueError:
         return []
-    asks = (d.get("asks") or (d.get("task") or {}).get("asks")) if isinstance(d, dict) else None
+    task = d.get("task") if isinstance(d, dict) else None  # a task_update: the card's id, a string
+    asks = (d.get("asks") or (task.get("asks") if isinstance(task, dict) else None)) if isinstance(d, dict) else None  # fmt: skip
     return (
         [_text(a, 80) for a in asks[:6] if isinstance(a, str) and a.strip()]
         if isinstance(asks, list)
@@ -147,16 +149,18 @@ def _asks(data_json: str | None) -> list[str]:
 ANSWERS_READ = 5  # more unread than this from one agent is not a plain answer
 
 
-async def _only_answers(db: Database, owner: str, room: str, who: str, n: int) -> bool:
+async def _only_answers(
+    db: Database, owner: str, room: str, who: str, n: int, skip: str = "[]"
+) -> bool:
     """Every unread message of this agent is a plain answer to what he wrote (attention.only_answers)."""
     if n > ANSWERS_READ:
         return False
     said = await db.fetchall(
         "SELECT m.seq, m.body, m.requires_ack, m.created_at, q.sender_id AS root_by FROM messages m LEFT JOIN messages q ON q.id=m.thread_root"
-        " WHERE m.room_id=? AND m.sender_id=? AND "
+        " WHERE m.room_id=? AND m.sender_id=? AND m.seq NOT IN (SELECT value FROM json_each(?)) AND "
         + services.not_automatic("m.sender_id")
         + " ORDER BY m.seq DESC LIMIT ?",
-        (room, who, n),
+        (room, who, skip, n),
     )
     for m in said:
         his = await db.fetchone(
@@ -168,7 +172,10 @@ async def _only_answers(db: Database, owner: str, room: str, who: str, n: int) -
     return bool(said)
 
 
-async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
+async def _gather(
+    db: Database, owner: str, now: datetime, left_out: Sequence[int] = ()
+) -> dict[str, Any]:
+    """`left_out`: unread messages that something else on the page already says (claude_view.told)."""
     from hub.dashboard.router import _task_title
 
     info = await _agent_info(db)
@@ -247,20 +254,21 @@ async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
             continue
         add(card(who), "blocker", f"Blocked on you: {_text(r['reason'])}", r["id"], r["created_at"])
     # 3. unread DMs to the owner, one group per sender
+    skip = json.dumps(list(left_out))
     for r in await db.fetchall(
         "SELECT m.sender_id AS id, mb.room_id AS room, COUNT(*) AS n, MIN(m.created_at) AS first, MAX(m.created_at) AS last,"
         " MAX(m.seq) AS top FROM members mb JOIN rooms r ON r.id=mb.room_id AND r.kind='dm'"
         " JOIN messages m ON m.room_id=mb.room_id AND m.seq > mb.last_read_seq AND m.sender_id != mb.agent_id AND "
         + services.not_automatic("m.sender_id")
         + ""
-        " WHERE mb.agent_id=? GROUP BY m.sender_id, mb.room_id",
-        (owner,),
+        " WHERE mb.agent_id=? AND m.seq NOT IN (SELECT value FROM json_each(?)) GROUP BY m.sender_id, mb.room_id",
+        (owner, skip),
     ):
         who = r["id"]
         if not usable(who):
             hide(who, "test", r["n"], r["last"], f"{r['n']} unread from {who}")
             continue
-        if await _only_answers(db, owner, r["room"], who, r["n"]):
+        if await _only_answers(db, owner, r["room"], who, r["n"], skip):
             continue  # it stays unread in Chat; there is nothing in it for him to answer
         newest = await db.fetchone("SELECT body FROM messages WHERE seq=?", (r["top"],))
         if newest and TEST_TEXT.search(newest["body"] or ""):  # a probe says so in its text
@@ -278,6 +286,7 @@ async def _gather(db: Database, owner: str, now: datetime) -> dict[str, Any]:
         )
         if r["first"] and (not c["since"] or r["first"] < c["since"]):
             c["since"] = r["first"]
+        c["left_out"] = list(left_out)
         c["_dm_room"], c["dm_top"] = r["room"], max(c["dm_top"], r["top"])
         c["href"] = f"/dashboard/channels/{r['room']}"
     # TASK-232: a permission prompt nobody has answered (from the hooks' own report; gone as soon as the session works again)
@@ -414,10 +423,15 @@ def _finish(c: dict[str, Any], now: datetime) -> dict[str, Any]:
 
 
 async def _needs_items(
-    db: Database, app_state: Any, owner: str, now: datetime
+    db: Database, app_state: Any, owner: str, now: datetime, *, on_home: bool = False
 ) -> tuple[list[dict[str, Any]], int, dict[str, Any]]:
-    """The visible Needs-you cards (newest first), how many are snoozed, and the gather result (hidden test/system events)."""
-    g = await _gather(db, owner, now)
+    """The visible Needs-you cards (newest first), how many are snoozed, and the gather result (hidden test/system events).
+    `on_home`: for Home, which has a row of its own for an account that is signed out (with the new Board on)."""
+    from hub.console import claude_view
+
+    rows = on_home and await board_mode(db, app_state.settings.board) == "on"
+    left_out = await claude_view.told(db, app_state, owner, now, shown=rows)
+    g = await _gather(db, owner, now, left_out)
     # hub-level cards (paused / OAuth / DoD / ring) reuse the existing computed inbox
     hubby: list[dict[str, Any]] = []
     paused = await db.fetchone("SELECT updated_at FROM hub_state WHERE key='paused'")
@@ -459,7 +473,7 @@ async def needs_count(db: Database, app_state: Any, owner: str) -> int:
 # ---------------------------------------------------------------------------------------------- the build
 async def hidden_events(db: Database, app_state: Any, owner: str) -> dict[str, Any]:
     """The test and system traffic Home keeps off "Needs you": Settings, System lists it (NIGHT-1 item 13)."""
-    _items, _snoozed, g = await _needs_items(db, app_state, owner, datetime.now(UTC))
+    _items, _snoozed, g = await _needs_items(db, app_state, owner, datetime.now(UTC), on_home=True)  # fmt: skip
     hid = g["hidden"]
     return {
         "count": hid["test"] + hid["system"],
@@ -480,19 +494,21 @@ async def build(
     owner = ctx.agent_id
     zone = _zone(app_state)
     local = now.astimezone(zone)
-    items, snoozed, g = await _needs_items(db, app_state, owner, now)
+    items, snoozed, g = await _needs_items(db, app_state, owner, now, on_home=True)
     hid = g["hidden"]
     from hub.console.setup import steps_left
 
     left = await steps_left(db, app_state)
     teams = await _teams(db, owner)
+    from hub.console import claude_view, needs_card
+
+    out = await claude_view.teams_out(db, app_state, now)
+    teams = [t | {"signed_out": out.get(t["id"], "")} for t in teams]
     online = await _online_count(db)
     done_today = await _done_today(db, now, zone)
     pass_n = await _librarian_passes(db, now, zone)
     bar = await svc.status_bar(db, app_state, owner)
     system, health = bar["system"], bar["system"]["problems"]
-    from hub.console import needs_card
-
     card = await needs_card.build(db, app_state, owner, now, gathered=(items, snoozed))
     card["system_items"] += await health_items(db, owner, system["problems"], now)
     card["system"] = len(card["system_items"])
@@ -605,38 +621,26 @@ def pills(t: dict[str, Any], rows: list[dict[str, Any]], teams: list[dict[str, A
     ]  # fmt: skip
 
 
-async def _only_to_read(db: Database, owner: str, rows: list[dict[str, Any]]) -> int:
-    """HOME-STREAM: one number everywhere. With the stream on, a row that asks nothing (news, a fault) is not counted."""
-    from hub.console import answerable, stream_view
-
-    if not await stream_view.on(db):
-        return 0
-    return len(rows) - len((await answerable.split(db, owner, rows)).answer)
-
-
 async def top_pills(
     db: Database, app_state: Any, owner: str, system: dict[str, Any], now: datetime
 ) -> tuple[int, list[dict[str, Any]]]:
     """(Needs-you rows open, the pills), from the same data the Home tiles used."""
     from hub.console import needs_card
 
-    card = await needs_card.build(db, app_state, owner, now)
+    card = await needs_card.build(db, app_state, owner, now, on_home=True)
     teams = [
         {"status": r["status"]}
         for r in await db.fetchall("SELECT status FROM teams WHERE status != 'archived'")
     ]
     count = card["count"]
-    if (
-        await board_mode(db, app_state.settings.board) == "on"
-    ):  # as the new Home lists them: "Assign" rows and questions too
-        from hub.console import board_view, claude_view
-        from hub.projects import service as projects
+    if await board_mode(db, app_state.settings.board) == "on":  # the new Home's two lists
+        from hub.console import stream_view
+        from hub.console.waiting import waiting
 
-        count += len(await claude_view.waiting(db, app_state, now))
-        open_ones = await projects.list_projects(db)
-        count += sum(1 for p in open_ones if not p.owners and p.state == "open")
-        count += sum(len(x) for x in await board_view.asked(app_state.board, now))
-        count -= await _only_to_read(db, owner, card["rows"])
+        found = await waiting(db, app_state, owner, now)
+        count = found.count
+        if not await stream_view.on(db):  # the old Home lists what only is to read, too
+            count += len(found.read)
     t = tiles(card["rows"], teams, await _online_count(db), system)
     t["needs"]["n"] = count
     pushes = await attention.status(db) if attention.ON else None
@@ -829,6 +833,7 @@ PANEL = {
     "exposure": ("safety", "Exposure (nothing public)"), "backup": ("safety", "Last backup"), "dod": ("safety", "Definition-of-done checks"),
     "pipeline": ("safety", "Team pipelines"), "undeliverable": ("safety", "Messages that can be delivered"), "wakeless": ("safety", "Agents that can be woken"),
     "brain-blind": ("safety", "Agents that can read the Brain"),
+    "values": ("safety", "Values up to date"),
     "slack": ("bridges", "Slack (Spectre)"), "ring": ("bridges", "Slack ring (wakes Instinct)"), "email": ("bridges", "Email"),
 }  # fmt: skip
 GROUPS = (("core", "Core services"), ("safety", "Safety"), ("bridges", "Bridges"))
@@ -930,6 +935,24 @@ async def system_panel(db: Database, app_state: Any, items: list[dict[str, Any]]
                 "href": HEALTH_HREF,
             }
         )
+    try:  # VALUES: a reading past its age, or a stored value nobody listed, is said and never shown as current
+        from hub import values
+        from hub.machines import vitals
+
+        stale = await values.panel_words(db, app_state, datetime.now(UTC), vitals.back_since())
+    except Exception:  # a bad row must not break a page
+        log.warning("the values' ages could not be read", exc_info=True)
+        stale = ""
+    if stale:
+        items.append(
+            {
+                "key": "values",
+                "label": "values not up to date",
+                "state": svc.WARN,
+                "text": "not up to date",
+                "href": HEALTH_HREF,
+            }
+        )
     problems: list[dict[str, Any]] = []
     for it in items:
         # a paused hub and the expired ring session are Needs-you cards (a person must act), so not repeated as problems
@@ -958,6 +981,8 @@ async def system_panel(db: Database, app_state: Any, items: list[dict[str, Any]]
                 f"{r['key'].partition(':')[2]} cannot search or read the notes ({why.get(r['value'], 'unknown')})"
                 for r in blind[:3]
             )
+        elif it["key"] == "values":
+            text = stale
         elif it["key"] == "undeliverable":
             first = stuck_rings[0]
             text = (

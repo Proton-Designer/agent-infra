@@ -12,7 +12,7 @@ import pytest
 
 from hub_teams import history
 from hub_teams.resources import store
-from hub_teams.supervisor import TeamSupervisor
+from tests.hub_teams.fakes import bare_supervisor
 
 GIB = history.GIB
 T0 = datetime(2027, 1, 1, tzinfo=UTC)
@@ -103,7 +103,7 @@ def test_an_ordinary_warning_does_not_silence_an_urgent_one(tmp_path):
 
 def test_the_leads_hear_of_room_and_ayman_of_a_machine_about_to_stop(tmp_path):
     sent: list = []
-    sup: Any = TeamSupervisor.__new__(TeamSupervisor)
+    sup: Any = bare_supervisor(tmp_path)
     sup.host, sup.log = "mini", lambda *a, **kw: None
 
     def dm(to: str, line: str, data: dict) -> None:
@@ -136,7 +136,7 @@ def test_the_warning_goes_to_who_can_close_something_there(tmp_path, monkeypatch
     )  # the MacBook's supervisor has no such setting
     monkeypatch.delenv("RESOURCES_SWITCH_APPROVERS", raising=False)
     sent: list[tuple[str, bool]] = []
-    sup: Any = TeamSupervisor.__new__(TeamSupervisor)
+    sup: Any = bare_supervisor(tmp_path)
     sup.host, sup.log = host, lambda *a, **kw: None
     sup.api = SimpleNamespace(send_dm=lambda to, line, data: sent.append((to, data["urgent"])))
     sup.reg, at = SimpleNamespace(base=tmp_path), T0
@@ -230,9 +230,8 @@ def test_a_sample_holds_numbers_and_names_only(tmp_path):
 
 def test_the_supervisor_keeps_a_sample_of_this_machine(tmp_path):
     sent: list = []
-    sup: Any = TeamSupervisor.__new__(TeamSupervisor)  # only what the check touches
-    sup.reg = SimpleNamespace(base=tmp_path)
-    sup.host, sup.clock = "mini", lambda: T0.timestamp()
+    sup: Any = bare_supervisor(tmp_path)
+    sup.clock = lambda: T0.timestamp()
     sup.api = SimpleNamespace(send_dm=lambda to, line, data: sent.append(to))
     sup.log = lambda *a, **kw: None
     collector: Any = SimpleNamespace(collect=lambda: {}, run=lambda args: "")

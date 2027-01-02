@@ -13,7 +13,7 @@ from hub_teams import history
 from hub_teams.guard import Groups
 from hub_teams.resources import __main__ as program
 from hub_teams.resources import judge, owners, readings, store
-from hub_teams.supervisor import TeamSupervisor
+from tests.hub_teams.fakes import bare_supervisor
 
 GIB = 1024**3
 EDGE = "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"
@@ -292,9 +292,8 @@ def test_the_file_is_cut_to_fit_the_health_report_and_two_copies_never_write(tmp
 
 def test_the_supervisor_samples_only_when_the_program_does_not_and_sends_its_file_along(tmp_path):
     now = datetime(2027, 1, 1, tzinfo=UTC).timestamp()
-    sup: Any = TeamSupervisor.__new__(TeamSupervisor)
-    sup.reg = SimpleNamespace(base=tmp_path)
-    sup.host, sup.clock = "mini", lambda: now
+    sup: Any = bare_supervisor(tmp_path)
+    sup.clock = lambda: now
     sup.api = SimpleNamespace(send_dm=lambda *a: None)
     sup.log = lambda *a, **kw: None
     assert sup.resource_metrics() == {}

@@ -49,6 +49,40 @@ def _open(hub) -> sqlite3.Connection:  # noqa: F811
     return sqlite3.connect(hub.app.state.settings.db_path)
 
 
+async def _timer(db, agent: str, seq: int, sent: float, done: float, fired: str) -> None:
+    async with db.write() as c:
+        await c.execute(
+            "INSERT OR REPLACE INTO ladder_items(seq, agent_id, sender_id, created_at, rung, fired, due_at, done_at)"
+            " VALUES (?,?,'a',?,1,?,NULL,?)",
+            (seq, agent, _at(sent), fired, _at(done)),
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_message_shown_in_the_window_counts_as_read_then(hub):  # noqa: F811
+    for who in ("a", "channel", "bell"):
+        await hub.make(who)
+    room = "room-general"
+    for who in ("channel", "bell"):
+        seq = await _message(hub.db, room, who, 10)  # there from now on
+        await _read(hub.db, room, who, seq, 20)
+    async with hub.db.write() as c:  # its sessions report what they showed
+        await c.execute("INSERT INTO hub_state(key, value, updated_at) VALUES ('displayed:channel', '[]', ?)", (_at(0),))  # fmt: skip
+    one = await _message(hub.db, room, "a", 100, mentions=["channel", "bell"])
+    for who in ("channel", "bell"):
+        await _timer(hub.db, who, one, 100, 105, "1")
+        await _read(hub.db, room, who, one, 2400)  # both call read_inbox 38 minutes later
+    two = await _message(hub.db, room, "a", 200, mentions=["channel"])  # shown, never asked for
+    await _timer(hub.db, "channel", two, 200, 260, "1,2,3,1")
+    three = await _message(hub.db, room, "a", 300, mentions=["channel"])  # rung, not shown
+    await _timer(hub.db, "channel", three, 300, 310, "1,2")
+    await _read(hub.db, room, "channel", three, 2400)
+    with _open(hub) as c:
+        got = measure.delivery(c, START, END)
+    # channel: 5 s and 60 s shown, 2100 s for the one only read; bell: 2300 s, its word is its read
+    assert got == {**measure.spread([5, 60, 2100, 2300]), "unread": 0}
+
+
 @pytest.mark.asyncio
 async def test_delivery_counts_only_agents_that_were_there(hub):  # noqa: F811
     for who in ("a", "b", "gone"):
@@ -274,11 +308,15 @@ def test_the_supervisors_turns_of_one_day(tmp_path):
 @pytest.mark.asyncio
 async def test_database_work_over_a_second_is_counted_with_its_place(hub, monkeypatch):  # noqa: F811
     monkeypatch.setattr(conn, "SLOW_S", 0.05)
+    # a clock of its own: only a hold below moves it, so a slow machine cannot add a slow piece of work of somebody else's
+    clock = [0.0]
+    monkeypatch.setattr(conn, "monotonic", lambda: clock[0])
     hub.db.slow.taken(None, "x")  # whatever the start-up did
 
     async def hold() -> None:
         async with hub.db.write():
-            await asyncio.sleep(0.15)
+            await asyncio.sleep(0.01)  # the other one is asking for the lock by now
+            clock[0] += 0.15
 
     await asyncio.gather(hold(), hold())  # the second one waits for the first
     assert hub.db.slow.n == 3  # two held, one waited

@@ -36,3 +36,4 @@
 .b-acts{display:flex;gap:8px;align-items:flex-start;flex-wrap:wrap}.b-acts form{margin:0}.b-acts button{min-height:44px}.b-acts form.inline{width:auto}
 .board .b-acts .b-edit{margin:0;flex:0 0 auto;border:0;padding:0}.board .b-acts .b-edit[open]{flex-basis:100%;order:2}
 .board .b-acts .b-edit>summary{box-sizing:border-box;min-height:44px;display:flex;align-items:center;justify-content:center;list-style:none;cursor:pointer;padding:0 14px;border:1px solid var(--line2);border-radius:var(--r-sm);background:var(--s2);color:var(--fg);font-weight:600}.b-acts .b-edit>summary::-webkit-details-marker{display:none}.b-glance{margin:6px 0 0;font-size:13px}
+.b-group{margin:12px 0 4px;font-size:13px;color:var(--muted)}.b-fact:has(.b-edit[open]) .b-acts{flex-basis:100%}

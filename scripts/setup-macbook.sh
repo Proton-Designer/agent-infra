@@ -157,6 +157,17 @@ if [ "$TEAMS" = 1 ]; then
     echo "skipped: no team-supervisor token yet. Create it on the Mini (the command is above), then rerun with --teams."
   elif [ "$DRY" = 1 ]; then echo "[dry-run] would run integrations/launchd/install-team-supervisor.sh $MACHINE $HUB_URL"
   else "$REPO/integrations/launchd/install-team-supervisor.sh" "$MACHINE" "$HUB_URL"; fi
+
+  # item 24: what teams, tests and test browsers leave behind. Practice until somebody has read its list; a mode that is there stays
+  say "teams: clean-up every 30 minutes"
+  SWEEP="$HOME/Library/LaunchAgents/com.agent-infra.disk-sweep-leaks.plist"
+  if [ -f "$SWEEP" ] && grep -q '<string>--run</string>' "$SWEEP"; then echo "ok      it cleans for real"
+  elif [ "$DRY" = 1 ]; then echo "[dry-run] would run integrations/launchd/install-disk-sweep.sh --leaks --practice"
+  else
+    UV="${UV_BIN:-}" "$REPO/integrations/launchd/install-disk-sweep.sh" --leaks --practice
+    echo "  what it would remove: ~/Library/Logs/agent-infra/disk-sweep-leaks.log"
+    echo "  to let it clean for real: integrations/launchd/install-disk-sweep.sh --leaks"
+  fi
 fi
 
 say "transcript retention"

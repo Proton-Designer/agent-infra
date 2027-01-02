@@ -198,6 +198,7 @@ def _item_row(c: dict[str, Any], teams: dict[str, dict[str, Any]]) -> dict[str, 
         "key": c["key"], "type": c["kind"], "task_id": None, "since": c["since"], "age": c["age"], "goal": "", "goal_title": "",
         "asks": [], "team": teams.get((c.get("team") or {}).get("id", "")), "link": "Open",
         "seen": _shown(c), "latest_at": c["latest_at"], "dm_top": c.get("dm_top", 0), "marks": c.get("marks", []),
+        "left_out": c.get("left_out", []),
     }  # fmt: skip
     if c["kind"] == "ask":
         a = c["ask"]
@@ -229,10 +230,12 @@ async def build(
     owner: str,
     now: datetime,
     gathered: tuple[list[dict[str, Any]], int] | None = None,
+    *,
+    on_home: bool = False,
 ) -> dict[str, Any]:
     """`gathered` = the aggregator's (items, snoozed) the caller already shows: the card and its stamps must be of those very
     items, never of a second look."""
-    items, snoozed = gathered or (await home._needs_items(db, app_state, owner, now))[:2]
+    items, snoozed = gathered or (await home._needs_items(db, app_state, owner, now, on_home=on_home))[:2]  # fmt: skip
     teams = await _teams(db)
     hidden_until = await home._ack_times(db, owner, home.SNOOZE)
     gone = await home._ack_times(db, owner, home.DISMISS)
@@ -299,7 +302,7 @@ async def shown_items(
     now: datetime,
 ) -> list[dict[str, Any]]:
     """Of (item, stamp) pairs, the items that are still as that stamp was made for (`key` = the session's secret), as they are now."""
-    card = await build(db, app_state, owner, now)
+    card = await build(db, app_state, owner, now, on_home=True)
     rows = [*card["rows"], *card["bound"]]
     if any(item.startswith("health:") for item, _ in pairs):
         bar = await svc.status_bar(db, app_state, owner)

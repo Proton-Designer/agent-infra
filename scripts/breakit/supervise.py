@@ -14,10 +14,11 @@ import sys
 import time
 import uuid
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 from hub_teams import __main__ as entry
-from hub_teams import registry, runtime, window
+from hub_teams import registry, runtime, supervisor, tailnet_key, window
 from hub_teams.resources import refresh
 from hub_teams.supervisor import SERVICE
 from ops import beats
@@ -65,11 +66,20 @@ def main() -> int:
         sup.launcher.start_member = lambda spec, m: start(spec, replace(m, session_id=str(uuid.uuid4())))  # type: ignore[method-assign]  # fmt: skip
     sup.start_heartbeat()
     sup.start_machine_reports()
+    if count := os.environ.get("DRILL_CRASHLOOP_N"):  # the row planted-no-crashloop
+        supervisor.CRASHLOOP_N = int(count)
+    tool = os.environ.get(
+        "DRILL_TAILSCALE"
+    )  # the row key-ends: a tailscale that says the date it is given
+    if tool:
+        tailnet_key.read = partial(tailnet_key.read, Path(tool).parent / "ts.sock", tool)
     while True:
         while stuck.exists():
             stuck.unlink()  # the one that starts after this one is not stuck
             time.sleep(10**6)
         try:
+            if tool:  # the live one looks from its guard thread, which the copy does not start
+                sup.check_tailnet_key(time.time())
             sup.tick()
         except Exception as e:  # noqa: BLE001  as in hub_teams: the supervisor itself never dies
             sup.log("tick_error", error=f"{type(e).__name__}: {str(e)[:120]}")

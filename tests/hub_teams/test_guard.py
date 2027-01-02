@@ -12,7 +12,7 @@ import pytest
 from hub_teams import guard, launcher
 from hub_teams.registry import Registry
 from hub_teams.spec import parse_spec
-from hub_teams.supervisor import TeamSupervisor
+from tests.hub_teams.fakes import bare_supervisor
 from tests.hub_teams.test_spec_charter import base
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -376,7 +376,7 @@ def test_the_supervisor_reaps_for_the_members_of_its_registered_teams(tmp_path, 
     spec = parse_spec(base(tmp_path), roots=(tmp_path,))
     reg = Registry(tmp_path / "state", roots=(tmp_path,))
     reg.save(spec, "running")
-    sup = TeamSupervisor.__new__(TeamSupervisor)
+    sup = bare_supervisor()
     sup.reg, sup.clock = reg, lambda: 5.0
     seen = []
     sup.reaper = type("R", (), {"sweep": lambda self, owners, now: seen.append(owners) or []})()  # type: ignore[assignment]

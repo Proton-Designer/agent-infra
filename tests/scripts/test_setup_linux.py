@@ -21,6 +21,7 @@ UNITS = ROOT / "integrations" / "systemd" / "install-units.sh"
 LIMIT = ROOT / "integrations" / "systemd" / "uv-cache-limit.sh"
 NODE = "agent-infra-hub-node.service"
 SUP = "agent-infra-team-supervisor.service"
+TIMER, LIMITER = "agent-infra-uv-cache.timer", "agent-infra-uv-cache.service"
 URL = "https://hub.example.ts.net:8443"
 TOKEN = "goodtoken0123456789abcdef"
 
@@ -172,7 +173,8 @@ def test_what_does_not_belong_in_a_unit_is_refused_before_anything_is_written(bo
 
 @pytest.mark.skipif(not shutil.which("systemd-analyze"), reason="needs systemd")
 def test_systemd_itself_accepts_every_unit(box, tmp_path):
-    box.run(UNITS, "workbench", URL)
+    box.run(UNITS, "workbench", URL, UV_CACHE_MAX_GB="5")
+    assert (box.units / TIMER).exists()
     run = tmp_path / "run"
     run.mkdir(mode=0o700)
     r = subprocess.run(
@@ -184,6 +186,35 @@ def test_systemd_itself_accepts_every_unit(box, tmp_path):
 
 
 # ------------------------------------------------------------------------------------------------ uv's cache
+def test_the_cache_of_a_computer_that_had_uv_before_is_left_alone_unless_asked(box):
+    def limit() -> str | None:
+        return box.unit(LIMITER)["Service"]["Environment"] if (box.units / TIMER).exists() else None
+
+    def run(**env: str) -> str:
+        r = box.run(UNITS, "workbench", URL, **env)
+        assert r.returncode == 0, r.stderr
+        return r.stdout
+
+    assert "left alone" in run() and limit() is None
+    assert not [x for x in box.calls("systemctl") if TIMER in x]
+    assert (
+        "under 20 GB" in run(UV_CACHE_MAX_GB="20")
+        and "UV_CACHE_MAX_GB=20" in (box.units / LIMITER).read_text()
+    )
+    assert f"--user enable --now {TIMER}" in box.calls("systemctl")
+    assert "under 20 GB" in run() and limit()  # asked once: a later run keeps it, with its number
+    assert "left alone" in run(UV_CACHE_MAX_GB="off") and limit() is None
+    assert (
+        f"--user disable --now {TIMER}" in box.calls("systemctl")
+        and not (box.units / LIMITER).exists()
+    )
+    assert "left alone" in run() and limit() is None
+    (
+        box.home / ".local/state/agent-hub/uv-from-setup"
+    ).touch()  # setup-linux.sh brought uv: its cache is the hosts' own
+    assert "under 5 GB" in run() and limit()
+
+
 @pytest.mark.parametrize(
     ("size_mb", "prune_helps", "expect"),
     [(1, True, []), (3, True, ["cache prune --ci"]), (3, False, ["cache prune --ci", "cache clean"])],
@@ -213,15 +244,104 @@ def test_a_dry_run_changes_nothing(box):
     assert not (box.st / "linger").exists()
 
 
-def test_it_builds_the_machine_and_the_second_run_only_looks(box):
+def checkout(box: Box, tmp_path: Path) -> Path:
+    """A clone as git makes it: no .venv yet."""
+    repo = tmp_path / "checkout"
+    (repo / "scripts").mkdir(parents=True)
+    shutil.copy(SETUP, repo / "scripts")
+    for part in ("systemd", "launchd"):
+        shutil.copytree(ROOT / "integrations" / part, repo / "integrations" / part)
+    return repo
+
+
+def venv_python(repo: Path, text: str = "#!/bin/bash\n") -> None:
+    (repo / ".venv/bin").mkdir(parents=True)
+    (repo / ".venv/bin/python").write_text(text)
+    (repo / ".venv/bin/python").chmod(0o755)
+
+
+@pytest.mark.parametrize("lacks", [False, True])
+def test_an_environment_that_is_there_keeps_its_python_and_its_packages(box, tmp_path, lacks):
+    repo = checkout(box, tmp_path)
+    venv_python(repo)
+    box.fake("uv", LOGGED + f'[[ "$*" == *--check* ]] && exit {int(lacks)}\nexit 0\n')
+    r = box.run(repo / "scripts/setup-linux.sh", "workbench", URL)
+    assert r.returncode == 0, r.stdout + r.stderr
+    did = [
+        x
+        for x in box.calls("uv")
+        if x.startswith(("sync", "venv", "python")) and "--check" not in x
+    ]
+    sync = "sync --frozen --no-dev --inexact --python .venv/bin/python"
+    assert did == ([f"{sync} --dry-run", f"{sync} -q"] if lacks else [])
+    assert ("the others stay as they were" if lacks else "left as it is") in r.stdout
+    assert " -> " not in r.stdout and not list(repo.glob(".venv.old-*"))
+
+
+def test_a_package_at_another_version_is_named_before_it_changes(box, tmp_path):
+    repo = checkout(box, tmp_path)
+    venv_python(repo)
+    box.fake(  # the words of uv 0.11.32
+        "uv",
+        LOGGED
+        + """case "$*" in
+  *--check*) exit 1 ;;
+  *--dry-run*) printf 'Would uninstall 1 package\\nWould install 2 packages\\n - sample==1.1.1\\n + sample==2.0.0\\n + fresh==3.1\\n' >&2 ;;
+  sync*) echo "SYNCED" ;;
+esac
+""",
+    )
+    r = box.run(repo / "scripts/setup-linux.sh", "workbench", URL)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "        sample 1.1.1 -> 2.0.0\n" in r.stdout and "fresh" not in r.stdout
+    assert r.stdout.index("sample 1.1.1") < r.stdout.index("SYNCED")
+    assert "1 of them from another version" in r.stdout
+
+
+@pytest.mark.parametrize("gone", [False, True])
+def test_an_environment_that_does_not_run_is_moved_aside(box, tmp_path, gone):
+    repo = checkout(box, tmp_path)
+    venv_python(repo, "#!/bin/bash\nexit 1\n")
+    if gone:  # as after an upgrade: the link to its Python leads nowhere
+        (repo / ".venv/bin/python").unlink()
+        (repo / ".venv/bin/python").symlink_to("/nowhere/python3")
+    (repo / ".venv/mine").write_text("kept")
+    made = "test ! -e .venv && mkdir -p .venv/bin && printf '#!/bin/bash\\n' > .venv/bin/python && chmod +x .venv/bin/python"
+    box.fake("uv", LOGGED + f'[ "$1" = sync ] && {{ {made} || exit 9; }}\nexit 0\n')
+    r = box.run(repo / "scripts/setup-linux.sh", "workbench", URL)
+    assert r.returncode == 0, r.stdout + r.stderr
+    (old,) = repo.glob(".venv.old-*")
+    assert (old / "mine").read_text() == "kept" and not (repo / ".venv/mine").exists()
+    assert f"moved to {old}" in r.stdout
+
+
+def test_an_environment_that_cannot_run_the_hub_is_not_replaced(box, tmp_path):
+    repo = checkout(box, tmp_path)
+    venv_python(repo)
+    box.fake("uv", LOGGED + '[ "$1" = sync ] && exit 2\nexit 0\n')
+    r = box.run(repo / "scripts/setup-linux.sh", "workbench", URL)
+    assert r.returncode == 1 and "is left as it is" in r.stderr
+    assert (repo / ".venv/bin/python").exists() and not box.units.exists()
+    assert not [x for x in box.calls("uv") if x.startswith(("venv", "python"))]
+
+
+def test_it_builds_the_machine_and_the_second_run_only_looks(box, tmp_path):
     (box.st / "missing").write_text("zsh\n")
-    r = box.run(SETUP, "workbench", URL)
+    repo = checkout(
+        box, tmp_path
+    )  # a new clone: the .venv of the one this test runs from would be left alone
+    made = (
+        "mkdir -p .venv/bin; printf '#!/bin/bash\\n' > .venv/bin/python; chmod +x .venv/bin/python"
+    )
+    box.fake("uv", LOGGED + f'[ "$1" = sync ] && {{ {made}; }}\nexit 0\n')
+    setup = repo / "scripts/setup-linux.sh"
+    r = box.run(setup, "workbench", URL)
     assert r.returncode == 0, r.stdout + r.stderr
     assert any(x.endswith("zsh") for x in box.calls("apt-get")) and (box.st / "linger").exists()
     assert "sync -q --frozen --no-dev --managed-python" in box.calls("uv")
     assert "the hub tokens" in r.stdout  # what is left is at the end
     box.store_tokens()
-    r = box.run(SETUP, "workbench", URL)
+    r = box.run(setup, "workbench", URL)
     assert r.returncode == 0 and r.stdout.rstrip().endswith("Done.")
     assert box.calls("sudo") == [] and TOKEN not in r.stdout + r.stderr
 
@@ -270,6 +390,9 @@ def test_uv_is_installed_only_when_it_is_the_pinned_file(box, tmp_path, good):
     installed = box.home / ".local/bin/uv"
     if good:
         assert r.returncode == 0 and os.access(installed, os.X_OK), r.stdout + r.stderr
+        assert (
+            box.home / ".local/state/agent-hub/uv-from-setup"
+        ).exists()  # its cache is kept small
     else:
         assert r.returncode == 1 and "not the file that was pinned" in r.stderr
         assert not installed.exists()
