@@ -70,6 +70,15 @@ async def is_member(db: Database, agent_id: str, team_id: str | None = None) -> 
     return ON and await db.fetchone(sql, (agent_id, team_id, team_id)) is not None
 
 
+async def addable(db: Database, team_id: str) -> list[str]:
+    """The cloud chats the team page offers: every one the hub knows that is not in this team."""
+    sql = (
+        f"SELECT a.id FROM agents a WHERE a.revoked_at IS NULL AND {WHO} AND NOT EXISTS (SELECT 1 FROM team_members m"  # noqa: S608
+        " WHERE m.agent_id=a.id AND m.team_id=? AND m.removed_at IS NULL) ORDER BY a.id"
+    )
+    return [r["id"] for r in await db.fetchall(sql, (team_id,))] if ON else []
+
+
 async def shown(db: Database, connector: str) -> bool:
     """Does this connector list the team tools: is it, or a named chat behind it, in a team?"""
     sql = _IN_TEAM + "(m.agent_id=? OR m.agent_id IN (SELECT agent_id FROM personas WHERE door_id=? AND revoked_at IS NULL))"  # fmt: skip
