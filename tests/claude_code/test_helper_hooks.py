@@ -58,7 +58,9 @@ async def test_the_plugin_names_no_identity_inside_a_helper(tmp_path, monkeypatc
             )
         kept = {p.name: p.read_text() for p in e.dir.iterdir() if p.is_file()}
 
-        code, out, _ = await e.run("session-start", recorded("helper_session_start", session_id=sid))
+        code, out, _ = await e.run(
+            "session-start", recorded("helper_session_start", session_id=sid)
+        )
         assert code == 0 and said(out) == LINE.format(agent_id)
         for cmd, name in (("pre-compact", "helper_pre_compact"), ("rules-start", "helper_session_start"),
                           ("member-wake", "helper_session_start")):  # fmt: skip
