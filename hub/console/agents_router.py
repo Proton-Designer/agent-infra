@@ -64,7 +64,7 @@ async def _drawer(request: Request, agent_id: str, **extra: object) -> HTMLRespo
     extra["tool_list"] = await tool_lists.card(request.app.state, agent_id, d["kind"], d["tier"])
     reads = await forward.settings(get_db(request), agent_id)
     live = await get_db(request).fetchall(
-        "SELECT id FROM agents WHERE revoked_at IS NULL AND inbox_to IS NULL AND send_only=0 AND id != ? ORDER BY id",
+        "SELECT id FROM agents WHERE revoked_at IS NULL AND inbox_to IS NULL AND send_only=0 AND id != ? AND id != 'selftest-echo' ORDER BY id",
         (agent_id,),
     )
     extra["reader_options"] = [r["id"] for r in live]

@@ -88,7 +88,7 @@ from hub.gates.api import router as gates_router
 from hub.goals.api import router as goals_router
 from hub.limits.api import router as limits_router
 from hub.logging import configure_logging
-from hub.machines import incidents
+from hub.machines import incidents, message_probe
 from hub.machines.api import router as machines_router
 from hub.mcp import McpHub, board_tools
 from hub.mcp import skills as mcp_skills
@@ -332,6 +332,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "database upkeep", 1800, upkeep.loop(db, app.state.denials), repair="none"
                 )
             )
+            # B3: off unless HUB_MESSAGE_PROBE=on; one message there and back each hour
+            ground.append(alive.start("message probe", 7500, message_probe.loop(db, app.state), repair="none"))  # fmt: skip
             # a turn is one Haiku session at most, 2 minutes when it hangs
             ground.append(alive.start("scratch pad", 900, scratch.loop(app.state.pad)))
             # a source that does not answer is skipped; a turn that fails is ours
@@ -381,6 +383,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     public_server = await public_start(app.state.public_app, settings.public_port)
                     alive.follow("public endpoint", public_server[1])
                     log.info("public endpoint", extra={"port": settings.public_port})
+                await alive.note_start(
+                    db, settings.db_path
+                )  # the daily numbers: how long a start takes
                 try:
                     yield
                 finally:

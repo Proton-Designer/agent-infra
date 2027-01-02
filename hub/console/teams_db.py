@@ -644,7 +644,7 @@ class DbTeams(td.TeamsSource):
         rows = await self.db.fetchall(
             "SELECT a.id, a.display_name, "
             "(SELECT COUNT(*) FROM tasks t WHERE t.assignee_id=a.id AND t.state IN ('submitted','working','input_required','review')) AS queue "
-            "FROM agents a WHERE a.revoked_at IS NULL AND a.kind NOT IN ('human','voice') ORDER BY a.id LIMIT 200"
+            "FROM agents a WHERE a.revoked_at IS NULL AND a.kind NOT IN ('human','voice') AND a.id != 'selftest-echo' ORDER BY a.id LIMIT 200"
         )
         teams = await self.db.fetchall(
             "SELECT id, name, color FROM teams WHERE status!='archived' ORDER BY name"
@@ -653,7 +653,7 @@ class DbTeams(td.TeamsSource):
             "SELECT a.id, a.display_name, a.kind, a.lifecycle, a.scopes, a.expires_at, a.revoked_at, p.status, p.connected,"
             " p.heartbeat_at, (SELECT COUNT(*) FROM tasks t WHERE t.assignee_id=a.id AND t.state IN"
             " ('submitted','working','input_required','review')) AS queue"
-            " FROM agents a LEFT JOIN presence p ON p.agent_id=a.id WHERE a.revoked_at IS NULL"
+            " FROM agents a LEFT JOIN presence p ON p.agent_id=a.id WHERE a.revoked_at IS NULL AND a.id != 'selftest-echo'"
         )
         live = await self.db.fetchall(
             "SELECT id, name, lead_agent_id FROM teams WHERE status!='archived'"
