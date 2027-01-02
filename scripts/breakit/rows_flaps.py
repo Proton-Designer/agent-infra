@@ -8,7 +8,7 @@ import sys
 import time
 from collections.abc import Callable
 
-from scripts.breakit import copy, rows_node, team
+from scripts.breakit import copy, rows_node, rows_tell, team
 from scripts.breakit.rows import GREEN, RED, Result, keeper_lines, row, said_since, service_pid
 
 SAID = "keeps restarting"
@@ -95,13 +95,16 @@ def _never_stays(
     argv: list[str], env: dict[str, str], well: Callable[[float], bool], limit_s: float = 1200,
 ) -> None:  # fmt: skip
     """A service that is not started through `ops run` (no record of its starts): every start ends itself `after_s` seconds
-    later, until the cause is taken away. Wanted: Ayman is told once, and it comes back by itself once the cause is gone."""
+    later, until the cause is taken away. Wanted: Ayman is told once, and it comes back by itself once the cause is gone.
+    The words are handed to the hub, and the copy's hub does not collect them: the heartbeat waits as in the tell rows (60 s, live
+    15 minutes) and then sends them straight out. What the hub does with them (quiet hours, budget) is not seen here."""
     fault = c.root / "state" / f"die-{name}"
     c.stop_job(name, note=False)
     t = time.time()
     c.start_job(name, [sys.executable, "-m", "scripts.breakit.dies", str(fault), *argv], env)
     if copy.wait_for(lambda: well(t), 120, 2) is None:
         raise RuntimeError(f"the copy's {name} did not come up")
+    rows_tell._heartbeat(c)
     time.sleep(90)  # the keeper has seen it well
     before, t0 = len(keeper_lines(c)), time.time()
     fault.write_text(str(after_s))
