@@ -15,6 +15,7 @@ from hub.auth.deps import AuthContext, current_agent, get_db, require_scope
 from hub.auth.deps import _deny as deps_deny
 from hub.db.conn import Database
 from hub.delivery.presence import SETTABLE
+from hub.teams import common as cm
 from hub.teams import identities, moves
 
 log = logging.getLogger(__name__)
@@ -277,7 +278,12 @@ async def set_agent_wake(
     try:
         return {
             "wake": await service.set_wake_for(
-                db, ctx.agent_id, agent_id, body.wake, policy=request.app.state.wake_policy
+                db,
+                ctx.agent_id,
+                agent_id,
+                body.wake,
+                by_owner=cm.is_owner(ctx),
+                policy=request.app.state.wake_policy,
             )
         }
     except AgentError as e:
