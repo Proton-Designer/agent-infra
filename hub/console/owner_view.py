@@ -11,8 +11,8 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from hub.config import TAILNET_URL
 from hub.console import answerable, needs_card
+from hub.console.agents_router import TAILNET_MCP
 from hub.dashboard.router import _task_title
 from hub.db.conn import Database
 from hub.delivery import plan
@@ -20,7 +20,7 @@ from hub.delivery.morning import plain, short
 from hub.messages import system_posts
 from hub.projects import service as projects
 
-BASE = TAILNET_URL  # without settings; reachable on the tailnet only
+BASE = TAILNET_MCP.removesuffix("/mcp")  # reachable on the tailnet only
 
 
 def console_base(settings: Any) -> str:
@@ -33,7 +33,7 @@ def console_base(settings: Any) -> str:
         and settings.public_base_url
     ):
         return settings.public_base_url.rstrip("/")
-    return settings.tailnet_url.rstrip("/") if settings else BASE
+    return BASE
 
 
 ITEMS, TITLE, TEXT = 20, 30, 300

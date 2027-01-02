@@ -10,9 +10,9 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from hub.agents import wakeless
-from hub.config import TAILNET_URL
 from hub.console import answerable, dod, home, needs_card
 from hub.console import service as svc
+from hub.console.agents_router import TAILNET_MCP
 from hub.console.text import oneline
 from hub.dashboard.router import _task_title
 from hub.db.conn import Database
@@ -20,6 +20,8 @@ from hub.delivery import ladder
 from hub.machines import service as machines
 
 log = logging.getLogger("hub.digest")
+LINK = TAILNET_MCP.removesuffix("/mcp") + "/dashboard"  # Home, on the tailnet only
+OPEN_HOME = f"[Open Home]({LINK})"
 STUCK_AFTER = timedelta(
     hours=24
 )  # a card blocked on another agent for less than this may still solve itself
@@ -295,14 +297,6 @@ async def working(db: Database) -> str:
     return f"Working now: {'; '.join(said)}." if said else ""
 
 
-def home_link(state: Any) -> str:
-    """Home, on the tailnet only."""
-    settings = getattr(state, "settings", None)
-    return (
-        f"[Open Home]({(settings.tailnet_url if settings else TAILNET_URL).rstrip('/')}/dashboard)"
-    )
-
-
 async def text(db: Database, state: Any, owner: str, went_on: int, at: datetime) -> str:
     start, end = _iso(at - timedelta(hours=24)), _iso(at)
     card = await needs_card.build(db, state, owner, at.astimezone(UTC))
@@ -315,5 +309,7 @@ async def text(db: Database, state: Any, owner: str, went_on: int, at: datetime)
     ]
     lines = [x for x in lines if x]
     if not lines:
-        return f"A quiet day: nothing finished, nothing waits for you, nothing is stuck. {home_link(state)}"
-    return "\n".join([*lines, home_link(state)])
+        return (
+            f"A quiet day: nothing finished, nothing waits for you, nothing is stuck. {OPEN_HOME}"
+        )
+    return "\n".join([*lines, OPEN_HOME])

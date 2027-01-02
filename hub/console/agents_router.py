@@ -464,12 +464,15 @@ async def rotate(
 
 
 # ---------------------------------------------------------------- Register agent (TASK-184)
+TAILNET_MCP = "https://mini.tail497910.ts.net:8443/mcp"  # docs/hub-agent-guide.md: the tailnet address of the hub's MCP endpoint
+
+
 def _hub_mcp_url(request: Request) -> str:
     """The address a local agent connects to: this console's own tailnet host when it was reached through one, else the documented one."""
     host = (request.headers.get("host") or "").split(":")[0].lower()
     if re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)*\.ts\.net", host):
         return f"https://{host}:8443/mcp"
-    return request.app.state.settings.tailnet_url.rstrip("/") + "/mcp"  # HUB_TAILNET_URL
+    return TAILNET_MCP
 
 
 async def _reg(request: Request, name: str, **kw: object) -> HTMLResponse:

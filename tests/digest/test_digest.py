@@ -8,9 +8,8 @@ from datetime import UTC, datetime
 
 import pytest
 
-from hub.config import TAILNET_URL
 from hub.db.util import new_id, now
-from hub.delivery import briefing, digest
+from hub.delivery import briefing, digest, morning
 from hub.rooms.errors import HubError
 from tests.delivery.conftest import add_message, hub  # noqa: F401
 
@@ -165,10 +164,10 @@ async def test_no_agent_can_read_the_daily_digest(hub):
     assert await digest.post_daily(hub.db, hub.app.state, "00:00", datetime.now(UTC))
     nosy = await hub.make("nosy")
     seen = (await hub.client.get("/v1/inbox?wait=0&limit=100&since=0", headers=hub.h(nosy))).text
-    assert TAILNET_URL not in seen and SECRET not in seen
-    assert TAILNET_URL not in str(await briefing.build(hub.db, "nosy"))
+    assert morning.LINK not in seen and SECRET not in seen
+    assert morning.LINK not in str(await briefing.build(hub.db, "nosy"))
     mine = (await hub.client.get("/v1/inbox?wait=0&limit=100", headers=hub.h(hub.admin))).text
-    assert TAILNET_URL in mine
+    assert morning.LINK in mine
 
 
 async def test_newer_chatter_never_pushes_ayman_or_an_ack_out_of_the_briefing(hub):

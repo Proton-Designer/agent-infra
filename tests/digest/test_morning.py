@@ -174,7 +174,7 @@ async def test_news_is_only_something_to_read_and_a_fault_is_stuck(hub):
         "- Which colour for the door?",
         "2 messages to read.",
         "Stuck: Disk low on the shed computer.",
-        morning.home_link(None),
+        morning.OPEN_HOME,
     ], lines
 
 
@@ -205,11 +205,7 @@ async def test_a_sleeping_macbook_and_a_parked_check_are_not_stuck(hub, monkeypa
 async def test_a_quiet_day_is_one_line(hub):
     await healthy(hub)
     text = await say(hub)
-    assert (
-        text.count("\n") == 0
-        and text.startswith("A quiet day:")
-        and morning.home_link(None) in text
-    )
+    assert text.count("\n") == 0 and text.startswith("A quiet day:") and morning.OPEN_HOME in text
 
 
 async def test_a_busy_day_is_five_lines_of_names_and_titles(hub):
@@ -242,7 +238,7 @@ async def test_a_busy_day_is_five_lines_of_names_and_titles(hub):
         "2 questions no longer need you.",
         "Stuck: “Move the notes” has waited over a day (Agent Hub); 1 card of Agent Hub has waited over a day.",
         "Working now: Agent Hub: 1 task (Draw the map).",
-        morning.home_link(None),
+        morning.OPEN_HOME,
     ]
     assert "worker-" not in text and asks not in text and "%" not in text
 

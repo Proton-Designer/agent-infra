@@ -465,7 +465,6 @@ def agent_muse_setup(
             token_item=token_item,
             rotate=rotate,
             policy=WakePolicy.from_lists(s.wake_http_hosts, s.wake_secret_items),
-            public_url=s.public_base_url,
         )
 
     for k, v in _run(db, fn).items():
