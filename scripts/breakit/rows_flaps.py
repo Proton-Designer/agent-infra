@@ -201,7 +201,11 @@ def supervisor_flaps(c: copy.Copy, r: Result) -> None:
 
 def _brain(c: copy.Copy, r: Result, name: str, called: str) -> None:
     rows_neo4j.ensure(c)  # the keeper leaves the Brain alone while its database is not there
-    rows_brain.ensure(c, name)  # its token and secret files, and that the copy can run it at all
+    # brain-mcp is up for the heartbeat too, so with the real ping of the drill's Neo4j: without it its /healthz says 503
+    real = {"DRILL_REAL_PING": "1"} if name == "brain-mcp" else {}
+    rows_brain.ensure(
+        c, name, **real
+    )  # its token and secret files, and that the copy can run it at all
 
     def well(since: float) -> bool:
         return rows_brain.answering(c, name)
@@ -211,7 +215,7 @@ def _brain(c: copy.Copy, r: Result, name: str, called: str) -> None:
         return c.family(name)[-1]
 
     _never_stays(
-        c, r, name, called, 1, ["scripts.breakit.brainrun", rows_brain.SERVICES[name][0]], rows_brain.environment(c), well,
+        c, r, name, called, 1, ["scripts.breakit.brainrun", rows_brain.SERVICES[name][0]], rows_brain.environment(c, **real), well,
         wrap=lambda command: copy.chain(c.repo, command, name, c.data, "practice"), pid_of=service,
     )  # fmt: skip
 
