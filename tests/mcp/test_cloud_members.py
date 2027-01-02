@@ -402,6 +402,13 @@ def vendor(x: Scene) -> list[str]:
         return ["8.8.8.8"]
 
     wake = x.env.app.state.wake
+    decided, decide = [0], wake.on_message
+
+    async def on_message(seq: int) -> None:
+        await decide(seq)
+        decided[0] = seq
+
+    x.env.__dict__["decided"], wake.on_message = decided, on_message
 
     async def idle() -> bool:
         return True
@@ -428,7 +435,18 @@ async def says(x: Scene, who: str, text: str = "look") -> None:
     headers = None if who == "ayman" else {"authorization": f"Bearer {x.env.tokens[who]}"}
     r = await x.owner.post(f"/v1/dm/{ME}/messages", json={"body": text}, headers=headers)
     assert r.status_code == 201, r.text
+    sent = (await x.db.fetchone("SELECT MAX(seq) AS s FROM messages"))["s"]
+    # the message is rung, or put by, on the hub's own time: the look comes after that, however busy the machine is
+    await until(lambda: x.env.__dict__["decided"][0] >= sent, "the message was never looked at")
     await later(x)
+
+
+async def until(done: Any, never: str) -> None:
+    for _ in range(3000):
+        if done():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError(never)
 
 
 async def later(x: Scene) -> None:
@@ -436,12 +454,9 @@ async def later(x: Scene) -> None:
     real = type(wake)._now
     ahead = x.env.__dict__.setdefault("ahead", [0.0])
     ahead[0] += 700
-    await asyncio.sleep(
-        0.3
-    )  # the message is rung as it is posted: let that be done before the look
     wake._now = lambda: real(wake) + ahead[0]
     await x.env.__dict__["look"]()
-    for _ in range(200):  # a ring rung at once is posted on the side
+    for _ in range(3000):  # a ring rung at once is posted on the side
         if not await x.db.fetchone("SELECT 1 FROM wake_log WHERE error='pending'"):
             return
         await asyncio.sleep(0.01)
@@ -554,3 +569,10 @@ async def test_while_its_team_is_paused_it_is_not_rung_and_takes_no_card(tmp_pat
         await later(x)
         assert len(posted) == 2  # what waited rings when the team goes on
         await ok(s, "move_task", task_id=free, stage="in_progress", **AS_ME)
+
+
+async def test_the_page_offers_only_a_chat_that_is_in_no_team(tmp_path):
+    # in two teams it would rest only with both paused: the paused team's cards would still ring it
+    async with scene(tmp_path) as x:
+        offered = await cloud_members.addable(x.db)
+        assert ME not in offered and OTHER in offered
