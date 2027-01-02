@@ -43,6 +43,7 @@ from hub.dashboard.router import (
     do_assign,
     render,
 )
+from hub.delivery import plan
 from hub.delivery import tasks as dtasks
 from hub.gates import directive_fields
 from hub.limits import get_limits
@@ -324,11 +325,16 @@ async def team_overview(tid: str, request: Request) -> Response:
     ctx = got
     src = source(request, ctx)
     team = await _controls(src, _ok(tid), request)
+    no_five_hour = False  # the 95 % pause cannot work without that figure
+    if request.app.state.settings.quota_aware:
+        usage = await plan.usage(get_db(request), team["account"])
+        no_five_hour = "five_hour" in usage["not_reported"]
     return render(
         request,
         "console/teams/overview.html",
         team=team,
         td=td,
+        no_five_hour=no_five_hour,
         **await chrome(request, got, "agents"),
     )
 
