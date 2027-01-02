@@ -196,7 +196,7 @@ def _kept(db: Path) -> tuple[int, str]:
     con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=10)
     try:
         n = con.execute("SELECT COUNT(*) FROM messages WHERE body LIKE 'drill write %'").fetchone()
-        return n[0], con.execute("PRAGMA quick_check").fetchone()[0]
+        return n[0], con.execute("PRAGMA integrity_check").fetchone()[0]
     finally:
         con.close()
 
