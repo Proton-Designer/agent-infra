@@ -32,8 +32,9 @@ if sys.argv[1] == "pass":
     print('{{"who": "t", "where": "t"}}' if ok else "no")
     sys.exit(0 if ok else 1)
 if sys.argv[3:] == ["make", "check"]:
-    if os.path.exists("{tmp}/ended"):  # somebody stops it in the line
-        sys.exit(143)
+    for stop, code in (("ended", 143), ("killed", 137), ("limit", 124)):  # stopped, killed, or over the line's time limit
+        if os.path.exists("{tmp}/" + stop):
+            sys.exit(code)
     while os.path.exists("{tmp}/full"):  # all places are taken: it waits in the line
         time.sleep(0.05)
     with open("{tmp}/slot.new", "w") as f:
@@ -321,16 +322,22 @@ def test_the_wait_in_the_line_of_jobs_is_not_the_checks_time(line, hub, tmp_path
 
 @pytest.mark.parametrize(
     ("stop", "why"),
-    [("full", "waited in the line"), ("slow", "started too late"), ("ended", "ended from outside")],
+    [
+        ("full", "waited in the line"),
+        ("slow", "still running when this ship's time was over"),
+        ("ended", "ended from outside"),
+        ("killed", "ended from outside"),
+        ("limit", "time limit"),
+    ],
 )
 def test_a_check_with_no_fair_try_takes_nothing_back_and_says_so(line, hub, tmp_path, monkeypatch, stop, why):  # fmt: skip
-    """It never got a place, got one too late to end before the ship itself must, or was stopped."""
+    """It never got a place, still ran when the ship itself had to end, or was stopped, killed or cut off by the job line."""
     monkeypatch.setenv("SHIP_BETWEEN_WAIT_S", "1")
     monkeypatch.setenv("SHIP_BETWEEN_LAST_S", "8")
     (tmp_path / stop).touch()
     got = ship(line, small(line, hub, ONE)[0], **small_given(ONE))["output"]
     (tmp_path / stop).unlink()
-    assert not got["ok"] and "Nothing was taken back" in got["line"], got
+    assert not got["ok"] and "Nothing was taken back: they stay live, unchecked" in got["line"], got
     assert why in got["line"]
     assert live(tmp_path) == git(line, "rev-parse", "HEAD") and len(deploys(tmp_path)) == 1
     left = json.loads(book(line).read_text())

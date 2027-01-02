@@ -1,8 +1,8 @@
 """SHIP-BETWEEN: small changes that are live without a full check, when nobody looks after them any more.
 
 Their ship checks them, takes them back or says that it could not (foundry/ship/between.py), but only while its process lives. The
-supervisor reads the note it leaves in the git folder and tells the lead, once: when the note is still open well past the ship's
-time, and when it says that they are being taken back and not that the team was told how that ended.
+supervisor reads the note it leaves in the git folder and tells the lead, once: when something in it has been live unchecked well
+past a ship's time (counted from the oldest, so that later ones do not push that out), and when it says that they are being taken back and not that the team was told how that ended.
 It checks nothing and takes nothing back: with the ship gone, somebody has to look first."""
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from hub_teams.spec import TeamSpec
 
 NOTE, TOLD = "ship-between.json", "ship-between.told"
 EVERY_S = 300.0
-# after the newest went live: the ship's own 75 minutes (between.LAST_S), then the turn to deploy and the deploy that takes them back
+# after the oldest unchecked one went live: a ship's own 75 minutes (between.LAST_S), then the turn to deploy and the deploy that takes them back
 LATE_S = 4500.0 + 1200.0
 BACK_S = 1800.0  # after a red check: the deploy of what was live before, and telling the team
 
@@ -51,11 +51,11 @@ def left(folder: Path, now: float) -> Left | None:
         small, red = got["small"], bool(got.get("red"))
         if not small or (red and got.get("told")):
             return None
-        newest = float(small[-1]["at"])
-        if now < (float(got.get("red_at") or newest) + BACK_S if red else newest + LATE_S):
+        oldest = float(small[0]["at"])
+        if now < (float(got.get("red_at") or oldest) + BACK_S if red else oldest + LATE_S):
             return None
         return Left(
-            float(small[0]["at"]),
+            oldest,
             tuple(str(s["card"]) for s in small),
             str(small[-1].get("by") or ""),
             str(got["before"]),
@@ -75,8 +75,8 @@ def _line(found: Left) -> str:
             "repair main with a revert commit."
         )
     return (
-        f"Small changes are live without a full check since {since}, longer than a ship may take, and the ship that looked after them "
-        f"seems to have ended. Cards: {cards}. Please run the full check of main. Green: the next ship closes this. Red: deploy "
+        f"Small changes are live without a full check since {since}, longer than one ship may take. Cards: {cards}. Please look at "
+        "`agent-job status`: when no full check of main runs, run it. Green: the next ship closes this. Red: deploy "
         f"{found.before[:12]}, which was live before them, and send the cards back."
     )
 

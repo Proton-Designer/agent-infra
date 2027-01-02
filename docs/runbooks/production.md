@@ -95,10 +95,11 @@ kept still for it. `ship-between.json` in the git folder says what is live unche
   was red and never went live is told only to whoever shipped it, as before.
 - **How long a bad one can be live:** usually the 10 minutes' wait, the line and one full check. Only the time their check RUNS
   counts against it: 45 minutes without an answer and they are taken back, plus the time of that one deploy. The wait in the line of
-  jobs does not count. A check that never got to run within the ship's 75 minutes, started too late to end or was stopped takes nothing back:
-  the team's room and the lead are told that they are live unchecked, and what to do. **This holds only while the ship's process
+  jobs does not count. A check that never got to run within the ship's 75 minutes, still ran when they were over, was killed or stopped,
+  or was ended by the job line at its time limit takes nothing back: they stay live, unchecked, until somebody runs the full check
+  of main, and the team's room and the lead are told so. **This holds only while the ship's process
   lives.** When its session ends or the machine restarts, nothing is taken back by itself; the team supervisor sees the note and
-  tells the lead of whoever shipped, once (`hub_teams/small_ones.py`): an open one 95 minutes after the newest went live, a red one
+  tells the lead of whoever shipped, once (`hub_teams/small_ones.py`): an open one 95 minutes after the oldest unchecked one went live, a red one
   30 minutes after the red when nobody was told how the taking back ended.
 - **`ship-between.json` is damaged:** every ship stops until it is gone, and the answer of the ship says what to do first.
 - **Database migrations:** a small one that brings one is refused before the merge (`hub/db/`, and any path with "migration" in it).

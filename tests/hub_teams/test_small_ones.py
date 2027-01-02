@@ -45,6 +45,16 @@ def test_an_open_note_past_the_limit_is_told_to_the_lead_once(team: Rig):
     assert len(look(team, small_ones.LATE_S + 1)) == 2
 
 
+def test_a_later_one_does_not_push_the_alarm_for_the_oldest_out(team: Rig):
+    old = team.now
+    first = {"card": "C1", "head": "b" * 40, "tests": [], "at": old, "by": E1}
+    later = first | {"card": "C2", "head": "c" * 40, "at": old + 3000}
+    note(team.home / ".git", old, small=[first, later], heads=["b" * 40, "c" * 40])
+    assert look(team, small_ones.LATE_S - small_ones.EVERY_S) == []
+    (said,) = look(team, small_ones.EVERY_S + 1)
+    assert "C1, C2" in said[1] and "agent-job status" in said[1]
+
+
 @pytest.mark.parametrize("more", [{"red": True, "told": True}, {"small": []}, {"small": None}])
 def test_nothing_is_said_when_they_were_taken_back_or_there_are_none(team: Rig, more):
     note(team.home / ".git", team.now, **more)
