@@ -3,7 +3,8 @@
 
     agent-job test|build|drill|deploy [--urgent] [--card ID] [--what TEXT] -- <command...>
     agent-job status [--json]
-    agent-job ask [on|off]                   one message to the owner of an idle job (off at first)
+    agent-job ask [on|off]                   one message to the owner of an idle job, or of a load (off at first)
+    agent-job stays ID TIME|--off            something left running that must stay until then
     agent-job release --card ID | --off      a team lead marks the card of the release being checked (teams without the turn)
     agent-job pass record | pass check <tree>
 
@@ -19,6 +20,12 @@ held for memory and disk like a test. It is not started from inside a test, buil
 An idle job: one that holds a test slot, uses under 2 percent of a core for 5 minutes while others wait, is said in `status` and in
 door.jsonl. With `agent-job ask on` its owner also gets one hub message from a job that waits (sent with that job's own hub token),
 and again at most an hour later. It asks; nothing is ever ended.
+
+When memory has held the queue for 5 minutes, a waiting job picks the largest running test or drill that a member can end (a drill
+counts with the services it started outside its own tree), asks its owner and tells both team leads in one line; with none, only
+the leads hear what the largest load is. What a member left running for a day is asked about once a day, as a job starts;
+`agent-job stays <id> +12h` keeps one. Both under the same switch: off, they only write "would ask X because Y" (door.jsonl).
+Never Ayman or Jarvis, and nothing is ever ended.
 
 Before the queue: a `make check` in a folder whose Makefile has a `static` target runs `make static` (format, lint, types) first, at once
 and outside the lane. What fails there would have failed after the wait.
@@ -91,6 +98,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterator
+from datetime import datetime
 from pathlib import Path
 from string import Template
 
@@ -146,8 +154,17 @@ ASK_FILE, ASK_AGAIN_S, ASK_TIMEOUT_S = (
     3600,
     5.0,
 )  # the switch (a file); one message per idle job per hour
+# MEMORY-ASK: memory has held the queue this long before anybody is asked; one such message an hour, under the switch of ASK_FILE
+MEMORY_HOLD_S, MEMORY_HELD = 300, "holding: memory pressure"
+MEMORY_ASKED, STAYS_FILE = "memory.asked", "stays.json"
+WORTH_STOPPING_MB = 100  # a job that holds less would not free the queue
+LEADS = "lead,agent-hub-2-lead-1"  # the two Agent Hub leads; $RESOURCES_SWITCH_APPROVERS, as in resources/control.py
+LEFT_AGE_S, LEFT_AGAIN_S = (
+    86400,
+    86400,
+)  # what a member left running, older than this: its owner is asked once a day
 clock = time.time  # tests put a virtual clock here
-USAGE = "usage: agent-job test|build|drill|deploy [--urgent] [--card ID] [--what TEXT] -- <command...>  |  agent-job status [--json]  |  agent-job ask [on|off]  |  agent-job pass record|check <tree>  |  agent-job release --card ID|--off"
+USAGE = "usage: agent-job test|build|drill|deploy [--urgent] [--card ID] [--what TEXT] -- <command...>  |  agent-job status [--json]  |  agent-job ask [on|off]  |  agent-job stays ID TIME|--off  |  agent-job pass record|check <tree>  |  agent-job release --card ID|--off"
 
 
 def state_dir() -> Path:
@@ -873,6 +890,10 @@ def _wait_turn(pool: str, ticket: Path, waited: list[Path] | None = None) -> tup
             why = short + _running_text(pool)
         if entry.get("why") != short:
             entry["why"], entry["why_since"] = short, clock()
+            if not short.startswith(MEMORY_HELD):
+                entry.pop("held_since", None)
+            else:
+                entry.setdefault("held_since", clock())  # warn to critical and back is one hold
             _update_ticket(ticket, entry)
             noted = 0.0
         if clock() - noted >= WAIT_NOTE_EVERY_S:
@@ -882,6 +903,11 @@ def _wait_turn(pool: str, ticket: Path, waited: list[Path] | None = None) -> tup
                 ask_idle(pool)
             except Exception as e:  # noqa: BLE001
                 _say(f"the owner of an idle job could not be asked: {type(e).__name__}")
+            try:
+                if "held_since" in entry:
+                    ask_memory(float(entry["held_since"]))
+            except Exception as e:  # noqa: BLE001
+                _say(f"nobody could be asked about memory: {type(e).__name__}")
         key = why.split(";")[0].split("(")[0]
         if key != said or clock() - last >= SAY_EVERY_S:
             said, last = key, clock()
@@ -900,12 +926,14 @@ def oldest_wait() -> dict | None:
     if not waiting:
         return None
     e = min(waiting, key=lambda x: float(x["since"]))
+    # the oldest may only be "waiting in line": when memory holds the head of a queue, that is the reason to report
+    held = next((str(x.get("why")) for x in waiting if str(x.get("why", "")).startswith(MEMORY_HELD)), "")  # fmt: skip
     return {
         "who": str(e.get("who", "?")),
         "lane": str(e.get("lane", "?")),
         "since": int(float(e["since"])),
         "waited_s": int(clock() - float(e["since"])),
-        "why": str(e.get("why", "")),
+        "why": held or str(e.get("why", "")),
     }
 
 
@@ -974,26 +1002,30 @@ def _memory_kb(pid: int, rss_kb: int) -> int:
     return rss_kb
 
 
-def tree_memory_mb(root: int) -> int:
+def tree_memory_mb(root: int, naming: str = "") -> int:
     """Memory (MB) of the job: its process group and everything below it; 0 when ps fails. Not the resident size alone: under
-    pressure the OS compresses or swaps a waiting process at once, and it would look almost empty just when it matters."""
+    pressure the OS compresses or swaps a waiting process at once, and it would look almost empty just when it matters.
+    `naming`: a folder; a process whose command line names it counts too, with what is below it (a drill starts its services
+    through launchd, outside its own tree)."""
     try:
         r = subprocess.run(
-            ["ps", "-axo", "pid=,ppid=,pgid=,rss="], capture_output=True, text=True, timeout=10
-        )
+            ["ps", "-axww", "-o", "pid=,ppid=,pgid=,rss=,command="],
+            capture_output=True, text=True, errors="replace", timeout=10,
+        )  # fmt: skip
     except (OSError, subprocess.SubprocessError):
         return 0
     kids: dict[int, list[int]] = {}
     rss: dict[int, int] = {}
     mine = {root}
     for line in r.stdout.splitlines():
+        cells = line.split(None, 4)
         try:
-            pid, ppid, pgid, kb = (int(x) for x in line.split())
+            pid, ppid, pgid, kb = (int(x) for x in cells[:4])
         except ValueError:
             continue
         rss[pid] = kb
         kids.setdefault(ppid, []).append(pid)
-        if pgid == root:
+        if pgid == root or (naming and len(cells) == 5 and naming in cells[4]):
             mine.add(pid)
     todo = list(mine)
     while todo:
@@ -1217,6 +1249,201 @@ def ask_idle(pool: str) -> None:
             os.close(fd)
 
 
+def _state_of_teams() -> Path:
+    """Where the supervisor keeps its files. A job folder of its own (a test, a drill) without TEAMS_STATE_DIR has none of this
+    machine's: it must not read the real teams, ask anybody or write into the panel's log."""
+    own = os.environ.get("AGENT_JOBS_DIR")
+    default = f"{own}/teams-state" if own else "~/.local/state/agent-teams"
+    return Path(os.environ.get("TEAMS_STATE_DIR") or default).expanduser()
+
+
+def _teams() -> dict[str, tuple[str, set[str]]]:
+    """{team: (its lead, its member agents)} from the supervisor's registry files. Jarvis is never asked about anything."""
+    out = {}
+    for f in sorted((_state_of_teams() / "teams").glob("*.json")):
+        try:
+            members = json.loads(f.read_text())["spec"]["members"]
+            ids = {str(m["agent_id"]) for m in members if not str(m["agent_id"]).startswith("jarvis")}  # fmt: skip
+            lead = next((str(m["agent_id"]) for m in members if not m.get("parent")), "")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+        out[f.stem] = (lead, ids)
+    return out
+
+
+def _leads() -> list[str]:
+    said = os.environ.get("RESOURCES_SWITCH_APPROVERS") or LEADS
+    return [a.strip() for a in said.split(",") if a.strip()]
+
+
+def _resources() -> dict:
+    """What the resources program last wrote; {} when it is old or cannot be read."""
+    path = _state_of_teams() / "resources.json"
+    try:
+        if clock() - path.stat().st_mtime > 180:
+            return {}
+    except OSError:
+        return {}
+    return _read(path)
+
+
+def _gb(mb: float) -> str:
+    return f"{mb / 1024:.1f} GB"
+
+
+def stoppable_jobs() -> list[dict]:
+    """The running tests and drills a team member could end, biggest first. A release is not one of them."""
+    members = {a for _, ids in _teams().values() for a in ids}
+    drills = str(Path(os.environ.get("AGENT_JOBS_DRILL_BASE") or "~/.local/state/agent-infra-drill").expanduser())  # fmt: skip
+    out = []
+    for pool in (HEAVY, DRILL):
+        for job in _running(pool):
+            who, pid = str(job.get("who", "?")), job.get("pid")
+            if who not in members or not isinstance(pid, int):
+                continue
+            mb = tree_memory_mb(pid, drills if pool == DRILL else "")
+            if mb >= WORTH_STOPPING_MB:
+                out.append({"who": who, "lane": str(job.get("lane", "test")), "what": str(job.get("what", "?"))[:80], "mb": mb})  # fmt: skip
+    return sorted(out, key=lambda j: -j["mb"])
+
+
+@contextlib.contextmanager
+def _asked(name: str) -> Iterator[dict | None]:
+    """The record of what was asked when, under a lock: of all who might send, one does. None: another is at it. What the caller
+    puts into the record is kept."""
+    fd = os.open(state_dir() / name, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield None
+            return
+        try:
+            record = json.loads(os.read(fd, 100_000) or b"{}")
+        except ValueError:
+            record = {}
+        before = json.dumps(record)
+        yield record
+        if json.dumps(record) != before:
+            os.lseek(fd, 0, os.SEEK_SET)
+            os.ftruncate(fd, 0)
+            os.write(fd, json.dumps(record).encode())
+    finally:
+        os.close(fd)
+
+
+def _send(me: str, to: str, text: str) -> int:
+    if to == me:  # nobody writes to themselves: the one concerned reads it here
+        _say(text.removeprefix("agent-job: "))
+        return 200
+    return _hub_dm(to, text)
+
+
+def _practice(would: str) -> None:
+    """The line both leads check before this is switched on: door.jsonl, and what the resources panel shows."""
+    _say(would)
+    _door_line({"at": clock(), "pid": os.getpid(), "would": would})
+    at = datetime.fromtimestamp(clock()).astimezone().isoformat(timespec="seconds")
+    with contextlib.suppress(OSError):
+        _add_line(_state_of_teams() / "did.jsonl", json.dumps({"at": at, "what": would[:80], "freed": 0, "practice": True}))  # fmt: skip
+
+
+def ask_memory(held_since: float) -> None:
+    """Called by a job that waits. Memory has held the queue for MEMORY_HOLD_S: the owner of the largest test or drill that can
+    stop is asked and both leads hear it in one line; with none, only the leads hear what the largest load is. Switched off
+    (no ASK_FILE) it only writes what it would do. Nothing is ever stopped."""
+    me = os.environ.get("AGENT_TEAM_AGENT")
+    if not me or clock() - held_since < _setting("AGENT_JOBS_MEMORY_HOLD_S", MEMORY_HOLD_S, 0, 86400):  # fmt: skip
+        return
+    on = (state_dir() / ASK_FILE).exists()
+    mode = "on" if on else "practice"
+    with _asked(MEMORY_ASKED) as record:
+        if record is None or clock() - float(record.get(mode) or 0) < ASK_AGAIN_S:
+            return
+        held = f"memory has held the queue for {round((clock() - held_since) / 60)} min"
+        jobs = stoppable_jobs()
+        if jobs:
+            job, owner = jobs[0], jobs[0]["who"]
+            because = f"its {job['lane']} holds about {_gb(job['mb'])}, the most of what can stop"
+            to_owner = (
+                f"agent-job: {held}. Your {job['lane']} holds about {_gb(job['mb'])}, the most of what can be stopped: "
+                f"`{job['what']}`. If it can be run later, end it yourself; if not, leave it. Nothing is stopped."
+            )
+            to_leads = (
+                f"agent-job: {held}; asked {owner} about a {job['lane']} holding {_gb(job['mb'])}."
+            )
+            would = f"would ask {owner} because {because} ({held})"
+        else:
+            top = next((r for r in _resources().get("owners") or [] if r.get("kind") != "other"), None)  # fmt: skip
+            large = f"; the largest load is {top['owner']} ({_gb(top['bytes'] / 2**20)})" if top else ""  # fmt: skip
+            owner, to_owner = "", ""
+            to_leads = f"agent-job: {held} and no running test or drill can be stopped{large}."
+            would = f"would tell the leads: nothing can be stopped{large} ({held})"
+        if not on:
+            record[mode] = clock()
+            _practice(would)
+            return
+        sent = [_send(me, owner, to_owner)] if owner else []
+        sent += [_send(me, lead, to_leads) for lead in _leads() if lead != owner]
+        if any(sent):  # any answer of the hub, a refusal too: not asked again for an hour
+            record[mode] = clock()
+            _door_line({"at": clock(), "pid": os.getpid(), "who": me, "asked": owner or "leads", "status": sent[0]})  # fmt: skip
+
+
+def ask_left() -> None:
+    """Called as a job starts. What a member left running and is a day old (resources.json `leftovers`): its owner is asked once a
+    day. A thing marked with `agent-job stays` is left alone until that time. Nothing is closed."""
+    me = os.environ.get("AGENT_TEAM_AGENT")
+    if not me:
+        return
+    teams = _teams()
+    members = {a for _, ids in teams.values() for a in ids}
+    stays = _read(state_dir() / STAYS_FILE)
+    old: dict[str, list[dict]] = {}
+    for x in _resources().get("leftovers") or []:
+        owner = str(x.get("owner"))
+        owner = teams[owner][0] if owner in teams else owner  # a team's folder: its lead
+        if owner in members and int(x.get("age_s") or 0) >= LEFT_AGE_S and float(stays.get(str(x.get("id"))) or 0) <= clock():  # fmt: skip
+            old.setdefault(owner, []).append(x)
+    if not old:
+        return
+    on = (state_dir() / ASK_FILE).exists()
+    with _asked("left.asked") as record:
+        if record is None:
+            return
+        for owner, rows in old.items():
+            key = f"{'on' if on else 'practice'}:{owner}"
+            if clock() - float(record.get(key) or 0) < LEFT_AGAIN_S:
+                continue
+            what = "; ".join(f"{x.get('what')} [{x.get('id')}], {int(x['age_s']) // 86400} d old" for x in rows[:3])  # fmt: skip
+            if not on:
+                record[key] = clock()
+                _practice(f"would ask {owner} because {len(rows)} of theirs left running are over a day old: {what}")  # fmt: skip
+            elif _send(me, owner, f"agent-job: still running and over a day old, started by you: {what}. Close what you no "
+                       "longer need. One that must stay: `agent-job stays <id> +12h`. Nothing is closed for you."):  # fmt: skip
+                record[key] = clock()
+
+
+def mark_stays(ident: str, until: str) -> tuple[int, str]:
+    """`until`: +12h, +3d, an ISO time, or --off. Kept until it passes."""
+    stays = {k: v for k, v in _read(state_dir() / STAYS_FILE).items() if float(v) > clock()}
+    if until == "--off":
+        stays.pop(ident, None)
+        text = f"{ident}: no longer marked"
+    else:
+        try:
+            if m := re.fullmatch(r"\+(\d{1,3})([hd])", until):
+                at = clock() + int(m[1]) * (3600 if m[2] == "h" else 86400)
+            else:
+                at = datetime.fromisoformat(until).timestamp()
+        except ValueError:
+            return 2, "the time is +12h, +3d or like 2027-01-03T09:00"
+        stays[ident] = at
+        text = f"{ident} stays until {datetime.fromtimestamp(at).astimezone():%a %d %b %H:%M %Z}"
+    (state_dir() / STAYS_FILE).write_text(json.dumps(stays))
+    return 0, text
+
+
 def _finish(
     child: subprocess.Popen, lane: str, started: float, watch: Callable[[], None] | None = None
 ) -> tuple[int, int]:
@@ -1390,6 +1617,10 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False, car
         "card": card,
         **where,
     }
+    try:  # it must never cost a job
+        ask_left()
+    except Exception as e:  # noqa: BLE001
+        _say(f"nobody could be asked about what was left running: {type(e).__name__}")
     state_dir().joinpath(f"{slot}.queue").mkdir(exist_ok=True)
     # urgent tickets sort before every ordinary one ("0000..." against a nanosecond clock), and among themselves by time
     ns = int(clock() * 1e9)
@@ -1599,8 +1830,14 @@ def main(argv: list[str]) -> int:
             switch.touch()
         elif argv[1:] == ["off"]:
             switch.unlink(missing_ok=True)
-        print(f"asking the owner of an idle job: {'on' if switch.exists() else 'off'}")
+        print(
+            f"asking the owner of an idle job, and about memory and leftovers: {'on' if switch.exists() else 'off'}"
+        )
         return 0
+    if argv[:1] == ["stays"] and len(argv) == 3:
+        rc, text = mark_stays(argv[1], argv[2])
+        print(text)
+        return rc
     if argv[:1] == ["release"]:
         if argv[1:] == ["--off"] or (
             len(argv) == 3 and argv[1] == "--card" and CARD_ID.fullmatch(argv[2])
