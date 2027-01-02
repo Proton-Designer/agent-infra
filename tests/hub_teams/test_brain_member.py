@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from hub_teams import launcher
 from hub_teams.registry import Registry
 from hub_teams.spec import parse_spec, spec_dict_from_hub, spec_to_dict
-from hub_teams.supervisor import Supervisor
+from hub_teams.supervisor import TeamSupervisor
 from tests.hub_teams.test_spec_charter import hub_payload
 
 HUB = "http://127.0.0.1:8700"
@@ -72,15 +72,15 @@ def test_a_team_saved_without_the_right_gets_it_from_the_hubs_word(tmp_path, mon
         log=lambda *a, **k: None,
         _brain_said={},
     )
-    assert Supervisor.brain_rights(host, spec, "running") is spec  # the hub has not said
+    assert TeamSupervisor.brain_rights(host, spec, "running") is spec  # the hub has not said
     host._brain_said[spec.slug] = {who}
-    got = Supervisor.brain_rights(host, spec, "running")
+    got = TeamSupervisor.brain_rights(host, spec, "running")
     assert written == [who] and got.members[0].brain
     assert reg.load(spec.slug)[0] == got
     mcp = json.loads((launcher.member_dir(got, got.members[0]) / "mcp.json").read_text())
     assert "brain" in mcp["mcpServers"]
-    assert Supervisor.brain_rights(host, got, "running") is got and written == [who]  # once
+    assert TeamSupervisor.brain_rights(host, got, "running") is got and written == [who]  # once
     host._brain_said[spec.slug] = set()  # the right is taken back
-    assert not Supervisor.brain_rights(host, got, "running").members[0].brain
+    assert not TeamSupervisor.brain_rights(host, got, "running").members[0].brain
     mcp = json.loads((launcher.member_dir(got, got.members[0]) / "mcp.json").read_text())
     assert "brain" not in mcp["mcpServers"]
