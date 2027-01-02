@@ -40,7 +40,9 @@ def repo(tmp_path, monkeypatch):
     bad = commit(repo, "def answer():\n    return 41\n")
     other = commit(repo, "nothing = 1\n")  # the check cannot even import here
     commit(repo, "def answer():\n    return 42\n")
-    (repo / "test_lesson.py").write_text(CHECK)  # not committed: today's test goes into the old trees
+    (repo / "test_lesson.py").write_text(
+        CHECK
+    )  # not committed: today's test goes into the old trees
     monkeypatch.chdir(repo)
     return repo, bad, other
 
@@ -60,6 +62,13 @@ def test_green_on_both_is_refused(repo):
 def test_red_for_an_import_error_is_refused(repo, capsys):
     _, _, other = repo
     assert lesson_check.main(["--test", "test_lesson.py", "--bad", other]) == 1
+    assert ": broken (" in capsys.readouterr().out
+
+
+def test_red_for_an_assert_of_the_program_itself_is_refused(repo, capsys):
+    path, _, _ = repo
+    crash = commit(path, "def answer():\n    assert 1 == 2\n")
+    assert lesson_check.main(["--test", "test_lesson.py", "--bad", crash]) == 1
     assert ": broken (" in capsys.readouterr().out
 
 

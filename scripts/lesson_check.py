@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -20,7 +21,11 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-ASSERTION = ("assert", "AssertionError", "Failed:")  # how a junit failure that is the test's own verdict begins
+ASSERTION = (
+    "assert",
+    "AssertionError",
+    "Failed:",
+)  # how a junit failure that is the test's own verdict begins
 TIMEOUT_S = 600
 
 
@@ -43,8 +48,24 @@ def tree(repo: Path, rev: str, test_file: str) -> Iterator[Path]:
 
 
 def pytest(at: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    env = {**os.environ, "PYTHONPATH": str(at), "PYTHONDONTWRITEBYTECODE": "1"}  # that tree's code, not the installed one
-    return subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *args], cwd=at, env=env, capture_output=True, text=True, timeout=TIMEOUT_S, check=False)  # fmt: skip
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(at),
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }  # that tree's code, not the installed one
+    command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *args]
+    try:
+        return subprocess.run(command, cwd=at, env=env, capture_output=True, text=True, timeout=TIMEOUT_S, check=False)  # fmt: skip
+    except subprocess.TimeoutExpired:  # no result file: "broken"
+        return subprocess.CompletedProcess(command, 124, "", "")
+
+
+def _in_a_test(trace: str) -> bool:
+    """Was it raised in a test file? An `assert` of the program itself is a crash there, not the test's verdict."""
+    places = re.findall(r"^(\S+\.py):\d+: ", trace, re.M)
+    return bool(places) and (
+        Path(places[-1]).name.startswith("test_") or places[-1].startswith("tests/")
+    )
 
 
 def verdict(junit: Path) -> tuple[str, str]:
@@ -62,7 +83,7 @@ def verdict(junit: Path) -> tuple[str, str]:
             if part.tag == "error" or part.tag == "skipped":
                 return "broken", f"{part.tag}: {line}"
             if part.tag == "failure":
-                if not said.startswith(ASSERTION):
+                if not said.startswith(ASSERTION) or not _in_a_test(part.text or ""):
                     return "broken", f"failed, but not on its assertion: {line}"
                 failed.append(line)
     return ("red", failed[0]) if failed else ("green", f"{len(cases)} passed")
@@ -75,11 +96,17 @@ def run_at(repo: Path, rev: str, test: str) -> tuple[str, str, bool]:
         pytest(at, test, f"--junitxml={junit}")
         what, why = verdict(junit)
         unmarked = pytest(at, "--collect-only", "-m", "not guard", test)
-        return what, why, unmarked.returncode == 5  # 5: nothing is left over once the guard tests are taken away
+        return (
+            what,
+            why,
+            unmarked.returncode == 5,
+        )  # 5: nothing is left over once the guard tests are taken away
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     p.add_argument("--test", required=True, help="tests/x.py or tests/x.py::name")
     p.add_argument("--bad", required=True, help="the commit that was sent back")
     p.add_argument("--good", default="HEAD", help="the mended commit (default HEAD)")
@@ -99,7 +126,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{name} {sha}: {what} ({why}){'' if what == want else f'  <- must be {want}'}")
         ok = ok and what == want
         if name == "mended" and not guard:
-            print('not marked guard: add @pytest.mark.guard (or pytestmark), else `make handin` does not run it')
+            print(
+                "not marked guard: add @pytest.mark.guard (or pytestmark), else `make handin` does not run it"
+            )
             ok = False
     print("lesson checked" if ok else "lesson NOT checked")
     return 0 if ok else 1

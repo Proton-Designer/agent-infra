@@ -1,13 +1,23 @@
-"""Lesson from review (three times): a state that comes and goes must not be news every time. One table of the functions that
-decide whether to tell the owner: each gets 24 looks, 5 minutes apart. "bad, good, bad, good" says at most one thing; "stays
-bad" says exactly one. A new decider goes into the table (or into EXEMPT, with why it cannot repeat itself)."""
+"""Lesson from review (three times): a state that comes and goes must not be news every time.
+
+Every function that puts a line before the owner is found by what it CALLS (the hub's two ways to his system DM, and `send_dm` on
+the hosts), not by its name, and stands in one of three tables:
+
+  TABLE    decides from a state: gets 24 looks, 5 minutes apart. "bad, good, bad, good" says at most one thing; "stays bad" one
+  REPEATS  does so too and still says more than that, with how much. Whoever mends one moves it to TABLE: its line here turns red
+  EXEMPT   follows one event (a press, one ended sign-in), with why it cannot repeat itself
+
+A new sender goes into one of them. An all-clear is counted as well: it is a message too."""
 
 from __future__ import annotations
 
 import ast
-from collections.abc import Iterable
+import json
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import MethodType, SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -16,50 +26,506 @@ from hub_teams import signins
 pytestmark = pytest.mark.guard
 
 ROOT = Path(__file__).resolve().parents[1]
-START = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+START = datetime(2026, 1, 1, 18, 0, tzinfo=UTC)  # noon in Texas: no quiet hours
 LOOKS = 24
 EVERY = timedelta(minutes=5)
+FLAPS = [n % 2 == 1 for n in range(LOOKS)]  # bad, good, bad, good (True: good)
+STAYS = [False] * LOOKS
 
 
+# ---- the sign-in of a host: no database, so that `scripts/lesson_check.py` can run it on old commits ---------------------------
 def claude_sign_in(states: Iterable[bool]) -> int:
     """How many messages the host sends about one account that was signed in, then reads as `states` (True: signed in)."""
     ends = START + timedelta(days=30)
     entry: dict = {}
     said = 0
     for n, fine in enumerate((True, *states)):
-        what, entry = signins.due(entry, signins.Status(fine, ends if fine else None), START + n * EVERY)
+        status = signins.Status(fine, ends if fine else None)
+        what, entry = signins.due(entry, status, START + n * EVERY)
         said += what is not None
     return said
 
 
-# name in the code -> the drive of it
-TABLE = {"hub_teams/signins.py:due": claude_sign_in}
-# the scan below finds these too; none of them sends anything that a flapping state could repeat
-EXEMPT = {
-    "hub/claude_signin.py:due": "says what a page shows; it sends nothing",
-    "hub/facts/digest.py:due": "a clock slot, sent once per slot",
-    "hub/teams/common.py:due": "reads a card's due date",
-    "hub/console/home_next_view.py:due": "draws a due date",
+def test_a_sign_in_that_comes_and_goes_says_at_most_one_thing():
+    assert claude_sign_in(FLAPS) <= 1
+
+
+def test_a_sign_in_that_stays_bad_says_exactly_one_thing():
+    assert claude_sign_in(STAYS) == 1
+
+
+# ---- the rest: each drive gives a look at the world as good or bad ------------------------------------------------------------
+Look = Callable[[bool], Awaitable[None]]
+
+
+class World:
+    """A hub's database with the owner and one agent, a host's folder, and a clock the looks move."""
+
+    def __init__(self, db: Any, folder: Path, patch: pytest.MonkeyPatch) -> None:
+        self.db, self.folder, self.patch = db, folder, patch
+        self.t, self.dms = START, 0
+        self.hub = SimpleNamespace(notifier=None)
+
+    def now(self) -> str:
+        return self.t.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+    def epoch(self) -> float:
+        return self.t.timestamp()
+
+    def freeze(self, *modules: Any) -> None:
+        world = self
+
+        class Now(datetime):
+            @classmethod
+            def now(cls, tz: Any = None) -> datetime:
+                return world.t.astimezone(tz)
+
+        for m in modules:
+            self.patch.setattr(m, "datetime", Now, raising=False)
+            if hasattr(m, "now"):
+                self.patch.setattr(m, "now", self.now)
+
+    async def run(self, sql: str, *args: Any) -> None:
+        async with self.db.write() as c:
+            await c.execute(sql, args)
+
+    def host(self, **more: Any) -> SimpleNamespace:
+        """What a check of hub_teams/supervisor.py needs of its supervisor."""
+
+        def send_dm(to: str, *_: Any) -> None:
+            self.dms += to == "ayman"
+
+        return SimpleNamespace(
+            reg=SimpleNamespace(base=self.folder), host="box", api=SimpleNamespace(send_dm=send_dm), log=lambda *a, **k: None,
+            clock=self.epoch, **more,
+        )  # fmt: skip
+
+    async def said(self) -> int:
+        row = await self.db.fetchone(
+            "SELECT COUNT(*) AS n FROM messages WHERE room_id='dm:ayman:system'"
+        )
+        return row["n"] + self.dms
+
+
+async def overload(w: World) -> Look:
+    from hub.machines import service
+
+    async def may(*_: Any) -> bool:
+        return True
+
+    w.freeze(service)
+    w.patch.setattr(service, "may_report", may)
+
+    async def look(good: bool) -> None:
+        await service.report(w.db, None, "box", {} if good else {"alert": "Load 90."}, None)  # type: ignore[arg-type]
+
+    return look
+
+
+async def queue_wait(w: World) -> Look:
+    from hub.machines import service
+
+    before: dict[str, Any] = {}
+
+    async def look(good: bool) -> None:
+        nonlocal before
+        wait = {"who": "pal", "lane": "test", "waited_s": service.OWNER_AFTER_S, "why": ""}
+        report: dict[str, Any] = {} if good else {"queue": wait}
+        async with w.db.write() as c:
+            await service._queue_wait(w.db, c, "box", report, before)
+        before = report
+
+    return look
+
+
+def _always_on(w: World) -> Any:
+    from hub.machines import service, vitals
+
+    w.patch.setattr(service, "ALWAYS_ON", ("box",))
+    w.patch.setattr(vitals, "_started", START - timedelta(days=1))
+    return vitals
+
+
+async def silent_machine(w: World) -> Look:
+    vitals = _always_on(w)
+    await w.run(
+        "INSERT INTO machines(host, last_report_at, metrics) VALUES ('box',?,'{}')", w.now()
+    )
+
+    async def look(good: bool) -> None:
+        if good:
+            await w.run("UPDATE machines SET last_report_at=?", w.now())
+        await vitals.sweep(w.db, w.hub, w.t)
+
+    return look
+
+
+async def service_down(w: World) -> Look:
+    vitals = _always_on(w)
+
+    async def look(good: bool) -> None:
+        metrics = json.dumps({"services": {"down": [] if good else ["hub"]}})
+        await w.run("INSERT OR REPLACE INTO machines(host, last_report_at, metrics) VALUES ('box',?,?)", w.now(), metrics)  # fmt: skip
+        await vitals.sweep_services(w.db, w.hub, w.t)
+
+    return look
+
+
+async def brain_outage(w: World) -> Look:
+    """The indexer's own alarms and the hub's notice together."""
+    from brain.alerts import Alerts
+    from hub.delivery import brain_notices
+
+    w.freeze(brain_notices)
+    w.patch.setattr(brain_notices, "_the_indexer", lambda *_: None)
+    request: Any = SimpleNamespace(app=SimpleNamespace(state=w.hub))
+
+    class Sink:
+        async def notice(self, kind: Any, numbers: dict[str, float], ids: list[str]) -> bool:
+            notice = brain_notices.Notice(kind=kind, value=numbers["value"], ids=ids)
+            await brain_notices.brain_notice(notice, request, None, w.db)  # type: ignore[arg-type]
+            return True
+
+    alerts = Alerts(Sink(), clock=w.epoch)
+
+    async def look(good: bool) -> None:
+        await (alerts.recovered() if good else alerts.auth_expired())
+
+    return look
+
+
+async def jumped_clock(w: World) -> Look:
+    from hub import clockguard
+
+    off = 0.0
+    guard = clockguard.Guard(w.db, wall=lambda: w.epoch() + off, mono=w.epoch, boot="one")
+    await guard.holds()
+
+    async def look(good: bool) -> None:
+        nonlocal off
+        off = 0.0 if good else 40 * 86400.0
+        await guard.holds()
+
+    return look
+
+
+async def old_token(w: World) -> Look:
+    from hub.auth.rotation import check_rotation
+    from hub.auth.tokens import issue_token
+
+    async with w.db.write() as c:
+        await issue_token(c, "pal", None)
+
+    async def look(good: bool) -> None:
+        made = (w.t - timedelta(days=1 if good else 200)).isoformat()
+        await w.run("UPDATE tokens SET created_at=?", made)
+        await check_rotation(w.db, None, 90, lambda: w.t)
+
+    return look
+
+
+async def failed_check(w: World) -> Look:
+    from hub.gates import service
+
+    async def enforce(*_: Any) -> str:
+        return "enforce"
+
+    w.patch.setattr(service, "ON", True)
+    w.patch.setattr(service, "mode_of", enforce)
+
+    async def look(good: bool) -> None:
+        if not good:
+            await service.check(w.db, None, "proof_done", "pal", "no proof", task_id="T1", at=w.t)
+
+    return look
+
+
+async def admission(w: World) -> Look:
+    from hub.gates import admissions, service
+
+    w.freeze(admissions, service)
+    w.patch.setattr(service, "ON", True)
+    label = next(iter(admissions.PATTERNS))
+
+    async def look(good: bool) -> None:
+        if not good:
+            await admissions.check(w.db, None, "pal", [label], task_id="T1")
+
+    return look
+
+
+async def unread(w: World) -> Look:
+    """He writes to an agent; it reads that five minutes later, or never."""
+    from hub.delivery import unread as part
+
+    cfg = part.Config(after_s=900, alarm="on", reach="off", reach_at="")
+    n = 0
+    await w.run("INSERT INTO rooms(id, kind, created_at) VALUES ('dm-x','dm',?)", w.now())
+    for who in ("ayman", "pal"):
+        await w.run("INSERT INTO members(room_id, agent_id, joined_at) VALUES ('dm-x',?,?)", who, w.now())  # fmt: skip
+
+    async def look(good: bool) -> None:
+        nonlocal n
+        n += 1
+        if good:
+            await w.run("UPDATE members SET last_read_seq=(SELECT MAX(seq) FROM messages WHERE room_id='dm-x') WHERE agent_id='pal'")  # fmt: skip
+        else:
+            await w.run("INSERT INTO messages(id, room_id, sender_id, kind, body, mentions, created_at) VALUES (?,'dm-x','ayman','text','hi','[]',?)", f"m{n}", w.now())  # fmt: skip
+        await part.sweep(w.db, None, cfg, w.t)
+
+    return look
+
+
+async def doorbell(w: World) -> Look:
+    from hub.delivery.wake import WakeDispatcher
+
+    bell: Any = SimpleNamespace(_now=w.epoch, _clock=lambda: w.t, _failed_logged={}, db=w.db, notifier=None)  # fmt: skip
+
+    async def look(good: bool) -> None:
+        if not good:
+            await WakeDispatcher._owner_alert(bell, "Doorbell failed.", "doorbell_failed", ("pal", "http_500"))  # fmt: skip
+
+    return look
+
+
+async def relaunch(w: World) -> Look:
+    from hub.teams import identity
+
+    w.freeze(identity)
+    await w.run("INSERT INTO teams(id, name, host, created_at, updated_at) VALUES ('crew','Crew','box',?,?)", w.now(), w.now())  # fmt: skip
+    await w.run("INSERT INTO team_member_state(team_id, agent_id, state, reported_at) VALUES ('crew','pal','up',?)", w.now())  # fmt: skip
+
+    async def look(good: bool) -> None:
+        if not good:
+            team = {"id": "crew", "name": "Crew", "room_id": None}
+            await identity.note_relaunch(w.db, None, team, "pal")
+
+    return look
+
+
+async def deaf_collector(w: World) -> Look:
+    """The line goes out through the one sender's outbox: what it puts there is counted."""
+    from hub.items import store
+    from hub.items.sender import Sender
+
+    async def put(*_: Any) -> None:
+        w.dms += 1
+
+    sender: Any = SimpleNamespace(_up_since=START, put=put)
+    async with w.db.write() as c:
+        await store.collector_on(c, "mail", START)
+
+    async def look(good: bool) -> None:
+        async with w.db.write() as c:
+            if good:
+                await store.collector_ok(c, "mail", w.t)
+            await Sender._alarms(sender, c, w.t)
+
+    return look
+
+
+async def disk(w: World) -> Look:
+    from hub_teams import supervisor as s
+
+    host: Any = w.host()
+
+    async def look(good: bool) -> None:
+        free = s.DISK_CLEAR if good else s.DISK_LOW - 1
+        s.TeamSupervisor.check_disk(host, w.epoch(), lambda: free, lambda: "x")
+
+    return look
+
+
+async def scratch(w: World) -> Look:
+    from hub_teams import supervisor as s
+
+    host: Any = w.host()
+    over = w.folder / "scratch_over.json"
+
+    async def look(good: bool) -> None:
+        if good:
+            over.unlink(missing_ok=True)
+        else:
+            over.write_text(json.dumps({"over": {"/a/b/c": {"bytes": 9, "cap": 1}}}))
+        s.TeamSupervisor.check_scratch(host, w.epoch())
+
+    return look
+
+
+async def tailnet_key(w: World) -> Look:
+    from hub_teams import supervisor as s
+
+    host: Any = w.host(_tailkey_seen=None)
+
+    ends = START + timedelta(days=1)
+
+    async def look(
+        good: bool,
+    ) -> None:  # good: its date cannot be read for a while, as when the program restarts
+        s.TeamSupervisor.check_tailnet_key(host, w.epoch(), lambda: None if good else ends)
+
+    return look
+
+
+LEAD: Any = SimpleNamespace(agent_id="pal", role_title="Lead", window="w")
+CREW: Any = SimpleNamespace(lead=LEAD, slug="crew", tmux_session="t")
+
+
+async def crash_loop(w: World) -> Look:
+    from hub_teams import supervisor as s
+
+    host: Any = w.host()
+    memory: dict[str, Any] = {}
+
+    async def look(good: bool) -> None:
+        if not good:
+            s.TeamSupervisor._crashloop_alert(host, CREW, LEAD, memory, w.epoch(), 5)
+
+    return look
+
+
+async def lost_identity(w: World) -> Look:
+    from hub_teams import supervisor as s
+
+    host: Any = w.host()
+    host._since = {}
+    host._for = MethodType(s.TeamSupervisor._for, host)
+    memory: dict[str, Any] = {}
+
+    async def look(good: bool) -> None:
+        s.TeamSupervisor.check_lost(host, CREW, LEAD, memory, not good, w.epoch())
+
+    return look
+
+
+# the function that calls a sender -> the drives of what decides there
+TABLE: dict[str, tuple[Callable[[World], Awaitable[Look]], ...]] = {
+    "hub/auth/rotation.py:check_rotation": (old_token,),
+    "hub/clockguard.py:_tell": (jumped_clock,),
+    "hub/delivery/unread.py:_alert": (unread,),
+    "hub/gates/admissions.py:check": (admission,),
+    "hub/gates/service.py:check": (failed_check,),
+    "hub/items/sender.py:_line": (deaf_collector,),
+    "hub/machines/vitals.py:_tell": (silent_machine, service_down),
+    "hub_teams/supervisor.py:check_lost": (lost_identity,),
+    "hub_teams/supervisor.py:check_tailnet_key": (tailnet_key,),
 }
-NAMES = {"due", "should_tell", "should_say", "should_alert", "should_ring"}
+# (drive, messages for "comes and goes", messages for "stays bad"): each was seen to repeat, and waits for a decision
+REPEATS: dict[str, tuple[Callable[[World], Awaitable[Look]], int, int]] = {
+    "hub/delivery/brain_notices.py:brain_notice": (brain_outage, 24, 1),
+    "hub/delivery/wake.py:_owner_alert": (doorbell, 2, 2),
+    "hub/machines/service.py:_queue_wait": (queue_wait, 12, 1),
+    "hub/machines/service.py:_tell_owner": (overload, 12, 1),
+    "hub/teams/identity.py:note_relaunch": (relaunch, 12, 12),
+    "hub_teams/supervisor.py:_crashloop_alert": (crash_loop, 12, 12),
+    "hub_teams/supervisor.py:check_disk": (disk, 12, 1),
+    "hub_teams/supervisor.py:check_scratch": (scratch, 12, 1),
+}
+EXEMPT = {
+    "hub/agents/owner_view_lost.py:noted": "one approval of an app",
+    "hub/agents/service.py:revoke": "one revocation: the agent is gone after it",
+    "hub/board.py:_say": "the answer to what he just wrote",
+    "hub/bridges/slack_bridge.py:_note_identity": "who posts as him changed: he is to hear of each change",
+    "hub/delivery/brain_notices.py:_end_outage": "the all-clear of brain_notice, driven there",
+    "hub/delivery/deadman.py:_line": "what already rang on his phone, or its all-clear",
+    "hub/delivery/digest.py:post_daily": "a clock slot, once a day",
+    "hub/delivery/unread.py:silent": "once per message shown; forgotten only at a sign of life (tests/delivery/test_unread_silent.py)",
+    "hub/delivery/unread.py:sweep": "the all-clear of _alert, driven there",
+    "hub/delivery/wake.py:_codex_refused": "follows one wake, and not within an hour of the last",
+    "hub/items/sender.py:_rang_by_itself": "what the push service delivered, each once",
+    "hub/messages/attention.py:collect": "one line per dated line of a log or order",
+    "hub/messages/system_posts.py:notify_owner": "the way itself",
+    "hub/oauth/families.py:_ran_out_long_ago": "one list of sign-ins that it closes",
+    "hub/oauth/families.py:_warn": "once per sign-in, remembered in the audit log",
+    "hub/oauth/families.py:connection_ended": "one sign-in ended, which cannot come back",
+    "hub/oauth/service.py:post_owner_line": "one approval of an app",
+    "hub/teams/ask_owner.py:create": "one question, with a limit per hour",
+    "hub/teams/pipeline.py:_owner_line": "one step of one card",
+    "hub_teams/provision.py:_kickoff": "a new team's first order, to its lead",
+    "hub_teams/signin_watch.py:_tell": "once per restart of an agent, remembered in its ledger",
+    "hub_teams/supervisor.py:_lost_socket": "to the team's lead",
+    "hub_teams/supervisor.py:_remember_failed": "once per failed prompt",
+    "hub_teams/supervisor.py:_say_if_damaged": "to the team's lead",
+    "hub_teams/supervisor.py:_say_if_held": "to the team's lead",
+    "hub_teams/supervisor.py:_wake_failed": "the second failed start in a row, once",
+    "hub_teams/supervisor.py:apply_edit": "to the agent that was edited",
+    "hub_teams/supervisor.py:check_dialogs": "only after minutes at one dialog, then once until it is gone",
+    "hub_teams/supervisor.py:check_record": "to the team's lead",
+    "hub_teams/supervisor.py:check_signins": "hub_teams/signins.py:due, driven above",
+    "hub_teams/supervisor.py:send": "hub_teams/history.py:warn: once a day per line (tests/hub_teams/test_history.py)",
+}
+HUB_WAYS, HOST_WAYS = {"notify_owner", "dispatch_owner"}, {"send_dm"}
 
 
-@pytest.mark.parametrize("name", TABLE)
-def test_comes_and_goes_says_at_most_one_thing(name):
-    assert TABLE[name](n % 2 == 1 for n in range(LOOKS)) <= 1
+@pytest.fixture
+async def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from hub.db import migrate
+    from hub.db.conn import Database
+
+    db = await Database.open(str(tmp_path / "hub.db"))
+    await migrate.migrate(db)
+    await migrate.seed(db)
+    w = World(db, tmp_path, monkeypatch)
+    for who, kind, tier in (("ayman", "human", "owner"), ("pal", "claude_code", "local")):
+        await w.run("INSERT INTO agents(id, kind, lifecycle, trust_tier, created_at) VALUES (?,?,'permanent',?,'2025-01-01T00:00:00.000Z')", who, kind, tier)  # fmt: skip
+    yield w
+    await db.close()
 
 
-@pytest.mark.parametrize("name", TABLE)
-def test_stays_bad_says_exactly_one_thing(name):
-    assert TABLE[name](False for _ in range(LOOKS)) == 1
+async def messages(w: World, drive: Callable[[World], Awaitable[Look]], states: list[bool]) -> int:
+    look = await drive(w)
+    for good in states:
+        w.t += EVERY
+        await look(good)
+    return await w.said()
 
 
-def test_every_decider_is_in_the_table():
-    """By name only (`def due`, `def should_tell`, ...): a sender written under another name is not found by this."""
-    found = set()
-    for top in ("hub", "hub_teams", "hub_node", "brain"):
+DRIVES = [d for drives in TABLE.values() for d in drives]
+
+
+@pytest.mark.parametrize("drive", DRIVES, ids=lambda d: d.__name__)
+async def test_comes_and_goes_says_at_most_one_thing(world: World, drive):
+    assert await messages(world, drive, FLAPS) <= 1
+
+
+@pytest.mark.parametrize("drive", DRIVES, ids=lambda d: d.__name__)
+async def test_stays_bad_says_exactly_one_thing(world: World, drive):
+    assert await messages(world, drive, STAYS) == 1
+
+
+@pytest.mark.parametrize("states", [FLAPS, STAYS], ids=["comes_and_goes", "stays_bad"])
+@pytest.mark.parametrize("name", REPEATS)
+async def test_what_still_repeats_is_known_and_gets_no_worse(world: World, name, states):
+    """Not a pass: a list of what is open. Red when one says more than it did, and when one is mended (then it belongs in TABLE)."""
+    drive, flaps, stays = REPEATS[name]
+    assert max(flaps, stays) > 1
+    assert await messages(world, drive, states) == (flaps if states is FLAPS else stays)
+
+
+def senders(tops: tuple[str, ...], ways: set[str]) -> set[str]:
+    found: set[str] = set()
+
+    def walk(node: ast.AST, path: str, inside: str) -> None:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            inside = node.name
+        if isinstance(node, ast.Call):
+            called = getattr(node.func, "attr", getattr(node.func, "id", ""))
+            if called in ways:
+                found.add(f"{path}:{inside}")
+        for child in ast.iter_child_nodes(node):
+            walk(child, path, inside)
+
+    for top in tops:
         for path in (ROOT / top).rglob("*.py"):
-            for node in ast.parse(path.read_text()).body:
-                if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name in NAMES:
-                    found.add(f"{path.relative_to(ROOT).as_posix()}:{node.name}")
-    assert found - set(TABLE) - set(EXEMPT) == set()
+            text = path.read_text()
+            if any(w in text for w in ways):
+                walk(ast.parse(text), path.relative_to(ROOT).as_posix(), "")
+    return found
+
+
+def test_every_sender_is_in_one_of_the_tables():
+    found = senders(("hub",), HUB_WAYS) | senders(("hub_teams", "hub_node"), HOST_WAYS)
+    known = [*TABLE, *REPEATS, *EXEMPT]
+    assert found - set(known) == set(), "say what it does when its state comes and goes"
+    assert set(known) - found == set(), "gone: take it out of its table"
+    assert len(known) == len(set(known))
