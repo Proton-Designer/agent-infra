@@ -12,7 +12,7 @@ from collections.abc import Collection
 from typing import Any
 
 from brain.mcp import access as brain_access
-from hub.agents.label import owner_label, unlabelled
+from hub.agents.label import owner_label
 from hub.console import timefmt
 from hub.db.conn import Database
 
@@ -109,8 +109,7 @@ async def about_me(db: Database, agent_id: str) -> dict[str, Any]:
     )
     if r is None:
         return {}
-    # in its own sheet a chat is called by its name; which connector it speaks through is nothing it has to read there
-    out: dict[str, Any] = {"name": owner_label(agent_id, unlabelled(r["display_name"] or ""))}
+    out: dict[str, Any] = {"name": owner_label(agent_id, r["display_name"])}
     said = (r["purpose"] or "").strip()
     written = said or registered_purpose(r["agent_card"])
     if written:

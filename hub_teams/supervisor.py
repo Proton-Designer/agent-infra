@@ -1671,11 +1671,17 @@ class TeamSupervisor:
         old_ids = {m.agent_id: m for m in old.members} if old else {}
         mem = self.reg.memory(new.slug)
         down: list[str] = []  # added members that did not come up
+        arrived, held = self._arrival(payload)
+        if arrived:  # what was said of it here before it left counts no more
+            for key in ("stopped_members", "unchecked_members"):
+                mem[key] = [a for a in mem.get(key, []) if a != arrived]
+            if held:
+                mem["stopped_members"] = sorted({*mem["stopped_members"], arrived})
         for m in new.members:
             prev = old_ids.get(m.agent_id)
             if prev is None:
-                if new.observed(m):
-                    continue
+                if new.observed(m) or (held and m.agent_id == arrived):
+                    continue  # stopped before it came: Resume starts it
                 if status == "running":
                     down += self.launcher.launch(new, [m]).failed
                 elif status == "paused":
@@ -1700,6 +1706,13 @@ class TeamSupervisor:
         self.reg.save_memory(new.slug, mem)
         self.api.step(rid, "charter", "ok", f"{len(changed)} files regenerated")
         return f"added but not up: {', '.join(down)}" if down else ""
+
+    @staticmethod
+    def _arrival(payload: dict[str, Any]) -> tuple[str, bool]:
+        """Who an edit run brought into this team (moved or brought back), and whether Ayman had stopped it."""
+        raw = (payload.get("run") or {}).get("options")
+        opts = raw if isinstance(raw, dict) else {}
+        return str(opts.get("arrived") or ""), opts.get("stopped") is True
 
     def _retire(self, spec: TeamSpec, m: Member) -> None:
         """A member the host runs leaves: its session ends, and its identity must not outlive it (revoke; 404 = already gone) nor

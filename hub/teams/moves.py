@@ -45,6 +45,10 @@ async def _idle(db: Database, team: Any) -> None:
         run = await provision.open_run(c, team["id"])
     if run is not None and run["action"] in _RUNS:
         raise HubError(409, f"{team['name']} is being archived: wait for it to finish")
+    if run is not None and run["action"] in ("member_stop", "member_resume"):
+        raise HubError(
+            409, f"{team['name']} is stopping or resuming a member: wait for it to finish"
+        )
 
 
 async def _rename(c: Any, agent_id: str, title: str, old: str, new: str) -> None:
@@ -91,6 +95,7 @@ async def move_member(
     if parent not in {r["agent_id"] for r in there}:
         raise HubError(422, f"who it reports to must be a member of {new['name']}")
     role = "engineer" if me["role_key"] == "lead" else me["role_key"]
+    stopped = agent_id in await teams.stopped_members(db, old["id"])  # Ayman's stop goes with it
     ts = now()
     async with rule_locks.guarded_write(db, ctx, old["id"], f"moving {agent_id}") as c:
         here = await _active_ids(c, old["id"])  # two presses at once: the second finds it gone
@@ -139,7 +144,8 @@ async def move_member(
             runs.append((old, await provision.create_run(c, old["id"], "archive", ctx.agent_id)))
         else:
             runs.append((old, await provision.create_run(c, old["id"], "edit", ctx.agent_id)))
-        runs.append((new, await provision.create_run(c, new["id"], "edit", ctx.agent_id)))
+        came = {"arrived": agent_id, "stopped": stopped}
+        runs.append((new, await provision.create_run(c, new["id"], "edit", ctx.agent_id, came)))
         await audit(
             c,
             ctx.agent_id,
@@ -222,7 +228,8 @@ async def bring_back_member(
         if got.rowcount != 1:
             raise HubError(409, "it has just been brought back")
         await _wake_identity(c, agent_id, ctx.agent_id)
-        run = await provision.create_run(c, team["id"], "edit", ctx.agent_id)
+        came = {"arrived": agent_id, "stopped": False}  # brought back to work
+        run = await provision.create_run(c, team["id"], "edit", ctx.agent_id, came)
         await audit(c, ctx.agent_id, "team.member.back", team["id"], {"agent": agent_id})
     await cm.emit(state, db, "team.updated", {"team_id": team["id"]}, team["id"])
     await provision.announce_run(state, db, run, team["host"])

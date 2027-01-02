@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from hub.agents.label import owner_label, unlabelled
+from hub.agents.label import owner_label
 from hub.agents.profile import is_provisioner
 from hub.db.conn import Database
 
@@ -53,7 +53,7 @@ def _later(why: str) -> Reach:
 
 
 def _ask(a: Any) -> Reach:
-    name = owner_label(a["id"], unlabelled(a["display_name"] or ""))
+    name = owner_label(a["id"], a["display_name"])
     if a["kind"] == "claude_code":
         return _later(f'it sees this at its next turn; in the window of {name} say "{WAKE_LINE}"')
     return _later(f'to wake it, Ayman opens {name} and says "{WAKE_LINE}"')

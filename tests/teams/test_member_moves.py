@@ -5,8 +5,10 @@ identity stays: same id, same messages. The host's calls are made as the provisi
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 
+from hub.teams import service as teams
 from tests.console.test_console import HX, login
 from tests.teams.conftest import hub, spec  # noqa: F401
 
@@ -173,6 +175,8 @@ async def test_a_retired_member_comes_back(hub):  # noqa: F811
     assert (await w.form("/alpha/member/remove", node=who, confirm="yes")).status_code == 200
     assert await w.retire(who) == 200
     await w.host()
+    r = await w.api("POST", f"/v1/dm/{who}/messages", w.tokens["alpha-lead-1"], json={"body": "there?"})  # fmt: skip
+    assert r.status_code == 404 and f"{who} was retired on " in r.text, r.text
     chart = (await w.web.get("/dashboard/fragments/teams/alpha/hierarchy", headers=HX)).text
     assert 'data-qa="team-retired"' in chart and who in chart
 
@@ -208,3 +212,26 @@ async def test_an_archived_team_comes_back(hub):  # noqa: F811
         assert await w.works(w.tokens[aid]) == 200
     room = await w.row("SELECT archived_at FROM rooms WHERE id=(SELECT room_id FROM teams WHERE id='alpha')")  # fmt: skip
     assert room["archived_at"] is None
+
+
+async def test_a_stop_goes_with_the_member(hub):  # noqa: F811
+    w = await world(hub)
+    await w.team("alpha")
+    await w.team("beta", members=LEAD_ONLY)
+    who = "alpha-engineer-1"
+    assert (await w.form(f"/alpha/member/stop?node={who}")).status_code == 200
+    await w.host()
+    assert (await w.form("/alpha/member/move", node=who, to="beta")).status_code == 200
+    assert who in await teams.stopped_members(hub.db, "beta")  # before the host has done anything
+    came = await w.row(
+        "SELECT detail FROM provision_runs WHERE team_id='beta' AND action='edit' AND step='_run' AND state='requested'"
+    )
+    assert json.loads(came["detail"])["options"] == {"arrived": who, "stopped": True}
+    await w.host()
+    assert (await w.form(f"/beta/member/resume?node={who}")).status_code == 200
+    await w.host()
+    assert who not in await teams.stopped_members(hub.db, "beta")
+    # back again: what the first team once remembered counts no more
+    assert (await w.form("/beta/member/move", node=who, to="alpha")).status_code == 200
+    await w.host()
+    assert who not in await teams.stopped_members(hub.db, "alpha")

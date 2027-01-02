@@ -1,5 +1,5 @@
-"""Track 3, the rough edges of joining: a chat's own words are called its own, it reads its plain name, and a session whose
-name the hub made up can give itself one to be shown by."""
+"""Track 3, the rough edges of joining: a chat's own words are called its own, it is still labelled a persona, and a session
+whose name the hub made up can give itself one to be shown by."""
 
 from __future__ import annotations
 
@@ -8,15 +8,15 @@ from tests.mcp.test_persona_requests import DOOR, ask, env_with, tap
 from tests.mcp.test_personas import call, ok
 
 
-async def test_a_chat_reads_its_plain_name_and_its_own_words(tmp_path):
+async def test_a_chat_reads_its_own_words_and_is_labelled_a_persona(tmp_path):
     async with env_with(tmp_path) as env, env.session(DOOR) as door:
         await ask(door, "legion", "sets up the laptop")
         await tap(env, "legion", "yes")
         got = await ok(door, "whoami", persona="legion")
         me = got["about_me"]
-        assert me["name"] == "legion"
+        assert me["name"].startswith(f"legion · persona of {DOOR}")  # CLAUDE.md: always labelled
         assert (me["purpose"], me["purpose_from"]) == ("sets up the laptop", "your own words")
-        assert "Ayman opens legion and says" in got["start"]["reach"]
+        assert f"legion · persona of {DOOR}" in got["start"]["reach"]
         # one the owner added by hand: those words are his
         added = (await ok(door, "whoami", persona="sage"))["about_me"]
         assert added.get("purpose_from", "written for you") == "written for you"
