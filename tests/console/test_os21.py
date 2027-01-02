@@ -68,13 +68,15 @@ async def test_ping_sends_a_dm_and_says_what_the_wake_is(hub):
     assert 'data-status="' in page and 'id="agent-q"' in page and "/ping" in page
 
 
-async def test_home_is_a_launcher_with_a_jarvis_tile(hub):
+async def test_activity_is_a_log_with_a_jarvis_line(hub):
     hub.app.state.console_probe = fake_probe()
     c = await login(hub)
     page = (await c.get("/dashboard/activity")).text
-    for app in ("Chat", "Agents", "Work", "Brain", "Jarvis", "Security"):
-        assert f"<b>{app}</b>" in page
-    assert 'class="launcher"' in page
+    assert "Jarvis:" in page and 'id="feed"' in page
+    # NEEDS-ONE-SOURCE: no second dashboard here: no tiles, no counters, no second "Needs you" list
+    assert 'class="launcher"' not in page
+    assert 'class="kpis"' not in page
+    assert '<section class="wide" id="needs">' not in page
 
 
 def _jarvis_home(tmp_path: Path, log_text: str | None, age_s: float = 5.0) -> Path:

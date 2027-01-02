@@ -303,7 +303,7 @@ async def needs_act(request: Request, ctx: AuthContext = Depends(auth.owner)) ->
 
 @router.get("/activity", response_class=HTMLResponse)
 async def activity_page(request: Request) -> Response:
-    """The old Home: notices, who is online, goals, #ops and the live feed. "All activity" on the new Home links here."""
+    """The log: the live feed, #ops and who is online. "All activity" on Home links here."""
     got = await _owner_or_redirect(request)
     if isinstance(got, Response):
         return got
@@ -317,5 +317,5 @@ async def activity_page(request: Request) -> Response:
         "console/activity.html",
         view=view,
         added=await teams.added_by_others(db, week.replace("+00:00", "Z")),
-        **await _chrome(request, got, "overview", view["needs"]),
+        **await _chrome(request, got, "overview"),
     )

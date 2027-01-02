@@ -10,10 +10,11 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from hub.agents import wakeless
-from hub.console import answerable, dod, home, needs_card
+from hub.console import dod, home
 from hub.console import service as svc
 from hub.console.agents_router import TAILNET_MCP
 from hub.console.text import oneline
+from hub.console.waiting import Waiting, waiting
 from hub.dashboard.router import _task_title
 from hub.db.conn import Database
 from hub.delivery import ladder
@@ -148,11 +149,11 @@ async def finished(db: Database, start: str, end: str) -> str:
     return said + (f" Among them: {quoted}." if quoted else "")
 
 
-def needs(found: answerable.Split, went_on: int) -> list[str]:
+def needs(found: Waiting, went_on: int) -> list[str]:
     lines = []
-    if n := len(found.answer):
+    if n := found.count:
         lines.append(f"Needs you: {n}" + (", first two:" if n > 2 else ""))
-        lines += [f"- {short(r['title'])}" for r in found.answer[:2]]
+        lines += [f"- {short(r['title'])}" for r in found.rows[:2]]
     rest = []
     if found.to_read:
         rest.append(f"{found.to_read} message{'' if found.to_read == 1 else 's'} to read.")
@@ -299,8 +300,8 @@ async def working(db: Database) -> str:
 
 async def text(db: Database, state: Any, owner: str, went_on: int, at: datetime) -> str:
     start, end = _iso(at - timedelta(hours=24)), _iso(at)
-    card = await needs_card.build(db, state, owner, at.astimezone(UTC))
-    found = await answerable.split(db, owner, card["rows"])
+    found = await waiting(db, state, owner, at.astimezone(UTC))
+    card = found.card
     lines = [
         await finished(db, start, end),
         *needs(found, went_on),

@@ -5,6 +5,7 @@ same rule as the morning message (hub/console/answerable), so the numbers agree.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import re
 from collections.abc import Callable
@@ -13,6 +14,7 @@ from typing import Any
 
 from hub.console import answerable, home, needs_card
 from hub.console.agents_router import TAILNET_MCP
+from hub.console.waiting import waiting
 from hub.dashboard.router import _task_title
 from hub.db.conn import Database
 from hub.delivery import plan
@@ -125,14 +127,39 @@ async def _item(
     return (not stops, due or "9999", since or "9999"), item
 
 
+def _other(r: dict[str, Any], hide: Any, base: str) -> tuple[tuple[bool, str, str], dict[str, Any]]:
+    """What is not a row of the card: a sign-in, a thing nobody owns, a tap or a question of the Board, a pad item."""
+    title, since = plain(hide(str(r["title"]))), r.get("since") or None
+    key = str(r.get("key") or "")
+    item = {
+        # a sign-in's own key holds the account's label: only a digest of a key leaves
+        "id": hashlib.sha256(key.encode()).hexdigest()[:16] if key else f"pad:{r['id']}",
+        "title": short(title, TITLE),
+        "question": _cut(title),
+        "suggested_answer": None,
+        "project": hide(r["project_name"]) if r.get("project_name") else None,
+        "blocks": None,
+        "urgency": "now" if r.get("kind") == "Sign in" else "can_wait",
+        "waiting_since": _local(since),
+        "deadline": None,
+        "link": base + "/dashboard",
+    }
+    return (True, "9999", since or "9999"), item
+
+
 async def needs(db: Database, state: Any, now: datetime | None = None) -> dict[str, Any]:
     now = now or datetime.now(UTC)
-    card = await needs_card.build(db, state, system_posts.OWNER, now)
-    found = await answerable.split(db, system_posts.OWNER, card["rows"])
+    found = await waiting(db, state, system_posts.OWNER, now)  # the hub's one list
     hide = await _hider(db, state)
     base = console_base(getattr(state, "settings", None))
     ranked = sorted(
-        [await _item(db, row, now, hide, base) for row in found.answer], key=lambda x: x[0]
+        [
+            await _item(db, r["row"] | {"title": r["title"]}, now, hide, base)
+            if r.get("row")
+            else _other(r, hide, base)
+            for r in found.rows
+        ],
+        key=lambda x: x[0],
     )
     return {
         "generated_at": _stamp(now),
