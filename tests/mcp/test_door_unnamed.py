@@ -56,7 +56,11 @@ async def test_an_unnamed_chat_is_told_first_that_it_is_nobody(tmp_path, kind, v
                 assert line.startswith(
                     f"You are an unnamed chat on a shared {vendor} connector."
                 ), line
-                assert "ask Ayman" in line and "sage" not in line and "shared-door" not in line
+                assert (
+                    "register_self(name=" in line
+                    and "sage" not in line
+                    and "shared-door" not in line
+                )
             me = await ok(s, "whoami")
             assert me["connector_id"] == "shared-door" and "id" not in me
             named = await ok(s, "whoami", persona="sage")

@@ -27,6 +27,7 @@ from hub.agents.label import NAME_MAX, owner_label
 from hub.auth import scopes as sc
 from hub.auth.audit import audit
 from hub.auth.deps import AuthContext
+from hub.auth.tokens import in_seconds
 from hub.db.conn import Database
 from hub.db.util import now
 
@@ -37,6 +38,9 @@ DOOR_TIERS = ("public", "external")  # a door is a connector: never the owner or
 # a door is a cloud CHAT app's connector (Ayman 2026-12-01: spectre, the Slack bridge, and redteam, the test harness, were offered)
 DOOR_KINDS = door_mod.KINDS
 MAX_PER_DOOR = 30
+FOR_NOW_S = (
+    7 * 86400
+)  # a name given "for now" ends after this long without a call (hub/delivery/reaper.py ends it)
 SHARED = "door_shared:"  # hub_state, then the connector's id at the end: `hub agent set-id` moves such a key with it
 NAME = re.compile(r"^[a-z][a-z0-9-]{1,39}$")
 # set around ONE tool call that named a persona of its door: hub.mcp.auth.agent_of answers with it
@@ -112,8 +116,10 @@ async def create(
             or door["kind"] not in DOOR_KINDS
         ):
             raise PersonaError(422, "not_a_door", "pick a live cloud connector agent")
-        async with c.execute(
-            "SELECT COUNT(*) AS n FROM personas WHERE door_id=? AND revoked_at IS NULL", (door_id,)
+        async with c.execute(  # an ended name takes no place
+            "SELECT COUNT(*) AS n FROM personas k JOIN agents a ON a.id=k.agent_id WHERE k.door_id=? AND k.revoked_at IS NULL"
+            " AND a.revoked_at IS NULL AND (a.expires_at IS NULL OR a.expires_at > ?)",
+            (door_id, ts),
         ) as cur:
             row = await cur.fetchone()
         assert row is not None
@@ -152,19 +158,30 @@ async def listing(db: Database) -> list[dict[str, Any]]:
     """Every persona, grouped by door."""
     rows = await db.fetchall(
         "SELECT k.agent_id AS id, k.door_id, k.created_at, k.last_used_at, a.display_name, a.purpose,"
-        " COALESCE(k.revoked_at, a.revoked_at) AS revoked_at, d.display_name AS door_name"
+        " COALESCE(k.revoked_at, a.revoked_at) AS revoked_at, d.display_name AS door_name, a.expires_at AS ends,"
+        " k.revoked_at IS NULL AND COALESCE(a.expires_at <= ?, 0) AS ended"
         " FROM personas k JOIN agents a ON a.id=k.agent_id JOIN agents d ON d.id=k.door_id"
-        " ORDER BY k.door_id, k.created_at, k.agent_id"
+        " ORDER BY k.door_id, k.created_at, k.agent_id",
+        (now(),),
     )
     return [
         {
             **{
                 k: r[k]
-                for k in ("id", "door_id", "created_at", "last_used_at", "purpose", "revoked_at")
+                for k in (
+                    "id",
+                    "door_id",
+                    "created_at",
+                    "last_used_at",
+                    "purpose",
+                    "revoked_at",
+                    "ends",
+                )
             },
+            "ended": bool(r["ended"]),
             "label": owner_label(r["id"], r["display_name"]),
             "door_label": owner_label(r["door_id"], r["door_name"]),
-            "active": r["revoked_at"] is None,
+            "active": r["revoked_at"] is None and not r["ended"],
             "snippet": snippet(r["id"]),
         }
         for r in rows
@@ -291,6 +308,10 @@ async def resolve(db: Database, door: AuthContext, name: str) -> AuthContext:
         " FROM personas p JOIN agents a ON a.id=p.agent_id WHERE p.agent_id=?",
         (name,),
     )
+    mine = row if row is not None and row["door_id"] == door.agent_id else None
+    ended = bool(mine and not mine["gone"] and mine["expires_at"] and mine["expires_at"] <= now())
+    if mine is None or mine["gone"] or mine["revoked_at"] or ended:
+        await _refuse_asked(db, door, name, ended)
     if (row is None or row["door_id"] != door.agent_id) and (
         why := await _lives_elsewhere(db, door, name)
     ):
@@ -301,7 +322,7 @@ async def resolve(db: Database, door: AuthContext, name: str) -> AuthContext:
         )
     if row["door_id"] != door.agent_id:
         raise PersonaError(403, "wrong_connector", "this persona belongs to another connector")
-    if row["gone"] or row["revoked_at"] or (row["expires_at"] and row["expires_at"] <= now()):
+    if row["gone"] or row["revoked_at"]:
         raise PersonaError(401, "revoked_persona", "this persona was revoked: ask Ayman")
     return AuthContext(
         agent_id=row["agent_id"],
@@ -317,7 +338,35 @@ async def resolve(db: Database, door: AuthContext, name: str) -> AuthContext:
     )
 
 
+async def _refuse_asked(db: Database, door: AuthContext, name: str, ended: bool) -> None:
+    """A name this connector cannot use now, for a reason the chat can act on (hub/agents/personas_requests.py): it waits for
+    the owner's tap, he said no, or it ended. Every one says that nothing was done."""
+    asked = await db.fetchone(
+        "SELECT state FROM persona_requests WHERE door_id=? AND name=? ORDER BY created_at DESC, id DESC LIMIT 1",
+        (door.agent_id, name),
+    )
+    if asked and asked["state"] == "waiting":
+        raise PersonaError(
+            403,
+            "waiting",
+            f"`{name}` waits for Ayman's tap: nothing was done. No need to ask again; call again when he said yes",
+        )
+    if ended:
+        raise PersonaError(
+            401,
+            "ended_persona",
+            f'the name `{name}` ended after a week without a call: nothing was done. Ask for it again with register_self(name="{name}", '
+            'purpose="..."), or with no such tool ask Ayman with send',
+        )
+    if asked and asked["state"] == "no":
+        raise PersonaError(403, "said_no", f"Ayman said no to `{name}`: nothing was done")
+
+
 async def touch(db: Database, agent_id: str) -> None:
-    """Last seen: a child has no token of its own whose use would show it."""
+    """Last seen: a child has no token of its own whose use would show it. A name given "for now" ends later by this call."""
     async with db.write() as c:
         await c.execute("UPDATE personas SET last_used_at=? WHERE agent_id=?", (now(), agent_id))
+        await c.execute(
+            "UPDATE agents SET expires_at=? WHERE id=? AND expires_at IS NOT NULL AND expires_at > ? AND revoked_at IS NULL",
+            (in_seconds(FOR_NOW_S), agent_id, now()),
+        )

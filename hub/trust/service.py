@@ -365,6 +365,7 @@ _STANDING = (
     "a.revoked_at IS NULL AND a.lifecycle='permanent' AND a.trust_tier NOT IN ('external','owner')"
     " AND a.kind NOT IN ('human','system','sdk_worker','subagent')"
     " AND a.id != 'team-provisioner' AND a.id NOT LIKE 'team-provisioner-%'"
+    " AND a.expires_at IS NULL"  # CHAT-NAMES: a name given "for now" is no standing assistant
     " AND NOT EXISTS (SELECT 1 FROM team_members m WHERE m.agent_id=a.id AND m.removed_at IS NULL)"
     " AND NOT EXISTS (SELECT 1 FROM personas k WHERE k.door_id=a.id)"
     " AND NOT EXISTS (SELECT 1 FROM oauth_grants g WHERE g.agent_id=a.id AND g.slot='')"
@@ -391,7 +392,25 @@ def _ids(row: Any) -> list[str]:
 
 
 async def speakers(db: Database) -> list[str]:
-    return _ids(await db.fetchone(_STATE, (SPEAKERS_KEY,)))
+    """The chosen ones. A chat name that has ended is not among them any more, whatever the stored list still says."""
+    ids = _ids(await db.fetchone(_STATE, (SPEAKERS_KEY,)))
+    rows = await db.fetchall(
+        "SELECT a.id FROM agents a JOIN personas k ON k.agent_id=a.id WHERE a.expires_at <= ?"
+        " AND a.id IN (SELECT value FROM json_each(?))",
+        (utc_now(), json.dumps(ids)),
+    )
+    ended = {r["id"] for r in rows}
+    return [i for i in ids if i not in ended]
+
+
+async def drop_speaker(c: aiosqlite.Connection, agent_id: str, by: str) -> None:
+    """CHAT-NAMES: a name that comes back is a new choice: it does not come back as a speaker. `c` is an open write transaction."""
+    ids = _ids(await _one(c, _STATE, (SPEAKERS_KEY,)))
+    if agent_id not in ids:
+        return
+    ids = [i for i in ids if i != agent_id]
+    await _put(c, SPEAKERS_KEY, json.dumps(ids), utc_now(), by)
+    await audit(c, by, "trust.speakers", None, {"ids": ids})
 
 
 async def set_speakers(db: Database, ctx: AuthContext, ids: list[str]) -> list[str]:
@@ -404,11 +423,16 @@ async def set_speakers(db: Database, ctx: AuthContext, ids: list[str]) -> list[s
             a = await _one(
                 c,
                 "SELECT 1 FROM agents WHERE id=? AND revoked_at IS NULL AND trust_tier != 'external'"
-                " AND kind NOT IN ('human','system')",
+                " AND kind NOT IN ('human','system')"
+                # CHAT-NAMES: nor a chat name given "for now" (a persona with an end)
+                " AND (expires_at IS NULL OR id NOT IN (SELECT agent_id FROM personas))",
                 (i,),
             )
             if a is None:
-                raise HubError(422, "a speaker must be a live agent that is not external")
+                raise HubError(
+                    422,
+                    "a speaker must be a live agent that is not external, and not a chat name given for now",
+                )
         await _put(c, SPEAKERS_KEY, json.dumps(ids), utc_now(), ctx.agent_id)
         await audit(c, ctx.agent_id, "trust.speakers", None, {"ids": ids})
     return ids

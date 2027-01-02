@@ -42,6 +42,7 @@ PRESSES: dict[str, dict[str, Any]] = {
     "task": {"project": "x", "title": "t"},
     "message": {"project": "x", "text": "t"},
     "project/new": {"name": "Garden"},
+    "chat-name": {"request_id": "x", "answer": "no"},
 }
 READS = ("", "/body", "/project/new", "/project/x", "/ask/ask%3Ax")
 

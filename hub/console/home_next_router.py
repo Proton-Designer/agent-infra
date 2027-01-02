@@ -16,6 +16,8 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
 
+from hub.agents import personas, personas_requests
+from hub.agents import service as agent_rows
 from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
 from hub.console import board_owners_view as owners_view
@@ -478,6 +480,28 @@ async def _owner_toast(request: Request, pid: str, change: str) -> dict[str, str
         return {"text": "Nobody owns it now.", "change": change}
     verb = "have" if " and " in who else "has"
     return {"text": f"{who} {verb} it now.", "change": change}
+
+
+@router.post("/home-next/chat-name", response_class=HTMLResponse)
+async def chat_name(
+    request: Request,
+    request_id: str = Form(max_length=ID),
+    answer: str = Form(max_length=8),
+    ctx: AuthContext = Depends(_him),
+) -> HTMLResponse:
+    """CHAT-NAMES: his one tap on a name a chat asked for."""
+    try:
+        done = await personas_requests.decide(get_db(request), ctx.agent_id, request_id, answer)
+    except (personas.PersonaError, agent_rows.AgentError) as e:
+        return _retarget(
+            await _panel(
+                request, ctx, _ask_of(f"chatname:{request_id}"), status=e.status, error=f"Not done: {e.message}"
+            )
+        )  # fmt: skip
+    said = (
+        f"{done['name']} gets no name." if answer == "no" else f"{done['name']} has its name now."
+    )
+    return await _body(request, ctx, toast={"text": said, "change": None})
 
 
 @router.post("/home-next/give", response_class=HTMLResponse)

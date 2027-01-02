@@ -18,11 +18,13 @@ from pydantic import Field
 
 from hub.agents import door as door_words
 from hub.agents import personas
+from hub.agents import personas_fields as fields
+from hub.agents import personas_requests as names
 from hub.console.text import clean
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.limits import get_limits
-from hub.mcp.auth import agent_of, app_of
+from hub.mcp.auth import agent_of, app_of, request_of
 from hub.rooms.errors import HubError
 
 log = logging.getLogger("hub.mcp")
@@ -61,6 +63,17 @@ async def _note_address(state: Any, door: Any, **said: Any) -> None:
         log.exception("could not note a call on its own address", extra={"agent_id": door.agent_id})
 
 
+async def _field_names(ctx: Context, state: Any, door: Any) -> None:
+    """Which `_meta` keys and header names this kind of app sends, names only (hub/agents/personas_fields.py)."""
+    if not names.on():
+        return
+    try:
+        meta = ctx.request_context.meta or {}
+        await fields.note(state.db, door.kind, meta.keys(), request_of(ctx).headers.keys())
+    except Exception:  # never costs the agent its answer
+        log.exception("could not note the fields of a call", extra={"agent_id": door.agent_id})
+
+
 async def _unnamed(
     name: str,
     fn: Callable[..., Awaitable[Any]],
@@ -88,6 +101,10 @@ async def _unnamed(
             else None
         )
 
+    async def unnamed() -> bool:
+        """A connector that can be given names and has none yet: it is told how, and nothing is claimed about who it is."""
+        return not itself and names.on() and await names.shared(state.db, door)
+
     try:
         result = await fn(ctx, **kw)
     except ToolError as e:
@@ -98,7 +115,10 @@ async def _unnamed(
         # DOOR-ID-NEUTRAL: the first thing such a chat reads; the id is the connector's, never "who you are"
         if name == "whoami" and "id" in result:
             result = {("connector_id" if k == "id" else k): v for k, v in result.items()}
-        return {"you": door_words.line(row["kind"], row["display_name"]), **result}
+        how = names.HOW if names.on() else door_words.ASK_OWNER
+        return {"you": door_words.line(row["kind"], row["display_name"], how), **result}
+    if name in door_words.ASKS and isinstance(result, dict) and await unnamed():
+        return {"a_name_of_your_own": names.HOW, **result}
     if name == "send" and isinstance(result, dict) and (why := await said()):
         return {**result, "warning": f"Sent, but {why}. Answers go to that connector's inbox."}
     return result
@@ -115,6 +135,7 @@ def keyed(name: str, fn: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitab
         ctx: Context, *, persona: str | None = None, agent_key: str | None = None, **kw: Any
     ) -> Any:
         door, state = agent_of(ctx), app_of(ctx).state
+        await _field_names(ctx, state, door)
         itself = bool(persona) and persona.strip().lower() == door.agent_id  # type: ignore[union-attr]
         if (itself or not persona) and not agent_key:
             if itself:

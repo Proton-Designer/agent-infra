@@ -11,7 +11,7 @@ import re
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
 
-from hub.agents import personas
+from hub.agents import personas, personas_requests
 from hub.agents import service as agents
 from hub.agents.label import owner_label
 from hub.auth.audit import audit
@@ -104,7 +104,13 @@ async def _personas_data(request: Request, **extra: object) -> dict[str, object]
     if not personas.ON:
         return None
     db = get_db(request)
-    return {"personas": await personas.listing(db), "doors": await personas.doors(db), **extra}
+    asked = await personas_requests.waiting(db)
+    return {
+        "personas": await personas.listing(db),
+        "doors": await personas.doors(db),
+        "asked": asked,
+        **extra,
+    }
 
 
 async def _personas_panel(request: Request, **extra: object) -> HTMLResponse:
@@ -132,6 +138,21 @@ async def persona_new(
     except personas.PersonaError as e:
         return await _personas_panel(request, error=e.message)
     return await _personas_panel(request, made=made)
+
+
+@router.post("/personas/requests/{request_id}/{answer}", response_class=HTMLResponse)
+async def persona_answer(
+    request_id: str, answer: str, request: Request, ctx: AuthContext = Depends(auth.owner)
+) -> HTMLResponse:
+    """CHAT-NAMES: the owner's one tap on a name a chat asked for."""
+    auth.check_csrf(request)
+    if not personas.ON:
+        return await _personas_panel(request)
+    try:
+        await personas_requests.decide(get_db(request), ctx.agent_id, _id(request_id), answer)
+    except (personas.PersonaError, agents.AgentError) as e:
+        return await _personas_panel(request, error=e.message)
+    return await _personas_panel(request)
 
 
 @router.post("/personas/{agent_id}/rename", response_class=HTMLResponse)

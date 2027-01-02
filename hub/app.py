@@ -13,7 +13,7 @@ from fastapi import FastAPI, Request, Response
 from starlette.middleware.gzip import GZipMiddleware
 
 from hub import alive, board, claude_signin, clockguard, keeper_beat, machine_memory
-from hub.agents import passport, personas
+from hub.agents import passport, personas, personas_requests
 from hub.agents.brain_hook import from_settings as brain_hook
 from hub.agents.personas_api import router as personas_router
 from hub.agents.router import router as agents_router
@@ -558,6 +558,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     personas.configure(
         settings.chat_keys
     )  # before the tool sets are built: they carry persona or not
+    personas_requests.configure(settings.chat_names)
     mcp_skills.configure(
         settings.mcp_skills
     )  # likewise: the skills extension is part of a tool set
