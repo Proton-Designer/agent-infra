@@ -27,7 +27,6 @@ def test_remove_in_activity_removes_the_member_a_lead_added() -> None:
     try:
         db = tmp / "hub.db"
         owner = qa.hub_cli(tmp, db, "init")
-        lead = qa.hub_cli(tmp, db, "agent", "create", LEAD, "--kind", "claude_code")
         hub, port = qa.start_hub_free(tmp, db)
         base = f"http://127.0.0.1:{port}"
 
@@ -36,7 +35,9 @@ def test_remove_in_activity_removes_the_member_a_lead_added() -> None:
             assert r.status_code == 201, r.text
 
         members = [{"key": "lead", "role_title": "Team lead", "role_key": "lead", "model": "opus"}]
-        post(owner, "/v1/teams", {"id": "kg", "name": "Kg", "kind": "claude_code", "host": "mini", "home_dir": "~/dev/kg", "purpose": "tries the button", "members": members})  # fmt: skip
+        post(owner, "/v1/teams", {"id": "kg", "name": "Kg", "kind": "claude_code", "host": "mini", "home_dir": "/Users/someone/dev/kg", "purpose": "tries the button", "members": members})  # fmt: skip
+        # after the team: an id that is taken already would give the lead another one
+        lead = qa.hub_cli(tmp, db, "agent", "create", LEAD, "--kind", "claude_code")
         post(lead, "/v1/teams/kg/members", {"role_title": "Scribe", "role_key": "engineer", "model": "sonnet"})  # fmt: skip
 
         browser = qa.start_browser(exe, tmp, 0)
