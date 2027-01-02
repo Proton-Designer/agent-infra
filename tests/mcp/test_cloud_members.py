@@ -402,6 +402,12 @@ def vendor(x: Scene) -> list[str]:
         return ["8.8.8.8"]
 
     wake = x.env.app.state.wake
+
+    async def idle() -> bool:
+        return True
+
+    # the hub's own loop looks no more: `later` does, alone, as the one loop of a running hub would
+    x.env.__dict__["look"], wake.tick = wake.tick, idle
     wake._http = httpx.AsyncClient(transport=httpx.MockTransport(answers))
     wake._secret = lambda _item: "tok"
     wake._resolve = public
@@ -430,9 +436,10 @@ async def later(x: Scene) -> None:
     real = type(wake)._now
     ahead = x.env.__dict__.setdefault("ahead", [0.0])
     ahead[0] += 700
+    await asyncio.sleep(0.3)  # the message is rung as it is posted: let that be done before the look
     wake._now = lambda: real(wake) + ahead[0]
-    await wake.tick()
-    for _ in range(200):  # the hub's own tick may have taken it first, and be posting it still
+    await x.env.__dict__["look"]()
+    for _ in range(200):  # a ring rung at once is posted on the side
         if not await x.db.fetchone("SELECT 1 FROM wake_log WHERE error='pending'"):
             return
         await asyncio.sleep(0.01)
