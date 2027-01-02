@@ -488,7 +488,7 @@ EXEMPT = {
     "hub_teams/supervisor.py:apply_edit": "to the agent that was edited",
     "hub_teams/supervisor.py:check_build_room": "to the leads, once a day (tests/scripts/test_disk_sweep.py)",
     "hub_teams/supervisor.py:check_record": "to the team's lead",
-    "hub_teams/supervisor.py:send": "in check_signins: hub_teams/signins.py:due, driven above; in check_memory: hub_teams/history.py:warn, once a day (tests/hub_teams/test_history.py)",
+    "hub_teams/supervisor.py:send": "two of that name: history.warn, once a day per line (tests/hub_teams/test_history.py), and check_signins: signins.due",
 }
 # how often each of them sends, where it is not once: the calls in it, and for a helper (`_tell`) the calls of it in its own file
 SENDS: dict[str, int] = {
