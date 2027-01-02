@@ -15,8 +15,10 @@ bash setup-linux.sh <machine> <hub-url>               # e.g. workbench https://h
 
 `scripts/setup-linux.sh` is enough on its own: without a checkout beside it, it clones one to `~/agent-infra` (`AGENT_INFRA_DIR`). It
 installs the packages, uv (one pinned version, checked against its sum), uv's own Python 3.12 with the hub's packages, and the services. A checkout that is there
-is used as it is, never updated, and a `.venv` in it keeps its Python and every package: only what the hub needs and is missing is
-added. It may run again at any time and then changes only what is missing.
+is used as it is, never updated, and a `.venv` in it keeps its Python and every package
+that `uv.lock` does not name. Packages that the lock names are added, or set to the lock's version: the script lists each one that
+changes ("old -> new") before it does so. A `.venv` whose Python does not run is moved aside to `.venv.old-<date>`, never built over;
+delete that folder when you don't need it. It may run again at any time and then changes only what is missing.
 
 It cannot do these for you. It lists what is left under NEEDS YOU; do it and run it again:
 

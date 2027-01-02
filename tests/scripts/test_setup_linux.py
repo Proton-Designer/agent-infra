@@ -272,10 +272,47 @@ def test_an_environment_that_is_there_keeps_its_python_and_its_packages(box, tmp
         for x in box.calls("uv")
         if x.startswith(("sync", "venv", "python")) and "--check" not in x
     ]
-    assert did == (
-        ["sync -q --frozen --no-dev --inexact --python .venv/bin/python"] if lacks else []
+    sync = "sync --frozen --no-dev --inexact --python .venv/bin/python"
+    assert did == ([f"{sync} --dry-run", f"{sync} -q"] if lacks else [])
+    assert ("the others stay as they were" if lacks else "left as it is") in r.stdout
+    assert " -> " not in r.stdout and not list(repo.glob(".venv.old-*"))
+
+
+def test_a_package_at_another_version_is_named_before_it_changes(box, tmp_path):
+    repo = checkout(box, tmp_path)
+    venv_python(repo)
+    box.fake(  # the words of uv 0.11.32
+        "uv",
+        LOGGED
+        + """case "$*" in
+  *--check*) exit 1 ;;
+  *--dry-run*) printf 'Would uninstall 1 package\\nWould install 2 packages\\n - sample==1.1.1\\n + sample==2.0.0\\n + fresh==3.1\\n' >&2 ;;
+  sync*) echo "SYNCED" ;;
+esac
+""",
     )
-    assert ("none was removed" if lacks else "left as it is") in r.stdout
+    r = box.run(repo / "scripts/setup-linux.sh", "workbench", URL)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "        sample 1.1.1 -> 2.0.0\n" in r.stdout and "fresh" not in r.stdout
+    assert r.stdout.index("sample 1.1.1") < r.stdout.index("SYNCED")
+    assert "1 of them from another version" in r.stdout
+
+
+@pytest.mark.parametrize("gone", [False, True])
+def test_an_environment_that_does_not_run_is_moved_aside(box, tmp_path, gone):
+    repo = checkout(box, tmp_path)
+    venv_python(repo, "#!/bin/bash\nexit 1\n")
+    if gone:  # as after an upgrade: the link to its Python leads nowhere
+        (repo / ".venv/bin/python").unlink()
+        (repo / ".venv/bin/python").symlink_to("/nowhere/python3")
+    (repo / ".venv/mine").write_text("kept")
+    made = "test ! -e .venv && mkdir -p .venv/bin && printf '#!/bin/bash\\n' > .venv/bin/python && chmod +x .venv/bin/python"
+    box.fake("uv", LOGGED + f'[ "$1" = sync ] && {{ {made} || exit 9; }}\nexit 0\n')
+    r = box.run(repo / "scripts/setup-linux.sh", "workbench", URL)
+    assert r.returncode == 0, r.stdout + r.stderr
+    (old,) = repo.glob(".venv.old-*")
+    assert (old / "mine").read_text() == "kept" and not (repo / ".venv/mine").exists()
+    assert f"moved to {old}" in r.stdout
 
 
 def test_an_environment_that_cannot_run_the_hub_is_not_replaced(box, tmp_path):
