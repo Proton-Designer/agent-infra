@@ -18,7 +18,9 @@ from tests.delivery.conftest import hub  # noqa: F401
 from tests.teams.test_derive import work
 from tests.teams.test_truth import card, commit, git, merge, repo, setup, state_of  # noqa: F401
 
-OFF: Any = SimpleNamespace(scope_reader="off", sorter_accounts=["/x"], sorter_claude="claude")
+OFF: Any = SimpleNamespace(
+    scope_reader="off", scope_spec_folders=[], sorter_accounts=["/x"], sorter_claude="claude"
+)
 
 
 async def ask(hub, task: str, text: str) -> None:
@@ -60,9 +62,10 @@ async def test_the_lead_sees_it_and_nobody_else_and_nothing_else_happens(hub, re
     assert [(f["kind"], f["file"]) for f in on_card["found"]] == [("outside", "bell.txt")]
     assert (
         "1 to look at" in on_card["text"]
-        and in_list.startswith("1 to look at")
-        and "outside bell.txt" in in_list
+        and in_list["text"].startswith("1 to look at")
+        and "outside bell.txt" in in_list["text"]
     )
+    assert on_card["trust"] == in_list["trust"] == "untrusted_peer_content"  # a model's words: data
     for who in ("e1", "e2", "owner"):
         assert await seen(team, who, task) == (None, None), who
     after = await hub.db.fetchone("SELECT COUNT(*) AS n FROM messages")
@@ -156,7 +159,7 @@ async def test_another_model_reads_it_only_when_switched_on(hub, repo, tmp_path,
     async with hub.db.write() as c:
         await c.execute("UPDATE team_members SET model=?", (writer,))
     exe, called = fake_claude(tmp_path, ANSWER)
-    settings: Any = SimpleNamespace(scope_reader=switch, sorter_accounts=[str(tmp_path)], sorter_claude=exe)  # fmt: skip
+    settings: Any = SimpleNamespace(scope_reader=switch, scope_spec_folders=[], sorter_accounts=[str(tmp_path)], sorter_claude=exe)  # fmt: skip
     await scope.sweep(hub.db, settings)
     got = (await seen(team, "lead", task))[0]
     if not model:
@@ -170,7 +173,7 @@ async def test_a_second_model_that_does_not_answer_leaves_the_rules(hub, repo, t
     team = await setup(hub, repo)
     task = await in_review(hub, team, repo, may="clock.txt", files=("clock.txt", "bell.txt"))
     exe, _ = fake_claude(tmp_path, "not json")
-    settings: Any = SimpleNamespace(scope_reader="on", sorter_accounts=[str(tmp_path)], sorter_claude=exe)  # fmt: skip
+    settings: Any = SimpleNamespace(scope_reader="on", scope_spec_folders=[], sorter_accounts=[str(tmp_path)], sorter_claude=exe)  # fmt: skip
     await scope.sweep(hub.db, settings)
     got = (await seen(team, "lead", task))[0]
     assert got["read_by"] == "rules" and "did not answer" in got["note"] and len(got["found"]) == 1
@@ -179,3 +182,36 @@ async def test_a_second_model_that_does_not_answer_leaves_the_rules(hub, repo, t
 def test_a_renamed_file_is_not_a_deleted_one():
     said = "M\0a.py\0R100\0tests/old.py\0tests/new.py\0D\0tests/gone.py\0"
     assert scope._changed(said) == [("M", "a.py"), ("R", "tests/new.py"), ("D", "tests/gone.py")]
+
+
+async def test_a_spec_is_read_only_where_specs_may_be(hub, repo, tmp_path):
+    """Whoever writes a card names the path: it must not carry a file out of its folder."""
+    away = tmp_path / "away"
+    away.mkdir()
+    (away / "secret.md").write_text("may_touch: bell.txt")
+    (repo / "spec.md").write_text("may_touch: clock.txt")
+    (repo / "link.md").symlink_to(away / "secret.md")
+    (repo / "up.md").symlink_to(repo / "spec.md")
+    here = [str(repo)]
+    for path, folders, read in (
+        (repo / "spec.md", here, "clock.txt"),
+        (repo / "up.md", here, "clock.txt"),  # a link that stays inside
+        (away / "secret.md", here, ""),
+        (repo / "link.md", here, ""),  # a link that leads outside
+        (repo / ".." / "away" / "secret.md", here, ""),
+        (repo / "gone.md", here, ""),
+        (away / "secret.md", [*here, str(away)], "bell.txt"),  # a folder from the setting
+        (away / "secret.md", [*here, ""], ""),
+    ):
+        text, said = await scope.task_of(f"Fix the clock\n\nSpec: {path}", folders)
+        if read:
+            assert read in text and not said, path
+        else:
+            assert "bell" not in text and "spec not read" in said, path
+
+    team = await setup(hub, repo)
+    task = await in_review(hub, team, repo, may="clock.txt", files=("clock.txt", "bell.txt"))
+    await ask(hub, task, f"Fix the clock\n\nmay_touch: clock.txt\nSpec: {away / 'secret.md'}")
+    await scope.sweep(hub.db, OFF)
+    got = (await seen(team, "lead", task))[0]
+    assert "spec not read" in got["note"] and [f["file"] for f in got["found"]] == ["bell.txt"]

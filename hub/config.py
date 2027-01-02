@@ -228,6 +228,9 @@ class Settings(BaseSettings):
     sorter_claude: str = "claude"  # the CLI, best as an absolute path
     # item 42: a change in review is also read by another model than its writer's (hub/teams/scope.py); by rule it always is
     scope_reader: Literal["off", "on"] = "off"
+    scope_spec_folders: Annotated[
+        list[str], NoDecode
+    ] = []  # where a card's "Spec:" file may be, beside its repository
     drive_own_accounts: Annotated[list[str], NoDecode] = []  # the hub's own service account(s)
     # the folder of the Messages reader, the one program with Full Disk Access (docs/board/MINI-SETUP.md E)
     messages_reader: str = "/Library/agent-infra-messages"
@@ -237,6 +240,7 @@ class Settings(BaseSettings):
     @field_validator(
         "collect_calendars",
         "sorter_accounts",
+        "scope_spec_folders",
         "plan_accounts",
         "plan_account_aliases",
         "drive_own_accounts",

@@ -32,7 +32,7 @@ def test_the_rules():
     diff = "\n".join(
         (
             "+++ b/tests/test_a.py", "+@pytest.mark.skip(reason='later')", "+    x = 1",
-            "+    if not exe:", "+        pytest.skip('no browser')",
+            "+@pytest.mark.skipif(sys.platform == 'linux', reason='macOS only')", "+    if not exe:", "+        pytest.skip('no browser')",
             "+++ b/tests/test_new.py", "+    pytest.skip('no browser')",
             "+++ b/hub/clock.py", "+pytest.skip('not a test')",
         )

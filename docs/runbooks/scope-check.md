@@ -9,6 +9,8 @@ nobody is rung, no message is sent.
 - **By another model than the writer's, off by default:** `HUB_SCOPE_READER=on`. Opus reads Sonnet's work and Sonnet reads Opus's, on the
   first account of `HUB_SORTER_ACCOUNTS`. One session per new commit in review, one at a time. It gets the card, its spec file, the commit
   messages and up to 160,000 characters of the diff. What it says counts only if it points at a real line of the diff; "left out" has no line.
+- **A spec file** (`Spec: /path/x.md` on the card) is read only from the card's repository and from the folders in `HUB_SCOPE_SPEC_FOLDERS` (empty by
+  default), links followed, `.md` up to 100 KB. Otherwise the card says "spec not read" and only its own words are used.
 - **"scope not checked":** a repository the hub does not read, a commit that is gone, a branch that is already on main. Only the card says so.
 
 It sees changes in git only. Files deleted on disk that git does not hold are not in any diff.

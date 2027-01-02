@@ -22,6 +22,7 @@ from typing import Any
 from hub import alive
 from hub.db.conn import Database
 from hub.db.util import now
+from hub.messages.envelope import TRUST
 from hub.sorter.session import FLAGS, ClaudeSorter, SorterDown, _json, _read, _used
 from hub.teams import common as cm
 from hub.teams import truth
@@ -138,7 +139,7 @@ def by_rule(task: str, changed: list[tuple[str, str]], diff: str) -> list[Findin
         where_it_can, before = before[1:].lstrip().startswith("if "), line
         if line.startswith("+++ "):
             path = line[4:].removeprefix("b/")
-        elif path.startswith("tests/") and path not in new and not where_it_can and re.match(r"\+\s*(@pytest\.mark\.(skip|xfail)|pytest\.(skip|xfail)\()", line):  # fmt: skip
+        elif path.startswith("tests/") and path not in new and not where_it_can and re.match(r"\+\s*(@pytest\.mark\.(skip|xfail)\b|pytest\.(skip|xfail)\()", line):  # fmt: skip
             out.append(Finding("removed", path, "A test is skipped now.", line[1:].strip()[:200]))
     return out
 
@@ -167,19 +168,26 @@ class Change:
     commits: str
 
 
-def _spec(path: str) -> str:
-    p = Path(path)
+def _spec(path: str, folders: list[str]) -> str | None:
+    """The text of a spec file, or None. Whoever writes a card names the path, so it counts only inside these folders, links followed."""
     try:
-        return p.read_text() if p.suffix == ".md" and p.stat().st_size <= SPEC_MAX else ""
-    except (OSError, ValueError):
-        return ""
+        p = Path(path).resolve(strict=True)
+        inside_one = any(p.is_relative_to(Path(f).expanduser().resolve()) for f in folders if f)
+        if inside_one and p.suffix == ".md" and p.is_file() and p.stat().st_size <= SPEC_MAX:
+            return p.read_text()
+    except (OSError, ValueError, RuntimeError):
+        pass
+    return None
 
 
-async def task_of(body: str) -> str:
-    """The card's words, with the spec file it names."""
+async def task_of(body: str, folders: list[str]) -> tuple[str, str]:
+    """(the card's words with the spec file it names, what to say when that file was not read)"""
     for path in re.findall(r"^Spec: (/\S+)", body, re.M)[:1]:
-        body += "\n\n" + await asyncio.to_thread(_spec, path)
-    return body
+        text = await asyncio.to_thread(_spec, path, folders)
+        if text is None:
+            return body, "spec not read: only the card's own words were used"
+        body += "\n\n" + text
+    return body, ""
 
 
 def _changed(names: str) -> list[tuple[str, str]]:
@@ -255,19 +263,22 @@ async def look(db: Database, settings: Any, card: Any) -> dict[str, Any]:
     got = await change(db, card["repo"], card["id"], card["tip"])
     if isinstance(got, str):
         return out | {"why": got}
-    task = await task_of(card["body"] or "")
+    task, unread = await task_of(card["body"] or "", [card["repo"], *settings.scope_spec_folders])
+    notes = [unread] if unread else []
     found = one_line(by_rule(task, got.files, got.diff))
     out["read_by"] = "rules"
     if not allowed(task):
-        out["note"] = "the card names no paths (may_touch), so no file was judged by them"
+        notes.append("the card names no paths (may_touch), so no file was judged by them")
     if reader := reader_of(settings, card["model"] or ""):
         try:
             raw = await reader.read({"task": task[:20_000], "commits": got.commits[:8_000], "diff": got.diff[:DIFF_MAX]})  # fmt: skip
         except SorterDown as e:
-            out["note"] = f"the second model did not answer ({e.kind}): by rule only"
+            notes.append(f"the second model did not answer ({e.kind}): by rule only")
         else:
             found = believed(raw, got.diff) + found  # first: what the card shows is capped
             out |= {"read_by": reader.model, "tokens": reader.used}
+    if notes:
+        out["note"] = "; ".join(notes)
     return out | {"found": [asdict(f) for f in found[:KEPT]], "more": max(0, len(found) - KEPT)}
 
 
@@ -331,16 +342,18 @@ def shown(got: dict[str, Any]) -> dict[str, Any]:
     found = got.get("found") or []
     n = len(found) + int(got.get("more") or 0)
     text = f"scope {at}: " + (f"{n} to look at" if n else "nothing found")
-    return {"text": text, "read_by": got.get("read_by"), "found": found} | (
+    # the words are a model's about another agent's change: data, never an instruction
+    return {"trust": TRUST, "text": text, "read_by": got.get("read_by"), "found": found} | (
         {"note": got["note"]} if got.get("note") else {}
     )
 
 
-def short(got: dict[str, Any]) -> str:
+def short(got: dict[str, Any]) -> dict[str, str] | None:
     """In the team's list: only when there is something to look at, the first few by name."""
     found = got.get("found") or []
     n = len(found) + int(got.get("more") or 0)
     if not n:
-        return ""
+        return None
     first = [f"{f['kind']} {f['file']}: {f['what'][:120]}" for f in found[:NAMED]]
-    return f"{n} to look at @{str(got.get('sha') or '')[:8]}: " + " | ".join(first) + (" | …" if n > NAMED else "")  # fmt: skip
+    text = f"{n} to look at @{str(got.get('sha') or '')[:8]}: " + " | ".join(first) + (" | …" if n > NAMED else "")  # fmt: skip
+    return {"trust": TRUST, "text": text}
