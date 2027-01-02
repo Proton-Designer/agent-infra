@@ -20,6 +20,7 @@ SEE_ALL = ("-c", "status.showUntrackedFiles=all")
 # what may be lost with a worktree: caches, its own virtualenv, the hub's per-worktree card binding
 # work git has stopped in the middle of: the folder looks clean and its state would go with it
 UNFINISHED = ("rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG")  # fmt: skip
+LOOK_S = 120
 JUNK = {".venv", "__pycache__", ".pytest_cache", ".ruff_cache", ".pyright", ".DS_Store", ".agent-team", "node_modules"}  # fmt: skip
 
 
@@ -31,8 +32,13 @@ class Worktree:
     locked: bool
 
 
-def git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=False)  # fmt: skip
+def git(repo: Path, *args: str, limit: float | None = None) -> subprocess.CompletedProcess[str]:
+    """`limit`: seconds; over it is a failure like any other. A look starts no program that the repository's settings name (fsmonitor)."""
+    command = ["git", "-c", "core.fsmonitor=false", "-C", str(repo), *args]
+    try:
+        return subprocess.run(command, capture_output=True, text=True, check=False, timeout=limit)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(command, 124, "", "git took too long")
 
 
 def listed(repo: Path) -> list[Worktree]:
@@ -76,7 +82,18 @@ def busy_paths() -> set[str] | None:
     except (OSError, subprocess.SubprocessError):
         return None
     found = {line[1:] for line in done.stdout.splitlines() if line.startswith("n/")}
-    return found or None
+    return both_spellings(found) or None
+
+
+def both_spellings(busy: set[str]) -> set[str]:
+    """A path as the process named it AND as it resolves: lsof names a socket by the path it was bound with (/var/folders/...), a
+    folder that is looked at is /private/var/folders/... . Compared in one spelling only, a folder in use reads as unused."""
+    out = set(busy)
+    for path in busy:
+        out.add(os.path.realpath(path))
+        if path.startswith(("/private/var/", "/private/tmp/")):  # macOS: /var and /tmp lead there
+            out.add(path.removeprefix("/private"))
+    return out
 
 
 def in_use(folder: Path, busy: set[str]) -> bool:
@@ -106,27 +123,32 @@ def kept_because(wt: Worktree, others: list[Worktree], busy: set[str] | None) ->
         link = other.path / ".venv"
         if other.path != wt.path and link.is_symlink() and link.resolve().is_relative_to(mine):
             return f"{other.path.name} uses its .venv"
+    return changed_files(wt.path)
+
+
+def changed_files(path: Path, rebuilt: frozenset[str] = frozenset()) -> str:
+    """What is not in a commit here, "" when there is nothing. `rebuilt`: more names that count as a cache when git ignores them."""
     # no optional locks: looking must not rewrite the index, whose age says when the worktree was last worked in
-    flags = git(wt.path, "ls-files", "-v", "-z")
+    flags = git(path, "ls-files", "-v", "-z", limit=LOOK_S)
     # a lower-case tag (assume-unchanged) or S (skip-worktree): git would not report a change to that file
     if flags.returncode or any(
         e and (e[0].islower() or e[0] == "S") for e in flags.stdout.split("\0")
     ):
         return "files git is told not to look at"
     done = git(
-        wt.path, *SEE_ALL, "--no-optional-locks", "status", "--porcelain", "--ignored",
-        "--untracked-files=all", "--ignore-submodules=none", "-z",
+        path, *SEE_ALL, "--no-optional-locks", "status", "--porcelain", "--ignored",
+        "--untracked-files=all", "--ignore-submodules=none", "-z", limit=LOOK_S,
     )  # fmt: skip
     if done.returncode:
         return "git status failed"
     for entry in filter(None, done.stdout.split("\0")):
         mark, name = entry[:2], entry[3:].rstrip("/")
-        if mark == "??" and name == ".venv" and (wt.path / name).is_symlink():
+        if mark == "??" and name == ".venv" and (path / name).is_symlink():
             continue  # the link to a shared virtualenv: .gitignore's `.venv/` does not match a link
         if mark != "!!":
             return "uncommitted or untracked files"
         parts = name.split("/")
-        if not (JUNK & set(parts) or name.endswith(".pyc")):
+        if not ((JUNK | rebuilt) & set(parts) or name.endswith(".pyc")):
             return f"an ignored file that is not a cache: {name[:80]}"
     return ""
 

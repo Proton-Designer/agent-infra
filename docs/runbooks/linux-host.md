@@ -68,9 +68,10 @@ From a shell without a login session (`sudo -u`), set `XDG_RUNTIME_DIR=/run/user
 
 ## Its place and name in the console
 
-A team can be made on every machine whose supervisor reports in and says that both services run; nothing is listed in the code. One
+A team can be made on every machine whose supervisor reports in; nothing is listed in the code. One whose older supervisor says nothing
+about the two services can be picked too, with a note. One
 that lacks a service is shown with the reason and cannot be picked. One that may sleep (any but `HUB_ALWAYS_ON_MACHINES`) can be picked
-while it is silent, if its services ran at its last report: the team starts when it wakes. It goes by its id ("Workbench"); for another name set `HUB_MACHINE_NAME` for the
+while it is silent, unless its last report named one of them as down: the team starts when it wakes. It goes by its id ("Workbench"); for another name set `HUB_MACHINE_NAME` for the
 supervisor: `systemctl --user edit agent-infra-team-supervisor.service`, and there `[Service]` and `Environment="HUB_MACHINE_NAME=My bench"`.
 
 ## The Machines page
