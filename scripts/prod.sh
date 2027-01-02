@@ -278,7 +278,8 @@ case "$cmd" in
     say() { echo ">> $*"; printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >>"$dlog"; }
     # the folder that older code knows (its deploys take it, its readers look for it); `ours` in it: the flock decides
     old="$DATA/deploy.lock"
-    born() { /bin/ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' | sed 's/ $//'; }  # when a process started; "" = none
+    # when a process started; "" = none, or only its entry is left (state Z: it ended and nobody has collected it yet)
+    born() { /bin/ps -o stat= -o lstart= -p "$1" 2>/dev/null | awk '$1 !~ /^Z/ { $1 = ""; sub(/^ +/, ""); print }'; }
     if [ -e "$old" ]; then
       if [ -e "$old/ours" ]; then
         was_pid=""; was_born=""; read -r was_pid was_born <"$old/ours" || true

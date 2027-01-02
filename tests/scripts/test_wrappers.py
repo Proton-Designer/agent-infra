@@ -52,6 +52,7 @@ OTHER = {
     "weekly-drills.sh",  # SELFTEST-EXERCISE: runs real drills; tests/scripts/test_selftest_weekly.py runs it against fake drills
     "weekly-probe.sh",  # DMs live agents; tests/scripts/test_selftest_weekly.py covers selftest_weekly.py against a fake hub
     "setup-claude-mcp.sh",  # no --help, and it changes account settings: tests/scripts/test_setup_claude_mcp.py
+    "setup-linux.sh",  # needs apt, systemd and a hub: tests/scripts/test_setup_linux.py runs it against fakes
     "setup-macbook.sh",  # needs a Keychain, launchd and a hub: tests/scripts/test_setup_macbook.py runs it against fakes
     "redteam-due.sh",  # runs uv run python scripts/redteam_due.py; tested in test_redteam_due.py + test_selftest.py
     "tailscale-expose.sh",

@@ -25,7 +25,7 @@ Tokens are files, one per agent, in `~/.local/state/agent-teams/tokens/` (`TEAMS
 0600, both the supervisor's user. A file or folder that is not private is not read, and the reason is said without the token.
 Store the provisioner's token as the file `team-provisioner` there (write it with `umask 077`; never pass it as an argument).
 Managed settings are `/etc/claude-code/managed-settings.json`. A Mac keeps using the Keychain and never reads these files.
-Not there yet: service units and a setup script, and the readings of the Machines page.
+Setting one up from nothing, its systemd services and WSL2: [linux-host.md](linux-host.md).
 
 ## What a member is
 * Identity `<team>-<role>-<n>`, kind `claude_code`, tier local; scopes: lead/manager `hub:read hub:send hub:rooms hub:tasks hub:directives`, others `hub:read hub:send hub:tasks`.

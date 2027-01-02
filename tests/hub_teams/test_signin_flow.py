@@ -122,7 +122,8 @@ def alive(pid: int) -> bool:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
-    return True
+    # Z: it ended, and the machine's first process has not collected it yet (seconds on a busy Linux machine)
+    return subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()[:1] != "Z"  # fmt: skip
 
 
 def test_start_link_code_and_the_agents_are_looked_after(box):

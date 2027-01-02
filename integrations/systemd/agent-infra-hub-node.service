@@ -1,0 +1,32 @@
+# hub-node on a Linux host: carries out local wake actions (resume / tmux) for the Agent Hub. The Mac's twin is
+# integrations/launchd/com.agent-infra.hub-node.plist. install-units.sh fills the __NAMES__. No secret lives here: the token is a file
+# only this user can read, and without it the unit is not started at all.
+[Unit]
+Description=Agent Hub: hub-node
+ConditionPathExists=__HOME__/.local/state/agent-hub/node.token
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+WorkingDirectory=__REPO__
+ExecStart=__REPO__/.venv/bin/python -m hub_node
+Environment=HUB_NODE_MACHINE=__MACHINE__
+Environment=HUB_NODE_URL=__HUB_URL__
+Environment=HUB_NODE_TOKEN_FILE=__HOME__/.local/state/agent-hub/node.token
+Environment=HUB_NODE_REPO=__REPO__
+Environment=HUB_NODE_UV=__UV__
+Environment=HUB_NODE_CLAUDE=__CLAUDE__
+Environment=HUB_NODE_TMUX=__TMUX__
+Environment=HUB_REPO=__REPO__
+Environment=HUB_MACHINE=__MACHINE__
+Environment=VIRTUAL_ENV=__REPO__/.venv
+Environment=PATH=__PATH__
+UMask=0077
+Restart=always
+RestartSec=10
+# a stop or an update ends the service alone, never a tmux server or a session that was started from it
+KillMode=process
+OOMPolicy=continue
+
+[Install]
+WantedBy=default.target

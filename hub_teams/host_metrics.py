@@ -5,7 +5,7 @@ Cheap on purpose: a few sysctl reads, one vm_stat, one `ps`, and CPU from the ke
 executable the kernel is running (libproc), never from the command line, which holds arguments, paths and rewritten titles; the
 command line is only matched to pick a fixed label (which python is the Jarvis listener) and none of its text is ever used. Every
 part is optional: a command that fails leaves its fields out rather than failing the report. Parsers are pure so they can be
-tested on captured text."""
+tested on captured text. Everything here is for macOS; a Linux machine gives the same fields by hub_teams/linux_metrics.py."""
 
 from __future__ import annotations
 
@@ -14,10 +14,14 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 from collections.abc import Callable
 from typing import Any
 
+from hub_teams import linux_metrics
+
+PLATFORM = sys.platform
 TOP_N = 3
 GIB = 1024**3
 
@@ -176,6 +180,8 @@ class _RUsage(ctypes.Structure):  # struct rusage_info_v0: the fields up to ri_p
 
 def exe_of(pid: int) -> str:
     """The path of the executable the kernel is running for `pid` ("" when it will not say). Never taken from the command line."""
+    if PLATFORM == "linux":
+        return linux_metrics.exe_of(pid)
     try:
         lib = ctypes.CDLL("/usr/lib/libproc.dylib")
         buf = ctypes.create_string_buffer(4096)
@@ -186,6 +192,8 @@ def exe_of(pid: int) -> str:
 
 
 def footprint_of(pid: int) -> int | None:
+    if PLATFORM == "linux":
+        return linux_metrics.footprint_of(pid)
     try:
         lib = ctypes.CDLL("/usr/lib/libproc.dylib")
         info = _RUsage()
@@ -200,6 +208,8 @@ def footprint_of(pid: int) -> int | None:
 
 def cpu_ticks() -> tuple[int, int] | None:
     """(busy, total) CPU ticks since boot from host_statistics(HOST_CPU_LOAD_INFO)."""
+    if PLATFORM == "linux":
+        return linux_metrics.cpu_ticks()
     try:
         lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
         info = (ctypes.c_uint32 * 4)()  # user, system, idle, nice
@@ -279,6 +289,8 @@ class Collector:
         return self.run(["/usr/sbin/sysctl", "-n", name]).strip()
 
     def _static_facts(self) -> dict[str, Any]:
+        if not self._static and PLATFORM == "linux":
+            self._static = linux_metrics.static_facts()
         if not self._static:
             s: dict[str, Any] = {}
             if chip := self._sysctl("machdep.cpu.brand_string"):
@@ -291,8 +303,8 @@ class Collector:
             self._static = s
         return self._static
 
-    def collect(self) -> dict[str, Any]:
-        out = dict(self._static_facts())
+    def _mac(self) -> dict[str, Any]:
+        out: dict[str, Any] = {}
         up = parse_boottime(self._sysctl("kern.boottime"), self.clock())
         if up is not None:
             out["uptime_s"] = up
@@ -305,6 +317,16 @@ class Collector:
         free = parse_free_pct(self.run(["/usr/bin/memory_pressure", "-Q"]))
         if free is not None:
             out["free_pct"] = free
+        if power := parse_power(self.run(["/usr/bin/pmset", "-g", "batt"])):
+            out["power"] = power
+        down = services_down(self.host, parse_launchctl_list(self.run(["/bin/launchctl", "list"])))
+        if down is not None:
+            out["services"] = {"down": down}  # [] = every core service is running
+        return out
+
+    def collect(self) -> dict[str, Any]:
+        out = dict(self._static_facts())
+        out |= linux_metrics.readings(self.run) if PLATFORM == "linux" else self._mac()
         ticks = cpu_ticks()
         if (cpu := cpu_percent(self._ticks, ticks)) is not None:
             out["cpu_pct"] = cpu
@@ -318,11 +340,6 @@ class Collector:
             out["disk"] = {"free": d.free, "total": d.total}
         except OSError:
             pass
-        if power := parse_power(self.run(["/usr/bin/pmset", "-g", "batt"])):
-            out["power"] = power
         if rows := parse_ps(self.run(["/bin/ps", "-axww", "-o", "pid=,rss=,args="])):
             out["top"] = top_processes(rows, footprint_of, exe_of)
-        down = services_down(self.host, parse_launchctl_list(self.run(["/bin/launchctl", "list"])))
-        if down is not None:
-            out["services"] = {"down": down}  # [] = every core service is running
         return out

@@ -28,6 +28,7 @@
 | [slack-doorbell.md](slack-doorbell.md) | Slack doorbell for Spectre |
 | [slack-ring.md](slack-ring.md) | Spectre ring (Slack web session) |
 | [agent-teams-host.md](agent-teams-host.md) | Agent teams, host side: provisioning engine, launcher, team-supervisor (restart, compaction, usage), hub-node `team_launch` |
+| [linux-host.md](linux-host.md) | A Linux computer (also Windows with WSL2) as a host for agent teams: set-up script, tokens, services, logs |
 | [duet-doorbell.md](duet-doorbell.md) | Duet doorbell: `github_comment` wake (PR comment), lapse alert |
 | [wake-http.md](wake-http.md) | ntfy and routine wakes |
 | [voice.md](voice.md) | Voice agents (ElevenLabs, Vapi, LiveKit, OpenAI Realtime): three-tool subset |
