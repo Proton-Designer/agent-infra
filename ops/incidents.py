@@ -1,5 +1,6 @@
 """THE LIST OF WHAT WENT WRONG (phase 7): `<data>/run/incidents.jsonl`, one line each, and this is the only thing that writes it.
-A line: {id, at, key, what, did, held: true|false|null, by}. `key` names the service or job and the fault ("hub:keeper",
+A line: {id, at, key, what, did, held: true|false|null, by}, and `changed` when a version changed in the day before (ops/
+versions.py). `key` names the service or job and the fault ("hub:keeper",
 "job:backup"); `what` and `did` are fixed sentences, never the output of a program. The hub reads it and opens a card for what
 comes back (hub/machines/incidents.py).
 
@@ -18,6 +19,8 @@ import time
 import uuid
 
 FILE = "incidents.jsonl"
+VERSIONS = "versions.json"  # written by ops/versions.py; read here, so that this file still needs nothing beside it
+DAY_S = 86400
 MAX_BYTES, TRIM_TO = 5_000_000, 4_000_000
 KEEP_S = 90 * 86400
 KEEP_LAST = 500
@@ -29,10 +32,27 @@ def stamp(now: float) -> str:
     return time.strftime(_AT, time.gmtime(now))
 
 
+def changed(run_dir: str, within_s: float = DAY_S, now: float | None = None) -> list[dict]:
+    """The version changes noted in the last `within_s`, oldest first. Never raises: whoever asks has something more urgent."""
+    now = time.time() if now is None else now
+    try:
+        with open(os.path.join(run_dir, VERSIONS)) as f:
+            got = json.load(f)["changes"]
+        return [c for c in got if 0 <= now - c["at"] <= within_s and all(isinstance(c[k], str) for k in ("tool", "from", "to"))]  # fmt: skip
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return []
+
+
+def words(c: dict) -> str:
+    return f"{c['tool']} {c['from']} to {c['to']}"
+
+
 def add(run_dir: str, key: str, what: str, did: str, held: bool | None, by: str) -> dict:
     """Appends one line and returns it. Raises OSError when it cannot be written; a caller that must go on suppresses it."""
     now = time.time()
     line = {"id": uuid.uuid4().hex, "at": stamp(now), "key": key, "what": what, "did": did, "held": held, "by": by}  # fmt: skip
+    if recent := changed(run_dir, now=now):
+        line["changed"] = [words(c) for c in recent][-4:]
     os.makedirs(run_dir, mode=0o700, exist_ok=True)
     path = os.path.join(run_dir, FILE)
     lock = os.open(path + ".lock", os.O_RDWR | os.O_CREAT, 0o600)

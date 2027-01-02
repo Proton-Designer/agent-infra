@@ -66,7 +66,7 @@ class Rig:
             **os.environ, "DOD": str(self.bin / "dod"), "DRILL_BACKUP": str(self.bin / "drill_backup"),
             "STALE": str(self.bin / "stale"), "TSX": str(self.bin / "tsx"), "FALLBACK": str(self.bin / "fallback"), "TASKCHECK": str(self.bin / "demo"), "POST": str(self.bin / "post"),
             "REDTEAM_DUE": str(self.bin / "redteam_due"),
-            "SECURITY": str(self.bin / "security"), "CAFFEINATE": "", "COST": "", **env,
+            "SECURITY": str(self.bin / "security"), "CAFFEINATE": "", "COST": "", "VERSIONS": "", **env,
         }  # fmt: skip
         e.setdefault("AGENT_INFRA_DATA", str(self.tmp / "data"))  # never the real data dir
         e.pop("HUB_TOKEN_SELFTEST", None)
@@ -452,3 +452,20 @@ def test_a_parked_line_says_so_and_does_not_make_the_run_red(tmp_path):
     assert sp.parked_lines(tmp_path, when) == {"redteam-due"}
     assert sp.parked_lines(tmp_path, datetime(2027, 2, 1, tzinfo=UTC)) == set()
     assert sp.parked_lines(tmp_path / "nothing", when) == set()
+
+
+@pytest.mark.parametrize("says, runs", [("WAKE-DRILL on", True), ("WAKE-DRILL practice", False)])
+def test_after_an_update_the_line_says_it_and_the_wake_drill_runs_only_switched_on(
+    tmp_path, says, runs
+):
+    rig = Rig(tmp_path)
+    rig.tool("wake")
+    (tmp_path / "bin" / "wake").chmod(0o755)
+    noted = tmp_path / "bin" / "versions"
+    noted.write_text(f"#!/bin/sh\nprintf 'UPDATED claude\\n{says}\\n'\n")
+    noted.chmod(0o755)
+    r = rig.run(VERSIONS=str(noted), WAKE_DRILL=str(tmp_path / "bin" / "wake"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    posted = rig.posted.read_text()
+    assert "UPDATED claude" in posted and ("team-wake-drill PASS" in posted) is runs
+    assert ("would run the wake drill" in r.stdout) is not runs
