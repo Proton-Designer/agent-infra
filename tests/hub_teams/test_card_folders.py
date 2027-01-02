@@ -149,3 +149,22 @@ async def test_orders_follow_the_card_and_the_card_shows_what_the_host_saw(tmp_p
         assert (await pipeline.get_task(db, OWNER, card))["folder"]["kept"].startswith("unsaved")
         await seen(later, path="/x/shed-wt/card-1", branch="card/1", gone=True, kept="")
         assert await hub_side.orders(db, "kg2", "mini", later + timedelta(minutes=5)) == {}
+
+
+def test_the_commits_link_points_only_at_what_is_on_github(repo):
+    made = card_folders.make(repo, CARD)
+    path, branch, base = Path(made["path"]), made["branch"], made["base"]
+    assert card_folders.look(repo, CARD, base)["commits"] == 0
+    commit(path, "b.txt")
+    seen = card_folders.look(repo, CARD, base)
+    assert (seen["commits"], seen["url"]) == (1, "")  # no origin
+    git(repo, "remote", "add", "origin", "git@github.com:acme/shed.git")
+    assert card_folders.look(repo, CARD, base)["url"] == ""  # never pushed
+    pushed = git(path, "rev-parse", "HEAD").strip()
+    git(repo, "update-ref", f"refs/remotes/origin/{branch}", pushed)
+    commit(path, "c.txt")
+    seen = card_folders.look(repo, CARD, base)
+    assert seen["url"] == f"https://github.com/acme/shed/compare/{base}...{pushed}"
+    assert (seen["commits"], seen["unpushed"]) == (2, 1)
+    git(repo, "remote", "set-url", "origin", "https://someone:k3y@github.com/acme/shed.git")
+    assert card_folders.look(repo, CARD, base)["url"] == ""  # what is in it is never passed on
