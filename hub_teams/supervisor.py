@@ -40,6 +40,7 @@ from hub_teams import (
     jobs,
     launcher,
     policies,
+    say_once,
     screen,
     selfwatch,
     signin_flow,
@@ -109,6 +110,7 @@ LOST_ALERT_S = 900.0  # without its identity this long: say so (it may never loo
 # DISK-HYGIENE: said under Needs you below the first figure, again a day later while it lasts, over only above the second
 DISK_LOW = 20 * 2**30
 DISK_CLEAR = 25 * 2**30
+DISK_WORSE = (10 * 2**30, 5 * 2**30)  # said again at once under each of these
 DISK_REPEAT_S = 86400.0
 DISK_EVERY_S = 300.0
 HOLD_FILE = (
@@ -223,6 +225,20 @@ HUB_AWAY = (ApiError, httpx.TransportError, ConnectionError, TimeoutError)
 def hub_away(e: BaseException) -> bool:
     """A hub that is not there, or says no, is not this program's fault: its loop still did its pass."""
     return isinstance(e, HUB_AWAY)
+
+
+def _record(file: Path) -> dict[str, Any]:
+    """What a say_once file holds; {} when it is absent or damaged."""
+    try:
+        kept = json.loads(file.read_text())
+    except (OSError, ValueError):
+        return {}
+    return kept if isinstance(kept, dict) else {}
+
+
+def _keep(file: Path, had: dict[str, Any], record: dict[str, Any]) -> None:
+    if record != had:
+        file.write_text(json.dumps(record))
 
 
 class TeamSupervisor:
@@ -679,7 +695,8 @@ class TeamSupervisor:
             )
 
     def check_dialogs(self, spec: TeamSpec, now: float) -> None:
-        """A member never sits at a dialog unnoticed: after 2 minutes its lead (Ayman for the lead) gets one message. Nothing is typed."""
+        """A member never sits at a dialog unnoticed: after 2 minutes its lead gets one message per dialog, and Ayman for the lead one
+        per kind of dialog by the rule of say_once. Nothing is typed."""
         mem = self.reg.memory(spec.slug)
         told = mem.setdefault("dialog_alert", {})
         for m in spec.members:
@@ -701,19 +718,28 @@ class TeamSupervisor:
                 screen, line = "limit", said
             waiting = up and (dialogs.showing_dialog(pane) or bool(screen))
             held = self._for("dialog", spec, m, waiting, now)
+            leads = m.agent_id == spec.lead.agent_id
+            had = told.get(m.agent_id)
             if not waiting:
-                told.pop(m.agent_id, None)
+                if leads and isinstance(had, dict):
+                    told[m.agent_id] = {k: say_once.good(r, now).record for k, r in had.items()}
+                else:
+                    told.pop(m.agent_id, None)
                 continue
             if screen == "login" and live and held >= LOGIN_RELAUNCH_S:  # proven, never a guess
                 if not policies.pane_busy(pane):  # never a member at work
                     self.relaunch_logged_out(spec, m, mem, now)
-            if held < DIALOG_ALERT_S or told.get(m.agent_id):
+            if held < DIALOG_ALERT_S or (had and not leads):
                 continue
-            leads = m.agent_id == spec.lead.agent_id
             to = "ayman" if leads else spec.lead.agent_id
             kind, tool = dialogs.dialog_kind(pane)
             if screen:
                 kind = f"{screen}_screen"
+            kinds: dict[str, Any] = had if isinstance(had, dict) else {}
+            said = say_once.bad(kinds.get(kind), now)
+            if leads and not said.tell:
+                told[m.agent_id] = kinds | {kind: said.record}
+                continue
             try:
                 self.api.send_dm(
                     to,
@@ -738,7 +764,7 @@ class TeamSupervisor:
             except HUB_AWAY as e:
                 self.log("dialog_alert_failed", team=spec.slug, member=m.agent_id, error=str(e))
                 continue  # tried again next tick
-            told[m.agent_id] = True
+            told[m.agent_id] = kinds | {kind: said.record} if leads else True
             self.log("member_dialog", team=spec.slug, member=m.agent_id)
         self.reg.save_memory(spec.slug, mem)
 
@@ -1954,39 +1980,41 @@ class TeamSupervisor:
         free: Callable[[], int] = disk_free,
         cause: Callable[[], str] = disk_cause,
     ) -> None:
-        """One DM to Ayman (his Needs you) while the disk is low. The record is on disk: a restart does not say it again."""
-        said = self.reg.base / "disk_alert.json"
-        left = free()
+        """One DM to Ayman (his Needs you) while the disk is low, by the rule of say_once; again after a day, and at once when it
+        falls under 10 and under 5 GiB. The record is on disk: a restart does not say it again."""
+        file = self.reg.base / "disk_alert.json"
+        had, left = _record(file), free()
         if left >= DISK_CLEAR:
-            said.unlink(missing_ok=True)
+            _keep(file, had, say_once.good(had, now).record)
+        if left >= DISK_LOW:
             return
-        try:
-            last = float(json.loads(said.read_text())["at"])
-        except (OSError, ValueError, KeyError, TypeError):
-            last = 0.0
-        if left >= DISK_LOW or now - last < DISK_REPEAT_S:
+        level = 1 + sum(left < worse for worse in DISK_WORSE)
+        said = say_once.bad(had, now, level=level, remind=DISK_REPEAT_S)
+        if not said.tell:
+            _keep(file, had, said.record)
             return
         line = f"Disk low on {self.host}: {left / 2**30:.1f} GiB free. {cause()}."
         self.api.send_dm("ayman", line, {"kind": "disk_low", "host": self.host})
-        said.write_text(json.dumps({"at": now}))  # only once it was really sent
+        _keep(file, had, said.record)  # only once it was really sent
         self.log("disk_low", free=left)
 
     def check_scratch(self, now: float) -> None:
-        """SCRATCH-SWEEP: one DM a day while a scratchpad on this machine stays over its cap after the sweep (scripts/disk_sweep.py
+        """SCRATCH-SWEEP: one DM a day while a scratchpad on this machine stays over its cap after the sweep, and at once for another
+        scratchpad (say_once; scripts/disk_sweep.py
         writes scratch_over.json; its absence means all is within the cap)."""
-        over_file, said = self.reg.base / "scratch_over.json", self.reg.base / "scratch_alert.json"
+        file = self.reg.base / "scratch_alert.json"
         try:
-            over = json.loads(over_file.read_text())["over"]
+            over = json.loads((self.reg.base / "scratch_over.json").read_text())["over"]
         except (OSError, ValueError, KeyError, TypeError):
-            said.unlink(missing_ok=True)
-            return
-        if not over:
-            return
-        try:
-            last = float(json.loads(said.read_text())["at"])
-        except (OSError, ValueError, KeyError, TypeError):
-            last = 0.0
-        if now - last < DISK_REPEAT_S:
+            over = {}
+        had = _record(file)
+        if "at" in had:  # written before there was a record per scratchpad
+            had = dict.fromkeys(over, had)
+        looks = {p: say_once.bad(had.get(p), now, remind=DISK_REPEAT_S) for p in over}
+        gone = {p: say_once.good(r, now).record for p, r in had.items() if p not in over}
+        kept = {p: r for p, r in gone.items() if r and now - r["at"] < DISK_REPEAT_S}
+        if not any(s.tell for s in looks.values()):
+            _keep(file, had, kept | {p: s.record for p, s in looks.items()})
             return
         worst = sorted(over.items(), key=lambda kv: -float(kv[1].get("bytes", 0)))[:3]
         parts = "; ".join(
@@ -1995,7 +2023,9 @@ class TeamSupervisor:
         )
         line = f"{len(over)} scratchpad(s) on {self.host} stay over their {float(worst[0][1].get('cap', 0)) / 2**30:.0f} GiB cap after the sweep (open or fresh files): {parts}."  # fmt: skip
         self.api.send_dm("ayman", line, {"kind": "scratch_over", "host": self.host})
-        said.write_text(json.dumps({"at": now}))
+        _keep(
+            file, had, kept | {p: say_once.bad({}, now).record for p in over}
+        )  # it names them all
         self.log("scratch_over", count=len(over))
 
     def check_signins(
@@ -2721,10 +2751,12 @@ class TeamSupervisor:
     def _crashloop_alert(
         self, spec: TeamSpec, m: Member, mem: dict[str, Any], now: float, crashes: int
     ) -> None:
-        last = float(mem.setdefault("crashloop_alert", {}).get(m.agent_id, 0))
-        if now - last < 600:
+        """Once, then not for 6 hours, and then with how often it was restarted in the meantime (say_once)."""
+        had = mem.setdefault("crashloop_alert", {}).get(m.agent_id)
+        said = say_once.bad(had if isinstance(had, dict) else {"at": had}, now, event=True)
+        if not said.tell:
+            mem["crashloop_alert"][m.agent_id] = said.record
             return
-        mem["crashloop_alert"][m.agent_id] = now
         to = spec.lead.agent_id if m.agent_id != spec.lead.agent_id else "ayman"
         try:
             self.api.send_dm(
@@ -2732,9 +2764,11 @@ class TeamSupervisor:
                 f"{m.agent_id} ({m.role_title}) has crashed {crashes} times in 10 minutes and is being restarted with backoff. "
                 "It shows as down until it stays up; check its window in tmux session "
                 + spec.tmux_session
-                + ".",
+                + "."
+                + say_once.often(said, say_once.local(said.since)),
                 {"kind": "team_member_crashloop", "team_id": spec.slug, "agent_id": m.agent_id},
             )
+            mem["crashloop_alert"][m.agent_id] = said.record
         except HUB_AWAY as e:
             self.log("crashloop_alert_failed", team=spec.slug, member=m.agent_id, error=str(e))
         self.log("member_crashloop", team=spec.slug, member=m.agent_id, crashes_10min=crashes)

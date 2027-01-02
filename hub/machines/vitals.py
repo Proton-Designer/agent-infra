@@ -3,7 +3,8 @@ self-test.
 
 Each sweep tick (the teams sweep, every 60 s) looks at every host's `last_report_at`. An always-on host (service.ALWAYS_ON) quiet for
 more than SILENT_S (5 min; an hour in quiet hours) is BROKEN: ONE notice to Ayman (interrupts) and ONE line in #ops that names it, remembered in hub_state
-(`machine_silent:<host>` = when it was told). When the host reports again, ONE recovery notice and line, and the memory is cleared.
+(`machine_silent:<host>` = since when it is quiet). When the host reports again that memory is cleared, and once it has reported for
+15 minutes ONE recovery notice and line follow. How often either is said is the rule of say_once.
 While it lasts it is a line in the daily digest (`still_on`), never another push. A host that was already quiet for more than
 RETIRED_S (7 days) the first time it is seen is retired, not alerted. Any other machine may sleep: nothing is told here, the page
 shows the state, and what waits for an agent on it is told by the unread alarm, which then names the machine.
@@ -15,6 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -22,7 +24,7 @@ from hub.console import timefmt
 from hub.db.util import now
 from hub.machines import service
 from hub.machines.service import DOWN_S, KNOWN, _age_s
-from hub.messages import attention, system_posts
+from hub.messages import attention, say_once, system_posts
 
 log = logging.getLogger("hub.machines.vitals")
 SILENT_S = 300.0
@@ -71,6 +73,7 @@ async def sweep(db: Any, state: Any, at: datetime | None = None) -> None:
     names = dict(KNOWN)
     night = attention.ON and attention.quiet_until(at) is not None
     silent_s = SILENT_NIGHT_S if night else SILENT_S
+    owed = await say_once.owed(db, "machine")
     for row in await db.fetchall("SELECT host, last_report_at FROM machines"):
         host, last = row["host"], row["last_report_at"]
         age = _age_s(last, at)
@@ -82,7 +85,7 @@ async def sweep(db: Any, state: Any, at: datetime | None = None) -> None:
             continue
         if mem is None and age > RETIRED_S:
             await _remember(db, host, RETIRED)  # long gone before we looked: not an incident
-        elif mem is None and age > silent_s:
+        elif age > silent_s and (mem is None or mem["value"] != RETIRED):
             why = (
                 "The machine itself is up, this hub runs on it: its team supervisor is not reporting, so nothing starts or"
                 " restarts agents there."
@@ -90,21 +93,27 @@ async def sweep(db: Any, state: Any, at: datetime | None = None) -> None:
                 else "It is meant to be always on: it is off, asleep or unreachable."
             )
             text = f"{label} has sent no health report for {int(age // 60)} minutes (last: {last}). {why}"
-            await _tell(db, notifier, host, "machine_silent", text)
-            await _remember(
-                db, host, last
-            )  # only after the notice went out: a failed one is tried again next tick, a sent one never twice
-        elif mem is not None and mem["value"] != RETIRED and age <= DOWN_S:
-            await _tell(db, notifier, host, "machine_recovered", f"{label} is reporting again.")
-            await _forget(db, host)  # forgotten only once the recovery was told
-        elif mem is not None and mem["value"] == RETIRED and age <= DOWN_S:
-            await _forget(db, host)
+
+            async def news(c: Any, host: str = host, last: str = last) -> bool:
+                await _put(c, KEY + host, last)
+                return (await say_once.bad(c, "machine", host, at)).tell
+
+            await _tell(db, notifier, host, "machine_silent", text, first=news)
+        elif age <= DOWN_S:
+            if mem is not None:
+                await _forget(db, host)
+            if host in owed:
+
+                async def over(c: Any, host: str = host) -> bool:
+                    return (await say_once.good(c, "machine", host, at)).tell
+
+                await _tell(db, notifier, host, "machine_recovered", f"{label} is reporting again.", first=over)  # fmt: skip
 
 
 async def sweep_services(db: Any, state: Any, at: datetime | None = None) -> None:
     """The supervisors say which of their machine's core LaunchAgents are not running (metrics.services.down). One that stays down for
-    more than 5 minutes is told ONCE per incident (owner notice naming the services, one fixed #ops line, grouped per machine), and once
-    when it runs again. A blip shorter than 5 minutes says nothing. A machine that is not reporting is the machine alert's business, not
+    more than 5 minutes is told (owner notice naming the services, one fixed #ops line, grouped per machine), and once it has run again
+    for 15 minutes, that too; how often is the rule of say_once. A blip shorter than 5 minutes says nothing. A machine that is not reporting is the machine alert's business, not
     this one's. Nothing is restarted here: it only tells."""
     at = at or datetime.now(UTC)
     if (at - _started).total_seconds() < GRACE_S:
@@ -128,32 +137,51 @@ async def sweep_services(db: Any, state: Any, at: datetime | None = None) -> Non
                 "SELECT key, value FROM hub_state WHERE key LIKE ?", (f"{SERVICE_KEY}{host}:%",)
             )
         }
-        due, back, gone = [], [], []
+        due = []
         for name in sorted(down):
             if name not in kept:
                 await _set(db, f"{SERVICE_KEY}{host}:{name}", f"seen:{at.timestamp()}")
-            elif (
-                kept[name].startswith("seen:")
-                and at.timestamp() - float(kept[name][5:]) > SERVICE_DOWN_S
-            ):
+            elif at.timestamp() - float(kept[name][5:]) > SERVICE_DOWN_S:
                 due.append(name)
-        for name, val in kept.items():
-            if name in down:
-                continue
-            (back if val.startswith("told:") else gone).append(
-                name
-            )  # a blip told nobody: nothing to recover
+        for name in kept:
+            if name not in down:
+                await _delete(db, f"{SERVICE_KEY}{host}:{name}")
         label = names.get(host, host)
-        if due:  # told first, remembered after: a failed notice is retried next tick, a sent one never repeats
-            await _tell(db, notifier, host, "service_down",
-                        f"On {label}, {', '.join(due)} {'has' if len(due) == 1 else 'have'} not been running for over 5 minutes.", due)  # fmt: skip
+        new = [n for n in due if await say_once.due(db, "service", f"{host}:{n}", at)]
+
+        # told and remembered in one transaction: a failed notice is tried again with the next tick, a sent one is not repeated
+        async def news(c: Any, host: str = host, due: list[str] = due, kept: dict[str, str] = kept) -> bool:  # fmt: skip
+            tell = False
             for name in due:
-                await _set(db, f"{SERVICE_KEY}{host}:{name}", f"told:{at.timestamp()}")
-        if back:
+                await _put(c, f"{SERVICE_KEY}{host}:{name}", f"told:{kept[name][5:]}")
+                tell |= (await say_once.bad(c, "service", f"{host}:{name}", at)).tell
+            return tell
+
+        if new:
+            await _tell(db, notifier, host, "service_down",
+                        f"On {label}, {', '.join(new)} {'has' if len(new) == 1 else 'have'} not been running for over 5 minutes.", new, first=news)  # fmt: skip
+        elif due:
+            async with db.write() as c:
+                await news(c)
+        back = [
+            s.removeprefix(f"{host}:")
+            for s in await say_once.owed(db, "service")
+            if s.startswith(f"{host}:") and s.removeprefix(f"{host}:") not in down
+        ]
+        over = [n for n in back if await say_once.due(db, "service", f"{host}:{n}", at, good=True)]
+
+        async def fine(c: Any, host: str = host, back: list[str] = back) -> bool:
+            tell = False
+            for name in back:
+                tell |= (await say_once.good(c, "service", f"{host}:{name}", at)).tell
+            return tell
+
+        if over:
             await _tell(db, notifier, host, "service_recovered",
-                        f"On {label}, {', '.join(back)} {'is' if len(back) == 1 else 'are'} running again.", back)  # fmt: skip
-        for name in [*back, *gone]:
-            await _delete(db, f"{SERVICE_KEY}{host}:{name}")
+                        f"On {label}, {', '.join(over)} {'is' if len(over) == 1 else 'are'} running again.", over, first=fine)  # fmt: skip
+        elif back:
+            async with db.write() as c:
+                await fine(c)
 
 
 async def still_on(db: Any, at: datetime | None = None) -> str:
@@ -188,13 +216,17 @@ async def still_on(db: Any, at: datetime | None = None) -> str:
     return f"Still going on: {'; '.join(out)}." if out else ""
 
 
+async def _put(c: Any, key: str, value: str) -> None:
+    await c.execute(
+        "INSERT INTO hub_state(key, value, updated_at, updated_by) VALUES (?,?,?, 'vitals')"
+        " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+        (key, value, now()),
+    )
+
+
 async def _set(db: Any, key: str, value: str) -> None:
     async with db.write() as c:
-        await c.execute(
-            "INSERT INTO hub_state(key, value, updated_at, updated_by) VALUES (?,?,?, 'vitals')"
-            " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
-            (key, value, now()),
-        )
+        await _put(c, key, value)
 
 
 async def _delete(db: Any, key: str) -> None:
@@ -203,30 +235,39 @@ async def _delete(db: Any, key: str) -> None:
 
 
 async def _forget(db: Any, host: str) -> None:
-    async with db.write() as c:
-        await c.execute("DELETE FROM hub_state WHERE key=?", (KEY + host,))
+    await _delete(db, KEY + host)
 
 
 async def _remember(db: Any, host: str, value: str) -> None:
-    async with db.write() as c:
-        await c.execute(
-            "INSERT INTO hub_state(key, value, updated_at, updated_by) VALUES (?,?,?, 'vitals')"
-            " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
-            (KEY + host, value, now()),
-        )
+    await _set(db, KEY + host, value)
 
 
 async def _tell(
-    db: Any, notifier: Any, host: str, alert: str, text: str, what: list[str] | None = None
+    db: Any,
+    notifier: Any,
+    host: str,
+    alert: str,
+    text: str,
+    what: list[str] | None = None,
+    first: Callable[[Any], Awaitable[bool]] | None = None,
 ) -> None:
+    """`first` decides in the notice's own transaction. False: nothing is said, in #ops either."""
     # one event, one subject: down and recovered share it; services by name, so another one going down is another event
     subject = ":".join([alert.split("_")[0], host, *([",".join(what)] if what else [])])
+    tell = True
+
+    async def decide(c: Any) -> bool:
+        nonlocal tell
+        tell = first is None or await first(c)
+        return tell
+
     await system_posts.notify_owner(
         db, notifier, text, {"alert": alert, "host": host},
         cls=attention.INTERRUPT if alert in ("machine_silent", "service_down") else attention.REPORT,
-        subject=subject, source=service.alarm_source(host),
+        subject=subject, source=service.alarm_source(host), first=decide,
     )  # fmt: skip
-    seq = None
+    if not tell:
+        return
     async with db.write() as c:
         seq = await system_posts.insert_shared(c, alert, told_owner=subject, host=host)
     await system_posts.published(notifier, system_posts.OPS_ROOM, seq)

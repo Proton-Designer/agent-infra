@@ -88,7 +88,7 @@ from hub.delivery import (
 from hub.delivery.notify import Notifier
 from hub.items.push import PushError, Unreachable
 from hub.limits.manager import Limits
-from hub.messages import attention, system_posts
+from hub.messages import attention, say_once, system_posts
 from hub.rooms.errors import HubError
 from hub.rules import guard as rule_locks
 from hub.rules import service as rules
@@ -877,9 +877,6 @@ class WakeDispatcher:
         self._deciding: dict[
             str, asyncio.Lock
         ] = {}  # agent -> held while _fire_due decides about its waiting wake
-        self._failed_logged: dict[
-            tuple[str, str], float
-        ] = {}  # (agent, error) -> next #ops post allowed
 
     def _now(self) -> float:
         return self._clock().timestamp()
@@ -2089,25 +2086,24 @@ class WakeDispatcher:
         except Exception:  # never fail the wake loop over an audit row
             log.exception("email wake audit failed")
 
-    async def _owner_alert(
-        self, text: str, alert: str, key: tuple[str, str], *, once_per_hour: bool = True
-    ) -> None:
-        """One line to Ayman (it names agents and repos; the console's Needs-you lists it); the same (agent, reason) at most hourly."""
-        now = self._now()
-        if once_per_hour:
-            if self._failed_logged.get(key, 0) > now:
-                return
-            self._failed_logged[key] = now + 3600
-        ts = self._clock().strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+    async def _owner_alert(self, text: str, alert: str, key: tuple[str, str]) -> None:
+        """One line to Ayman (it names agents and repos; the console's Needs-you lists it). The same (agent, reason) is not said
+        again within 6 hours, and then with how often it happened (say_once)."""
+        at = self._clock()
+        ts = at.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+        seq = None
         try:
-            await system_posts.notify_owner(
-                self.db,
-                self.notifier,
-                text,
-                {"alert": alert, "agent": key[0]},
-                at=ts,
-                cls=attention.REPORT,
-            )
+            async with self.db.write() as c:
+                said = await say_once.bad(c, "doorbell", ":".join(key), at, event=True)
+                if said.tell:
+                    seq = await system_posts.dispatch_owner(
+                        c,
+                        text + say_once.often(said),
+                        {"alert": alert, "agent": key[0]},
+                        at=ts,
+                        cls=attention.REPORT,
+                    )
+            await system_posts.published(self.notifier, system_posts.OWNER_ROOM, seq)
         except Exception:  # never fail the wake loop over an alert
             log.exception("owner alert failed")
 
@@ -2369,7 +2365,6 @@ class WakeDispatcher:
                     f"{owner_label(agent_id, name)}'s doorbell may have lapsed: no read in 20 minutes after a ring. {fix}",
                     "doorbell_lapsed",
                     (agent_id, "lapsed"),
-                    once_per_hour=False,  # the lapsed/read state machine already allows one alert per lapse
                 )
 
     async def _http_wake(self, wtype: str, target: dict[str, Any], text: str) -> Sent:

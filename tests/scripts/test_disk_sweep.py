@@ -250,7 +250,7 @@ def test_colima_is_trimmed_only_when_it_runs_and_only_for_real(tmp_path):
     assert ["colima", "ssh", "--", "sudo", "fstrim", "/var/lib/docker"] in ran
 
 
-def test_low_disk_is_said_once_with_its_cause_again_after_a_day_and_anew_after_recovery(tmp_path):
+def test_low_disk_is_said_once_with_its_cause_again_after_a_day_and_when_it_gets_worse(tmp_path):
     sent: list[tuple[str, str]] = []
     down = [False]
 
@@ -276,7 +276,13 @@ def test_low_disk_is_said_once_with_its_cause_again_after_a_day_and_anew_after_r
     assert sent[0] == ("ayman", "Disk low on mini: 3.3 GiB free. Build leftovers: temp files 12.0 GiB.")  # fmt: skip
     assert check(1e9 + 600, 3) == 1 and check(1e9 + 700, 22) == 1 and check(1e9 + 800, 3) == 1
     assert check(1e9 + 1 + DISK_REPEAT_S, 3) == 2
-    assert check(1e9 + 2 + DISK_REPEAT_S, 30) == 2 and check(1e9 + 3 + DISK_REPEAT_S, 3) == 3
+    day = 1e9 + 1 + DISK_REPEAT_S
+    assert check(day + 1, 30) == 2 and check(day + 2, 3) == 2  # back within six hours: known to him
+    assert check(day + 3, 30) == 2 and check(day + 6 * 3600, 19) == 3  # low again, hours later
+    assert (
+        check(day + 6 * 3600 + 1, 9) == 4 and check(day + 6 * 3600 + 2, 11) == 4
+    )  # worse, at once
+    assert check(day + 6 * 3600 + 3, 9) == 4 and check(day + 6 * 3600 + 4, 4) == 5
 
 
 def test_the_installer_changes_nothing_by_default_and_the_job_runs_for_real(tmp_path):
@@ -585,4 +591,4 @@ def test_the_supervisor_tells_ayman_once_a_day_while_a_scratchpad_stays_over_its
     over_file.write_text(
         json.dumps({"at": 1, "over": {"/p/s/scratchpad": {"bytes": 3 * 2**30, "cap": 2 * 2**30}}})
     )
-    assert check(1e9 + 4 + DISK_REPEAT_S) == 3  # it recovered in between: told anew
+    assert check(1e9 + 4 + DISK_REPEAT_S) == 3  # another scratchpad: at once

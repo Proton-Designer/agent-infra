@@ -336,8 +336,8 @@ def test_a_crash_loop_is_reported_once_per_window(rig):
     rig.sup._restart(spec, eng, mem, rig.now)
     assert (
         len([d for d in rig.hub.dms if d[2].get("kind") == "team_member_crashloop"]) == 1
-    )  # not again inside 10 min
-    rig.now += 700
+    )  # not again inside 6 hours
+    rig.now += 6 * 3600
     mem["restarts"][rig.eng] = [rig.now - 10 * i for i in (5, 4, 3, 2, 1)]
     rig.sup._restart(spec, eng, mem, rig.now + 400)
     assert len([d for d in rig.hub.dms if d[2].get("kind") == "team_member_crashloop"]) == 2

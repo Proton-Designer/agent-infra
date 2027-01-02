@@ -4,13 +4,14 @@ indexer's own identity, as the request in docs/runbooks/brain-hub.md says it."""
 from __future__ import annotations
 
 import json
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from brain.events import HubEvents
 from hub.console import home
 from hub.console import service as console
+from hub.delivery import brain_notices
 from hub.delivery import librarian as lib
 from hub.delivery.librarian_gate import Gate
 from hub.messages import attention, system_posts
@@ -142,12 +143,27 @@ async def test_an_expired_sign_in_stays_on_home_until_it_is_over(hub: Hub, monke
     lines = await under_needs_you(hub)
     assert len(lines) == 2 and all("Google refused its sign-in" in line for line in lines)
 
-    assert (await report(hub, token, "notices", kind="recovered", value=0)).json()["posted"] is True
-    assert await under_needs_you(hub) == []
+    now = datetime.now(UTC)
+    for late in (
+        0,
+        14,
+        16,
+        20,
+    ):  # the line leaves Home at once, and the all-clear comes once it has lasted
+        await report(hub, token, "notices", kind="recovered", value=0)
+        assert await under_needs_you(hub) == []
+        await brain_notices.sweep(hub.db, None, now + timedelta(minutes=late))
+        n = await hub.db.fetchone("SELECT COUNT(*) AS n FROM messages")
+        assert n is not None and n["n"] == (1 if late < 15 else 2)
     over = await hub.db.fetchone("SELECT body FROM messages ORDER BY seq DESC LIMIT 1")
     assert over is not None and over["body"].startswith("Brain: indexing works again.")
     again = await report(hub, token, "notices", kind="auth_expired", value=1)
-    assert again.json()["posted"] is True  # the next outage is a new event
+    assert again.json()["posted"] is False  # told less than six hours ago ...
+    assert len(await under_needs_you(hub)) == 2  # ... and back on Home
+    async with hub.db.write() as c:
+        await c.execute("UPDATE hub_state SET value=json_set(value,'$.at',json_extract(value,'$.at')-22000) WHERE key='told:brain:auth_expired'")  # fmt: skip
+    again = await report(hub, token, "notices", kind="auth_expired", value=1)
+    assert again.json()["posted"] is True
 
 
 async def test_the_indexers_own_client_already_makes_the_alarms_request(hub: Hub, tmp_path):

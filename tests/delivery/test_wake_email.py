@@ -453,7 +453,7 @@ async def test_a_lapse_is_one_alert_and_no_second_mail_and_a_read_resets_it(em):
     assert len(await _alerts(em, "doorbell_lapsed")) == 1
     await _read(em, room)
     await em.d.tick()
-    em.clock.advance(400)
+    em.clock.advance(6 * 3600)  # sooner it is not said again
     await em.say("sender", room)
     em.clock.advance(21 * 60)
     await em.d.tick()

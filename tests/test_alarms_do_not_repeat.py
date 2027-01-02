@@ -1,10 +1,9 @@
 """Lesson from review (three times): a state that comes and goes must not be news every time.
 
 Every function that puts a line before the owner is found by what it CALLS (the hub's two ways to his system DM, and `send_dm` on
-the hosts), not by its name, and stands in one of three tables:
+the hosts), not by its name, and stands in one of two tables. When it may speak is decided by hub_teams/say_once.py:
 
   TABLE    decides from a state: gets 24 looks, 5 minutes apart. "bad, good, bad, good" says at most one thing; "stays bad" one
-  REPEATS  does so too and still says more than that, with how much. Whoever mends one moves it to TABLE: its line here turns red
   EXEMPT   follows one event (a press, one ended sign-in), with why it cannot repeat itself
 
 A new sender goes into one of them, and a second send inside a function that is listed changes its number in SENDS. An all-clear is
@@ -127,6 +126,7 @@ async def overload(w: World) -> Look:
 async def queue_wait(w: World) -> Look:
     from hub.machines import service
 
+    w.freeze(service)
     before: dict[str, Any] = {}
 
     async def look(good: bool) -> None:
@@ -192,6 +192,7 @@ async def brain_outage(w: World) -> Look:
 
     async def look(good: bool) -> None:
         await (alerts.recovered() if good else alerts.auth_expired())
+        await brain_notices.sweep(w.db, w.hub, w.t)
 
     return look
 
@@ -281,7 +282,7 @@ async def unread(w: World) -> Look:
 async def doorbell(w: World) -> Look:
     from hub.delivery.wake import WakeDispatcher
 
-    bell: Any = SimpleNamespace(_now=w.epoch, _clock=lambda: w.t, _failed_logged={}, db=w.db, notifier=None)  # fmt: skip
+    bell: Any = SimpleNamespace(_now=w.epoch, _clock=lambda: w.t, db=w.db, notifier=None)  # fmt: skip
 
     async def look(good: bool) -> None:
         if not good:
@@ -429,36 +430,33 @@ TABLE: dict[str, tuple[Callable[[World], Awaitable[Look]], ...]] = {
     "hub/auth/rotation.py:check_rotation": (old_token,),
     "hub/clockguard.py:_tell": (jumped_clock,),
     "hub/delivery/unread.py:_alert": (unread,),
+    "hub/delivery/brain_notices.py:brain_notice": (brain_outage,),
+    "hub/delivery/wake.py:_owner_alert": (doorbell,),
     "hub/gates/admissions.py:check": (admission,),
     "hub/gates/service.py:check": (failed_check,),
     "hub/items/sender.py:_line": (deaf_collector,),
+    "hub/machines/service.py:_queue_wait": (queue_wait,),
+    "hub/machines/service.py:_tell_owner": (overload,),
     "hub/machines/vitals.py:_tell": (silent_machine, service_down),
+    "hub/teams/identity.py:note_relaunch": (relaunch,),
+    "hub_teams/supervisor.py:_crashloop_alert": (crash_loop,),
+    "hub_teams/supervisor.py:check_dialogs": (dialog,),
+    "hub_teams/supervisor.py:check_disk": (disk,),
     "hub_teams/supervisor.py:check_lost": (lost_identity,),
+    "hub_teams/supervisor.py:check_scratch": (scratch,),
     "hub_teams/supervisor.py:check_tailnet_key": (tailnet_key,),
-}
-# (drive, messages for "comes and goes", messages for "stays bad"): each was seen to repeat, and waits for a decision
-REPEATS: dict[str, tuple[Callable[[World], Awaitable[Look]], int, int]] = {
-    "hub/delivery/brain_notices.py:brain_notice": (brain_outage, 24, 1),
-    "hub/delivery/wake.py:_owner_alert": (doorbell, 2, 2),
-    "hub/machines/service.py:_queue_wait": (queue_wait, 12, 1),
-    "hub/machines/service.py:_tell_owner": (overload, 12, 1),
-    "hub/teams/identity.py:note_relaunch": (relaunch, 12, 12),
-    "hub_teams/supervisor.py:_crashloop_alert": (crash_loop, 12, 12),
-    "hub_teams/supervisor.py:check_dialogs": (dialog, 12, 1),
-    "hub_teams/supervisor.py:check_disk": (disk, 12, 1),
-    "hub_teams/supervisor.py:check_scratch": (scratch, 12, 1),
 }
 EXEMPT = {
     "hub/agents/owner_view_lost.py:noted": "one approval of an app",
     "hub/agents/service.py:revoke": "one revocation: the agent is gone after it",
     "hub/board.py:_say": "the answer to what he just wrote",
     "hub/bridges/slack_bridge.py:_note_identity": "who posts as him changed: he is to hear of each change",
-    "hub/delivery/brain_notices.py:_end_outage": "the all-clear of brain_notice, driven there",
+    "hub/delivery/brain_notices.py:sweep": "the all-clear of brain_notice, driven there",
     "hub/delivery/deadman.py:_line": "what already rang on his phone, or its all-clear",
     "hub/delivery/digest.py:post_daily": "a clock slot, once a day",
     "hub/delivery/unread.py:silent": "once per message shown; forgotten only at a sign of life (tests/delivery/test_unread_silent.py)",
-    "hub/delivery/unread.py:sweep": "the all-clear of _alert, driven there",
-    "hub/delivery/wake.py:_check_lapses_inner": "20 minutes after a ring that nobody read, once until it is read",
+    "hub/delivery/unread.py:_all_clear": "the all-clear of _alert, driven there",
+    "hub/delivery/wake.py:_check_lapses_inner": "through _owner_alert, driven there",
     "hub/delivery/wake.py:_email_wake": "through _owner_alert, driven there",
     "hub/delivery/wake.py:_github_wake": "through _owner_alert, driven there",
     "hub/delivery/wake.py:_send": "through _owner_alert, driven there",
@@ -541,13 +539,106 @@ async def test_stays_bad_says_exactly_one_thing(world: World, drive):
     assert await messages(world, drive, STAYS) == 1
 
 
-@pytest.mark.parametrize("states", [FLAPS, STAYS], ids=["comes_and_goes", "stays_bad"])
-@pytest.mark.parametrize("name", REPEATS)
-async def test_what_still_repeats_is_known_and_gets_no_worse(world: World, name, states):
-    """Not a pass: a list of what is open. Red when one says more than it did, and when one is mended (then it belongs in TABLE)."""
-    drive, flaps, stays = REPEATS[name]
-    assert max(flaps, stays) > 1
-    assert await messages(world, drive, states) == (flaps if states is FLAPS else stays)
+# ---- and the other side: what is new must not wait ------------------------------------------------------------------------------
+SAY_ONCE = [brain_outage, crash_loop, dialog, disk, doorbell, overload, queue_wait, relaunch, scratch, service_down, silent_machine]  # fmt: skip
+
+
+@pytest.mark.parametrize("drive", SAY_ONCE, ids=lambda d: d.__name__)
+async def test_an_outage_not_told_in_the_last_six_hours_is_told_at_the_first_look(world: World, drive):  # fmt: skip
+    look = await drive(world)
+    slow = (service_down, silent_machine)  # these wait for five minutes of evidence, as before
+    for _ in range(2):
+        before = await world.said()
+        for _ in range(3 if drive in slow else 1):
+            world.t += EVERY
+            await look(False)
+        assert await world.said() == before + 1
+        for _ in range(8):  # good for 40 minutes
+            world.t += EVERY
+            await look(True)
+        world.t += timedelta(hours=6)
+        await look(True)
+
+
+@pytest.mark.parametrize("drive", SAY_ONCE, ids=lambda d: d.__name__)
+async def test_what_came_back_within_six_hours_and_stays_is_told_when_they_are_over(world: World, drive):  # fmt: skip
+    """Quiet is not forgotten: the second outage begins half an hour after the first and does not end."""
+    look = await drive(world)
+    for good in [False] * 3 + [True] * 2 + [False] * 64:
+        world.t += EVERY
+        await look(good)
+    assert await world.said() == 1
+    for _ in range(14):  # the indexer reports once an hour
+        world.t += EVERY
+        await look(False)
+    assert await world.said() == 2
+
+
+@pytest.mark.parametrize("drive", [brain_outage, service_down, silent_machine], ids=lambda d: d.__name__)  # fmt: skip
+async def test_an_all_clear_waits_fifteen_minutes_and_comes_once_in_six_hours(world: World, drive):
+    look = await drive(world)
+    said = []
+    for good in ([False] * 4 + [True] * 2 + [False] * 4 + [True] * 6) * 3:  # 4 hours
+        world.t += EVERY
+        await look(good)
+        said.append(await world.said())
+    assert said[12] == 1 and said[13] == 2 and said[-1] == 2  # good from look 10 to 15
+
+
+async def test_another_machine_agent_or_scratchpad_and_a_fuller_disk_do_not_wait(world: World):
+    from hub.delivery.wake import WakeDispatcher
+    from hub.machines import service
+    from hub.teams import identity
+    from hub_teams import supervisor as s
+
+    bell: Any = SimpleNamespace(_clock=lambda: world.t, db=world.db, notifier=None)
+    host: Any = world.host()
+    team = {"id": "crew", "name": "Crew", "room_id": None}
+    memory: dict[str, Any] = {}
+    (world.folder / "scratch_over.json").write_text("{}")
+    await overload(world)
+    world.freeze(identity)
+
+    async def scratchpads(n: int) -> None:
+        over = {f"/a/{k}/c": {"bytes": 9, "cap": 1} for k in range(n + 1)}
+        (world.folder / "scratch_over.json").write_text(json.dumps({"over": over}))
+        s.TeamSupervisor.check_scratch(host, world.epoch())
+
+    async def crash(n: int) -> None:
+        who: Any = SimpleNamespace(agent_id=f"a{n}", role_title="x", window="w")
+        crew: Any = SimpleNamespace(lead=who, slug="crew", tmux_session="t")
+        s.TeamSupervisor._crashloop_alert(host, crew, who, memory, world.epoch(), 5)
+
+    async def fuller(n: int) -> None:
+        s.TeamSupervisor.check_disk(host, world.epoch(), lambda: (8 - 5 * n) * 2**30, lambda: "x")
+
+    for again in (
+        lambda n: service.report(world.db, None, f"box{n}", {"alert": "Load 90."}, None),  # type: ignore[arg-type]
+        lambda n: WakeDispatcher._owner_alert(bell, "x", "doorbell_failed", (f"a{n}", "http_500")),
+        lambda n: WakeDispatcher._owner_alert(bell, "x", "doorbell_failed", ("a0", f"http_{n}")),
+        lambda n: identity.note_relaunch(world.db, None, team, f"a{n}"),
+        scratchpads,
+        crash,
+        fuller,
+    ):
+        before = await world.said()
+        for n in (0, 1, 1):
+            await again(n)
+        assert await world.said() == before + 2
+
+
+async def test_a_crash_loop_says_how_often_it_happened_in_the_meantime(world: World):
+    from hub_teams import supervisor as s
+
+    lines: list[str] = []
+    host: Any = world.host()
+    host.api.send_dm = lambda _to, text, _data: lines.append(text)
+    memory: dict[str, Any] = {}
+    for k in range(8):
+        s.TeamSupervisor._crashloop_alert(host, CREW, LEAD, memory, world.epoch() + k * 3600, 5)
+        memory = json.loads(json.dumps(memory))  # as it is kept on disk
+    since = s.say_once.local(world.epoch() + 3600)
+    assert len(lines) == 2 and lines[1].endswith(f" It happened 6 times since {since}.")
 
 
 def senders(root: Path, tops: tuple[str, ...], ways: set[str]) -> dict[str, int]:
@@ -582,7 +673,7 @@ def all_senders(root: Path) -> dict[str, int]:
 
 def test_every_sender_is_in_one_of_the_tables():
     found = all_senders(ROOT)
-    known = [*TABLE, *REPEATS, *EXEMPT]
+    known = [*TABLE, *EXEMPT]
     assert set(found) - set(known) == set(), "say what it does when its state comes and goes"
     assert set(known) - set(found) == set(), "gone: take it out of its table"
     assert len(known) == len(set(known))

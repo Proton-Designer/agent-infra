@@ -29,6 +29,7 @@ log = logging.getLogger("hub.teams")
 
 async def sweep_once(state: Any) -> bool:
     """False = a step that is caught here failed: the pass is not a good one."""
+    from hub.delivery import brain_notices
     from hub.machines import vitals
 
     well = True
@@ -77,6 +78,11 @@ async def sweep_once(state: Any) -> bool:
         )  # CONNECTOR-RENAME: a core service down over 5 minutes
     except Exception:
         log.exception("machine vitals sweep failed")
+        well = False
+    try:
+        await brain_notices.sweep(state.db, state)  # the Brain works again: said once it has lasted
+    except Exception:
+        log.exception("brain all-clear failed")
         well = False
     from hub.messages import attachments
 
