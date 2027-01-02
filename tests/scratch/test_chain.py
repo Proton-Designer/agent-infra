@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from hub.console import blocker_pass
+from hub.console import blocker_pass, home
 from hub.console.scratch_router import _row
 from hub.rooms.errors import HubError
 from hub.scratch import follow
@@ -347,3 +347,9 @@ async def test_blocked_on_a_team_that_is_stopped_needs_you_and_says_so_once(pad)
     got = await shown(pad)
     assert (got["word"], got["routes"][0]["stage"]) == ("Needs you", "Stuck: Docs is stopped")
     assert await told_ayman(pad) == 1
+
+
+def test_a_task_update_does_not_break_home():
+    """Every task_update carries `task` as the card's id: Home reads it for questions and must not die of it."""
+    assert home._asks('{"task": "01X", "state": "completed"}') == []
+    assert home._asks('{"task": {"asks": ["Which colour?"]}}') == ["Which colour?"]

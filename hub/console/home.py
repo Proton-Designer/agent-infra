@@ -137,7 +137,8 @@ def _asks(data_json: str | None) -> list[str]:
         d = json.loads(data_json) if data_json else None
     except ValueError:
         return []
-    asks = (d.get("asks") or (d.get("task") or {}).get("asks")) if isinstance(d, dict) else None
+    task = d.get("task") if isinstance(d, dict) else None  # a task_update: the card's id, a string
+    asks = (d.get("asks") or (task.get("asks") if isinstance(task, dict) else None)) if isinstance(d, dict) else None  # fmt: skip
     return (
         [_text(a, 80) for a in asks[:6] if isinstance(a, str) and a.strip()]
         if isinstance(asks, list)
