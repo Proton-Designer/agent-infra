@@ -76,7 +76,9 @@ def test_the_client_check_calls_lsof_by_its_full_path_and_reads_its_pids(monkeyp
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     assert guard.client_pids(9455) == {123, 456}
-    assert seen[0][0] == "/usr/sbin/lsof" and "-iTCP:9455" in seen[0]
+    assert seen[0][0] == guard.lsof_path() and "-iTCP:9455" in seen[0]
+    assert guard.lsof_path("darwin") == "/usr/sbin/lsof"
+    assert guard.lsof_path("linux").startswith("/")
     monkeypatch.setattr(
         subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError())
     )

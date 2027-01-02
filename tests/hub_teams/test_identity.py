@@ -376,8 +376,9 @@ def test_managed_members_get_the_same_identity_check(idrig):
 
 # ------------------------------------------------------------------ the generated script, the hook, the parsing
 def test_launch_script_reads_the_lead_item_in_place_and_resume_only_refuses_a_blank_session(
-    idrig, tmp_path
+    idrig, tmp_path, monkeypatch
 ):
+    monkeypatch.setattr(launcher.stores, "PLATFORM", "darwin")  # the Keychain, also on a Linux host
     spec = idrig.reg.load("agent-hub")[0]  # type: ignore[index]
     sh = launcher.render_launch_sh(
         spec, spec.member(LEAD), "http://127.0.0.1:8700", resume_only=True
