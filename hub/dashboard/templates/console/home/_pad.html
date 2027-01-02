@@ -14,7 +14,7 @@
 <b class="h-tag{{ ' k-' ~ n.tone if n.tone }}" data-qa="pad-state">{{ n.word }}</b></div>
 {% if n.source %}<small class="muted" data-qa="pad-source">From {{ n.source }}.{% if n.state == "held" %} It goes nowhere until you press Send now.{% endif %}</small>{% endif %}
 {% for r in n.routes %}<div class="h-padroute" data-qa="pad-route">
-{% if r.state == "ask" %}<span><strong>{{ r.title }}</strong><small>Who should get this?{% if r.why %} {{ r.why }}{% endif %}</small></span>
+{% if r.state == "ask" %}<span><strong>{{ r.title }}</strong><small{{ ' class="pad-narrow"'|safe if pad.routed }}>Who should get this?{% if r.why %} {{ r.why }}{% endif %}</small></span>
 {% if pad.routed %}<a class="pad-wide" href="#h-routing" data-qa="pad-to-routing">Waits for you in Routing</a>{% endif %}<span class="h-tools{{ ' pad-narrow' if pad.routed }}">{% for key, name in r.guesses %}{{ press("route", "pg-" ~ r.id ~ "-" ~ loop.index, {"id": r.id, "to": key}, name, "n-act" ~ (" primary" if loop.first else ""), "Give it to " ~ name) }}{% endfor %}{{ everyone(r) }}{{ press("route", "pb-" ~ r.id, {"id": r.id, "to": "back"}, "Edit") }}</span>
 {% else %}<span><strong>{{ r.name or "Nobody" }}</strong><small>{{ r.title }}{% if r.project %} · {{ r.project }}{% endif %}{% if r.stage %} · {{ r.stage }}{% endif %}{% if r.why %}<br>{{ r.why }}{% endif %}</small></span>
 <span class="h-tools">{% if r.task %}<button type="button" class="n-link" id="po-{{ r.id }}" {{ task_opens({"id": r.task, "team": r.chosen.startswith("team:")}) }}>Open task</button>{% endif %}{% if r.movable %}{{ everyone(r) }}{{ press("route", "pb-" ~ r.id, {"id": r.id, "to": "back"}, "Take back") }}{% endif %}</span>{% endif %}
