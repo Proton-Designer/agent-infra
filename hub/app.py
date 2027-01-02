@@ -153,6 +153,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.db = db
         # every loop below is started with the longest silence it may keep (hub/alive.py)
         app.state.alive = alive.open_hub()
+        said: set[asyncio.Task[None]] = (
+            set()
+        )  # held, or a task that is still posting could be collected
+
+        def returned() -> (
+            None
+        ):  # a part stopped by itself: /readyz keeps its name, #ops hears that one did
+            post = asyncio.create_task(system_posts.say_shared(db, app.state.notifier, "loop_returned"))  # fmt: skip
+            said.add(post)
+            post.add_done_callback(said.discard)
+
+        app.state.alive.on_return = returned
         # a jumped clock: the loops below that delete, archive or expire hold back (hub/clockguard.py)
         app.state.clock_guard = clockguard.open_hub(db, app.state.notifier)
         presence = Presence(db, app.state.notifier)

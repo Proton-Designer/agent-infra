@@ -345,7 +345,8 @@ async def agent_cards(
             "tier": a["trust_tier"],
             "lifecycle": a["lifecycle"],
             "status": a["presence"]["status"] if a["presence"]["status"] in STATES else "offline",
-            "reach": a["presence"].get("reachability"),
+            "reach": a["presence"].get("reach"),
+            "how": a["presence"].get("reach_note") or a["presence"].get("reachability") or "",
             "task": trunc(a["presence"]["task"], TASK_TEXT),
             "task_full": trunc(a["presence"]["task"], FULL_TASK),
             "linked_task": (
@@ -486,7 +487,8 @@ def _head(a: dict[str, Any], card: dict[str, Any] | None, team: str) -> dict[str
         "name": short_labels({a["id"]: (a.get("display_name"), [team] if team else [])})[a["id"]],
         "line": line + ([] if device == "Other" else [device]),
         "status": (card or {}).get("status", ""),
-        "state": (card or {}).get("reach") or (card or {}).get("status", ""),
+        "state": ((card or {}).get("status") == "offline" and (card or {}).get("reach"))
+        or (card or {}).get("status", ""),
     }
 
 

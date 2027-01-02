@@ -10,7 +10,7 @@ from typing import Any
 
 import aiosqlite
 
-from hub.agents import alias, door, label, owner_view_lost, passport, services
+from hub.agents import alias, door, label, owner_view_lost, passport, reach, services
 from hub.auth import scopes as sc
 from hub.auth.audit import audit
 from hub.auth.tokens import in_seconds, issue_token
@@ -650,7 +650,9 @@ async def list_agents(
     rows = await db.fetchall(sql + " ORDER BY a.id", params)
     names = await alias.aliases_of(db)
     out = [_row(r) for r in rows]
+    said = await reach.many(db, [d["id"] for d in out])
     for d in out:
+        _say_reach(d["presence"], said[d["id"]])
         # TASK-241b: display_name stays as registered (clients use it); `label` is it with the verified id, for showing
         d["label"] = label.owner_label(d["id"], d["display_name"])
         if d["id"] in names:
@@ -703,6 +705,15 @@ def reachability(
     if kind in ON_DEMAND_KINDS:
         return "on demand (checks when Ayman talks to it)"
     return None
+
+
+def _say_reach(presence: dict[str, Any], got: reach.Reach) -> None:
+    """Item 32 B: the one word, and the older `reachability` text kept only where the word does not contradict it."""
+    if got.word:
+        presence["reach"], presence["reach_note"] = got.word, got.note
+    claims = (presence.get("reachability") or "").startswith("reachable")
+    if got.word == reach.GONE or (got.word == reach.OPENED and claims):
+        presence["reachability"] = None
 
 
 def _row(r: aiosqlite.Row) -> dict[str, Any]:

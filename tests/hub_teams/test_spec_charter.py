@@ -271,7 +271,8 @@ def test_session_start_open_tasks_from_hub(monkeypatch):
 
 
 # ---------------------------------------------------------------- launcher files (no tmux)
-def test_member_files_gate_always_on_and_desktop_denied_by_default(tmp_path):
+def test_member_files_gate_always_on_and_desktop_denied_by_default(tmp_path, monkeypatch):
+    monkeypatch.setattr(launcher.stores, "PLATFORM", "darwin")  # the Keychain, also on a Linux host
     s = spec_for(tmp_path)
     s.home_dir.mkdir(parents=True)
     for m in s.members:

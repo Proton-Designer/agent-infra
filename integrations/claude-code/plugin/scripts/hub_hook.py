@@ -42,7 +42,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-VERSION = "0.2.24"  # as in .claude-plugin/plugin.json (a test holds them equal): a team member runs a copy without the manifest
+VERSION = "0.2.25"  # as in .claude-plugin/plugin.json (a test holds them equal): a team member runs a copy without the manifest
 MAX_REWAKES = 8  # Claude Code overrides a Stop hook that blocks more than this many times in a row
 DOORBELL_MAX_S = 1800.0
 PROMPT_MAX = 80
@@ -563,13 +563,13 @@ def _resume_start(sid: str, who: dict[str, str]) -> tuple[str, str]:
 
 
 def hub_repo_problem() -> str:
-    """ "" when $HUB_REPO is the agent-infra checkout. The plugin's MCP server is `uv run --directory $HUB_REPO python -m
-    hub_channel` (TASK-093: from any other working folder the module is not importable), so without a usable HUB_REPO a
+    """ "" when $HUB_REPO is the agent-infra checkout. The plugin's MCP server runs `python -m hub_channel` out of $HUB_REPO
+    (its .venv, else `uv run --directory`) (TASK-093: from any other working folder the module is not importable), so without a usable HUB_REPO a
     session has NO hub tools; say so in hook.log, where someone will look, instead of failing silently."""
     repo = env("HUB_REPO")
     if not repo:
         return (
-            "HUB_REPO is not set: the hub MCP server (uv run --directory $HUB_REPO python -m hub_channel) cannot start, "
+            "HUB_REPO is not set: the hub MCP server (python -m hub_channel out of $HUB_REPO) cannot start, "
             "so this session will have no hub tools; set HUB_REPO to the agent-infra checkout in ~/.zshenv"
         )
     if not (Path(repo).expanduser() / "hub_channel" / "__init__.py").is_file():

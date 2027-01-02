@@ -167,6 +167,7 @@ KNOWN_READERS: dict[str, int] = {
     "agents/personas_requests.py": 1,  # the connector a chat name is asked on: through owner_label
     "console/brain_health_router.py": 2,  # proposal authors: through owner_label
     "agents/passport.py": 4,
+    "agents/reach.py": 2,  # the sentence that wakes a chat: through owner_label
     "agents/profile.py": 2,  # about_me: the caller's own name, through owner_label
     "agents/router.py": 6,
     "agents/service.py": 24,  # + rename_connector: writes the shown name after name_clash, audits from/to

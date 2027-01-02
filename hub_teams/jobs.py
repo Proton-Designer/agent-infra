@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """agent-job: heavy work on one host, in lanes, so no agent waits behind someone else's long job for nothing (TASK-214).
 
-    agent-job test|build|drill|deploy [--urgent] [--card ID] [--what TEXT] -- <command...>
+    agent-job test|build|drill|deploy [--urgent] [--docker] [--card ID] [--what TEXT] -- <command...>
     agent-job status [--json]
     agent-job ask [on|off]                   one message to the owner of an idle job, or of a load (off at first)
     agent-job stays ID TIME|--off            something left running that must stay until then
@@ -26,6 +26,12 @@ counts with the services it started outside its own tree), asks its owner and te
 the leads hear what the largest load is. What a member left running for a day is asked about once a day, as a job starts;
 `agent-job stays <id> +12h` keeps one. Both under the same switch: off, they only write "would ask X because Y" (door.jsonl).
 Never Ayman or Jarvis, and nothing is ever ended.
+
+Docker: its machine is small and what runs out of memory there is killed. A test, build or drill job that needs a large part of
+it says `--docker`; a `make check` counts as one without the word. One such job at a time, in a line of its own, which it waits in
+BEFORE the lane's queue, so that nothing else ever stands behind it: urgent first, then the release, then by arrival. Before its
+turn starts the free memory in Docker's machine is read; with less than $AGENT_JOBS_DOCKER_NEED_MB it waits, naming the largest
+containers, and after 10 minutes starts anyway. A reading that cannot be had holds nobody. Nothing in Docker is stopped.
 
 Before the queue: a `make check` in a folder whose Makefile has a `static` target runs `make static` (format, lint, types) first, at once
 and outside the lane. What fails there would have failed after the wait.
@@ -117,6 +123,10 @@ NICED = (
     HEAVY,
     DRILL,
 )  # these yield the CPU, wait for memory and disk, and leave nothing running in their process group
+DOCKER = "docker"  # the Docker turn: a lock and a line of its own, beside the lanes' slots
+DOCKER_NEED_MB = 700  # what a full check takes in Docker's machine at its peak, and a little (measured, docs/runbooks)
+DOCKER_WAIT_S, DOCKER_LOOK_S = 600, 15  # wait this long for room at most; look this often
+DOCKER_TIMEOUT_S = 10
 HELD = "AGENT_JOBS_HELD"  # "slot=holderpid,..." of the lanes the surrounding job tree holds
 # a caller that hides its session from the command (foundry's ship) names it here for the result record; the job never sees it
 RESULT_SESSION = "AGENT_JOBS_SESSION"
@@ -164,7 +174,7 @@ LEFT_AGE_S, LEFT_AGAIN_S = (
     86400,
 )  # what a member left running, older than this: its owner is asked once a day
 clock = time.time  # tests put a virtual clock here
-USAGE = "usage: agent-job test|build|drill|deploy [--urgent] [--card ID] [--what TEXT] -- <command...>  |  agent-job status [--json]  |  agent-job ask [on|off]  |  agent-job stays ID TIME|--off  |  agent-job pass record|check <tree>  |  agent-job release --card ID|--off"
+USAGE = "usage: agent-job test|build|drill|deploy [--urgent] [--docker] [--card ID] [--what TEXT] -- <command...>  |  agent-job status [--json]  |  agent-job ask [on|off]  |  agent-job stays ID TIME|--off  |  agent-job pass record|check <tree>  |  agent-job release --card ID|--off"
 
 
 def state_dir() -> Path:
@@ -828,7 +838,7 @@ def _held() -> dict[str, int]:
     for part in os.environ.get(HELD, "").split(","):
         slot, _, pid = part.partition("=")
         if (
-            slot.split("-")[0] in LANES.values()
+            slot.split("-")[0] in (*LANES.values(), DOCKER)
             and pid.isdigit()
             and holder(slot).get("pid") == int(pid)
         ):
@@ -858,13 +868,151 @@ def _note_wait(entry: dict, why: str) -> None:
         f.write(json.dumps({**line, "waiting": why}) + "\n")
 
 
-def _wait_turn(pool: str, ticket: Path, waited: list[Path] | None = None) -> tuple[int, str]:
+def _needs_docker(command: list[str]) -> bool:
+    """A full check, also one a shell was told to run: it starts its own databases in Docker."""
+    return _is_full_check(command) or "make check" in _steps(_script(command))
+
+
+def _output(args: list[str]) -> str | None:
+    """What a Docker or colima command printed; None when it did not succeed in time."""
+    env = os.environ | {"PATH": f"{os.environ.get('PATH', os.defpath)}:{os.path.dirname(args[0])}"}
+    try:
+        done = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=DOCKER_TIMEOUT_S, check=False, env=env, stdin=subprocess.DEVNULL)  # fmt: skip
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout if done.returncode == 0 else None
+
+
+def docker_free_mb() -> int | None:
+    """MB a program in Docker's machine can still get; None when it cannot be told (no colima, stopped, no answer)."""
+    if fake := os.environ.get("AGENT_JOBS_DOCKER_FREE_FILE"):  # tests: a file holding the MB
+        try:
+            return int(Path(fake).read_text())
+        except (OSError, ValueError):
+            return None
+    if os.environ.get(
+        "AGENT_JOBS_DIR"
+    ):  # a job folder of its own (a test, a drill) reads no real Docker
+        return None
+    colima = (
+        shutil.which("colima") or "/opt/homebrew/bin/colima"
+    )  # as hub_teams/resources/docker.py
+    if (
+        _output([colima, "status"]) is None
+    ):  # not running: nothing is asked of it, and nothing starts it
+        return None
+    for line in (_output([colima, "ssh", "--", "free", "-m"]) or "").splitlines():
+        cells = line.split()
+        if len(cells) >= 7 and cells[0] == "Mem:" and cells[6].isdigit():
+            return int(cells[6])
+    return None
+
+
+def _largest_containers() -> str:
+    """ "name 264MiB, other 90MiB": the two that hold most; "" when Docker does not say."""
+    docker = shutil.which("docker") or "/opt/homebrew/bin/docker"
+    unit = {"KiB": 1 / 1024, "MiB": 1.0, "GiB": 1024.0}
+    got = []
+    for line in (_output([docker, "stats", "--no-stream", "--format", "{{.Name}} {{.MemUsage}}"]) or "").splitlines():  # fmt: skip
+        name, _, usage = line.partition(" ")
+        if m := re.match(r"([\d.]+)(KiB|MiB|GiB)", usage):
+            got.append((float(m[1]) * unit[m[2]], f"{name[:40]} {m[1]}{m[2]}"))
+    return ", ".join(text for _, text in sorted(got, reverse=True)[:2])
+
+
+def _docker_line() -> list[Path]:
+    """The tickets of the Docker turn, the next one first: urgent (or an hour old), then the release, then by arrival."""
+    line = _line_file()
+    old = _setting("AGENT_JOBS_AGE_S", AGE_S, 60, 10**6)
+
+    def rank(ticket: Path) -> tuple[bool, bool, bool, float]:
+        entry = _read(ticket)
+        urgent = ticket.name.count(".") == 2 or clock() - _stamp(ticket) >= old
+        release = _released(entry) or _marked(entry, line)
+        return (_stopped(ticket), not urgent, not release, _stamp(ticket))
+
+    return sorted(_queue(DOCKER), key=rank)
+
+
+def _turn_note() -> Path:
+    """Who has the Docker turn: written when it is taken, gone when it ends (others read every `*.holder` with a live pid)."""
+    return state_dir() / f"{DOCKER}.holder"
+
+
+def _end_turn(fd: int) -> None:
+    _turn_note().unlink(
+        missing_ok=True
+    )  # while still ours: after the lock is free another may write it
+    os.close(fd)
+
+
+def _docker_turn(ticket: Path) -> int:
+    """Block until the Docker turn is this ticket's and Docker's machine has room, or has had none for DOCKER_WAIT_S; returns the
+    lock. The ticket says why it waits; it stays in the line until its job starts."""
+    said, last, noted, looked = "", 0.0, 0.0, -1e18
+    entry = _read(ticket)
+    need = _setting("AGENT_JOBS_DOCKER_NEED_MB", DOCKER_NEED_MB, 0, 10**6)
+    longest = _setting("AGENT_JOBS_DOCKER_WAIT_S", DOCKER_WAIT_S, 0, 86400)
+    why = short = ""
+    while True:
+        line = _docker_line()
+        if other := holder(DOCKER):
+            short = (
+                f"Docker is in use by {other.get('who', '?')}: {str(other.get('what', '?'))[:80]}"
+            )
+            why = short
+        elif line and line[0] != ticket:
+            why = short = "waiting in line for Docker"
+        elif clock() - looked >= _setting("AGENT_JOBS_DOCKER_LOOK_S", DOCKER_LOOK_S, 0, 600):
+            looked = clock()
+            if (
+                fd := _try_lock(DOCKER)
+            ) is None:  # taken this moment: the holder is named at the next look
+                looked = -1e18
+                time.sleep(POLL_S)
+                continue
+            _turn_note().write_text(json.dumps(entry))
+            free = docker_free_mb()
+            if free is None or free >= need:
+                return fd
+            waited = clock() - float(entry.setdefault("short_since", clock()))
+            if waited >= longest:
+                _say(
+                    f"starting anyway: Docker has {free} MB free after {round(waited / 60)} min, about {need} MB is what this needs"
+                )
+                return fd
+            _end_turn(fd)
+            largest = _largest_containers()
+            short = "holding: Docker is short of memory"
+            why = f"holding: Docker has {free} MB free, about {need} needed" + (
+                f" (largest: {largest})" if largest else ""
+            )
+        if entry.get("why") != why:
+            entry["why"], entry["why_since"] = why, clock()
+            _update_ticket(ticket, entry)
+        if clock() - noted >= WAIT_NOTE_EVERY_S:
+            noted = clock()
+            _note_wait(entry, short)
+        if short != said or clock() - last >= SAY_EVERY_S:
+            said, last = short, clock()
+            _say(why)
+        time.sleep(POLL_S)
+
+
+class _Outranked(Exception):
+    """The Docker turn this job holds is due to another: it goes back to the Docker line."""
+
+
+def _wait_turn(pool: str, ticket: Path, waited: list[Path] | None = None, outranked: Callable[[], bool] | None = None) -> tuple[int, str]:  # fmt: skip
     """Block until this ticket is next, the machine has room (heavy lane) and a slot is ours; returns (lock fd, slot name) and
-    puts into `waited` the tickets that waited then. While it waits, the ticket says why and since when."""
+    puts into `waited` the tickets that waited then. While it waits, the ticket says why and since when. Raises `_Outranked` when
+    `outranked` says that the Docker turn this job holds is due to another."""
     said, last, noted = "", 0.0, 0.0
     names = slot_names(pool)
     entry = _read(ticket)
     while True:
+        if outranked and outranked():
+            raise _Outranked
         queue = _queue(pool)
         why = ""
         if not queue or queue[0] != ticket:
@@ -919,7 +1067,7 @@ def oldest_wait() -> dict | None:
     """The job of this host that has waited longest, for the supervisor's report; None when nothing waits."""
     waiting = [
         e
-        for pool in sorted(set(LANES.values()))
+        for pool in [*sorted(set(LANES.values())), DOCKER]
         for p in _queue(pool)
         if (e := _read(p)).get("since")
     ]
@@ -1577,7 +1725,7 @@ def _door_line(line: dict) -> None:
     _add_line(path, json.dumps(line))
 
 
-def run(lane: str, command: list[str], what: str = "", urgent: bool = False, card: str = "") -> int:
+def run(lane: str, command: list[str], what: str = "", urgent: bool = False, card: str = "", docker: bool = False) -> int:  # fmt: skip
     session = os.environ.pop(RESULT_SESSION, "")  # first: no path below may hand it to the job
     slot = LANES[lane]
     held = _held()
@@ -1630,9 +1778,12 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False, car
     stamp = f"{0:020d}.{ns:020d}" if urgent else f"{ns:020d}"
     ticket = state_dir() / f"{slot}.queue" / f"{stamp}.{os.getpid()}"
     queued_at = entry["since"]
-    mine = _make_ticket(ticket, entry)
+    mine: int | None = None
+    dmine: int | None = None
     note = state_dir() / f"{slot}.holder"
     fd, child, started = None, None, 0.0
+    docker = slot != "deploy" and DOCKER not in held and (docker or _needs_docker(command))
+    dticket, dfd = state_dir() / f"{DOCKER}.queue" / ticket.name, None
     starting, early = False, []  # a stop that lands while the job is being started
 
     def forward(sig: int, _frame: object) -> None:
@@ -1649,8 +1800,26 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False, car
     old = {s: signal.signal(s, forward) for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
     try:
         waiting: list[Path] = []
-        fd, name = _wait_turn(slot, ticket, waiting)
+        if docker:
+            dticket.parent.mkdir(exist_ok=True)
+            dmine = _make_ticket(dticket, entry)
+        while True:
+            if docker:  # its turn first, and only then the lane's queue: nobody there ever stands behind this job
+                dfd = _docker_turn(dticket)
+            mine = _make_ticket(ticket, entry)
+            try:
+                fd, name = _wait_turn(slot, ticket, waiting, (lambda: _docker_line()[:1] != [dticket]) if docker else None)  # fmt: skip
+                break
+            except _Outranked:
+                ticket.unlink(missing_ok=True)
+                os.close(mine)
+                if dfd is not None:
+                    _end_turn(dfd)
+                mine, dfd = None, None
         note = state_dir() / f"{name}.holder"
+        if docker:
+            dticket.unlink(missing_ok=True)
+            held[DOCKER] = os.getpid()
         started = clock()
         order: dict = {}
         try:  # practice, as below: it must never cost a job
@@ -1661,6 +1830,8 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False, car
         ticket.unlink(missing_ok=True)
         entry["since"] = started
         note.write_text(json.dumps(entry))
+        if docker:
+            _turn_note().write_text(json.dumps(entry))  # with the time it started
         seen = {"at": started, "who": entry["who"], "lane": lane, "pid": os.getpid()}
         kind = ""
         try:  # practice: the door only writes what it would say; it must never cost a job
@@ -1707,7 +1878,12 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False, car
         return 130
     finally:
         ticket.unlink(missing_ok=True)
-        os.close(mine)
+        dticket.unlink(missing_ok=True)
+        if dfd is not None:
+            _end_turn(dfd)
+        for lock in (mine, dmine):
+            if lock is not None:
+                os.close(lock)
         if fd is not None:
             note.unlink(missing_ok=True)
             os.close(fd)
@@ -1747,6 +1923,12 @@ def status() -> dict:
                 lane: max(p) for lane, slot in LANES.items() if slot == pool and (p := _peaks(lane))
             },
         }
+    turn = holder(DOCKER)
+    waiting = [{**_read(t), "position": i} for i, t in enumerate(_docker_line(), 1)]
+    out[DOCKER] = {
+        "holder": turn or None,
+        "queued": [e for e in waiting if e.get("pid") != turn.get("pid")],
+    }
     out["memory_pressure"] = memory_pressure()
     out["memory_free_pct"] = free_memory_pct()
     out["disk_free_gb"] = None if (free := free_disk_gb()) is None else round(free, 1)
@@ -1880,6 +2062,11 @@ def main(argv: list[str]) -> int:
                         eta if not str(e["why"]).startswith("holding") else ""
                     )
                 print(f"  {e['position']}. waiting {_label(e)}{eta}")
+        turn = s.get(DOCKER) or {}
+        if got := turn.get("holder"):
+            print(f"docker: in use by {_label(got)}")
+        for e in turn.get("queued") or []:
+            print(f"  waiting {_label(e)}" + (f" - {e['why']}" if e.get("why") else ""))
         level = s["memory_pressure"]
         word = "critical" if level >= 4 else "warn" if level >= 2 else "normal"
         print(f"memory: {word}, {s['memory_free_pct']}% free")
@@ -1889,10 +2076,12 @@ def main(argv: list[str]) -> int:
             print(f"disk: {s['disk_free_gb']} GB free")
         return 0
     if len(argv) >= 1 and argv[0] in LANES:
-        lane, rest, what, urgent, card = argv[0], argv[1:], "", False, ""
-        while rest[:1] in (["--what"], ["--urgent"], ["--card"]):
+        lane, rest, what, urgent, card, docker = argv[0], argv[1:], "", False, "", False
+        while rest[:1] in (["--what"], ["--urgent"], ["--card"], ["--docker"]):
             if rest[0] == "--urgent":
                 urgent, rest = True, rest[1:]
+            elif rest[0] == "--docker":
+                docker, rest = True, rest[1:]
             elif len(rest) < 2:
                 break
             elif rest[0] == "--what":
@@ -1906,7 +2095,7 @@ def main(argv: list[str]) -> int:
         if rest[:1] == ["--"]:
             rest = rest[1:]
         if rest:
-            return run(lane, rest, what, urgent, card)
+            return run(lane, rest, what, urgent, card, docker)
     print(USAGE, file=sys.stderr)
     return 2
 

@@ -80,7 +80,11 @@ with open({settings!r}) as f:
     s = json.load(f)
 rest = args[args.index("ops") + 1:]
 what = rest[0]
-if what == "ports":
+if what == "migrations":  # the real question, asked of the release's range
+    sys.path.insert(0, s["drill"])
+    from ops.__main__ import main
+    sys.exit(main(rest))
+elif what == "ports":
     print(s["ports"][rest[1]])
 elif what == "url":
     print("http://127.0.0.1:%d/healthz" % s["ports"][rest[1]])
