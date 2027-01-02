@@ -25,6 +25,7 @@ from tests.platform_rules import (  # noqa: F401  what a run may leave out, and 
     pytest_terminal_summary,
     pytest_testnodedown,
 )
+from tests.template_db import migrated_once  # noqa: F401  the migrations run once a process, then a copy
 
 docker_env.configure()  # W2-13: before any test imports testcontainers
 
