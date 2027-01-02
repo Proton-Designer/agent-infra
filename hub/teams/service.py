@@ -639,6 +639,13 @@ async def update_team(
                 f"UPDATE teams SET {cols}, updated_at=? WHERE id=?",
                 (*sets.values(), ts, team["id"]),
             )
+            if (
+                "name" in sets
+            ):  # the team's own room is called after it; a room renamed by hand is left alone
+                await c.execute(
+                    "UPDATE rooms SET name=? WHERE id=? AND name=?",
+                    (f"Team room: {sets['name']}", team["room_id"], f"Team room: {team['name']}"),
+                )
             if "lead_agent_id" in sets:  # the lead is the single root
                 await c.execute(
                     "UPDATE team_members SET parent_agent_id=NULL, role_key='lead' WHERE team_id=? AND agent_id=?",

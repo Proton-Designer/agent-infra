@@ -5,15 +5,14 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from hub.config import Settings
+from hub.console.timefmt import zone_name
 
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
-DEFAULT_TZ = str(Settings.model_fields["wake_timezone"].default)  # one default, in hub/config.py
 OVERLAP_HORIZON_DAYS = 400  # every DST combination of two zones happens within it
 
 
@@ -22,7 +21,7 @@ class Window:
     days: frozenset[int]  # 0 = Monday
     start: str
     end: str
-    tz: str = DEFAULT_TZ
+    tz: str = field(default_factory=zone_name)  # the hub's zone (HUB_WAKE_TIMEZONE)
 
     def __post_init__(self) -> None:
         if not self.days or not self.days <= set(range(7)):

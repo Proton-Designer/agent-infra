@@ -17,7 +17,7 @@ from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
 from hub.console import agents as agents_view
-from hub.console import gates_router, service
+from hub.console import gates_router, service, timefmt
 from hub.console import rules as view
 from hub.console.compress import Compressed
 from hub.dashboard import auth
@@ -134,7 +134,7 @@ async def _ask_switch(
 ) -> HTMLResponse:
     ask = await view.switch_preview(request, get_db(request), target, ruleset)
     if ruleset is not None:
-        ask["until"] = f"Until {until.replace('T', ' ')} Central time." if until else ""
+        ask["until"] = f"Until {until.replace('T', ' ')} {timefmt.zone_words()}." if until else ""
     ask.update(
         fields=[*fields, ("confirm", "yes")],
         action=f"/dashboard/rules-do/{verb}",
