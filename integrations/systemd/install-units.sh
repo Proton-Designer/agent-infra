@@ -4,7 +4,9 @@
 #   integrations/systemd/install-units.sh --uninstall              (teams' tmux sessions are left running)
 # May run again: a unit that did not change and runs is left alone. They start from this checkout's own .venv; a service whose token
 # file is missing is installed but not started, and the lines to store the token are printed (never the token).
-# Env overrides (tests): VENV_PYTHON, SYSTEMCTL, UNIT_DIR, CLAUDE_BIN, TMUX_BIN, UV_BIN, RESOLVER_SHELL, UV_CACHE_MAX_GB.
+# uv's cache belongs to everything on the computer, and its limit can empty it: so the limit is set by itself (5 GB) only where
+# setup-linux.sh installed uv. Elsewhere UV_CACHE_MAX_GB=<number> asks for it, UV_CACHE_MAX_GB=off takes it away; else it stays as it is.
+# Env overrides (tests): VENV_PYTHON, SYSTEMCTL, UNIT_DIR, CLAUDE_BIN, TMUX_BIN, UV_BIN, RESOLVER_SHELL.
 set -euo pipefail
 SYSTEMCTL="${SYSTEMCTL:-systemctl}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -25,10 +27,14 @@ if [ "${1:-}" = "--uninstall" ]; then
 fi
 
 [ "$#" -eq 2 ] || die "usage: $0 <machine> <hub-url>  |  --uninstall"
-MACHINE="$1" HUB_URL="$2" CACHE_GB="${UV_CACHE_MAX_GB:-5}"
+MACHINE="$1" HUB_URL="$2" CACHE_GB="${UV_CACHE_MAX_GB:-}"
+if [ -z "$CACHE_GB" ]; then
+  CACHE_GB="$(sed -n 's/^Environment=UV_CACHE_MAX_GB=//p' "$UNIT_DIR/$CACHE.service" 2>/dev/null || true)"
+  if [ -z "$CACHE_GB" ]; then CACHE_GB=off; [ ! -e "$HOME/.local/state/agent-hub/uv-from-setup" ] || CACHE_GB=5; fi
+fi
 [[ "$MACHINE" =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || die "machine must be like 'workbench'"
 [[ "$HUB_URL" =~ ^https?://[A-Za-z0-9._:/-]+$ ]] || die "hub-url has characters that are not allowed"
-[[ "$CACHE_GB" =~ ^[1-9][0-9]{0,2}$ ]] || die "UV_CACHE_MAX_GB must be a whole number"
+[[ "$CACHE_GB" =~ ^([1-9][0-9]{0,2}|off)$ ]] || die "UV_CACHE_MAX_GB must be a whole number, or off"
 for p in "$REPO" "$HOME"; do [[ "$p" =~ ^/[A-Za-z0-9._/@+-]+$ ]] || die "$p: a path with a blank or a special character cannot go into a unit"; done
 [ "$(id -u)" != 0 ] || die "run this as the user the agents run as, not as root"
 [ -x "${VENV_PYTHON:-$REPO/.venv/bin/python}" ] || die "no $REPO/.venv yet: run  uv sync --frozen --no-dev  there first"
@@ -48,7 +54,14 @@ done
 
 mkdir -p "$UNIT_DIR"
 changed=""
-for f in "$NODE" "$SUP" "$CACHE.service" "$CACHE.timer"; do
+units=("$NODE" "$SUP")
+if [ "$CACHE_GB" != off ]; then units+=("$CACHE.service" "$CACHE.timer")
+elif [ -e "$UNIT_DIR/$CACHE.timer" ]; then
+  ctl disable --now "$CACHE.timer" 2>/dev/null || true
+  rm -f "$UNIT_DIR/$CACHE.service" "$UNIT_DIR/$CACHE.timer"
+  changed=" $CACHE (removed)"
+fi
+for f in "${units[@]}"; do
   new="$(mktemp "$UNIT_DIR/.$f.XXXXXX")"
   sed -e "s|__REPO__|$REPO|g" -e "s|__HOME__|$HOME|g" -e "s|__MACHINE__|$MACHINE|g" -e "s|__HUB_URL__|$HUB_URL|g" -e "s|__UV__|$UV|g" \
       -e "s|__CLAUDE__|$CLAUDE|g" -e "s|__TMUX__|$TMUX_PATH|g" -e "s|__PATH__|$UPATH|g" -e "s|__CACHE_GB__|$CACHE_GB|g" "$HERE/$f" >"$new"
@@ -57,7 +70,8 @@ for f in "$NODE" "$SUP" "$CACHE.service" "$CACHE.timer"; do
 done
 echo "units in $UNIT_DIR:${changed:- nothing changed}"
 ctl daemon-reload
-ctl enable --now "$CACHE.timer"
+if [ "$CACHE_GB" != off ]; then ctl enable --now "$CACHE.timer"; echo "uv's cache is kept under $CACHE_GB GB"
+else echo "uv's cache is left alone. To keep it small (over the limit it is pruned, then emptied), run this again with UV_CACHE_MAX_GB=5"; fi
 
 private_folder() { mkdir -p "$1"; chmod 700 "$1"; }
 private_folder "$HOME/.local/state/agent-hub"
