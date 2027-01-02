@@ -248,7 +248,7 @@ async def test_there_is_no_v1_route_to_press(hub, t):
         r = await t.call(who, "POST", f"/v1/tasks/{k}/another-model")
         assert r.status_code == 404 and r.json() == {"detail": "Not Found"}, r.text
     assert await answers(hub) == 0 and (await shown(hub, k))["button"]  # it could be pressed
-    paths = {str(getattr(r, "path", "")) for r in hub.app.routes}
+    paths = set(hub.app.openapi()["paths"])  # every route of every router
     assert "/v1/tasks/{task_id}/block" in paths
     assert not [p for p in paths if "model" in p and p.startswith("/v1/tasks")]
 
