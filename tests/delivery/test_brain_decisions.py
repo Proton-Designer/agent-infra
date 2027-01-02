@@ -10,6 +10,7 @@ import pytest
 from hub.auth import scopes as sc
 from hub.auth.deps import AuthContext
 from hub.brain import decisions, gaps
+from hub.delivery import librarian
 from hub.messages import system_posts
 from hub.rooms.errors import HubError
 from tests.auth.conftest import hub  # noqa: F401
@@ -131,3 +132,21 @@ async def test_projects_without_a_current_note_go_to_the_librarian_once_per_comp
         await c.execute("DELETE FROM hub_state WHERE key=?", (gaps.STATE_KEY,))
     await compared("2027-01-04", no_note=[], old=[])
     assert await decisions.projects_due(on.db) == 0
+
+
+async def test_without_the_gate_a_waiting_card_calls_him_once_an_interval_not_every_look(on):
+    await on.make("librarian")
+    await card(on, "a", ["The shed is painted green"], hours=13)
+    async with on.db.write() as c:
+        await c.execute(
+            "INSERT OR REPLACE INTO librarian_state(id, last_pass_at, brain_updates_seq) VALUES (1, ?, 0)",
+            (decisions._iso(NOW - timedelta(hours=5)),),  # noqa: SLF001
+        )
+
+    async def look(after: timedelta) -> str | None:
+        return await librarian.check_librarian(on.db, None, clock=lambda: NOW + after)
+
+    assert "1 finished cards wait" in (await look(timedelta()) or "")
+    for minutes in (5, 10, 180):
+        assert await look(timedelta(minutes=minutes)) is None
+    assert await look(timedelta(hours=4, minutes=1)) is not None  # still not judged: asked again
