@@ -3,6 +3,7 @@ keeps screen and typed words, no sideways scrolling, and one press back to the o
 
 from __future__ import annotations
 
+import json
 import shutil
 import sqlite3
 import tempfile
@@ -258,6 +259,55 @@ def test_a_change_while_a_card_is_on_its_way_still_reaches_the_phone() -> None:
         page.js("document.getElementById('hx-root').dispatchEvent(new CustomEvent('htmx:afterSettle', {bubbles: true})); 1")  # fmt: skip
         qa.until(page, f"{said} !== {before!r}", "the new question counted", 15)
         assert not page.js("document.getElementById('ph').textContent.includes('Could not load')")
+        assert not page.problems, page.problems
+    finally:
+        qa.stop(browser)
+        qa.stop(hub)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+# how far the words of an answer are from the middle of its button, in pixels
+OFF_MIDDLE = """(() => { const a = document.querySelector('#ph-card .ph-choices a, #ph-card .ph-choices button'),
+  s = a.querySelector('strong') || a.firstChild, r = document.createRange(); r.selectNodeContents(s);
+  const w = r.getBoundingClientRect(), b = a.getBoundingClientRect();
+  return Math.abs((w.top + w.bottom) / 2 - (b.top + b.bottom) / 2); })()"""
+
+
+def test_the_words_of_an_answer_sit_in_the_middle_of_its_button_also_when_it_is_a_link() -> None:
+    """ "Sign in again" is a link; its words stood at the top."""
+    exe = find_browser()
+    if not exe:
+        pytest.skip("no browser")
+    tmp = Path(tempfile.mkdtemp(prefix="phone-link-")).resolve()
+    hub = browser = None
+    try:
+        db = tmp / "hub.db"
+        owner = qa.hub_cli(tmp, db, "init")
+        qa.hub_cli(tmp, db, "agent", "create", "pal", "--kind", "sdk_worker", "--tier", "local")
+        _seed(db, 4, 1)
+        out = {"account": "main", "name": "Plan 1", "signed_in": False, "first_end": None, "last_end": None}  # fmt: skip
+        con = sqlite3.connect(db)
+        with con:
+            con.execute(
+                "INSERT OR REPLACE INTO machines(host, last_report_at, metrics) VALUES ('mini', '2026-01-01T00:00:00.000Z', ?)",
+                (json.dumps({"accounts": [out]}),),
+            )
+        con.close()
+        hub, port = qa.start_hub_free(tmp, db)
+        browser = qa.start_browser(exe, tmp, 0)
+        page = qa.Page(qa.browser_port(tmp, browser))
+        page.origin = f"http://127.0.0.1:{port}"
+        qa.login(page, page.origin, owner)
+        page.size(390, 844, True)
+        page.goto(f"{page.origin}/dashboard/home-next", 2.0)
+        link = "document.querySelector('#ph-card .ph-choices a')"
+        qa.until(page, f"!!{link}", "the card of the sign-in")
+        assert page.js(f"{link}.textContent") == "Sign in again"
+        assert page.js(OFF_MIDDLE) <= 2
+        assert page.js(f"{link}.getBoundingClientRect().height") >= 44
+        page.click("#ph-card [data-ph-later]")
+        qa.until(page, "!!document.querySelector('#ph-card .ph-choices button') && !" + link, "a card with a button")  # fmt: skip
+        assert page.js(OFF_MIDDLE) <= 2
         assert not page.problems, page.problems
     finally:
         qa.stop(browser)

@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from hub.console import timefmt
 from hub.messages import system_posts
 from hub.teams import ask_owner, leftovers, service
 from tests.auth.conftest import hub  # noqa: F401
@@ -197,8 +198,10 @@ async def test_a_member_gone_for_days_says_so_in_the_list(on):
             "UPDATE presence SET heartbeat_at='2026-12-31T02:00:00.000Z' WHERE agent_id='gone-one'"
         )
     got = {m["agent_id"]: m for m in await service._members(on.db, "agent-hub")}  # noqa: SLF001
-    assert got["gone-one"]["working_on"] == "gone since 31 Dec"
-    assert got["gone-one"]["gone_since"] == "31 Dec"
+    # the day as the pages write it, in the hub's zone: still the 30th there
+    assert got["gone-one"]["gone_since"] == timefmt.on12("2026-12-31T02:00:00.000Z")
+    assert got["gone-one"]["gone_since"].startswith("Dec 30")
+    assert got["gone-one"]["working_on"] == "gone since " + got["gone-one"]["gone_since"]
 
 
 async def test_a_member_silent_on_purpose_is_never_asked_about(on):
@@ -235,3 +238,45 @@ async def test_a_member_silent_on_purpose_is_never_asked_about(on):
     )
     assert await asked() == 0
     assert await leftovers.sweep(on.db, st, NOW + timedelta(days=3)) == 1
+
+
+def _answers_in_the_gap(h, monkeypatch, option: int) -> None:
+    """His tap lands after the look has read the question and before it writes."""
+    read, done = h.db.fetchone, []
+
+    async def fetchone(sql, args=()):
+        row = await read(sql, args)
+        if sql.startswith("SELECT * FROM owner_asks") and row and not done:
+            done.append(row)
+            await ask_owner.answer(
+                h.db, h.app.state, ask_owner._voice("ayman"), row["id"], option, NOW
+            )
+        return row
+
+    monkeypatch.setattr(h.db, "fetchone", fetchone)
+
+
+async def test_his_answer_between_the_read_and_the_default_wins(on, monkeypatch):
+    st = on.app.state
+    await _project(on, "p1", ("completed",), timedelta(days=3))
+    await leftovers.sweep(on.db, st, NOW)
+    _answers_in_the_gap(on, monkeypatch, 1)  # "Keep it open", as the default "close it" comes due
+    await leftovers.sweep(on.db, st, NOW + timedelta(days=8))
+    await leftovers.sweep(on.db, st, NOW + timedelta(days=8, hours=1))
+    [ask] = await _asks(on)
+    assert (ask["answer"], ask["answered_by"]) == (leftovers.KEEP_OPEN, "ayman")
+    assert await _status(on, "p1") == "active"
+
+
+async def test_his_answer_as_the_question_is_taken_away_is_not_lost(on, monkeypatch):
+    st = on.app.state
+    await _project(on, "p1", ("completed",), timedelta(days=3))
+    await leftovers.sweep(on.db, st, NOW)
+    await _card(on, "p1-new", "working", "p1", None, _iso(NOW))  # no longer finished
+    _answers_in_the_gap(on, monkeypatch, 1)
+    await leftovers.sweep(on.db, st, NOW + timedelta(hours=1))
+    await leftovers.sweep(on.db, st, NOW + timedelta(hours=2))
+    [ask] = await _asks(on)
+    assert ask["answered_by"] == "ayman"
+    kept = await on.db.fetchone("SELECT value FROM hub_state WHERE key='leftover:goal:p1'")
+    assert '"by": "ayman"' in kept["value"]
