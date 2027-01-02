@@ -31,6 +31,7 @@ def server(setting="", hub_says=None, ready=True):
     return s, link, out
 
 
+@pytest.mark.guard
 def test_the_setting_is_read_from_the_environment_and_the_renderer_is_the_hubs():
     assert from_env({"HUB_COMMS_FORMAT": " Compact "}).comms_format == "compact"
     assert from_env({}).comms_format == ""

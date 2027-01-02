@@ -480,6 +480,7 @@ def test_a_restarting_job_with_a_failing_last_exit_is_a_crash_loop_not_a_restart
     assert sv.neo4j_agent_row(True, "spawn scheduled", True).state == "warn"
 
 
+@pytest.mark.guard
 def test_the_wake_pending_code_mirrors_the_dispatcher():
     from hub.delivery import wake
 

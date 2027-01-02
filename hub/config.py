@@ -115,6 +115,9 @@ class Settings(BaseSettings):
     # CHAT-NAMES (item 32): may an unnamed chat on a shared connector ask for a name of its own? off | ask (the owner's one tap)
     # | self (by itself: built, and used only on his word)
     chat_names: str = "ask"
+    # CHAT-TIES (item 32 D): a chat recognised by the session field its app sends: per app off | watch | on, as
+    # "chatgpt=watch,claude_app=watch". Empty = watch both (noted, no answer changes).
+    chat_ties: str = ""
     # EVIDENCE-GATES: checks on agents' claims, each off | observe | enforce (console > Rules); everything here is off without it
     evidence_gates: bool = False
     # PIPELINE-TRUTH: hold the pipeline against git every 10 minutes (read-only git in the teams' folders)
