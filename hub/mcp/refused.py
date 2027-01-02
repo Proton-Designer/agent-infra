@@ -22,6 +22,7 @@ from hub.db.audit import audit
 from hub.limits.ratelimit import RateLimiter
 from hub.mcp import tool_lists
 from hub.mcp.auth import app_of, request_of
+from hub.teams import cloud_members
 
 log = logging.getLogger("hub.mcp")
 ROWS_PER_MIN = 10
@@ -99,6 +100,13 @@ class AuditedServer(MCPServer):
         listed = await super()._handle_list_tools(ctx, params)
         who = ctx.request.scope.get("hub_auth") if ctx.request is not None else None
         listed.tools = [t for t in listed.tools if owner_view.listed(t.name, who, self.cloud)]
+        if (
+            self.cloud
+            and ctx.request is not None
+            and who
+            and not await cloud_members.shown(ctx.request.scope["hub_app"].state.db, who.agent_id)
+        ):
+            listed.tools = [t for t in listed.tools if t.name not in cloud_members.TOOLS]
         if ctx.request is not None and (who := ctx.request.scope.get("hub_auth")):
             await tool_lists.answered(ctx.request.scope["hub_app"].state, who, await self.offer())
         return listed

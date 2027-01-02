@@ -111,7 +111,7 @@ from hub.rules import tick as rules_tick
 from hub.rules.api import router as rules_router
 from hub.scratch import service as scratch
 from hub.scratch.router import ClaudeRouter
-from hub.teams import ask_owner, blocked_clock, derive, truth
+from hub.teams import ask_owner, blocked_clock, cloud_members, derive, truth
 from hub.teams.api import router as teams_router
 from hub.teams.binding_api import router as binding_router
 from hub.teams.cards import router as cards_router
@@ -573,6 +573,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         settings.chat_keys
     )  # before the tool sets are built: they carry persona or not
     personas_requests.configure(settings.chat_names)
+    cloud_members.configure(settings.cloud_members)  # likewise
     chat_ties.configure(settings.chat_ties)
     mcp_skills.configure(
         settings.mcp_skills

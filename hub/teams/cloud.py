@@ -29,7 +29,7 @@ DEFAULT_NODE = "node-mini"
 LIVE_MAX, HOUR_MAX = 3, 10
 SILENT_S = 2 * 3600
 TRY_AGAIN_S = 600.0  # a ring that a limit refused is looked at again after this
-_starting = asyncio.Lock()  # one start for a card at a time: two would each count without the other
+starting = asyncio.Lock()  # one start for a card at a time: two would each count without the other
 SESSION_ID = re.compile(r"^(session|cse)_[A-Za-z0-9]{8,64}$")
 COST = "Each cloud session uses the same Claude plan limit as the local teams. No charge for the machine."
 
@@ -62,14 +62,19 @@ async def sessions(db: Database) -> list[dict[str, Any]]:
     return json.loads(row["value"]) if row else []
 
 
-async def _last_sign(db: Database, s: dict[str, Any]) -> str:
-    """When the hub last knew of this session: its start, or anything its agent did with the hub since."""
+async def last_sign(db: Database, agent_id: str) -> str:
+    """When this agent last did anything with the hub; "" = never."""
     row = await db.fetchone(
         "SELECT MAX(IFNULL((SELECT MAX(last_used_at) FROM tokens WHERE agent_id=:a), ''),"
         " IFNULL((SELECT heartbeat_at FROM presence WHERE agent_id=:a), '')) AS at",
-        {"a": s["agent"]},
+        {"a": agent_id},
     )
-    return max(s["at"], (row and row["at"]) or "")
+    return str((row and row["at"]) or "")
+
+
+async def _last_sign(db: Database, s: dict[str, Any]) -> str:
+    """When the hub last knew of this session: its start, or anything its agent did with the hub since."""
+    return max(s["at"], await last_sign(db, s["agent"]))
 
 
 async def live(db: Database, now: datetime) -> list[dict[str, Any]]:
@@ -77,9 +82,10 @@ async def live(db: Database, now: datetime) -> list[dict[str, Any]]:
     return [s for s in await sessions(db) if not s.get("over") and await _last_sign(db, s) > cut]
 
 
-async def may_start(db: Database, now: datetime) -> str:
-    """ "" = a session may be started; else a short code for the wake log and the page."""
-    if len(await live(db, now)) >= LIVE_MAX:
+async def may_start(db: Database, now: datetime, instead_of: str = "") -> str:
+    """ "" = a session may be started; else a short code for the wake log and the page. `instead_of`: this agent's own session is
+    the one that is replaced."""
+    if len([s for s in await live(db, now) if s["agent"] != instead_of]) >= LIVE_MAX:
         return "cloud_cap"
     hour = _iso(now - timedelta(hours=1))
     if len([s for s in await sessions(db) if s["at"] > hour]) >= HOUR_MAX:
@@ -193,7 +199,7 @@ async def sweep(db: Database, notifier: Any, now: datetime) -> list[str]:
 
 
 async def start_card(db: Database, dispatcher: Any, card: str, commit: str, now: datetime) -> str:
-    async with _starting:
+    async with starting:
         return await _start_card(db, dispatcher, card, commit, now)
 
 
