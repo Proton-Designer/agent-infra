@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from hub.console import timefmt
 from hub.messages import system_posts
 from hub.teams import ask_owner, leftovers, service
 from tests.auth.conftest import hub  # noqa: F401
@@ -197,8 +198,10 @@ async def test_a_member_gone_for_days_says_so_in_the_list(on):
             "UPDATE presence SET heartbeat_at='2026-12-31T02:00:00.000Z' WHERE agent_id='gone-one'"
         )
     got = {m["agent_id"]: m for m in await service._members(on.db, "agent-hub")}  # noqa: SLF001
-    assert got["gone-one"]["working_on"] == "gone since 31 Dec"
-    assert got["gone-one"]["gone_since"] == "31 Dec"
+    # the day as the pages write it, in the hub's zone: still the 30th there
+    assert got["gone-one"]["gone_since"] == timefmt.on12("2026-12-31T02:00:00.000Z")
+    assert got["gone-one"]["gone_since"].startswith("Dec 30")
+    assert got["gone-one"]["working_on"] == "gone since " + got["gone-one"]["gone_since"]
 
 
 async def test_a_member_silent_on_purpose_is_never_asked_about(on):
