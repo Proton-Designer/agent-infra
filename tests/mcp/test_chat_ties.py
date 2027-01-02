@@ -172,6 +172,93 @@ async def test_an_id_unseen_for_thirty_days_recognises_nobody(tmp_path, monkeypa
         assert row["agent_id"] is None
 
 
+async def ask_and_yes(env: Env, session: Any, sid: str, name: str = "scribe") -> None:
+    got = await run(session, "register_self", sid, name=name, purpose="keeps notes")
+    assert got["waiting"] == name, got
+    await tap(env, name, "yes")
+
+
+@pytest.mark.parametrize("noted", ["on", "watch"])
+@pytest.mark.parametrize("gone", ["revoked", "ran out"])
+async def test_a_name_given_again_forgets_the_chat_that_had_it(tmp_path, monkeypatch, gone, noted):
+    async with (
+        hub_with(tmp_path, monkeypatch, ON if noted == "on" else None) as env,
+        env.session(DOOR) as door,
+    ):
+        await ask_and_yes(env, door, "first-chat")
+        assert await me(door, "first-chat", persona="scribe") == "scribe"
+        if gone == "revoked":
+            await personas.revoke(env.app.state.db, "ayman", "scribe")
+        else:
+            await sql(env, "UPDATE agents SET expires_at=? WHERE id='scribe'", in_seconds(-60))
+        await ask_and_yes(env, door, "second-chat")
+        ties.configure(ON)
+        assert await me(door, "first-chat") == DOOR  # not the new chat's mail
+        assert await me(door, "second-chat") == "scribe"
+
+
+async def test_the_same_chat_that_asks_again_after_its_name_ran_out_is_recognised(
+    tmp_path, monkeypatch
+):
+    async with hub_with(tmp_path, monkeypatch, ON) as env, env.session(DOOR) as door:
+        await ask_and_yes(env, door, "first-chat")
+        await sql(env, "UPDATE agents SET expires_at=? WHERE id='scribe'", in_seconds(-60))
+        assert await me(door, "first-chat") == DOOR
+        await ask_and_yes(env, door, "first-chat")
+        assert await me(door, "first-chat") == "scribe"
+
+
+async def test_a_name_taken_away_forgets_its_ids_at_once_and_keeps_the_mixed_ones(
+    tmp_path, monkeypatch
+):
+    async with hub_with(tmp_path, monkeypatch, ON) as env, env.session(DOOR) as door:
+        await me(door, "only-sage", persona="sage")
+        await me(door, "only-legion", persona="legion")
+        await me(door, "both", persona="sage")
+        await me(door, "both", persona="legion")
+        await personas.revoke(env.app.state.db, "ayman", "sage")
+        left = [(r["agent_id"], r["mixed"]) for r in await rows(env)]
+        assert sorted(left) == [
+            ("legion", 0),
+            ("sage", 1),
+        ]  # the mixed one was seen with sage first
+
+
+async def test_while_the_clock_guard_holds_nothing_goes_by_age_and_an_old_id_recognises_nobody(
+    tmp_path, monkeypatch
+):
+    async def holding() -> bool:
+        return True
+
+    async with hub_with(tmp_path, monkeypatch, ON) as env, env.session(DOOR) as door:
+        await me(door, "first-chat", persona="sage")
+        await sql(env, "UPDATE chat_ties SET last_seen='2000-01-01T00:00:00.000Z'")
+        monkeypatch.setattr(ties.clockguard, "holds", holding)
+        await me(
+            door, "first-chat", persona="sage"
+        )  # its own old row: kept, and not made young again
+        await me(door, "second-chat", persona="legion")  # a new id: nothing is swept
+        assert [r["agent_id"] for r in await rows(env)] == ["sage", "legion"]
+        assert (await rows(env))[0]["last_seen"] == "2000-01-01T00:00:00.000Z"
+        assert await me(door, "first-chat") == DOOR
+
+
+async def test_a_tie_that_cannot_be_written_costs_neither_the_yes_nor_its_record(
+    tmp_path, monkeypatch
+):
+    async def broken(*_a: Any) -> None:
+        raise RuntimeError("no room")
+
+    async with hub_with(tmp_path, monkeypatch, ON) as env, env.session(DOOR) as door:
+        monkeypatch.setattr(ties, "bind", broken)
+        await ask_and_yes(env, door, "first-chat")
+        assert await me(door, "first-chat", persona="scribe") == "scribe"
+        got = await env.app.state.db.fetchone(
+            "SELECT COUNT(*) AS n FROM audit_log WHERE action='persona.request_yes'"
+        )
+        assert got["n"] == 1
+
+
 @pytest.mark.parametrize("value", [None, "", "x" * 10_000, 7, {"id": "a"}, ["a"]])
 async def test_a_missing_or_unusable_value_is_as_today(tmp_path, monkeypatch, value):
     async with hub_with(tmp_path, monkeypatch, ON) as env, env.session(DOOR) as door:

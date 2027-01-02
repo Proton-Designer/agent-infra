@@ -193,6 +193,12 @@ async def listing(db: Database) -> list[dict[str, Any]]:
     ]
 
 
+async def forget_ties(c: Any, name: str) -> None:
+    """CHAT-TIES: a name taken away or given again forgets the conversations that had it (hub/agents/chat_ties.py), so the chat
+    that gets it next shares it with no earlier one. A `mixed` id stays: it recognises nobody anyway."""
+    await c.execute("DELETE FROM chat_ties WHERE agent_id=? AND mixed=0", (name,))
+
+
 async def _require(db: Database, agent_id: str) -> None:
     if await db.fetchone("SELECT 1 FROM personas WHERE agent_id=?", (agent_id,)) is None:
         raise PersonaError(404, "not_found", "no such persona")
@@ -206,6 +212,7 @@ async def revoke(db: Database, actor: str, agent_id: str) -> None:
             "UPDATE personas SET revoked_at=COALESCE(revoked_at, ?) WHERE agent_id=?",
             (now(), agent_id),
         )
+        await forget_ties(c, agent_id)
         await audit(c, actor, "persona.revoke", agent_id, None)
     await agents.revoke(db, actor, agent_id)
 

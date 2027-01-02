@@ -41,13 +41,15 @@ only a SHA-256 of (connector id + value), never the value. `HUB_CHAT_TIES`, per 
 - `off`: nothing noted, nothing recognised.
 
 An id seen with two names recognises nobody, for good. Others are forgotten after 30 days unseen. An ended, revoked or moved
-name is not recognised. After `hub agent set-id` of a connector its ids start over.
+name is not recognised. A name taken away, or given again, forgets the chats that had it: the next chat to get it is not the
+earlier one. While the clock guard holds (the machine's clock jumped), nothing goes by its age and an old id recognises
+nobody. After `hub agent set-id` of a connector its ids start over.
 
 **Before you switch an app `on`.** Nothing says what Claude's field stands for: if it were one per account, every chat of the
 account would be recognised as the first named one and read its mail. Read the counts (read only):
 in the deploy folder, `.venv/bin/python -m hub.agents.chat_ties "$HOME/Library/Application Support/agent-infra/hub/hub.db"`
-Switch an app on only when, for that app: two names of one connection were seen with different ids, no id was seen with two
-names, and one id was seen again an hour or more later.
+Switch an app on only when, for that app: two names of one connection, both used in that app on the same device (two devices
+prove nothing), were seen with different ids, no id was seen with two names, and one id was seen again an hour or more later.
 
 ## Settings (`prod.env`)
 - `HUB_CHAT_KEYS=1`: named chats at all.

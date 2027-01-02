@@ -8,6 +8,7 @@ chosen. A request is not a right: until the yes, the name does nothing."""
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 
 from hub.agents import chat_ties as ties
@@ -23,6 +24,7 @@ from hub.console import timefmt
 from hub.db.conn import Database
 from hub.db.util import new_id, now
 
+log = logging.getLogger("hub")
 OFF, ASK, SELF = "off", "ask", "self"
 MODE = ASK
 WAITING_PER_DOOR = 3
@@ -257,7 +259,12 @@ async def decide(db: Database, actor: str, request_id: str, answer: str) -> dict
                 )
             raise
         if row["tie"]:  # CHAT-TIES: the conversation that asked carries the name it was given
-            await ties.bind(db, door_id, row["tie"], name)
+            try:
+                await ties.bind(db, door_id, row["tie"], name)
+            except (
+                Exception
+            ):  # the name is made and his yes stands: the chat passes it, and is noted then
+                log.exception("could not tie a conversation to its name", extra={"agent_id": name})
     async with db.write() as c:
         await audit(c, actor, f"persona.request_{answer}", name, {"door": door_id})
     return {"id": request_id, "name": name, "door": door_id, "answer": answer}
@@ -303,5 +310,7 @@ async def _name(
                 (json.dumps(held), purpose, name),
             )
             await c.execute("UPDATE personas SET revoked_at=NULL WHERE agent_id=?", (name,))
+            # before decide() ties the asking chat's id to the name
+            await personas.forget_ties(c, name)
             await audit(c, actor, "persona.revive", name, {"door": door_id})
         await c.execute("UPDATE agents SET expires_at=? WHERE id=?", (ends, name))
