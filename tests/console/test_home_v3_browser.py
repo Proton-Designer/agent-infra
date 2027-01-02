@@ -183,7 +183,11 @@ def test_the_new_home_in_a_browser(asks: int, nobodys: int) -> None:
         assert page.js("document.documentElement.scrollWidth") <= 390
         page.size(1280, 900, False)
         page.goto(f"{base}/dashboard", 1.0)
-        page.click("#st-style")  # one press, and the old Home is back
+        assert not page.js("!!document.getElementById('st-style')"), "the switch is not on Home"
+        page.goto(f"{base}/dashboard/setup", 1.0)
+        page.click("#st-style")  # one press on Settings, and the old Home is back
+        qa.until(page, "!!document.querySelector('[data-qa=home-switch]') && document.getElementById('st-style').textContent.includes('new')", "the switch turned")  # fmt: skip
+        page.goto(f"{base}/dashboard", 1.0)
         qa.until(page, "!!document.getElementById('h-map') && !document.querySelector('.top #hm-cmd')", "the old Home")  # fmt: skip
         page.click("#st-style")
         qa.until(page, "!!document.querySelector('[data-qa=routing]')", "the new Home again")

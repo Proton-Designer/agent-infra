@@ -76,7 +76,21 @@ def busy_paths() -> set[str] | None:
     except (OSError, subprocess.SubprocessError):
         return None
     found = {line[1:] for line in done.stdout.splitlines() if line.startswith("n/")}
-    return found or None
+    return both_spellings(found) or None
+
+
+def both_spellings(busy: set[str]) -> set[str]:
+    """A path as the process named it AND as it resolves: lsof names a socket by the path it was bound with (/var/folders/...), a
+    folder that is looked at is /private/var/folders/... . Compared in one spelling only, a folder in use reads as unused."""
+    out = set(busy)
+    for path in busy:
+        out.add(os.path.realpath(path))
+        for short in ("/var/", "/tmp/", "/etc/"):  # macOS: links into /private
+            if path.startswith("/private" + short):
+                out.add(path.removeprefix("/private"))
+            elif path.startswith(short):
+                out.add("/private" + path)
+    return out
 
 
 def in_use(folder: Path, busy: set[str]) -> bool:
@@ -106,27 +120,32 @@ def kept_because(wt: Worktree, others: list[Worktree], busy: set[str] | None) ->
         link = other.path / ".venv"
         if other.path != wt.path and link.is_symlink() and link.resolve().is_relative_to(mine):
             return f"{other.path.name} uses its .venv"
+    return changed_files(wt.path)
+
+
+def changed_files(path: Path, rebuilt: frozenset[str] = frozenset()) -> str:
+    """What is not in a commit here, "" when there is nothing. `rebuilt`: more names that count as a cache when git ignores them."""
     # no optional locks: looking must not rewrite the index, whose age says when the worktree was last worked in
-    flags = git(wt.path, "ls-files", "-v", "-z")
+    flags = git(path, "ls-files", "-v", "-z")
     # a lower-case tag (assume-unchanged) or S (skip-worktree): git would not report a change to that file
     if flags.returncode or any(
         e and (e[0].islower() or e[0] == "S") for e in flags.stdout.split("\0")
     ):
         return "files git is told not to look at"
     done = git(
-        wt.path, *SEE_ALL, "--no-optional-locks", "status", "--porcelain", "--ignored",
+        path, *SEE_ALL, "--no-optional-locks", "status", "--porcelain", "--ignored",
         "--untracked-files=all", "--ignore-submodules=none", "-z",
     )  # fmt: skip
     if done.returncode:
         return "git status failed"
     for entry in filter(None, done.stdout.split("\0")):
         mark, name = entry[:2], entry[3:].rstrip("/")
-        if mark == "??" and name == ".venv" and (wt.path / name).is_symlink():
+        if mark == "??" and name == ".venv" and (path / name).is_symlink():
             continue  # the link to a shared virtualenv: .gitignore's `.venv/` does not match a link
         if mark != "!!":
             return "uncommitted or untracked files"
         parts = name.split("/")
-        if not (JUNK & set(parts) or name.endswith(".pyc")):
+        if not ((JUNK | rebuilt) & set(parts) or name.endswith(".pyc")):
             return f"an ignored file that is not a cache: {name[:80]}"
     return ""
 

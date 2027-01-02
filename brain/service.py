@@ -55,7 +55,7 @@ def open_drive(settings: BrainSettings) -> Any:
     except AuthError as e:
         raise IndexerError(str(e)) from e
     log.info("drive credentials", extra={"kind": resolved.kind})  # never the key or the email
-    return GoogleDrive.from_credentials(resolved.creds)
+    return GoogleDrive.from_credentials(resolved.creds, resolved.kind == "service_account")
 
 
 def load_graph(settings: BrainSettings) -> Any:

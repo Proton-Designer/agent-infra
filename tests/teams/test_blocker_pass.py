@@ -206,3 +206,10 @@ async def test_an_attempt_whose_wait_cannot_be_ended_comes_back_to_him(hub, repo
     assert (await passes(hub))[reason]["state"] == "trying"
     await bp.settle(hub.db, hub.app.state, now + timedelta(hours=3))
     assert (await passes(hub))[reason]["state"] == "tried"
+
+
+def test_what_is_due_now_never_waits_under_when_you_have_time():
+    idle = {"id": "a", "passed": {"level": "whenever"}}
+    due = {"id": "b", "passed": {"level": "whenever"}, "due": {"now": True}}
+    groups, later = bp.sections([idle, due])
+    assert later == [idle] and [r for g in groups for r in g["rows"]] == [due]

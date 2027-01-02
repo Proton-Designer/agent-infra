@@ -42,6 +42,14 @@ def zone_name() -> str:
     return _from_settings(os.environ.get("HUB_WAKE_TIMEZONE"))
 
 
+def zone_words() -> str:
+    """The zone as a form says it beside a field: "Central time", "Berlin time"."""
+    name = zone_name()
+    return (
+        "Central time" if name in CENTRAL else f"{name.rsplit('/', 1)[-1].replace('_', ' ')} time"
+    )
+
+
 def label(d: datetime) -> str:
     key = getattr(d.tzinfo, "key", "")
     return "CT" if key in CENTRAL else d.tzname() or ""  # CST and CDT both read "CT"

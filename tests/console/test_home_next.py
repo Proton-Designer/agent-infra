@@ -641,6 +641,9 @@ async def test_the_phones_words_are_fetched_by_a_phone_and_not_sent_with_the_pag
     page = await get(c)
     theirs = 'id="ph-data" hidden data-say'
     assert 'id="ph"' in page and theirs not in page and "data-card=" not in page
+    # New project and New task stand in the phone's header and open the same forms on Work
+    assert 'id="ph-new"' in page and 'data-go-drawer="/dashboard/home-next/project/new"' in page
+    assert 'data-go-drawer="/dashboard/work/tasks/new"' in page
     assert theirs in await get(c, "/phone") and theirs not in await get(c, "/body")
     await stream_view.choose(hub.db, False, stream_view.PHONE_KEY)
     assert "data-off" in await get(c, "/phone") and 'id="ph"' not in await get(c)

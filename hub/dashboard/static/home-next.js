@@ -203,4 +203,9 @@
   });
 
   toastClock();
+  // a quiet fold low on the Home opens in sight, not under the edge of the screen (only on a press: a redraw scrolls nothing)
+  document.addEventListener("click", function (e) {
+    var head = e.target.closest && e.target.closest(".v3-quiet > details > summary");
+    if (head) setTimeout(function () { if (head.parentNode.open) head.parentNode.scrollIntoView({ block: "nearest" }); }, 0);
+  });
 })();

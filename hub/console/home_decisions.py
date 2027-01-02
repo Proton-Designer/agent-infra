@@ -72,9 +72,9 @@ async def _assign(v: view.Ctx, r: dict[str, Any]) -> dict[str, Any]:
     }  # fmt: skip
 
 
-def _pad_items(pad: dict[str, Any]) -> list[dict[str, Any]]:
+def pad_items(notes: list[dict[str, Any]]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
-    for n in pad["notes"]:
+    for n in notes:
         source = f"From {n['source']}" if n["source"] else "Scratch pad"
         sent = n["sent"]
         if n["state"] == "held" and n["source"]:
@@ -97,4 +97,4 @@ async def lists(
     """(the decision board, routing). `ask` = stream_view's rows that need an answer."""
     decisions = [await _decision(v, r) for r in sorted(ask, key=_urgency) if r["kind"] != "Assign"]
     routing = [await _assign(v, r) for r in ask if r["kind"] == "Assign"]
-    return decisions, routing + _pad_items(pad)
+    return decisions, routing + pad_items(pad["notes"])

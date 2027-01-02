@@ -373,17 +373,33 @@ async def passport(db: Database, agent_id: str, outside: bool = False) -> dict[s
     }
 
 
+async def _shown_name(c: Any, agent_id: str, name: str) -> str:
+    """A name to be shown by, for a session whose id the hub made up. The id stays; nobody else's name is taken."""
+    from hub.agents import service  # lazy: the service reads this module
+
+    shown = " ".join(name.split())
+    if not 1 <= len(shown) <= 40:
+        raise PassportError(422, "invalid", "a name is 1 to 40 characters")
+    if await service.name_clash(c, agent_id, shown) is not None:
+        raise PassportError(409, "name_taken", "that name reads like another agent: pick another")
+    return shown
+
+
 async def register_self(
-    db: Database, agent_id: str, type_id: str | None, purpose: str | None
+    db: Database, agent_id: str, type_id: str | None, purpose: str | None, name: str | None = None
 ) -> dict[str, Any]:
     """An authenticated agent fills its own passport from a template. The type must fit the agent's kind (and its id for the
     well-known service types); `purpose` is its own one-liner. Neither changes kind, tier or scopes."""
     row = await db.fetchone(
-        "SELECT kind, agent_type FROM agents WHERE id=? AND revoked_at IS NULL", (agent_id,)
+        "SELECT kind, agent_type, lifecycle FROM agents WHERE id=? AND revoked_at IS NULL",
+        (agent_id,),
     )
     if row is None:
         raise PassportError(404, "not_found", "no such agent")
-    if type_id is None and purpose is None:
+    name = (
+        name if row["lifecycle"] == "session" else None
+    )  # every other name is the owner's to give
+    if type_id is None and purpose is None and name is None:
         raise PassportError(422, "invalid", "give a type and/or a purpose")
     tpl = TEMPLATES.get(type_id) if type_id else None
     if type_id and tpl is None:
@@ -410,6 +426,11 @@ async def register_self(
             )
         if clean is not None:
             await c.execute("UPDATE agents SET purpose=? WHERE id=?", (clean, agent_id))
+        if name is not None:
+            await c.execute(
+                "UPDATE agents SET display_name=? WHERE id=?",
+                (await _shown_name(c, agent_id, name), agent_id),
+            )
         await audit(
             c,
             agent_id,

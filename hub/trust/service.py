@@ -392,10 +392,11 @@ def _ids(row: Any) -> list[str]:
 
 
 async def speakers(db: Database) -> list[str]:
-    """The chosen ones. A chat name that has ended is not among them any more, whatever the stored list still says."""
+    """The chosen ones. An agent that has ended (revoked, or past its end) is not among them any more, whatever the stored list
+    still says."""
     ids = _ids(await db.fetchone(_STATE, (SPEAKERS_KEY,)))
     rows = await db.fetchall(
-        "SELECT a.id FROM agents a JOIN personas k ON k.agent_id=a.id WHERE a.expires_at <= ?"
+        "SELECT a.id FROM agents a WHERE (a.revoked_at IS NOT NULL OR a.expires_at <= ?)"
         " AND a.id IN (SELECT value FROM json_each(?))",
         (utc_now(), json.dumps(ids)),
     )

@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -63,7 +64,8 @@ CORE_NAMES = frozenset(
         "team-supervisor",
     }
 )
-# every machine the teams know about: a never-reported one shows "not connected"
+# the two machines the owner started with: how they are called, and a place on the Machines page before their first report ("not
+# connected"). Not a list of what may be used: a machine is there because it reports (team_hosts)
 KNOWN = (("mini", "Mac mini"), ("macbook", "MacBook"))
 # The one place that says which machines are meant to run all the time (HUB_ALWAYS_ON_MACHINES, comma-separated). Their silence is an
 # outage. Every other machine, a new one too, may sleep: its silence is a state on the page, never an alarm of its own.
@@ -74,7 +76,16 @@ ALWAYS_ON = frozenset(
 )
 # the machine this hub runs on: while the hub can say anything at all, that one is up
 OWN = os.environ.get("HUB_MACHINE", "").strip().lower() or "mini"
+HOST_SERVICES = ("hub-node", "team-supervisor")  # what a machine needs to run a team
+_NAME = re.compile(r"\w[\w .'()-]{0,39}")
 _MAX_BYTES = 2**50
+
+
+def shown(host: str, metrics: Any = None) -> str:
+    """What a machine is called on a page and in a message: the name it reports (HUB_MACHINE_NAME there), else ours, else its id."""
+    m = cm.loads(metrics, {}) if isinstance(metrics, str) else metrics
+    name = m.get("name") if isinstance(m, dict) else None
+    return name or dict(KNOWN).get(host) or host[:1].upper() + host[1:]
 
 
 async def may_report(db: Database, ctx: AuthContext, host: str) -> bool:
@@ -243,6 +254,7 @@ def clean(m: Any) -> dict[str, Any]:
     out: dict[str, Any] = {
         "chip": _str(m.get("chip"), 60),
         "os": _str(m.get("os"), 30),
+        "name": n if (n := _str(m.get("name"), 40)) and _NAME.fullmatch(n) else None,
         "power": _str(m.get("power"), 20),
         "cores": _int(m.get("cores"), 1, 1024),
         "mem_total": _int(m.get("mem_total"), 1),
@@ -481,12 +493,18 @@ def _age_s(iso: str, at: datetime) -> float:
         return float("inf")
 
 
+async def names(db: Database) -> dict[str, str]:
+    """Every machine that ever reported, by id, with what it is called."""
+    rows = await db.fetchall("SELECT host, metrics FROM machines ORDER BY host")
+    return {r["host"]: shown(r["host"], r["metrics"]) for r in rows}
+
+
 async def host_state(db: Database, host: str, at: datetime | None = None) -> dict[str, Any]:
     """Is this host's team-supervisor reporting? `known` = it has reported at least once; `up` = and recently. A host that never
     reported is not "down": nothing was ever running there that the hub could lose."""
     at = at or datetime.now(UTC)
-    row = await db.fetchone("SELECT last_report_at FROM machines WHERE host=?", (host,))
-    label = dict(KNOWN).get(host, host)
+    row = await db.fetchone("SELECT last_report_at, metrics FROM machines WHERE host=?", (host,))
+    label = shown(host, row["metrics"] if row else None)
     if not row:
         return {"host": host, "label": label, "known": False, "up": False, "since": None}
     last = row["last_report_at"]
@@ -497,6 +515,41 @@ async def host_state(db: Database, host: str, at: datetime | None = None) -> dic
         "up": _age_s(last, at) <= DOWN_S,
         "since": last,
     }
+
+
+def _not_ready(host: dict[str, Any], metrics: dict[str, Any]) -> str:
+    """Why no team can be made on a machine that has reported; "" when one can. A machine that may sleep is judged by its last
+    report: the order waits there until it wakes."""
+    if not host["up"] and host["host"] in ALWAYS_ON | {OWN}:
+        return f"silent since {timefmt.w12(host['since'])}"
+    down = (metrics.get("services") or {}).get("down")
+    if down is None:
+        return "does not say whether its host services run"
+    missing = [s for s in HOST_SERVICES if s in down]
+    return f"not running there: {', '.join(missing)}" if missing else ""
+
+
+async def team_hosts(db: Database, at: datetime | None = None) -> list[dict[str, Any]]:
+    """Every machine a team could live on: this hub's own, then each one whose team-supervisor has ever reported. `ready` = a team
+    can be ordered there, else `why` says what is missing; `asleep` = the order waits until the machine wakes. There is no list of
+    names: a new machine is here with its first report."""
+    rows = await db.fetchall("SELECT host, metrics FROM machines WHERE host<>?", (OWN,))
+    own = await db.fetchone("SELECT metrics FROM machines WHERE host=?", (OWN,))
+    out = []
+    for host, metrics in [(OWN, own["metrics"] if own else None), *((r["host"], r["metrics"]) for r in rows)]:  # fmt: skip
+        st = await host_state(db, host, at)
+        # the hub answers, so its own machine is up; before its first report nothing speaks against it
+        why = _not_ready(st, cm.loads(metrics, {})) if st["known"] else ""
+        out.append({**st, "ready": not why, "why": why, "asleep": not why and st["known"] and not st["up"]})  # fmt: skip
+    return [out[0], *sorted(out[1:], key=lambda h: h["label"].lower())]
+
+
+async def no_team_there(db: Database, host: str) -> str:
+    """Why no team can be made on (or moved to) this machine now; "" when one can."""
+    for h in await team_hosts(db):
+        if h["host"] == host:
+            return "" if h["ready"] else f"{h['label']}: {h['why']}"
+    return f"no team-supervisor has reported from {host} yet"
 
 
 async def away(db: Database, agent_id: str, at: datetime | None = None) -> dict[str, Any] | None:
@@ -532,14 +585,13 @@ async def list_machines(db: Database, at: datetime | None = None) -> list[dict[s
         r["host"]: r
         for r in await db.fetchall("SELECT host, last_report_at, metrics FROM machines")
     }
-    names = dict(KNOWN)
     here = await _presence(db, at)
     out = []
-    for host in [h for h, _ in KNOWN] + sorted(set(rows) - set(names)):
+    for host in [h for h, _ in KNOWN] + sorted(set(rows) - set(dict(KNOWN))):
         row = rows.get(host)
         item: dict[str, Any] = {
             "host": host,
-            "name": names.get(host, host),
+            "name": shown(host, row["metrics"] if row else None),
             "state": "not_connected",
             "last_report_at": None,
             "metrics": {},
