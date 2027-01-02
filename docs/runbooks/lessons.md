@@ -9,3 +9,15 @@ not proof, because the work differs from week to week.
 
 It reads the hub database only, changes nothing on the hub, calls no model and uses no plan. The file holds card titles and
 reviewers' words: never put it in a repository.
+
+## A lesson is closed by a check that was seen to fail
+
+    uv run python scripts/lesson_check.py --test tests/x.py::name --bad <sent-back commit> --good <mended commit>
+
+It ends with 0 only when today's test fails on its assertion on the sent-back commit (an import error does not count), passes on
+the mended one, and is marked `guard` so that `make handin` runs it. Put the command on the card as its `done_when`. A lesson no
+test can express is closed by the lead with a reason.
+
+`tests/test_alarms_do_not_repeat.py` is such a check: every function that puts a line before the owner stands in one of its three
+tables. A new one goes into `TABLE` with a drive (what its state looks like when good and bad), or into `EXEMPT` with a reason.
+`REPEATS` lists those that were seen to say the same thing again and still do.

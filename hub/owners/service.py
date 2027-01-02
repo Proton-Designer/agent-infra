@@ -66,7 +66,7 @@ ACTS = frozenset({"send_mail", "send_message", "change_calendar"})
 SENSITIVE = trust.ACTS  # only ever Ayman's
 # an agent may name these kinds and ids; the hub's own items and the calendar are not its to describe
 REPORT_KINDS = frozenset({"mail", "recording", "forwarded", "report"})
-REPORT_SOURCES = store.SOURCES - {"system"}
+REPORT_SOURCES = store.SOURCES - {"system", "news"}  # those two only the hub writes
 # what an agent must be able to do to look at a reported thing, by the ids it is known by
 NEEDS = {"gmail": "mail", "message_id": "mail", "calendar_event": "calendar", "ical": "calendar"}
 MAIL_IDS = ("gmail", "message_id")
