@@ -32,7 +32,7 @@ from hub.items.store import iso, when
 from hub.messages import system_posts
 from hub.projects import service as projects
 from hub.rooms.errors import HubError
-from hub.scratch import router
+from hub.scratch import follow, router
 from hub.scratch.router import ME, Haiku, Lesson, Place, Question, Route, Who
 from hub.sorter import learning
 from hub.sorter.service import ACCOUNT_KEY, pressure_high
@@ -567,15 +567,22 @@ class Pad:
     async def notes(self, now: datetime, limit: int = 260) -> list[Note]:
         """Everything still open, and what went out in the last two days."""
         rows = await self.db.fetchall(
-            "SELECT * FROM scratch_notes WHERE state IN ('waiting','held','routing','ask','kept')"
-            " OR (state='sent' AND changed_at >= ?) ORDER BY state!='ask', created_at DESC, id DESC LIMIT ?",
-            (iso(now - timedelta(days=2)), limit),
+            "SELECT * FROM scratch_notes n WHERE state IN ('waiting','held','routing','ask','kept')"
+            # one that went out stays while a task of it is unfinished, and two days after the last was done
+            " OR (state='sent' AND (changed_at >= ? OR EXISTS (SELECT 1 FROM scratch_routes r JOIN tasks t ON"
+            " t.message_id=r.task_id WHERE r.note_id=n.id AND r.state='sent' AND (t.state NOT IN ('completed','canceled')"
+            " OR t.updated_at >= ?)))) ORDER BY state!='ask', created_at DESC, id DESC LIMIT ?",
+            (old := iso(now - timedelta(days=2)), old, limit),
         )
         names = {w.key: w.name for w in await self.who()}
         out = []
         for n in rows:
             routes = await self.db.fetchall(
-                "SELECT r.*, t.state AS stage, g.title AS project FROM scratch_routes r LEFT JOIN tasks t ON t.message_id=r.task_id"
+                "SELECT r.*, t.state AS stage, g.title AS project, b.on_kind, b.on_id, p.state AS tried, p.who,"
+                " json_extract(s.value,'$.step') AS step FROM scratch_routes r LEFT JOIN tasks t ON t.message_id=r.task_id"
+                " LEFT JOIN task_blockers b ON b.task_id=t.message_id AND b.resolved_at IS NULL"
+                " LEFT JOIN blocker_passes p ON p.blocker_id=b.id"
+                " LEFT JOIN hub_state s ON s.key='idea-chain:' || t.message_id || ':submitted' AND t.state='submitted'"
                 " LEFT JOIN goals g ON g.id=r.project_id WHERE r.note_id=? AND r.state!='undone' ORDER BY r.at, r.id",
                 (n["id"],),
             )
@@ -586,7 +593,7 @@ class Pad:
                         RouteRow(
                             r["id"], r["title"], r["chosen"], names.get(r["chosen"]) or r["chosen"].partition(":")[2],
                             r["project"] or "", tuple((g, names[g]) for g in json.loads(r["guesses"]) if g in names),
-                            r["why"], r["by"], r["task_id"], r["state"], STAGES.get(r["stage"] or "", ""),
+                            r["why"], r["by"], r["task_id"], r["state"], _stage(r, names),
                         )
                         for r in routes
                     ),
@@ -631,6 +638,20 @@ STAGES = {
 }
 
 
+def _stage(r: Any, names: dict[str, str]) -> str:
+    """Where the task is, in words, and for one that stands still: on whom."""
+    if r["on_kind"] and r["stage"] in ("input_required", "review"):
+        if r["on_kind"] == "owner":
+            who = names.get(r["who"] or "") or str(r["who"] or "").partition(":")[2]
+            return f"Being tried first by {who}" if r["tried"] == "trying" else "Waits for you"
+        if r["on_kind"] == "team":
+            return f"Blocked on {names.get('team:' + r['on_id'], r['on_id'])}"
+        return f"Blocked on {r['on_id']}"
+    if r["stage"] == "submitted" and r["step"] == follow.DONE_WITH:
+        return "Not picked up"
+    return STAGES.get(r["stage"] or "", "")
+
+
 def _mark(route_id: str) -> str:
     return f"[pad {route_id}]"
 
@@ -663,6 +684,7 @@ async def loop(pad: Pad, *, clock: Callable[[], datetime] = lambda: datetime.now
     while True:
         try:
             await pad.turn(clock())
+            await follow.turn(pad.db, pad.state, clock())
             alive.beat()
         except Exception as e:  # noqa: BLE001
             log.error("scratch pad: a turn failed: %s", type(e).__name__)

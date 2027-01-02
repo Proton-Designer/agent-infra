@@ -108,6 +108,7 @@ from hub.rooms.api import router as rooms_router
 from hub.rules import service as rules
 from hub.rules import tick as rules_tick
 from hub.rules.api import router as rules_router
+from hub.scratch import follow
 from hub.scratch import service as scratch
 from hub.scratch.router import ClaudeRouter
 from hub.teams import ask_owner, blocked_clock, derive, truth
@@ -327,6 +328,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         derive.ON = settings.pipeline_truth and settings.pipeline_derive
         blocked_clock.MODE = settings.blocked_clock
+        follow.DEFAULT = settings.idea_chain
         truth_task = (
             alive.start("board against git", 2700, truth.loop(db, app.state))
             if settings.pipeline_truth

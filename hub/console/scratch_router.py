@@ -40,17 +40,31 @@ def _goes_in(note: Note, now: datetime) -> str:
     return f"Goes out in {left} s" if left < 60 else f"Goes out in {round(left / 60)} min"
 
 
+def _overall(n: Note) -> tuple[str, str]:
+    """The note in one word. One that went out says what has become of its tasks."""
+    stages = [r.stage for r in n.routes if r.state == "sent"]
+    if n.state == "sent" and stages:
+        if all(s == "Done" for s in stages):
+            return "Done", "ok"
+        if any(s in ("Waits for you", "Not picked up") for s in stages):
+            return "Needs you", "warn"
+        if any(s.startswith(("Blocked", "Being tried")) for s in stages):
+            return "Blocked", "go"
+    return WORD[n.state], TONE.get(n.state, "")
+
+
 def _row(n: Note, now: datetime) -> dict[str, Any]:
     text = n.text.strip()
+    word, tone = _overall(n)
     return {
         "id": n.id, "text": text, "short": clean(text, 220), "long": len(text) > 220 or "\n" in text, "state": n.state,
-        "word": n.said or (_goes_in(n, now) if n.state == "waiting" else WORD[n.state]), "tone": TONE.get(n.state, ""),
+        "word": n.said or (_goes_in(n, now) if n.state == "waiting" else word), "tone": tone,
         "source": clean(n.source, 60),
         "routes": [
             {
                 "id": r.id, "title": clean(r.title, 80), "name": clean(r.name, 80), "chosen": r.chosen, "state": r.state,
                 "project": clean(r.project, 80), "guesses": r.guesses, "why": clean(r.why, 200), "task": r.task_id,
-                "stage": r.stage, "movable": r.state == "sent" and r.stage in ("", "Not started yet"),
+                "stage": r.stage, "movable": r.state == "sent" and r.stage in ("", "Not started yet", "Not picked up"),
             }
             for r in n.routes
         ],

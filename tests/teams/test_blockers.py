@@ -789,7 +789,9 @@ async def test_whoever_a_card_waits_for_can_end_the_wait_without_seeing_the_team
     k = await card(hub, t, "Waits", "in_progress")
     lead = (await hub.db.fetchone("SELECT lead_agent_id AS a FROM teams WHERE id='abc'"))["a"]
     assert (await wait(t, k, on, lead if on == "agent" else "abc")).status_code == 200
-    assert (await stranger.call("lead", "POST", f"/v1/tasks/{k}/unblock", json={})).status_code == 404
+    assert (
+        await stranger.call("lead", "POST", f"/v1/tasks/{k}/unblock", json={})
+    ).status_code == 404
     r = await other.call("lead", "POST", f"/v1/tasks/{k}/unblock", json={"note": "here it is"})
     assert r.status_code == 200 and r.json() == {"id": k, "stage": "in_progress"}, r.text
     assert await stage_of(t, k) == "in_progress"

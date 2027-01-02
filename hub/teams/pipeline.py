@@ -1227,8 +1227,10 @@ async def unblock_task(
         raise HubError(409, "task is not blocked")
     # it goes on where it was; in progress needs somebody who works on it
     back = "review" if r["state"] == "review" else "working" if r["assignee_id"] else "submitted"
-    on_me = outsider or (r["on_kind"] == "agent" and r["on_id"] == ctx.agent_id) or (
-        r["on_kind"] == "owner" and cm.is_owner(ctx)
+    on_me = (
+        outsider
+        or (r["on_kind"] == "agent" and r["on_id"] == ctx.agent_id)
+        or (r["on_kind"] == "owner" and cm.is_owner(ctx))
     )
     if not (
         on_me
@@ -1317,12 +1319,18 @@ async def unblock_task(
 async def _load_waited_for(db: Database, ctx: AuthContext, task_id: str) -> tuple[Any, Any]:
     """The card for somebody outside its team, only while it waits for that agent or for a team that agent leads; else 404."""
     r = await db.fetchone(PIPELINE_SELECT + " WHERE t.message_id=?", (task_id,))
-    waited = r is not None and r["team_id"] is not None and r["state"] != "submitted" and (
-        (r["on_kind"] == "agent" and r["on_id"] == ctx.agent_id)
-        or (
-            r["on_kind"] == "team"
-            and (other := await db.fetchone("SELECT * FROM teams WHERE id=?", (r["on_id"],))) is not None
-            and await cm.is_lead(db, ctx, other)
+    waited = (
+        r is not None
+        and r["team_id"] is not None
+        and r["state"] != "submitted"
+        and (
+            (r["on_kind"] == "agent" and r["on_id"] == ctx.agent_id)
+            or (
+                r["on_kind"] == "team"
+                and (other := await db.fetchone("SELECT * FROM teams WHERE id=?", (r["on_id"],)))
+                is not None
+                and await cm.is_lead(db, ctx, other)
+            )
         )
     )
     if not waited:
