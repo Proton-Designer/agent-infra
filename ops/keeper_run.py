@@ -9,10 +9,12 @@ starts it once a minute with whatever Python works. Standard library only, and n
 
 HUB_KEEPER_ON (environment or prod.env, read at every run) names the services it may really repair, by comma; empty = none: for every
 other one it writes one line "would ...". Files in <data>/run: keeper.lock, keeper.json (its memory), keeper.pause, beats/keeper.json
-(its sign of life), incidents.jsonl (shared with ops/supervise.py), say/keeper-<service>.txt (scripts/heartbeat.sh sends it)."""
+(its sign of life), incidents.jsonl (shared with ops/supervise.py), say/keeper-<service>.txt (scripts/heartbeat.sh sends it), boot.json and
+boots.jsonl (what came back after a restart of the Mac: ops/keeper_boot.py)."""
 
 from __future__ import annotations
 
+import dataclasses
 import fcntl
 import json
 import os
@@ -22,13 +24,16 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import door  # noqa: E402
 import hold  # noqa: E402
 import incidents  # noqa: E402
+import keeper_boot  # noqa: E402
 import keeper_hands as hands  # noqa: E402
 import keeper_look as eyes  # noqa: E402
 import offnote  # noqa: E402
 import supervise  # noqa: E402
-from keeper import World, decide  # noqa: E402
+import venv_repair  # noqa: E402
+from keeper import BOOT_GRACE_S, World, decide  # noqa: E402
 from keeper_table import TABLE  # noqa: E402
 
 RUN_S = 45  # a run that takes longer is ended by its own alarm
@@ -207,7 +212,13 @@ def _look_judge_act(data: str, run: str) -> None:
     answers = eyes.look_at_all(TABLE, agents_dir())
     now = time.time()
     before = read(memory)
-    found = decide(TABLE, before, answers, world(data, now))
+    around = world(data, now)
+    mending = venv_is_due(data, run, answers, around)
+    if (
+        mending
+    ):  # nothing else is judged meanwhile: restarts cure nothing while the folder is broken
+        around = dataclasses.replace(around, mending=True)
+    found = decide(TABLE, before, answers, around)
     # remembered BEFORE the step: a run that dies in the middle must not do the same again without knowing it. And without a
     # memory (a full disk) the limits could not be kept: no step then.
     late = not found.state["quiet"] and heartbeat_late(data, now)
@@ -230,9 +241,94 @@ def _look_judge_act(data: str, run: str) -> None:
             incident(
                 run, {"service": found.step.service, "what": failed, "did": f"{found.step.do} did not work", "held": False}
             )  # fmt: skip
+    if mending:  # after what is remembered: the worker takes the deploy lock
+        venv_repair.start(data)
     if late and again:
         start_heartbeat(run)
     beat(run, now)
+    try:  # after the sign of life: a launchctl that hangs here must not make the keeper look dead
+        after_a_restart(run, answers, around)
+    except Exception as e:  # noqa: BLE001  a list is never a reason to miss a run
+        print(f"keeper: the list after a restart: {type(e).__name__}", file=sys.stderr)
+    # last: it may take a while, and nothing above depends on it
+    look_at_the_door(data, run, now, found.state["quiet"], free=found.step is None)
+
+
+def venv_is_due(data: str, run: str, answers: dict, around: World) -> bool:
+    """A broken .venv of the deploy folder gets its one try now (ops/venv_repair.py); never while a deploy, a pause or a start of
+    the Mac is at work. Whatever goes wrong here, the run goes on."""
+    if around.deploying or around.paused or around.boot_age < BOOT_GRACE_S:
+        return False
+    ok = {name: a.ok for name, a in answers.items() if a.installed}
+    try:
+        mode = setting("HUB_VENV_REPAIR", data) or "practice"
+        return venv_repair.plan(mode, data, run, ok, around.off, around.now) == "run"
+    except Exception as e:  # noqa: BLE001  the services are looked after whatever the folder check does
+        print(f"keeper: the look at the Python folder: {type(e).__name__}", file=sys.stderr)
+        return False
+
+
+def after_a_restart(run: str, answers: dict, around: World) -> None:
+    """What came back by itself after a restart of the Mac (ops/keeper_boot.py)."""
+    path, boot = os.path.join(run, "boot.json"), supervise.boot_session()
+    before = read(path)
+    wanted = {s.name: s.called for s in TABLE if s.name in answers and answers[s.name].installed and s.name not in around.off}  # fmt: skip
+    unloaded: list = []
+    if before.get("boot") != boot or not before.get("done") or before.get("missing"):
+        table = supervise.processes()
+        unloaded = keeper_boot.jobs(
+            agents_dir(),
+            {s.label for s in TABLE},
+            lambda label: eyes.job(label)[0],
+            lambda label: offnote.counts(offnote.read(label), around.now, table, boot),
+        )
+    well = [name for name, a in answers.items() if a.ok]
+    state = keeper_boot.look(before, boot, around.boot_age, around.now, wanted, well, unloaded)
+    if state == before:
+        return
+    write(path, state)
+    if state["done"] and not before.get("done") and not state["unseen"]:
+        keeper_boot.keep(run, state)
+    say(run, "restart", keeper_boot.sentence(state, wanted))
+
+
+def look_at_the_door(data: str, run: str, now: float, quiet: str, free: bool) -> None:
+    """The public address from outside (ops/door.py). One repair at a time: tailscaled is touched only in a run in which the
+    keeper took no other step, and only when HUB_KEEPER_ON names it."""
+    base = setting("HUB_PUBLIC_BASE_URL", data)
+    if not base:
+        return
+    memory = os.path.join(run, "door.json")
+    named = {n.strip() for n in setting("HUB_KEEPER_ON", data).split(",")}
+    loaded, pid = eyes.job(door.LABEL)
+    if not loaded:
+        return  # taken out on purpose, or launchctl cannot say
+    try:
+        every = float(setting("DOOR_EVERY_S", data) or door.EVERY_S)  # the drill looks more often
+    except ValueError:
+        every = door.EVERY_S
+    got = door.judge(
+        read(memory),
+        door.Look(base, pid, data),
+        now,
+        door.NAME in named,
+        quiet,
+        every,
+        begin=lambda m: write(memory, m),
+        busy=not free,
+    )
+    write(memory, got.memory)  # before the step, as for every step
+    for note in got.notes:
+        incident(run, note)
+    if got.say is not None:
+        say(run, "door", got.say)
+    if got.step:
+        failed = hands.term(door.LABEL) if got.step == "term" else ""
+        if got.step == "kill" and eyes.job(door.LABEL) == (True, pid):
+            # there is no wrapper record for tailscaled: with the file missing, only what runs below its pid is ended
+            failed = hands.kill(pid, os.path.join(run, "tailscaled.json"))
+        if failed:
+            incident(run, {"service": "door", "what": failed, "did": f"{got.step} did not work", "held": False})  # fmt: skip
 
 
 def check(data: str) -> int:
@@ -264,6 +360,8 @@ def report(data: str) -> int:
         m = services.get(s.name) or {}
         mode = "repairs" if s.name in on else "practice"
         print(f"  {s.name:14} {mode:9} {m.get('phase', 'not looked at yet')}")
+    if line := keeper_boot.said(read(os.path.join(data, "run", "boot.json"))):
+        print(line)
     try:
         with open(os.path.join(data, "run", "incidents.jsonl")) as f:
             lines = [x for x in f.read().splitlines() if '"by": "keeper"' in x][-TAIL:]

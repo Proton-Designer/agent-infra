@@ -74,6 +74,7 @@ class Plan:
     key: str
     commands: list[Command]
     precheck_pane: str | None = None  # tmux: the pane must exist before keys are sent to it
+    socket: str | None = None  # tmux: the server that pane is in
     codex: tuple[int, str | None] | None = (
         None  # (port on 127.0.0.1, thread id): `commands` is then the tmux fallback
     )
@@ -103,6 +104,9 @@ class Resolved:
     agent_id: str  # the hub agent that owns the session (from the SessionStart record)
     mcp_config: Path | None = None  # resume only: written by the node, in its own state directory
     tmux_pane: str | None = None  # the pane SessionStart recorded ($TMUX_PANE), if any
+    tmux_socket: str | None = (
+        None  # and the socket of its server; None (an older record) = the default server
+    )
 
 
 Resolver = Callable[[str, Mapping[str, Any], str], Resolved]  # (session_id, target, action)
@@ -175,6 +179,7 @@ def _plan_codex(
         raise Rejected("bad_agent_id")
     commands: list[Command] = []
     pane: str | None = None
+    sock: str | None = None
     session = target.get("session_id")
     if session is not None:
         if not isinstance(session, str) or not SESSION_ID.fullmatch(session):
@@ -183,11 +188,17 @@ def _plan_codex(
             info = resolve(session.lower(), target, "tmux")
             if info.agent_id == agent:
                 fallback = _plan_tmux(wake_id, info, bins)
-                commands, pane = fallback.commands, fallback.precheck_pane
+                commands, pane, sock = fallback.commands, fallback.precheck_pane, fallback.socket
         except Rejected:
             pass  # no usable doorbell here: the app-server is still worth trying
     return Plan(
-        wake_id, "codex", f"codex:{port}", commands, precheck_pane=pane, codex=(port, thread)
+        wake_id,
+        "codex",
+        f"codex:{port}",
+        commands,
+        precheck_pane=pane,
+        socket=sock,
+        codex=(port, thread),
     )
 
 
@@ -299,29 +310,41 @@ def _plan_tmux(wake_id: str, info: Resolved, bins: Binaries) -> Plan:
     if not isinstance(pane, str) or not PANE.fullmatch(pane):
         raise Rejected("bad_pane")
     # no fixed command: what is typed is built after the pane was looked at (type_command)
-    return Plan(wake_id, "tmux", f"tmux:{pane}", [], precheck_pane=pane)
+    sock = info.tmux_socket
+    key = f"tmux:{pane}" + (
+        f"@{sock}" if sock else ""
+    )  # the same pane id in two servers is two panes
+    return Plan(wake_id, "tmux", key, [], precheck_pane=pane, socket=sock)
 
 
-def type_command(pane: str, bins: Binaries, looked_at: float) -> Command:
+def on_server(socket: str | None) -> list[str]:
+    """The options that make a tmux command go to the server of that socket, and no other."""
+    return ["-S", socket] if socket else []
+
+
+def type_command(pane: str, bins: Binaries, looked_at: float, socket: str | None = None) -> Command:
     """The constant line, pasted and submitted only if no key arrived since `looked_at` (hub_teams.typeonce)."""
     return Command(
-        typeonce.send_argv(bins.tmux or "", exact_target(pane), TMUX_TEXT, looked_at),
+        typeonce.send_argv(
+            bins.tmux or "", exact_target(pane), TMUX_TEXT, looked_at, on_server(socket)
+        ),
         {"PATH": bins.path, "HOME": str(bins.home), **dict(bins.extra_env)},
     )
 
 
-def capture_pane_command(pane: str, bins: Binaries) -> Command:
+def capture_pane_command(pane: str, bins: Binaries, socket: str | None = None) -> Command:
     """The visible screen of `pane`, with attributes (faint placeholder text is told from typed text)."""
     return Command(
-        [bins.tmux, "capture-pane", "-e", "-p", "-t", exact_target(pane), "-S", "-40"],
+        typeonce.capture_argv(bins.tmux or "", exact_target(pane), on_server(socket)),
         {"PATH": bins.path, "HOME": str(bins.home), **dict(bins.extra_env)},
     )
 
 
-def list_panes_command(bins: Binaries) -> Command:
+def list_panes_command(bins: Binaries, socket: str | None = None) -> Command:
     return Command(
         [
             bins.tmux,
+            *on_server(socket),
             "list-panes",
             "-a",
             "-F",

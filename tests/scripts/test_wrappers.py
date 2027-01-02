@@ -57,6 +57,7 @@ OTHER = {
     "tailscale-expose.sh",
     "team-task.sh",  # TASK-188: needs a hub and the caller's token; tests/scripts/test_team_task.py runs it against a fake hub
     "keeper.sh",  # finds its own Python; tests/scripts/test_keeper_sh.py
+    "heartbeat.sh",  # runs none: it only names run/say/keeper-python.txt; tests/scripts/test_heartbeat.py
 }
 
 

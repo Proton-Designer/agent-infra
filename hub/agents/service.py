@@ -10,7 +10,7 @@ from typing import Any
 
 import aiosqlite
 
-from hub.agents import alias, door, label, passport, services
+from hub.agents import alias, door, label, owner_view_lost, passport, services
 from hub.auth import scopes as sc
 from hub.auth.audit import audit
 from hub.auth.tokens import in_seconds, issue_token
@@ -24,7 +24,10 @@ from hub.messages import attention, system_posts
 SESSION_TTL_S = 12 * 3600
 CHILD_TTL_S = 2 * 3600
 PERMANENT_TOKEN_TTL_S = 365 * 24 * 3600
-PROTECTED_IDS = frozenset({"ayman", "system"})
+# B3: the hub's own receiver of the hourly test message (hub/machines/message_probe.py). It has no token and cannot sign in;
+# it is in no list and no picker.
+PROBE_ID = "selftest-echo"
+PROTECTED_IDS = frozenset({"ayman", "system", PROBE_ID})
 # `human`/`system` kinds carry meaning (hop-breaker reset, "from a person"): never self-served.
 SPAWN_KINDS = frozenset({"claude_code", "sdk_worker", "subagent"})
 MAX_LIVE_CHILDREN = 20
@@ -561,6 +564,8 @@ async def change_scopes(
                 raise AgentError(422, "invalid_scopes", "refusing to remove admin from the owner")
             new = have - drop
             changed = sorted(have & drop)
+        if grant and sc.OWNER_VIEW in new:
+            await owner_view_lost.cleared(c, agent_id)
         if changed:
             await c.execute(
                 "UPDATE agents SET scopes=? WHERE id=?", (json.dumps(sorted(new)), agent_id)
@@ -620,6 +625,8 @@ async def list_agents(
         " FROM agents a LEFT JOIN presence p ON p.agent_id = a.id LEFT JOIN agent_beacons b ON b.agent_id = a.id"
         " WHERE a.revoked_at IS NULL"
     )
+    if not agent_id:  # asked for by its id it is there; it is never one of "the agents"
+        sql += f" AND a.id != '{PROBE_ID}'"
     params: dict[str, Any] = {
         "cut": in_seconds(-120),
         "host": in_seconds(-queue.SUPERVISOR_FRESH_S),

@@ -65,6 +65,16 @@ class BrainSettings(BaseSettings):
     )
     # TASK-239: `brain nightly` (rebuild diff, all detectors, one scorecard row, trend notices). Off = it does nothing.
     nightly: bool = False
+    # BRAIN_REFILL: the graph was emptied (brain/refill.py). practice = say it; on = rebuild from Drive, once a day at most; off
+    refill: str = "practice"
+
+    @field_validator("refill")
+    @classmethod
+    def _refill_mode(cls, v: str) -> str:
+        v = v or "practice"
+        if v not in ("off", "practice", "on"):
+            raise ValueError("BRAIN_REFILL must be off, practice or on")
+        return v
 
     @field_validator("embeddings")
     @classmethod

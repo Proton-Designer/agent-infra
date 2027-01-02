@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import plistlib
+import shutil
 import stat
 import subprocess
 import time
@@ -35,7 +36,8 @@ url="$(printf '%s\\n' "$cfg" | sed -n 's/^url = "\\(.*\\)"$/\\1/p')"
 case "$url" in *8700/readyz) name=readyz ;; *8700*) name=hub ;; *8710*) name=brain ;; *hc.example*) name=ping ;; *ntfy.example*) name=ntfy ;; *) name=other ;; esac
 printf '%s\\n' "$name" >>"{tmp}/calls"
 printf '%s\\n' "$cfg" >>"{tmp}/cfg_$name"
-if [ "$name" = readyz ]; then [ -e "{tmp}/readyz" ] || exit 7; cat "{tmp}/readyz"; exit 0; fi
+if [ "$name" = readyz ]; then [ -e "{tmp}/readyz" ] || exit 7
+  case "$*" in *http_code*) printf 200 ;; *) cat "{tmp}/readyz" ;; esac; exit 0; fi
 if [ -e "{tmp}/down_$name" ]; then printf 503; exit 0; fi
 printf 200
 """)
@@ -276,6 +278,279 @@ def test_a_sentence_left_for_it_is_sent_once_also_while_the_hub_is_well(tmp_path
     assert calls() == 3  # taken back in between: a new fault
 
 
+def _say(rig: Rig, name: str, text: str = "It does not answer.\n") -> None:
+    box = rig.data / "run" / "say"
+    box.mkdir(parents=True, exist_ok=True)
+    (box / f"{name}.txt").write_text(text)
+
+
+def _handed(rig: Rig) -> list[Path]:
+    folder = rig.data / "heartbeat" / "tell"
+    return sorted(folder.iterdir()) if folder.is_dir() else []
+
+
+@pytest.mark.parametrize("name", ["keeper-librarian", "settings"])
+def test_the_keepers_words_about_another_service_go_to_a_hub_that_is_ready(tmp_path, name):
+    rig = Rig(tmp_path)
+    (tmp_path / "readyz").write_text(readyz(ARMED))
+    _say(rig, name)
+    rig.run()
+    rig.run()
+    assert "ntfy" not in rig.calls()
+    (one,) = _handed(rig)  # once
+    assert attention._HANDED.match(one.name) and one.name.endswith(f".{name}")
+    assert one.read_text() == "It does not answer. \n"
+    _say(rig, name, "It does not answer, and restarting did not help.\n")
+    rig.run()
+    assert "ntfy" not in rig.calls() and len(_handed(rig)) in (
+        1,
+        2,
+    )  # two in one second share a name
+
+
+def test_a_service_that_is_well_again_before_the_hub_took_the_word_is_not_told_late(tmp_path):
+    rig = Rig(tmp_path)
+    (tmp_path / "readyz").write_text(readyz(ARMED))
+    _say(rig, "keeper-librarian")
+    _say(rig, "keeper-resources")
+    rig.run()
+    assert len(_handed(rig)) == 2
+    (rig.data / "run" / "say" / "keeper-librarian.txt").unlink()
+    rig.run()
+    assert [f.name.partition(".")[2] for f in _handed(rig)] == ["keeper-resources"]
+
+
+@pytest.mark.parametrize("name", ["keeper-hub", "keeper", "keeper-python", "database", "backup"])
+def test_words_about_the_hub_its_data_and_the_keeper_itself_go_straight_out(tmp_path, name):
+    rig = Rig(tmp_path)
+    (tmp_path / "readyz").write_text(readyz(ARMED))
+    _old(rig.data / "run" / "beats" / "keeper.json", 0)
+    _say(rig, name)
+    rig.run()
+    assert rig.calls().count("ntfy") == (0 if name == "keeper" else 1) and _handed(rig) == []
+
+
+@pytest.mark.parametrize("name", ["keeper-librarian", "settings"])
+@pytest.mark.parametrize("says", [None, "not ready"])
+def test_with_the_hub_away_or_not_ready_they_go_straight_out_once(tmp_path, says, name):
+    rig = Rig(tmp_path)
+    if says:
+        (tmp_path / "readyz").write_text(readyz(ARMED, says))
+    _say(rig, name)
+    rig.run()
+    rig.run()
+    assert rig.calls().count("ntfy") == 1 and _handed(rig) == []
+
+
+def test_what_the_hub_does_not_take_goes_straight_out_once_with_the_same_name(tmp_path):
+    rig = Rig(tmp_path)
+    (tmp_path / "readyz").write_text(readyz(ARMED))
+    _say(rig, "keeper-librarian")
+    rig.run()
+    (one,) = _handed(rig)
+    at = int(time.time()) - 901
+    one.rename(one.with_name(f"{at}.keeper-librarian"))
+    (tmp_path / "down_ntfy").write_text("")
+    rig.run()
+    assert len(_handed(rig)) == 1  # not sent: kept
+    (tmp_path / "down_ntfy").unlink()
+    rig.calls()
+    rig.run()
+    rig.run()
+    assert rig.calls().count("ntfy") == 1 and _handed(rig) == []
+    noted = (rig.data / "heartbeat" / "alerts").read_text().splitlines()
+    assert len(noted) == 1 and noted[0].startswith(f"{at} say:keeper-librarian ")
+    assert attention._SAID.match(noted[0])
+
+
+def test_with_a_full_disk_a_dead_hub_is_still_told_once_per_outage(tmp_path):
+    rig = Rig(tmp_path)
+    rig.run()  # well, and there is room: what is needed later is there
+    state = rig.data / "heartbeat"
+    (state / "fails").unlink()
+    (
+        state / "fails"
+    ).mkdir()  # as on a full disk: it cannot be written; the time of a file can still be set
+
+    def outage() -> int:
+        rig.calls()
+        rig.down("hub")
+        for _ in range(6):
+            rig.run()
+            if (state / "alerted").is_file():  # it could not have been written there
+                (state / "alerted").unlink()
+        told = rig.calls().count("ntfy")
+        rig.down("hub", False)
+        rig.run()
+        return told
+
+    assert outage() == 1
+    assert outage() == 1  # the next outage is a new one
+    rig.down("hub")
+    rig.run()
+    rig.run()
+    assert rig.calls().count("ntfy") == 0  # two are not three
+
+
+@pytest.mark.parametrize("hub", ["down", "well"])
+def test_files_that_open_but_take_no_words_change_no_answer(tmp_path, hub):
+    """A disk that is full to the last byte: a file can still be made, nothing can be put in it, the program's own log included.
+    macOS' bash then adds the lost words to the next answer it reads. The limit here does the same to every write, for real."""
+    rig = Rig(tmp_path)
+    rig.run(HUB_HEARTBEAT_AGAIN="on")
+    calls = tmp_path / "rang"
+    calls.mkdir()
+    down = tmp_path / "down_hub"
+    (rig.bin / "curl").write_text(f"""#!/bin/bash
+cfg="$(cat)"  # a folder for each call: a file could not be written
+case "$cfg" in *ntfy.example*) mkdir "{calls}/ntfy.$$" ;; *hc.example*) mkdir "{calls}/ping.$$" ;; esac
+case "$cfg" in *8700*) [ -e "{down}" ] && code=503 ;; esac
+printf "${{code:-200}}"
+""")
+    rig.bin.joinpath("curl").chmod(0o755)
+    inner = (
+        f"trap '' XFSZ; ulimit -f 0; exec /bin/bash {ROOT}/scripts/heartbeat.sh 2>>{tmp_path}/log"
+    )
+
+    _say(rig, "backup", "The hub's backup has failed twice in a row.\n")  # waits all along
+
+    def rings(runs: int, minute: str = "30") -> list[str]:
+        for d in calls.iterdir():
+            d.rmdir()
+        env = {k: v for k, v in os.environ.items() if not k.startswith("HUB_")}
+        env |= {"CURL": str(rig.bin / "curl"), "SECURITY": str(rig.bin / "security"), "MEMORY_PRESSURE": str(rig.bin / "memory_pressure"),
+                "AGENT_INFRA_DATA": str(rig.data), "HUB_HEARTBEAT_URL": PING, "HUB_HEARTBEAT_NTFY": NTFY,
+                "HUB_HEARTBEAT_AGAIN": "on", "HEARTBEAT_HOUR": "12", "HEARTBEAT_MINUTE": minute}  # fmt: skip
+        for _ in range(runs):
+            subprocess.run(["/bin/bash", "-c", inner], env=env, timeout=30)
+        return sorted(d.name.split(".")[0] for d in calls.iterdir())
+
+    if hub == "well":
+        assert rings(5) == ["ping"] * 5
+        assert rings(1, "00") == ["ntfy", "ping"]  # the sentence, once an hour
+        assert rings(3, "01") == ["ping"] * 3
+        return
+    for _ in range(2):  # each outage once
+        down.mkdir()
+        assert rings(7) == ["ntfy"]
+        at = time.mktime((2000, 1, 1, 1, 58, 0, 0, 0, -1))
+        os.utime(rig.data / "heartbeat" / "count", (at, at))
+        assert rings(5) == ["ntfy"]  # after two hours the second, and the first not again
+        down.rmdir()
+        assert rings(1) == ["ping"]
+
+
+def test_more_than_a_day_of_failed_checks_is_counted_right_while_there_is_room(tmp_path):
+    rig = Rig(tmp_path)
+    rig.down("hub")
+    rig.down("ntfy")
+    rig.run()
+    (rig.data / "heartbeat" / "fails").write_text("1500\n")
+    at = time.mktime((2000, 1, 1, 23, 59, 0, 0, 0, -1))
+    os.utime(rig.data / "heartbeat" / "count", (at, at))
+    rig.down("ntfy", False)
+    rig.run()
+    assert "failed 1501 checks in a row" in (tmp_path / "cfg_ntfy").read_text()
+
+
+def _failed(rig: Rig, n: int) -> None:
+    """As after n failed checks in a row (`fails` is a folder when the disk is full)."""
+    at = time.mktime((2000, 1, 1, n // 60, n % 60, 0, 0, 0, -1))
+    if not (rig.data / "heartbeat" / "fails").is_dir():
+        (rig.data / "heartbeat" / "fails").write_text(f"{n}\n")
+    os.utime(rig.data / "heartbeat" / "count", (at, at))
+
+
+@pytest.mark.parametrize("first", ["heartbeat", "off-site alarm"])
+@pytest.mark.parametrize("full_disk", [False, True])
+def test_still_down_after_two_hours_rings_a_second_and_last_time(tmp_path, first, full_disk):
+    rig = Rig(tmp_path)
+    on = {"HUB_HEARTBEAT_AGAIN": "on", "HEARTBEAT_HOUR": "14"}
+    if first == "off-site alarm":
+        on["HUB_DEADMAN"] = "on"
+        (tmp_path / "readyz").write_text(readyz("off-site alarm armed"))
+    rig.run(**on)
+    (tmp_path / "readyz").unlink(missing_ok=True)
+    state = rig.data / "heartbeat"
+    rig.down("hub")
+    for _ in range(4):
+        rig.run(**on)
+    assert rig.calls().count("ntfy") == (first == "heartbeat")
+    _failed(rig, 118)
+    if full_disk:  # only the time of a file can still be set
+        (state / "fails").unlink()
+        (state / "fails").mkdir()
+    rig.run(**on)
+    assert rig.calls().count("ntfy") == 0  # 119
+    for _ in range(3):
+        rig.run(**on)
+    assert rig.calls().count("ntfy") == 1
+    assert "has not answered for 2 hours" in (tmp_path / "cfg_ntfy").read_text()
+    _failed(rig, 600)
+    rig.run(**on)
+    assert rig.calls().count("ntfy") == 0  # the last one
+    rig.down("hub", False)
+    rig.run(**on)
+    rig.down("hub")
+    rig.run(**on)
+    _failed(rig, 130)
+    rig.calls()
+    rig.run(**on)
+    assert "ntfy" in rig.calls()  # the next outage has its own
+
+
+def test_the_second_ring_waits_for_the_morning_and_is_off_by_default(tmp_path):
+    rig = Rig(tmp_path)
+    rig.run()
+    rig.down("hub")
+    for _ in range(3):
+        rig.run()
+    _failed(rig, 300)
+    rig.calls()
+    for hour in ("23", "00", "06"):
+        rig.run(HUB_HEARTBEAT_AGAIN="on", HEARTBEAT_HOUR=hour)
+    rig.run(HEARTBEAT_HOUR="12")  # not switched on
+    assert rig.calls().count("ntfy") == 0
+    rig.down("ntfy")
+    rig.run(
+        HUB_HEARTBEAT_AGAIN="on", HEARTBEAT_HOUR="07"
+    )  # could not be sent: again at the next run
+    rig.down("ntfy", False)
+    rig.calls()
+    for _ in range(2):
+        rig.run(HUB_HEARTBEAT_AGAIN="on", HEARTBEAT_HOUR="07")
+    assert rig.calls().count("ntfy") == 1
+    assert "has not answered for 5 hours" in (tmp_path / "cfg_ntfy").read_text()
+
+
+def test_with_a_full_disk_a_sentence_goes_out_once_an_hour_and_not_every_minute(tmp_path):
+    rig = Rig(tmp_path)
+    _say(rig, "backup", "The hub's backup has failed twice in a row.\n")
+    state = rig.data / "heartbeat"
+    (state / "said-backup").mkdir(parents=True)  # as on a full disk: it cannot be written down
+    for minute in ("58", "59", "00", "01", "02"):
+        rig.run(HEARTBEAT_MINUTE=minute)
+    assert rig.calls().count("ntfy") == 1
+    shutil.rmtree(state / "said-backup")
+    rig.run(HEARTBEAT_MINUTE="03")  # room again: sent, written down, and quiet
+    rig.run(HEARTBEAT_MINUTE="04")
+    assert rig.calls().count("ntfy") == 1
+
+
+def test_what_was_sent_is_not_sent_again_when_it_cannot_be_written_down(tmp_path):
+    rig = Rig(tmp_path)
+    (tmp_path / "readyz").write_text(readyz(ARMED))
+    _say(rig, "keeper-librarian")
+    rig.run()
+    (one,) = _handed(rig)
+    one.rename(one.with_name(f"{int(time.time()) - 901}.keeper-librarian"))
+    (rig.data / "heartbeat" / "alerts").mkdir()  # cannot be written, as on a full disk
+    rig.calls()
+    rig.run()
+    rig.run()
+    assert rig.calls().count("ntfy") == 1 and _handed(rig) == []
+
+
 def test_a_sentence_that_cannot_be_sent_is_tried_again(tmp_path):
     rig = Rig(tmp_path)
     (rig.data / "run" / "say").mkdir(parents=True)
@@ -338,3 +613,41 @@ def test_a_keychain_that_does_not_answer_cannot_hold_it(tmp_path):
     r = rig.run(HEARTBEAT_KEYCHAIN_S="1")
     assert r.returncode == 2 and time.monotonic() - start < 8
     assert (rig.data / "heartbeat" / "beat").exists()  # it came to its end
+
+
+@pytest.mark.parametrize("how", ["locked", "hangs"])
+def test_a_keychain_that_falls_silent_does_not_silence_the_alarm(tmp_path, how):
+    rig = Rig(tmp_path)
+    (tmp_path / "readyz").write_text(readyz("no off-site alarm"))
+    assert rig.run().returncode == 0  # it has worked here
+    env = {"HEARTBEAT_KEYCHAIN_S": "1"}
+    security = (rig.bin / "security").read_text()
+    if how == "locked":
+        (tmp_path / "no_keychain").write_text("")
+    else:
+        (rig.bin / "security").write_text("#!/bin/sh\nexec /bin/sleep 20\n")
+    rig.calls()
+    for _ in range(2):
+        assert rig.run(**env).returncode == 0
+    assert (
+        rig.calls() == ["readyz", "brain", "ping"] * 2
+    )  # no token is sent, and nobody is told yet
+    say = rig.data / "run" / "say" / "keychain.txt"
+    rig.run(**env)
+    assert "The Keychain on the Mac Mini does not answer." in say.read_text()
+    rig.run(**env)
+    assert len(_handed(rig)) == 1  # a hub that is ready passes it on, under his quiet hours
+    # the hub dies while the Keychain is still silent: told after three runs, as ever
+    (tmp_path / "readyz").unlink()
+    rig.calls()
+    for _ in range(4):
+        assert rig.run(**env).returncode == 1
+    assert rig.calls().count("ntfy") == 1
+    assert "The hub on the Mac Mini failed 3 checks" in (tmp_path / "cfg_ntfy").read_text()
+    # it answers again: back to the real check, and the sentence is taken back
+    (rig.bin / "security").write_text(security)
+    (tmp_path / "no_keychain").unlink(missing_ok=True)
+    (tmp_path / "readyz").write_text(readyz("no off-site alarm"))
+    rig.calls()
+    assert rig.run().returncode == 0
+    assert "hub" in rig.calls() and not say.exists() and _handed(rig) == []

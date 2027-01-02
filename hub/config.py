@@ -61,6 +61,8 @@ class Settings(BaseSettings):
     quota_aware: bool = False
     # PLANS: the Claude accounts Home expects, "label=shown name" (label: "main", else the config folder's name). Never an address.
     plan_accounts: Annotated[list[str], NoDecode] = ["main=Plan 1", "claude-b=Plan 2"]
+    # another machine may keep one of these accounts in a folder of another name: "other name=label", its readings count for it
+    plan_account_aliases: Annotated[list[str], NoDecode] = []
     quota_lite_pct: float = 80.0  # 5-hour %: at or above this, only headers for what is not FULL
     quota_hold_pct: float = 90.0  # at or above this, new non-urgent requests wait for the reset
     reaper_interval_s: float = 60  # 0 disables the reaper loop
@@ -190,6 +192,9 @@ class Settings(BaseSettings):
 
     # what repeats opens a card (hub/machines/incidents.py): `on` opens it; anything else only says "would open" on the System page
     incident_cards: str = ""
+    worse_cards: str = ""  # "on": a card too when a number of the daily line got worse (needs incident_cards on); else practice
+    # B3: a test message to the hub's own receiver and back each hour. "on": misses only "would open"; "cards": a card too
+    message_probe: str = ""
 
     # BRAIN + BOARD (hub/board.py). Each part off | shadow | on; the hub_state keys facts_mode, items_sender_mode, owners_mode,
     # collect_gmail_mode, collect_calendar_mode and trust_mode override without a restart
@@ -225,6 +230,7 @@ class Settings(BaseSettings):
         "collect_calendars",
         "sorter_accounts",
         "plan_accounts",
+        "plan_account_aliases",
         "drive_own_accounts",
         "mcp_allowed_hosts",
         "wake_http_hosts",

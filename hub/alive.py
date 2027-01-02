@@ -47,6 +47,9 @@ log = logging.getLogger("hub.alive")
 
 PROBE_KEY = "alive_probe"  # hub_state: the row the database check writes
 LAG_KEY = "loop_lag"  # hub_state: {local day: {"longest_ms", "over_1s"}}: how long the whole hub stood still (read by ops/measure.py)
+SLOW_KEY = "slow_db"  # hub_state: {local day: {"n", "longest_ms", "sites"}}: database work over a second (ops/measure.py)
+START_KEY = "hub_start"  # hub_state: {local day: {"n", "longest_s"}}: from launchd's start to a hub at work (ops/measure.py)
+START_WINDOW_S = 600  # a start noted longer ago than this was not this one
 LAG_TICK_S = 1.0
 PROBE_S = 60.0
 PROBE_LIMIT_S = 300.0
@@ -265,9 +268,46 @@ async def _database(db: Database, every_s: float) -> None:
                     " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
                     (LAG_KEY, lag.taken(row[0] if row else None, timefmt.ymd(at)), at),
                 )
+                cur = await c.execute("SELECT value FROM hub_state WHERE key=?", (SLOW_KEY,))
+                row = await cur.fetchone()
+                await _put(c, SLOW_KEY, db.slow.taken(row[0] if row else None, timefmt.ymd(at)), at)
             beat()
         except Exception as e:  # noqa: BLE001  the next pass tries again
             log.error("the database cannot be written: %s", type(e).__name__)
+
+
+async def _put(c: Any, key: str, value: str, at: str) -> None:
+    await c.execute(
+        "INSERT INTO hub_state(key, value, updated_at, updated_by) VALUES (?,?,?,'alive')"
+        " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+        (key, value, at),
+    )
+
+
+async def note_start(db: Database, db_path: str, now: float | None = None) -> float | None:
+    """Called once, when the hub is ready: seconds since ops/supervise.py noted the start of this service (run/hub.starts).
+    Nothing is noted for a hub started another way. Never stops a start."""
+    folder = Path(db_path).parent
+    if folder.name != "hub":
+        return None
+    now = time.time() if now is None else now
+    try:
+        took = now - float(json.loads((folder.parent / "run" / "hub.starts").read_text())[-1]["at"])
+        if not 0 <= took <= START_WINDOW_S:
+            return None
+        at = datetime.fromtimestamp(now, UTC).isoformat()
+        day = timefmt.ymd(at)
+        async with db.write() as c:
+            cur = await c.execute("SELECT value FROM hub_state WHERE key=?", (START_KEY,))
+            row = await cur.fetchone()
+            days = dict(json.loads(row[0])) if row else {}
+            had = days.get(day) or {"n": 0, "longest_s": 0}
+            days[day] = {"n": had["n"] + 1, "longest_s": max(had["longest_s"], round(took, 1))}
+            await _put(c, START_KEY, json.dumps({d: days[d] for d in sorted(days)[-3:]}), at)
+        return took
+    except Exception as e:  # noqa: BLE001  a number for the daily line is never worth a start
+        log.warning("the start time was not noted: %s", type(e).__name__)
+        return None
 
 
 async def _disk(folder: Path, every_s: float) -> None:

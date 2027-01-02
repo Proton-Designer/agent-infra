@@ -26,7 +26,7 @@ from hub.db.conn import Database
 from hub.db.migrate import migrate, seed
 from hub.gates import service as gates
 from hub.messages import forward, roles
-from hub.oauth import slots
+from hub.oauth import families, slots
 from hub.rooms.errors import HubError
 
 app = typer.Typer(help="Agent Hub admin CLI", no_args_is_help=True)
@@ -414,7 +414,9 @@ def agent_create(
     if scopes:
         want = [s.strip() for s in scopes.split(",") if s.strip()]
     else:
-        want = sorted(sc.TIER_MAX_SCOPES.get(tier, frozenset()) - {"agents:spawn"})
+        want = sorted(
+            sc.TIER_MAX_SCOPES.get(tier, frozenset()) - {"agents:spawn"} - sc.BY_OWNER_ONLY
+        )
 
     async def fn(d: Database) -> None:
         c = await service.create_permanent(
@@ -667,8 +669,22 @@ def agent_grant(
     agent_id: str,
     scopes: str = typer.Argument(..., help="comma-separated scopes, e.g. hub:goals"),
     db: str | None = DbOption,
+    yes: bool = typer.Option(
+        False, "--yes", help="for hub:owner_view: grant after the sign-ins were read"
+    ),
 ) -> None:
-    """Add scopes to an agent (inside its tier's ceiling). Exit 2 if refused."""
+    """Add scopes to an agent (inside its tier's ceiling). Exit 2 if refused. A scope only the owner gives reaches every live
+    sign-in of the agent, so they are listed first and `--yes` is needed."""
+    if sc.BY_OWNER_ONLY & set(_scope_list(scopes)):
+        live = _run(db, lambda d: families.sign_ins_of(d, agent_id))
+        typer.echo(f"live sign-ins of {agent_id}, all of which would get it: {len(live)}")
+        for s in live:
+            typer.echo(
+                f"  {s['app']} ({s['from']}) at {s['address']} · signed in {s['signed_in']} · last used {s['last_used'] or 'never'}"
+            )
+        if not yes:
+            typer.echo("nothing granted. Read the list, then run the same command with --yes.")
+            raise typer.Exit(2)
     _scope_cmd(agent_id, scopes, db, grant=True)
 
 

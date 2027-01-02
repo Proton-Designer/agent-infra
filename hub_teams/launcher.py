@@ -193,7 +193,27 @@ def subagents_denied(spec: TeamSpec, m: Member) -> bool:
     return spec.policies.no_subagents if m.no_subagents is None else m.no_subagents
 
 
-def render_settings(spec: TeamSpec, m: Member, dev_channel: bool = False) -> dict:
+def account_status_line(spec: TeamSpec, m: Member) -> dict | None:
+    """The status line of the member's Claude account, as that account has it. A member loads no user settings, so without this it
+    has none and nothing saves the plan figures Claude answers it with. None when the account has none (none is made up)."""
+    if spec.observed(m):
+        return None
+    folder = accounts.team_folder(spec.policies.claude_account) or Path.home() / ".claude"
+    try:
+        line = json.loads((folder / "settings.json").read_bytes()).get("statusLine")
+    except (OSError, ValueError, AttributeError):
+        return None
+    ok = (
+        isinstance(line, dict)
+        and line.get("type") == "command"
+        and isinstance(line.get("command"), str)
+    )
+    return line if ok else None
+
+
+def render_settings(
+    spec: TeamSpec, m: Member, dev_channel: bool = False, status_line: dict | None = None
+) -> dict:
     b = spec.team_dir / "bin"
     deny = [] if desktop_allowed(spec, m) else list(DESKTOP_DENY)
     if subagents_denied(spec, m):
@@ -204,6 +224,7 @@ def render_settings(spec: TeamSpec, m: Member, dev_channel: bool = False) -> dic
     bypass = spec.policies.permission_mode == "bypassPermissions"
     return {
         **({"skipDangerousModePermissionPrompt": True} if bypass else {}),
+        **({"statusLine": status_line} if status_line else {}),
         "permissions": {"defaultMode": spec.policies.permission_mode, "deny": deny},
         # a member loads no user settings, and Claude Code's default would delete every project's transcripts after 30 days
         "cleanupPeriodDays": KEEP_TRANSCRIPT_DAYS,
@@ -496,9 +517,8 @@ def write_member_files(
 ) -> Path:
     md = member_dir(spec, m)
     md.mkdir(parents=True, exist_ok=True)
-    (md / "settings.json").write_text(
-        json.dumps(render_settings(spec, m, dev_channel), indent=1) + "\n"
-    )
+    settings = render_settings(spec, m, dev_channel, account_status_line(spec, m))
+    (md / "settings.json").write_text(json.dumps(settings, indent=1) + "\n")
     (md / "mcp.json").write_text(
         json.dumps(render_mcp(hub_url, hub_repo or repo_root(), dev_channel), indent=1) + "\n"
     )
@@ -603,9 +623,12 @@ class TeamLauncher:
             f'HUB_TOKEN="$({token_command(spec, m, self.token_cmd)} || true)"; [ -n "$HUB_TOKEN" ] || exit 3; '
             f"export HUB_TOKEN; exec python3 {q(str(hook))} member-wake"
         )
+        server = self.t.server(self.t.label(spec.tmux_session))
         env = {
             **os.environ,
             "TMUX_PANE": pane,
+            # as inside the pane: the hook records which server it is in
+            "TMUX": f"{server[1]},{server[0]},0" if server else "",
             "HUB_URL": self.hub_url,
             "AGENT_TEAM_AGENT": m.agent_id,
             "AGENT_TEAM_DIR": str(spec.team_dir),

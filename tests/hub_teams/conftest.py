@@ -34,4 +34,6 @@ def own_server(monkeypatch):
     monkeypatch.delenv("TMUX", raising=False)  # else tmux goes to the server this shell sits in
     yield
     subprocess.run(on_server(folder, "kill-server"), capture_output=True)
+    for sock in (Path(folder) / f"tmux-{os.getuid()}").glob("*"):  # a team's own server too
+        subprocess.run(["tmux", "-S", str(sock), "kill-server"], capture_output=True)
     shutil.rmtree(folder, ignore_errors=True)

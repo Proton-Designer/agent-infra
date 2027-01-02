@@ -231,6 +231,19 @@ async def member_sleep(
     return await service.member_sleep(db, _st(request), ctx, team, agent_id)
 
 
+@router.post("/v1/teams/{team}/members/{agent_id}/restart")
+async def member_restart(
+    team: str,
+    agent_id: str,
+    request: Request,
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    """Ayman or the team's lead restarts one member in its own session (new settings reach it). The host queues it and does it when
+    nothing is lost by it; the run says whether it was queued."""
+    return await service.member_restart(db, _st(request), ctx, team, agent_id)
+
+
 @router.post("/v1/teams/{team}/room/sync")
 async def room_sync(
     team: str,

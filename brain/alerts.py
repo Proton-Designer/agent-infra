@@ -62,6 +62,10 @@ class Alerts:
         if in_a_row >= self.threshold:
             await self._alarm("polling_failed", in_a_row)
 
+    async def say(self, kind: str, value: int) -> bool:
+        """A notice that is no outage (brain/refill.py); the hub tells each kind once a week."""
+        return await self._notice(kind, value)
+
     async def recovered(self) -> None:
         """Called after every good poll; asks the hub to end its alarm until the hub has taken that."""
         self._last.clear()

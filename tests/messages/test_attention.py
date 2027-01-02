@@ -469,6 +469,47 @@ async def test_a_sentence_the_heartbeat_passed_on_is_recorded_with_its_name_and_
     assert await attention.pushes_today(on.db, NIGHT + timedelta(minutes=5)) == 2
 
 
+@pytest.mark.parametrize("now, rings", [(NIGHT, False), (NOON, True)], ids=["at night", "by day"])
+async def test_a_sentence_handed_to_the_hub_is_there_at_once_and_rings_by_his_rules(
+    on, tmp_path, now, rings
+):
+    alerts, at, tell = tmp_path / "alerts", int(NIGHT.timestamp()), tmp_path / "tell"
+    tell.mkdir()
+    (tell / f"{at}.keeper-librarian").write_text("The librarian does not answer. \n")
+    (tell / "no-time").write_text("Not one of ours.")
+    (tell / f"{at}.keeper-resources").write_text("")  # half made: left where it is
+    assert await attention.collect(on.db, None, now, alerts=alerts) == 1
+    rows = await on.db.fetchall(
+        "SELECT m.body, m.data, i.seq, i.pushed_at FROM attention_items i JOIN messages m ON m.seq=i.seq"
+    )
+    assert [(r["body"], json.loads(r["data"])["name"], r["pushed_at"]) for r in rows] == [
+        ("The librarian does not answer.", "keeper-librarian", None)
+    ]  # visible at night too, and it has not rung
+    assert await attention.judge(on.db, rows[0]["seq"], now) is rings
+    assert sorted(f.name for f in tell.iterdir()) == [f"{at}.keeper-resources", "no-time"]
+    # the heartbeat sent the same one in that moment, or the file came back: not a second time
+    alerts.write_text(f"{at} say:keeper-librarian The librarian does not answer. \n")
+    (tell / f"{at}.keeper-librarian").write_text("The librarian does not answer.")
+    assert await attention.collect(on.db, None, now, alerts=alerts) == 0
+    assert not (tell / f"{at}.keeper-librarian").exists()
+
+
+async def test_a_handed_sentence_that_could_not_be_stored_stays_for_the_heartbeat(
+    on, tmp_path, monkeypatch
+):
+    (tmp_path / "tell").mkdir()
+    left = tmp_path / "tell" / f"{int(NIGHT.timestamp())}.keeper-neo4j"
+    left.write_text("The Brain's database does not answer.")
+
+    async def fails(*a, **k):
+        raise OSError("no room")
+
+    monkeypatch.setattr(system_posts, "notify_owner", fails)
+    with pytest.raises(OSError):
+        await attention.collect(on.db, None, NOON, alerts=tmp_path / "alerts")
+    assert left.exists()
+
+
 async def test_a_character_cut_in_half_does_not_stop_the_alarms(on, tmp_path):
     alerts, at = tmp_path / "alerts", int(NIGHT.timestamp())
     alerts.write_bytes(
@@ -613,10 +654,11 @@ def test_nothing_reaches_the_owner_except_through_dispatch_owner():
         p.name for p in (HUB.parent / "scripts").glob("*.sh") if "NTFY" in p.read_text()
     )
     assert scripts == ["heartbeat.sh"]
-    assert (
-        'echo "$(date +%s) $what" >>"$STATE/alerts"'
-        in (HUB.parent / "scripts" / "heartbeat.sh").read_text()
-    )
+    text = (HUB.parent / "scripts" / "heartbeat.sh").read_text()
+    assert """note_alert() { ( printf '%s\\n' "$1" >>"$STATE/alerts" ) 2>/dev/null; }""" in text
+    # each of its rings is written down for the hub, at the latest where the next one begins
+    rings = re.split(r'request "\$NTFY_URL"', text)[1:]
+    assert len(rings) >= 4 and all('note_alert "$' in after for after in rings)
 
 
 async def test_a_question_whose_deadline_falls_in_the_night_is_not_put_off(on):

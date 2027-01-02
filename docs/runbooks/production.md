@@ -45,7 +45,7 @@ everything before any restart); re-render the plists at the deploy dir; restart 
 Each step is appended to `logs/deploy.log`; the old plists are kept in `deploy-plists.prev/`.
 
 **Rollback is automatic.** If a service fails its health check the deploy checks the previous sha back out (the first deploy rolls back to the dev tree), re-renders
-and restarts all three, and exits 1. Migrations are forward-only: a rollback restores the code, not the database; the pre-deploy backup is in `backups/hub/`.
+and restarts all three, and exits 1. Migrations are forward-only: a rollback restores the code, not the database; the pre-deploy backup is in `backups/hub/`. The plan (`--dry-run`) says of each new migration whether the older code can run on it, and a rollback over one where it may not says `LOOK: ...` (`ops/schema_step.py`; a migration that knows better has a line `-- old code: ok` or `-- old code: breaks (why)`).
 
 **Not changed by deploy:** `~/.zshenv` `HUB_REPO` (dev shells and the `hub_channel` MCP server of Claude sessions started from them keep the dev tree; production
 team members get the deploy dir through the supervisor), Neo4j, data and secrets. `prod.sh install` refuses to run from the dev tree once a deploy dir exists.
@@ -99,10 +99,41 @@ nothing, a hub loop that has ended, an installed job that is not loaded without 
   `ops/supervise.py` runs (`ops run` itself) is not counted.
 - It keeps its hands off during a deploy, `prod.sh restart`, a pause, and the first 10 minutes after a boot; for a service whose own
   need is silent (the Brain while Neo4j is gone); and for 15 minutes when the Mini is overloaded, because slow is not frozen.
+- **After a restart of the Mac** (`ops/keeper_boot.py`): from its first look on, the keeper writes down when each service was first well
+  and whether every other job of ours is loaded. All there, or 15 minutes over: one line in `run/boots.jsonl`, and the report shows it.
+  What is missing then is one sentence to Ayman, taken back when it does come. It repairs nothing: that stays with the rules above.
+- **A broken `.venv` of the deploy folder** (`ops/venv_repair.py`): no `.venv/bin/python` that can be run, or a service is not well
+  and that Python does not start or what it imports is missing (a fault in this project's own code does not count).
+  `HUB_VENV_REPAIR=on` in prod.env: one `uv sync --frozen --no-dev` there (from uv's cache first, then with the network, last
+  with every package put in again; 10 minutes for all of it), holding the deploy lock; launchd then starts the services by
+  itself. A folder or link that is gone is made anew. A Python that is there and does not start because the one it was made
+  from is damaged is NOT mended by `uv sync` (it stops with an error): the keeper says so; mend or reinstall that Python, or
+  move `.venv` aside and run the sync. `practice` (the default) writes one line "would run uv sync",
+  `off` nothing. One try a day and release; a try that failed is told. By hand: that same `uv sync` in the deploy folder (with `--reinstall` when a
+  package is only half there), then `scripts/prod.sh restart`.
 - `scripts/keeper.sh pause 2h "why"` and `resume`. Take it out with `integrations/launchd/install-keeper.sh --uninstall`.
 - Each deploy runs the new version's own check first. Fails it, the version before goes on (`run/keeper.good`) and deploy.log says so.
 - Who watches it: the heartbeat (no run for 5 minutes: it is started; after three such starts Ayman is told) and the hub (part "keeper"
   on `/readyz`, 10 minutes). The keeper does the same for the heartbeat.
+
+### How the keeper's words reach Ayman
+The keeper leaves a sentence in `run/say/keeper-<service>.txt`; `scripts/heartbeat.sh` passes it on. About the hub, its database, the
+backup and the keeper itself: straight to the phone. About any other service: to the hub while `/readyz` says ready
+(`heartbeat/tell/<time>.<name>`), which raises it under the quiet hours and takes the file away. Not taken within 15 minutes, or the
+hub not ready: straight to the phone. Either way once.
+
+### The public door, looked at from outside
+With `HUB_PUBLIC_BASE_URL` set, the keeper asks it every 5 minutes without a token (`ops/door.py`); 401 is the right answer. A
+200 is told at once. After three wrong ones it looks for the place, in this order: internet, tailscaled (`~/.local/bin/ts
+status`), the public app on 8720, what is published (`tailscale-expose.sh check --require`). It tells through
+`run/say/keeper-door.txt`, and never publishes or changes anything in Tailscale.
+
+`tailscaled` is stopped (launchd starts it again) only when `HUB_KEEPER_ON` names it; else the line says "would restart it". Never
+while somebody is on 22 or 5900 through it, never twice within an hour. Before switching it on, read the "would" lines
+(`run/incidents.jsonl`, by "keeper", key `door:keeper`): every one should be a time a restart was the right thing.
+Also see once, with somebody connected through Tailscale to 5900 or 22, that `lsof -nP -a -p <pid of tailscaled> -iTCP
+-sTCP:ESTABLISHED` shows a line whose far end is `:5900` or `:22`: the keeper does not restart over such a line, and without
+one it would cut that connection.
 
 ### Signs of life: what has no address to ask
 The team supervisor, hub-node, the librarian's watcher, the resource manager and the indexer leave `run/beats/<name>.json`, one time
@@ -142,6 +173,9 @@ card that names the old one.
 **Is it getting slower?** The nightly self-test writes one line of numbers a day to `<data>/measures.jsonl` (90 days kept): how long a message waits until it is read (only between agents that were there), rings, refusals, the longest standstill of the hub, answer times, the public door, sizes, memory. Look: `cd <deploy> && uv run --frozen --no-dev python -m ops measure --show 14`. "not known" = it could not be measured, never zero.
 
 Nightly 03:15 `com.agent-infra.backup` runs `python -m ops backup` (it also rotates the logs, also when the backup fails: copy-truncate at 10 MB, 5 kept; it refuses to start with less free disk than twice the database): SQLite's online backup of `hub.db` (consistent with WAL while the hub runs, no downtime), `integrity_check` on the copy, mode 0600. Kept: the newest 6 (every deploy makes one) and the newest of each of the last 14 days that have one (`--keep N` by hand: only the newest N; N must be ≥ 1 and the newest file is never deleted; other files in the folder are never touched; `.partial` files from killed runs are removed after a day). **Backups are NOT encrypted**: they hold every message and all token hashes. They live under your FileVault-encrypted home; encrypt anything you copy off the Mini (e.g. `age`). `scripts/prod.sh backup` runs it now. A Mac asleep at 03:15 runs it on wake. **Not backed up on purpose:** Neo4j (the graph is derived: `scripts/brain-dev.sh rebuild`/`brain rebuild` recreates it from Drive, ADR 0001) and `indexer.db`. Copy `backups/hub/` off the machine occasionally (Time Machine includes `~/Library/Application Support`).
+
+**Files and settings** (`ops/files_copy.py`): the nightly job also keeps what the database does not hold: `backups/files/<day>/attachments` (files of messages), `prod.env` and `LaunchAgents/`, 14 days, 0700. They are clones on the same disk: no room taken, no help against a lost disk. The secrets folder is not in them, by intention. A file deleted from the hub stays in the copies for up to 14 days, like a message in the database's backups. Put one back: `cp -p "$DATA/backups/files/<day>/prod.env" "$DATA/prod.env"`, or for files `cp -cRpn "$DATA/backups/files/<day>/attachments/" "$DATA/hub/attachments/"` (`-n`: what is there stays), then `scripts/prod.sh restart hub`. A night it fails shows in the job's own note (`run/jobs/backup.json`); the database's backup is not held up by it.
+
 **Restore drill (do it once a quarter):**
 1. `scripts/prod.sh status`; note the newest `backups/hub/hub-*.db`.
 2. `launchctl bootout gui/$(id -u)/com.agent-infra.hub` (stop the hub; `uninstall` is not needed).
@@ -210,6 +244,10 @@ The console status bar shows the same rows from the hub's own DB, the plist file
 Use `scripts/prod.sh restart hub` (or `restart` for all three). **Never `launchctl kickstart -k gui/$UID/com.agent-infra.hub`**: it starts the new process while the old one still holds its sockets, and the new hub dies with `Errno 48 address already in use` (127.0.0.1:8700 / the public 8720) and crash-loops under KeepAlive for about a minute before it comes up by itself (2026-11-22 20:11). The safe path: re-check secrets, bootout, wait until `launchctl print` no longer knows the job (<= 25 s), wait until nothing listens on the service's loopback ports (hub: 8700 and the public port, `HUB_PUBLIC_PORT` default 8720; brain-mcp 8710; indexer 8711; <= 30 s, `LAUNCHD_FREE_PORTS_S`), bootstrap, then wait for `/healthz` to answer (<= 60 s, `LAUNCHD_HEALTHY_S`). It kills nothing. Failures exit 1 and say what state the service is in: a port still held after the wait = "booted out and is NOT running" + who holds it (`lsof -nP -iTCP:<port> -sTCP:LISTEN`) + the `launchctl bootstrap gui/$(id -u) <plist>` to run once it is free; loaded but not answering = "NOT serving" + the log to read. (We chose waiting before the start over making the hub retry its bind: one place, nothing in the server changes.)
 
 **How long it takes (measured on prod, 2026-11-23 23:38, after hub.serve and the 10 s throttle):** `scripts/prod.sh restart hub` = **6.3 s** wall, healthz 200 at the end, no `Application shutdown failed`. Before eng2-hub-reload it was ~35-45 s. Where the 6.3 s goes: about 2 s for the stop (the old process held a stream open, so uvicorn hit its 2 s `timeout_graceful_shutdown` and cut it; with no held streams the stop is well under 1 s), about 3 s to start (`uv run` + imports + migrations; the log shows `hub stopped` then `hub starting` ~3 s later), and up to 1 s of poll granularity (`LAUNCHD_POLL_S`, default 1 s). So "a few seconds" is the honest expectation, not "< 3 s"; the script itself adds no hidden sleeps (tests/scripts/test_prod_restart.py runs it with the real poll defaults against fakes and requires < 3 s). Ways to shave more, if it ever matters: `--timeout-graceful-shutdown 1` in hub/serve.py (-1 s when a stream is held), `LAUNCHD_POLL_S=0.25` (-0.75 s). A second reload within 10 s of a start still waits for the launchd `ThrottleInterval`.
+
+**A bad line in prod.env.** `scripts/prod.sh set KEY VALUE` writes a setting only if the file still loads. A hand edit that breaks it shows as `DOWN settings` in `scripts/prod.sh status`, with the line number (never the value). A service that stays up for a minute leaves the settings it started on in `$AGENT_INFRA_DATA/run/prod.env.good`; with `HUB_SETTINGS_FALLBACK=on` in that copy, a start that cannot load prod.env uses it and says so in the service's error log, otherwise it writes `would start on the good copy` and refuses as before. The same goes for a file that loads but that the start check refuses (`ops check`), when the good copy passes it. A start on the good copy leaves a sentence in `run/say/settings.txt` (told once; taken back when a start loads prod.env again, or by `prod.sh set`).
+
+**The widgets' access (`hub:owner_view`).** Lets one connector read what waits for Ayman and what is left of the two Claude plans (`owner_needs`, `plan_usage`). Nothing grants it but this, after his own yes: `scripts/prod.sh hub agent grant <connector id> hub:owner_view`. The scope reaches every live sign-in of that connector, so the command lists them (app, address, signed in, last used) and grants only when run again with `--yes`. Take it back with `agent revoke-scope`. A new sign-in of that connector drops it, unless you approve it yourself at the connector's own address (a token refresh does not drop it): Ayman is told once, the refusal says why, and the same command gives it back.
 
 **Only one hub (ONE-HUB).** `hub.serve` takes `<database>.owner` and binds its port before the server starts, so a second hub runs nothing of the start-up (no migration, no presence reset, no loop): it says `another hub (pid N) works on this database` or `port … cannot be bound`, waits 30 s and exits 75. Every service start through `ops run` writes its process group to `$AGENT_INFRA_DATA/run/<service>.json`; a group that is still alive at the next start (the wrapper was killed alone) is ended first with `HUB_TAKEOVER=on`, only written down with `practice` (the default). `restart` and `deploy` reap it in either case, so a held port no longer leaves the service booted out. By hand: `python3 -I -S ops/supervise.py --members "<data>/run/hub.json"` lists its processes.
 

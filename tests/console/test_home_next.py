@@ -25,6 +25,7 @@ from tests.delivery.conftest import add_message
 URL = "/dashboard/home-next"
 EVIL = "<img src=x onerror=alert(1)>\"'"
 PRESSES: dict[str, dict[str, Any]] = {
+    "style": {"to": "old"},
     "act": {"task_id": "x", "action": "done"},
     "answer": {"ask_id": "x", "choice": "0"},
     "reply": {"key": "ask:x", "text": "hi"},

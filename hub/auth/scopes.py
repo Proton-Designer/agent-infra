@@ -21,8 +21,13 @@ ALL_SCOPES: frozenset[str] = frozenset(
         "brain:admin",
         "admin",
         "auth:introspect",
+        "hub:owner_view",
     }
 )
+
+# WIDGET-ACCESS: reading what is Ayman's (what waits for him, his plans). Only by his own grant: in no default set, never delegated
+OWNER_VIEW = "hub:owner_view"
+BY_OWNER_ONLY = frozenset({OWNER_VIEW})
 
 TIERS = ("owner", "local", "public", "external")
 
@@ -46,13 +51,16 @@ TIER_MAX_SCOPES: dict[str, frozenset[str]] = {
             "auth:introspect",
         }
     ),
-    "public": frozenset({"hub:read", "hub:send", "hub:tasks", "brain:read"}),
+    "public": frozenset({"hub:read", "hub:send", "hub:tasks", "brain:read", OWNER_VIEW}),
     "external": frozenset({"hub:read", "hub:send"}),
 }
 
 # Scopes that are never handed down: not to spawned sessions, not to child agents.
-NEVER_DELEGATED: frozenset[str] = frozenset(
-    {"admin", "brain:admin", "agents:spawn", "auth:introspect", "hub:teams", "hub:provision"}
+NEVER_DELEGATED: frozenset[str] = (
+    frozenset(
+        {"admin", "brain:admin", "agents:spawn", "auth:introspect", "hub:teams", "hub:provision"}
+    )
+    | BY_OWNER_ONLY
 )
 
 SESSION_DEFAULT_SCOPES: tuple[str, ...] = (

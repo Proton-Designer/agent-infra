@@ -130,6 +130,8 @@ def _member(sup: TeamSupervisor, spec: TeamSpec, status: str, m: Member, label: 
         return False if verdict == "again" else None
     if status != "running" or mem.get("paused") or sup._held(spec) or m.agent_id in mem.get("ops", {}):  # fmt: skip
         return False
+    if sup.unseen(spec):
+        return False  # its tmux server cannot be seen: a start now would be a second one
     up = sup.t.has_session(spec.tmux_session) and m.window in sup.t.windows(spec.tmux_session)
     if up and not sup._free_to_type(spec, m):
         return False

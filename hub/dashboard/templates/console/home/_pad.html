@@ -12,6 +12,7 @@
 {% for n in pad.notes %}<article class="h-padrow" data-qa="pad-row" data-key="{{ n.id }}" data-state="{{ n.state }}">
 <div class="h-padtop">{% if n.long %}<details class="h-note"><summary id="pt-{{ n.id }}">{{ n.short }}</summary><div>{{ n.text }}</div></details>{% else %}<p class="h-padtext">{{ n.text }}</p>{% endif %}
 <b class="h-tag{{ ' k-' ~ n.tone if n.tone }}" data-qa="pad-state">{{ n.word }}</b></div>
+{% if n.source %}<small class="muted" data-qa="pad-source">From {{ n.source }}.{% if n.state == "held" %} It goes nowhere until you press Send now.{% endif %}</small>{% endif %}
 {% for r in n.routes %}<div class="h-padroute" data-qa="pad-route">
 {% if r.state == "ask" %}<span><strong>{{ r.title }}</strong><small>Who should get this?{% if r.why %} {{ r.why }}{% endif %}</small></span>
 <span class="h-tools">{% for key, name in r.guesses %}{{ press("route", "pg-" ~ r.id ~ "-" ~ loop.index, {"id": r.id, "to": key}, name, "n-act" ~ (" primary" if loop.first else ""), "Give it to " ~ name) }}{% endfor %}{{ everyone(r) }}{{ press("route", "pb-" ~ r.id, {"id": r.id, "to": "back"}, "Edit") }}</span>
@@ -26,7 +27,7 @@
 {% if n.state != "kept" %}<form id="px-{{ n.id }}" class="h-padform" hidden hx-post="/dashboard/home-next/pad/note" hx-target="#pad-list" hx-swap="outerHTML" hx-disabled-elt="find button"><input type="hidden" name="id" value="{{ n.id }}"><input type="hidden" name="do" value="edit"><textarea name="text" id="pxt-{{ n.id }}" rows="2" maxlength="{{ pad.max }}" aria-label="Change the note" required>{{ n.text }}</textarea><button type="submit" class="primary" id="pxs-{{ n.id }}">Save</button></form>{% endif %}
 {% elif n.state == "sent" %}<div class="h-tools h-padacts">{{ press("note", "pr-" ~ n.id, {"id": n.id, "do": "remove"}, "Clear", label="Clear from the pad, the task stays") }}</div>{% endif %}
 </article>{% endfor %}</div>{% endif %}
-<div class="h-quiet"><span>Goes out after</span><form hx-post="/dashboard/home-next/pad/delay" hx-target="#pad-list" hx-swap="outerHTML" hx-trigger="change"><select name="minutes" id="pad-delay" aria-label="How long a note waits before it goes out">{% for m in pad.delays %}<option value="{{ m }}"{{ " selected" if m == pad.delay }}>{{ "at once" if m == 0 else m ~ " min" }}</option>{% endfor %}</select></form>
+<div class="h-quiet"><details class="h-paddelay"><summary id="pad-delay-s">Sends after {{ "a moment" if pad.delay == 0 else pad.delay ~ " min" }}</summary><form hx-post="/dashboard/home-next/pad/delay" hx-target="#pad-list" hx-swap="outerHTML" hx-trigger="change"><select name="minutes" id="pad-delay" aria-label="How long a note waits before it goes out">{% for m in pad.delays %}<option value="{{ m }}"{{ " selected" if m == pad.delay }}>{{ "at once" if m == 0 else m ~ " min" }}</option>{% endfor %}</select></form></details>
 {% if pad.score.all >= 5 %}<span data-qa="pad-score">Haiku chose right {{ pad.score.good }} of {{ pad.score.all }} times this month</span>{% endif %}
 {% if pad.lessons %}<button type="button" class="n-link" id="pad-lessons" data-drawer="/dashboard/home-next/pad/lessons">What it learned: {{ pad.lessons }}</button>{% endif %}</div>
 </div>

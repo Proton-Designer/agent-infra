@@ -38,10 +38,11 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterator
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-VERSION = "0.2.22"  # as in .claude-plugin/plugin.json (a test holds them equal): a team member runs a copy without the manifest
+VERSION = "0.2.24"  # as in .claude-plugin/plugin.json (a test holds them equal): a team member runs a copy without the manifest
 MAX_REWAKES = 8  # Claude Code overrides a Stop hook that blocks more than this many times in a row
 DOORBELL_MAX_S = 1800.0
 PROMPT_MAX = 80
@@ -455,6 +456,13 @@ def tmux_pane() -> str | None:
     return pane if PANE_RE.match(pane) else None
 
 
+def tmux_socket() -> str | None:
+    """The socket of the tmux server this pane is in ($TMUX is `path,pid,session`): with more than one server a pane id alone
+    names nothing."""
+    path = env("TMUX").rsplit(",", 2)[0]
+    return path if path.startswith("/") and tmux_pane() else None
+
+
 def write_session_record(session_id: str, cwd: str, agent_id: str = "") -> bool:
     """`<session dir>/<session_id>.session.json` for hub_node (contract-resume.md): the node learns
     cwd, config_dir and the token file from THIS record, never from the hub. Atomic, 0600, in the
@@ -468,6 +476,7 @@ def write_session_record(session_id: str, cwd: str, agent_id: str = "") -> bool:
         "token_file": str(token_path(session_id)),
         "agent_id": agent_id,  # hub_node refuses a wake for a different agent (agent_mismatch)
         "tmux_pane": tmux_pane(),  # the node types only into THIS pane, never one the hub names
+        "tmux_socket": tmux_socket(),  # and only in the server it is in
     }
     write_private(session_record_path(session_id), json.dumps(rec))
     return True
@@ -3456,10 +3465,33 @@ USAGE_EVENTS = ("session-start", "prompt-submit", "tool", "stop")
 USAGE_EVERY_S = 60.0
 
 
+def answered_at(transcript: str) -> float:
+    """When Claude last answered in this transcript (epoch seconds); 0 when that cannot be told. A `<synthetic>` line (an API error)
+    is no answer. Read from the end only, more of it only while it holds no answer: a transcript reaches hundreds of MB."""
+    path = Path(transcript)
+    size, n = path.stat().st_size, 256 * 1024
+    while True:
+        with path.open("rb") as f:
+            f.seek(max(0, size - n))
+            lines = f.read(n).decode("utf-8", errors="ignore").splitlines()
+        for line in reversed(lines):
+            try:
+                e = json.loads(line)
+                if e.get("type") != "assistant" or str(e["message"]["model"]).startswith("<"):
+                    continue
+                return datetime.fromisoformat(e["timestamp"].replace("Z", "+00:00")).timestamp()
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue
+        if n >= min(size, 16 * 1024 * 1024):
+            return 0.0
+        n *= 4
+
+
 def usage_reading(session_id: str) -> dict[str, Any] | None:
-    """The 5-hour and weekly figures this session's status line last saved (statusline-sessions/<session>.json), numbers only.
-    Per session on purpose: sessions on one machine can run under different accounts, and each keeps them in its own config
-    folder."""
+    """The 5-hour and weekly figures this session's status line last saved (statusline-sessions/<session>.json), numbers only,
+    either window alone too. Per session on purpose: sessions on one machine can run under different accounts, and each keeps them
+    in its own config folder. They are dated by the session's last answer from Claude: a redraw stamps old figures with its own time.
+    Nothing when that answer cannot be dated."""
     config = Path(env("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser()
     base = env("HUB_STATUSLINE_DIR") or str(config / "statusline-sessions")
     try:
@@ -3473,11 +3505,16 @@ def usage_reading(session_id: str) -> dict[str, Any] | None:
             "seven_day_resets_at": week.get("resets_at"),
             "captured_at": d.get("captured_at"),
         }
-    except (OSError, ValueError, AttributeError):
+        if not all(isinstance(v, (int, float)) or v is None for v in out.values()):
+            return None
+        if out["captured_at"] is None or (
+            out["five_hour_pct"] is None and out["seven_day_pct"] is None
+        ):
+            return None
+        answered = answered_at(d["transcript_path"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
-    if not all(isinstance(v, (int, float)) or v is None for v in out.values()):
-        return None
-    return None if out["five_hour_pct"] is None or out["captured_at"] is None else out
+    return {**out, "captured_at": min(out["captured_at"], answered)} if answered else None
 
 
 def account_label() -> str:

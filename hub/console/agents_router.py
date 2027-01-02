@@ -19,16 +19,18 @@ from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
 from hub.console import agents as view
 from hub.console import confirm as step2
-from hub.console import register, repairs, resources, service
+from hub.console import register, repairs, resources, service, stream_view
 from hub.console.compress import Compressed
 from hub.console.rules import pill_rows
 from hub.console.teams_router import source
 from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, _public_origin, render
+from hub.domains.mode import board_mode
 from hub.mcp import tool_lists
 from hub.messages import forward, roles
 from hub.oauth import families, slots
 from hub.rooms.errors import HubError
+from hub.trust import service as trust
 
 router = APIRouter(
     prefix="/dashboard", tags=["console"], include_in_schema=False, route_class=Compressed
@@ -64,7 +66,7 @@ async def _drawer(request: Request, agent_id: str, **extra: object) -> HTMLRespo
     extra["tool_list"] = await tool_lists.card(request.app.state, agent_id, d["kind"], d["tier"])
     reads = await forward.settings(get_db(request), agent_id)
     live = await get_db(request).fetchall(
-        "SELECT id FROM agents WHERE revoked_at IS NULL AND inbox_to IS NULL AND send_only=0 AND id != ? ORDER BY id",
+        "SELECT id FROM agents WHERE revoked_at IS NULL AND inbox_to IS NULL AND send_only=0 AND id != ? AND id != 'selftest-echo' ORDER BY id",
         (agent_id,),
     )
     extra["reader_options"] = [r["id"] for r in live]
@@ -89,6 +91,10 @@ async def agents_page(request: Request) -> Response:
         team_of=(await source(request, got).everyone_extra()).get("team_of", {}),
         chat=await _personas_data(request),
         resource_panels=await resources.panels(db),
+        # HOME-STREAM: the live map moved here from Home; its data is his alone, and only with the new Home
+        live_map=trust.is_owner(got)
+        and await board_mode(db, request.app.state.settings.board) != "off"
+        and await stream_view.on(db),
         **await _chrome(request, got),
     )
 

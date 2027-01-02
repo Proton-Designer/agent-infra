@@ -17,6 +17,7 @@ from hub.agents import passport, personas
 from hub.agents.brain_hook import from_settings as brain_hook
 from hub.agents.personas_api import router as personas_router
 from hub.agents.router import router as agents_router
+from hub.auth.denials import Denials
 from hub.auth.limiter import make_limiter
 from hub.auth.rotation import rotation_loop
 from hub.auth.router import router as auth_router
@@ -52,6 +53,7 @@ from hub.console.work_router import router as console_work_router
 from hub.dashboard.assets import ConsoleStatic
 from hub.dashboard.router import HERE as DASHBOARD_DIR
 from hub.dashboard.router import router as dashboard_router
+from hub.db import upkeep
 from hub.db.conn import Database
 from hub.db.migrate import migrate, seed
 from hub.delivery import (
@@ -86,7 +88,7 @@ from hub.gates.api import router as gates_router
 from hub.goals.api import router as goals_router
 from hub.limits.api import router as limits_router
 from hub.logging import configure_logging
-from hub.machines import incidents
+from hub.machines import incidents, message_probe
 from hub.machines.api import router as machines_router
 from hub.mcp import McpHub, board_tools
 from hub.mcp import skills as mcp_skills
@@ -279,6 +281,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             board=lambda: settings.board,
         )
         quota.configure(settings.quota_lite_pct, settings.quota_hold_pct)
+        plan.configure_aliases(settings.plan_account_aliases)
         quota_task: asyncio.Task[None] | None = None
         if settings.quota_aware:  # TASK-237: release what was held when its window resets
             quota_task = alive.start("usage limits", 600, quota.loop(db, app.state.notifier))
@@ -324,6 +327,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ground = alive.start_ground(db, folder)
             # phase 7: what comes back gets a card (practice unless HUB_INCIDENT_CARDS=on)
             ground.append(alive.start("what repeats", 1800, incidents.loop(db, app.state)))
+            ground.append(
+                alive.start(
+                    "database upkeep", 1800, upkeep.loop(db, app.state.denials), repair="none"
+                )
+            )
+            # B3: off unless HUB_MESSAGE_PROBE=on; one message there and back each hour
+            ground.append(alive.start("message probe", 7500, message_probe.loop(db, app.state), repair="none"))  # fmt: skip
             # a turn is one Haiku session at most, 2 minutes when it hangs
             ground.append(alive.start("scratch pad", 900, scratch.loop(app.state.pad)))
             # a source that does not answer is skipped; a turn that fails is ours
@@ -373,6 +383,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     public_server = await public_start(app.state.public_app, settings.public_port)
                     alive.follow("public endpoint", public_server[1])
                     log.info("public endpoint", extra={"port": settings.public_port})
+                await alive.note_start(
+                    db, settings.db_path
+                )  # the daily numbers: how long a start takes
                 try:
                     yield
                 finally:
@@ -464,6 +477,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 reaper.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await reaper
+            with contextlib.suppress(
+                Exception
+            ):  # the last counts; a full disk must not hold the stop
+                await upkeep.settle(db, app.state.denials, every=True)
             await db.close()
             log.info("hub stopped")
 
@@ -473,6 +490,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.signins = claude_signin.Attempts()  # memory only: a restart forgets them
     app.state.brain_cache = brain_hook(settings)
     app.state.auth_limiter = make_limiter()
+    app.state.denials = Denials()
     app.include_router(auth_router)
     app.include_router(agents_router)
     app.include_router(personas_router)  # CHAT-PERSONAS: 404 unless HUB_CHAT_KEYS=1

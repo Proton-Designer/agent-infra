@@ -34,6 +34,8 @@ TEXT = {
     "auth_expired": "Brain: Google refused its sign-in, so notes are no longer indexed. Run `brain auth` on the Mini.",
     "polling_failed": "Brain: looking for changed notes in Drive fails, {value:g} times in a row. The Brain is getting out of date.",
     "nightly_slept": "Brain nightly ran while the Mac slept: {value:g} step(s) did not finish. Not counted as a failure.",
+    "graph_emptied": "Brain: the search index holds no note, though {value:g} files are known. Search finds next to nothing until it is rebuilt from Drive. It was not rebuilt by itself.",
+    "graph_rebuilt": "Brain: the search index had been emptied and was rebuilt from Drive by itself. It holds {value:g} notes again.",
 }
 STANDS_STILL = (
     "auth_expired",
@@ -55,6 +57,8 @@ class Notice(BaseModel):
         "nightly_slept",
         "auth_expired",
         "polling_failed",
+        "graph_emptied",
+        "graph_rebuilt",
         "recovered",
     ]
     value: float = Field(ge=0, le=1e9)

@@ -10,8 +10,11 @@ takes the writer's lock. A read that waits longer than READ_WAIT_S for a connect
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import json
 import logging
 import sys
+from collections import Counter
 from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
@@ -41,6 +44,41 @@ def _call_site() -> str:
     return f"{frame.f_code.co_filename}:{frame.f_lineno} ({frame.f_code.co_name})"
 
 
+SLOW_S = 1.0  # database work longer than this is counted for the daily numbers
+SITES = 5
+
+
+class SlowWork:
+    """How often somebody waited for the database, or a write held it, for over SLOW_S, and where in the code. Code places only,
+    never a statement or a value."""
+
+    def __init__(self) -> None:
+        self.n, self.longest, self.sites = 0, 0.0, Counter()
+
+    def add(self, what: str, site: str, seconds: float) -> None:
+        if seconds < SLOW_S:
+            return
+        self.n += 1
+        self.longest = max(self.longest, seconds)
+        self.sites[f"{what} {site.rsplit('/agent-infra/', 1)[-1]}"[:120]] += 1
+
+    def taken(self, before: str | None, day: str) -> str:
+        """What to store: the day's figures so far, with these added. Starts at nothing again."""
+        days: dict[str, Any] = {}
+        with contextlib.suppress(ValueError, TypeError):
+            days = dict(json.loads(before or "{}"))
+        old = days.get(day)
+        had: dict[str, Any] = old if isinstance(old, dict) else {}
+        sites = Counter(had.get("sites") or {}) + self.sites
+        days[day] = {
+            "n": had.get("n", 0) + self.n,
+            "longest_ms": max(had.get("longest_ms", 0), round(self.longest * 1000)),
+            "sites": dict(sites.most_common(SITES)),
+        }
+        self.n, self.longest, self.sites = 0, 0.0, Counter()
+        return json.dumps({d: days[d] for d in sorted(days)[-3:]})
+
+
 class Database:
     """One writer connection (all writes through `write()`) and, for a database file, `readers` read-only ones."""
 
@@ -56,6 +94,7 @@ class Database:
             self._idle.put_nowait(r)
         # who has a connection right now, for the stall log: token -> (read|write, call site, since)
         self._holds: dict[object, tuple[str, str, float]] = {}
+        self.slow = SlowWork()
         self.read_wait_s = READ_WAIT_S
 
     @classmethod
@@ -98,7 +137,9 @@ class Database:
         try:
             yield
         finally:
-            del self._holds[token]
+            since = self._holds.pop(token)[2]
+            if kind == "write":
+                self.slow.add("write held", site, monotonic() - since)
 
     def _log_slow_write(self, site: str) -> None:
         log.error(f"a write at {site} has waited {self.read_wait_s:g} s for {self._holders()}")
@@ -124,9 +165,11 @@ class Database:
             warn = asyncio.get_running_loop().call_later(
                 self.read_wait_s, self._log_slow_write, site
             )
+        asked = monotonic()
         try:
             await self._write_lock.acquire()
         finally:
+            self.slow.add("write waited", site, monotonic() - asked)
             if warn is not None:
                 warn.cancel()
         try:
@@ -157,9 +200,13 @@ class Database:
             self._write_lock.release()
 
     async def _wait_for(self, what: Awaitable[Any], site: str) -> Any:
+        asked = monotonic()
         try:
-            return await asyncio.wait_for(what, self.read_wait_s)
+            got = await asyncio.wait_for(what, self.read_wait_s)
+            self.slow.add("read waited", site, monotonic() - asked)
+            return got
         except TimeoutError:
+            self.slow.add("read waited", site, self.read_wait_s)
             message = f"a read at {site} waited {self.read_wait_s:g} s for {self._holders()}"
             log.error(message)
             raise ReadStalled(message) from None

@@ -13,12 +13,27 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from ops import backup as bk
-from ops import dbguard, measure
+from ops import dbguard, files_copy, measure, schema_step
 from ops import health as hl
 from ops import services as sv
-from ops.config import EX_CONFIG, ConfigError, argv, check_service, load_prod_env, service_env
+from ops.config import (
+    EX_CONFIG,
+    ConfigError,
+    Site,
+    argv,
+    check_service,
+    good_copy,
+    load_prod_env,
+    load_site,
+    service_env,
+    set_setting,
+    settings_row,
+    told,
+    use_good,
+    write_private,
+)
 from ops.logs import rotate_logs
-from ops.paths import ALL_UNITS, SERVICES, layout
+from ops.paths import ALL_UNITS, SERVICES, Layout, layout
 from ops.render import RenderError, render
 
 REPO = Path(__file__).resolve().parent.parent
@@ -74,16 +89,27 @@ def _fail_config(a: argparse.Namespace) -> int:
 
 def cmd_run(a: argparse.Namespace) -> int:
     lay = layout()
+
+    def log(word: str) -> None:
+        print(f"{a.service}: {word}", file=sys.stderr, flush=True)
+
     try:
-        site = load_prod_env(lay.prod_env)
+        loaded = load_site(lay.prod_env, log)
     except ConfigError as e:
         print(f"{a.service}: refusing to start: {e}", file=sys.stderr)
         return _fail_config(a)
-    problems = check_service(a.service, lay, site)
+    problems = check_service(a.service, lay, loaded.env)
+    # a line that loads but that the start check refuses: the good copy helps there too, if it passes that check
+    if problems and not loaded.wrong and (kept := good_copy(lay.prod_env)):
+        if not check_service(a.service, lay, kept.env) and use_good(kept, problems[0], log):
+            loaded, problems = Site(kept.env, None, problems[0]), []
     if problems:
         for p in problems:
             print(f"{a.service}: refusing to start: {p}", file=sys.stderr)
         return _fail_config(a)
+    site = loaded.env
+    if not a.dry_run:  # heartbeat.sh tells him once; a prod.env that loads again takes it back
+        _tell_settings(lay, told(loaded.wrong) if loaded.wrong else "")
     env = service_env(a.service, lay, site)
     cmd = argv(a.service, _uv())
     if a.dry_run:
@@ -100,9 +126,40 @@ def cmd_run(a: argparse.Namespace) -> int:
         "HUB_TAKEOVER", "practice"
     )  # what a start does with an older copy still running: on | practice | off
     flags = ["--name", a.service, "--run-dir", str(lay.data / "run"), "--takeover", takeover if takeover in ("on", "off") else "practice"]  # fmt: skip
+    if site and loaded.text is not None:
+        flags += _to_keep(lay, a.service, loaded.text)
     sup = [sys.executable, "-I", "-S", str(REPO / "ops" / "supervise.py"), *flags, "--", *cmd]
     os.execve(sup[0], sup, env)  # noqa: S606 (fixed argv, minimal env)
     return 0  # unreachable
+
+
+def _tell_settings(lay: Layout, sentence: str) -> None:
+    try:
+        dbguard.say(lay.data / "run", "settings", sentence)
+    except OSError:
+        pass  # a start never waits on a sentence
+
+
+def _to_keep(lay: Layout, service: str, text: str) -> list[str]:
+    """The settings this start read, set aside: ops/supervise.py makes them the good copy once the service has stayed up."""
+    aside = lay.data / "run" / f"prod.env.{service}.try"
+    try:
+        aside.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_private(aside, text)
+    except OSError:
+        return []  # a start never waits on its own safety net
+    return ["--good", str(aside)]
+
+
+def cmd_set(a: argparse.Namespace) -> int:
+    try:
+        set_setting(layout().prod_env, a.key, a.value)
+    except (ConfigError, OSError) as e:
+        print(f"set: nothing changed: {e}", file=sys.stderr)
+        return 1
+    _tell_settings(layout(), "")  # the file loads again
+    print(f"set {a.key} in prod.env (a service reads it at its next start)")
+    return 0
 
 
 def _indexer_running() -> bool:
@@ -122,7 +179,9 @@ def cmd_brain(a: argparse.Namespace) -> int:
     args = [x for x in a.args if x != "--"] if a.args[:1] == ["--"] else list(a.args)
     lay = layout()
     try:
-        site = load_prod_env(lay.prod_env)
+        site = load_site(
+            lay.prod_env, lambda word: print(f"brain: {word}", file=sys.stderr, flush=True)
+        ).env
     except ConfigError as e:
         print(f"brain: refusing to run: {e}", file=sys.stderr)
         return EX_CONFIG
@@ -207,6 +266,19 @@ def cmd_backup(a: argparse.Namespace) -> int:
     gone = bk.rotate(lay.backups, a.keep)
     rotated = rotate_logs(lay.logs)
     print(f"backup {dest.name} ok; rotated out {len(gone)} old backup(s), {len(rotated)} log(s)")
+    if a.files:  # the nightly job only: a deploy must not stop for it
+        try:
+            print(files_copy.take(lay))
+        except OSError as e:
+            print(f"files: not copied: {type(e).__name__}", file=sys.stderr)
+            return 1  # the database's backup is good; the job's own note (ops/job.py) shows this
+    return 0
+
+
+def cmd_migrations(a: argparse.Namespace) -> int:
+    for name, why in schema_step.between(Path(a.repo), a.old, a.new):
+        if why or not a.breaking:
+            print(f"{name}: the older code {f'may not run on it ({why})' if why else 'can run on it'}")  # fmt: skip
     return 0
 
 
@@ -224,7 +296,10 @@ def cmd_measure(a: argparse.Namespace) -> int:
         public = load_prod_env(lay.prod_env).get("HUB_PUBLIC_BASE_URL", "")
     except (ConfigError, OSError):
         public = ""
-    line = measure.take(lay, datetime.now(UTC), os.environ.get("HUB_TOKEN_SELFTEST", ""), public)
+    hub = os.environ.get("MEASURE_HUB") or measure.HUB  # a drill's copy has its own port
+    line = measure.take(
+        lay, datetime.now(UTC), os.environ.get("HUB_TOKEN_SELFTEST", ""), public, hub=hub
+    )
     measure.keep(file, line)
     print(measure.say(line))
     return 0
@@ -244,19 +319,22 @@ def cmd_health(a: argparse.Namespace) -> int:
     res = hl.check_all()
     for h in res:
         print(f"{'ok  ' if h.ok else 'DOWN'} {h.name:<14} {h.detail}")
+    state, detail = settings_row(layout().prod_env)
+    print(f"{ {'ok': 'ok  ', 'warn': 'WARN', 'down': 'DOWN'}[state] } {'settings':<14} {detail}")
     # the services around the hub (TASK-079): read-only; "off" (not installed) and WARN do not fail the status, DOWN does
     rows = sv.gather(layout(), uid=os.getuid())
     for r in rows:
         print(
             f"{ {'ok': 'ok  ', 'warn': 'WARN', 'down': 'DOWN', 'off': 'off '}[r.state] } {r.name:<14} {r.detail}"
         )
-    return 0 if all(h.ok for h in res) and not any(r.state == sv.DOWN for r in rows) else 1
+    up = all(h.ok for h in res) and not any(r.state == sv.DOWN for r in rows)
+    return 0 if up and state != "down" else 1
 
 
 def cmd_ports(a: argparse.Namespace) -> int:
     """`ops ports <service>`: the loopback ports to free before a restart, space separated (prod.sh restart)."""
     try:
-        site = load_prod_env(layout().prod_env)
+        site = load_site(layout().prod_env, lambda _word: None).env
     except ConfigError:
         site = {}
     print(" ".join(str(p) for p in hl.service_ports(a.service, site)))
@@ -321,13 +399,24 @@ def main(args: list[str] | None = None) -> int:
         type=_keep,
         help="keep only the newest N (without it: the newest few and one per day)",
     )
+    b.add_argument("--files", action="store_true", help="also today's copy of files and settings")
     b.set_defaults(fn=cmd_backup)
+    mi = sub.add_parser("migrations")
+    mi.add_argument("old")
+    mi.add_argument("new")
+    mi.add_argument("--repo", default=".")
+    mi.add_argument("--breaking", action="store_true", help="only those older code may not run on")
+    mi.set_defaults(fn=cmd_migrations)
     rc = sub.add_parser("restore-check")
     rc.add_argument("file")
     rc.set_defaults(fn=cmd_restore_check)
     m = sub.add_parser("measure")
     m.add_argument("--show", type=int, metavar="DAYS", help="print the last days, measure nothing")
     m.set_defaults(fn=cmd_measure)
+    st = sub.add_parser("set")  # one setting, written only if prod.env still loads
+    st.add_argument("key")
+    st.add_argument("value")
+    st.set_defaults(fn=cmd_set)
     sub.add_parser("health").set_defaults(fn=cmd_health)
     sub.add_parser("ram").set_defaults(fn=cmd_ram)
     for name, fn in (("ports", cmd_ports), ("url", cmd_url)):

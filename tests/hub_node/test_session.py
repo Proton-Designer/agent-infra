@@ -2,6 +2,9 @@
 
 import json
 import os
+import socket
+import tempfile
+from pathlib import Path
 
 import pytest
 
@@ -125,3 +128,33 @@ def test_the_session_dir_itself_must_be_private(home):
 
 def test_the_node_misconfigured_without_uv_or_repo_is_refused(home):
     assert code(resolver(home, uv=""), SESSION, {"session_id": SESSION}) == "node_misconfigured"
+
+
+def test_the_server_of_a_pane_is_a_tmux_socket_of_this_user_or_nothing(home):
+    r = resolver(home)
+
+    def recorded(value):
+        register_session(home, SESSION, tmux_socket=value)
+        return r(SESSION, {"session_id": SESSION}, "tmux").tmux_socket
+
+    def refused(value):
+        register_session(home, SESSION, tmux_socket=value)
+        return code(r, SESSION, {"session_id": SESSION}, "tmux")
+
+    assert recorded(None) is None  # an older record: the default server
+    with tempfile.TemporaryDirectory(dir="/tmp") as short:  # a socket's path has 104 bytes
+        folder = Path(short) / f"tmux-{os.getuid()}"
+        folder.mkdir(mode=0o700)
+        with socket.socket(socket.AF_UNIX) as s:
+            s.bind(str(folder / "team-a"))
+            assert recorded(str(folder / "team-a")) == str(folder / "team-a")
+        (folder / "plain").write_text("")
+        for bad in (
+            str(folder / "plain"),
+            str(Path(short) / "team-a"),  # not in a tmux folder
+            f"{folder}/../tmux-{os.getuid()}/team-a",
+            "team-a",
+            5,
+        ):
+            assert refused(bad) == "bad_session_record", bad
+        assert refused(str(folder / "gone")) == "pane_no_server"  # tried again, not given up

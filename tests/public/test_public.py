@@ -13,7 +13,7 @@ from mcp.client.streamable_http import streamable_http_client
 
 from hub.app import create_app
 from hub.config import Settings
-from hub.mcp import tools
+from hub.mcp import owner_view, tools
 from hub.public.app import (
     PRM_PATH,
     SCOPES_SUPPORTED,
@@ -42,7 +42,9 @@ class Rig:
         from hub.agents import service
         from hub.auth import scopes as sc
 
-        scopes = sorted(sc.TIER_MAX_SCOPES[tier] - {"agents:spawn", "auth:introspect"})
+        scopes = sorted(
+            sc.TIER_MAX_SCOPES[tier] - {"agents:spawn", "auth:introspect"} - sc.BY_OWNER_ONLY
+        )
         made = await service.create_permanent(
             self.hub.db,
             "test",
@@ -327,6 +329,7 @@ async def test_public_and_external_tokens_see_the_reduced_tool_set_only(rig):
                 async with ClientSession(r, w) as s:
                     await s.initialize()
                     assert names(await s.list_tools()) == reduced
+                    assert not set(owner_view.GATED) & set(names(await s.list_tools()))
                     who = await s.call_tool("whoami", {})
                     assert ident in str(who.content[0].model_dump())  # identity is the token's
     for hidden in set(full) - set(reduced):

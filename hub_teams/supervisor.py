@@ -160,6 +160,10 @@ def screen_line(who: str, window: str, line: str) -> str:
     return f'Needs you: {who} cannot hear anything, its tmux window {window} shows: "{line}"'
 
 
+def limit_dm(who: str, window: str, line: str) -> str:
+    return f'Needs you: {who} stopped at Claude\'s usage limit (tmux window {window}): "{line}"'
+
+
 def ring_pane(
     t: Any,
     spec: TeamSpec,
@@ -257,7 +261,12 @@ class TeamSupervisor:
         )
         self._last_report: dict[str, float] = {}
         self._healed: dict[tuple[str, str], float] = {}  # (team, member) -> last wake repair
-        self._socket_lost: dict[str, Any] | None = None  # the lost tmux socket being dealt with
+        self._lost_now: dict[
+            str, int
+        ] = {}  # tmux servers whose socket file is gone, as last looked
+        self._socket_lost: dict[
+            str, dict[str, Any]
+        ] = {}  # per tmux server: the lost socket being dealt with
         self._ring_results: dict[
             str, dict[str, str]
         ] = {}  # DELIVERY-LOOP C: team -> {member: rung | skipped:<why> | no_pane}, reported next
@@ -622,12 +631,14 @@ class TeamSupervisor:
         self.reg.save_memory(spec.slug, mem)
         self.log("prompt_resubmitted", team=spec.slug, member=m.agent_id)
 
-    def _login_live(self, spec: TeamSpec, m: Member) -> bool | None:
+    def _session_since(self, spec: TeamSpec, m: Member) -> tuple[Path | None, float]:
+        """The member's transcript and when its session last started."""
         rec = identity.read_record(self.launcher_dir(spec, m))
         sid = str(rec.get("session_id") or m.session_id or "")
-        return identity.login_live(
-            self._transcript(sid) if sid else None, float(rec.get("at") or 0)
-        )
+        return self._transcript(sid) if sid else None, float(rec.get("at") or 0)
+
+    def _login_live(self, spec: TeamSpec, m: Member) -> bool | None:
+        return identity.login_live(*self._session_since(spec, m))
 
     @staticmethod
     def launcher_dir(spec: TeamSpec, m: Member) -> Path:
@@ -675,6 +686,8 @@ class TeamSupervisor:
                 live and not screen
             ):  # the error has notices under it, or scrolled: the transcript still says so
                 screen, line = "login", "Login expired · Please run /login (from its transcript)"
+            if up and not screen and (said := identity.limit_stop(*self._session_since(spec, m))):
+                screen, line = "limit", said
             waiting = up and (dialogs.showing_dialog(pane) or bool(screen))
             held = self._for("dialog", spec, m, waiting, now)
             if not waiting:
@@ -693,7 +706,9 @@ class TeamSupervisor:
             try:
                 self.api.send_dm(
                     to,
-                    screen_line(m.agent_id, f"{spec.tmux_session}:{m.window}", line)
+                    (limit_dm if screen == "limit" else screen_line)(
+                        m.agent_id, f"{spec.tmux_session}:{m.window}", line
+                    )
                     if screen
                     else dialog_line(
                         f"{m.agent_id} ({m.role_title})",
@@ -803,6 +818,8 @@ class TeamSupervisor:
         included: only into an EMPTY input box that is plainly waiting (a person's typed line, a dialog or permission prompt, a turn
         in progress or a compaction all refuse). What happened to each request is REPORTED to the hub with the next state report
         (`rung`, `skipped:<reason>` or `no_pane`): the hub retries a skip with backoff and never lets the message close silently."""
+        if self.unseen(spec):
+            return  # kept, and rung when its server can be seen again
         wanted = self._doorbells.pop(spec.slug, set())
         results = self._ring_results.setdefault(spec.slug, {})
         for m in spec.members:
@@ -894,16 +911,21 @@ class TeamSupervisor:
         does not wait for the next tick."""
         until = clock() + seconds
         while True:
-            if not self.socket_gone():  # else nothing is taken up, rung or started: see socket_gone
-                self._between_ticks()
+            self._lost_now = self.socket_gone()
+            self._between_ticks()
             left = until - clock()
             if left <= 0:
                 return
             sleep(min(max(poll, 0.2), left))
 
+    def unseen(self, spec: TeamSpec) -> bool:
+        """The team's tmux server has lost its socket file: nothing of it is looked at, rung, woken or restarted."""
+        return self.server_of(spec.tmux_session) in getattr(self, "_lost_now", {})
+
     def _between_ticks(self) -> None:
         try:
-            self.handle_runs()
+            if not getattr(self, "_lost_now", {}):  # a run taken up now could start a second server
+                self.handle_runs()
         except Exception as e:  # noqa: BLE001  the supervisor itself never dies
             self.log("tick_error", error=f"{type(e).__name__}: {str(e)[:120]}")
         self.handle_doorbells()
@@ -1051,20 +1073,77 @@ class TeamSupervisor:
             "" if done else "not put to sleep: an adopted member, or the resource manager is paused"
         )
 
+    def _restart_on_command(self, spec: TeamSpec, m: Member, status: str) -> str:
+        """MEMBER-RESTART: "" when this one member is queued to start again (new launch settings reach it only then), else why not.
+        It is queued, not restarted here: the tick does that at the first moment `_holds` finds nothing against it."""
+        if spec.observed(m):
+            return "not restarted: an adopted team's own member is never restarted from the hub"
+        if m.agent_id == spec.lead.agent_id:
+            return "not restarted: the lead is not restarted this way"
+        if status != "running":
+            return f"not restarted: the team is {status}"
+        mem = self.reg.memory(spec.slug)
+        if m.agent_id in mem.get("asleep", {}):
+            return "not restarted: it is asleep, and starts with new settings when it wakes"
+        if m.agent_id in mem.get("stopped_members", []):
+            return "not restarted: it is stopped"
+        for key in ("restart_at_idle", "restart_asked"):
+            mem[key] = [*(a for a in mem.get(key, []) if a != m.agent_id), m.agent_id]
+        self.reg.save_memory(spec.slug, mem)
+        self.log("member_restart_queued", team=spec.slug, member=m.agent_id)
+        return ""
+
+    def _may_restart(self, spec: TeamSpec, m: Member, mem: dict[str, Any], status: str) -> bool:
+        """A planned restart (a model change, or one asked for) ends what the member runs in the background and empties its input
+        box: never with something typed, a dialog, a command, job or timer of its own, or a deploy at work. One that was asked for
+        waits as a sleep command does: its conversation still too."""
+        asked = m.agent_id in mem.get("restart_asked", [])
+        if (asked and status != "running") or refresh.releasing(jobs.state_dir()):
+            return False
+        # a model change has never waited for a quiet conversation, and a member that has said nothing loses nothing to it. Its
+        # quiet time is 0, not skipped alone: a timer is only looked for once the conversation counts as quiet
+        passed = () if asked else ("noresume", "talk")
+        held = self._held_now(spec, m, COMMAND_QUIET_S if asked else 0.0)
+        return not [code for code, _ in held if code not in passed]
+
+    def _restart_queued(self, spec: TeamSpec, m: Member, mem: dict[str, Any]) -> None:
+        """Start a queued member again, with its files written anew, in the session it is in (the recorded one: `/clear` changes it).
+        Nothing is closed unless the new start can get its token; it stays queued when the start says "not now"."""
+        if not self.launcher.token_available(spec, m):
+            return
+        sid = identity.restorable_session(
+            launcher.member_dir(spec, m), m.session_id, self._transcript
+        )
+        asked = m.agent_id in mem.get("restart_asked", [])
+        if asked and not sid:
+            return
+        if not self.launcher.start_member(spec, replace(m, session_id=sid or m.session_id)):
+            return
+        for key in ("restart_at_idle", "restart_asked"):
+            mem[key] = [a for a in mem.get(key, []) if a != m.agent_id]
+        self.launcher.settle_member(spec, m)
+        self.log("asked_restart" if asked else "model_restart", team=spec.slug, member=m.agent_id)
+
     def _holds(self, spec: TeamSpec, m: Member) -> list[str]:
         """What this machine sees against closing the member now: the practice log's own look, made fresh."""
+        return [words for _, words in self._held_now(spec, m)]
+
+    def _held_now(
+        self, spec: TeamSpec, m: Member, quiet_s: float = COMMAND_QUIET_S
+    ) -> list[tuple[str, str]]:
+        """The same, each with its code."""
         procs = self.procs()
         claude = self._proc(spec, m, procs)
         if claude is None:
-            return ["its claude was not found, so nothing can be said about it"]
+            return [("claude", "its claude was not found, so nothing can be said about it")]
         member_dir = launcher.member_dir(spec, m)
         sid = identity.restorable_session(member_dir, m.session_id, self._transcript)
         candidate = refresh.Candidate(m.agent_id, spec.tmux_session, m.window, claude.pid, 0, claude.age_s, member_dir, m.session_id)  # fmt: skip
         held, _ = refresh.held(
             candidate, self._box(spec, m), procs, refresh.queued_jobs(jobs.state_dir()),
-            self._transcript(sid) if sid else None, self.clock(), COMMAND_QUIET_S,
+            self._transcript(sid) if sid else None, self.clock(), quiet_s,
         )  # fmt: skip
-        return [words for _, words in held]
+        return held
 
     def _sleepers_here(self) -> dict[str, tuple[TeamSpec, Member, str]]:
         """Every member of a team on this host, with its team's status: {agent: (spec, member, status)}."""
@@ -1072,6 +1151,8 @@ class TeamSupervisor:
         for slug in self.reg.slugs():
             if loaded := self.reg.load(slug):
                 spec, status = loaded
+                if self.unseen(spec):
+                    continue
                 out |= {m.agent_id: (spec, m, status) for m in spec.members}
         return out
 
@@ -1301,7 +1382,7 @@ class TeamSupervisor:
             )
             return
         spec, was = loaded
-        if action in ("member_stop", "member_resume", "member_sleep"):
+        if action in ("member_stop", "member_resume", "member_sleep", "member_restart"):
             self._member_action(rid, spec, action, payload)
             return
         if action == "start":
@@ -1335,7 +1416,8 @@ class TeamSupervisor:
     def _member_action(
         self, rid: str, spec: TeamSpec, action: str, payload: dict[str, Any]
     ) -> None:
-        """TEAMS-MEMBER-STOP: stop or resume ONE member (options.member = its agent id). The team's own status never changes."""
+        """TEAMS-MEMBER-STOP: stop, resume, sleep or restart ONE member (options.member = its agent id). The team's own status never
+        changes."""
         raw = (payload.get("run") or {}).get("options")
         who = str((raw if isinstance(raw, dict) else {}).get("member") or "")
         m = next((x for x in spec.members if x.agent_id == who), None)
@@ -1344,6 +1426,11 @@ class TeamSupervisor:
             self._finish(rid, f"{who[:60] or 'that member'} is not in this team", action, status)
         elif action == "member_sleep":
             self._finish(rid, self._sleep_on_command(spec, m, status), action, status)
+        elif action == "member_restart":
+            why = self._restart_on_command(spec, m, status)
+            held = [] if why else self._holds(spec, m)
+            note = f"queued; held now by: {'; '.join(held)}"[:300] if held else ""
+            self._finish(rid, why, action, status, note)
         elif status == "stopped":
             self._finish(rid, "the team is stopped: resume the whole team first", action, status)
         elif action == "member_stop":
@@ -1360,8 +1447,10 @@ class TeamSupervisor:
             ok = self.resume_member(spec, m)
             self._finish(rid, "" if ok else f"{who}: the window did not open", action, status)
 
-    def _finish(self, rid: str, error: str, action: str, team_status: str | None = None) -> None:
-        self.api.step(rid, action, "failed" if error else "ok", error or "done")
+    def _finish(
+        self, rid: str, error: str, action: str, team_status: str | None = None, note: str = ""
+    ) -> None:
+        self.api.step(rid, action, "failed" if error else "ok", error or note or "done")
         self.api.finish_run(rid, "failed" if error else "succeeded", team_status, error)
         self.log("run_done", run=rid, action=action, ok=not error)
 
@@ -1378,6 +1467,8 @@ class TeamSupervisor:
         mem.pop("wake_failed", None)
         mem.pop("unchecked_members", None)
         mem.pop("stop_unchecked", None)
+        mem.pop("restart_at_idle", None)  # every member starts afresh here
+        mem.pop("restart_asked", None)
         self.reg.save_memory(spec.slug, mem)
         for agent in slept:
             self._report_asleep(agent, False)
@@ -1451,7 +1542,7 @@ class TeamSupervisor:
         """The same session comes back (launch.sh uses --resume when the transcript exists). False when the window did not open."""
         self._forget_asleep(spec, m.agent_id)
         mem = self.reg.memory(spec.slug)
-        for key in ("stopped_members", "unchecked_members"):
+        for key in ("stopped_members", "unchecked_members", "restart_at_idle", "restart_asked"):
             mem[key] = [a for a in mem.get(key, []) if a != m.agent_id]
         self.reg.save_memory(spec.slug, mem)
         return not self.launcher.launch(spec, [m]).failed
@@ -2107,47 +2198,71 @@ class TeamSupervisor:
         return t
 
     # ------------------------------------------------------------------ the per-team loop
+    def server_of(self, session: str) -> str:
+        """The name of the tmux server that session runs in ("" = the default one)."""
+        label = getattr(self.t, "label", None)
+        return label(session) if label else ""
+
+    def _server_names(self) -> list[str]:
+        """The default server and every team's own."""
+        labels = getattr(self.t, "labels", None)
+        return ["", *sorted(set(labels().values()))] if labels else [""]
+
+    def _server_note(self, name: str) -> Path:
+        return self.reg.base / (f"tmux-server-{name}.json" if name else SERVER_NOTE)
+
     def note_server(self) -> None:
-        """F9: which process the tmux server is, written down while it answers: its pid AND start time, never a name."""
+        """F9: which process each tmux server is, written down while it answers: its pid AND start time, never a name."""
         ask = getattr(self.t, "server", None)
-        if ask is None or not (there := ask()):
+        if ask is None:
             return
-        pid, sock = there
-        if info := jobs.proc_info(pid):
-            seen = json.dumps({"pid": pid, "start": info[0], "socket": sock})
-            note = self.reg.base / SERVER_NOTE
-            if not note.is_file() or note.read_text() != seen:
-                note.write_text(seen)
+        for name in self._server_names():
+            if not (there := ask(name) if name else ask()):
+                continue
+            pid, sock = there
+            if info := jobs.proc_info(pid):
+                seen = json.dumps({"pid": pid, "start": info[0], "socket": sock})
+                note = self._server_note(name)
+                if not note.is_file() or note.read_text() != seen:
+                    note.write_text(seen)
 
-    def socket_gone(self) -> int | None:
-        """The pid of a tmux server that runs while its socket file is gone. Every member would then look dead and be started a
-        second time in a second server, so while it is so nothing here is looked at, started or taken up. Only files and the
-        process table are read: cheap enough to ask every second."""
-        if (reg := getattr(self, "reg", None)) is None:
-            return None  # a supervisor put together without one (tests of the loop alone) has no server written down
-        try:
-            last = json.loads((reg.base / SERVER_NOTE).read_text())
-            pid, start, sock = int(last["pid"]), float(last["start"]), str(last["socket"])
-        except (OSError, ValueError, KeyError, TypeError):
-            return None
-        if pid <= 1 or os.path.exists(sock):
-            return None
-        info = jobs.proc_info(pid)
-        if info is None or info[1] or abs(info[0] - start) > 1:
-            return None  # the server is gone (or the pid is another's by now): its members are dead for real
-        return pid
+    def socket_gone(self) -> dict[str, int]:
+        """The tmux servers that run while their socket file is gone, as {name: pid}. Their members would look dead and be
+        started a second time in a second server, so while it is so those teams are not looked at, and nothing is taken up or
+        woken. Only files and the process table are read: cheap enough to ask every second."""
+        lost: dict[str, int] = {}
+        if getattr(self, "reg", None) is None:
+            return lost  # a supervisor put together without one (tests of the loop alone) has no server written down
+        for name in self._server_names():
+            try:
+                last = json.loads(self._server_note(name).read_text())
+                pid, start, sock = int(last["pid"]), float(last["start"]), str(last["socket"])
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+            if pid <= 1 or os.path.exists(sock):
+                continue
+            info = jobs.proc_info(pid)
+            if info is None or info[1] or abs(info[0] - start) > 1:
+                continue  # the server is gone (or the pid is another's by now): its members are dead for real
+            lost[name] = pid
+        return lost
 
-    def _lost_socket(self, pid: int, now: float) -> None:
-        """One event: one line in the log, and one message to each team lead here with the command that repairs it. With the
-        repair switched on (`HUB_TMUX_REPAIR=on` in this process's environment, or the file `tmux-repair.on` in the state
-        folder) the server is asked to make the file again (SIGUSR1, tmux's own way) and the leads hear only if that did not
-        help for a minute."""
+    def _lost_socket(self, name: str, pid: int, now: float) -> None:
+        """One event: one line in the log, and one message to the lead of each team on that server with the command that
+        repairs it. With the repair switched on (`HUB_TMUX_REPAIR=on` in this process's environment, or the file
+        `tmux-repair.on` in the state folder) the server is asked to make the file again (SIGUSR1, tmux's own way) and the
+        leads hear only if that did not help for a minute."""
         on = os.environ.get("HUB_TMUX_REPAIR") == "on" or (self.reg.base / REPAIR_SWITCH).exists()
-        event = self._socket_lost
+        event = self._socket_lost.get(name)
         if event is None or event["pid"] != pid:
-            event = self._socket_lost = {"pid": pid, "since": now, "asked": 0.0, "told": set()}
+            event = self._socket_lost[name] = {
+                "pid": pid,
+                "since": now,
+                "asked": 0.0,
+                "told": set(),
+            }
             did = "asked for it again" if on else "would ask for it again"
-            self.log("tmux_socket_gone", pid=pid, did=did)
+            self.log("tmux_socket_gone", pid=pid, did=did, **({"server": name} if name else {}))
         if on and now - event["asked"] >= SOCKET_ASK_S:
             event["asked"] = now
             with contextlib.suppress(ProcessLookupError, PermissionError):
@@ -2155,14 +2270,21 @@ class TeamSupervisor:
         if now - event["since"] < (SOCKET_SAY_ON_S if on else SOCKET_SAY_S):
             return  # a server that is just ending looks the same for a moment
         tried = "It was asked to make the file again and has not. " if on else ""
+        whose = (
+            f"team {name.removeprefix('team-')} is"
+            if name
+            else "every team on the default server is"
+        )
         text = (
-            f"tmux on {self.host}: the socket file of the running server is gone, so no team on this host is looked after "
-            f"until it is back (nothing is started or restarted). {tried}This one command on {self.host} brings it back: "
-            f"kill -USR1 {pid}. Please tell Ayman."
+            f"tmux on {self.host}: the socket file of a running server is gone, so {whose} not looked after until it is "
+            f"back, and no start, stop or change from the console is taken up on this host. {tried}This one command on "
+            f"{self.host} brings it back: kill -USR1 {pid}. Please tell Ayman."
         )
         for slug in self.reg.slugs():
             loaded = self.reg.load(slug)
             if loaded is None or loaded[1] not in ("running", "paused"):
+                continue
+            if self.server_of(loaded[0].tmux_session) != name:
                 continue
             lead = loaded[0].lead.agent_id
             if lead in event["told"]:
@@ -2173,15 +2295,24 @@ class TeamSupervisor:
                 continue  # said again at the next pass, until it was sent
             event["told"].add(lead)
 
+    def _say_if_servers_damaged(self) -> None:
+        """Which team is in which tmux server is read from the last good copy: said once for each time it happens."""
+        damaged = getattr(self.t, "damaged", False)
+        if damaged and not self.__dict__.get("_servers_said"):
+            self.log("servers_file_damaged", file=str(getattr(self.t, "servers", "")))
+        self._servers_said = damaged
+
     def tick(self) -> None:
-        if pid := self.socket_gone():  # first: a run taken up now would start a second tmux server
-            self._lost_socket(pid, self.clock())
-            beats.beat(SERVICE, "main")
-            return
-        self._socket_lost = None
+        lost = self.socket_gone()  # first: a run taken up now would start a second tmux server
+        self._lost_now = lost
+        self._socket_lost = {n: e for n, e in self._socket_lost.items() if n in lost}
+        for name, pid in lost.items():
+            self._lost_socket(name, pid, self.clock())
+        self._say_if_servers_damaged()
         self.note_server()
         try:
-            self.handle_runs()
+            if not lost:
+                self.handle_runs()
         except Exception as e:
             if not hub_away(e):
                 raise
@@ -2194,6 +2325,8 @@ class TeamSupervisor:
                 self.log("registry_unreadable", team=slug)
                 continue
             spec, status = loaded
+            if self.unseen(spec):
+                continue  # its members cannot be seen, and would look dead
             try:
                 self._say_if_damaged(spec)
                 if status in ("running", "paused"):
@@ -2372,6 +2505,11 @@ class TeamSupervisor:
                 asleep = m.agent_id in mem.get(
                     "asleep", {}
                 )  # RM-6: closed on purpose, opened by wake_sleepers
+                if m.agent_id in mem.get(
+                    "restart_asked", []
+                ):  # any later start is the restart that was asked
+                    for key in ("restart_at_idle", "restart_asked"):
+                        mem[key] = [a for a in mem.get(key, []) if a != m.agent_id]
                 if m.agent_id not in mem.get("stopped_members", []) and not asleep:
                     self._restart(spec, m, mem, now)
                 facts.append(
@@ -2384,11 +2522,12 @@ class TeamSupervisor:
             op = mem.get("ops", {}).get(m.agent_id)
             if op:
                 self._advance_op(spec, m, op, mem, pct, busy, now)
-            elif m.agent_id in mem.get("restart_at_idle", []) and not busy:
-                if self.launcher.start_member(spec, m):  # else (config busy) it stays queued
-                    mem["restart_at_idle"].remove(m.agent_id)
-                    self.launcher.settle_member(spec, m)
-                    self.log("model_restart", team=spec.slug, member=m.agent_id)
+            elif (
+                m.agent_id in mem.get("restart_at_idle", [])
+                and not busy
+                and self._may_restart(spec, m, mem, status)
+            ):
+                self._restart_queued(spec, m, mem)
             elif (
                 status == "running" and pct is not None
             ):  # an unknown context is never compacted on a guess
@@ -2652,9 +2791,10 @@ class TeamSupervisor:
         return self.usage_file if folder is None else folder / self.usage_file.name
 
     def _usage_reading(self, spec: TeamSpec) -> dict[str, Any] | None:
-        """TASK-237: the account's 5-hour window as this machine's status line last wrote it. None = nothing to say."""
+        """TASK-237: the account's windows as this machine's status line last wrote them, either one alone too. None = nothing to
+        say."""
         u = policies.read_usage(self._usage_file(spec))
-        if u is None or u.five_hour_pct is None:
+        if u is None or (u.five_hour_pct is None and u.weekly_pct is None):
             return None
         label = spec.policies.claude_account
         return {

@@ -48,16 +48,40 @@ talks to is `docs/80-agent-teams-api.md` (§7 runs, §11 agents and room). Nothi
 * **Crash restart**: a missing window, or a window whose foreground process is a shell, is restarted: 0 s the first time, then 5 s, 10 s, 20 s ... up to 5 min (per member, 10-minute window).
 * **Compaction**: lead and members have their own rule (off / at N% of context / task boundary / lead decides). At the threshold, at an idle moment, one member at a time (stagger), 10-minute cooldown:
   checkpoint message, wait for a fresh `RESUME_PLAN-<agent>.md` and an idle pane, then `/compact keep: ...` (mode `compact`) or `/clear` (mode `rotate`; SessionStart reloads the charter). It never types mid-step. If the checkpoint never finishes: retry in 10 minutes, except at >=70% where it goes ahead.
-* **Usage**: reads `~/.claude/usage-state.json` (written by the statusline capture script; a file older than 15 min is ignored). At N% of the 5-hour window it tells busy members to checkpoint, writes `PAUSE`, and at `resets_at + 60 s` removes it and tells everyone to resume from `RESUME_PLAN`. Weekly guard: same, until the weekly reset. A manual pause never auto-resumes.
+* **Usage**: reads `usage-state.json` in the folder of the team's Claude account (`~/.claude` for the first one). It is written by
+  the status line script of that account; each member gets the account's `statusLine` in its own settings at its next start (a
+  member loads no user settings). `scripts/setup-account.sh` gives a second account that script. Beside that file, `statusline-sessions/` holds each session's line: where it is there, the session
+  Claude answered last speaks, dated by that answer (its transcript), because a redraw re-stamps old figures. A reading older than
+  15 min is ignored. At N% of the 5-hour window it tells busy members to checkpoint, writes `PAUSE`, and at `resets_at + 60 s` removes it and tells everyone to resume from `RESUME_PLAN`. Weekly guard: same, until the weekly reset. A manual pause never auto-resumes.
+* **One window alone**: Claude may send only the weekly figure, or only the 5-hour one. The missing one is "not reported", never 0:
+  the plan says "No 5-hour figure" and the 95 % pause cannot happen. What stops a team then is Claude's own limit answer: a member
+  whose last reply is that error is told to its lead (to Ayman for the lead) after 2 minutes, and nothing is typed. Not yet seen on
+  a real limit: the host reads the transcript's `error: "rate_limit"`.
+* **Restart of one member** (new launch settings, hooks, status line reach it only at a start): its lead or Ayman calls
+  `POST /v1/teams/{id}/members/{agent}/restart`. It is queued and done when nothing would be lost (see the API doc); the host logs
+  `member_restart_queued`, then `asked_restart`. One that dies meanwhile is brought back by the crash restart, with new settings too.
 * **Reports**: `PUT /v1/teams/{id}/member-state` every 30 s: `idle | busy | compacting | paused | down` + ctx %.
 * **Edits** (a run with action `edit`): charter regenerated, identities created for new members, affected members notified by DM, removed members' windows closed, a model change restarts that member at its next idle moment.
 * `max_busy` is advisory in v1 (written into TEAM.md); the supervisor does not suspend members.
 
 ## Operating
-* State: `~/.local/state/agent-teams/{teams,supervisor}/<slug>.json` (registry + per-team memory) and `supervisor.log`; logs `~/Library/Logs/agent-infra/team-supervisor*.log`.
+* State: `~/.local/state/agent-teams/{teams,supervisor}/<slug>.json` (registry + per-team memory) and `supervisor.log` (at 10 MB it becomes `supervisor.log.1`); logs `~/Library/Logs/agent-infra/team-supervisor*.log`.
 * `python -m hub_teams status` lists teams. `tmux attach -t team-<slug>` to watch (do not type into a member's window while it works).
 * Live smoke (creates and revokes 3 hub agents and removes ~/dev/scratch-team): `uv run python scripts/teams-live-smoke.py --yes`.
 * Cloud teams (`claude_cloud`): not built; the spec parser refuses any kind but `claude_code` on a host.
+
+## A tmux server of its own for each new team (off)
+`touch ~/.local/state/agent-teams/own-tmux.on` (or `HUB_TEAM_OWN_TMUX=on` in the supervisor's launchd environment): a team
+CREATED after that runs in the server `team-<slug>`, so one server that ends takes one team with it. Teams that are there
+already stay on the default server. Which team is where is `~/.local/state/agent-teams/servers.json`.
+* Attach: `tmux -L team-<slug> attach -t team-<slug>` (plain `tmux attach` will not find it).
+* `send-to-agent.sh` and other scripts run from outside such a team find nothing by its session name; inside a pane they work.
+* Before switching on: the hub node and the supervisor run this release (a ring into such a team needs the server's socket in
+  the member's record, which only the current hook writes).
+* **Before rolling back to a release from before this**, stop every team that has its own server (`servers.json` names them):
+  the older supervisor looks for their members on the default server, finds none and starts each one a second time.
+* Not tried on the real Mac: such a server is started by the supervisor, so macOS may ask again for file or privacy access
+  for its members. Create one test team first and watch it through a piece of real work.
 
 ## Two repairs that ship in practice
 * **A lost tmux socket** (the server runs, its socket file is gone, for example after `/private/tmp` was cleaned). The supervisor takes up

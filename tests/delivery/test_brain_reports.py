@@ -80,7 +80,7 @@ async def test_the_gate_sees_them_and_says_when_the_indexer_was_last_heard(hub: 
     await lib.add_changes(hub.db, 3, T0)
     await check(hub, 5, gate)
     first, then = [r["reason"] for r in librarian_gate_log.read(gate.log_file)]
-    assert first.startswith("no work") and first.endswith("(last report of the indexer: never)")
+    assert first == "no work: the indexer's report is switched off or has never come"
     assert then == "no usage data"  # it got past "no work"
 
 
@@ -103,6 +103,19 @@ async def test_the_brains_two_alarms_reach_ayman_once_per_outage(
         data = json.dumps({"alert": f"brain:{kind}:2026-01-01", "open": 1})
         await c.execute("UPDATE messages SET data=? WHERE seq=?", (data, row["seq"]))
     assert (await report(hub, token, "notices", kind=kind, value=9)).json()["posted"] is False
+
+
+@pytest.mark.parametrize(
+    "kind,words", [("graph_emptied", "holds no note, though 120 files"), ("graph_rebuilt", "holds 120 notes again")]
+)  # fmt: skip
+async def test_an_emptied_graph_is_told_once_a_week_and_never_rings(hub: Hub, monkeypatch, kind, words):  # fmt: skip
+    monkeypatch.setattr(attention, "ON", True)
+    token = await hub.make("brain-indexer", scopes=SCOPES)
+    for posted in (True, False):
+        r = await report(hub, token, "notices", kind=kind, value=120)
+        assert r.status_code == 200 and r.json()["posted"] is posted, r.text
+    [row] = await hub.db.fetchall("SELECT m.body, a.cls FROM messages m JOIN attention_items a ON a.seq=m.seq")  # fmt: skip
+    assert words in row["body"] and row["cls"] != attention.INTERRUPT
 
 
 async def under_needs_you(h: Hub) -> list[str]:

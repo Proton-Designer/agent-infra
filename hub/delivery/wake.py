@@ -190,8 +190,8 @@ NODE_OFFLINE = "node_offline"  # nothing left the hub: may always be tried again
 UNRUNG_AFTER_S = 60.0  # mail for an agent that is this old and never led to a ring is looked at again (_ring_unrung)
 UNRUNG_LOOKBACK_S = 24 * 3600  # older mail is history: no storm after a long stop
 # E6: after a stop of STOPPED_S everything owed rings at once. For SPREAD_S: SPREAD_AT_ONCE of them, the rest SPREAD_EVERY_S apart;
-# who has unread words of Ayman's never waits. The dispatcher writes every ALIVE_EVERY_S that it is at work.
-STOPPED_S, SPREAD_S, SPREAD_AT_ONCE, SPREAD_EVERY_S, ALIVE_EVERY_S = 600, 600, 3, 20, 60
+# who has unread words of Ayman's never waits. How long it was away: the time the hub's own check writes every minute (hub/alive.py).
+STOPPED_S, SPREAD_S, SPREAD_AT_ONCE, SPREAD_EVERY_S = 600, 600, 3, 20
 SKIP_LOG_S = 600.0  # one "why no wake" row per agent and reason in this long, not one per message
 SKIPPED = (  # (error code, what the log says); a DM to an agent with a wake leaves one of these or a wake attempt
     (
@@ -865,7 +865,7 @@ class WakeDispatcher:
         self._unrung_failed = False
         self._failing: set[str] = set()  # agents whose wake failed since the last one that did not
         self._settled_at = 0.0  # after a start: until then a session that was listening may still be on its way back
-        self._spread_until = self._spread_next = self._alive_due = 0.0
+        self._spread_until = self._spread_next = 0.0
         self._spread_sent = 0
         self._last_seq = 0
         self._ops_pings: deque[float] = deque()
@@ -1413,8 +1413,6 @@ class WakeDispatcher:
         """Fire coalesced wakes that are due; expire node requests that never got an answer. False = a step that is caught here
         failed: the pass is not a good one."""
         now, well = self._now(), True
-        if not 0 < self._alive_due - now <= ALIVE_EVERY_S:
-            await self._say_alive(now)
         for agent_id in [a for a, st in self._pending.items() if st.count and st.due <= now]:
             well = await self._guarded(agent_id, self._fire_due) and well
         for agent_id in await signed_out.lapse(self.db, now):
@@ -1451,21 +1449,14 @@ class WakeDispatcher:
         # both are looked at once a minute and fail then, while this runs every second: what is broken stays broken in between
         return well and not self._unrung_failed and len(self._failing) < alive.Rows.BAD_IN_A_ROW
 
-    async def _say_alive(self, now: float) -> None:
-        async with self.db.write() as c:
-            await c.execute(
-                "INSERT INTO hub_state(key, value, updated_at) VALUES ('wake_alive', ?, ?)"
-                " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
-                (str(now), utc_now()),
-            )
-        self._alive_due = now + ALIVE_EVERY_S
-
     async def after_a_stop(self) -> None:
-        """At a start: was the hub away long? Then what is owed rings in a line, not all at once."""
-        row = await self.db.fetchone("SELECT value FROM hub_state WHERE key='wake_alive'")
+        """At a start: was the hub away long? Then what is owed rings in a line, not all at once. Read before this hub's own check
+        writes for the first time, a minute after the start."""
+        row = await self.db.fetchone("SELECT value FROM hub_state WHERE key=?", (alive.PROBE_KEY,))
         try:
-            away = self._now() - float(row["value"]) if row else 0.0
-        except ValueError:
+            last = datetime.fromisoformat(row["value"]).timestamp() if row else self._now()
+            away = self._now() - last
+        except (TypeError, ValueError):
             away = 0.0
         if away > STOPPED_S:
             self._spread_until, self._spread_next, self._spread_sent = (

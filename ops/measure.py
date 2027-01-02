@@ -113,6 +113,8 @@ def delivery(c: sqlite3.Connection, start: datetime, end: datetime) -> Numbers:
     for seq, room, sender, mentions, at, kind in messages:
         if at < lo or kind in ("system", "status", "task_update"):
             continue
+        if sender == "selftest-echo":  # the message probe answers itself at once: no agent waited
+            continue
         named = set(json.loads(mentions)) if mentions else set()
         sent = _seconds(at)
         for agent in (others.get(room, set()) | named) - people - {sender, "everyone"}:
@@ -149,11 +151,28 @@ def refusals(c: sqlite3.Connection, start: datetime, end: datetime) -> Numbers:
     )
     why: Counter[str] = Counter()
     for (detail,) in rows:
-        reason = None
+        reason, n = None, 1
         with contextlib.suppress(ValueError, TypeError, AttributeError):
-            reason = json.loads(detail).get("reason")
-        why[str(reason or "?")] += 1
+            got = json.loads(detail)
+            reason = got.get("reason")
+            n = int(got.get("more") or 1)  # a counted row (hub/auth/denials.py)
+        why[str(reason or "?")] += n
     return {"n": sum(why.values()), "why": dict(why.most_common(5))}
+
+
+def _noted(c: sqlite3.Connection, key: str, day: str) -> Numbers | None:
+    row = c.execute("SELECT value FROM hub_state WHERE key=?", (key,)).fetchone()
+    return json.loads(row[0]).get(day) if row else None
+
+
+def slow_database(c: sqlite3.Connection, day: str) -> Numbers | None:
+    """Waits and held writes over a second that day, and the places in the code (hub/db/conn.py). None: the hub notes none."""
+    return _noted(c, "slow_db", day)
+
+
+def hub_start(c: sqlite3.Connection, day: str) -> Numbers | None:
+    """The slowest start of the hub that day, in seconds (hub/alive.py). None: it did not start that day."""
+    return _noted(c, "hub_start", day)
 
 
 def stood_still(c: sqlite3.Connection, day: str) -> Numbers | None:
@@ -194,6 +213,49 @@ def sizes(lay: Layout) -> Numbers:
     }
 
 
+# which process is which service: a part of its command. The `uv` shells and ops/supervise.py above one carry the same words
+# and are not it; the ports keep a drill's copy, which runs the same modules, out.
+SERVICES = (
+    ("hub", ("-m hub.serve", "--port 8700")),
+    ("brain-mcp", ("brain.mcp.__main__:build", "--port 8710")),
+    ("brain-indexer", ("-m brain run",)),
+    ("team-supervisor", ("-m hub_teams supervise",)),
+    ("hub-node", ("-m hub_node",)),
+    ("neo4j", ("java", "neo4j")),
+)
+
+
+def memory_each(procs: list[health.Proc]) -> Numbers | None:
+    """MB of each service by itself: one figure for all of them hides which one grows. A service not seen has no entry."""
+    got: defaultdict[str, float] = defaultdict(float)
+    for p in procs:
+        if p.wrapper or "supervise.py" in p.cmd:
+            continue
+        for name, marks in SERVICES:
+            if all(m in p.cmd for m in marks):
+                got[name] += p.mb
+                break
+    return {k: round(v) for k, v in got.items()} or None
+
+
+def supervisor_turns(state: Path, day: str) -> Numbers | None:
+    """How long the team supervisor's turns took that day, in ms, from its own log (`pass` lines: one a minute, and every slow
+    one, so `n` is not the number of turns). The log's times are local, as `day` is. None: no line of that day is left."""
+    got: list[float] = []
+    for name in ("supervisor.log.1", "supervisor.log"):
+        with contextlib.suppress(OSError), (state / name).open(errors="replace") as f:
+            for line in f:
+                if day not in line or '"pass"' not in line:
+                    continue
+                with contextlib.suppress(ValueError, KeyError, TypeError):
+                    row = json.loads(line)
+                    if row["event"] == "pass" and row["ts"].startswith(day):
+                        got.append(float(row["ms"]))
+    if not got:
+        return None
+    return {**spread(got), "longest": max(got), "over_2s": sum(ms >= 2000 for ms in got)}
+
+
 # ------------------------------------------------------------------------------------------------------- answers, in ms
 
 
@@ -212,10 +274,12 @@ def ask(url: str, token: str = "") -> tuple[int, float]:
     return status, (time.perf_counter() - t0) * 1000
 
 
-def answers(token: str, asker: Callable[[str, str], tuple[int, float]] = ask) -> Numbers:
+def answers(
+    token: str, asker: Callable[[str, str], tuple[int, float]] = ask, hub: str = HUB
+) -> Numbers:
     out: Numbers = {}
     for name, where in QUESTIONS.items():
-        got = [asker(HUB + where, "" if name == "ready" else token) for _ in range(ASKED)]
+        got = [asker(hub + where, "" if name == "ready" else token) for _ in range(ASKED)]
         good = [ms for status, ms in got if status == 200]
         # fewer good answers than half: the middle of the rest would say nothing
         out[name] = round(statistics.median(good), 1) if len(good) > ASKED / 2 else None
@@ -233,7 +297,9 @@ def public_door(base: str, asker: Callable[[str, str], tuple[int, float]] = ask)
 # ------------------------------------------------------------------------------------------------------------- the line
 
 
-def take(lay: Layout, now: datetime, token: str = "", public: str = "", asker=ask) -> Numbers:
+def take(
+    lay: Layout, now: datetime, token: str = "", public: str = "", asker=ask, hub: str = HUB
+) -> Numbers:
     day, start, end = day_bounds(now)
     line: Numbers = {"day": day, "at": _text(now) + "Z"}
     failed = []
@@ -253,13 +319,18 @@ def take(lay: Layout, now: datetime, token: str = "", public: str = "", asker=as
         for name, of in (("delivery_s", delivery), ("rings", rings), ("refusals", refusals)):
             add(name, lambda of=of: of(c, start, end))  # type: ignore[arg-type]
         add("stood_still", lambda: stood_still(c, day))  # type: ignore[arg-type]
+        add("slow_database", lambda: slow_database(c, day))  # type: ignore[arg-type]
+        add("hub_start_s", lambda: hub_start(c, day))  # type: ignore[arg-type]
         add("tables_mb", lambda: tables(c))  # type: ignore[arg-type]
     finally:
         if c is not None:
             c.close()
     add("sizes_mb", lambda: sizes(lay))
     add("memory_mb", lambda: {k: round(v) for k, v in health.rss_mb().items()} or None)
-    add("answers_ms", lambda: answers(token, asker))
+    add("memory_each_mb", lambda: memory_each(health.processes()))
+    state = Path(os.environ.get("TEAMS_STATE_DIR") or lay.home / ".local" / "state" / "agent-teams")
+    add("supervisor_ms", lambda: supervisor_turns(state, day))
+    add("answers_ms", lambda: answers(token, asker, hub))
     add("public_door_ms", lambda: public_door(public, asker))
     if failed:
         line["failed"] = failed

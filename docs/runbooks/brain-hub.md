@@ -32,7 +32,9 @@ POST {BRAIN_HUB_URL}/v1/brain/notices
 ```
 The hub takes each open line off Needs you and says once, in his system DM, that indexing works again and since when it stood still. With nothing open it says nothing.
 
-All three are sent by `brain/alerts.py`, which `brain/indexer.py` calls from its polling loop; `brain/service.py` makes the one `HubEvents`.
+**5. When the graph was emptied** (`brain/refill.py`; `BRAIN_REFILL`, `practice` by default): `graph_emptied` (`value` = files known; nothing was done) or, with `on`, `graph_rebuilt` (`value` = notes it holds again). One of each a week at most. By hand: stop the indexer, `brain rebuild`, start it.
+
+All of them are sent by `brain/alerts.py`, which `brain/indexer.py` calls from its polling loop; `brain/service.py` makes the one `HubEvents`.
 
 Request 1 is sent since item 15 (`HubEvents.batch_summary`); notes under `_Agents` are not counted; it is off until `BRAIN_REPORT_CHANGES=1`.
 
@@ -41,7 +43,7 @@ Request 1 is sent since item 15 (`HubEvents.batch_summary`); notes under `_Agent
 `auth_expired` may ring his phone (not in his quiet hours, and within the day's budget), because only he can sign in. `polling_failed` is a line in his system DM.
 
 ## What happens with the counts
-They wait in `hub_state` (`librarian_changes`) until a librarian pass is due: 10 changes, or 4 hours with at least one, or the quota gate (`HUB_LIBRARIAN_GATE=1`). The gate's log says when the indexer was last heard: `no work: no changed note reported since the last pass (last report of the indexer: never)`.
+They wait in `hub_state` (`librarian_changes`) until a librarian pass is due: 10 changes, or 4 hours with at least one, or the quota gate (`HUB_LIBRARIAN_GATE=1`). The gate's log says when the indexer was last heard: `no work: no changed note reported since the last pass (last report of the indexer: <time>)`. While none has ever come it says so once and adds nothing: `no work: the indexer's report is switched off or has never come`.
 
 ## Which projects have no note, or an old one
 `GET /v1/brain/gaps` (owner or admin) compares at once and writes nothing: teams that are not archived, active goals, and ventures and projects in the facts that have not ended, against the notes. "Old" = more than 7 days behind the newest thing that happened to the project on the hub.

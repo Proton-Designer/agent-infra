@@ -322,3 +322,38 @@ def selftest_fails(c: copy.Copy, r: Result) -> None:
     r.says = f"{'; '.join(told) or 'nothing'}; alarm address: {said_since(c, t0)}"[:400]
     r.colour = GREEN if others or (c.alarms and c.alarms.since(t0)) else RED
     r.note = "a FAIL is a line in a room; nobody is pushed or given the task"
+
+
+@row("bad-prod-env", "service start", "prod.env gets a line that is not a setting")
+def bad_prod_env(c: copy.Copy, r: Result) -> None:
+    """The start up to the command line it would run (`--dry-run`): the services' ports are literals, and the live ones hold them."""
+    env_file, good = c.data / "prod.env", c.data / "run" / "prod.env.good"
+    before = env_file.read_text() if env_file.is_file() else None
+    kept = "HUB_RATE_SECONDS=5\n"
+
+    def start(good_copy: str | None) -> subprocess.CompletedProcess[str]:
+        good.unlink(missing_ok=True)
+        if good_copy is not None:
+            good.write_text(good_copy)
+            good.chmod(0o600)
+        return ops(c, "run", "hub", "--dry-run")
+
+    try:
+        env_file.write_text("this is not a setting\n")
+        env_file.chmod(0o600)
+        none, off = start(None), start(kept)
+        if not none.returncode or not off.returncode or "would start" not in off.stderr:
+            raise RuntimeError("the fault did not bite: a start with a bad line went through")
+        on = start(kept + "HUB_SETTINGS_FALLBACK=on\n")
+        said = (on.stderr.strip().splitlines() or ["nothing"])[-1][:160]
+        r.detected = "at the start itself: " + off.stderr.strip().splitlines()[-1][:120]
+        r.says = f"not switched on, and with no good copy: exit {off.returncode}, {none.returncode}; switched on: {said}"
+        r.recovered = "the start goes on with the good copy" if not on.returncode else "no"
+        r.colour = GREEN if not on.returncode and "line 1" in on.stderr else RED
+        r.note = "a dry run of the start: no service was started"
+    finally:
+        good.unlink(missing_ok=True)
+        if before is None:
+            env_file.unlink(missing_ok=True)
+        else:
+            env_file.write_text(before)

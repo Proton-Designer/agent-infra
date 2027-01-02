@@ -29,7 +29,9 @@ class Env:
     tokens: dict[str, str] = field(default_factory=dict)
 
     async def agent(self, id: str, kind: str = "claude_code", tier: str = "local") -> str:
-        scopes = sorted(sc.TIER_MAX_SCOPES[tier] - {"agents:spawn"})
+        scopes = sorted(
+            sc.TIER_MAX_SCOPES[tier] - {"agents:spawn"} - sc.BY_OWNER_ONLY
+        )  # as `agent create`
         made = await create_permanent(
             self.app.state.db, None, id=id, kind=kind, tier=tier, scopes=scopes
         )

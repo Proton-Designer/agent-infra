@@ -196,7 +196,7 @@ def render(rows: list[dict[str, Any]], since: str, cap: int = MAX_CHARS, latency
     return "\n".join([*lines, *tail, f"\n(since {timefmt.at12(since)})"])
 
 
-async def went_on(db: Database, since: str) -> str:
+async def went_on_cards(db: Database, since: str) -> dict[str, str]:
     """Cards that waited on Ayman and wait no longer by somebody else's word, not his: allowed (a block is a note, not a lock), but he hears
     of it, whichever way it was done: taken up again, parked or canceled."""
     rows = await db.fetchall(
@@ -205,9 +205,13 @@ async def went_on(db: Database, since: str) -> str:
         "  OR (action IN ('task.update','task.stage') AND json_extract(detail,'$.unblocked')='owner')) ORDER BY at, id",
         (since,),
     )
-    if not rows:
+    return {r["target"]: {"submitted": " parked", "canceled": " canceled", "failed": " failed"}.get(r["way"], "") for r in rows}  # fmt: skip
+
+
+async def went_on(db: Database, since: str) -> str:
+    last = await went_on_cards(db, since)
+    if not last:
         return ""
-    last = {r["target"]: {"submitted": " parked", "canceled": " canceled", "failed": " failed"}.get(r["way"], "") for r in rows}  # fmt: skip
     ids = ", ".join(k + how for k, how in sorted(last.items())[:5]) + (", ..." if len(last) > 5 else "")  # fmt: skip
     return f"went on without you: {len(last)} cards that waited on you ({ids})"
 
@@ -277,11 +281,17 @@ async def build(
 
 # ------------------------------------------------------------------------------------------- the morning push (off by default)
 async def post_daily(db: Database, state: Any, at: str, moment: datetime) -> bool:
-    """Send the digest to Ayman (a system DM) once per local day, at or after `at` (HH:MM). True when it was sent now."""
+    """Send Ayman his five lines (hub/delivery/morning) as a system DM, once per local day, at or after `at` (HH:MM). True when it was sent now."""
     day = moment.strftime("%Y-%m-%d")
     if moment.strftime("%H:%M") < at:
         return False
-    text = (await build(db, at=moment))["text"]
+    sent = await db.fetchone("SELECT value FROM hub_state WHERE key=?", (STATE_KEY,))
+    if sent is not None and sent["value"] == day:
+        return False  # the loop looks every minute: build nothing once it has gone
+    from hub.delivery import morning  # it reads the console's own Needs-you list
+
+    went = len(await went_on_cards(db, _iso(moment - timedelta(hours=24))))
+    text = await morning.text(db, state, system_posts.OWNER, went, moment)
     async with db.write() as c:
         async with c.execute("SELECT value FROM hub_state WHERE key=?", (STATE_KEY,)) as cur:
             last = await cur.fetchone()

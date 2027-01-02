@@ -11,9 +11,10 @@ import httpx
 import pytest
 
 from hub.agents import brain_defaults
+from hub.agents import service as agents
 from hub.app import create_app
 from hub.config import Settings
-from hub.oauth import cimd, service
+from hub.oauth import cimd, families, service
 from hub.public.app import create_public_app
 from tests.auth.conftest import Hub
 from tests.public.fake_brain import fake_brain
@@ -559,6 +560,21 @@ async def test_reconnecting_the_same_client_reuses_its_agent_and_updates_scopes(
     assert agent["n"] == 1 and a1 and a2
     row = await rig.hub.db.fetchone("SELECT scopes FROM agents WHERE id=?", (a2,))
     assert json.loads(row["scopes"]) == ["hub:read"]
+
+
+async def test_a_new_approval_drops_the_owners_view_grant_and_says_so(rig):
+    await rig.tokens()
+    db = rig.hub.db
+    agent = (await db.fetchone("SELECT agent_id FROM oauth_grants"))["agent_id"]
+    await agents.change_scopes(db, "ayman", agent, ["hub:owner_view"], grant=True)
+    rid, _secret, _ = await rig.start()
+    assert await rig.approve(rid) == agent
+    row = await db.fetchone("SELECT scopes FROM agents WHERE id=?", (agent,))
+    assert "hub:owner_view" not in json.loads(row["scopes"])  # closed, on purpose
+    told = await db.fetchall(
+        "SELECT body FROM messages WHERE json_extract(data,'$.alert')='owner_view_lost'"
+    )
+    assert len(told) == 1 and "widgets lost their access" in told[0]["body"]
 
 
 # ---------------------------------------------------------------- revocation
@@ -1212,3 +1228,30 @@ async def test_the_owners_choice_is_respected_no_brain_means_no_brain_and_explic
     assert (
         "brain:read:deen" not in scopes and "brain:read_content" not in scopes
     )  # deen only for the allow-list
+
+
+async def test_an_automatic_approval_of_a_holder_drops_the_grant_instead_of_failing(rig):
+    await rig.tokens()
+    db = rig.hub.db
+    agent = (await db.fetchone("SELECT agent_id FROM oauth_grants"))["agent_id"]
+    await agents.change_scopes(db, "ayman", agent, ["hub:owner_view"], grant=True)
+    rid, _secret, _ = await rig.start()
+    row = await db.fetchone("SELECT * FROM oauth_requests WHERE id=?", (rid,))
+    got = await service.auto_approve(db, row["id"], "claude_app")
+    assert got["agent_id"] == agent and got["scopes"] and "hub:owner_view" not in got["scopes"]
+    told = await db.fetchall(
+        "SELECT body FROM messages WHERE json_extract(data,'$.alert')='owner_view_lost'"
+    )
+    assert len(told) == 1
+
+
+async def test_the_live_sign_ins_are_listed_without_a_token(rig):
+    tok = await rig.tokens()
+    db = rig.hub.db
+    agent = (await db.fetchone("SELECT agent_id FROM oauth_grants"))["agent_id"]
+    [one] = await families.sign_ins_of(db, agent)
+    assert (
+        set(one) == {"app", "from", "address", "signed_in", "last_used"}
+        and one["address"] == "/mcp"
+    )
+    assert tok["access_token"] not in str(one) and tok["refresh_token"] not in str(one)
