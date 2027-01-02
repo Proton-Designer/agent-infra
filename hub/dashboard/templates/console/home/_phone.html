@@ -2,6 +2,7 @@
    _phone_data.html (fetched into #ph-data below), so the screen, the card and typed words stay. Until it is there: "Loading". #}
 <div id="ph" data-qa="phone-home">
 <div id="ph-data" hidden></div>
+<span id="ph-fetch" hidden hx-request='{"timeout": 15000}'></span>
 <div class="ph-hd"><h2><span id="ph-say" data-qa="ph-say">Home</span><small id="ph-sub"></small></h2>
 <button type="button" id="ph-find" data-act="palette" aria-label="Search everything"><svg class="ic" aria-hidden="true"><use href="#os-search"/></svg></button>
 <button type="button" id="ph-all" class="n-link" data-ph-sheet="all">See all</button>
