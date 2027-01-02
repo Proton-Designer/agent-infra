@@ -22,3 +22,18 @@ async def test_blind_is_said_and_cleared(hub):  # noqa: F811
     ]
     assert "does not answer" in (await say("silent"))[0]
     assert await say("ok") == []
+
+    async def said() -> list[str]:
+        panel = await home.system_panel(hub.db, hub.app.state, [])
+        return [p["text"] for p in panel["problems"] if p["key"] == "brain-blind"]
+
+    assert await say("missing")
+    down = {"members": [{"agent_id": "kg2-lead-1", "state": "down"}]}
+    assert (
+        await t.call("director", "PUT", "/v1/teams/kg2/member-state", json=down)
+    ).status_code == 200
+    assert await said() == []
+    assert await say("missing")
+    async with hub.db.write() as c:
+        await c.execute("UPDATE agents SET revoked_at='2027-01-01T00:00:00Z' WHERE id='kg2-lead-1'")
+    assert await said() == []  # a retired one is not named

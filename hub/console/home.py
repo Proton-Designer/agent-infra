@@ -913,7 +913,10 @@ async def system_panel(db: Database, app_state: Any, items: list[dict[str, Any]]
         )
     try:  # BRAIN-BLIND: reported by the host for a member that holds brain:read
         blind = await db.fetchall(
-            "SELECT key, value FROM hub_state WHERE key LIKE 'brain_blind:%' ORDER BY key LIMIT 5"
+            # only members that are still there: a retired or removed one is not named
+            "SELECT s.key, s.value FROM hub_state s WHERE s.key LIKE 'brain_blind:%' AND EXISTS (SELECT 1 FROM team_members m"
+            " JOIN agents a ON a.id=m.agent_id AND a.revoked_at IS NULL WHERE m.agent_id=substr(s.key, 13) AND m.removed_at IS NULL)"
+            " ORDER BY s.key LIMIT 5"
         )
     except Exception:  # a bad row must not break a page
         blind = []

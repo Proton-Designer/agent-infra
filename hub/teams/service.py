@@ -1338,11 +1338,11 @@ async def report_member_state(
             if m.get("agent_id") not in active:
                 ignored += 1
                 continue
-            if (
-                "brain" in m
-            ):  # BRAIN-BLIND: a member that may read the Brain and cannot is said on the System panel
+            # BRAIN-BLIND: one that may read the Brain and cannot is said on the System panel. A member that is down sends no
+            # word, and its line goes: there is no session that could read anything
+            if "brain" in m or st == "down":
                 key = f"brain_blind:{m['agent_id']}"
-                if m["brain"] in ("missing", "silent"):
+                if m.get("brain") in ("missing", "silent"):
                     await c.execute(
                         "INSERT INTO hub_state(key, value, updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE"
                         " SET value=excluded.value, updated_at=excluded.updated_at",
