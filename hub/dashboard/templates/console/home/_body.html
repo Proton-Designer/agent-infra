@@ -6,9 +6,17 @@
 <div id="hx-root" class="h-root" data-part="{{ 'work' if work }}" data-owner="{{ b.owner }}" hx-get="/dashboard/home-next/body" hx-trigger="refresh, every 30s" hx-swap="outerHTML"{% if oob %} hx-swap-oob="true"{% endif %}>
 {% if error %}<p class="n-note bad" role="alert">{{ error }}</p>{% endif %}
 {% if sent %}<p class="n-note" role="status" data-qa="ny-sent">{{ sent }}</p>{% endif %}
+{% if b.stream %}{% include "console/home/_stream_data.html" %}{% set gates = b.stream.lanes|map(attribute="gates")|sum(start=[])|map(attribute="key")|list %}{% else %}{% set gates = [] %}{% endif %}
 {% if not work %}<div class="h-cols"><div class="h-mainc">
-<section id="needs" aria-label="Needs you" data-qa="needs-card"><h2>Needs you <span class="n-n" data-qa="needs-count">{{ b.count }}</span></h2>
-{% macro nrow(r) %}<div class="h-ask" data-qa="ny-row" data-key="{{ r.key }}">
+{% if b.stream %}<div class="st-quiet st-only" data-qa="st-quiet">
+{% set later = b.later|rejectattr("key", "in", gates)|list %}
+{% if b.stream.read or later %}<button type="button" class="n-link" id="st-q-read" data-st-open="read" aria-expanded="false">To read {{ b.stream.read|length + later|length }}</button>{% endif %}
+{% if b.card.system_items %}<button type="button" class="n-link" id="st-q-sys" data-toggle="hx-system" aria-expanded="false">System {{ b.card.system_items|length }}</button>{% endif %}
+{% if b.card.notices %}<button type="button" class="n-link" id="st-q-notes" data-toggle="hx-notes" aria-expanded="false">Notices {{ b.card.notices|length }}</button>{% endif %}
+{% if b.coming %}<button type="button" class="n-link" id="st-q-coming" data-st-open="coming" aria-expanded="false">Coming up {{ b.coming|selectattr("title")|list|length }}</button>{% endif %}
+</div>{% endif %}
+<section id="needs" aria-label="Needs you" data-qa="needs-card"><h2 class="{{ 'st-hide' if b.stream }}">Needs you <span class="n-n" data-qa="needs-count">{{ b.count }}</span>{% if b.stream and b.stream.read %} <small class="n-hint" data-qa="to-read">and {{ b.stream.read|length }} to read</small>{% endif %}</h2>
+{% macro nrow(r) %}<div class="h-ask{{ ' in-stream' if r.key in gates }}" data-qa="ny-row" data-key="{{ r.key }}">
 <b class="h-tag k-{{ r.tone }}">{{ r.kind }}</b>
 {% if r.href %}<a class="h-open" id="ask-{{ r.id }}" href="{{ r.href }}" data-qa="signin-due"><strong>{{ r.title }}</strong><span>{{ r.who }}</span></a>
 <a class="n-act ca-btn primary" id="act-{{ r.id }}" href="{{ r.href }}" aria-label="{{ r.button }}: {{ r.title }}">{{ r.button }}</a>
@@ -16,6 +24,8 @@
 {% if r.kind == "Assign" %}{{ owner_menu(r.menu) }}{% else %}<button type="button" class="n-act primary" id="act-{{ r.id }}" data-drawer="/dashboard/home-next/ask/{{ r.key|urlencode }}" aria-label="{{ r.button }}: {{ r.title }}">{{ r.button }}</button>{% endif %}
 </div>{% endif %}{% endmacro %}
 <div class="n-list n-scroll">
+{# with the stream on this is the page's one "Dismiss all", computer and phone alike: only rows that ask nothing #}
+{% if b.stream and b.read_dismissable %}<div class="h-line">{{ dismiss_all(b.read_dismissable, "read") }}</div>{% endif %}
 {% for s in b.sections %}{% if s.title %}<h3 data-qa="ny-group">{{ s.title }}</h3>{% endif %}
 {% for r in s.rows %}{{ nrow(r) }}{% endfor %}{% endfor %}
 {% if not b.needs %}<p class="n-empty">Nothing is waiting for you.</p>{% endif %}
@@ -24,16 +34,16 @@
 {% if b.being_tried %}<p class="n-empty" data-qa="ny-trying">Being tried first: {{ b.being_tried }}</p>{% endif %}
 </div>
 <div class="h-quiet">
-{% if b.dismissable|length > 1 %}{{ dismiss_all(b.dismissable, "rows") }}{% endif %}
+{% if not b.stream and b.dismissable|length > 1 %}{{ dismiss_all(b.dismissable, "rows") }}{% endif %}
 {% if b.card.snoozed %}<span>{{ b.card.snoozed }} snoozed</span>{% endif %}
-<span class="h-go">{% if b.setup %}<a href="{{ b.setup.href }}">Setup: {{ b.setup.steps_left }} step{{ "s" if b.setup.steps_left != 1 }} left</a>{% endif %}<a href="/dashboard/activity">All activity</a></span>
+<span class="h-go"><button type="button" class="n-link" id="st-style" data-qa="home-style" hx-post="/dashboard/home-next/style" hx-vals='{"to": "{{ "old" if b.stream else "stream" }}"}' hx-swap="none">{{ "Old Home" if b.stream else "New Home" }}</button> {% if b.setup %}<a href="{{ b.setup.href }}">Setup: {{ b.setup.steps_left }} step{{ "s" if b.setup.steps_left != 1 }} left</a>{% endif %}<a href="/dashboard/activity">All activity</a></span>
 </div>
 {% if b.card.system_items %}<section class="h-sys" id="system">
-<button type="button" class="n-link n-parts" id="f-system" data-toggle="hx-system" aria-expanded="false">{{ chev() }}{{ b.card.system_items|length }} system item{{ "s need" if b.card.system_items|length != 1 else " needs" }} a look</button>
+<button type="button" class="n-link n-parts{{ ' st-hide' if b.stream }}" id="f-system" data-toggle="hx-system" aria-expanded="false">{{ chev() }}{{ b.card.system_items|length }} system item{{ "s need" if b.card.system_items|length != 1 else " needs" }} a look</button>
 <div id="hx-system" class="n-list n-scroll" hidden><div class="h-line">{{ dismiss_all(b.card.system_items, "system") }}<a href="/dashboard/security">View</a></div>
 {% for n in b.card.system_items %}<div class="h-line" data-qa="ny-system"><span>{{ n.text }}</span>{{ snooze(n, "sys-" ~ loop.index) }}{{ dismiss(n, "sys-" ~ loop.index) }}</div>{% endfor %}</div></section>{% endif %}
 {% if b.card.notices %}<section>
-<button type="button" class="n-link n-parts" id="f-notes" data-toggle="hx-notes" aria-expanded="false">{{ chev() }}{{ b.card.notices|length }} notice{{ "s" if b.card.notices|length != 1 }}</button>
+<button type="button" class="n-link n-parts{{ ' st-hide' if b.stream }}" id="f-notes" data-toggle="hx-notes" aria-expanded="false">{{ chev() }}{{ b.card.notices|length }} notice{{ "s" if b.card.notices|length != 1 }}</button>
 <div id="hx-notes" class="n-list n-scroll" hidden><div class="h-line">{{ dismiss_all(b.card.notices, "notes") }}</div>
 {% for n in b.card.notices %}<div class="h-line" data-qa="ny-notice"><details class="h-note"><summary id="nt-{{ loop.index }}">{{ n.preview }}</summary><div>{{ n.text }}</div></details><span class="h-age">{{ n.age }}</span>{{ snooze(n, "note-" ~ loop.index) }}{{ dismiss(n, "note-" ~ loop.index, qa="ny-notice-done") }}</div>{% endfor %}</div></section>{% endif %}
 </section>
@@ -68,7 +78,7 @@
 {% if e.id %}<button type="button" class="h-mini h-item" id="it-{{ e.id }}" data-drawer="/dashboard/home-next/item/{{ e.id }}" data-qa="coming-item"><span><strong>{{ e.title }}</strong><small>{{ e.when }}{% if e.critical %} · <span class="c-bad">critical</span>{% endif %}</small></span></button>
 {% else %}<div class="h-mini"><span><strong>{{ e.title }}</strong><small>{{ e.when }}</small></span></div>{% endif %}{% endfor %}</div></section>{% endif %}
 {% if b.news %}<section data-qa="news"><h2>AI news <small class="n-hint">{{ b.news.day }}</small></h2><div class="n-list n-scroll">{% for x in b.news.rows %}<button type="button" class="h-mini h-item" id="ns-{{ x.id }}" data-drawer="/dashboard/home-next/news"><span><strong>{{ x.line }}</strong><small>{{ x.source }}</small></span></button>{% endfor %}</div></section>{% endif %}
-{% if b.plan %}<section class="h-plans">{% with plan = b.plan %}{% include "console/_plan_meter.html" %}{% endwith %}</section>{% endif %}
+{% if b.plan %}<section class="h-plans">{% with plan = b.plan, brief = b.stream is defined %}{% include "console/_plan_meter.html" %}{% endwith %}</section>{% endif %}
 </aside></div>
 {% endif %}
 {% if toast %}<div class="h-toast" id="hx-toast" role="status"><span>{{ toast.text }}</span>{% if toast.change %}<form hx-post="/dashboard/home-next/undo" hx-target="#hx-root" hx-swap="outerHTML" hx-disabled-elt="find button"><input type="hidden" name="change" value="{{ toast.change }}"><button type="submit" id="hx-undo" class="h-undo">Undo</button></form>{% endif %}</div>{% endif %}

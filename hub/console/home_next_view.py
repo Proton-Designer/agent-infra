@@ -397,8 +397,10 @@ async def skipped(v: Ctx) -> dict[str, Any]:
     return {"n": n, "rows": rows, "private": private}
 
 
-def team_cards(v: Ctx) -> list[dict[str, Any]]:
-    waiting = {r["row"]["team"]["id"] for r in v.rows if r["row"] and r["row"]["team"]}
+def team_cards(v: Ctx, asked: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """`asked`: the rows that need an answer (HOME-STREAM), so "Waiting for you" follows the same count as the headline."""
+    rows = v.rows if asked is None else asked
+    waiting = {r["row"]["team"]["id"] for r in rows if r["row"] and r["row"]["team"]}
     out = []
     for t in v.h["teams"]:
         if t["id"] in waiting:
