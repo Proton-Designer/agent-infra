@@ -540,7 +540,7 @@ async def panel_words(db: Database, state: Any, now: datetime, since: datetime) 
 # A name, a zone or a model written into hub/ is a value nobody can change from outside. Each is listed here with why it stays;
 # one that is not listed fails tests/hub/test_values.py. (`setting`: this is the default of a setting. `kept`: on purpose.)
 FIXED: tuple[tuple[str, tuple[str, ...], str, str], ...] = (
-    ("America/Chicago", ("config.py",), "setting", "the default of HUB_WAKE_TIMEZONE and HUB_ATTENTION_TZ"),
+    ("America/Chicago", ("config.py",), "setting", "the default of HUB_WAKE_TIMEZONE, which HUB_ATTENTION_TZ follows"),
     ("America/Chicago", ("collectors/config.py", "sorter/service.py", "items/sender.py", "messages/attention.py"), "setting",
      "a default that the setting replaces when the hub builds these parts"),
     ("America/Chicago", ("console/timefmt.py",), "kept", "the zone names that are written as CT"),

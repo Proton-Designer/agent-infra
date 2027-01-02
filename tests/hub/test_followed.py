@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from hub.config import Settings
 from hub.console import timefmt
 from hub.rules import schedule
 from hub.teams import service
@@ -35,3 +36,9 @@ async def test_a_teams_own_room_takes_its_new_name_and_a_renamed_room_is_left(hu
         await c.execute("UPDATE rooms SET name='Our corner' WHERE id='room-x'")
     await service.update_team(hub.db, None, OWNER, "agent-hub", name="Riggers")
     assert await name() == "Our corner"
+
+
+def test_quiet_hours_are_in_the_hubs_zone_unless_given_their_own():
+    assert Settings(_env_file=None, wake_timezone="Europe/Berlin").attention_tz == "Europe/Berlin"
+    own = Settings(_env_file=None, wake_timezone="Europe/Berlin", attention_tz="Asia/Tokyo")
+    assert own.attention_tz == "Asia/Tokyo"

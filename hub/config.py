@@ -3,7 +3,7 @@
 import ipaddress
 from typing import Annotated, Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
@@ -37,7 +37,7 @@ class Settings(BaseSettings):
     attention_budget: int = 8  # pushes a day
     attention_per_agent: int = 2  # of those, at most this many caused by any one agent
     attention_quiet: str = "23:00-07:00"
-    attention_tz: str = "America/Chicago"
+    attention_tz: str = ""  # empty = the hub's zone (wake_timezone)
     # written by scripts/heartbeat.sh when its alarm rings: recorded and counted once the hub is back
     heartbeat_alerts: str = "~/Library/Application Support/agent-infra/heartbeat/alerts"
     # TASK-234: escalate a message that stays unread (push, hook, team doorbell, restore, Ayman's card)
@@ -258,6 +258,11 @@ class Settings(BaseSettings):
         if isinstance(v, str):
             return [h.strip() for h in v.split(",") if h.strip()]
         return v
+
+    @model_validator(mode="after")
+    def _one_zone(self) -> "Settings":
+        self.attention_tz = self.attention_tz or self.wake_timezone
+        return self
 
     @field_validator("host")
     @classmethod
