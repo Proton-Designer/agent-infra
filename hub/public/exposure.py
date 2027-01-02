@@ -47,6 +47,7 @@ async def run_script(
         proc = await asyncio.create_subprocess_exec(
             str(script),
             "check",
+            "--require",  # this watch runs only with the public endpoint on: nothing published is a failure too
             env=env,
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.DEVNULL,

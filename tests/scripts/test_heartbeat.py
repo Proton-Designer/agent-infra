@@ -36,7 +36,8 @@ url="$(printf '%s\\n' "$cfg" | sed -n 's/^url = "\\(.*\\)"$/\\1/p')"
 case "$url" in *8700/readyz) name=readyz ;; *8700*) name=hub ;; *8710*) name=brain ;; *hc.example*) name=ping ;; *ntfy.example*) name=ntfy ;; *) name=other ;; esac
 printf '%s\\n' "$name" >>"{tmp}/calls"
 printf '%s\\n' "$cfg" >>"{tmp}/cfg_$name"
-if [ "$name" = readyz ]; then [ -e "{tmp}/readyz" ] || exit 7; cat "{tmp}/readyz"; exit 0; fi
+if [ "$name" = readyz ]; then [ -e "{tmp}/readyz" ] || exit 7
+  case "$*" in *http_code*) printf 200 ;; *) cat "{tmp}/readyz" ;; esac; exit 0; fi
 if [ -e "{tmp}/down_$name" ]; then printf 503; exit 0; fi
 printf 200
 """)
@@ -612,3 +613,41 @@ def test_a_keychain_that_does_not_answer_cannot_hold_it(tmp_path):
     r = rig.run(HEARTBEAT_KEYCHAIN_S="1")
     assert r.returncode == 2 and time.monotonic() - start < 8
     assert (rig.data / "heartbeat" / "beat").exists()  # it came to its end
+
+
+@pytest.mark.parametrize("how", ["locked", "hangs"])
+def test_a_keychain_that_falls_silent_does_not_silence_the_alarm(tmp_path, how):
+    rig = Rig(tmp_path)
+    (tmp_path / "readyz").write_text(readyz("no off-site alarm"))
+    assert rig.run().returncode == 0  # it has worked here
+    env = {"HEARTBEAT_KEYCHAIN_S": "1"}
+    security = (rig.bin / "security").read_text()
+    if how == "locked":
+        (tmp_path / "no_keychain").write_text("")
+    else:
+        (rig.bin / "security").write_text("#!/bin/sh\nexec /bin/sleep 20\n")
+    rig.calls()
+    for _ in range(2):
+        assert rig.run(**env).returncode == 0
+    assert (
+        rig.calls() == ["readyz", "brain", "ping"] * 2
+    )  # no token is sent, and nobody is told yet
+    say = rig.data / "run" / "say" / "keychain.txt"
+    rig.run(**env)
+    assert "The Keychain on the Mac Mini does not answer." in say.read_text()
+    rig.run(**env)
+    assert len(_handed(rig)) == 1  # a hub that is ready passes it on, under his quiet hours
+    # the hub dies while the Keychain is still silent: told after three runs, as ever
+    (tmp_path / "readyz").unlink()
+    rig.calls()
+    for _ in range(4):
+        assert rig.run(**env).returncode == 1
+    assert rig.calls().count("ntfy") == 1
+    assert "The hub on the Mac Mini failed 3 checks" in (tmp_path / "cfg_ntfy").read_text()
+    # it answers again: back to the real check, and the sentence is taken back
+    (rig.bin / "security").write_text(security)
+    (tmp_path / "no_keychain").unlink(missing_ok=True)
+    (tmp_path / "readyz").write_text(readyz("no off-site alarm"))
+    rig.calls()
+    assert rig.run().returncode == 0
+    assert "hub" in rig.calls() and not say.exists() and _handed(rig) == []

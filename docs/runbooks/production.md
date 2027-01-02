@@ -99,6 +99,9 @@ nothing, a hub loop that has ended, an installed job that is not loaded without 
   `ops/supervise.py` runs (`ops run` itself) is not counted.
 - It keeps its hands off during a deploy, `prod.sh restart`, a pause, and the first 10 minutes after a boot; for a service whose own
   need is silent (the Brain while Neo4j is gone); and for 15 minutes when the Mini is overloaded, because slow is not frozen.
+- **After a restart of the Mac** (`ops/keeper_boot.py`): from its first look on, the keeper writes down when each service was first well
+  and whether every other job of ours is loaded. All there, or 15 minutes over: one line in `run/boots.jsonl`, and the report shows it.
+  What is missing then is one sentence to Ayman, taken back when it does come. It repairs nothing: that stays with the rules above.
 - `scripts/keeper.sh pause 2h "why"` and `resume`. Take it out with `integrations/launchd/install-keeper.sh --uninstall`.
 - Each deploy runs the new version's own check first. Fails it, the version before goes on (`run/keeper.good`) and deploy.log says so.
 - Who watches it: the heartbeat (no run for 5 minutes: it is started; after three such starts Ayman is told) and the hub (part "keeper"
@@ -109,6 +112,19 @@ The keeper leaves a sentence in `run/say/keeper-<service>.txt`; `scripts/heartbe
 backup and the keeper itself: straight to the phone. About any other service: to the hub while `/readyz` says ready
 (`heartbeat/tell/<time>.<name>`), which raises it under the quiet hours and takes the file away. Not taken within 15 minutes, or the
 hub not ready: straight to the phone. Either way once.
+
+### The public door, looked at from outside
+With `HUB_PUBLIC_BASE_URL` set, the keeper asks it every 5 minutes without a token (`ops/door.py`); 401 is the right answer. A
+200 is told at once. After three wrong ones it looks for the place, in this order: internet, tailscaled (`~/.local/bin/ts
+status`), the public app on 8720, what is published (`tailscale-expose.sh check --require`). It tells through
+`run/say/keeper-door.txt`, and never publishes or changes anything in Tailscale.
+
+`tailscaled` is stopped (launchd starts it again) only when `HUB_KEEPER_ON` names it; else the line says "would restart it". Never
+while somebody is on 22 or 5900 through it, never twice within an hour. Before switching it on, read the "would" lines
+(`run/incidents.jsonl`, by "keeper", key `door:keeper`): every one should be a time a restart was the right thing.
+Also see once, with somebody connected through Tailscale to 5900 or 22, that `lsof -nP -a -p <pid of tailscaled> -iTCP
+-sTCP:ESTABLISHED` shows a line whose far end is `:5900` or `:22`: the keeper does not restart over such a line, and without
+one it would cut that connection.
 
 ### Signs of life: what has no address to ask
 The team supervisor, hub-node, the librarian's watcher, the resource manager and the indexer leave `run/beats/<name>.json`, one time
