@@ -382,6 +382,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     public_server = await public_start(app.state.public_app, settings.public_port)
                     alive.follow("public endpoint", public_server[1])
                     log.info("public endpoint", extra={"port": settings.public_port})
+                await alive.note_start(
+                    db, settings.db_path
+                )  # the daily numbers: how long a start takes
                 try:
                     yield
                 finally:

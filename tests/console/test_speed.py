@@ -19,6 +19,10 @@ FULL = {
     "answers_ms": {"ready": 1.5, "agents": 42.4, "rooms": None},
     "sizes_mb": {"database": 88.9},
     "memory_mb": {"hub+brain": 361},
+    "memory_each_mb": {"hub": 154, "neo4j": 96, "<b>": 900},
+    "supervisor_ms": {"half": 514.0},
+    "slow_database": {"n": 3},
+    "hub_start_s": {"longest_s": 4.2},
 }
 
 
@@ -41,6 +45,7 @@ def test_a_day_reads_in_plain_numbers_and_gaps_say_not_known(data):
     assert new == {
         "day": speed.timefmt.md12("2026-12-31"), "half": "8 s", "most": "8 min", "unread": "14", "answer": "42 ms",
         "still": "1.2 s", "refused": "2,902", "database": "89 MB", "memory": "361 MB",
+        "start": "4 s", "turn": "514 ms", "slow": "3", "largest": "hub 154 MB",
     }  # fmt: skip
     assert set(old.values()) == {speed.timefmt.md12("2026-12-30"), "not known"}
 

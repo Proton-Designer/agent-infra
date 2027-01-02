@@ -1,4 +1,4 @@
-"""B3: a real message goes there and back between two test identities, and a miss is written down."""
+"""B3: a real message goes to the hub's own receiver and back, and a miss is written down."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import json
 
 import pytest
 
+from hub.agents import service as agents
 from hub.agents.service import create_permanent
 from hub.machines import incidents, message_probe
 from tests.delivery.conftest import hub  # noqa: F401
@@ -27,22 +28,23 @@ def probe(hub, tmp_path, monkeypatch):  # noqa: F811
     return hub, make, written
 
 
-async def test_off_or_not_set_up_it_sends_nothing(probe, monkeypatch):
+COUNT = "SELECT COUNT(*) AS n FROM messages"
+
+
+async def test_off_or_without_the_selftest_identity_it_makes_and_sends_nothing(probe, monkeypatch):
     h, make, written = probe
-    count = "SELECT COUNT(*) AS n FROM messages"
-    before = (await h.db.fetchone(count))["n"]
-    assert await message_probe.once(h.db, h.app.state) is None  # neither identity
+    before = (await h.db.fetchone(COUNT))["n"]
+    assert await message_probe.once(h.db, h.app.state) is None  # no self-test identity
     await make("selftest")
-    assert await message_probe.once(h.db, h.app.state) is None  # no stand-in
-    await make("selftest-echo")
     monkeypatch.setattr(h.app.state.settings, "message_probe", "")
     assert await message_probe.once(h.db, h.app.state) is None
-    assert (await h.db.fetchone(count))["n"] == before and written() == []
+    assert (await h.db.fetchone(COUNT))["n"] == before and written() == []
+    assert await h.db.fetchone("SELECT 1 FROM agents WHERE id='selftest-echo'") is None
 
 
-async def test_there_and_back_round_after_round_leaves_nothing_unread(probe):
+async def test_there_and_back_with_a_receiver_nobody_can_sign_in_as_or_pick(probe):
     h, make, written = probe
-    await make("selftest", "selftest-echo")
+    await make("selftest")
     for _ in range(3):
         assert await message_probe.once(h.db, h.app.state) == ""
     assert written() == []
@@ -51,11 +53,25 @@ async def test_there_and_back_round_after_round_leaves_nothing_unread(probe):
     )
     assert {r["sender_id"] for r in rows} == {"selftest", "selftest-echo"}
     assert await h.db.fetchall("SELECT 1 FROM tasks") == []
+    assert await h.db.fetchall("SELECT 1 FROM tokens WHERE agent_id='selftest-echo'") == []
+    assert "selftest-echo" not in [a["id"] for a in await agents.list_agents(h.db)]
+    assert await agents.get_agent(h.db, "selftest-echo") is not None
+    assert "selftest-echo" in agents.PROTECTED_IDS
 
 
-async def test_a_message_that_is_not_there_is_written_down_and_three_are_a_card(probe, monkeypatch):
+async def test_an_agent_of_that_name_that_is_somebodys_is_left_alone(probe):
     h, make, written = probe
-    await make("selftest", "selftest-echo")
+    await make("selftest", "selftest-echo")  # with a token: not the hub's
+    before = (await h.db.fetchone(COUNT))["n"]
+    assert await message_probe.once(h.db, h.app.state) is None
+    assert (await h.db.fetchone(COUNT))["n"] == before
+
+
+async def test_a_message_that_is_not_there_is_written_down_and_three_would_open_a_card(
+    probe, monkeypatch
+):
+    h, make, written = probe
+    await make("selftest")
 
     async def nothing(*a, **kw):
         return []
@@ -74,3 +90,7 @@ async def test_a_message_that_is_not_there_is_written_down_and_three_are_a_card(
     assert now is not None
     (want,) = incidents.wanted(lines, [], {}, now)
     assert want.title == "Comes back: a test message does not arrive"
+    assert "signing in and ringing are not part of it" in want.body
+    monkeypatch.setattr(h.app.state.settings, "incident_cards", "on")  # still only "would open"
+    await incidents.look(h.db, h.app.state, now)
+    assert await incidents.would_open(h.db) == [want.title]
