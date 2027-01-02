@@ -16,14 +16,20 @@ inbox every such chat reads. Now it can ask for a name, and you say yes with one
 - A name never has more rights than its connector and never your trust. Only you answer (console, or `POST
   /v1/personas/requests/{id}` with your token).
 - "For now" ends after 7 days without a call; the hub revokes it and a sender is told nobody will read it. The same name from the
-  same connector comes back by a new request and one tap, as the same agent. **Messages it had not read go to the connector's
-  inbox**, as for any child of a connector that ends.
+  same connector comes back by a new request and one tap, as the same agent. Messages it had not read stay where they were
+  sent, and each sender is told once "gone, not read": they are never put into the connector's shared inbox.
+- Giving a name an address of its own (`/a/<name>/mcp`) is "keep": its end date goes.
 - One connector asks for at most 6 names a day. A request for a name used here before says so ("used before, until ...").
 - `self` never brings back a name you took away yourself: that one waits for your tap.
 - At most 3 requests of one connector wait; an unanswered one lapses after 7 days; a No holds for a day.
 - The hub cannot tell the chats of one account apart. A name is a label, not a wall: another chat of the account that learns it
   can pass it.
 - A connector signed in at an agent's own address (`/a/<name>/mcp`) is that one agent's: `register_self` works as before.
+
+## The start sheet
+`whoami` (and `briefing`) answer with `about_me` and `start`: what waits, whether this identity may read the Brain, what a sender
+is told about reaching it, when a "for now" name ends, and the next step. A Claude Code session outside a team gets the same at
+its start (plugin 0.2.26; `GET /v1/agents/me/start-brief`). Team members get theirs from their team.
 
 ## Settings (`prod.env`)
 - `HUB_CHAT_KEYS=1`: named chats at all.

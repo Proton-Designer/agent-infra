@@ -121,6 +121,11 @@ async def _expire_one(
         ) as cur:
             rooms = list(await cur.fetchall())
         forwarded = 0
+        # CHAT-NAMES: what a chat name did not read is not handed to its connector's inbox, which every chat of the account reads:
+        # each sender is told once instead, and the messages stay where they were sent
+        async with c.execute("SELECT 1 FROM personas WHERE agent_id=?", (agent_id,)) as cur:
+            chat_name = await cur.fetchone() is not None
+        unheard: dict[str, tuple[int, int]] = {}  # sender: how many, the room's retention
         for r in rooms:
             if r["kind"] != "dm":
                 continue
@@ -130,6 +135,12 @@ async def _expire_one(
                 (r["room_id"], r["last_read_seq"], agent_id, ts),
             ) as cur:
                 unread = list(await cur.fetchall())
+            if chat_name:
+                for m in unread:
+                    if m["sender_id"] != "system" and m["sender_id"] not in dead:
+                        n = unheard.get(m["sender_id"], (0, 0))[0]
+                        unheard[m["sender_id"]] = (n + 1, r["retention_days"])
+                continue
             for m in unread:
                 if forwarded >= MAX_FORWARDED_DMS or m["sender_id"] == heir:
                     continue
@@ -154,6 +165,19 @@ async def _expire_one(
                 )
                 after.append({"kind": "message", "room_id": room, "seq": seq})
                 forwarded += 1
+        for sender, (n, keep_days) in unheard.items():
+            room = await _ensure_dm(c, "system", sender)
+            seq = await _post(
+                c,
+                room,
+                keep_days,
+                "system",
+                "handoff",
+                f"Gone, not read: `{agent_id}` has ended and did not read your {n} message{'' if n == 1 else 's'}. Do not wait "
+                "for an answer.",
+                {"for_agent": agent_id},
+            )
+            after.append({"kind": "message", "room_id": room, "seq": seq})
         await dtasks.release(c, agent_id, ts)
         await c.execute("DELETE FROM members WHERE agent_id=?", (agent_id,))
         for r in rooms:  # TASK-186: no "left (expired)" post any more (it stays in the audit log; presence shows on the Agents page)
@@ -163,7 +187,11 @@ async def _expire_one(
             "UPDATE presence SET status='offline', connected=0 WHERE agent_id=?", (agent_id,)
         )
         await audit(
-            c, "system", "agent.expire", agent_id, {"forwarded_dms": forwarded, "heir": heir}
+            c,
+            "system",
+            "agent.expire",
+            agent_id,
+            {"forwarded_dms": forwarded, "heir": heir, "told_gone": len(unheard)},
         )
     return after
 

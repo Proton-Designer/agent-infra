@@ -42,7 +42,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-VERSION = "0.2.25"  # as in .claude-plugin/plugin.json (a test holds them equal): a team member runs a copy without the manifest
+VERSION = "0.2.26"  # as in .claude-plugin/plugin.json (a test holds them equal): a team member runs a copy without the manifest
 MAX_REWAKES = 8  # Claude Code overrides a Stop hook that blocks more than this many times in a row
 DOORBELL_MAX_S = 1800.0
 PROMPT_MAX = 80
@@ -2286,7 +2286,12 @@ def _own_start(
         own_wake(token, sid, str(data.get("cwd") or ""), value)
     except HubError as e:
         log(f"session-start: hub call failed ({e.status})")
-    rest = pipeline_brief(token) + brain_index_brief(token, source) + handoff_brief(token, source)
+    rest = (
+        pipeline_brief(token)
+        + sheet_brief(token)
+        + brain_index_brief(token, source)
+        + handoff_brief(token, source)
+    )
     rest += coverage_brief(token)
     return identity_line(value, count, senders), rest
 
@@ -2409,7 +2414,12 @@ def _session_start(data: dict[str, Any], sid: str, who: dict[str, str]) -> tuple
         count, senders = 0, []
     ctx = identity_line(str(agent_id), count, senders)
     # the rules go between: before the long parts, so they are never what a size limit cuts off
-    rest = pipeline_brief(token) + brain_index_brief(token, source) + handoff_brief(token, source)
+    rest = (
+        pipeline_brief(token)
+        + sheet_brief(token)
+        + brain_index_brief(token, source)
+        + handoff_brief(token, source)
+    )
     rest += coverage_brief(token)
     return ctx, rest
 
@@ -2444,6 +2454,18 @@ def _git_hooks_there(repo: Path) -> bool:
         except OSError:
             return False
     return True
+
+
+def sheet_brief(token: str) -> str:
+    """The start sheet of a session outside a team (what it is for, its orders and open cards, the Brain, how others reach it). The
+    hub gives "" for a team member, and an older hub has no such page: both add nothing."""
+    try:
+        res = call("GET", "/v1/agents/me/start-brief", token, None, 3.0)
+        text = str((res or {}).get("text") or "")
+    except Exception as e:  # noqa: BLE001  (never lose the rest of the SessionStart context)
+        log(f"session-start: no start sheet ({type(e).__name__})")
+        return ""
+    return ("\n" + text[:2000]) if text else ""
 
 
 def coverage_brief(token: str) -> str:

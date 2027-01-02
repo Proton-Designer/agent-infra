@@ -8,7 +8,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from hub.agents import passport, service
+from hub.agents import passport, profile, service
 from hub.agents.service import AgentError
 from hub.auth.audit import audit
 from hub.auth.deps import AuthContext, current_agent, get_db, require_scope
@@ -347,6 +347,14 @@ async def verify_passport(
 async def whoami(ctx: AuthContext = Depends(current_agent)) -> dict[str, str]:
     """Who the hub says this token is. Changes nothing (no presence): the plugin's hooks ask before they act."""
     return {"agent_id": ctx.agent_id, "kind": ctx.kind}
+
+
+@router.get("/me/start-brief")
+async def start_brief(
+    ctx: AuthContext = Depends(current_agent), db: Database = Depends(get_db)
+) -> dict[str, str]:
+    """The start sheet of a session outside a team, as text for the plugin's SessionStart hook ("" for a team member)."""
+    return {"text": await profile.start_text(db, ctx.agent_id, ctx.scopes, ctx.tier)}
 
 
 @router.get("/{agent_id}")

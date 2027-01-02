@@ -7,12 +7,13 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from hub_teams import launcher
+from hub_teams import identity, launcher
 from hub_teams.provision import Provisioner
 from hub_teams.registry import Registry
 from hub_teams.secrets import FakeStore
@@ -335,7 +336,10 @@ def test_an_adopted_member_gets_the_agent_tool_disallowed_only_when_the_team_say
     for m in s.members:
         sh = launcher.render_launch_sh(s, m, "http://127.0.0.1:8700")
         assert ("--disallowedTools Agent Workflow \\\n  --mcp-config" in sh) is forbidden, sh
-        assert ("--disallowedTools" in sh) is forbidden and "--settings" not in sh
+        assert ("--disallowedTools" in sh) is forbidden
+        # its profile stays its own: the only settings file it is given is the one with the team's start text
+        assert sh.count("--settings") == 1 and "settings-adopted.json" in sh
+        assert "--setting-sources" not in sh and "--strict-mcp-config" not in sh
 
 
 def test_an_adopted_member_takes_the_plugin_channel_only_when_the_managed_file_allows_it(tmp_path):
@@ -427,3 +431,50 @@ def test_every_teams_lead_starts_with_remote_control_and_its_engineers_do_not(tm
         sh = launcher.render_launch_sh(s, m, "http://127.0.0.1:8700")
         assert f"${{TEAM_REMOTE_CONTROL:-{int(m.is_lead)}}}" in sh
         assert f"--remote-control 'other-team {m.agent_id}'" in sh
+
+
+def test_an_adopted_member_is_given_only_the_start_text_and_never_twice(tmp_path):
+    d = spec_dict_from_hub(payload(tmp_path))
+    d["run_id"] = "R"
+    s = parse_spec(d, (tmp_path.parent,))
+    m = next(x for x in s.members if x.agent_id == E1)
+    md = launcher.member_dir(s, m)
+    md.mkdir(parents=True)
+    # the command line it was seen with had a --settings of an earlier launch: it is not carried over
+    seen = identity.flags_of(
+        f"claude --model sonnet --chrome --settings {md}/settings-adopted.json"
+    )
+    identity.write_record(md, "0" * 8 + "-0000-0000-0000-" + "0" * 12, "process", 1.0, seen)
+    sh = launcher.write_member_files(s, m, "http://127.0.0.1:8700").read_text()
+    assert sh.count("--settings") == 1 and f"--settings {md}/settings-adopted.json" in sh
+    assert "--chrome" in sh and "--setting-sources" not in sh
+    got = json.loads((md / "settings-adopted.json").read_text())
+    assert list(got) == ["hooks"] and list(got["hooks"]) == ["SessionStart"]
+    [hook] = got["hooks"]["SessionStart"][0]["hooks"]
+    assert hook["command"].endswith("session_start.py --adopted")
+
+
+def test_the_start_text_of_an_adopted_member_leaves_the_tasks_to_the_plugin_and_keeps_its_flags(
+    tmp_path,
+):
+    team = tmp_path / ".agent-team"
+    md = team / "members" / E1
+    md.mkdir(parents=True)
+    (team / f"RESUME_PLAN-{E1}.md").write_text("next: PLAN-MARKER\n")
+    (team / "TEAM.md").write_text("TEAM-MARKER rules\n")
+    sid = "11111111-2222-3333-4444-555555555555"
+    identity.write_record(md, sid, "process", 1.0, ["--chrome"])
+    env = {"PATH": os.environ["PATH"], "AGENT_TEAM_DIR": str(team), "AGENT_TEAM_AGENT": E1}
+    got = subprocess.run(
+        [sys.executable, str(launcher.HOOK_SRC), "--adopted"],
+        input=json.dumps({"source": "compact", "session_id": sid}),
+        env={**env, "BRAIN_INDEX_NOTE": "1", "HUB_TOKEN": "t", "HUB_URL": "http://127.0.0.1:9"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    text = json.loads(got.stdout)["hookSpecificOutput"]["additionalContext"]
+    assert "PLAN-MARKER" in text and "TEAM-MARKER" in text
+    assert "## Your open tasks" not in text and len(text.encode()) < 9000
+    record = identity.read_record(md)
+    assert (record["source"], record["flags"]) == ("hook", ["--chrome"])

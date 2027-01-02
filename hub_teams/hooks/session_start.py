@@ -250,9 +250,14 @@ def record_session(team_dir: Path, agent: str, sid: str) -> None:
         or "/" in agent
     ):
         return
+    row: dict = {"session_id": sid, "source": "hook", "at": time.time()}
+    try:  # the launch flags the supervisor saw stay: an adopted member is relaunched with them
+        row["flags"] = json.loads((md / "session.json").read_text())["flags"]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
     try:
         tmp = md / "session.json.tmp"
-        tmp.write_text(json.dumps({"session_id": sid, "source": "hook", "at": time.time()}) + "\n")
+        tmp.write_text(json.dumps(row) + "\n")
         os.replace(tmp, md / "session.json")
     except OSError:
         pass
@@ -266,10 +271,16 @@ def main() -> int:
     event = payload.get("source") or "startup"
     team_dir = Path(os.environ.get("AGENT_TEAM_DIR", "")).expanduser()
     agent = os.environ.get("AGENT_TEAM_AGENT", "")
+    # an adopted member's own agent-hub plugin gives it its open tasks and the Brain index: not said twice
+    adopted = "--adopted" in sys.argv[1:]
     try:
         record_session(team_dir, agent, str(payload.get("session_id") or ""))
-        tasks = open_tasks(
-            os.environ.get("HUB_URL", "http://127.0.0.1:8700"), os.environ.get("HUB_TOKEN", "")
+        tasks = (
+            ""
+            if adopted
+            else open_tasks(
+                os.environ.get("HUB_URL", "http://127.0.0.1:8700"), os.environ.get("HUB_TOKEN", "")
+            )
         )
         text = build(event, team_dir, agent, tasks)
     except Exception as e:  # noqa: BLE001  one bad file must never leave an agent with no context at all
@@ -277,7 +288,7 @@ def main() -> int:
             f"TEAM SESSION ({event}). Grounding could not be fully loaded ({type(e).__name__}); call my_role() and "
             f"list_directives, and re-read .agent-team/TEAM.md yourself.\n\n{RULE}"
         )
-    index = brain_index(event, os.environ.get("HUB_TOKEN", ""))
+    index = "" if adopted else brain_index(event, os.environ.get("HUB_TOKEN", ""))
     # whole or not at all (its last line says it is complete), and never at the price of the parts above
     if index and size(text) + size(index) + 2 <= LIMIT:
         text += "\n\n" + index

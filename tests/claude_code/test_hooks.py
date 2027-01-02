@@ -1855,3 +1855,10 @@ async def test_a_team_member_says_it_too_with_its_own_token(tmp_path):
         assert (await e.run("member-login-failed", out, env=env))[0] == 0 and await said()
         again = {"session_id": "sess-m", "stop_hook_active": True}
         assert (await e.run("member-stop", again, env=env))[0] == 0 and not await said()
+
+
+async def test_session_start_outside_a_team_gets_the_start_sheet(tmp_path):
+    async with live_hub(tmp_path) as hub:
+        e = await setup(tmp_path, hub)
+        _, ctx = await started(e)
+        assert "Your start sheet, from the hub" in ctx and "Others are told" in ctx
