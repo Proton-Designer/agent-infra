@@ -210,6 +210,7 @@ def test_tool_output_never_reaches_the_summary_or_the_console(rig):
     )
 
 
+@pytest.mark.guard
 def test_it_never_calls_a_destructive_drill():
     text = (ROOT / "scripts" / "selftest.sh").read_text()
     code = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))

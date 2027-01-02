@@ -313,6 +313,7 @@ def test_install_refuses_bad_arguments_and_uninstall_removes_the_agent(tmp_path)
     assert no_claude.returncode == 1 and "claude not found" in no_claude.stderr
 
 
+@pytest.mark.guard
 def test_the_librarian_instruction_files_ship_in_the_repo():
     src = ROOT / "integrations" / "librarian"
     assert (src / "CLAUDE.md").is_file() and (src / "settings.json").is_file()
@@ -342,6 +343,7 @@ def test_the_model_is_configurable_and_a_racing_start_counts_as_running(rig):
     assert rig.lib("start").returncode == 0
 
 
+@pytest.mark.guard
 def test_settings_is_an_explicit_allow_list_and_denies_the_drive_tools_that_share_or_overwrite():
     import json
 
@@ -464,6 +466,7 @@ def test_status_and_stop_work_when_run_from_inside_a_tmux_pane(rig):
     assert rig.lib("status", **inside).returncode == 1
 
 
+@pytest.mark.guard
 def test_librarian_enables_only_the_brain_write_server_and_it_has_no_create_trash_or_share_tool():
     cfg = json.loads((ROOT / "integrations" / "librarian" / "settings.json").read_text())
     assert (
@@ -501,6 +504,7 @@ def test_ensure_runs_one_compaction_step_only_for_a_running_current_session_and_
     assert rig.lib("ensure", LIBRARIAN_COMPACT_CMD="exit 3").returncode == 0
 
 
+@pytest.mark.guard
 def test_librarian_settings_turn_idle_compaction_off_and_claude_md_has_the_context_rules():
     s = json.loads((ROOT / "integrations" / "librarian" / "settings.json").read_text())
     assert s["idleCompaction"] is False

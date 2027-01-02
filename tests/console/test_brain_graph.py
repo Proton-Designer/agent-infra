@@ -275,6 +275,7 @@ async def test_the_brain_page_has_the_graph_the_tabs_and_a_style_only_csp_relaxa
     assert "unsafe-inline" not in other  # the relaxation is on the Brain page only
 
 
+@pytest.mark.guard
 async def test_the_vendored_libraries_are_pinned_with_licenses():
     await asyncio.to_thread(_vendored_files_are_pinned)
 

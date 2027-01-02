@@ -63,6 +63,7 @@ def test_every_service_has_a_home_or_a_reason_and_bypass_is_the_orchestrator_alo
     assert accounts.BYPASS == ("jarvis-orch",)
 
 
+@pytest.mark.guard
 def test_every_other_first_run_question_has_a_launch_setting_that_answers_it():
     """librarian: what is below. jarvis-orch is launched from the Jarvis repo: its supervisor answers trust, bypass, new MCP
     servers and development channels, and it passes --chrome itself."""
