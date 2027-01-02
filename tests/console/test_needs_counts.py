@@ -123,7 +123,7 @@ def test_an_agents_own_none_from_you_is_no_ask_in_that_message_only():
     "first, later",
     [
         (
-            "Needs you: the two windows on the Mini, tonight or tomorrow.",
+            "Needs you: the two forms on the desk, today or tomorrow.",
             "Tonight nothing is needed from you.",
         ),
         (
