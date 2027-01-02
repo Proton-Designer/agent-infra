@@ -3,6 +3,7 @@ replaces data, so what matters most is when it does nothing, and that nothing is
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import sqlite3
@@ -352,4 +353,24 @@ def test_a_broken_index_alone_is_said_and_nothing_is_replaced(live):
 def test_a_broken_index_beside_a_broken_page_is_still_put_back(live):
     _short_an_index(live.db)
     hurt(live, "page")
+    assert "put back" in live.start() and count(live.db) == 400
+
+
+def _orphan_pages(db: Path) -> None:
+    """Pages that nothing owns any more: integrity_check says so in lines of their own, beside the lines about an index."""
+    con = sqlite3.connect(db)
+    con.execute("CREATE INDEX spare ON messages(body)")
+    con.commit()
+    con.execute("PRAGMA writable_schema=ON")
+    con.execute("DELETE FROM sqlite_master WHERE name='spare'")
+    con.commit()
+    con.close()
+
+
+def test_one_line_about_an_index_does_not_spare_the_rest_of_the_damage(live):
+    _short_an_index(live.db)
+    _orphan_pages(live.db)
+    with contextlib.closing(sqlite3.connect(live.db)) as con:
+        said = [r[0] for r in con.execute("PRAGMA integrity_check(100)")]
+    assert any("index by_body" in x for x in said) and any("never used" in x for x in said), said
     assert "put back" in live.start() and count(live.db) == 400
