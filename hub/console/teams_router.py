@@ -527,7 +527,7 @@ async def cloud_form(
         request,
         "console/teams/_cloud_form.html",
         team=team,
-        chats=await cloud_members.addable(get_db(request)),
+        chats=await cloud_members.offered(get_db(request)),
         models=MEMBER_MODELS,
     )
 
@@ -545,8 +545,13 @@ async def cloud_add(
     auth.check_csrf(request)
     src, team = await _cloud_team(request, tid, ctx)
     name = " ".join(name.split())
-    if chat not in await cloud_members.addable(get_db(request)):
+    one = next((x for x in await cloud_members.offered(get_db(request)) if x["id"] == chat), None)
+    if one is None:
         return _err("Pick a cloud chat that is in no team.")
+    if one["tasks"] == "none":
+        return _err(
+            "Not added: its connection has no right to tasks. Connect that app again, tick “tasks” when you approve it, then add it here."
+        )
     if not name:
         return _err("Give it a name.")
     spec = {"agent_id": chat, "role_title": name, "role_key": "engineer", "model": model}
@@ -556,6 +561,7 @@ async def cloud_add(
         return _err(str(e), 409)
     except td.TeamsError as e:
         return _err(str(e))
+    await cloud_members.give_tasks(get_db(request), ctx, chat)  # his press, this one chat
     return JSONResponse({"ok": True}, headers=SECURITY_HEADERS)
 
 
