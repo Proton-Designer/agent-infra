@@ -544,7 +544,6 @@ FIXED: tuple[tuple[str, tuple[str, ...], str, str], ...] = (
     ("America/Chicago", ("collectors/config.py", "sorter/service.py", "items/sender.py", "messages/attention.py"), "setting",
      "a default that the setting replaces when the hub builds these parts"),
     ("America/Chicago", ("console/timefmt.py",), "kept", "the zone names that are written as CT"),
-    ("mini.tail497910.ts.net", ("config.py",), "setting", "the default of HUB_TAILNET_URL: the Mini's web address"),
     ("America/", ("collectors/travel.py",), "kept", "the zones of airports: a table about the world, not a choice"),
     ("jarvis-orch", ("console/home_cmd.py", "agents/label.py"), "kept", "Ayman's one assistant, enrolled under this id"),
     ("jarvis", ("agents/label.py", "console/service.py", "console/teams_data.py", "teams/pipeline.py"), "kept",

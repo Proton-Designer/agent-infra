@@ -22,7 +22,7 @@ async def _card(h, card: str, state: str, goal: str | None, who: str | None, at:
     async with h.db.write() as c:
         await system_posts._ensure_dm(c, "system", "ayman")
         await c.execute(
-            "INSERT OR IGNORE INTO rooms(id, kind, name, created_at) VALUES ('room-x', 'team', 'x', '')"
+            "INSERT OR IGNORE INTO rooms(id, kind, name, created_at) VALUES ('room-x', 'group', 'x', '')"
         )
         await c.execute(
             "INSERT INTO messages(id, room_id, sender_id, kind, body, created_at) VALUES (?, 'room-x', 'system', 'task', 'x', '')",
