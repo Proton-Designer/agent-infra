@@ -5,6 +5,7 @@ from __future__ import annotations
 import httpx2
 import pytest
 
+from hub.config import Settings
 from hub.mcp import compact, handed
 from tests.mcp.conftest import Env, parse, with_env
 
@@ -184,3 +185,20 @@ def test_the_record_holds_no_text_and_stays_small(monkeypatch):
     handed.gave(("t", "x"), [{**env, "id": str(k)} for k in range(handed.MAX_IDS + 5)])
     assert len(handed._given) == handed.MAX_CONNECTIONS
     assert len(handed._given["t", "x"]) == handed.MAX_IDS and "index" not in str(handed._given)
+
+
+@with_env
+async def test_switched_off_every_page_is_whole_and_nothing_is_remembered(env: Env):
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("HUB_HISTORY_ONCE", "0")
+        assert Settings().history_once is False
+    assert env.app.state.settings.history_once is True  # on unless set off
+    await sample(env, LONG, LONG + "2")
+    async with env.session("bob") as s:
+        await call(s, "get_history", room=ROOM)
+        assert handed._given  # on: it does remember
+        handed._given.clear()
+        env.app.state.settings.history_once = False
+        pages = [(await call(s, "get_history", room=ROOM))["messages"] for _ in range(2)]
+        assert pages[0] == pages[1] and all(compact.is_whole(m) for m in pages[1])
+        assert not handed._given
