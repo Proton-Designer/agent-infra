@@ -404,8 +404,19 @@ async def sort_one(db: Database, state: Any, at: datetime) -> str | None:
         )
     # IDEA-CHAIN: a card from the scratch pad gets its second try with that switch, unless the pass is off altogether
     if found.who and (how == "on" or (how != "off" and await follow.pad_card(db, b["task_id"]))):
-        await _attempt(db, state, b, found, at)
+        refused = await _attempt(db, state, b, found, at)
+        if refused and again:
+            await _nobody(db, state, b, "the one who could have tried it cannot take a card")
+    elif again and (how == "on" or (how != "off" and await follow.pad_card(db, b["task_id"]))):
+        await _nobody(db, state, b, "nobody was found who could try it instead")
     return b["id"]
+
+
+async def _nobody(db: Database, state: Any, b: Any, why: str) -> None:
+    """No second try for a wait on an agent or a team: the card's lead hears it, unless the silent Haiku was told about before."""
+    row = await db.fetchone("SELECT value FROM hub_state WHERE key=?", (f"{UNREAD_KEY}{b['id']}",))
+    if not row or int(row["value"]) < UNREAD_TURNS:
+        await _escalate(db, state, b, why, waited_for_too=True)
 
 
 async def _unread(db: Database, state: Any, b: Any, at: datetime) -> None:
@@ -418,14 +429,14 @@ async def _unread(db: Database, state: Any, b: Any, at: datetime) -> None:
         await _escalate(db, state, b, "no second try yet, because Haiku did not answer three times")
 
 
-async def _attempt(db: Database, state: Any, b: Any, found: Found, at: datetime) -> None:
-    """One attempt, two hours: never for a card that is itself an attempt (no two agents after each other)."""
+async def _attempt(db: Database, state: Any, b: Any, found: Found, at: datetime) -> bool:
+    """One attempt, two hours: never for a card that is itself an attempt (no two agents after each other). True: it was refused."""
     from hub.teams import pipeline, project_tasks
 
     if found.kind in NEVER_TRIED or await db.fetchone(
         "SELECT 1 FROM blocker_passes WHERE attempt_task=?", (b["task_id"],)
     ):
-        return
+        return False
     until = at + timedelta(seconds=ATTEMPT_S)
     title = clean(f"Try first: {b['title'] or 'a blocked card'}", 120)
     waited = "Ayman" if b["on_kind"] == "owner" else f"{b['on_kind']} {b['on_id']}"
@@ -443,7 +454,7 @@ async def _attempt(db: Database, state: Any, b: Any, found: Found, at: datetime)
             (_iso(until), b["id"]),
         )
     if cur.rowcount != 1:
-        return
+        return False
     try:
         if kind == "team":
             team = await db.fetchone("SELECT lead_agent_id FROM teams WHERE id=?", (target,))
@@ -468,7 +479,7 @@ async def _attempt(db: Database, state: Any, b: Any, found: Found, at: datetime)
                 "UPDATE blocker_passes SET state='sorted' WHERE blocker_id=? AND state='trying'",
                 (b["id"],),
             )
-        return
+        return True
     async with db.write() as c:
         await c.execute(
             "UPDATE blocker_passes SET attempt_task=? WHERE blocker_id=?", (out["id"], b["id"])
@@ -480,6 +491,7 @@ async def _attempt(db: Database, state: Any, b: Any, found: Found, at: datetime)
             b["task_id"],
             {"who": found.who, "attempt": out["id"]},
         )
+    return False
 
 
 async def settle(db: Database, state: Any, at: datetime) -> None:
@@ -539,8 +551,12 @@ async def settle(db: Database, state: Any, at: datetime) -> None:
             await _escalate(db, state, r, note or "")
 
 
-async def _escalate(db: Database, state: Any, r: Any, tried: str) -> None:
-    """The second try did not end a wait on an agent or a team: the card's lead decides; Ayman only when there is no such lead."""
+async def _escalate(
+    db: Database, state: Any, r: Any, tried: str, waited_for_too: bool = False
+) -> None:
+    """The second try did not end a wait on an agent or a team, or there was nobody to try it: the card's lead decides; Ayman only when
+    there is no such lead. `waited_for_too`: a lead who is waited for hears it as well: nobody has tried, so it is still theirs to
+    answer."""
     card = await db.fetchone(
         "SELECT t.title, m.lead_agent_id AS lead FROM tasks t LEFT JOIN teams m ON m.id=t.team_id WHERE t.message_id=?",
         (r["task_id"],),
@@ -551,7 +567,7 @@ async def _escalate(db: Database, state: Any, r: Any, tried: str) -> None:
         f"Card {r['task_id']} is still blocked on {on}: {tried}. Decide: ask again, do without (unblock_task), park it, cancel it,"
         " or block it on Ayman if only Ayman can end it."
     )
-    if lead and lead != r["on_id"] and await blockers.alive(db, lead):
+    if lead and (waited_for_too or lead != r["on_id"]) and await blockers.alive(db, lead):
         async with db.write() as c:
             room, seq = await system_posts.insert_agent(
                 c, lead, text, {"kind": "blocker_tried_first", "cards": [r["task_id"]]}

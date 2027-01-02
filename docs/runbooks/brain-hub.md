@@ -23,14 +23,14 @@ POST {BRAIN_HUB_URL}/v1/brain/notices
 POST {BRAIN_HUB_URL}/v1/brain/notices
 {"kind": "polling_failed", "value": 3}
 ```
-`value` = failures in a row. Same headers as above. Send no error text: the words are fixed on the hub. Repeating it every hour while it lasts is fine: the hub tells Ayman once per outage (`{"posted": false, "already_told": true}` for the rest), and the line stays under Needs you until the outage is over.
+`value` = failures in a row. Same headers as above. Send no error text: the words are fixed on the hub. Repeating it every hour while it lasts is fine: the hub tells Ayman once per outage and not again within 6 hours (`{"posted": false, "already_told": true}` for the rest), and the line stays under Needs you until the outage is over.
 
 **4. When a poll works again**, and after the first good poll of every start (`brain auth` is followed by a restart):
 ```
 POST {BRAIN_HUB_URL}/v1/brain/notices
 {"kind": "recovered", "value": 0}
 ```
-The hub takes each open line off Needs you and says once, in his system DM, that indexing works again and since when it stood still. With nothing open it says nothing.
+The hub takes each open line off Needs you at once (`"posted": false`), and after 15 minutes without a new alarm says in his system DM that indexing works again and since when it stood still. With nothing open it says nothing.
 
 **5. When the graph was emptied** (`brain/refill.py`; `BRAIN_REFILL`, `practice` by default): `graph_emptied` (`value` = files known; nothing was done) or, with `on`, `graph_rebuilt` (`value` = notes it holds again). One of each a week at most. By hand: stop the indexer, `brain rebuild`, start it.
 

@@ -52,10 +52,10 @@ def cards(tasks: list[dict[str, Any]], now: str) -> dict[str, Any]:
             if t[field] == usual:
                 del t[field]
         out.append(full(t))
-    how = f"A card not showing it has: priority normal, updated_at=created_at, the state of its stage ({STATE_WORDS})"
+    how = f"A card not showing it has: priority normal, updated_at=created_at, the state of its stage ({STATE_WORDS}), outcome completed once its stage is complete"
     if usual_by:
         how += f", created_by {usual_by}"
-    return {"how": f"{how}. {EMPTY}", "now": _seconds(now),
+    return {"how": f"{how}. age_s is left out: now - created_at. {EMPTY}", "now": _seconds(now),
             **({"team_id": tasks[0]["team_id"]} if tasks else {}), "tasks": out}  # fmt: skip
 
 

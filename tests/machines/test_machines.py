@@ -200,14 +200,21 @@ async def test_an_overload_alert_is_stored_shown_and_told_to_the_owner_once(hub)
         "SELECT body FROM messages WHERE room_id='dm:ayman:system' AND body LIKE '%overloaded%'"
     )
     assert len(told) == 1
-    # a clean report clears it; the next overload is a new episode and is told at once
+    # a clean report clears it; the next overload is told at once when he heard of none in the last six hours, and not before
     assert (await put(hub, sup)).status_code == 200
     assert (
         "alert"
         not in [m for m in await service.list_machines(hub.db) if m["host"] == "mini"][0]["metrics"]
     )
-    assert (await put(hub, sup, metrics=body)).status_code == 200
-    told = await hub.db.fetchall(
-        "SELECT body FROM messages WHERE room_id='dm:ayman:system' AND body LIKE '%overloaded%'"
-    )
-    assert len(told) == 2
+    for ago, lines in ((0, 1), (7 * 3600, 2)):
+        assert (await put(hub, sup)).status_code == 200
+        async with hub.db.write() as c:
+            await c.execute(
+                "UPDATE hub_state SET value=json_set(value,'$.at',json_extract(value,'$.at')-?) WHERE key='told:overload:mini'",
+                (ago,),
+            )
+        assert (await put(hub, sup, metrics=body)).status_code == 200
+        told = await hub.db.fetchall(
+            "SELECT body FROM messages WHERE room_id='dm:ayman:system' AND body LIKE '%overloaded%'"
+        )
+        assert len(told) == lines

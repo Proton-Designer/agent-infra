@@ -88,11 +88,11 @@ from hub.delivery import (
 from hub.delivery.notify import Notifier
 from hub.items.push import PushError, Unreachable
 from hub.limits.manager import Limits
-from hub.messages import attention, system_posts
+from hub.messages import attention, say_once, system_posts
 from hub.rooms.errors import HubError
 from hub.rules import guard as rule_locks
 from hub.rules import service as rules
-from hub.teams import cloud
+from hub.teams import cloud, cloud_members
 
 log = logging.getLogger("hub.wake")
 
@@ -144,6 +144,9 @@ CODEX_ON = os.environ.get("HUB_CODEX_APPSERVER", "") in ("1", "true", "on")
 _THREAD = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 CODEX_AUTH_REJECTED = "codex_auth_rejected"  # hub_node/codex.py says it
 HTTP_TYPES = _via("http")
+CLOUD_WAKES = frozenset(
+    {"routine", "cloud_session"}
+)  # what starts a cloud session, or goes into one
 UNSUPPORTED_TYPES = _via("none yet")
 EMAIL_TYPES = _via("email")
 GITHUB_TYPES = _via("github")
@@ -443,11 +446,20 @@ class WakePolicy:
             raise ValueError("target.token_item is not on this hub's HUB_WAKE_SECRET_ITEMS list")
 
     def authorize(
-        self, wake: dict[str, Any], *, tier: str, admin: bool, self_set: bool = False
+        self,
+        wake: dict[str, Any],
+        *,
+        tier: str,
+        admin: bool,
+        self_set: bool = False,
+        cloud_member: bool = False,
     ) -> None:
         """Raise PermissionError (403) or ValueError (422) if this setter may not install `wake`.
 
-        - public / external identities: only `none` (bridges are admin-configured, phase 4)
+        - public / external identities: only `none` (bridges are admin-configured, phase 4). They come in from outside, so nothing
+          of theirs may make the hub call an address, type on a machine or start a session that uses the plan. One exception:
+          `cloud_member`, a public agent that Ayman put in a team, for which Ayman sets the start of its own saved task
+          (CLOUD-MEMBERS; the caller establishes both, and it is asked again at every ring: cloud_members.may_ring)
         - routine / ntfy / email / sms / slack: admin only; HTTP ones also need the allowlists
         - resume / tmux: the owner/local agent itself (a session registering its own target at
           SessionStart) or an admin; hub_node re-validates against what it recorded for the session
@@ -476,7 +488,8 @@ class WakePolicy:
             if not admin:
                 raise PermissionError("github_comment wakes can only be configured by an admin")
             return
-        if tier in ("public", "external"):
+        member = cloud_member and tier == "public" and wtype in CLOUD_WAKES
+        if tier in ("public", "external") and not member:
             raise PermissionError("public and external identities cannot have a wake type")
         if wtype in HTTP_TYPES | UNSUPPORTED_TYPES | WEBHOOK_TYPES:
             if not admin:
@@ -877,9 +890,6 @@ class WakeDispatcher:
         self._deciding: dict[
             str, asyncio.Lock
         ] = {}  # agent -> held while _fire_due decides about its waiting wake
-        self._failed_logged: dict[
-            tuple[str, str], float
-        ] = {}  # (agent, error) -> next #ops post allowed
 
     def _now(self) -> float:
         return self._clock().timestamp()
@@ -1767,6 +1777,9 @@ class WakeDispatcher:
             sent = Sent(False, "unsupported_type" if wtype in UNSUPPORTED_TYPES else "codex_off")
             await self._answered(wid, False, sent.error)
             return sent
+        if wtype in CLOUD_WAKES and not await cloud_members.may_ring(self.db, agent_id):
+            await self._answered(wid, False, "not_a_member")
+            return Sent(False, "not_a_member")
         if wtype == "cloud_session" and not await cloud.enabled(self.db):
             await self._answered(wid, False, "cloud_off")
             return Sent(False, "cloud_off")
@@ -2090,24 +2103,25 @@ class WakeDispatcher:
             log.exception("email wake audit failed")
 
     async def _owner_alert(
-        self, text: str, alert: str, key: tuple[str, str], *, once_per_hour: bool = True
+        self, text: str, alert: str, key: tuple[str, str], event: bool = True
     ) -> None:
-        """One line to Ayman (it names agents and repos; the console's Needs-you lists it); the same (agent, reason) at most hourly."""
-        now = self._now()
-        if once_per_hour:
-            if self._failed_logged.get(key, 0) > now:
-                return
-            self._failed_logged[key] = now + 3600
-        ts = self._clock().strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+        """One line to Ayman (it names agents and repos; the console's Needs-you lists it). The same (agent, reason) is not said
+        again within 6 hours, and then with how often it happened (say_once)."""
+        at = self._clock()
+        ts = at.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+        seq = None
         try:
-            await system_posts.notify_owner(
-                self.db,
-                self.notifier,
-                text,
-                {"alert": alert, "agent": key[0]},
-                at=ts,
-                cls=attention.REPORT,
-            )
+            async with self.db.write() as c:
+                said = await say_once.bad(c, "doorbell", ":".join(key), at, event=event)
+                if said.tell:
+                    seq = await system_posts.dispatch_owner(
+                        c,
+                        text + say_once.often(said),
+                        {"alert": alert, "agent": key[0]},
+                        at=ts,
+                        cls=attention.REPORT,
+                    )
+            await system_posts.published(self.notifier, system_posts.OWNER_ROOM, seq)
         except Exception:  # never fail the wake loop over an alert
             log.exception("owner alert failed")
 
@@ -2309,6 +2323,10 @@ class WakeDispatcher:
                 del self._lapsed[
                     agent_id
                 ]  # it read, or did anything at all: the doorbell works again
+            elif await say_once.waits(
+                self.db, "doorbell", f"{agent_id}:lapsed", self._clock()
+            ) and not await rules.hold_wake(self.db, agent_id):
+                await self._tell_lapse(agent_id, again=True)
         for agent_id, ring in list(self._rings.items()):
             if await self._has_read(agent_id, ring):
                 del self._rings[agent_id]
@@ -2346,31 +2364,33 @@ class WakeDispatcher:
             ):  # (the second case is an email ring: no reminder mail, straight to the alert)
                 del self._rings[agent_id]
                 self._lapsed[agent_id] = ring
-                if (await unread.outages(self.db)).get(agent_id, {}).get("alerted"):
-                    continue  # UNREAD-ALARM already told Ayman of this silence
-                row = await self.db.fetchone(
-                    "SELECT wake, inbox_to FROM agents WHERE id=?", (agent_id,)
-                )
-                if row and row["inbox_to"]:
-                    continue  # SEND-ONLY-FORWARD: another agent reads for it, and is watched itself
-                try:
-                    cfg = json.loads(row["wake"]) if row and row["wake"] else {}
-                    name = str(cfg.get("target", {}).get("name") or agent_id)
-                except ValueError:
-                    cfg, name = {}, agent_id
-                fix = (
-                    f"Check that {owner_label(agent_id, name)} is running and its webhook reaches it."
-                    if cfg.get("type") in WEBHOOK_TYPES
-                    else f"Check that the ring mail reached {owner_label(agent_id, name)} and that its run started."
-                    if cfg.get("type") in EMAIL_TYPES
-                    else f"Open {owner_label(agent_id, name)} once so it re-subscribes."
-                )
-                await self._owner_alert(
-                    f"{owner_label(agent_id, name)}'s doorbell may have lapsed: no read in 20 minutes after a ring. {fix}",
-                    "doorbell_lapsed",
-                    (agent_id, "lapsed"),
-                    once_per_hour=False,  # the lapsed/read state machine already allows one alert per lapse
-                )
+                await self._tell_lapse(agent_id)
+
+    async def _tell_lapse(self, agent_id: str, again: bool = False) -> None:
+        """One line to Ayman. `again`: the same lapse still lasts, and one inside his 6 quiet hours is told when they are over."""
+        if (await unread.outages(self.db)).get(agent_id, {}).get("alerted"):
+            return  # UNREAD-ALARM already told Ayman of this silence
+        row = await self.db.fetchone("SELECT wake, inbox_to FROM agents WHERE id=?", (agent_id,))
+        if row and row["inbox_to"]:
+            return  # SEND-ONLY-FORWARD: another agent reads for it, and is watched itself
+        try:
+            cfg = json.loads(row["wake"]) if row and row["wake"] else {}
+            name = str(cfg.get("target", {}).get("name") or agent_id)
+        except ValueError:
+            cfg, name = {}, agent_id
+        fix = (
+            f"Check that {owner_label(agent_id, name)} is running and its webhook reaches it."
+            if cfg.get("type") in WEBHOOK_TYPES
+            else f"Check that the ring mail reached {owner_label(agent_id, name)} and that its run started."
+            if cfg.get("type") in EMAIL_TYPES
+            else f"Open {owner_label(agent_id, name)} once so it re-subscribes."
+        )
+        await self._owner_alert(
+            f"{owner_label(agent_id, name)}'s doorbell may have lapsed: no read in 20 minutes after a ring. {fix}",
+            "doorbell_lapsed",
+            (agent_id, "lapsed"),
+            event=not again,
+        )
 
     async def _http_wake(self, wtype: str, target: dict[str, Any], text: str) -> Sent:
         if code := await _refused(wtype, target, self.policy, self._resolve):
@@ -2421,6 +2441,10 @@ class WakeDispatcher:
         """One start of this agent's saved task, for hub.teams.cloud. `text` is ids only (ADR 0008)."""
         if await Limits.is_paused(self.db):
             return Sent(False, "hub_paused")
+        if not await cloud_members.may_ring(self.db, agent_id):
+            return Sent(False, "not_a_member")
+        if await cloud_members.rests(self.db, agent_id):
+            return Sent(False, "team_paused")
         if await rules.is_quiet(
             self.db, agent_id
         ):  # refused, not kept: whoever asked is told, and can ask again

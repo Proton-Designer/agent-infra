@@ -172,6 +172,28 @@ async def _only_answers(
     return bool(said)
 
 
+async def chat_waits(db: Database, now: datetime) -> list[str]:
+    """One line for each message that waits in a chat app: it is read when Ayman opens that chat, so it asks nothing of him."""
+    info = await _agent_info(db)
+
+    def name(agent: str) -> str:
+        return (info.get(agent) or {}).get("display") or agent
+
+    out = []
+    for item in await ladder.stuck(db, now, chats=True):
+        n, since = item["n"], _parse(item["since"]) or now
+        when = (
+            "for over a day"
+            if now - since > timedelta(days=1)
+            else f"since {hook_presence.local_hhmm(item['since'])}"
+        )
+        what = f"{n} messages" if n > 1 else "1 message"
+        out.append(
+            f"{name(item['agent_id'])} has {what} from {name(item['sender_id'])} waiting {when} (opens when you open that chat)"
+        )
+    return out
+
+
 async def _gather(
     db: Database, owner: str, now: datetime, left_out: Sequence[int] = (), over: Sequence[str] = ()
 ) -> dict[str, Any]:

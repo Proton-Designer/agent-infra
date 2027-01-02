@@ -11,10 +11,9 @@ from typing import Any
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import new_id, now
-from hub.messages import attention, system_posts
+from hub.messages import attention, say_once, system_posts
 
 LIVE_S = 120  # a heartbeat, a use of its own token or a state beacon this recent = on the hub
-NOTE_EVERY_S = 600  # at most one line per member in this window
 
 
 def _iso(at: datetime) -> str:
@@ -48,30 +47,19 @@ async def live_map(
 
 
 async def note_relaunch(db: Database, state: Any, team: Any, agent_id: str) -> bool:
-    """Post the one line (team room + Ayman) and audit it. False when one was posted for this member in the last 10 minutes."""
+    """Post the one line (team room + Ayman) and audit it. False: one was posted for this member in the last 6 hours; the next
+    one says how often it happened since (say_once)."""
     text = f"{agent_id} ({team['name']}) was running without its hub identity and was restarted with it (same session)."
     data = json.dumps(
         {"kind": "team_identity_restored", "team_id": team["id"], "agent_id": agent_id}
     )
     posted: list[tuple[str, int]] = []
     async with db.write() as c:
-        row = await db.fetchone(
-            "SELECT identity_noted_at FROM team_member_state WHERE team_id=? AND agent_id=?",
-            (team["id"], agent_id),
-        )
-        last = row["identity_noted_at"] if row else None
-        if (
-            last
-            and (
-                datetime.now(UTC) - datetime.fromisoformat(last.replace("Z", "+00:00"))
-            ).total_seconds()
-            < NOTE_EVERY_S
-        ):
+        subject = f"{team['id']}:{agent_id}"
+        said = await say_once.bad(c, "relaunch", subject, datetime.now(UTC), event=True)
+        if not said.tell:
             return False
-        await c.execute(
-            "UPDATE team_member_state SET identity_noted_at=? WHERE team_id=? AND agent_id=?",
-            (now(), team["id"], agent_id),
-        )
+        text += say_once.often(said)
         if room := team[
             "room_id"
         ]:  # the team's own room, and Ayman; not #ops (a team name is not for every agent)

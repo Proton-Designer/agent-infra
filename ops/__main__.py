@@ -128,6 +128,16 @@ def cmd_run(a: argparse.Namespace) -> int:
     except ConfigError as e:
         print(f"{a.service}: refusing to start: {e}", file=sys.stderr)
         return _fail_config(a)
+
+    def restore(site: dict[str, str]) -> None:
+        from ops import dbrestore  # only the start of the hub needs it
+
+        if word := dbrestore.before_start(lay.hub_db, lay.backups, lay.data / "run", lay.data, site.get("HUB_AUTO_RESTORE")):  # fmt: skip
+            print(word, file=sys.stderr, flush=True)
+
+    # a database that is gone is the restore's case too, and the start check below refuses it
+    if a.service == "hub" and not a.dry_run and not lay.hub_db.exists():
+        restore(loaded.env)
     problems = check_service(a.service, lay, loaded.env)
     # a line that loads but that the start check refuses: the good copy helps there too, if it passes that check
     if problems and not loaded.wrong and (kept := good_copy(lay.prod_env)):
@@ -149,12 +159,9 @@ def cmd_run(a: argparse.Namespace) -> int:
             print(f"{k}={'<set>' if 'PASSWORD' in k or 'TOKEN' in k else env[k]}")
         return 0
     if a.service == "hub":
-        from ops import dbrestore  # only the start of the hub needs it
-
         if word := dbguard.before_start(lay.hub_db, lay.backups, lay.data / "run"):
             print(word, file=sys.stderr, flush=True)
-        if word := dbrestore.before_start(lay.hub_db, lay.backups, lay.data / "run", lay.data, site.get("HUB_AUTO_RESTORE")):  # fmt: skip
-            print(word, file=sys.stderr, flush=True)
+        restore(site)
     os.chdir(lay.data)  # NOT the repo: pydantic's env_file=".env" would otherwise load a dev .env
     # through ops/supervise.py: the service runs in its own process group and nothing of it survives a stop
     takeover = site.get(

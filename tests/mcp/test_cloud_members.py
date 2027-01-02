@@ -3,6 +3,7 @@ cloud session is started: the trigger is a fake."""
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 from collections.abc import AsyncIterator
@@ -13,12 +14,14 @@ from typing import Any
 import httpx
 import pytest
 
-from hub.agents.service import create_permanent
+from hub.agents.service import AgentError, create_permanent, set_wake_for
 from hub.auth import scopes as sc
 from hub.delivery import handoffs
-from hub.delivery.wake import Sent
+from hub.delivery.wake import Sent, WakePolicy
+from hub.rules import tick as rules_tick
 from hub.teams import cloud, cloud_members, ledger, truth
 from hub_teams import spec as host_spec
+from tests.delivery.test_wake import ROUTINE_URL
 from tests.mcp.conftest import Env
 from tests.mcp.test_personas import DOOR, call, env_with, make, ok
 
@@ -55,6 +58,8 @@ class Scene:
 async def scene(tmp_path, on: bool = True, join: bool = True) -> AsyncIterator[Scene]:
     with pytest.MonkeyPatch.context() as m:
         m.setenv("HUB_CLOUD_MEMBERS", "1" if on else "0")
+        m.setenv("HUB_WAKE_HTTP_HOSTS", "api.example.com")
+        m.setenv("HUB_WAKE_SECRET_ITEMS", "routine-tok")
         m.setattr(handoffs, "ON", True)
         m.setattr(ledger, "ON", True)
         async with env_with(tmp_path) as env:
@@ -378,3 +383,196 @@ async def test_a_branch_of_a_repository_the_hub_watches_is_kept_under_its_checko
                     s, "bind_branch", task_id=k, repo="shed", branch="main", commit=SHA, **AS_ME
                 )
             )[0]
+
+
+# ---- ring, restart and pause, with only the vendor's answer made up --------------------------------------------------------
+TASK = {"type": "routine", "target": {"url": ROUTINE_URL, "token_item": "routine-tok"}}
+
+
+def vendor(x: Scene) -> list[str]:
+    """Claude's trigger: what the hub posted to it, in the order it came."""
+    posted: list[str] = []
+
+    def answers(req: httpx.Request) -> httpx.Response:
+        assert str(req.url) == ROUTINE_URL
+        posted.append(json.loads(req.content)["text"])
+        return httpx.Response(200, json={"claude_code_session_id": f"session_{len(posted)}AAAAAAAAAA"})  # fmt: skip
+
+    async def public(_host: str) -> list[str]:
+        return ["8.8.8.8"]
+
+    wake = x.env.app.state.wake
+    decided, decide = [0], wake.on_message
+
+    async def on_message(seq: int) -> None:
+        await decide(seq)
+        decided[0] = seq
+
+    x.env.__dict__["decided"], wake.on_message = decided, on_message
+
+    async def idle() -> bool:
+        return True
+
+    # the hub's own loop looks no more: `later` does, alone, as the one loop of a running hub would
+    x.env.__dict__["look"], wake.tick = wake.tick, idle
+    wake._http = httpx.AsyncClient(transport=httpx.MockTransport(answers))
+    wake._secret = lambda _item: "tok"
+    wake._resolve = public
+    return posted
+
+
+async def set_wake(x: Scene, agent: str = ME, wake: Any = TASK, token: str = "") -> httpx.Response:
+    headers = {"authorization": f"Bearer {token}"} if token else None
+    return await x.owner.put(f"/v1/agents/{agent}/wake", json={"wake": wake}, headers=headers)
+
+
+async def wake_of(x: Scene, agent: str) -> Any:
+    return (await x.db.fetchone("SELECT wake FROM agents WHERE id=?", (agent,)))["wake"]
+
+
+async def says(x: Scene, who: str, text: str = "look") -> None:
+    """A direct message to the member, and the dispatcher's next look a while later."""
+    headers = None if who == "ayman" else {"authorization": f"Bearer {x.env.tokens[who]}"}
+    r = await x.owner.post(f"/v1/dm/{ME}/messages", json={"body": text}, headers=headers)
+    assert r.status_code == 201, r.text
+    sent = (await x.db.fetchone("SELECT MAX(seq) AS s FROM messages"))["s"]
+    # the message is rung, or put by, on the hub's own time: the look comes after that, however busy the machine is
+    await until(lambda: x.env.__dict__["decided"][0] >= sent, "the message was never looked at")
+    await later(x)
+
+
+async def until(done: Any, never: str) -> None:
+    for _ in range(3000):
+        if done():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError(never)
+
+
+async def later(x: Scene) -> None:
+    wake = x.env.app.state.wake
+    real = type(wake)._now
+    ahead = x.env.__dict__.setdefault("ahead", [0.0])
+    ahead[0] += 700
+    wake._now = lambda: real(wake) + ahead[0]
+    await x.env.__dict__["look"]()
+    for _ in range(3000):  # a ring rung at once is posted on the side
+        if not await x.db.fetchone("SELECT 1 FROM wake_log WHERE error='pending'"):
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("a ring was never answered")
+
+
+async def test_the_owner_sets_its_saved_task_and_then_a_restart_and_a_ring_start_it(tmp_path):
+    async with scene(tmp_path) as x:
+        posted = vendor(x)
+        r = await set_wake(x)
+        assert r.status_code == 200 and r.json()["wake"]["type"] == "routine", r.text
+        await cloud.set_enabled(x.db, True, "ayman")
+        r = await x.owner.post(f"/v1/teams/kg/members/{ME}/restart")
+        assert r.status_code == 200 and posted == ["start"], r.text
+        await cloud.drop(x.db, ME)  # that session ended
+        await says(x, LEAD, "a secret plan")
+        assert posted == ["start", "1 new direct message"]  # never what was written
+
+
+@pytest.mark.parametrize(
+    "case", ["no member", "other wake", "other address", "switch off", "not by the owner", "taken out", "not the owner's word"]
+)  # fmt: skip
+async def test_every_other_public_agent_and_every_other_setter_stays_refused(tmp_path, case):
+    async with scene(tmp_path) as x:
+        vendor(x)
+        agent, wake, token, code = ME, TASK, "", 403
+        if case == "no member":
+            agent = OTHER
+        elif case == "other wake":
+            wake = {"type": "ntfy", "target": {"url": "https://api.example.com/x"}}
+        elif case == "other address":
+            x.env.app.state.wake_policy = WakePolicy.from_lists(["example.com"], ["routine-tok"])
+            code = 422
+        elif case == "switch off":
+            cloud_members.configure(False)
+        elif case == "not by the owner":  # an admin of the machine, as the hub's own command is
+            with pytest.raises(AgentError, match="cannot have a wake type"):
+                await set_wake_for(x.db, "system-cli", ME, TASK, policy=x.env.app.state.wake_policy)
+            token = x.env.tokens[LEAD]
+        elif case == "taken out":
+            assert (await x.owner.delete(f"/v1/teams/kg/members/{ME}")).status_code == 204
+        else:
+            async with x.db.write() as c:
+                await c.execute("UPDATE team_members SET cloud_ok=0 WHERE agent_id=?", (ME,))
+        r = await set_wake(x, agent, wake, token)
+        assert r.status_code == code, r.text
+        assert await wake_of(x, agent) is None
+
+
+@pytest.mark.parametrize("how", ["taken out", "switch off"])
+async def test_one_that_is_no_member_any_more_is_neither_rung_nor_started(tmp_path, how):
+    async with scene(tmp_path) as x:
+        posted = vendor(x)
+        assert (await set_wake(x)).status_code == 200
+        await cloud.set_enabled(x.db, True, "ayman")
+        if how == "taken out":
+            assert (await x.owner.delete(f"/v1/teams/kg/members/{ME}")).status_code == 204
+        else:
+            cloud_members.configure(False)
+        await says(x, LEAD)
+        assert (await x.env.app.state.wake.fire_cloud(ME, "start")).error == "not_a_member"
+        row = await x.db.fetchone("SELECT ok, error FROM wake_log WHERE agent_id=? ORDER BY rowid DESC LIMIT 1", (ME,))  # fmt: skip
+        assert posted == [] and (row["ok"], row["error"]) == (0, "not_a_member")
+
+
+@pytest.mark.parametrize("status", ["paused", "stopped"])
+async def test_while_its_team_is_paused_it_is_not_rung_and_takes_no_card(tmp_path, status):
+    async with scene(tmp_path) as x, x.env.session(DOOR) as s:
+        posted, state = vendor(x), x.env.app.state
+        assert (await set_wake(x)).status_code == 200
+        await cloud.set_enabled(x.db, True, "ayman")
+        mine, free = await x.card(), await x.card("Oil the gate", None)
+        await ok(s, "claim_task", message_id=mine, **AS_ME)
+        posted.clear()
+
+        async def team_is(what: str) -> None:
+            async with x.db.write() as c:
+                await c.execute("UPDATE teams SET status=? WHERE id='kg'", (what,))
+
+        await team_is(status)
+        for tool, args in (
+            ("claim_task", {"message_id": free}),
+            ("move_task", {"task_id": free, "stage": "in_progress"}),
+            ("update_task", {"message_id": mine, "task_state": "completed"}),
+            ("add_pipeline_task", {"team": "kg", "title": "More"}),
+            ("bind_branch", {"task_id": mine, "repo": "shed", "branch": "b", "commit": SHA}),
+        ):
+            bad, said = await call(s, tool, **args, **AS_ME)
+            assert bad and "team is paused" in str(said), (tool, said)
+        assert await x.state(free) == ("submitted", None) and await x.state(mine) == ("working", ME)
+        await ok(
+            s, "write_handoff", task_id=mine, goal="paint it", **AS_ME
+        )  # it may leave its state
+        await ok(s, "my_role", **AS_ME)
+        await says(x, LEAD)
+        assert posted == []
+        r = await x.owner.post(f"/v1/teams/kg/members/{ME}/restart")
+        assert r.status_code == 409 and f"the team is {status}" in r.text
+        await says(x, "ayman")  # Ayman's own words reach it, as they reach a local member
+        assert len(posted) == 1
+        await ok(s, "read_inbox", **AS_ME)
+        await cloud.drop(x.db, ME)
+        await says(x, LEAD, "when you are back")
+        assert len(posted) == 1
+        await rules_tick.end_quiet(state)
+        await later(x)
+        assert len(posted) == 1  # still paused
+        await team_is("running")
+        await rules_tick.end_quiet(state)
+        await later(x)
+        assert len(posted) == 2  # what waited rings when the team goes on
+        await ok(s, "move_task", task_id=free, stage="in_progress", **AS_ME)
+
+
+async def test_the_page_offers_only_a_chat_that_is_in_no_team(tmp_path):
+    # in two teams it would rest only with both paused: the paused team's cards would still ring it
+    async with scene(tmp_path) as x:
+        offered = await cloud_members.addable(x.db)
+        assert ME not in offered and OTHER in offered

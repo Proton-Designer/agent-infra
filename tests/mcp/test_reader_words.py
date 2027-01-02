@@ -51,7 +51,13 @@ def markers_in_the_source() -> set[str]:
 @pytest.mark.guard
 def test_every_marker_is_explained_in_the_legend_of_the_result_that_shows_it():
     assert markers_in_the_source() - {"id:"} == set(compact.MARKERS)
-    got = compact.result(everything())
+    had = {
+        **everything()[1],
+        "id": ID[:-1] + "5",
+        "content": "x " * 300,
+        "data": None,
+    }  # one it was given before
+    got = compact.result([*everything(), had], given={had["id"]: 3})
     for mark, say in compact.MARKERS.items():
         assert any(w.startswith(mark) for m in got["messages"] for w in m.split("\n")[0].split()), (
             mark

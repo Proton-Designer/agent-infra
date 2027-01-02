@@ -11,6 +11,7 @@ pane (title, its exact option lines, its key hint as the LAST line: the same wor
 
 from __future__ import annotations
 
+import hashlib
 import re
 import time
 from collections.abc import Callable
@@ -165,6 +166,26 @@ def dialog_kind(pane: str) -> tuple[str, str]:
     elif any(ASKS_PERMISSION.match(x) for x in lines) and any(OPTION_YES.match(x) for x in lines):
         return "permission", next((x for x in reversed(lines) if x in PERMISSION_TITLES), "")
     return "other", ""
+
+
+_BORDER = re.compile(r"[─━╭╮┌┐═]{10,}.*")
+_MARKS = re.compile(r"[❯☐☒☑✔✓◯◉●○]|\[[ x✔✓]?\]")
+
+
+def fingerprint(pane: str) -> str:
+    """Which dialog this is: the same for the same question wherever the cursor or a tick stands, another for another one. What it
+    says is hashed, never kept. It starts at the border above its first option; without one, a few lines above that."""
+    lines = _lines(pane)[-KIND_LOOK_BACK:]
+    first = next(
+        (i for i in range(len(lines) - 1, -1, -1) if re.match(r"(❯\s*)?1\.\s", lines[i])),
+        len(lines),
+    )
+    top = next(
+        (i + 1 for i in range(first - 1, -1, -1) if _BORDER.match(lines[i])),
+        max(first - LOOK_BACK, 0),
+    )
+    said = [" ".join(_MARKS.sub(" ", x).split()) for x in lines[top:] if not _BORDER.match(x)]
+    return hashlib.sha256("\n".join(x for x in said if x).encode()).hexdigest()[:12]
 
 
 def at_prompt(pane: str) -> bool:

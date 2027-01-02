@@ -75,6 +75,10 @@ a.t-card:active, button.t-card:active { transform:scale(.985); transition-durati
 .t-node { min-width:180px; max-width:220px; background:var(--t-card); border:1px solid var(--t-line); border-top:3px solid var(--tc, var(--accent)); border-radius:10px; padding:10px 12px; box-shadow:var(--t-pop); cursor:pointer; transition:transform var(--d2) var(--ease), box-shadow var(--d2); }
 .t-node:hover, .t-node:focus-visible { transform:translateY(-2px); box-shadow:var(--t-up); } .t-node .mono-id { font:11px var(--mono); color:var(--muted); margin:2px 0 6px; } .t-node .work { font-size:12px; margin-top:4px; }
 .t-node.s-offline { opacity:.7; }
+/* a long name is cut with an ellipsis: it never pushes the model, or the lines under it, out of the member's box */
+.t-node > .row:first-child, .t-map .tt-node > .row:first-child { flex-wrap:nowrap; width:100%; }
+.t-node > .row:first-child > b, .t-map .tt-node > .row:first-child > b { min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.t-node > .row:first-child > :not(b), .t-map .tt-node > .row:first-child > :not(b) { flex:none; }
 .t-crumb { color:var(--muted); margin-bottom:10px; } .t-pol { display:grid; grid-template-columns:repeat(auto-fill,minmax(200px,1fr)); gap:10px; margin:0; } .t-pol dt { font-size:11px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); } .t-pol dd { margin:0; font-weight:600; }
 .t-controls { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-left:auto; }
 /* team controls: the run in progress, and why the last one failed */
@@ -386,5 +390,6 @@ details[data-remember] .fold-hint::before { content:"Show"; } details[data-remem
 html:has(.lteams) { scrollbar-gutter:stable; }
 /* on a team card the reason has its own line, and no line starts with a dot */
 .t-card.team .t-pill .p-why { flex-basis:100%; } .t-card.team .t-pill .p-dot { display:none; }
+.t-card.team .t-fact { white-space:nowrap; }  /* the dot ends a line, never starts one */
 /* a phone: air above the first team card; the cards scroll inside an edge that says so, not cut by the next heading */
 @media (max-width:600px) { .t-teamhead { margin-bottom:12px; } .t-grid.health.n-scroll { border:1px solid var(--line2); border-radius:14px; padding:8px; background:var(--s2); margin-bottom:12px; } }

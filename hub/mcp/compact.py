@@ -37,6 +37,7 @@ MARKERS = {
     "body:": 'body:N = only the start of N characters: get_message(id) or get_history(room, query="id:ID") has all of it',
     "data:": 'data: = it has data not shown here: get_message(id) or get_history(room, query="id:ID") has it',
     "data=": "data= names the data on its = line",
+    "given:": 'given:Nm = you were given this whole N minutes ago, so its text is left out this once: ask again, or get_message(id) or get_history(room, query="id:ID")',
     "re:": "re:ID = a reply in the thread of message ID: get_history(thread=ID)",
     "ack-wanted": "ack-wanted = the sender asks for ack(id)",
     "cc:": "cc: = who has it only for information",
@@ -129,9 +130,14 @@ def addressed(env: dict[str, Any], me: str | None) -> bool:
 
 
 def render(
-    env: dict[str, Any], me: str | None = None, whole: bool = False, alone: bool = False
+    env: dict[str, Any],
+    me: str | None = None,
+    whole: bool = False,
+    alone: bool = False,
+    given: int | None = None,
 ) -> str:
-    """One message. `me` = the reader's agent id; `whole` forces the full body; `alone` (one message was asked for) its data too."""
+    """One message. `me` = the reader's agent id; `whole` forces the full body; `alone` (one message was asked for) its data too;
+    `given`: how many minutes ago the reader got it whole (hub/mcp/handed.py), then the header is all it gets."""
     sender = env.get("from") or {}
     body = str(env.get("content") or "")
     lines = [_line(x) for x in body.splitlines()]
@@ -154,7 +160,9 @@ def render(
         and not env.get("lite")
         and (alone or (size <= WHOLE_CAP if mine else fits))
     )
-    if data is not None:
+    if given is not None:
+        parts.append(f"given:{given}m")
+    elif data is not None:
         named = _token(data["kind"], 40) if isinstance(data, dict) and data.get("kind") else "yes"
         parts.append(f"data{'=' if shown else ':'}{named}")
     if env.get("cc"):  # ROOM-ADDRESSING: for their information
@@ -166,6 +174,8 @@ def render(
         parts.append("att:" + ",".join(file_marker(a) for a in atts[:5]))
     if env.get("thread_root"):
         parts.append(f"re:{_token(env['thread_root'], 40)}")
+    if given is not None:
+        return " ".join([*parts, f"id:{_token(env.get('id'), 40)}"])
     inline = whole or fits or len(body) <= INLINE_MAX or mine
     if env.get("lite") and env.get("start"):  # not admitted whole (admission.header_only)
         lines = [_line(str(env["start"]))]
@@ -190,11 +200,35 @@ def legend(lines: list[str]) -> str:
     return " ".join([LEGEND, *(f"{say}." for say in used)])
 
 
+def is_whole(line: str) -> bool:
+    """Does this rendered message show all that it says? Its header is made of the hub's values only."""
+    return not any(
+        w.startswith(("body:", "data:", "given:")) for w in line.split("\n", 1)[0].split()
+    )
+
+
+def is_left_out(line: str) -> bool:
+    return any(w.startswith("given:") for w in line.split("\n", 1)[0].split())
+
+
 def result(
-    msgs: list[dict[str, Any]], me: str | None = None, whole: bool = False, **rest: Any
+    msgs: list[dict[str, Any]],
+    me: str | None = None,
+    whole: bool = False,
+    given: dict[str, int] | None = None,
+    **rest: Any,
 ) -> dict[str, Any]:
-    """Fixed key order (a stable prefix for prompt caching); what changes from call to call comes last."""
+    """Fixed key order (a stable prefix for prompt caching); what changes from call to call comes last. `given`: message id -> minutes
+    since the reader got it whole."""
     lines = [render(m, me, whole, alone=whole and len(msgs) == 1) for m in msgs]
+    if given:
+        short = [render(m, me, given=given[m["id"]]) if m["id"] in given else line
+                 for m, line in zip(msgs, lines, strict=True)]  # fmt: skip
+        short = [min(pair, key=len) for pair in zip(lines, short, strict=True)]
+        if sum(map(len, lines)) - sum(map(len, short)) > len(
+            MARKERS["given:"]
+        ):  # else the legend costs more than it saves
+            lines = short
     return {
         "format": f"compact {VERSION}",
         "legend": legend(lines),
