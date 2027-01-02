@@ -31,7 +31,7 @@ def test_change_opens_under_the_row_and_the_buttons_stay() -> None:
         owner = qa.hub_cli(tmp, db, "init")
         with sqlite3.connect(db) as c:
             c.execute(
-                "INSERT OR REPLACE INTO hub_state(key, value, updated_at) VALUES ('board_mode','on','')"
+                "INSERT OR REPLACE INTO hub_state(key, value, updated_at) VALUES ('board_mode','on',''), ('facts_mode','on','')"
             )
             c.execute("INSERT INTO fact_subjects(id, name, kind, created_at, created_by) VALUES ('s1','Blue Kite','venture',?,'ayman')", (at,))  # fmt: skip
             c.execute("INSERT INTO facts(id, subject_id, attribute, value, category, kind, source, state, said_by, said_at, created_at)"
