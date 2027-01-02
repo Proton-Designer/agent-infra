@@ -40,6 +40,7 @@ class Hub:
         self.attempts: dict[str, dict[str, Any]] = {}
         self.posts: list[tuple[str, dict[str, Any]]] = []
         self.down = False
+        self.down_after = ""  # goes away the moment it has heard this state
 
     def tap(self, aid: str = "A1", account: str = "main") -> None:
         self.attempts[aid] = {"id": aid, "account": account, "want": "start"}
@@ -66,6 +67,8 @@ class Hub:
             self.attempts[aid]["want"] = "wait"
         if body["state"] in ("done", "failed"):
             del self.attempts[aid]
+        if body["state"] == self.down_after:
+            self.down = True
 
     def states(self, aid: str = "A1") -> list[str]:
         return [b["state"] for i, b in self.posts if i == aid]
@@ -334,9 +337,9 @@ def test_after_a_restart_of_the_host_an_open_attempt_is_closed_with_the_reason(b
 def test_a_hub_that_is_away_gets_the_result_later(box):
     to_link(box)
     box.hub.paste("wrong#1")
-    step_until(box, lambda: box.flow.open["A1"].state == "checking")
-    box.hub.down = True
+    box.hub.down_after = "checking"  # on a busy machine the refusal comes within the same step: no time to take it away by hand
     step_until(box, lambda: box.flow.open["A1"].state == "failed")
+    assert box.hub.down
     assert box.hub.states() == ["link", "checking"]
     box.hub.down = False
     step_until(box, lambda: not box.flow.open)

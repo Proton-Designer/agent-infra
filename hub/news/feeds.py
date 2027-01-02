@@ -73,6 +73,10 @@ def _item(
 ) -> Item | None:
     link = urljoin(s.url, link.strip())
     title = clean(re.sub(r"<[^>]+>", " ", title), 200)
+    # an address has no space, line break or hidden character in it. urljoin hands back an http link from an https feed exactly
+    # as the feed wrote it, so a second line would travel with it
+    if any(ch.isspace() or not ch.isprintable() for ch in link):
+        return None
     if not title or urlsplit(link).scheme not in ("http", "https") or len(link) > 500:
         return None
     about = clean(re.sub(r"<[^>]*>?", " ", html.unescape(about[:4000])), ABOUT_MAX)

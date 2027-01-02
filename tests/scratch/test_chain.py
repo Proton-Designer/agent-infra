@@ -353,3 +353,30 @@ def test_a_task_update_does_not_break_home():
     """Every task_update carries `task` as the card's id: Home reads it for questions and must not die of it."""
     assert home._asks('{"task": "01X", "state": "completed"}') == []
     assert home._asks('{"task": {"asks": ["Which colour?"]}}') == ["Which colour?"]
+
+
+async def test_a_review_ring_that_keeps_failing_ends_at_ayman(pad, monkeypatch):
+    await switch_on(pad)
+    _, card = await handed(pad)
+    await sql(pad, "UPDATE tasks SET state='review' WHERE message_id=?", card)
+
+    async def broken(*args):
+        raise RuntimeError("no ring")
+
+    monkeypatch.setattr(follow, "_ring", broken)
+    await walk(pad, 6)
+    assert await told_ayman(pad) == 1
+
+
+async def test_a_team_that_is_only_paused_will_come_back(pad):
+    await switch_on(pad)
+    _, card = await handed(pad)
+    await sql(
+        pad,
+        "INSERT INTO teams(id, name, color, purpose, kind, host, policies, status, created_by, created_at, updated_at)"
+        " VALUES ('docs','Docs','blue','writes','claude_code','mini','{}','paused','ayman','','')",
+    )
+    await blocked(pad, card, "team", "docs", "their leaflet first")
+    await walk(pad, 3)
+    assert (await shown(pad))["routes"][0]["stage"] == "Blocked on Docs"
+    assert await told_ayman(pad) == 0

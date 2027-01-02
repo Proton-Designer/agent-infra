@@ -25,6 +25,9 @@ named test files, no folder, no -n, no browser or Docker test, and not too long 
 $AGENT_JOBS_SHORT_MB (700); past either it is ended, told "not short, run it normally", and the same work goes to the test slots
 by itself the next time. While an urgent full check or release check waits in the test line, or any full check for 20 minutes, no
 short job starts. A command that needs Docker is never short, whatever is asked.
+`make handin` (alone, or as `bash -c "make handin > file 2>&1"`) is short but not small: 20 to 60 s and about 2.7 GB. It stands in the
+test line like any test and keeps its place there; meanwhile it may take the place for short jobs, only while macOS says memory is
+normal and as much is free as it used at most in its last runs, and only when no short job waits for that place.
 
 An idle job: one that holds a test slot, uses under 2 percent of a core for 5 minutes while others wait, is said in `status` and in
 door.jsonl. With `agent-job ask on` its owner also gets one hub message from a job that waits (sent with that job's own hub token),
@@ -142,6 +145,7 @@ HEAVY, DRILL = "heavy", "drill"
 SHORT = "short"  # its own slot and line; its jobs are of the lane `test`
 SHORT_MB, SHORT_FILES = 700, 3
 SHORT_TOLD = "not short, run it normally (`agent-job test -- ...`)"
+HANDIN, HANDIN_MB = "handin", 2700  # its peak, until runs of it are on record
 POOLS = sorted({*LANES.values(), SHORT})
 NICED = (
     HEAVY,
@@ -176,6 +180,7 @@ CARD_OF_COMMIT = re.compile(rf"\(card: ({CARD_ID.pattern})\)")  # as a commit me
 _ASSIGN = re.compile(r"[A-Za-z_]\w*=")
 LIMIT_S = {
     SHORT: 180,
+    HANDIN: 600,  # in the place for short jobs; 35 recorded runs took 55 s at most
     "test": 7200,
     "build": 7200,
     "drill": 7200,
@@ -734,6 +739,39 @@ def _is_short(command: list[str], repo: str = "") -> bool:
     except OSError:
         return False
     return _lengths().get(_length_key(command, repo), 0) < 0.8 * LIMIT_S[SHORT]
+
+
+def _is_handin(command: list[str]) -> bool:
+    """`make handin` and no other work beside it. Settings given on the line (WORKERS=12) could make it bigger: then no."""
+    script, made = _script(command), False
+    for words in _segments(script) if script else [list(command)]:
+        plain: list[str] = []
+        skip = False
+        for w in words if script else []:  # where a script sends its output is no work
+            if skip or (sent := re.match(r"\d*[<>]+", w)):
+                skip = not skip and bool(sent) and sent.end() == len(w)
+                continue
+            plain.append(w)
+        words = plain if script else words
+        if script and (not words or words[0].isdigit() or words[0] in _AROUND):
+            if "WORKERS" in " ".join(words):
+                return False
+            continue
+        rest = words[1:] if os.path.basename(words[0]) == "make" else []
+        if (rest[2:] if rest[:1] == ["-C"] else rest) != ["handin"] or made:
+            return False
+        made = True
+    return made
+
+
+def _handin_beside() -> int | None:
+    """The lock of the place for short jobs for a hand-in check that waits in the test line, or None: it goes on waiting there."""
+    if memory_pressure() != 1 or low_disk() or _queue(SHORT) or _check_goes_first():
+        return None
+    need = max(_kind_peaks().get("make handin") or [HANDIN_MB])
+    if _total_mb() * free_memory_pct() // 100 < need:
+        return None
+    return _try_lock(SHORT)
 
 
 def _check_goes_first() -> bool:
@@ -1388,10 +1426,11 @@ class _Outranked(Exception):
     """The Docker turn this job holds is due to another: it goes back to the Docker line."""
 
 
-def _wait_turn(pool: str, ticket: Path, waited: list[Path] | None = None, outranked: Callable[[], bool] | None = None, away: _Away | None = None) -> tuple[int, str]:  # fmt: skip
+def _wait_turn(pool: str, ticket: Path, waited: list[Path] | None = None, outranked: Callable[[], bool] | None = None, away: _Away | None = None, beside: Callable[[], int | None] | None = None) -> tuple[int, str]:  # fmt: skip
     """Block until this ticket is next, the machine has room (heavy lane) and a slot is ours; returns (lock fd, slot name) and
     puts into `waited` the tickets that waited then. While it waits, the ticket says why and since when. Raises `_Outranked` when
-    `outranked` says that the Docker turn this job holds is due to another, and `_DoneThere` when another computer was faster."""
+    `outranked` says that the Docker turn this job holds is due to another, and `_DoneThere` when another computer was faster.
+    `beside`: asked while no slot is ours; its lock is that of the place for short jobs."""
     said, last, noted = "", 0.0, 0.0
     names = slot_names(pool)
     entry = _read(ticket)
@@ -1423,6 +1462,8 @@ def _wait_turn(pool: str, ticket: Path, waited: list[Path] | None = None, outran
                     return fd, name
             short = "waiting: no free slot"
             why = short + _running_text(pool)
+        if beside and (fd := beside()) is not None:
+            return fd, SHORT
         if entry.get("why") != short:
             entry["why"], entry["why_since"] = short, clock()
             if not short.startswith(MEMORY_HELD):
@@ -2151,7 +2192,13 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False, car
     docker = docker or _needs_docker(
         command
     )  # never short: its memory is in Docker's machine, where nobody here sees it
-    if lane == "test" and not docker and (short or _is_short(command, where.get("repo", ""))):
+    handin = lane == "test" and not docker and _is_handin(command)
+    if (
+        lane == "test"
+        and not docker
+        and not handin
+        and (short or _is_short(command, where.get("repo", "")))
+    ):
         slot = SHORT
     entry = {
         "who": os.environ.get("AGENT_TEAM_AGENT") or os.environ.get("USER") or "?",
@@ -2181,7 +2228,7 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False, car
     mine: int | None = None
     dmine: int | None = None
     note = state_dir() / f"{slot}.holder"
-    fd, child, started = None, None, 0.0
+    fd, name, child, started = None, slot, None, 0.0
     docker = slot != "deploy" and DOCKER not in held and docker
     # the place for short jobs comes first: only a job that waits, in either line, is offered to another computer
     away = _Away(command, entry, docker) if slot in (HEAVY, SHORT) else None
@@ -2210,7 +2257,7 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False, car
                 dfd = _docker_turn(dticket)
             mine = _make_ticket(ticket, entry)
             try:
-                fd, name = _wait_turn(slot, ticket, waiting, (lambda: _docker_line()[:1] != [dticket]) if docker else None, away)  # fmt: skip
+                fd, name = _wait_turn(slot, ticket, waiting, (lambda: _docker_line()[:1] != [dticket]) if docker else None, away, _handin_beside if handin else None)  # fmt: skip
                 break
             except _Outranked:
                 ticket.unlink(missing_ok=True)
@@ -2227,7 +2274,7 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False, car
         started = clock()
         order: dict = {}
         try:  # practice, as below: it must never cost a job
-            if slot == HEAVY:  # deploys keep their own slot and order
+            if slot == HEAVY and name != SHORT:  # deploys keep their own slot and order
                 order = _said_of_line(slot, waiting, ticket)
         except Exception as e:  # noqa: BLE001
             _say(f"the order by card could not be worked out: {type(e).__name__}")
@@ -2262,7 +2309,8 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False, car
         if early:
             forward(early[0], None)
         idle = _Idle(child.pid, slot, note, entry) if slot == HEAVY else None
-        rc, peak = _finish(child, SHORT if slot == SHORT else lane, started, idle.look if idle else None)  # fmt: skip
+        limits = SHORT if slot == SHORT else HANDIN if name == SHORT else lane
+        rc, peak = _finish(child, limits, started, idle.look if idle else None)  # fmt: skip
         reap_group(child.pid, slot)
         rc = 128 - rc if rc < 0 else rc
         _leave_result(command, rc, started, session)
@@ -2281,7 +2329,7 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False, car
         if kind:
             with contextlib.suppress(Exception):  # as above
                 if peak:
-                    _remember_peak(kind, peak)
+                    _remember_peak("make handin" if handin else kind, peak)
                 _door_line({"at": clock(), "pid": os.getpid(), "kind": kind, "peak_mb": peak or None, "rc": rc, "done": True})  # fmt: skip
         return rc
     except _DoneThere as there:
@@ -2304,7 +2352,7 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False, car
         if fd is not None:
             note.unlink(missing_ok=True)
             os.close(fd)
-            _remember(slot, clock() - started)
+            _remember(SHORT if name == SHORT else slot, clock() - started)
         for s, h in old.items():
             signal.signal(s, h)
 

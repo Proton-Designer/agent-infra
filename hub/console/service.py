@@ -15,7 +15,6 @@ from typing import Any
 
 from hub.agents import services
 from hub.auth.deps import AuthContext
-from hub.collectors import config as collect
 from hub.console.text import reveal
 from hub.db.conn import Database
 from hub.domains.mode import board_mode
@@ -522,7 +521,9 @@ async def status_bar(
     unread = sum((await unread_for_him(db, owner_id)).values())
     board = getattr(app_state, "board", None)
     menu_six = await board_mode(db, s.board) == "on"  # the console's menu (base_console.html)
-    trial = bool(menu_six and board and await collect.sorter_mode(db, board.collect) != "off")
+    trial = bool(
+        menu_six and board
+    )  # item 11: the router's rules and what it learned stand there also while sorting is off
     return {
         "menu_six": menu_six,
         "trial_tab": trial,
