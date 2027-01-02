@@ -5,6 +5,7 @@ same rule as the morning message (hub/console/answerable), so the numbers agree.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import re
 from collections.abc import Callable
@@ -128,11 +129,13 @@ async def _item(
 
 def _other(r: dict[str, Any], hide: Any, base: str) -> tuple[tuple[bool, str, str], dict[str, Any]]:
     """What is not a row of the card: a sign-in, a thing nobody owns, a tap or a question of the Board, a pad item."""
-    title, since = str(r["title"]), r.get("since") or None
+    title, since = plain(hide(str(r["title"]))), r.get("since") or None
+    key = str(r.get("key") or "")
     item = {
-        "id": r.get("key") or f"pad:{r['id']}",
+        # a sign-in's own key holds the account's label: only a digest of a key leaves
+        "id": hashlib.sha256(key.encode()).hexdigest()[:16] if key else f"pad:{r['id']}",
         "title": short(title, TITLE),
-        "question": _cut(plain(hide(title))),
+        "question": _cut(title),
         "suggested_answer": None,
         "project": hide(r["project_name"]) if r.get("project_name") else None,
         "blocks": None,

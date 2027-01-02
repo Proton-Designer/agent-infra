@@ -433,3 +433,12 @@ async def test_a_widget_link_opens_where_the_console_is_served(tmp_path):
             got = await owner_view.needs(env.app.state.db, env.app.state)
             assert got["items"][0]["link"].startswith(f"{base}/dashboard"), changed
         env.app.state.settings = was
+
+
+def test_a_row_that_is_no_card_leaves_without_an_account_name_too():
+    def hide(text: str) -> str:
+        return text.replace("labelonly", "a Claude account")
+
+    row = {"key": "signin:mini:labelonly", "kind": "Sign in", "title": "labelonly: not signed in"}
+    item = owner_view._other(row, hide, "http://x")[1]
+    assert "labelonly" not in str(item) and item["title"] == "a Claude account: not signed in"
