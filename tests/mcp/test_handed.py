@@ -188,11 +188,11 @@ def test_the_record_holds_no_text_and_stays_small(monkeypatch):
 
 
 @with_env
-async def test_switched_off_every_page_is_whole_and_nothing_is_remembered(env: Env, monkeypatch):
-    monkeypatch.setenv("HUB_HISTORY_ONCE", "0")
-    assert (
-        Settings().history_once is False and env.app.state.settings.history_once is True
-    )  # on unless set off
+async def test_switched_off_every_page_is_whole_and_nothing_is_remembered(env: Env):
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("HUB_HISTORY_ONCE", "0")
+        assert Settings().history_once is False
+    assert env.app.state.settings.history_once is True  # on unless set off
     await sample(env, LONG, LONG + "2")
     async with env.session("bob") as s:
         await call(s, "get_history", room=ROOM)

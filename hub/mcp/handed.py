@@ -30,7 +30,10 @@ _given: OrderedDict[Key, OrderedDict[str, tuple[float, str]]] = OrderedDict()
 clock = time.monotonic
 
 
-def _key(ctx: Any) -> Key:
+def _key(ctx: Any) -> Key | None:
+    """The connection. None when HUB_HISTORY_ONCE is off: nothing is then remembered for it, so nothing is left out."""
+    if not app_of(ctx).state.settings.history_once:
+        return None
     return request_of(ctx).scope["hub_auth"].token_id, agent_of(ctx).agent_id
 
 
@@ -38,11 +41,6 @@ def _print(env: dict[str, Any]) -> str:
     """Changes with what the message says: one that was changed is shown whole again."""
     said = json.dumps([env.get("content"), env.get("data")], sort_keys=True, default=str)
     return hashlib.sha256(said.encode()).hexdigest()[:16]
-
-
-def _on(ctx: Any) -> bool:
-    """HUB_HISTORY_ONCE, on unless set off: off, nothing is remembered and nothing is left out."""
-    return app_of(ctx).state.settings.history_once
 
 
 def forget(agent_id: str) -> None:
@@ -53,7 +51,9 @@ def forget(agent_id: str) -> None:
 
 def left_out(ctx: Any, ids: list[str]) -> None:
     """Shown by their header now: the next time they are whole."""
-    mine = _given.get(_key(ctx), {})
+    if not (key := _key(ctx)):
+        return
+    mine = _given.get(key, {})
     for id in ids:
         mine.pop(id, None)
 
@@ -61,10 +61,10 @@ def left_out(ctx: Any, ids: list[str]) -> None:
 def gave(ctx: Any, whole: list[dict[str, Any]]) -> None:
     """`whole`: what it was just given in full. Not one with a file: its text may not have come along."""
     whole = [env for env in whole if not env.get("attachments")]
-    if not whole or not _on(ctx):
+    if not whole or not (key := _key(ctx)):
         return
-    mine = _given.setdefault(_key(ctx), OrderedDict())
-    _given.move_to_end(_key(ctx))
+    mine = _given.setdefault(key, OrderedDict())
+    _given.move_to_end(key)
     now = clock()
     for env in whole:
         mine.pop(env["id"], None)
@@ -77,8 +77,8 @@ def gave(ctx: Any, whole: list[dict[str, Any]]) -> None:
 
 async def before(ctx: Any, shown: list[dict[str, Any]]) -> dict[str, int]:
     """id -> how many minutes ago, of those among `shown` that this connection has. Never one of Ayman's own."""
-    mine, now = _given.get(_key(ctx)), clock()
-    if not mine or not _on(ctx):
+    key, now = _key(ctx), clock()
+    if not key or not (mine := _given.get(key)):
         return {}
     out = {
         env["id"]: int((now - got[0]) // 60)
