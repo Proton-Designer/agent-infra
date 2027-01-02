@@ -447,7 +447,7 @@ def spec_dict_from_hub(
         raise SpecError("spec payload has no team/run")
     members = []
     for m in payload.get("members") or team.get("members") or []:
-        if not isinstance(m, dict) or m.get("removed_at"):
+        if not isinstance(m, dict) or m.get("removed_at") or m.get("cloud"):  # no window here
             continue
         members.append(
             {
