@@ -18,6 +18,11 @@ pytestmark = pytest.mark.serial  # a real browser
 
 KEY = "document.querySelector('#ph-card .ph-c') && document.querySelector('#ph-card .ph-c').dataset.key"
 # the answers of the card are inside it and above the bottom bar: never cut off
+ASKED = "(() => { const m = document.querySelector('#ph-card .ph-mid'), h = m.querySelector('h3'); return h.getBoundingClientRect().bottom <= m.getBoundingClientRect().bottom + 1; })()"
+# a question of three lines with four answers, as real ones often are
+LONG = """(() => { const c = document.querySelector('#ph-card .ph-c'), h = c.querySelector('h3'), a = c.querySelector('.ph-choices');
+  h.textContent = 'Who should take the Outreach Accountability first release?';
+  while (a.children.length < 4) a.appendChild(a.lastElementChild.cloneNode(true)); return 1; })()"""
 ANSWERS = """(() => { const c = document.querySelector('#ph-card .ph-choices').getBoundingClientRect(),
   b = document.getElementById('ph-ask').getBoundingClientRect(); return c.height >= 44 && c.bottom <= b.top + 1; })()"""
 
@@ -67,6 +72,10 @@ def test_the_phone_home_in_a_browser(monkeypatch, width: int, height: int, asks:
             # larger text: still no sideways scrolling, and the answers stay in view
             page.js("document.documentElement.style.fontSize = '21px'; 1")
             assert page.js(wide) <= width and page.js(ANSWERS), "cut off with larger text"
+            if height >= 667:  # on the shortest phones a long question scrolls
+                page.js("document.documentElement.style.fontSize = '21px'; 1")
+                page.js(LONG)
+                assert page.js(ASKED), "the question is cut off with larger text"
             page.js("document.documentElement.style.fontSize = ''; 1")
             # one segment for each question up to ten, then the place in words
             bars = page.js("document.querySelector('#ph-card .ph-bars').textContent || document.querySelectorAll('#ph-card .ph-bars i').length")  # fmt: skip
