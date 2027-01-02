@@ -273,6 +273,13 @@ def main() -> int:
     agent = os.environ.get("AGENT_TEAM_AGENT", "")
     # an adopted member's own agent-hub plugin gives it its open tasks and the Brain index: not said twice
     adopted = "--adopted" in sys.argv[1:]
+    # a helper (subagent) of this session was compacted: only its input says so (`agent_id`), and it is not the member
+    if payload.get("agent_id"):
+        if agent and not adopted:  # an adopted member's plugin says this line
+            line = f"You are a helper of {agent}; go on with the order your starter gave you."
+            out = {"hookEventName": "SessionStart", "additionalContext": line}
+            print(json.dumps({"hookSpecificOutput": out}))
+        return 0
     try:
         record_session(team_dir, agent, str(payload.get("session_id") or ""))
         tasks = (

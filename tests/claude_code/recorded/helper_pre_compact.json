@@ -1,0 +1,11 @@
+{
+  "session_id": "abbd1706-b8eb-45d3-b526-df04c211878f",
+  "transcript_path": "/home/someone/.claude/projects/-work-project/abbd1706-b8eb-45d3-b526-df04c211878f.jsonl",
+  "cwd": "/work/project",
+  "prompt_id": "cbdeefcd-7cdf-44cb-a255-9cc34e3e6fbc",
+  "agent_id": "a4882b9c68d2541da",
+  "agent_type": "general-purpose",
+  "hook_event_name": "PreCompact",
+  "trigger": "auto",
+  "custom_instructions": null
+}

@@ -1,0 +1,9 @@
+{
+  "session_id": "ad297c0e-3c01-4c90-9be0-8ec75cb87986",
+  "transcript_path": "/home/someone/.claude/projects/-work-project/ad297c0e-3c01-4c90-9be0-8ec75cb87986.jsonl",
+  "cwd": "/work/project",
+  "prompt_id": "48faa21f-98ef-474c-bacf-caf55c026d94",
+  "hook_event_name": "SessionStart",
+  "source": "compact",
+  "model": "claude-haiku-5-5"
+}

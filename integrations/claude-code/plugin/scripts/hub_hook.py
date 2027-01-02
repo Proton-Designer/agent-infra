@@ -42,7 +42,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-VERSION = "0.2.28"  # as in .claude-plugin/plugin.json (a test holds them equal): a team member runs a copy without the manifest
+VERSION = "0.2.29"  # as in .claude-plugin/plugin.json (a test holds them equal): a team member runs a copy without the manifest
 MAX_REWAKES = 8  # Claude Code overrides a Stop hook that blocks more than this many times in a row
 DOORBELL_MAX_S = 1800.0
 PROMPT_MAX = 80
@@ -3864,6 +3864,13 @@ COMMANDS = {
 }
 
 
+# HELPER: a helper (subagent) of a session has its session id, folder and environment, so a hook that fires inside it would speak
+# as the session itself. Only `agent_id` in the input tells them apart (recorded on Claude Code 2.1.358: SessionStart after the
+# helper's own compaction, and PreCompact). These commands say or register who the session is.
+NOT_IN_A_HELPER = frozenset({"session-start", "rules-start", "member-wake", "pre-compact"})
+HELPER_LINE = "You are a helper of {agent}; go on with the order your starter gave you."
+
+
 def main(argv: list[str]) -> int:
     if len(argv) < 2:
         print(__doc__, file=sys.stderr)
@@ -3877,6 +3884,12 @@ def main(argv: list[str]) -> int:
         return 64
     try:
         data = read_input()
+        if data.get("agent_id") and cmd in NOT_IN_A_HELPER:
+            # the hub's word for who the session is, else the name a team member was started with
+            agent = str((record() or {}).get("agent_id") or "") or env("AGENT_TEAM_AGENT")
+            if cmd == "session-start" and agent:
+                emit_context(HELPER_LINE.format(agent=agent))
+            return 0
         if cmd.startswith(("rules-", "member-")) or cmd == "permission-ask":
             return fn(data)  # no beacon, no usage report: the gate stays fast
         if cmd == "session-end":
