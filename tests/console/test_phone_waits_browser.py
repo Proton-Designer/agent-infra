@@ -24,7 +24,7 @@ ROWS = """(() => { const box = document.getElementById('ph-waits'), b = box.getB
     cut: all.filter(r => r.top < b.bottom - 1 && r.bottom > b.bottom + 1).length, box: b.bottom <= document.getElementById('ph-ask').getBoundingClientRect().top + 1}); })()"""
 
 
-@pytest.mark.parametrize("width, height, least", [(390, 844, 6), (360, 640, 3), (320, 568, 2)])
+@pytest.mark.parametrize("width, height, least", [(390, 844, 6), (360, 640, 3), (320, 568, 1)])
 def test_waiting_chats_show_in_whole_rows_with_a_count(width: int, height: int, least: int) -> None:
     exe = find_browser()
     if not exe:
@@ -81,6 +81,10 @@ def test_waiting_chats_show_in_whole_rows_with_a_count(width: int, height: int, 
         )
         rows = json.loads(page.js(ROWS))
         assert rows["cut"] == 0 and least <= rows["whole"] <= 7 and rows["box"], rows
+        # "All clear" itself stays whole above them
+        assert page.js(
+            "(() => { const c = document.querySelector('#ph-card .clear'); return c.scrollHeight <= c.clientHeight + 1 && c.querySelector('p').getBoundingClientRect().bottom <= c.getBoundingClientRect().bottom; })()"
+        )
         # the rest is reached by scrolling the box, and nothing goes sideways
         assert page.js(
             "(() => { const b = document.getElementById('ph-waits'); b.scrollTop = 9999; return b.scrollTop > 0; })()"

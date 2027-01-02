@@ -78,4 +78,4 @@
 }
 @media (max-width:360px) { .hx.phone .ph-hd { gap:4px; padding-left:12px; padding-right:8px; } .hx.phone .ph-hd h2 { font-size:1.3rem; } }
 @media (max-width:760px) { .ph-mid.more { -webkit-mask:linear-gradient(#000 calc(100% - 24px),transparent); mask:linear-gradient(#000 calc(100% - 24px),transparent); } }
-@media (max-width:760px) and (max-height:640px) { .ph-mid h3 { font-size:1.2rem; } .ph-hd { padding-top:4px; padding-bottom:4px; } #ph-lanes { display:none; } #ph-deck { min-height:200px; } #ph-deck:has(.clear) { min-height:0; } }  /* "All clear" gives its room to what waits */
+@media (max-width:760px) and (max-height:640px) { .ph-mid h3 { font-size:1.2rem; } .ph-hd { padding-top:4px; padding-bottom:4px; } #ph-lanes { display:none; } #ph-deck { min-height:200px; } #ph-deck:has(.clear) { min-height:0; flex:none; } }  /* "All clear" gives its room to what waits */
