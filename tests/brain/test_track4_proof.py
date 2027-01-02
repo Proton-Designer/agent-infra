@@ -26,9 +26,11 @@ import uvicorn
 
 from brain.mcp.app import create_app as create_brain_app
 from brain.mcp.auth import HubAuth
+from brain.usage import UsageLog
 from hub.agents.service import create_permanent
 from hub.brain import decisions
 from hub_teams import launcher
+from scripts import prove_track4_live
 from tests.brain.mcp_fakes import FakeReader, FakeSource, N
 from tests.hub_teams.test_brain_member import _spec
 from tests.mcp.conftest import Env, with_env
@@ -167,3 +169,23 @@ async def proof(env: Env) -> None:
     seen = sqlite3.connect(usage).execute("SELECT agent, tool FROM calls").fetchall()
     assert ("kg2-engineer-2", "find_notes") in seen, seen
     step(f"PROVEN ON STAND-INS: brain-usage.db says {seen}")
+
+
+def test_the_live_check_says_what_it_can_read_and_nothing_more(tmp_path):
+    hub_db, usage = tmp_path / "hub.db", tmp_path / "usage.db"
+    con = sqlite3.connect(hub_db)
+    con.execute("CREATE TABLE brain_decisions(task_id TEXT, state TEXT, note_id TEXT, at TEXT)")
+    con.commit()
+    assert [p for _, p, _ in prove_track4_live.check(str(hub_db), "c1")] == [False]
+    con.execute("INSERT INTO brain_decisions VALUES ('c1','added','n1','2027-01-02T10:00:00.000Z')")
+    con.commit()
+    con.close()
+    log = UsageLog(str(usage))
+    log.record("lead", "find_notes", {}, [])
+
+    def passed() -> list[bool]:
+        return [p for _, p, _ in prove_track4_live.check(str(hub_db), "c1", str(usage))]
+
+    assert passed() == [True, True, False]  # shown, not opened
+    log.record("lead", "read_note", {"drive_id": "n1"}, {})
+    assert passed() == [True, True, True]
