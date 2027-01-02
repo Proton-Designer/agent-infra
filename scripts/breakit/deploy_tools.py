@@ -77,10 +77,13 @@ refuse(" ".join([verb, *args]))
 UV = """#!{python}
 import json, os, plistlib, sqlite3, sys
 args = sys.argv[1:]
-if "ops" not in args:
-    sys.exit(0)  # sync, and the hub commands of a deploy
 with open({settings!r}) as f:
     s = json.load(f)
+if args[:1] == ["sync"]:
+    # a release has a real .venv, as in production: the keeper looks for it (ops/venv_repair.py). By the real uv, from its cache
+    os.execve(s["uv"], [s["uv"], *args], {{**os.environ, **s["uv_env"], "UV_OFFLINE": "1"}})
+if "ops" not in args:
+    sys.exit(0)  # the hub commands of a deploy
 rest = args[args.index("ops") + 1:]
 what = rest[0]
 if what == "ports":

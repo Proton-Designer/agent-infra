@@ -50,10 +50,12 @@ class Deploys:
         self.bin = c.root / "deploybin"
         self.bin.mkdir(exist_ok=True)
         self.agents = c.agents
+        from scripts.breakit.rows_venv import _uv, _uv_dirs  # here: that module registers its rows
+
         settings = c.root / "state" / "deploy.json"
         settings.write_text(json.dumps({
             "ports": PORTS, "db": str(c.db), "root": str(c.root), "data": str(c.data), "python": sys.executable,
-            "drill": str(copy.REPO), "env": c.env(),
+            "drill": str(copy.REPO), "env": c.env(), "uv": _uv(), "uv_env": _uv_dirs(),
         }))  # fmt: skip
         for name, text in (
             (
