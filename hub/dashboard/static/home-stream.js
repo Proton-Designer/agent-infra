@@ -82,17 +82,28 @@
     var h = c.fillStyle;
     return [1, 3, 5].map(function (i) { return parseInt(h.substr(i, 2), 16) / 255; });
   }
-  function build(O) {
+  /* one graphics context for the whole session: the screen is left and opened again without a page load, and a browser allows only
+     a few contexts. The library stays loaded too, so a later visit builds from it at once. */
+  function context(O) {
+    var k = window.stGl;
+    if (k && !k.r.gl.isContextLost()) return k;
     var r;
     try { r = new O.Renderer({ alpha: true, premultipliedAlpha: true, antialias: false, dpr: Math.min(1.5, window.devicePixelRatio || 1), powerPreference: "low-power" }); } catch (e) { r = null; }
-    if (!r || !r.gl) return;
-    var gl = r.gl, scene = new O.Transform(), strips = [], N = 90;
+    if (!r || !r.gl) return null;
     var U = { uSize: { value: [1, 1] }, uScroll: { value: 0 }, uColor: { value: [0, 0, 0] }, uHold: { value: [0, 0, 0] }, uTime: { value: 0 }, uNow: { value: 0 }, uStart: { value: 0 }, uOpen: { value: 1 }, uWork: { value: 0 }, uSeed: { value: 0 } };
-    var prog = new O.Program(gl, { vertex: VERT, fragment: FRAG, transparent: true, depthTest: false, cullFace: false, uniforms: U });
-    prog.setBlendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    var prog = new O.Program(r.gl, { vertex: VERT, fragment: FRAG, transparent: true, depthTest: false, cullFace: false, uniforms: U });
+    prog.setBlendFunc(r.gl.ONE, r.gl.ONE_MINUS_SRC_ALPHA);
+    window.stGl = { r: r, U: U, prog: prog, shapes: [] };
+    return window.stGl;
+  }
+  function build(O) {
+    var kept = !flow && O && context(O);
+    if (!kept) return;
+    var r = kept.r, U = kept.U, prog = kept.prog, gl = r.gl, scene = new O.Transform(), strips = [], N = 90;
     gl.canvas.setAttribute("aria-hidden", "true"); box.insertBefore(gl.canvas, over); box.classList.add("gl"); gl.clearColor(0, 0, 0, 0);
     function shape() {
       strips.forEach(function (s) { s.m.setParent(null); });
+      kept.shapes.splice(0).forEach(function (g) { g.remove(); });  /* their buffers, also an earlier visit's */
       var busy = colour("--accent"), quiet = colour("--muted");
       r.setSize(W, H); U.uHold.value = colour("--warn"); U.uSize.value = [W, H]; U.uNow.value = nowX();
       strips = lanes.map(function (l, i) {
@@ -106,6 +117,7 @@
           a[k * 4] = a[k * 4 + 2] = X; a[k * 4 + 1] = l.y - w; a[k * 4 + 3] = l.y + w; side[k * 2] = -1; side[k * 2 + 1] = 1;
         }
         var g = new O.Geometry(gl, { position: { size: 2, data: a }, side: { size: 1, data: side } });
+        kept.shapes.push(g);
         var s = { l: l, start: start, seed: i * 1.7, color: l.hold ? colour("--warn") : l.working || l.gates.length ? busy : quiet };
         s.m = new O.Mesh(gl, { mode: gl.TRIANGLE_STRIP, geometry: g, program: prog });
         s.m.frustumCulled = false; s.m.setParent(scene);
@@ -125,7 +137,7 @@
   }
   function tick(t) {
     raf = 0;
-    if (!flow || doc.hidden || !seen || !wide.matches) return;
+    if (!flow || !box.isConnected || doc.hidden || !seen || !wide.matches) return;  /* left: the loop ends */
     if (t - last < 1000 / 30 - 2) { raf = requestAnimationFrame(tick); return; }
     last = t; flow.frame(t);
     if (!still.matches) raf = requestAnimationFrame(tick);
@@ -142,9 +154,12 @@
     if (!W) return;
     read(); draw();
     if (flow) { flow.shape(); wake(); }
-    else if (!doc.getElementById("st-ogl") && canDraw()) {
-      var s = el("script"); s.id = "st-ogl"; s.src = box.getAttribute("data-ogl");
-      s.onload = function () { build(window.O); }; doc.head.appendChild(s);
+    else if (window.O) build(window.O);  /* back on Home: the library is here already */
+    else if (canDraw()) {
+      var tag = doc.getElementById("st-ogl"), made = !tag;
+      if (made) { tag = el("script"); tag.id = "st-ogl"; tag.src = box.getAttribute("data-ogl"); }
+      tag.onload = function () { build(window.O); };  /* also one that an earlier visit left still loading */
+      if (made) doc.head.appendChild(tag);
     }
   }
   /* the quiet line: what is folded away opens in place, and stays open over the 30 s redraw */

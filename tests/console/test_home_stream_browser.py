@@ -7,7 +7,9 @@ import json
 import os
 import shutil
 import sqlite3
+import sys
 import tempfile
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -150,6 +152,53 @@ def test_the_stream_home_in_a_browser(lanes: int, asks: int) -> None:
         assert page.js("document.getElementById('st-style').textContent") == "New Home"
         page.click("#st-style")
         qa.until(page, "!!document.getElementById('st-box')", "the stream again")
+        assert not page.problems, page.problems
+    finally:
+        qa.stop(browser)
+        qa.stop(hub)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_the_flow_comes_back_after_in_app_navigation(monkeypatch) -> None:
+    """Home is left and opened again without a page load: the canvas returns, the loop ends while away, one context for all."""
+    exe = find_browser()
+    if not exe:
+        pytest.skip("no browser")
+    real = sys.modules[qa.start_browser.__module__]
+    flags = real.browser_args
+    software = ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "about:blank"]
+    monkeypatch.setattr(real, "browser_args", lambda *a: [f for f in flags(*a)[:-1] if f != "--disable-gpu"] + software)  # fmt: skip
+    tmp = Path(tempfile.mkdtemp(prefix="stream-back-")).resolve()
+    hub = browser = None
+    try:
+        db = tmp / "hub.db"
+        owner = qa.hub_cli(tmp, db, "init")
+        qa.hub_cli(tmp, db, "agent", "create", "pal", "--kind", "sdk_worker", "--tier", "local")
+        _seed(db, 4, 1)
+        hub, port = qa.start_hub_free(tmp, db)
+        base = f"http://127.0.0.1:{port}"
+        browser = qa.start_browser(exe, tmp, 0)
+        page = qa.Page(qa.browser_port(tmp, browser))
+        page.origin = base
+        qa.login(page, base, owner)
+        page.size(1280, 900, False)
+        page.goto(f"{base}/dashboard", 1.0)
+        drawn = "!!document.querySelector('#st-box.gl canvas')"
+        if not page.js("!!document.createElement('canvas').getContext('webgl2')"):
+            pytest.skip("no software WebGL in this browser")
+        qa.until(page, drawn, "the flow")
+        page.js("window.__same = 1; window.__first = window.stGl; 1")
+        for _ in range(3):
+            page.click("a[href='/dashboard/work']")
+            qa.until(page, "!document.getElementById('st-box')", "away")
+            page.js("window.__frames = 0; var o = window.requestAnimationFrame; window.requestAnimationFrame = f => { window.__frames++; return o.call(window, f); }; 1")  # fmt: skip
+            time.sleep(0.5)
+            assert page.js("window.__frames") <= 1, "the loop of the screen that was left goes on"
+            page.js("window.requestAnimationFrame = o; 1")
+            page.click("a[href='/dashboard']")
+            qa.until(page, drawn, "the flow again")
+        assert page.js("window.__same === 1 && window.stGl === window.__first"), "a page load, or a second context"  # fmt: skip
+        assert page.js("window.stGl.shapes.length") == 4
         assert not page.problems, page.problems
     finally:
         qa.stop(browser)

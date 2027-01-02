@@ -15,7 +15,7 @@
 {% if b.card.notices %}<button type="button" class="n-link" id="st-q-notes" data-toggle="hx-notes" aria-expanded="false">Notices {{ b.card.notices|length }}</button>{% endif %}
 {% if b.coming %}<button type="button" class="n-link" id="st-q-coming" data-st-open="coming" aria-expanded="false">Coming up {{ b.coming|selectattr("title")|list|length }}</button>{% endif %}
 </div>{% endif %}
-<section id="needs" aria-label="Needs you" data-qa="needs-card"><h2 class="{{ 'st-hide' if b.stream }}">Needs you <span class="n-n" data-qa="needs-count">{{ b.count }}</span></h2>
+<section id="needs" aria-label="Needs you" data-qa="needs-card"><h2 class="{{ 'st-hide' if b.stream }}">Needs you <span class="n-n" data-qa="needs-count">{{ b.count }}</span>{% if b.stream and b.stream.read %} <small class="n-hint" data-qa="to-read">and {{ b.stream.read|length }} to read</small>{% endif %}</h2>
 {% macro nrow(r) %}<div class="h-ask{{ ' in-stream' if r.key in gates }}" data-qa="ny-row" data-key="{{ r.key }}">
 <b class="h-tag k-{{ r.tone }}">{{ r.kind }}</b>
 {% if r.href %}<a class="h-open" id="ask-{{ r.id }}" href="{{ r.href }}" data-qa="signin-due"><strong>{{ r.title }}</strong><span>{{ r.who }}</span></a>
