@@ -128,6 +128,7 @@ async def test_on_taps_and_questions_are_rows_and_one_number_is_said_everywhere(
     assert _numbers((await c.get("/dashboard/work")).text) == {"1"}
 
 
+@pytest.mark.guard
 async def test_on_an_item_stands_once_in_coming_up_and_opens_a_panel(hub):
     await put(hub, "board_mode", "on")
     call = await _seed(hub)
