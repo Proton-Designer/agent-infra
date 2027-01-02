@@ -32,7 +32,7 @@ def run_mcp() -> None:
 def run_indexer() -> None:
     from brain import service
     from brain.config import BrainSettings
-    from brain.drive import FakeDrive
+    from brain.drive import DriveError, FakeDrive
     from brain.indexer import Indexer
     from brain.rebuild_diff import MemoryGraph
 
@@ -61,7 +61,15 @@ def run_indexer() -> None:
         await loop
 
     Indexer.run_forever = run_until_told  # type: ignore[method-assign]
-    settings, drive, graph = BrainSettings(), FakeDrive(), Graph(strict=False)
+    away = Path(os.environ["AGENT_INFRA_DATA"]) / "google_away"
+
+    class Drive(FakeDrive):
+        def list_changes(self, *args, **kwargs):
+            if away.exists():  # Google cannot be reached: every look for changes fails
+                raise DriveError(503, "backendError")
+            return super().list_changes(*args, **kwargs)
+
+    settings, drive, graph = BrainSettings(), Drive(), Graph(strict=False)
     if os.environ.get(
         "DRILL_NOTES"
     ):  # without them it is a Drive with no Brain folder: every poll fails
