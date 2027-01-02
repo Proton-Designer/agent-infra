@@ -2286,7 +2286,12 @@ def _own_start(
         own_wake(token, sid, str(data.get("cwd") or ""), value)
     except HubError as e:
         log(f"session-start: hub call failed ({e.status})")
-    rest = pipeline_brief(token) + sheet_brief(token) + brain_index_brief(token, source) + handoff_brief(token, source)
+    rest = (
+        pipeline_brief(token)
+        + sheet_brief(token)
+        + brain_index_brief(token, source)
+        + handoff_brief(token, source)
+    )
     rest += coverage_brief(token)
     return identity_line(value, count, senders), rest
 
@@ -2409,7 +2414,12 @@ def _session_start(data: dict[str, Any], sid: str, who: dict[str, str]) -> tuple
         count, senders = 0, []
     ctx = identity_line(str(agent_id), count, senders)
     # the rules go between: before the long parts, so they are never what a size limit cuts off
-    rest = pipeline_brief(token) + sheet_brief(token) + brain_index_brief(token, source) + handoff_brief(token, source)
+    rest = (
+        pipeline_brief(token)
+        + sheet_brief(token)
+        + brain_index_brief(token, source)
+        + handoff_brief(token, source)
+    )
     rest += coverage_brief(token)
     return ctx, rest
 
