@@ -14,6 +14,7 @@ from hub.console.dod import _data_dir
 DAYS = 14
 MAX_BYTES = 1024 * 1024
 NOT_KNOWN = "not known"
+SERVICES = ("hub", "brain-mcp", "brain-indexer", "team-supervisor", "hub-node", "neo4j")
 
 
 def _num(row: dict[str, Any], part: str, key: str) -> float | None:
@@ -58,6 +59,15 @@ def read_rows(path: Path) -> list[dict[str, Any]]:
     return sorted(out, key=lambda r: r["day"])
 
 
+def _largest(row: dict[str, Any]) -> str:
+    """The service that takes the most memory, of the names the writer knows."""
+    got = [(v, n) for n in SERVICES if (v := _num(row, "memory_each_mb", n)) is not None]
+    if not got:
+        return NOT_KNOWN
+    v, name = max(got)
+    return f"{name} {_count(v, ' MB')}"
+
+
 def _shown(row: dict[str, Any]) -> dict[str, str]:
     asked = row.get("answers_ms")
     slow = [_num(row, "answers_ms", k) for k in asked] if isinstance(asked, dict) else []
@@ -71,6 +81,10 @@ def _shown(row: dict[str, Any]) -> dict[str, str]:
         "refused": _count(_num(row, "refusals", "n")),
         "database": _count(_num(row, "sizes_mb", "database"), " MB"),
         "memory": _count(_num(row, "memory_mb", "hub+brain"), " MB"),
+        "start": seconds(_num(row, "hub_start_s", "longest_s")),
+        "turn": millis(_num(row, "supervisor_ms", "half")),
+        "slow": _count(_num(row, "slow_database", "n")),
+        "largest": _largest(row),
     }
 
 
