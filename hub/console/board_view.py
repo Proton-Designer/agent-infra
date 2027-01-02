@@ -21,7 +21,7 @@ from hub.console.text import clean, reveal
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.facts import card as now_card
-from hub.facts import digest
+from hub.facts import digest, words
 from hub.facts import service as facts
 from hub.items import plan, sender, store
 from hub.owners import service as owners
@@ -168,6 +168,7 @@ async def page(board: Board, now: datetime, query: str = "") -> dict[str, Any]:
         "changes": await _changes(board),
         "items": items,
         "known": await _known(board, now),
+        "noticed": await _noticed(board, now),
         "card": await board.db.fetchone("SELECT text, built_at FROM fact_cards"),
         "query": query,
         "found": await _found(board.db, query, now) if query else [],
@@ -236,24 +237,64 @@ def _checks(status: dict[str, Any], settings: dict[str, Any]) -> list[dict[str, 
     return [{"id": k, "name": name, "done": done[k]} for k, name in CHECKS.items()]
 
 
+_SAID = {"live": "is live", "paused": "is paused", "ended": "has ended"}
+
+
+def _fact(board: Board, r: Any, row: str) -> dict[str, Any]:
+    """One stored fact as a sentence, with what its Change form holds."""
+    name, attribute, value = r["name"], r["attribute"], r["value"]
+    ends = datetime.fromisoformat(r["valid_to"]) if r["valid_to"] else None
+    last = (
+        (ends - timedelta(microseconds=1)).astimezone(board.tz).date().isoformat() if ends else ""
+    )
+    state = words.status_of(value) if attribute == "status" else None
+    if state:
+        value = state
+        text = f"{name} {_SAID[value]}."
+    elif attribute == "home" and r["subject_id"] == facts.OWNER:
+        text = f"Home: {value}."
+    elif attribute == "location" and r["subject_id"] == facts.OWNER:
+        text = f"Away: {value}{f' until {now_card.last_day(ends, board.tz)}' if ends else ''}."
+    else:
+        text = f"{name} · {attribute.replace('_', ' ')}: {value}."
+    return {
+        "text": clean(text, LINE), "said_at": r["said_at"], "subject": name, "attribute": attribute, "value": value,
+        "until": last, "row": row, "by": clean(r["said_by"], 80),
+        "group": "You" if r["subject_id"] == facts.OWNER else clean(name, 80),
+    }  # fmt: skip
+
+
 async def _known(board: Board, now: datetime) -> list[dict[str, Any]]:
-    """What the Now card holds, one sentence each."""
-    out = []
-    for f in await now_card.card_facts(board.db, now):
-        if f.attribute == "status":
-            said = {"live": "is live", "paused": "is paused", "ended": "has ended"}[f.value]
-            text = f"{f.subject} {said}."
-        elif f.attribute == "home":
-            text = f"Home: {f.value}."
-        else:
-            until = f" until {now_card.last_day(f.until, board.tz)}" if f.until else ""
-            text = f"Away: {f.value}{until}."
-        out.append(
-            {"text": clean(text, LINE), "said_at": facts.iso(f.said_at), "doubt": bool(f.unconfirmed_since),
-             "subject": f.subject, "attribute": f.attribute, "value": f.value,
-             "until": (f.until - timedelta(microseconds=1)).astimezone(board.tz).date().isoformat() if f.until else "", "row": f"fact-{len(out)}"}
-        )  # fmt: skip
-    return out
+    """Every stored fact that holds now, his own first, then by what it is about."""
+    rows = await board.db.fetchall(
+        "SELECT f.*, s.name FROM facts f JOIN fact_subjects s ON s.id=f.subject_id WHERE f.state='current'"
+        " AND (f.valid_from IS NULL OR f.valid_from <= :now) AND (f.valid_to IS NULL OR f.valid_to > :now)"
+        " ORDER BY (f.subject_id != :him), s.name COLLATE NOCASE, s.id, f.attribute",
+        {"now": facts.iso(now), "him": facts.OWNER},
+    )
+    return [_fact(board, r, f"fact-{i}") | {"doubt": bool(r["unconfirmed_since"])} for i, r in enumerate(rows)]  # fmt: skip
+
+
+async def category_of(db: Database, subject: str, attribute: str) -> facts.Category:
+    """The kind of thing a stored (or noticed) fact is, so his change or yes keeps it."""
+    r = await db.fetchone(
+        "SELECT f.category FROM facts f JOIN fact_aliases a ON a.subject_id=f.subject_id"
+        " WHERE a.norm=? AND f.attribute=? AND f.state IN ('current','claim') ORDER BY (f.state != 'current'), f.said_at DESC",
+        (words.key(subject), attribute),
+    )
+    return facts.Category(r["category"]) if r else facts.Category.VENTURE
+
+
+async def _noticed(board: Board, now: datetime) -> list[dict[str, Any]]:
+    """What an agent picked up and nobody confirmed (kept 30 days, sent to no agent): one yes makes it a fact."""
+    rows = await board.db.fetchall(
+        "SELECT f.*, s.name FROM facts f JOIN fact_subjects s ON s.id=f.subject_id WHERE f.state='claim'"
+        " AND f.said_at > :since AND NOT EXISTS (SELECT 1 FROM facts h WHERE h.state='current'"
+        "  AND h.subject_id=f.subject_id AND h.attribute=f.attribute AND h.value=f.value)"
+        " ORDER BY f.said_at DESC LIMIT :n",
+        {"since": facts.iso(now - timedelta(days=30)), "n": MAX_ROWS},
+    )
+    return [_fact(board, r, f"noticed-{i}") for i, r in enumerate(rows)]
 
 
 async def _status(board: Board, now: datetime) -> dict[str, Any]:
