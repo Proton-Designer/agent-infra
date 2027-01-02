@@ -62,6 +62,9 @@ async def test_one_alert_at_fifteen_minutes_and_one_all_clear(rig):  # noqa: F81
     assert len(await told(rig)) == 1  # no second alert in the same outage
     await read(rig, room, 10**9)
     await sweep(rig)
+    assert len(await told(rig)) == 1
+    rig.clock.advance(900)  # said once it has lasted for 15 minutes
+    await sweep(rig)
     await sweep(rig)
     assert [t for t in await told(rig) if "read its messages again" in t] == [(await told(rig))[1]]
 
@@ -315,6 +318,8 @@ async def test_a_push_that_never_arrived_still_counts_and_a_later_display_clears
     assert len(await told(rig)) == 1  # no all-clear while the first is still waiting
     await shown(rig, first)
     await sweep(rig)
+    rig.clock.advance(900)  # said once it has lasted for 15 minutes
+    await sweep(rig)
     assert "read its messages again" in (await told(rig))[-1]
 
 
@@ -398,6 +403,8 @@ async def test_his_own_message_is_said_once_more_in_an_open_outage(rig):  # noqa
     await read(rig, room, 10**9)
     await read(rig, his, 10**9)
     await sweep(rig)
+    rig.clock.advance(900)  # said once it has lasted for 15 minutes
+    await sweep(rig)
     assert "read its messages again" in (await told(rig))[-1] and len(await told(rig)) == 3
 
 
@@ -428,6 +435,8 @@ async def test_silence_that_outlasts_a_long_quiet_time_is_told_when_it_ends(rig,
     await sweep(rig)
     assert len(await told(rig)) == 1
     await read(rig, room, seq)
+    await sweep(rig)
+    rig.clock.advance(900)  # said once it has lasted for 15 minutes
     await sweep(rig)
     assert (
         len(await told(rig)) == 2

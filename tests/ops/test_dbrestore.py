@@ -319,6 +319,27 @@ def test_the_hubs_start_asks_with_the_setting(live, monkeypatch, capsys):
     )
 
 
+@pytest.mark.parametrize(("word", "back"), [("on", True), ("practice", False), ("off", False)])
+def test_a_missing_database_reaches_the_restore_though_the_start_check_refuses_it(
+    live, monkeypatch, capsys, word, back
+):
+    import ops.__main__ as m
+
+    started = []
+    monkeypatch.setenv("AGENT_INFRA_FAIL_SLEEP", "0")
+    monkeypatch.setattr(m, "load_site", lambda path, log: Site({"HUB_AUTO_RESTORE": word}, None))
+    monkeypatch.setattr(m, "service_env", lambda *a: {})
+    monkeypatch.setattr(m.os, "execve", lambda *a: started.append(a[1]))
+    monkeypatch.setattr(m.os, "chdir", lambda p: None)
+    for side in dbrestore.SIDES:
+        Path(f"{live.db}{side}").unlink(missing_ok=True)
+    code = m.main(["run", "hub"])  # the real start check
+    said = capsys.readouterr().err
+    assert (code == 0, bool(started), live.db.exists()) == (back, back, back), said
+    assert ("DB-RESTORE" in said) is (word != "off")
+    assert back or "hub database missing" in said
+
+
 def test_the_sentence_says_that_what_was_taken_away_works_again(live):
     hurt(live, "page")
     live.start("practice")

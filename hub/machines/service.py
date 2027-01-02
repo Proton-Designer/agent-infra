@@ -20,7 +20,7 @@ from hub.auth.deps import AuthContext
 from hub.console import timefmt
 from hub.db.conn import Database
 from hub.db.util import now
-from hub.messages import attention, system_posts
+from hub.messages import attention, say_once, system_posts
 from hub.rooms.errors import HubError
 from hub.teams import common as cm
 from hub.teams import identities, sleep
@@ -346,11 +346,12 @@ OWNER_AFTER_S = 7200  # ...and Ayman only this late, once; in his quiet hours it
 async def _queue_wait(
     db: Database, c: Any, host: str, m: dict[str, Any], prev: dict[str, Any]
 ) -> list[tuple[str, int, str]]:
-    """Tell of a long queue wait. Once per episode each (an episode: reports in a row that carry a wait, with one over LEAD_AFTER_S), however
+    """Tell of a long queue wait. Once per episode each, Ayman by the rule of say_once (an episode: reports in a row that carry a wait, with one over LEAD_AFTER_S), however
     many jobs take their turn at being the oldest. `m` is about to be stored, in the same transaction, and carries who has been told.
     Returns what to publish once it is committed: (room, seq, to whom)."""
-    wait = m.get("queue")
+    wait, at = m.get("queue"), datetime.now(UTC)
     if not wait:
+        await say_once.good(c, "queue_wait", host, at, clear=False)
         return []
     told = dict(prev.get("queue_told") or {})
     if (
@@ -378,7 +379,12 @@ async def _queue_wait(
         )
         told["leads"] = [*told.get("leads", []), lead["a"]]
         out.append((room, seq, lead["a"]))
-    if wait["waited_s"] >= OWNER_AFTER_S and not told.get("owner"):
+    late = wait["waited_s"] >= OWNER_AFTER_S
+    if late and told.get("owner"):  # told by a hub that kept no record
+        await say_once.seed(c, "queue_wait", host, at)
+    if late:
+        told["owner"] = True  # he knows of it, from this report or from one in the last 6 hours
+    if late and (await say_once.bad(c, "queue_wait", host, at)).tell:
         top = ", ".join(f"{t['name']} {t['bytes'] / 2**30:.1f} GB" for t in m.get("top", [])[:3])
         seq = await system_posts.dispatch_owner(
             c,
@@ -387,7 +393,6 @@ async def _queue_wait(
             cls=attention.INTERRUPT,
             subject=f"queue-wait:{host}",
         )
-        told["owner"] = True
         out.append((system_posts.OWNER_ROOM, seq, system_posts.OWNER))
     m["queue_told"] = told
     return out
@@ -410,8 +415,8 @@ async def report(
     waits: list[tuple[str, int, str]] = []
 
     async def store(c: Any) -> bool:
-        """True = an alarm began with this report. The owner hears of it when it starts; while it lasts it is a line in the daily
-        digest (vitals.still_on)."""
+        """True = the owner is to hear of its overload (say_once); while it lasts it is a line in the daily digest
+        (vitals.still_on)."""
         began = None
         row = await db.fetchone("SELECT metrics FROM machines WHERE host=?", (host,))
         prev = cm.loads(row["metrics"], {}) if row else {}
@@ -432,7 +437,13 @@ async def report(
             " ON CONFLICT(host) DO UPDATE SET last_report_at=excluded.last_report_at, metrics=excluded.metrics",
             (host, ts, json.dumps(clean_m, separators=(",", ":"))),
         )
-        return bool(clean_m.get("alert")) and not began
+        at = datetime.now(UTC)
+        if clean_m.get("alert"):
+            if began:  # told by a hub that kept no record
+                await say_once.seed(c, "overload", host, at)
+            return (await say_once.bad(c, "overload", host, at)).tell
+        await say_once.good(c, "overload", host, at, clear=False)
+        return False
 
     if clean_m.get("alert"):
         # told and remembered in one transaction: a notice that failed is tried again with the next report, and of two reports at
