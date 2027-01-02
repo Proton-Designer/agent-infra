@@ -105,13 +105,14 @@ async def check_librarian(
     since = _parse(state["last_pass_at"])
     # item 15: finished cards' decisions that wait are work for a pass, with or without a changed note
     cards_due = await decisions.due(db, now)
+    projects_due = await decisions.projects_due(db)
     timer_due = now - since >= interval and (changed > 0 or pass_when_idle)
-    early_due = changed >= early_changes or cards_due > 0
+    early_due = changed >= early_changes or cards_due > 0 or projects_due > 0
     if (
         gate is not None
     ):  # TASK-227: all of work, quota, Ayman idle, lock free; every decision is logged
         blocked = await librarian_gate.decide(
-            db, gate, changed or cards_due, LIBRARIAN, DM_ROOM, now
+            db, gate, changed or cards_due or projects_due, LIBRARIAN, DM_ROOM, now
         )
         if blocked is not None:
             librarian_gate.record(gate, blocked, changed, now)
@@ -135,6 +136,8 @@ async def check_librarian(
     text = f"review pass due ({changed} notes changed since {_ts(since)})"
     if cards_due:
         text += f"; decisions of {cards_due} finished cards wait (new_decisions)"
+    if projects_due:
+        text += f"; {projects_due} projects have no current note (new_decisions)"
     ts = _ts(now)
     async with db.write() as c:
         # the pass is taken first: only while the state is still the one this was worked out from

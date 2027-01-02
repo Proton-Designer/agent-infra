@@ -9,7 +9,7 @@ import pytest
 
 from hub.auth import scopes as sc
 from hub.auth.deps import AuthContext
-from hub.brain import decisions
+from hub.brain import decisions, gaps
 from hub.messages import system_posts
 from hub.rooms.errors import HubError
 from tests.auth.conftest import hub  # noqa: F401
@@ -100,3 +100,34 @@ async def test_an_outcome_ends_it_and_is_told_with_the_card(on):
     assert "green" not in str(
         [dict(r) for r in await on.db.fetchall("SELECT * FROM brain_decisions")]
     )
+
+
+async def test_projects_without_a_current_note_go_to_the_librarian_once_per_comparison(
+    on, monkeypatch
+):
+    monkeypatch.setattr(decisions, "PROJECTS", True)
+
+    async def compared(day: str, **found) -> None:
+        row = json.dumps({"day": day, "say_on": None, "found": {"why": None, **found}})
+        async with on.db.write() as c:
+            await c.execute(
+                "INSERT INTO hub_state(key, value, updated_at) VALUES (?,?,'')"
+                " ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (gaps.STATE_KEY, row),
+            )
+
+    mine, theirs = {"subject": "crew", "kinds": ["team"]}, {"subject": "other", "kinds": ["team"]}
+    await compared("2027-01-02", no_note=[mine, theirs], old=[])
+    assert await decisions.projects_due(on.db) == 1  # only the listed team's is the librarian's
+    got = await decisions.new(on.db, who("librarian"), 20, NOW)
+    assert [(p["project"], p["why"], p["write"]) for p in got["projects"]] == [
+        ("crew", "no note", True),
+        ("other", "no note", False),
+    ]
+    assert await decisions.projects_due(on.db) == 0  # the same comparison calls no second pass
+    await compared("2027-01-03", no_note=[mine], old=[])
+    assert await decisions.projects_due(on.db) == 1
+    async with on.db.write() as c:  # notes that could not be read: no lists, so no work
+        await c.execute("DELETE FROM hub_state WHERE key=?", (gaps.STATE_KEY,))
+    await compared("2027-01-04", no_note=[], old=[])
+    assert await decisions.projects_due(on.db) == 0

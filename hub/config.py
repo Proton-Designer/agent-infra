@@ -196,7 +196,7 @@ class Settings(BaseSettings):
     deadman: Literal["off", "on"] = "off"
 
     # once a day: live projects against the notes of the Brain; at most one line a week in the daily digest (hub/brain/gaps.py)
-    brain_gaps: Literal["off", "on"] = "off"
+    brain_gaps: Literal["off", "on", "librarian"] = "off"
 
     # what repeats opens a card (hub/machines/incidents.py): `on` opens it; anything else only says "would open" on the System page
     incident_cards: str = ""

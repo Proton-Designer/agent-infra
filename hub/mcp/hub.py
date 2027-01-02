@@ -113,7 +113,7 @@ def offered(reduced: bool) -> dict[str, Any]:
             continue  # TASK-241
         if name in ("ledger_add", "ledger_read") and not ledger.ON:
             continue  # TASK-243
-        if name in decisions.decisions.TOOLS and not decisions.decisions.TEAMS:
+        if name in decisions.decisions.TOOLS and not decisions.decisions.on():
             continue  # item 15: off until it names teams
         if name == "get_card" and not cards.enabled():
             continue  # W2-15
