@@ -115,6 +115,9 @@ async def test_orders_follow_the_card_and_the_card_shows_what_the_host_saw(tmp_p
         assert await hub_side.orders(db, "kg2", "mini", now) == {}  # off
         hub_side.NAMED = (card,)  # one card, to try it
         assert await hub_side.orders(db, "kg2", "mini", now) == {"make": [{"card": card}]}
+        await hub_side.report(db, state, OWNER, "kg2", card, "mini", {"error": "no git"}, now)
+        assert await hub_side.orders(db, "kg2", "mini", now + timedelta(minutes=2)) == {}
+        assert "make" in await hub_side.orders(db, "kg2", "mini", now + timedelta(minutes=11))
 
         async def seen(at: datetime, **got) -> None:
             await hub_side.report(db, state, OWNER, "kg2", card, "mini", got, at)

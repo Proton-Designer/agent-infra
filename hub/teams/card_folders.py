@@ -18,6 +18,7 @@ from hub.teams import common as cm
 
 KEY = "card_folder:"
 AGAIN = timedelta(seconds=60)  # a folder is looked at, or tried for removal, this often
+RETRY_MAKE = timedelta(minutes=10)  # one that could not be made
 OVER = ("completed", "canceled", "failed")
 FILES_MAX = 100
 NAMED: tuple[str, ...] = ()
@@ -48,13 +49,14 @@ async def orders(
         kept = json.loads(r["kept"]) if r["kept"] else None
         if kept and kept.get("host") != host:
             continue
-        due = not kept or kept.get("at", "") <= _iso(now - AGAIN)
+        failed = kept is not None and not kept.get("base") and not kept.get("gone")
+        due = not kept or kept.get("at", "") <= _iso(now - (RETRY_MAKE if failed else AGAIN))
         wanted = team_id in NAMED or r["id"] in NAMED
         if (
             r["state"] == "working"
             and r["assignee_id"]
             and wanted
-            and (not kept or kept.get("gone"))
+            and (not kept or failed or kept.get("gone"))
         ):
             if due:
                 out.setdefault("make", []).append({"card": r["id"]})
