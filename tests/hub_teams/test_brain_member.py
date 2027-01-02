@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
+from typing import Any
 
 from hub_teams import launcher
 from hub_teams.registry import Registry
@@ -66,7 +67,7 @@ def test_a_team_saved_without_the_right_gets_it_from_the_hubs_word(tmp_path, mon
         written.append(m.agent_id)
         launcher.write_member_files(s, m, HUB)
 
-    host = SimpleNamespace(
+    host: Any = SimpleNamespace(
         reg=reg,
         launcher=SimpleNamespace(write_files=write_files),
         log=lambda *a, **k: None,
@@ -76,7 +77,8 @@ def test_a_team_saved_without_the_right_gets_it_from_the_hubs_word(tmp_path, mon
     host._brain_said[spec.slug] = {who}
     got = TeamSupervisor.brain_rights(host, spec, "running")
     assert written == [who] and got.members[0].brain
-    assert reg.load(spec.slug)[0] == got
+    saved = reg.load(spec.slug)
+    assert saved and saved[0] == got
     mcp = json.loads((launcher.member_dir(got, got.members[0]) / "mcp.json").read_text())
     assert "brain" in mcp["mcpServers"]
     assert TeamSupervisor.brain_rights(host, got, "running") is got and written == [who]  # once
