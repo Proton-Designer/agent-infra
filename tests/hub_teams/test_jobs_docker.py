@@ -141,6 +141,43 @@ def test_one_that_has_the_turn_and_no_slot_yet_gives_it_to_an_urgent_one(w):
     wait_for(lambda: w.up("ordinary"))
 
 
+def test_one_that_waits_for_its_lane_s_slot_lets_a_job_that_can_start_go_first(w):
+    w.job("eng1", "walk", lane="drill")  # the one drill slot, and nothing of Docker
+    wait_for(lambda: w.up("walk"))
+    w.job("eng2", "drill", "--docker", "--urgent", lane="drill")  # urgent, and still only waiting
+    wait_for(lambda: (w.status()["docker"]["holder"] or {}).get("what") == "drill")
+    w.job("eng3", "neo4j", "--docker")
+    wait_for(lambda: w.up("neo4j"))
+    assert not w.up("drill")
+    w.end("walk")
+    w.job("eng4", "later", "--docker")
+    wait_for(lambda: w.why("later") != "")
+    w.end("neo4j")
+    wait_for(lambda: w.up("drill"))  # its slot is free again: urgent before the ordinary one
+    assert not w.up("later")
+    w.end("drill")
+    wait_for(lambda: w.up("later"))
+    w.end("later")
+
+
+def test_the_release_keeps_the_turn_while_it_waits_for_a_slot(w):
+    w.env["AGENT_JOBS_TEST_SLOTS"] = "1"
+    (w.jobs / jobs.LINE_FILE).write_text(json.dumps({"at": time.time(), "cards": {CARD: {"team": "one"}}, "branches": {}, "members": {}}))  # fmt: skip
+    (w.jobs / jobs.MARK_FILE).write_text(json.dumps({"one": {"card": CARD, "at": time.time()}}))
+    w.job("eng1", "plain")
+    wait_for(lambda: w.up("plain"))
+    w.job("lead", "release", "--docker", "--card", CARD)
+    wait_for(lambda: (w.status()["docker"]["holder"] or {}).get("what") == "release")
+    w.job("eng2", "walk", "--docker", lane="drill")  # its slot is free: it waits all the same
+    wait_for(lambda: w.why("walk").startswith("Docker is in use by lead"))
+    assert not w.up("walk")
+    w.end("plain")
+    wait_for(lambda: w.up("release"))
+    w.end("release")
+    wait_for(lambda: w.up("walk"))
+    w.end("walk")
+
+
 def test_too_little_room_waits_and_says_so_until_there_is_room(w):
     w.docker.write_text("120")
     proc = w.job("eng1", "big", "--docker")
