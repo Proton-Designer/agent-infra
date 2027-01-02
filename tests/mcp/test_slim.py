@@ -226,6 +226,12 @@ def test_two_teams_keep_their_own_words_and_a_room_i_am_not_in_says_so():
     assert (
         "display_name" not in got["how"]
     )  # an agent from outside is not told of names it never gets
+    named = [
+        {**row("a", ""), "display_name": n, "label": lab}
+        for n, lab in (("a", "a"), ("Ann", "Ann"), ("Ann", "a"), ("Ann", "Ann (a)"), ("a", "b"))
+    ]
+    shown = [(r.get("display_name"), r.get("label")) for r in slim.agents(named)["agents"]]
+    assert shown == [(None, None), ("Ann", None), ("Ann", "a"), ("Ann", "Ann (a)"), (None, "b")]
     room = {
         "id": "r",
         "name": "#r",

@@ -104,9 +104,12 @@ def agents(rows: list[dict[str, Any]]) -> dict[str, Any]:
     told: set[str] = set()
     out = []
     for r in rows:
-        item = {k: v for k, v in r.items() if not (k in ("display_name", "label") and v == r["id"])}
-        if item.get("label") == item.get("display_name"):
-            item.pop("label", None)
+        item = dict(r)
+        # the label warns of a name that looks like another's: it goes only where it says the very same as the name itself
+        if "label" in r and r["label"] == r["display_name"]:
+            del item["label"]
+        if r.get("display_name") == r["id"]:
+            del item["display_name"]
         if r["id"] in shape:
             item["reach_note"] = letter.get(shape[r["id"]], r["reach_note"])
         who, sep, words = (r.get("purpose") or "").partition(TEAM_WORDS)
