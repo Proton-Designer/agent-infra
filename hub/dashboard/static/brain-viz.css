@@ -16,6 +16,7 @@
 .bv-canvas.two-d canvas { touch-action:none; cursor:grab; } .bv-stage.grabbing .bv-canvas.two-d canvas { cursor:grabbing; } .bv-canvas.two-d:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; } .bv-canvas.two-d.by-pointer:focus-visible { outline:none; }
 .bv-hint2d { position:absolute; z-index:4; left:50%; bottom:34px; transform:translateX(-50%); font-size:11.5px; color:var(--muted); white-space:nowrap; max-width:calc(100% - 20px); overflow:hidden; text-overflow:ellipsis; pointer-events:none; } .bv-hint2d[hidden] { display:none; }
 .bv-toolbar button[hidden] { display:none; }
+#bv-view { display:none; }
 .bv-tools { position:absolute; z-index:5; top:10px; left:10px; right:60px; display:flex; flex-direction:column; gap:6px; pointer-events:none; }
 .bv-toolbar { display:flex; flex-wrap:wrap; gap:6px; align-items:center; pointer-events:none; }
 .bv-toolbar > * { pointer-events:auto; }
@@ -30,6 +31,7 @@
 .bv-status { position:absolute; z-index:4; left:10px; bottom:8px; right:10px; display:flex; align-items:center; gap:8px; font-size:12px; color:var(--muted); pointer-events:none; }
 .live-dot { width:8px; height:8px; border-radius:50%; background:var(--muted); flex:none; } .live-dot.on { background:var(--ok); box-shadow:0 0 0 3px var(--ok-soft); } .live-dot.err { background:var(--warn); }
 .bv-msg { pointer-events:none; position:absolute; z-index:6; inset:0; display:flex; align-items:center; justify-content:center; text-align:center; padding:24px; color:var(--muted); }
+.bv-msg details { pointer-events:auto; margin-top:8px; font-size:12px; }
 .bv-msg[hidden] { display:none; } .bv-msg b { color:var(--fg); } .bv-msg button { margin-top:10px; pointer-events:auto; }  /* the toolbar under a message stays usable */
 .bv-card { position:absolute; z-index:7; right:10px; bottom:34px; width:min(340px, calc(100% - 20px)); max-height:62%; overflow:auto; padding:12px 14px; background:var(--s1); border:1px solid var(--line2); border-radius:var(--r); box-shadow:var(--shadow); }
 .bv-card[hidden] { display:none; }
@@ -65,7 +67,7 @@
   .bv-panel.open { transform:none; }
   .bv-panel .bv-collapse { display:none; }
   .bv-body.collapsed { grid-template-columns:minmax(0,1fr); }
-  .bv-toolbar { flex-wrap:wrap; }  /* every choice in sight: a row that scrolled sideways read as cut off */
+  .bv-toolbar { flex-wrap:wrap; } #bv-view { display:inline-block; } .bv-toolbar:not(.open) > :not(#bv-view) { display:none; }  /* a phone: one button opens the view choices, the graph keeps its room */
   .bv-toolbar > * { flex:none; } .bv-toolbar > button { min-height:44px; }
   .bv-chips { flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none; max-height:none; pointer-events:auto; } .bv-chip { flex:none; } .bv-legend { display:none; }
   .bv-card { bottom:54px; max-height:44%; }
