@@ -40,6 +40,10 @@ BY_PYTHON = (
     "`uv sync` cannot do that by itself: reinstall the Python it was made from, or move .venv aside and run "
     "`uv sync --frozen --no-dev` in the deploy folder."
 )
+# a plain sync takes a half-there package for installed, and so does a deploy's
+BY_REINSTALL = (
+    "Once there is a network: `uv sync --frozen --no-dev --reinstall` in the deploy folder."
+)
 BY_RELEASE = (
     "That points at the release rather than the network: a deploy of a fixed release mends it."
 )
@@ -254,10 +258,10 @@ def work(data: str, deploy: str) -> int:
                 if not _sync(uv, deploy, extra, left):
                     # only this one puts a half-there package in again: if it did not go through, the release is not to blame
                     if extra == ["--reinstall"] and still and still.startswith(MISSING):
-                        failed, by_hand = (
-                            f"{still}, and uv could not put the packages in again (no network?)",
-                            BY_SYNC,
+                        failed = (
+                            f"{still}, and uv could not put the packages in again (no network?)"
                         )
+                        by_hand = BY_REINSTALL
                     continue
                 # a longer look than the keeper's own: nothing is compiled yet in a folder that was just filled
                 still = broken(deploy, run, imports=True, wait=60)
