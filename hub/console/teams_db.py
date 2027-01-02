@@ -297,7 +297,7 @@ class DbTeams(td.TeamsSource):
             ms = [
                 {**m, "status": "offline"} for m in ms
             ]  # a closed laptop: nobody there is working
-        else:
+        elif str(t.get("status") or "") != "provisioning":
             down = None
         out = {
             **t,

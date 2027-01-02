@@ -74,7 +74,19 @@ async def test_down_says_why_for_a_running_or_paused_team_and_never_for_a_stoppe
         )
         assert got["since"] == down["since"]
     assert tstatus.derive("stopped", [], None, down)["key"] == "stopped"
+    new = tstatus.derive("provisioning", [], None, down)
+    assert (new["key"], new["reason"]) == ("provisioning", "starts when the MacBook wakes")
+    assert tstatus.derive("provisioning", [], None, None)["reason"] == ""
     assert tstatus.derive("running", ["busy"], None, None)["key"] == "working"
+
+
+async def test_a_team_made_on_a_sleeping_machine_says_when_it_starts_on_its_page_and_card(hub):
+    await report(hub, "macbook")
+    await make_team(hub, host="macbook")
+    await report(hub, "macbook", ago_s=600)
+    c = await login(hub)
+    for url in ("/dashboard/agents/teams/kg2", "/dashboard/fragments/teams-grid"):
+        assert "starts when the MacBook wakes" in (await c.get(url)).text, url
 
 
 async def test_the_wizard_offers_a_machine_once_its_supervisor_reported(hub):
