@@ -43,12 +43,22 @@ def run_indexer() -> None:
     data = Path(os.environ["AGENT_INFRA_DATA"])
     flag, emptied, held = (data / n for n in ("indexer-loop-dead", "graph-emptied", "graph-notes"))
     real = Indexer.run_forever
+    away, added = data / "drive-away", []
 
     async def run_until_told(self: Indexer, stop: asyncio.Event | None = None) -> None:
         """The real loop, which the file `indexer-loop-dead` ends with an error, as a fault in it would."""
         loop = asyncio.create_task(real(self, stop))
         while not loop.done() and not flag.exists():
             await asyncio.wait({loop}, timeout=1)
+            # the row google-away-indexer: Google refuses, and a note is added meanwhile. The refusals end with the outage:
+            # nothing may stay queued behind it, or "Google is back" would not be true
+            drive._faults.clear()  # noqa: SLF001
+            if away.exists():
+                drive.fail_next("list_changes", 503, times=1000)
+                if not added:
+                    added.append(
+                        drive.add_file("added while away.md", "x", settings.root_folder_id)
+                    )
             if emptied.exists():  # the row graph-emptied: everything gone from the graph, the indexer's own list stays
                 emptied.unlink()
                 graph.notes.clear()
