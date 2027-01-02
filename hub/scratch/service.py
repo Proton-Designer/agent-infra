@@ -500,6 +500,11 @@ class Pad:
             await self._move(ctx, r, to, now)
         finally:
             self._moving.discard(route_id)
+        after = await self._route(route_id)
+        if (
+            after["state"] == "ask"
+        ):  # the hand-over was refused: it is a question again, and the press says why
+            raise HubError(409, after["why"])
         return names[to]
 
     async def _move(self, ctx: AuthContext, r: aiosqlite.Row, to: str, now: datetime) -> None:

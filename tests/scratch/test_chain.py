@@ -4,11 +4,14 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from hub.console import blocker_pass
 from hub.console.scratch_router import _row
+from hub.rooms.errors import HubError
 from hub.scratch import follow
 from hub.teams import pipeline
-from tests.scratch.conftest import HIM
+from tests.scratch.conftest import HIM, answer
 
 NOW = datetime(2026, 12, 31, 9, tzinfo=UTC)
 LATER = NOW + timedelta(minutes=3)
@@ -186,3 +189,15 @@ async def test_the_second_try_is_never_given_to_the_one_who_is_stuck(pad):
     pad.state.blocker_haiku = Haiku()
     await blocker_pass.sort_one(pad.db, pad.state, datetime.now(UTC))
     assert seen and "agent:solo" in seen[0] and not {"team:build", "agent:build-lead"} & seen[0]
+
+
+# ------------------------------------------------------------------------------------------------ a hand-over that is refused
+async def test_giving_a_note_to_somebody_who_cannot_take_it_says_so(pad):
+    pad.haiku.says = [answer(sure=False)]
+    await pad.add(HIM, "the settings page jumps", NOW)
+    await pad.turn(LATER)
+    (route,) = (await pad.notes(LATER))[0].routes
+    await sql(pad, "UPDATE teams SET room_id=NULL WHERE id='build'")
+    with pytest.raises(HubError, match="could not go there.*no room"):
+        await pad.choose(HIM, route.id, "team:build", LATER)
+    assert (await pad.notes(LATER))[0].state == "ask"
