@@ -112,6 +112,8 @@ class Settings(BaseSettings):
     oauth_split_shared: bool = False
     # CHAT-PERSONAS: several identities behind one cloud connector; a chat passes `persona` (a name) on each call
     chat_keys: bool = False
+    # CLOUD-MEMBERS (item 14): a named cloud chat can be a member of an agent team, with the team tools on its connector
+    cloud_members: bool = False
     # CHAT-NAMES (item 32): may an unnamed chat on a shared connector ask for a name of its own? off | ask (the owner's one tap)
     # | self (by itself: built, and used only on his word)
     chat_names: str = "ask"

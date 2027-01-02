@@ -3,7 +3,7 @@ machines' health reports; the attempt in progress comes from memory (hub/claude_
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import Request
@@ -12,6 +12,7 @@ from hub import claude_signin as signin
 from hub.auth.deps import get_db
 from hub.console import timefmt
 from hub.db.conn import Database
+from hub.delivery import signed_out
 from hub.machines import service as machines
 from hub.teams import common as cm
 
@@ -53,9 +54,14 @@ async def accounts(db: Database, now: datetime | None = None) -> list[dict[str, 
                     "due": signin.due(a, now),
                     "signed_in": a["signed_in"],
                     "here": age <= machines.OFFLINE_S,
+                    "reported": m["last_report_at"],
                 }
             )
     return out
+
+
+def _at(v: str) -> datetime:
+    return datetime.fromisoformat(v.replace("Z", "+00:00"))
 
 
 def _just_done(attempts: Any, row: dict[str, Any]) -> bool:
@@ -77,6 +83,70 @@ async def waiting(
     """The accounts that are in "Needs you": signed out, or due."""
     attempts = getattr(app_state, "signins", None)
     return [r for r in await accounts(db, now) if r["due"] and not _just_done(attempts, r)]
+
+
+LIST_AGE = timedelta(seconds=330)  # how old a machine's list of accounts can be when it reports it
+
+
+async def told(
+    db: Database, app_state: Any, owner: str, now: datetime, *, shown: bool
+) -> list[int]:
+    """The unread messages to him about an account that need no item of their own: its row says it (`shown`: this page has the
+    rows), or the account is signed in by now. They stay unread in Chat. One that names an agent is about that agent and stays."""
+    said = await db.fetchall(
+        "SELECT m.seq, m.created_at, json_extract(m.data,'$.host') AS host, json_extract(m.data,'$.account') AS label"
+        " FROM members mb JOIN rooms r ON r.id=mb.room_id AND r.kind='dm'"
+        " JOIN messages m ON m.room_id=mb.room_id AND m.seq > mb.last_read_seq AND m.sender_id != mb.agent_id"
+        " WHERE mb.agent_id=? AND json_extract(m.data,'$.kind')='claude_signin' AND json_extract(m.data,'$.agent') IS NULL",
+        (owner,),
+    )
+    if not said:
+        return []
+    attempts = getattr(app_state, "signins", None)
+    known = {(a["host"], a["label"]): a for a in await accounts(db, now)}
+    out = []
+    for m in said:
+        a = known.get((m["host"], m["label"]))
+        if a is None:
+            continue
+        if a["due"] and not _just_done(attempts, a):
+            settled = shown
+        else:  # a list from before the message does not say that it is over
+            settled = _just_done(attempts, a) or _at(a["reported"]) - _at(m["created_at"]) > LIST_AGE  # fmt: skip
+        if settled:
+            out.append(m["seq"])
+    return out
+
+
+async def teams_out(
+    db: Database, app_state: Any, now: datetime, only: str | None = None
+) -> dict[str, str]:
+    """The running teams that cannot work for want of a sign-in: "all" (the account the team runs on is signed out) or "some" (the
+    last turn of a member failed on it). Which account a session of an adopted team uses is not known here."""
+    attempts = getattr(app_state, "signins", None)
+    gone = {
+        (a["host"], a["label"])
+        for a in await accounts(db, now)
+        if not a["signed_in"] and not _just_done(attempts, a)
+    }
+    marked = await signed_out.marked(db, now.timestamp())
+    if not gone and not marked:  # nearly always
+        return {}
+    out = {}
+    for t in await db.fetchall(
+        "SELECT id, host, mode, policies FROM teams WHERE status='running' AND (? IS NULL OR id=?)",
+        (only, only),
+    ):
+        label = str(cm.loads(t["policies"], {}).get("claude_account") or "main")
+        if t["mode"] != "adopted" and (t["host"], label) in gone:
+            out[t["id"]] = "all"
+            continue
+        members = await db.fetchall(
+            "SELECT agent_id FROM team_members WHERE team_id=? AND removed_at IS NULL", (t["id"],)
+        )
+        if any(m["agent_id"] in marked for m in members):
+            out[t["id"]] = "some"
+    return out
 
 
 async def rows(request: Request) -> list[dict[str, Any]]:

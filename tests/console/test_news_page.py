@@ -33,7 +33,7 @@ async def test_home_shows_the_newest_day_and_nothing_before_the_first(hub, c):  
     assert "The first list comes after 6 AM." in (await c.get(URL)).text  # true before 6 too
     await story(hub, "a", day="2026-12-30", line="Yesterday’s")
     await story(hub, "b", line=EVIL)
-    page = (await c.get("/dashboard/home-next/body")).text
+    page = (await c.get("/dashboard/home-next")).text  # the news lines stand above what is redrawn
     assert 'data-qa="news"' in page and "Yesterday’s" not in page and EVIL not in page
 
 

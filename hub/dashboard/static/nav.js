@@ -149,6 +149,8 @@
       if (!a || !b || !b.firstElementChild || a.querySelector("details[open]") || a.innerHTML === b.innerHTML) return;
       a.innerHTML = b.innerHTML; if (win.htmx) win.htmx.process(a);
     });
+    var ta = doc.querySelector(".top-ask"), tb = next.querySelector(".top-ask");  // NEW-HOME: Home's ask bar lives in the header
+    if (ta && tb && win.htmx && (ta.firstElementChild || tb.firstElementChild)) win.htmx.swap(ta, tb.innerHTML, { swapStyle: "innerHTML", swapDelay: 0, settleDelay: 0 });
     [".side .nav a", ".tabbar a, .tabbar button"].forEach(function (sel) { copyLinks(next, sel); });
   }
   var loadedOnce = {}, ready = Promise.resolve();

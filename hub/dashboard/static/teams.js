@@ -91,6 +91,7 @@
     go.disabled = true; err.hidden = true;
     post(form.getAttribute("action"), new FormData(form)).then(function (r) { return r.text().then(function (h) { return [r.ok, h]; }); }).then(function (x) {
       if (!x[0]) { failed(errText(x[1])); refresh("#hier"); return; }
+      if ($("[data-added]")) { location.reload(); return; }   // Activity's list of added members is drawn with the page
       closeDrawer(); refresh("#hier,#team-controls");
     }).catch(function () { failed("The request did not reach the hub. Try again."); });
   });

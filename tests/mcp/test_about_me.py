@@ -49,7 +49,7 @@ async def test_an_agent_learns_its_name_and_is_asked_for_a_purpose_until_it_has_
             assert "purpose" not in me and "orders" not in me
         await a.call_tool("register_self", {"purpose": "reviews diffs"})
         me = parse(await a.call_tool("whoami", {}))["about_me"]
-        assert (me["purpose"], me["purpose_from"]) == ("reviews diffs", "written for you")
+        assert (me["purpose"], me["purpose_from"]) == ("reviews diffs", "your own words")
         assert "to_do" not in me
 
 

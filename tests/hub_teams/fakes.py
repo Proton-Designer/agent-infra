@@ -32,6 +32,9 @@ class FakeHub:
             self.fail[name] -= 1
             raise ApiError(500, "boom", "injected failure")
 
+    def team_status(self, team_id: str) -> str:
+        return ""  # no record of the team: nothing to compare the host with
+
     def list_requested_runs(self, host: str):
         return [r for r in self.requested if r["id"] not in self.claimed]
 
@@ -104,6 +107,9 @@ class FakeHub:
         self.calls.append(("signin_state", attempt, body.get("state")))
 
     def job_line(self, host):
+        return {}
+
+    def away_jobs(self, host, body):
         return {}
 
     def sleepers(self, host):

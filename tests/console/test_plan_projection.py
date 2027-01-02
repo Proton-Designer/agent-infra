@@ -120,10 +120,11 @@ def test_the_status_legend_folds_behind_a_key_at_phone_width_only():
 
 
 @pytest.mark.guard
-def test_the_plan_meter_is_on_home_only():
+def test_the_plan_meter_has_these_places_only():
     pages = ROOT / "hub/dashboard/templates/console"
     included = sorted(
         p.name for p in pages.rglob("*.html") if '"console/_plan_meter.html"' in p.read_text()
     )
-    assert included == ["_body.html", "_home_cards.html"]  # the present Home and the Board's
+    # the old Home, the Board's, and (NEW-HOME) the box a press on the side menu's plans opens
+    assert included == ["_body.html", "_home_cards.html", "_side_plan.html"]
     assert "plan_meter" not in (ROOT / "hub/console/agents_router.py").read_text()
