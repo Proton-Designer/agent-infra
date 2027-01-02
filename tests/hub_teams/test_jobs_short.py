@@ -4,8 +4,10 @@ it turns out not to be short."""
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -63,14 +65,56 @@ def test_it_passes_an_ordinary_run_and_never_an_urgent_full_check(env):  # noqa:
     (env.dir / "Makefile").write_text("check:\n\ttrue\n")
     (env.dir / "docker-free").write_text("2000")
     env.env["AGENT_JOBS_DOCKER_FREE_FILE"] = str(env.dir / "docker-free")
-    check = env.start("test", "--urgent", "--what", "release", "--", "make", "-C", str(env.dir), "check")  # fmt: skip
+    check = env.start("test", "--urgent", "--what", "release", "--", "sh", "-c", f"cd {env.dir} && make check")  # fmt: skip
     assert wait(lambda: len(env.status()["heavy"]["queued"]) == 2, 25)
     after = short(env, "after", 0)
-    assert wait(lambda: waits(env) == ["waiting: an urgent full check goes first"])
+    assert wait(lambda: waits(env) == ["waiting: a full check goes first"])
     time.sleep(1)
     assert "start-after" not in lines(env)
     swap(env.pressure, "1")
     assert check.wait(30) == 0 and after.wait(15) == 0
+
+
+def test_an_ordinary_full_check_is_not_passed_for_ever(env):  # noqa: F811
+    def ticket(**entry) -> None:
+        """Another copy's waiting job: its ticket is held by this process."""
+        queue = env.dir / "jobs" / "heavy.queue"
+        queue.mkdir(parents=True, exist_ok=True)
+        for old in queue.iterdir():
+            old.unlink()
+        me = {"who": "x", "what": "x", "lane": "test", "pid": os.getpid(), "order": jobs.ORDER}
+        held.append(jobs._make_ticket(queue / f"{int(time.time() * 1e9):020d}.{os.getpid()}", me | entry))  # fmt: skip
+
+    held: list[int] = []
+    env.pressure.write_text("2")
+    try:
+        for entry, goes in (
+            ({"check": True, "since": time.time() - 600}, True),
+            ({"check": True, "since": time.time() - 1300}, False),
+            ({"long": True, "urgent": True, "since": time.time()}, False),  # an older copy's
+            ({"long": True, "since": time.time() - 1300}, True),
+        ):
+            ticket(**entry)
+            p = short(env, "s", 0)
+            if goes:
+                assert p.wait(15) == 0, entry
+            else:
+                assert wait(lambda: waits(env) == ["waiting: a full check goes first"]), entry
+                p.terminate()
+                p.wait(10)
+    finally:
+        for fd in held:
+            os.close(fd)
+
+
+def test_a_command_that_needs_docker_is_never_short(env):  # noqa: F811
+    (env.dir / "Makefile").write_text("check:\n\ttrue\n")
+    (env.dir / "docker-free").write_text("2000")
+    env.env["AGENT_JOBS_DOCKER_FREE_FILE"] = str(env.dir / "docker-free")
+    env.pressure.write_text("2")
+    env.start("test", "--short", "--", "sh", "-c", f"cd {env.dir} && make check")
+    assert wait(lambda: waits(env, "heavy") == ["holding: memory pressure is warn"], 30)
+    assert waits(env) == []
 
 
 def test_one_that_runs_too_long_or_holds_too_much_is_ended_and_told(env):  # noqa: F811
@@ -107,7 +151,7 @@ def repo(tmp_path, monkeypatch):
     for n in "abcd":
         (tmp_path / "tests" / f"test_{n}.py").write_text(PASSES)
     (tmp_path / "tests" / "test_walk.py").write_text(
-        "from tests.console.browser_page import page\n"
+        "from tests.console." + "browser_page import page\n"
     )
     (tmp_path / "tests" / "test_db.py").write_text("import testcontainers\n")
     return tmp_path
@@ -144,6 +188,36 @@ def test_what_counts_as_short(repo, line, is_short):
     import shlex
 
     assert jobs._is_short(shlex.split(line.format(repo=repo))) is is_short
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "from tests.sub.test_graph_live import connection, g",
+        "from tests.sub import test_graph_live",
+        "from tests.sub import (\n    helper,\n    test_graph_live,\n)",
+        "import tests.sub.test_graph_live",
+        "from tests.sub.starts import db",
+        "from .test_db import db",
+    ],
+)
+def test_a_database_started_by_a_file_it_imports_from_counts(repo, line):
+    (repo / "tests" / "sub" / "test_graph_live.py").write_text("x = 1\n")
+    (repo / "tests" / "sub" / "helper.py").write_text("x = 1\n")
+    (repo / "tests" / "sub" / "starts.py").write_text("import testcontainers\n")
+    test = repo / "tests" / "test_a.py"
+    test.write_text("from tests.sub.helper import x\n" + PASSES)
+    assert jobs._is_short(["pytest", "tests/test_a.py"])
+    test.write_text(f"{line}\n{PASSES}")
+    assert not jobs._is_short(["pytest", "tests/test_a.py"])
+
+
+def test_our_own_live_tests_are_not_short(monkeypatch, tmp_path):
+    monkeypatch.setenv("AGENT_JOBS_DIR", str(tmp_path))
+    monkeypatch.chdir(Path(jobs.__file__).resolve().parents[1])
+    for name in ("brain/test_graph_live", "brain/test_scope_live", "brain/test_mcp_reader_live"):
+        assert not jobs._is_short(["pytest", f"tests/{name}.py"]), name
+    assert jobs._is_short(["pytest", "tests/hub_teams/test_history.py"])
 
 
 def test_a_conftest_that_can_start_containers_keeps_its_tests_out(repo):

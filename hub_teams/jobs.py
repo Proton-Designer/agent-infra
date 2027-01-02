@@ -22,7 +22,8 @@ held for memory and disk like a test. It is not started from inside a test, buil
 named test files, no folder, no -n, no browser or Docker test, and not too long the last time. It also runs while memory is at
 "warn" (never at critical, never under the disk floor) and beside a full check, for at most $AGENT_JOBS_SHORT_LIMIT_S (180) and
 $AGENT_JOBS_SHORT_MB (700); past either it is ended, told "not short, run it normally", and the same work goes to the test slots
-by itself the next time. While an urgent full check or release check waits in the test line, no short job starts.
+by itself the next time. While an urgent full check or release check waits in the test line, or any full check for 20 minutes, no
+short job starts. A command that needs Docker is never short, whatever is asked.
 
 An idle job: one that holds a test slot, uses under 2 percent of a core for 5 minutes while others wait, is said in `status` and in
 door.jsonl. With `agent-job ask on` its owner also gets one hub message from a job that waits (sent with that job's own hub token),
@@ -630,6 +631,37 @@ _AROUND = (
 _BIG_TEST = re.compile(r"browser_page|\bfind_browser\b|testcontainers|docker_env")
 
 _CONTAINERS = re.compile(r"^\s*(?:from|import)\s+testcontainers", re.M)
+_FROM_TESTS = re.compile(
+    r"^[ \t]*(?:from[ \t]+(tests(?:\.\w+)*|\.\w*)[ \t]+import[ \t]+(\([^)]*\)|[^\n#]*)|import[ \t]+(tests(?:\.\w+)+))", re.M
+)  # fmt: skip
+
+
+def _imported_tests(path: Path, text: str) -> set[Path]:
+    """The files of the tests this one imports from: a fixture that starts a database is often another file's."""
+    out = set()
+    for module, names, whole in _FROM_TESTS.findall(text):
+        module = module or whole
+        parts = [x for x in module.split(".") if x]
+        roots = [path.parent] if module.startswith(".") else [*path.parents]
+        for root in roots:
+            base = root.joinpath(*parts)
+            if base.with_suffix(".py").is_file() and parts:
+                out.add(base.with_suffix(".py"))
+            elif base.is_dir() and (parts or module.startswith(".")):
+                out |= {f for n in re.findall(r"\w+", names) if (f := base / f"{n}.py").is_file()}
+            else:
+                continue
+            break
+    return out
+
+
+def _big_test(path: Path) -> bool:
+    """A browser or a container, started by this file or by one it imports from; and what calls itself live."""
+    text = path.read_text(errors="replace")
+    return any(
+        f.name.endswith("_live.py") or _BIG_TEST.search(f.read_text(errors="replace"))
+        for f in (path, *_imported_tests(path, text))
+    )
 
 
 def _pytest_args(words: list[str]) -> list[str] | None:
@@ -679,7 +711,7 @@ def _is_short(command: list[str], repo: str = "") -> bool:
     if not 0 < len(found) <= SHORT_FILES:
         return False
     try:
-        if any(_BIG_TEST.search(f.read_text(errors="replace")) for f in found):
+        if any(map(_big_test, found)):
             return False
         # a container a conftest.py can start is not named in the test itself: then it must be said with --short
         above = {c for f in found for p in f.parents if (c := p / "conftest.py").is_file()}
@@ -690,11 +722,15 @@ def _is_short(command: list[str], repo: str = "") -> bool:
     return _lengths().get(_length_key(command, repo), 0) < 0.8 * LIMIT_S[SHORT]
 
 
-def _urgent_check_waits() -> bool:
-    """An urgent full check, or the release's own, stands in the test line: the memory a short job takes could hold it there."""
+def _check_goes_first() -> bool:
+    """A full check stands in the test line that the memory of one short job after another could hold there: an urgent one or the
+    release's at once, any other after LONG_AGE_S. `long`: an older copy of this tool writes no `check`."""
     line = _line_file()
     for e in map(_read, _queue(HEAVY)):
-        if e.get("urgent") and (e.get("check") or _released(e) or _marked(e, line)):
+        check = e.get("check") or e.get("long") or _released(e) or _marked(e, line)
+        if e.get("urgent") and check:
+            return True
+        if e.get("check") and clock() - float(e.get("since") or clock()) >= LONG_AGE_S:
             return True
     return False
 
@@ -1136,8 +1172,8 @@ def _wait_turn(pool: str, ticket: Path, waited: list[Path] | None = None, outran
                 f"waiting: {queue.index(ticket) if ticket in queue else len(queue)} ahead"
                 + _running_text(pool)
             )
-        elif pool == SHORT and _urgent_check_waits():
-            why = short = "waiting: an urgent full check goes first"
+        elif pool == SHORT and _check_goes_first():
+            why = short = "waiting: a full check goes first"
         elif pool in NICED and (level := memory_pressure()) >= (4 if pool == SHORT else 2):
             why = short = f"holding: memory pressure is {'critical' if level >= 4 else 'warn'}"
         elif pool in NICED and (full := low_disk()):
@@ -1876,6 +1912,9 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False, car
         return rc
     urgent = urgent or os.environ.get(URGENT) == "1"
     where = _where(command)
+    docker = docker or _needs_docker(
+        command
+    )  # never short: its memory is in Docker's machine, where nobody here sees it
     if lane == "test" and not docker and (short or _is_short(command, where.get("repo", ""))):
         slot = SHORT
     entry = {
@@ -1907,7 +1946,7 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False, car
     dmine: int | None = None
     note = state_dir() / f"{slot}.holder"
     fd, child, started = None, None, 0.0
-    docker = slot != "deploy" and DOCKER not in held and (docker or _needs_docker(command))
+    docker = slot != "deploy" and DOCKER not in held and docker
     dticket, dfd = state_dir() / f"{DOCKER}.queue" / ticket.name, None
     starting, early = False, []  # a stop that lands while the job is being started
 
@@ -2174,7 +2213,8 @@ def main(argv: list[str]) -> int:
             (DRILL, "drill"),
             ("deploy", "deploy"),
         ):
-            lane = s[pool]
+            if (lane := s.get(pool)) is None:
+                continue
             print(
                 f"{name}: {len(lane['slots'])}/{lane['of']} slots in use"
                 if lane["slots"]
