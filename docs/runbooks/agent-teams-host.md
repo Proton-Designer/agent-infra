@@ -226,30 +226,34 @@ restarts nothing ("practice": leftovers only say what a later step would do). It
 ### The clean pass (`python -m scripts.resources_clean`)
 
 Every 30 minutes, installed with the program above. **In practice it deletes nothing**: it writes what it would do to `did.jsonl`
-(the panel's "What it did today") and why everything else stays to `clean-report.json`. In order:
+(the panel's "What it did today") and why everything else stays to `clean-report.json`.
 
-1. trim the Docker disk (`fstrim` in Colima, the same code as `scripts/disk_sweep.py`; deletes nothing): under 25 GB free, or
-   more than 5 GB to give back; at most once an hour.
-   Docker images no container was made from are **listed only**, in the report on every pass (a panel line only under 25 GB
-   free), by tag, and which of them could go
-   comes from a keep list their owner writes, named at install time (`RESOURCES_CLEAN_KEEP_IMAGES_FILE`, and the image names in
-   `RESOURCES_CLEAN_IMAGE_NAMES`; tag = commit): lines `live <commit>`, `before <commit>`, `next <commit>`. With no file, a line
-   that does not fit, no `live` or no `before`, or tags that do not match the list, none is removable; nor is an image newer than
-   the file or younger than 24 hours. Volumes and build cache: Docker's totals are listed. Nothing of Docker is removed or pruned.
-2. finished work folders under `<repo>-wt/`: merged into the pushed main, clean, no process inside, untouched for 24 h;
-3. rebuildable caches (`.venv` with `uv.lock`, `node_modules` with `package-lock.json`) of folders untouched for 24 h: only under
-   25 GB free, the longest idle first. A member's own base folder is never touched.
+- Docker images no container was made from are **listed only**, in the report on every pass (a panel line only under 25 GB
+  free), by tag, and which of them could go comes from a keep list their owner writes, named at install time
+  (`RESOURCES_CLEAN_KEEP_IMAGES_FILE`, and the image names in `RESOURCES_CLEAN_IMAGE_NAMES`; tag = commit): lines
+  `live <commit>`, `before <commit>`, `next <commit>`. With no file, a line that does not fit, no `live` or no `before`, or tags
+  that do not match the list, none is removable; nor is an image newer than the file or younger than 24 hours. Volumes and build
+  cache: Docker's totals are listed. Nothing of Docker is removed or pruned.
+- rebuildable caches (`.venv` with `uv.lock`, `node_modules` with `package-lock.json`) of folders untouched for 24 h: only under
+  25 GB free, the longest idle first. A member's own base folder is never touched.
+
+Finished work folders and the trim of Docker's disk belong to the disk sweep alone (`scripts/disk_sweep.py`): merged, clean,
+unused folders at 04:15, the trim then and hourly under 25 GB free. The console's Pause does not reach the sweep.
 
 Every "freed" figure is what only that folder holds: APFS copies (uv's virtualenvs) share their blocks, so `du` says far more.
 A cache that would free less than 200 MB is left. `--biggest` lists the ten biggest real holders and does nothing else.
 
 **Switch one action on**, after its practice log was checked: BOTH Agent Hub leads run, from the deployed checkout,
-`uv run --frozen python -m hub_teams.resources.control on trim` (also `folders`, `caches`; `off KIND` takes it back, either lead).
+`uv run --frozen python -m hub_teams.resources.control on caches` (`off caches` takes it back, either lead).
 It holds only for the code that is running: each kind has a fingerprint of the files it uses (`control.FILES`), and after an
 update that changed one, that kind is in practice again until both have switched it on anew. Who and when: `switches.json` and
-`switches.jsonl` in the supervisor's folder. `RESOURCES_CLEAN_TRIM`, `_FOLDERS`, `_CACHES` at install time can only hold one
-back (`off` skips it, `practice` keeps it in practice). A job installed before this holds all three in practice: run
+`switches.jsonl` in the supervisor's folder. `RESOURCES_CLEAN_CACHES` at install time can only hold it
+back (`off` skips it, `practice` keeps it in practice). A job installed before this may hold it in practice: run
 `integrations/launchd/install-resources.sh --load` once from the deployed checkout (`status` and `switch` say when one is held).
+
+**Refresh** (`on refresh`, both Agent Hub leads) starts a member again in its own conversation when its session has grown past
+450 MB. It acts for a team only when that team's own lead ran `python -m hub_teams.resources.control join refresh` (`leave
+refresh` ends it; an Agent Hub lead may end it too). Rules: `hub_teams/resources/renew.py`. Never a lead, Jarvis or the librarian.
 
 **Pause** stops every action of the manager at once; the watching goes on. The button on the console's resource panel, or on the
 host `uv run --frozen python -m hub_teams.resources.control pause` (`resume`, `status`). It is a local file (`pause.json`): it

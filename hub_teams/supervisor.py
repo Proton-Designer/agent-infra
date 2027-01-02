@@ -2080,6 +2080,39 @@ class TeamSupervisor:
         said.write_text(json.dumps({"at": now}))  # only once it was really sent
         self.log("disk_low", free=left)
 
+    def check_build_room(self, now: float, free: Callable[[], int] = disk_free) -> None:
+        """Under the floor at which `agent-job` holds tests and builds: the Agent Hub leads and the lead of every team that runs
+        here are told, once a day, what may go and by whom. Nothing of Docker is ever cleared from here."""
+        said = self.reg.base / "build_room.json"
+        left = free()
+        if left >= jobs.MIN_FREE_GB * 1e9:
+            return
+        try:
+            last = float(json.loads(said.read_text())["at"])
+        except (OSError, ValueError, KeyError, TypeError):
+            last = 0.0
+        if now - last < DISK_REPEAT_S:
+            return
+        try:  # the clean pass's own list of half an hour ago at most
+            listed = json.loads((self.reg.base / "clean-report.json").read_text())
+            rows = [str(x).split("\t") for x in listed["docker_listed_only"]["docker_by_its_count"]]
+            cache = next((f", by Docker's count {r[2]} of it unused" for r in rows if r[0] == "Build Cache" and len(r) > 2), "")  # fmt: skip
+        except (OSError, ValueError, KeyError, TypeError):
+            cache = ""
+        line = (
+            f"Disk on {self.host}: {left / 1e9:.1f} GB free, so tests and builds wait. What may go is Docker's build cache{cache}: "
+            "the lead whose builds filled it runs `docker builder prune --filter until=48h` (no -a), with nothing building, and "
+            "lists `docker system df` before and after. Never an image or a volume."
+        )
+        running = [got[0].lead.agent_id for t in self.reg.slugs() if (got := self.reg.load(t)) and got[1] == "running"]  # fmt: skip
+        for who in dict.fromkeys([*resource_control.approvers(), *running]):
+            try:
+                self.api.send_dm(who, line, {"kind": "build_room", "host": self.host})
+            except ApiError as e:  # one that is gone must not keep it from the others
+                self.log("build_room_untold", to=who, error=str(e)[:120])
+        said.write_text(json.dumps({"at": now}))
+        self.log("build_room", free=left)
+
     def check_scratch(self, now: float) -> None:
         """SCRATCH-SWEEP: one DM a day while a scratchpad on this machine stays over its cap after the sweep (scripts/disk_sweep.py
         writes scratch_over.json; its absence means all is within the cap)."""
@@ -2168,6 +2201,7 @@ class TeamSupervisor:
                     )
                 try:
                     self.check_disk(self.clock())
+                    self.check_build_room(self.clock())
                     self.check_scratch(self.clock())
                 except Exception as e:  # noqa: BLE001  tried again next time
                     clean = clean and hub_away(e)

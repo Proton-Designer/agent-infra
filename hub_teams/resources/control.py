@@ -38,8 +38,6 @@ ROOT = Path(__file__).resolve().parents[2]  # the checkout whose code is running
 _ALL = ("hub_teams/resources/control.py", "scripts/resources_clean.py", "scripts/disk_sweep.py")
 # kind of action -> the files it acts by (code and rules). A new kind of action is added here with its files
 FILES = {
-    "trim": _ALL,
-    "folders": (*_ALL, "foundry/ship/worktrees.py"),
     "caches": (*_ALL, "foundry/ship/worktrees.py"),
     # what decides. The restart itself is the supervisor's queue, which a lead's own `member_restart` has used for longer
     "refresh": (

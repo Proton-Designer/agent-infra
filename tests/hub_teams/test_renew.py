@@ -170,7 +170,9 @@ def test_a_team_joins_by_its_own_lead_only_and_an_agent_hub_lead_may_end_it(tmp_
     def join(who, on=True, kind="refresh"):
         return control.join(tmp_path, kind, "blue", "blue-lead-1", who, on)[0]
 
-    assert not join("lead") and not join("blue-engineer-1") and not join("blue-lead-1", kind="trim")
+    assert (
+        not join("lead") and not join("blue-engineer-1") and not join("blue-lead-1", kind="caches")
+    )
     assert join("blue-lead-1")
     assert not control.on_for(tmp_path, "refresh", "blue", "blue-lead-1")  # the two leads did not
     switch(tmp_path)
