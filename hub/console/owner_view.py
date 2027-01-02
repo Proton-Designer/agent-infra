@@ -21,6 +21,21 @@ from hub.messages import system_posts
 from hub.projects import service as projects
 
 BASE = TAILNET_MCP.removesuffix("/mcp")  # reachable on the tailnet only
+
+
+def console_base(settings: Any) -> str:
+    """Where a widget's link opens: the public address when the console is served there (behind the PIN), so that it opens
+    without the tailnet; else the tailnet address."""
+    if (
+        settings
+        and settings.public_enabled
+        and settings.os_public_enabled
+        and settings.public_base_url
+    ):
+        return settings.public_base_url.rstrip("/")
+    return BASE
+
+
 ITEMS, TITLE, TEXT = 20, 30, 300
 OLD = timedelta(hours=24)  # waiting this long is for today
 SECOND_NEEDS = "no reading from the second Claude account yet: a session on it has to report its status-line numbers to the hub"
@@ -76,7 +91,7 @@ async def _due(db: Database, row: dict[str, Any]) -> str | None:
 
 
 async def _item(
-    db: Database, row: dict[str, Any], now: datetime, hide: Callable[[str], str]
+    db: Database, row: dict[str, Any], now: datetime, hide: Callable[[str], str], base: str
 ) -> tuple[tuple, dict[str, Any]]:
     ask = row.get("ask") or {}
     title = plain(hide(row["title"]))
@@ -104,7 +119,7 @@ async def _item(
         "urgency": urgency,
         "waiting_since": _local(since),
         "deadline": _local(due),
-        "link": BASE + href if href.startswith("/") else None,
+        "link": base + href if href.startswith("/") else None,
     }
     # work stopped because of him first, then the nearest deadline, then the longest wait
     return (not stops, due or "9999", since or "9999"), item
@@ -115,7 +130,10 @@ async def needs(db: Database, state: Any, now: datetime | None = None) -> dict[s
     card = await needs_card.build(db, state, system_posts.OWNER, now)
     found = await answerable.split(db, system_posts.OWNER, card["rows"])
     hide = await _hider(db, state)
-    ranked = sorted([await _item(db, row, now, hide) for row in found.answer], key=lambda x: x[0])
+    base = console_base(getattr(state, "settings", None))
+    ranked = sorted(
+        [await _item(db, row, now, hide, base) for row in found.answer], key=lambda x: x[0]
+    )
     return {
         "generated_at": _stamp(now),
         "count": len(ranked),

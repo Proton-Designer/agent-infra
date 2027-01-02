@@ -563,3 +563,15 @@ async def test_the_proxy_vouches_for_the_public_brain_resource_with_the_service_
     gate._brain_key = None
     await rig.client.post("/brain/mcp", json={}, headers=rig.h(tok))
     assert "x-hub-proxy-key" not in rig.brain_calls[-1].headers
+
+
+async def test_a_page_opened_without_a_session_is_kept_for_after_the_pin(rig):
+    page = {"accept": "text/html,application/xhtml+xml"}
+    for path, to in (
+        ("/dashboard", "/os/login"),
+        ("/dashboard/login", "/os/login"),
+        ("/dashboard/work", "/os/login?next=/dashboard/work"),
+        ("/dashboard/%2e%2e/v1/agents", "/os/login"),
+    ):
+        r = await rig.client.get(path, headers=page)
+        assert r.status_code == 303 and r.headers["location"] == to, path

@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from fastapi import APIRouter, Form, Request
+from fastapi import APIRouter, Form, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from hub.agents import service as agents
@@ -14,7 +14,7 @@ from hub.auth.audit import audit
 from hub.auth.deps import get_db
 from hub.auth.limiter import client_ip
 from hub.dashboard import auth
-from hub.dashboard.router import render
+from hub.dashboard.router import render, safe_next
 from hub.os import icons, pin
 
 router = APIRouter(prefix="/os", tags=["os"], include_in_schema=False)
@@ -37,9 +37,9 @@ MANIFEST: dict[str, Any] = {
 
 
 def _login(
-    request: Request, *, error: str | None = None, status: int = 200, wait: int = 0
+    request: Request, *, error: str | None = None, status: int = 200, wait: int = 0, then: str = ""
 ) -> HTMLResponse:
-    resp = render(request, "os_login.html", error=error, wait=wait)
+    resp = render(request, "os_login.html", error=error, wait=wait, then=safe_next(then))
     resp.status_code = status
     resp.headers["Cache-Control"] = "no-store"
     return resp
@@ -53,19 +53,22 @@ async def entry(request: Request) -> Response:
 
 
 @router.get("/login", response_class=HTMLResponse)
-async def login_page(request: Request) -> HTMLResponse:
+async def login_page(request: Request, then: str = Query("", alias="next")) -> HTMLResponse:
     unset = not await pin.has_pin(get_db(request))
     return _login(
         request,
         error="No PIN is set yet: on the Mini run  scripts/prod.sh hub os-pin set"
         if unset
         else None,
+        then=then,
     )
 
 
 @router.post("/login")
 async def login(
-    request: Request, pin_value: str = Form("", alias="pin", max_length=32)
+    request: Request,
+    pin_value: str = Form("", alias="pin", max_length=32),
+    then: str = Form("", alias="next"),
 ) -> Response:
     auth.check_csrf(request, htmx=False)
     db = get_db(request)
@@ -80,21 +83,23 @@ async def login(
             error=f"Too many tries. Try again in {max(1, wait // 60 + 1)} min.",
             status=429,
             wait=wait,
+            then=then,
         )
     if verdict == "unset":
         return _login(
             request,
             error="No PIN is set yet: on the Mini run  scripts/prod.sh hub os-pin set",
             status=503,
+            then=then,
         )
     if verdict != "ok":
         async with db.write() as c:
             await audit(c, None, "os.login_failed", None, {"ip": ip})
-        return _login(request, error="That PIN is not right.", status=401)
+        return _login(request, error="That PIN is not right.", status=401, then=then)
     created = await agents.issue_extra_token(db, "os-pin", "ayman", pin.SESSION_TTL_S)
     async with db.write() as c:
         await audit(c, "ayman", "os.login", None, {"ip": ip})
-    resp = RedirectResponse("/dashboard", status_code=303)
+    resp = RedirectResponse(safe_next(then) or "/dashboard", status_code=303)
     secure = request.headers.get("x-forwarded-proto") == "https" and auth._peer_is_loopback(request)
     resp.set_cookie(
         auth.COOKIE, created.token, max_age=pin.SESSION_TTL_S, httponly=True,
