@@ -192,8 +192,10 @@ async def sheet(
         out["waiting"] = summary + (f" Open cards: {mine}." if mine else "")
     out["brain"] = brain_line(scopes, tier)
     if unnamed:
-        out["reach"] = "Nobody can write to this chat by name until it has one."
-        out["next_step"] = "Get a name of your own first: this answer says how."
+        out["reach"] = "Nobody can write to this chat by name; most chats need none."
+        out["next_step"] = (
+            "Do what your user asks. A name only if others must reach this chat (see above)."
+        )
         return out
     if reached := await reach_line(db, agent_id):
         out["reach"] = reached

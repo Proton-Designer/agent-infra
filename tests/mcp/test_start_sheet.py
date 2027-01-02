@@ -28,11 +28,11 @@ async def start_brief(env: Env, who: str) -> str:
 async def test_every_kind_of_agent_gets_its_sheet_in_one_call(tmp_path):
     async with env_with(tmp_path) as env, env.session(DOOR) as door:
         db = env.app.state.db
-        # a chat with no name yet: nothing calls the shared identity "you", and the next step is a name
+        # a chat with no name yet: nothing calls the shared identity "you", and it is not pushed to ask for a name
         got = await ok(door, "whoami")
         assert "about_me" not in got
         assert (
-            got["start"]["next_step"].startswith("Get a name")
+            got["start"]["next_step"].startswith("Do what your user asks. A name only")
             and "every chat" in got["start"]["waiting"]
             and "for you" not in got["start"]["waiting"]
         )
