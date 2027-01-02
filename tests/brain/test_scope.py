@@ -51,6 +51,7 @@ def test_a_read_that_forgets_a_note_is_refused_before_it_runs():
     assert q.params == {"id": "x", "domains": ["personal"], "deny": ["personal/deen"]}
 
 
+@pytest.mark.guard
 def test_only_the_scope_module_makes_a_query():
     with pytest.raises(scope.UnscopedRead):
         scope.Query("MATCH (n) RETURN n")

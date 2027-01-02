@@ -57,6 +57,7 @@ def given(home: Path) -> Path:
     return home / ".agent-infra" / "agents-approved"
 
 
+@pytest.mark.guard
 def test_every_service_has_a_home_or_a_reason_and_bypass_is_the_orchestrator_alone():
     assert set(accounts.SERVICES) == set(accounts.HOMES) | set(accounts.HEADLESS)
     assert not set(accounts.HOMES) & set(accounts.HEADLESS)
