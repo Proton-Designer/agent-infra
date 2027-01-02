@@ -17,6 +17,7 @@
 /* a narrower computer: the ask bar gets the room first; Teams and Agents are in the left menu */
 @media (min-width:761px) and (max-width:1300px) { .top-ask { flex-basis:360px; min-width:300px; } .top:has(.top-ask > *) .pl-i { display:none; } }
 @media (min-width:761px) and (max-width:1240px) { .top:has(.top-ask > *) .tp:has([data-qa-id="teams"]), .top:has(.top-ask > *) .tp:has([data-qa-id="agents"]) { display:none; } }
+.top-ask-load { height:42px; }  /* its room from the first paint: the page does not move when it arrives */
 .top-reply { margin:8px 16px 0; }
 /* a phone: Chat has its own message box; a second one above it would leave the keyboard no room */
 @media (max-width:760px) { .main:has(#chat) .top-ask { display:none; } }

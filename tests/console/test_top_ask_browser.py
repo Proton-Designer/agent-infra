@@ -85,6 +85,12 @@ def test_the_ask_bar_is_on_every_page_and_chat_keeps_its_keys() -> None:
         page.goto(base + "/dashboard/work", 1.0)
         qa.until(page, f"!!document.querySelector('{BAR}')", "the bar on a phone")
         assert page.js("document.documentElement.scrollWidth") <= 390
+        tall = "document.querySelector('.top').getBoundingClientRect().height"
+        loaded = page.js(tall)  # the room held for the bar before it arrives is the room it takes
+        page.js(
+            "document.querySelector('.top-ask').innerHTML = '<div class=\\'top-ask-load\\'></div>'; 1"
+        )
+        assert abs(page.js(tall) - loaded) <= 2, (page.js(tall), loaded)
     finally:
         qa.stop(browser)
         qa.stop(hub)
