@@ -413,6 +413,8 @@ class Pad:
         else:
             details = f"{r['details']}\n\nFrom Ayman's scratch pad, in Ayman's own words. {who}. {_mark(route_id)}"
         kind, _, target = r["chosen"].partition(":")
+        if kind == "team" and r["by"] == "haiku" and await self._not_running(r, target):
+            return
         try:
             if kind == "team":
                 team = await self.db.fetchone("SELECT lead_agent_id FROM teams WHERE id=?", (target,))  # fmt: skip
@@ -431,6 +433,24 @@ class Pad:
             await self._ask(route_id, f"It could not go there: {e.detail}")
             return
         await self._sent(route_id, out["id"])
+
+    async def _not_running(self, r: aiosqlite.Row, team_id: str) -> bool:
+        """A team that is stopped or paused reads no card: Haiku's choice of one becomes a question. Ayman's own choice stands."""
+        t = await self.db.fetchone("SELECT name, status FROM teams WHERE id=?", (team_id,))
+        if t is None or t["status"] in ("running", "provisioning"):
+            return False
+        guesses = list(dict.fromkeys([r["chosen"], *json.loads(r["guesses"])]))[
+            : router.GUESSES_MAX
+        ]
+        async with self.db.write() as c:
+            await c.execute(
+                "UPDATE scratch_routes SET guesses=? WHERE id=?", (json.dumps(guesses), r["id"])
+            )
+        await self._ask(
+            r["id"],
+            f"{t['name']} is {t['status']}: press it to give it to them all the same, or choose another.",
+        )
+        return True
 
     async def _of_team(self, project_id: str | None, team: str) -> str | None:
         """The project, if this team works on it: a card may only name a project of its own team."""
