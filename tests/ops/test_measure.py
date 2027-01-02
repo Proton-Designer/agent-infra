@@ -332,10 +332,13 @@ async def test_database_work_over_a_second_is_counted_with_its_place(hub, monkey
         "x": {"n": 0, "longest_ms": 0, "sites": {}}
     }
     task = asyncio.create_task(alive._database(hub.db, 0.01))
-    await asyncio.sleep(0.3)
-    task.cancel()
     today = timefmt.ymd(datetime.now(UTC).isoformat())
-    stored = measure.slow_database(_open(hub), today)
+    stored = None
+    async with asyncio.timeout(20):  # until it has written, however busy the machine is
+        while stored is None:
+            await asyncio.sleep(0.02)
+            stored = measure.slow_database(_open(hub), today)
+    task.cancel()
     assert stored is not None and stored["n"] >= 0
 
 
