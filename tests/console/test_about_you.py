@@ -209,6 +209,7 @@ async def test_every_stored_fact_is_listed_and_a_noticed_one_takes_one_yes(hub):
 
 
 async def test_with_nothing_saved_the_hubs_own_names_are_offered_one_tap_each(hub):  # noqa: F811
+    await put(hub, "board_mode", "on")
     c = await login(hub)
     at = "2026-01-01T00:00:00.000Z"
     async with hub.db.write() as w:
