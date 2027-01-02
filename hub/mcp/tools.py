@@ -756,7 +756,7 @@ async def _read(
             break
         shown, truncated = shown[:-1], True  # the newest: it stays unread and comes next time
     if ctx is not None:
-        _gave(ctx, out, shown)
+        await _gave(ctx, out, shown, show_all)
     if mark:  # what is returned, and nothing more
         if scoped or mentions_only:
             await mark_handed(state.db, who.agent_id, shown)
@@ -781,11 +781,14 @@ def _answer(
     return {"note": _note(shown), "messages": shown, **rest}
 
 
-def _gave(ctx: Context, out: dict[str, Any], shown: list[dict[str, Any]]) -> None:
-    """Remember which of these messages the answer holds whole (handed.py)."""
+async def _gave(
+    ctx: Context, out: dict[str, Any], shown: list[dict[str, Any]], asked: bool
+) -> None:
+    """Remember which of these messages the answer holds whole, and count what it does not (handed.py). `asked`: by id or whole."""
     if "legend" in out:
-        handed.gave(ctx, [m for m, line in zip(shown, out["messages"], strict=True) if compact.is_whole(line)])  # fmt: skip
-        handed.left_out(ctx, [m["id"] for m, line in zip(shown, out["messages"], strict=True) if compact.is_left_out(line)])  # fmt: skip
+        again = handed.gave(ctx, [m for m, line in zip(shown, out["messages"], strict=True) if compact.is_whole(line)])  # fmt: skip
+        left, chars = handed.left_out(ctx, [m for m, line in zip(shown, out["messages"], strict=True) if compact.is_left_out(line)])  # fmt: skip
+        await handed.count(ctx, left, chars, again, again if asked else 0)
 
 
 def _note(shown: list[dict[str, Any]]) -> str:
@@ -969,7 +972,7 @@ async def _pages(
     while True:
         out = _answer(who, shown, short, whole, given, next_before=next_before, truncated=truncated)
         if len(shown) < 2 or _fits(out):
-            _gave(ctx, out, shown)
+            await _gave(ctx, out, shown, whole)
             return await _with_parts(state, who, out, shown, whole)
         shown, truncated = shown[1:], True  # the oldest is the first of the next page
         next_before = shown[0]["seq"]
@@ -1002,7 +1005,8 @@ async def get_message(
     who, state = hub_ctx(ctx)
     need(who, "hub:read")
     env = await _one(state, who, message_id)
-    handed.gave(ctx, [env])
+    again = handed.gave(ctx, [env])
+    await handed.count(ctx, again=again, asked=again)
     return {"note": MSG_NOTE, "message": env}
 
 

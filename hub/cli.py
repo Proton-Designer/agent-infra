@@ -363,6 +363,27 @@ def stats_comms(days: int = 7, db: str | None = DbOption) -> None:
     typer.echo(json.dumps(_run(db, go), indent=1))
 
 
+@stats_app.command("history-once")
+def stats_history_once(days: int = 7, db: str | None = DbOption) -> None:
+    """What get_history left out, per day (UTC) and agent: texts, characters saved, how many were whole again within 5 minutes after
+    all, and how many of those were asked for (by id or whole=true). Numbers only."""
+    from hub.mcp import handed
+
+    async def go(d: Database) -> list[dict[str, Any]]:
+        return await handed.report(d, days)
+
+    rows = _run(db, go)
+    typer.echo(
+        f"{'day':<11} {'agent':<32} {'left out':>8} {'chars saved':>11} {'again <5m':>9} {'asked':>6}"
+    )
+    for r in rows:
+        typer.echo(
+            f"{r['day']:<11} {r['agent']:<32} {r['left_out']:>8} {r['chars_saved']:>11} {r['again']:>9} {r['asked']:>6}"
+        )
+    if not rows:
+        typer.echo(f"nothing was left out in the last {days} days")
+
+
 def _show_token(agent_id: str, token: str, expires_at: str | None) -> None:
     typer.echo(f"agent:   {agent_id}")
     typer.echo(f"token:   {token}")

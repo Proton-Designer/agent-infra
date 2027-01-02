@@ -474,6 +474,7 @@ VALUES: tuple[Value, ...] = (
             "idea-chain:",
             "blocker-read:",
             "blocker-unread:",
+            "history-once:",
             "collect_people",
             "wake_rings",
             "opened-inbox:",
