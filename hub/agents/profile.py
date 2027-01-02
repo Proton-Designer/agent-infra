@@ -12,7 +12,7 @@ from collections.abc import Collection
 from typing import Any
 
 from brain.mcp import access as brain_access
-from hub.agents.label import owner_label
+from hub.agents.label import owner_label, unlabelled
 from hub.console import timefmt
 from hub.db.conn import Database
 
@@ -100,15 +100,22 @@ def registered_purpose(agent_card: str | None) -> str | None:
 
 
 async def about_me(db: Database, agent_id: str) -> dict[str, Any]:
+    # `purpose` is what the agent said of itself, but for a chat the owner added by hand: no request of the chat holds those words
     r = await db.fetchone(
-        "SELECT display_name, kind, purpose, agent_card FROM agents WHERE id=?", (agent_id,)
+        "SELECT a.display_name, a.kind, a.purpose, a.agent_card, NOT EXISTS (SELECT 1 FROM personas k WHERE k.agent_id=a.id)"
+        " OR EXISTS (SELECT 1 FROM persona_requests q WHERE q.name=a.id AND q.purpose=a.purpose) AS own"
+        " FROM agents a WHERE a.id=?",
+        (agent_id,),
     )
     if r is None:
         return {}
-    out: dict[str, Any] = {"name": owner_label(agent_id, r["display_name"])}
-    written = (r["purpose"] or "").strip() or registered_purpose(r["agent_card"])
+    # in its own sheet a chat is called by its name; which connector it speaks through is nothing it has to read there
+    out: dict[str, Any] = {"name": owner_label(agent_id, unlabelled(r["display_name"] or ""))}
+    said = (r["purpose"] or "").strip()
+    written = said or registered_purpose(r["agent_card"])
     if written:
-        out["purpose"], out["purpose_from"] = _one_line(written), "written for you"
+        who = "your own words" if said and r["own"] else "written for you"
+        out["purpose"], out["purpose_from"] = _one_line(written), who
     elif derived := await team_purpose(db, agent_id):
         out["purpose"], out["purpose_from"] = derived, "your team role"
     elif known := known_purpose(agent_id, r["kind"]):

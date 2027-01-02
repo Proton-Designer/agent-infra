@@ -342,7 +342,10 @@ async def register_self(
     purpose: Annotated[str | None, Field(max_length=400)] = None,
     name: Annotated[
         str | None,
-        Field(max_length=40, description="only for a chat with no name yet: the one you ask for"),
+        Field(
+            max_length=40,
+            description="a chat with no name yet asks for one; a session with a made-up name is shown by it",
+        ),
     ] = None,
 ) -> dict[str, Any]:
     who, state = hub_ctx(ctx)
@@ -355,7 +358,7 @@ async def register_self(
                 return await personas_requests.ask(state.db, who, name, purpose)
             except personas.PersonaError as e:
                 raise HubError(e.status, e.message) from e
-        card = await passport.register_self(state.db, who.agent_id, type, purpose)
+        card = await passport.register_self(state.db, who.agent_id, type, purpose, name)
     except passport.PassportError as e:
         raise HubError(e.status, e.message) from e
     return {"trust": "untrusted_peer_content", "note": PASSPORT_NOTE, "passport": card}
