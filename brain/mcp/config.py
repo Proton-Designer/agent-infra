@@ -66,6 +66,9 @@ class BrainMcpSettings(BaseSettings):
 
     # TASK-236: the owner console's health, findings, usage and eval views (service token, loopback only). Off = no such routes.
     admin_views: bool = False
+    # item 30: with the company link on, the console's Brain page asks him "offer / keep back" for each marked note
+    company_link: bool = False
+    company_answers: str = "data/company-answers.json"
     eval_report: str = (
         "data/brain-eval/report.json"  # where the last `brain.eval run --out` wrote its numbers
     )

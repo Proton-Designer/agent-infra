@@ -157,6 +157,19 @@ def decide(path: str, note: Mapping[str, Any], answer: str) -> None:
     os.replace(tmp, target)
 
 
+def page(notes: Iterable[Mapping[str, Any]], answers: Mapping[str, Any]) -> dict[str, Any]:
+    """What the Brain page shows him: the titles still to answer, doubtful first, and how the rest stand."""
+    notes = list(notes)
+    return {
+        "waiting": [
+            {"id": str(n["drive_id"]), "title": str(n.get("title") or ""), "doubtful": doubtful}
+            for n, doubtful in to_ask(notes, answers)
+        ],
+        "offered": len(pointers(notes, answers)),
+        "kept": sum(why != NOT_ASKED for _id, why in kept_back(notes, answers)),
+    }
+
+
 def pointers(
     notes: Iterable[Mapping[str, Any]], answers: Mapping[str, Any]
 ) -> list[dict[str, str]]:
