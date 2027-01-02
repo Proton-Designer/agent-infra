@@ -316,3 +316,40 @@ def test_the_hubs_start_asks_with_the_setting(live, monkeypatch, capsys):
         and len(started) == 2
         and count(live.db) == 400
     )
+
+
+def test_the_sentence_says_that_what_was_taken_away_works_again(live):
+    hurt(live, "page")
+    live.start("practice")
+    assert "taken away in that time would work again" in live.said("database")
+    live.start()
+    assert "taken away in that time works again" in live.said()
+    assert len(live.said()) < 400  # the heartbeat sends the first 400 characters
+
+
+def _short_an_index(db: Path) -> None:
+    """An index with too few entries, every row still there: what a copy would only lose messages over."""
+    con = sqlite3.connect(db)
+    con.execute("CREATE INDEX by_body ON messages(body) WHERE seq > 10")
+    con.commit()
+    con.execute("PRAGMA writable_schema=ON")
+    con.execute(
+        "UPDATE sqlite_master SET sql='CREATE INDEX by_body ON messages(body)' WHERE name='by_body'"
+    )
+    con.commit()
+    con.close()
+
+
+def test_a_broken_index_alone_is_said_and_nothing_is_replaced(live):
+    _short_an_index(live.db)
+    assert dbguard.state_of(live.db) == dbguard.DAMAGED  # both looks do call it damaged
+    before = live.files()
+    assert "index" in live.start() and live.untouched(before)
+    assert "Every row is there, so nothing was replaced" in live.said("database")
+    assert not (live.run / "restore.json").exists()
+
+
+def test_a_broken_index_beside_a_broken_page_is_still_put_back(live):
+    _short_an_index(live.db)
+    hurt(live, "page")
+    assert "put back" in live.start() and count(live.db) == 400

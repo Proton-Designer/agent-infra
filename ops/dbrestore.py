@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 import time
@@ -29,6 +30,11 @@ SPARE = 200 * 2**20  # free disk left over after the copy
 AHEAD_S = 300.0  # a clock a little fast is no backup from the future
 DEEP_LIMIT_S = 120.0
 HEADER = b"SQLite format 3\x00"
+INDEX = "damaged in an index only"
+# what integrity_check says when the rows are all there and only what is built from them is wrong: REINDEX mends that
+_INDEX_ONLY = re.compile(
+    r"(wrong # of entries in index |row \d+ missing from index |non-unique entry in index )"
+)
 SIDES = ("", "-wal", "-shm")
 LABEL = "com.agent-infra.hub"
 
@@ -66,12 +72,14 @@ def damaged(db: Path, backups_there: bool) -> str:
             return "damaged at its start"
     try:
         with contextlib.closing(dbguard._open(db, DEEP_LIMIT_S)) as con:  # noqa: SLF001
-            got = con.execute("PRAGMA integrity_check(1)").fetchone()
+            got = [str(r[0]) for r in con.execute("PRAGMA integrity_check(100)")]
     except sqlite3.DatabaseError as e:
         return "damaged inside" if dbguard._BROKEN.search(str(e)) else ""  # noqa: SLF001
     except OSError:
         return ""
-    return "" if got and got[0] == "ok" else "damaged inside"
+    if not got or got == ["ok"]:
+        return ""
+    return INDEX if all(_INDEX_ONLY.match(line) for line in got) else "damaged inside"
 
 
 def pick(backups: Path, now: float) -> Pick | None:
@@ -173,6 +181,10 @@ def _consider(db: Path, backups: Path, run_dir: Path, data: Path, how: str, now:
     wrong = damaged(db, copies)
     if not wrong:
         return ""
+    if wrong == INDEX:  # every row is there: a copy would lose the newest ones for nothing
+        text = "An index of the hub's database is damaged. Every row is there, so nothing was replaced; it can be mended in place."
+        dbguard.say(run_dir, "database", text)
+        return f"DB-RESTORE: {text}"
     if hold.deploying(str(data)):
         return f"DB-RESTORE: the database is {wrong}, and a deploy is at work: nothing is done"
     note = offnote.read(LABEL)
@@ -202,7 +214,8 @@ def _consider(db: Path, backups: Path, run_dir: Path, data: Path, how: str, now:
         if how == PRACTICE:
             text = (
                 f"The hub's database is damaged. With automatic restore on, the backup of {_when(got.made_at)} would be put "
-                f"back and {lost} would be lost. This is practice: nothing was changed."
+                f"back and {lost} would be lost; an agent or token taken away in that time would work again. "
+                "This is practice: nothing was changed."
             )
             dbguard.say(run_dir, "database", text)
             return f"DB-RESTORE (practice): would put back {got.copy.name}; {lost} would be lost"
@@ -213,6 +226,7 @@ def _consider(db: Path, backups: Path, run_dir: Path, data: Path, how: str, now:
         text = (
             f"The hub's database was {wrong} and the backup of {_when(got.made_at)} was put back by itself. Lost: {lost}."
             + (" The damaged file is kept." if moved else "")
+            + " An agent or token taken away in that time works again: take it away again."
         )
         dbguard.say(run_dir, "restore", text)
         return f"DB-RESTORE: put back {got.copy.name} ({lost} lost); moved aside: {', '.join(p.name for p in moved) or 'nothing'}"

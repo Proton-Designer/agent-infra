@@ -305,6 +305,9 @@ def cmd_backup(a: argparse.Namespace) -> int:
             bk.failed(lay.data / "run", e)
         return 1
     bk.worked(lay.data / "run")
+    if a.hourly:
+        with contextlib.suppress(OSError):  # unmarked it is kept as a deploy's is
+            bk.mark_hourly(dest)
     gone = bk.rotate(lay.backups, a.keep)
     rotated = rotate_logs(lay.logs)
     print(f"backup {dest.name} ok; rotated out {len(gone)} old backup(s), {len(rotated)} log(s)")
@@ -466,6 +469,9 @@ def main(args: list[str] | None = None) -> int:
         help="keep only the newest N (without it: the newest few and one per day)",
     )
     b.add_argument("--files", action="store_true", help="also today's copy of files and settings")
+    b.add_argument(
+        "--hourly", action="store_true", help="the scheduled job's copy: rotated by itself"
+    )
     b.set_defaults(fn=cmd_backup)
     mi = sub.add_parser("migrations")
     mi.add_argument("old")
