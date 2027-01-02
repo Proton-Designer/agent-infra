@@ -1,0 +1,101 @@
+"""HOME-PHONE in a real browser at phone widths: one card, Later and Undo, an answer through the drawer's route, the refresh that
+keeps screen and typed words, no sideways scrolling, and one press back to the old page."""
+
+from __future__ import annotations
+
+import shutil
+import sqlite3
+import tempfile
+from pathlib import Path
+
+import pytest
+
+from tests.console.browser_page import find_browser
+from tests.console.test_chat_follow import qa
+from tests.console.test_home_stream_browser import _seed
+
+pytestmark = pytest.mark.serial  # a real browser
+
+KEY = "document.querySelector('#ph-card .ph-c') && document.querySelector('#ph-card .ph-c').dataset.key"
+# the answers of the card are inside it and above the bottom bar: never cut off
+ANSWERS = """(() => { const c = document.querySelector('#ph-card .ph-choices').getBoundingClientRect(),
+  b = document.getElementById('ph-ask').getBoundingClientRect(); return c.height >= 44 && c.bottom <= b.top + 1; })()"""
+
+
+@pytest.mark.parametrize("width, height, asks", [(390, 844, 3), (320, 568, 40), (430, 932, 0)])
+def test_the_phone_home_in_a_browser(monkeypatch, width: int, height: int, asks: int) -> None:
+    monkeypatch.setenv("HUB_ASK_OWNER", "1")  # a question with choices is answered on the card
+    exe = find_browser()
+    if not exe:
+        pytest.skip("no browser")
+    tmp = Path(tempfile.mkdtemp(prefix="phone-home-")).resolve()
+    hub = browser = None
+    try:
+        db = tmp / "hub.db"
+        owner = qa.hub_cli(tmp, db, "init")
+        qa.hub_cli(tmp, db, "agent", "create", "pal", "--kind", "sdk_worker", "--tier", "local")
+        _seed(db, max(asks, 4), asks)
+        if asks:
+            con = sqlite3.connect(db)
+            with con:
+                con.execute(
+                    "INSERT INTO owner_asks(id, asker_id, question, options, default_option, deadline, created_at)"
+                    " VALUES ('Q1','pal','Green or plain label?','[\"Green\", \"Plain\"]','Plain','2099-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z')"
+                )
+            con.close()
+        total = asks + 1 if asks else 0
+        hub, port = qa.start_hub_free(tmp, db)
+        base = f"http://127.0.0.1:{port}"
+        browser = qa.start_browser(exe, tmp, 0)
+        page = qa.Page(qa.browser_port(tmp, browser))
+        page.origin = base
+        qa.login(page, base, owner)
+        page.size(width, height, True)
+        page.goto(f"{base}/dashboard/home-next", 2.0)
+        wide = "document.documentElement.scrollWidth"
+        assert page.js(wide) <= width
+        if not asks:
+            assert page.js("document.getElementById('ph-say').textContent") == "All clear"
+            qa.until(page, "!!document.querySelector('#ph-card .clear')", "all clear")
+            assert page.js("document.getElementById('ph-all').hidden")
+        else:
+            qa.until(page, f"!!({KEY})", "a card")
+            first = page.js(KEY)
+            assert page.js(ANSWERS), "the answers are cut off"
+            # Later only changes the order, and Undo puts it back
+            page.click("#ph-card [data-ph-later]")
+            qa.until(page, f"{KEY} && {KEY} !== {first!r}", "the next card")
+            assert page.js("document.querySelectorAll('#ph-data [data-card]').length") == total
+            page.click("#ph-undo")
+            qa.until(page, f"{KEY} === {first!r}", "the first again")
+            # the refresh keeps the card, the screen and the typed words
+            page.js("document.getElementById('ph-text').value = 'half a thought'; document.querySelector('#ph-card .ph-c').dataset.mark = '1'; 1")  # fmt: skip
+            page.click(".ph-segs [role=tab]:nth-child(2)")
+            qa.until(page, "document.getElementById('ph-pages').scrollLeft > 100", "Today")
+            page.js("window.htmx.ajax('GET', '/dashboard/home-next/body', {target: '#hx-root', swap: 'outerHTML'}).then(() => { window.__again = 1; }); 1")  # fmt: skip
+            qa.until(page, "window.__again === 1", "the refresh")
+            assert page.js("document.getElementById('ph-pages').scrollLeft") > 100
+            assert page.js("document.getElementById('ph-text').value") == "half a thought"
+            assert page.js("document.querySelector('#ph-card .ph-c').dataset.mark") == "1"
+            page.click(".ph-segs [role=tab]:nth-child(1)")
+            qa.until(page, "document.getElementById('ph-pages').scrollLeft < 5", "Now")
+            # an answer goes the drawer's way, and the card moves on
+            page.click("#ph-all")
+            assert page.js("document.querySelectorAll('#ph-sheet-body .ph-row').length") == total
+            page.js("[...document.querySelectorAll('#ph-sheet-body .ph-row')].find(b => b.textContent.includes('label')).click(); 1")  # fmt: skip
+            qa.until(page, f"({KEY}) === 'ask:Q1'", "the question with choices")
+            assert page.js(ANSWERS), "the answers are cut off"
+            page.click("#ph-card .ph-choices form button")
+            qa.until(page, f"({KEY}) && ({KEY}) !== 'ask:Q1'", "answered, the next one")
+            assert page.js("document.querySelectorAll('#ph-data [data-card]').length") == total - 1
+        page.click(".ph-segs [role=tab]:nth-child(3)")
+        qa.until(page, "!!document.querySelector('#ph-rest [data-qa=home-phone-old]')", "Teams")
+        page.click("#ph-rest [data-qa=home-phone-old]")
+        qa.until(page, "!document.getElementById('ph') && !!document.getElementById('needs')", "the old page")  # fmt: skip
+        page.click("[data-qa=home-phone-new]")
+        qa.until(page, "!!document.getElementById('ph')", "the screens again")
+        assert not page.problems, page.problems
+    finally:
+        qa.stop(browser)
+        qa.stop(hub)
+        shutil.rmtree(tmp, ignore_errors=True)

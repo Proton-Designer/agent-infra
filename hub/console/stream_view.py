@@ -19,6 +19,7 @@ LANE_EVENTS_MAX = 24
 TITLE = 60
 NOWHERE = ""  # the lane of what belongs to no project
 STYLE_KEY = "home_style"  # hub_state: "old" = the Home as it was; anything else = the stream. One press goes back
+PHONE_KEY = "home_phone"  # the four screens of a phone; "old" = the phone Home before them
 NUMBERS = ("No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten")
 
 
@@ -92,17 +93,18 @@ async def at_work(db: Database, project_ids: list[str]) -> dict[str, int]:
     return {r["goal_id"]: r["n"] for r in rows}
 
 
-async def on(db: Database) -> bool:
-    row = await db.fetchone("SELECT value FROM hub_state WHERE key=?", (STYLE_KEY,))
+async def on(db: Database, key: str = STYLE_KEY) -> bool:
+    """On unless he went back to the old one."""
+    row = await db.fetchone("SELECT value FROM hub_state WHERE key=?", (key,))
     return row is None or row["value"] != "old"
 
 
-async def choose(db: Database, stream: bool) -> None:
+async def choose(db: Database, stream: bool, key: str = STYLE_KEY) -> None:
     async with db.write() as c:
         await c.execute(
             "INSERT INTO hub_state(key, value, updated_at) VALUES (?,?,?)"
             " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
-            (STYLE_KEY, "stream" if stream else "old", now()),
+            (key, "stream" if stream else "old", now()),
         )
 
 
@@ -212,4 +214,66 @@ async def build(
         "read": read,
         "ask": ask,
         "hours": HOURS,
+    }
+
+
+def ago(minutes_past: int) -> str:
+    m = -minutes_past
+    return "just now" if m < 1 else f"{m} min ago" if m < 60 else f"{round(m / 60)} h ago"
+
+
+def phone(b: dict[str, Any]) -> dict[str, Any]:
+    """HOME-PHONE: the same stream, cut for the four screens of a phone. The cards come in the order of Needs you; two small
+    lanes, those that wait first; the day's steps, newest first."""
+    st = b["stream"]
+    cards = [
+        {"key": r["key"], "title": r["title"], "under": r["under"]}
+        for lane in st["lanes"]
+        for r in lane["gates"]
+    ]
+    order = {r["key"]: n for n, r in enumerate(st["ask"])}
+    cards.sort(key=lambda c: order.get(c["key"], len(order)))
+    events = sorted(
+        (
+            {
+                "t": e["t"],
+                "text": e["text"],
+                "name": lane["name"],
+                "pid": lane["id"],
+                "ago": ago(e["t"]),
+            }
+            for lane in st["lanes"]
+            for e in lane["events"]
+        ),
+        key=lambda e: -e["t"],
+    )
+    n = st["count"]
+    plan = next(
+        (p["five"]["used_pct"] for p in b.get("plan") or [] if p.get("five") and not p.get("stale") and p["five"].get("used_pct") is not None),
+        None,
+    )  # fmt: skip
+    return {
+        "cards": cards,
+        "say": "All clear"
+        if not n
+        else f"{NUMBERS[n] if n < len(NUMBERS) else n} need{'s' if n == 1 else ''} you",
+        "sub": f"{sum(1 for x in st['lanes'] if x['working'])} projects move without you",
+        "lanes": [
+            {
+                "name": x["name"],
+                "waits": bool(x["gates"]),
+                "marks": [
+                    round(100 * (HOURS * 60 + e["t"]) / (HOURS * 60)) for e in x["events"][-8:]
+                ],
+            }
+            for x in st["lanes"][:2]
+        ],
+        "events": events[:30],
+        "coming": [
+            {"title": e["title"], "at": e.get("label") or ""}
+            for e in (b.get("coming") or [])
+            if e.get("title")
+        ][:3],
+        # "–": the plan is there to open, but no reading is fresh enough for a figure
+        "plan": round(plan) if plan is not None else "–" if b.get("plan") else None,
     }

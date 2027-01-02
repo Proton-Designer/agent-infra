@@ -1,0 +1,26 @@
+{# HOME-PHONE: one question as a card. The same data as the answer drawer (view.ask_panel) and the same routes: nothing is checked
+   differently. What needs typing or files opens the drawer. #}
+{% if x.gone %}<article class="ph-c" data-key="{{ key }}" data-gone="1"><p>This one is no longer waiting for you.</p></article>
+{% elif x.board %}<article class="ph-c" data-key="{{ key }}"><div class="ph-mid"><h3>{{ x.title or "A question from the board" }}</h3></div><div class="ph-choices"><button type="button" class="primary" data-drawer="/dashboard/home-next/ask/{{ key|urlencode }}">Answer</button></div></article>
+{% else %}{% set it = x.item %}{% set r = x.row %}
+<article class="ph-c" data-key="{{ key }}">
+<div class="ph-meta"><span class="h-tag k-{{ it.tone }}">{{ it.kind }}{% if it.due %} · due {{ it.due.word }}{% endif %}</span><button type="button" class="n-link" data-ph-later>Later</button></div>
+<div class="ph-mid">
+<h3>{{ it.title }}</h3>
+<p class="ph-by">{% if x.project %}{{ x.project.name }}{% endif %}{% if x.from %}{% if x.project %}, {% endif %}asked by {{ x.from }}{% endif %}</p>
+{% if error %}<p class="n-note bad" role="alert" data-qa="ph-error">{{ error }}</p>{% endif %}
+{% if x.quote %}<blockquote class="h-quote">{{ x.quote.text }}</blockquote>{% endif %}
+{% if x.points %}<ul class="h-so">{% for s in x.points %}<li>{{ s }}</li>{% endfor %}</ul>{% endif %}
+{% if x.otherwise %}<p class="n-hint"><b>If you do nothing:</b> {{ x.otherwise }}</p>{% endif %}
+</div>
+<div class="ph-choices n-scroll">
+{% if it.kind == "Assign" %}{% for g in x.choices %}<form hx-post="/dashboard/home-next/give" hx-target="#hx-root" hx-swap="outerHTML" hx-disabled-elt="find button" hx-headers='{"x-home-card": "{{ key|urlencode }}"}'><input type="hidden" name="project" value="{{ it.project.id }}"><input type="hidden" name="owner" value="{{ g.key }}"><button type="submit"><strong>{{ g.name }}</strong><small>{{ g.why }}</small></button></form>{% endfor %}
+<button type="button" data-drawer="/dashboard/home-next/project/{{ it.project.id|urlencode }}"><strong>{{ "Someone else, or several" if x.choices else "Choose who" }}</strong></button>
+{% elif r.type == "ask" and not x.late %}{% for c in x.choices %}<form hx-post="/dashboard/home-next/answer" hx-target="#hx-root" hx-swap="outerHTML" hx-disabled-elt="find button" hx-headers='{"x-home-card": "{{ key|urlencode }}"}'><input type="hidden" name="key" value="{{ r.key }}"><input type="hidden" name="ask_id" value="{{ r.ask.id }}"><input type="hidden" name="choice" value="{{ c.n }}"><button type="submit"><strong>{{ c.name }}</strong><small>{{ c.why }}</small></button></form>{% endfor %}
+<button type="button" data-drawer="/dashboard/home-next/ask/{{ key|urlencode }}"><strong>In your own words</strong></button>
+{% elif r.type == "task" and r.kind != "answer" and not x.look %}{% for c in x.choices %}<form hx-post="/dashboard/home-next/act" hx-target="#hx-root" hx-swap="outerHTML" hx-disabled-elt="find button" hx-headers='{"x-home-card": "{{ key|urlencode }}"}'><input type="hidden" name="key" value="{{ r.key }}"><input type="hidden" name="task_id" value="{{ r.task_id }}"><input type="hidden" name="seen" value="{{ r.stamp }}"><button type="submit" name="action" value="{{ c.action }}"><strong>{{ c.name }}</strong><small>{{ c.why }}</small></button></form>{% endfor %}
+<button type="button" data-drawer="/dashboard/home-next/ask/{{ key|urlencode }}"><strong>Details, or add a note</strong></button>
+{% elif r.href %}<a class="primary" href="{{ r.href }}"><strong>{{ r.link or "Open" }}</strong></a>
+{% else %}<button type="button" class="primary" data-drawer="/dashboard/home-next/ask/{{ key|urlencode }}"><strong>{{ "Read and answer" }}</strong></button>{% endif %}
+</div>
+</article>{% endif %}
