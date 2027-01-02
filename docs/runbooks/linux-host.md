@@ -8,13 +8,15 @@ itself does not run here.
 As the user the agents will run as (not root):
 
 ```bash
+curl -fsSLO https://raw.githubusercontent.com/Proton-Designer/agent-infra/main/scripts/setup-linux.sh
 bash setup-linux.sh <machine> <hub-url> --dry-run     # says what it would do
 bash setup-linux.sh <machine> <hub-url>               # e.g. workbench https://hub.example.ts.net:8443
 ```
 
 `scripts/setup-linux.sh` is enough on its own: without a checkout beside it, it clones one to `~/agent-infra` (`AGENT_INFRA_DIR`). It
 installs the packages, uv (one pinned version, checked against its sum), uv's own Python 3.12 with the hub's packages, and the services. A checkout that is there
-is used as it is, never updated. It may run again at any time and then changes only what is missing.
+is used as it is, never updated, and a `.venv` in it keeps its Python and every package: only what the hub needs and is missing is
+added. It may run again at any time and then changes only what is missing.
 
 It cannot do these for you. It lists what is left under NEEDS YOU; do it and run it again:
 
@@ -35,7 +37,11 @@ systemd user units, templates in `integrations/systemd/`, installed by `install-
 |---|---|
 | `agent-infra-hub-node.service` | `python -m hub_node`: wakes and team launches |
 | `agent-infra-team-supervisor.service` | `python -m hub_teams supervise` |
-| `agent-infra-uv-cache.timer` | once a day: uv's cache is pruned, and emptied if need be, when it is over 5 GB (`UV_CACHE_MAX_GB` at set-up) |
+| `agent-infra-uv-cache.timer` | once a day: uv's cache is pruned, and emptied if need be, when it is over its limit |
+
+The cache is shared by everything that uses uv on the computer. So the timer is installed by itself, with 5 GB, only where the script
+installed uv; on a computer that had uv before, the cache is left alone unless you ask: `UV_CACHE_MAX_GB=20 bash setup-linux.sh ...`.
+`UV_CACHE_MAX_GB=off` takes the timer away again, also from a computer that got it from an earlier version of the script.
 
 They run from the checkout's own `.venv`, start without a login (linger) and start again 10 seconds after a crash. A stop ends the
 service alone: the teams' tmux sessions go on.
@@ -43,7 +49,7 @@ service alone: the teams' tmux sessions go on.
 ```bash
 systemctl --user status 'agent-infra-*'
 journalctl --user -u agent-infra-team-supervisor.service -f
-systemctl --user restart agent-infra-hub-node.service          # after an update of the checkout (git pull, uv sync --frozen --no-dev)
+systemctl --user restart agent-infra-hub-node.service          # after an update of the checkout (git pull, uv sync --frozen --no-dev --inexact)
 integrations/systemd/install-units.sh --uninstall              # tokens and teams stay
 ```
 
