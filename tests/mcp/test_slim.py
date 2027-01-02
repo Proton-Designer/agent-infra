@@ -69,13 +69,14 @@ async def test_nothing_of_a_list_is_lost(env: Env):
     full, short = await both(env, ME, "list_pipeline", team=TEAM)
     assert (
         LEAD in short["how"]
+        and "outcome completed once its stage is complete" in short["how"]
         and short["counts"] == full["counts"]
         and short["truncated"] == full["truncated"]
     )
     assert [t["id"] for t in short["tasks"]] == [t["id"] for t in full["tasks"]]
     for was, now in zip(rough(full["tasks"]), short["tasks"], strict=True):
         age = was.pop("age_s")
-        assert age >= 0
+        assert age >= 0 and "age_s is left out: now - created_at" in short["how"]
         state = now.get("state", slim.STATES.get(now["stage"]))
         said = {
             "priority": "normal",
