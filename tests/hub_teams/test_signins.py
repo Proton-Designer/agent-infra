@@ -222,3 +222,22 @@ def test_the_supervisor_sends_it_to_ayman(home):
         (OPENS - timedelta(days=2)).timestamp(), lambda label: signins.Status(True, ENDS)
     )
     assert sent == [("ayman", "main")]
+
+
+def test_the_hub_gets_a_fresh_list_of_accounts_before_the_message(home):
+    """Home's row with the button comes from the health report, and its list could be 5 minutes old."""
+    order: list = []
+    sup: Any = TeamSupervisor.__new__(TeamSupervisor)
+    sup.reg, sup.host = SimpleNamespace(base=home), "mini"
+    sup.api = SimpleNamespace(send_dm=lambda to, line, data: order.append("message"))
+    sup.log = lambda *a, **kw: None
+    sup.account_names, sup.launcher = {}, SimpleNamespace(claude="claude")
+    sup.signin = SimpleNamespace(forget=lambda: order.append("forget"))
+    sup.report_machine = lambda col: order.append(("report", col))
+    sup._collector = "col"  # noqa: SLF001
+    now = OPENS.timestamp()
+    sup.check_signins(now - 9 * 86400, lambda label: signins.Status(True, ENDS))
+    assert order == []
+    for n in range(signins.OUT_LOOKS):
+        sup.check_signins(now - 8 * 86400 + n, lambda label: signins.Status(False, None))
+    assert order == ["forget", ("report", "col"), "message"]

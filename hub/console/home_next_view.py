@@ -421,7 +421,9 @@ def team_cards(v: Ctx, asked: list[dict[str, Any]] | None = None) -> list[dict[s
     waiting = {r["row"]["team"]["id"] for r in rows if r["row"] and r["row"]["team"]}
     out = []
     for t in v.h["teams"]:
-        if t["id"] in waiting:
+        if t["signed_out"] == "all" or (t["signed_out"] and not t["directive"]):
+            word, tone = "Signed out", "c-bad"
+        elif t["id"] in waiting:
             word, tone = "Waiting for you", "c-warn"
         elif t["status"] == "running":
             word, tone = ("Working", "c-ok") if t["directive"] else ("Idle", "")
