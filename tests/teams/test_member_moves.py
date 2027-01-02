@@ -8,6 +8,8 @@ import asyncio
 import json
 from typing import Any
 
+from hub.agents import service as agents
+from hub.teams import cloud_members
 from hub.teams import service as teams
 from tests.console.test_console import HX, login
 from tests.teams.conftest import hub, spec  # noqa: F401
@@ -235,3 +237,37 @@ async def test_a_stop_goes_with_the_member(hub):  # noqa: F811
     assert (await w.form("/beta/member/move", node=who, to="alpha")).status_code == 200
     await w.host()
     assert who not in await teams.stopped_members(hub.db, "alpha")
+
+
+async def test_a_cloud_member_stays_one_where_it_moves(hub, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(cloud_members, "ON", True)
+    w = await world(hub)
+    await w.team("alpha")
+    await w.team("beta", members=LEAD_ONLY)
+    chat = "shed-chat"
+    await agents.create_permanent(hub.db, "test", id=chat, kind="chatgpt", tier="public", scopes=["hub:read", "hub:send"])  # fmt: skip
+    w.tokens[chat] = "none: no host runs it"
+    body = {"agent_id": chat, "role_title": "Cloud engineer", "role_key": "engineer", "model": "m", "parent_agent_id": "alpha-lead-1"}  # fmt: skip
+    r = await w.api("POST", "/v1/teams/alpha/members", json=body)
+    assert r.status_code == 201, r.text
+    assert (await w.form("/alpha/member/move", node=chat, to="beta")).status_code == 200
+    await w.host()
+
+    async def in_room(team: str) -> bool:
+        sql = "SELECT 1 FROM members m JOIN teams t ON t.room_id=m.room_id WHERE t.id=? AND m.agent_id=?"
+        return await w.row(sql, team, chat) is not None
+
+    assert await cloud_members.is_member(hub.db, chat, "beta")
+    assert await in_room("beta") and not await in_room("alpha")
+    assert (await w.api("DELETE", f"/v1/teams/beta/members/{chat}")).status_code == 204
+    await w.host()
+    assert (await w.form("/beta/member/back", node=chat)).status_code == 200
+    assert await cloud_members.is_member(hub.db, chat, "beta") and await in_room("beta")
+    # its connection was revoked meanwhile: bringing it back does not open that again
+    assert (await w.api("DELETE", f"/v1/teams/beta/members/{chat}")).status_code == 204
+    await w.host()
+    async with hub.db.write() as c:
+        await c.execute("UPDATE agents SET revoked_at='2027-01-01T00:00:00.000Z' WHERE id=?", (chat,))  # fmt: skip
+    assert (await w.form("/beta/member/back", node=chat)).status_code == 200
+    got = await w.row("SELECT revoked_at FROM agents WHERE id=?", chat)
+    assert got["revoked_at"] and not await cloud_members.is_member(hub.db, chat, "beta")

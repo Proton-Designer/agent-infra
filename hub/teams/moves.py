@@ -12,8 +12,8 @@ from hub.db.util import now
 from hub.delivery import tasks as dtasks
 from hub.rooms.errors import HubError
 from hub.rules import guard as rule_locks
+from hub.teams import cloud_members, identities, provision
 from hub.teams import common as cm
-from hub.teams import identities, provision
 from hub.teams import service as teams
 from hub.trust import service as trust
 
@@ -94,6 +94,11 @@ async def move_member(
     parent = parent_agent_id or new["lead_agent_id"]
     if parent not in {r["agent_id"] for r in there}:
         raise HubError(422, f"who it reports to must be a member of {new['name']}")
+    if await cloud_members.is_cloud(db, parent):
+        raise HubError(422, f"{cloud_members.NO_REPORTS}: pick who else it reports to")
+    chat = me["cloud_ok"] and await cloud_members.is_cloud(
+        db, agent_id
+    )  # Ayman's word goes with it
     role = "engineer" if me["role_key"] == "lead" else me["role_key"]
     stopped = agent_id in await teams.stopped_members(db, old["id"])  # Ayman's stop goes with it
     ts = now()
@@ -122,12 +127,14 @@ async def move_member(
             )
         await c.execute(
             "INSERT INTO team_members(team_id, agent_id, role_title, role_key, parent_agent_id, model, effort, position, added_at,"
-            " managed) VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(team_id, agent_id) DO UPDATE SET role_title=excluded.role_title,"
+            " managed, cloud_ok) VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(team_id, agent_id) DO UPDATE SET role_title=excluded.role_title,"
             " role_key=excluded.role_key, parent_agent_id=excluded.parent_agent_id, model=excluded.model, effort=excluded.effort,"
-            " position=excluded.position, added_at=excluded.added_at, removed_at=NULL",
+            " position=excluded.position, added_at=excluded.added_at, removed_at=NULL, cloud_ok=excluded.cloud_ok",
             (new["id"], agent_id, me["role_title"], role, parent, me["model"], me["effort"],
-             1 + max((r["position"] for r in there), default=0), ts, 0),
+             1 + max((r["position"] for r in there), default=0), ts, 0, me["cloud_ok"]),
         )  # fmt: skip
+        if chat:  # no host joins it to the room: it has no window there
+            await cloud_members.join_room(c, new["room_id"], agent_id)
         if role != me["role_key"]:
             await identities.rescope(c, ctx.agent_id, agent_id, role)
         await _rename(c, agent_id, me["role_title"], old["name"], new["name"])
@@ -191,8 +198,11 @@ async def retired(db: Database, team_id: str) -> list[dict[str, Any]]:
 
 async def _wake_identity(c: Any, agent_id: str, by: str) -> None:
     """A retired identity may be given a token again: the host rotates it when it starts the member. Old tokens stay dead, and
-    it does not come back as one who may speak for the owner: that is a new choice."""
-    await c.execute("UPDATE agents SET revoked_at=NULL WHERE id=?", (agent_id,))
+    it does not come back as one who may speak for the owner: that is a new choice. Only a member a host runs: a chat's
+    connection that was revoked stays revoked."""
+    await c.execute(
+        "UPDATE agents SET revoked_at=NULL WHERE id=? AND trust_tier='local'", (agent_id,)
+    )
     await trust.drop_speaker(c, agent_id, by)
 
 
@@ -219,6 +229,7 @@ async def bring_back_member(
     parent = me["parent_agent_id"]
     if parent not in {r["agent_id"] for r in here}:
         parent = team["lead_agent_id"]
+    chat = me["cloud_ok"] and await cloud_members.is_cloud(db, agent_id)
     async with rule_locks.guarded_write(db, ctx, team["id"], f"bringing back {agent_id}") as c:
         got = await c.execute(
             "UPDATE team_members SET removed_at=NULL, parent_agent_id=? WHERE team_id=? AND agent_id=? AND removed_at IS NOT"
@@ -228,6 +239,8 @@ async def bring_back_member(
         if got.rowcount != 1:
             raise HubError(409, "it has just been brought back")
         await _wake_identity(c, agent_id, ctx.agent_id)
+        if chat:
+            await cloud_members.join_room(c, team["room_id"], agent_id)
         came = {"arrived": agent_id, "stopped": False}  # brought back to work
         run = await provision.create_run(c, team["id"], "edit", ctx.agent_id, came)
         await audit(c, ctx.agent_id, "team.member.back", team["id"], {"agent": agent_id})
@@ -259,6 +272,7 @@ async def bring_back_team(db: Database, state: Any, ctx: AuthContext, ref: str) 
         raise HubError(409, "its lead has left it: make a new team instead")
     if other := await teams._in_a_team(db, ids):
         raise HubError(409, f"{other} is in another team now")
+    chats = [r["agent_id"] for r in rows if r["cloud_ok"] and await cloud_members.is_cloud(db, r["agent_id"])]  # fmt: skip
     ts = now()
     async with rule_locks.guarded_write(db, ctx, team["id"], "bringing the team back") as c:
         got = await c.execute(
@@ -274,6 +288,8 @@ async def bring_back_team(db: Database, state: Any, ctx: AuthContext, ref: str) 
                 (team["id"], r["agent_id"]),
             )
         await c.execute("UPDATE rooms SET archived_at=NULL WHERE id=?", (team["room_id"],))
+        for chat in chats:
+            await cloud_members.join_room(c, team["room_id"], chat)
         run = await provision.create_run(c, team["id"], "create", ctx.agent_id)
         await audit(c, ctx.agent_id, "team.back", team["id"], {"members": len(rows)})
     await cm.emit(state, db, "team.updated", {"team_id": team["id"]}, team["id"])
