@@ -308,11 +308,15 @@ def test_the_supervisors_turns_of_one_day(tmp_path):
 @pytest.mark.asyncio
 async def test_database_work_over_a_second_is_counted_with_its_place(hub, monkeypatch):  # noqa: F811
     monkeypatch.setattr(conn, "SLOW_S", 0.05)
+    # a clock of its own: only a hold below moves it, so a slow machine cannot add a slow piece of work of somebody else's
+    clock = [0.0]
+    monkeypatch.setattr(conn, "monotonic", lambda: clock[0])
     hub.db.slow.taken(None, "x")  # whatever the start-up did
 
     async def hold() -> None:
         async with hub.db.write():
-            await asyncio.sleep(0.15)
+            await asyncio.sleep(0.01)  # the other one is asking for the lock by now
+            clock[0] += 0.15
 
     await asyncio.gather(hold(), hold())  # the second one waits for the first
     assert hub.db.slow.n == 3  # two held, one waited
