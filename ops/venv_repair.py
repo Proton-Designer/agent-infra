@@ -35,7 +35,7 @@ NO_PYTHON = "its Python is not there"
 NO_START = "its Python does not start"
 MISSING = "a package is missing or half there"
 # what Ayman can do, by what is wrong
-BY_SYNC = "A deploy mends it, or `uv sync --frozen --no-dev` in the deploy folder."
+BY_SYNC = "`uv sync --frozen --no-dev --reinstall` in the deploy folder mends it."  # without the flag uv skips a half-there package
 BY_PYTHON = (
     "`uv sync` cannot do that by itself: reinstall the Python it was made from, or move .venv aside and run "
     "`uv sync --frozen --no-dev` in the deploy folder."
