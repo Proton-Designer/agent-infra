@@ -18,6 +18,9 @@ CARD_ID = re.compile(r"^[0-9A-Za-z_-]{8,40}$")
 TAIL = 10
 FILES_MAX = 100
 NAMED = 5
+GITHUB = re.compile(
+    r"^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([\w.-]+/[\w.-]+?)(?:\.git)?/?$"
+)
 TIMEOUT_S = 60
 # ignored by git and made again by the tools that made them: losing them loses nothing
 REGENERABLE = {
@@ -69,6 +72,25 @@ def make(home: Path, card: str) -> dict[str, Any]:
     return {"path": str(path), "branch": branch, "base": base, "tip": base, "files": [], "more": 0}
 
 
+def commits(path: Path, branch: str, base: str) -> dict[str, Any]:
+    """The card's commits: how many, and where they can be read. A link only to what is on GitHub; an origin with
+    anything else in it (a key before the host) is no link, so none of it is ever passed on."""
+    out: dict[str, Any] = {"commits": int(_git(path, "rev-list", "--count", f"{base}..HEAD")), "unpushed": 0, "url": ""}  # fmt: skip
+    if not out["commits"]:
+        return out
+    try:
+        origin = GITHUB.match(_git(path, "remote", "get-url", "origin").strip())
+        ref = f"refs/remotes/origin/{branch}"
+        pushed = _git(path, "rev-parse", "--verify", "-q", ref).strip()
+    except GitFailed:
+        return out  # no origin, or this branch was never pushed
+    # only when GitHub has one of the card's commits: pushed at its base, the comparison would be an empty page
+    if origin and int(_git(path, "rev-list", "--count", f"{base}..{pushed}")):
+        out["url"] = f"https://github.com/{origin[1]}/compare/{base}...{pushed}"
+        out["unpushed"] = int(_git(path, "rev-list", "--count", f"{pushed}..HEAD"))
+    return out
+
+
 def look(home: Path, card: str, base: str) -> dict[str, Any]:
     _top, path, branch = names(home, card)
     if not path.is_dir():
@@ -84,6 +106,7 @@ def look(home: Path, card: str, base: str) -> dict[str, Any]:
         "tip": _git(path, "rev-parse", "HEAD").strip(),
         "files": [line[:200] for line in changed[:FILES_MAX]],
         "more": max(0, len(changed) - FILES_MAX),
+        **commits(path, branch, base),
     }
 
 
