@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from hub.agents import chat_ties as ties
 from hub.agents import door as door_mod
 from hub.agents import personas
 from hub.agents import service as agents
@@ -167,8 +168,9 @@ async def ask(
             raise personas.PersonaError(429, "too_many_today", f"this connector asked for {PER_DAY} names within a day: nothing was done. Ask again tomorrow")  # fmt: skip
         ident = new_id()
         await c.execute(
-            "INSERT OR IGNORE INTO persona_requests(id, name, door_id, purpose, state, created_at) VALUES (?,?,?,?,'waiting',?)",
-            (ident, name, door.agent_id, purpose, now()),
+            "INSERT OR IGNORE INTO persona_requests(id, name, door_id, purpose, state, created_at, tie)"
+            " VALUES (?,?,?,?,'waiting',?,?)",
+            (ident, name, door.agent_id, purpose, now(), ties.current.get()),
         )
         await audit(c, door.agent_id, "persona.request", name, {"door": door.agent_id})
     # a name he took away himself never comes back by itself: only one never used here, or one that ended by its own end date
@@ -224,7 +226,7 @@ async def decide(db: Database, actor: str, request_id: str, answer: str) -> dict
         )
     await lapse(db)
     row = await db.fetchone(
-        "SELECT name, door_id, purpose, state FROM persona_requests WHERE id=?", (request_id,)
+        "SELECT name, door_id, purpose, state, tie FROM persona_requests WHERE id=?", (request_id,)
     )
     if row is None:
         raise personas.PersonaError(404, "not_found", "no such request")
@@ -254,6 +256,8 @@ async def decide(db: Database, actor: str, request_id: str, answer: str) -> dict
                     (request_id,),
                 )
             raise
+        if row["tie"]:  # CHAT-TIES: the conversation that asked carries the name it was given
+            await ties.bind(db, door_id, row["tie"], name)
     async with db.write() as c:
         await audit(c, actor, f"persona.request_{answer}", name, {"door": door_id})
     return {"id": request_id, "name": name, "door": door_id, "answer": answer}
