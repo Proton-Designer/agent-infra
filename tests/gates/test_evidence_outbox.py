@@ -395,6 +395,7 @@ def test_the_real_hook_sends_over_http_and_empties_its_box(h, tmp_path):
 
 
 # ---- what the ledger is told ---------------------------------------------------------------------------------------------------------
+@pytest.mark.guard
 def test_the_version_is_the_plugins(h):
     manifest = json.loads((HOOK.parents[1] / ".claude-plugin" / "plugin.json").read_text())
     assert manifest["version"] == h.VERSION

@@ -8,6 +8,8 @@ import json
 import re
 from pathlib import Path
 
+import pytest
+
 from hub.mcp import teams_tools, tools  # noqa: F401 (teams_tools registers its tools)
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -19,6 +21,7 @@ pa = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pa)
 
 
+@pytest.mark.guard
 def test_only_reading_and_everyday_coordination_is_allowed():
     read_only = {n for n, s in tools.REGISTRY.items() if s.read_only}
     assert set(pa.HUB_READ) == read_only
