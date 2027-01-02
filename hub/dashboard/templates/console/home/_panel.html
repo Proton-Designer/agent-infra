@@ -1,3 +1,3 @@
 {% include panel %}
 {% set error = "" %}{% set said = "" %}
-{% if with_body %}{% set oob = true %}{% include "console/home/_body.html" %}{% set n = b.count %}<b class="badge-n" id="nav-needs" title="needs you" hx-swap-oob="true"{% if not n %} hidden{% endif %}>{{ n }}</b><b class="badge-n" id="tab-needs" hx-swap-oob="true"{% if not n %} hidden{% endif %}>{{ n }}</b><b id="pill-needs" hx-swap-oob="true">{{ n }}</b>{% endif %}
+{% if with_body %}{% set oob = true %}{% include "console/home/_body.html" %}{% set n = b.count %}<b class="badge-n" id="nav-needs" title="needs you" hx-swap-oob="true"{% if not n %} hidden{% endif %}>{{ n }}</b><b class="badge-n" id="tab-needs" hx-swap-oob="true"{% if not n %} hidden{% endif %}>{{ n }}</b><b id="pill-needs" hx-swap-oob="true">{{ n }}</b>{% if b.stream and part|default('') != 'work' %}<h2 class="h-big" id="v3-say" data-qa="v3-say" hx-swap-oob="true">{{ b.headline }}</h2>{% endif %}{% endif %}

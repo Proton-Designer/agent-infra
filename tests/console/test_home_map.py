@@ -95,6 +95,8 @@ def test_the_map_in_a_browser() -> None:
             con.execute("INSERT INTO hub_state(key, value, updated_at) VALUES ('board_mode','shadow','')")  # fmt: skip
             # the phone page from before the four screens stays behind its switch: this test is of that page
             con.execute("INSERT INTO hub_state(key, value, updated_at) VALUES ('home_phone','old','')")  # fmt: skip
+            # the map stands on the old Home only; the new one has none
+            con.execute("INSERT INTO hub_state(key, value, updated_at) VALUES ('home_style','old','')")  # fmt: skip
             for i, name in enumerate(("Agent Hub", "Agent Hub 2", "Tenure")):
                 con.execute("INSERT INTO rooms(id, name, kind, created_by, created_at) VALUES (?,?,'group','ayman',?)", (f"r{i}", f"team-{i}", at))  # fmt: skip
                 con.execute("INSERT INTO teams(id, name, host, status, room_id, home_dir, created_at, updated_at) VALUES (?,?,'mini',?,?,'/tmp/x',?,?)", (f"t{i}", name, "running" if i < 2 else "stopped", f"r{i}", at, at))  # fmt: skip

@@ -27,11 +27,11 @@ async def test_projects_are_on_work_and_home_keeps_the_way_to_start_one(hub):
     assert 'data-go-drawer="/dashboard/home-next/project/new"' in home and 'id="go-newt"' in home
     work = (await c.get("/dashboard/work")).text
     assert 'aria-label="Projects"' in work and "Zebra launch" in work and 'data-part="work"' in work
-    assert 'aria-label="Needs you"' not in work  # only the projects moved
+    assert 'aria-label="Decision board"' not in work  # only the projects moved
     # a redraw asked by each page draws that page's parts
     for part, has in (("work", True), ("", False)):
         body = (await c.get("/dashboard/home-next/body", headers={"HX-Request": "true", "X-Home-Part": part})).text  # fmt: skip
-        assert ('aria-label="Projects"' in body) is has and ('aria-label="Needs you"' in body) is not has  # fmt: skip
+        assert ('aria-label="Projects"' in body) is has and ('aria-label="Decision board"' in body) is not has  # fmt: skip
 
 
 async def test_with_the_new_menu_off_work_is_as_it_was(hub):

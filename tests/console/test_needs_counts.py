@@ -89,3 +89,48 @@ async def test_the_badge_and_the_chat_list_show_one_number(hub):  # noqa: F811
     page = (await (await login(hub)).get("/dashboard/channels")).text
     assert 'data-qa="cl-unread">2<' in page and "3 between agents" in page
     assert '<b class="badge-n quiet" title="unread messages">2</b>' in page
+
+
+def test_an_agents_own_none_from_you_settles_its_loose_asks():
+    """NEW-HOME: an hourly report that only points at a question standing on its own is not a second question."""
+    from hub.console.answerable import _NONE_NOW, asks
+
+    for said in (
+        "- **From you:** only the open question about the trial. With no answer by 22:39, it stays closed.",
+        "- From you: nothing right now.",
+        "Nothing needed from you.",
+    ):
+        rest = _NONE_NOW.sub("", said)
+        assert rest != said, said
+    assert not asks(_NONE_NOW.sub("", "Report.\n- **From you:** only the open question about it."))
+    # what it does ask for is still asked
+    said = "From you, when you're at the Mini: sign in to ByteHosty."
+    assert _NONE_NOW.sub("", said) == said and asks(said)
+
+
+async def test_a_report_that_needs_nothing_takes_the_row_away(hub):  # noqa: F811
+    from hub.console.answerable import split
+    from tests.console.test_calm import dm
+
+    await hub.make("pal")
+    room = await dm(hub, "pal", 0, make=False)
+    n = 0
+
+    async def say(body: str) -> None:
+        nonlocal n
+        n += 1
+        async with hub.db.write() as c:
+            await c.execute(
+                "INSERT INTO messages(id, room_id, sender_id, kind, body, created_at) VALUES (?,?,'pal','text',?,'2026-12-31T12:00:00.000Z')",
+                (f"01SAY{n:021}", room, body),
+            )
+
+    await say("If something bothers you, tell me now.")
+    await say("**From you:** only the open question about the trial.")
+    row = {"type": "agent", "key": "agent:pal", "title": "x", "message": ""}
+    got = await split(hub.db, "ayman", [row])
+    assert got.answer == [] and got.to_read == 1
+    await say("Which day suits you?")
+    assert [r["title"] for r in (await split(hub.db, "ayman", [row])).answer] == [
+        "Which day suits you?"
+    ]

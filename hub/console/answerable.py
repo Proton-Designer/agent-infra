@@ -33,6 +33,15 @@ _ASKS = re.compile(
 )
 
 
+# an agent's own word that it needs nothing of him now: "From you: nothing", or only a question that already stands on its own.
+# It is the agent's whole list, so the loose asks it wrote before are settled; an ask that waits for an answer by itself (a task,
+# a required ack, a choice) is not
+_NONE_NOW = re.compile(
+    r"\bfrom you\b[^:\n]{0,40}:[*_ ]*(?:nothing\b|only the open question\b)[^\n]*|\bnothing (?:is |else is )?needed from you\b[^.\n]*",
+    re.I,
+)
+
+
 def asks(text: str) -> bool:
     """A question or a request of him. An empty text is unsure, so it counts."""
     said = _NOTHING.sub("", _URL.sub(" url ", text or ""))  # "please <a link>" asks
@@ -102,17 +111,23 @@ async def split(db: Database, owner: str, rows: list[dict[str, Any]]) -> Split:
             " WHERE mb.agent_id=? AND m.sender_id=? ORDER BY m.seq",
             (owner, row["key"].removeprefix("agent:")),
         )
-        asked = ""
+        asked, held = "", ""  # held: an ask only an answer settles
         for m in said:
             data = _data(m["data"])
             if data.get("kind") in FAULT_KINDS or data.get("alert"):
                 out.faults.append(m["body"] or "")
-            elif (
-                m["requires_ack"] or m["kind"] == "task" or home._asks(m["data"]) or asks(m["body"])
-            ):
-                asked = m["body"] or row["title"]
+            elif m["requires_ack"] or m["kind"] == "task" or home._asks(m["data"]):
+                held = m["body"] or row["title"]
             else:
-                out.to_read += 1
+                text = m["body"] or ""
+                rest = _NONE_NOW.sub("", text)
+                if rest != text:
+                    asked = ""
+                if asks(rest):
+                    asked = text or row["title"]
+                else:
+                    out.to_read += 1
+        asked = asked or held
         if asked:
             out.answer.append(row | {"title": home._text(asked, 500)})
         elif not said or "permission prompt" in str(
