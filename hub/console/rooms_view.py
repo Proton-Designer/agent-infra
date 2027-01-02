@@ -193,7 +193,7 @@ async def build(
     rooms = await db.fetchall(
         "SELECT r.id, r.name, r.kind, r.topic, r.created_by, r.created_at, r.console_state, r.console_state_by, r.console_state_at,"
         " EXISTS(SELECT 1 FROM teams t WHERE t.room_id = r.id AND t.status != 'archived') AS team_live,"
-        " EXISTS(SELECT 1 FROM teams t WHERE t.room_id = r.id AND r.topic = 'Team room: ' || t.name) AS says_team,"
+        " (SELECT t.name FROM teams t WHERE t.room_id = r.id AND r.topic = 'Team room: ' || t.name LIMIT 1) AS team_name,"
         " (SELECT COUNT(*) FROM messages y WHERE y.room_id = r.id) AS n_messages,"
         " (SELECT MAX(created_at) FROM messages x WHERE x.room_id = r.id) AS last_activity,"
         " (SELECT substr(b.body, 1, 160) FROM messages b WHERE b.room_id = r.id AND b.kind IN ('text','task','handoff') ORDER BY b.seq DESC LIMIT 1) AS last_body,"
@@ -291,8 +291,8 @@ async def build(
             avatar = initials(others[0].plain if others else label)
             q_names = [m.name for m in members] + [x for m in members for x in (m.id, *m.aliases)]
         else:
-            # a team's own room is shown by the team's name as it is now (its topic), not by its address
-            label = (r["topic"] if r["says_team"] else r["name"]) or r["id"]
+            # a team's own room is shown by the team's name as it is now, not by its address
+            label = r["team_name"] or r["name"] or r["id"]
             chips = []
             avatar = "#"
             # members are searchable only in small rooms, never in the system feeds: there every name would match every search

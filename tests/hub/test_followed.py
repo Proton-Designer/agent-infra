@@ -35,8 +35,9 @@ async def test_a_renamed_team_is_shown_by_its_new_name_and_its_room_keeps_its_ad
     assert await room() == ("team-real1", "Team room: Deck hands")
     rid = (await hub.db.fetchone("SELECT room_id FROM teams WHERE id='real1'"))["room_id"]
     page = (await c.get(f"/dashboard/channels/{rid}")).text  # the list and the open room
-    assert "Team room: Deck hands" in page and "Team room: Real One" not in page
-    assert '<h2 class="cp-name">Team room: Deck hands</h2>' in page and "team-real1" in page
+    # the label is the team's name alone (a phone has no room for more); what it is stands in the small line under it
+    assert '<h2 class="cp-name">Deck hands</h2>' in page and "· Team room<" in page
+    assert '<b class="ctitle">Deck hands</b>' in page and "Team room: Deck hands</b>" not in page
     async with hub.db.write() as w:
         await w.execute("UPDATE rooms SET topic='Our corner' WHERE name='team-real1'")
     await service.update_team(hub.db, None, OWNER, "real1", name="Riggers")
