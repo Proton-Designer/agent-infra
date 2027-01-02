@@ -73,7 +73,7 @@ def _replay(c: copy.Copy, r: Result, count_outside: bool) -> None:
                 lines = (root / "jobs" / "door.jsonl").read_text().splitlines()
             except OSError:
                 return ""
-            return next((d["would"] for x in lines if "would" in (d := json.loads(x))), "")
+            return next((d["would_say"] for x in lines if "would_say" in (d := json.loads(x))), "")
 
         took = copy.wait_for(lambda: bool(would()), LOOK_S, 2)
         said = would()

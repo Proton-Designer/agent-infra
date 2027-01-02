@@ -48,7 +48,7 @@ class World:
     def lines(self) -> list[str]:
         path = self.jobs / "door.jsonl"
         got = path.read_text().splitlines() if path.exists() else []
-        return [d["would"] for x in got if "would" in (d := json.loads(x))]
+        return [d["would_say"] for x in got if "would_say" in (d := json.loads(x))]
 
     def on(self) -> None:
         (self.jobs / jobs.ASK_FILE).touch()

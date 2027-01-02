@@ -1342,7 +1342,7 @@ def _send(me: str, to: str, text: str) -> int:
 def _practice(would: str) -> None:
     """The line both leads check before this is switched on: door.jsonl, and what the resources panel shows."""
     _say(would)
-    _door_line({"at": clock(), "pid": os.getpid(), "would": would})
+    _door_line({"at": clock(), "pid": os.getpid(), "would_say": would})
     at = datetime.fromtimestamp(clock()).astimezone().isoformat(timespec="seconds")
     with contextlib.suppress(OSError):
         _add_line(_state_of_teams() / "did.jsonl", json.dumps({"at": at, "what": would[:80], "freed": 0, "practice": True}))  # fmt: skip
