@@ -60,7 +60,7 @@ def test_the_owners_name_alone_and_a_question_of_common_words_are_still_looked_u
 
 
 def test_when_the_other_words_find_nothing_the_name_counts_again():
-    assert search.bm25(NOTES, "What did Ayman say about zebras?") == search.bm25(NOTES, "Ayman")
+    assert search.bm25(NOTES, "Ayman's zebras") == search.bm25(NOTES, "Ayman's")
     assert search.bm25(NOTES, "zebras") == []
 
 

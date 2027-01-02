@@ -120,8 +120,7 @@ class Ranking:
         """Ids of the notes matching any query word, best first (BM25 over weighted field counts). Common words and the owner's name
         count only when the other words find nothing: "Ayman" alone, or a question made of common words, is still looked up."""
         asked = set(words(query))
-        known = asked - COMMON_WORDS
-        return self._bm25(known - {OWNER}) or self._bm25(known) or self._bm25(asked)
+        return self._bm25(asked - COMMON_WORDS - {OWNER}) or self._bm25(asked)
 
     def _bm25(self, terms: set[str]) -> list[str]:
         parts: dict[str, list[float]] = {}
