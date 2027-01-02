@@ -33,7 +33,7 @@ async def test_home_shows_the_newest_day_and_nothing_before_the_first(hub, c):  
     assert "The first list comes after 6 AM." in (await c.get(URL)).text  # true before 6 too
     await story(hub, "a", day="2026-12-30", line="Yesterday’s")
     await story(hub, "b", line=EVIL)
-    page = (await c.get("/dashboard/home-next/body")).text
+    page = (await c.get("/dashboard/home-next")).text  # the news lines stand above what is redrawn
     assert 'data-qa="news"' in page and "Yesterday’s" not in page and EVIL not in page
 
 
@@ -59,11 +59,12 @@ async def test_each_feed_by_its_name_and_the_first_lines_are_one_of_each(hub, c)
     page = plain((await c.get(URL)).text)
     assert page.index("Advancements") < page.index("Hype") < page.index("Quiet signal")
     assert page.count("Speculation") == 1
-    for path in ("/body", ""):
-        home = plain((await c.get("/dashboard/home-next" + path)).text)
-        at = [home.index(x) for x in ("Maker one", "The end is near", "A small note", "Maker two")]
-        assert at == sorted(at), path
-        assert "Hype · Lab" in home
+    page = (await c.get("/dashboard/home-next")).text
+    lines = [plain(x) for x in page.split('class="v3-tick"')[1:]]
+    assert len(lines) == 2  # the two moving lines: all three feeds are in them
+    assert "Maker one" in lines[0] and "A small note" in lines[0] and "The end is near" in lines[1]
+    assert lines[1].index("The end is near") < lines[1].index("Maker two")
+    assert "Quiet signal · Lab · speculation" in lines[0] and "Hype · Lab" in lines[1]
 
 
 async def test_the_switch(hub, c):  # noqa: F811

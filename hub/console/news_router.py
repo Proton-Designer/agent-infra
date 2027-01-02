@@ -60,8 +60,10 @@ async def side(request: Request) -> dict[str, Any] | None:
             {
                 "id": x.id,
                 "line": clean(x.line, 220),
-                "source": clean(x.source, 60),
-                "feed": SECTIONS[x.section][0],
+                # a quiet signal never stands anywhere without how sure it is
+                "label": " · ".join(
+                    y for y in (SECTIONS[x.section][0], clean(x.source, 60), x.claim) if y
+                ),
             }
             for x in rows
         ],

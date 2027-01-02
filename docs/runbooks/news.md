@@ -22,7 +22,7 @@ Once an hour the hub reads free public sources, once a morning (after 6 AM) Haik
 - **How sure** (quiet signal only). *Confirmed* = said by who did it, or an official record; the hub allows it only for such sources.
   *Reported* = told by somebody else. *Speculation* = a forecast, an opinion or a plan.
 - **Slow days.** With little news of the last 40 hours a feed may take what is up to 7 days old and was never shown.
-- **Where it shows.** The drawer; Home's list, which begins with the first line of each feed; the morning message, one line a feed.
+- **Where it shows.** The drawer; the two moving lines on Home and the phone's list, which begin with the first of each feed; the morning message, one line a feed.
 - **X** is not read: its API is paid. Its place is marked in `SOURCES`.
 
 ## Try it on past days
