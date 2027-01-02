@@ -122,24 +122,32 @@ def _ids(lines: list[str]) -> list[str]:
     return list(dict.fromkeys(found))[:IDS_IN_NOTICE]
 
 
+def _there(path: str) -> bool:
+    return Path(path).expanduser().is_file()
+
+
+def _write_report(path: str, report: dict[str, Any]) -> None:
+    out = Path(path).expanduser()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(report, indent=2) + "\n")
+
+
 async def score(questions_path: str, report_path: str, reader: Any, config: str) -> str:
     """The owner's fixed questions against the search brain-mcp serves; the report is what the console's Brain tab shows.
     No question file = off. A question that has no answering note yet must name an id that does not exist, or it is skipped."""
     from brain.eval import questions, runner
 
-    path = Path(questions_path).expanduser()
-    if not path.is_file():
+    if not _there(questions_path):
         return "no question file"
-    report = await runner.evaluate(reader, runner.caller(), questions.load(path), config)
-    out = Path(report_path).expanduser()
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(report, indent=2) + "\n")
+    asked = questions.load(Path(questions_path).expanduser())
+    report = await runner.evaluate(reader, runner.caller(), asked, config)
+    _write_report(report_path, report)
     return f"{report['configs'][config]['overall']['questions']} questions asked"
 
 
 async def ask_live(config: Any) -> str:
     """`score` on the live graph with brain-mcp's own settings (`config` = BrainMcpSettings)."""
-    if not Path(config.eval_questions).expanduser().is_file():
+    if not _there(config.eval_questions):
         return "no question file"  # off: nothing is connected to, and no password is read
     from neo4j import AsyncGraphDatabase
 

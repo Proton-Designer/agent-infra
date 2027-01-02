@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from brain import nightly
 from brain.mcp.admin import last_eval
-from tests.brain.mcp_fakes import N, FakeReader
+from tests.brain.mcp_fakes import FakeReader, N
 
 FILE = """labelled_by: owner
 questions:
