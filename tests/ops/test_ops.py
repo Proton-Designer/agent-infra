@@ -63,7 +63,7 @@ def test_rendered_plists_are_absolute_loopback_and_secret_free(tmp_path, unit):
     text = data.decode()
     assert "0.0.0.0" not in text and "__" not in text
     if unit == "backup":
-        assert pl["StartCalendarInterval"] == {"Hour": 3, "Minute": 15} and pl["RunAtLoad"] is False
+        assert pl["StartCalendarInterval"] == {"Minute": 15} and pl["RunAtLoad"] is False  # hourly
     else:
         assert pl["RunAtLoad"] is True and pl["KeepAlive"] is True and pl["ThrottleInterval"] >= 10
         assert pl["ProgramArguments"][-3:] == ["ops", "run", unit]

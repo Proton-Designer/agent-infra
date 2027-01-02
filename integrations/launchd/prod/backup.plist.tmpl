@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Nightly hub.db backup (SQLite online backup, 14 kept, 0600) and a clone of files and settings (ops/files_copy.py). Rendered by `scripts/prod.sh install`.
-     StartCalendarInterval runs at 03:15; a Mac that was asleep runs it at wake. -->
+<!-- Hourly hub.db backup (SQLite online backup, 0600) and, once a day, a clone of files and settings (ops/files_copy.py: a second
+     call on the same day does nothing). Rendered by `scripts/prod.sh install`. StartCalendarInterval with only a minute runs every
+     hour at :15; a Mac that was asleep runs it at wake. -->
 <plist version="1.0">
 <dict>
   <key>Label</key>
@@ -31,8 +32,6 @@
   </dict>
   <key>StartCalendarInterval</key>
   <dict>
-    <key>Hour</key>
-    <integer>3</integer>
     <key>Minute</key>
     <integer>15</integer>
   </dict>

@@ -308,7 +308,7 @@ def cmd_backup(a: argparse.Namespace) -> int:
     gone = bk.rotate(lay.backups, a.keep)
     rotated = rotate_logs(lay.logs)
     print(f"backup {dest.name} ok; rotated out {len(gone)} old backup(s), {len(rotated)} log(s)")
-    if a.files:  # the nightly job only: a deploy must not stop for it
+    if a.files:  # the scheduled job only: a deploy must not stop for it; taken once a day
         try:
             print(files_copy.take(lay))
         except OSError as e:
