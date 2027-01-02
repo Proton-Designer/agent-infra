@@ -317,7 +317,16 @@ def render_settings(
                 },
             ],
         },
-        "env": {"AGENT_TEAM_DIR": str(spec.team_dir), "AGENT_TEAM_AGENT": m.agent_id},
+        "env": {
+            "AGENT_TEAM_DIR": str(spec.team_dir),
+            "AGENT_TEAM_AGENT": m.agent_id,
+            # BRAIN_CARD_NOTES=1 on the host: a member that holds brain:read is shown the notes when a card starts
+            **(
+                {"BRAIN_CARD_NOTES": "1", "BRAIN_INDEX_NOTE": "1"}
+                if m.brain and os.environ.get("BRAIN_CARD_NOTES") == "1"
+                else {}
+            ),
+        },
     }
 
 

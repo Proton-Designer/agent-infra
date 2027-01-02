@@ -396,6 +396,8 @@ async def move_task(
         state.db, state, who, task_id, stage, note, reviewer=reviewer, second_reviewer=second_reviewer, until=until
     )  # fmt: skip
     out = {"id": t["id"], "stage": t["stage"], "state": t["state"]}
+    if stage == "in_progress" and t.get("title"):
+        out["title"] = t["title"]  # the card notes hook asks the Brain with it
     if len(t.get("reviews", [])) > 1:
         out["reviews"] = reviews.words(t["reviews"])  # who has answered, and who is waited for
     if t.get("parked"):
