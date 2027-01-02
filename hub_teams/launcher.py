@@ -792,6 +792,7 @@ class TeamLauncher:
             lambda k: self.t.key(spec.tmux_session, m.window, k),
             timeout=self.settle_timeout,
             on_dialog=on_dialog,
+            gone=lambda: not self.member_alive(spec, m),
             **kw,
         )
 

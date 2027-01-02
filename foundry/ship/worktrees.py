@@ -68,6 +68,10 @@ def listed(repo: Path) -> list[Worktree]:
     ]
 
 
+# what lsof writes behind the path of a socket on Linux: " type=STREAM" (and a state in brackets, should one follow it)
+LINUX_SOCKET = re.compile(r" type=[A-Z]+(?: \([A-Z]+\))?$")
+
+
 def busy_paths() -> set[str] | None:
     """Every file or folder a process of this user has open or stands in; None when that cannot be known."""
     # macOS keeps it in /usr/sbin, which launchd jobs leave off PATH; elsewhere it is where PATH says
@@ -76,12 +80,23 @@ def busy_paths() -> set[str] | None:
         return None
     try:
         done = subprocess.run(
-            [lsof, "-w", "-n", "-P", "-u", str(os.getuid()), "-Fn"],
+            [lsof, "-w", "-n", "-P", "-u", str(os.getuid()), "-Fnt"],
             capture_output=True, encoding="utf-8", errors="replace", timeout=120, check=False,
         )  # fmt: skip
     except (OSError, subprocess.SubprocessError):
         return None
-    found = {line[1:] for line in done.stdout.splitlines() if line.startswith("n/")}
+    found, kind = set(), ""
+    for line in done.stdout.splitlines():
+        if line[:1] in ("p", "f"):  # the next process, its next entry
+            kind = ""
+        elif line[:1] == "t":
+            kind = line[1:]
+        elif line.startswith("n/"):
+            found.add(line[1:])
+            if (
+                kind == "unix"
+            ):  # kept as it stands too: a Mac adds nothing, there it is the real name
+                found.add(LINUX_SOCKET.sub("", line[1:]))
     return both_spellings(found) or None
 
 

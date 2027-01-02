@@ -22,8 +22,8 @@
 {% if x.points %}<ul class="h-so">{% for s in x.points %}<li>{{ s }}</li>{% endfor %}</ul>{% endif %}
 {% if x.otherwise %}<p class="n-hint"><b>If you do nothing:</b> {{ x.otherwise }}</p>{% endif %}
 </div>
-<div class="ph-choices n-scroll">
-{% if it.kind == "Assign" %}{% for g in likely %}<form hx-post="/dashboard/home-next/give" hx-target="#hx-root" hx-swap="outerHTML" hx-disabled-elt="find button" hx-headers='{"x-home-card": "{{ key|urlencode }}"}'><input type="hidden" name="project" value="{{ it.project.id }}"><input type="hidden" name="owner" value="{{ g.key }}"><button type="submit"><strong>{{ g.name }}</strong><small>{{ g.why }}</small></button></form>{% endfor %}
+<div class="ph-choices n-scroll{{ ' pick' if it.kind == "Assign" }}">
+{% if it.kind == "Assign" %}{% for g in likely %}<form hx-post="/dashboard/home-next/give" hx-target="#hx-root" hx-swap="outerHTML" hx-disabled-elt="find button" hx-headers='{"x-home-card": "{{ key|urlencode }}"}'><input type="hidden" name="project" value="{{ it.project.id }}"><input type="hidden" name="owner" value="{{ g.key }}"><button type="submit"{{ ' class="primary"'|safe if loop.first and g.sure }}><strong>{{ g.name }}</strong><small>{{ g.why }}</small></button></form>{% endfor %}
 <button type="button" data-drawer="/dashboard/home-next/project/{{ it.project.id|urlencode }}"><strong>{{ "Someone else, or several" if likely else "Choose who" }}</strong></button>
 {% elif r.type == "ask" and not x.late and not first %}{% for c in x.choices %}<form hx-post="/dashboard/home-next/answer" hx-target="#hx-root" hx-swap="outerHTML" hx-disabled-elt="find button" hx-headers='{"x-home-card": "{{ key|urlencode }}"}'><input type="hidden" name="key" value="{{ r.key }}"><input type="hidden" name="ask_id" value="{{ r.ask.id }}"><input type="hidden" name="choice" value="{{ c.n }}"><button type="submit"><strong>{{ c.name }}</strong><small>{{ c.why }}</small></button></form>{% endfor %}
 <button type="button" data-drawer="/dashboard/home-next/ask/{{ key|urlencode }}"><strong>In your own words</strong></button>

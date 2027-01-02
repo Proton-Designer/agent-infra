@@ -134,6 +134,88 @@ async def test_what_is_on_main_already_is_not_checked(hub, repo):
     assert "on the main branch already" in (await seen(team, "lead", task))[0]["text"]
 
 
+async def outside(hub, team, task: str) -> str:
+    await scope.sweep(hub.db, OFF)
+    return (await seen(team, "lead", task))[0]["text"]
+
+
+async def test_a_branch_cut_from_a_release_is_charged_with_its_own_files_only(hub, repo):
+    team = await setup(hub, repo)
+    git(repo, "switch", "-qc", "h2-release9")
+    commit(repo, "theirs.txt")  # in the release already, and no card named in it
+    git(repo, "switch", "-qc", "engineer-1-clock")
+    git(repo, "switch", "-q", "main")
+    task = await in_review(hub, team, repo, may="clock.txt", files=("clock.txt",))
+    git(
+        repo, "switch", "-qc", "h2-release10", "h2-release9"
+    )  # a later release that has this card already
+    merge(repo, "engineer-1-clock", "Merge the clock")
+    git(repo, "switch", "-q", "main")
+    assert (await outside(hub, team, task)).endswith("nothing found")
+
+
+async def test_work_merged_into_the_release_it_was_cut_from_is_still_charged_with_its_own_files(hub, repo):  # fmt: skip
+    team = await setup(hub, repo)
+    git(repo, "switch", "-qc", "h2-release9")
+    commit(repo, "theirs.txt")
+    git(repo, "switch", "-qc", "engineer-1-clock")
+    git(repo, "switch", "-q", "main")
+    task = await in_review(hub, team, repo, may="clock.txt", files=("clock.txt",))
+    git(repo, "switch", "-q", "h2-release9")
+    merge(repo, "engineer-1-clock", "Merge the clock")
+    git(repo, "switch", "-qc", "engineer-2-bell")
+    commit(repo, "bell.txt")
+    git(repo, "switch", "-q", "h2-release9")
+    merge(repo, "engineer-2-bell", "Merge the bell")  # and the release went on
+    git(repo, "switch", "-q", "main")
+    assert (await outside(hub, team, task)).endswith("nothing found")
+
+
+async def test_work_that_sits_on_a_release_s_own_line_is_not_called_merged_to_main(hub, repo):
+    team = await setup(hub, repo)
+    task = await in_review(hub, team, repo, may="clock.txt", files=("clock.txt",))
+    git(repo, "switch", "-qc", "h2-release9", "engineer-1-clock")
+    git(repo, "switch", "-qc", "engineer-2-bell")
+    commit(repo, "bell.txt")
+    git(repo, "switch", "-q", "h2-release9")
+    merge(repo, "engineer-2-bell", "Merge the bell")
+    git(repo, "switch", "-q", "main")
+    assert (await outside(hub, team, task)).endswith("nothing found")
+
+
+async def test_a_main_that_lags_behind_origin_is_not_the_cut_point(hub, repo):
+    team = await setup(hub, repo)
+    git(repo, "switch", "-qc", "ahead")
+    commit(repo, "theirs.txt")
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(repo, "switch", "-qc", "engineer-1-clock")
+    git(repo, "switch", "-q", "main")
+    git(repo, "branch", "-qD", "ahead")
+    task = await in_review(hub, team, repo, may="clock.txt", files=("clock.txt",))
+    assert (await outside(hub, team, task)).endswith("nothing found")
+
+
+async def test_a_card_read_by_the_old_rule_is_read_once_more(hub, repo):
+    team = await setup(hub, repo)
+    await in_review(hub, team, repo, may="clock.txt", files=("clock.txt",))
+    assert await scope.sweep(hub.db, OFF) == 1
+    async with hub.db.write() as c:
+        await c.execute(
+            "UPDATE hub_state SET value=json_remove(value, '$.rule') WHERE key LIKE 'scope_check:%'"
+        )
+    assert await scope.sweep(hub.db, OFF) == 1 and await scope.sweep(hub.db, OFF) == 0
+
+
+async def test_when_no_cut_point_can_be_told_nothing_is_said(hub, repo):
+    team = await setup(hub, repo)
+    git(repo, "switch", "-q", "--orphan", "engineer-1-clock")
+    commit(repo, "alone.txt")
+    git(repo, "switch", "-q", "main")
+    task = await in_review(hub, team, repo, may="clock.txt", files=("clock.txt",))
+    assert await scope.sweep(hub.db, OFF) == 1 and await scope.sweep(hub.db, OFF) == 0
+    assert await seen(team, "lead", task) == (None, None)
+
+
 def fake_claude(tmp_path: Path, answer: str) -> tuple[str, Path]:
     """Stands in for the Claude CLI: notes how it was called and gives one answer."""
     exe, called = tmp_path / "claude", tmp_path / "called"

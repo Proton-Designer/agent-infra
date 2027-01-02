@@ -161,6 +161,7 @@ KNOWN_READERS: dict[str, int] = {
     # inside a persona's own label.
     "agents/door.py": 2,
     "agents/rename.py": 2,
+    "mcp/slim.py": 6,  # list_agents, short: shows what mcp/tools.py gives it, and keeps the label wherever it is not the name itself
     "mcp/keyed.py": 1,  # hands the row of personas.shared_door to that line
     "console/rules.py": 2,  # layer tree and pickers: through owner_label
     "messages/attention.py": 2,  # owner lines: through owner_label

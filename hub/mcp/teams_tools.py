@@ -9,7 +9,9 @@ from typing import Annotated, Any, Literal
 from mcp.server.mcpserver import Context
 from pydantic import Field
 
-from hub.mcp.tools import hub_ctx, tool
+from hub.db.util import now
+from hub.mcp import slim
+from hub.mcp.tools import compacted, hub_ctx, tool
 from hub.rooms.errors import HubError
 from hub.teams import (
     cloud_members,
@@ -99,12 +101,13 @@ async def team_info(ctx: Context, team: Annotated[str, Field(max_length=80)]) ->
     mine = next((m for m in t["members"] if m["agent_id"] == who.agent_id), None)
     ds = await directives.list_directives(state.db, who, team=t["id"], status="active", limit=20)
     pl = await pipeline.list_pipeline(state.db, who, t["id"], stages=["backlog"])
-    return {
+    info = {
         "team": t,
         "my_role": mine,
         "open_directives": [_lite_dir(d) for d in ds["directives"]],
         "pipeline_counts": pl["counts"],
     }
+    return slim.team(info) if compacted(ctx) else info
 
 
 async def _role(state: Any, who: Any, row: Any) -> dict[str, Any]:
@@ -409,7 +412,9 @@ async def move_task(
     )  # fmt: skip
     out = {"id": t["id"], "stage": t["stage"], "state": t["state"]}
     if stage == "in_progress" and t.get("title"):
-        out["title"] = t["title"]  # the card notes hook asks the Brain with it
+        out["title"] = t["title"]  # the card notes hook asks the Brain with it and the team's name
+        if team := await state.db.fetchone("SELECT name FROM teams WHERE id=?", (t["team_id"],)):
+            out["team"] = team["name"]
     if len(t.get("reviews", [])) > 1:
         out["reviews"] = reviews.words(t["reviews"])  # who has answered, and who is waited for
     if t.get("parked"):
@@ -568,7 +573,8 @@ async def list_pipeline(
         tasks += rows[:cap]
         if out["counts"][st] > min(len(rows), cap):
             truncated[st] = out["counts"][st] - min(len(rows), cap)
-    return {"counts": out["counts"], "tasks": tasks, "truncated": truncated}
+    listed = slim.cards(tasks, now()) if compacted(ctx) else {"tasks": tasks}
+    return {"counts": out["counts"], **listed, "truncated": truncated}
 
 
 @tool(

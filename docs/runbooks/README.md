@@ -2,6 +2,7 @@
 
 | Runbook | What it is for |
 |---|---|
+| [idea-chain.md](idea-chain.md) | A scratch-pad note followed to "done": what `HUB_IDEA_CHAIN` turns on, how to stop it |
 | [enable-v2.md](enable-v2.md) | Switching on Brain v2 and Comms v2: every flag, order, how to check, how to roll back |
 | [production.md](production.md) | Mini under launchd: install, day to day, backups, secrets, Neo4j agent, hub-node install, daily self-test |
 | [off-site-alarm.md](off-site-alarm.md) | Is the hub at work (`/readyz`), and the message that rings Ayman's phone when it is not: switch, planned pause, limits |
@@ -17,6 +18,7 @@
 | [phase1-demo.md](phase1-demo.md) | Phase 1 Done-when: two Claude Code sessions, one hub |
 | [phase2-demo.md](phase2-demo.md) | Phase 2 Done-when: the Drive brain as a graph |
 | [phase4-public-endpoint.md](phase4-public-endpoint.md) | The public MCP endpoint (Funnel, OAuth) |
+| [news.md](news.md) | AI news: the three feeds, their sources, how to try them on past days |
 | [cloud-members.md](cloud-members.md) | A named cloud chat as a member of an agent team: switch it on, and what it can do compared with a local member |
 | [own-connections.md](own-connections.md) | Moving an agent from a shared connector to a connection of its own: ChatGPT, Gemini, claude.ai, step by step |
 | [hybrid-search.md](hybrid-search.md) | Embeddings and hybrid brain search |

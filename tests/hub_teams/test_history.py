@@ -8,8 +8,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
 from hub_teams import history
-from hub_teams.supervisor import TeamSupervisor
+from hub_teams.resources import store
+from tests.hub_teams.fakes import bare_supervisor
 
 GIB = history.GIB
 T0 = datetime(2027, 1, 1, tzinfo=UTC)
@@ -37,8 +40,12 @@ def test_a_line_crossed_for_15_minutes_is_said_once_a_day(tmp_path):
     assert run.look(swap_used=9 * GIB)
     assert not run.look(swap_used=9 * GIB)
     line, data = run.sent[0]
-    assert "mini" in line and "swap 9.0 GB" in line and "Microsoft Edge 4.0 GB" in line
-    assert data == {"kind": "memory_high", "host": "mini"}
+    assert (
+        "mini" in line
+        and "swap holds 9.0 GB beside 16 GB" in line
+        and "Microsoft Edge 4.0 GB" in line
+    )
+    assert data == {"kind": "memory_high", "host": "mini", "urgent": False}
     assert run.look(gap_s=86400, swap_used=9 * GIB) is False  # one sample after a day's gap
     run.look(swap_used=9 * GIB)
     assert run.look(swap_used=9 * GIB) and len(run.sent) == 2
@@ -57,11 +64,91 @@ def test_a_spike_or_a_figure_that_moves_from_one_to_another_says_nothing(tmp_pat
 def test_a_figure_that_hovers_on_its_line_is_one_warning_a_day(tmp_path):
     run = Run(tmp_path)
     for i in range(288):  # a day: three samples over, one just under
-        run.look(swap_used=int((7.9 if i % 4 == 3 else 8.1) * GIB))
+        run.look(swap_used=int((6.9 if i % 4 == 3 else 7.1) * GIB))
     assert len(run.sent) == 1
     for _ in range(3):  # the next day, still hovering
         run.look(swap_used=9 * GIB)
     assert len(run.sent) == 2
+
+
+def test_swap_that_stands_just_under_full_swap_files_is_said(tmp_path):
+    run = Run(
+        tmp_path
+    )  # 1 Jan 2027: over 7 GB for three hours, over 8 GB for two minutes, and nobody was told
+    for _ in range(3):
+        run.look(swap_used=int(7.2 * GIB))
+    assert len(run.sent) == 1
+    other = Run(tmp_path / "b")
+    other.folder.mkdir()
+    for _ in range(3):
+        other.look(swap_used=int(7.2 * GIB), mem_total=24 * GIB)  # the line follows the memory
+    assert other.sent == []
+
+
+def test_dockers_machine_short_of_memory_is_said(tmp_path):
+    run = Run(tmp_path)
+    for _ in range(3):
+        run.look(docker_free=300 * 1024**2)
+    assert "Docker's machine has 300 MB free" in run.sent[0][0]
+
+
+def test_an_ordinary_warning_does_not_silence_an_urgent_one(tmp_path):
+    run = Run(tmp_path)
+    for _ in range(3):
+        run.look(swap_used=9 * GIB)
+    for _ in range(4):
+        run.look(swap_used=9 * GIB, pressure=4)
+    assert [data["urgent"] for _, data in run.sent] == [False, True]
+
+
+def test_the_leads_hear_of_room_and_ayman_of_a_machine_about_to_stop(tmp_path):
+    sent: list = []
+    sup: Any = bare_supervisor(tmp_path)
+    sup.host, sup.log = "mini", lambda *a, **kw: None
+
+    def dm(to: str, line: str, data: dict) -> None:
+        if to == "lead" and data["urgent"] is False and not sent:
+            sent.append("lead failed")
+            raise OSError("away")
+        sent.append(to)
+
+    sup.api = SimpleNamespace(send_dm=dm)
+    for name, kw in (("a", {"swap_used": 9 * GIB}), ("b", {"pressure": 4})):
+        folder = tmp_path / name
+        folder.mkdir()
+        sup.reg, at = SimpleNamespace(base=folder), T0
+        for _ in range(3):
+            at += timedelta(seconds=300)
+            history.append(folder / history.FILE, calm(at, **kw))
+        store.write(folder, {"v": 1, "at": at.isoformat()})
+        sup.clock = lambda at=at: at.timestamp()
+        sup.check_memory(SimpleNamespace())
+    assert sent == ["lead failed", "agent-hub-2-lead-1", "ayman"]
+
+
+@pytest.mark.parametrize(
+    "host,ordinary",
+    [("mini", ["lead", "agent-hub-2-lead-1"]), ("macbook", ["ayman"])],
+)
+def test_the_warning_goes_to_who_can_close_something_there(tmp_path, monkeypatch, host, ordinary):
+    monkeypatch.delenv(
+        "HUB_ALWAYS_ON_MACHINES", raising=False
+    )  # the MacBook's supervisor has no such setting
+    monkeypatch.delenv("RESOURCES_SWITCH_APPROVERS", raising=False)
+    sent: list[tuple[str, bool]] = []
+    sup: Any = bare_supervisor(tmp_path)
+    sup.host, sup.log = host, lambda *a, **kw: None
+    sup.api = SimpleNamespace(send_dm=lambda to, line, data: sent.append((to, data["urgent"])))
+    sup.reg, at = SimpleNamespace(base=tmp_path), T0
+    for kw in ({"swap_used": 11 * GIB, "mem_total": 24 * GIB}, {"pressure": 4}):
+        for _ in range(4):
+            at += timedelta(seconds=300)
+            history.append(tmp_path / history.FILE, calm(at, **kw))
+        store.write(tmp_path, {"v": 1, "at": at.isoformat()})
+        sup.clock = lambda at=at: at.timestamp()
+        sup.check_memory(SimpleNamespace())
+        sup.check_memory(SimpleNamespace())  # once a day, whoever hears it
+    assert sent == [*((who, False) for who in ordinary), ("ayman", True)]
 
 
 def test_an_hour_of_calm_does_not_make_it_news_again(tmp_path):
@@ -143,9 +230,8 @@ def test_a_sample_holds_numbers_and_names_only(tmp_path):
 
 def test_the_supervisor_keeps_a_sample_of_this_machine(tmp_path):
     sent: list = []
-    sup: Any = TeamSupervisor.__new__(TeamSupervisor)  # only what the check touches
-    sup.reg = SimpleNamespace(base=tmp_path)
-    sup.host, sup.clock = "mini", lambda: T0.timestamp()
+    sup: Any = bare_supervisor(tmp_path)
+    sup.clock = lambda: T0.timestamp()
     sup.api = SimpleNamespace(send_dm=lambda to, line, data: sent.append(to))
     sup.log = lambda *a, **kw: None
     collector: Any = SimpleNamespace(collect=lambda: {}, run=lambda args: "")

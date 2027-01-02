@@ -15,7 +15,7 @@ import os
 import re
 import sqlite3
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -80,6 +80,27 @@ def send_backs(db: sqlite3.Connection, since: str) -> list[tuple[str, str, str, 
     return out
 
 
+def kinds(db: sqlite3.Connection, since: str) -> str:
+    """How often each kind of mistake was named, the most frequent first (hub/machines/lessons.py opens cards from them)."""
+    n: Counter[str] = Counter()
+    for (detail,) in db.execute("SELECT detail FROM audit_log WHERE action='task.review.verdict' AND at>=?", (since,)):  # fmt: skip
+        if (d := json.loads(detail)).get("verdict") == "CHANGES":
+            n[re.sub(r"[^a-z-]", "", str(d.get("kind") or "not-named"))[:40]] += 1
+    return ", ".join(f"{k} {c}" for k, c in n.most_common()) or "none"
+
+
+def checks(db: sqlite3.Connection, since: str) -> list[str]:
+    """The missing checks reviewers named, each with the cards it was named on: one named on two cards is a lesson."""
+    named: dict[str, list[str]] = defaultdict(list)
+    for card, detail in db.execute("SELECT target, detail FROM audit_log WHERE action='task.review.verdict' AND at>=? ORDER BY at", (since,)):  # fmt: skip
+        d = json.loads(detail)
+        if d.get("verdict") == "CHANGES" and d.get("check"):
+            words = re.sub(r"[\x00-\x1f\x7f]", " ", str(d["check"]))[:160]
+            if card not in named[words]:
+                named[words].append(card)
+    return [f"- {words} ({len(cards)} card(s): {', '.join(cards)})" for words, cards in sorted(named.items(), key=lambda x: (-len(x[1]), x[0]))]  # fmt: skip
+
+
 def share(row: list[int] | None) -> str:
     if not row or not row[1]:
         return "none reviewed"
@@ -93,11 +114,16 @@ def build(db: sqlite3.Connection, days: int, now: datetime) -> tuple[list[str], 
         f"{team}: passed first review {share(this.get(team))}, the {days} days before {share(last.get(team))}"
         for team in sorted(set(this) | set(last))
     ] or ["no card was reviewed"]
+    summary.append(f"kinds of what was sent back: {kinds(db, since)}")
     found = send_backs(db, since)
     text = [
         f"# Lessons to decide: the {days} days to {iso(now)[:10]}",
         "",
         *(f"- {x}" for x in summary),
+        "",
+        "## Missing checks reviewers named",
+        "",
+        *(checks(db, since) or ["none named yet"]),
         "",
         f"## Sent back ({len(found)})",
         "",

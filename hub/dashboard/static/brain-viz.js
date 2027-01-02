@@ -766,9 +766,15 @@
   }
 
   // ------------------------------------------------------------------ loading
-  function fail(text, retry) {
+  var NOT_SET_UP = ["no_token", "token_file", "unauthorized", "bad_url"];
+  function fail(text, retry, reason) {
     el.msg.hidden = false; el.msg.textContent = "";
-    var b = h("div"); b.appendChild(h("b", "", "Graph unavailable")); b.appendChild(h("p", "", text));
+    var b = h("div");
+    if (NOT_SET_UP.indexOf(reason) >= 0) {  // words for a person first; the builder's words on request
+      b.appendChild(h("b", "", "The Brain is not connected"));
+      b.appendChild(h("p", "", "Its key is set up on the Mac Mini, where the hub runs."));
+      var d = h("details"); d.appendChild(h("summary", "", "Details")); d.appendChild(h("p", "", text)); b.appendChild(d);
+    } else { b.appendChild(h("b", "", "Graph unavailable")); b.appendChild(h("p", "", text)); }
     if (retry) { var r = h("button", "primary", "Try again"); r.type = "button"; r.addEventListener("click", function () { load(false); }); b.appendChild(r); }
     el.msg.appendChild(b);
   }
@@ -777,7 +783,7 @@
     return fetch(root.getAttribute("data-graph"), { credentials: "same-origin", headers: { Accept: "application/json" } })
       .then(function (r) { return r.json(); })
       .then(function (v) {
-        if (!v.ok || !v.graph) { fail((v.reason_text || "the Brain could not be read") + ".", true); return; }
+        if (!v.ok || !v.graph) { fail((v.reason_text || "the Brain could not be read") + ".", true, v.reason); return; }
         ingest(v.graph); S.updatedAt = new Date(Date.now() - (v.age_s || 0) * 1000).toISOString();
         if (!S.nodes.length) { el.msg.hidden = false; el.msg.textContent = "The Brain has no notes yet."; }
         else el.msg.hidden = true;
@@ -788,6 +794,10 @@
   }
 
   // ------------------------------------------------------------------ toolbar, search, keys
+  $("bv-view").addEventListener("click", function () {  // a phone shows the view choices only on request
+    var bar = this.parentNode, open = !bar.classList.contains("open");
+    bar.classList.toggle("open", open); this.setAttribute("aria-expanded", open ? "true" : "false");
+  });
   function press(id, fn) { var b = $(id); if (!b) return; b.addEventListener("click", function () { var on = b.getAttribute("aria-pressed") !== "true"; b.setAttribute("aria-pressed", on); fn(on); }); }
   $("bv-3d").addEventListener("click", function () { setMode("3d"); }); $("bv-2d").addEventListener("click", function () { setMode("2d"); });
   root.querySelectorAll("[data-color]").forEach(function (b) { b.addEventListener("click", function () {

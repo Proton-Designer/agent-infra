@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 from urllib.parse import urlsplit
@@ -66,9 +67,13 @@ def _is_ip(host: str) -> bool:
         return False
 
 
+# RFC 3986 allows none of these; programs read an address with one of them in different ways
+NOT_IN_A_URI = re.compile(r"[\\\s\x00-\x1f\x7f]")
+
+
 def valid_redirect_uri(uri: Any) -> bool:
     """https, or http on a loopback address (native clients); no fragment, no credentials."""
-    if not isinstance(uri, str) or len(uri) > 500:
+    if not isinstance(uri, str) or len(uri) > 500 or NOT_IN_A_URI.search(uri):
         return False
     u = urlsplit(uri)
     if u.fragment or u.username or u.password or not u.hostname:

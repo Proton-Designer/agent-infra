@@ -135,6 +135,8 @@ class Settings(BaseSettings):
     # CARD-CLOCK: whoever a blocked card waits for is asked after a day, its lead after three; `shadow` only counts whom it would ask.
     # hub_state `blocked_clock_mode` overrides without a restart
     blocked_clock: Literal["off", "shadow", "on"] = "shadow"
+    # item 27: "on" = only an alert of level "now" rings the phone or is said aloud; hub_state alert_levels_mode (Settings) wins
+    alert_levels: Literal["off", "shadow", "on"] = "shadow"
     pipeline_repos: str = (
         ""  # extra repositories to watch, comma-separated paths (team folders are watched anyway)
     )
@@ -206,6 +208,12 @@ class Settings(BaseSettings):
 
     # what repeats opens a card (hub/machines/incidents.py): `on` opens it; anything else only says "would open" on the System page
     incident_cards: str = ""
+    lesson_cards: str = (
+        ""  # "on": on Mondays a kind of send-back seen twice gets a card; else "would open"
+    )
+    lesson_teams: str = (
+        "agent-hub,agent-hub-2"  # the teams whose reviews count for it, by id, with commas
+    )
     worse_cards: str = ""  # "on": a card too when a number of the daily line got worse (needs incident_cards on); else practice
     # B3: a test message to the hub's own receiver and back each hour. "on": misses only "would open"; "cards": a card too
     message_probe: str = ""
@@ -234,6 +242,9 @@ class Settings(BaseSettings):
     sorter: Literal["off", "shadow", "on"] = "off"
     sorter_accounts: Annotated[list[str], NoDecode] = []  # config folders of Claude accounts
     sorter_claude: str = "claude"  # the CLI, best as an absolute path
+    # IDEA-CHAIN, only cards from the scratch pad (docs/runbooks/idea-chain.md): one that stands still is rung again, given on,
+    # then told to the owner; its wait on the owner is tried by another agent first. hub_state idea_chain_mode on|off overrides
+    idea_chain: bool = False
     # item 44: teams, or single cards to try it with, whose started cards get a work folder and branch; empty = off
     card_folders: str = ""
     # item 42: a change in review is also read by another model than its writer's (hub/teams/scope.py); by rule it always is

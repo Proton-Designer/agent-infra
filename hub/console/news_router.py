@@ -14,15 +14,26 @@ from hub.console.compress import Compressed
 from hub.console.home_next_router import _him, _on, _reader
 from hub.console.text import clean
 from hub.dashboard.router import render
+from hub.news import items as news_items
+from hub.news.feeds import FEEDS
 from hub.news.service import News
 from hub.rooms.errors import HubError
 
 ID, DAY = 64, 10
 SECTIONS = {
-    "new": ("New", "From the makers themselves"),
-    "talk": ("Talked about", "What many people discuss, exaggerated or not"),
-    "quiet": ("Quiet but important", "Hardly noticed"),
+    "new": ("Advancements", "Releases and discoveries, as their makers describe them"),
+    "talk": ("Hype", "The extreme, possibly dystopian side: what is claimed, not what is proven"),
+    "quiet": (
+        "Quiet signal",
+        "Behind the noise: what hardly anybody noticed. Each line says how sure it is",
+    ),
 }
+CLAIMS = {
+    "confirmed": "said by who did it, or an official record",
+    "reported": "told by somebody else",
+    "speculation": "a forecast, an opinion or a plan",
+}
+NOTHING = "Nothing worth it today"
 router = APIRouter(
     prefix="/dashboard/home-next/news",
     tags=["console"],
@@ -45,16 +56,20 @@ async def side(request: Request) -> dict[str, Any] | None:
     news: News = request.app.state.news
     if not await news.on() or not (days := await news.days(1)):
         return None
-    rows = await news.shown(days[0])
+    rows = await news.first(days[0])
+    none = {"id": "none", "line": NOTHING, "label": "AI news"}
     return {
         "day": _name(days[0], _today(news)),
-        "rows": [
+        "rows": [none]
+        if not rows
+        else [
             {
                 "id": x.id,
                 "line": clean(x.line, 220),
-                "source": clean(x.source, 60),
-                "section": x.section,
-                "rank": list(SECTIONS).index(x.section) if x.section in SECTIONS else len(SECTIONS),
+                # a quiet signal never stands anywhere without how sure it is
+                "label": " · ".join(
+                    y for y in (SECTIONS[x.section][0], clean(x.source, 60), x.claim) if y
+                ),
             }
             for x in rows
         ],
@@ -72,12 +87,18 @@ async def _panel(request: Request, day: str = "", **more: Any) -> HTMLResponse:
     today, days = _today(news), await news.days()
     day = day if day in days else (days[0] if days else "")
     rows = await news.shown(day) if day else []
+    tasks = await news_items.tasks(news.db, [x.id for x in rows])
+    # a feed of today that is still to be asked again is left out; one that found nothing says so
+    made = dict.fromkeys(SECTIONS, bool(day))
+    if day == today:
+        made = dict(zip(FEEDS, await news.chosen(day), strict=True))
     groups = [
         {
             "key": key, "name": name, "hint": hint,
             "rows": [
                 {"id": x.id, "line": clean(x.line, 220), "why": clean(x.why, 160), "title": clean(x.title, 200),
-                 "source": clean(x.source, 60), "link": x.link, "at": x.at, "mark": x.mark}
+                 "source": clean(x.source, 60), "link": x.link, "at": x.at, "mark": x.mark,
+                 "claim": x.claim, "claim_hint": CLAIMS.get(x.claim or "", ""), "how": x.how, "task": tasks.get(x.id)}
                 for x in rows if x.section == key
             ],
         }
@@ -88,7 +109,8 @@ async def _panel(request: Request, day: str = "", **more: Any) -> HTMLResponse:
         "console/home/_news.html",
         day=day,
         days=[{"key": d, "name": _name(d, today)} for d in days],
-        groups=[g for g in groups if g["rows"]],
+        groups=[g for g in groups if g["rows"] or made[g["key"]]],
+        nothing=NOTHING,
         on=await news.on(),
         **more,
     )

@@ -11,6 +11,11 @@
 (function () {
   "use strict";
   var doc = document, MAX_FILES = 5, MAX_BYTES = 25 * 1024 * 1024;
+  function icon(id) {  // the console's line icons (_os_icons.html)
+    var NS = "http://www.w3.org/2000/svg", svg = document.createElementNS(NS, "svg"), use = document.createElementNS(NS, "use");
+    svg.setAttribute("class", "ic"); svg.setAttribute("aria-hidden", "true"); use.setAttribute("href", "#" + id); svg.appendChild(use);
+    return svg;
+  }
   function el(tag, cls, text) { var e = doc.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
   function size(n) { return n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(0) + " KB" : (n / 1048576).toFixed(1) + " MB"; }
   function isImage(mime) { return /^image\/(png|jpe?g|gif|webp|avif|bmp)$/i.test(mime || ""); }
@@ -46,11 +51,11 @@
     var row = el("div", "cmp-row"), left = el("div", "cmp-left"), field = el("div", "cmp-field"), mirror = el("div", "cmp-mirror"), right = el("div", "cmp-right");
     mirror.setAttribute("aria-hidden", "true");
     var file = el("input"); file.type = "file"; file.multiple = true; file.hidden = true;
-    var clip = el("button", "cmp-btn", "📎"); clip.type = "button"; clip.title = "Attach files or images"; clip.setAttribute("aria-label", "Attach a file");
+    var clip = el("button", "cmp-btn"); clip.appendChild(icon("os-clip")); clip.type = "button"; clip.title = "Attach files or images"; clip.setAttribute("aria-label", "Attach a file");
     clip.addEventListener("click", function () { file.click(); });
     left.appendChild(clip); left.appendChild(file);
     if (SR && DICTATE) {
-      var mic = el("button", "cmp-btn", "🎤"); mic.type = "button"; mic.title = "Dictate (press again to stop)"; mic.setAttribute("aria-label", "Dictate a message"); mic.setAttribute("aria-pressed", "false");
+      var mic = el("button", "cmp-btn"); mic.appendChild(icon("os-mic")); mic.type = "button"; mic.title = "Dictate (press again to stop)"; mic.setAttribute("aria-label", "Dictate a message"); mic.setAttribute("aria-pressed", "false");
       left.appendChild(mic); dictation(mic, ta, form);
     }
     ta.parentNode.insertBefore(box, ta);
@@ -188,7 +193,7 @@
   // once: what is in the box is what goes, and late results never write into the (cleared) box afterwards.
   function dictation(btn, ta, form) {
     var rec = null, base = "", finals = "";
-    function set(on) { btn.classList.toggle("on", on); btn.setAttribute("aria-pressed", on ? "true" : "false"); btn.textContent = on ? "⏹" : "🎤"; }
+    function set(on) { btn.classList.toggle("on", on); btn.setAttribute("aria-pressed", on ? "true" : "false"); btn.replaceChildren(icon(on ? "os-stop" : "os-mic")); }
     function put(interim) { var sep = base && !/\s$/.test(base) ? " " : ""; ta.value = base + sep + finals + interim; ta.dispatchEvent(new Event("input", { bubbles: true })); }
     function cut() {  // detach this recognizer: no more writes into the box, then abort it
       if (!rec) return; var r = rec; rec = null;

@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import re
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
+from mcp_types import TextContent
 from pydantic import ValidationError
 
 from hub.agents import personas
@@ -75,6 +77,17 @@ async def too_large(state: Any, who: AuthContext, limit: int, receive: Any = Non
     await record(state, who, tool, {"error": f"413: request over {limit} bytes"})
 
 
+def tight(result: Any) -> Any:
+    """The text half of an answer without the line breaks and indents the SDK writes (a quarter of what an app pays that reads only
+    that half). Only what the SDK wrote so: a tool's own text, and a picture, stay as they are."""
+    for i, block in enumerate(getattr(result, "content", None) or []):
+        if isinstance(block, TextContent) and block.text[:2] in ("{\n", "[\n"):
+            with contextlib.suppress(ValueError):
+                said = json.dumps(json.loads(block.text), ensure_ascii=False, separators=(",", ":"))
+                result.content[i] = block.model_copy(update={"text": said})
+    return result
+
+
 class AuditedServer(MCPServer):
     _offer: tool_lists.Offer | None = None
     cloud = True  # a reduced tool set (hub/mcp/hub sets False for the full one)
@@ -113,7 +126,7 @@ class AuditedServer(MCPServer):
 
     async def call_tool(self, name: str, arguments: dict[str, Any], context: Any = None) -> Any:
         try:
-            return await super().call_tool(name, arguments, context)
+            return tight(await super().call_tool(name, arguments, context))
         except ToolError as e:
             wrong = e.__cause__
             known = self._tool_manager.get_tool(name) is not None

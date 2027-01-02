@@ -114,12 +114,13 @@ def test_the_phone_home_in_a_browser(monkeypatch, width: int, height: int, asks:
             page.click("#ph-card .ph-choices form button")
             qa.until(page, f"({KEY}) && ({KEY}) !== 'ask:Q1'", "answered, the next one")
             assert page.js("document.querySelectorAll('#ph-data [data-card]').length") == total - 1
-        # the one box as the scratch pad: a note goes the pad's way, and the pencil pressed again shows it
+        # the one box as the scratch pad: the first press of the pencil shows the notes, and a note goes the pad's way
         page.click("#ph-mn")
+        assert page.js(
+            "getComputedStyle(document.querySelector('.hx.ph-notes #scratch')).display !== 'none'"
+        )
         page.js("document.getElementById('ph-text').value = 'order a lamp'; document.getElementById('ph-ask').requestSubmit(); 1")  # fmt: skip
         qa.until(page, "document.getElementById('pad-list').textContent.includes('order a lamp')", "the note")  # fmt: skip
-        page.click("#ph-mn")
-        qa.until(page, "document.querySelector('.hx.ph-notes #scratch').offsetParent !== null || getComputedStyle(document.querySelector('.hx.ph-notes #scratch')).display !== 'none'", "the notes")  # fmt: skip
         page.click("#ph-ring") if page.js("!document.getElementById('ph-ring').hidden") else None
         page.js("document.getElementById('ph-sheet').hidden = true; 1")
         page.click("#ph-mj")  # the bar stays in reach under the notes

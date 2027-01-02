@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -520,3 +521,34 @@ async def test_a_verdict_on_a_finished_card_is_recorded_without_moving_it(hub, r
         "SELECT verdict FROM card_reviews WHERE task_id=? AND sha=''", (task,)
     )
     assert row["verdict"] == "APPROVE" and await state_of(hub, task) == "completed"
+
+
+def test_hub_card_changes_names_the_kind_of_mistake_and_none_is_refused(tmp_path, monkeypatch, capsys):  # fmt: skip
+    asked: list[dict[str, Any]] = []
+
+    def call(path, body, tok, timeout):
+        asked.append(body)
+        return 200, {"verdict": "CHANGES", "sha": body["sha"], "state": "in_progress"}
+
+    monkeypatch.setenv("HUB_TOKEN", "t-secret")
+    monkeypatch.setattr(hub_card, "call", call)
+    review = tmp_path / "review.md"
+    for n, text in enumerate(("MUST: it repeats\n", "MUST: x\nkind: something-else\n"), 1):
+        review.write_text(text)
+        assert hub_card.main(["verdict", "01CARD", "CHANGES", str(review), "--sha", "abc1234"]) == 0
+        assert len(asked) == n and "alarm-repeats" in capsys.readouterr().err
+    review.write_text("MUST: it repeats\n" + "x" * 5000 + "\nkind: Alarm-Repeats\n")
+    assert hub_card.main(["verdict", "01CARD", "CHANGES", str(review), "--sha", "abc1234"]) == 0
+    assert "kind: alarm-repeats" in asked[-1]["note"].splitlines()[:3]
+    assert "no kind" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "note, kind",
+    [("MUST: again\nkind: alarm-repeats", "alarm-repeats"), ("MUST: again", "not-named"), ("MUST: x\nkind: my-own-word", "not-named")],
+)  # fmt: skip
+async def test_the_kind_of_a_changes_is_kept_on_its_audit_row(hub, repo, note, kind):
+    team, task, _ = await reviewed(hub, repo)
+    await give(team, task, "lead", "CHANGES", note=note)
+    row = await hub.db.fetchone("SELECT detail FROM audit_log WHERE action='task.review.verdict' AND target=?", (task,))  # fmt: skip
+    assert json.loads(row["detail"])["kind"] == kind

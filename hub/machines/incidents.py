@@ -351,7 +351,8 @@ async def look(db: Database, state: Any, at: datetime | None = None) -> None:
             open_.add(key)
     measures = await asyncio.to_thread(speed.read_rows, run.parent / "measures.jsonl")
     want = wanted(lines, jobs, after, at, await _posts(db, at), await parked(db, at), measures)
-    practice = {k for k, r in rows.items() if r["closed_at"] is None and r["task_id"] is None}
+    # lesson cards (hub.machines.lessons) share the table: they are not this look's to take off, and count in their own week
+    practice = {k for k, r in rows.items() if r["closed_at"] is None and r["task_id"] is None and not k.startswith("lesson:")}  # fmt: skip
     new = [w for w in want if w.key not in open_]
     # switched on, what only would open is written down beside the day's three: it takes no card's place and never makes the
     # card that lists what did not fit
@@ -360,7 +361,7 @@ async def look(db: Database, state: Any, at: datetime | None = None) -> None:
     # switched on, only real cards count against the day; in practice what it would have opened does, as it would then
     used = sum(
         1 for k, r in rows.items()
-        if k != MANY and (r["task_id"] or not on) and (got := _at(r["opened_at"])) and got.date() == at.date()
+        if k != MANY and not k.startswith("lesson:") and (r["task_id"] or not on) and (got := _at(r["opened_at"])) and got.date() == at.date()
     )  # fmt: skip
     room = max(0, A_DAY - used)
     opened, rest = new[:room], new[room:]
@@ -393,9 +394,12 @@ async def would_open(db: Database) -> list[str]:
 
 
 async def loop(db: Database, state: Any, every_s: float = 300.0) -> None:
+    from hub.machines import lessons
+
     while True:
         try:
             await look(db, state)
+            await lessons.look(db, state)
             alive.beat()
         except Exception:  # noqa: BLE001  the next pass tries again
             log.exception("the look at what repeats failed")
