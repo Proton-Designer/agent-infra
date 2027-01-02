@@ -934,6 +934,18 @@ def _docker_line() -> list[Path]:
     return sorted(_queue(DOCKER), key=rank)
 
 
+def _turn_note() -> Path:
+    """Who has the Docker turn: written when it is taken, gone when it ends (others read every `*.holder` with a live pid)."""
+    return state_dir() / f"{DOCKER}.holder"
+
+
+def _end_turn(fd: int) -> None:
+    _turn_note().unlink(
+        missing_ok=True
+    )  # while still ours: after the lock is free another may write it
+    os.close(fd)
+
+
 def _docker_turn(ticket: Path) -> int:
     """Block until the Docker turn is this ticket's and Docker's machine has room, or has had none for DOCKER_WAIT_S; returns the
     lock. The ticket says why it waits; it stays in the line until its job starts."""
@@ -959,6 +971,7 @@ def _docker_turn(ticket: Path) -> int:
                 looked = -1e18
                 time.sleep(POLL_S)
                 continue
+            _turn_note().write_text(json.dumps(entry))
             free = docker_free_mb()
             if free is None or free >= need:
                 return fd
@@ -968,7 +981,7 @@ def _docker_turn(ticket: Path) -> int:
                     f"starting anyway: Docker has {free} MB free after {round(waited / 60)} min, about {need} MB is what this needs"
                 )
                 return fd
-            os.close(fd)
+            _end_turn(fd)
             largest = _largest_containers()
             short = "holding: Docker is short of memory"
             why = f"holding: Docker has {free} MB free, about {need} needed" + (
@@ -1793,7 +1806,6 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False, car
         while True:
             if docker:  # its turn first, and only then the lane's queue: nobody there ever stands behind this job
                 dfd = _docker_turn(dticket)
-                (state_dir() / f"{DOCKER}.holder").write_text(json.dumps(entry))
             mine = _make_ticket(ticket, entry)
             try:
                 fd, name = _wait_turn(slot, ticket, waiting, (lambda: _docker_line()[:1] != [dticket]) if docker else None)  # fmt: skip
@@ -1802,7 +1814,7 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False, car
                 ticket.unlink(missing_ok=True)
                 os.close(mine)
                 if dfd is not None:
-                    os.close(dfd)
+                    _end_turn(dfd)
                 mine, dfd = None, None
         note = state_dir() / f"{name}.holder"
         if docker:
@@ -1819,7 +1831,7 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False, car
         entry["since"] = started
         note.write_text(json.dumps(entry))
         if docker:
-            (state_dir() / f"{DOCKER}.holder").write_text(json.dumps(entry))
+            _turn_note().write_text(json.dumps(entry))  # with the time it started
         seen = {"at": started, "who": entry["who"], "lane": lane, "pid": os.getpid()}
         kind = ""
         try:  # practice: the door only writes what it would say; it must never cost a job
@@ -1867,7 +1879,9 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False, car
     finally:
         ticket.unlink(missing_ok=True)
         dticket.unlink(missing_ok=True)
-        for lock in (mine, dmine, dfd):
+        if dfd is not None:
+            _end_turn(dfd)
+        for lock in (mine, dmine):
             if lock is not None:
                 os.close(lock)
         if fd is not None:
