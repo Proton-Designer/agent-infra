@@ -696,7 +696,7 @@ WRITERS = {
     "hub/teams/coverage.py": 1,  # the hub's own dead cards
     "hub/teams/derive.py": 1,  # git
     "hub/teams/pipeline.py": 3,  # take, move, unblock
-    "hub/teams/project_tasks.py": 2,  # undo or hand-over of an unstarted task, and the hand-over that could not be posted
+    "hub/teams/project_tasks.py": 1,  # undo or hand-over of an unstarted task: one place for both
     "hub/teams/reviews.py": 1,  # a verdict
     "hub/teams/truth.py": 1,  # his Close or Accept
 }

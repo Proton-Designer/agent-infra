@@ -10,6 +10,7 @@ that gets an owner, is posted again there and the old card is canceled."""
 from __future__ import annotations
 
 import json
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from hub.auth.deps import AuthContext
@@ -24,6 +25,8 @@ from hub.rooms import service as rooms
 from hub.rooms.errors import HubError
 from hub.teams import assignable, directives, pipeline, reviews
 from hub.teams import common as cm
+
+Also = Callable[[Any, str], Awaitable[None]]  # writes that stand or fall with a new card (its id)
 
 OWNER = "ayman"
 DONE_WHEN_MAX = 300
@@ -95,6 +98,7 @@ def _answer(
 async def _post(
     db: Database, state: Any, ctx: AuthContext, to: str | None, title: str, spec: str,
     priority: str | None, due_at: str | None, project_id: str | None, attach: atts.Attach | None,
+    also: Also | None,
 ) -> str:  # fmt: skip
     """A task of no team: a DM to whoever it is for; his own, and one that waits for an owner, in his DM with the hub."""
     from hub.messages import service as messages
@@ -105,24 +109,27 @@ async def _post(
         files = await attach(
             (await rooms.ensure_dm(db, ctx, other or "system", get_limits(state)))["id"]
         )
+
+    async def stored(
+        c: Any, task_id: str
+    ) -> None:  # one write: nobody sees the task before it has its holder
+        await c.execute(
+            "UPDATE tasks SET title=?, priority=COALESCE(?, priority), due_at=?, goal_id=?, assignee_id=? WHERE message_id=?",
+            (title, priority, due_at, project_id, to, task_id),
+        )
+        await audit(c, ctx.agent_id, "task.add", task_id, {"project": project_id, "assignee": to})
+        if also:
+            await also(c, task_id)
+
     try:
         sent = await messages.send_dm(
             db, ctx, other or "system", f"{title}\n\n{spec}" if spec else title, kind="task", task=True,
             data={"task": {"title": title, "spec": spec or title, "inputs": []}},
-            mentions=[other] if other else None, limits=get_limits(state), attachments=files,
+            mentions=[other] if other else None, limits=get_limits(state), attachments=files, stored=stored,
         )  # fmt: skip
     except BaseException:
         await atts.drop_unsent(db, state.settings, ctx, files)
         raise
-    async with db.write() as c:
-        await c.execute(
-            "UPDATE tasks SET title=?, priority=COALESCE(?, priority), due_at=?, goal_id=?,"
-            " assignee_id=CASE WHEN state='submitted' THEN ? ELSE assignee_id END WHERE message_id=?",
-            (title, priority, due_at, project_id, to, sent["id"]),
-        )
-        await audit(
-            c, ctx.agent_id, "task.add", sent["id"], {"project": project_id, "assignee": to}
-        )
     await messages.notify_committed(state, db, sent, ctx.agent_id)
     return sent["id"]
 
@@ -153,6 +160,7 @@ async def add_project_task(
     reviewer: str | None = None,
     attach: atts.Attach | None = None,
     after: str | None = None,
+    also: Also | None = None,
 ) -> dict[str, Any]:
     cm.need_tasks(ctx)
     title = cm.check_title(title).strip()
@@ -191,7 +199,7 @@ async def add_project_task(
         if reviewer and reviewer != who and reviews.truth.ON:  # refused before anything is added
             await reviews.check_reviewer(db, team["id"], who, reviewer)
         out = await pipeline.add_task(
-            db, state, ctx, team["id"], title, spec, assignee=who, directive_id=project_id, priority=priority, due_at=due_at, attach=attach, after=after,
+            db, state, ctx, team["id"], title, spec, assignee=who, directive_id=project_id, priority=priority, due_at=due_at, attach=attach, after=after, also=also,
         )  # fmt: skip
         task_id = out["id"]
         note = "Nobody has it yet."
@@ -211,7 +219,7 @@ async def add_project_task(
         if who is None and goal is None:
             who = OWNER
         task_id = await _post(
-            db, state, ctx, who, title, spec, priority, due_at, project_id, attach
+            db, state, ctx, who, title, spec, priority, due_at, project_id, attach, also
         )
         note = (
             "It waits for an owner."
@@ -347,7 +355,7 @@ async def _repost(
     assignee: str | None,
 ) -> tuple[dict[str, Any], str]:
     """A card is read, claimed and worked in the room it was posted in: for new hands it is cancelled and posted again there.
-    Cancelled first, so it is posted once; if posting fails it is put back as it was."""
+    Both in one write: whatever fails, or if the hub stops in between, there is exactly one open card."""
     if r["state"] not in ("submitted", "working"):
         raise HubError(409, "it is waiting on a review or an answer: finish that first")
     if await db.fetchone(
@@ -364,40 +372,25 @@ async def _repost(
         "SELECT 1 FROM attachments WHERE message_id=? LIMIT 1", (task_id,)
     )
     attach = atts.copies(db, state.settings, ctx, task_id) if has_files else None  # they go with it
-    if not await _cancel(
-        db, ctx, task_id, "moved: posted again for its new holder", state, was=was
-    ):
-        raise HubError(409, "that task changed meanwhile; look again")
-    try:
-        out = await add_project_task(
-            db, state, ctx, project_id, title, spec, assignee=assignee, priority=r["priority"], due_at=r["due_at"], attach=attach,
-        )  # fmt: skip
-    except Exception:  # not posted (a pause, a limit, not a member): back as it was, never lost
-        async with db.write() as c:
-            await c.execute(
-                "UPDATE tasks SET state=?, updated_at=? WHERE message_id=?",
-                (r["state"], now(), task_id),
-            )
-            await audit(
-                c,
-                ctx.agent_id,
-                "task.stage",
-                task_id,
-                {"from": "canceled", "to": r["state"], "note": "not moved"},
-            )
-            posted = await dtasks._record_update(
-                c, task_id, ctx.agent_id, r["state"], "not moved", None
-            )  # noqa: SLF001
-        await dtasks._announce(db, state.notifier, ctx.agent_id, posted)  # noqa: SLF001
-        raise
-    async with db.write() as c:
+    told: list[dict[str, Any]] = []
+
+    async def hand_over(c: Any, new_id: str) -> None:
+        line = await _cancel_in(c, ctx, task_id, "moved: posted again for its new holder", was=was)
+        if line is None:
+            raise HubError(409, "that task changed meanwhile; look again")
+        told.append(line)
         await audit(
             c,
             ctx.agent_id,
             "task.project",
             task_id,
-            {"from": r["goal_id"], "to": project_id, "now": out["id"]},
+            {"from": r["goal_id"], "to": project_id, "now": new_id},
         )
+
+    out = await add_project_task(
+        db, state, ctx, project_id, title, spec, assignee=assignee, priority=r["priority"], due_at=r["due_at"], attach=attach, also=hand_over,
+    )  # fmt: skip
+    await dtasks._announce(db, state.notifier, ctx.agent_id, told[0])  # noqa: SLF001
     dropped = await _keep_checkers(db, ctx, out, checkers) if checkers else ""
     old = r["assignee_id"]
     if old and old not in (ctx.agent_id, out["assignee_id"]):
@@ -429,34 +422,37 @@ async def _keep_checkers(
     return f"Its checker was dropped: {', '.join(dropped)}." if dropped else ""
 
 
-async def _cancel(
-    db: Database, ctx: AuthContext, task_id: str, why: str, state: Any,
-    *, waiting: bool = False, was: tuple[str, str | None] | None = None,
-) -> bool:  # fmt: skip
-    """Cancel a task, only as it is expected to be. False: it is not. Default: nobody has started it; `waiting`: and it has
-    nobody and no team; `was`: exactly that state and holder."""
+async def _cancel(db: Database, ctx: AuthContext, task_id: str, why: str, state: Any) -> bool:
+    async with db.write() as c:
+        posted = await _cancel_in(c, ctx, task_id, why)
+    if posted is None:
+        return False
+    await dtasks._announce(db, state.notifier, ctx.agent_id, posted)  # noqa: SLF001
+    return True
+
+
+async def _cancel_in(
+    c: Any, ctx: AuthContext, task_id: str, why: str, *, was: tuple[str, str | None] | None = None
+) -> dict[str, Any] | None:
+    """Cancel a task in the caller's write, only as it is expected to be: nobody has started it, or `was`: exactly that state
+    and holder. None: it is not so. Otherwise the line in its room, to announce after the write."""
     where = "state=? AND assignee_id IS ?" if was else "state='submitted' AND claimed_at IS NULL"
     if was:  # a card that became part of a larger one meanwhile stays
         where += " AND parent_id IS NULL AND NOT EXISTS (SELECT 1 FROM tasks c WHERE c.parent_id=tasks.message_id)"
-    if waiting:
-        where += " AND assignee_id IS NULL AND team_id IS NULL"
-    async with db.write() as c:
-        cur = await c.execute(
-            f"UPDATE tasks SET state='canceled', updated_at=? WHERE message_id=? AND {where}",  # noqa: S608
-            (now(), task_id, *(was or ())),
-        )
-        if cur.rowcount != 1:
-            return False
-        await audit(
-            c,
-            ctx.agent_id,
-            "task.stage",
-            task_id,
-            {"from": was[0] if was else "submitted", "to": "canceled", "note": why},
-        )
-        posted = await dtasks._record_update(c, task_id, ctx.agent_id, "canceled", why, None)  # noqa: SLF001
-    await dtasks._announce(db, state.notifier, ctx.agent_id, posted)  # noqa: SLF001
-    return True
+    cur = await c.execute(
+        f"UPDATE tasks SET state='canceled', updated_at=? WHERE message_id=? AND {where}",  # noqa: S608
+        (now(), task_id, *(was or ())),
+    )
+    if cur.rowcount != 1:
+        return None
+    await audit(
+        c,
+        ctx.agent_id,
+        "task.stage",
+        task_id,
+        {"from": was[0] if was else "submitted", "to": "canceled", "note": why},
+    )
+    return await dtasks._record_update(c, task_id, ctx.agent_id, "canceled", why, None)  # noqa: SLF001
 
 
 async def undo_add(db: Database, state: Any, ctx: AuthContext, task_id: str) -> None:
