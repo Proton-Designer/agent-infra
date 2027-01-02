@@ -70,7 +70,10 @@ async def test_the_lead_sees_it_and_nobody_else_and_nothing_else_happens(hub, re
 
     await work(team, repo, "engineer-1-clock", "hand.txt", task)  # a new commit: looked at again
     assert await scope.sweep(hub.db, OFF) == 1
-    assert len((await seen(team, "lead", task))[0]["found"]) == 2
+    got = (await seen(team, "lead", task))[0]["found"]
+    assert (
+        len(got) == 1 and "bell.txt, hand.txt" in got[0]["what"]
+    )  # one thing to look at, not one per file
     async with hub.db.write() as c:
         await c.execute("UPDATE tasks SET state='completed' WHERE message_id=?", (task,))
     await scope.sweep(hub.db, OFF)

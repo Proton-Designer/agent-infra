@@ -34,7 +34,8 @@ KEPT = 12  # findings kept of one card
 NAMED = 4  # of them said in the list
 SPEC_MAX = 100_000
 DIFF_MAX = 160_000  # characters shown to the model
-ALWAYS = ("tests/*", "docs/*")  # a change may always bring its own tests and docs
+# a change may always bring its own tests and docs, and the line about a new setting
+ALWAYS = ("tests/*", "docs/*", ".env.example")
 KINDS = ("not_asked", "removed", "left_out", "contradicts")
 
 SYSTEM = """You compare a code change with the task it was made for. Another model wrote the change. You have no tools: you only answer in the given JSON form.
@@ -112,6 +113,9 @@ def inside(path: str, may: tuple[str, ...]) -> bool:
     for p in (*may, *ALWAYS):
         p = p.removeprefix("./")
         if path == p or fnmatch.fnmatch(path, p) or path.startswith(p.rstrip("*").rstrip("/") + "/"):  # fmt: skip
+            return True
+        # "hub/agents/profile.py, personas*.py, oauth/slots.py": after the first one cards write short names
+        if "." in p.rsplit("/", 1)[-1] and fnmatch.fnmatch(path, "*/" + p):
             return True
         # hub/console/home → home.py, home_page.py: a name without an ending means what begins with it
         if "." not in p.rsplit("/", 1)[-1] and path.startswith(p.rstrip("*")):
@@ -232,6 +236,17 @@ def reader_of(settings: Any, writer: str) -> Reader | None:
     return Reader(settings.sorter_claude, settings.sorter_accounts[0], model)
 
 
+def one_line(found: list[Finding]) -> list[Finding]:
+    """The files outside may_touch as one thing to look at, last: half of this project's finished cards had some, nearly all of
+    them plain companions of the files that were named."""
+    out = [f for f in found if f.kind != "outside"]
+    files = [f.file for f in found if f.kind == "outside"]
+    if files:
+        rest = f" and {len(files) - 5} more" if len(files) > 5 else ""
+        out.append(Finding("outside", files[0], f"The card's may_touch does not name: {', '.join(files[:5])}{rest}."))  # fmt: skip
+    return out
+
+
 async def look(db: Database, settings: Any, card: Any) -> dict[str, Any]:
     """One card: what was found at its tip."""
     out: dict[str, Any] = {"sha": card["tip"], "at": now(), "why": "", "found": [], "read_by": ""}
@@ -239,7 +254,7 @@ async def look(db: Database, settings: Any, card: Any) -> dict[str, Any]:
     if isinstance(got, str):
         return out | {"why": got}
     task = await task_of(card["body"] or "")
-    found = by_rule(task, got.files, got.diff)
+    found = one_line(by_rule(task, got.files, got.diff))
     out["read_by"] = "rules"
     if not allowed(task):
         out["note"] = "the card names no paths (may_touch), so no file was judged by them"
@@ -249,7 +264,7 @@ async def look(db: Database, settings: Any, card: Any) -> dict[str, Any]:
         except SorterDown as e:
             out["note"] = f"the second model did not answer ({e.kind}): by rule only"
         else:
-            found += believed(raw, got.diff)
+            found = believed(raw, got.diff) + found  # first: what the card shows is capped
             out |= {"read_by": reader.model, "tokens": reader.used}
     return out | {"found": [asdict(f) for f in found[:KEPT]], "more": max(0, len(found) - KEPT)}
 

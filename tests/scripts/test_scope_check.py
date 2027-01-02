@@ -22,6 +22,10 @@ def test_what_is_inside():
     for path in ("hub/clock.pyx", "hub/console/router.py", "hub/app.py"):
         assert not inside(path, may), path
     assert inside("hub/console/home.py", ("hub/console/home",))
+    short = ("hub/agents/profile.py", "personas*.py", "oauth/slots.py")  # as cards write them
+    for path in ("hub/agents/personas_requests.py", "hub/oauth/slots.py", ".env.example"):
+        assert inside(path, short), path
+    assert not inside("hub/agents/service.py", short) and not inside("hub/slots.py", short)
 
 
 def test_the_rules():
