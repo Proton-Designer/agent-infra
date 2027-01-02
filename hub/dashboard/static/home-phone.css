@@ -12,6 +12,7 @@
   .ph-hd h2 { flex:1; min-width:0; margin:0; font-size:1.65rem; line-height:1.1; letter-spacing:-.02em; }
   .ph-hd h2 small { display:block; font-size:.85rem; font-weight:400; letter-spacing:0; color:var(--muted); }
   .ph-hd .n-link { min-height:44px; }
+  #ph-new { flex:none; min-width:44px; min-height:44px; padding:0 10px; border:0; border-radius:12px; background:var(--accent-soft); color:var(--accent); font-weight:600; white-space:nowrap; }
   #ph-ring { width:44px; height:44px; flex:none; padding:0; border:0; background:none; position:relative; }
   #ph-ring[hidden] { display:none; } #ph-ring svg { position:absolute; inset:0; width:44px; height:44px; transform:rotate(-90deg); fill:none; stroke-width:4; }
   #ph-ring .t { stroke:var(--line2); } #ph-ring .f { stroke:var(--accent); } #ph-ring span { font-size:11px; font-weight:600; }
