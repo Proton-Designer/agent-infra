@@ -79,18 +79,35 @@ def test_the_ask_bar_is_on_every_page_and_chat_keeps_its_keys() -> None:
         page.goto(base + "/dashboard/channels", 1.0)
         qa.until(page, f"!!document.querySelector('{BAR}')", "the bar on Chat")
         assert page.js("!document.activeElement.closest('.top-ask')")
-        page.size(390, 844, True)
-        page.goto(base + "/dashboard/channels", 1.0)
-        assert page.js("getComputedStyle(document.querySelector('.top-ask')).display") == "none"
-        page.goto(base + "/dashboard/work", 1.0)
-        qa.until(page, f"!!document.querySelector('{BAR}')", "the bar on a phone")
-        assert page.js("document.documentElement.scrollWidth") <= 390
-        tall = "document.querySelector('.top').getBoundingClientRect().height"
-        loaded = page.js(tall)  # the room held for the bar before it arrives is the room it takes
+        tall_bar = "document.querySelector('.top').getBoundingClientRect().height"
+        loaded = page.js(
+            tall_bar
+        )  # the room held for the bar before it arrives is the room it takes
         page.js(
             "document.querySelector('.top-ask').innerHTML = '<div class=\\'top-ask-load\\'></div>'; 1"
         )
-        assert abs(page.js(tall) - loaded) <= 2, (page.js(tall), loaded)
+        assert abs(page.js(tall_bar) - loaded) <= 2, (page.js(tall_bar), loaded)
+        page.size(390, 844, True)
+        page.goto(base + "/dashboard/channels", 1.0)
+        qa.until(page, f"!!document.querySelector('{BAR}')", "the bar on a phone")
+        shown = "getComputedStyle(document.querySelector('.top-ask')).display !== 'none'"
+        tall = page.js("document.querySelector('.top').getBoundingClientRect().height")
+        assert not page.js(shown) and tall < 120, (
+            tall
+        )  # the page starts under the title and the counts
+        page.click("[data-qa=ask-open]")
+        assert page.js(shown)
+        box = "(() => { const r = document.querySelector('.top-ask').getBoundingClientRect(); return r.bottom <= innerHeight - 60 && r.top > innerHeight / 2 && r.width > 300; })()"
+        assert page.js(box)  # a sheet at the bottom, above the tabs
+        assert page.js("document.activeElement.closest('.top-ask') !== null")
+        page.click("[data-qa=ask-open]")
+        assert not page.js(shown)
+        page.goto(base + "/dashboard/work", 1.0)
+        qa.until(page, f"!!document.querySelector('{BAR}')", "the bar on a phone")
+        assert page.js("document.documentElement.scrollWidth") <= 390
+        assert page.js(
+            "!!document.querySelector('.cmp-btn svg.ic') && !/[\\u{1F4CE}\\u{1F3A4}]/u.test(document.body.innerText)"
+        )
     finally:
         qa.stop(browser)
         qa.stop(hub)

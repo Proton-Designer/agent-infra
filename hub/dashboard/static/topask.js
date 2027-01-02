@@ -9,6 +9,21 @@
     var ta = f.querySelector("textarea"), ok = !doc.querySelector("#hm-reply .hm-reply.err");
     if (ta && ok) { ta.value = ""; ta.dispatchEvent(new Event("input", { bubbles: true })); ta.focus(); }
   });
+  /* a phone: the button beside Search shows the bar as a sheet; Escape or a tap outside puts it away */
+  function sheet(open) {
+    var box = doc.querySelector(".top-ask"), btn = doc.querySelector(".ask-open");
+    if (!box || !btn) return;
+    box.classList.toggle("open", open); btn.setAttribute("aria-expanded", open ? "true" : "false");
+    var ta = box.querySelector("textarea");
+    if (open && ta) ta.focus();
+  }
+  doc.addEventListener("click", function (e) {
+    var btn = e.target.closest && e.target.closest(".ask-open");
+    if (btn) sheet(btn.getAttribute("aria-expanded") !== "true");
+    else if (e.target.closest && !e.target.closest(".top-ask")) sheet(false);
+  });
+  doc.addEventListener("keydown", function (e) { if (e.key === "Escape") sheet(false); });
+  doc.addEventListener("hub:leave", function () { sheet(false); });
   /* away from Home nothing is shown until something was sent from here */
   setInterval(function () {
     var box = doc.querySelector("#hm-reply.top-reply");

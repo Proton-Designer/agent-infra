@@ -57,6 +57,7 @@
 <header class="top">
 <h1>{% for key, label, href, icon in nav %}{% if key == lit %}{{ label }}{% endif %}{% endfor %}</h1>
 <button type="button" class="cmdk" data-act="palette" aria-label="Search everything"><svg class="ic" aria-hidden="true"><use href="#os-search"/></svg><span class="cmdk-word">Search </span><span class="kbd">⌘K</span></button>
+<button type="button" class="ask-open" data-qa="ask-open" aria-label="Ask Jarvis or an agent" aria-expanded="false"><svg class="ic" aria-hidden="true"><use href="#os-chat"/></svg></button>
 <div class="top-ask">{% block topask %}<div class="top-ask-load" hx-get="/dashboard/fragments/askbar" hx-trigger="load" hx-swap="outerHTML"></div>{% endblock %}</div>
 <div class="mode-host" hx-get="/dashboard/fragments/rules-pill" hx-trigger="{% if mode_rows is undefined %}load, {% endif %}every 30s, rules-changed from:body" hx-swap="innerHTML">{% with rows = mode_rows|default([]) %}{% include "console/_rules_pill.html" %}{% endwith %}</div>
 <div class="status" id="statusbar" data-qa="statusbar" hx-get="/dashboard/fragments/statusbar" hx-trigger="every 15s" hx-swap="innerHTML">

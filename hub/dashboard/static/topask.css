@@ -19,5 +19,13 @@
 @media (min-width:761px) and (max-width:1240px) { .top:has(.top-ask > *) .tp:has([data-qa-id="teams"]), .top:has(.top-ask > *) .tp:has([data-qa-id="agents"]) { display:none; } }
 .top-ask-load { height:42px; }  /* its room from the first paint: the page does not move when it arrives */
 .top-reply { margin:8px 16px 0; }
-/* a phone: Chat has its own message box; a second one above it would leave the keyboard no room */
-@media (max-width:760px) { .main:has(#chat) .top-ask { display:none; } }
+.ask-open { display:none; }
+/* a phone: the bar is not in the header. One button beside Search opens it as a sheet above the tabs */
+@media (max-width:760px) {
+  .top:has(.top-ask > *) .ask-open { display:inline-grid; place-items:center; order:2; min-width:44px; min-height:44px; padding:0; color:var(--muted); background:var(--s1); border:1px solid var(--line2); border-radius:var(--r-sm); }
+  .ask-open[aria-expanded="true"] { color:var(--accent); border-color:var(--accent); }
+  .top .top-ask { display:none; }
+  .top .top-ask.open { display:block; position:fixed; left:10px; right:10px; bottom:calc(var(--tab) + 16px + env(safe-area-inset-bottom,0px)); z-index:55; padding:10px; background:var(--s1); border:1px solid var(--line2); border-radius:16px; box-shadow:var(--shadow-lg); }
+  .top .top-ask.open .hm-cmd { height:auto; }
+  .top:has(.top-ask.open) { -webkit-backdrop-filter:none; backdrop-filter:none; }  /* a blurred header would hold the sheet inside itself */
+}
