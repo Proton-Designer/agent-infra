@@ -517,30 +517,38 @@ async def host_state(db: Database, host: str, at: datetime | None = None) -> dic
     }
 
 
+ASLEEP = "asleep: the team starts when it wakes"
+UNSAID = "an older version runs there: the hub cannot tell whether its services run"
+
+
 def _not_ready(host: dict[str, Any], metrics: dict[str, Any]) -> str:
     """Why no team can be made on a machine that has reported; "" when one can. A machine that may sleep is judged by its last
     report: the order waits there until it wakes."""
     if not host["up"] and host["host"] in ALWAYS_ON | {OWN}:
         return f"silent since {timefmt.w12(host['since'])}"
-    down = (metrics.get("services") or {}).get("down")
-    if down is None:
-        return "does not say whether its host services run"
+    down = (metrics.get("services") or {}).get(
+        "down"
+    ) or ()  # an older supervisor says nothing: no reason (UNSAID)
     missing = [s for s in HOST_SERVICES if s in down]
     return f"not running there: {', '.join(missing)}" if missing else ""
 
 
 async def team_hosts(db: Database, at: datetime | None = None) -> list[dict[str, Any]]:
     """Every machine a team could live on: this hub's own, then each one whose team-supervisor has ever reported. `ready` = a team
-    can be ordered there, else `why` says what is missing; `asleep` = the order waits until the machine wakes. There is no list of
-    names: a new machine is here with its first report."""
+    can be ordered there, else `why` says what is missing; `note` = what to know before (it sleeps and the order waits until it
+    wakes; it does not say whether its services run). There is no list of names: a new machine is here with its first report."""
     rows = await db.fetchall("SELECT host, metrics FROM machines WHERE host<>?", (OWN,))
     own = await db.fetchone("SELECT metrics FROM machines WHERE host=?", (OWN,))
     out = []
     for host, metrics in [(OWN, own["metrics"] if own else None), *((r["host"], r["metrics"]) for r in rows)]:  # fmt: skip
         st = await host_state(db, host, at)
         # the hub answers, so its own machine is up; before its first report nothing speaks against it
-        why = _not_ready(st, cm.loads(metrics, {})) if st["known"] else ""
-        out.append({**st, "ready": not why, "why": why, "asleep": not why and st["known"] and not st["up"]})  # fmt: skip
+        m = cm.loads(metrics, {})
+        why, notes = "", []
+        if st["known"]:
+            why = _not_ready(st, m)
+            notes = [ASLEEP] * (not st["up"]) + [UNSAID] * ("services" not in m)
+        out.append({**st, "ready": not why, "why": why, "note": "" if why else "; ".join(notes)})
     return [out[0], *sorted(out[1:], key=lambda h: h["label"].lower())]
 
 

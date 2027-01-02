@@ -34,7 +34,8 @@
   .ph-choices { flex:0 100 auto; min-height:4rem; max-height:46vh; grid-auto-rows:max-content; overflow-y:auto; display:grid; gap:8px; }
   .ph-choices form { margin:0; display:grid; }
   .ph-choices button, .ph-choices a { display:block; width:100%; min-height:52px; padding:8px 14px; border:0; border-radius:14px; background:var(--s2); color:var(--fg); text-align:left; text-decoration:none; overflow-wrap:anywhere; }
-  .ph-choices > :first-child button, .ph-choices > button:first-child, .ph-choices > button.primary, .ph-choices > a.primary, .ph-choices > form:first-child button { background:var(--accent); color:var(--accent-fg); }
+  .ph-choices a { display:grid; align-content:center; } /* a button centres its words in its height by itself, a link does not */
+  .ph-choices:not(.pick) > :first-child button, .ph-choices:not(.pick) > button:first-child, .ph-choices > button.primary, .ph-choices > a.primary, .ph-choices:not(.pick) > form:first-child button, .ph-choices.pick > form > button.primary { background:var(--accent); color:var(--accent-fg); }
   .ph-choices strong, .ph-choices small { display:block; } .ph-choices small { font-size:.85rem; opacity:.85; color:inherit; }
   /* the lanes take what the card leaves */
   #ph-lanes { flex:1 1 0; min-height:0; max-height:124px; overflow-y:auto; scrollbar-width:none; }

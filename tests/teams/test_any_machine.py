@@ -74,7 +74,19 @@ async def test_down_says_why_for_a_running_or_paused_team_and_never_for_a_stoppe
         )
         assert got["since"] == down["since"]
     assert tstatus.derive("stopped", [], None, down)["key"] == "stopped"
+    new = tstatus.derive("provisioning", [], None, down)
+    assert (new["key"], new["reason"]) == ("provisioning", "starts when the MacBook wakes")
+    assert tstatus.derive("provisioning", [], None, None)["reason"] == ""
     assert tstatus.derive("running", ["busy"], None, None)["key"] == "working"
+
+
+async def test_a_team_made_on_a_sleeping_machine_says_when_it_starts_on_its_page_and_card(hub):
+    await report(hub, "macbook")
+    await make_team(hub, host="macbook")
+    await report(hub, "macbook", ago_s=600)
+    c = await login(hub)
+    for url in ("/dashboard/agents/teams/kg2", "/dashboard/fragments/teams-grid"):
+        assert "starts when the MacBook wakes" in (await c.get(url)).text, url
 
 
 async def test_the_wizard_offers_a_machine_once_its_supervisor_reported(hub):
@@ -110,8 +122,6 @@ async def test_a_silent_machine_can_be_picked_only_if_it_may_sleep_and_had_its_s
 
     await report(hub, "macbook", 600, '{"services": {"down": ["team-supervisor"]}}')
     await refused("t-lacks", "not running there: team-supervisor")
-    await report(hub, "macbook", 600, "{}")
-    await refused("t-unsaid", "does not say whether its host services run")
     await report(hub, "macbook", 600)
     monkeypatch.setattr(machines, "ALWAYS_ON", frozenset({"mini", "macbook"}))
     await refused("t-always", "silent since")  # meant to run always: its silence is a fault
@@ -125,6 +135,34 @@ async def test_a_silent_machine_can_be_picked_only_if_it_may_sleep_and_had_its_s
     sup = await supervisor(hub, "team-provisioner-macbook", "macbook")  # it wakes and asks
     got = await hub.client.get("/v1/provision-runs?state=requested", headers=sup)
     assert [r["team_id"] for r in got.json()["runs"]] == ["t-sleeps"]
+
+
+async def test_a_machine_that_says_nothing_of_its_services_can_be_picked_with_a_note(
+    hub, monkeypatch
+):
+    c = await login(hub)
+
+    async def order(team_id: str) -> tuple[int, str]:
+        made = spec(id=team_id, name=team_id, host="macbook", home_dir=f"/Users/x/dev/{team_id}")
+        r = await hub.client.post("/v1/teams", headers=hub.h(hub.admin), json=made)
+        return r.status_code, r.text
+
+    async def page() -> str:
+        return (await c.get("/dashboard/agents/teams/new", headers=HX)).text
+
+    await report(hub, "macbook", metrics="{}")
+    wiz = await page()
+    assert 'value="macbook">' in wiz and machines.UNSAID in wiz and machines.ASLEEP not in wiz
+    assert (await order("t-older"))[0] == 201
+    await report(hub, "macbook", 600, "{}")  # and asleep: both are said
+    wiz = await page()
+    assert 'value="macbook">' in wiz and f"{machines.ASLEEP}; {machines.UNSAID}" in wiz
+    assert (await order("t-older-sleeps"))[0] == 201
+    monkeypatch.setattr(machines, "ALWAYS_ON", frozenset({"mini", "macbook"}))
+    code, text = await order("t-older-always")  # silent although it should always run: as before
+    wiz = await page()
+    assert code == 422 and "MacBook: silent since" in text
+    assert 'value="macbook" disabled' in wiz and machines.UNSAID not in wiz
 
 
 async def refused_own(c, order) -> None:
@@ -154,7 +192,8 @@ async def test_a_third_machine_needs_no_line_in_the_code(hub):
     made = spec(host="workbench")
     r = await hub.client.post("/v1/teams", headers=hub.h(hub.admin), json=made)
     assert r.status_code == 422 and "Work bench: not running there: hub-node" in r.text
-    assert "does not say whether" in await says(name="Work bench")
+    wiz = await says(name="Work bench")  # an older supervisor: no word about its services
+    assert 'value="workbench">' in wiz and "an older version runs there" in wiz
     await says(name="Work bench", services={"down": []})
     t = await make_team(hub, host="workbench")
     got = await hub.client.get("/v1/provision-runs?state=requested", headers=sup)

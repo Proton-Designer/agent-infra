@@ -135,6 +135,14 @@ async def reply_fragment(request: Request, ctx: AuthContext = Depends(auth.owner
     )
 
 
+@router.get("/fragments/askbar", response_class=HTMLResponse)
+async def askbar_fragment(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HTMLResponse:
+    """The top bar's ask bar for the pages that are not Home: the same template as Home's."""
+    return render(
+        request, "console/home/_askbar.html", mentionable=await _mentionable(get_db(request))
+    )
+
+
 @router.post("/home/command", response_class=HTMLResponse)
 async def command(
     request: Request,

@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import json
 
+from hub.console.service import needs_you, status_bar
 from hub.public.exposure import FAILED_TEXT, ExposureWatch, run_script
+from tests.console.test_console import fake_probe
 from tests.scripts.test_tailscale_expose import GOOD, Rig
 
 OPS = "SELECT body, kind, sender_id, data FROM messages WHERE room_id='room-ops' ORDER BY seq"
@@ -41,6 +43,48 @@ async def test_failure_posts_once_repeats_daily_and_recovery_is_announced(hub):
     assert await w.tick() is True  # ...and nothing after
     bodies = [r["body"] for r in await hub.db.fetchall(OPS)]
     assert len(bodies) == 3 and "recovered" in bodies[-1]
+
+
+async def _green() -> bool:
+    return True
+
+
+async def _red() -> bool:
+    return False
+
+
+async def test_after_a_restart_the_next_green_check_says_recovered_once(hub):
+    await ExposureWatch(hub.db, _red).tick()  # said before the restart
+    restarted = ExposureWatch(hub.db, _green)
+    await restarted.tick()
+    await restarted.tick()
+    await ExposureWatch(hub.db, _green).tick()  # and after the next restart nothing is left to say
+    said = [json.loads(r["data"])["alert"] for r in await hub.db.fetchall(OPS)]
+    assert said == ["public_exposure_failed", "public_exposure_recovered"]
+
+
+async def test_an_old_failure_counts_only_until_the_watch_has_looked(hub):
+    await ExposureWatch(hub.db, _red).tick()
+    hub.app.state.settings.public_enabled = True
+    hub.app.state.console_probe = fake_probe()
+    hub.app.state.exposure_watch = watch = ExposureWatch(hub.db, _green)
+
+    async def shown() -> str:
+        bar = await status_bar(hub.db, hub.app.state, "ayman")
+        return next(i["text"] for i in bar["items"] if i["key"] == "exposure")
+
+    assert await shown() == "FAILING"  # no check since the start: the last word stands
+
+    async def listed() -> bool:
+        return any(
+            FAILED_TEXT[:30] in i["text"] for i in await needs_you(hub.db, hub.app.state, "ayman")
+        )
+
+    assert await listed()
+    watch.last_ok = True  # a check that was green, whatever the room still says
+    assert await shown() == "\u2713" and not await listed()
+    watch.last_ok = False
+    assert await shown() == "FAILING"
 
 
 async def test_a_clean_run_posts_nothing_and_the_text_names_nothing(hub):

@@ -137,7 +137,8 @@ def _asks(data_json: str | None) -> list[str]:
         d = json.loads(data_json) if data_json else None
     except ValueError:
         return []
-    asks = (d.get("asks") or (d.get("task") or {}).get("asks")) if isinstance(d, dict) else None
+    task = d.get("task") if isinstance(d, dict) else None  # a task_update: the card's id, a string
+    asks = (d.get("asks") or (task.get("asks") if isinstance(task, dict) else None)) if isinstance(d, dict) else None  # fmt: skip
     return (
         [_text(a, 80) for a in asks[:6] if isinstance(a, str) and a.strip()]
         if isinstance(asks, list)
@@ -172,9 +173,10 @@ async def _only_answers(
 
 
 async def _gather(
-    db: Database, owner: str, now: datetime, left_out: Sequence[int] = ()
+    db: Database, owner: str, now: datetime, left_out: Sequence[int] = (), over: Sequence[str] = ()
 ) -> dict[str, Any]:
-    """`left_out`: unread messages that something else on the page already says (claude_view.told)."""
+    """`left_out`: unread messages that something else on the page already says (claude_view.told). `over`: failure notices
+    whose check has since come back green."""
     from hub.dashboard.router import _task_title
 
     info = await _agent_info(db)
@@ -315,7 +317,7 @@ async def _gather(
         (since,),
     ):
         body = r["body"] or ""
-        if r["id"] in acked or str(r["alert"] or "").endswith("_recovered"):
+        if r["id"] in acked or str(r["alert"] or "").endswith("_recovered") or r["alert"] in over:
             continue
         # NEEDS-SIGNAL: "Needs you: <task>" repeats the task's own row; an identity restore is already repaired
         if (
@@ -430,7 +432,8 @@ async def _needs_items(
 
     rows = on_home and await board_mode(db, app_state.settings.board) == "on"
     left_out = await claude_view.told(db, app_state, owner, now, shown=rows)
-    g = await _gather(db, owner, now, left_out)
+    over = [a for a in ("public_exposure_failed",) if svc.over(app_state, a)]
+    g = await _gather(db, owner, now, left_out, over)
     # hub-level cards (paused / OAuth / DoD / ring) reuse the existing computed inbox
     hubby: list[dict[str, Any]] = []
     paused = await db.fetchone("SELECT updated_at FROM hub_state WHERE key='paused'")

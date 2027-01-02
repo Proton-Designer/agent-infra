@@ -14,6 +14,7 @@ from typing import Any
 from hub.agents import alias
 from hub.agents import service as agents
 from hub.auth.deps import AuthContext
+from hub.console import timefmt
 from hub.db.audit import audit
 from hub.db.conn import Database
 from hub.db.util import new_id, now
@@ -188,7 +189,7 @@ def _gone_since(heard: str | None, now_: datetime) -> str | None:
     if not heard:
         return None
     at = datetime.fromisoformat(heard.replace("Z", "+00:00"))
-    return f"{at.day} {at:%b}" if now_ - at > timedelta(days=2) else None
+    return timefmt.on12(heard) if now_ - at > timedelta(days=2) else None
 
 
 async def _members(
@@ -659,11 +660,11 @@ async def update_team(
                 f"UPDATE teams SET {cols}, updated_at=? WHERE id=?",
                 (*sets.values(), ts, team["id"]),
             )
-            if (
-                "name" in sets
-            ):  # the team's own room is called after it; a room renamed by hand is left alone
+            if "name" in sets:
+                # the team's room says whose it is in its topic; its name is the address agents write to and stays. A topic
+                # somebody changed by hand is left alone
                 await c.execute(
-                    "UPDATE rooms SET name=? WHERE id=? AND name=?",
+                    "UPDATE rooms SET topic=? WHERE id=? AND topic=?",
                     (f"Team room: {sets['name']}", team["room_id"], f"Team room: {team['name']}"),
                 )
             if "lead_agent_id" in sets:  # the lead is the single root

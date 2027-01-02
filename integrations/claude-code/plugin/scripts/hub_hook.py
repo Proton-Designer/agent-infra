@@ -42,7 +42,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-VERSION = "0.2.26"  # as in .claude-plugin/plugin.json (a test holds them equal): a team member runs a copy without the manifest
+VERSION = "0.2.28"  # as in .claude-plugin/plugin.json (a test holds them equal): a team member runs a copy without the manifest
 MAX_REWAKES = 8  # Claude Code overrides a Stop hook that blocks more than this many times in a row
 DOORBELL_MAX_S = 1800.0
 PROMPT_MAX = 80
@@ -2531,21 +2531,25 @@ CARD_NOTES_TIMEOUT_S = 1.5  # brain-mcp down or slow: the card starts all the sa
 _MOVE_TASK = ("mcp__hub__move_task", "mcp__plugin_agent-hub_hub__move_task")
 
 
-def _card_title(given: Any) -> str:
-    """The `title` in move_task's answer, whatever shape the hook is handed it in (a dict, JSON text, content blocks)."""
+def _card_field(given: Any, key: str) -> str:
+    """One text field of move_task's answer, whatever shape the hook is handed it in (a dict, JSON text, content blocks)."""
     if isinstance(given, str):
         try:
             given = json.loads(given)
         except ValueError:
             return ""
     if isinstance(given, list):
-        return next((t for block in given if (t := _card_title(block))), "")
+        return next((t for block in given if (t := _card_field(block, key))), "")
     if not isinstance(given, dict):
         return ""
-    if isinstance(given.get("title"), str):
-        return given["title"]
+    if isinstance(given.get(key), str):
+        return given[key]
     return next(
-        (t for k in ("structuredContent", "content", "text") if (t := _card_title(given.get(k)))),
+        (
+            t
+            for k in ("structuredContent", "content", "text")
+            if (t := _card_field(given.get(k), key))
+        ),
         "",
     )
 
@@ -2558,13 +2562,16 @@ def card_notes(data: dict[str, Any]) -> str:
         return ""
     if data.get("tool_name") not in _MOVE_TASK or not isinstance(given, dict):
         return ""
-    title = _card_title(data.get("tool_response")) if given.get("stage") == "in_progress" else ""
+    answer = data.get("tool_response")
+    title = _card_field(answer, "title") if given.get("stage") == "in_progress" else ""
     sid = safe_session_id(data.get("session_id"))
     token = _rules_token(sid) if sid and title else None
     if not token:
         return ""
     url = (env("BRAIN_URL") or "http://127.0.0.1:8710").rstrip("/") + "/find?q="
     url += urllib.parse.quote(title[:300])
+    if team := _card_field(answer, "team"):
+        url += "&team=" + urllib.parse.quote(team[:120])
     try:
         _check_url(url)
         req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})

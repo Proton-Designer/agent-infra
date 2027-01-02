@@ -542,15 +542,17 @@ LIVE_S = 120  # a heartbeat this recent is a live long-poll
 async def stuck(db: Database, at: datetime | None = None) -> list[dict[str, Any]]:
     """Rung 5, for the owner (Home and his notifications): who has not got whose message, oldest first, one line per pair;
     `top` = the newest such message. NEEDS-SIGNAL, nothing he can do about it is left out: a message pushed to a live daemon,
-    one to an agent that cannot send (it can never answer), and traffic of test or probe agents on either side."""
+    one to an agent that cannot send (it can never answer), one to a chat app (a closed chat is not something that broke, and
+    nobody can make it run), and traffic of test or probe agents on either side."""
     from hub.console.home import is_test
 
     rows = await db.fetchall(
         "SELECT agent_id, sender_id, COUNT(*) AS n, MIN(created_at) AS since, MAX(seq) AS top, MAX(undeliverable) AS reason"
         f" FROM ladder_items WHERE done_at IS NULL AND (rung >= {LAST_RUNG} OR undeliverable IS NOT NULL) AND NOT ({_OVER}) AND NOT {_PUSHED}"
-        " AND EXISTS (SELECT 1 FROM agents a WHERE a.id=ladder_items.agent_id AND a.scopes LIKE '%\"hub:send\"%' AND a.inbox_to IS NULL)"
+        " AND EXISTS (SELECT 1 FROM agents a WHERE a.id=ladder_items.agent_id AND a.scopes LIKE '%\"hub:send\"%' AND a.inbox_to IS NULL"
+        f" AND a.kind NOT IN ({','.join('?' * len(ON_DEMAND_KINDS))}))"
         " GROUP BY agent_id, sender_id ORDER BY since",
-        (_iso((at or datetime.now(UTC)) - timedelta(seconds=LIVE_S)),),
+        (_iso((at or datetime.now(UTC)) - timedelta(seconds=LIVE_S)), *ON_DEMAND_KINDS),
     )
     return [dict(r) for r in rows if not (is_test(r["agent_id"]) or is_test(r["sender_id"]))]
 

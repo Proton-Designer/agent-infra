@@ -85,6 +85,7 @@ class HubLink:
         self.token_error: str | None = None
         self._refused = ("", 0.0, 0.0)  # the token the hub refused, until when it rests, how long
         self.connects = 0
+        self._again = asyncio.Event()  # set at every connection, for `next_connect`
         self.instructions: str | None = (
             None  # the hub's server instructions, kept from the last connect (TASK-225)
         )
@@ -106,6 +107,14 @@ class HubLink:
             async with asyncio.timeout(max_wait_s):
                 await self._ready.wait()
         return self._ready.is_set()
+
+    async def next_connect(self, after: int, max_wait_s: float) -> None:
+        """Returns at a connection later than the `after`th, or after `max_wait_s`."""
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(max_wait_s):
+                while self.connects <= after:
+                    self._again.clear()
+                    await self._again.wait()
 
     # --- a refused token -------------------------------------------------------------------
     def _rests_for(self, token: str) -> float:
@@ -178,6 +187,7 @@ class HubLink:
                     self.instructions = getattr(hello, "instructions", None)
                     self._session = session
                     self.connects += 1
+                    self._again.set()
                     self._worked = False
                     self._broken.clear()
                     self._ready.set()

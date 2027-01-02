@@ -8,6 +8,7 @@ import re
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from hub.agents import wakeless
 from hub.console import dod, home
@@ -96,11 +97,35 @@ def short(title: str, n: int = 70) -> str:
         alone = before[:1].isalpha() and len(before.split()) >= 4
         words = before if alone else f"{before}: {re.split(r'[.;] ', after)[0]}"
     if len(words) <= n:
-        return words
+        return _whole(words)
     clause = max(words.rfind(mark, 0, n) for mark in (". ", "; ", ", "))
     if clause >= n * 2 // 5:
-        return words[:clause]
-    return words[: words.rfind(" ", 0, n)].rstrip(" ,;:-") + "…"
+        return _whole(words[:clause])
+    return _whole(words[: words.rfind(" ", 0, n)].rstrip(" ,;:-") + "…")
+
+
+_CLOSES = {"(": ")", "[": "]", "{": "}", "“": "”", "«": "»", '"': '"'}
+
+
+def _open_marks(words: str) -> list[tuple[int, str]]:
+    """Each bracket or quotation mark that was opened and never closed: (where, what closes it)."""
+    opened: list[tuple[int, str]] = []
+    for i, char in enumerate(words):
+        if opened and char == opened[-1][1]:
+            opened.pop()
+        elif char in _CLOSES:
+            opened.append((i, _CLOSES[char]))
+    return opened
+
+
+def _whole(words: str) -> str:
+    """Nothing ends inside a bracket or a quotation: an unfinished bracket is left out, an unfinished quotation is closed."""
+    opened = _open_marks(words)
+    bracket = next((i for i, close in opened if close in ")]}" and i > 0), None)
+    if bracket is not None:
+        words = words[:bracket].rstrip(" ,;:-…") + "…"
+        opened = _open_marks(words)
+    return words + "".join(close for _, close in reversed(opened))
 
 
 def readable(title: str, n: int) -> str:
@@ -298,6 +323,25 @@ async def working(db: Database) -> str:
     return f"Working now: {'; '.join(said)}." if said else ""
 
 
+async def news(state: Any, at: datetime) -> list[str]:
+    """One line: the top story of this morning, and where the three feeds are. Outside words: no address or mark in them does anything."""
+    try:
+        desk = getattr(state, "news", None)
+        if desk is None or not await desk.on():
+            return []
+        rows = await desk.first(at.astimezone(ZoneInfo(desk.tz)).date().isoformat())
+        if not rows:
+            return []
+        top = rows[0]
+        feed = {"new": "Advancements", "talk": "Hype", "quiet": "Quiet signal"}[top.section]
+        words = re.sub(r"[\[\]<>`*_]", "", _URL.sub("", oneline(top.line, 220))).strip()
+        tag = ", ".join(x for x in (feed, top.source, top.claim) if x)
+        return [f"AI news: {words} ({tag}). [3 feeds in News]({LINK})"]
+    except Exception:  # never costs him the message
+        log.exception("morning digest: news not read")
+        return []
+
+
 async def text(db: Database, state: Any, owner: str, went_on: int, at: datetime) -> str:
     start, end = _iso(at - timedelta(hours=24)), _iso(at)
     found = await waiting(db, state, owner, at.astimezone(UTC))
@@ -309,8 +353,8 @@ async def text(db: Database, state: Any, owner: str, went_on: int, at: datetime)
         await working(db),
     ]
     lines = [x for x in lines if x]
+    told = await news(state, at)
     if not lines:
-        return (
-            f"A quiet day: nothing finished, nothing waits for you, nothing is stuck. {OPEN_HOME}"
-        )
-    return "\n".join([*lines, OPEN_HOME])
+        quiet = "A quiet day: nothing finished, nothing waits for you, nothing is stuck."
+        return "\n".join([quiet, *told, OPEN_HOME]) if told else f"{quiet} {OPEN_HOME}"
+    return "\n".join([*lines, *told, OPEN_HOME])
