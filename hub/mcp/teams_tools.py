@@ -412,7 +412,9 @@ async def move_task(
     )  # fmt: skip
     out = {"id": t["id"], "stage": t["stage"], "state": t["state"]}
     if stage == "in_progress" and t.get("title"):
-        out["title"] = t["title"]  # the card notes hook asks the Brain with it
+        out["title"] = t["title"]  # the card notes hook asks the Brain with it and the team's name
+        if team := await state.db.fetchone("SELECT name FROM teams WHERE id=?", (t["team_id"],)):
+            out["team"] = team["name"]
     if len(t.get("reviews", [])) > 1:
         out["reviews"] = reviews.words(t["reviews"])  # who has answered, and who is waited for
     if t.get("parked"):
