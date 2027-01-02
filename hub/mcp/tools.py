@@ -200,19 +200,26 @@ def need(who: AuthContext, scope: str) -> None:
 # ---------------------------------------------------------------------------------------------
 # identity and presence
 # ---------------------------------------------------------------------------------------------
-async def _about_me(state: Any, who: AuthContext) -> dict[str, Any]:
-    """{about_me} for whoami and briefing. Nothing for a shared connector itself: the chats behind it are not one "me"."""
+async def _about_me(state: Any, who: AuthContext, *, waiting: bool = True) -> dict[str, Any]:
+    """{about_me, start} for whoami and briefing. No about_me for a shared connector itself: the chats behind it are not one "me"."""
     try:
-        if personas.ON and await personas.shared_door(state.db, who.agent_id):
-            return {}
-        return {"about_me": await profile.about_me(state.db, who.agent_id)}
+        shared = personas.ON and bool(await personas.shared_door(state.db, who.agent_id))
+        out = {} if shared else {"about_me": await profile.about_me(state.db, who.agent_id)}
+        unnamed = shared or (
+            personas_requests.on() and await personas_requests.shared(state.db, who)
+        )
+        out["start"] = await profile.sheet(
+            state.db, who.agent_id, who.scopes, who.tier, waiting=waiting, unnamed=unnamed
+        )
+        return out
     except Exception:  # never costs an agent its answer
         log.exception("could not say who an agent is", extra={"agent_id": who.agent_id})
         return {}
 
 
 @tool(
-    "Who am I on the hub: my agent id, kind, trust tier, scopes, the rooms I'm in, and `about_me` (my name, what I am for, orders assigned to me).",
+    "Who am I on the hub: my agent id, kind, trust tier, scopes, the rooms I'm in, `about_me` (my name, what I am for, orders assigned to me) "
+    "and `start` (what waits, the Brain, how others reach me, my next step). One call is enough to begin.",
     read_only=True,
 )
 async def whoami(
@@ -1247,7 +1254,7 @@ async def briefing(ctx: Context) -> dict[str, Any]:
         **await tool_lists.news(state, who),
         **await briefings.build(state.db, who.agent_id),
         **await rules.for_agent(state.db, who.agent_id),
-        **await _about_me(state, who),
+        **await _about_me(state, who, waiting=False),
     }
 
 

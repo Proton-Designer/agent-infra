@@ -170,6 +170,8 @@ async def create_for(db: Database, owner_id: str, agent_id: str) -> dict[str, An
         )
         if agent["door_id"]:
             await _keep_to_door(c, db, agent_id)
+            # CHAT-NAMES: an address of its own is "keep": a name given "for now" has no end date any more
+            await c.execute("UPDATE agents SET expires_at=NULL WHERE id=?", (agent_id,))
         await audit(
             c, owner_id, "cloud_slot.create", slug, {"kind": agent["kind"], "agent_id": agent_id}
         )
