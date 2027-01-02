@@ -95,7 +95,8 @@ kept still for it. `ship-between.json` in the git folder says what is live unche
   was red and never went live is told only to whoever shipped it, as before.
 - **How long a bad one can be live:** usually the 10 minutes' wait, the line and one full check. At most 75 minutes from the first
   unchecked one, then it is taken back also without an answer, plus the time of that one deploy. **This holds only while the ship's
-  process lives.** When its session ends or the machine restarts, nobody looks until the next ship of any kind, and nobody is told.
+  process lives.** When its session ends or the machine restarts, nothing is taken back by itself; the team supervisor sees the open
+  note after 95 minutes and tells the lead of whoever shipped, once (`hub_teams/small_ones.py`).
 - **Database migrations:** a small one that brings one is refused before the merge (`hub/db/`, and any path with "migration" in it).
   So going back never leaves the database ahead of the code by a small one's doing. A release's own migration stays with its code:
   going back stops at that release, never before it.

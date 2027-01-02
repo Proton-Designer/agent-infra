@@ -38,7 +38,7 @@ class Unreadable(Exception):
 
 
 class Book:
-    """{"before": what to go back to, "small": [{card, head, tests, at: when it went live}], "heads": every commit that was live with them in it, the last
+    """{"before": what to go back to, "small": [{card, head, tests, at: when it went live, by: who shipped it}], "heads": every commit that was live with them in it, the last
     one newest, "checker": pid of a check of their own, "red": bool}"""
 
     def __init__(self, git_dir: Path) -> None:

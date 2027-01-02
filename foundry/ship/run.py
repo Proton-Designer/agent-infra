@@ -522,7 +522,13 @@ def ship(given: dict[str, Any]) -> dict[str, Any]:
                     new = new | {
                         "small": [
                             *new["small"],
-                            {"card": card, "head": head, "tests": tests, "at": time.time()},
+                            {
+                                "card": card,
+                                "head": head,
+                                "tests": tests,
+                                "at": time.time(),
+                                "by": turn.who_am_i(),
+                            },
                         ]
                     }
                 else:  # without them it is known to be good: that is what a red check goes back to
