@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from hub.agents import personas_requests
@@ -19,6 +20,7 @@ from hub.console import blocker_pass, board_view, claude_view, home, needs_card,
 from hub.console import board_owners_view as owners_view
 from hub.console.text import clean, reveal
 from hub.db.conn import Database
+from hub.db.util import now
 from hub.domains import service as domains
 from hub.domains.mode import board_mode
 from hub.domains.service import Owner
@@ -293,7 +295,7 @@ async def needs(v: Ctx) -> list[dict[str, Any]]:
             at = r["since"] or r.get("board", {}).get("asked_at")
         r["sent"] = timefmt.at12(at)
     # a login that ended stops everything behind it: first. Then a chat that waits for a name.
-    return await _signins(v) + await _name_rows(v) + out
+    return await _signins(v) + await _connects(v) + await _name_rows(v) + out
 
 
 async def _signins(v: Ctx) -> list[dict[str, Any]]:
@@ -308,6 +310,28 @@ async def _signins(v: Ctx) -> list[dict[str, Any]]:
             "sent": "",
         }
         for a in await claude_view.waiting(v.db, v.state, v.now)
+    ]  # fmt: skip
+
+
+async def _connects(v: Ctx) -> list[dict[str, Any]]:
+    """A chat app that asks to connect waits for his Approve until it runs out. ONE row however many ask: anyone who reaches the
+    public address can ask, and must not be able to fill Home."""
+    rows = await v.db.fetchall(
+        "SELECT id, redirect_uri, created_at FROM oauth_requests WHERE status='pending' AND expires_at>? ORDER BY created_at",
+        (now(),),
+    )
+    if not rows:
+        return []
+    r = rows[-1]
+    where = clean(urlsplit(r["redirect_uri"]).hostname or "an app", 60)
+    return [
+        {
+            "key": "connect:pending", "id": slug("connect:pending"), "kind": "Approve", "tone": "warn",
+            "title": f"{where} wants to connect" if len(rows) == 1 else f"{len(rows)} requests to connect wait for you",
+            "project": None, "project_name": "", "who": f"code {r['id'][-6:]} · approve or deny it on Security", "due": None,
+            "since": r["created_at"], "row": None, "ask_id": "", "button": "Look", "href": "/dashboard/security#oauth-section",
+            "sent": timefmt.at12(r["created_at"]),
+        }
     ]  # fmt: skip
 
 
