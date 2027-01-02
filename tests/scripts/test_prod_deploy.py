@@ -615,6 +615,27 @@ def test_a_deploy_whose_lock_holder_was_killed_but_still_runs_keeps_the_next_one
     assert r.returncode == 0, r.stdout + r.stderr
 
 
+def test_a_lock_holder_that_ended_but_is_still_listed_keeps_nobody_out(rig):
+    """`ps` lists a killed process with its start time until its parent collects it (seconds on a busy Linux machine)."""
+    dead = subprocess.Popen(["/bin/sleep", "60"])
+    try:
+        ps = ["/bin/ps", "-o", "stat=", "-o", "lstart=", "-p", str(dead.pid)]
+        born = subprocess.run(ps, capture_output=True, text=True, check=True).stdout.split()[1:]
+        dead.kill()
+        end = time.monotonic() + 10
+        while not subprocess.run(ps, capture_output=True, text=True).stdout.startswith("Z"):
+            assert time.monotonic() < end  # it ended; its entry stays until the wait() below
+            time.sleep(0.02)
+        (rig.data / "deploy.lock").mkdir(parents=True)
+        (rig.data / "deploy.lock" / "ours").write_text(f"{dead.pid} {' '.join(born)}\n")
+        rig.data.chmod(0o700)
+        r = rig.run("deploy", rig.a)
+        assert r.returncode == 0, r.stdout + r.stderr
+    finally:
+        dead.kill()
+        dead.wait()
+
+
 def test_a_folder_taken_while_this_deploy_looks_stops_it(rig):
     """An older deploy can take the folder between the look and the `mkdir`: this one stops and leaves that folder alone."""
     real = shutil.which("mkdir")
