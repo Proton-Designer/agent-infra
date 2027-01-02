@@ -1846,8 +1846,20 @@ class TeamSupervisor:
         now = self.clock()
 
         def send(line: str, data: dict[str, Any]) -> None:
-            self.api.send_dm("ayman", line, data)
+            """Room that runs short is the leads' to act on; Ayman hears when the machine is about to stop."""
+            failed: Exception | None = None
+            to = ("ayman",) if data["urgent"] else resource_control.approvers()
+            for who in to:
+                try:
+                    self.api.send_dm(who, line, data)
+                except Exception as e:  # noqa: BLE001  one of them unreachable: the other still hears it
+                    failed = e
+                else:
+                    sent_to.append(who)
+            if failed and not sent_to:
+                raise failed
 
+        sent_to: list[str] = []
         if resource_store.fresh(self.reg.base, now):
             newest = history.tail(self.reg.base / history.FILE)
             sent = history.warn(self.reg.base, self.host, newest, now, send)
