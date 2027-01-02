@@ -401,6 +401,8 @@ never compacts, pauses, stops or types into these windows (the overnight-session
 relaunched the same way at its next idle moment, with its own launch profile (user settings, skills, hooks, plugins, MCP servers). Identities are never created, rotated or revoked. Taking the team down on purpose:
 `touch {spec.team_dir}/NO_RESTORE` first (remove it to turn restore back on).
 A relaunch ends background shells and monitors the member was waiting on; a window left at a shell is replaced only after 5 minutes with an empty command line.
+A member started by its launch script also loads `members/<id>/settings-adopted.json`: one SessionStart hook with the team's text
+(plan, owner's orders, log, role, TEAM.md), added to its own profile. A member that was already running gets it at its next restart.
 
 | member | existing tmux window | launch script (hub_channel wired) |
 |---|---|---|

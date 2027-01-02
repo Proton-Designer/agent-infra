@@ -477,8 +477,12 @@ def test_an_adopted_member_comes_back_with_its_own_profile_plus_identity_and_man
         f"--mcp-config {idrig.md(LEAD) / 'mcp.json'} --dangerously-load-development-channels server:hub"
         in on[on.index("\nexec ") :]
     )
-    for restricting in ("--strict-mcp-config", "--setting-sources", "--settings ", "--effort"):
+    for restricting in ("--strict-mcp-config", "--setting-sources", "--effort"):
         assert restricting not in run
+    # the one settings file it takes adds the team's start text and restricts nothing
+    assert run.count("--settings ") == 1
+    assert f"--settings {idrig.md(LEAD) / 'settings-adopted.json'}" in run
+    assert set(launcher.adopted_settings(spec)) == {"hooks"}
     assert "unset CLAUDECODE" in sh and "CLAUDE_CODE_RESUME_THRESHOLD_MINUTES=100000000" in sh
     # the flags it was last seen running with win over the spec
     proc = identity.Proc(

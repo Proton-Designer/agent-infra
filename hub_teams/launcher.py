@@ -458,6 +458,18 @@ def account_block(spec: TeamSpec, m: Member) -> str:
     return f"export CLAUDE_CONFIG_DIR={shlex.quote(str(folder))}\n"
 
 
+ADOPTED_SETTINGS = "settings-adopted.json"
+
+
+def adopted_settings(spec: TeamSpec) -> dict:
+    """What an adopted member loads on top of its own profile (Claude Code ADDS the hooks of --settings to those it has): the team's
+    text at every start and compaction, and nothing else. No permissions, model, deny list or status line: those stay its own. No
+    Stop or wake hook either: the agent-hub plugin in its profile rings it and shows what waits."""
+    start = shlex.quote(str(spec.team_dir / "bin" / HOOK_SRC.name))
+    hook = {"type": "command", "command": f"python3 {start} --adopted", "timeout": 10}
+    return {"hooks": {"SessionStart": [{"hooks": [hook]}]}}
+
+
 def render_launch_sh(
     spec: TeamSpec,
     m: Member,
@@ -487,6 +499,7 @@ def render_launch_sh(
     if spec.observed(m):
         # TASK-204: its OWN profile (user settings, skills, hooks, plugins, MCP servers) plus its identity; nothing restricted
         flags = " ".join(q(f) for f in adopted_flags(spec, m))
+        flags += f" --settings {q(str(md / ADOPTED_SETTINGS))}"  # the flags seen never carry one (identity.flags_of)
         if subagents_denied(
             spec, m
         ):  # the one restriction an adopted member takes (its profile is otherwise its own)
@@ -546,6 +559,8 @@ def write_member_files(
     md.mkdir(parents=True, exist_ok=True)
     settings = render_settings(spec, m, dev_channel, account_status_line(spec, m))
     (md / "settings.json").write_text(json.dumps(settings, indent=1) + "\n")
+    if spec.observed(m):
+        (md / ADOPTED_SETTINGS).write_text(json.dumps(adopted_settings(spec), indent=1) + "\n")
     (md / "mcp.json").write_text(
         json.dumps(render_mcp(hub_url, hub_repo or repo_root(), dev_channel), indent=1) + "\n"
     )
