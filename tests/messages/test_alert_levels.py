@@ -49,6 +49,24 @@ async def test_at_night_only_a_dead_hub_rings_when_levels_are_on(on):  # noqa: F
     assert await item(on, attention.QUESTION, "item:2", now=night, deadline=soon) is False
 
 
+async def test_what_the_levels_line_says_rings_at_any_hour_does(on):  # noqa: F811
+    from hub.messages import system_posts
+
+    night = NOON + timedelta(hours=15)
+    await attention.set_level_mode(on.db, "on", "ayman", night)
+    for source, rings in (
+        (attention.HUB, True),
+        (None, False),
+    ):  # his own fresh message, an agent's
+        async with on.db.write() as c:
+            seq = await system_posts.dispatch_owner(
+                c, "a has not read 1 message", {"alert": "unread_alarm"}, cls=attention.INTERRUPT,
+                subject=f"unread:a{source}:1", source=source, at=attention._iso(night),
+            )  # fmt: skip
+        assert seq is not None and await attention.judge(on.db, seq, night) is rings
+    assert "a new message of yours" in attention.LEVEL_WORDS["now"]
+
+
 async def test_settings_shows_the_levels_and_switches(hub):  # noqa: F811
     c = await login(hub)
     assert "Four levels" in (await c.get("/dashboard/setup")).text

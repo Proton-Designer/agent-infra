@@ -380,3 +380,36 @@ async def test_a_team_that_is_only_paused_will_come_back(pad):
     await walk(pad, 3)
     assert (await shown(pad))["routes"][0]["stage"] == "Blocked on Docs"
     assert await told_ayman(pad) == 0
+
+
+async def test_a_task_for_ayman_needs_him_until_it_is_done(pad):
+    pad.haiku.says = [answer(title="Call the bank", to="me")]
+    _, card = await handed(pad)
+    got = await shown(pad)
+    assert (got["word"], got["tone"], got["routes"][0]["stage"]) == ("Needs you", "warn", "Waits for you")  # fmt: skip
+    assert got["routes"][0]["movable"]  # not started: it can still go to somebody else
+    await sql(pad, "UPDATE tasks SET state='completed' WHERE message_id=?", card)
+    assert (await shown(pad))["word"] == "Done"
+
+
+@pytest.mark.parametrize(
+    ("status", "says"),
+    [
+        ("running", "Not started yet"),
+        ("stopped", "Not started yet: its team is stopped"),
+        ("paused", "Not started yet: its team is paused"),
+    ],
+)
+async def test_a_card_of_a_team_that_does_not_run_says_why_it_is_not_started(pad, status, says):
+    await handed(pad)
+    await sql(pad, "UPDATE teams SET status=? WHERE id='build'", status)
+    (route,) = (await shown(pad))["routes"]
+    assert (route["stage"], route["movable"]) == (says, True)
+
+
+async def test_a_card_of_a_team_whose_machine_sleeps_says_so(pad):
+    await handed(pad)
+    await sql(pad, "UPDATE teams SET host='macbook' WHERE id='build'")
+    await sql(pad, "INSERT INTO machines(host, last_report_at, metrics) VALUES ('macbook', '2026-12-30T00:00:00.000Z', '{}')")  # fmt: skip
+    (route,) = (await shown(pad))["routes"]
+    assert route["stage"] == "Not started yet: its team waits, MacBook asleep or offline"
