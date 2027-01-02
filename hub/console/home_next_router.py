@@ -99,6 +99,7 @@ async def _body_data(request: Request, v: view.Ctx) -> dict[str, Any]:
         b["teams"] = view.team_cards(v, b["stream"]["ask"])
         # only a chat row can be "only to read", and each of those may be dismissed
         b["read_dismissable"] = [x["row"] for x in b["stream"]["read"] if x["row"]]
+        b["chat_waits"] = await home.chat_waits(v.db, v.now)
         b["phone_on"] = await stream_view.on(v.db, stream_view.PHONE_KEY)
         pad = (await pad_data(request))["pad"]
         b["decisions"], b["routing"] = await home_decisions.lists(v, b["stream"]["ask"], pad)

@@ -142,3 +142,21 @@ def test_nothing_from_the_screen_reaches_the_message_but_a_known_title(pane):
     kind, tool = dialogs.dialog_kind(pane)
     said = dialog_line("a (b)", "s:w", kind, tool, False)
     assert "hunter2secret" not in said and "secret-file-name" not in said and "curl" not in said
+
+
+def test_a_dialog_is_known_again_by_what_it_asks_and_not_by_the_cursor_or_what_stands_above():
+    moved = QUESTION.replace("❯ 1. Tonight", "  1. Tonight").replace(
+        "  2. At the weekend", "❯ 2. At the weekend"
+    )
+    same = [QUESTION, moved, "⏺ Something else was said before it.\n" * 3 + QUESTION]
+    other = [
+        QUESTION.replace("the graph rebuild drill", "the restore drill"),
+        QUESTION.replace("At the weekend", "On Monday"),
+        PERMISSION_BASH,
+        PERMISSION_BASH.replace("example.invalid", "example.test"),
+        PERMISSION_READ,
+        TRUST_LONG,
+    ]
+    assert len({dialogs.fingerprint(p) for p in same}) == 1
+    assert len({dialogs.fingerprint(p) for p in [QUESTION, *other]}) == 1 + len(other)
+    assert "hunter2" not in dialogs.fingerprint(PERMISSION_BASH) and dialogs.fingerprint("")

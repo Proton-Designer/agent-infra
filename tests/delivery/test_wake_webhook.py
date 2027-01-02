@@ -204,7 +204,7 @@ async def test_a_lapse_gets_one_reminder_post_then_one_alert_and_a_read_resets_i
     assert len(await _alerts(wh, "doorbell_lapsed")) == 1
     await _read(wh, room)
     await wh.d.tick()
-    wh.clock.advance(400)
+    wh.clock.advance(6 * 3600)  # sooner it is not said again
     await wh.say("sender", room)
     wh.clock.advance(21 * 60)
     await wh.d.tick()

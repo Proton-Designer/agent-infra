@@ -186,7 +186,10 @@ async def test_the_docker_machine_shows_under_its_own_name(hub):
     c = await login(hub)
     await put(hub, picture(resources=[docker_row((400 * 1024**2, 2 * GIB))]))
     h = await panel(c)
-    assert "Docker memory" in h and "0.4 GB free of 2.0 GB" in h and "would be tight" in h
+    assert "Docker memory" in h and "0.4 GB free of 2.0 GB" in h
+    assert (
+        "too little for a new database" in h and "would be tight" not in h
+    )  # the level counts it now
     await put(hub, picture(resources=[docker_row(None)]))
     h = await panel(c)
     assert "Docker memory" in h and "free of" not in h

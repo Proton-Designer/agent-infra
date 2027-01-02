@@ -172,10 +172,33 @@ async def _only_answers(
     return bool(said)
 
 
+async def chat_waits(db: Database, now: datetime) -> list[str]:
+    """One line for each message that waits in a chat app: it is read when Ayman opens that chat, so it asks nothing of him."""
+    info = await _agent_info(db)
+
+    def name(agent: str) -> str:
+        return (info.get(agent) or {}).get("display") or agent
+
+    out = []
+    for item in await ladder.stuck(db, now, chats=True):
+        n, since = item["n"], _parse(item["since"]) or now
+        when = (
+            "for over a day"
+            if now - since > timedelta(days=1)
+            else f"since {hook_presence.local_hhmm(item['since'])}"
+        )
+        what = f"{n} messages" if n > 1 else "1 message"
+        out.append(
+            f"{name(item['agent_id'])} has {what} from {name(item['sender_id'])} waiting {when} (opens when you open that chat)"
+        )
+    return out
+
+
 async def _gather(
-    db: Database, owner: str, now: datetime, left_out: Sequence[int] = ()
+    db: Database, owner: str, now: datetime, left_out: Sequence[int] = (), over: Sequence[str] = ()
 ) -> dict[str, Any]:
-    """`left_out`: unread messages that something else on the page already says (claude_view.told)."""
+    """`left_out`: unread messages that something else on the page already says (claude_view.told). `over`: failure notices
+    whose check has since come back green."""
     from hub.dashboard.router import _task_title
 
     info = await _agent_info(db)
@@ -316,7 +339,7 @@ async def _gather(
         (since,),
     ):
         body = r["body"] or ""
-        if r["id"] in acked or str(r["alert"] or "").endswith("_recovered"):
+        if r["id"] in acked or str(r["alert"] or "").endswith("_recovered") or r["alert"] in over:
             continue
         # NEEDS-SIGNAL: "Needs you: <task>" repeats the task's own row; an identity restore is already repaired
         if (
@@ -431,7 +454,8 @@ async def _needs_items(
 
     rows = on_home and await board_mode(db, app_state.settings.board) == "on"
     left_out = await claude_view.told(db, app_state, owner, now, shown=rows)
-    g = await _gather(db, owner, now, left_out)
+    over = [a for a in ("public_exposure_failed",) if svc.over(app_state, a)]
+    g = await _gather(db, owner, now, left_out, over)
     # hub-level cards (paused / OAuth / DoD / ring) reuse the existing computed inbox
     hubby: list[dict[str, Any]] = []
     paused = await db.fetchone("SELECT updated_at FROM hub_state WHERE key='paused'")

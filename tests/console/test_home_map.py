@@ -135,8 +135,10 @@ def test_the_map_in_a_browser() -> None:
             qa.until(page, "document.getElementById('h-map').classList.contains('off')", "hidden")
             page.goto(f"{base}/dashboard/{'home-next' if mobile else 'agents'}", 1.0)
             assert page.js("document.getElementById('h-map').classList.contains('off')")
-            if mobile:  # on Home the command bar stays when the map is hidden
+            if mobile:  # on Home the button that opens the ask bar stays when the map is hidden, and opens it
+                page.click("[data-qa=ask-open]")
                 assert page.js("document.querySelector('#hm-cmd').getBoundingClientRect().width") > 200  # fmt: skip
+                page.click("[data-qa=ask-open]")
             page.click("#h-mapbtn")
         assert not page.problems, page.problems
     finally:

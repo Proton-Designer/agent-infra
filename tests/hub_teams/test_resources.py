@@ -13,7 +13,7 @@ from hub_teams import history
 from hub_teams.guard import Groups
 from hub_teams.resources import __main__ as program
 from hub_teams.resources import judge, owners, readings, store
-from hub_teams.supervisor import TeamSupervisor
+from tests.hub_teams.fakes import bare_supervisor
 
 GIB = 1024**3
 EDGE = "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"
@@ -33,6 +33,7 @@ def facts(**kw: Any) -> owners.Facts:
 def reading(at: float, **kw: Any) -> readings.Reading:
     got = {
         "pressure": 1,
+        "mem_total": 16 * GIB,
         "disk_free": 100 * GIB,
         "disk_total": 200 * GIB,
         "load": 2.0,
@@ -180,6 +181,31 @@ def test_warn_pressure_counts_only_when_it_lasts_and_critical_at_once():
     assert level.step(reading(610, pressure=4))["name"] == "danger"
 
 
+def test_swap_and_compressed_memory_that_stay_over_their_line_are_tight():
+    for over in ({"swap_used": int(7.2 * GIB)}, {"compressor": 7 * GIB}):
+        level = judge.Level()
+        assert level.step(reading(0, **over))["name"] == "calm"
+        assert level.step(reading(890, **over))["name"] == "calm"
+        got = level.step(reading(900, **over))
+        assert got["name"] == "tight" and got["why"].startswith("for 15 minutes now: ")
+        fine = dict.fromkeys(over, 4 * GIB)
+        level.step(reading(910, **fine))
+        assert level.step(reading(1300, **fine))["name"] == "calm"
+        assert level.step(reading(1310, **over))["name"] == "calm"  # the time starts anew
+    level = judge.Level()
+    level.step(reading(0, swap_used=8 * GIB))
+    level.step(reading(500, swap_used=None))  # one that failed does not end it
+    assert level.step(reading(900, swap_used=8 * GIB))["name"] == "tight"
+
+
+def test_dockers_machine_counts_as_tight_and_never_as_this_macs_danger():
+    level = judge.Level()
+    assert level.step(reading(0), None, 600 * 1024**2)["name"] == "calm"
+    got = level.step(reading(10), None, 40 * 1024**2)
+    assert got["name"] == "tight" and "Docker's machine has 40 MB free" in got["why"]
+    assert level.step(reading(20, disk_free=8 * GIB), None, 40 * 1024**2)["name"] == "danger"
+
+
 def test_a_missing_reading_is_never_calm():
     level = judge.Level()
     assert level.step(reading(0, disk_free=None)) == {
@@ -266,9 +292,8 @@ def test_the_file_is_cut_to_fit_the_health_report_and_two_copies_never_write(tmp
 
 def test_the_supervisor_samples_only_when_the_program_does_not_and_sends_its_file_along(tmp_path):
     now = datetime(2027, 1, 1, tzinfo=UTC).timestamp()
-    sup: Any = TeamSupervisor.__new__(TeamSupervisor)
-    sup.reg = SimpleNamespace(base=tmp_path)
-    sup.host, sup.clock = "mini", lambda: now
+    sup: Any = bare_supervisor(tmp_path)
+    sup.clock = lambda: now
     sup.api = SimpleNamespace(send_dm=lambda *a: None)
     sup.log = lambda *a, **kw: None
     assert sup.resource_metrics() == {}

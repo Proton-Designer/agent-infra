@@ -165,6 +165,18 @@ async def test_a_pull_only_app_only_ever_gets_the_card_after_its_ttl(hub):
     assert await ladder.sweep(hub.db, base + timedelta(seconds=ladder.CLOUD_TTL_S + 5)) == [
         (seq, "duet", 5)
     ]
+    # a closed claude.ai chat is nothing he can do about: no card and no "Needs you", also though it can send
+    async with hub.db.write() as c:
+        await c.execute("""UPDATE agents SET scopes='["hub:read","hub:send"]' WHERE id='duet'""")
+    assert await ladder.stuck(hub.db) == []
+    assert "Has not read" not in json.dumps(
+        await home._gather(hub.db, "ayman", base + timedelta(days=1))
+    )
+    # it stands under To read, in words, once; after a day it says so
+    [line] = await home.chat_waits(hub.db, base + timedelta(hours=1))
+    assert line.startswith("duet has 1 message from ") and "waiting since " in line
+    assert line.endswith("(opens when you open that chat)")
+    assert "for over a day" in (await home.chat_waits(hub.db, base + timedelta(days=2)))[0]
 
 
 async def test_a_paused_hub_wakes_nobody(hub):

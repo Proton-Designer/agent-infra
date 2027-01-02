@@ -34,6 +34,7 @@ POSTS: dict[str, dict[str, Any]] = {
     "auto": {"which": "x", "to": "on"},
     "forget": {"id": "x"},
     "rules": {"text": "x"},
+    "purpose": {"key": "team:x", "text": "x"},
 }
 COUNTED = ("sort_results", "sort_examples", "domains", "hub_state", "audit_log")
 

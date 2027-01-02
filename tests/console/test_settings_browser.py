@@ -21,9 +21,8 @@ KEYS = {"Escape": 27, "Enter": 13, "ArrowDown": 40, "ArrowUp": 38, " ": 32}
 SHOWN = "[...document.querySelectorAll('#chats-list .set-chat')].filter(l => l.getClientRects().length).map(l => l.querySelector('strong').textContent)"
 SUM = "document.getElementById('chats-sum').textContent"
 FOCUS = "document.activeElement.id"
-TAB = """(() => { const s = document.querySelector('nav.n-tabs'), b = s.getBoundingClientRect(), a = s.querySelector('a.on').getBoundingClientRect(),
-  q = (s.querySelector('.n-bell') || {getBoundingClientRect: () => ({left: b.right})}).getBoundingClientRect();
-  return b.height < 50 && b.right <= innerWidth && a.left >= b.left - 1 && a.right <= q.left + 1; })()"""
+TAB = """[...document.querySelectorAll('nav.n-tabs a, nav.n-tabs .n-bell')].every(e => { const r = e.getBoundingClientRect();
+  return r.width > 0 && r.left >= 0 && r.right <= innerWidth && r.height < 50; }) && !!document.querySelector('nav.n-tabs a.on')"""
 DLG = "document.getElementById('chats-dlg').open"
 ASK = "document.getElementById('set-ask').open"
 WIDE = "[document.documentElement, document.getElementById('board-root'), document.getElementById('chats-dlg')].every(e => e.scrollWidth <= e.clientWidth + 1)"
@@ -319,7 +318,7 @@ async def test_sorting_days_and_a_hub_that_does_not_answer(tmp_path):
 
 async def test_on_a_phone_all_fits_and_can_be_hit(tmp_path):
     def play(p: Any, s: Stage, ask: Any) -> None:
-        # the tabs are one line; the open one is in sight, also the last one and after a press
+        # every tab is in sight at once, in as many lines as they need (look-fit), also after a press
         for path in ("/dashboard/board/about", "/dashboard/setup", PAGE):
             p.goto(s.base + path, 0.4)
             assert p.js(TAB), path

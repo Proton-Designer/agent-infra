@@ -6,7 +6,7 @@ from typing import Any
 from hub_teams import budget, guard
 from hub_teams.registry import Registry
 from hub_teams.spec import parse_spec
-from hub_teams.supervisor import TeamSupervisor
+from tests.hub_teams.fakes import bare_supervisor
 from tests.hub_teams.test_spec_charter import base
 
 
@@ -80,14 +80,13 @@ def _sup(tmp_path, procs, cpu, tags=None):
     spec = parse_spec(base(tmp_path), roots=(tmp_path,))
     reg = Registry(tmp_path / "state", roots=(tmp_path,))
     reg.save(spec, "running")
-    sup: Any = TeamSupervisor.__new__(TeamSupervisor)
-    sup.reg, sup.host, sup.clock = reg, "mini", lambda: now[0]
+    sup: Any = bare_supervisor()
+    sup.reg, sup.clock = reg, lambda: now[0]
     sup.logs = []
     sup._log = lambda e, kw: sup.logs.append((e, kw))
     sup.reaper = guard.Reaper(
         lambda: procs, lambda: tags or {}, lambda *_: None, lambda e, **kw: sup.logs.append((e, kw))
     )
-    sup.budget, sup.loadwatch, sup.alert = budget.Budget(), budget.LoadWatch(), None
     sup.paused = []
     sup.pause_team = lambda s, reason, at: sup.paused.append((s.slug, reason, at))
     return spec, sup

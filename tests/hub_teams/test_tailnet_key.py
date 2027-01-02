@@ -12,7 +12,7 @@ import pytest
 
 from hub_teams import tailnet_key
 from hub_teams.api import ApiError
-from hub_teams.supervisor import TeamSupervisor
+from tests.hub_teams.fakes import bare_supervisor
 
 ENDS = datetime(2027, 5, 21, 18, 53, 27, tzinfo=UTC)
 
@@ -102,9 +102,7 @@ def test_read_takes_the_end_date_of_this_machines_key(tmp_path):
 
 def test_the_supervisor_sends_it_to_ayman(tmp_path):
     sent: list = []
-    sup: Any = TeamSupervisor.__new__(TeamSupervisor)  # only what the check touches
-    sup.reg = SimpleNamespace(base=tmp_path)
-    sup.host = "mini"
+    sup: Any = bare_supervisor(tmp_path)
     sup.api = SimpleNamespace(send_dm=lambda to, line, data: sent.append((to, data["kind"])))
     sup.log = lambda *a, **kw: None
     sup.check_tailnet_key((ENDS - timedelta(days=2)).timestamp(), lambda: ENDS)
@@ -114,9 +112,7 @@ def test_the_supervisor_sends_it_to_ayman(tmp_path):
 def test_the_log_shows_from_the_first_look_whether_the_date_can_be_read(tmp_path):
     """The first warning is months away: a read that never works must not wait until then to be noticed."""
     logged: list = []
-    sup: Any = TeamSupervisor.__new__(TeamSupervisor)
-    sup.reg = SimpleNamespace(base=tmp_path)
-    sup.host = "mini"
+    sup: Any = bare_supervisor(tmp_path)
     sup.api = SimpleNamespace(send_dm=lambda *a: None)
     sup.log = lambda event, **kw: logged.append((event, kw))
     now = (ENDS - timedelta(days=100)).timestamp()

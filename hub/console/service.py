@@ -15,7 +15,6 @@ from typing import Any
 
 from hub.agents import services
 from hub.auth.deps import AuthContext
-from hub.collectors import config as collect
 from hub.console.text import reveal
 from hub.db.conn import Database
 from hub.domains.mode import board_mode
@@ -297,6 +296,12 @@ async def mark_test_dms_read(db: Database, owner_id: str) -> int:
     return touched
 
 
+def over(app_state: Any, alert: str | None) -> bool:
+    """A failure notice whose check has since come back green: it no longer waits for anybody."""
+    watch = getattr(app_state, "exposure_watch", None)
+    return alert == "public_exposure_failed" and getattr(watch, "last_ok", None) is True
+
+
 async def needs_you(db: Database, app_state: Any, owner_id: str) -> list[dict[str, Any]]:
     """The computed inbox (docs/70 §3). Each item: kind, text (constant or escaped data), ref (for ack), href."""
     items: list[dict[str, Any]] = []
@@ -379,7 +384,11 @@ async def needs_you(db: Database, app_state: Any, owner_id: str) -> list[dict[st
         " AND COALESCE(json_extract(data,'$.alert'),'') != 'daily_digest' ORDER BY json_extract(data,'$.open') IS 1 DESC, seq DESC LIMIT 60",
         (since,),
     ):
-        if r["id"] in acked or str(r["alert"] or "").endswith("_recovered"):
+        if (
+            r["id"] in acked
+            or str(r["alert"] or "").endswith("_recovered")
+            or over(app_state, r["alert"])
+        ):
             continue  # already seen, or an all-clear notice that needs no action
         if EXPIRED_LINE.match(
             r["body"] or ""
@@ -445,7 +454,8 @@ async def status_bar(
     paused = await Limits.is_paused(db)
     items = [_item("hub", "hub", WARN if paused else OK, "paused" if paused else "✓")]
     items += [h("neo4j", "graph"), h("brain-indexer", "indexer")]
-    # exposure: the watch posts #ops alerts; the last one decides (no alert yet = nothing known to be wrong)
+    # exposure: the last check decides. The #ops alert counts only until the first check has run (or where none runs): the
+    # "recovered" one is never posted when the hub restarted in between (no alert = nothing known to be wrong)
     if not s.public_enabled:
         items.append(_item("exposure", "exposure", OFF, "off"))
     else:
@@ -456,7 +466,7 @@ async def status_bar(
         failing = bool(last and last["a"] == "public_exposure_failed")
         watch = getattr(app_state, "exposure_watch", None)
         last_ok = getattr(watch, "last_ok", "n/a")
-        if failing or last_ok is False:
+        if last_ok is False or (failing and last_ok is not True):
             items.append(_item("exposure", "exposure", BAD, "FAILING"))
         elif last_ok is None:
             items.append(_item("exposure", "exposure", WARN, "not checked yet"))
@@ -522,7 +532,9 @@ async def status_bar(
     unread = sum((await unread_for_him(db, owner_id)).values())
     board = getattr(app_state, "board", None)
     menu_six = await board_mode(db, s.board) == "on"  # the console's menu (base_console.html)
-    trial = bool(menu_six and board and await collect.sorter_mode(db, board.collect) != "off")
+    trial = bool(
+        menu_six and board
+    )  # item 11: the router's rules and what it learned stand there also while sorting is off
     return {
         "menu_six": menu_six,
         "trial_tab": trial,

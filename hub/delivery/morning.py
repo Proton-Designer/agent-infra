@@ -97,11 +97,40 @@ def short(title: str, n: int = 70) -> str:
         alone = before[:1].isalpha() and len(before.split()) >= 4
         words = before if alone else f"{before}: {re.split(r'[.;] ', after)[0]}"
     if len(words) <= n:
-        return words
+        return _whole(words)
     clause = max(words.rfind(mark, 0, n) for mark in (". ", "; ", ", "))
     if clause >= n * 2 // 5:
-        return words[:clause]
-    return words[: words.rfind(" ", 0, n)].rstrip(" ,;:-") + "…"
+        return _whole(words[:clause])
+    return _whole(words[: words.rfind(" ", 0, n)].rstrip(" ,;:-") + "…")
+
+
+_CLOSES = {"(": ")", "[": "]", "{": "}", "“": "”", "«": "»", '"': '"'}
+
+
+def _open_marks(words: str) -> list[tuple[int, str]]:
+    """Each bracket or quotation mark that was opened and never closed: (where, what closes it)."""
+    opened: list[tuple[int, str]] = []
+    for i, char in enumerate(words):
+        if opened and char == opened[-1][1]:
+            opened.pop()
+        elif char in _CLOSES and (char != '"' or _opens(words, i)):
+            opened.append((i, _CLOSES[char]))
+    return opened
+
+
+def _opens(words: str, i: int) -> bool:
+    """A straight mark opens a quotation at the start of a word; after a number or a letter it is an inch mark or an end."""
+    return (i == 0 or words[i - 1] in " ([{") and words[i + 1 : i + 2].strip() != ""
+
+
+def _whole(words: str) -> str:
+    """Nothing ends inside a bracket or a quotation: an unfinished bracket is left out, an unfinished quotation is closed."""
+    opened = _open_marks(words)
+    bracket = next((i for i, close in opened if close in ")]}" and i > 0), None)
+    if bracket is not None:
+        words = words[:bracket].rstrip(" ,;:-…") + "…"
+        opened = _open_marks(words)
+    return words + "".join(close for _, close in reversed(opened))
 
 
 def readable(title: str, n: int) -> str:
@@ -150,7 +179,7 @@ async def finished(db: Database, start: str, end: str) -> str:
     return said + (f" Among them: {quoted}." if quoted else "")
 
 
-def needs(found: Waiting, went_on: int) -> list[str]:
+def needs(found: Waiting, went_on: int, old_chats: int = 0) -> list[str]:
     lines = []
     if n := found.count:
         lines.append(f"Needs you: {n}" + (", first two:" if n > 2 else ""))
@@ -162,6 +191,13 @@ def needs(found: Waiting, went_on: int) -> list[str]:
         one = went_on == 1
         rest.append(
             f"{went_on} question{'' if one else 's'} no longer need{'s' if one else ''} you."
+        )
+    if (
+        old_chats
+    ):  # a chat app's message waits until he opens that chat: said only once it is over a day old
+        one = old_chats == 1
+        rest.append(
+            f"{old_chats} chat{'' if one else 's'} you have not opened for over a day {'has' if one else 'have'} a message waiting."
         )
     return lines + ([" ".join(rest)] if rest else [])
 
@@ -322,9 +358,13 @@ async def text(db: Database, state: Any, owner: str, went_on: int, at: datetime)
     start, end = _iso(at - timedelta(hours=24)), _iso(at)
     found = await waiting(db, state, owner, at.astimezone(UTC))
     card = found.card
+    day_ago = _iso(at - timedelta(hours=24))
+    old_chats = len(
+        {x["agent_id"] for x in await ladder.stuck(db, at, chats=True) if x["since"] < day_ago}
+    )
     lines = [
         await finished(db, start, end),
-        *needs(found, went_on),
+        *needs(found, went_on, old_chats),
         await stuck(db, state, owner, card, found.faults, at.astimezone(UTC)),
         await working(db),
     ]

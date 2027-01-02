@@ -118,6 +118,16 @@ VALUES: tuple[Value, ...] = (
         live=_news_on,
     ),  # fmt: skip
     Value(
+        "the morning choice of news",
+        "reading",
+        "hub/news/service.py, once a morning, for each feed",
+        keys=("news_day:",),
+        max_age=_m(30 * 60),  # one choice a day, after 6 AM: six hours of room
+        says="the list of an earlier morning",
+        told=True,
+        live=_news_on,
+    ),  # fmt: skip
+    Value(
         "who is at work",
         "reading",
         "each agent's heartbeat",
@@ -229,6 +239,7 @@ VALUES: tuple[Value, ...] = (
             "parked:",
             "recorder:",
             "recorder-told:",
+            "told:",
             "leftover:",
             "brain_blind:",
             "brain_decisions_since",
@@ -380,6 +391,11 @@ VALUES: tuple[Value, ...] = (
         ),
     ),  # fmt: skip
     Value(
+        "whether a chat history leaves out what was just given",
+        "setting",
+        "HUB_HISTORY_ONCE in prod.env",
+    ),
+    Value(
         "the switches and choices",
         "setting",
         "Ayman, on the console",
@@ -451,8 +467,11 @@ VALUES: tuple[Value, ...] = (
             "ladder_cursor",
             "news_day",
             "news_retry",
+            "lessons:week",
             "sorter_process",
             "idea-chain:",
+            "blocker-read:",
+            "blocker-unread:",
             "collect_people",
             "wake_rings",
             "opened-inbox:",
@@ -548,6 +567,11 @@ async def panel_words(db: Database, state: Any, now: datetime, since: datetime) 
 # one that is not listed fails tests/hub/test_values.py. (`setting`: this is the default of a setting. `kept`: on purpose.)
 FIXED: tuple[tuple[str, tuple[str, ...], str, str], ...] = (
     ("America/Chicago", ("config.py",), "setting", "the default of HUB_WAKE_TIMEZONE, which HUB_ATTENTION_TZ follows"),
+    ("https://mini.tail497910.ts.net:8443", ("config.py",), "setting", "the default of HUB_TAILNET_URL"),
+    ("macbook", ("console/agents.py", "console/setup.py", "machines/service.py"), "kept",
+     "the owner's laptop, enrolled under this machine name; another machine is there because it reports"),
+    ("MacBook", ("console/agents.py", "console/setup.py", "machines/service.py"), "kept", "how that laptop is called on the pages"),
+    ("macbook", ("console/teams_data.py",), "kept", "a made-up team of the sample data"),
     ("America/Chicago", ("collectors/config.py", "sorter/service.py", "items/sender.py", "messages/attention.py"), "setting",
      "a default that the setting replaces when the hub builds these parts"),
     ("America/Chicago", ("console/timefmt.py",), "kept", "the zone names that are written as CT"),

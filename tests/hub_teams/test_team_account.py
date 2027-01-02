@@ -9,9 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from hub_teams import accounts, launcher, supervisor, trust, window
+from hub_teams import accounts, launcher, trust, window
 from hub_teams.spec import SpecError, parse_spec, spec_dict_from_hub, spec_to_dict
-from tests.hub_teams.fakes import hub_payload
+from tests.hub_teams.fakes import bare_supervisor, hub_payload
 
 B = {"claude_account": "claude-b"}
 
@@ -113,7 +113,7 @@ def test_a_transcript_is_found_in_either_account_and_the_newest_wins(home, monke
 
 def test_usage_is_read_and_reported_for_the_teams_own_account(home):
     d = sign_in(home)
-    sup = object.__new__(supervisor.TeamSupervisor)
+    sup = bare_supervisor()
     sup.usage_file = home / "usage-state.json"
     for f, pct in ((sup.usage_file, 97), (d / "usage-state.json", 12)):
         f.write_text(
@@ -171,9 +171,10 @@ def test_a_launcher_opens_windows_only_where_the_host_asked_for_it(home):
 
 
 def test_a_start_on_a_signed_out_account_leaves_the_team_stopped(home):
-    sup = object.__new__(supervisor.TeamSupervisor)
+    sup = bare_supervisor()
+    vars(sup).clear()  # not one field: the refusal has to come before any is touched
     with pytest.raises(SpecError, match="not signed in"):
-        sup.start_team(spec_of(home, B))  # nothing of `sup` was touched: it has no registry
+        sup.start_team(spec_of(home, B))
 
 
 def test_a_member_gets_the_status_line_of_its_own_account(home):

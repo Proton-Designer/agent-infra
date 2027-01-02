@@ -706,22 +706,68 @@ def test_a_disk_that_cannot_be_read_holds_nothing(env):
     assert s["disk_free_gb"] is None and s["disk_hold"] == ""
 
 
+def test_without_a_setting_heavy_work_waits_under_12_gb(env):
+    disk = env.dir / "disk"
+    env.env.pop("AGENT_JOBS_MIN_FREE_GB", None)
+    env.env["AGENT_JOBS_DISK_FILE"] = str(disk)
+    disk.write_text("11.9")
+    held = [job(env, lane, lane, secs=0) for lane in ("test", "drill")]
+    assert wait(lambda: all(env.status()[q]["queued"] for q in ("heavy", "drill")))
+    assert env.status()["disk_hold"] == "holding: disk is low (11.9 GB free, floor 12 GB)"
+    assert job(env, "deploy", "ship", secs=0).wait(15) == 0  # a deploy is never held
+    assert lines(env) == ["start-ship", "end-ship"]
+    swap(disk, "12.0")
+    assert [p.wait(15) for p in held] == [0, 0]
+
+
 # ---- the drill lane and the message about an idle job
 
 
-def test_a_drill_runs_beside_two_test_jobs_in_the_one_slot_of_its_own_lane(env):
-    env.env["AGENT_JOBS_TEST_SLOTS"] = "2"
+def test_a_drill_has_one_slot_of_its_own_beside_a_test(env):
     job(env, "test", "t1")
-    job(env, "test", "t2")
-    assert wait(lambda: len(env.status()["heavy"]["slots"]) == 2)
-    assert job(env, "drill", "d1", secs=0).wait(15) == 0 and "end-d1" in lines(env)
+    assert wait(lambda: env.status()["heavy"]["slots"])
     first = job(env, "drill", "d2")
     assert wait(lambda: env.status()["drill"]["slots"])
     second = job(env, "drill", "d3", secs=0)
     assert wait(lambda: [q["what"] for q in env.status()["drill"]["queued"]] == ["d3"])
-    assert "start-d3" not in lines(env) and len(env.status()["heavy"]["slots"]) == 2
+    assert "start-d3" not in lines(env) and len(env.status()["heavy"]["slots"]) == 1
     first.terminate()
     assert second.wait(15) == 0
+
+
+def test_a_drill_takes_the_place_of_the_second_test_and_tests_without_end_cannot_keep_it_out(env):
+    env.env["AGENT_JOBS_TEST_SLOTS"] = "2"
+    running = [job(env, "test", "t1"), job(env, "test", "t2")]
+    assert wait(lambda: len(env.status()["heavy"]["slots"]) == 2)
+    drill = job(env, "drill", "d")
+    assert wait(lambda: any("leave no room" in str(q.get("why")) for q in env.status()["drill"]["queued"]))  # fmt: skip
+    more = [job(env, "test", f"more{i}") for i in range(3)]  # always another test behind
+    assert wait(lambda: len(env.status()["heavy"]["queued"]) == 3)
+    assert "start-d" not in lines(env)
+    running[0].terminate()
+    assert wait(lambda: "start-d" in lines(env))  # the drill, not the next test
+    time.sleep(1.5)
+    assert not [x for x in lines(env) if x.startswith("start-more")]
+    running[1].terminate()  # one test may always run beside it
+    assert wait(lambda: len([x for x in lines(env) if x.startswith("start-more")]) == 1)
+    time.sleep(1.5)
+    assert len(env.status()["heavy"]["slots"]) == 1 and env.status()["drill"]["slots"]
+    drill.terminate()  # its place goes back to the tests
+    assert wait(lambda: len([x for x in lines(env) if x.startswith("start-more")]) == 2)
+    for p in more:
+        p.terminate()
+
+
+def test_a_drill_that_gives_up_gives_its_place_back(env):
+    env.env["AGENT_JOBS_TEST_SLOTS"] = "2"
+    running = [job(env, "test", "t1"), job(env, "test", "t2")]
+    assert wait(lambda: len(env.status()["heavy"]["slots"]) == 2)
+    drill = job(env, "drill", "d")
+    assert wait(lambda: any("leave no room" in str(q.get("why")) for q in env.status()["drill"]["queued"]))  # fmt: skip
+    drill.kill()
+    drill.wait(10)
+    running[0].terminate()
+    assert job(env, "test", "after", secs=0).wait(15) == 0
 
 
 def test_a_drill_waits_for_memory_like_a_test(env):

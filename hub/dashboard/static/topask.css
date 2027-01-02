@@ -15,7 +15,7 @@
 .top .top-ask .hm-cmd { height:42px; margin:0; padding:0; display:grid; align-content:start; gap:0; }
 .top-ask .cmp { padding:2px 6px; } .top-ask textarea::placeholder { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 /* a narrower computer: the ask bar gets the room first; Teams and Agents are in the left menu */
-@media (min-width:761px) and (max-width:1300px) { .top-ask { flex-basis:360px; min-width:300px; } .top:has(.top-ask > *) .pl-i { display:none; } }
+@media (min-width:761px) and (max-width:1300px) { .top-ask { flex-basis:360px; min-width:300px; } .top:has(.top-ask > *) .pl-i { display:none; } .top:has(.top-ask > *) .tp > .pl { padding-right:11px; } }  /* without its (i) a pill keeps its edge */
 @media (min-width:761px) and (max-width:1240px) { .top:has(.top-ask > *) .tp:has([data-qa-id="teams"]), .top:has(.top-ask > *) .tp:has([data-qa-id="agents"]) { display:none; } }
 .top-ask-load { height:42px; }  /* its room from the first paint: the page does not move when it arrives */
 .top-reply { margin:8px 16px 0; }
@@ -28,4 +28,9 @@
   .top .top-ask.open { display:block; position:fixed; left:10px; right:10px; bottom:calc(var(--tab) + 16px + env(safe-area-inset-bottom,0px)); z-index:55; padding:10px; background:var(--s1); border:1px solid var(--line2); border-radius:16px; box-shadow:var(--shadow-lg); }
   .top .top-ask.open .hm-cmd { height:auto; }
   .top:has(.top-ask.open) { -webkit-backdrop-filter:none; backdrop-filter:none; }  /* a blurred header would hold the sheet inside itself */
+}
+/* one line from 1180 to 1920, also with the sign of a running rule: the counts keep their width, the sign and the bar give way */
+@media (min-width:761px) {
+  .top:has(.top-ask > *) .status { flex:0 0 auto; } .top:has(.top-ask > *) .pills { flex-wrap:nowrap; }
+  .top:has(.top-ask > *) .mode-host { flex:0 1 auto; min-width:0; } .top:has(.top-ask > *) .mode-text { display:inline-block; min-width:0; max-width:22ch; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 }

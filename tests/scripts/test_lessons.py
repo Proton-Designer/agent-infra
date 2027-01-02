@@ -61,6 +61,7 @@ async def test_send_backs_become_proposals_and_first_passes_are_counted(tmp_path
     assert lessons.main(["--db", str(path), "--out", str(tmp_path / "out")]) == 0
 
     said = capsys.readouterr().out
+    assert "kinds of what was sent back: not-named" in said
     assert "team-x: passed first review 1 of 2 (50%), the 7 days before 1 of 1 (100%)" in said
     [file] = (tmp_path / "out").iterdir()
     text = file.read_text()

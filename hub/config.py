@@ -208,6 +208,12 @@ class Settings(BaseSettings):
 
     # what repeats opens a card (hub/machines/incidents.py): `on` opens it; anything else only says "would open" on the System page
     incident_cards: str = ""
+    lesson_cards: str = (
+        ""  # "on": on Mondays a kind of send-back seen twice gets a card; else "would open"
+    )
+    lesson_teams: str = (
+        "agent-hub,agent-hub-2"  # the teams whose reviews count for it, by id, with commas
+    )
     worse_cards: str = ""  # "on": a card too when a number of the daily line got worse (needs incident_cards on); else practice
     # B3: a test message to the hub's own receiver and back each hour. "on": misses only "would open"; "cards": a card too
     message_probe: str = ""
@@ -241,6 +247,8 @@ class Settings(BaseSettings):
     idea_chain: bool = False
     # item 44: teams, or single cards to try it with, whose started cards get a work folder and branch; empty = off
     card_folders: str = ""
+    # item 40: get_history leaves out, once, the text a connection was just given (hub/mcp/handed.py); off = every message whole
+    history_once: bool = True
     # item 42: a change in review is also read by another model than its writer's (hub/teams/scope.py); by rule it always is
     scope_reader: Literal["off", "on"] = "off"
     scope_spec_folders: Annotated[

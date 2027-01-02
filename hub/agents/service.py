@@ -533,6 +533,37 @@ async def rotate_token(db: Database, actor: str | None, agent_id: str) -> Create
     return Created(id=agent_id, token=token, expires_at=exp)
 
 
+async def follow_names(
+    c: Any, actor: str | None, door_id: str, before: set[str], after: set[str]
+) -> None:
+    """What the owner changed of what a connection may read or send reaches the chat names behind it (hub/agents/personas.py):
+    only those two rights and only as changed, so a name never gets more than its connection, and never owner trust."""
+    added = {s for s in ("hub:read", "hub:send") if s in after and s not in before}
+    gone = {s for s in ("hub:read", "hub:send") if s in before and s not in after}
+    if not added and not gone:
+        return
+    async with c.execute(
+        "SELECT a.id, a.scopes FROM personas p JOIN agents a ON a.id=p.agent_id"
+        " WHERE p.door_id=? AND p.revoked_at IS NULL AND a.revoked_at IS NULL",
+        (door_id,),
+    ) as cur:
+        names = await cur.fetchall()
+    for name in names:
+        have = set(json.loads(name["scopes"]))
+        new = (have | added) - gone
+        if new != have:
+            await c.execute(
+                "UPDATE agents SET scopes=? WHERE id=?", (json.dumps(sorted(new)), name["id"])
+            )
+            await audit(
+                c,
+                actor,
+                "persona.follow_door",
+                name["id"],
+                {"door": door_id, "scopes": sorted(new)},
+            )
+
+
 async def change_scopes(
     db: Database, actor: str, agent_id: str, scopes: list[str], *, grant: bool
 ) -> dict[str, Any]:
@@ -579,6 +610,7 @@ async def change_scopes(
                 c, actor, "agent.grant" if grant else "agent.revoke_scope", agent_id,
                 {"scopes": changed},
             )  # fmt: skip
+            await follow_names(c, actor, agent_id, have, new)
     return {"agent": agent_id, "changed": changed, "scopes": sorted(new)}
 
 

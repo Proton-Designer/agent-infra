@@ -29,7 +29,7 @@ from hub.agents.label import owner_label
 from hub.db.conn import Database
 from hub.db.util import now as utc_now
 from hub.delivery import addressed, notices, received
-from hub.messages import attention, forward, system_posts
+from hub.messages import attention, forward, say_once, system_posts
 
 log = logging.getLogger("hub.unread")
 
@@ -272,6 +272,12 @@ async def _alert(
     # hours already (the hub was off, or a new version told what an older one did not): that is no reason to ring at night
     fresh = _iso(now - timedelta(seconds=FRESH_S))
     owners = any(r["sender_id"] == OWNER and r["created_at"] >= fresh for r in rows)
+
+    async def told(c: Any) -> bool:
+        """Kept for the all-clear. Whether it is told was decided by the caller: each outage is about other messages."""
+        await say_once.bad(c, "unread", agent["id"], now, event=True)
+        return True
+
     await system_posts.notify_owner(
         db,
         notifier,
@@ -281,7 +287,34 @@ async def _alert(
         subject=f"unread:{agent['id']}:{oldest['seq']}",
         source=attention.HUB if owners else None,
         at=_iso(now),
+        first=told,
     )
+
+
+async def _all_clear(
+    db: Database, notifier: Any, agents: dict[str, Any], open_: dict[str, Any], now: datetime
+) -> None:
+    """Who was told of, and has had nothing overdue for 15 minutes (say_once)."""
+    for agent_id in await say_once.owed(db, "unread"):
+        if agent_id not in agents:
+            continue
+        if agent_id in open_:  # mail waits again, whoever told of it: the 15 minutes start anew
+            async with db.write() as c:
+                await say_once.bad(c, "unread", agent_id, now)
+            continue
+
+        async def over(c: Any, agent_id: str = agent_id) -> bool:
+            return (await say_once.good(c, "unread", agent_id, now)).tell
+
+        await system_posts.notify_owner(
+            db,
+            notifier,
+            f"{await _label(db, agent_id)} has read its messages again.",
+            {"alert": "unread_cleared", "agent": agent_id},
+            cls=attention.REPORT,
+            subject=f"unread-clear:{agent_id}:{_iso(now)}",
+            first=over,
+        )
 
 
 async def sweep(db: Database, notifier: Any, cfg: Config, now: datetime | None = None) -> None:
@@ -293,6 +326,10 @@ async def sweep(db: Database, notifier: Any, cfg: Config, now: datetime | None =
     open_, held = await outages(db), await _get(db, HELD_KEY)
     before, held_before = json.dumps(open_, sort_keys=True), json.dumps(held, sort_keys=True)
     agents = await _agents(db)
+    if told := [a for a, o in open_.items() if o["alerted"]]:  # also by a hub that kept no record
+        async with db.write() as c:
+            for agent_id in told:
+                await say_once.seed(c, "unread", agent_id, now)
     quiet_since = await _get(db, SILENT_KEY)
     since = _iso(now - timedelta(seconds=LOOKBACK_S))
     due = _iso(now - timedelta(seconds=cfg.after_s))
@@ -304,18 +341,6 @@ async def sweep(db: Database, notifier: Any, cfg: Config, now: datetime | None =
         left = await _unread(db, agent_id, state.get("since", ""), state["seen"]) if state else []
         if state and not left:
             del open_[agent_id]
-            if state["alerted"] and mode == "on":
-                await system_posts.notify_owner(
-                    db,
-                    notifier,
-                    f"{await _label(db, agent_id)} has read its messages again.",
-                    {"alert": "unread_cleared", "agent": agent_id},
-                    cls=attention.REPORT,
-                    subject=f"unread-clear:{agent_id}:{state['since']}",
-                )
-                await _put(
-                    db, STATE_KEY, open_
-                )  # at once: an error further on must not say it again
             state = None
         first = min(since, held.get(agent_id, since), state.get("since", since) if state else since)
         rows = await _unread(db, agent_id, first) or left
@@ -370,6 +395,8 @@ async def sweep(db: Database, notifier: Any, cfg: Config, now: datetime | None =
         await _put(db, HELD_KEY, held)
     if json.dumps(open_, sort_keys=True) != before:
         await _put(db, STATE_KEY, open_)
+    if mode == "on":
+        await _all_clear(db, notifier, agents, open_, now)
     await silent(
         db, notifier, agents, {a for a, o in open_.items() if o["alerted"]}, mode, cfg, now
     )
