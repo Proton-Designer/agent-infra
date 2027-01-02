@@ -117,6 +117,7 @@ def test_every_supervision_pass_looks_after_the_hooks_for_every_team_not_only_fo
     rig = Rig()
     sup: Any = rig.sup
     sup._bin_fresh = set()
+    sup._brain_said = {}
     sup.refresh_bin = lambda spec: None
 
     class Stop(Exception):
