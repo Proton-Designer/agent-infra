@@ -193,6 +193,19 @@ async def test_a_hub_that_restarts_every_30_seconds_does_not_send_every_time(rig
 
 
 # ---- alive, and not at work
+async def test_a_full_disk_is_what_he_hears_of_not_the_database_that_stops_with_it(rig):
+    """Both are silent from the same moment (hub/alive.py start_ground); the database stands first in the list."""
+    database = rig.alive.add("database writes", 300)
+    disk = rig.alive.add("free disk space (under 2 GB)", 300, repair="disk")
+    for part in (database, disk):
+        rig.alive.beat(part)
+    await rig.run(ct(12))
+    [(at, text)] = rig.push.phone
+    assert at - ct(11) <= 7 * MIN
+    assert "disk is nearly full" in text and "Free some space" in text and "Stopped" not in text
+    assert [p.name for p in rig.alive.late()][:2] == [disk.name, database.name]
+
+
 async def test_a_loop_that_stops_is_named_at_once_and_once(rig):
     await rig.run(ct(11))
     rig.works = False
