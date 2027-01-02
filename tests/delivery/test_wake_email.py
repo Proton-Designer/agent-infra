@@ -461,7 +461,9 @@ async def test_a_lapse_is_one_alert_and_no_second_mail_and_a_read_resets_it(em):
 
 
 @pytest.mark.parametrize("restart", [False, True])
-async def test_a_second_lapse_within_six_hours_is_told_when_they_are_over_if_it_lasts(em, restart):
+async def test_a_second_lapse_within_six_hours_is_told_when_they_are_over_if_it_lasts(
+    em, restart, monkeypatch
+):
     em.d.retry_schedule = ()
     room = await _agent(em)
     for _ in range(2):
@@ -473,6 +475,12 @@ async def test_a_second_lapse_within_six_hours_is_told_when_they_are_over_if_it_
             await _read(em, room)
             await em.d.tick()
             em.clock.advance(400)
+    writes, write = [], em.d.db.write
+    monkeypatch.setattr(em.d.db, "write", lambda *a, **k: writes.append(1) or write(*a, **k))
+    for _ in range(3600):  # this runs every second, and an open write holds up the whole hub
+        em.clock.advance(1)
+        await em.d._check_lapses_inner()
+    assert em.d._lapsed and not writes
     told = []
     for _ in range(30):  # nobody writes to it and it reads nothing
         em.clock.advance(3600)
@@ -482,7 +490,7 @@ async def test_a_second_lapse_within_six_hours_is_told_when_they_are_over_if_it_
             await em.d._load_lapses()
         await em.d.tick()
         told.append(len(await _alerts(em, "doorbell_lapsed")))
-    assert told[4] == 1 and told[5] == 2 and told[-1] == 2
+    assert told[3] == 1 and told[4] == 2 and told[-1] == 2
 
 
 async def test_no_alert_when_it_reads_in_time(em):

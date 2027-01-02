@@ -2308,7 +2308,7 @@ class WakeDispatcher:
                     agent_id
                 ]  # it read, or did anything at all: the doorbell works again
             elif await say_once.waits(
-                self.db, "doorbell", f"{agent_id}:lapsed"
+                self.db, "doorbell", f"{agent_id}:lapsed", self._clock()
             ) and not await rules.hold_wake(self.db, agent_id):
                 await self._tell_lapse(agent_id, again=True)
         for agent_id, ring in list(self._rings.items()):

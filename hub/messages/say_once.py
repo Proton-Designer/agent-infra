@@ -82,14 +82,12 @@ async def shaky(c: Any, alarm: str, subject: str, at: datetime) -> None:
     await _keep(c, key, had, Said(False, rule.shaky(had, at.timestamp())))
 
 
-async def waits(db: Any, alarm: str, subject: str) -> bool:
-    """It happened again inside the 6 hours and was not told yet."""
-    return bool(
-        await db.fetchone(
-            "SELECT 1 FROM hub_state WHERE key=? AND json_extract(value,'$.n')>0",
-            (f"{KEY}{alarm}:{subject}",),
-        )
+async def waits(db: Any, alarm: str, subject: str, at: datetime) -> bool:
+    """It happened again inside the 6 hours, was not told yet, and they are over: to ask often, without a write."""
+    had = _read(
+        await db.fetchone("SELECT value FROM hub_state WHERE key=?", (f"{KEY}{alarm}:{subject}",))
     )
+    return isinstance(had, dict) and bool(had.get("n")) and rule.bad(had, at.timestamp()).tell
 
 
 async def owed(db: Any, alarm: str) -> list[str]:
