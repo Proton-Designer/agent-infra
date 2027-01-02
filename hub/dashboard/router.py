@@ -10,10 +10,12 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import re
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote, unquote
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
@@ -40,6 +42,7 @@ from hub.oauth import families as oauth_families
 from hub.oauth import identity as oauth_identity
 from hub.oauth import service as oauth
 from hub.oauth import slots as cloud_slots
+from hub.os import pin
 from hub.rooms import service as rooms
 from hub.rooms.errors import HubError
 
@@ -117,18 +120,48 @@ async def recent_messages(db: Database) -> list[dict[str, Any]]:
     return await reactions.attach(db, [_short(r) for r in rows])
 
 
+_NEXT = re.compile(r"/dashboard(?:[/?][A-Za-z0-9._~!$&'()*+,;=:@%/?-]*)?")
+
+
+def safe_next(value: str) -> str | None:
+    """A page of this console to go on to after the PIN, else None. Only a path under /dashboard: nothing that names a host,
+    climbs out of it, or leads back to a sign-in page."""
+    if len(value) > 300 or not _NEXT.fullmatch(value):
+        return None
+    path = unquote(value.split("?", 1)[0])
+    if "\\" in path or any(p in (".", "..") for p in path.split("/")):
+        return None
+    return None if path.rstrip("/") == "/dashboard/login" else value
+
+
+def pin_page(request: Request) -> str:
+    """The PIN page's address for a visitor who asked for a page: it keeps the page, so that the PIN leads there."""
+    if request.method != "GET" or "text/html" not in request.headers.get("accept", ""):
+        return (
+            "/os/login"  # a script's request, not somebody opening a page: nothing to come back to
+        )
+    wanted = quote(request.url.path, safe="/")
+    if request.url.query:
+        wanted += f"?{request.url.query}"
+    if wanted == "/dashboard" or safe_next(wanted) is None:
+        return "/os/login"
+    return f"/os/login?next={quote(wanted, safe='/')}"
+
+
 async def _owner_or_redirect(request: Request) -> AuthContext | Response:
     try:
         return await auth.owner(request)
     except HTTPException as e:
         if e.status_code == 401:
+            if await pin.has_pin(get_db(request)):
+                return RedirectResponse(pin_page(request), status_code=303)
             return RedirectResponse("/dashboard/login", status_code=303)
         raise
 
 
 @router.get("/login", response_class=HTMLResponse)
 async def login_page(request: Request) -> HTMLResponse:
-    return render(request, "login.html", error=None)
+    return render(request, "login.html", error=None, pin=await pin.has_pin(get_db(request)))
 
 
 @router.post("/login")
@@ -139,7 +172,12 @@ async def login(request: Request, token: str = Form(max_length=200)) -> Response
         ctx = await authenticate_token(request, db, token.strip())
         await auth.require_owner(request, ctx, token.strip())
     except HTTPException as e:
-        resp = render(request, "login.html", error="Not accepted: owner token required.")
+        resp = render(
+            request,
+            "login.html",
+            error="Not accepted: owner token required.",
+            pin=await pin.has_pin(db),
+        )
         resp.status_code = e.status_code if e.status_code in (403, 429) else 401
         return resp
     async with db.write() as c:

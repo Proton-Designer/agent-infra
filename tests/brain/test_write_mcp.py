@@ -231,6 +231,7 @@ def test_server_exposes_exactly_these_tools_and_refusals_are_data(fx):
         "edit_note",
         "move_note",
         "note_info",
+        "open_findings",  # read only: the indexer's worklist
         "rename_note",
         "set_frontmatter",
         "update_note",

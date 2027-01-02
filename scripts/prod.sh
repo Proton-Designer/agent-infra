@@ -466,6 +466,17 @@ case "$cmd" in
     if [ -f "$lib" ] && mentions_main "$lib"; then
       repoint_main "$lib" >"$lib.new" && mv -f "$lib.new" "$lib" && say "librarian brain_write config repointed ($lib)"
     fi
+    # the librarian's instructions live outside the checkout: a release brings them along, and its next check starts a fresh
+    # conversation that reads them. Only where it is installed; its permissions (settings.json) change only by the installer
+    libdir="${LIBRARIAN_DIR:-$HOME/.agent-infra/librarian}"
+    if [ -f "$libdir/CLAUDE.md" ]; then
+      for pair in "integrations/librarian/CLAUDE.md CLAUDE.md" "docs/brain-structure.md BRAIN-STRUCTURE.md"; do
+        src="$DEPLOY/${pair% *}" dst="$libdir/${pair#* }"
+        if [ -f "$src" ] && ! cmp -s "$src" "$dst" && install -m 644 "$src" "$dst"; then
+          echo 0 >"$libdir/.conversation-started" && say "librarian: new ${pair#* } installed; a fresh conversation follows"
+        fi
+      done
+    fi
     restart_long || rc=1
     reload_backup || rc=1
     if ! soak; then echo hub >"$DATA/deploy.failed"; rollback; exit 1; fi

@@ -10,6 +10,7 @@
 <p><input type="password" name="token" autocomplete="off" placeholder="ahk_…" required></p>
 <p><button type="submit">Sign in</button></p>
 </form>
+{% if pin %}<p><a href="/os/login">Use your PIN instead</a></p>{% endif %}
 </section>
 </main>
 {% endblock %}
