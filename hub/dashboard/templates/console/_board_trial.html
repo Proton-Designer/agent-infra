@@ -47,6 +47,13 @@
 {{ note("rules") }}<div class="n-row-btns"><button type="submit" class="primary" id="t-rules-save">Save rules</button></div></form>
 </section>
 
+<section aria-labelledby="h-who" data-qa="router-who"><h2 id="h-who" tabindex="-1">Who Haiku chooses from</h2>
+<p class="n-hint">Haiku reads these sentences when it hands out a note. A suggested one is made from what is written; write your own over it.</p>
+{{ note("who") }}
+<div class="n-list n-scroll">{% for k in known %}<form class="n-set" data-qa="who-row" hx-post="/dashboard/board-trial/purpose" hx-target="#board-root" hx-swap="outerHTML" hx-vals='{{ dict(vals, key=k.key)|tojson }}' hx-disabled-elt="find button"><span class="n-txt"><strong><bdi>{{ k.name }}</bdi></strong>{% if k.suggested %}<small>{{ "suggested" if k.text else "no sentence yet" }}</small>{% endif %}<input type="text" name="text" id="who-{{ k.key }}" value="{{ k.text }}" maxlength="300" aria-label="What {{ k.name }} is for"></span>
+<button type="submit" class="n-act" id="wsave-{{ k.key }}">Save</button></form>{% endfor %}</div>
+</section>
+
 <section aria-labelledby="h-results"><h2 id="h-results" tabindex="-1">What it sorted</h2>
 {{ note("results") }}
 <div class="n-bar t-filter">

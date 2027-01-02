@@ -24,8 +24,10 @@ from hub.console.text import clean
 from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, render
 from hub.db.audit import audit
+from hub.db.conn import Database
 from hub.domains import service as domains
 from hub.rooms.errors import HubError
+from hub.scratch import about
 from hub.sorter import learning, trial
 
 ID, WORD, CURSOR = 64, 200, 100
@@ -74,9 +76,14 @@ async def _body(
     **more: Any,
 ) -> HTMLResponse:
     data = await view.page(_board(request), _now(), state, keep)
+    data["known"] = await _known(get_db(request))
     if typed is not None:
         data["rules"] = typed
     return render(request, "console/_board_trial.html", **data, **more)
+
+
+async def _known(db: Database) -> list[about.About]:
+    return [*await about.teams_about(db), *await about.agents_about(db)]
 
 
 @router.get("/board/trial", response_class=HTMLResponse)
@@ -94,6 +101,7 @@ async def trial_page(request: Request, state: view.State = Depends(_asked)) -> R
         request,
         "console/board_trial.html",
         **await view.page(_board(request), _now(), state),
+        known=await _known(db),
         bar=bar,
         paused=bar["paused"],
         mode_rows=await rules_view.pill_rows(request, db),
@@ -168,6 +176,22 @@ async def rules(
         said = {"at": "rules", "bad": True, "text": f"Not saved: {_why(e)}."}
         return await _body(request, state, said=said, typed=text, focus="t-rules")
     return await _body(request, state, said={"at": "rules", "text": "Saved."}, focus="t-rules-save")
+
+
+@router.post("/board-trial/purpose", response_class=HTMLResponse)
+async def purpose(
+    request: Request,
+    key: str = Form(max_length=80),
+    text: str = Form(default="", max_length=2000),
+    state: view.State = Depends(_sent),
+    ctx: AuthContext = Depends(owners._him),  # noqa: SLF001
+) -> HTMLResponse:
+    try:
+        await about.set_purpose(get_db(request), request.app.state, ctx, key, text)
+    except HubError as e:
+        said = {"at": "who", "bad": True, "text": f"Not saved: {_why(e)}."}
+        return await _body(request, state, said=said, focus="h-who")
+    return await _body(request, state, said={"at": "who", "text": "Saved."}, focus="h-who")
 
 
 @router.post("/board-trial/auto", response_class=HTMLResponse)
