@@ -596,7 +596,7 @@ def test_a_path_counts_in_both_its_spellings(tmp_path):
     real = make(tmp_path / "real" / "f")
     (tmp_path / "link").symlink_to(real.parent)
     got = worktrees.both_spellings({"/var/x/sock", "/private/tmp/y", str(tmp_path / "link" / "f")})
-    assert {"/var/x/sock", "/private/var/x/sock", "/private/tmp/y", "/tmp/y"} <= got
+    assert {"/var/x/sock", os.path.realpath("/var/x/sock"), "/private/tmp/y", "/tmp/y"} <= got
     assert str(real.resolve()) in got
 
 
@@ -677,6 +677,10 @@ def unsaved_work(how: str, repo: Path, sp: Path) -> Path:
         git(repo, "worktree", "add", "-q", "-b", "task", str(c))
         git(repo, "worktree", "lock", str(c))
         return c
+    if how == "a changed worktree deep inside":
+        git(repo, "worktree", "add", "-q", "-b", "task", str(c / "deep" / "er"))
+        make(c / "deep" / "er" / "new")
+        return c
     if how == "no remote at all":
         git(sp, "init", "-qb", "main", str(c))
         commit(c, "one")
@@ -728,7 +732,7 @@ UNSAVED = (
     "changed", "deep inside", "untracked", "untracked, and git is told to hide it", "ignored, and no cache", "stashed",
     "a commit", "a commit on another branch", "a commit no branch has", "no remote at all", "a rebase half done",
     "its only other copy lies in the scratch folder too", "a bare copy", "a worktree with a commit no branch has",
-    "a locked worktree", "a worktree of it is elsewhere", "git cannot read it",
+    "a locked worktree", "a changed worktree deep inside", "a worktree of it is elsewhere", "git cannot read it",
 )  # fmt: skip
 
 
