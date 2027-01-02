@@ -70,8 +70,9 @@ def asked(name: str | None, purpose: str | None) -> tuple[str, str]:
     return name, purpose
 
 
-HOW = (
-    'To get a name of your own, call register_self(name="<a short name>", purpose="<one line about this chat>"), or with no such '
+HOW = (  # every request is a question to him: an ordinary chat must not ask for one
+    "You need no name for a question or a short task: then do not ask for one. Only when other agents must be able to reach this "
+    'chat, or its work goes on for days: to get a name of your own, call register_self(name="<a short name>", purpose="<one line about this chat>"), or with no such '
     'tool send the name you want to Ayman with send(to_agent="ayman"). If your app does not offer `name`, start the purpose of '
     'register_self with it ("legion: sets up the laptop"), or ask with send as above.'
 )

@@ -125,6 +125,7 @@ async def test_a_connector_without_any_name_yet_is_never_written_on_either(tmp_p
         assert (
             me["id"] == PLAIN
             and "register_self(name=" in me["a_name_of_your_own"]
+            and me["a_name_of_your_own"].startswith("You need no name for a question")
             and "you" not in me
         )
         assert (await ok(s, "register_self", purpose="searches the web"))["named"] is False
