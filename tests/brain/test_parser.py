@@ -260,6 +260,7 @@ def test_domain_rules():
     assert domain_for("Business/_old/x.md") == "business/old"  # `_` is only special at the top
 
 
+@pytest.mark.guard
 def test_no_hardcoded_area_names():
     for area in ("Zebra", "Quokka/Sub"):
         assert domain_for(f"{area}/x.md") == area.casefold()
@@ -456,6 +457,7 @@ def test_folder_names_become_grantable_segments(folder, slug):
     assert domain_for(f"{folder}/x.md") == slug
 
 
+@pytest.mark.guard
 def test_every_domain_scope_regex_accepts_every_possible_domain():
     """The parser's domains and the hub's `brain:read:<domain>` scopes use one vocabulary."""
     import itertools

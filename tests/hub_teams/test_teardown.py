@@ -343,6 +343,7 @@ def test_a_crash_loop_is_reported_once_per_window(rig):
     assert len([d for d in rig.hub.dms if d[2].get("kind") == "team_member_crashloop"]) == 2
 
 
+@pytest.mark.guard
 def test_launch_script_honours_claude_config_dir():
     from hub_teams import launcher
 
