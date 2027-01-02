@@ -275,6 +275,17 @@ async def _name(
         if door is None:
             raise personas.PersonaError(422, "not_a_door", "that connector is gone")
         if had:
+            async with c.execute(
+                "SELECT 1 FROM personas k JOIN agents a ON a.id=k.agent_id WHERE k.agent_id=? AND k.revoked_at IS NULL"
+                " AND a.revoked_at IS NULL AND (a.expires_at IS NULL OR a.expires_at > ?)",
+                (name, now()),
+            ) as cur:
+                if (
+                    await cur.fetchone()
+                ):  # what he gave it stays as it is: no new words, no end date
+                    raise personas.PersonaError(
+                        409, "name_alive", f"`{name}` is in use already: nothing was changed"
+                    )
             from hub.trust import service as trust  # here: trust is built on much of the hub
 
             await trust.drop_speaker(c, name, actor)

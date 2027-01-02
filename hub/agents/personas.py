@@ -150,6 +150,11 @@ async def create(
             "INSERT INTO personas(agent_id, door_id, created_by, created_at) VALUES (?,?,?,?)",
             (name, door_id, actor, ts),
         )
+        # CHAT-NAMES: a name he makes himself answers a request for it that still waits: a later "yes" must change nothing
+        await c.execute(
+            "UPDATE persona_requests SET state='keep', decided_at=?, decided_by=? WHERE door_id=? AND name=? AND state='waiting'",
+            (ts, actor, door_id, name),
+        )
         await audit(c, actor, "persona.create", name, {"door": door_id})
     return {"id": name, "door": door_id, "snippet": snippet(name)}
 
