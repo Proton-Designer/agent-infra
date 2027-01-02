@@ -3,8 +3,11 @@ copy's own hub with real cards, from the drill's throwaway clone. Its full check
 
 from __future__ import annotations
 
+import fcntl
 import json
+import os
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -48,6 +51,9 @@ class Line:
         self.d.git("checkout", "-q", "-B", "main", self.d.a)
         (self.d.src / "Makefile").write_text(MAKEFILE.format(count=self.count, word=WORD, python=sys.executable))  # fmt: skip
         self.before = self.d.commit("the drill's own full check")
+        for left in (self.d.src / ".git").glob("ship-*"):
+            left.unlink()  # what the row before this one left unchecked, or red
+        self.ships: list[subprocess.Popen[bytes]] = []
         self._reviews(True)
         self.d.start_at(self.before)
         if copy.wait_for(c.ready, 240, 2) is None:
@@ -105,6 +111,7 @@ class Line:
         with self.out[name].open("wb") as out:
             p = subprocess.Popen([sys.executable, str(self.tool / "run.py")], stdin=subprocess.PIPE, stdout=out, env=env, start_new_session=True)  # fmt: skip
         self.c.ledger.process(p.pid, f"ship {name}")
+        self.ships.append(p)
         assert p.stdin
         p.stdin.write(json.dumps(given).encode())
         p.stdin.close()
@@ -121,14 +128,24 @@ class Line:
         t0 = time.time()
         p = self.ship(name, sha, card, small=True)
 
+        git = self.d.src / ".git"
+
         def live() -> bool:
-            on = self.d.deployed()
-            return subprocess.run(["git", "-C", str(self.d.src), "merge-base", "--is-ancestor", sha, on], capture_output=True, check=False).returncode == 0 and self.c.ready()  # fmt: skip
+            """Its deploy has ended, not only begun: the deploy folder changes first, the services minutes later."""
+            try:
+                if card not in (git / "ship-between.json").read_text():
+                    return False
+                with (git / "ship-between.lock").open(
+                    "w"
+                ) as lock:  # held from before the deploy until it is over
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                return False
+            return self.c.ready()
 
         copy.wait_for(lambda: live() or p.poll() is not None, 420, 1)
-        # the turn is given back when the deploy has ended, a little after the hub answers
         took = time.time() - t0 if live() else None
-        time.sleep(5)
+        time.sleep(5)  # the turn is given back just after
         return p, card, took
 
     def stage(self, card: str) -> str:
@@ -143,6 +160,10 @@ class Line:
 
     def end(self) -> None:
         self.d.git("checkout", "-q", "-f", "-B", "main", self.tip)  # the drill's own clone
+        for p in self.ships:  # each leads a group of its own, and this row started it
+            if p.poll() is None:
+                os.killpg(p.pid, signal.SIGTERM)
+                p.wait(60)
         self._reviews(False)
         self.d.end()
 
@@ -179,7 +200,7 @@ def _red(c: copy.Copy, r: Result, planted: bool) -> None:
         one, card1, t1 = w.small("one", f"X = '{WORD}'\n")
         two, card2, t2 = w.small("two", "X = 2\n")
         two.wait(WAIT_S + 600)
-        one.wait(60)
+        one.wait(300)
         said = w.said("two")
         back = w.d.deployed() == w.before
         up = copy.wait_for(c.ready, 120, 2) is not None and not w.d.up()
