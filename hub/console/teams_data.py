@@ -14,6 +14,7 @@ import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from hub.machines import service as machines
 from hub.teams.pipeline import MOVES
 
 COLORS = ("green", "blue", "violet", "amber", "red", "teal", "slate", "pink")
@@ -28,7 +29,6 @@ STAGE_LABEL = {
     "complete": "Complete",
 }
 SLUG = re.compile(r"^[a-z][a-z0-9-]{1,30}$")
-HOSTS = (("mini", "Mac mini"), ("macbook", "MacBook"))
 TEMPLATES = {
     "lead2": (
         "Lead + 2 engineers",
@@ -293,7 +293,7 @@ class TeamsSource:
                 "online": h == "mini",
                 "state": "" if h == "mini" else "not checked",
             }
-            for h, label in HOSTS
+            for h, label in machines.KNOWN
         ]
 
     async def save_file(self, tid: str, name: str, data: bytes) -> dict[str, Any]:
@@ -1189,8 +1189,8 @@ class FixtureTeams(TeamsSource):
             bad.append(f"name: a team '{slug}' already exists")
         if spec.get("color") not in COLORS:
             bad.append("color: pick one of the colors")
-        if spec.get("host") not in [h for h, _ in HOSTS]:
-            bad.append("host: pick the Mac mini or the MacBook")
+        if spec.get("host") not in dict(machines.KNOWN):
+            bad.append("host: pick one of the machines")
         home = spec.get("home_dir", "")
         if not re.fullmatch(r"(~|/Users/[^/]+)/[A-Za-z0-9._/-]{1,120}", home) or ".." in home:
             bad.append("directory: a folder under ~/dev or ~/Jarvis")

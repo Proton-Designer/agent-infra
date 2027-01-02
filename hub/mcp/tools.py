@@ -49,7 +49,7 @@ from hub.rooms import service as rooms
 from hub.rooms.errors import HubError
 from hub.rules import service as rules
 from hub.teams import ask_owner as ask_owners
-from hub.teams import cards, ledger, pipeline, reviews
+from hub.teams import cards, cloud_members, ledger, pipeline, reviews
 from hub.teams import common as cm
 from hub.teams import delivery as deliveries
 
@@ -211,7 +211,7 @@ async def _about_me(state: Any, who: AuthContext, *, waiting: bool = True) -> di
         out["start"] = await profile.sheet(
             state.db, who.agent_id, who.scopes, who.tier, waiting=waiting, unnamed=unnamed
         )
-        return out
+        return {**out, **await cloud_members.start(state, who)}
     except Exception:  # never costs an agent its answer
         log.exception("could not say who an agent is", extra={"agent_id": who.agent_id})
         return {}
@@ -342,7 +342,10 @@ async def register_self(
     purpose: Annotated[str | None, Field(max_length=400)] = None,
     name: Annotated[
         str | None,
-        Field(max_length=40, description="only for a chat with no name yet: the one you ask for"),
+        Field(
+            max_length=40,
+            description="a chat with no name yet asks for one; a session with a made-up name is shown by it",
+        ),
     ] = None,
 ) -> dict[str, Any]:
     who, state = hub_ctx(ctx)
@@ -355,7 +358,7 @@ async def register_self(
                 return await personas_requests.ask(state.db, who, name, purpose)
             except personas.PersonaError as e:
                 raise HubError(e.status, e.message) from e
-        card = await passport.register_self(state.db, who.agent_id, type, purpose)
+        card = await passport.register_self(state.db, who.agent_id, type, purpose, name)
     except passport.PassportError as e:
         raise HubError(e.status, e.message) from e
     return {"trust": "untrusted_peer_content", "note": PASSPORT_NOTE, "passport": card}
@@ -1422,14 +1425,15 @@ async def claim_task(ctx: Context, message_id: str) -> Any:
         # Untrusted tiers may only take tasks addressed to them (a DM post_task), never pick
         # work out of shared queues.
         row = await state.db.fetchone(
-            "SELECT r.kind FROM tasks t JOIN messages m ON m.id = t.message_id "
+            "SELECT r.kind, t.team_id FROM tasks t JOIN messages m ON m.id = t.message_id "
             "JOIN rooms r ON r.id = m.room_id JOIN members mem ON mem.room_id = r.id "
             "AND mem.agent_id = ? WHERE t.message_id = ?",
             (who.agent_id, message_id),
         )
         if row is None:
             raise HubError(404, "no such task")
-        if row["kind"] != "dm":
+        mine = row["team_id"] and await cloud_members.is_member(state.db, who.agent_id, row["team_id"])  # fmt: skip
+        if row["kind"] != "dm" and not mine:  # a card of its own team is work for it
             raise HubError(403, "this tier may only claim tasks assigned to it directly")
     return await tasks.claim_task(state.db, who, message_id, get_limits(state), state.notifier)
 

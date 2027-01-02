@@ -19,6 +19,7 @@ from hub.teams import (
     delivery,
     discipline,
     forgotten,
+    leftovers,
     pipeline,
     provision,
     sleep,
@@ -54,6 +55,11 @@ async def sweep_once(state: Any) -> bool:
     await forgotten.sweep(
         state.db, state
     )  # HUB-WAIT-METRICS + CARD-TRUTH B7: a forgotten card in progress, a review with no verdict for a day: to the lead
+    try:  # LEFTOVERS: projects that are finished, members that are gone, a drill overdue (off until HUB_LEFTOVERS)
+        await leftovers.sweep(state.db, state)
+    except Exception:
+        log.exception("leftovers sweep failed")
+        well = False
     await blocked_clock.sweep(
         state.db, state
     )  # a blocked card nobody looks at: whoever has the turn, then its lead (counting only until switched on)

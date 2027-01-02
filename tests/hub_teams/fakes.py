@@ -109,6 +109,12 @@ class FakeHub:
     def job_line(self, host):
         return {}
 
+    def card_folder(self, team_id: str, card: str, host: str, seen: dict[str, Any]) -> None:
+        return None
+
+    def away_jobs(self, host, body):
+        return {}
+
     def sleepers(self, host):
         self._maybe_fail("sleepers")
         return [

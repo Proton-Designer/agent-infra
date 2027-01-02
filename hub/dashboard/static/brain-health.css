@@ -5,3 +5,5 @@
 .bh-list li { display:flex; justify-content:space-between; gap:10px; padding:8px 0; border-top:1px solid var(--line); }
 .bh-list form { width:auto !important; flex:none; } .bh-filter { display:flex; gap:10px; flex-wrap:wrap; } .bh-gate { font-size:12px; }
 @media (max-width: 900px) { .bh { padding-bottom:52px; } }  /* the Librarian sheet peeks over the bottom */
+.bh-rows { max-height:392px; overflow:auto; }  /* about seven rows, then it scrolls */
+.bh-acts { display:flex; gap:8px; flex:none; } .bh-acts button { width:auto; min-height:44px; }

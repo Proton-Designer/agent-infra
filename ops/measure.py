@@ -76,7 +76,7 @@ def spread(values: Iterable[float]) -> Numbers:
 
 
 def delivery(c: sqlite3.Connection, start: datetime, end: datetime) -> Numbers:
-    """Seconds from a message to the moment its recipient read it: direct messages and mentions, between agents that were there
+    """Seconds from a message to the moment its recipient read it, or had it shown in its window: direct messages and mentions, between agents that were there
     when it was sent, without the card changes nobody is rung for. Else the number mostly shows who was switched off. `unread` = such a message not read by now."""
     people = {r[0] for r in c.execute("SELECT id FROM agents WHERE kind IN ('human','system')")}
     others: dict[str, set[str]] = defaultdict(set)
@@ -96,6 +96,17 @@ def delivery(c: sqlite3.Connection, start: datetime, end: datetime) -> Numbers:
         if kind == "read":
             reads[room, agent].append((seq, when))
             seen[agent].append(when)
+    # A session with a channel has a message in its window long before it calls read_inbox, which may be half an hour later. When
+    # it reports what it showed, the hub ends that message's wake timer and stamps rung 1 then (hub/delivery/channel_state.py): that
+    # moment counts as read. Only for an agent whose sessions do report; a push that did not arrive is never stamped.
+    shown = {
+        (agent, seq): _seconds(at)
+        for agent, seq, at in c.execute(
+            "SELECT agent_id, seq, done_at FROM ladder_items WHERE done_at IS NOT NULL AND created_at>=?"
+            " AND (fired='1' OR fired LIKE '%,1') AND 'displayed:' || agent_id IN (SELECT key FROM hub_state)",
+            (early,),
+        )
+    }
     messages = c.execute(
         "SELECT seq, room_id, sender_id, mentions, created_at, kind FROM messages WHERE created_at>=? AND created_at<?"
         " ORDER BY seq",
@@ -123,6 +134,8 @@ def delivery(c: sqlite3.Connection, start: datetime, end: datetime) -> Numbers:
             read = next(
                 (t for s, t in reads.get((room, agent), ()) if s >= seq and t >= sent), None
             )
+            if (at_window := shown.get((agent, seq))) is not None:
+                read = at_window if read is None else min(read, at_window)
             if read is None:
                 unread += 1
             else:

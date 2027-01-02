@@ -6,7 +6,7 @@ moment tell once, and one that fails leaves no mark. Times, levels and counts on
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from hub.console import timefmt
@@ -78,7 +78,7 @@ async def owed(db: Any, alarm: str) -> list[str]:
 
 
 def often(said: Said) -> str:
-    return rule.often(said, timefmt.w12(datetime.fromtimestamp(said.since).astimezone()))
+    return rule.often(said, timefmt.w12(datetime.fromtimestamp(said.since, UTC)))
 
 
 async def due(db: Any, alarm: str, subject: str, at: datetime, *, good: bool = False) -> bool:

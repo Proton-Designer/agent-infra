@@ -18,6 +18,7 @@ from hub.auth.deps import AuthContext, current_agent, get_db
 from hub.db.conn import Database
 from hub.rooms.errors import HubError
 from hub.teams import (
+    card_folders,
     cloud,
     delivery,
     directive_files,
@@ -274,6 +275,23 @@ async def member_state(
         body.get("host"),
         body.get("pause"),
         body.get("doorbell_results"),
+    )
+
+
+@router.put("/v1/teams/{team}/card-folders/{card}")
+async def card_folder(
+    team: str,
+    card: str,
+    request: Request,
+    body: dict[str, Any] = Body(...),
+    ctx: AuthContext = Depends(current_agent),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    seen = body.get("seen")
+    if not isinstance(seen, dict):
+        raise HubError(422, "seen must be an object")
+    return await card_folders.report(
+        db, _st(request), ctx, team, card, str(body.get("host") or ""), seen
     )
 
 

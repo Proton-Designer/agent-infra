@@ -468,7 +468,7 @@ EXEMPT = {
     "hub/oauth/families.py:_ran_out_long_ago": "one list of sign-ins that it closes",
     "hub/oauth/families.py:_warn": "once per sign-in, remembered in the audit log",
     "hub/oauth/families.py:connection_ended": "one sign-in ended, which cannot come back",
-    "hub/oauth/server.py:auto_approve": "one approval of an app",
+    "hub/oauth/server.py:oauth_routes.auto_approve": "one approval of an app",
     "hub/oauth/service.py:post_owner_line": "one approval of an app",
     "hub/teams/ask_owner.py:create": "one question, with a limit per hour",
     "hub/teams/delivery.py:_ping": "one version of one directive, remembered on its row",
@@ -483,8 +483,8 @@ EXEMPT = {
     "hub_teams/supervisor.py:_wake_failed": "the second failed start in a row, once",
     "hub_teams/supervisor.py:apply_edit": "to the agent that was edited",
     "hub_teams/supervisor.py:check_record": "to the team's lead",
-    "hub_teams/supervisor.py:check_signins": "hub_teams/signins.py:due, driven above",
-    "hub_teams/supervisor.py:send": "hub_teams/history.py:warn: once a day per line (tests/hub_teams/test_history.py)",
+    "hub_teams/supervisor.py:check_signins.send": "hub_teams/signins.py:due, driven above",
+    "hub_teams/supervisor.py:check_memory.send": "hub_teams/history.py:warn: once a day per line (tests/hub_teams/test_history.py)",
 }
 # how often each of them sends, where it is not once: the calls in it, and for a helper (`_tell`) the calls of it in its own file
 SENDS: dict[str, int] = {
@@ -652,7 +652,7 @@ def senders(root: Path, tops: tuple[str, ...], ways: set[str]) -> dict[str, int]
 
         def walk(node: ast.AST, inside: str, calls: list[tuple[str, str]] = calls) -> None:
             if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-                inside = node.name
+                inside = f"{inside}.{node.name}" if inside else node.name
             if isinstance(node, ast.Call):
                 calls.append((inside, getattr(node.func, "attr", getattr(node.func, "id", ""))))
             for child in ast.iter_child_nodes(node):
@@ -661,7 +661,7 @@ def senders(root: Path, tops: tuple[str, ...], ways: set[str]) -> dict[str, int]
         walk(ast.parse(text), "")
         here = Counter(inside for inside, called in calls if called in ways)
         for name, n in here.items():
-            helper = name.startswith("_") and name not in ways
+            helper = name.startswith("_") and "." not in name and name not in ways
             used = sum(called == name for _, called in calls) if helper else 0
             found[f"{path.relative_to(root).as_posix()}:{name}"] = n - 1 + max(1, used)
     return found

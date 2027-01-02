@@ -109,7 +109,7 @@ async def test_another_always_on_machine_is_named_and_may_be_off(on, monkeypatch
     await report(on, "studio", NOON - timedelta(minutes=6))
     await run(on, NOON)
     (mine,) = await system_lines(on, system_posts.OWNER_ROOM)
-    assert mine.startswith("studio has sent no health report for 6 minutes") and "it is off" in mine
+    assert mine.startswith("Studio has sent no health report for 6 minutes") and "it is off" in mine
 
 
 @pytest.mark.parametrize("host,rings", [("mini", True), ("macbook", False)])
