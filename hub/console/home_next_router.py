@@ -21,7 +21,7 @@ from hub.agents import service as agent_rows
 from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
 from hub.console import board_owners_view as owners_view
-from hub.console import home, needs_card, stream_view
+from hub.console import home, home_decisions, needs_card, stream_view
 from hub.console import home_next_view as view
 from hub.console.compress import Compressed
 from hub.console.text import clean
@@ -86,6 +86,7 @@ async def _load(request: Request, ctx: AuthContext) -> view.Ctx:
 
 async def _body_data(request: Request, v: view.Ctx) -> dict[str, Any]:
     from hub.console.news_router import side as news_side
+    from hub.console.scratch_router import pad_data
 
     owner = request.headers.get("x-home-owner", "")[:KEY]
     work = request.headers.get("x-home-part") == "work"
@@ -99,6 +100,13 @@ async def _body_data(request: Request, v: view.Ctx) -> dict[str, Any]:
         # only a chat row can be "only to read", and each of those may be dismissed
         b["read_dismissable"] = [x["row"] for x in b["stream"]["read"] if x["row"]]
         b["phone_on"] = await stream_view.on(v.db, stream_view.PHONE_KEY)
+        pad = (await pad_data(request))["pad"]
+        b["decisions"], b["routing"] = await home_decisions.lists(v, b["stream"]["ask"], pad)
+        b["pad_who"] = pad["who"]
+        b["count"] = len(b["decisions"]) + len(b["routing"])  # each once, in one list
+        b["headline"] = home_decisions.headline(len(b["decisions"]), len(b["routing"]))
+        b["news_lines"] = home_decisions.news_lines(b["news"])
+        b["sorting_on"] = await request.app.state.board.sorting.mode() == "on"
     return {
         "b": b,
         "part": "work" if work else "",

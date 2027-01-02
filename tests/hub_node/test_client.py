@@ -509,6 +509,7 @@ def test_token_resolution_order_and_keychain_fake(tmp_path):
 
 
 # ---------------------------------------------------------------- launchd
+@pytest.mark.guard
 def test_the_launchd_plist_keeps_it_running_and_holds_no_secret():
     import plistlib
 

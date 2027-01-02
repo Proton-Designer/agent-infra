@@ -20,6 +20,7 @@
 <link rel="stylesheet" href="{{ asset('composer.css') }}">
 <link rel="stylesheet" href="{{ asset('chat.css') }}">
 <link rel="stylesheet" href="{{ asset('machines.css') }}">
+<link rel="stylesheet" href="{{ asset('side-plan.css') }}">
 {# Brain has its own, looser content policy (its graph libraries style inline): it is always loaded whole, in and out #}
 {% if active == "brain" %}<meta name="own-load">{% endif %}
 <meta name="screen-styles">
@@ -44,6 +45,7 @@
 {% for key, label, href, icon in nav %}<a href="{{ href }}"{% if key == "brain" %} data-load="full"{% endif %}{% if key == lit %} class="on" aria-current="page"{% endif %}><svg class="ic" aria-hidden="true"><use href="#{{ icon }}"/></svg><span>{{ label }}</span>{% if key == "overview" %}<b class="badge-n" id="nav-needs" title="needs you"{% if not (bar and bar.needs) %} hidden{% endif %}>{{ bar.needs if bar else 0 }}</b>{% elif key == "channels" and bar and bar.unread %}<b class="badge-n quiet" title="unread messages">{{ bar.unread }}</b>{% endif %}</a>{% endfor %}
 </nav>
 <div class="side-foot">
+<div class="side-plan" data-qa="side-plan" hx-get="/dashboard/fragments/side-plan" hx-trigger="load, every 60s" hx-swap="innerHTML"></div>
 <div class="machines" hx-get="/dashboard/fragments/machines" hx-trigger="load, every 30s" hx-swap="innerHTML" aria-label="Machines"></div>
 <div class="seg wide theme-seg" role="group" aria-label="Theme" data-qa="theme-seg"><button type="button" data-theme-set="light" aria-pressed="false">Light</button><button type="button" data-theme-set="dark" aria-pressed="false">Dark</button><button type="button" data-theme-set="system" aria-pressed="false">System</button></div>
 <button type="button" class="ghost theme-cycle" data-act="theme" title="Theme: light, dark or system"><svg class="ic" aria-hidden="true"><use href="#os-sun"/></svg><span class="label" data-theme-name>Theme</span></button>
@@ -54,6 +56,7 @@
 <header class="top">
 <h1>{% for key, label, href, icon in nav %}{% if key == lit %}{{ label }}{% endif %}{% endfor %}</h1>
 <button type="button" class="cmdk" data-act="palette" aria-label="Search everything"><svg class="ic" aria-hidden="true"><use href="#os-search"/></svg><span class="cmdk-word">Search </span><span class="kbd">⌘K</span></button>
+<div class="top-ask">{% block topask %}{% endblock %}</div>
 <div class="mode-host" hx-get="/dashboard/fragments/rules-pill" hx-trigger="{% if mode_rows is undefined %}load, {% endif %}every 30s, rules-changed from:body" hx-swap="innerHTML">{% with rows = mode_rows|default([]) %}{% include "console/_rules_pill.html" %}{% endwith %}</div>
 <div class="status" id="statusbar" data-qa="statusbar" hx-get="/dashboard/fragments/statusbar" hx-trigger="every 15s" hx-swap="innerHTML">
 {% include "console/_statusbar.html" %}
@@ -76,6 +79,7 @@
 <div class="seg wide theme-seg" role="group" aria-label="Theme" data-qa="theme-seg"><button type="button" data-theme-set="light" aria-pressed="false">Light</button><button type="button" data-theme-set="dark" aria-pressed="false">Dark</button><button type="button" data-theme-set="system" aria-pressed="false">System</button></div>
 <button type="button" class="row-btn" hx-post="/dashboard/logout"><svg class="ic" aria-hidden="true"><use href="#os-logout"/></svg>Sign out</button>
 </div>
+<div id="plan-pop" class="plan-pop" popover="auto" role="dialog" aria-label="Claude plans" data-qa="plan-pop"><div id="plan-pop-body"></div></div>
 <aside id="mpop" class="mpop" role="dialog" aria-label="Machine details" tabindex="-1" hidden></aside>
 <dialog class="palette" id="palette" aria-label="Command palette"><input type="text" placeholder="Search teams, tasks, chats, notes, settings…" autocomplete="off" spellcheck="false" aria-label="Search" role="combobox" aria-expanded="true" aria-controls="os-hits"><ul id="os-hits" role="listbox" aria-label="Results"></ul></dialog>
 <script src="{{ asset('htmx.min.js') }}"></script>
@@ -91,7 +95,7 @@
 <script src="{{ asset('receipts.js') }}"></script>
 <script src="{{ asset('machines.js') }}"></script>
 {# the other screens' own files: nav.js fetches them when the page is idle, so a first visit does not wait for them #}
-<template id="screen-scripts" data-warm="{% for f in "teams.css home.css plan.css agents.css register.css resources.css rooms-list.css chat-split.css home-map.css rules.css board.css board-next.css board-settings.css home-next.css board-trial.css cc6.css security.css claude.css brain-viz.css brain-health.css teams_tree.js teams.js home.js agents.js rooms-list.js chat-split.js chat-more.js home-map.js loose.js team-messages.js rules.js board.js board-next.js board-settings.js home-next.js home-stream.css home-stream.js home-phone.css home-phone.js board-trial.js newtask.js".split() %}{{ asset(f) }} {% endfor %}"></template>
+<template id="screen-scripts" data-warm="{% for f in "teams.css home.css plan.css agents.css register.css resources.css rooms-list.css chat-split.css home-map.css rules.css board.css board-next.css board-settings.css home-next.css board-trial.css cc6.css security.css claude.css brain-viz.css brain-health.css teams_tree.js teams.js home.js agents.js rooms-list.js chat-split.js chat-more.js home-map.js loose.js team-messages.js rules.js board.js board-next.js board-settings.js home-next.js home-v3.css home-phone.css home-phone.js board-trial.js newtask.js".split() %}{{ asset(f) }} {% endfor %}"></template>
 {% block scripts %}{% endblock %}
 </body>
 </html>

@@ -147,6 +147,7 @@ def test_a_missing_plist_is_a_clear_refusal_and_nothing_is_booted_out(rig):
     assert r.returncode == 1 and "is missing" in r.stdout and rig.verbs() == []
 
 
+@pytest.mark.guard
 def test_the_restart_section_never_uses_kickstart_not_even_for_neo4j():
     s = PROD.read_text()
     section = s[s.index("  restart)") : s.index("  logs)")]

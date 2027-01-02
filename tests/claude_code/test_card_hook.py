@@ -150,6 +150,7 @@ def test_a_new_context_starts_counting_again_and_the_flag_is_off_by_default(
     assert out(capsys) == "" and hook.asked == []
 
 
+@pytest.mark.guard
 def test_the_plugin_listens_for_failed_tools():
     hooks = json.loads((SCRIPT.parents[1] / "hooks/hooks.json").read_text())["hooks"]
     assert hooks["PostToolUseFailure"][0]["hooks"][0]["args"][-1] == "tool-failed"

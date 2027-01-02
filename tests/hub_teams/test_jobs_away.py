@@ -164,7 +164,7 @@ def full(host, monkeypatch):
     monkeypatch.setattr(jobs.signal, "signal", lambda *a: None)
     monkeypatch.setattr(jobs, "_static_first", lambda c: 0)
     fds = []
-    for name in jobs.slot_names(jobs.HEAVY):
+    for name in [*jobs.slot_names(jobs.HEAVY), jobs.SHORT]:
         fd = os.open(jobs.state_dir() / f"{name}.lock", os.O_RDWR | os.O_CREAT)
         fcntl.flock(fd, fcntl.LOCK_EX)
         fds.append(fd)
@@ -268,7 +268,32 @@ def test_green_there_ends_the_wait_here(full, host, two, capfd):
     assert line == "strict=1 token=none here=1 -q tests/test_a.py"
     said = capfd.readouterr()
     assert "3 passed" in said.out and "green on workbench" in said.err
-    assert offers() == [] and not list((host / "jobs" / "heavy.queue").iterdir())
+    assert offers() == [] and not list((host / "jobs" / "short.queue").iterdir())
+
+
+def test_the_place_for_short_jobs_comes_first(host, monkeypatch, two):
+    """The test slots are full, the short place is free: a short job starts there at once and nobody else is asked."""
+    monkeypatch.setattr(jobs.signal, "signal", lambda *a: None)
+    setting("on")
+    fds = [os.open(jobs.state_dir() / f"{n}.lock", os.O_RDWR | os.O_CREAT) for n in jobs.slot_names(jobs.HEAVY)]  # fmt: skip
+    for fd in fds:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+    try:
+        assert jobs._is_short(RUN) and jobs.run("test", RUN) == 0
+        assert len(ran(host)) == 1 and "here= " in ran(host)[0] and door() == [] and offers() == []
+        # a folder is not short: it waits in the test line, and is offered
+        (host / "work" / "tests" / "plain").mkdir()
+        (host / "work" / "tests" / "plain" / "test_c.py").write_text("def test_c(): pass\n")
+        commit(host / "work", "echo '3 passed'; exit 0\n")
+        out: list = []
+        t = waiting_job(out, ["uv", "run", "pytest", "-q", "tests/plain"])
+        until(offers)
+        assert len(list((host / "jobs" / "heavy.queue").iterdir())) == 1
+        until(lambda: two.turn() or not t.is_alive())
+        assert out == [0] and "here=1 " in ran(host)[1] and len(ran(host)) == 2
+    finally:
+        for fd in fds:
+            os.close(fd)
 
 
 def test_a_red_there_is_not_believed(full, host, two, capfd):

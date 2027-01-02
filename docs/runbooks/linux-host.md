@@ -95,6 +95,9 @@ cd ~/agent-infra-jobs && uv sync --frozen && touch .git/agent-jobs
 
 Use that clone for nothing else: each job checks out its own commit there, and with a changed or new file in it the machine refuses.
 
+The place for short jobs (one to three test files) comes first: such a job starts there at once when it is free. Only a job that waits, in
+the short line or the test line, is offered.
+
 What may go: `pytest` on named test files, of a clean checkout at its top, whose commit is pushed. What stays: everything else, so a
 full check, a release, builds, drills, deploys, a shell line (`sh -c`), Docker, browser, serial and macOS tests. `AGENT_JOBS_HERE=1`
 keeps one job here. The taking machine gets a commit and test names, never a command, checks both again, and runs them without a hub

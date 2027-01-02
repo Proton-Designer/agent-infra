@@ -24,7 +24,8 @@ check:
 	# the browser part before the long main part (NIGHT-15): it takes minutes, and what only it sees is then red early. make
 	# waits for it to end, its browsers closed, before the next line starts
 	uv run pytest -q -n $(BROWSER_WORKERS) --dist load --maxschedchunk=1 -m serial $(BROWSER_TESTS)
-	uv run pytest -q -n $(WORKERS) --dist load -m 'not serial'
+	# the slowest tests of the long part are named in every check's log: where its time goes
+	uv run pytest -q -n $(WORKERS) --dist load -m 'not serial' --durations=80 --durations-min=1
 	uv run pytest -q -m serial $(addprefix --ignore=,$(BROWSER_TESTS))
 	@python3 hub_teams/jobs.py pass record || true
 

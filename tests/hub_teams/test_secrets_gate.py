@@ -75,6 +75,7 @@ def test_gate_allows_a_members_own_notes():
     assert run_gate({"command": "cat /h/.agent-team/TEAM.md"}) == ""
 
 
+@pytest.mark.guard
 def test_hook_matcher_covers_notebook_edit():
     from hub_teams import launcher
 

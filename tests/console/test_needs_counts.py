@@ -5,6 +5,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+import pytest
+
 from hub.console import chat, needs_card
 from hub.console import service as console_service
 from tests.console.test_console import login
@@ -89,3 +91,58 @@ async def test_the_badge_and_the_chat_list_show_one_number(hub):  # noqa: F811
     page = (await (await login(hub)).get("/dashboard/channels")).text
     assert 'data-qa="cl-unread">2<' in page and "3 between agents" in page
     assert '<b class="badge-n quiet" title="unread messages">2</b>' in page
+
+
+def test_an_agents_own_none_from_you_is_no_ask_in_that_message_only():
+    """NEW-HOME: an hourly report that only points at the open question is not a second question."""
+    from hub.console.answerable import asks_now
+
+    for said in (
+        "- **From you:** only the open question about the trial, until 22:39. No answer means it stays closed.",
+        "- **From you:** only the open question about the trial. With no answer by 22:39, it stays closed.",
+        "- From you: only the one open question in your console, the short trial with an agent. No answer means it stays closed.",
+        "- From you: nothing right now. I'll write when it is done.",
+        "**From you:** nothing.",
+        "Nothing is needed from you tonight.",
+    ):
+        assert not asks_now(said), said
+    # what it does ask for is still asked, also in the same line
+    for said in (
+        "From you, when you're at the Mini: sign in to the host.",
+        "From you: nothing yet, but can you approve the release tonight?",
+        "From you: nothing except this: please restart it.",
+        "From you: nothing urgent; which colour?",
+        "Nothing is needed from you now except your OK on the cost?",
+        "From you: only the open question, and also please sign in.",
+        "From you: nothing on the portal. Which day suits you?",
+    ):
+        assert asks_now(said), said
+
+
+@pytest.mark.parametrize(
+    "first, later",
+    [
+        (
+            "Needs you: the two windows on the Mini, tonight or tomorrow.",
+            "Tonight nothing is needed from you.",
+        ),
+        (
+            "May I try an outside agent for 15 minutes?",
+            "**From you:** only the open question about the trial.",
+        ),
+    ],
+)
+async def test_a_later_report_never_takes_an_earlier_question_off_home(hub, first, later):  # noqa: F811
+    from hub.console.answerable import split
+    from tests.console.test_calm import dm
+
+    await hub.make("pal")
+    room = await dm(hub, "pal", 0, make=False)
+    async with hub.db.write() as c:
+        for n, body in enumerate((first, later)):
+            await c.execute(
+                "INSERT INTO messages(id, room_id, sender_id, kind, body, created_at) VALUES (?,?,'pal','text',?,'2026-12-31T12:00:00.000Z')",
+                (f"01SAY{n:021}", room, body),
+            )
+    row = {"type": "agent", "key": "agent:pal", "title": "x", "message": ""}
+    assert [r["title"] for r in (await split(hub.db, "ayman", [row])).answer] == [first]

@@ -1,0 +1,13 @@
+{# NEW-HOME: the Claude plans, small, above Machines. A press opens the plan box as it was on Home (#plan-pop, which stays open
+   while this is redrawn: only its inside is swapped). #}
+{% macro short(t) %}{{ t|replace(":00 ", " ")|replace(" CT", "") }}{% endmacro %}
+{% if plan %}<button type="button" class="sp" popovertarget="plan-pop" aria-haspopup="dialog" aria-label="Claude plans, open details">
+<span class="sp-label">Claude plans</span>
+{% for m in plan %}<span class="sp-acct{{ ' sp-stale' if m.stale }}" data-qa="side-plan-account">
+<span class="sp-head"><b>{{ m.name }}</b>{% if not m.missing and m.state != "NORMAL" and not m.stale %}<em class="sp-chip sp-{{ m.state|lower }}">{{ m.chip }}</em>{% elif m.stale %}<em class="sp-chip">Last known</em>{% endif %}</span>
+{% if m.missing %}<span class="sp-none">{{ "Not signed in" if m.signin else "No reading yet" }}</span>{% else %}
+{% for label, w in (("5 hours", m.five), ("Week", m.week)) %}{% if w and not w.gone %}<span class="sp-row"><span>{{ label }}</span><svg class="sp-bar" aria-hidden="true"><rect class="sp-track" width="100%" height="100%" rx="2"/><rect class="sp-fill{{ ' hot' if not m.stale and (w.used_pct >= 80 or (loop.index == 2 and m.state != 'NORMAL')) }}" width="{{ [w.used_pct, 100]|min }}%" height="100%" rx="2"/></svg><span>{{ w.used_pct|round|int }}%</span></span>{% if w.resets %}<span class="sp-reset">resets {{ short(w.resets) }}</span>{% endif %}{% else %}<span class="sp-row"><span>{{ label }}</span><span class="sp-none">–</span></span>{% endif %}{% endfor %}{% endif %}
+</span>{% endfor %}
+<span class="sp-mini" aria-hidden="true">Plan</span>
+</button>{% endif %}
+<div id="plan-pop-body" hx-swap-oob="innerHTML">{% with brief = false %}{% include "console/_plan_meter.html" %}{% endwith %}</div>

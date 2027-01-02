@@ -1,0 +1,5 @@
+<form id="hm-cmd" data-qa="home-command" class="post hm-cmd" data-composer data-mentions='{{ mentionable|tojson }}' hx-post="/dashboard/home/command" hx-target="#hm-reply" hx-swap="innerHTML">
+<input type="hidden" name="mentions" value="">
+<textarea name="body" rows="1" maxlength="16000" placeholder="Ask Jarvis, or @ an agent…" aria-label="Ask Jarvis or message an agent" required></textarea>
+<button class="primary" aria-label="Send"><svg class="ic" aria-hidden="true"><use href="#os-send"/></svg></button>
+</form>
