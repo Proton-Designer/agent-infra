@@ -90,6 +90,7 @@ from hub.limits.api import router as limits_router
 from hub.logging import configure_logging
 from hub.machines import incidents, message_probe
 from hub.machines.api import router as machines_router
+from hub.machines.away import AwayJobs
 from hub.mcp import McpHub, board_tools
 from hub.mcp import skills as mcp_skills
 from hub.messages import attention, breaks, roles, system_posts
@@ -500,6 +501,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.state.notifier = Notifier()
     app.state.signins = claude_signin.Attempts()  # memory only: a restart forgets them
+    app.state.away = AwayJobs()  # as above
     app.state.brain_cache = brain_hook(settings)
     app.state.auth_limiter = make_limiter()
     app.state.denials = Denials()

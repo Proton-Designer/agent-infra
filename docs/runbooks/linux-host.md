@@ -70,3 +70,35 @@ From a shell without a login session (`sudo -u`), set `XDG_RUNTIME_DIR=/run/user
 
 The fields are those of a Mac, read from `/proc`, `/sys` and `systemctl` (`hub_teams/linux_metrics.py`). Left out when the machine has
 nothing to show: the battery, the processor's name on ARM. "Down" lists the two services above; one that waits for its restart counts as down.
+
+## Tests of another machine (off at first)
+
+A machine where tests queue may let another one run them (`hub_teams/jobs.py`, `hub_teams/away.py`). A waiting job keeps its place in
+its own queue; whatever comes first counts. A computer that is off, asleep, slow or gone therefore delays nothing, and a red there is
+never believed: the job then runs where it waits. Between the two machines there is only the hub, which both supervisors call anyway.
+
+On the machine where tests wait, one setting:
+
+```bash
+agent-job away                       # the setting, how many waiting jobs could have gone, and why the others could not
+agent-job away practice workbench    # offers nothing, only writes down what it would offer
+agent-job away on workbench
+agent-job away off                   # at once: what is offered is taken back
+```
+
+On the machine that takes them, a clone of its own. The file says that it is made for this; without it the machine takes nothing:
+
+```bash
+git clone https://github.com/Proton-Designer/agent-infra ~/agent-infra-jobs
+cd ~/agent-infra-jobs && uv sync --frozen && touch .git/agent-jobs
+```
+
+Use that clone for nothing else: each job checks out its own commit there, and with a changed or new file in it the machine refuses.
+
+The place for short jobs (one to three test files) comes first: such a job starts there at once when it is free. Only a job that waits, in
+the short line or the test line, is offered.
+
+What may go: `pytest` on named test files, of a clean checkout at its top, whose commit is pushed. What stays: everything else, so a
+full check, a release, builds, drills, deploys, a shell line (`sh -c`), Docker, browser, serial and macOS tests. `AGENT_JOBS_HERE=1`
+keeps one job here. The taking machine gets a commit and test names, never a command, checks both again, and runs them without a hub
+token, one at a time, through its own agent-job. A test it cannot run for lack of a tool counts as red.

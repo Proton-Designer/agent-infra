@@ -29,6 +29,7 @@ import httpx
 
 from hub_teams import (
     accounts,
+    away,
     blocked,
     budget,
     charter,
@@ -1916,6 +1917,28 @@ class TeamSupervisor:
                 time.sleep(every)
 
         t = threading.Thread(target=loop, daemon=True, name="job-line")
+        t.start()
+        return t
+
+    # ------------------------------------------------------------------ a test that waits here may run elsewhere (AWAY)
+    def start_away(self) -> threading.Thread:
+        """Its own thread: a slow hub, or a job of another machine that is being prepared, must delay nothing else."""
+        carrier = away.Carrier(lambda body: self.api.away_jobs(self.host, body))
+
+        def loop() -> None:
+            failed = ""
+            while True:
+                wait = away.IDLE_S
+                try:
+                    wait = carrier.round()
+                    failed = ""
+                except Exception as e:  # noqa: BLE001  the jobs run where they wait; tried again next time
+                    if type(e).__name__ != failed:
+                        failed = type(e).__name__
+                        self.log("away_jobs_failed", error=f"{failed}: {str(e)[:120]}")
+                time.sleep(wait)
+
+        t = threading.Thread(target=loop, daemon=True, name="away-jobs")
         t.start()
         return t
 
