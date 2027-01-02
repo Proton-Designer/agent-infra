@@ -131,6 +131,7 @@ class BrainReader(Protocol):
     async def index_rows(
         self, a: Access, domain: str | None, limit: int
     ) -> list[dict[str, Any]]: ...
+    async def business_notes(self, a: Access) -> list[dict[str, Any]]: ...
     async def types(self, a: Access) -> list[dict[str, Any]]: ...
     async def recent(self, a: Access, since: str | None, limit: int) -> list[dict[str, Any]]: ...
     async def unresolved(self, a: Access, limit: int) -> list[dict[str, Any]]: ...
@@ -442,6 +443,15 @@ class Neo4jReader:
             "MATCH (n:Note) WHERE SEE(n) UNWIND n.tags AS tag "
             "RETURN tag AS name, count(*) AS count ORDER BY count DESC, name LIMIT $limit",
             {"limit": clamp(limit)},
+        ))  # fmt: skip
+
+    async def business_notes(self, a):
+        """Item 30: what brain/company.py decides over, for the owner's page."""
+        return await self._rows(scope.scoped(
+            a,
+            "MATCH (n:Note) WHERE SEE(n) AND (n.domain = 'business' OR n.domain STARTS WITH 'business/') "
+            "RETURN n.drive_id AS drive_id, n.title AS title, n.domain AS domain, n.tags AS tags, n.summary AS summary, "
+            "n.status AS status, n.path AS path",
         ))  # fmt: skip
 
     async def types(self, a):

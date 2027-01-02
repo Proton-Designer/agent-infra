@@ -91,6 +91,7 @@ def label(page: str, name: str) -> str:
     return html_lib.unescape(m[1])
 
 
+@pytest.mark.guard
 async def test_every_press_is_listed_here():
     paths = {r.path.removeprefix(DO) for r in board_owners_router.router.routes if "POST" in r.methods}  # type: ignore[attr-defined]  # fmt: skip
     assert paths == set(POSTS)

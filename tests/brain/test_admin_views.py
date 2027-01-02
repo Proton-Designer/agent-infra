@@ -10,13 +10,14 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 
 from brain import findings
 from brain.mcp import admin
 from brain.mcp.app import create_app
 from brain.usage import UsageLog
-from tests.brain.mcp_fakes import FakeReader, N
+from tests.brain.mcp_fakes import FakeReader, FakeSource, N
 
 FID, OTHER = "a" * 24, "b" * 24
 
@@ -96,6 +97,7 @@ def test_dismiss_writes_only_its_own_db_and_never_the_findings_store(tmp_path):
     assert findings.dismiss(str(none), FID) is False and not none.parent.exists()
 
 
+@pytest.mark.guard
 def test_brain_mcp_mounts_the_indexer_state_read_only():
     compose = (Path(__file__).resolve().parents[2] / "compose.yaml").read_text()
     block = compose.split("\n  brain-mcp:\n")[1].split("\n    secrets:\n")[0]
@@ -180,3 +182,45 @@ async def test_a_bad_finding_id_is_not_found(tmp_path, bad):
     assert (
         await get(on, f"/admin/findings/{bad}/dismiss", "POST", authorization="Bearer svc")
     ).status_code == 404
+
+
+async def test_the_brain_page_offers_a_marked_note_only_on_his_press(tmp_path):
+    reader: Any = FakeReader(notes())
+    marked = [
+        {"drive_id": "m1", "title": "Pricing", "domain": "business", "tags": ["company"], "summary": "three tiers"},
+        {"drive_id": "m2", "title": "Bank details", "domain": "business", "tags": ["company"], "summary": ""},
+    ]  # fmt: skip
+
+    async def business_notes(a):
+        return marked
+
+    reader.business_notes = business_notes
+    answers = tmp_path / "answers.json"
+    auth: Any = SimpleNamespace(is_service_token=lambda t: t == "svc")
+    source: Any = FakeSource({})
+    for on in (False, True):
+        app = create_app(
+            reader, source, auth, admin_views=True, state_path=str(tmp_path / "s.db"),
+            company_answers=str(answers) if on else None,
+        )  # fmt: skip
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8710"
+        ) as c:
+            if not on:
+                assert (
+                    await c.get("/admin/company", headers={"authorization": "Bearer svc"})
+                ).status_code == 404
+                continue
+            assert (await c.get("/admin/company")).status_code == 401
+            head = {"authorization": "Bearer svc"}
+            got = (await c.get("/admin/company", headers=head)).json()
+            assert [(r["id"], r["doubtful"]) for r in got["waiting"]] == [
+                ("m2", True),
+                ("m1", False),
+            ]
+            assert got["offered"] == 0 and "three tiers" not in json.dumps(got)  # titles only
+            assert (await c.post("/admin/company/m1/offer", headers=head)).json() == {"done": True}
+            assert (await c.post("/admin/company/m2/keep", headers=head)).json() == {"done": True}
+            assert (await c.post("/admin/company/zz/offer", headers=head)).status_code == 404
+            after = (await c.get("/admin/company", headers=head)).json()
+            assert after == {"waiting": [], "offered": 1, "kept": 1}

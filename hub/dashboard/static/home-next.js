@@ -26,6 +26,15 @@
     if (e.target && e.target.id === "hx-root" && e.detail.requestConfig.verb === "get" && !e.detail.requestConfig.forced && busy() && !loading) e.preventDefault();
   });
 
+  /* NEW-HOME: a press in Routing on a pad item redraws the pad; the two lists and their counts are drawn again with it */
+  doc.addEventListener("htmx:afterRequest", function (e) {
+    var el = e.detail && e.detail.elt, root = $("#hx-root");
+    if (!root || !el || !el.closest || !el.closest("#h-routing") || !/\/home-next\/pad\//.test(e.detail.pathInfo.requestPath)) return;
+    loading = true;
+    window.htmx.trigger(root, "refresh");
+    setTimeout(function () { loading = false; }, 0);
+  });
+
   doc.addEventListener("htmx:configRequest", function (e) {
     if (!fromHere(e.detail.path)) return;
     var root = $("#hx-root"), d = drawer();
@@ -194,4 +203,9 @@
   });
 
   toastClock();
+  // a quiet fold low on the Home opens in sight, not under the edge of the screen (only on a press: a redraw scrolls nothing)
+  document.addEventListener("click", function (e) {
+    var head = e.target.closest && e.target.closest(".v3-quiet > details > summary");
+    if (head) setTimeout(function () { if (head.parentNode.open) head.parentNode.scrollIntoView({ block: "nearest" }); }, 0);
+  });
 })();

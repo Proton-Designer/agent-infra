@@ -21,9 +21,11 @@ import signal
 import stat
 import subprocess
 import time
+import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from hub_teams import accounts, dialogs, identity, trust
 from hub_teams import secrets as stores
@@ -212,6 +214,13 @@ def account_status_line(spec: TeamSpec, m: Member) -> dict | None:
     return line if ok else None
 
 
+def brain_note_env(m: Member) -> dict[str, str]:
+    """BRAIN_CARD_NOTES=1 on the host: a member that holds brain:read is shown the notes when a card starts."""
+    if not (m.brain and os.environ.get("BRAIN_CARD_NOTES") == "1"):
+        return {}
+    return {"BRAIN_CARD_NOTES": "1", "BRAIN_INDEX_NOTE": "1"}
+
+
 def render_settings(
     spec: TeamSpec, m: Member, dev_channel: bool = False, status_line: dict | None = None
 ) -> dict:
@@ -315,7 +324,11 @@ def render_settings(
                 },
             ],
         },
-        "env": {"AGENT_TEAM_DIR": str(spec.team_dir), "AGENT_TEAM_AGENT": m.agent_id},
+        "env": {
+            "AGENT_TEAM_DIR": str(spec.team_dir),
+            "AGENT_TEAM_AGENT": m.agent_id,
+            **brain_note_env(m),
+        },
     }
 
 
@@ -329,10 +342,12 @@ CHANNEL_START = (
 )
 
 
-def render_mcp(hub_url: str, hub_repo: Path, dev_channel: bool = False) -> dict:
+def render_mcp(hub_url: str, hub_repo: Path, dev_channel: bool = False, brain: str = "") -> dict:
     """The member's hub MCP server. Push is on only with the channel flag: a proxy that long-polls for a Claude that is not listening
-    would count as presence, and the hub would not wake the member."""
-    return {
+    would count as presence, and the hub would not wake the member.
+
+    `brain`: the local Brain server's address, for a member that holds brain:read; it signs in with the same hub token."""
+    got = {
         "mcpServers": {
             "hub": {
                 "command": "sh",
@@ -354,6 +369,37 @@ def render_mcp(hub_url: str, hub_repo: Path, dev_channel: bool = False) -> dict:
             }
         }
     }
+    if brain:
+        got["mcpServers"]["brain"] = {
+            "type": "http",
+            "url": brain,
+            "headers": {"Authorization": "Bearer ${HUB_TOKEN}"},
+        }
+    return got
+
+
+def brain_address(hub_url: str) -> str:
+    """The Brain server a member on this machine can reach; "" for a host whose hub is elsewhere (the server listens locally only)."""
+    if urlsplit(hub_url).hostname not in ("127.0.0.1", "localhost"):
+        return ""
+    return (os.environ.get("BRAIN_URL") or "http://127.0.0.1:8710").rstrip("/") + "/mcp"
+
+
+def brain_state(md: Path, answers: Callable[[str], bool]) -> str:
+    """Can this member read the Brain it may read? "ok", "missing" (its config has no Brain server) or "silent" (no answer)."""
+    try:
+        url = json.loads((md / "mcp.json").read_text())["mcpServers"]["brain"]["url"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return "missing"
+    return "ok" if answers(url.removesuffix("/mcp") + "/healthz") else "silent"
+
+
+def brain_answers(url: str) -> bool:
+    try:
+        with urllib.request.urlopen(url, timeout=3) as r:  # noqa: S310 (a local http address the hub's own files name)
+            return r.status == 200
+    except (OSError, ValueError):
+        return False
 
 
 def token_command(spec: TeamSpec, m: Member, token_cmd: str = "") -> str:
@@ -461,13 +507,16 @@ def account_block(spec: TeamSpec, m: Member) -> str:
 ADOPTED_SETTINGS = "settings-adopted.json"
 
 
-def adopted_settings(spec: TeamSpec) -> dict:
+def adopted_settings(spec: TeamSpec, m: Member | None = None) -> dict:
     """What an adopted member loads on top of its own profile (Claude Code ADDS the hooks of --settings to those it has): the team's
     text at every start and compaction, and nothing else. No permissions, model, deny list or status line: those stay its own. No
     Stop or wake hook either: the agent-hub plugin in its profile rings it and shows what waits."""
     start = shlex.quote(str(spec.team_dir / "bin" / HOOK_SRC.name))
     hook = {"type": "command", "command": f"python3 {start} --adopted", "timeout": 10}
-    return {"hooks": {"SessionStart": [{"hooks": [hook]}]}}
+    env = (
+        brain_note_env(m) if m else {}
+    )  # its plugin's hook reads it; nothing else of its own changes
+    return {"hooks": {"SessionStart": [{"hooks": [hook]}]}, **({"env": env} if env else {})}
 
 
 def render_launch_sh(
@@ -560,9 +609,18 @@ def write_member_files(
     settings = render_settings(spec, m, dev_channel, account_status_line(spec, m))
     (md / "settings.json").write_text(json.dumps(settings, indent=1) + "\n")
     if spec.observed(m):
-        (md / ADOPTED_SETTINGS).write_text(json.dumps(adopted_settings(spec), indent=1) + "\n")
+        (md / ADOPTED_SETTINGS).write_text(json.dumps(adopted_settings(spec, m), indent=1) + "\n")
     (md / "mcp.json").write_text(
-        json.dumps(render_mcp(hub_url, hub_repo or repo_root(), dev_channel), indent=1) + "\n"
+        json.dumps(
+            render_mcp(
+                hub_url,
+                hub_repo or repo_root(),
+                dev_channel,
+                brain_address(hub_url) if m.brain else "",
+            ),
+            indent=1,
+        )
+        + "\n"
     )
     sh = md / "launch.sh"
     sh.write_text(

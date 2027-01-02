@@ -594,6 +594,13 @@ async def stream(
         cm.BUS.close(q)
 
 
+async def may_read_brain(db: Database, agent_id: str) -> bool:
+    row = await db.fetchone(
+        "SELECT scopes FROM agents WHERE id=? AND revoked_at IS NULL", (agent_id,)
+    )
+    return bool(row) and "brain:read" in (row["scopes"] or "")
+
+
 async def team_spec(db: Database, ctx: AuthContext, run_id: str) -> dict[str, Any]:
     from hub.teams import service
 
@@ -604,7 +611,11 @@ async def team_spec(db: Database, ctx: AuthContext, run_id: str) -> dict[str, An
     team = await service.get_team(db, ctx, run["team_id"])
     ready = [m["agent_id"] for m in team["members"] if m["agent_ready"]]
     members = [
-        m | {"no_subagents": await _launch_without_subagents(db, m["agent_id"])}
+        m
+        | {
+            "no_subagents": await _launch_without_subagents(db, m["agent_id"]),
+            "brain": await may_read_brain(db, m["agent_id"]),
+        }
         for m in team["members"]
     ]
     return {"run": run, "team": team, "members": members, "policies": team["policies"], "host": team["host"], "home_dir": team["home_dir"], "hierarchy": team["hierarchy"], "agents_ready": ready, "room_id": team["room_id"]}  # fmt: skip

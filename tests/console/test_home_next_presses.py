@@ -9,6 +9,7 @@ import re
 from typing import Any
 
 import httpx
+import pytest
 
 from hub.projects import service as projects
 from tests.console.test_console import HX
@@ -128,6 +129,7 @@ async def test_a_reply_to_an_agents_messages_clears_the_row(hub, c):
     assert "agent:pal" not in rows(r.text) and "Sent." in plain(r.text)
 
 
+@pytest.mark.guard
 async def test_snooze_dismiss_and_dismiss_all(hub, c):
     from tests.console.test_calm import dm
 

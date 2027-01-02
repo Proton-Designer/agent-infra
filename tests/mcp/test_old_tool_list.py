@@ -53,6 +53,7 @@ def test_the_first_tools_are_fixed():
         assert {t.name for t in server._tool_manager.list_tools()} >= core_tools.CORE, name
 
 
+@pytest.mark.guard
 @pytest.mark.parametrize("app", CONNECTORS)
 def test_no_first_tool_and_no_legend_sends_a_reader_only_to_a_younger_tool(app):
     told = [*compact.MARKERS.values(), compact.PARTS, compact.LEGEND, compact.RULE, tools.FILE_NOTE]

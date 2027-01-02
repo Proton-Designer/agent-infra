@@ -12,7 +12,7 @@ import pytest
 
 from tests.console.browser_page import find_browser
 from tests.console.test_chat_follow import qa
-from tests.console.test_home_stream_browser import _seed
+from tests.console.test_home_v3_browser import _seed
 
 pytestmark = pytest.mark.serial  # a real browser
 

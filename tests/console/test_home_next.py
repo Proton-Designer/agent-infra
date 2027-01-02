@@ -126,7 +126,10 @@ def plain(page: str) -> str:
 
 
 def rows(page: str) -> list[str]:
-    return re.findall(r'data-qa="ny-row" data-key="([^"]+)"', page)
+    # NEW-HOME: what waits is in one of three places: the Decision board, Routing, and "To read" (a chat that asks nothing)
+    return re.findall(
+        r'data-qa="(?:ny|route|read)-row"(?: data-kind="[^"]*")? data-key="([^"]+)"', page
+    )
 
 
 async def panel(c, key: str) -> str:
@@ -167,7 +170,7 @@ async def test_shadow_is_beside_the_present_home_and_on_takes_its_place(hub, c):
     old = (await c.get("/dashboard")).text
     assert 'data-qa="home-cards"' in old and 'id="hx-root"' not in old
     page = (await c.get(URL)).text
-    assert 'id="hx-root"' in page and "Good " in page and "home-next.js" in page
+    assert 'id="hx-root"' in page and 'data-qa="v3-say"' in page and "home-next.js" in page
     assert "style=" not in page and "<script>" not in page
     hub.app.state.settings.board = "on"
     on = (await c.get("/dashboard")).text
@@ -179,6 +182,7 @@ async def test_shadow_is_beside_the_present_home_and_on_takes_its_place(hub, c):
     assert 'class="t-btn primary" data-drawer="/dashboard/home-next/project/new"' in work
 
 
+@pytest.mark.guard
 async def test_every_press_is_listed_here():
     from hub.console import home_next_router
 
@@ -218,8 +222,9 @@ async def test_nobody_but_his_own_session_gets_in_or_presses(hub, c):
 # ---- the page
 async def test_an_empty_hub_says_so(hub, c):
     page = await get(c, "/body")
-    assert "Nothing is waiting for you." in page
-    assert rows(page) == [] and "New project" in page and "New task" in page
+    assert "No decisions open." in page and "Nothing new to approve." in page
+    whole = await get(c)  # the two New buttons stand above what is redrawn
+    assert rows(page) == [] and "New project" in whole and "New task" in whole
     assert "No projects here." in await get(
         c, "/body", **{"X-Home-Part": "work"}
     )  # item 37: on Work
@@ -636,6 +641,9 @@ async def test_the_phones_words_are_fetched_by_a_phone_and_not_sent_with_the_pag
     page = await get(c)
     theirs = 'id="ph-data" hidden data-say'
     assert 'id="ph"' in page and theirs not in page and "data-card=" not in page
+    # New project and New task stand in the phone's header and open the same forms on Work
+    assert 'id="ph-new"' in page and 'data-go-drawer="/dashboard/home-next/project/new"' in page
+    assert 'data-go-drawer="/dashboard/work/tasks/new"' in page
     assert theirs in await get(c, "/phone") and theirs not in await get(c, "/body")
     await stream_view.choose(hub.db, False, stream_view.PHONE_KEY)
     assert "data-off" in await get(c, "/phone") and 'id="ph"' not in await get(c)

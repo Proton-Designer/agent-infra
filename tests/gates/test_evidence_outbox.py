@@ -687,6 +687,7 @@ def test_a_clock_that_was_ahead_does_not_freeze_the_rules(h, monkeypatch, capsys
     assert '"permissionDecision": "deny"' in capsys.readouterr().out
 
 
+@pytest.mark.guard
 def test_the_hook_stays_within_python_3_9():
     """`python3` on a Mac is Apple's 3.9 wherever Homebrew's is not on the path (launchd, an app started from the Dock)."""
     out = subprocess.run(

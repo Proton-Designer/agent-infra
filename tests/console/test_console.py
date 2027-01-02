@@ -56,19 +56,18 @@ async def test_overview_renders_the_shell_and_the_status_bar(hub):
         "Brain indexer",
         "Last backup",
         "Online now",
-        "Needs you",
+        "Needs you",  # the top bar's pill
         "os.css",
     ):
         assert want in html, want
     assert 'class="sys-sum' in html and "sys-v ok" in html  # graph/indexer ok
-    assert (
-        "Setup: " in html and "/dashboard/setup" in html
-    )  # TASK-057: nothing is set up in an empty hub
+    home = (await c.get("/dashboard")).text  # TASK-057: Home says that nothing is set up yet
+    assert "Setup: " in home and "/dashboard/setup" in home
     hub.app.state.setup_left_cache = (
         time.monotonic(),
         0,
     )  # nothing left to set up: the empty state returns
-    assert "Nothing needs you" in (await c.get("/dashboard/activity")).text
+    assert "Nothing waits for you." in (await c.get("/dashboard/activity")).text
     assert "Pause all sends" not in html and 'id="pause"' not in html  # only Security pauses
 
 
@@ -202,7 +201,7 @@ async def expected_stamps(hub, c: httpx.AsyncClient) -> set[str]:
     return {needs_card.stamp(key, r["seen"]) for r in rows}
 
 
-async def test_online_strip_shows_presence_and_goals_progress(hub):
+async def test_online_strip_shows_presence(hub):
     hub.app.state.console_probe = fake_probe()
     await hub.make("w1")
     async with hub.db.write() as c:
@@ -211,25 +210,10 @@ async def test_online_strip_shows_presence_and_goals_progress(hub):
             "INSERT INTO presence(agent_id, status, task, heartbeat_at, connected) VALUES ('w1','busy','TASK-9 <i>x</i>', strftime('%Y-%m-%dT%H:%M:%fZ','now'), 1)"
             " ON CONFLICT(agent_id) DO UPDATE SET status='busy', task=excluded.task, heartbeat_at=excluded.heartbeat_at, connected=1"
         )
-    from hub.goals import service as goals
-
-    owner = await _owner_ctx(hub)
-    g = await goals.create_goal(hub.db, owner, "Ship v1")
-    t1, _ = await add_message(hub, "w1", body="a", kind="task", task=True)
-    t2, _ = await add_message(hub, "w1", body="b", kind="task", task=True)
-    await goals.link_task(hub.db, owner, t1, g["id"])
-    await goals.link_task(hub.db, owner, t2, g["id"])
-    async with hub.db.write() as c:
-        await c.execute("UPDATE tasks SET state='completed' WHERE message_id=?", (t1,))
     c = await login(hub)
     html = (await c.get("/dashboard/activity")).text
     assert (
         "w1" in html and "mini" in html and "busy" in html and "TASK-9 &lt;i&gt;x&lt;/i&gt;" in html
-    )
-    assert (
-        "Ship v1" in html
-        and "1/2 tasks" in html
-        and '<progress class="goal-bar" value="1" max="2"' in html
     )
     assert 'style="' not in html  # the CSP (default-src \'self\') blocks inline styles
 
@@ -325,13 +309,14 @@ async def _ops(hub, body, alert=None, mid=OPS):
         )
 
 
+@pytest.mark.guard
 async def test_ops_bodies_are_truncated_in_needs_and_ops_panels(hub):
     hub.app.state.console_probe = fake_probe()
     await _ops(hub, "A" * 15000, "x_alert")
     c = await login(hub)
     top = (await c.get("/dashboard/activity")).text.split("Live activity")[
         0
-    ]  # needs + #ops (the feed has its own 400 cap)
+    ]  # #ops (the feed has its own 400 cap)
     assert "A" * 281 not in top and "A" * 270 in top and len(top) < 16000
     assert "A" * 281 not in (await c.get("/dashboard/fragments/needs")).text
 

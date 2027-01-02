@@ -1,0 +1,63 @@
+/* NEW-HOME (computer): the ask bar in the top bar; the headline with two moving news lines; the Decision board left, the scratch
+   pad and Routing right. */
+.top-ask { flex:1 1 320px; max-width:620px; min-width:0; margin:0 auto; } .top-ask:empty { display:none; }
+.top-ask .hm-cmd { margin:0; width:100%; } .top-ask textarea { max-height:30vh; }
+.top:has(.top-ask > *) .status { flex:0 1 auto; }
+
+.page .hx.v3 { grid-column:1 / -1; display:grid; grid-template-columns:minmax(0,1.75fr) minmax(320px,1fr); grid-template-rows:auto auto auto 1fr; column-gap:20px; row-gap:14px; align-items:start; }
+.page:has(> .hx.v3) { max-width:1560px; }
+.hx.v3 > .v3-hero { grid-column:1 / -1; display:grid; grid-template-columns:minmax(0,1.75fr) minmax(320px,1fr); column-gap:20px; align-items:start; }
+.v3-head .h-big { margin:2px 0 0; }
+.v3-side { display:grid; gap:10px; min-width:0; justify-items:end; }
+.v3-new { justify-content:flex-end; }
+.v3-news { width:100%; min-width:0; display:grid; gap:2px; }
+.v3-tick { overflow:hidden; white-space:nowrap; -webkit-mask-image:linear-gradient(90deg,transparent,#000 8%,#000 92%,transparent); mask-image:linear-gradient(90deg,transparent,#000 8%,#000 92%,transparent); }
+.v3-run { display:inline-flex; width:max-content; animation:v3-run 100s linear infinite; }
+.v3-tick + .v3-tick .v3-run { animation-duration:118s; }
+.v3-tick:hover .v3-run, .v3-tick:focus-within .v3-run { animation-play-state:paused; }
+.v3-copy { display:inline-flex; gap:28px; padding-right:28px; }
+.v3-news .v3-copy button { border:0; background:none; padding:2px 0; min-height:26px; font:inherit; font-size:13px; color:var(--fg); white-space:nowrap; cursor:pointer; }
+.v3-news .v3-copy b { color:var(--muted); font-weight:600; margin-right:6px; font-size:12px; }
+@keyframes v3-run { from { transform:translateX(0); } to { transform:translateX(-50%); } }
+/* still: each line is scrolled by hand instead, so nothing is out of reach */
+@media (prefers-reduced-motion: reduce) { .v3-run { animation:none; } .v3-copy[aria-hidden] { display:none; } .v3-tick { overflow-x:auto; -webkit-mask-image:none; mask-image:none; } }
+
+.hx.v3 > .v3-reply { grid-column:1 / -1; } .hx.v3 > .v3-reply:empty { display:none; }
+.hx.v3 .v3-root { display:contents; }
+.hx.v3 .v3-main { grid-column:1; grid-row:3 / span 2; min-width:0; display:grid; gap:12px; }
+.hx.v3 > #scratch { grid-column:2; grid-row:3; min-width:0; margin:0; }
+.hx.v3 .v3-routing { grid-column:2; grid-row:4; min-width:0; }
+.v3-main h2, .v3-routing h2 { margin:0 0 8px; }
+.v3-list > .n-empty { margin:0; padding-left:0; padding-right:0; }
+.v3-list { display:grid; gap:8px; overflow:auto; align-content:start; }
+/* about seven rows, then scroll (.n-scroll alone stops far sooner) */
+.v3-main .v3-list.n-scroll { max-height:1040px; } .v3-routing .v3-list.n-scroll { max-height:1100px; }
+.v3-row { background:var(--s1); border:1px solid var(--line); border-radius:12px; padding:12px 14px; display:grid; gap:5px; min-width:0; }
+.v3-row h3 { margin:0; font-size:15px; font-weight:600; overflow-wrap:anywhere; }
+.v3-meta { margin:0; display:flex; flex-wrap:wrap; gap:4px 10px; align-items:center; font-size:12px; color:var(--muted); }
+.v3-meta > span + span::before { content:"·"; margin-right:10px; }
+.v3-holds { color:var(--warn); }
+.v3-why, .v3-to { margin:0; font-size:13px; color:var(--muted); overflow-wrap:anywhere; } .v3-to b { color:var(--fg); }
+.v3-acts { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:3px; } .v3-acts form { margin:0; } .v3-acts a.n-act { display:inline-flex; align-items:center; min-height:34px; padding:0 12px; border:1px solid var(--line2); border-radius:var(--r-sm); background:var(--s2); color:var(--fg); text-decoration:none; font-weight:600; font-size:13px; }
+.v3-acts a.n-act.primary { background:var(--accent); border-color:var(--accent); color:var(--accent-fg); } .hx.v3 .v3-acts > *, .hx.v3 .v3-acts form > button { width:auto; flex:0 0 auto; }
+.v3-quiet { display:flex; flex-wrap:wrap; gap:6px 18px; align-items:flex-start; font-size:13px; color:var(--muted); }
+.v3-quiet > details > summary { cursor:pointer; min-height:28px; } .v3-quiet > details[open] { flex-basis:100%; } .v3-quiet details > .n-list { max-height:320px; overflow:auto; }
+.v3-quiet .h-go { margin-left:auto; display:flex; gap:14px; flex-wrap:wrap; align-items:center; min-height:32px; }
+.v3-quiet > details > summary { line-height:32px; min-height:32px; padding:0; } .v3-quiet .h-go > * { min-height:32px; line-height:32px; display:inline-flex; align-items:center; padding-top:0; padding-bottom:0; }
+@media (max-width:900px) {
+  .page .hx.v3, .hx.v3 > .v3-hero { grid-template-columns:minmax(0,1fr); }
+  .hx.v3 .v3-main, .hx.v3 > #scratch, .hx.v3 .v3-routing { grid-column:1; grid-row:auto; }
+  .v3-side { justify-items:start; } .v3-new { justify-content:flex-start; }
+}
+@media (min-width:761px) { .hx.v3 > .v3-narrow { display:none; } }
+@media (max-width:760px) { .top-ask { flex-basis:100%; max-width:none; order:5; } }
+/* the bar stays one line high, on the same middle line as Search and the pills */
+.top .top-ask .hm-cmd { height:42px; margin:0; padding:0; display:grid; align-content:start; gap:0; }
+.top-ask .cmp { padding:2px 6px; } .top-ask textarea::placeholder { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+/* a narrower computer: the ask bar gets the room first; Teams and Agents are in the left menu */
+@media (min-width:761px) and (max-width:1300px) { .top-ask { flex-basis:360px; min-width:300px; } .top:has(.top-ask > *) .pl-i { display:none; } }
+@media (min-width:761px) and (max-width:1240px) { .top:has(.top-ask > *) .tp:has([data-qa-id="teams"]), .top:has(.top-ask > *) .tp:has([data-qa-id="agents"]) { display:none; } }
+/* a pad item that waits for a person stands once: in Routing. The pad says so in one line */
+@media (min-width:761px) { .hx.v3 #scratch .pad-narrow { display:none; } .pad-wide { font-size:13px; } }
+@media (max-width:760px) { .pad-wide { display:none; } }
+.v3-list > .n-gl { margin:6px 0 0; font-size:13px; } .v3-later > summary { min-height:44px; display:flex; align-items:center; cursor:pointer; color:var(--muted); font-weight:600; } .v3-later[open] > .v3-row { margin-bottom:8px; }

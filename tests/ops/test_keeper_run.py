@@ -298,6 +298,7 @@ def test_the_real_program_with_nothing_but_the_standard_library(tmp_path):
     assert json.loads((tmp_path / "data" / "run" / "keeper.json").read_text())["services"]["hub"]
 
 
+@pytest.mark.guard
 def test_it_is_written_for_the_oldest_python_it_may_meet():
     for name in ("keeper_run", "keeper_boot", "offnote", "hold", "supervise"):
         ast.parse(Path(kr.__file__).with_name(f"{name}.py").read_text(), feature_version=(3, 9))

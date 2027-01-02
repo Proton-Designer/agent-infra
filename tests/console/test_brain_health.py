@@ -147,3 +147,28 @@ async def test_proposals_show_the_verified_author_and_title_and_deciding_is_owne
     assert [p for m, p in seen if m == "POST"] == [f"/admin/proposals/{pid}/accept"]
     (a,) = await hub.db.fetchall("SELECT * FROM audit_log WHERE action='brain.proposal.accept'")
     assert a["target"] == pid
+
+
+async def test_the_company_list_shows_titles_with_two_presses_and_nothing_when_off(hub, tmp_path):
+    seen: list = []
+    configure(hub, tmp_path, seen)
+
+    def handle(req: httpx.Request) -> httpx.Response:
+        seen.append((req.method, req.url.path, req.headers.get("authorization")))
+        if req.method == "POST":
+            return httpx.Response(200, json={"done": True})
+        waiting = [{"id": "m1", "title": "<script>x</script> Pricing", "doubtful": True}]
+        return httpx.Response(200, json={"waiting": waiting, "offered": 2, "kept": 1})
+
+    hub.app.state.brain_admin_client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    c = await login(hub)
+    html = (await c.get("/dashboard/brain/company")).text
+    assert "<script>x" not in html and "look twice" in html and "2 offered" in html
+    assert (
+        "/dashboard/brain/company/m1/offer" in html and "/dashboard/brain/company/m1/keep" in html
+    )
+    assert (await c.post("/dashboard/brain/company/m1/offer")).status_code == 403  # no CSRF
+    assert "Offered." in (await c.post("/dashboard/brain/company/m1/offer", headers=HX)).text
+    assert ("POST", "/admin/company/m1/offer", "Bearer ahk_service") in seen
+    hub.app.state.brain_admin_client = brain(seen, 404)
+    assert (await c.get("/dashboard/brain/company")).text.strip() == ""

@@ -15,7 +15,7 @@ from hub.auth.deps import AuthContext, current_agent, get_db, require_scope
 from hub.auth.deps import _deny as deps_deny
 from hub.db.conn import Database
 from hub.delivery.presence import SETTABLE
-from hub.teams import identities
+from hub.teams import identities, moves
 
 log = logging.getLogger(__name__)
 
@@ -391,6 +391,14 @@ async def _revoke(
             raise HTTPException(
                 403, detail={"code": "forbidden", "message": "admin, parent or the agent itself"}
             )
+    if (
+        identities.is_provisioner(ctx)
+        and agent_id != ctx.agent_id
+        and await moves.moved_away(db, agent_id)
+    ):
+        raise HTTPException(
+            409, detail={"code": "moved", "message": "it is a member of another team now"}
+        )
     try:
         ids = await service.revoke(db, ctx.agent_id, agent_id)
     except AgentError as e:

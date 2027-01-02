@@ -529,7 +529,13 @@ def sections(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dic
     """(headed groups in the order he reads them, the rows that can wait). With no pass on any row: one group, no heading."""
     if not any(r.get("passed") for r in rows):
         return [{"title": "", "rows": rows}], []
-    later = [r for r in rows if r.get("passed") and r["passed"]["level"] == "whenever"]
+    later = [  # what is due now never waits under "When you have time", whatever the pass said
+        r
+        for r in rows
+        if r.get("passed")
+        and r["passed"]["level"] == "whenever"
+        and not (r.get("due") or {}).get("now")
+    ]
     rest = [r for r in rows if r not in later]
     now = [r for r in rest if r.get("passed") and r["passed"]["level"] == "now"]
     out = [{"title": "Now", "rows": now}]

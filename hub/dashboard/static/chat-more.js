@@ -64,15 +64,19 @@
 
   // ---------------------------------------------------------------- a half-written message shows in the list
   function drafts() {
+    var box = doc.querySelector("#post-form textarea"), typing = !!box && doc.activeElement === box;
     $$(".crow[data-id]", list).forEach(function (row) {
       var text = win.Composer ? win.Composer.draft(row.getAttribute("data-id")) : "", prev = $(".cprev", row), d = $(".cdraft", row);
-      if (row.classList.contains("active")) text = "";
+      // not while its words are being typed in front of him; on the phone's list or after a reload they are out of sight
+      if (typing && row.classList.contains("active")) text = "";
       if (!text) { if (d) d.remove(); row.classList.remove("has-draft"); return; }
       if (!d) { d = doc.createElement("span"); d.className = "cdraft"; prev.insertAdjacentElement("afterend", d); }
       d.textContent = "Not sent: " + text.replace(/\s+/g, " ").slice(0, 80); row.classList.add("has-draft");
     });
   }
   drafts(); list.addEventListener("rl:rows", drafts);
+  doc.addEventListener("draft:changed", drafts);
+  ["focusin", "focusout"].forEach(function (on) { doc.addEventListener(on, function (e) { if (e.target.matches && e.target.matches("#post-form textarea")) setTimeout(drafts, 0); }); });
   doc.body.addEventListener("htmx:afterSettle", function (e) { if (e.target && e.target.id === "cpane") drafts(); });
   doc.addEventListener("click", function (e) { if (e.target.closest && e.target.closest("[data-cp-back]")) setTimeout(drafts, 0); });
 

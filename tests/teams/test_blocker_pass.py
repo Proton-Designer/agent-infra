@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from hub.console import blocker_pass as bp
 from hub.console import needs_card
 from hub.dashboard.auth import COOKIE
@@ -157,6 +159,7 @@ async def test_a_note_that_says_waiting_gets_one_question(hub, repo):  # noqa: F
     assert len(await told(hub, E1, "blocker_unblocked_wait")) == 1
 
 
+@pytest.mark.guard
 async def test_home_groups_what_waits_and_not_needed_ends_it(hub, repo, monkeypatch):  # noqa: F811
     hub.app.state.settings.board = "shadow"
     t, cards = await plant(hub, repo, [PLANTED[0][0], PLANTED[4][0], PLANTED[5][0]])
@@ -203,3 +206,10 @@ async def test_an_attempt_whose_wait_cannot_be_ended_comes_back_to_him(hub, repo
     assert (await passes(hub))[reason]["state"] == "trying"
     await bp.settle(hub.db, hub.app.state, now + timedelta(hours=3))
     assert (await passes(hub))[reason]["state"] == "tried"
+
+
+def test_what_is_due_now_never_waits_under_when_you_have_time():
+    idle = {"id": "a", "passed": {"level": "whenever"}}
+    due = {"id": "b", "passed": {"level": "whenever"}, "due": {"now": True}}
+    groups, later = bp.sections([idle, due])
+    assert later == [idle] and [r for g in groups for r in g["rows"]] == [due]

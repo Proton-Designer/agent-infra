@@ -146,6 +146,7 @@ def test_a_service_with_no_address_and_no_process_is_not_well(data, monkeypatch)
     assert kl.look(ROWS["team-supervisor"], str(data)).ok
 
 
+@pytest.mark.guard
 def test_every_service_of_the_table_has_an_address_entry():
     assert {s.name for s in TABLE} == set(kl.ASK)
     assert all(s.parts for s in TABLE if not kl.ASK[s.name])
