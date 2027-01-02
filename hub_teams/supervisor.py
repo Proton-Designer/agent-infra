@@ -1831,6 +1831,7 @@ class TeamSupervisor:
     ) -> threading.Thread:
         """Its own thread: a slow command or an unreachable hub can never delay the supervisor loop or the heartbeat."""
         col = collector or host_metrics.Collector(host=self.host)
+        self._collector = col
 
         def loop() -> None:
             while True:
@@ -1840,6 +1841,12 @@ class TeamSupervisor:
         t = threading.Thread(target=loop, daemon=True, name="machine-metrics")
         t.start()
         return t
+
+    def say_accounts(self) -> None:
+        """The health report now, with a new look at the accounts: what the last one says of them can be 5 minutes old."""
+        if col := getattr(self, "_collector", None):
+            self.signin.forget()
+            self.report_machine(col)
 
     def signin_metrics(self) -> dict[str, Any]:
         """SIGNIN-FROM-HUB: this machine's accounts, for the hub's page. Never in the way of the report."""
@@ -2046,11 +2053,15 @@ class TeamSupervisor:
                 watch.ledger.see(label, status, datetime.fromtimestamp(now, UTC))
             return status
 
+        def send(line: str, data: dict[str, Any]) -> None:
+            self.say_accounts()  # first: Home's row with the button is there before the message
+            self.api.send_dm("ayman", line, data)
+
         said = signins.check(
             self.reg.base / "signin_alert.json",
             self.host,
             datetime.fromtimestamp(now, UTC),
-            lambda line, data: self.api.send_dm("ayman", line, data),
+            send,
             seen,
             names=self.account_names,
             log=self.log,

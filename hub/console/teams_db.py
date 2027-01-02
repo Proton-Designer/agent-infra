@@ -14,7 +14,7 @@ from typing import Any
 
 from hub.agents.label import owner_label, short_labels
 from hub.auth.deps import AuthContext
-from hub.console import picker, timefmt
+from hub.console import claude_view, picker, timefmt
 from hub.console import teams_data as td
 from hub.db.conn import Database
 from hub.machines import service as machines
@@ -291,6 +291,8 @@ class DbTeams(td.TeamsSource):
         ms = [{**m, "short": short[m["agent_id"]]} for m in ms]
         host = await machines.host_state(self.db, str(t.get("host") or ""))
         down = host if host["known"] and not host["up"] else None
+        tid = str(t.get("id") or "")
+        out_of = await claude_view.teams_out(self.db, self.state, _now(), tid)
         if down and str(t.get("status") or "") in ("running", "paused"):
             ms = [
                 {**m, "status": "offline"} for m in ms
@@ -309,6 +311,7 @@ class DbTeams(td.TeamsSource):
             [m["status"] for m in ms],
             await tstatus.load_pause(self.db, str(t.get("id") or "")),
             down,
+            out_of.get(tid, ""),
         )  # TASK-196: the one label the card and the team page show
         out["machine"] = {
             "host": host["host"],
