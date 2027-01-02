@@ -23,6 +23,24 @@ scripts/prod.sh hub agent create node-macbook --kind sdk_worker --machine macboo
 Rotate later with `scripts/prod.sh hub token rotate <id>`, then `security add-generic-password -U -a macbook -s <item> -w` and, for brain, `claude mcp remove brain` + rerun the script.
 Note: `claude mcp add --header` keeps the brain bearer in `~/.claude.json` (your user only); the Keychain remains the source.
 
+## What it warns about and cleans by itself
+
+With `--teams` the team-supervisor runs here too, and while this Mac is awake it sends one message when: the disk has under 20 GB free, memory
+stays short for 15 minutes, a Claude login is about to end or has ended, or the Tailscale key is about to end. It reports the machine's health to
+the hub every 30 s.
+
+`--teams` also sets up a clean-up every 30 minutes, **in practice**: it writes what it would remove to `~/Library/Logs/agent-infra/disk-sweep-leaks.log` and
+deletes nothing. It looks at three things only, unused for at least an hour and open in no program: unpack folders of Edge, folders of old
+test runs, and the scratch folders of agent sessions. When its list looks right, let it clean for real:
+
+```bash
+integrations/launchd/install-disk-sweep.sh --leaks              # for real (running the setup again keeps it so)
+integrations/launchd/install-disk-sweep.sh --leaks --practice   # back to listing only
+integrations/launchd/install-disk-sweep.sh --uninstall          # none at all
+```
+
+Do not use `--load` here: its daily pass also takes any other old temp folder of yours, and merged work folders.
+
 ## Test it from outside (10 checks)
 
 1. **SSH** (Remote Login is on; userspace tailscaled needs the forward: `scripts/tailscale-expose.sh apply --ssh --vnc` on the Mini, see `remote-access.md`): `ssh aymanmohammed@mini.tail497910.ts.net 'cd ~/dev/agent-infra && scripts/prod.sh status'` lists launchd services and every `/healthz` OK.
