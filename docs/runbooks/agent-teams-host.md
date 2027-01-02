@@ -159,6 +159,23 @@ take turns by team.
 - A team that does not ship with the turn: its lead runs `agent-job release --card ID` (`--off` takes it back), and the jobs
   of the release check are started with that `--card`. One card per team; the mark ends after 6 h or when the card is done.
 
+## agent-job: Docker is given out to one big user at a time
+
+Docker's machine is small (2 GB, no swap): what runs out of memory there is killed, and the Mini still says "normal".
+
+- A test, build or drill job that needs a large part of it says `agent-job test --docker -- ...`. A `make check` counts as one
+  without the word, also inside `bash -c`. Small test containers in ordinary tests need nothing.
+- One such job runs at a time. The others wait in a line of their own, before they join the test queue, so nothing else stands
+  behind them: urgent first, then the release, then by arrival. One that has the turn and still waits for a test slot gives it
+  back to an urgent or release job.
+- Before its turn starts the free memory in Docker's machine is read (`colima ssh -- free`). Under 700 MB it waits and names the
+  two largest containers; after 10 minutes it starts anyway and says so. No answer from colima holds nobody. Nothing in Docker
+  is stopped or removed.
+- `agent-job status` says who has Docker and who waits for it.
+- `AGENT_JOBS_DOCKER_NEED_MB` and `AGENT_JOBS_DOCKER_WAIT_S` change the two numbers for one job.
+- Measured on 1 Jan 2027, one full check: its Neo4j held 540 MiB at most and Docker's free memory fell from 1455 to 977 MB. The
+  graph tests can start one Neo4j per test worker, so two at once would take about twice that.
+
 ## The resources program (`hub_teams/resources/`)
 
 A small program of its own: it reads memory, disk, CPU, programs and the plan, ties each process to an owner, and writes
