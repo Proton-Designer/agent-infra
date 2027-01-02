@@ -1,7 +1,7 @@
 """RM-7: the manager's Pause, and the switches that fall back to practice after an update. Local files only, so both work with
 the hub down and survive a restart of the machine.
 
-    python -m hub_teams.resources.control status | pause | resume | on KIND | off KIND
+    python -m hub_teams.resources.control status | pause | resume | on KIND | off KIND | join KIND | leave KIND
 
 PAUSE (`pause.json` in the supervisor's folder) stops every action of the manager; the watching goes on. Every action asks
 `paused` right before it acts, not only when its pass starts. No file: not paused. A file that cannot be read or understood:
@@ -14,7 +14,9 @@ SWITCHES (`switches.json`): an action is real only while BOTH Agent Hub leads ha
 running. "Its code" is a fingerprint of the files in FILES below; any change to one of them is another fingerprint, and the
 kind is in practice again until both have switched it on anew. Who switched it on, when and at which fingerprint is kept
 (`switches.jsonl` keeps the history). A switches file that cannot be read: nothing is on. The installed clean job's own
-settings can still hold a kind back (`installed_holds`): then it is not said to be on, and `switch` says how to lift that."""
+settings can still hold a kind back (`installed_holds`): then it is not said to be on, and `switch` says how to lift that.
+TEAMS: a kind that touches a team's members (`refresh`) acts only for a team whose own lead has joined it (`join`, kept in the
+same file). That yes is about the team and outlives an update; the two leads' yes is about the code and does not."""
 
 from __future__ import annotations
 
@@ -39,7 +41,15 @@ FILES = {
     "trim": _ALL,
     "folders": (*_ALL, "foundry/ship/worktrees.py"),
     "caches": (*_ALL, "foundry/ship/worktrees.py"),
+    # what decides. The restart itself is the supervisor's queue, which a lead's own `member_restart` has used for longer
+    "refresh": (
+        "hub_teams/resources/control.py",
+        "hub_teams/resources/refresh.py",
+        "hub_teams/resources/renew.py",
+    ),
 }
+BY_TEAM = ("refresh",)  # kinds that act for a team only when its own lead joined
+TEAMS = "teams"  # the key beside the kinds in switches.json
 # the installed clean job; $RESOURCES_CLEAN_PLIST names another (tests)
 PLIST = "Library/LaunchAgents/com.agent-infra.resources-clean.plist"
 APPROVERS = (
@@ -178,6 +188,43 @@ def switched_on(folder: Path, kind: str, root: Path = ROOT) -> bool:
     return bool(need) and isinstance(by, dict) and all(who in by for who in need)
 
 
+def joined(folder: Path, kind: str) -> dict[str, str]:
+    """team -> the lead who joined it to this kind."""
+    teams = _switches(folder).get(TEAMS)
+    got = teams.get(kind) if isinstance(teams, dict) else None
+    return {str(t): str(by) for t, by in got.items()} if isinstance(got, dict) else {}
+
+
+def on_for(folder: Path, kind: str, team: str, lead: str, root: Path = ROOT) -> bool:
+    """On for the members of this team: both Agent Hub leads for the running code, and the team's lead of today."""
+    return switched_on(folder, kind, root) and joined(folder, kind).get(team) == lead
+
+
+def join(
+    folder: Path, kind: str, team: str, lead: str, who: str, on: bool, root: Path = ROOT
+) -> tuple[bool, str]:
+    """A team's lead lets this kind touch the team's members, or ends that. An Agent Hub lead may end it too."""
+    if kind not in BY_TEAM:
+        return False, f"no kind a team joins; one of: {', '.join(BY_TEAM)}"
+    if not team or (who != lead and (on or who not in approvers())):
+        return False, "only the team's own lead joins it"
+    with _locked(folder, SWITCHES):
+        all_ = _switches(folder)
+        teams = all_.get(TEAMS)
+        teams = dict(teams) if isinstance(teams, dict) else {}
+        mine = teams.get(kind)
+        mine = dict(mine) if isinstance(mine, dict) else {}
+        mine.pop(team, None)
+        if on:
+            mine[team] = who
+        _write(folder / SWITCHES, {**all_, TEAMS: {**teams, kind: mine}})
+        _history(folder, f"{'join' if on else 'leave'} {team}", kind, who, fingerprint(kind, root))
+    if not on:
+        return True, f"{kind}: {team} has left, its members are not touched"
+    now = "it acts" if switched_on(folder, kind, root) else "still in practice: the two Agent Hub leads have not switched it on for this code"  # fmt: skip
+    return True, f"{kind}: {team} has joined; {now}"
+
+
 def _history(folder: Path, what: str, kind: str, who: str, mark: str) -> None:
     with (folder / HISTORY).open("a") as f:
         f.write(json.dumps({"at": _iso(time.time()), "what": what, "kind": kind, "by": who, "fingerprint": mark}) + "\n")  # fmt: skip
@@ -226,7 +273,8 @@ def switch(folder: Path, kind: str, who: str, on: bool, root: Path = ROOT) -> tu
                 f"{kind}: switched on for fingerprint {mark}, but the installed clean job holds it ({held}): it does not act "
                 "until integrations/launchd/install-resources.sh --load is run from the deployed checkout"
             )
-        return True, f"{kind}: ON for fingerprint {mark}. Tell Ayman."
+        teams = f" It acts for: {', '.join(sorted(joined(folder, kind))) or 'no team yet (a lead joins its own)'}." if kind in BY_TEAM else ""  # fmt: skip
+        return True, f"{kind}: ON for fingerprint {mark}.{teams} Tell Ayman."
     waiting = [x for x in approvers() if x not in _switches(folder)[kind]["by"]]
     return (
         True,
@@ -243,6 +291,7 @@ def switches(folder: Path, root: Path = ROOT) -> dict[str, dict[str, Any]]:
             "held": holds.get(kind, ""),
             "fingerprint": fingerprint(kind, root),
             "record": all_.get(kind),
+            **({"teams": joined(folder, kind)} if kind in BY_TEAM else {}),
         }
         for kind in FILES
     }
@@ -266,6 +315,13 @@ def main(argv: list[str]) -> int:
             return 0
         case ["on" | "off" as word, kind]:
             done, said = switch(folder, kind, who, word == "on")
+            print(said)
+            return 0 if done else 2
+        case ["join" | "leave" as word, kind, *team] if len(team) < 2:
+            reg = registry.Registry(folder)
+            leads = {t: got[0].lead.agent_id for t in reg.slugs() if (got := reg.load(t))}
+            mine = team[0] if team else next((t for t, lead in leads.items() if lead == who), "")
+            done, said = join(folder, kind, mine, leads.get(mine, ""), who, word == "join")
             print(said)
             return 0 if done else 2
     print(__doc__, file=sys.stderr)

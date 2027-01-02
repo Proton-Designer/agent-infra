@@ -51,7 +51,7 @@ from hub_teams.api import ApiError, HubApi
 from hub_teams.provision import Provisioner
 from hub_teams.registry import Registry
 from hub_teams.resources import control as resource_control
-from hub_teams.resources import refresh
+from hub_teams.resources import refresh, renew
 from hub_teams.resources import store as resource_store
 from hub_teams.spec import Member, SpecError, TeamSpec, parse_spec, spec_dict_from_hub
 from hub_teams.teardown import Teardown
@@ -274,6 +274,8 @@ class TeamSupervisor:
             str, dict[str, str]
         ] = {}  # DELIVERY-LOOP C: team -> {member: rung | skipped:<why> | no_pane}, reported next
         self._doorbells: dict[str, set[str]] = {}  # TASK-234: team -> members the hub asks to ring
+        self._renew_at: dict[str, float] = {}  # RM-3: team -> when its members were last looked at
+        self._renew_said: dict[str, str] = {}  # agent -> what held it, logged when that changes
         self._asked_sleepers = 0.0  # RM-6: when the hub was last asked about sleepers
         self._compact_at: dict[
             str, dict[str, int]
@@ -1153,6 +1155,109 @@ class TeamSupervisor:
             mem[key] = [a for a in mem.get(key, []) if a != m.agent_id]
         self.launcher.settle_member(spec, m)
         self.log("asked_restart" if asked else "model_restart", team=spec.slug, member=m.agent_id)
+
+    # ------------------------------------------------------------------ RM-3: a session that has grown is started again
+    def _renew_pick(self, spec: TeamSpec, mem: dict[str, Any], status: str, now: float) -> str:
+        """The one member queued for a new start now, "" for none (`resources/renew.py` says when)."""
+        base = self.reg.base
+        if (
+            status != "running"
+            or now - self._renew_at.get(spec.slug, 0.0) < renew.LOOK_S
+            or not resource_control.on_for(base, "refresh", spec.slug, spec.lead.agent_id)
+            or resource_control.paused(base)
+        ):
+            return ""
+        self._renew_at[spec.slug] = now
+        done = renew.load(base)
+        still_open = isinstance(done["open"], dict) and now - float(done["open"]["at"]) < 6 * renew.GAP_S  # fmt: skip
+        if still_open or now - done["last"] < renew.GAP_S or mem.get("restart_at_idle"):
+            return ""
+        if refresh.releasing(jobs.state_dir()):
+            return ""
+        busy = {*mem.get("ops", {}), *mem.get("stopped_members", []), *mem.get("asleep", {}), *mem.get("ring_owed", {})}  # fmt: skip
+        procs, grown = self.procs(), []
+        for m in spec.members:
+            if spec.observed(m) or m.agent_id in busy or not renew.may_ever(m.agent_id, spec.lead.agent_id):  # fmt: skip
+                continue
+            if now - float(done["members"].get(m.agent_id) or 0) < renew.AGAIN_S:
+                continue
+            claude = self._proc(spec, m, procs)
+            size = host_metrics.footprint_of(claude.pid) if claude else None
+            if size is not None and size >= refresh.SESSION_BYTES:
+                grown.append((size, m))
+        for size, m in sorted(grown, key=lambda x: -x[0]):
+            sid = identity.restorable_session(launcher.member_dir(spec, m), m.session_id, self._transcript)  # fmt: skip
+            why = self._renew_held(spec, m, sid)
+            if why != self._renew_said.get(m.agent_id):
+                self._renew_said[m.agent_id] = why
+                if why:
+                    self.log("refresh_held", team=spec.slug, member=m.agent_id, why=why[:200])
+            # asked last: a pause that came while the hub was asked
+            if why or not sid or resource_control.paused(base):
+                continue
+            renew.taken(base, m.agent_id, spec.slug, size, sid, now)
+            for key in ("restart_at_idle", "restart_asked"):
+                mem[key] = [*mem.get(key, []), m.agent_id]
+            return m.agent_id
+        return ""
+
+    def _renew_held(self, spec: TeamSpec, m: Member, sid: str | None) -> str:
+        """Why this member is not started again now; "" when nothing is against it."""
+        talk = self._transcript(sid) if sid else None
+        here = [words for _, words in self._held_now(spec, m, refresh.QUIET_S)]
+        if talk is not None:
+            plan = spec.team_dir / f"RESUME_PLAN-{m.agent_id}.md"
+            here += [w for w in [renew.handoff(plan, refresh.last_word(talk))] if w]
+        if here:
+            return "; ".join(here)
+        try:
+            return "; ".join(self.api.sleep_reasons(self.host, m.agent_id))
+        except HUB_AWAY as e:
+            return f"the hub could not be asked ({type(e).__name__})"
+
+    def _renew_settle(self, agent: str, mem: dict[str, Any], now: float) -> None:
+        """After the pass: closed and opened again, or nothing happened and it does not stay queued."""
+        if agent not in mem.get("restart_asked", []):
+            return
+        for key in ("restart_at_idle", "restart_asked"):
+            mem[key] = [a for a in mem.get(key, []) if a != agent]
+        mem.get("restart_wait", {}).pop(agent, None)
+        renew.put_off(self.reg.base, agent, now)
+        self.log("refresh_put_off", member=agent)
+
+    def _renew_look(self, spec: TeamSpec, mem: dict[str, Any], status: str, now: float) -> None:
+        """Did the last one come back in its conversation, and what did it free? Also while paused or switched off."""
+        base = self.reg.base
+        done = renew.load(base)
+        was = done["open"]
+        if not isinstance(was, dict) or was.get("team") != spec.slug or now - float(was["at"]) < renew.SEEN_S:  # fmt: skip
+            return
+        agent = str(was["agent"])
+        m = next((x for x in spec.members if x.agent_id == agent), None)
+        if m is None or status != "running" or agent in mem.get("stopped_members", []) or agent in mem.get("asleep", {}):  # fmt: skip
+            renew.save(base, {**done, "open": None})  # closed by somebody since: nothing to judge
+            return
+        claude = self._proc(spec, m, self.procs())
+        size = host_metrics.footprint_of(claude.pid) if claude else None
+        back = claude is not None and size is not None and identity.session_of(claude.command) == was["session"]  # fmt: skip
+        if not back and now - float(was["at"]) < renew.GONE_S:
+            return
+        renew.save(base, {**done, "open": None})
+        before = int(was["bytes"])
+        if back and size is not None:
+            renew.note(base, f"refreshed {agent}: {renew.mb(before)} to {renew.mb(size)} MB, same conversation", before - size, now)  # fmt: skip
+            self.log("refreshed", team=spec.slug, member=agent, before_mb=renew.mb(before), after_mb=renew.mb(size))  # fmt: skip
+            return
+        renew.note(base, f"{agent} did not come back after its refresh: its team is off the list", 0, now)  # fmt: skip
+        lead = spec.lead.agent_id
+        resource_control.join(base, "refresh", spec.slug, lead, lead, False)
+        self.log("refresh_failed", team=spec.slug, member=agent)
+        self.api.send_dm(
+            lead,
+            f"{agent} was started again because its session had grown, and is not back in its conversation after "
+            f"{int(renew.GONE_S // 60)} minutes. Please look at it. Your team is off the refresh list until you join it again.",
+            {"kind": "team_refresh_failed", "team_id": spec.slug, "agent_id": agent},
+        )
 
     def _holds(self, spec: TeamSpec, m: Member) -> list[str]:
         """What this machine sees against closing the member now: the practice log's own look, made fresh."""
@@ -2540,6 +2645,8 @@ class TeamSupervisor:
         # members: crash restarts, compaction, pending model restarts
         facts: list[dict[str, Any]] = []
         compacting_now = any(op.get("phase") for op in mem.get("ops", {}).values())
+        self._renew_look(spec, mem, status, now)
+        renewing = self._renew_pick(spec, mem, status, now)
         for m in spec.members:
             alive = self.launcher.member_alive(spec, m)
             if not alive:
@@ -2603,6 +2710,8 @@ class TeamSupervisor:
                 )
             )
             facts.append({"agent_id": m.agent_id, "state": state, "ctx_pct": pct, "at": _iso(now)})
+        if renewing:
+            self._renew_settle(renewing, mem, now)
         self.reg.save_memory(spec.slug, mem)
         self._report(spec, now, status, facts)
         self.ring_doorbells(spec, status, mem)

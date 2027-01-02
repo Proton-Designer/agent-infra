@@ -278,18 +278,18 @@ def test_a_changed_file_sends_only_the_kinds_that_use_it_back_to_practice(tmp_pa
     for kind in control.FILES:
         for who in LEADS:
             control.switch(state, kind, who, True, root)
-    assert on_kinds(state, root) == ["trim", "folders", "caches"]
+    assert on_kinds(state, root) == ["trim", "folders", "caches", "refresh"]
     with (root / "foundry/ship/worktrees.py").open("a") as f:
         f.write("# a new rule\n")
-    assert on_kinds(state, root) == ["trim"]
+    assert on_kinds(state, root) == ["trim", "refresh"]
     control.switch(
         state, "folders", LEADS[0], True, root
     )  # one lead is not enough for the new code
-    assert on_kinds(state, root) == ["trim"]
+    assert on_kinds(state, root) == ["trim", "refresh"]
     control.switch(state, "folders", LEADS[1], True, root)
-    assert on_kinds(state, root) == ["trim", "folders"]
+    assert on_kinds(state, root) == ["trim", "folders", "refresh"]
     (root / "scripts/disk_sweep.py").unlink()
-    assert on_kinds(state, root) == []
+    assert on_kinds(state, root) == ["refresh"]
 
 
 def test_the_environment_can_only_hold_an_action_back(rig):  # noqa: F811
@@ -326,7 +326,7 @@ def test_a_kind_the_installed_job_holds_is_not_said_to_be_on(tmp_path, monkeypat
     )
     got = control.switches(tmp_path)
     assert {k: (v["on"], v["held"]) for k, v in got.items()} == {
-        "trim": (False, "practice"), "folders": (True, ""), "caches": (False, "off")}  # fmt: skip
+        "trim": (False, "practice"), "folders": (True, ""), "caches": (False, "off"), "refresh": (True, "")}  # fmt: skip
     installed(trim="", folders="on", caches="")  # installed again
     assert all(v["on"] for v in control.switches(tmp_path).values())
     plist.write_text("<plist cut short")
