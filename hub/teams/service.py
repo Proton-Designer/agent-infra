@@ -1129,7 +1129,8 @@ async def add_member(
         await audit(c, ctx.agent_id, "team.member.add", team["id"], {"agent": agent_id})
     await cm.emit(state, db, "team.updated", {"team_id": team["id"]}, team["id"])
     await provision.announce_run(state, db, run, team["host"])
-    await _say(db, state, team, f"{title} joined under {_called(rows, parent)}.")
+    by = "" if cm.is_owner(ctx) else f", added by {_called(rows, ctx.agent_id)}"
+    await _say(db, state, team, f"{title} joined under {_called(rows, parent)}{by}.")
     return next(m for m in await _members(db, team["id"]) if m["agent_id"] == agent_id)
 
 

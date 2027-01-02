@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from mcp.server.mcpserver import Context
 from pydantic import Field
@@ -489,6 +489,39 @@ async def resume_team(
     return _lead_pause_out(
         await service.lead_lifecycle(state.db, state, who, team, "resume", reason)
     )
+
+
+@tool(
+    "Team LEAD only, for your OWN team: add one agent that reports to you. The hub starts it like any member; the team's limit "
+    "applies, Ayman sees in the team room that you added it and can remove it.",
+    public=False,
+)
+async def team_add_member(
+    ctx: Context,
+    team: Annotated[str, Field(max_length=80)],
+    role_title: Annotated[
+        str, Field(min_length=1, max_length=80, description="what it is called in the team")
+    ],
+    role_key: Literal["engineer", "reviewer", "researcher", "manager", "custom"] = "engineer",
+    model: Literal["fable", "opus", "sonnet", "haiku"] = "sonnet",
+) -> dict[str, Any]:
+    who, state = hub_ctx(ctx)
+    row = await cm.visible_team(state.db, who, team)
+    if not await cm.is_lead(state.db, who, row):
+        raise HubError(403, "only this team's own lead adds to it with this tool")
+    spec = {
+        "role_title": role_title,
+        "role_key": role_key,
+        "model": model,
+        "parent_agent_id": who.agent_id,
+    }
+    m = await service.add_member(state.db, state, who, row["id"], spec)
+    return {
+        "team": row["id"],
+        "agent_id": m["agent_id"],
+        "role_title": m["role_title"],
+        "model": m["model"],
+    }
 
 
 @tool(
