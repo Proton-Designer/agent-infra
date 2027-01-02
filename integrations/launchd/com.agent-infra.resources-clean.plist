@@ -14,10 +14,8 @@
   <key>WorkingDirectory</key><string>__REPO__</string>
   <key>EnvironmentVariables</key>
   <dict>
-    <key>RESOURCES_CLEAN_TRIM</key><string>__TRIM__</string>
     <key>RESOURCES_CLEAN_KEEP_IMAGES_FILE</key><string>__KEEP_FILE__</string>
     <key>RESOURCES_CLEAN_IMAGE_NAMES</key><string>__IMAGE_NAMES__</string>
-    <key>RESOURCES_CLEAN_FOLDERS</key><string>__FOLDERS__</string>
     <key>RESOURCES_CLEAN_CACHES</key><string>__CACHES__</string>
     <key>PATH</key><string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
   </dict>
