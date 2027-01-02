@@ -2544,6 +2544,8 @@ class TeamSupervisor:
             ours not in TEAM_STATES
             or theirs not in TEAM_STATES
             or ours == theirs
+            # its lead's pause_team is written on the hub only, by design: the host never pauses an adopted team
+            or (spec.adopted and theirs == "paused")
             or float(held.get("resume_at") or 0) > now
         ):
             self._record_differs.pop(spec.slug, None)

@@ -120,6 +120,15 @@ def test_a_difference_that_ends_and_comes_back_is_counted_anew(tmp_path):
     assert len(sup.api.sent) == 1
 
 
+@pytest.mark.parametrize(("mode", "said"), [("managed", 1), ("adopted", 0)])
+def test_a_pause_by_the_lead_of_an_adopted_team_is_on_the_hub_only(tmp_path, mode, said):
+    spec, sup = _sup(tmp_path)
+    spec = replace(spec, mode=mode, session="agent-infra")
+    sup.api.status = "paused"
+    passes(sup, spec, 0, 3600)
+    assert len(sup.api.sent) == said
+
+
 def test_the_budget_never_pauses_an_adopted_team(tmp_path, monkeypatch):
     from hub_teams import budget, guard
     from tests.hub_teams import test_budget
