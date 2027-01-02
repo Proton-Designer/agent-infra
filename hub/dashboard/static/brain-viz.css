@@ -65,7 +65,8 @@
   .bv-panel.open { transform:none; }
   .bv-panel .bv-collapse { display:none; }
   .bv-body.collapsed { grid-template-columns:minmax(0,1fr); }
-  .bv-toolbar { flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none; } .bv-toolbar > * { flex:none; } .bv-toolbar > button { min-height:44px; }
+  .bv-toolbar { flex-wrap:wrap; }  /* every choice in sight: a row that scrolled sideways read as cut off */
+  .bv-toolbar > * { flex:none; } .bv-toolbar > button { min-height:44px; }
   .bv-chips { flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none; max-height:none; pointer-events:auto; } .bv-chip { flex:none; } .bv-legend { display:none; }
   .bv-card { bottom:54px; max-height:44%; }
   .bv-status { bottom:50px; } .bv-hint2d { bottom:78px; }

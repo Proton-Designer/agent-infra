@@ -326,7 +326,9 @@ button.copy { min-height:26px; padding:0 8px; font-size:11.5px; border-radius:6p
 .sys-more { display:none; }
 /* phone: one row under the title that scrolls sideways; the explanation is held to the screen's width (fixed: the row's scroller cannot clip it) */
 @media (max-width:760px) {
-  .status .pills { flex:1; flex-wrap:nowrap; justify-content:flex-start; overflow-x:auto; scrollbar-width:none; }
+  .status .pills { flex:1; flex-wrap:nowrap; justify-content:flex-start; overflow-x:auto; scrollbar-width:none; gap:4px; }
+  /* all four fit a 390 px phone */
+  .status .tp { font-size:12px; } .status .tp > .pl { padding-left:8px; gap:4px; } .status .pl-i { min-width:18px; padding:0 6px 0 2px; }
   .status > .sys-pill { flex:none; } /* its summary is hidden: it must not take half the row (TASK-178 gave it flex:1) */
   /* flex-start: its "auto" top is the pill's top, so the margin puts it BELOW the pill (centred, it covered the pill) */
   .tp-tip { position:fixed; top:auto; align-self:flex-start; left:12px; right:12px; width:auto; margin-top:38px; }

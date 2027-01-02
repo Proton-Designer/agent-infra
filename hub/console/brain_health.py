@@ -21,7 +21,7 @@ STATES = ("open", "dismissed", "resolved")
 _NOTE_ID = re.compile(r"[A-Za-z0-9_-]{1,80}")  # a Drive id
 _FINDING = re.compile(r"^[0-9a-f]{24}$")
 OFF = {
-    "unconfigured": "The hub has no brain service token configured (HUB_BRAIN_SERVICE_TOKEN_FILE).",
+    "unconfigured": "The hub has no brain service token configured, so this cannot be shown yet.",
     "off": "These views are off on brain-mcp (BRAIN_ADMIN_VIEWS=1 turns them on).",
     "unauthorized": "brain-mcp refused the hub's service token.",
     "unreachable": "brain-mcp did not answer.",
