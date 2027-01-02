@@ -58,6 +58,13 @@ def test_the_phone_home_in_a_browser(monkeypatch, width: int, height: int, asks:
         page.origin = base
         qa.login(page, base, owner)
         page.size(width, height, True)
+        # a computer carries and asks for nothing of the phone's
+        sent = page.js("fetch('/dashboard/home-next').then(r => r.text())")
+        assert (
+            'id="ph-data" hidden data-say' not in sent
+            and "data-card=" not in sent
+            and 'data-qa="ph-wait"' in sent
+        )
         page.goto(f"{base}/dashboard/home-next", 2.0)
         wide = "document.documentElement.scrollWidth"
         assert page.js(wide) <= width
@@ -163,6 +170,52 @@ def test_the_box_keeps_the_words_until_the_hub_has_them_and_a_refusal_shows_on_t
         qa.until(
             page, "!!document.querySelector('#ph-card [data-qa=ph-error]')", "why, on the card"
         )
+    finally:
+        qa.stop(browser)
+        qa.stop(hub)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+@pytest.mark.parametrize("width,height", [(390, 844), (1280, 800)])
+def test_the_widgets_add_a_note_link_opens_the_scratch_pad(width: int, height: int) -> None:
+    exe = find_browser()
+    if not exe:
+        pytest.skip("no browser")
+    tmp = Path(tempfile.mkdtemp(prefix="phone-note-")).resolve()
+    hub = browser = None
+    try:
+        db = tmp / "hub.db"
+        owner = qa.hub_cli(tmp, db, "init")
+        qa.hub_cli(tmp, db, "agent", "create", "pal", "--kind", "sdk_worker", "--tier", "local")
+        _seed(db, 4, 3)
+        hub, port = qa.start_hub_free(tmp, db)
+        base = f"http://127.0.0.1:{port}"
+        browser = qa.start_browser(exe, tmp, 0)
+        page = qa.Page(qa.browser_port(tmp, browser))
+        page.origin = base
+        qa.login(page, base, owner)
+        page.size(width, height, width < 760)
+        page.goto(f"{base}/dashboard/activity", 0.5)  # the widget's link opens the page anew
+        page.goto(f"{base}/dashboard#scratch", 2.0)
+        pad = "document.getElementById('scratch').getBoundingClientRect()"
+        seen = f"(() => {{ const r = {pad}; return r.height > 0 && r.top < innerHeight && r.bottom > 0; }})()"
+        qa.until(page, seen, "the scratch pad on screen")
+        if width < 760:
+            qa.until(page, "document.activeElement.id === 'ph-text'", "the box ready to type")
+            assert page.js("document.getElementById('ph-text').placeholder") == "Add to scratch pad"
+            page.type_text("#ph-text", "a note from the widget")
+            page.click("#ph-ask [type=submit]")
+            qa.until(page, "document.getElementById('pad-list').textContent.includes('a note from the widget')", "kept")  # fmt: skip
+            # pressed again while Home is already open: only the address changes
+            page.js(
+                "document.getElementById('ph-mj').click(); history.replaceState(history.state, '', '/dashboard'); 1"
+            )
+            assert page.js("!document.querySelector('.hx.ph-notes')")
+            page.js("location.hash = 'scratch'; 1")
+            qa.until(page, "!!document.querySelector('.hx.ph-notes') && document.activeElement.id === 'ph-text'", "open again")  # fmt: skip
+        else:
+            assert page.js("!document.querySelector('.ph-notes') && getComputedStyle(document.getElementById('ph')).display === 'none'")  # fmt: skip
+        assert not page.problems, page.problems
     finally:
         qa.stop(browser)
         qa.stop(hub)

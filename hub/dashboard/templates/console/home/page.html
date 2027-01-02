@@ -2,7 +2,7 @@
 {% block title %}Home · Agent Hub{% endblock %}
 {% block styles %}<link rel="stylesheet" href="{{ asset('teams.css') }}"><link rel="stylesheet" href="{{ asset('home.css') }}"><link rel="stylesheet" href="{{ asset('plan.css') }}"><link rel="stylesheet" href="{{ asset('board-next.css') }}"><link rel="stylesheet" href="{{ asset('home-next.css') }}"><link rel="stylesheet" href="{{ asset('home-map.css') }}"><link rel="stylesheet" href="{{ asset('claude.css') }}"><link rel="stylesheet" href="{{ asset('home-stream.css') }}"><link rel="stylesheet" href="{{ asset('home-phone.css') }}">{% endblock %}
 {% block content %}
-<div class="nb hx{{ ' stream' if b.stream }}{{ ' phone' if b.phone }}">
+<div class="nb hx{{ ' stream' if b.stream }}{{ ' phone' if b.phone_on }}">
 <section class="h-map" id="h-map" aria-label="Your hub, live">
 <div class="h-hello">
 <div><p class="n-foot">{{ b.date }}</p>{% if b.stream %}<h2 class="h-big st-only" id="st-say" data-qa="stream-say">{{ b.stream.headline }}</h2>{% endif %}<h2 class="h-big{{ ' st-hide' if b.stream }}">{{ b.greeting }}</h2><p class="h-mapsay" id="h-mapsay" data-qa="map-say"></p></div>
@@ -18,8 +18,8 @@
 <div id="hm-reply" class="hx-region" hx-get="/dashboard/fragments/home/reply" hx-trigger="refresh, every 8s" hx-swap="innerHTML">{% if reply %}{% with error = None %}{% include "console/_home_reply.html" %}{% endwith %}{% endif %}</div>
 {% include "console/home/_pad_box.html" %}
 {% include "console/home/_body.html" %}
-{% if b.phone %}{% include "console/home/_phone.html" %}{% endif %}
+{% if b.phone_on %}{% include "console/home/_phone.html" %}{% endif %}
 </div>
 <aside id="t-drawer" class="t-drawer h-drawer" role="dialog" aria-modal="true" aria-label="Details" hidden></aside><div class="t-scrim" hidden></div>
 {% endblock %}
-{% block scripts %}<script src="{{ asset('teams_tree.js') }}"></script><script src="{{ asset('teams.js') }}"></script><script src="{{ asset('home.js') }}"></script><script src="{{ asset('board-next.js') }}"></script><script src="{{ asset('home-next.js') }}"></script><script src="{{ asset('home-map.js') }}"></script><script src="{{ asset('newtask.js') }}"></script>{% if b.stream %}<script src="{{ asset('home-stream.js') }}"></script>{% endif %}{% if b.phone %}<script src="{{ asset('home-phone.js') }}"></script>{% endif %}{% endblock %}
+{% block scripts %}<script src="{{ asset('teams_tree.js') }}"></script><script src="{{ asset('teams.js') }}"></script><script src="{{ asset('home.js') }}"></script><script src="{{ asset('board-next.js') }}"></script><script src="{{ asset('home-next.js') }}"></script><script src="{{ asset('home-map.js') }}"></script><script src="{{ asset('newtask.js') }}"></script>{% if b.stream %}<script src="{{ asset('home-stream.js') }}"></script>{% endif %}{% if b.phone_on %}<script src="{{ asset('home-phone.js') }}"></script>{% endif %}{% endblock %}

@@ -43,7 +43,7 @@ PRESSES: dict[str, dict[str, Any]] = {
     "message": {"project": "x", "text": "t"},
     "project/new": {"name": "Garden"},
 }
-READS = ("", "/body", "/project/new", "/project/x", "/ask/ask%3Ax")
+READS = ("", "/body", "/phone", "/project/new", "/project/x", "/ask/ask%3Ax")
 
 
 def now() -> datetime:
@@ -624,6 +624,20 @@ async def test_both_owner_pickers_offer_the_same_people_and_grey_the_ones_from_o
     assert "builder" in offered and "spectre" not in offered  # no check of owners takes it
     menu = (await c.get("/dashboard/board/owners")).text
     assert "cannot take tasks yet" in menu and "agent:redteam" not in menu
+
+
+async def test_the_phones_words_are_fetched_by_a_phone_and_not_sent_with_the_page(hub, c):
+    from hub.console import stream_view
+
+    await project(hub, "x", "Xylophone")
+    await stream_view.choose(hub.db, True)
+    await stream_view.choose(hub.db, True, stream_view.PHONE_KEY)
+    page = await get(c)
+    theirs = 'id="ph-data" hidden data-say'
+    assert 'id="ph"' in page and theirs not in page and "data-card=" not in page
+    assert theirs in await get(c, "/phone") and theirs not in await get(c, "/body")
+    await stream_view.choose(hub.db, False, stream_view.PHONE_KEY)
+    assert "data-off" in await get(c, "/phone") and 'id="ph"' not in await get(c)
 
 
 # ---- the phone's card

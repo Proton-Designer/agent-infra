@@ -97,8 +97,6 @@ async def _body_data(request: Request, v: view.Ctx) -> dict[str, Any]:
         # only a chat row can be "only to read", and each of those may be dismissed
         b["read_dismissable"] = [x["row"] for x in b["stream"]["read"] if x["row"]]
         b["phone_on"] = await stream_view.on(v.db, stream_view.PHONE_KEY)
-        if b["phone_on"]:
-            b["phone"] = stream_view.phone(b)
     return {
         "b": b,
         "part": "work" if work else "",
@@ -258,6 +256,17 @@ async def style(
 @router.get("/home-next/body", response_class=HTMLResponse)
 async def body(request: Request, ctx: AuthContext = Depends(_reader)) -> HTMLResponse:
     return await _body(request, ctx)
+
+
+@router.get("/home-next/phone", response_class=HTMLResponse)
+async def phone_data(request: Request, ctx: AuthContext = Depends(_reader)) -> HTMLResponse:
+    """What the four screens of a phone show. Only the phone asks, so the page itself says nothing twice."""
+    data = await _body_data(request, await _load(request, ctx))
+    b = data["b"]
+    if not b.get("stream") or not b["phone_on"]:
+        return HTMLResponse('<div id="ph-data" hidden data-off="1"></div>')
+    b["phone"] = stream_view.phone(b)
+    return render(request, "console/home/_phone_data.html", **data)
 
 
 @router.get("/home-next/ask/{key}", response_class=HTMLResponse)

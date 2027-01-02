@@ -1,4 +1,5 @@
-{# HOME-PHONE: what static/home-phone.js puts on the four screens. Redrawn with the body; no ids here (the script copies it). #}
+{# HOME-PHONE: what static/home-phone.js puts on the four screens, fetched by a phone only (/home-next/phone), at first and after
+   each redraw of the body. #}
 {% set p = b.phone %}
 <div id="ph-data" hidden data-say="{{ p.say }}" data-sub="{{ p.sub }}"{% if p.plan is not none %} data-plan="{{ p.plan }}"{% endif %}{% if p.plan_old %} data-plan-old="1"{% endif %}>
 {% for c in p.cards %}<b data-card="{{ c.key }}" data-title="{{ c.title }}" data-under="{{ c.under }}"></b>{% endfor %}

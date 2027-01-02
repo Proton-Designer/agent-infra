@@ -7,7 +7,7 @@
 {% if error %}<p class="n-note bad" role="alert">{{ error }}</p>{% endif %}
 {% if sent %}<p class="n-note" role="status" data-qa="ny-sent">{{ sent }}</p>{% endif %}
 {% if b.stream %}{% include "console/home/_stream_data.html" %}{% set gates = b.stream.lanes|map(attribute="gates")|sum(start=[])|map(attribute="key")|list %}{% else %}{% set gates = [] %}{% endif %}
-{% if not work %}{% if b.phone %}{% include "console/home/_phone_data.html" %}{% endif %}<div class="h-cols"><div class="h-mainc">
+{% if not work %}<div class="h-cols"><div class="h-mainc">
 {% if b.stream %}<div class="st-quiet st-only" data-qa="st-quiet">
 {% set later = b.later|rejectattr("key", "in", gates)|list %}
 {% if b.stream.read or later %}<button type="button" class="n-link" id="st-q-read" data-st-open="read" aria-expanded="false">To read {{ b.stream.read|length + later|length }}</button>{% endif %}

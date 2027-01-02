@@ -1,4 +1,5 @@
-/* HOME-PHONE: the four screens of Home on a phone. The words come from #ph-data (redrawn every 30 s with the body); this frame is
+/* HOME-PHONE: the four screens of Home on a phone. The words come from #ph-data, which only a phone fetches: at first, and after
+   each redraw of the body (every 30 s and after a press). This frame is
    not redrawn, so the screen, the card and typed words stay. A card is the answer drawer's data, loaded once until it is answered
    or put later. "Later" only changes the order here: it answers and hides nothing. */
 (function () {
@@ -54,9 +55,25 @@
     [].forEach.call(from.childNodes, function (n) { into.appendChild(n.cloneNode(true)); });
     window.htmx.process(into);
   }
+  var loading = false, again = false, retry = 0;
+  function load() {  /* one at a time; a change while one is under way asks once more after it */
+    if (loading) { again = true; return; }
+    loading = true; clearTimeout(retry);
+    var done = function () {
+      loading = false;
+      if (data() && data().hasAttribute("data-say")) apply(); else if (!data() || !data().hasAttribute("data-off")) failed();
+      if (again) { again = false; load(); }
+    };
+    window.htmx.ajax("GET", "/dashboard/home-next/phone", { target: "#ph-data", swap: "outerHTML" }).then(done, done);
+  }
+  function failed() {  /* nothing came: say so where "Loading" stood and ask again */
+    var w = ph.querySelector('[data-qa="ph-wait"] p');
+    if (w) w.textContent = "Could not load. Trying again.";
+    retry = setTimeout(load, 8000);
+  }
   function apply() {
     var d = data();
-    if (!d) return;
+    if (!d || !d.hasAttribute("data-say")) return;
     id("ph-say").textContent = d.getAttribute("data-say"); id("ph-sub").textContent = d.getAttribute("data-sub");
     var pct = d.getAttribute("data-plan"), ring = id("ph-ring");
     ring.hidden = pct === null;
@@ -107,8 +124,8 @@
         });
         body.appendChild(b);
       });
-      var rest = data().querySelector('[data-ph="rest"]');
-      [].forEach.call(rest.childNodes, function (n) { body.appendChild(n.cloneNode(true)); });
+      var rest = data() && data().querySelector('[data-ph="rest"]');
+      if (rest) [].forEach.call(rest.childNodes, function (n) { body.appendChild(n.cloneNode(true)); });
       window.htmx.process(body);
     }
     sheet.hidden = false; id("ph-close").focus();
@@ -188,12 +205,20 @@
   }
   if (window.visualViewport) { window.visualViewport.addEventListener("resize", fit); window.visualViewport.addEventListener("scroll", fit); }
   window.addEventListener("resize", fit);
-  function start() { if (!small.matches) return; fit(); apply(); }
+  /* /dashboard#scratch (the iPhone widget's "Add a note"): the notes open and the box takes the next words. A computer goes to its
+     scratch pad by the address alone. */
+  function asked() {
+    if (!small.matches || location.hash !== "#scratch") return;
+    go(0); mode(true); page.classList.add("ph-notes"); above();
+    /* after the browser's own move to "#scratch", which takes the focus to the page */
+    var take = function () { setTimeout(function () { above(); id("ph-text").focus({ preventScroll: true }); }, 100); };
+    if (doc.readyState === "complete") take(); else window.addEventListener("load", take, { once: true });
+  }
+  window.addEventListener("hashchange", asked);
+  function start() { if (!small.matches) return; fit(); load(); asked(); }
   small.addEventListener("change", start);
   doc.addEventListener("htmx:afterSettle", function (e) {
-    if (!small.matches) return;
-    if (e.target && e.target.id === "ph-card") return;
-    apply();
+    if (small.matches && e.target && e.target.id === "hx-root") load();  /* the body was drawn anew: so is the phone's copy */
   });
   start();
 })();
