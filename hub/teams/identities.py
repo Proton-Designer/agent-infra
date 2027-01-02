@@ -80,7 +80,9 @@ async def create_agent(
         " WHERE m.agent_id=? AND m.removed_at IS NULL",
         (aid,),
     )
-    if reserved is None or not aid.startswith(reserved["team_id"] + "-"):
+    # one that moved here or was brought back keeps its id (hub.teams.moves): the host then gets "exists" and takes it over
+    known = await db.fetchone("SELECT 1 FROM agents WHERE id=? AND revoked_at IS NULL", (aid,))
+    if reserved is None or not (known or aid.startswith(reserved["team_id"] + "-")):
         raise await _deny(
             db,
             ctx,

@@ -36,6 +36,11 @@ def owner_label(agent_id: str, name: str | None = None) -> str:
     return f"{shown} ({agent_id})"
 
 
+def unlabelled(full: str) -> str:
+    """The name in what `personas.labelled` made: what the chat is called, without the connector it speaks through."""
+    return full.rpartition(" · persona")[0] or full
+
+
 def shown_id(agent_id: str, name: str | None) -> str:
     """The id to print beside a name that is laid out separately: "" when the name already is the id."""
     return "" if plain(name).casefold() in ("", agent_id) else agent_id

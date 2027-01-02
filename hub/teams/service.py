@@ -857,24 +857,30 @@ MEMBER_ACTIONS = ("stop", "resume")
 
 
 async def stopped_members(db: Database, team_id: str) -> set[str]:
-    """TEAMS-MEMBER-STOP: the members whose LAST finished stop/resume run was a stop (a team Stop or Start clears them all). Derived from the run history: nothing else stores it."""
+    """TEAMS-MEMBER-STOP: the members whose LAST finished stop/resume run was a stop (a team Stop or Start clears them all). Derived
+    from the run history: nothing else stores it. An edit run that brought an agent in says how it arrived, and counts from the
+    moment it was asked for: a stop Ayman gave before a move is not lost while the host is still at it."""
     rows = await db.fetchall(
         "SELECT p.action, p.detail FROM provision_runs p WHERE p.team_id=? AND p.step='_run' AND p.state='requested'"
-        " AND p.action IN ('start','stop','member_stop','member_resume') AND EXISTS (SELECT 1 FROM provision_runs q"
-        " WHERE q.run_id=p.run_id AND q.step='_run' AND q.state='succeeded') ORDER BY p.at, p.rowid",
+        " AND (p.action='edit' OR (p.action IN ('create','start','stop','member_stop','member_resume') AND EXISTS (SELECT 1"
+        " FROM provision_runs q WHERE q.run_id=p.run_id AND q.step='_run' AND q.state='succeeded'))) ORDER BY p.at, p.rowid",
         (team_id,),
     )
     out: set[str] = set()
     for r in rows:
-        if r["action"] in ("start", "stop"):
-            out.clear()  # the whole team went down (nothing is "stopped by hand" then) or Start brought every member back
+        if r["action"] in ("create", "start", "stop"):
+            out.clear()  # the whole team went down (nothing is "stopped by hand" then) or a start brought every member back
             continue
         try:
-            who = str((json.loads(r["detail"] or "{}").get("options") or {}).get("member") or "")
+            opts = json.loads(r["detail"] or "{}").get("options") or {}
         except ValueError:
             continue
+        if r["action"] == "edit":
+            who, held = str(opts.get("arrived") or ""), opts.get("stopped") is True
+        else:
+            who, held = str(opts.get("member") or ""), r["action"] == "member_stop"
         if who:
-            (out.add if r["action"] == "member_stop" else out.discard)(who)
+            (out.add if held else out.discard)(who)
     return out
 
 
