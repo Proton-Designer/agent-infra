@@ -12,6 +12,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from brain.parser import domain_for, in_restricted
+
 STATES = ("open", "dismissed", "resolved")
 _ID = re.compile(r"^[0-9a-f]{24}$")
 # said instead of an empty list: "nothing found" and "cannot look" are different answers
@@ -73,6 +75,49 @@ def read(
                 {"id": i, "kind": k, "notes": note.split(), "state": shown, "first_seen": first, "last_seen": last}
             )  # fmt: skip
     return out[:limit]
+
+
+# what a pass should take first: what misleads a reader, then what is hard to find, then what only somebody else may decide
+WORST_FIRST = ("dead_link", "stale_abstract", "stale_marker", "orphan", "exporter_only", "oversize")
+
+
+def worklist(state_path: str, limit: int = 10) -> dict[str, Any] | None:
+    """The librarian's open findings, worst first and oldest first within a kind, each with its notes' titles. A finding about a
+    private or restricted note (or one the index cannot place) is not listed, only counted. None: no findings store here."""
+    found = read(state_path, limit=100_000)
+    if found is None:
+        return None
+    titles = _open_titles(state_path)
+    rank = {k: n for n, k in enumerate(WORST_FIRST)}
+    found.sort(key=lambda f: (rank.get(f["kind"], len(rank)), f["first_seen"], f["id"]))
+    shown = [f for f in found if f["notes"] and all(n in titles for n in f["notes"])]
+    counts: dict[str, int] = {}
+    for f in shown:
+        counts[f["kind"]] = counts.get(f["kind"], 0) + 1
+    return {
+        "findings": [
+            {"kind": f["kind"], "since": f["first_seen"], "notes": [{"id": n, "title": titles[n]} for n in f["notes"]]}
+            for f in shown[:limit]
+        ],
+        "open_by_kind": counts,
+        "not_listed": len(found) - len(shown),
+    }  # fmt: skip
+
+
+def _open_titles(state_path: str) -> dict[str, str]:
+    """{drive id: title} of the notes the librarian may be told of: indexed, not private, not in a restricted domain."""
+    db = sqlite3.connect(f"file:{Path(state_path).expanduser()}?mode=ro", uri=True, timeout=2)
+    try:
+        cols = {r[1] for r in db.execute("PRAGMA table_info(files)")}
+        domain = "domain" if "domain" in cols else "NULL"
+        rows = db.execute(f"SELECT id, name, path, private, {domain} FROM files").fetchall()  # noqa: S608 (fixed names)
+    finally:
+        db.close()
+    return {
+        i: name.removesuffix(".md")
+        for i, name, path, private, dom in rows
+        if not private and path and not in_restricted(domain_for(path)) and not in_restricted(dom or "")
+    }  # fmt: skip
 
 
 def dismiss(state_path: str, finding_id: str) -> bool:

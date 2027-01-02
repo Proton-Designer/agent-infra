@@ -11,7 +11,7 @@ import pytest
 from hub.agents import owner_view_lost, personas
 from hub.agents import service as agents
 from hub.auth import scopes as sc
-from hub.console import answerable, needs_card
+from hub.console import answerable, needs_card, owner_view
 from hub.db.util import new_id, now
 from hub.delivery import plan
 from hub.mcp import tool_lists
@@ -413,3 +413,23 @@ def test_a_question_that_points_back_takes_the_sentence_before_it():
 def test_a_report_with_no_question_mark_stays_whole():
     report = "The shelves are up and the boxes are labelled. Still made-up names only, please."
     assert answerable.asking_sentence(report) == report
+
+
+async def test_a_widget_link_opens_where_the_console_is_served(tmp_path):
+    public = "https://hub.example.net"
+    async with open_env(tmp_path) as env:
+        await set_up(env)
+        async with env.session(LOCAL) as s:
+            bad, out = await call(s, "send", to_agent="ayman", text="Pick the shelf colour?")
+            assert not bad, out
+        was = env.app.state.settings
+        for changed, base in (
+            ({"public_enabled": True, "os_public_enabled": True, "public_base_url": public}, public),
+            ({"public_enabled": True, "os_public_enabled": False, "public_base_url": public}, owner_view.BASE),
+            ({"public_enabled": False, "public_base_url": public}, owner_view.BASE),
+            ({"public_enabled": True, "public_base_url": ""}, owner_view.BASE),
+        ):  # fmt: skip
+            env.app.state.settings = was.model_copy(update=changed)
+            got = await owner_view.needs(env.app.state.db, env.app.state)
+            assert got["items"][0]["link"].startswith(f"{base}/dashboard"), changed
+        env.app.state.settings = was

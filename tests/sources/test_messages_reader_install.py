@@ -166,6 +166,7 @@ def mac(tmp_path: Path) -> Mac:
     return made
 
 
+@pytest.mark.guard
 def test_the_sums_in_install_sh_are_those_of_the_files():
     """After a change of a file: integrations/messages-reader/sums.sh."""
     text = (FOLDER / "install.sh").read_text()

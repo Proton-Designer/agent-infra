@@ -6,7 +6,7 @@ indexer's and brain-mcp's, which stay exactly drive.readonly (brain/auth.py is u
 
 Google Docs are edited IN PLACE through the Docs API (brain/write_docs.py, scope `documents` on the same service account): edit_note and set_frontmatter change only the
 characters / header paragraphs involved; update_note on a Doc stays a whole-Doc rewrite from markdown (new content only).
-Run: `uv run python -m brain.write_mcp` (stdio). Tools: note_info, update_note, edit_note, set_frontmatter, rename_note, move_note. Hard limits:
+Run: `uv run python -m brain.write_mcp` (stdio). Tools: open_findings (read only), note_info, update_note, edit_note, set_frontmatter, rename_note, move_note. Hard limits:
 - every call: the file (and for a move both parents) must have the Atlas folder as an ancestor, and must not be trashed;
 - NO create, trash, delete, permission or sharing tools exist (the service account has no storage quota; new notes stay on the connector);
 - update_note, edit_note and set_frontmatter refuse when the file changed since `expected_modified_time` (no lost edits);
@@ -26,9 +26,11 @@ import re
 import time
 from collections.abc import Callable, MutableMapping
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Annotated, Any, Protocol
 
-from brain import ace, proposals, usage, v2, visibility, write_guard
+from pydantic import Field
+
+from brain import ace, findings, proposals, usage, v2, visibility, write_guard
 from brain.docs import normalize_export
 from brain.parser import parse_note
 from brain.write_docs import (
@@ -804,6 +806,11 @@ class Writer:
         }
 
 
+def _state_path() -> str:
+    """The indexer's state db: the setting when there is one, else where production keeps it."""
+    return os.environ.get("BRAIN_STATE_PATH") or str(layout().indexer_db)
+
+
 def build_server(writer: Writer, proposals_db: str | None = None):
     """`proposals_db` (TASK-246, BRAIN_PROPOSALS=1): this server is the single writer that applies proposed changes."""
     from mcp.server.mcpserver import MCPServer
@@ -820,6 +827,14 @@ def build_server(writer: Writer, proposals_db: str | None = None):
         ) as e:  # a Drive failure: say what kind, never a stack trace or a credential
             status = getattr(getattr(e, "resp", None), "status", "")
             return {"error": "drive_error", "message": f"{type(e).__name__} {status}".strip()}
+
+    @mcp.tool()
+    async def open_findings(limit: Annotated[int, Field(ge=1, le=50)] = 10) -> dict[str, Any]:
+        """What the indexer found wrong with notes and is still open, worst first: dead links, stale abstracts, stale markers,
+        orphans, notes only an export links to, oversize notes. Kind, note ids and titles, since when. Notes in restricted domains
+        are not listed. Read only: a finding closes by itself once the note is mended."""
+        got = await asyncio.to_thread(findings.worklist, _state_path(), limit)
+        return got if got is not None else {"error": "unavailable", "message": findings.UNAVAILABLE}
 
     @mcp.tool()
     async def note_info(file_id: str) -> dict[str, Any]:
