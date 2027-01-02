@@ -8,6 +8,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
 from hub_teams import history
 from hub_teams.resources import store
 from hub_teams.supervisor import TeamSupervisor
@@ -122,6 +124,31 @@ def test_the_leads_hear_of_room_and_ayman_of_a_machine_about_to_stop(tmp_path):
         sup.clock = lambda at=at: at.timestamp()
         sup.check_memory(SimpleNamespace())
     assert sent == ["lead failed", "agent-hub-2-lead-1", "ayman"]
+
+
+@pytest.mark.parametrize(
+    "host,ordinary",
+    [("mini", ["lead", "agent-hub-2-lead-1"]), ("macbook", ["ayman"])],
+)
+def test_the_warning_goes_to_who_can_close_something_there(tmp_path, monkeypatch, host, ordinary):
+    monkeypatch.delenv(
+        "HUB_ALWAYS_ON_MACHINES", raising=False
+    )  # the MacBook's supervisor has no such setting
+    monkeypatch.delenv("RESOURCES_SWITCH_APPROVERS", raising=False)
+    sent: list[tuple[str, bool]] = []
+    sup: Any = TeamSupervisor.__new__(TeamSupervisor)
+    sup.host, sup.log = host, lambda *a, **kw: None
+    sup.api = SimpleNamespace(send_dm=lambda to, line, data: sent.append((to, data["urgent"])))
+    sup.reg, at = SimpleNamespace(base=tmp_path), T0
+    for kw in ({"swap_used": 11 * GIB, "mem_total": 24 * GIB}, {"pressure": 4}):
+        for _ in range(4):
+            at += timedelta(seconds=300)
+            history.append(tmp_path / history.FILE, calm(at, **kw))
+        store.write(tmp_path, {"v": 1, "at": at.isoformat()})
+        sup.clock = lambda at=at: at.timestamp()
+        sup.check_memory(SimpleNamespace())
+        sup.check_memory(SimpleNamespace())  # once a day, whoever hears it
+    assert sent == [*((who, False) for who in ordinary), ("ayman", True)]
 
 
 def test_an_hour_of_calm_does_not_make_it_news_again(tmp_path):

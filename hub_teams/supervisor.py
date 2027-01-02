@@ -1961,9 +1961,11 @@ class TeamSupervisor:
         now = self.clock()
 
         def send(line: str, data: dict[str, Any]) -> None:
-            """Room that runs short is the leads' to act on; Ayman hears when the machine is about to stop."""
+            """Room that runs short is the leads' to act on, on a machine where they can; Ayman hears when that one is about to
+            stop, and all of their own Mac's: a plain message, which never rings the phone (attention.py: no class, no push)."""
             failed: Exception | None = None
-            to = ("ayman",) if data["urgent"] else resource_control.approvers()
+            theirs = self.host.lower() not in history.leads_hosts()
+            to = ("ayman",) if data["urgent"] or theirs else resource_control.approvers()
             for who in to:
                 try:
                     self.api.send_dm(who, line, data)

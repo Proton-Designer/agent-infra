@@ -2,7 +2,8 @@
 nothing could say what grows. Lines go to `health.jsonl` in the supervisor's folder (numbers and the short process names of the
 machine report, never a command line): every minute from the resources program (hub_teams/resources/), every 5 minutes from the
 supervisor when that program is not running. Kept 30 days: every line for 48 h, then one per 5 minutes. When a figure stays over
-its line for 15 minutes, the two Agent Hub leads hear it (Ayman when macOS says critical), at most once a day: swap and compressed memory hover around a line by nature, so coming back under it does not
+its line for 15 minutes, the two Agent Hub leads hear it (Ayman when macOS says critical, and always for a Mac of their own, where
+no agent can close anything), at most once a day: swap and compressed memory hover around a line by nature, so coming back under it does not
 make the next crossing news. It warns only: nothing is stopped or removed.
 
 The lines are first values, to be tuned on a week of samples. The kernel's own pressure level alone warns late: on 31 Dec 2026
@@ -40,6 +41,11 @@ URGENT = {
 }  # the machine is about to stop: Ayman hears it. The rest is the leads' to act on
 PRESSURE = 4  # critical. "warn" (2) holds for many minutes during ordinary test runs, when `agent-job` already holds new ones
 FILE, SAID = "health.jsonl", "health_alert.json"
+
+
+def leads_hosts() -> set[str]:
+    """The machines the leads can act on: the ones meant to run all the time, the same setting and default as the hub's."""
+    return {h.strip().lower() for h in os.environ.get("HUB_ALWAYS_ON_MACHINES", "mini").split(",") if h.strip()}  # fmt: skip
 
 
 def processes() -> int | None:
