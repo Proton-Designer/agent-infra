@@ -14,6 +14,8 @@
 #
 #   4. the keeper (scripts/keeper.sh) leaves a sign of life at every run: older than 5 minutes, it is started again from here, and after
 #      three such starts Ayman is told. The keeper does the same for this program. Also while nothing else here is switched on.
+#   5. a newly taken keeper (run/keeper.unproven) that leaves no sign of life in four runs of this program: the one before it
+#      (run/keeper.old) is put back, once, and Ayman is told. Runs are counted, not minutes, so a sleeping Mac counts as nothing.
 #
 # Off by default: with neither HUB_HEARTBEAT_URL nor HUB_HEARTBEAT_NTFY set it does nothing. Both come from the environment or from
 # prod.env (they are read, never sourced). The token is in the Keychain (item agent-hub-heartbeat, account heartbeat). Token and
@@ -58,6 +60,9 @@ limit() {
 mkdir -p "$STATE" && chmod 700 "$STATE"
 trap ': >"$STATE/beat"' EXIT  # this run came to its end, whatever it found: the keeper looks at the age of this file
 
+# shellcheck source=../integrations/launchd/lib.sh
+. "$(dirname "$0")/../integrations/launchd/lib.sh" 2>/dev/null || say "heartbeat: integrations/launchd/lib.sh is not beside scripts/: with a full disk it cannot count"
+
 KEEPER_BEAT="$DATA/run/beats/keeper.json"  # gone when the keeper was taken out on purpose
 if [ -e "$KEEPER_BEAT" ] && [ -n "$(find "$KEEPER_BEAT" -mmin +5 2>/dev/null)" ]; then
   tries="$(cat "$STATE/keeper.tries" 2>/dev/null || echo 0)"
@@ -71,6 +76,28 @@ if [ -e "$KEEPER_BEAT" ] && [ -n "$(find "$KEEPER_BEAT" -mmin +5 2>/dev/null)" ]
   fi
 else
   rm -f "$STATE/keeper.tries" "$DATA/run/say/keeper.txt"
+fi
+
+UNPROVEN="$DATA/run/keeper.unproven"  # written by scripts/keeper.sh adopt
+if [ -e "$UNPROVEN" ] && [ -e "$KEEPER_BEAT" ]; then
+  mark="$(file_time "$UNPROVEN" %s 2>/dev/null)" && last="$(file_time "$KEEPER_BEAT" %s 2>/dev/null)" || mark="" last=""
+  if [ -n "$mark" ] && [ $((last - mark)) -ge 60 ]; then  # a run that began before the adoption ends within a minute of it
+    rm -f "$UNPROVEN" "$STATE/keeper.unproven"
+  elif [ -n "$mark" ]; then
+    seen="$(cat "$STATE/keeper.unproven" 2>/dev/null || echo 0)"
+    case "$seen" in '' | *[!0-9]*) seen=0 ;; esac
+    seen=$((seen + 1)); put "$STATE/keeper.unproven" "$seen"
+    # the mark goes first: whatever fails below, there is no second try
+    if [ "$seen" -ge 4 ] && rm -f "$UNPROVEN" && [ -f "$DATA/run/keeper.old/keeper_run.py" ]; then
+      rm -f "$STATE/keeper.unproven"
+      rm -rf -- "${DATA:?}/run/keeper.bad"
+      if mv "$DATA/run/keeper.good" "$DATA/run/keeper.bad" && mv "$DATA/run/keeper.old" "$DATA/run/keeper.good"; then
+        say "heartbeat: the new keeper gave no sign of life: the one before runs again"
+        mkdir -p "$DATA/run/say" && put "$DATA/run/say/keeper-newcopy.txt" "The new version of the program that repairs the hub on the Mac Mini did not run. The one before it is back."
+        limit 10 "${LAUNCHCTL:-launchctl}" kickstart -k "gui/$(id -u)/com.agent-infra.keeper" >/dev/null 2>&1 || true
+      fi
+    fi
+  fi
 fi
 
 PING_URL="$(setting HUB_HEARTBEAT_URL)"
@@ -117,8 +144,6 @@ request() {
 # written there, not even an empty file, but the time of a file that is there can be set). `count`: the minutes since
 # the start of 1 Jan 2000 are the number of failed checks in a row, 1439 at most. `rang`, `again`: the year 2001 = this outage has
 # been told, and told a second time.
-# shellcheck source=../integrations/launchd/lib.sh
-. "$(dirname "$0")/../integrations/launchd/lib.sh" 2>/dev/null || say "heartbeat: integrations/launchd/lib.sh is not beside scripts/: with a full disk it cannot count"
 year_of() { file_time "$1" %Y 2>/dev/null; }
 set_time() { { [ -e "$1" ] || : >"$1"; } 2>/dev/null; touch -c -t "$2" "$1" 2>/dev/null; }
 keep_fails() {

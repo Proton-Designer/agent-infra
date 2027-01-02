@@ -162,6 +162,73 @@ def keeper_planted(c: copy.Copy, r: Result) -> None:
     _bad_keeper(c, r, unchecked=True)
 
 
+# ------------------------------------------------------------------- L5: a keeper that passes the check and dies at run time
+FALLBACK = '[ "$seen" -ge 4 ]'  # scripts/heartbeat.sh: this many of its runs without a sign of life
+
+
+def _dying_keeper(c: copy.Copy, r: Result, no_way_back: bool) -> None:
+    root = c.root / f"keeper-{r.key}"
+    release, data = root / "release", root / "data"
+    for name in ("scripts", "ops", "integrations/launchd"):
+        shutil.copytree(copy.REPO / name, release / name, ignore=shutil.ignore_patterns("__pycache__", "breakit"))  # fmt: skip
+    data.mkdir(mode=0o700)
+    # the copy's environment: its launchctl and its LaunchAgents folder are the drill's own
+    env = c.env(AGENT_INFRA_DATA=str(data), KEEPER_PYTHONS=str(copy.REPO / ".venv" / "bin" / "python"))  # fmt: skip
+
+    def sh(script: str, *words: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["/bin/bash", str(release / "scripts" / script), *words], env=env, capture_output=True, text=True, timeout=120, check=False)  # fmt: skip
+
+    def kept() -> str:
+        files = sorted((data / "run" / "keeper.good").glob("*.py"))
+        return hashlib.sha256(b"".join(f.read_bytes() for f in files)).hexdigest() if files else ""
+
+    first, ran = sh("keeper.sh", "adopt"), sh("keeper.sh")
+    beat = data / "run" / "beats" / "keeper.json"
+    if first.returncode or ran.returncode or not beat.exists():
+        raise RuntimeError(f"the good keeper does not run: {(ran.stdout + ran.stderr)[-300:]}")
+    before = kept()
+    if no_way_back:
+        script = release / "scripts" / "heartbeat.sh"
+        text = script.read_text()
+        if FALLBACK not in text:
+            raise RuntimeError(f"nothing to switch off: {FALLBACK!r} is not in heartbeat.sh")
+        script.write_text(text.replace(FALLBACK, '[ "$seen" -ge 9999 ]'))
+    # the bad release: its check passes, and every run ends before its sign of life
+    run_py = release / "ops" / "keeper_run.py"
+    head = "def beat(run: str, now: float) -> None:\n"
+    text = run_py.read_text()
+    if head not in text:
+        raise RuntimeError("nothing to break: no beat() in keeper_run.py")
+    run_py.write_text(text.replace(head, head + "    raise RuntimeError('the drill: dies at run time')\n"))  # fmt: skip
+    second = sh("keeper.sh", "adopt")
+    if second.returncode or kept() == before:
+        raise RuntimeError(
+            "the bad release did not pass the check, so this is not the case to drill"
+        )
+    dies = sh("keeper.sh").returncode != 0
+    looks = 0
+    while looks < 6 and kept() != before:
+        looks += 1
+        sh("heartbeat.sh")
+    back = kept() == before
+    works = back and sh("keeper.sh").returncode == 0
+    said = (data / "run" / "say" / "keeper-newcopy.txt").exists()
+    r.detected = f"by the heartbeat, at its run {looks} without a sign of life" if back else "not noticed"  # fmt: skip
+    r.recovered = "the version before runs again" if works else "the dying version stays"
+    r.says = "a sentence for Ayman is left" if said else "nothing is said"
+    r.colour = GREEN if dies and back and works and said else RED
+
+
+@row("keeper-dies-at-run-time", "deploy", "a release whose keeper passes the check and then dies in every run")  # fmt: skip
+def keeper_dies(c: copy.Copy, r: Result) -> None:
+    _dying_keeper(c, r, no_way_back=False)
+
+
+@row("planted-no-way-back", "planted check", "the same with the heartbeat's way back taken out: must turn red")  # fmt: skip
+def keeper_stays_dead(c: copy.Copy, r: Result) -> None:
+    _dying_keeper(c, r, no_way_back=True)
+
+
 # ------------------------------------------------------------------------- C7: the older code on the schema of the newer one
 STEPS = 9  # the last database steps that really went out
 ASKS = ("/healthz", "/readyz", "/v1/agents", "/v1/inbox")

@@ -651,3 +651,51 @@ def test_a_keychain_that_falls_silent_does_not_silence_the_alarm(tmp_path, how):
     rig.calls()
     assert rig.run().returncode == 0
     assert "hub" in rig.calls() and not say.exists() and _handed(rig) == []
+
+
+def _keepers(rig: Rig) -> Path:
+    run = rig.data / "run"
+    for name in ("good", "old"):
+        (run / f"keeper.{name}").mkdir(parents=True)
+        (run / f"keeper.{name}" / "keeper_run.py").write_text(name)
+    (run / "keeper.unproven").write_text("")
+    return run
+
+
+def test_a_new_keeper_that_never_runs_is_replaced_by_the_one_before_once(tmp_path):
+    rig = Rig(tmp_path)
+    (rig.bin / "launchctl").write_text("#!/bin/sh\nexit 0\n")
+    (rig.bin / "launchctl").chmod(0o755)
+    env = {"LAUNCHCTL": str(rig.bin / "launchctl")}
+    run = _keepers(rig)
+    _old(run / "beats" / "keeper.json", 30)  # the sign of life of the one before
+    for _ in range(3):
+        rig.run(**env)
+    assert (run / "keeper.good" / "keeper_run.py").read_text() == "good"
+    rig.calls()
+    rig.run(**env)
+    assert (run / "keeper.good" / "keeper_run.py").read_text() == "old"
+    assert (run / "keeper.bad" / "keeper_run.py").read_text() == "good"
+    assert "ntfy" in rig.calls() and "one before it is back" in (tmp_path / "cfg_ntfy").read_text()
+    for _ in range(5):
+        rig.run(**env)
+    assert (
+        run / "keeper.good" / "keeper_run.py"
+    ).read_text() == "old" and "ntfy" not in rig.calls()
+
+
+def test_a_new_keeper_that_runs_stays_and_one_taken_out_is_left_alone(tmp_path):
+    rig = Rig(tmp_path)
+    run = _keepers(rig)
+    for _ in range(5):  # no sign of life at all: the keeper was taken out on purpose
+        rig.run()
+    assert (run / "keeper.good" / "keeper_run.py").read_text() == "good"
+    at = time.time() - 120
+    os.utime(run / "keeper.unproven", (at, at))
+    _old(run / "beats" / "keeper.json", 10)
+    rig.run()
+    assert not (run / "keeper.unproven").exists()
+    _old(run / "beats" / "keeper.json", 200)
+    for _ in range(5):
+        rig.run()
+    assert (run / "keeper.good" / "keeper_run.py").read_text() == "good"
