@@ -47,7 +47,9 @@ async def make(hub, agent_id: str, scopes: list[str], machine: str | None = "min
 
 
 async def report(hub, headers, accounts: list | None, host: str = "mini") -> None:
-    metrics = {"cores": 12} | ({} if accounts is None else {"accounts": accounts})
+    metrics = {"cores": 12, "services": {"down": []}} | (
+        {} if accounts is None else {"accounts": accounts}
+    )
     r = await hub.client.put(
         f"/v1/machines/{host}/metrics", headers=headers, json={"metrics": metrics}
     )

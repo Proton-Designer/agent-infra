@@ -21,6 +21,7 @@ def supervisor(handle: Any, said: list[str]) -> TeamSupervisor:
     sup = TeamSupervisor.__new__(TeamSupervisor)
     sup.handle_runs = handle  # type: ignore[method-assign]
     sup._log = lambda event, kw: said.append(event)
+    sup._folder_orders = {}
     return sup
 
 
