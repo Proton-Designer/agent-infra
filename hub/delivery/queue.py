@@ -19,6 +19,7 @@ import statistics
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from hub.agents import reach
 from hub.db.conn import Database
 from hub.delivery import addressed, quota, received, signed_out
 from hub.limits.manager import Limits
@@ -204,7 +205,22 @@ def check_after(state: str, eta: int | None) -> int:
 async def delivery(
     db: Database, agent_id: str, seq: int, now: datetime | None = None
 ) -> dict[str, Any]:
-    """What to tell the sender about one recipient: delivered | queued (position, eta_s) | offline (last_seen) | paused."""
+    """What to tell the sender about one recipient: delivered | queued (position, eta_s) | offline (last_seen) | paused, and
+    `reach` (hub.agents.reach): rings | reads when opened | gone, with what the sender does about the last two."""
+    out = await _delivery(db, agent_id, seq, now)
+    got = await reach.one(db, agent_id, now)
+    if got.word:
+        out["reach"] = got.word
+        if got.word == reach.GONE:
+            out |= {"note": got.note, "check_after_s": 600}
+        elif got.word == reach.OPENED:
+            out.setdefault("note", got.note)  # a note already there (held, signed out) says more
+    return out
+
+
+async def _delivery(
+    db: Database, agent_id: str, seq: int, now: datetime | None = None
+) -> dict[str, Any]:
     until = (await quota.held(db, seq)).get(agent_id)
     if until:  # TASK-237
         return {

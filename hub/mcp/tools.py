@@ -506,7 +506,8 @@ SEND = (
 SEND_LOCAL = (
     "Returns {id, seq, hop, delivery: {state: delivered|queued|offline|paused, position, eta_s, check_after_s}}. queued = it is in the "
     "recipient's queue and WILL be read: wait about check_after_s, then call message_status; never resend and never assume it is "
-    "offline (eta_s null = no honest estimate). offline = the recipient is not connected. "
+    "offline (eta_s null = no honest estimate). offline = the recipient is not connected. delivery.reach = rings | reads when opened "
+    "(note: the sentence that wakes it, pass it to Ayman if it cannot wait) | gone (do not wait for an answer). "
 )
 SEND_READERS = (
     "forwarded = the address does not read the hub, so a copy went to forwarded_to. unreachable = nobody reads it (see reason): do "
