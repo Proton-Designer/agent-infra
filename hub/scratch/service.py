@@ -653,7 +653,7 @@ def _stage(r: Any, names: dict[str, str]) -> str:
             return f"Being tried first by {who}" if r["tried"] == "trying" else "Waits for you"
         if r["on_kind"] == "team":
             name = names.get("team:" + r["on_id"], r["on_id"])
-            if r["on_status"] in ("stopped", "paused", "archived"):
+            if r["on_status"] in ("stopped", "archived"):
                 return f"Stuck: {name} is {r['on_status']}"
             return f"Blocked on {name}"
         return f"Stuck: {r['on_id']} is gone" if r["on_gone"] else f"Blocked on {r['on_id']}"
