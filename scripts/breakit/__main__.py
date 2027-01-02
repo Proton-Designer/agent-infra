@@ -28,6 +28,7 @@ from scripts.breakit import (  # noqa: F401 (rows_* register)
     rows_onehub,
     rows_team,
     rows_tell,
+    rows_venv,
     table,
 )
 

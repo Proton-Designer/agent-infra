@@ -14,6 +14,7 @@ boots.jsonl (what came back after a restart of the Mac: ops/keeper_boot.py)."""
 
 from __future__ import annotations
 
+import dataclasses
 import fcntl
 import json
 import os
@@ -31,7 +32,8 @@ import keeper_hands as hands  # noqa: E402
 import keeper_look as eyes  # noqa: E402
 import offnote  # noqa: E402
 import supervise  # noqa: E402
-from keeper import World, decide  # noqa: E402
+import venv_repair  # noqa: E402
+from keeper import BOOT_GRACE_S, World, decide  # noqa: E402
 from keeper_table import TABLE  # noqa: E402
 
 RUN_S = 45  # a run that takes longer is ended by its own alarm
@@ -211,6 +213,11 @@ def _look_judge_act(data: str, run: str) -> None:
     now = time.time()
     before = read(memory)
     around = world(data, now)
+    mending = venv_is_due(data, run, answers, around)
+    if (
+        mending
+    ):  # nothing else is judged meanwhile: restarts cure nothing while the folder is broken
+        around = dataclasses.replace(around, mending=True)
     found = decide(TABLE, before, answers, around)
     # remembered BEFORE the step: a run that dies in the middle must not do the same again without knowing it. And without a
     # memory (a full disk) the limits could not be kept: no step then.
@@ -234,6 +241,8 @@ def _look_judge_act(data: str, run: str) -> None:
             incident(
                 run, {"service": found.step.service, "what": failed, "did": f"{found.step.do} did not work", "held": False}
             )  # fmt: skip
+    if mending:  # after what is remembered: the worker takes the deploy lock
+        venv_repair.start(data)
     if late and again:
         start_heartbeat(run)
     beat(run, now)
@@ -243,6 +252,20 @@ def _look_judge_act(data: str, run: str) -> None:
         print(f"keeper: the list after a restart: {type(e).__name__}", file=sys.stderr)
     # last: it may take a while, and nothing above depends on it
     look_at_the_door(data, run, now, found.state["quiet"], free=found.step is None)
+
+
+def venv_is_due(data: str, run: str, answers: dict, around: World) -> bool:
+    """A broken .venv of the deploy folder gets its one try now (ops/venv_repair.py); never while a deploy, a pause or a start of
+    the Mac is at work. Whatever goes wrong here, the run goes on."""
+    if around.deploying or around.paused or around.boot_age < BOOT_GRACE_S:
+        return False
+    ok = {name: a.ok for name, a in answers.items() if a.installed}
+    try:
+        mode = setting("HUB_VENV_REPAIR", data) or "practice"
+        return venv_repair.plan(mode, data, run, ok, around.off, around.now) == "run"
+    except Exception as e:  # noqa: BLE001  the services are looked after whatever the folder check does
+        print(f"keeper: the look at the Python folder: {type(e).__name__}", file=sys.stderr)
+        return False
 
 
 def after_a_restart(run: str, answers: dict, around: World) -> None:

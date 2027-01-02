@@ -279,11 +279,11 @@ class Copy:
         command = chain(self.repo, argv or self.hub_command(), "hub", self.data, takeover)
         self.start_job("hub", command, self.env(**settings))
 
-    def start_keeper(self, on: str = KEEPER_ON, every: int = 60) -> None:
+    def start_keeper(self, on: str = KEEPER_ON, every: int = 60, **more: str) -> None:
         self.start_job(
             "keeper",
             ["/bin/bash", str(self.repo / "scripts" / "keeper.sh")],
-            self.env(HUB_KEEPER_ON=on, KEEPER_PYTHONS=sys.executable),
+            self.env(HUB_KEEPER_ON=on, KEEPER_PYTHONS=sys.executable, **more),
             every=every,
         )
 
