@@ -33,6 +33,7 @@ from scripts.breakit import (  # noqa: F401 (rows_* register)
     rows_proof,
     rows_release,
     rows_renew,
+    rows_signin,
     rows_team,
     rows_tell,
     rows_venv,

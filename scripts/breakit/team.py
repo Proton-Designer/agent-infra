@@ -9,6 +9,7 @@ import subprocess
 import sys
 import urllib.request
 from pathlib import Path
+from typing import Any
 
 from scripts.breakit import copy, guard
 
@@ -81,7 +82,7 @@ def _post(c: copy.Copy, path: str, body: dict) -> dict:
         return json.load(got)
 
 
-def create(c: copy.Copy, team_id: str, name: str) -> None:
+def create(c: copy.Copy, team_id: str, name: str, **more: Any) -> None:
     """Ask the copy's hub for a team of two; its supervisor makes it."""
     home = c.root / "home" / "dev" / team_id  # the hub takes a team home only under ~/dev
     home.parent.mkdir(parents=True, exist_ok=True)
@@ -105,6 +106,7 @@ def create(c: copy.Copy, team_id: str, name: str) -> None:
             "host": HOST,
             "home_dir": str(home),
             "members": members,
+            **more,
         },
     )
 

@@ -300,29 +300,6 @@ def tmux_socket_gone(c: copy.Copy, r: Result) -> None:
     r.colour = GREEN if kept else RED
 
 
-@row(
-    "sign-in-expired",
-    "Claude sign-ins",
-    "a member's window shows Claude's own 'Login expired' line",
-)
-def sign_in_expired(c: copy.Copy, r: Result) -> None:
-    team.ensure(c)
-    screen = next(iter(sorted((c.root / "bin").glob(f"screen-{team.TEAM}-engineer*"))))
-    t0 = time.time()
-    with screen.open("a") as f:
-        f.write("\u23bf Login expired \u00b7 Please run /login\n\n\u276f \n")
-    told = copy.wait_for(lambda: "login" in _messages(c, t0).lower(), 360, 5)
-    r.detected = (
-        f"{told:.0f} s (supervisor: a message to the lead)"
-        if told is not None
-        else "not within 360 s"
-    )
-    r.says = _messages(c, t0)[:200] or "nothing"
-    r.recovered = "no: signing in is a person's job"
-    r.colour = RED
-    r.note = "a sign-in at another company: one of the three cases the brief lets wait for Ayman"
-
-
 def _messages(c: copy.Copy, after: float) -> str:
     """What the copy's hub got since `after`, but for the drill's own writes."""
     import sqlite3

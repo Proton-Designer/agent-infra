@@ -353,10 +353,16 @@ class DeadMan:
 
     def _fault_text(self, late: list[alive.Part], now: datetime) -> str:
         first, more = late[0], len(late) - 1
+        since = self._clock(first.at, now)
+        if first.disk_full:  # a restart would not help, and he can do something
+            return (
+                f"The Agent Hub runs, but its disk is nearly full (under 2 GB free, since about {since}): new messages may not be "
+                "saved. Free some space on the Mini; it goes on by itself."
+            )
         also = f" and {more} more" if more else ""
         return (
             f"The Agent Hub runs, but not all of it works. Stopped: {first.name}{also}, "
-            f"since about {self._clock(first.at, now)}."
+            f"since about {since}."
         )
 
     def _status(self, st: State, now: datetime) -> str:
