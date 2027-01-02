@@ -42,7 +42,11 @@
     if (it.theme) { window.HubTheme.set(it.theme); return; }
     if (it.out) { window.open(it.out, "_blank", "noopener"); return; }
     if (it.drawer) {
-      if (location.pathname === it.page) { drawer(it.drawer); return; }
+      if (location.pathname === it.page) {  // the address changes before a swapped-in screen listens: a press made now would be lost
+        var nav = window.HubNav;
+        (nav && nav.ready ? nav.ready() : Promise.resolve()).then(function () { if (location.pathname === it.page) drawer(it.drawer); });
+        return;
+      }
       try { sessionStorage.setItem(OPEN, JSON.stringify({ page: it.page, drawer: it.drawer })); } catch (e) {}
       location.assign(it.page); return;
     }

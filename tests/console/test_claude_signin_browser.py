@@ -86,8 +86,8 @@ def test_signing_in_from_the_hub_in_a_browser() -> None:
             page.size(width, height, mobile)
             page.goto(f"{base}/dashboard", 1.0)
             picture("1-home-due", width)
-            # on a computer the stream holds it as a question at "Now"; on the phone it is a row of Needs you
-            where = "a.n-act" if mobile else "a.st-gate"
+            # on a computer the stream holds it as a question at "Now"; on the phone it is the first card
+            where = "#ph-card a.primary" if mobile else "a.st-gate"
             wait(f'!!document.querySelector("{where}[href=\'/dashboard/setup#claude-accounts\']")', "the sign-in due")  # fmt: skip
             page.click(f"{where}[href='/dashboard/setup#claude-accounts']")
             wait("!!document.querySelector('[data-qa=claude-accounts]')", "the block")
