@@ -250,7 +250,7 @@ async def test_a_note_that_says_stopped_in_other_words_is_asked_about(hub, repo)
     assert sorted(read) == sorted(STOPPED)  # each note is read once
 
 
-def seeing(seen: list, who: str = "") -> object:
+def seeing(seen: list, who: str | None = "") -> object:
     class Sees:
         async def ask(self, case):
             seen.append({k for k, _, _ in case.who})
