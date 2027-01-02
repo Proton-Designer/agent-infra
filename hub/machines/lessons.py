@@ -20,7 +20,7 @@ from hub.db.conn import Database
 from hub.machines import incidents
 
 PREFIX = "lesson:"  # the key of its rows in incident_cards
-# the words `hub-card verdict` offers (hub_teams/assets/hub_card.py: KINDS) and what a card's title says for each
+# the words a reviewer names (hub/teams/reviews.py: KINDS) and what a card's title says for each
 KINDS = {
     "check-was-red": "handed in with a red check",
     "alarm-repeats": "an alarm that repeats",
@@ -47,11 +47,16 @@ def wanted(sent_back: Iterable[tuple[str, str, str, datetime]], after: dict[str,
     for kind, cards in sorted(by_kind.items(), key=lambda x: (-len(x[1]), x[0])):
         if len(cards) < CARDS:
             continue
-        listed = "\n".join(f"- {card}, sent back at {sha[:12]}" for card, sha in list(cards.items())[-8:])
-        sha = list(cards.values())[-1][:12]
+        listed = "\n".join(
+            f"- {card}, sent back at {sha[:12] or 'a commit nobody named'}"
+            for card, sha in list(cards.items())[-8:]
+        )
+        sha = next(
+            (s[:12] for s in reversed(cards.values()) if s), "<the commit that was sent back>"
+        )
         body = (
             f"Reviews sent {len(cards)} cards back for this in 14 days:\n{listed}\n\n"
-            "Done when a test marked guard refuses the mistake and was seen to:\n"
+            "done_when: lesson_check ends with 0, for a test marked guard that refuses the mistake:\n"
             f"`uv run python scripts/lesson_check.py --test <the test> --bad {sha} --good <the mended commit>`\n\n"
             "A lesson no test can express is closed by the lead with a reason (docs/runbooks/lessons.md)."
         )
@@ -59,10 +64,13 @@ def wanted(sent_back: Iterable[tuple[str, str, str, datetime]], after: dict[str,
     return out
 
 
-async def _sent_back(db: Database, now: datetime) -> list[tuple[str, str, str, datetime]]:
+async def _sent_back(
+    db: Database, teams: list[str], now: datetime
+) -> list[tuple[str, str, str, datetime]]:
     rows = await db.fetchall(
-        "SELECT target, detail, at FROM audit_log WHERE action='task.review.verdict' AND at >= ?",
-        ((now - SPAN).strftime("%Y-%m-%dT%H:%M:%S"),),
+        "SELECT l.target, l.detail, l.at FROM audit_log l JOIN tasks t ON t.message_id=l.target"
+        " WHERE l.action='task.review.verdict' AND l.at >= ? AND t.team_id IN (SELECT value FROM json_each(?))",
+        ((now - SPAN).strftime("%Y-%m-%dT%H:%M:%S"), json.dumps(teams)),
     )
     out = []
     for r in rows:
@@ -71,9 +79,18 @@ async def _sent_back(db: Database, now: datetime) -> list[tuple[str, str, str, d
         except (ValueError, TypeError):
             continue
         at = incidents._at(r["at"])  # noqa: SLF001
-        if at and isinstance(d, dict) and d.get("verdict") == "CHANGES" and isinstance(d.get("kind"), str):
+        if (
+            at
+            and isinstance(d, dict)
+            and d.get("verdict") == "CHANGES"
+            and isinstance(d.get("kind"), str)
+        ):
             out.append((d["kind"], r["target"], str(d.get("sha") or ""), at))
     return out
+
+
+def _week(at: datetime) -> str:
+    return "{}-{:02d}".format(*at.astimezone(ZoneInfo(timefmt.zone_name())).isocalendar()[:2])
 
 
 async def look(db: Database, state: Any, at: datetime | None = None) -> None:
@@ -82,7 +99,7 @@ async def look(db: Database, state: Any, at: datetime | None = None) -> None:
     local = at.astimezone(ZoneInfo(timefmt.zone_name()))
     if (local.weekday() == 0 and local.hour < HOUR) or await clockguard.holds():
         return
-    week = "{}-{:02d}".format(*local.isocalendar()[:2])
+    week = _week(at)
     done = await db.fetchone("SELECT value FROM hub_state WHERE key='lessons:week'")
     if done and done["value"] == week:
         return
@@ -97,15 +114,20 @@ async def look(db: Database, state: Any, at: datetime | None = None) -> None:
         elif row["task_id"] is not None:
             if await incidents._closed(db, row["task_id"]):  # noqa: SLF001
                 await incidents._close(db, key, stamp)  # noqa: SLF001
-                after[key] = at
+                task = await db.fetchone("SELECT updated_at FROM tasks WHERE message_id=?", (row["task_id"],))  # fmt: skip
+                # closed in the middle of the week: what came back since then counts
+                after[key] = (incidents._at(task["updated_at"]) if task else None) or at  # noqa: SLF001
             else:
                 open_.add(key)
-    want = wanted(await _sent_back(db, at), after, at)
+    teams = [t.strip() for t in state.settings.lesson_teams.split(",") if t.strip()]
+    want = wanted(await _sent_back(db, teams, at), after, at)
     for key, row in rows.items():  # a "would open" whose reason is gone leaves the page
         if row["closed_at"] is None and row["task_id"] is None and key not in {w.key for w in want}:
             await incidents._close(db, key, stamp)  # noqa: SLF001
     made_all = True
-    for w in [w for w in want if w.key not in open_][:A_WEEK]:
+    # a card that could not be made is tried again in the same week: those made before it still count
+    used = sum(1 for r in rows.values() if r["task_id"] and (o := incidents._at(r["opened_at"])) and _week(o) == week)  # noqa: SLF001  # fmt: skip
+    for w in [w for w in want if w.key not in open_][: max(0, A_WEEK - used)]:
         before = rows[w.key]["task_id"] if w.key in rows else None
         if not live:
             await incidents._keep(db, w, None, stamp)  # noqa: SLF001

@@ -42,7 +42,12 @@ SEATS = {
     1: "card_reviews",
     2: "card_second_reviews",
 }  # the card's reviewer, and the second one; read both as `both_card_reviews`
-KIND = re.compile(r"^[ \t]*[-*]?[ \t]*kind[ \t]*:[ \t]*([a-z][a-z-]{1,39})[ \t]*$", re.I | re.M)  # of a CHANGES
+KIND = re.compile(
+    r"^[ \t]*[-*]?[ \t]*kind[ \t]*:[ \t]*([a-z][a-z-]{1,39})[ \t]*$", re.I | re.M
+)  # of a CHANGES
+# the words for it: hub_teams/assets/hub_card.py offers them, hub/machines/lessons.py has what a card's title says for each
+KINDS = ("check-was-red", "alarm-repeats", "request-hidden", "says-done", "no-limit", "right-too-wide", "test-proves-nothing", "other")  # fmt: skip
+NOT_NAMED = "not-named"  # no word, or none of these: the verdict counts all the same
 NO_DEFECT = ("none", "no", "n/a", "na", "-")  # "same: none" says there is no such defect
 NOBODY = "none"  # second_reviewer=none: the card has one reviewer again
 
@@ -471,8 +476,9 @@ async def verdict(
         for seat, who in [(x["seat"], x["reviewer_id"]) for x in mine] or [(1, ctx.agent_id)]:
             await _write(c, task_id, seat, keys, who, value, ctx.agent_id, ts)
         detail = {"verdict": value, "sha": judged} | ({"same": same} if same else {})
-        if value == "CHANGES" and (kind := KIND.search(note or "")):  # what comes back gets a card (hub.machines.lessons)
-            detail["kind"] = kind[1].lower()
+        if value == "CHANGES":  # what comes back gets a card (hub.machines.lessons)
+            kind = KIND.search(note or "")
+            detail["kind"] = kind[1].lower() if kind and kind[1].lower() in KINDS else NOT_NAMED
         await audit(c, ctx.agent_id, "task.review.verdict", task_id, detail | ({"same_twice": True} if twice else {}))  # fmt: skip
         if finished:
             await late.keep_in(c, ctx.agent_id, task_id, before, said)

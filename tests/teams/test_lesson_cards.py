@@ -10,6 +10,7 @@ import pytest
 
 from hub.console import timefmt
 from hub.machines import incidents, lessons
+from hub.teams import reviews
 from hub_teams.assets import hub_card
 from tests.teams.conftest import hub, make_team  # noqa: F401  (the fixture)
 
@@ -28,12 +29,15 @@ def keys(rows, after=None) -> list[str]:
 
 
 def test_the_tool_and_the_hub_know_the_same_kinds():
-    assert set(hub_card.KINDS) == set(lessons.KINDS)
+    assert hub_card.KINDS == reviews.KINDS and set(reviews.KINDS) == set(lessons.KINDS)
+    assert reviews.NOT_NAMED not in lessons.KINDS
 
 
 def test_two_cards_make_one_and_one_card_twice_makes_none():
     assert keys([sent("alarm-repeats", "c1"), sent("alarm-repeats", "c1")]) == []
-    assert keys([sent("alarm-repeats", "c1"), sent("alarm-repeats", "c2")]) == ["lesson:alarm-repeats"]
+    assert keys([sent("alarm-repeats", "c1"), sent("alarm-repeats", "c2")]) == [
+        "lesson:alarm-repeats"
+    ]
     assert keys([sent("alarm-repeats", "c1"), sent("alarm-repeats", "c2", 15 * DAY)]) == []
 
 
@@ -67,12 +71,20 @@ async def world(hub, monkeypatch):  # noqa: F811
         def switch(self, value: str) -> None:
             monkeypatch.setattr(state.settings, "lesson_cards", value)
 
-        async def back(self, kind: str, card: str, at: datetime) -> None:
+        async def back(self, kind: str, card: str, at: datetime, team: str = "agent-hub") -> None:
             detail: dict[str, Any] = {"verdict": "CHANGES", "sha": SHA, "kind": kind, "ok": True}
             async with hub.db.write() as c:
+                await c.execute(  # the card of the team that was reviewed
+                    "INSERT OR IGNORE INTO messages(id, room_id, sender_id, kind, body, created_at) SELECT ?, id, 'system', 'task', 'b', ? FROM rooms LIMIT 1",
+                    (card, at.isoformat()),
+                )
+                await c.execute(
+                    "INSERT OR IGNORE INTO tasks(message_id, state, updated_at, team_id, title) VALUES (?,'working',?,?,'t')",
+                    (card, at.isoformat(), team),
+                )
                 await c.execute(
                     "INSERT INTO audit_log(id, at, agent_id, action, target, detail) VALUES (?,?,?,?,?,?)",
-                    (f"{card}-{at.isoformat()}", at.strftime("%Y-%m-%dT%H:%M:%S.000Z"), "rev", "task.review.verdict", card, json.dumps(detail)),
+                    (f"{kind}-{card}-{at.isoformat()}", at.strftime("%Y-%m-%dT%H:%M:%S.000Z"), "rev", "task.review.verdict", card, json.dumps(detail)),
                 )  # fmt: skip
 
         async def look(self, later: timedelta = timedelta(0)) -> None:
@@ -123,7 +135,7 @@ async def test_closed_and_back_again_gives_a_new_card_that_names_the_old_one(wor
     await world.look()
     ((_, _, first),) = await world.cards()
     async with world.db.write() as c:
-        await c.execute("UPDATE tasks SET state='completed' WHERE message_id=?", (first,))
+        await c.execute("UPDATE tasks SET state='completed', updated_at=? WHERE message_id=?", ((MONDAY + 8 * DAY).isoformat(), first))  # fmt: skip
     await world.look(7 * DAY)
     assert len(await world.cards()) == 1  # nothing sent back since it was closed
     await world.back("alarm-repeats", "c3", MONDAY + 9 * DAY)
@@ -150,3 +162,43 @@ async def test_monday_before_six_waits(world, monkeypatch):
     assert await world.would() == []
     await world.look(-timedelta(hours=6))
     assert await world.would() == ["Comes back in review: an alarm that repeats"]
+
+
+async def test_closed_in_the_middle_of_a_week_what_came_back_after_it_counts(world):
+    world.switch("on")
+    await planted(world)
+    await world.look()
+    ((_, _, first),) = await world.cards()
+    async with world.db.write() as c:
+        await c.execute("UPDATE tasks SET state='completed', updated_at=? WHERE message_id=?", ((MONDAY + 2 * DAY).isoformat(), first))  # fmt: skip
+    await world.back("alarm-repeats", "c3", MONDAY + 3 * DAY)
+    await world.back("alarm-repeats", "c4", MONDAY + 4 * DAY)
+    await world.look(7 * DAY)
+    assert len(await world.cards()) == 2
+
+
+async def test_a_card_that_could_not_be_made_does_not_make_a_fourth(world, monkeypatch):
+    world.switch("on")
+    for kind in [k for k in lessons.KINDS if k != "other"]:
+        await planted(world, kind)
+    opened, n = incidents._open, 0
+
+    async def the_second_fails(*args):
+        nonlocal n
+        n += 1
+        return None if n == 2 else await opened(*args)
+
+    monkeypatch.setattr(incidents, "_open", the_second_fails)
+    await world.look()
+    assert len(await world.cards()) == 2
+    await world.look(timedelta(minutes=5))
+    await world.look(timedelta(minutes=10))
+    assert len(await world.cards()) == 3
+
+
+async def test_only_the_teams_that_are_named_count(world, hub):  # noqa: F811
+    await make_team(hub, "other-team", "Other")
+    await world.back("alarm-repeats", "c1", MONDAY - 2 * DAY)
+    await world.back("alarm-repeats", "c2", MONDAY - DAY, team="other-team")
+    await world.look()
+    assert await world.would() == []
