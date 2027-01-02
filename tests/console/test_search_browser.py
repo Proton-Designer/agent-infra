@@ -44,7 +44,7 @@ def test_search_by_keyboard() -> None:
             page.type_text("#palette input", "new task")
             qa.until(page, f"{SEL} === 'New task'", "the action")
             key(page, "Enter")  # the form lives on Work: there first, then open
-            qa.until(page, "location.pathname === '/dashboard/work' && !document.getElementById('t-drawer').hidden", "the form")  # fmt: skip
+            qa.until(page, "location.pathname === '/dashboard/work' && !!document.getElementById('t-drawer') && !document.getElementById('t-drawer').hidden", "the form")  # fmt: skip
             page.goto(base + "/dashboard", 0.5)
             page.click("[data-act=palette]")
             assert page.js(GROUPS).startswith("Recent,") and page.js(SEL) == "New task"
@@ -54,6 +54,41 @@ def test_search_by_keyboard() -> None:
             assert page.js(SEL) == "Settings: Agent rules"
             key(page, "Enter")
             qa.until(page, "location.pathname === '/dashboard/rules'", "gone there")
+        assert not page.problems, page.problems
+    finally:
+        qa.stop(browser)
+        qa.stop(hub)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_new_task_pressed_before_the_screen_listens_still_opens_the_form() -> None:
+    """Work is reached by its tab and "New task" is pressed while that screen's scripts are still on their way."""
+    exe = find_browser()
+    if not exe:
+        pytest.skip("no browser")
+    tmp = Path(tempfile.mkdtemp(prefix="search-early-")).resolve()
+    hub = browser = None
+    try:
+        db = tmp / "hub.db"
+        owner = qa.hub_cli(tmp, db, "init")
+        hub, port = qa.start_hub_free(tmp, db)
+        base = f"http://127.0.0.1:{port}"
+        browser = qa.start_browser(exe, tmp, 0)
+        page = qa.Page(qa.browser_port(tmp, browser))
+        page.origin = base
+        qa.login(page, base, owner)
+        page.size(390, 844, True)
+        page.goto(base + "/dashboard", 1.0)
+        page.send("Network.enable")
+        page.send("Network.setCacheDisabled", cacheDisabled=True)
+        page.send("Network.emulateNetworkConditions", offline=False, latency=1500, downloadThroughput=-1, uploadThroughput=-1)  # fmt: skip
+        page.js("window.HubNav.go('/dashboard/work', 'push'); 1")
+        qa.until(page, "location.pathname === '/dashboard/work'", "Work")
+        page.click("[data-act=palette]")
+        page.type_text("#palette input", "new task")
+        qa.until(page, f"{SEL} === 'New task'", "the action")
+        key(page, "Enter")
+        qa.until(page, "!!document.getElementById('t-drawer') && !document.getElementById('t-drawer').hidden", "the form")  # fmt: skip
         assert not page.problems, page.problems
     finally:
         qa.stop(browser)

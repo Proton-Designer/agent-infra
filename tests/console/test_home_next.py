@@ -624,3 +624,41 @@ async def test_both_owner_pickers_offer_the_same_people_and_grey_the_ones_from_o
     assert "builder" in offered and "spectre" not in offered  # no check of owners takes it
     menu = (await c.get("/dashboard/board/owners")).text
     assert "cannot take tasks yet" in menu and "agent:redteam" not in menu
+
+
+# ---- the phone's card
+async def card(c, key: str) -> str:
+    return await get(c, f"/card/{quote(key, safe='')}")
+
+
+async def test_a_question_with_something_to_look_at_is_not_answered_from_the_card(hub, c):
+    await project(hub, "P1", "Subscription clean-up", owners=("sage",), domain="Personal")
+    plain_one = await question(hub)
+    for details in ({"look": ["The renewal email"]}, {"steps": ["Open it"]}, {"links": ["https://example.com/bill"]}):  # fmt: skip
+        who = "atlas" if "links" in details else "sage"  # an agent may have three open
+        ask = await question(hub, who, text=f"Renew the tool, {next(iter(details))}?", **details)
+        page = await card(c, f"ask:{ask}")
+        assert "/dashboard/home-next/answer" not in page and "Read and answer" in page, details
+    assert "/dashboard/home-next/answer" in await card(c, f"ask:{plain_one}")
+
+
+async def test_sending_work_back_from_the_card_opens_the_place_for_the_note(hub, c):
+    from tests.console.test_needs_card import card_task, setup
+
+    await setup(hub)
+    await card_task(hub, "Three briefs", state="review", poster="ayman")
+    key = next(k for k in rows(await get(c, "/body")) if k.startswith("task:"))
+    page = await card(c, key)
+    assert 'value="approve"' in page and 'value="changes"' not in page
+    assert "Send back" in page and "data-drawer" in page
+
+
+async def test_a_refused_owner_on_the_card_says_why_on_the_card(hub, c):
+    await project(hub, "x", "Xylophone", owners=("atlas",))  # given away meanwhile
+    r = await c.post(
+        f"{URL}/give",
+        data={"project": "x", "owner": "agent:sage"},
+        headers={**HX, "x-home-card": "assign%3Ax"},
+    )
+    assert r.status_code in (404, 409) and r.headers["HX-Retarget"] == "#ph-card"
+    assert 'class="ph-c' in r.text and "Not done:" in r.text

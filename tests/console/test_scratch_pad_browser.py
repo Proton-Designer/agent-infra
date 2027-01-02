@@ -63,6 +63,8 @@ def test_the_scratch_pad_in_a_browser(monkeypatch: pytest.MonkeyPatch) -> None:
         con = sqlite3.connect(db)
         with con:
             con.execute("INSERT INTO hub_state(key, value, updated_at) VALUES ('board_mode','shadow','')")  # fmt: skip
+            # the phone page from before the four screens stays behind its switch: this test is of that page
+            con.execute("INSERT INTO hub_state(key, value, updated_at) VALUES ('home_phone','old','')")  # fmt: skip
         con.close()
         hub, port = qa.start_hub_free(tmp, db)
         base = f"http://127.0.0.1:{port}"
