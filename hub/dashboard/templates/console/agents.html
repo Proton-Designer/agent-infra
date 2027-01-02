@@ -4,7 +4,7 @@
 {% block content %}
 {% include "console/_icons.html" %}
 {% from "console/teams/_macros.html" import skel %}
-<header class="t-hero"><div><div class="eyebrow">TEAM</div><h2>Agents</h2><p class="muted">{% if src and src.available %}Teams of agents with a hierarchy, and everyone on the hub.{% else %}Everyone on the hub.{% endif %}</p></div>
+<header class="t-hero bare">{# the top bar and the tab already name the page #}
 <div class="row"><button type="button" class="t-btn primary" data-qa="agent-add" data-drawer="/dashboard/agents/register">+ Add</button></div></header>
 {% if live_map %}<section class="h-map wide" id="h-map" aria-label="Your hub, live" data-qa="live-map"><div class="h-hello"><p class="h-mapsay" id="h-mapsay" data-qa="map-say"></p></div></section>{% endif %}
 {% if src and src.available %}<div class="hx-region" id="teams-region" hx-get="/dashboard/fragments/teams-grid" hx-trigger="refresh">{% include "console/teams/_grid.html" %}</div>
