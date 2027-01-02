@@ -172,12 +172,13 @@ def test_the_new_home_in_a_browser(asks: int, nobodys: int) -> None:
             page.click("[data-qa=route-row] .v3-sure button[type=submit]")
             qa.until(page, COUNT.format("route-row") + " === 0", "the item gone")
             qa.until(page, f"document.getElementById('nav-needs').textContent === '{asks}'", "the count")  # fmt: skip
-        # left and opened again without a page load: the bar leaves with Home and comes back, and still sends
+        # left and opened again without a page load: there is one bar on every page (top-ask), never two and never none
         page.js("window.__same = 1")
         page.click("a[href='/dashboard/work']")
-        qa.until(page, "!document.getElementById('hm-cmd')", "the bar gone with Home")
+        one = "document.querySelectorAll('.top #hm-cmd .cmp').length === 1 && document.querySelectorAll('#hm-cmd').length === 1"
+        qa.until(page, f"location.pathname === '/dashboard/work' && !document.getElementById('v3-say') && {one}", "Work with the bar")  # fmt: skip
         page.click("a[href='/dashboard']")
-        qa.until(page, "!!document.querySelector('.top #hm-cmd .cmp')", "the bar back")
+        qa.until(page, f"!!document.getElementById('v3-say') && {one}", "Home with the bar")
         assert page.js("window.__same") == 1, "a page load"
         page.size(390, 844, True)
         page.goto(f"{base}/dashboard", 1.0)
