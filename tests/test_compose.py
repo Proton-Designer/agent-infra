@@ -13,10 +13,12 @@ COMPOSE = yaml.safe_load((ROOT / "compose.yaml").read_text())
 SERVICES = COMPOSE["services"]
 
 
+@pytest.mark.guard
 def test_expected_services_exist():
     assert set(SERVICES) == {"hub", "neo4j", "brain-indexer", "brain-mcp"}
 
 
+@pytest.mark.guard
 def test_published_ports_are_loopback_only():
     for name, svc in SERVICES.items():
         for port in svc.get("ports", []):
@@ -24,6 +26,7 @@ def test_published_ports_are_loopback_only():
     assert not SERVICES["brain-indexer"].get("ports")  # healthz stays inside the container
 
 
+@pytest.mark.guard
 def test_images_are_pinned_not_latest():
     for name, svc in SERVICES.items():
         image = svc.get("image", "")
@@ -39,6 +42,7 @@ def test_every_service_restarts_and_has_a_memory_limit_and_healthcheck():
         assert svc["healthcheck"]["test"], name
 
 
+@pytest.mark.guard
 def test_neo4j_is_sized_per_the_design_doc():
     neo = SERVICES["neo4j"]
     env = neo["environment"]
@@ -52,11 +56,13 @@ def test_neo4j_is_sized_per_the_design_doc():
     assert "${NEO4J_PASSWORD" in env["NEO4J_AUTH"]  # from .env, never a literal
 
 
+@pytest.mark.guard
 def test_brain_services_wait_for_a_healthy_neo4j():
     for name in ("brain-indexer", "brain-mcp"):
         assert SERVICES[name]["depends_on"]["neo4j"]["condition"] == "service_healthy"
 
 
+@pytest.mark.guard
 def test_no_secret_values_in_the_file():
     text = (ROOT / "compose.yaml").read_text()
     assert not re.search(r"ahk_[A-Za-z0-9_-]{10,}", text)  # hub tokens
@@ -66,6 +72,7 @@ def test_no_secret_values_in_the_file():
         assert pw.startswith("${") and pw.endswith("}")  # interpolated from .env
 
 
+@pytest.mark.guard
 def test_secrets_are_files_under_a_gitignored_directory():
     gitignore = (ROOT / ".gitignore").read_text().splitlines()
     assert "secrets/" in gitignore
@@ -75,6 +82,7 @@ def test_secrets_are_files_under_a_gitignored_directory():
     assert used == set(COMPOSE["secrets"])  # none defined but unused, none used but undefined
 
 
+@pytest.mark.guard
 def test_secret_paths_referenced_by_services_are_mounted_secrets():
     for name in ("brain-indexer", "brain-mcp", "hub"):
         env = SERVICES[name]["environment"]
@@ -85,18 +93,21 @@ def test_secret_paths_referenced_by_services_are_mounted_secrets():
                 assert secret_name in SERVICES[name]["secrets"], (name, key)
 
 
+@pytest.mark.guard
 def test_brain_mcp_runs_the_factory_with_the_in_container_bind_only():
     cmd = SERVICES["brain-mcp"]["command"]
     assert "--factory" in cmd and "brain.mcp.__main__:build" in cmd
     assert "0.0.0.0" in cmd and SERVICES["brain-mcp"]["ports"] == ["127.0.0.1:8710:8710"]
 
 
+@pytest.mark.guard
 def test_hub_is_told_where_brain_mcp_is_for_revocation():
     env = SERVICES["hub"]["environment"]
     assert env["HUB_BRAIN_MCP_URL"] == "http://brain-mcp:8710"
     assert env["HUB_BRAIN_SERVICE_TOKEN_FILE"] == "/run/secrets/brain_service_token"
 
 
+@pytest.mark.guard
 def test_dockerfile_ships_the_brain_package_and_runs_unprivileged():
     text = (ROOT / "Dockerfile").read_text()
     assert "COPY brain ./brain" in text and "COPY hub ./hub" in text

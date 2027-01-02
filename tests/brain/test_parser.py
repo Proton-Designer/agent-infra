@@ -479,6 +479,7 @@ def test_declared_domain_is_slugified_like_folders():
     assert resolve_domain("Résumé/x.md", "Resume/Sub")[0] == "resume/sub"
 
 
+@pytest.mark.guard
 def test_the_shipped_note_template_parses_cleanly_and_is_not_private():
     from pathlib import Path
 

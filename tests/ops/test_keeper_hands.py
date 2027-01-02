@@ -115,6 +115,7 @@ def test_term_and_load(tmp_path, monkeypatch):
     assert "could not load it" in kh.load("com.agent-infra.hub", str(plist))
 
 
+@pytest.mark.guard
 def test_it_is_written_for_the_oldest_python_it_may_meet():
     ast.parse(Path(kh.__file__).read_text(), feature_version=(3, 9))
     assert json.dumps(kh.parents()) != "{}"
