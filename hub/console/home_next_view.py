@@ -147,6 +147,21 @@ def loose(p: Any) -> bool:
     return bool(p.unclear and not p.owners)
 
 
+async def light(db: Database, state: Any, card: dict[str, Any], now: datetime) -> Ctx:
+    """The rows of Needs you alone, from a card already built: for a count, without the rest of a page (and without the status
+    bar, which asks for this count itself)."""
+    async with db.read() as c:
+        choices = await domains.choices(c, now, outside=True)
+        tree = await domains.tree(c)
+    zone = ZoneInfo(timefmt.zone_of(state.settings))
+    v = Ctx(db, state, None, "", now, zone, {"needs": {"card": card}}, [], [], choices, tree, await home._agent_info(db))  # type: ignore[arg-type]  # fmt: skip
+    v.open = list(await projects.list_projects(db))
+    if await board_mode(db, state.settings.board) == "on":
+        v.board = await board_view.needs(state.board, now, timedelta(days=7))
+    v.rows = await needs(v)
+    return v
+
+
 async def load(
     db: Database, state: Any, ctx: AuthContext, cookie: str, *, hidden: bool = False
 ) -> Ctx:
