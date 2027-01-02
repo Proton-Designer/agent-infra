@@ -9,7 +9,6 @@ from pathlib import Path
 
 import pytest
 
-from hub import alive
 from hub.delivery.inbox import fetch_inbox
 from hub.messages import system_posts
 from tests.hubtest import hub
@@ -113,12 +112,8 @@ async def test_a_hub_without_an_owner_posts_nothing_rather_than_somewhere_else(t
 
 
 @pytest.mark.asyncio
-async def test_a_loop_that_returned_is_said_in_ops_and_a_dead_one_is_not(hub):  # noqa: F811
-    watch = alive.open_hub()
-    said: list[asyncio.Task[None]] = []
-    watch.on_return = lambda: said.append(
-        asyncio.create_task(system_posts.say_shared(hub.db, None, "loop_returned"))
-    )
+async def test_a_loop_that_returned_is_said_in_ops_and_a_dead_one_is_not(tmp_path):
+    from hub import alive  # here: imported first, it closes a cycle in the imports above
 
     async def returns() -> None:
         return
@@ -126,13 +121,19 @@ async def test_a_loop_that_returned_is_said_in_ops_and_a_dead_one_is_not(hub):  
     async def dies() -> None:
         raise RuntimeError("no")
 
-    alive.start("bridge", 60, returns())
-    alive.start("dead", 60, dies())
-    await asyncio.sleep(0.01)
-    await asyncio.gather(*said)
-    rows = await hub.db.fetchall(
-        "SELECT room_id, body FROM messages WHERE kind='system' AND body LIKE 'A part of the hub%'"
-    )
-    assert [(r["room_id"], r["body"]) for r in rows] == [
-        (system_posts.OPS_ROOM, system_posts.SHARED_TEXT["loop_returned"])
-    ]
+    async with hub(tmp_path) as (_c, db):
+        watch = alive.open_hub()
+        said: list[asyncio.Task[None]] = []
+        watch.on_return = lambda: said.append(
+            asyncio.create_task(system_posts.say_shared(db, None, "loop_returned"))
+        )
+        alive.start("bridge", 60, returns())
+        alive.start("dead", 60, dies())
+        await asyncio.sleep(0.01)
+        await asyncio.gather(*said)
+        rows = await db.fetchall(
+            "SELECT room_id, body FROM messages WHERE kind='system' AND body LIKE 'A part of the hub%'"
+        )
+        assert [(r["room_id"], r["body"]) for r in rows] == [
+            (system_posts.OPS_ROOM, system_posts.SHARED_TEXT["loop_returned"])
+        ]
