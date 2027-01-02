@@ -30,6 +30,7 @@ WRAPPED = ("hub", "brain-mcp", "brain-indexer")
 STEP = re.compile(r"^[\w-]+: (term|kill|load|would |gave up|said so|started it again)")
 SETTLE_S = 130.0  # two runs of the keeper: what an event leaves behind is judged
 FROZEN_LIMIT_S = 1500.0  # the longest sign of life (12 minutes), three looks and the repair
+AWAY_S = 3600.0  # how long Google is away
 
 
 def restarts(lines: list[str]) -> list[str]:
@@ -479,7 +480,7 @@ def _google_away(c: copy.Copy) -> str:
     flag.write_text("")
     red = looks = 0
     try:
-        end = time.monotonic() + 3600
+        end = time.monotonic() + AWAY_S
         while time.monotonic() < end:
             time.sleep(60)
             looks += 1
