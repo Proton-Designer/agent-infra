@@ -114,8 +114,10 @@ async def test_keep_it_open_stays_until_there_is_new_finished_work(on):
     await leftovers.sweep(on.db, st, NOW + timedelta(days=9))
     assert await _status(on, "p1") == "active" and len(await _asks(on)) == 1
     await _card(on, "p1-new", "completed", "p1", None, _iso(NOW + timedelta(days=9)))
-    await leftovers.sweep(on.db, st, NOW + timedelta(days=11))  # the old answer is put away
+    # the old answer is put away and the new finished work is asked about in the same look, once
     assert await leftovers.sweep(on.db, st, NOW + timedelta(days=11)) == 1
+    assert len(await _asks(on)) == 2
+    assert await leftovers.sweep(on.db, st, NOW + timedelta(days=11)) == 0
 
 
 async def test_a_new_card_takes_the_question_away(on):
