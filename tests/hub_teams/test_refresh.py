@@ -100,6 +100,74 @@ def test_a_command_a_job_or_a_timer_holds_it(tmp_path):
     assert why(tmp_path, lines=[made, record("assistant", 4000, tool("CronDelete", id="1"))]) == []
 
 
+def called(ident: str, name: str, ago: float, **args: Any) -> str:
+    return record("assistant", ago, tool(name, **args) | {"id": ident})
+
+
+def answered(ident: str, ago: float, told: Any = None, error: bool = False) -> str:
+    block = {"type": "tool_result", "tool_use_id": ident, "content": "…", "is_error": error}
+    row = json.loads(record("user", ago, block))
+    return json.dumps(row | ({"toolUseResult": told} if told else {}))
+
+
+def cron(ident: str, ago: float, due_ago: float | None, job: str = "0a1b2c3d") -> list[str]:
+    """A CronCreate with its answer: a one-shot that fires `due_ago` seconds before NOW, or a repeating job (None)."""
+    told: dict[str, Any] = {"id": job, "recurring": due_ago is None}
+    if due_ago is not None:
+        told["nextFireAt"] = int((NOW - due_ago) * 1000)
+    args = {"cron": "7 3 1 1 *", "recurring": due_ago is None}
+    return [called(ident, "CronCreate", ago, **args), answered(ident, ago, told)]
+
+
+def timer(tmp_path: Path, *lines: str, started_ago: float = 9 * 86400.0) -> bool:
+    return refresh.timer_set(conversation(tmp_path, *lines), NOW, NOW - started_ago)
+
+
+def test_a_one_shot_counts_until_its_time_is_past(tmp_path):
+    late = refresh.LATE_S
+    assert timer(tmp_path, *cron("t1", 7200, -3600))  # not due yet
+    assert timer(tmp_path, *cron("t1", 7200, late - 30))  # just due: it may not have fired yet
+    assert not timer(tmp_path, *cron("t1", 7200, late + 30))  # fired: it deleted itself
+    # its time cannot be told (no answer, or an answer without one): still set
+    assert timer(tmp_path, called("t1", "CronCreate", 90000, cron="7 3 1 1 *", recurring=False))
+    told = {"id": "0a1b2c3d", "recurring": False}
+    unknown = called("t1", "CronCreate", 90000, cron="7 3 1 1 *", recurring=False)
+    assert timer(tmp_path, unknown, answered("t1", 90000, told))
+    # one that was never made does not count
+    refused = called("t1", "CronCreate", 90, cron="bad", recurring=False)
+    assert not timer(tmp_path, refused, answered("t1", 90, error=True))
+
+
+def test_a_repeating_job_counts_until_removed_or_expired_also_across_a_restart(tmp_path):
+    made = cron("t1", 5 * 86400, None)
+    assert timer(tmp_path, *made)
+    assert timer(tmp_path, *made, started_ago=60)  # `--resume` brings it back
+    assert not timer(tmp_path, *cron("t1", 32 * 86400, None))  # expired
+    gone = [called("t2", "CronDelete", 60, id="0a1b2c3d"), answered("t2", 60, {"id": "0a1b2c3d"})]
+    assert not timer(tmp_path, *made, *gone)
+    # the removal names the other job: this one stays; a removal that failed removes nothing
+    both = [*made, *cron("t3", 4000, None, job="ffffffff"), *gone]
+    assert timer(tmp_path, *both)
+    failed = [called("t2", "CronDelete", 60, id="0a1b2c3d"), answered("t2", 60, error=True)]
+    assert timer(tmp_path, *made, *failed)
+
+
+def test_a_wake_up_set_before_the_last_start_is_gone(tmp_path):
+    wake = called("t1", "ScheduleWakeup", 1000, delaySeconds=3600)
+    assert timer(tmp_path, wake, started_ago=2000)
+    assert not timer(tmp_path, wake, started_ago=500)  # a resume does not bring a wake-up back
+    assert refresh.timer_set(tmp_path / "abc.jsonl", NOW)  # the start not known: still set
+    # the turn it fires in may be a little late: it counts a while past its time
+    assert timer(tmp_path, called("t1", "ScheduleWakeup", 700, delaySeconds=600))
+    assert not timer(tmp_path, called("t1", "ScheduleWakeup", 1300, delaySeconds=600))
+
+
+def test_copies_of_a_request_are_not_counted(tmp_path):
+    copy = json.dumps({"type": "api-request-blob", "message": '"CronCreate"'})
+    block = tool("CronCreate", cron="0 * * * *") | {"id": "t1"}
+    assert not timer(tmp_path, copy, record("api-request-blob", 60, block))
+
+
 def test_an_unchanged_conversation_is_not_read_again(tmp_path):
     path = conversation(tmp_path, record("assistant", 5000, tool("CronCreate", cron="0 * * * *")))
     assert refresh.timer_set(path, NOW)

@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 
 from hub_teams import identity, launcher
 from hub_teams.resources import refresh
+from hub_teams.supervisor import RESTART_HELD_TELL_S
 from tests.hub_teams.test_engine import needs_tmux, rig, wait_for  # noqa: F401
 from tests.hub_teams.test_sleep_wake import member, starts, still, up, windows
 
@@ -186,3 +187,28 @@ def test_a_model_change_does_not_wait_for_quiet_but_does_not_cut_off_a_timer(rig
     said()  # no timer, and still only 10 seconds ago
     assert wait_for(lambda: ticks(rig) or rig.reg.memory(rig.slug)["restart_at_idle"] == [])
     assert wait_for(lambda: len(starts(rig, rig.eng)) == before + 1)
+
+
+def held_words(rig) -> list[tuple[str, str]]:  # noqa: F811
+    return [(to, text) for to, text, data in rig.hub.dms if data.get("kind") == "team_restart_held"]
+
+
+@needs_tmux
+def test_a_restart_held_for_hours_is_told_to_the_lead_once(rig):  # noqa: F811
+    up(rig)
+    rig.sup._held_now = lambda spec, m, quiet_s=0: [("job", "it has a job queued or running")]  # type: ignore[method-assign]
+    assert ask(rig) == ("succeeded", "")
+    ticks(rig, 2)
+    assert held_words(rig) == []
+    rig.now += RESTART_HELD_TELL_S
+    rig.hub.fail = {"send_dm": 1000}  # the hub is away: said when it is back
+    ticks(rig)
+    rig.hub.fail = {}
+    ticks(rig, 3)
+    ((to, text),) = held_words(rig)
+    assert to == rig.spec().lead.agent_id
+    assert f"{rig.eng} has waited 2 h: it has a job queued or running." in text
+    assert queued(rig) == [rig.eng]  # told, not forced
+    assert ask(rig, run_id="r2") == ("succeeded", "")  # asked again: the clock starts again
+    ticks(rig, 2)
+    assert len(held_words(rig)) == 1
