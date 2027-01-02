@@ -10,7 +10,7 @@
   function el(tag, cls, text) { var e = doc.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
   var page = ph.closest(".hx"), pages = id("ph-pages"), card = id("ph-card"), sheet = id("ph-sheet"), toast = id("ph-toast");
   var tabs = [].slice.call(ph.querySelectorAll("[role=tab]"));
-  var cards = [], later = [], shown = null, drawn = {}, note = false, undo = null, timer = 0;
+  var cards = [], later = [], shown = null, drawn = {}, note = false, undo = null, timer = 0, sending = null;
 
   function data() { return id("ph-data"); }
   function order() {  /* as Needs you has them; what was put later comes after, in the order it was put */
@@ -137,11 +137,24 @@
   id("ph-ask").addEventListener("submit", function (e) {  /* the words go through the forms Home already has: same routes, same checks */
     e.preventDefault();
     var box = id("ph-text"), words = box.value.trim(), form = id(note ? "pad-form" : "hm-cmd");
-    if (!words || !form) return;
+    if (!words || !form || sending) return;
     var to = form.querySelector("textarea");
     to.value = words; to.dispatchEvent(new Event("input", { bubbles: true }));
-    form.requestSubmit(); box.value = ""; box.blur();
-    say(note ? "Kept on the scratch pad." : "Sent.");
+    sending = { form: form.id, words: words };
+    say(note ? "Keeping…" : "Sending…");
+    form.requestSubmit(); box.blur();
+  });
+  /* the words leave the box only when the hub has taken them; refused or lost, they stay and it says why */
+  doc.addEventListener("htmx:afterRequest", function (e) {
+    var c = e.detail.requestConfig, x = e.detail.xhr;
+    if (!sending || !c || !c.elt || c.elt.id !== sending.form) return;
+    var pad = sending.form === "pad-form", words = sending.words, box = id("ph-text");
+    var why = doc.querySelector(pad ? '[data-qa="pad-error"]' : "#hm-reply .hm-reply.err");
+    sending = null;
+    if (x && x.status === 200 && !why) {
+      if (box.value.trim() === words) box.value = "";
+      say(pad ? "Kept on the scratch pad." : "Sent.");
+    } else say((pad ? "Not kept. " : "Not sent. ") + (why ? why.textContent.trim().replace(/^Not sent: /, "") : "The hub did not answer."));
   });
 
   /* a swipe on the card puts it later; up and down still scrolls its words, and the page does not turn under it */

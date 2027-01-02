@@ -333,6 +333,15 @@ async def _shown(request: Request, ctx: AuthContext, item: str, seen: str) -> di
     )  # fmt: skip
 
 
+async def _on_card(
+    request: Request, ctx: AuthContext, key: str, e: HubError | HTTPException
+) -> HTMLResponse:
+    """A refused press on the phone's card says why on the card."""
+    page = await _card(request, ctx, key, status=e.status_code, error=f"Not done: {_why(e)}")
+    page.headers["HX-Retarget"], page.headers["HX-Reswap"] = "#ph-card", "innerHTML"
+    return page
+
+
 async def _needs_press(
     request: Request,
     ctx: AuthContext,
@@ -347,10 +356,8 @@ async def _needs_press(
         said = await do()
     except (HubError, HTTPException) as e:
         status = e.status_code
-        if request.headers.get("x-home-card"):  # a press on the phone's card says why on the card
-            page = await _card(request, ctx, key, status=status, error=f"Not done: {_why(e)}")
-            page.headers["HX-Retarget"], page.headers["HX-Reswap"] = "#ph-card", "innerHTML"
-            return page
+        if request.headers.get("x-home-card"):
+            return await _on_card(request, ctx, key, e)
         if from_panel:
             return _retarget(
                 await _panel(
@@ -543,6 +550,8 @@ async def give(
             db, request.app.state, ctx, project, "add", who, datetime.now(UTC), if_free=True
         )
     except HubError as e:
+        if request.headers.get("x-home-card"):
+            return await _on_card(request, ctx, key, e)
         return _retarget(
             await _panel(request, ctx, _ask_of(key), status=e.status_code, error=f"Not done: {_why(e)}")
         )  # fmt: skip

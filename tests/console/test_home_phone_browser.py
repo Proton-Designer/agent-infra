@@ -127,3 +127,43 @@ def test_the_phone_home_in_a_browser(monkeypatch, width: int, height: int, asks:
         qa.stop(browser)
         qa.stop(hub)
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_the_box_keeps_the_words_until_the_hub_has_them_and_a_refusal_shows_on_the_card() -> None:
+    exe = find_browser()
+    if not exe:
+        pytest.skip("no browser")
+    tmp = Path(tempfile.mkdtemp(prefix="phone-box-")).resolve()
+    hub = browser = None
+    try:
+        db = tmp / "hub.db"
+        owner = qa.hub_cli(tmp, db, "init")
+        qa.hub_cli(tmp, db, "agent", "create", "pal", "--kind", "sdk_worker", "--tier", "local")
+        _seed(db, 4, 3)
+        hub, port = qa.start_hub_free(tmp, db)
+        base = f"http://127.0.0.1:{port}"
+        browser = qa.start_browser(exe, tmp, 0)
+        page = qa.Page(qa.browser_port(tmp, browser))
+        page.origin = base
+        qa.login(page, base, owner)
+        page.size(390, 844, True)
+        page.goto(f"{base}/dashboard/home-next", 2.0)
+        qa.until(page, f"!!({KEY})", "a card")
+        words = "@nobody-here do not lose these words"
+        page.type_text("#ph-text", words)
+        page.click("#ph-ask [type=submit]")
+        toast = "document.querySelector('#ph-toast span').textContent"
+        qa.until(page, f"{toast}.startsWith('Not sent')", "the refusal")
+        assert page.js("document.getElementById('ph-text').value") == words
+        # the project has an owner already: the press is refused, and the card says so
+        page.js(
+            "window.htmx.ajax('POST', '/dashboard/home-next/give', {values: {project: 'P0', owner: 'agent:pal'},"
+            " headers: {'x-home-card': 'assign%3AP0'}, target: '#hx-root'}); 1"
+        )
+        qa.until(
+            page, "!!document.querySelector('#ph-card [data-qa=ph-error]')", "why, on the card"
+        )
+    finally:
+        qa.stop(browser)
+        qa.stop(hub)
+        shutil.rmtree(tmp, ignore_errors=True)

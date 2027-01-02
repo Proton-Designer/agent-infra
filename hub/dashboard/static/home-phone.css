@@ -53,7 +53,10 @@
   #ph-today li.nw::after { top:18px; border-color:#ffb52e; background:#ffb52e; }
   #ph-today button { display:block; width:100%; border:0; background:none; padding:0; text-align:left; color:inherit; font-weight:400; } #ph-today strong, #ph-today small { display:block; } #ph-today strong { font-weight:500; line-height:1.35; } #ph-today small { color:var(--muted); font-weight:400; }
   #ph-today li.nw button { background:#ffc04d; color:#14100a; border-radius:14px; padding:10px 14px; } #ph-today li.nw small { color:#463107; }
-  #ph-rest { display:grid; gap:8px; margin-top:16px; } #ph-rest button { text-align:left; width:100%; }
+  /* the four ways on, as one short group */
+  #ph-rest { display:grid; margin-top:12px; flex:none; background:var(--s1); border:1px solid var(--line); border-radius:16px; overflow:hidden; }
+  #ph-rest .h-mini { min-height:44px; padding-top:5px; padding-bottom:5px; text-align:left; width:100%; }
+  #ph-rest .h-mini + .h-mini { border-top:1px solid var(--line); }
   #ph-teams, #ph-news { display:grid; gap:8px; } #ph-teams .h-mini > small { white-space:nowrap; flex:none; }
   #ph-find { width:44px; height:44px; flex:none; padding:0; border:0; background:none; color:var(--muted); display:grid; place-items:center; } #ph-ring.old { opacity:.5; }
   .ph-who svg, .ph-bar > button svg { width:22px; height:22px; } .ph-who button, .ph-bar > button { display:grid; place-items:center; } #ph-teams .h-mini, #ph-news .h-mini, #ph-sheet-body .h-mini { background:var(--s1); border:1px solid var(--line); border-radius:16px; min-height:56px; overflow-wrap:anywhere; }
