@@ -62,6 +62,9 @@ def host(tmp_path, monkeypatch):
     (work / "tests" / "test_a.py").write_text("def test_a(): pass\n")
     (work / "tests" / "test_mac.py").write_text("@pytest.mark.macos\ndef test_a(): pass\n")
     (work / "tests" / "test_page.py").write_text("pytestmark = [pytest.mark.serial]\n")
+    (work / "tests" / "test_graph.py").write_text("import testcontainers\n")
+    (work / "tests" / "more").mkdir()
+    (work / "tests" / "more" / "test_b.py").write_text("from tests import docker_env\n")
     commit(work, "echo '3 passed'; exit 0\n")
     other = tmp_path / "agent-infra-jobs"
     subprocess.run(["git", "clone", "-q", str(remote), str(other)], check=True)
@@ -121,6 +124,10 @@ def test_a_pushed_clean_checkout_may_go_and_nothing_else(host, monkeypatch):
     assert "plain" in stays(docker=True) and "plain" in stays(lane="build")
     assert "macOS" in stays(["pytest", "tests/test_mac.py"])
     assert "serial" in stays(["pytest", "tests/test_page.py"])
+    assert "Docker" in stays(["pytest", "tests/test_graph.py"])
+    assert "Docker" in stays(
+        ["pytest", "tests/test_a.py", "tests/more"]
+    )  # one in a folder is enough
     assert "no such" in stays(["pytest", "tests/test_gone.py"])
     for name, value in ((jobs.AWAY_HERE, "1"), ("PYTEST_ADDOPTS", "-k x")):
         monkeypatch.setenv(name, value)

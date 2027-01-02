@@ -1034,6 +1034,11 @@ _AWAY_WORDS = re.compile(r"[\w .()-]{1,200}")
 _AWAY_PATH = re.compile(r"tests(/[\w-][\w.-]*)+(::[\w.,:\[\] -]{1,200})?")
 
 
+_HERE_ONLY = re.compile(
+    r"mark\s*\.\s*(macos|serial)\b|browser_page|\bfind_browser\b|testcontainers|docker_env"
+)
+
+
 def away_args(command: list[str]) -> tuple[list[str], str]:
     """The pytest arguments of a command another computer may run, or ([], why not). Everything not known here is refused: the
     other computer asks the same question again and builds its own command from the answer."""
@@ -1107,8 +1112,8 @@ def _may_go(command: list[str], entry: dict, docker: bool) -> tuple[dict, str]:
         if not files or not all(f.is_file() for f in files):
             return {}, "no such test file"
         for f in files:
-            if re.search(r"mark\s*\.\s*(macos|serial)\b", f.read_text(errors="replace")):
-                return {}, "a macOS, browser or serial test"
+            if _HERE_ONLY.search(f.read_text(errors="replace")):
+                return {}, "a macOS, browser, Docker or serial test"
     sha, repo = _git(str(folder), "rev-parse", "HEAD") or "", repo_name(str(folder))
     if not re.fullmatch(r"[0-9a-f]{40}", sha) or not repo:
         return {}, "no commit or no remote"
