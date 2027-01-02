@@ -169,6 +169,7 @@ async def page(board: Board, now: datetime, query: str = "") -> dict[str, Any]:
         "items": items,
         "known": await _known(board, now),
         "offers": await _offers(board.db),
+        "kept": await _kept(board.db, now),
         "noticed": await _noticed(board, now),
         "card": await board.db.fetchone("SELECT text, built_at FROM fact_cards"),
         "query": query,
@@ -274,6 +275,18 @@ async def _known(board: Board, now: datetime) -> list[dict[str, Any]]:
         {"now": facts.iso(now), "him": facts.OWNER},
     )
     return [_fact(board, r, f"fact-{i}") | {"doubt": bool(r["unconfirmed_since"])} for i, r in enumerate(rows)]  # fmt: skip
+
+
+async def _kept(db: Database, now: datetime) -> list[dict[str, str]]:
+    """Names he kept himself that hold no current fact, newest first: no row of `_known` would show them."""
+    rows = await db.fetchall(
+        "SELECT s.name, s.kind FROM fact_subjects s WHERE s.kind != 'self' AND s.created_by = :him AND NOT EXISTS ("
+        " SELECT 1 FROM facts f WHERE f.subject_id=s.id AND f.state='current'"
+        " AND (f.valid_from IS NULL OR f.valid_from <= :now) AND (f.valid_to IS NULL OR f.valid_to > :now))"
+        " ORDER BY s.created_at DESC, s.id DESC LIMIT 200",
+        {"now": facts.iso(now), "him": facts.OWNER},
+    )
+    return [{"name": clean(r["name"], 80), "kind": r["kind"]} for r in rows]
 
 
 async def _offers(db: Database) -> list[dict[str, str]]:
