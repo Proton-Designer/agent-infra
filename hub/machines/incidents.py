@@ -87,6 +87,8 @@ def title_of(key: str) -> str:
     head, _, fault = key.partition(":")
     if head == "selftest":
         return f"{PREFIX}the self-test line {_name(fault)} is red"[:60]
+    if key == "probe:message":
+        return f"{PREFIX}a test message does not arrive"
     if head == "job":
         name, _, late = fault.partition(":")
         end = "has not run to its end" if late else "keeps failing"
@@ -97,6 +99,8 @@ def title_of(key: str) -> str:
 
 def _said(line: dict) -> str:
     by = line.get("by")
+    if by == "probe":
+        return "a test message did not come back (signing in and ringing are not part of it)"
     if by == "job":
         return line["what"] if line.get("what") in JOB_SAID else "a run failed"
     if by == "supervise":

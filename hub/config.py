@@ -190,6 +190,9 @@ class Settings(BaseSettings):
 
     # what repeats opens a card (hub/machines/incidents.py): `on` opens it; anything else only says "would open" on the System page
     incident_cards: str = ""
+    message_probe: str = (
+        ""  # "on": each hour a test message from `selftest` to `selftest-echo` and back (B3)
+    )
 
     # BRAIN + BOARD (hub/board.py). Each part off | shadow | on; the hub_state keys facts_mode, items_sender_mode, owners_mode,
     # collect_gmail_mode, collect_calendar_mode and trust_mode override without a restart
