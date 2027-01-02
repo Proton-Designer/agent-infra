@@ -19,7 +19,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from hub import alive
 from hub.auth.deps import AuthContext, current_agent, get_db
@@ -76,13 +76,21 @@ def hhmm(ts: str) -> str:
 # ------------------------------------------------------------------------------------------------ readings
 class Reading(BaseModel):
     model_config = ConfigDict(extra="forbid")  # numbers only
-    five_hour_pct: Annotated[float, Field(ge=0, le=1000)]
+    five_hour_pct: Annotated[float, Field(ge=0, le=1000)] | None = (
+        None  # Claude may send either window alone
+    )
     five_hour_resets_at: float | None = None  # epoch seconds, as the status line has it
     seven_day_pct: Annotated[float, Field(ge=0, le=1000)] | None = None
     seven_day_resets_at: float | None = None
     captured_at: float
     # PLAN-METER: a label for the plan the figures belong to (the client's config folder name); absent = "main"
     account: Annotated[str, Field(pattern=r"^[A-Za-z0-9_.-]{1,40}$")] | None = None
+
+    @model_validator(mode="after")
+    def _one_window(self) -> Reading:
+        if self.five_hour_pct is None and self.seven_day_pct is None:
+            raise ValueError("a reading needs the 5-hour or the weekly figure")
+        return self
 
 
 async def record(db: Database, agent_id: str, r: Reading, now: datetime | None = None) -> None:
@@ -94,7 +102,7 @@ async def record(db: Database, agent_id: str, r: Reading, now: datetime | None =
         "s": r.seven_day_pct,
         "sr": _at(r.seven_day_resets_at, now + timedelta(days=7)),
         "c": _at(r.captured_at, now) or _iso(now - timedelta(days=1)),
-        "acc": r.account or plan.DEFAULT_ACCOUNT,
+        "acc": plan.canonical(r.account or plan.DEFAULT_ACCOUNT),
     }
     async with db.write() as c:
         await c.execute(
