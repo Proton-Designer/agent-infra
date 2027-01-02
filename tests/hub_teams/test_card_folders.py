@@ -160,6 +160,8 @@ def test_the_commits_link_points_only_at_what_is_on_github(repo):
     assert (seen["commits"], seen["url"]) == (1, "")  # no origin
     git(repo, "remote", "add", "origin", "git@github.com:acme/shed.git")
     assert card_folders.look(repo, CARD, base)["url"] == ""  # never pushed
+    git(repo, "update-ref", f"refs/remotes/origin/{branch}", base)  # pushed before its first commit
+    assert card_folders.look(repo, CARD, base)["url"] == ""
     pushed = git(path, "rev-parse", "HEAD").strip()
     git(repo, "update-ref", f"refs/remotes/origin/{branch}", pushed)
     commit(path, "c.txt")

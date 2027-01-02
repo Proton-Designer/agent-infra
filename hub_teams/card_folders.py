@@ -84,7 +84,8 @@ def commits(path: Path, branch: str, base: str) -> dict[str, Any]:
         pushed = _git(path, "rev-parse", "--verify", "-q", ref).strip()
     except GitFailed:
         return out  # no origin, or this branch was never pushed
-    if origin:
+    # only when GitHub has one of the card's commits: pushed at its base, the comparison would be an empty page
+    if origin and int(_git(path, "rev-list", "--count", f"{base}..{pushed}")):
         out["url"] = f"https://github.com/{origin[1]}/compare/{base}...{pushed}"
         out["unpushed"] = int(_git(path, "rev-list", "--count", f"{pushed}..HEAD"))
     return out
