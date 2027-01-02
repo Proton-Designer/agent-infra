@@ -968,6 +968,11 @@ async def _send_voice(db: Database, state: Any, ctx: AuthContext, b: Any) -> boo
     tz = getattr(getattr(state, "settings", None), "wake_timezone", "UTC")
     if _in_quiet_hours(cm.loads(team["policies"], {}), tz):
         return False
+    # item 27: with levels on, only a wait whose level is "now" is said aloud; one not yet known is asked about again by the sweep
+    if await attention.level_mode(db) == "on":
+        level = await attention.level_of(db, f"needs-you:{b['task_id']}", datetime.now(UTC))
+        if level != "now":
+            return False
     title = _task_json(r, lite=True)["title"]
     async with db.write() as c:  # claim first: two sweeps/requests can never both speak it
         cur = await c.execute(

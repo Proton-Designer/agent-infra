@@ -329,6 +329,35 @@ async def test_block_on_owner_needs_you_ops_and_jarvis(hub, monkeypatch):
     ).status_code == 422
 
 
+async def test_with_alert_levels_on_jarvis_says_only_a_wait_that_is_now(hub, monkeypatch):
+    from hub.messages import attention
+    from hub.teams import pipeline
+
+    t = await make_team(hub)
+    await hub.make("jarvis-mini", scopes=WORK)
+    monkeypatch.setattr(pipeline, "_in_quiet_hours", lambda *a, **k: False)
+    monkeypatch.setattr(attention, "LEVEL_DEFAULT", "on", raising=False)  # HUB_ALERT_LEVELS=on
+    k = (await add(t, assignee="kg2-engineer-1"))["id"]
+    await t.call("e1", "PUT", f"/v1/tasks/{k}/stage", json={"stage": "in_progress"})
+    body = {"on_kind": "owner", "on_id": "ayman", "reason": "sign in"}
+    r = await t.call("e1", "POST", f"/v1/tasks/{k}/block", json=body)
+    assert r.json()["notified"] == ["owner"]  # its level is not known yet
+    b = await hub.db.fetchone("SELECT id FROM task_blockers WHERE task_id=?", (k,))
+    async with hub.db.write() as c:
+        await c.execute(
+            "INSERT OR REPLACE INTO blocker_passes(blocker_id, task_id, kind, level, minutes, read_by, at)"
+            " VALUES (?,?,'sign_in','today',2,'haiku','')",
+            (b["id"], k),
+        )
+    await pipeline.sweep_notifications(hub.db, hub.app.state)
+    assert await dms(hub, "jarvis-mini", "needs_you") == []
+    async with hub.db.write() as c:
+        await c.execute("UPDATE blocker_passes SET level='now' WHERE blocker_id=?", (b["id"],))
+    for _ in range(2):
+        await pipeline.sweep_notifications(hub.db, hub.app.state)
+    assert len(await dms(hub, "jarvis-mini", "needs_you")) == 1
+
+
 async def test_quiet_hours_queue_the_spoken_line_and_send_it_once_when_they_end(hub, monkeypatch):
     from datetime import UTC, datetime
 

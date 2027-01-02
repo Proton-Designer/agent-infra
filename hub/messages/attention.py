@@ -86,6 +86,9 @@ LEVELS = {
 }  # fmt: skip
 MODES = ("off", "shadow", "on")
 MODE_KEY = "alert_levels_mode"
+LEVEL_DEFAULT = (
+    "shadow"  # set from HUB_ALERT_LEVELS when the hub starts; the switch in Settings wins
+)
 PASS_WAIT_S = 600  # a wait on him this young with no pass yet: its push holds for the pass
 RECHECK_S = 120
 
@@ -129,9 +132,9 @@ def configure(on: bool, budget: int, quiet: str, tz: str, per_source: int = 2) -
 
 
 async def level_mode(db: Database) -> str:
-    """off | shadow (the default: nothing changes, Settings shows what would) | on."""
+    """off | shadow (nothing changes, Settings shows what would) | on. The switch in Settings, else HUB_ALERT_LEVELS."""
     row = await db.fetchone("SELECT value FROM hub_state WHERE key=?", (MODE_KEY,))
-    return row["value"] if row and row["value"] in MODES else "shadow"
+    return row["value"] if row and row["value"] in MODES else LEVEL_DEFAULT
 
 
 async def level_of(db: Database, subject: str, now: datetime) -> str | None:

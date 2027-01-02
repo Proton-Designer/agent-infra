@@ -304,6 +304,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await quota.switch_off(db, app.state.notifier)
         # TASK-242: always on, so what already waits for a role still goes out if the flag is turned off
         role_task = alive.start("messages to roles", 600, roles.loop(db, app.state))
+        attention.LEVEL_DEFAULT = settings.alert_levels
         attention.configure(
             settings.attention,
             settings.attention_budget,
