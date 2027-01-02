@@ -72,11 +72,60 @@ def test_what_a_finished_command_leaves_running_goes_too_and_its_code_is_kept(tm
     assert wait_for(lambda: not alive(grandchild))
 
 
+def test_killing_the_process_launchd_holds_still_ends_the_service(tmp_path):
+    mark = tmp_path / "pid"
+    p = subprocess.Popen(
+        [
+            sys.executable,
+            "-I",
+            "-S",
+            str(SUP),
+            "--guard",
+            "--",
+            "/bin/sh",
+            "-c",
+            CHAIN,
+            "x",
+            str(mark),
+        ]
+    )
+    assert wait_for(lambda: mark.exists() and mark.read_text().strip() != "")
+    grandchild = int(mark.read_text())
+    p.kill()  # no `uv` above it any more: the guard's child must notice by itself
+    p.wait(timeout=10)
+    assert wait_for(lambda: not alive(grandchild))
+
+
+def test_a_stop_and_an_exit_code_pass_through_the_guard(tmp_path):
+    base = [sys.executable, "-I", "-S", str(SUP), "--guard", "--", "/bin/sh", "-c"]
+    assert subprocess.run([*base, "exit 3"], timeout=20).returncode == 3
+    mark = tmp_path / "pid"
+    p = subprocess.Popen([*base, CHAIN, "x", str(mark)])
+    assert wait_for(lambda: mark.exists() and mark.read_text().strip() != "")
+    p.send_signal(signal.SIGTERM)
+    assert p.wait(timeout=10) == 0
+    assert wait_for(lambda: not alive(int(mark.read_text())))
+
+
+def test_a_guard_that_is_gone_before_its_child_looks_still_ends_the_service(tmp_path):
+    """The guard dies between the fork and the child's first look at its parent: held here until it has."""
+    early = tmp_path / "early.py"
+    early.write_text(
+        f"import os, sys, time\nsys.path.insert(0, {str(SUP.parent)!r})\nimport supervise\nreal = os.fork\n"
+        "def fork():\n    if real():\n        os._exit(0)\n    while os.getppid() != 1:\n        time.sleep(0.01)\n"
+        "    return 0\n"
+        "os.fork = fork\nsys.exit(supervise.main(['--guard', '--', '/bin/sleep', '30']))\n"
+    )
+    # the service holds the pipe: `run` returns only when nothing of it is left
+    subprocess.run([sys.executable, str(early)], capture_output=True, timeout=15)
+
+
 def test_ops_run_goes_through_the_supervisor():
     assert SUP.is_file() and supervise.GRACE_S < 5  # before launchd's own exit timeout
     src = (REPO / "ops" / "__main__.py").read_text()
     run = src[src.index("def cmd_run") : src.index("def _indexer_running")]
-    assert '"-I", "-S", str(REPO / "ops" / "supervise.py")' in run
+    flat = " ".join(run.split())  # however the formatter breaks the line
+    assert '"-I", "-S", str(REPO / "ops" / "supervise.py"), "--guard",' in flat
 
 
 def test_brain_mcp_stops_although_a_client_holds_its_stream_open(tmp_path):
@@ -90,7 +139,7 @@ def test_brain_mcp_stops_although_a_client_holds_its_stream_open(tmp_path):
         "        await send({'type': 'http.response.body', 'body': b'.', 'more_body': True})\n"
         "        await asyncio.sleep(0.2)\n"
     )
-    flags = argv("brain-mcp", "/usr/bin/uv")
+    flags = argv("brain-mcp", sys.executable)
     flags = flags[flags.index("--host") :]
     with socket.socket() as sk:
         sk.bind(("127.0.0.1", 0))
@@ -128,6 +177,8 @@ PS = """\
   200     1  10240 /opt/homebrew/bin/uv run --project /d uvicorn --factory brain.mcp.__main__:build --port 8710
   201   200  20480 /x/python /x/uvicorn --factory brain.mcp.__main__:build --port 8710
   300     1  40960 /x/python -m brain run
+  500     1   9216 /d/.venv/bin/python -I -S /d/ops/supervise.py --name hub -- /d/.venv/bin/python -m hub.serve --port 8700
+  501   500  30720 /d/.venv/bin/python -m hub.serve --port 8700
   400   399  60000 /x/python -m brain.jarvis_memory read abc
   401   399  60000 /x/python -m brain.write_mcp
 """
@@ -138,8 +189,8 @@ def test_memory_counts_each_service_once_and_lists_leftovers_apart():
     assert [p.pid for p in hl.orphans(procs)] == [200, 201, 300]
     used = hl.rss_mb(procs)["hub+brain"]
     assert (
-        used == 9 + 30
-    )  # no uv layers, no leftovers, no one-off CLIs or the librarian's write server
+        used == 9 + 30 + 9 + 30
+    )  # no uv layers, no leftovers, no one-off CLIs or the librarian's write server; a supervisor under launchd is no leftover
 
 
 def test_ops_ram_warns_about_leftovers(monkeypatch, capsys):

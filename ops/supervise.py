@@ -1,6 +1,6 @@
 """Run a service command in its own process group and leave nothing of it behind.
 
-`ops run <service>` execs this (`python -I -S ops/supervise.py [--name S --run-dir D --takeover M --good F] -- cmd...`, standard library
+`ops run <service>` execs this (`python -I -S ops/supervise.py [--guard] [--name S --run-dir D --takeover M --good F] -- cmd...`, standard library
 only, so it stays small). The services are `uv run` chains: when launchd stopped a job whose service did not exit, it killed the
 top `uv` only and the inner uv and uvicorn lived on with parent 1 (BRAIN-MCP-ORPHANS). On SIGTERM/SIGINT/SIGHUP, or when our
 parent dies, the whole group gets SIGTERM, and SIGKILL after GRACE_S (below launchd's exit timeout of 5 s, as `launchctl print`
@@ -315,11 +315,13 @@ def run(
     takeover: str = "off",
     good: str = "",
     healthy: float = HEALTHY_S,
+    parent: int = 0,
 ) -> int:
     asked: list[int] = []
     for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(s, lambda n, _f: asked.append(n))
-    parent = os.getppid()
+    # under a guard: its pid, taken before the fork, so a guard already gone is seen
+    parent = parent or os.getppid()
     older: list[dict] = []
     if name and run_dir:
         found = clear_the_way(name, run_dir, takeover, grace, asked)
@@ -376,6 +378,36 @@ def run(
     return rc if rc >= 0 else 128 - rc
 
 
+def guard() -> int:
+    """--guard (START-CHAIN I9): split in two. The process launchd holds only passes signals on and waits; the work goes on in its
+    child. With no `uv` above us, a kill of that one process would otherwise take the supervisor and leave the service running,
+    holding its port and database: now the child sees its parent go, as it did under `uv run`. Returns in the child only, with
+    the guard's pid."""
+    child = 0
+    early: list[int] = []
+
+    def on(n: int, _f: object) -> None:
+        if not child:
+            early.append(n)
+        else:
+            with contextlib.suppress(OSError):
+                os.kill(child, n)
+
+    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(s, on)
+    me = os.getpid()
+    child = os.fork()
+    if not child:
+        if early:
+            sys.exit(0)  # asked to stop before anything was started
+        return me
+    for n in early:
+        on(n, None)
+    status = os.waitpid(child, 0)[1]
+    code = os.waitstatus_to_exitcode(status)
+    os._exit(code if code >= 0 else 128 - code)
+
+
 def main(argv: list[str]) -> int:
     if argv[:1] == ["--members"] and len(argv) == 2:
         table = processes()
@@ -383,6 +415,10 @@ def main(argv: list[str]) -> int:
             for pid in members(g, table):
                 print(pid)
         return 0
+    parent = 0
+    if argv[:1] == ["--guard"]:
+        argv = argv[1:]
+        parent = guard()
     options = {"--name": "", "--run-dir": "", "--takeover": "off", "--good": ""}
     while len(argv) >= 2 and argv[0] in options:
         options[argv[0]], argv = argv[1], argv[2:]
@@ -394,6 +430,7 @@ def main(argv: list[str]) -> int:
         run_dir=options["--run-dir"],
         takeover=options["--takeover"],
         good=options["--good"],
+        parent=parent,
     )
 
 

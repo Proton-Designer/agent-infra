@@ -17,6 +17,11 @@ from scripts.breakit import copy
 GREEN, RED, EMPTY = "green", "red", "empty"
 
 
+def expected(key: str) -> str:
+    """The colour a row ends in when all is well: a planted one must be red."""
+    return RED if key.startswith("planted") else GREEN
+
+
 @dataclass
 class Result:
     key: str
@@ -127,7 +132,7 @@ def hub_crash(c: copy.Copy, r: Result) -> None:
 @row(
     "hub-job-pid-crash",
     "hub (8700)",
-    "kill -9 of the process launchd started for the job (live: the outer `uv run`)",
+    "kill -9 of the process launchd started for the job (live: the supervisor's guard)",
 )
 def hub_job_pid_crash(c: copy.Copy, r: Result) -> None:
     old, top, t0 = service_pid(c), c.pid("hub"), time.time()

@@ -42,22 +42,25 @@ def chain(
     data: Path | None = None,
     takeover: str = "practice",
 ) -> list[str]:
-    """The live jobs' shape: launchd starts a parent (live: `uv run`), that runs ops/supervise.py, that runs the service. A
-    plain shell stands in for the parent, and `exit $?` keeps it from turning into its child. The flags go only to code that
-    takes them: an older supervise.py would try to run `--name`."""
+    """The live jobs' shape: launchd starts ops/supervise.py --guard, which splits into a parent and the supervisor that runs
+    the service. Code from before that started it under `uv run`: a plain shell stands in for that, and `exit $?` keeps it from
+    turning into its child. The flags go only to code that takes them: an older supervise.py would try to run `--name`."""
+    code = (repo / "ops" / "supervise.py").read_text()
     flags = (
         ["--name", name, "--run-dir", str(data / "run"), "--takeover", takeover, "--"]
-        if name and data and "--takeover" in (repo / "ops" / "supervise.py").read_text()
+        if name and data and "--takeover" in code
         else []
     )
+    guarded = '"--guard"' in code
     wrapper = [
         sys.executable,
         "-I",
         "-S",
         str(repo / "ops" / "supervise.py"),
+        *(["--guard"] if guarded else []),
         *flags,
     ]  # as `ops run` execs it
-    return ["/bin/sh", "-c", PARENT, *wrapper, *argv]
+    return [*wrapper, *argv] if guarded else ["/bin/sh", "-c", PARENT, *wrapper, *argv]
 
 
 # as `uv run` does: a TERM to the job is passed on and the parent waits for its child to end
@@ -116,6 +119,7 @@ class Copy:
         if left := self.ledger.end_all():  # what an earlier run that crashed left behind
             print("ended what an earlier run left:", ", ".join(left))
         self.root = self.base / time.strftime("run-%H%M%S")
+        self.reused = self.root.exists()  # an earlier day's run of the same second: never removed
         for name in ("home", "tmp", "tmux", "data", "logs", "jobs", "bin", "state", "agents"):
             (self.root / name).mkdir(parents=True, exist_ok=True)
         (self.root / "data" / "hub").mkdir(exist_ok=True)
