@@ -13,7 +13,7 @@ import pytest
 
 from hub_teams import signins
 from hub_teams.api import ApiError
-from hub_teams.supervisor import TeamSupervisor
+from tests.hub_teams.fakes import bare_supervisor
 
 ENDS = datetime(2027, 1, 20, 2, 55, tzinfo=UTC)
 OPENS = ENDS - signins.WINDOW
@@ -212,12 +212,11 @@ def test_read_says_nothing_when_it_cannot_tell(home):
 
 def test_the_supervisor_sends_it_to_ayman(home):
     sent: list = []
-    sup: Any = TeamSupervisor.__new__(TeamSupervisor)  # only what the check touches
-    sup.reg = SimpleNamespace(base=home)
-    sup.host = "mini"
+    sup: Any = bare_supervisor(home)
     sup.api = SimpleNamespace(send_dm=lambda to, line, data: sent.append((to, data["account"])))
     sup.log = lambda *a, **kw: None
-    sup.account_names, sup.launcher = {"main": "@home"}, SimpleNamespace(claude="claude")
+    sup.account_names = {"main": "@home"}
+    sup.launcher = SimpleNamespace(claude="claude")
     sup.check_signins(
         (OPENS - timedelta(days=2)).timestamp(), lambda label: signins.Status(True, ENDS)
     )
@@ -227,11 +226,10 @@ def test_the_supervisor_sends_it_to_ayman(home):
 def test_the_hub_gets_a_fresh_list_of_accounts_before_the_message(home):
     """Home's row with the button comes from the health report, and its list could be 5 minutes old."""
     order: list = []
-    sup: Any = TeamSupervisor.__new__(TeamSupervisor)
-    sup.reg, sup.host = SimpleNamespace(base=home), "mini"
+    sup: Any = bare_supervisor(home)
     sup.api = SimpleNamespace(send_dm=lambda to, line, data: order.append("message"))
     sup.log = lambda *a, **kw: None
-    sup.account_names, sup.launcher = {}, SimpleNamespace(claude="claude")
+    sup.launcher = SimpleNamespace(claude="claude")
     sup.signin = SimpleNamespace(forget=lambda: order.append("forget"))
     sup.report_machine = lambda col: order.append(("report", col))
     sup._collector = "col"  # noqa: SLF001
