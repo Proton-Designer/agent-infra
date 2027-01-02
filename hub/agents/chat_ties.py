@@ -24,6 +24,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
+from hub import clockguard
 from hub.agents import personas
 from hub.auth.deps import AuthContext
 from hub.auth.tokens import in_seconds
@@ -101,24 +102,29 @@ async def recognise(db: Database, door: AuthContext, tie: Tie) -> AuthContext | 
         return None
 
 
-async def _seen(c: Any, door_id: str, kind: str, key: str, name: str | None, calls: int) -> None:
+async def _seen(
+    c: Any, door_id: str, kind: str, key: str, name: str | None, calls: int, held: bool
+) -> None:
+    """`held`: the clock jumped (hub/clockguard.py): nothing goes by its age, and an old row stays old, recognising nobody."""
     ts = now()
     async with c.execute(
         "SELECT agent_id, mixed, last_seen FROM chat_ties WHERE hash=?", (key,)
     ) as cur:
         row = await cur.fetchone()
-    if row is not None and not row["mixed"] and row["last_seen"] <= in_seconds(-KEEP_S):
+    old = row is not None and not row["mixed"] and row["last_seen"] <= in_seconds(-KEEP_S)
+    if old and not held:
         await c.execute("DELETE FROM chat_ties WHERE hash=?", (key,))  # forgotten: it starts over
         row = None
     if row is None:
-        await c.execute(
-            "DELETE FROM chat_ties WHERE mixed=0 AND last_seen<=?", (in_seconds(-KEEP_S),)
-        )
+        if not held:
+            await c.execute(
+                "DELETE FROM chat_ties WHERE mixed=0 AND last_seen<=?", (in_seconds(-KEEP_S),)
+            )
         async with c.execute(
             "SELECT COUNT(*) AS n FROM chat_ties WHERE door_id=?", (door_id,)
         ) as cur:
-            held = await cur.fetchone()
-        if held["n"] < MOST_PER_DOOR:
+            there = await cur.fetchone()
+        if there["n"] < MOST_PER_DOOR:
             await c.execute(
                 "INSERT INTO chat_ties(hash, door_id, kind, agent_id, first_seen, last_seen, calls, mixed)"
                 " VALUES (?,?,?,?,?,?,?,0)",
@@ -128,12 +134,13 @@ async def _seen(c: Any, door_id: str, kind: str, key: str, name: str | None, cal
     two = bool(name and row["agent_id"] and name != row["agent_id"])
     await c.execute(
         "UPDATE chat_ties SET agent_id=COALESCE(agent_id, ?), mixed=MAX(mixed, ?), last_seen=?, calls=calls+? WHERE hash=?",
-        (name, int(two), ts, calls, key),
+        (name, int(two), row["last_seen"] if old else ts, calls, key),
     )
 
 
 async def note(db: Database, tie: Tie, name: str | None = None, recognised: bool = False) -> None:
     """One call that was answered. `name`: the name the chat itself passed, None when it passed none."""
+    held = await clockguard.holds()  # outside the write: it may write itself
     async with db.write() as c:
         async with c.execute("SELECT value FROM hub_state WHERE key=?", (KEY,)) as cur:
             got = await cur.fetchone()
@@ -151,7 +158,7 @@ async def note(db: Database, tie: Tie, name: str | None = None, recognised: bool
                     (tie.key, in_seconds(-KEEP_S)),
                 ) as cur:
                     mine["would"] += int(await cur.fetchone() is not None)
-            await _seen(c, tie.door_id, tie.kind, tie.key, name, 1)
+            await _seen(c, tie.door_id, tie.kind, tie.key, name, 1, held)
         await c.execute(
             "INSERT INTO hub_state(key, value, updated_at, updated_by) VALUES (?,?,?,'chat-ties') "
             "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
@@ -161,11 +168,12 @@ async def note(db: Database, tie: Tie, name: str | None = None, recognised: bool
 
 async def bind(db: Database, door_id: str, key: str, name: str) -> None:
     """The owner said yes to a name asked for in this conversation: the id carries it (a second name makes it mixed)."""
+    held = await clockguard.holds()
     async with db.write() as c:
         async with c.execute("SELECT kind FROM agents WHERE id=?", (door_id,)) as cur:
             door = await cur.fetchone()
         if door is not None:
-            await _seen(c, door_id, door["kind"], key, name, 0)
+            await _seen(c, door_id, door["kind"], key, name, 0, held)
 
 
 def report(db: sqlite3.Connection) -> str:

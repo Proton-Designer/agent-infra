@@ -249,6 +249,7 @@ async def test_the_app_opens_the_guard_before_its_loops_start(tmp_path, monkeypa
 ROOT = Path(__file__).resolve().parents[1]
 # a function that deletes by age -> the function on its way that asks the guard
 GUARDED = {
+    "hub/agents/chat_ties.py:_seen": "hub/agents/chat_ties.py:note",
     "hub/console/retention.py:purge_redteam_dms": "hub/console/retention.py:retention_loop",
     "hub/delivery/reaper.py:reap_once": "hub/delivery/reaper.py:reap_once",
     "hub/items/store.py:purge": "hub/board.py:clean",
@@ -301,6 +302,7 @@ def _deletes_by_age() -> set[str]:
     return found
 
 
+@pytest.mark.guard
 def test_every_delete_by_age_asks_the_guard_or_says_why_not():
     assert _deletes_by_age() == set(GUARDED) | set(KEPT_ON), "guard it, or list it with its reason"
     for asker in GUARDED.values():
