@@ -20,7 +20,7 @@ SCOPES = ["https://www.googleapis.com/auth/drive.readonly"]
 DOWNLOAD_CAP = 2_000_000  # a whole-file download never reads more than this (notes are <= 1 MB)
 FILE_FIELDS = (
     "id,name,mimeType,parents,md5Checksum,size,modifiedTime,createdTime,webViewLink,trashed,"
-    "lastModifyingUser(displayName)"
+    "lastModifyingUser(displayName,me)"
 )
 _RATE_REASONS = frozenset(
     {"userRateLimitExceeded", "rateLimitExceeded", "sharingRateLimitExceeded"}
@@ -111,6 +111,7 @@ def to_drive_file(raw: dict[str, Any]) -> DriveFile:
         web_url=raw.get("webViewLink"),
         trashed=bool(raw.get("trashed", False)),
         last_modifying_user=(raw.get("lastModifyingUser") or {}).get("displayName"),
+        mine=bool((raw.get("lastModifyingUser") or {}).get("me", False)),
     )
 
 
