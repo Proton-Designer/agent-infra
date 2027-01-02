@@ -7,6 +7,7 @@
     agent-job stays ID TIME|--off            something left running that must stay until then
     agent-job release --card ID | --off      a team lead marks the card of the release being checked (teams without the turn)
     agent-job pass record | pass check <tree>
+    agent-job away [off | practice MACHINE | on MACHINE]     may another computer take a test that waits here (off at first)
 
 Lanes: `test` and `build` share a small pool of slots per host (niced). The first slot is always usable; extra ones
 ($AGENT_JOBS_TEST_SLOTS, default 2 in all) are given out only while at least $AGENT_JOBS_MIN_FREE_PCT (default 50) percent of memory is
@@ -75,6 +76,14 @@ lead marked with `agent-job release`: one per team, for 6 h or until the card is
 the rest (short before long); equal ones take turns by team. No file, or one older than 15 minutes: every job is the rest. While
 any ticket of an older version waits, the old order holds. Deploys keep their own slot and order. The old order still decides
 every start.
+
+Another computer (off at first; one setting, `agent-job away`): a test job that has waited $AGENT_JOBS_AWAY_AFTER_S (20 s) may be
+offered to MACHINE, and KEEPS ITS PLACE HERE. Whatever comes first counts: green there ends the wait; its turn here starts it here
+as ever, and the offer is taken back. So a computer that is off, asleep, slow or gone costs nobody a second, and a red there is never
+believed: the job runs here. Only what has no effect outside its checkout may go: pytest on named test files of a clean checkout
+whose commit the remote has, no full check, release, Docker, browser, serial or macOS test (`away_args`, `_may_go`). This file only
+writes the offer into $STATE/away and reads the answer; the host's supervisor carries both (hub_teams/away.py). `practice`:
+nothing is offered, door.jsonl says what would be and why not. AGENT_JOBS_HERE=1 keeps one job here.
 
 Nesting (a job that calls agent-job, directly or through a script) never queues behind itself: the job's children carry
 AGENT_JOBS_HELD, and a lane the same job tree already holds is entered at once. A test/build inside a deploy is refused: two
@@ -175,8 +184,12 @@ LEFT_AGE_S, LEFT_AGAIN_S = (
     86400,
     86400,
 )  # what a member left running, older than this: its owner is asked once a day
+# AWAY: the other computer. The setting, how long a job waits first, how often it looks, when a silent offer is void
+AWAY_FILE, AWAY_DIR, AWAY_HERE = "away.json", "away", "AGENT_JOBS_HERE"
+AWAY_AFTER_S, AWAY_LOOK_S, AWAY_TOUCH_S, AWAY_STALE_S = 20, 1.0, 5.0, 30.0
+MACHINE = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 clock = time.time  # tests put a virtual clock here
-USAGE = "usage: agent-job test|build|drill|deploy [--urgent] [--docker] [--card ID] [--what TEXT] -- <command...>  |  agent-job status [--json]  |  agent-job ask [on|off]  |  agent-job stays ID TIME|--off  |  agent-job pass record|check <tree>  |  agent-job release --card ID|--off"
+USAGE = "usage: agent-job test|build|drill|deploy [--urgent] [--docker] [--card ID] [--what TEXT] -- <command...>  |  agent-job status [--json]  |  agent-job ask [on|off]  |  agent-job stays ID TIME|--off  |  agent-job pass record|check <tree>  |  agent-job release --card ID|--off  |  agent-job away [off|practice MACHINE|on MACHINE]"
 
 
 def state_dir() -> Path:
@@ -1014,14 +1027,228 @@ def _docker_turn(ticket: Path) -> int:
         time.sleep(POLL_S)
 
 
+_AWAY_PLAIN = re.compile(r"-q|-qq|-x|-v|-vv|-s|-ra|-rs|--tb=(short|long|line|no|native|auto)")
+_AWAY_WORDS = re.compile(r"[\w .()-]{1,200}")
+_AWAY_PATH = re.compile(r"tests(/[\w-][\w.-]*)+(::[\w.,:\[\] -]{1,200})?")
+
+
+def away_args(command: list[str]) -> tuple[list[str], str]:
+    """The pytest arguments of a command another computer may run, or ([], why not). Everything not known here is refused: the
+    other computer asks the same question again and builds its own command from the answer."""
+    words = list(command)
+    if os.path.basename(words[0] if words else "") == "uv" and words[1:2] == ["run"]:
+        words = words[2:]
+        while words and words[0].startswith("-"):
+            if words[0] == "--directory" and len(words) > 1:
+                words = words[2:]
+            elif words[0] in ("--frozen", "--locked", "--no-sync", "-q", "--quiet"):
+                words = words[1:]
+            else:
+                return [], "an option of uv that is not known here"
+    program = os.path.basename(words[0]) if words else ""
+    if re.fullmatch(r"python[\d.]*", program) and words[1:3] == ["-m", "pytest"]:
+        words = words[3:]
+    elif program == "pytest":
+        words = words[1:]
+    else:
+        return [], "not a plain pytest command"
+    out, paths = [], 0
+    while words:
+        word, rest = words[0], words[1:]
+        if word in ("-p", "-k", "-n") and rest:
+            fine = {"-p": rest[0] == "no:cacheprovider", "-k": bool(_AWAY_WORDS.fullmatch(rest[0]))}
+            if not fine.get(word, bool(re.fullmatch(r"auto|\d{1,2}", rest[0]))):
+                return [], f"a value of {word} that is not known here"
+            # how many workers is the other computer's own question
+            out, words = out if word == "-n" else [*out, word, rest[0]], rest[1:]
+            continue
+        if _AWAY_PATH.fullmatch(word) and ".." not in word.split("::")[0]:
+            paths += 1
+        elif not _AWAY_PLAIN.fullmatch(word):
+            return [], "an argument of pytest that is not known here"
+        out, words = [*out, word], rest
+    return (out, "") if paths else ([], "no test files named")
+
+
+def _git(folder: str, *args: str) -> str | None:
+    try:
+        done = subprocess.run(["git", "-C", folder, *args], capture_output=True, text=True, timeout=10)  # fmt: skip
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
+def repo_name(folder: str) -> str:
+    """`owner/name` of the checkout's origin; "" when it has none. Never the address: it can hold a password."""
+    found = re.search(
+        r"[/:]([\w.-]+/[\w.-]+?)(\.git)?/?$", _git(folder, "remote", "get-url", "origin") or ""
+    )
+    return found[1] if found else ""
+
+
+def _may_go(command: list[str], entry: dict, docker: bool) -> tuple[dict, str]:
+    """What another computer needs to run this job, or ({}, why it stays here)."""
+    if entry.get("lane") != "test" or docker:
+        return {}, "not a plain test job"
+    args, why = away_args(command)
+    if not args:
+        return {}, why
+    if os.environ.get(AWAY_HERE) == "1" or (os.environ.get("PYTEST_ADDOPTS") or "").strip():
+        return {}, f"{AWAY_HERE} or PYTEST_ADDOPTS is set"
+    if _released(entry) or _marked(entry, _line_file()):
+        return {}, "a release is decided here"
+    folder = Path(_run_folder(command)).resolve()
+    if _git(str(folder), "rev-parse", "--show-prefix") != "":
+        return {}, "not at the top of a checkout"
+    for path in (folder / a.split("::")[0] for a in args if a.startswith("tests/")):
+        files = sorted(path.rglob("*.py")) if path.is_dir() else [path]
+        if not files or not all(f.is_file() for f in files):
+            return {}, "no such test file"
+        for f in files:
+            if re.search(r"mark\s*\.\s*(macos|serial)\b", f.read_text(errors="replace")):
+                return {}, "a macOS, browser or serial test"
+    sha, repo = str(entry.get("sha") or ""), repo_name(str(folder))
+    if not re.fullmatch(r"[0-9a-f]{40}", sha) or not repo:
+        return {}, "no commit or no remote"
+    if not _clean(str(folder)):
+        return {}, "changes that are not committed"
+    if not _git(str(folder), "branch", "-r", "--contains", sha):
+        return {}, "the commit is not pushed"
+    return {"repo": repo, "commit": sha, "args": args}, ""
+
+
+def away_setting() -> tuple[str, str]:
+    """(off | practice | on, the machine)."""
+    got = _read(state_dir() / AWAY_FILE)
+    mode, machine = str(got.get("mode")), str(got.get("machine"))
+    return (
+        (mode, machine)
+        if mode in ("practice", "on") and MACHINE.fullmatch(machine)
+        else ("off", "")
+    )
+
+
+class _DoneThere(Exception):
+    """Another computer ran this waiting job, and it was green."""
+
+    def __init__(self, ran_s: float, offered: float) -> None:
+        super().__init__()
+        self.ran_s, self.offered = ran_s, offered
+
+
+class _Away:
+    """One waiting job and the other computer. It never delays the turn here and never costs the job anything."""
+
+    def __init__(self, command: list[str], entry: dict, docker: bool) -> None:
+        self.command, self.entry, self.docker = command, entry, docker
+        self.looked = self.touched = self.offered = 0.0
+        self.offer: Path | None = None
+        self.job: dict = {}
+        self.over = False  # nothing more to ask: it stays here
+
+    def look(self) -> None:
+        """Called on every pass of the wait. Raises `_DoneThere` when the job is done; any other trouble ends the asking."""
+        if self.over or clock() - self.looked < AWAY_LOOK_S:
+            return
+        self.looked = clock()
+        try:
+            self._look()
+        except _DoneThere:
+            raise
+        except Exception as e:  # noqa: BLE001
+            _say(
+                f"another computer could not be asked: {type(e).__name__}; the job stays in line here"
+            )
+            self.end()
+
+    def _look(self) -> None:
+        mode, machine = away_setting()
+        if self.offer is None:
+            if mode == "off" or clock() - self.entry["since"] < _setting("AGENT_JOBS_AWAY_AFTER_S", AWAY_AFTER_S, 0, 86400):  # fmt: skip
+                return
+            job, why = _may_go(self.command, self.entry, self.docker)
+            _door_line({"at": clock(), "pid": os.getpid(), "who": self.entry.get("who"), "away": machine, "mode": mode,
+                        "could": bool(job), "why_not": why or None})  # fmt: skip
+            if not job or mode != "on":
+                self.over = True
+                return
+            folder = state_dir() / AWAY_DIR
+            folder.mkdir(mode=0o700, exist_ok=True)
+            ident = hashlib.sha256(os.urandom(32)).hexdigest()[:32]
+            offer = folder / f"{ident}.json"
+            self._write(offer, {"id": ident, "machine": machine, "at": clock(), **job})
+            self.offer, self.job, self.offered = offer, job, clock()
+            self.touched = self.offered
+            _say(f"offered to {machine}; the place in line here is kept")
+            return
+        if mode != "on":
+            return self.end()
+        if clock() - self.touched >= AWAY_TOUCH_S:
+            os.utime(self.offer)  # somebody still waits for it
+            self.touched = clock()
+        got = _read(self.offer.with_suffix(".answer"))
+        if got.get("state") != "done":
+            return
+        rc, tail = got.get("rc"), str(got.get("tail") or "")
+        if rc == 0 and type(rc) is int:
+            where = _where(self.command)
+            if _may_go(self.command, {**self.entry, "sha": where.get("sha")}, self.docker)[0] != self.job:  # fmt: skip
+                _say(f"green on {machine}, but this checkout has changed since: the job runs here")
+                return self.end()
+            print(tail, flush=True)
+            _say(f"green on {machine} at {self.entry.get('sha', '')[:12]}; not run here")
+            self.end()
+            raise _DoneThere(float(got.get("ran_s") or 0), self.offered)
+        red = "; ".join(x[:160] for x in tail.splitlines() if x.startswith(("FAILED", "ERROR")))[
+            :600
+        ]
+        _say(
+            f"not green on {machine} ({red or got.get('why') or f'exit {rc}'}): that is not believed, the job runs here"
+        )
+        self.end()
+
+    @staticmethod
+    def _write(path: Path, doc: dict) -> None:
+        tmp = path.with_suffix(f".{os.getpid()}")
+        tmp.write_text(json.dumps(doc))
+        tmp.replace(path)
+
+    def end(self) -> None:
+        """Take the offer back: whoever runs it there is told to stop."""
+        self.over = True
+        if self.offer is not None:
+            self.offer.unlink(missing_ok=True)
+            self.offer.with_suffix(".answer").unlink(missing_ok=True)
+
+
+def away_said() -> str:
+    """`agent-job away`: the setting, and what the last waits would have given."""
+    mode, machine = away_setting()
+    out = [f"another computer for waiting tests: {mode}" + (f" ({machine})" if machine else "")]
+    could, why = 0, {}
+    with contextlib.suppress(OSError):
+        for line in (state_dir() / "door.jsonl").read_text().splitlines():
+            if '"could"' not in line:
+                continue
+            with contextlib.suppress(ValueError):
+                d = json.loads(line)
+                could += bool(d.get("could"))
+                if d.get("why_not"):
+                    why[d["why_not"]] = why.get(d["why_not"], 0) + 1
+    if could or why:
+        out.append(f"jobs that waited long enough: {could + sum(why.values())}, could go: {could}")
+        out += [f"  stays here {n}x: {w}" for w, n in sorted(why.items(), key=lambda x: -x[1])]
+    return "\n".join(out)
+
+
 class _Outranked(Exception):
     """The Docker turn this job holds is due to another: it goes back to the Docker line."""
 
 
-def _wait_turn(pool: str, ticket: Path, waited: list[Path] | None = None, outranked: Callable[[], bool] | None = None) -> tuple[int, str]:  # fmt: skip
+def _wait_turn(pool: str, ticket: Path, waited: list[Path] | None = None, outranked: Callable[[], bool] | None = None, away: _Away | None = None) -> tuple[int, str]:  # fmt: skip
     """Block until this ticket is next, the machine has room (heavy lane) and a slot is ours; returns (lock fd, slot name) and
     puts into `waited` the tickets that waited then. While it waits, the ticket says why and since when. Raises `_Outranked` when
-    `outranked` says that the Docker turn this job holds is due to another."""
+    `outranked` says that the Docker turn this job holds is due to another, and `_DoneThere` when another computer was faster."""
     said, last, noted = "", 0.0, 0.0
     names = slot_names(pool)
     entry = _read(ticket)
@@ -1075,6 +1302,8 @@ def _wait_turn(pool: str, ticket: Path, waited: list[Path] | None = None, outran
         if key != said or clock() - last >= SAY_EVERY_S:
             said, last = key, clock()
             _say(why)
+        if away:
+            away.look()
         time.sleep(POLL_S)
 
 
@@ -1798,6 +2027,7 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False, car
     note = state_dir() / f"{slot}.holder"
     fd, child, started = None, None, 0.0
     docker = slot != "deploy" and DOCKER not in held and (docker or _needs_docker(command))
+    away = _Away(command, entry, docker) if slot == HEAVY else None
     dticket, dfd = state_dir() / f"{DOCKER}.queue" / ticket.name, None
     starting, early = False, []  # a stop that lands while the job is being started
 
@@ -1823,7 +2053,7 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False, car
                 dfd = _docker_turn(dticket)
             mine = _make_ticket(ticket, entry)
             try:
-                fd, name = _wait_turn(slot, ticket, waiting, (lambda: _docker_line()[:1] != [dticket]) if docker else None)  # fmt: skip
+                fd, name = _wait_turn(slot, ticket, waiting, (lambda: _docker_line()[:1] != [dticket]) if docker else None, away)  # fmt: skip
                 break
             except _Outranked:
                 ticket.unlink(missing_ok=True)
@@ -1831,6 +2061,8 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False, car
                 if dfd is not None:
                     _end_turn(dfd)
                 mine, dfd = None, None
+        if away:
+            away.end()  # its turn came first
         note = state_dir() / f"{name}.holder"
         if docker:
             dticket.unlink(missing_ok=True)
@@ -1889,9 +2121,16 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False, car
                     _remember_peak(kind, peak)
                 _door_line({"at": clock(), "pid": os.getpid(), "kind": kind, "peak_mb": peak or None, "rc": rc, "done": True})  # fmt: skip
         return rc
+    except _DoneThere as there:
+        # dated at the offer: what was edited since is newer than this result
+        _leave_result(command, 0, there.offered, session)
+        _history(entry, queued_at, clock() - there.ran_s, clock(), 0, bool(session or os.environ.get(SESSION)))  # fmt: skip
+        return 0
     except KeyboardInterrupt:
         return 130
     finally:
+        if away:
+            away.end()
         ticket.unlink(missing_ok=True)
         dticket.unlink(missing_ok=True)
         if dfd is not None:
@@ -2033,6 +2272,13 @@ def main(argv: list[str]) -> int:
         print(
             f"asking the owner of an idle job, and about memory and leftovers: {'on' if switch.exists() else 'off'}"
         )
+        return 0
+    if argv[:1] == ["away"] and (argv[1:] in ([], ["off"]) or (
+        len(argv) == 3 and argv[1] in ("practice", "on") and MACHINE.fullmatch(argv[2])
+    )):  # fmt: skip
+        if argv[1:]:
+            _Away._write(state_dir() / AWAY_FILE, {"mode": argv[1], "machine": "".join(argv[2:])})
+        print(away_said())
         return 0
     if argv[:1] == ["stays"] and len(argv) == 3:
         rc, text = mark_stays(argv[1], argv[2])

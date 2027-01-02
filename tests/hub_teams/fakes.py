@@ -106,6 +106,9 @@ class FakeHub:
     def job_line(self, host):
         return {}
 
+    def away_jobs(self, host, body):
+        return {}
+
     def sleepers(self, host):
         self._maybe_fail("sleepers")
         return [
