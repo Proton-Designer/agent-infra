@@ -157,6 +157,17 @@ async def open_cards(db: Database, agent_id: str) -> int:
     return int(r["n"]) if r else 0
 
 
+async def _card_to_go_on_with(db: Database, agent_id: str) -> bool:
+    """A card it can work on now: not one in review, not one that waits for somebody (blocked, parked, input wanted)."""
+    return bool(
+        await db.fetchone(
+            "SELECT 1 FROM tasks t WHERE t.assignee_id=? AND t.state IN ('working','submitted') AND NOT EXISTS (SELECT 1 FROM"
+            " task_blockers b WHERE b.task_id=t.message_id AND b.resolved_at IS NULL) LIMIT 1",
+            (agent_id,),
+        )
+    )
+
+
 async def _ends(db: Database, agent_id: str) -> str | None:
     """A chat name given "for now" (hub/agents/personas_requests.py): when it ends."""
     r = await db.fetchone(
@@ -179,31 +190,40 @@ async def sheet(
 ) -> dict[str, Any]:
     """The start sheet beside `about_me`. `waiting` is left out where the answer already lists it (briefing). `unnamed`: a chat
     that shares its connector's identity and has no name of its own: nothing here calls that identity "you"."""
-    from hub.delivery import briefing  # here: the delivery layer reads the agents
+    from hub.delivery import briefing, inbox  # here: the delivery layer reads the agents
 
     out: dict[str, Any] = {}
     mine = 0 if unnamed else await open_cards(db, agent_id)
-    something = False
+    told = await briefing.build(db, agent_id)
     if waiting:
-        summary = (await briefing.build(db, agent_id))["summary"]
-        something = not summary.startswith("Nothing waiting")
+        summary = told["summary"]
         if unnamed:  # nothing here is "for you": it is what lies in the inbox all its chats share
             summary = f"In the inbox every chat of this account shares: {summary.replace('Nothing waiting for you.', 'nothing.').replace(' for you,', ',')}"
-        out["waiting"] = summary + (f" Open cards: {mine}." if mine else "")
+        out["waiting"] = summary + (
+            f"{'' if summary.endswith('.') else '.'} Open cards: {mine}." if mine else ""
+        )
     out["brain"] = brain_line(scopes, tier)
     if unnamed:
         out["reach"] = "Nobody can write to this chat by name; most chats need none."
+        above = (
+            " (see above)" if waiting else ""
+        )  # whoami says how a name is asked for; briefing does not
         out["next_step"] = (
-            "Do what your user asks. A name only if others must reach this chat (see above)."
+            f"Do what your user asks. A name only if others must reach this chat{above}."
         )
         return out
     if reached := await reach_line(db, agent_id):
         out["reach"] = reached
     if ends := await _ends(db, agent_id):
         out["ends"] = ends
-    if something:
+    # by what really waits: the briefing's total also counts its own open cards, which read_inbox does not return
+    if (await inbox.peek_counts(db, agent_id))["for_me"]:
         out["next_step"] = "Read what waits with read_inbox."
-    elif mine:
+    elif any(line.endswith("waits for your acknowledgement") for line in told["items"]):
+        out["next_step"] = (
+            "Read your new directive (read_inbox has its message) and acknowledge it."
+        )
+    elif await _card_to_go_on_with(db, agent_id):
         out["next_step"] = "Go on with your open card."
     else:
         out["next_step"] = "Do what your user asks."

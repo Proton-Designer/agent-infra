@@ -116,3 +116,24 @@ async def test_what_an_ended_name_did_not_read_is_not_handed_to_the_shared_inbox
             await row(env, "SELECT COUNT(*) AS n FROM messages WHERE body LIKE 'Gone, not read%'")
         )["n"] == 1
         assert names.on()
+
+
+async def test_the_next_step_follows_what_really_waits(tmp_path):
+    async with env_with(tmp_path) as env:
+        await env.agent("solo")
+        await env.agent("other")
+        async with env.session("solo") as solo, env.session("other") as other:
+            await ok(other, "send", to_agent="solo", text="hello")
+            # briefing lists the message and says to read it, as whoami does
+            assert (await ok(solo, "briefing"))["start"][
+                "next_step"
+            ] == "Read what waits with read_inbox."
+            await ok(solo, "read_inbox")
+            card = await ok(other, "post_task", title="a card", spec="do it", to_agent="solo")
+            await ok(solo, "claim_task", message_id=card.get("message_id") or card.get("id"))
+            await ok(solo, "read_inbox")
+            me = (await ok(solo, "whoami"))["start"]
+            # its own working card is "for you" in the briefing's count, and read_inbox has nothing: go on with it
+            assert me["next_step"] == "Go on with your open card."
+            assert me["waiting"].endswith(". Open cards: 1.")
+            assert (await ok(solo, "briefing"))["start"]["next_step"] == me["next_step"]
