@@ -341,8 +341,22 @@ def _short_an_index(db: Path) -> None:
     con.close()
 
 
-def test_a_broken_index_alone_is_said_and_nothing_is_replaced(live):
-    _short_an_index(live.db)
+def _misfill_an_index(db: Path) -> None:
+    """An index with one entry for every row and the wrong value in it: a count of the entries finds nothing."""
+    con = sqlite3.connect(db)
+    con.execute("CREATE INDEX by_body ON messages(seq)")
+    con.commit()
+    con.execute("PRAGMA writable_schema=ON")
+    con.execute(
+        "UPDATE sqlite_master SET sql='CREATE INDEX by_body ON messages(body)' WHERE name='by_body'"
+    )
+    con.commit()
+    con.close()
+
+
+@pytest.mark.parametrize("hurt_index", [_short_an_index, _misfill_an_index])
+def test_a_broken_index_alone_is_said_and_nothing_is_replaced(live, hurt_index):
+    hurt_index(live.db)
     assert dbguard.state_of(live.db) == dbguard.DAMAGED  # both looks do call it damaged
     before = live.files()
     assert "index" in live.start() and live.untouched(before)
