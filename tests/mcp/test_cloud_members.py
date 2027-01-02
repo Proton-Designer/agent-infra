@@ -436,7 +436,9 @@ async def later(x: Scene) -> None:
     real = type(wake)._now
     ahead = x.env.__dict__.setdefault("ahead", [0.0])
     ahead[0] += 700
-    await asyncio.sleep(0.3)  # the message is rung as it is posted: let that be done before the look
+    await asyncio.sleep(
+        0.3
+    )  # the message is rung as it is posted: let that be done before the look
     wake._now = lambda: real(wake) + ahead[0]
     await x.env.__dict__["look"]()
     for _ in range(200):  # a ring rung at once is posted on the side
