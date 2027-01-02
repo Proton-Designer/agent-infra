@@ -324,7 +324,7 @@ def cmd_no_uv(a: argparse.Namespace) -> int:
     data, python, module = new
     folder = python.parents[2]
     try:
-        ok = subprocess.run([str(python), "-c", f"import {module}"], cwd=folder, capture_output=True, timeout=60, check=False).returncode == 0  # fmt: skip
+        ok = subprocess.run([str(python), "-c", f"import {module}.__main__"], cwd=folder, capture_output=True, timeout=60, check=False).returncode == 0  # fmt: skip
     except (OSError, subprocess.SubprocessError):
         ok = False
     if not ok:

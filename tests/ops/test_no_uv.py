@@ -55,7 +55,7 @@ def venv(folder: Path, body: str) -> None:
     python.chmod(0o755)
 
 
-@pytest.mark.parametrize("body, written", [(f'exec "{sys.executable}" -c "pass"', True), ("exit 1", False), (None, False)])  # fmt: skip
+@pytest.mark.parametrize("body, written", [(f'exec "{sys.executable}" -c "pass"', True), ('test "$2" != "import hub_node.__main__"', False), ("exit 1", False), (None, False)])  # fmt: skip
 def test_the_file_is_rewritten_only_when_that_python_can_import_the_service(
     tmp_path, capsys, body, written
 ):
