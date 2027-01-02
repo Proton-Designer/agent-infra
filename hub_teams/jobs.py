@@ -1027,7 +1027,9 @@ def _docker_turn(ticket: Path) -> int:
         time.sleep(POLL_S)
 
 
-_AWAY_PLAIN = re.compile(r"-q|-qq|-x|-v|-vv|-s|-ra|-rs|--tb=(short|long|line|no|native|auto)")
+_AWAY_PLAIN = re.compile(
+    r"-q|-qq|-x|-v|-vv|-s|-ra|-rs|--timeout=\d{1,4}|--durations=\d{1,3}|--tb=(short|long|line|no|native|auto)"
+)
 _AWAY_WORDS = re.compile(r"[\w .()-]{1,200}")
 _AWAY_PATH = re.compile(r"tests(/[\w-][\w.-]*)+(::[\w.,:\[\] -]{1,200})?")
 
@@ -1072,7 +1074,7 @@ def away_args(command: list[str]) -> tuple[list[str], str]:
 
 def _git(folder: str, *args: str) -> str | None:
     try:
-        done = subprocess.run(["git", "-C", folder, *args], capture_output=True, text=True, timeout=10)  # fmt: skip
+        done = subprocess.run(["git", "-C", folder, *args], capture_output=True, text=True, timeout=5)  # fmt: skip
     except (OSError, subprocess.SubprocessError):
         return None
     return done.stdout.strip() if done.returncode == 0 else None
@@ -1107,7 +1109,7 @@ def _may_go(command: list[str], entry: dict, docker: bool) -> tuple[dict, str]:
         for f in files:
             if re.search(r"mark\s*\.\s*(macos|serial)\b", f.read_text(errors="replace")):
                 return {}, "a macOS, browser or serial test"
-    sha, repo = str(entry.get("sha") or ""), repo_name(str(folder))
+    sha, repo = _git(str(folder), "rev-parse", "HEAD") or "", repo_name(str(folder))
     if not re.fullmatch(r"[0-9a-f]{40}", sha) or not repo:
         return {}, "no commit or no remote"
     if not _clean(str(folder)):
@@ -1191,12 +1193,11 @@ class _Away:
             return
         rc, tail = got.get("rc"), str(got.get("tail") or "")
         if rc == 0 and type(rc) is int:
-            where = _where(self.command)
-            if _may_go(self.command, {**self.entry, "sha": where.get("sha")}, self.docker)[0] != self.job:  # fmt: skip
+            if _may_go(self.command, self.entry, self.docker)[0] != self.job:
                 _say(f"green on {machine}, but this checkout has changed since: the job runs here")
                 return self.end()
             print(tail, flush=True)
-            _say(f"green on {machine} at {self.entry.get('sha', '')[:12]}; not run here")
+            _say(f"green on {machine} at {self.job['commit'][:12]}; not run here")
             self.end()
             raise _DoneThere(float(got.get("ran_s") or 0), self.offered)
         red = "; ".join(x[:160] for x in tail.splitlines() if x.startswith(("FAILED", "ERROR")))[

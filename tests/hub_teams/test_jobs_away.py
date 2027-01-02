@@ -80,6 +80,7 @@ RUN = ["uv", "run", "pytest", "-q", "tests/test_a.py"]
         (["uv", "run", "--directory", "/x", "--frozen", "pytest", "tests/a/test_b.py::test_c[x-1]"], ["tests/a/test_b.py::test_c[x-1]"]),
         ([".venv/bin/python", "-m", "pytest", "-n", "4", "-p", "no:cacheprovider", "-k", "a and not b", "tests/a"],
          ["-p", "no:cacheprovider", "-k", "a and not b", "tests/a"]),
+        (["pytest", "--timeout=60", "tests/test_a.py"], ["--timeout=60", "tests/test_a.py"]),
         (["uv", "run", "pytest", "-q"], []),
         (["uv", "run", "pytest", "tests"], []),
         (["uv", "run", "pytest", "tests/../../x.py"], []),
