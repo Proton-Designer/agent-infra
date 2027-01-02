@@ -28,6 +28,7 @@ from hub.console import confirm, service
 from hub.console import rules as rules_view
 from hub.console.compress import Compressed
 from hub.console.text import clean
+from hub.console.waiting import waiting
 from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, render
 from hub.db.audit import audit
@@ -149,11 +150,15 @@ async def _page(request: Request) -> Response:
     async with db.write() as c:
         await audit(c, got.agent_id, "dashboard.view", "board", {"ip": client_ip(request)})
     bar = await service.status_bar(db, request.app.state, got.agent_id)
+    data = await view.page(_board(request), _now())
+    if bar["menu_six"]:  # "needs your answer" is Home's own number, not the Board's questions alone
+        n = (await waiting(db, request.app.state, got.agent_id, _now())).count
+        data["summary"]["needs"] = f"{n} need{'s' if n == 1 else ''} your answer." if n else "Nothing needs you."  # fmt: skip
     return render(
         request,
         "console/board.html",
         six=bar["menu_six"],
-        **await view.page(_board(request), _now()),
+        **data,
         bar=bar,
         paused=bar["paused"],
         mode_rows=await rules_view.pill_rows(request, db),
@@ -323,7 +328,7 @@ async def undo(
 async def fact(
     request: Request,
     subject: str = Form(max_length=TEXT),
-    attribute: Literal["status", "home", "location"] = Form(),
+    attribute: str = Form(pattern=r"^[a-z][a-z0-9_]{0,39}$"),
     to: Literal["change", "remove"] = Form(),
     value: str = Form(default="", max_length=TEXT),
     at: str = Form(default="facts", max_length=WORD),
@@ -342,7 +347,7 @@ async def fact(
         said = " ".join(value.split())
         if not said:
             raise HubError(422, "say what it is now")
-        category = facts.OF_HIM.get(attribute, facts.Category.VENTURE)
+        category = facts.OF_HIM.get(attribute) or await view.category_of(b.db, subject, attribute)
         ends = None
         if until:  # the last day he is away: it ends at the midnight after it
             try:

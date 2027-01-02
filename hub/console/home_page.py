@@ -3,7 +3,7 @@ this module renders it (HTML fragments the page refreshes over the existing SSE)
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
@@ -14,7 +14,7 @@ from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
 from hub.console import home, needs_card, service
 from hub.console.compress import Compressed
-from hub.console.home_cmd import CommandError, parse_command
+from hub.console.home_cmd import DEFAULT_TARGET, CommandError, parse_command
 from hub.console.text import unmarked
 from hub.dashboard import auth
 from hub.dashboard.router import _owner_or_redirect, render
@@ -22,6 +22,7 @@ from hub.limits import get_limits
 from hub.messages import service as messages
 from hub.rooms.errors import HubError
 from hub.teams import ask_owner
+from hub.teams import service as teams
 
 router = APIRouter(
     prefix="/dashboard", tags=["console"], include_in_schema=False, route_class=Compressed
@@ -134,6 +135,14 @@ async def reply_fragment(request: Request, ctx: AuthContext = Depends(auth.owner
     )
 
 
+@router.get("/fragments/askbar", response_class=HTMLResponse)
+async def askbar_fragment(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HTMLResponse:
+    """The top bar's ask bar for the pages that are not Home: the same template as Home's."""
+    return render(
+        request, "console/home/_askbar.html", mentionable=await _mentionable(get_db(request))
+    )
+
+
 @router.post("/home/command", response_class=HTMLResponse)
 async def command(
     request: Request,
@@ -158,7 +167,7 @@ async def command(
         if agent is None or real == ctx.agent_id:
             raise CommandError(
                 f"No agent called @{target}."
-                if target != "jarvis-orch"
+                if target != DEFAULT_TARGET
                 else "Jarvis's orchestrator is not available on this hub."
             )
         sent = await messages.send_dm(
@@ -302,7 +311,7 @@ async def needs_act(request: Request, ctx: AuthContext = Depends(auth.owner)) ->
 
 @router.get("/activity", response_class=HTMLResponse)
 async def activity_page(request: Request) -> Response:
-    """The old Home: notices, who is online, goals, #ops and the live feed. "All activity" on the new Home links here."""
+    """The log: the live feed, #ops and who is online. "All activity" on Home links here."""
     got = await _owner_or_redirect(request)
     if isinstance(got, Response):
         return got
@@ -310,9 +319,11 @@ async def activity_page(request: Request) -> Response:
     view = await service.overview(db, request.app.state, got)
     from hub.console.router import _chrome
 
+    week = (datetime.now(UTC) - timedelta(days=7)).isoformat(timespec="milliseconds")
     return render(
         request,
         "console/activity.html",
         view=view,
-        **await _chrome(request, got, "overview", view["needs"]),
+        added=await teams.added_by_others(db, week.replace("+00:00", "Z")),
+        **await _chrome(request, got, "overview"),
     )

@@ -161,12 +161,14 @@ KNOWN_READERS: dict[str, int] = {
     # inside a persona's own label.
     "agents/door.py": 2,
     "agents/rename.py": 2,
+    "mcp/slim.py": 6,  # list_agents, short: shows what mcp/tools.py gives it, and keeps the label wherever it is not the name itself
     "mcp/keyed.py": 1,  # hands the row of personas.shared_door to that line
     "console/rules.py": 2,  # layer tree and pickers: through owner_label
     "messages/attention.py": 2,  # owner lines: through owner_label
     "agents/personas_requests.py": 1,  # the connector a chat name is asked on: through owner_label
     "console/brain_health_router.py": 2,  # proposal authors: through owner_label
-    "agents/passport.py": 4,
+    "agents/passport.py": 5,  # the fifth writes the name a session gives itself, after name_clash
+    "teams/moves.py": 2,  # a move renames "<title> (<team>)": compared and written, never shown
     "agents/reach.py": 2,  # the sentence that wakes a chat: through owner_label
     "agents/profile.py": 2,  # about_me: the caller's own name, through owner_label
     "agents/router.py": 6,

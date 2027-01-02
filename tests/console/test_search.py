@@ -51,6 +51,17 @@ async def test_messages_are_found_by_their_words_and_odd_input_is_harmless(hub):
     assert got["Messages"][0]["href"] == "/dashboard/channels/room-general?m=m1"
 
 
+async def test_one_wrong_letter_is_forgiven(hub):
+    c = await login(hub)
+    async with hub.db.write() as w:
+        await w.execute("INSERT INTO messages(id, room_id, sender_id, kind, body, created_at) VALUES ('m2', 'room-general', 'ayman', 'text', 'the runbook is in the folder', '2026-01-01T00:00:00Z')")  # fmt: skip
+    for q in ("runbok", "runbuok", "runbaok"):
+        assert (await ask(c, q))["Messages"][0][
+            "href"
+        ] == "/dashboard/channels/room-general?m=m2", q
+    assert await ask(c, "zzzzzz") == {}
+
+
 async def test_search_is_the_owners_only(hub):
     for path in ("/dashboard/search.json?q=a", "/dashboard/search/notes.json?q=abc"):
         r = await client(hub.app).get(path)

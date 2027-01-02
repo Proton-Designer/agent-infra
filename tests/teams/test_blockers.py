@@ -776,3 +776,25 @@ async def test_a_wait_ends_quietly_only_in_a_team_that_runs(hub, repo):
     await put(hub, "UPDATE teams SET status='running' WHERE id='kg2'")
     await sweep.sweep_once(hub.app.state)
     assert await stage_of(t, k) == "in_progress"
+
+
+# ------------------------------------------------------------------------------------------------ IDEA-CHAIN: the one waited for
+@pytest.mark.parametrize("on", ["agent", "team"])
+async def test_whoever_a_card_waits_for_can_end_the_wait_without_seeing_the_team(hub, repo, on):
+    from tests.teams.conftest import make_team
+
+    t = await setup(hub, repo)
+    other = await make_team(hub, "abc", "Other team")
+    stranger = await make_team(hub, "xyz", "Third team")
+    k = await card(hub, t, "Waits", "in_progress")
+    lead = (await hub.db.fetchone("SELECT lead_agent_id AS a FROM teams WHERE id='abc'"))["a"]
+    assert (await wait(t, k, on, lead if on == "agent" else "abc")).status_code == 200
+    assert (
+        await stranger.call("lead", "POST", f"/v1/tasks/{k}/unblock", json={})
+    ).status_code == 404
+    r = await other.call("lead", "POST", f"/v1/tasks/{k}/unblock", json={"note": "here it is"})
+    assert r.status_code == 200 and r.json() == {"id": k, "stage": "in_progress"}, r.text
+    assert await stage_of(t, k) == "in_progress"
+    assert "here it is" in (await told(hub, E1, "task_unblocked"))[0]
+    # the wait is over, and with it the right to touch the card
+    assert (await other.call("lead", "POST", f"/v1/tasks/{k}/unblock", json={})).status_code == 404

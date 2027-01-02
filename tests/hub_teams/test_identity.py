@@ -615,6 +615,25 @@ def test_a_restart_walks_its_dialogs_to_the_prompt():
     assert seen == ["channels", "resume"]
 
 
+def test_the_wait_for_a_prompt_gives_up_when_the_member_is_gone():
+    """A member that died while starting never shows a prompt, and the supervisor does nothing else while it waits."""
+    now = {"t": 0.0}
+
+    def sleep(s):
+        now["t"] += s
+
+    def wait(gone):
+        now["t"] = 0.0
+        return dialogs.settle(
+            lambda: "", lambda k: None, clock=lambda: now["t"], sleep=sleep, gone=gone
+        )
+
+    assert not wait(lambda: True) and dialogs.GONE_S <= now["t"] < dialogs.GONE_S + 5
+    assert not wait(lambda: False) and now["t"] >= 90  # alive and slow: the whole wait, as before
+    # the launch script's shell for a few seconds is not "gone"
+    assert not wait(lambda: now["t"] < 5) and now["t"] >= 90
+
+
 def test_trust_is_written_for_the_teams_own_folder_only_and_bypass_is_a_setting(idrig, tmp_path):
     cfg = tmp_path / "claude.json"
     cfg.write_text(json.dumps({"keep": 1, "projects": {"/x": {"hasTrustDialogAccepted": False}}}))

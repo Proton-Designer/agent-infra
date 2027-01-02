@@ -9,6 +9,8 @@
 <div class="wide">{% include "console/_cloud.html" %}</div>
 <div class="wide">{% include "console/_blocker_mode.html" %}</div>
 <div class="wide">{% include "console/_alert_levels.html" %}</div>
+{% if bar.menu_six %}<section class="wide t-card" data-qa="home-switch"><h2>Home</h2><p class="muted">{{ "The new Home is on." if new_home else "The old Home is on." }} One press changes it, both ways.</p>
+<button type="button" class="t-btn" id="st-style" data-qa="home-style" hx-post="/dashboard/home-next/style" hx-vals='{"to": "{{ 'old' if new_home else 'stream' }}"}' hx-swap="none">{{ "Use the old Home" if new_home else "Use the new Home" }}</button></section>{% endif %}
 {# NIGHT-1 item 13: what Home keeps off "Needs you" because it is test or system traffic, listed here and nowhere else #}
 <section class="wide" aria-labelledby="kept-h" data-qa="kept-events"><h2 id="kept-h">Test and system events</h2>
 <p class="muted">{% if kept.count %}{{ kept.count }} kept off “Needs you” on Home: {{ kept.test }} from tests, {{ kept.system }} from the system.{% else %}None. Test and system traffic never shows under “Needs you” on Home; it would be listed here.{% endif %}</p>

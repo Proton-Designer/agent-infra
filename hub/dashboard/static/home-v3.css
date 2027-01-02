@@ -1,8 +1,5 @@
 /* NEW-HOME (computer): the ask bar in the top bar; the headline with two moving news lines; the Decision board left, the scratch
    pad and Routing right. */
-.top-ask { flex:1 1 320px; max-width:620px; min-width:0; margin:0 auto; } .top-ask:empty { display:none; }
-.top-ask .hm-cmd { margin:0; width:100%; } .top-ask textarea { max-height:30vh; }
-.top:has(.top-ask > *) .status { flex:0 1 auto; }
 
 .page .hx.v3 { grid-column:1 / -1; display:grid; grid-template-columns:minmax(0,1.75fr) minmax(320px,1fr); grid-template-rows:auto auto auto 1fr; column-gap:20px; row-gap:14px; align-items:start; }
 .page:has(> .hx.v3) { max-width:1560px; }
@@ -50,11 +47,7 @@
   .v3-side { justify-items:start; } .v3-new { justify-content:flex-start; }
 }
 @media (min-width:761px) { .hx.v3 > .v3-narrow { display:none; } }
-@media (max-width:760px) { .top-ask { flex-basis:100%; max-width:none; order:5; } }
-/* the bar stays one line high, on the same middle line as Search and the pills */
-.top .top-ask .hm-cmd { height:42px; margin:0; padding:0; display:grid; align-content:start; gap:0; }
-.top-ask .cmp { padding:2px 6px; } .top-ask textarea::placeholder { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-/* a narrower computer: the ask bar gets the room first; Teams and Agents are in the left menu */
-@media (min-width:761px) and (max-width:1300px) { .top-ask { flex-basis:360px; min-width:300px; } .top:has(.top-ask > *) .pl-i { display:none; } }
-@media (min-width:761px) and (max-width:1240px) { .top:has(.top-ask > *) .tp:has([data-qa-id="teams"]), .top:has(.top-ask > *) .tp:has([data-qa-id="agents"]) { display:none; } }
+/* a pad item that waits for a person stands once: in Routing. The pad says so in one line */
+@media (min-width:761px) { .hx.v3 #scratch .pad-narrow { display:none; } .pad-wide { font-size:13px; } }
+@media (max-width:760px) { .pad-wide { display:none; } }
 .v3-list > .n-gl { margin:6px 0 0; font-size:13px; } .v3-later > summary { min-height:44px; display:flex; align-items:center; cursor:pointer; color:var(--muted); font-weight:600; } .v3-later[open] > .v3-row { margin-bottom:8px; }

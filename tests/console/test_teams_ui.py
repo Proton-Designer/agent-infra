@@ -52,7 +52,8 @@ async def test_agents_tab_teams_grid_hierarchy_and_everyone(hub):
     c = await fx(hub)
     page = (await c.get("/dashboard/agents")).text
     assert (
-        "TEAM" in page
+        'data-qa="agent-add"' in page
+        and 'class="eyebrow">TEAM' not in page  # item 12: the top bar and the tab name the page
         and "+ New team" in page
         and 'id="teams-region"' in page
         and "Everyone" in page
@@ -223,7 +224,8 @@ async def test_directives_page_filters_rows_overdue_and_new_directive_validation
     c = await fx(hub)
     page = (await c.get("/dashboard/work")).text
     assert (
-        "WORK" in page
+        'data-qa="work-directives"' in page
+        and 'class="eyebrow">WORK' not in page  # item 12: one name for the page
         and "Projects" in page
         and "New project" in page
         and 'id="drows"' in page
@@ -401,7 +403,6 @@ async def test_needs_you_lists_blockers_on_ayman_and_unblocking_clears_them(hub)
         "/dashboard/work/teams/kg2/tasks/t4/move", headers=HX, data={"stage": "in_progress"}
     )
     assert (await c.get("/dashboard/fragments/needs-you")).text.strip() == ""
-    assert 'id="team-needs"' in (await c.get("/dashboard/activity")).text
 
 
 async def test_live_updates_publish_bus_events_and_the_stream_is_owner_only(hub):

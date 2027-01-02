@@ -63,6 +63,7 @@ def build() -> object:
         index_tokens=s.index_max_tokens if s.index_note else None,
         state_path=s.state_path,
         admin_views=s.admin_views,
+        company_answers=s.company_answers if s.company_link else None,
         eval_report=s.eval_report,
         proposals_db=proposals_path(s.state_path) if s.proposals else None,
     )

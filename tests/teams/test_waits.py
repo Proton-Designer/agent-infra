@@ -228,6 +228,17 @@ async def test_a_review_waits_with_its_reviewer(hub, repo, tmp_path, why):
     assert len(await told(hub, k, timedelta(hours=25))) == (0 if why else 1)
 
 
+async def test_a_job_the_reviewer_has_finished_does_not_put_off_a_review_a_day_old(hub, repo, tmp_path):  # fmt: skip
+    """A busy reviewer ends a job every hour or two: the three hours after each would hold the reminder back all night."""
+    t = await setup(hub, repo)
+    k = await card(hub, t, "To review", "in_progress")
+    assert (await move(t, "e1", k, "review", reviewer=E2)).status_code == 200
+    (tmp_path / "jobs").mkdir()
+    ended = datetime.now(UTC) + timedelta(hours=24, minutes=30)
+    (tmp_path / "jobs/waits.jsonl").write_text(json.dumps({"who": E2, "ended": ended.timestamp()}) + "\n")  # fmt: skip
+    assert len(await told(hub, k, timedelta(hours=25))) == 1
+
+
 async def test_a_paused_team_gets_no_backlog_list(hub, repo):
     t = await setup(hub, repo)
     await card(hub, t, "Some day", "backlog")

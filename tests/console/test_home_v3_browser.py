@@ -146,8 +146,9 @@ def test_the_new_home_in_a_browser(asks: int, nobodys: int) -> None:
         assert page.js("document.getElementById('nav-needs').textContent") == str(asks + nobodys)
         # the quiet story is not in the moving lines; three picks, two lines, and a copy to loop with
         assert page.js("document.querySelectorAll('.v3-tick').length") == 2
-        assert page.js("document.querySelectorAll('.v3-news [id^=ns-]').length") == 3
-        assert "quiet" not in page.js("document.querySelector('.v3-news').textContent")
+        assert page.js("document.querySelectorAll('.v3-news [id^=ns-]').length") == 4
+        for feed in ("Advancements", "Hype", "Quiet signal"):  # the first of each feed
+            assert feed in page.js("document.querySelector('.v3-news').textContent")
         moving = "getComputedStyle(document.querySelector('.v3-run')).animationName"
         assert page.js(moving) == "v3-run"
         page.send("Emulation.setEmulatedMedia", features=[{"name": "prefers-reduced-motion", "value": "reduce"}])  # fmt: skip
@@ -183,7 +184,11 @@ def test_the_new_home_in_a_browser(asks: int, nobodys: int) -> None:
         assert page.js("document.documentElement.scrollWidth") <= 390
         page.size(1280, 900, False)
         page.goto(f"{base}/dashboard", 1.0)
-        page.click("#st-style")  # one press, and the old Home is back
+        assert not page.js("!!document.getElementById('st-style')"), "the switch is not on Home"
+        page.goto(f"{base}/dashboard/setup", 1.0)
+        page.click("#st-style")  # one press on Settings, and the old Home is back
+        qa.until(page, "!!document.querySelector('[data-qa=home-switch]') && document.getElementById('st-style').textContent.includes('new')", "the switch turned")  # fmt: skip
+        page.goto(f"{base}/dashboard", 1.0)
         qa.until(page, "!!document.getElementById('h-map') && !document.querySelector('.top #hm-cmd')", "the old Home")  # fmt: skip
         page.click("#st-style")
         qa.until(page, "!!document.querySelector('[data-qa=routing]')", "the new Home again")

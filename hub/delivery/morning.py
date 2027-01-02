@@ -8,15 +8,18 @@ import re
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from hub.agents import wakeless
-from hub.console import answerable, dod, home, needs_card
+from hub.console import dod, home
 from hub.console import service as svc
 from hub.console.agents_router import TAILNET_MCP
 from hub.console.text import oneline
+from hub.console.waiting import Waiting, waiting
 from hub.dashboard.router import _task_title
 from hub.db.conn import Database
 from hub.delivery import ladder
+from hub.machines import service as machines
 
 log = logging.getLogger("hub.digest")
 LINK = TAILNET_MCP.removesuffix("/mcp") + "/dashboard"  # Home, on the tailnet only
@@ -147,11 +150,11 @@ async def finished(db: Database, start: str, end: str) -> str:
     return said + (f" Among them: {quoted}." if quoted else "")
 
 
-def needs(found: answerable.Split, went_on: int) -> list[str]:
+def needs(found: Waiting, went_on: int) -> list[str]:
     lines = []
-    if n := len(found.answer):
+    if n := found.count:
         lines.append(f"Needs you: {n}" + (", first two:" if n > 2 else ""))
-        lines += [f"- {short(r['title'])}" for r in found.answer[:2]]
+        lines += [f"- {short(r['title'])}" for r in found.rows[:2]]
     rest = []
     if found.to_read:
         rest.append(f"{found.to_read} message{'' if found.to_read == 1 else 's'} to read.")
@@ -172,15 +175,22 @@ def _name(agent: str, info: dict[str, Any]) -> str:
     return name if " " in name else name.replace("-", " ")  # words, not an id
 
 
+def _may_sleep(names: dict[str, str]) -> dict[str, str]:
+    """Id and name of each machine whose silence is no fault."""
+    return {
+        h: n for h, n in {**dict(machines.KNOWN), **names}.items() if h not in machines.ALWAYS_ON
+    }
+
+
 async def _not_woken(db: Database) -> str:
     info = await home._agent_info(db)
     ids = [*await wakeless.agents(db), *(x["agent_id"] for x in await ladder.undeliverable(db))]
-    # a MacBook that sleeps or is off is not something broken
+    # a machine that may sleep (any but HUB_ALWAYS_ON_MACHINES) and sleeps or is off is not something broken
+    may_sleep = _may_sleep(await machines.names(db))
     away = {
         r["id"]
-        for r in await db.fetchall(
-            "SELECT id FROM agents WHERE lower(COALESCE(machine,'')) LIKE '%macbook%'"
-        )
+        for r in await db.fetchall("SELECT id, lower(machine) AS m FROM agents WHERE machine<>''")
+        if any(h in r["m"] for h in may_sleep)
     }
     names = [
         _name(a, info)
@@ -232,15 +242,15 @@ async def stuck(
         found = {
             p["key"] for p in await home.health_items(db, owner, bar["system"]["problems"], at)
         }
+        asleep = _may_sleep(await machines.names(db)).values()
         for p in bar["system"]["problems"]:  # what he dismissed stays dismissed
             if f"health:{p['key']}" not in found:
                 continue
             if p["key"] == "dod":
                 broke, late = await _checks(db, state)
                 bad += broke
-            elif (
-                p["key"] not in ("wakeless", "undeliverable", "pipeline")
-                and "macbook" not in p["text"].lower()
+            elif p["key"] not in ("wakeless", "undeliverable", "pipeline") and not any(
+                n.lower() in p["text"].lower() for n in asleep
             ):
                 (bad if p["state"] == svc.BAD else warn).append(p["text"])
         warn.insert(0, await _not_woken(db))
@@ -289,10 +299,29 @@ async def working(db: Database) -> str:
     return f"Working now: {'; '.join(said)}." if said else ""
 
 
+async def news(state: Any, at: datetime) -> list[str]:
+    """One line: the top story of this morning, and where the three feeds are. Outside words: no address or mark in them does anything."""
+    try:
+        desk = getattr(state, "news", None)
+        if desk is None or not await desk.on():
+            return []
+        rows = await desk.first(at.astimezone(ZoneInfo(desk.tz)).date().isoformat())
+        if not rows:
+            return []
+        top = rows[0]
+        feed = {"new": "Advancements", "talk": "Hype", "quiet": "Quiet signal"}[top.section]
+        words = re.sub(r"[\[\]<>`*_]", "", _URL.sub("", oneline(top.line, 220))).strip()
+        tag = ", ".join(x for x in (feed, top.source, top.claim) if x)
+        return [f"AI news: {words} ({tag}). [3 feeds in News]({LINK})"]
+    except Exception:  # never costs him the message
+        log.exception("morning digest: news not read")
+        return []
+
+
 async def text(db: Database, state: Any, owner: str, went_on: int, at: datetime) -> str:
     start, end = _iso(at - timedelta(hours=24)), _iso(at)
-    card = await needs_card.build(db, state, owner, at.astimezone(UTC))
-    found = await answerable.split(db, owner, card["rows"])
+    found = await waiting(db, state, owner, at.astimezone(UTC))
+    card = found.card
     lines = [
         await finished(db, start, end),
         *needs(found, went_on),
@@ -300,8 +329,8 @@ async def text(db: Database, state: Any, owner: str, went_on: int, at: datetime)
         await working(db),
     ]
     lines = [x for x in lines if x]
+    told = await news(state, at)
     if not lines:
-        return (
-            f"A quiet day: nothing finished, nothing waits for you, nothing is stuck. {OPEN_HOME}"
-        )
-    return "\n".join([*lines, OPEN_HOME])
+        quiet = "A quiet day: nothing finished, nothing waits for you, nothing is stuck."
+        return "\n".join([quiet, *told, OPEN_HOME]) if told else f"{quiet} {OPEN_HOME}"
+    return "\n".join([*lines, *told, OPEN_HOME])

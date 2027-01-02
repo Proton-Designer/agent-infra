@@ -26,6 +26,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from hub import alive
+from hub.brain import decisions
 from hub.db.conn import Database
 from hub.db.util import new_id
 from hub.delivery import librarian_gate
@@ -102,12 +103,19 @@ async def check_librarian(
     reported = int(kept["value"]) if kept else 0
     changed = reported + sum(changes_in(r["body"]) for r in rows)
     since = _parse(state["last_pass_at"])
-    timer_due = now - since >= interval and (changed > 0 or pass_when_idle)
+    # item 15: finished cards' decisions that wait are work for a pass, with or without a changed note
+    cards_due = await decisions.due(db, now)
+    projects_due = await decisions.projects_due(db)
+    # waiting cards keep waiting until he has judged them: without the gate's cap they call him by the timer, never at every look
+    work = cards_due > 0 or projects_due > 0
+    timer_due = now - since >= interval and (changed > 0 or pass_when_idle or work)
     early_due = changed >= early_changes
     if (
         gate is not None
     ):  # TASK-227: all of work, quota, Ayman idle, lock free; every decision is logged
-        blocked = await librarian_gate.decide(db, gate, changed, LIBRARIAN, DM_ROOM, now)
+        blocked = await librarian_gate.decide(
+            db, gate, changed or cards_due or projects_due, LIBRARIAN, DM_ROOM, now
+        )
         if blocked is not None:
             librarian_gate.record(gate, blocked, changed, now)
             return None
@@ -128,6 +136,10 @@ async def check_librarian(
         return None
     db._librarian_absent_logged = False  # type: ignore[attr-defined]
     text = f"review pass due ({changed} notes changed since {_ts(since)})"
+    if cards_due:
+        text += f"; decisions of {cards_due} finished cards wait (new_decisions)"
+    if projects_due:
+        text += f"; {projects_due} projects have no current note (new_decisions)"
     ts = _ts(now)
     async with db.write() as c:
         # the pass is taken first: only while the state is still the one this was worked out from

@@ -18,13 +18,14 @@ TIPS = {
     "provisioning": "Being set up: identities, charter and sessions are being created.",
     "working": "Running, and at least one member is busy right now.",
     "idle": "Running, but every member is idle: nobody is working on anything right now.",
+    "signed_out": "Signed out: its Claude account needs a new sign-in. Messages wait; it carries on by itself after you have signed in.",
     "paused": "Paused: members checkpointed and stopped; nothing runs until it is resumed (or, for a usage pause, until the limit resets).",
     "stopped": "Stopped: the sessions are shut down. Start brings every member back where it left off.",
     "down": "Down: the machine this team runs on is asleep, off or unreachable. Nothing is lost: it carries on when the machine is back.",
     "failed": "Setup or a lifecycle step failed. See the team page for the failing step.",
     "archived": "Archived: kept for the record, nothing runs.",
 }
-LABELS = {k: k.capitalize() for k in TIPS}
+LABELS = {k: k.capitalize().replace("_", " ") for k in TIPS}
 WORKING_STATES = ("busy", "compacting")
 
 
@@ -33,8 +34,10 @@ def derive(
     member_states: list[str],
     pause: dict[str, Any] | None = None,
     down: dict[str, Any] | None = None,
+    signed_out: str = "",
 ) -> dict[str, Any]:
-    """{key, label, tip, reason, resumes_at (ISO or None)} for a team status + its members' reported states + the host's pause note."""
+    """{key, label, tip, reason, resumes_at (ISO or None)} for a team status + its members' reported states + the host's pause note.
+    `signed_out`: "all" or "some" of it (console/claude_view.teams_out)."""
     key = status if status in TIPS else "idle"
     reason, resumes_at = "", None
     p = pause or {}
@@ -42,10 +45,12 @@ def derive(
         if member_states and all(s == "paused" for s in member_states):
             key = "paused"  # every member reports paused: a usage pause the host applied itself
             reason = str(p.get("reason") or "usage limit")
+        elif signed_out == "all":
+            key = "signed_out"
         elif any(s in WORKING_STATES for s in member_states):
             key = "working"
         else:
-            key = "idle"
+            key = "signed_out" if signed_out else "idle"
     elif status == "paused":
         reason = str(p.get("reason") or "paused")
     if key == "paused":
@@ -54,6 +59,8 @@ def derive(
             resumes_at = datetime.fromtimestamp(ra, UTC).isoformat(timespec="seconds")
         if reason == "manual":
             reason = "paused by Ayman or the team lead (stays paused until resumed)"
+    if down and status == "provisioning":  # its first run waits for the machine: say so
+        reason = f"starts when the {down['label']} wakes"
     if down and status in (
         "running",
         "paused",
