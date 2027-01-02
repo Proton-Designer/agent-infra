@@ -55,6 +55,8 @@ ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .att-dl { grid-column:span 2; f
 /* jump to latest */
 .jump { position:absolute; left:50%; transform:translateX(-50%); bottom:84px; z-index:5; all:unset; cursor:pointer; background:var(--accent); color:#fff; font-size:12.5px; font-weight:600; padding:6px 14px; border-radius:999px; box-shadow:0 4px 14px rgba(0,0,0,.22); }
 .jump { position:absolute; left:50%; transform:translateX(-50%); bottom:84px; }
+/* the shell's press style (os.css) would replace the centring, and the button slid out from under the finger */
+.jump:active { transform:translateX(-50%) scale(.98); }
 .jump[hidden] { display:none; } .jump:focus-visible { outline:2px solid var(--fg); outline-offset:2px; }
 .chat, .msgp, .lib-chat { position:relative; }
 @media (max-width:700px) { ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg { grid-template-columns:28px minmax(0,1fr); column-gap:8px; padding:5px 4px; } ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) li.msg .av { width:28px; height:28px; font-size:11px; } ul.bubbles:is(.bubbles,#feed,#msgfeed,#lib-feed) .att-img img { height:90px; } }

@@ -49,7 +49,14 @@ async def side(request: Request) -> dict[str, Any] | None:
     return {
         "day": _name(days[0], _today(news)),
         "rows": [
-            {"id": x.id, "line": clean(x.line, 220), "source": clean(x.source, 60)} for x in rows
+            {
+                "id": x.id,
+                "line": clean(x.line, 220),
+                "source": clean(x.source, 60),
+                "section": x.section,
+                "rank": list(SECTIONS).index(x.section) if x.section in SECTIONS else len(SECTIONS),
+            }
+            for x in rows
         ],
     }
 

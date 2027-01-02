@@ -126,7 +126,10 @@ def plain(page: str) -> str:
 
 
 def rows(page: str) -> list[str]:
-    return re.findall(r'data-qa="ny-row" data-key="([^"]+)"', page)
+    # NEW-HOME: what waits is in one of three places: the Decision board, Routing, and "To read" (a chat that asks nothing)
+    return re.findall(
+        r'data-qa="(?:ny|route|read)-row"(?: data-kind="[^"]*")? data-key="([^"]+)"', page
+    )
 
 
 async def panel(c, key: str) -> str:
@@ -167,7 +170,7 @@ async def test_shadow_is_beside_the_present_home_and_on_takes_its_place(hub, c):
     old = (await c.get("/dashboard")).text
     assert 'data-qa="home-cards"' in old and 'id="hx-root"' not in old
     page = (await c.get(URL)).text
-    assert 'id="hx-root"' in page and "Good " in page and "home-next.js" in page
+    assert 'id="hx-root"' in page and 'data-qa="v3-say"' in page and "home-next.js" in page
     assert "style=" not in page and "<script>" not in page
     hub.app.state.settings.board = "on"
     on = (await c.get("/dashboard")).text
@@ -219,8 +222,9 @@ async def test_nobody_but_his_own_session_gets_in_or_presses(hub, c):
 # ---- the page
 async def test_an_empty_hub_says_so(hub, c):
     page = await get(c, "/body")
-    assert "Nothing is waiting for you." in page
-    assert rows(page) == [] and "New project" in page and "New task" in page
+    assert "No decisions open." in page and "Nothing new to approve." in page
+    whole = await get(c)  # the two New buttons stand above what is redrawn
+    assert rows(page) == [] and "New project" in whole and "New task" in whole
     assert "No projects here." in await get(
         c, "/body", **{"X-Home-Part": "work"}
     )  # item 37: on Work
