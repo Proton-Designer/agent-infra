@@ -548,6 +548,7 @@ class DbTeams(td.TeamsSource):
             {"id": g["id"], "title": g["title"]} if g else None,
         )
         view["ledger"] = await ledger.shown(self.db, task_id)  # TASK-243
+        view["folder"] = t.get("folder")  # item 44
         view["handin"] = t.get("handin")
         view["late"] = late.marks(t)
         view["reviews"] = reviews.words(t.get("reviews", []))
