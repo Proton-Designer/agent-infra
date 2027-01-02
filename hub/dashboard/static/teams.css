@@ -378,3 +378,7 @@ details[data-remember] .fold-hint::before { content:"Show"; } details[data-remem
 .t-asdir { margin:14px 0; border:1px solid var(--t-line); border-radius:12px; background:var(--t-card); padding:0 18px; } .t-asdir[open] { padding-bottom:14px; } .t-asdir > summary { cursor:pointer; min-height:44px; display:flex; align-items:center; color:var(--muted); font-weight:600; font-size:13.5px; }
 /* the title of the task it waits for, as it was written */
 .t-chip[data-waits] { text-transform:none; }
+
+/* item 12: a team's "Down" is not broken in the middle; "Projects" does not sit on the team cards */
+.t-card.team .t-pill { flex-wrap:wrap; overflow-wrap:normal; word-break:normal; }
+.t-page > .nb { margin-top:12px; }
