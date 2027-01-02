@@ -47,6 +47,7 @@ from hub.delivery import plan
 from hub.delivery import tasks as dtasks
 from hub.gates import directive_fields
 from hub.limits import get_limits
+from hub.machines import service as machines
 from hub.messages import attachments as atts
 from hub.messages import service as messages
 from hub.rooms.errors import HubError
@@ -184,14 +185,14 @@ async def wizard(request: Request, ctx: AuthContext = Depends(auth.owner)) -> HT
 
 @router.get("/agents/teams/dirs", response_class=HTMLResponse)
 async def wizard_dirs(
-    request: Request, host: str = "mini", ctx: AuthContext = Depends(auth.owner)
+    request: Request, host: str = "", ctx: AuthContext = Depends(auth.owner)
 ) -> HTMLResponse:
     """The directory choices for the wizard: new folder under ~/dev named after the team, or an existing folder (listed from this
     machine, names only, never hidden or linked entries). A host other than this machine offers only the typed defaults."""
     home = Path.home()
     base = home / "dev"
     opts = ["~/dev/"]
-    if host == "mini" and base.is_dir():
+    if host in ("", machines.OWN) and base.is_dir():
         try:
             names = sorted(
                 p.name

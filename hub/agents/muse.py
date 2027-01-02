@@ -23,14 +23,14 @@ SCOPES = [
     "hub:send",
 ]  # no Brain scopes, no rooms/tasks: Muse reads and sends, nothing more
 ROOMS = ("spectre-desk", "agents-direct")
-MCP_URL = "https://mini.tail497910.ts.net/mcp"
+PUBLIC_URL = "https://mini.tail497910.ts.net"  # where HUB_PUBLIC_BASE_URL says nothing
 DEFAULT_OUT = Path.home() / "Documents" / "Muse-Halford-Hub-Access.md"
 
 
-def access_text(token: str, *, wake: bool) -> str:
+def access_text(token: str, *, wake: bool, public_url: str = "") -> str:
     return f"""# Halford (Meta Muse): Agent Hub access
 
-MCP server URL: {MCP_URL}
+MCP server URL: {(public_url or PUBLIC_URL).rstrip("/")}/mcp
 Transport: Streamable HTTP
 Header: `Authorization: Bearer {token}`
 
@@ -64,6 +64,7 @@ async def setup(
     token_item: str | None = None,
     rotate: bool = False,
     policy: WakePolicy | None = None,
+    public_url: str = "",
 ) -> dict[str, Any]:
     """Create or repair halford. Returns a report with no secret in it."""
     if bool(webhook_url) != bool(token_item):
@@ -108,7 +109,7 @@ async def setup(
             )
         invited.append(name)
     if token is not None:
-        _write_private(out, access_text(token, wake=wake is not None))
+        _write_private(out, access_text(token, wake=wake is not None, public_url=public_url))
     return {
         "agent": AGENT_ID,
         "created": created,

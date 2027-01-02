@@ -10,17 +10,16 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from hub.agents import wakeless
+from hub.config import TAILNET_URL
 from hub.console import answerable, dod, home, needs_card
 from hub.console import service as svc
-from hub.console.agents_router import TAILNET_MCP
 from hub.console.text import oneline
 from hub.dashboard.router import _task_title
 from hub.db.conn import Database
 from hub.delivery import ladder
+from hub.machines import service as machines
 
 log = logging.getLogger("hub.digest")
-LINK = TAILNET_MCP.removesuffix("/mcp") + "/dashboard"  # Home, on the tailnet only
-OPEN_HOME = f"[Open Home]({LINK})"
 STUCK_AFTER = timedelta(
     hours=24
 )  # a card blocked on another agent for less than this may still solve itself
@@ -172,15 +171,22 @@ def _name(agent: str, info: dict[str, Any]) -> str:
     return name if " " in name else name.replace("-", " ")  # words, not an id
 
 
+def _may_sleep(names: dict[str, str]) -> dict[str, str]:
+    """Id and name of each machine whose silence is no fault."""
+    return {
+        h: n for h, n in {**dict(machines.KNOWN), **names}.items() if h not in machines.ALWAYS_ON
+    }
+
+
 async def _not_woken(db: Database) -> str:
     info = await home._agent_info(db)
     ids = [*await wakeless.agents(db), *(x["agent_id"] for x in await ladder.undeliverable(db))]
-    # a MacBook that sleeps or is off is not something broken
+    # a machine that may sleep (any but HUB_ALWAYS_ON_MACHINES) and sleeps or is off is not something broken
+    may_sleep = tuple(_may_sleep(await machines.names(db)))
     away = {
         r["id"]
-        for r in await db.fetchall(
-            "SELECT id FROM agents WHERE lower(COALESCE(machine,'')) LIKE '%macbook%'"
-        )
+        for r in await db.fetchall("SELECT id, lower(machine) AS m FROM agents WHERE machine<>''")
+        if r["m"].startswith(may_sleep)
     }
     names = [
         _name(a, info)
@@ -232,15 +238,15 @@ async def stuck(
         found = {
             p["key"] for p in await home.health_items(db, owner, bar["system"]["problems"], at)
         }
+        asleep = _may_sleep(await machines.names(db)).values()
         for p in bar["system"]["problems"]:  # what he dismissed stays dismissed
             if f"health:{p['key']}" not in found:
                 continue
             if p["key"] == "dod":
                 broke, late = await _checks(db, state)
                 bad += broke
-            elif (
-                p["key"] not in ("wakeless", "undeliverable", "pipeline")
-                and "macbook" not in p["text"].lower()
+            elif p["key"] not in ("wakeless", "undeliverable", "pipeline") and not any(
+                n.lower() in p["text"].lower() for n in asleep
             ):
                 (bad if p["state"] == svc.BAD else warn).append(p["text"])
         warn.insert(0, await _not_woken(db))
@@ -289,6 +295,14 @@ async def working(db: Database) -> str:
     return f"Working now: {'; '.join(said)}." if said else ""
 
 
+def home_link(state: Any) -> str:
+    """Home, on the tailnet only."""
+    settings = getattr(state, "settings", None)
+    return (
+        f"[Open Home]({(settings.tailnet_url if settings else TAILNET_URL).rstrip('/')}/dashboard)"
+    )
+
+
 async def text(db: Database, state: Any, owner: str, went_on: int, at: datetime) -> str:
     start, end = _iso(at - timedelta(hours=24)), _iso(at)
     card = await needs_card.build(db, state, owner, at.astimezone(UTC))
@@ -301,7 +315,5 @@ async def text(db: Database, state: Any, owner: str, went_on: int, at: datetime)
     ]
     lines = [x for x in lines if x]
     if not lines:
-        return (
-            f"A quiet day: nothing finished, nothing waits for you, nothing is stuck. {OPEN_HOME}"
-        )
-    return "\n".join([*lines, OPEN_HOME])
+        return f"A quiet day: nothing finished, nothing waits for you, nothing is stuck. {home_link(state)}"
+    return "\n".join([*lines, home_link(state)])

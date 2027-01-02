@@ -21,7 +21,7 @@ from typing import Any
 from hub.console import timefmt
 from hub.db.util import now
 from hub.machines import service
-from hub.machines.service import DOWN_S, KNOWN, _age_s
+from hub.machines.service import DOWN_S, _age_s, shown
 from hub.messages import attention, system_posts
 
 log = logging.getLogger("hub.machines.vitals")
@@ -68,14 +68,13 @@ async def sweep(db: Any, state: Any, at: datetime | None = None) -> None:
     if (at - _started).total_seconds() < GRACE_S:
         return
     notifier = getattr(state, "notifier", None)
-    names = dict(KNOWN)
     night = attention.ON and attention.quiet_until(at) is not None
     silent_s = SILENT_NIGHT_S if night else SILENT_S
-    for row in await db.fetchall("SELECT host, last_report_at FROM machines"):
+    for row in await db.fetchall("SELECT host, last_report_at, metrics FROM machines"):
         host, last = row["host"], row["last_report_at"]
         age = _age_s(last, at)
         mem = await db.fetchone("SELECT value FROM hub_state WHERE key=?", (KEY + host,))
-        label = names.get(host, host)
+        label = shown(host, row["metrics"])
         if host not in service.ALWAYS_ON:  # it may sleep: nothing to tell, now or when it is back
             if mem is not None:
                 await _forget(db, host)
@@ -110,7 +109,6 @@ async def sweep_services(db: Any, state: Any, at: datetime | None = None) -> Non
     if (at - _started).total_seconds() < GRACE_S:
         return
     notifier = getattr(state, "notifier", None)
-    names = dict(KNOWN)
     for row in await db.fetchall("SELECT host, last_report_at, metrics FROM machines"):
         host = row["host"]
         if _age_s(row["last_report_at"], at) > DOWN_S:
@@ -143,7 +141,7 @@ async def sweep_services(db: Any, state: Any, at: datetime | None = None) -> Non
             (back if val.startswith("told:") else gone).append(
                 name
             )  # a blip told nobody: nothing to recover
-        label = names.get(host, host)
+        label = shown(host, row["metrics"])
         if due:  # told first, remembered after: a failed notice is retried next tick, a sent one never repeats
             await _tell(db, notifier, host, "service_down",
                         f"On {label}, {', '.join(due)} {'has' if len(due) == 1 else 'have'} not been running for over 5 minutes.", due)  # fmt: skip
@@ -159,7 +157,7 @@ async def sweep_services(db: Any, state: Any, at: datetime | None = None) -> Non
 async def still_on(db: Any, at: datetime | None = None) -> str:
     """The daily digest's line for what was told once and has not ended: silent always-on machines, services down, overload."""
     at = at or datetime.now(UTC)
-    names, out = dict(KNOWN), []
+    out = []
     kept = {
         r["key"]: r["value"]
         for r in await db.fetchall(
@@ -171,7 +169,7 @@ async def still_on(db: Any, at: datetime | None = None) -> str:
         "SELECT host, last_report_at, metrics FROM machines ORDER BY host"
     ):
         host, last = row["host"], row["last_report_at"]
-        label = names.get(host, host)
+        label = shown(host, row["metrics"])
         if kept.get(KEY + host, RETIRED) != RETIRED:
             out.append(f"{label} silent since {timefmt.w12(last)}")
         if _age_s(last, at) > DOWN_S:

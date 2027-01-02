@@ -417,10 +417,9 @@ async def create_team(
         errs.append(_bad("kind", f"one of {cm.KINDS}"))
     host = spec.get("host") or ""
     if not cm.HOST.match(host):
-        errs.append(_bad("host", "a node id like mini, macbook"))
-    elif host != "mini" and not (await machines.host_state(db, host))["known"]:
-        # nobody there to run it: the supervisor on that machine has never reported (install it first)
-        errs.append(_bad("host", f"no team-supervisor has reported from {host} yet"))
+        errs.append(_bad("host", "the id of a machine that reports to the hub"))
+    elif why := await machines.no_team_there(db, host):
+        errs.append(_bad("host", why))  # nobody there to run it
     home = spec.get("home_dir")
     if home is not None:
         try:
@@ -579,8 +578,11 @@ async def update_team(
             v = v.strip()
         elif k == "color" and v not in cm.COLORS:
             raise HubError(422, f"color one of {cm.COLORS}")
-        elif k == "host" and not cm.HOST.match(str(v)):
-            raise HubError(422, "bad host")
+        elif k == "host":
+            if not cm.HOST.match(str(v)):
+                raise HubError(422, "bad host")
+            if v != team["host"] and (why := await machines.no_team_there(db, v)):
+                raise HubError(422, why)
         elif k == "home_dir" and v is not None:
             cm.check_home_dir_value(v)
         elif k == "status":

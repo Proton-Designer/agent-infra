@@ -7,6 +7,10 @@ from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
+# where this console and the hub's MCP endpoint are reached on the tailnet; the value of the one installation there is
+TAILNET_URL = "https://mini.tail497910.ts.net:8443"
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="HUB_", env_file=".env", extra="ignore")
 
@@ -98,6 +102,9 @@ class Settings(BaseSettings):
     public_enabled: bool = False
     public_port: int = 8720
     public_base_url: str = ""
+    tailnet_url: str = Field(
+        default=TAILNET_URL, pattern=r"^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/?$"
+    )
     public_authorization_servers: Annotated[
         list[str], NoDecode
     ] = []  # default: the base URL itself

@@ -36,7 +36,6 @@ def _says(a: dict[str, Any], now: datetime) -> tuple[str, str]:
 async def accounts(db: Database, now: datetime | None = None) -> list[dict[str, Any]]:
     """Every account of every machine that reports one."""
     now = now or datetime.now(UTC)
-    names = dict(machines.KNOWN)
     out = []
     for m in await db.fetchall("SELECT host, last_report_at, metrics FROM machines ORDER BY host"):
         age = (now - datetime.fromisoformat(m["last_report_at"].replace("Z", "+00:00"))).total_seconds()  # fmt: skip
@@ -45,7 +44,7 @@ async def accounts(db: Database, now: datetime | None = None) -> list[dict[str, 
             out.append(
                 {
                     "host": m["host"],
-                    "machine": names.get(m["host"], m["host"]),
+                    "machine": machines.shown(m["host"], m["metrics"]),
                     "label": a["account"],
                     "name": a["name"],
                     "says": says,

@@ -300,7 +300,7 @@
     function sync() { slug.value = slugify(name.value); $("[data-slug]", f).textContent = slug.value || "-"; $("[data-room]", f).textContent = slug.value ? "#team-" + slug.value : "#team-…"; home.value = slug.value ? homeDir() : ""; $("[data-dir]", f).textContent = home.value || "-"; var ex = $("[data-existing]", f); if (ex) ex.hidden = !(slug.value && dirpick.value && dirpick.value.slice(-1) !== "/"); }
     // directory choices come from the machine (names only); re-read when the host changes
     function loadDirs() {
-      var host = (f.querySelector("input[name=host]:checked") || {}).value || "mini";
+      var host = (f.querySelector("input[name=host]:checked") || {}).value || "";
       fetch("/dashboard/agents/teams/dirs?host=" + encodeURIComponent(host), { credentials: "same-origin" })
         .then(function (r) { return r.ok ? r.text() : ""; })
         .then(function (t) {
@@ -486,7 +486,7 @@
     function review() {
       var r = $("#review", f); r.replaceChildren(); var dl = el("dl");
       function row(k, v) { dl.appendChild(el("dt", null, k)); dl.appendChild(el("dd", null, v)); }
-      row("Team", (name.value || slug.value) + " (" + slug.value + ")"); row("Host", (f.elements.host.value || "")); var acc = $("input[name=pol_claude_account]:checked", f); if (acc) row("Claude account", acc.getAttribute("data-name")); row("Directory", home.value); row("For", purpose.value.trim()); if (job.value.trim()) row("First job", job.value.trim()); if (dirpick.value && dirpick.value.slice(-1) !== "/") row("Note", "This folder already has a project: the team setup adds a .agent-team folder and a marked section to its CLAUDE.md (your text is kept).");
+      row("Team", (name.value || slug.value) + " (" + slug.value + ")"); var place = $("input[name=host]:checked", f); row("Host", place ? place.getAttribute("data-name") : ""); var acc = $("input[name=pol_claude_account]:checked", f); if (acc) row("Claude account", acc.getAttribute("data-name")); row("Directory", home.value); row("For", purpose.value.trim()); if (job.value.trim()) row("First job", job.value.trim()); if (dirpick.value && dirpick.value.slice(-1) !== "/") row("Note", "This folder already has a project: the team setup adds a .agent-team folder and a marked section to its CLAUDE.md (your text is kept).");
       var c = TT.counts(members), tr = el("div", "t-tree"); dl.appendChild(el("dt", null, "Agents"));
       var dd = el("dd"); dd.appendChild(el("div", "muted small", plural(c.total, "agent") + " · " + c.fable + " Fable · " + c.opus + " Opus · " + c.sonnet + " Sonnet · " + c.haiku + " Haiku")); dd.appendChild(tr); dl.appendChild(dd);
       drawTree(tr, members, { size: { w: 104, h: 30, gx: 8, gy: 22 }, node: compactNode });

@@ -66,6 +66,12 @@ From a shell without a login session (`sudo -u`), set `XDG_RUNTIME_DIR=/run/user
 - After a restart of Windows nothing runs until something opens WSL once (a task at sign-in that runs `wsl.exe -d Ubuntu-24.04 true`).
 - The Machines page shows the memory Windows gives to WSL, not the whole computer's.
 
+## Its place and name in the console
+
+A team can be made on every machine whose supervisor reports in and says that both services run; nothing is listed in the code. A
+silent one is shown with the reason and cannot be picked. It goes by its id ("Workbench"); for another name set `HUB_MACHINE_NAME` for the
+supervisor: `systemctl --user edit agent-infra-team-supervisor.service`, and there `[Service]` and `Environment="HUB_MACHINE_NAME=My bench"`.
+
 ## The Machines page
 
 The fields are those of a Mac, read from `/proc`, `/sys` and `systemctl` (`hub_teams/linux_metrics.py`). Left out when the machine has
