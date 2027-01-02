@@ -205,6 +205,7 @@ def _disk_full(c: copy.Copy, r: Result, **planted: str) -> None:
     if real_free(c.root) < ROOM_GB << 30:
         raise guard.Refused(f"under {ROOM_GB} GB free on the Mini's own disk: this row waits")
     assert c.alarms
+    begun = time.time()  # the alarms of another row of this run do not count
     mount = _attach(c, DISK_MB)
     c.stop_job("hub")
     on_disk = mount / "hub.db"
@@ -223,7 +224,7 @@ def _disk_full(c: copy.Copy, r: Result, **planted: str) -> None:
         had = _kept(on_disk)[0]
         if not (first := _write_row(c)).startswith("20"):
             raise RuntimeError(f"a write before the fill: {first}")
-        if copy.wait_for(c.ready, 240, 2) is None or c.alarms.since(0, "/phone"):
+        if copy.wait_for(c.ready, 240, 2) is None or c.alarms.since(begun, "/phone"):
             raise RuntimeError(f"not a whole hub before the fill: {c.answer()[1]}")
         t0 = time.time()
         fill(mount)

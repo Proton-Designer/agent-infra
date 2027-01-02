@@ -332,7 +332,10 @@ async def is_quiet(db: Database, agent_id: str) -> bool:
     if agent_id == "ayman":
         return False
     try:
-        return await _no_wakes(db, agent_id)
+        from hub.teams import cloud_members  # (at module level this is an import cycle)
+
+        # a cloud member whose team is paused: no host of ours holds its rings back, so the hub does
+        return await _no_wakes(db, agent_id) or await cloud_members.rests(db, agent_id)
     except Exception:
         log.exception("rules: could not tell whether %s may be woken", agent_id)
         return False

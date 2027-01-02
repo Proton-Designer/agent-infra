@@ -142,6 +142,12 @@ def test_the_trial_tab_in_a_browser() -> None:
             fits(width)
             page.js("document.querySelectorAll('#board-root details').forEach(d => d.open = true); 1")  # fmt: skip
             fits(width)
+            # the field of a sentence takes the room, Save is as wide as its word
+            field, save, row = page.js(
+                "(() => { const r = document.querySelector('[data-qa=who-row]'), w = e => e.getBoundingClientRect().width;"
+                " return [w(r.querySelector('input[name=text]')), w(r.querySelector('button')), w(r)]; })()"
+            )
+            assert save < 120 and field > (row - 40 if mobile else row - save - 70), (field, save, row)  # fmt: skip
             if mobile:
                 assert not small(), small()
 

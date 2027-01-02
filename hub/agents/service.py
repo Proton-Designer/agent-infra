@@ -177,6 +177,7 @@ def checked_wake(
     tier: str,
     admin: bool,
     self_set: bool = False,
+    cloud_member: bool = False,
     policy: WakePolicy | None = None,
 ) -> dict[str, Any] | None:
     """Shape-validate `wake` and check that this setter may install it (WakePolicy.authorize)."""
@@ -184,7 +185,9 @@ def checked_wake(
         return None
     try:
         clean = validate_wake(wake)
-        (policy or WakePolicy()).authorize(clean, tier=tier, admin=admin, self_set=self_set)
+        (policy or WakePolicy()).authorize(
+            clean, tier=tier, admin=admin, self_set=self_set, cloud_member=cloud_member
+        )
     except PermissionError as e:
         raise AgentError(403, "wake_forbidden", str(e)) from e
     except ValueError as e:
@@ -220,17 +223,24 @@ async def set_wake_for(
     target_id: str,
     wake: dict[str, Any] | None,
     *,
+    by_owner: bool = False,
     policy: WakePolicy | None = None,
 ) -> dict[str, Any] | None:
     """An ADMIN replaces another agent's wake (None clears it). Checked against the TARGET's tier
-    (public/external agents can only have `none`) with the admin rules; audited as the actor."""
+    (public/external agents can only have `none`) with the admin rules; audited as the actor.
+    `by_owner`: the caller's token is Ayman's own. Only then may a cloud member get the start of its saved task."""
+    from hub.teams import cloud_members  # (at module level this is an import cycle)
+
     row = await db.fetchone(
         "SELECT trust_tier FROM agents WHERE id=? AND revoked_at IS NULL", (target_id,)
     )
     if row is None:
         raise AgentError(404, "not_found", "no such active agent")
     try:
-        clean = checked_wake(wake, tier=row["trust_tier"], admin=True, policy=policy)
+        member = by_owner and await cloud_members.is_member(db, target_id)
+        clean = checked_wake(
+            wake, tier=row["trust_tier"], admin=True, cloud_member=member, policy=policy
+        )
     except AgentError as e:
         # a refused attempt is audited too: type and reason code, never the target URL
         wtype = wake.get("type") if isinstance(wake, dict) else None
