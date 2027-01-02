@@ -1,6 +1,9 @@
 """Item 30: only a Business note that Ayman marked, with nothing private about it, is ever offered, and only as a pointer."""
 
+from pathlib import Path
+
 import pytest
+import yaml
 from typer.testing import CliRunner
 
 from brain import cli, company
@@ -116,3 +119,13 @@ def test_a_private_note_cannot_be_said_yes_to_and_unmarked_ones_are_never_named(
     assert company.kept_back([NOTE | {"tags": [], "title": "Bank details"}], {}) == []
     (tmp_path / "answers.json").write_text("not json")
     assert company.load_answers(path) == {}
+
+
+def test_in_compose_his_answers_are_on_a_volume_both_services_have():
+
+    root = Path(__file__).resolve().parents[2]
+    services = yaml.safe_load((root / "compose.yaml").read_text())["services"]
+    for name in ("brain-mcp", "brain-indexer"):  # who writes them, and where the command runs
+        where = services[name]["environment"]["BRAIN_COMPANY_ANSWERS"]
+        assert where == "/dismissals/company-answers.json"
+        assert "brain-dismissals:/dismissals" in services[name]["volumes"]

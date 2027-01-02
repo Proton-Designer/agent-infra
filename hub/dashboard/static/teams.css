@@ -30,7 +30,14 @@ a.t-card:active, button.t-card:active { transform:scale(.985); transition-durati
 .t-card.team .open { color:var(--accent); font-weight:600; font-size:13px; }
 /* a long state ("Down · a machine is away · since 3:53") wraps inside its card */
 .t-card.team > .row:first-child { flex-wrap:wrap; } .t-card.team .t-pill { white-space:normal; max-width:100%; min-width:0; border-radius:12px; }
-.t-card.newteam { border:2px dashed var(--t-line); box-shadow:none; background:transparent; display:grid; place-items:center; min-height:112px; color:var(--accent); font-weight:600; }
+.t-hero.bare { justify-content:flex-end; margin-bottom:12px; } .t-newrow { margin-top:10px; }
+.n-tabrow > .n-act { position:absolute; right:0; top:6px; }
+.t-teamhead > .sub { margin-right:auto; } .t-teamhead > .sm { order:2; } .t-teamhead > .row { order:3; display:flex; gap:8px; }
+@media (max-width:600px) { .t-teamhead > .sub .muted { display:none; } }
+/* every team card has the same rows: a long name is cut, the status stays on its line, the faces stand clear of the text */
+.t-grid.health .t-card.team { display:flex; flex-direction:column; }
+.t-grid.health .t-card.team > .row:first-child { flex-wrap:nowrap; } .t-grid.health .t-card.team .name { min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.t-grid.health .t-card.team .t-pill { flex:none; } .t-grid.health .t-card.team .foot { margin-top:auto; padding-top:12px; }
 .t-empty { text-align:center; padding:28px; }
 .t-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); gap:14px; }
 .t-grid.health { grid-template-columns:repeat(auto-fill,minmax(250px,1fr)); }
