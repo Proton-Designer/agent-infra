@@ -1536,6 +1536,11 @@ async def report_member_state(
     out["compact_at"] = await _compact_at(db, sorted(active))
     if host and (folders := await card_folders.orders(db, team["id"], str(host))):
         out["card_folders"] = folders
+    # BRAIN-BLIND: who may read the Brain now. The host's saved copy of a team is fetched only when the team is made or edited,
+    # so a team older than this right, or a right given or taken since, reaches the member files through this list.
+    from hub.teams.provision import may_read_brain
+
+    out["brain"] = [a for a in sorted(active) if await may_read_brain(db, a)]
     return out
 
 

@@ -11,6 +11,7 @@ from pydantic import Field
 
 from hub.auth.deps import AuthContext
 from hub.auth.scopes import OWNER_VIEW
+from hub.brain import decisions
 from hub.mcp.tools import hub_ctx, need_view, tool
 from hub.teams import cloud_members
 
@@ -30,6 +31,8 @@ def listed(name: str, who: AuthContext | None, cloud: bool) -> bool:
     """`cloud`: the reduced tool sets. `who` None: the list as every connector without the scope has it."""
     if cloud and who is None and name in cloud_members.TOOLS:
         return False  # only a team's member has them: no news to the others
+    if name in decisions.TOOLS:
+        return who is not None and who.agent_id == decisions.LIBRARIAN
     if name not in GATED or (not cloud and GATED[name]):
         return True
     return who is not None and OWNER_VIEW in who.scopes

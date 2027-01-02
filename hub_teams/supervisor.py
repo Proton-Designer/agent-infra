@@ -285,6 +285,9 @@ class TeamSupervisor:
         ] = {}  # DELIVERY-LOOP C: team -> {member: rung | skipped:<why> | no_pane}, reported next
         self._folder_orders: dict[str, tuple[Path, dict[str, Any]]] = {}  # item 44
         self._doorbells: dict[str, set[str]] = {}  # TASK-234: team -> members the hub asks to ring
+        self._brain_said: dict[
+            str, set[str]
+        ] = {}  # team -> members the hub says may read the Brain
         self._asked_sleepers = 0.0  # RM-6: when the hub was last asked about sleepers
         self._compact_at: dict[
             str, dict[str, int]
@@ -2630,9 +2633,30 @@ class TeamSupervisor:
         self._record_differs[spec.slug] = (since, True)
         self.log("team_record_differs", team=spec.slug, here=ours, hub=theirs)
 
+    def brain_rights(self, spec: TeamSpec, status: str) -> TeamSpec:
+        """The saved team follows the hub on who may read the Brain; the files of a member that differs are written again (its
+        session takes them at its next start). Nothing changes until the hub has said."""
+        may = self._brain_said.get(spec.slug)
+        changed = (
+            []
+            if may is None
+            else [m.agent_id for m in spec.members if m.brain != (m.agent_id in may)]
+        )
+        if not changed or not spec.team_dir.is_dir():
+            return spec
+        members = tuple(replace(m, brain=m.agent_id in (may or ())) for m in spec.members)
+        spec = replace(spec, members=members)
+        for m in spec.members:
+            if m.agent_id in changed:
+                self.launcher.write_files(spec, m)
+        self.reg.save(spec, status)  # after the files: a write that failed is tried again
+        self.log("brain_rights_written", team=spec.slug, members=changed)
+        return spec
+
     def supervise(
         self, spec: TeamSpec, status: str, usage: policies.Usage | None, now: float
     ) -> None:
+        spec = self.brain_rights(spec, status)
         self.refresh_bin(spec)
         self.refresh_hooks(spec)
         if spec.adopted and status == "paused":
@@ -3048,6 +3072,10 @@ class TeamSupervisor:
             self.launcher.autocompact_pct = int(out.get("team_autocompact_pct") or 0)
             if isinstance(named := out.get("account_names"), dict):
                 self.account_names = {str(k): str(v) for k, v in named.items()}
+            if isinstance(may := out.get("brain"), list):
+                self._brain_said[spec.slug] = {
+                    str(a) for a in may
+                }  # written by the main loop (brain_rights)
             got = out.get("compact_at")
             limits = (
                 {str(a): v for a, v in got.items() if isinstance(v, int)}

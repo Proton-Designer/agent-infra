@@ -156,6 +156,10 @@ async def get_task(
 
     if handoffs.ON and not lite:
         out["handoff"] = await handoffs.stored(db, task_id)  # TASK-233
+    from hub.brain import decisions as brain_decisions  # lazy, as above
+
+    if became := await brain_decisions.of(db, task_id):
+        out["brain"] = became  # item 15: what became of its decisions
     from hub.teams import ledger  # lazy, as above
 
     if not lite:
