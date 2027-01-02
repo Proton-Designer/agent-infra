@@ -89,6 +89,17 @@ async def _sent_back(
     return out
 
 
+async def _made(db: Database, title: str) -> str | None:
+    """An open card of this lesson that is on the board already: one whose making was not remembered (a write that failed, a
+    restart in between) is taken over, never made a second time."""
+    r = await db.fetchone(
+        "SELECT message_id FROM tasks WHERE team_id=? AND title=? AND state NOT IN ('completed','canceled','failed')"
+        " ORDER BY message_id LIMIT 1",
+        (incidents.TEAM, title),
+    )
+    return r["message_id"] if r else None
+
+
 def _week(at: datetime) -> str:
     return "{}-{:02d}".format(*at.astimezone(ZoneInfo(timefmt.zone_name())).isocalendar()[:2])
 
@@ -125,8 +136,17 @@ async def look(db: Database, state: Any, at: datetime | None = None) -> None:
         if row["closed_at"] is None and row["task_id"] is None and key not in {w.key for w in want}:
             await incidents._close(db, key, stamp)  # noqa: SLF001
     made_all = True
+    if live:
+        for w in [w for w in want if w.key not in open_]:
+            if task_id := await _made(db, w.title):
+                await incidents._keep(db, w, task_id, stamp)  # noqa: SLF001
+                open_.add(w.key)
     # a card that could not be made is tried again in the same week: those made before it still count
-    used = sum(1 for r in rows.values() if r["task_id"] and (o := incidents._at(r["opened_at"])) and _week(o) == week)  # noqa: SLF001  # fmt: skip
+    now_kept = (await incidents._rows(db)).values()  # noqa: SLF001  with the ones just taken over
+    used = sum(
+        1 for r in now_kept
+        if str(r["key"]).startswith(PREFIX) and r["task_id"] and (o := incidents._at(r["opened_at"])) and _week(o) == week  # noqa: SLF001
+    )  # fmt: skip
     for w in [w for w in want if w.key not in open_][: max(0, A_WEEK - used)]:
         before = rows[w.key]["task_id"] if w.key in rows else None
         if not live:

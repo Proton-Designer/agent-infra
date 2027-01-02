@@ -58,12 +58,17 @@ def test_the_card_names_the_command_that_closes_it():
 
 
 @pytest.fixture
-async def world(hub, monkeypatch):  # noqa: F811
+async def world(hub, monkeypatch, tmp_path):  # noqa: F811
+    # what repeats reads the run folder of the machine: on the machine the hub lives on it would read its real faults
+    monkeypatch.setenv("AGENT_INFRA_DATA", str(tmp_path))
     await make_team(hub, "agent-hub", "Agent Hub")
     state = hub.app.state
 
+    live_state = state
+
     class World:
         db = hub.db
+        state = live_state
 
         async def what_repeats(self, at: datetime) -> None:
             await incidents.look(hub.db, state, at)
@@ -202,3 +207,46 @@ async def test_only_the_teams_that_are_named_count(world, hub):  # noqa: F811
     await world.back("alarm-repeats", "c2", MONDAY - DAY, team="other-team")
     await world.look()
     assert await world.would() == []
+
+
+@pytest.mark.parametrize("restarted", [False, True])
+async def test_a_card_whose_making_was_not_remembered_is_not_made_again(world, monkeypatch, restarted):  # noqa: F811  # fmt: skip
+    world.switch("on")
+    await planted(world)
+    keep, n = incidents._keep, 0
+
+    async def fails_once(*args):
+        nonlocal n
+        n += 1
+        if n == 1:
+            raise RuntimeError("database is locked")
+        await keep(*args)
+
+    monkeypatch.setattr(incidents, "_keep", fails_once)
+    with pytest.raises(RuntimeError):
+        await world.look()
+    if restarted:  # what the process held in memory is gone
+        vars(world.state).get("_state", {}).pop("incident_failed", None)
+    await world.look(timedelta(minutes=5))
+    await world.look(7 * DAY)
+    assert len(await world.cards()) == 1
+
+
+async def test_a_card_nothing_remembers_still_counts_for_the_three_a_week(world, monkeypatch):
+    world.switch("on")
+    for kind in [k for k in lessons.KINDS if k != "other"]:
+        await planted(world, kind)
+    keep, n = incidents._keep, 0
+
+    async def fails_once(*args):
+        nonlocal n
+        n += 1
+        if n == 2:
+            raise RuntimeError("database is locked")
+        await keep(*args)
+
+    monkeypatch.setattr(incidents, "_keep", fails_once)
+    with pytest.raises(RuntimeError):
+        await world.look()
+    await world.look(timedelta(minutes=5))
+    assert len(await world.cards()) == 3

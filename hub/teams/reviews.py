@@ -47,6 +47,10 @@ KIND = re.compile(
 )  # of a CHANGES
 # the words for it: hub_teams/assets/hub_card.py offers them, hub/machines/lessons.py has what a card's title says for each
 KINDS = ("check-was-red", "alarm-repeats", "request-hidden", "says-done", "no-limit", "right-too-wide", "test-proves-nothing", "other")  # fmt: skip
+CHECK = re.compile(
+    r"^[ \t]*[-*]?[ \t]*check[ \t]*:[ \t]*(\S.*?)[ \t]*$", re.I | re.M
+)  # of a CHANGES
+CHECK_WORDS = 12  # the check that would have caught it, in a few words; kept in the audit row, never put on a card
 NOT_NAMED = "not-named"  # no word, or none of these: the verdict counts all the same
 NO_DEFECT = ("none", "no", "n/a", "na", "-")  # "same: none" says there is no such defect
 NOBODY = "none"  # second_reviewer=none: the card has one reviewer again
@@ -479,6 +483,8 @@ async def verdict(
         if value == "CHANGES":  # what comes back gets a card (hub.machines.lessons)
             kind = KIND.search(note or "")
             detail["kind"] = kind[1].lower() if kind and kind[1].lower() in KINDS else NOT_NAMED
+            if check := CHECK.search(note or ""):
+                detail["check"] = " ".join(check[1].split()[:CHECK_WORDS])[:160]
         await audit(c, ctx.agent_id, "task.review.verdict", task_id, detail | ({"same_twice": True} if twice else {}))  # fmt: skip
         if finished:
             await late.keep_in(c, ctx.agent_id, task_id, before, said)
