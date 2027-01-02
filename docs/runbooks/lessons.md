@@ -7,6 +7,12 @@ For each send-back that could happen again, keep the strongest form that fits: a
 then a line in a role or lane file. Most need nothing. Change one thing at a time, and watch the first-pass share: it is a trend,
 not proof, because the work differs from week to week.
 
+## What comes back gets a card
+
+A CHANGES names its kind (`kind: <word>` in the review file; `hub-card verdict` lists the words). On Mondays from 06:00 a kind seen
+on two or more cards in 14 days becomes a card for the lead, at most 3 a week, with the command that closes it. `other` never
+does. `HUB_LESSON_CARDS=on` makes the cards; empty, the System page says "would open: ...".
+
 ## A lesson is closed by a check that was seen to fail
 
     uv run python scripts/lesson_check.py --test tests/x.py::name --bad <sent-back commit> --good <mended commit>

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -520,3 +521,29 @@ async def test_a_verdict_on_a_finished_card_is_recorded_without_moving_it(hub, r
         "SELECT verdict FROM card_reviews WHERE task_id=? AND sha=''", (task,)
     )
     assert row["verdict"] == "APPROVE" and await state_of(hub, task) == "completed"
+
+
+def test_hub_card_changes_names_the_kind_of_mistake(tmp_path, monkeypatch, capsys):
+    asked: list[dict[str, Any]] = []
+
+    def call(path, body, tok, timeout):
+        asked.append(body)
+        return 200, {"verdict": "CHANGES", "sha": body["sha"], "state": "in_progress"}
+
+    monkeypatch.setenv("HUB_TOKEN", "t-secret")
+    monkeypatch.setattr(hub_card, "call", call)
+    review = tmp_path / "review.md"
+    for text in ("MUST: it repeats\n", "kind: something-else\n"):
+        review.write_text(text)
+        assert hub_card.main(["verdict", "01CARD", "CHANGES", str(review), "--sha", "abc1234"]) == 2
+    assert not asked and "alarm-repeats" in capsys.readouterr().err
+    review.write_text("MUST: it repeats\n" + "x" * 5000 + "\nkind: Alarm-Repeats\n")
+    assert hub_card.main(["verdict", "01CARD", "CHANGES", str(review), "--sha", "abc1234"]) == 0
+    assert "kind: alarm-repeats" in asked[0]["note"].splitlines()[:3]
+
+
+async def test_the_kind_of_a_changes_is_kept_on_its_audit_row(hub, repo):
+    team, task, _ = await reviewed(hub, repo)
+    await give(team, task, "lead", "CHANGES", note="MUST: again\nkind: alarm-repeats")
+    row = await hub.db.fetchone("SELECT detail FROM audit_log WHERE action='task.review.verdict' AND target=?", (task,))
+    assert json.loads(row["detail"])["kind"] == "alarm-repeats"
