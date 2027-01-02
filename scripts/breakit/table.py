@@ -18,6 +18,9 @@ CANNOT = {
     "Ollama": "one Ollama serves the whole machine and the live Brain; a second would load a model into memory that is short",
 }
 
+# the word a row files itself under, where the map names the mechanic otherwise
+ALIAS = {"doorbell": "wakes / doorbells", "local model (11434)": "Ollama"}
+
 
 def read(path: Path) -> dict[str, dict[str, str]]:
     out: dict[str, dict[str, str]] = {}
@@ -44,7 +47,7 @@ def render(results: dict[str, dict[str, str]]) -> str:
     ]
     run, red, empty = set(), 0, []
     for mechanic in MECHANICS:
-        mine = [r for r in results.values() if r["mechanic"] == mechanic]
+        mine = [r for r in results.values() if ALIAS.get(r["mechanic"], r["mechanic"]) == mechanic]
         for r in mine:
             note = f" ({r['note']})" if r["note"] else ""
             rows.append("| " + " | ".join(cell(x) for x in (mechanic, r["broken"], r["detected"], r["recovered"] + note, r["says"], r["colour"], r["run"])) + " |")  # fmt: skip
@@ -55,7 +58,9 @@ def render(results: dict[str, dict[str, str]]) -> str:
             why = f"cannot be broken here: {CANNOT[mechanic]}" if mechanic in CANNOT else ""
             rows.append(f"| {mechanic} | {why or 'not run yet'} | | | | empty | |")
             empty.append(mechanic)
-    checks = [r for r in results.values() if r["mechanic"] not in MECHANICS]
+    checks = [
+        r for r in results.values() if ALIAS.get(r["mechanic"], r["mechanic"]) not in MECHANICS
+    ]
     for r in checks:
         rows.append("| " + " | ".join(cell(x) for x in (r["mechanic"], r["broken"], r["detected"], r["recovered"], r["says"], r["colour"], r["run"])) + " |")  # fmt: skip
     head = f"# Broken on purpose, on a copy\n\n{len(run)} of {len(MECHANICS)} mechanics have a run behind them; {red} of those have a red fault.\n"

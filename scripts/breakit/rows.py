@@ -17,6 +17,11 @@ from scripts.breakit import copy
 GREEN, RED, EMPTY = "green", "red", "empty"
 
 
+def expected(key: str) -> str:
+    """The colour a row ends in when all is well: a planted one must be red."""
+    return RED if key.startswith("planted") else GREEN
+
+
 @dataclass
 class Result:
     key: str
