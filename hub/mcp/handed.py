@@ -114,7 +114,7 @@ async def count(ctx: Any, left: int = 0, chars: int = 0, again: int = 0, asked: 
     """Add to today's numbers of this agent. A count that cannot be written costs nobody their answer."""
     if not (left or again):
         return
-    who, today = agent_of(ctx).agent_id, now()[:10]
+    who, today = agent_of(ctx).agent_id, datetime.now(UTC).date().isoformat()
     oldest = (datetime.now(UTC) - timedelta(days=KEEP_DAYS)).date().isoformat()
     try:
         async with app_of(ctx).state.db.write() as c:
