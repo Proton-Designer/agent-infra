@@ -103,6 +103,7 @@ def fresh() -> dict:
         "loads": [],
         "seen": 0,  # the process of the last look
         "born": [],  # when a new one was seen that the keeper had not asked for (`counted` services)
+        "flapping": False,  # said that it does not stay up; so until no new one for BORN_S
         "not_held": 0,
         "told": False,
     }
@@ -207,14 +208,17 @@ def _look(s, mem: dict, a: Answer, world: World, out: Decision) -> None:
         return
     m["unloaded"] = 0
     if a.pid and a.pid != m["seen"]:  # a new process: its silence counts from its own start
-        if s.counted and m["seen"] and m["phase"] != "repairing":
+        needs_well = all(
+            _well(mem[n]) for n in s.needs if n in mem
+        )  # else it may well end for that
+        if s.counted and m["seen"] and m["phase"] != "repairing" and needs_well:
             m["born"].append(world.now)
         m.update(bad=0, seen=a.pid)
-    if not all(_well(mem[n]) for n in s.needs if n in mem):
-        m["born"] = []  # it may well end because what it needs is away
     tell = a.tell
     m["born"] = [t for t in m["born"] if world.now - t < BORN_S]
-    if not tell and not m["told"] and len(m["born"]) >= BORN:
+    # once said it stays said while it still starts anew: else one that dies every few minutes is said again and again
+    m["flapping"] = bool(m["born"]) and (m["flapping"] or len(m["born"]) >= BORN)
+    if not tell and not m["told"] and m["flapping"]:
         # a new process looks well every time, so no silence would ever be counted
         tell = f"{s.called} keeps restarting: {len(m['born'])} new starts in 30 minutes that nobody asked for. One more restart would not help, so I leave it."
     if tell:  # neither well nor to be repaired: said once, and nothing counts meanwhile

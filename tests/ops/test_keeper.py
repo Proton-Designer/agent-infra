@@ -511,6 +511,15 @@ def test_one_that_does_not_stay_up_is_said_once_though_each_new_process_looks_we
     assert len(m.say) == 1 and not m.state["services"][name]["blocked"]
 
 
+@pytest.mark.parametrize("every", [6, 7])
+def test_one_that_dies_every_few_minutes_is_said_once_not_again_and_again(every):
+    m = Mini()
+    for minute in range(240):
+        m.is_ = {"team-supervisor": Answer(ok=True, pid=200 + minute // every)}
+        m.run()
+    assert len(m.say) == 1 and m.state["services"]["team-supervisor"]["blocked"]
+
+
 def test_starts_in_a_deploy_or_by_the_keeper_or_while_the_hub_is_away_are_not_counted():
     m = Mini()
     m.run()
