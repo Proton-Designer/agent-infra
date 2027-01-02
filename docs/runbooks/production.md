@@ -97,6 +97,9 @@ nothing, a hub loop that has ended, an installed job that is not loaded without 
   more, and the hub leaves the off-site alarm's held message alone, so that it rings by itself within 35 minutes. The keeper's
   own restarts are marked (`by: keeper`): they count for the alarm, not for "keeps restarting". A start that fails before
   `ops/supervise.py` runs (`ops run` itself) is not counted.
+- hub-node and the team supervisor are not started by `ops run`, so nothing records their starts: 5 new processes of one within
+  30 minutes (a deploy, `prod.sh restart` and the keeper's own repairs not counted) and the keeper says it keeps restarting and
+  leaves it alone until it stays up.
 - It keeps its hands off during a deploy, `prod.sh restart`, a pause, and the first 10 minutes after a boot; for a service whose own
   need is silent (the Brain while Neo4j is gone); and for 15 minutes when the Mini is overloaded, because slow is not frozen.
 - **After a restart of the Mac** (`ops/keeper_boot.py`): from its first look on, the keeper writes down when each service was first well
