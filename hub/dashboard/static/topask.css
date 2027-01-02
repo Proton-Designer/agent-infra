@@ -27,6 +27,8 @@
   .top .top-ask { display:none; }
   .top .top-ask.open { display:block; position:fixed; left:10px; right:10px; bottom:calc(var(--tab) + 16px + env(safe-area-inset-bottom,0px)); z-index:55; padding:10px; background:var(--s1); border:1px solid var(--line2); border-radius:16px; box-shadow:var(--shadow-lg); }
   .top .top-ask.open .hm-cmd { height:auto; }
+  /* the text has the whole row; the buttons stand under it */
+  .top .top-ask.open .cmp-row { flex-wrap:wrap; } .top .top-ask.open .cmp-field { order:-1; flex:1 1 100%; } .top .top-ask.open .cmp-right { margin-left:auto; }
   .top:has(.top-ask.open) { -webkit-backdrop-filter:none; backdrop-filter:none; }  /* a blurred header would hold the sheet inside itself */
 }
 /* one line from 1180 to 1920, also with the sign of a running rule: the counts keep their width, the sign and the bar give way */

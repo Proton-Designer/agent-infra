@@ -268,10 +268,11 @@
     $$(".t-org[data-tree]").forEach(function (box) {
       var data; try { data = JSON.parse(box.getAttribute("data-tree")); } catch (e) { return; }
       if (!data.length) return;
-      var map = $(".t-map", box) || box.appendChild(el("div", "t-map")), size = { w: 190, h: 66, gx: 18, gy: 40 };
+      var long = data.some(function (m) { return (m.role_title || "").length > 14; });  // a long name gets up to three lines
+      var map = $(".t-map", box) || box.appendChild(el("div", "t-map")), size = { w: long ? 220 : 190, h: long ? 100 : 66, gx: 18, gy: 40 };
       function paint() {
         var L = TT.layout(data, size), avail = box.clientWidth - 16;
-        TT.draw(map, data, { size: size, scale: TT.fitScale(L, avail, 0, 0.6), node: function (d, m) {
+        function node(d, m) {
           d.classList.add("t-node", "s-" + m.status); d.tabIndex = 0; d.setAttribute("role", "button"); d.setAttribute("data-agent", m.id); d.setAttribute("data-drawer", m.url);
           d.setAttribute("aria-label", m.title + " " + m.id);
           d.setAttribute("title", m.id);
@@ -281,7 +282,14 @@
           more.setAttribute("data-members", box.getAttribute("data-members") || ""); if (m.lead) more.setAttribute("data-lead", "1");
           more.setAttribute("aria-label", "Add, edit or remove: " + m.role_title); more.setAttribute("aria-haspopup", "menu"); more.setAttribute("data-qa", "member-menu");
           d.appendChild(more);
-        } });
+        }
+        if (avail < 560) {  // a phone: one box a row, set in by who reports to whom, so that no name is cut
+          var col = el("div", "tt-col");
+          TT.dfs(data).forEach(function (n) { var m = data[n.i], d = el("div", "tt-node m-" + m.model + " lv" + Math.min(n.depth, 4)); node(d, m); col.appendChild(d); });
+          map.replaceChildren(col);
+          return;
+        }
+        TT.draw(map, data, { size: size, scale: TT.fitScale(L, avail, 0, 0.6), node: node });
       }
       box.classList.add("drawn"); paint();
       if (window.ResizeObserver && !box.__ro) { box.__ro = new ResizeObserver(function () { paint(); }); box.__ro.observe(box); }

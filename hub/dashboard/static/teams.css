@@ -344,6 +344,14 @@ details[data-remember] .fold-hint::before { content:"Show"; } details[data-remem
 /* TEAM-MEMBERS-UI: the node's "⋯" button and its menu */
 .t-more { position:absolute; top:2px; right:2px; width:24px; height:22px; min-height:0; padding:0; border:0; border-radius:6px; background:transparent; color:var(--muted); font-weight:700; line-height:1; cursor:pointer; box-shadow:none; }
 .t-more:hover, .t-more:focus-visible { background:var(--s3); color:var(--fg); } .t-map .tt-node > .row:first-child { padding-right:22px; }
+.t-map .tt-node > .row:first-child > b { white-space:normal; overflow-wrap:anywhere; text-align:left; display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; }
+/* the team tree on a phone (teams.js draws it as one column): whole names, and a "⋯" a finger can press */
+.t-map .tt-col { display:flex; flex-direction:column; gap:8px; text-align:left; }
+.t-map .tt-col .tt-node { position:relative; max-width:none; min-height:64px; text-align:left; }
+.t-map .tt-col .tt-node.lv1 { margin-left:16px; } .t-map .tt-col .tt-node.lv2 { margin-left:32px; } .t-map .tt-col .tt-node.lv3 { margin-left:48px; } .t-map .tt-col .tt-node.lv4 { margin-left:64px; }
+.t-map .tt-col .tt-node > .row:first-child > b, .t-map .tt-col .tt-node .mono-id { white-space:normal; overflow:visible; overflow-wrap:anywhere; }
+.t-map .tt-col .tt-node > .row:first-child > b { display:block; -webkit-line-clamp:none; }
+@media (max-width:760px) { .t-map .t-more { top:0; right:0; width:44px; height:44px; font-size:18px; } .t-map .tt-col .tt-node > .row:first-child { padding-right:38px; } }
 .t-menu { position:absolute; z-index:60; display:flex; flex-direction:column; min-width:170px; padding:4px; background:var(--t-card); border:1px solid var(--t-line); border-radius:10px; box-shadow:var(--t-up); }
 .t-menu button { display:flex; flex-direction:column; align-items:flex-start; gap:2px; text-align:left; padding:7px 10px; border:0; border-radius:7px; background:transparent; color:var(--fg); font-size:13.5px; cursor:pointer; box-shadow:none; min-height:0; }
 .t-menu button:hover:not(:disabled), .t-menu button:focus-visible { background:var(--s2); } .t-menu button:disabled { color:var(--muted); cursor:default; } .t-menu small { font-size:11px; color:var(--muted); }
