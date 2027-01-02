@@ -54,7 +54,8 @@ _EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.\w+")
 
 
 def _private_matter(text: str) -> bool:
-    text = " ".join(_DATE.sub(" ", text.replace("_", " ")).split())
+    # dates first (they are not numbers to keep back), then a tag's joiners are spaces: "do-not-share"
+    text = " ".join(_DATE.sub(" ", text).replace("_", " ").replace("-", " ").split())
     numbers = any(sum(c.isdigit() for c in m) >= 9 for m in _NUMBER.findall(text))
     return bool(sensitive(text) or _MATTER.search(text) or _EMAIL.search(text) or numbers)
 
