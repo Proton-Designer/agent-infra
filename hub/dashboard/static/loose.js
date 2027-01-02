@@ -47,5 +47,27 @@
     if (t && t.name === "view" && t.closest("#loose-view")) { e.stopPropagation(); save(t.value); set(t.value, true); }
     if (t && t.name === "team") { try { localStorage.setItem(TEAM, t.value); } catch (err) { /* not remembered */ } }
   });
-  document.body.addEventListener("htmx:afterSwap", function (e) { if (e.target === root) { sync(); reopen(); } });
+  // each column scrolls by itself, and a redraw draws it anew: keep the card at the top of it where it was (else the place)
+  var places = {};
+  function column(stage) { return root.querySelector('.t-lboard .col[data-stage="' + stage + '"]'); }
+  function top(col) { var head = col.querySelector("header"); return (head || col).getBoundingClientRect().bottom; }
+  function hold() {
+    places = {};
+    root.querySelectorAll(".t-lboard .col[data-stage]").forEach(function (col) {
+      if (!col.scrollTop) return;
+      var line = top(col), card = Array.prototype.find.call(col.querySelectorAll(".lcard[data-task]"), function (c) { return c.getClientRects().length && c.getBoundingClientRect().bottom > line; });
+      places[col.getAttribute("data-stage")] = { y: col.scrollTop, id: card ? card.getAttribute("data-task") : "", off: card ? card.getBoundingClientRect().top - line : 0 };
+    });
+  }
+  function put() {
+    Object.keys(places).forEach(function (stage) {
+      var col = column(stage), p = places[stage];
+      if (!col) return;
+      col.scrollTop = p.y;
+      var card = p.id && col.querySelector('.lcard[data-task="' + p.id + '"]');
+      if (card && card.getClientRects().length) col.scrollTop += card.getBoundingClientRect().top - top(col) - p.off;
+    });
+  }
+  document.body.addEventListener("htmx:beforeSwap", function (e) { if (e.detail.target === root) hold(); });
+  document.body.addEventListener("htmx:afterSwap", function (e) { if (e.target === root) { sync(); reopen(); put(); } });
 })();
