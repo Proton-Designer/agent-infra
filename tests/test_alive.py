@@ -77,6 +77,7 @@ PASSES = [
     ("connector sign-ins", "hub.oauth.families", "sweep"),
     ("what repeats", "hub.machines.incidents", "look"),
     ("database upkeep", "hub.db.upkeep", "settle"),
+    ("message probe", "hub.machines.message_probe", "once"),
 ]
 
 
@@ -127,12 +128,16 @@ async def test_every_loop_of_the_hub_reports_a_good_pass(tmp_path, monkeypatch):
         assert len(names) == len(set(names)) and {n for n, _, _ in PASSES} | ours == set(names)
         parts = c._transport.app.state.alive.parts  # type: ignore[attr-defined]
         no_restart = {p.name: p.repair for p in parts if p.repair != "restart"}
-        assert no_restart == {
-            "free disk space (under 2 GB)": "disk",
-            "keeper": "none",
-            "memory of the macOS file-event service": "none",
-            "database upkeep": "none",
-        }
+        assert (
+            no_restart
+            == {
+                "free disk space (under 2 GB)": "disk",
+                "keeper": "none",
+                "memory of the macOS file-event service": "none",
+                "database upkeep": "none",
+                "message probe": "none",  # a message that does not arrive is the finding, a restart is not its cure
+            }
+        )
         assert await heard(c, set()) == set()
         got = await c.get("/readyz")
         assert got.status_code == 200 and got.json()["status"] == "ready"
