@@ -289,10 +289,11 @@ async def _noticed(board: Board, now: datetime) -> list[dict[str, Any]]:
     """What an agent picked up and nobody confirmed (kept 30 days, sent to no agent): one yes makes it a fact."""
     rows = await board.db.fetchall(
         "SELECT f.*, s.name FROM facts f JOIN fact_subjects s ON s.id=f.subject_id WHERE f.state='claim'"
-        " AND f.said_at > :since AND NOT EXISTS (SELECT 1 FROM facts h WHERE h.state='current'"
-        "  AND h.subject_id=f.subject_id AND h.attribute=f.attribute AND h.value=f.value)"
+        " AND f.said_at > :since AND (f.valid_to IS NULL OR f.valid_to > :now) AND NOT EXISTS (SELECT 1 FROM facts h"
+        "  WHERE h.state='current' AND h.subject_id=f.subject_id AND h.attribute=f.attribute"
+        "  AND (h.value=f.value OR h.said_at >= f.said_at))"  # a yes never puts an older word over a newer one
         " ORDER BY f.said_at DESC LIMIT :n",
-        {"since": facts.iso(now - timedelta(days=30)), "n": MAX_ROWS},
+        {"since": facts.iso(now - timedelta(days=30)), "now": facts.iso(now), "n": MAX_ROWS},
     )
     return [_fact(board, r, f"noticed-{i}") for i, r in enumerate(rows)]
 
