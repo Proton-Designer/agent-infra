@@ -205,7 +205,8 @@ async def test_a_waiting_request_stands_on_home_until_it_is_answered_or_runs_out
             "UPDATE oauth_requests SET expires_at='2000-01-01T00:00:00.000Z' WHERE id!=?", (rid,)
         )
     # asked of the row itself: a page load may tidy ran-out requests away first, and the row must not count on that
-    rows = await home_next_view._connects(SimpleNamespace(db=rig.hub.db))  # noqa: SLF001
+    view: Any = SimpleNamespace(db=rig.hub.db)
+    rows = await home_next_view._connects(view)  # noqa: SLF001
     assert [x["title"] for x in rows] == ["chatgpt.com wants to connect"]
     assert "chatgpt.com wants to connect" in await home(c)  # the other one ran out
     await c.post(f"/dashboard/oauth/{rid}/deny", headers=HX)
