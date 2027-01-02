@@ -6,6 +6,7 @@ import os
 import plistlib
 import sqlite3
 import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -48,7 +49,9 @@ def test_rendered_plists_are_absolute_loopback_and_secret_free(tmp_path, unit):
     data = render(unit, repo=REPO, uv="/opt/homebrew/bin/uv", lay=lay, path_env=PATH_ENV)
     pl = plistlib.loads(data)
     assert pl["Label"] == f"com.agent-infra.{unit}"
-    assert pl["ProgramArguments"][0] == "/opt/homebrew/bin/uv"
+    # START-CHAIN I9: the deploy folder's own Python, no uv above a service or the backup
+    assert pl["ProgramArguments"][0] == f"{REPO}/.venv/bin/python"
+    assert "/opt/homebrew/bin/uv" not in pl["ProgramArguments"]
     assert pl["WorkingDirectory"] == str(REPO)
     assert pl["StandardOutPath"].startswith(str(lay.logs)) and pl["StandardErrorPath"].startswith(
         "/"
@@ -229,10 +232,12 @@ def test_service_wiring_cannot_be_overridden_and_binds_loopback(tmp_path):
         "HUB_BRAIN_SERVICE_TOKEN_FILE",
     } | {"HUB_HOST", "HUB_PORT", "HUB_DB_PATH"}
     assert "ANTHROPIC_API_KEY" not in env  # nothing inherited beyond the base list
+    assert env["PATH"].split(os.pathsep)[0] == os.path.dirname(sys.executable)  # as `uv run` had it
     for name in ("hub", "brain-mcp"):
-        a = argv(name, "/usr/bin/uv")
+        a = argv(name, "/x/.venv/bin/python")
+        assert a[:2] == ["/x/.venv/bin/python", "-m"]
         assert a[a.index("--host") + 1] == "127.0.0.1"
-    assert argv("brain-indexer", "/usr/bin/uv")[-3:] == ["-m", "brain", "run"]
+    assert argv("brain-indexer", "/x/python") == ["/x/python", "-m", "brain", "run"]
     assert service_env("brain-indexer", lay, {})["BRAIN_HEALTHZ_HOST"] == "127.0.0.1"
 
 
@@ -555,7 +560,6 @@ def test_services_run_in_the_data_dir_without_a_dev_env_and_see_only_their_own_s
         and "BRAIN_ROOT_FOLDER_ID" not in env
         and "NEO4J_USER" not in env
     )
-    assert "--project" in argv("hub", "/usr/bin/uv")
     assert ops_main(["run", "hub", "--dry-run"]) == 0
     assert f"cwd={lay.data}" in capsys.readouterr().out  # the data dir, never the repo
     (lay.data / ".env").write_text(

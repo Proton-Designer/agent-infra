@@ -37,6 +37,15 @@ COUNT_LINE = re.compile(
 )  # the dod-check's counts: never red, said in the line
 
 
+UPDATED_LINE = re.compile(
+    r"^UPDATED ([a-z0-9]{1,12})$"
+)  # a version changed in the last day: said, never red
+
+
+def parse_updated(text: str) -> list[str]:
+    return [m.group(1) for ln in text.splitlines() if (m := UPDATED_LINE.match(ln))]
+
+
 def parse_counts(text: str) -> dict[str, int]:
     return {
         m.group(1).lower(): int(m.group(2))
@@ -49,7 +58,7 @@ def parse_results(text: str) -> list[tuple[str, bool]]:
     out: list[tuple[str, bool]] = []
     for line in text.splitlines():
         parts = line.split()
-        if not parts or line == SLEPT_LINE or COUNT_LINE.match(line):
+        if not parts or line == SLEPT_LINE or COUNT_LINE.match(line) or UPDATED_LINE.match(line):
             continue
         if len(parts) != 2 or not NAME_RE.match(parts[0]) or parts[1] not in ("PASS", "FAIL"):
             raise ValueError("results lines must be '<item> PASS|FAIL'")
@@ -65,6 +74,7 @@ def compose(
     slept: bool = False,
     counts: dict[str, int] | None = None,
     parked: frozenset[str] = frozenset(),
+    updated: list[str] | None = None,
 ) -> str:
     when = when or datetime.now(UTC)
     # a parked line that is red says so and is not counted: nobody has to act on it (hub_state `parked:<line>`)
@@ -78,6 +88,8 @@ def compose(
     for k in ("stale", "retired"):  # FAIL means broken; stale/retired are listed, never red
         if counts and counts.get(k):
             text += f" · {k}: {counts[k]}"
+    if updated:
+        text += " · updated: " + " ".join(updated[:8])
     if slept:
         text += " · ran during sleep"
     if not SAFE_TEXT.match(text):  # belt and braces: the shape above cannot fail this
@@ -152,6 +164,7 @@ def main(argv: list[str] | None = None) -> int:
             parse_results(results),
             slept=SLEPT_LINE in results.splitlines(),
             counts=parse_counts(results),
+            updated=parse_updated(results),
             parked=parked_lines(),
         )
     except (OSError, ValueError) as e:
