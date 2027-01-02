@@ -389,6 +389,7 @@ def test_vector_cypher_uses_parameters_and_the_index_dims_are_a_clamped_int():
     assert "SUGGESTED_LINK" not in c.rel_union(c.NOTE_EDGE_TYPES)
 
 
+@pytest.mark.guard
 def test_the_hybrid_queries_apply_the_scope_filter_to_every_candidate():
     import inspect
 

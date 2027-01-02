@@ -96,6 +96,7 @@ def test_dismiss_writes_only_its_own_db_and_never_the_findings_store(tmp_path):
     assert findings.dismiss(str(none), FID) is False and not none.parent.exists()
 
 
+@pytest.mark.guard
 def test_brain_mcp_mounts_the_indexer_state_read_only():
     compose = (Path(__file__).resolve().parents[2] / "compose.yaml").read_text()
     block = compose.split("\n  brain-mcp:\n")[1].split("\n    secrets:\n")[0]

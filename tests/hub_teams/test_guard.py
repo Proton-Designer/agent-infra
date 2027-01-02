@@ -406,6 +406,7 @@ def _process_type(path: str) -> str:
     )
 
 
+@pytest.mark.guard
 @pytest.mark.parametrize("path", [
     "integrations/launchd/prod/service.plist.tmpl",  # hub, brain-mcp, the indexer
     "integrations/launchd/com.agent-infra.hub-node.plist",

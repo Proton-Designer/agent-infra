@@ -2,6 +2,7 @@
 """agent-job: heavy work on one host, in lanes, so no agent waits behind someone else's long job for nothing (TASK-214).
 
     agent-job test|build|drill|deploy [--urgent] [--docker] [--card ID] [--what TEXT] -- <command...>
+    agent-job test --short [...] -- <command...>   the lane for short jobs; a pytest run of 1 to 3 named files goes there by itself
     agent-job status [--json]
     agent-job ask [on|off]                   one message to the owner of an idle job, or of a load (off at first)
     agent-job stays ID TIME|--off            something left running that must stay until then
@@ -19,6 +20,13 @@ held for memory and disk like a test. It is not started from inside a test, buil
 (a second Neo4j beside two tests made macOS say "warn"): while it runs, one test slot fewer is given out, and a drill whose turn
 it is holds that place, so the next test waits for it. Tests without end cannot keep it out: it starts when one of those running
 ends (a hung one is stopped at its limit), and one test always goes on beside it.
+
+`short` is a place beside the test slots for one short test job: `test --short`, or recognised by itself: pytest on one to three
+named test files, no folder, no -n, no browser or Docker test, and not too long the last time. It also runs while memory is at
+"warn" (never at critical, never under the disk floor) and beside a full check, for at most $AGENT_JOBS_SHORT_LIMIT_S (180) and
+$AGENT_JOBS_SHORT_MB (700); past either it is ended, told "not short, run it normally", and the same work goes to the test slots
+by itself the next time. While an urgent full check or release check waits in the test line, or any full check for 20 minutes, no
+short job starts. A command that needs Docker is never short, whatever is asked.
 
 An idle job: one that holds a test slot, uses under 2 percent of a core for 5 minutes while others wait, is said in `status` and in
 door.jsonl. With `agent-job ask on` its owner also gets one hub message from a job that waits (sent with that job's own hub token),
@@ -124,9 +132,14 @@ USE_LANES = (
 )
 LANES = {"test": "heavy", "build": "heavy", "drill": "drill", "deploy": "deploy"}  # lane -> slot
 HEAVY, DRILL = "heavy", "drill"
+SHORT = "short"  # its own slot and line; its jobs are of the lane `test`
+SHORT_MB, SHORT_FILES = 700, 3
+SHORT_TOLD = "not short, run it normally (`agent-job test -- ...`)"
+POOLS = sorted({*LANES.values(), SHORT})
 NICED = (
     HEAVY,
     DRILL,
+    SHORT,
 )  # these yield the CPU, wait for memory and disk, and leave nothing running in their process group
 DRILL_NEXT = (
     "next-drill"  # the lock of the drill whose turn it is, until a test has made room for it
@@ -157,7 +170,13 @@ MARK_FILE, MARK_S = (
 CARD_ID = re.compile(r"[0-9A-HJKMNP-TV-Z]{26}")
 CARD_OF_COMMIT = re.compile(rf"\(card: ({CARD_ID.pattern})\)")  # as a commit message names its card
 _ASSIGN = re.compile(r"[A-Za-z_]\w*=")
-LIMIT_S = {"test": 7200, "build": 7200, "drill": 7200, "deploy": 3600}  # the longest a job may run
+LIMIT_S = {
+    SHORT: 180,
+    "test": 7200,
+    "build": 7200,
+    "drill": 7200,
+    "deploy": 3600,
+}  # the longest a job may run
 KILL_GRACE_S = 10.0
 TIMED_OUT = 124
 WAIT_NOTE_EVERY_S = 60.0  # how often a wait that goes on is written to waits.jsonl again
@@ -182,7 +201,7 @@ LEFT_AGE_S, LEFT_AGAIN_S = (
     86400,
 )  # what a member left running, older than this: its owner is asked once a day
 clock = time.time  # tests put a virtual clock here
-USAGE = "usage: agent-job test|build|drill|deploy [--urgent] [--docker] [--card ID] [--what TEXT] -- <command...>  |  agent-job status [--json]  |  agent-job ask [on|off]  |  agent-job stays ID TIME|--off  |  agent-job pass record|check <tree>  |  agent-job release --card ID|--off"
+USAGE = "usage: agent-job test|build|drill|deploy [--urgent] [--docker] [--card ID] [--what TEXT] -- <command...>  |  agent-job test --short -- <command...>  |  agent-job status [--json]  |  agent-job ask [on|off]  |  agent-job stays ID TIME|--off  |  agent-job pass record|check <tree>  |  agent-job release --card ID|--off"
 
 
 def state_dir() -> Path:
@@ -605,6 +624,123 @@ def _is_long(command: list[str], repo: str = "") -> bool:
     return _is_full_check(command) or _lengths().get(_length_key(command, repo), 0) >= LONG_S
 
 
+_TEST_RUNNER = re.compile(r"pytest|python[\d.]*")
+_AROUND = (
+    "cd",
+    "echo",
+    "true",
+    "tail",
+    "head",
+    "export",
+    "set",
+)  # what a script may do around its one pytest run
+_BIG_TEST = re.compile(r"browser_page|\bfind_browser\b|testcontainers|docker_env")
+
+_CONTAINERS = re.compile(r"^\s*(?:from|import)\s+testcontainers", re.M)
+_FROM_TESTS = re.compile(
+    r"^[ \t]*(?:from[ \t]+(tests(?:\.\w+)*|\.\w*)[ \t]+import[ \t]+(\([^)]*\)|[^\n#]*)|import[ \t]+(tests(?:\.\w+)+))", re.M
+)  # fmt: skip
+
+
+def _imported_tests(path: Path, text: str) -> set[Path]:
+    """The files of the tests this one imports from: a fixture that starts a database is often another file's."""
+    out = set()
+    for module, names, whole in _FROM_TESTS.findall(text):
+        module = module or whole
+        parts = [x for x in module.split(".") if x]
+        roots = [path.parent] if module.startswith(".") else [*path.parents]
+        for root in roots:
+            base = root.joinpath(*parts)
+            if base.with_suffix(".py").is_file() and parts:
+                out.add(base.with_suffix(".py"))
+            elif base.is_dir() and (parts or module.startswith(".")):
+                out |= {f for n in re.findall(r"\w+", names) if (f := base / f"{n}.py").is_file()}
+            else:
+                continue
+            break
+    return out
+
+
+def _big_test(path: Path) -> bool:
+    """A browser or a container, started by this file or by one it imports from; and what calls itself live."""
+    text = path.read_text(errors="replace")
+    return any(
+        f.name.endswith("_live.py") or _BIG_TEST.search(f.read_text(errors="replace"))
+        for f in (path, *_imported_tests(path, text))
+    )
+
+
+def _pytest_args(words: list[str]) -> list[str] | None:
+    """What pytest is given on this line; None when the line is no pytest run."""
+    while words and (_ASSIGN.match(words[0]) or os.path.basename(words[0]) in ("env", "time")):
+        words = words[1:]
+    if [os.path.basename(w) for w in words[:2]] == ["uv", "run"]:
+        words = words[2:]
+        while words and words[0].startswith("-"):
+            words = words[2:] if words[0] in _UV_VALUE else words[1:]
+    if not words or not _TEST_RUNNER.fullmatch(os.path.basename(words[0])):
+        return None
+    if os.path.basename(words[0]).startswith("python"):
+        return words[3:] if words[1:3] == ["-m", "pytest"] else None
+    return words[1:]
+
+
+def _is_short(command: list[str], repo: str = "") -> bool:
+    """One to three named test files and nothing that makes such a run big. When unsure: no."""
+    script = _script(command)
+    folder = Path(_cd_target(command) or ".")
+    found: set[Path] = set()
+    for words in _segments(script) if script else [list(command)]:
+        args = _pytest_args(words)
+        if args is None:
+            # `X=...` alone, and the "1" that `2>&1` leaves behind when it is split
+            if script and (words[0] in _AROUND or words[0].isdigit() or all(map(_ASSIGN.match, words))):  # fmt: skip
+                continue
+            return False
+        here = 0
+        for a in args:
+            name = a.split("::", 1)[0]
+            if a.startswith(("-n", "--numprocesses", "--dist")):
+                return False
+            if a.startswith("-"):
+                continue
+            path = folder / name
+            if name.endswith(".py"):
+                if not path.is_file():
+                    return False
+                found.add(path)
+                here += 1
+            elif path.is_dir():
+                return False
+        if not here:  # the whole suite
+            return False
+    if not 0 < len(found) <= SHORT_FILES:
+        return False
+    try:
+        if any(map(_big_test, found)):
+            return False
+        # a container a conftest.py can start is not named in the test itself: then it must be said with --short
+        above = {c for f in found for p in f.parents if (c := p / "conftest.py").is_file()}
+        if any(_CONTAINERS.search(c.read_text(errors="replace")) for c in above):
+            return False
+    except OSError:
+        return False
+    return _lengths().get(_length_key(command, repo), 0) < 0.8 * LIMIT_S[SHORT]
+
+
+def _check_goes_first() -> bool:
+    """A full check stands in the test line that the memory of one short job after another could hold there: an urgent one or the
+    release's at once, any other after LONG_AGE_S. `long`: an older copy of this tool writes no `check`."""
+    line = _line_file()
+    for e in map(_read, _queue(HEAVY)):
+        check = e.get("check") or e.get("long") or _released(e) or _marked(e, line)
+        if e.get("urgent") and check:
+            return True
+        if e.get("check") and clock() - float(e.get("since") or clock()) >= LONG_AGE_S:
+            return True
+    return False
+
+
 def _remember_length(command: list[str], seconds: float, repo: str = "") -> None:
     """How long this work took last, for its place in the queue next time: this very command, or for a script its steps in that
     repository. Only a digest is kept."""
@@ -865,7 +1001,7 @@ def _held() -> dict[str, int]:
     for part in os.environ.get(HELD, "").split(","):
         slot, _, pid = part.partition("=")
         if (
-            slot.split("-")[0] in (*LANES.values(), DOCKER)
+            slot.split("-")[0] in (*POOLS, DOCKER)
             and pid.isdigit()
             and holder(slot).get("pid") == int(pid)
         ):
@@ -1068,7 +1204,9 @@ def _wait_turn(pool: str, ticket: Path, waited: list[Path] | None = None, outran
                 f"waiting: {queue.index(ticket) if ticket in queue else len(queue)} ahead"
                 + _running_text(pool)
             )
-        elif pool in NICED and (level := memory_pressure()) >= 2:
+        elif pool == SHORT and _check_goes_first():
+            why = short = "waiting: a full check goes first"
+        elif pool in NICED and (level := memory_pressure()) >= (4 if pool == SHORT else 2):
             why = short = f"holding: memory pressure is {'critical' if level >= 4 else 'warn'}"
         elif pool in NICED and (full := low_disk()):
             why, short = full, "holding: disk is low"
@@ -1120,12 +1258,7 @@ def _wait_turn(pool: str, ticket: Path, waited: list[Path] | None = None, outran
 
 def oldest_wait() -> dict | None:
     """The job of this host that has waited longest, for the supervisor's report; None when nothing waits."""
-    waiting = [
-        e
-        for pool in [*sorted(set(LANES.values())), DOCKER]
-        for p in _queue(pool)
-        if (e := _read(p)).get("since")
-    ]
+    waiting = [e for pool in [*POOLS, DOCKER] for p in _queue(pool) if (e := _read(p)).get("since")]
     if not waiting:
         return None
     e = min(waiting, key=lambda x: float(x["since"]))
@@ -1653,7 +1786,9 @@ def mark_stays(ident: str, until: str) -> tuple[int, str]:
 def _finish(
     child: subprocess.Popen, lane: str, started: float, watch: Callable[[], None] | None = None
 ) -> tuple[int, int]:
-    """(exit code, peak memory in MB). A job that passes its lane's limit is stopped, the whole process group, and reported as 124."""
+    """(exit code, peak memory in MB). A job that passes its lane's limit is stopped, the whole process group, and reported as 124;
+    a short one also when it passes its memory."""
+    most = _setting("AGENT_JOBS_SHORT_MB", SHORT_MB, 1, 10**6) if lane == SHORT else None
     limit = _setting(f"AGENT_JOBS_{lane.upper()}_LIMIT_S", LIMIT_S[lane], 1, 10**6)
     peak, looked = 0, 0.0
     while clock() - started < limit:
@@ -1663,6 +1798,8 @@ def _finish(
         if clock() - looked >= (min(PEAK_EVERY_S, 1.0) if early else PEAK_EVERY_S):
             looked = clock()
             peak = max(peak, tree_memory_mb(child.pid))
+            if most is not None and peak > most:
+                break
         if watch:
             try:  # practice: it must never cost a job
                 watch()
@@ -1671,9 +1808,13 @@ def _finish(
                 watch = None
     if (rc := child.poll()) is not None:  # it ended by itself just as its time ran out
         return rc, peak
-    _say(
-        f"stopped: ran longer than the {lane} limit of {limit} s (AGENT_JOBS_{lane.upper()}_LIMIT_S)"
-    )
+    if most is not None:
+        what = f"it holds {peak} MB (at most {most})" if peak > most else f"it ran {limit} s"
+        _say(f"stopped: {what}: {SHORT_TOLD}")
+    else:
+        _say(
+            f"stopped: ran longer than the {lane} limit of {limit} s (AGENT_JOBS_{lane.upper()}_LIMIT_S)"
+        )
     for sig in (signal.SIGTERM, signal.SIGKILL):
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(child.pid, sig)
@@ -1780,11 +1921,13 @@ def _door_line(line: dict) -> None:
     _add_line(path, json.dumps(line))
 
 
-def run(lane: str, command: list[str], what: str = "", urgent: bool = False, card: str = "", docker: bool = False) -> int:  # fmt: skip
+def run(lane: str, command: list[str], what: str = "", urgent: bool = False, card: str = "", docker: bool = False, short: bool = False) -> int:  # fmt: skip
     session = os.environ.pop(RESULT_SESSION, "")  # first: no path below may hand it to the job
     slot = LANES[lane]
     held = _held()
     lanes = {name.split("-")[0] for name in held}
+    if SHORT in lanes:  # a test job like any other for what is started inside it
+        lanes.add(HEAVY)
     if slot in lanes:  # nested in a job that has this lane: run in its process group, no queueing
         try:
             os.execvp(command[0], command)
@@ -1809,6 +1952,11 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False, car
         return rc
     urgent = urgent or os.environ.get(URGENT) == "1"
     where = _where(command)
+    docker = docker or _needs_docker(
+        command
+    )  # never short: its memory is in Docker's machine, where nobody here sees it
+    if lane == "test" and not docker and (short or _is_short(command, where.get("repo", ""))):
+        slot = SHORT
     entry = {
         "who": os.environ.get("AGENT_TEAM_AGENT") or os.environ.get("USER") or "?",
         "urgent": urgent,
@@ -1818,6 +1966,7 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False, car
         "since": clock(),
         "pid": os.getpid(),
         "order": ORDER,
+        "check": _needs_docker(command),
         "long": slot == HEAVY and _is_long(command, where.get("repo", "")),
         "v": VERSION,
         "card": card,
@@ -1837,7 +1986,7 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False, car
     dmine: int | None = None
     note = state_dir() / f"{slot}.holder"
     fd, child, started = None, None, 0.0
-    docker = slot != "deploy" and DOCKER not in held and (docker or _needs_docker(command))
+    docker = slot != "deploy" and DOCKER not in held and docker
     dticket, dfd = state_dir() / f"{DOCKER}.queue" / ticket.name, None
     starting, early = False, []  # a stop that lands while the job is being started
 
@@ -1913,14 +2062,20 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False, car
         if early:
             forward(early[0], None)
         idle = _Idle(child.pid, slot, note, entry) if slot == HEAVY else None
-        rc, peak = _finish(child, lane, started, idle.look if idle else None)
+        rc, peak = _finish(child, SHORT if slot == SHORT else lane, started, idle.look if idle else None)  # fmt: skip
         reap_group(child.pid, slot)
         rc = 128 - rc if rc < 0 else rc
         _leave_result(command, rc, started, session)
         _history(entry, queued_at, started, clock(), rc, bool(session or os.environ.get(SESSION)))
-        if slot == HEAVY and not rc:  # a run that failed early says nothing about its length
+        if (
+            slot in (HEAVY, SHORT) and not rc
+        ):  # a run that failed early says nothing about its length
             _remember_length(command, clock() - started, where.get("repo", ""))
-        if peak:
+        elif (
+            slot == SHORT and rc == TIMED_OUT
+        ):  # ended as not short: next time it goes to the test slots
+            _remember_length(command, LIMIT_S[SHORT], where.get("repo", ""))
+        if peak and slot != SHORT:  # the lane's figure is for the big ones
             with contextlib.suppress(OSError):
                 (state_dir() / f"{lane}.peaks").write_text(json.dumps([*_peaks(lane), peak][-20:]))
         if kind:
@@ -1949,7 +2104,7 @@ def run(lane: str, command: list[str], what: str = "", urgent: bool = False, car
 
 def status() -> dict:
     out = {}
-    for pool in sorted(set(LANES.values())):
+    for pool in POOLS:
         running = _running(pool)
         slots = len(slot_names(pool))
         seen = sorted(_durations(pool))
@@ -2092,8 +2247,14 @@ def main(argv: list[str]) -> int:
         if "--json" in argv:
             print(json.dumps(s))
             return 0
-        for pool, name in ((HEAVY, "test/build"), (DRILL, "drill"), ("deploy", "deploy")):
-            lane = s[pool]
+        for pool, name in (
+            (HEAVY, "test/build"),
+            (SHORT, "short"),
+            (DRILL, "drill"),
+            ("deploy", "deploy"),
+        ):
+            if (lane := s.get(pool)) is None:
+                continue
             print(
                 f"{name}: {len(lane['slots'])}/{lane['of']} slots in use"
                 if lane["slots"]
@@ -2132,9 +2293,12 @@ def main(argv: list[str]) -> int:
         return 0
     if len(argv) >= 1 and argv[0] in LANES:
         lane, rest, what, urgent, card, docker = argv[0], argv[1:], "", False, "", False
-        while rest[:1] in (["--what"], ["--urgent"], ["--card"], ["--docker"]):
+        short = False
+        while rest[:1] in (["--what"], ["--urgent"], ["--card"], ["--docker"], ["--short"]):
             if rest[0] == "--urgent":
                 urgent, rest = True, rest[1:]
+            elif rest[0] == "--short":
+                short, rest = True, rest[1:]
             elif rest[0] == "--docker":
                 docker, rest = True, rest[1:]
             elif len(rest) < 2:
@@ -2150,7 +2314,7 @@ def main(argv: list[str]) -> int:
         if rest[:1] == ["--"]:
             rest = rest[1:]
         if rest:
-            return run(lane, rest, what, urgent, card, docker)
+            return run(lane, rest, what, urgent, card, docker, short)
     print(USAGE, file=sys.stderr)
     return 2
 

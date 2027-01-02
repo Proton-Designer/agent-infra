@@ -477,6 +477,7 @@ def test_installer_prints_by_default_and_loads_two_weekly_jobs_with_no_keepalive
     assert r.returncode == 0 and not list(agents.glob("*.plist"))
 
 
+@pytest.mark.guard
 def test_the_prod_deploy_repoints_the_new_jobs_like_the_daily_self_test():
     text = (ROOT / "scripts" / "prod.sh").read_text()
     assert "EXTRAS=(team-supervisor librarian hub-node selftest weekly-drills weekly-probe)" in text

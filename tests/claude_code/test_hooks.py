@@ -355,6 +355,7 @@ async def test_hub_wait_helper_exit_codes(tmp_path):
         assert (await run("--timeout", "x"))[0] == 64
 
 
+@pytest.mark.guard
 def test_plugin_files_match_the_documented_shapes():
     manifest = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text())
     assert manifest["name"] == "agent-hub" and "hub" in manifest["mcpServers"]
@@ -1231,6 +1232,7 @@ async def test_an_unreachable_hub_never_mutes_the_permission_beacon(tmp_path, mo
         await waiting
 
 
+@pytest.mark.guard
 def test_the_permission_hook_has_time_for_its_retries():
     hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]
     assert hooks["Notification"][0]["hooks"][0]["timeout"] >= 25

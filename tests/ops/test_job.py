@@ -102,6 +102,7 @@ def test_a_command_line_it_cannot_read_runs_nothing(tmp_path, argv):
     assert got.returncode == 2 and not (tmp_path / "run").exists()
 
 
+@pytest.mark.guard
 def test_every_scheduled_job_of_the_repo_is_started_through_it():
     import plistlib
 

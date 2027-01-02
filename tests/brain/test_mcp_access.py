@@ -127,6 +127,7 @@ async def _exercise(reader: rd.Neo4jReader, a: Access) -> None:
     await reader.stats(a)
 
 
+@pytest.mark.guard
 async def test_every_query_for_restricted_access_filters_domains_and_passes_them_as_params():
     drv = RecDriver()
     await _exercise(rd.Neo4jReader(drv), RESTRICTED)  # type: ignore[arg-type]
@@ -327,6 +328,7 @@ def test_network_and_privileged_access():
         assert full and full.deny == () and domain_visible(full, "personal/deen")
 
 
+@pytest.mark.guard
 async def test_every_query_excludes_the_restricted_domain_for_a_personal_reader():
     drv = RecDriver()
     pr = from_introspection(intro("public", "brain:read:personal", "brain:read:business"))

@@ -53,6 +53,7 @@ def test_a_changing_banner_does_not_hold_the_first_ring_but_typing_does(tmp_path
     assert typed == [supervisor.DOORBELL_TEXT]
 
 
+@pytest.mark.guard
 def test_members_register_their_wake_at_every_session_start():
     import inspect
 

@@ -412,6 +412,7 @@ def test_the_30_minute_pass_trims_colima_when_the_disk_is_low_and_at_most_once_a
     assert not leaks(3, 200) and "could not note" in said[-1]
 
 
+@pytest.mark.guard
 def test_the_leaks_plist_is_a_valid_30_minute_job():
     import plistlib
 
