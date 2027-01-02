@@ -828,6 +828,7 @@ PANEL = {
     "fseventsd": ("core", "macOS file events"), "librarian-start": ("core", "Brain librarian"),
     "exposure": ("safety", "Exposure (nothing public)"), "backup": ("safety", "Last backup"), "dod": ("safety", "Definition-of-done checks"),
     "pipeline": ("safety", "Team pipelines"), "undeliverable": ("safety", "Messages that can be delivered"), "wakeless": ("safety", "Agents that can be woken"),
+    "values": ("safety", "Values up to date"),
     "slack": ("bridges", "Slack (Spectre)"), "ring": ("bridges", "Slack ring (wakes Instinct)"), "email": ("bridges", "Email"),
 }  # fmt: skip
 GROUPS = (("core", "Core services"), ("safety", "Safety"), ("bridges", "Bridges"))
@@ -910,6 +911,24 @@ async def system_panel(db: Database, app_state: Any, items: list[dict[str, Any]]
                 "href": HEALTH_HREF,
             }
         )
+    try:  # VALUES: a reading past its age, or a stored value nobody listed, is said and never shown as current
+        from hub import values
+        from hub.machines import vitals
+
+        stale = await values.panel_words(db, app_state, datetime.now(UTC), vitals.back_since())
+    except Exception:  # a bad row must not break a page
+        log.warning("the values' ages could not be read", exc_info=True)
+        stale = ""
+    if stale:
+        items.append(
+            {
+                "key": "values",
+                "label": "values not up to date",
+                "state": svc.WARN,
+                "text": "not up to date",
+                "href": HEALTH_HREF,
+            }
+        )
     problems: list[dict[str, Any]] = []
     for it in items:
         # a paused hub and the expired ring session are Needs-you cards (a person must act), so not repeated as problems
@@ -929,6 +948,8 @@ async def system_panel(db: Database, app_state: Any, items: list[dict[str, Any]]
                 if len(deaf) == 1
                 else f"{len(deaf)} agents cannot be woken ({', '.join(deaf[:3])}{'...' if len(deaf) > 3 else ''})"
             )
+        elif it["key"] == "values":
+            text = stale
         elif it["key"] == "undeliverable":
             first = stuck_rings[0]
             text = (
