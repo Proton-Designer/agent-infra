@@ -20,6 +20,7 @@ SEE_ALL = ("-c", "status.showUntrackedFiles=all")
 # what may be lost with a worktree: caches, its own virtualenv, the hub's per-worktree card binding
 # work git has stopped in the middle of: the folder looks clean and its state would go with it
 UNFINISHED = ("rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG")  # fmt: skip
+LOOK_S = 120
 JUNK = {".venv", "__pycache__", ".pytest_cache", ".ruff_cache", ".pyright", ".DS_Store", ".agent-team", "node_modules"}  # fmt: skip
 
 
@@ -31,8 +32,13 @@ class Worktree:
     locked: bool
 
 
-def git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=False)  # fmt: skip
+def git(repo: Path, *args: str, limit: float | None = None) -> subprocess.CompletedProcess[str]:
+    """`limit`: seconds; over it is a failure like any other. A look starts no program that the repository's settings name (fsmonitor)."""
+    command = ["git", "-c", "core.fsmonitor=false", "-C", str(repo), *args]
+    try:
+        return subprocess.run(command, capture_output=True, text=True, check=False, timeout=limit)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(command, 124, "", "git took too long")
 
 
 def listed(repo: Path) -> list[Worktree]:
@@ -126,7 +132,7 @@ def kept_because(wt: Worktree, others: list[Worktree], busy: set[str] | None) ->
 def changed_files(path: Path, rebuilt: frozenset[str] = frozenset()) -> str:
     """What is not in a commit here, "" when there is nothing. `rebuilt`: more names that count as a cache when git ignores them."""
     # no optional locks: looking must not rewrite the index, whose age says when the worktree was last worked in
-    flags = git(path, "ls-files", "-v", "-z")
+    flags = git(path, "ls-files", "-v", "-z", limit=LOOK_S)
     # a lower-case tag (assume-unchanged) or S (skip-worktree): git would not report a change to that file
     if flags.returncode or any(
         e and (e[0].islower() or e[0] == "S") for e in flags.stdout.split("\0")
@@ -134,7 +140,7 @@ def changed_files(path: Path, rebuilt: frozenset[str] = frozenset()) -> str:
         return "files git is told not to look at"
     done = git(
         path, *SEE_ALL, "--no-optional-locks", "status", "--porcelain", "--ignored",
-        "--untracked-files=all", "--ignore-submodules=none", "-z",
+        "--untracked-files=all", "--ignore-submodules=none", "-z", limit=LOOK_S,
     )  # fmt: skip
     if done.returncode:
         return "git status failed"
