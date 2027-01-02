@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from hub.messages import system_posts
 from hub.teams import ask_owner, leftovers
 from tests.auth.conftest import hub  # noqa: F401
 
@@ -15,6 +16,22 @@ NOW = datetime(2027, 1, 10, 12, 0, tzinfo=UTC)
 
 def _iso(at: datetime) -> str:
     return at.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+async def _card(h, card: str, state: str, goal: str | None, who: str | None, at: str) -> None:
+    async with h.db.write() as c:
+        await system_posts._ensure_dm(c, "system", "ayman")
+        await c.execute(
+            "INSERT OR IGNORE INTO rooms(id, kind, name, created_at) VALUES ('room-x', 'team', 'x', '')"
+        )
+        await c.execute(
+            "INSERT INTO messages(id, room_id, sender_id, kind, body, created_at) VALUES (?, 'room-x', 'system', 'task', 'x', '')",
+            (card,),
+        )
+        await c.execute(
+            "INSERT INTO tasks(message_id, state, goal_id, assignee_id, updated_at, title) VALUES (?,?,?,?,?, 'a card')",
+            (card, state, goal, who, at),
+        )
 
 
 async def _team(h) -> None:
@@ -44,11 +61,8 @@ async def _project(h, pid: str, states: tuple[str, ...], age: timedelta) -> None
             " VALUES (?, 'Paint the shed', 'active', '2027', '2027', '')",
             (pid,),
         )
-        for n, state in enumerate(states):
-            await c.execute(
-                "INSERT INTO tasks(message_id, state, goal_id, updated_at, title) VALUES (?,?,?,?, 'a card')",
-                (f"{pid}-{n}", state, pid, _iso(NOW - age)),
-            )
+    for n, state in enumerate(states):
+        await _card(h, f"{pid}-{n}", state, pid, None, _iso(NOW - age))
 
 
 async def _asks(h) -> list[dict]:
@@ -99,11 +113,7 @@ async def test_keep_it_open_stays_until_there_is_new_finished_work(on):
     await ask_owner.answer(on.db, st, ask_owner._voice("ayman"), ask["id"], 1, NOW)
     await leftovers.sweep(on.db, st, NOW + timedelta(days=9))
     assert await _status(on, "p1") == "active" and len(await _asks(on)) == 1
-    async with on.db.write() as c:
-        await c.execute(
-            "INSERT INTO tasks(message_id, state, goal_id, updated_at, title) VALUES ('p1-new','completed','p1',?,'more')",
-            (_iso(NOW + timedelta(days=9)),),
-        )
+    await _card(on, "p1-new", "completed", "p1", None, _iso(NOW + timedelta(days=9)))
     await leftovers.sweep(on.db, st, NOW + timedelta(days=11))  # the old answer is put away
     assert await leftovers.sweep(on.db, st, NOW + timedelta(days=11)) == 1
 
@@ -112,36 +122,45 @@ async def test_a_new_card_takes_the_question_away(on):
     st = on.app.state
     await _project(on, "p1", ("completed",), timedelta(days=3))
     await leftovers.sweep(on.db, st, NOW)
-    async with on.db.write() as c:
-        await c.execute(
-            "INSERT INTO tasks(message_id, state, goal_id, updated_at, title) VALUES ('p1-new','working','p1',?,'more')",
-            (_iso(NOW),),
-        )
+    await _card(on, "p1-new", "working", "p1", None, _iso(NOW))
     await leftovers.sweep(on.db, st, NOW + timedelta(days=9))
     assert await _asks(on) == [] and await _status(on, "p1") == "active"
 
 
-async def test_a_member_gone_with_no_work_is_asked_about_and_leaves(on):
+async def test_a_member_gone_is_asked_about_and_leaves_only_on_his_tap(on):
     st = on.app.state
     await _team(on)
     assert await leftovers.sweep(on.db, st, NOW) == 1  # the lead is never asked about
     [ask] = await _asks(on)
     assert ask["question"].startswith("gone-one (agent-hub) has been gone 4 days")
     assert json.loads(ask["options"]) == ["Take it off", "Keep it"]
-    await leftovers.sweep(on.db, st, NOW + timedelta(days=4))
-    row = await on.db.fetchone("SELECT removed_at FROM team_members WHERE agent_id='gone-one'")
-    assert row["removed_at"]
+
+    async def removed() -> str | None:
+        row = await on.db.fetchone("SELECT removed_at FROM team_members WHERE agent_id='gone-one'")
+        return row["removed_at"]
+
+    await ask_owner.answer(on.db, st, ask_owner._voice("ayman"), ask["id"], 0, NOW)
+    assert not await removed()
+    await leftovers.sweep(on.db, st, NOW + timedelta(hours=1))
+    assert await removed()
     agent = await on.db.fetchone("SELECT revoked_at FROM agents WHERE id='gone-one'")
     assert agent["revoked_at"] is None  # it can be added again
+
+
+async def test_no_answer_keeps_the_member(on):
+    st = on.app.state
+    await _team(on)
+    await leftovers.sweep(on.db, st, NOW)
+    await leftovers.sweep(on.db, st, NOW + timedelta(days=8))
+    row = await on.db.fetchone("SELECT removed_at FROM team_members WHERE agent_id='gone-one'")
+    assert row["removed_at"] is None
+    assert await leftovers.sweep(on.db, st, NOW + timedelta(days=9)) == 0  # not asked again
 
 
 async def test_a_member_with_work_or_just_heard_is_left_alone(on):
     st = on.app.state
     await _team(on)
-    async with on.db.write() as c:
-        await c.execute(
-            "INSERT INTO tasks(message_id, state, assignee_id, updated_at, title) VALUES ('k','working','gone-one','', 'x')"
-        )
+    await _card(on, "k", "working", None, "gone-one", "")
     assert await leftovers.sweep(on.db, st, NOW) == 0
     async with on.db.write() as c:
         await c.execute("DELETE FROM tasks")

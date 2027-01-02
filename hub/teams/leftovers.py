@@ -1,11 +1,11 @@
 """LEFTOVERS (item 35): what stays on the hub's pages because nobody says it is over.
 
 * A project whose every card has been done for a day: Ayman is asked "Finished?". Without an answer it closes after seven days.
-* A member gone for two days with no work: he is asked once; without an answer it leaves the team after three days.
+* A member gone for two days with no work: he is asked once; it leaves the team only on his tap.
 * The restart drill older than its month and a week: the lead of the hub's own team is told, once per last run.
 
 The two questions are ordinary questions on Home (owner_asks, asker `system`), so the buttons are the ones he knows. Nothing is
-pushed to him. Closing keeps everything (Reopen and Undo work as ever); a member taken off can be added again, its token stays.
+pushed to him. Closing keeps everything (Reopen and Undo work as ever); a member he takes off can be added again, its token stays.
 All of it is one switch, HUB_LEFTOVERS, off by default."""
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from hub.db.conn import Database
 from hub.db.util import new_id
 from hub.limits import Limits
 from hub.machines import vitals
+from hub.messages import system_posts
 from hub.teams import ask_owner
 
 log = logging.getLogger("hub.leftovers")
@@ -30,7 +31,7 @@ OPEN_AT_ONCE = 3
 DONE_FOR = timedelta(days=1)
 CLOSE_AFTER = timedelta(days=7)
 GONE_FOR = timedelta(days=2)
-LEAVE_AFTER = timedelta(days=3)
+MEMBER_WAIT = timedelta(days=7)  # unanswered, it stays: only his tap takes a member off
 DRILL_OLD = timedelta(days=38)  # monthly, and a week's grace
 OPEN_WORK = "('submitted','working','input_required','review')"
 TEAM = "agent-hub"
@@ -86,10 +87,10 @@ def _question(kind: str, who: str, facts: dict[str, Any]) -> tuple[str, list[str
         )
     team, agent = who.split(":", 1)
     return (
-        f"{agent} ({team}) has been gone {facts['days']} days and holds no work. With no answer it leaves the team in 3 days.",
+        f"{agent} ({team}) has been gone {facts['days']} days and holds no work. Take it off the team? With no answer it stays.",
         [TAKE_OFF, KEEP],
-        TAKE_OFF,
-        LEAVE_AFTER,
+        KEEP,
+        MEMBER_WAIT,
     )
 
 
@@ -105,6 +106,7 @@ async def _ask(db: Database, kind: str, who: str, facts: dict[str, Any], now: da
     question, options, default, wait = _question(kind, who, facts)
     ask_id = new_id()
     async with db.write() as c:
+        await system_posts._ensure_dm(c, "system", system_posts.OWNER)  # noqa: SLF001  the asker is there on a new hub too
         await c.execute(
             "INSERT INTO owner_asks(id, asker_id, question, options, default_option, deadline, created_at, reply_message_id)"
             " VALUES (?,'system',?,?,?,?,?,?)",
@@ -170,11 +172,11 @@ async def _settle(
         try:
             if here is not None and answer == YES_CLOSE:
                 await _close(db, state, who, by == "ayman", now)
-            elif here is not None and answer == TAKE_OFF:
+            elif here is not None and answer == TAKE_OFF and by == "ayman":
                 from hub.teams import service as teams
 
                 team, agent = who.split(":", 1)
-                await teams.remove_member(db, state, ask_owner._voice(by), team, agent)  # noqa: SLF001
+                await teams.remove_member(db, state, ask_owner._voice("ayman"), team, agent)  # noqa: SLF001
         except Exception:  # noqa: BLE001  said in the log, and tried again at the next sweep
             log.exception("leftover %s could not be carried out", r["key"])
             continue
