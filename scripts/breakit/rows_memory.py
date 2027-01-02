@@ -98,6 +98,6 @@ def names_drill(c: copy.Copy, r: Result) -> None:
     _replay(c, r, True)
 
 
-@row("memory-planted", "planted check", "the same evening with the drill's database not counted: this row must turn red")  # fmt: skip
+@row("planted-memory", "planted check", "the same evening with the drill's database not counted: this row must turn red")  # fmt: skip
 def planted(c: copy.Copy, r: Result) -> None:
     _replay(c, r, False)
