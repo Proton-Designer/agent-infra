@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -235,3 +236,122 @@ def test_what_took_long_last_time_is_not_short(repo):
     jobs._remember_length(command, 150)
     assert not jobs._is_short(command)
     assert json.loads((jobs.state_dir() / "lengths.json").read_text())
+
+
+# ---------------------------------------------------------------- `make handin`: short, but not small
+def handin(env, *more: str, jobs_file: Path | None = None, secs: float = 0):  # noqa: F811
+    """A hand-in check while another job has the only test slot; `more` is its command when it is not plain `make handin`."""
+    log = env.dir / "log"
+    (env.dir / "Makefile").write_text(f"handin:\n\t@echo start-handin >> {log}; sleep {secs}; echo end-handin >> {log}\n")  # fmt: skip
+    command = more or ("make", "-C", str(env.dir), "handin")
+    return subprocess.Popen([sys.executable, str(jobs_file or jobs.__file__), "test", "--", *command], env=env.env)  # fmt: skip
+
+
+def needs(env, mb: int) -> None:  # noqa: F811
+    (env.dir / "jobs").mkdir(exist_ok=True)
+    (env.dir / "jobs" / "kind-peaks.json").write_text(json.dumps({"make handin": [mb // 2, mb]}))
+
+
+def taken(env):  # noqa: F811
+    long = job(env, "test", "long")
+    assert wait(lambda: "start-long" in lines(env))
+    return long
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_a_hand_in_check_goes_beside_full_test_slots_when_there_is_room(env, wrapped):  # noqa: F811
+    needs(env, jobs._total_mb() // 4)  # 80% is free
+    taken(env)
+    out = env.dir / "out"
+    p = handin(env, *(("bash", "-c", f"cd {env.dir} && make handin > {out} 2>&1") if wrapped else ()))  # fmt: skip
+    try:
+        assert p.wait(15) == 0 and lines(env)[-1] == "end-handin" and "end-long" not in lines(env)
+        assert env.status()["short"]["slots"] == []
+    finally:
+        p.kill()
+
+
+def starts_at_warn(env, jobs_file: Path | None = None) -> bool:  # noqa: F811
+    needs(env, 1)
+    env.pressure.write_text("2")
+    p = handin(env, jobs_file=jobs_file)
+    try:
+        started = wait(lambda: "start-handin" in lines(env), 4)
+        if not started:
+            (q,) = env.status()["heavy"]["queued"]
+            assert q["why"] == "holding: memory pressure is warn"
+            swap(env.pressure, "1")  # it did not lose its place
+            assert p.wait(15) == 0
+        return started
+    finally:
+        p.kill()
+
+
+def test_a_hand_in_check_does_not_start_while_memory_is_at_warn(env):  # noqa: F811
+    assert not starts_at_warn(env)
+
+
+def test_planted_a_hand_in_check_that_ignores_warn_is_caught(env):  # noqa: F811
+    text = Path(jobs.__file__).read_text()
+    look = "if memory_pressure() != 1 or low_disk()"
+    assert text.count(look) == 1
+    planted = env.dir / "planted.py"
+    planted.write_text(text.replace(look, "if low_disk()"))
+    assert starts_at_warn(env, planted)
+
+
+@pytest.mark.parametrize("why", ["peak", "critical", "disk", "short one waits", "full check"])
+def test_without_room_it_keeps_its_place_in_the_test_line(env, why):  # noqa: F811
+    needs(env, 1 if why != "peak" else jobs._total_mb() * 9 // 10)
+    holds = taken(env)
+    others = []
+    if why == "critical":
+        env.pressure.write_text("4")
+    elif why == "disk":
+        (env.dir / "disk").write_text("3")
+        env.env.update(AGENT_JOBS_DISK_FILE=str(env.dir / "disk"), AGENT_JOBS_MIN_FREE_GB="10")
+    elif why == "short one waits":
+        others = [short(env, "s1"), short(env, "s2")]
+        assert wait(lambda: waits(env) == ["waiting: no free slot"])
+    elif why == "full check":
+        (env.dir / "check").mkdir()
+        (env.dir / "check" / "Makefile").write_text("check:\n\t@true\n")
+        check = f"cd {env.dir / 'check'} && make check"  # named outright, this repository's own `make static` ran first
+        others = [env.start("test", "--urgent", "--", "sh", "-c", check)]
+        assert wait(lambda: len(env.status()["heavy"]["queued"]) == 1)
+    p = handin(env)
+    try:
+        assert wait(lambda: any("handin" in q["what"] for q in env.status()["heavy"]["queued"]))
+        later = job(env, "test", "later", secs=0)
+        time.sleep(2.5)
+        assert "start-handin" not in lines(env)
+        for o in others:
+            o.terminate()
+        env.pressure.write_text("1")
+        (env.dir / "disk").write_text("40")
+        if why == "peak":
+            holds.terminate()  # the test slot is free: there it starts as before, and before the one that came later
+        assert p.wait(20) == 0
+        if why == "peak":
+            assert later.wait(15) == 0
+            assert lines(env).index("end-handin") < lines(env).index("start-later")
+    finally:
+        p.kill()
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["make", "check"],
+        ["make", "static"],
+        ["make", "handin", "screens"],
+        ["make", "WORKERS=12", "handin"],
+        ["bash", "-c", "make handin; make check"],
+        ["bash", "-c", "WORKERS=12 make handin"],
+        ["bash", "-c", "uv run pytest tests/a.py; make handin"],
+        ["bash", "-c", "echo make handin"],
+    ],
+)
+def test_no_other_target_and_nothing_beside_it_counts_as_a_hand_in_check(command):
+    assert not jobs._is_handin(command)
+    assert jobs._is_handin(["make", "handin"])
