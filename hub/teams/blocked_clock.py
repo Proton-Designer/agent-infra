@@ -64,8 +64,9 @@ async def mode(db: Database) -> str:
     if row and row["value"] in MODES:
         return row["value"]
     # NIGHT-4: with the blocker pass on, the clock really asks (design step 5); its own switch still wins
-    on = await db.fetchone("SELECT 1 FROM hub_state WHERE key='blocker_pass_mode' AND value='on'")
-    return "on" if on and MODE != "off" else MODE
+    from hub.console import blocker_pass
+
+    return "on" if MODE != "off" and await blocker_pass.mode(db) == "on" else MODE
 
 
 async def turns(db: Database, at: datetime) -> dict[str, list[Turn]]:

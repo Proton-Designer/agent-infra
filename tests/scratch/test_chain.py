@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+from hub.console import blocker_pass
 from hub.console.scratch_router import _row
 from hub.scratch import follow
 from hub.teams import pipeline
@@ -154,3 +155,34 @@ async def test_own_work_handed_in_with_nobody_named_to_check_is_rung_once(pad):
     for minutes in (follow.AGAIN_MIN + 1, 5 * follow.AGAIN_MIN):
         await follow.turn(pad.db, pad.state, datetime.now(UTC) + timedelta(minutes=minutes))
     assert await rings(pad, "build-lead") == 1
+
+
+# ------------------------------------------------------------------------------------------------ the second try
+async def test_the_chain_switch_turns_the_second_try_on_unless_that_was_switched_off(pad):
+    assert await blocker_pass.mode(pad.db) == "shadow"
+    await sql(
+        pad, "INSERT INTO hub_state(key, value, updated_at) VALUES (?, 'on', '')", follow.MODE_KEY
+    )
+    assert await blocker_pass.mode(pad.db) == "on"
+    await sql(
+        pad, "INSERT INTO hub_state(key, value, updated_at) VALUES ('blocker_pass_mode', 'off', '')"
+    )
+    assert await blocker_pass.mode(pad.db) == "off"
+
+
+async def test_the_second_try_is_never_given_to_the_one_who_is_stuck(pad):
+    _, card = await handed(pad)
+    ctx = HIM.__class__("build-lead", "sdk_worker", "local", "permanent", None, HIM.scopes, "t")
+    await pipeline.block_task(
+        pad.db, pad.state, ctx, card, "owner", "ayman", "somebody has to look"
+    )
+    seen = []
+
+    class Haiku:
+        async def ask(self, case):
+            seen.append({k for k, _, _ in case.who})
+            return []
+
+    pad.state.blocker_haiku = Haiku()
+    await blocker_pass.sort_one(pad.db, pad.state, datetime.now(UTC))
+    assert seen and "agent:solo" in seen[0] and not {"team:build", "agent:build-lead"} & seen[0]

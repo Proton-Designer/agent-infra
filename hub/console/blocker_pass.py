@@ -25,6 +25,7 @@ from hub.db.conn import Database
 from hub.items.plan import clean
 from hub.messages import system_posts
 from hub.rooms.errors import HubError
+from hub.scratch import follow
 from hub.sorter.session import FLAGS, ClaudeSorter, SorterDown, _json, _lock, _read
 
 log = logging.getLogger("hub.blocker_pass")
@@ -184,7 +185,11 @@ def _iso(at: datetime) -> str:
 
 async def mode(db: Database) -> str:
     row = await db.fetchone("SELECT value FROM hub_state WHERE key=?", (MODE_KEY,))
-    return row["value"] if row and row["value"] in MODES else "shadow"
+    if row and row["value"] in MODES:
+        return row["value"]
+    return (
+        "on" if await follow.on(db) else "shadow"
+    )  # IDEA-CHAIN: the chain includes the second try
 
 
 async def set_mode(db: Database, ctx: AuthContext, to: str, at: datetime) -> None:
@@ -200,7 +205,7 @@ async def set_mode(db: Database, ctx: AuthContext, to: str, at: datetime) -> Non
 
 
 _OPEN = (
-    "SELECT b.id, b.task_id, b.reason, t.title, t.assignee_id, t.team_id, m.name AS team FROM task_blockers b"
+    "SELECT b.id, b.task_id, b.reason, t.title, t.assignee_id, t.team_id, m.name AS team, m.lead_agent_id AS lead FROM task_blockers b"
     " JOIN tasks t ON t.message_id=b.task_id LEFT JOIN teams m ON m.id=t.team_id"
     " WHERE b.resolved_at IS NULL AND b.on_kind='owner' AND t.state IN ('input_required','review')"
     " AND NOT EXISTS (SELECT 1 FROM blocker_passes p WHERE p.blocker_id=b.id) ORDER BY b.created_at DESC LIMIT 1"
@@ -226,8 +231,16 @@ async def sort_one(db: Database, state: Any, at: datetime) -> str | None:
     if b is None:
         return None
     pad = getattr(state, "pad", None)
+    stuck = {
+        "me",
+        f"agent:{b['assignee_id']}",
+    }  # the second try is another's: a team's card goes to its lead
+    if b["lead"] == b["assignee_id"]:
+        stuck.add(f"team:{b['team_id']}")
     who = tuple(
-        (w.key, w.name, w.what[:200]) for w in (await pad.who() if pad else ()) if w.key != "me"
+        (w.key, w.name, w.what[:200])
+        for w in (await pad.who() if pad else ())
+        if w.key not in stuck
     )
     case = Case(
         b["reason"][:500],
