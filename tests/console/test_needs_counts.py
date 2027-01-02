@@ -146,3 +146,24 @@ async def test_a_later_report_never_takes_an_earlier_question_off_home(hub, firs
             )
     row = {"type": "agent", "key": "agent:pal", "title": "x", "message": ""}
     assert [r["title"] for r in (await split(hub.db, "ayman", [row])).answer] == [first]
+
+
+def test_an_open_offer_is_not_a_question():
+    """NEW-HOME: "if something is off, tell me" stood on Home for two days as a thing to answer."""
+    from hub.console.answerable import asks
+
+    for said in (
+        "The first pictures are ready. If something in this direction bothers you, tell me now, it is cheap to change.",
+        "Projects are live. Anything that looks wrong or is missing: just say it, it goes into the next update.",
+        "- If you want it in blue, say so.",
+        "If something looks wrong or is missing, write it to me in one line, a picture is enough.",
+    ):
+        assert not asks(said), said
+    for said in (
+        "If you want it in blue, shall I say so?",
+        "If it is fine, tell me and confirm the date.",
+        "If you have a minute, sign in and tell me what you see.",
+        "Tell me which day suits you.",
+        "If something bothers you, tell me. Which colour?",
+    ):
+        assert asks(said), said
