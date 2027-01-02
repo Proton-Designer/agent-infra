@@ -82,6 +82,7 @@ async def world(hub, tmp_path, monkeypatch):  # noqa: F811
 
     class World:
         db = hub.db
+        settings = state.settings
 
         def happened(self, *lines: dict) -> None:
             with (tmp_path / "data" / "run" / "incidents.jsonl").open("a") as f:
@@ -103,7 +104,6 @@ async def world(hub, tmp_path, monkeypatch):  # noqa: F811
             got = await home.system_panel(hub.db, state, [])
             return [r["text"] for g in got["groups"] if g["title"] == "What repeats" for r in g["rows"]]  # fmt: skip
 
-    World.state = state
     return World()
 
 
@@ -333,7 +333,7 @@ async def test_a_number_that_got_worse_only_says_so_until_its_own_switch_is_on(
     assert await world.panel() == ["Got worse: the hub's answer time"]
     made = "SELECT title, assignee_id FROM tasks WHERE title LIKE 'Got worse:%'"
     assert await world.db.fetchall(made) == []
-    monkeypatch.setattr(world.state.settings, "worse_cards", "on")
+    monkeypatch.setattr(world.settings, "worse_cards", "on")
     await world.look()
     await world.look()
     assert [tuple(r) for r in await world.db.fetchall(made)] == [
