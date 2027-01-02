@@ -39,6 +39,7 @@ async def test_a_teams_own_room_takes_its_new_name_and_a_renamed_room_is_left(hu
 
 
 def test_quiet_hours_are_in_the_hubs_zone_unless_given_their_own():
-    assert Settings(_env_file=None, wake_timezone="Europe/Berlin").attention_tz == "Europe/Berlin"
-    own = Settings(_env_file=None, wake_timezone="Europe/Berlin", attention_tz="Asia/Tokyo")
+    follows = Settings(_env_file=None, wake_timezone="Europe/Berlin")  # type: ignore[call-arg]
+    assert follows.attention_tz == "Europe/Berlin"
+    own = Settings(_env_file=None, wake_timezone="Europe/Berlin", attention_tz="Asia/Tokyo")  # type: ignore[call-arg]
     assert own.attention_tz == "Asia/Tokyo"

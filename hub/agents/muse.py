@@ -25,6 +25,7 @@ SCOPES = [
 ]  # no Brain scopes, no rooms/tasks: Muse reads and sends, nothing more
 ROOMS = ("spectre-desk", "agents-direct")
 
+
 def _mcp_url() -> str:
     """The public address (Muse is outside the tailnet): HUB_PUBLIC_BASE_URL, else the machine's name without the tailnet port."""
     s = get_settings()
