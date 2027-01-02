@@ -32,10 +32,17 @@ def test_an_all_clear_needs_something_told_fifteen_good_minutes_and_six_hours_si
     assert not good(r, T + SETTLED_S - 1).tell
     clear = good(r, T + SETTLED_S)
     assert clear.tell and clear.since == T and not good(clear.record, T + 9 * QUIET_S).tell
-    worse = bad(clear.record, T + SETTLED_S + 60, level=2)
-    r = good(worse.record, T + 2000).record
+    again = bad(clear.record, T + SETTLED_S + 60)  # he was just told that it is fine
+    assert again.tell
+    r = good(again.record, T + 2000).record
+    assert not bad(r, T + 2100).tell  # and now he was not
     assert not good(r, T + 2000 + SETTLED_S).tell
     assert good(r, T + SETTLED_S + QUIET_S).tell
+
+
+def test_an_alarm_without_an_all_clear_stays_quiet_however_long_it_was_good():
+    r = good(good(TOLD, T, clear=False).record, T + 9000, clear=False)
+    assert not r.tell and not bad(r.record, T + 9001).tell
 
 
 def test_events_are_counted_while_nothing_is_said():

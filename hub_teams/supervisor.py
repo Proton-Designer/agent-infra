@@ -728,7 +728,9 @@ class TeamSupervisor:
             had = told.get(m.agent_id)
             if not waiting:
                 if leads and isinstance(had, dict):
-                    told[m.agent_id] = {k: say_once.good(r, now).record for k, r in had.items()}
+                    told[m.agent_id] = {
+                        k: say_once.good(r, now, clear=False).record for k, r in had.items()
+                    }
                 else:
                     told.pop(m.agent_id, None)
                 continue
@@ -2046,7 +2048,7 @@ class TeamSupervisor:
         file = self.reg.base / "disk_alert.json"
         had, left = _record(file), free()
         if left >= DISK_CLEAR:
-            _keep(file, had, say_once.good(had, now).record)
+            _keep(file, had, say_once.good(had, now, clear=False).record)
         if left >= DISK_LOW:
             return
         level = 1 + sum(left < worse for worse in DISK_WORSE)
@@ -2072,7 +2074,9 @@ class TeamSupervisor:
         if "at" in had:  # written before there was a record per scratchpad
             had = dict.fromkeys(over, had)
         looks = {p: say_once.bad(had.get(p), now, remind=DISK_REPEAT_S) for p in over}
-        gone = {p: say_once.good(r, now).record for p, r in had.items() if p not in over}
+        gone = {
+            p: say_once.good(r, now, clear=False).record for p, r in had.items() if p not in over
+        }
         kept = {p: r for p, r in gone.items() if r and now - r["at"] < DISK_REPEAT_S}
         if not any(s.tell for s in looks.values()):
             _keep(file, had, kept | {p: s.record for p, s in looks.items()})

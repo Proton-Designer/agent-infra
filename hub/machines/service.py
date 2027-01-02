@@ -351,7 +351,7 @@ async def _queue_wait(
     Returns what to publish once it is committed: (room, seq, to whom)."""
     wait, at = m.get("queue"), datetime.now(UTC)
     if not wait:
-        await say_once.good(c, "queue_wait", host, at)
+        await say_once.good(c, "queue_wait", host, at, clear=False)
         return []
     told = dict(prev.get("queue_told") or {})
     if (
@@ -438,7 +438,7 @@ async def report(
         at = datetime.now(UTC)
         if clean_m.get("alert"):
             return (await say_once.bad(c, "overload", host, at)).tell
-        await say_once.good(c, "overload", host, at)
+        await say_once.good(c, "overload", host, at, clear=False)
         return False
 
     if clean_m.get("alert"):

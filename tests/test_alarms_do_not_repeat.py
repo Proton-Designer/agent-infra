@@ -540,6 +540,11 @@ async def test_stays_bad_says_exactly_one_thing(world: World, drive):
 
 
 # ---- and the other side: what is new must not wait ------------------------------------------------------------------------------
+CLEARS = [
+    brain_outage,
+    service_down,
+    silent_machine,
+]  # these say that it is over; the unread alarm decides by itself
 SAY_ONCE = [brain_outage, crash_loop, dialog, disk, doorbell, overload, queue_wait, relaunch, scratch, service_down, silent_machine]  # fmt: skip
 
 
@@ -574,15 +579,27 @@ async def test_what_came_back_within_six_hours_and_stays_is_told_when_they_are_o
     assert await world.said() == 2
 
 
-@pytest.mark.parametrize("drive", [brain_outage, service_down, silent_machine], ids=lambda d: d.__name__)  # fmt: skip
-async def test_an_all_clear_waits_fifteen_minutes_and_comes_once_in_six_hours(world: World, drive):
+@pytest.mark.parametrize("drive", CLEARS, ids=lambda d: d.__name__)
+async def test_an_all_clear_waits_fifteen_minutes_and_what_breaks_after_it_is_told_at_once(world: World, drive):  # fmt: skip
     look = await drive(world)
     said = []
     for good in ([False] * 4 + [True] * 2 + [False] * 4 + [True] * 6) * 3:  # 4 hours
         world.t += EVERY
         await look(good)
         said.append(await world.said())
-    assert said[12] == 1 and said[13] == 2 and said[-1] == 2  # good from look 10 to 15
+    # good from look 10 to 15: the all-clear at 13. Bad again at 16, told at the first look that the alarm takes for bad; then quiet,
+    # because there was no second all-clear
+    first = {brain_outage: 16, silent_machine: 17, service_down: 18}[drive]
+    assert said[12] == 1 and said[13] == said[first - 1] == 2 and said[first] == said[-1] == 3
+
+
+@pytest.mark.parametrize("drive", [d for d in SAY_ONCE if d not in CLEARS], ids=lambda d: d.__name__)  # fmt: skip
+async def test_without_an_all_clear_the_six_hours_hold_however_long_it_was_good(world: World, drive):  # fmt: skip
+    look = await drive(world)
+    for good in [False] + [True] * 12 + [False] * 4 + [True] * 12 + [False]:
+        world.t += EVERY
+        await look(good)
+    assert await world.said() == 1
 
 
 async def test_another_machine_agent_or_scratchpad_and_a_fuller_disk_do_not_wait(world: World):

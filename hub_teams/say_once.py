@@ -2,10 +2,11 @@
 
 Per alarm and subject (a machine, an agent, a service) there is one record of what was TOLD, and a good look does not erase it:
 
-  bad    told at once when it was not told in the last 6 hours, or when it got worse (a higher `level`) than what was told. A
-         second machine or agent is another subject, so it never waits. Otherwise it is counted, and told when the 6 hours are over
+  bad    told at once when it was not told in the last 6 hours, when it got worse (a higher `level`) than what was told, or when
+         an all-clear went out since: he was just told that it is fine. A second machine or agent is another subject, so it never waits. Otherwise it is counted, and told when the 6 hours are over
          if it is bad then. What stays bad is told once; `remind` says it again after that many seconds
-  good   an all-clear is due only for what was told and has stayed good for 15 minutes, and at most once in 6 hours
+  good   an all-clear is due only for what was told and has stayed good for 15 minutes, and at most once in 6 hours.
+         `clear=False` for an alarm that has no all-clear: nothing was said, so the 6 hours hold
 
 `event=True`: each call is a new happening (a crash, a restart), not another look at the same state.
 Pure: the caller stores the record it gets back, and only once the message is really out."""
@@ -57,6 +58,7 @@ def bad(
     if (
         not r
         or level > r.get("level", level)
+        or (n and r.get("cleared", r["at"] - 1) >= r["at"])
         or (n and quiet >= QUIET_S)
         or (remind is not None and quiet >= remind)
     ):
@@ -67,14 +69,15 @@ def bad(
     return Said(False, r | ({"n": n, "since": since} if n else {}), n, since)
 
 
-def good(record: Any, now: float) -> Said:
-    """`tell`: the all-clear is due. Nothing was told: an empty record, and nothing to store."""
+def good(record: Any, now: float, *, clear: bool = True) -> Said:
+    """`tell`: the all-clear is due, and counts as sent. Nothing was told: an empty record, and nothing to store."""
     r = _clean(record, now)
     if not r:
         return Said(False, {})
     since = r.setdefault("good", now)
     due = (
-        bool(r.get("owed"))
+        clear
+        and bool(r.get("owed"))
         and now - since >= SETTLED_S
         and now - r.get("cleared", now - QUIET_S) >= QUIET_S
     )

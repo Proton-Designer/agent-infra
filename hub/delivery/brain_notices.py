@@ -100,7 +100,7 @@ async def _end_outage(db: Database, now: datetime) -> dict[str, Any]:
             (system_posts.OWNER_ROOM,),
         )
         for kind in STANDS_STILL:
-            await say_once.good(c, "brain", kind, now)
+            await say_once.good(c, "brain", kind, now, clear=False)  # not said yet
     return {"posted": False, "already_told": False}
 
 
@@ -121,13 +121,13 @@ async def sweep(db: Database, state: Any, at: datetime | None = None) -> None:
         return
     seq = None
     async with db.write() as c:
+        async with c.execute(
+            "SELECT 1 FROM messages WHERE room_id=? AND sender_id='system' AND json_extract(data,'$.open')=1",
+            (system_posts.OWNER_ROOM,),
+        ) as cur:
+            if await cur.fetchone() is not None:
+                return  # one of the two still stands: it does not work again
         for kind in STANDS_STILL:
-            async with c.execute(
-                "SELECT 1 FROM messages WHERE room_id=? AND json_extract(data,'$.open')=1 AND json_extract(data,'$.alert') LIKE ?",
-                (system_posts.OWNER_ROOM, f"brain:{kind}:%"),
-            ) as cur:
-                if await cur.fetchone() is not None:
-                    continue
             said = await say_once.good(c, "brain", kind, at)
             if said.tell:
                 over.append(said.since)

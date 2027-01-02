@@ -61,10 +61,10 @@ async def bad(
     return await _keep(c, key, had, said)
 
 
-async def good(c: Any, alarm: str, subject: str, at: datetime) -> Said:
+async def good(c: Any, alarm: str, subject: str, at: datetime, *, clear: bool = True) -> Said:
     key = f"{KEY}{alarm}:{subject}"
     had = await _load(c, key)
-    return await _keep(c, key, had, rule.good(had, at.timestamp()))
+    return await _keep(c, key, had, rule.good(had, at.timestamp(), clear=clear))
 
 
 async def owed(db: Any, alarm: str) -> list[str]:
