@@ -20,8 +20,8 @@ from hub.agents import personas, personas_requests
 from hub.agents import service as agent_rows
 from hub.auth.deps import AuthContext, get_db
 from hub.auth.limiter import client_ip
+from hub.console import blocker_pass, home, home_decisions, needs_card, stream_view
 from hub.console import board_owners_view as owners_view
-from hub.console import home, home_decisions, needs_card, stream_view
 from hub.console import home_next_view as view
 from hub.console.compress import Compressed
 from hub.console.text import clean
@@ -103,6 +103,8 @@ async def _body_data(request: Request, v: view.Ctx) -> dict[str, Any]:
         pad = (await pad_data(request))["pad"]
         b["decisions"], b["routing"] = await home_decisions.lists(v, b["stream"]["ask"], pad)
         b["pad_who"] = pad["who"]
+        # item 19: with the blocker pass on, by what is urgent and what can wait (else one group with no heading)
+        b["groups"], b["whenever"] = blocker_pass.sections(b["decisions"])
         b["count"] = len(b["decisions"]) + len(b["routing"])  # each once, in one list
         b["headline"] = home_decisions.headline(len(b["decisions"]), len(b["routing"]))
         b["news_lines"] = home_decisions.news_lines(b["news"])

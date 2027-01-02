@@ -6,14 +6,9 @@
 {% macro sure(url, fields, id, question, label) %}<button type="button" class="n-link" id="no-{{ id }}" popovertarget="nn-{{ id }}" aria-haspopup="dialog" aria-label="{{ label }}">Not needed</button>
 <div class="n-pop v3-sure" id="nn-{{ id }}" popover="auto" role="dialog" aria-label="{{ label }}"><p>{{ question }}</p><div class="v3-acts">{{ press(url, fields, "Delete", "del-" ~ id, "n-act", target="#hx-root" if url == "delete" else "#pad-list") }}<button type="button" class="n-link" popovertarget="nn-{{ id }}" popovertargetaction="hide">Keep</button></div></div>{% endmacro %}
 {% macro press(url, fields, word, id, cls="n-act", label="", target="#hx-root") %}<form hx-post="/dashboard/home-next/{{ url }}" hx-target="{{ target }}" hx-swap="outerHTML" hx-disabled-elt="find button">{% for k, val in fields.items() %}<input type="hidden" name="{{ k }}" value="{{ val }}">{% endfor %}<button type="submit" class="{{ cls }}" id="{{ id }}"{% if label %} aria-label="{{ label }}"{% endif %}>{{ word }}</button></form>{% endmacro %}
-<div id="hx-root" class="v3-root" data-owner="{{ b.owner }}" hx-get="/dashboard/home-next/body" hx-trigger="refresh, every 30s" hx-swap="outerHTML"{% if oob %} hx-swap-oob="true"{% endif %}>
-<div class="v3-main">
-{% if error %}<p class="n-note bad" role="alert">{{ error }}</p>{% endif %}
-{% if sent %}<p class="n-note" role="status" data-qa="ny-sent">{{ sent }}</p>{% endif %}
-<section id="needs" aria-label="Decision board" data-qa="needs-card"><h2>Decision board <span class="n-n" data-qa="needs-count">{{ b.decisions|length }}</span></h2>
-<div class="v3-list n-scroll" data-qa="decisions">
-{% for r in b.decisions %}<article class="v3-row" data-qa="ny-row" data-key="{{ r.key }}">
-<p class="v3-meta"><b class="h-tag k-{{ r.tone }}">{{ r.kind }}</b>{% if r.who %} <span>{{ r.who }}</span>{% endif %}{% if r.project_name %}<span>{{ r.project_name }}</span>{% endif %}{% if r.holds %}<span class="v3-holds">holds up “{{ r.holds }}”</span>{% endif %}{% if r.due %}<span class="{{ 'c-bad' if r.due.now }}">Due {{ r.due.word }}</span>{% endif %}{% if r.sent %}<span data-qa="ny-sent-at">Sent {{ r.sent }}</span>{% endif %}</p>
+{# one decision: the question whole, one line why, its buttons #}
+{% macro decision(r) %}<article class="v3-row" data-qa="ny-row" data-key="{{ r.key }}">
+<p class="v3-meta"><b class="h-tag k-{{ r.tone }}">{{ r.kind }}</b>{% if r.who %} <span>{{ r.who }}</span>{% endif %}{% if r.project_name %}<span>{{ r.project_name }}</span>{% endif %}{% if r.passed and r.passed.minutes %}<span>about {{ r.passed.minutes }} min</span>{% endif %}{% if r.holds %}<span class="v3-holds">holds up “{{ r.holds }}”</span>{% endif %}{% if r.due %}<span class="{{ 'c-bad' if r.due.now }}">Due {{ r.due.word }}</span>{% endif %}{% if r.sent %}<span data-qa="ny-sent-at">Sent {{ r.sent }}</span>{% endif %}</p>
 <h3>{{ r.title }}</h3>
 {% if r.why and r.why != r.title %}<p class="v3-why">{{ r.why }}</p>{% endif %}
 <div class="v3-acts">
@@ -22,7 +17,17 @@
 {% for c in r.act %}{{ press("act", {"key": r.row.key, "task_id": r.row.task_id, "seen": r.row.stamp, "action": c.action}, c.name, "do-" ~ r.id ~ "-" ~ c.action, "n-act primary") }}{% endfor %}
 <button type="button" class="n-act{{ ' primary' if not r.choices and not r.act }}" id="act-{{ r.id }}" data-drawer="/dashboard/home-next/ask/{{ r.key|urlencode }}" data-qa="ny-open" aria-label="{{ "Reply" if r.row and r.kind != "Do" else r.button }}: {{ r.title }}">{{ "Reply" if r.row and r.kind != "Do" else r.button }}</button>{% endif %}
 </div>
-</article>{% else %}<p class="n-empty">No decisions open.</p>{% endfor %}
+</article>{% endmacro %}
+<div id="hx-root" class="v3-root" data-owner="{{ b.owner }}" hx-get="/dashboard/home-next/body" hx-trigger="refresh, every 30s" hx-swap="outerHTML"{% if oob %} hx-swap-oob="true"{% endif %}>
+<div class="v3-main">
+{% if error %}<p class="n-note bad" role="alert">{{ error }}</p>{% endif %}
+{% if sent %}<p class="n-note" role="status" data-qa="ny-sent">{{ sent }}</p>{% endif %}
+<section id="needs" aria-label="Decision board" data-qa="needs-card"><h2>Decision board <span class="n-n" data-qa="needs-count">{{ b.decisions|length }}</span></h2>
+<div class="v3-list n-scroll" data-qa="decisions">
+{% for s in b.groups %}{% if s.title %}<h3 class="n-gl" data-qa="ny-group">{{ s.title }}</h3>{% endif %}
+{% for r in s.rows %}{{ decision(r) }}{% endfor %}{% endfor %}
+{% if not b.decisions %}<p class="n-empty">No decisions open.</p>{% endif %}
+{% if b.whenever %}<details class="v3-later" data-qa="ny-later"><summary id="f-later">When you have time ({{ b.whenever|length }})</summary>{% for r in b.whenever %}{{ decision(r) }}{% endfor %}</details>{% endif %}
 {% if b.being_tried %}<p class="n-empty" data-qa="ny-trying">Being tried first: {{ b.being_tried }}</p>{% endif %}
 </div></section>
 
