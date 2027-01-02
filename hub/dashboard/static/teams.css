@@ -384,3 +384,7 @@ details[data-remember] .fold-hint::before { content:"Show"; } details[data-remem
 .t-page > .nb { margin-top:12px; }
 /* Work: pressing a team shortens the page; it keeps its width when the scroll bar goes (SEGMENTED-UI) */
 html:has(.lteams) { scrollbar-gutter:stable; }
+/* on a team card the reason has its own line, and no line starts with a dot */
+.t-card.team .t-pill .p-why { flex-basis:100%; } .t-card.team .t-pill .p-dot { display:none; }
+/* a phone: air above the first team card; the cards scroll inside an edge that says so, not cut by the next heading */
+@media (max-width:600px) { .t-teamhead { margin-bottom:12px; } .t-grid.health.n-scroll { border:1px solid var(--line2); border-radius:14px; padding:8px; background:var(--s2); margin-bottom:12px; } }

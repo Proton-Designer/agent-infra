@@ -206,3 +206,22 @@ async def test_every_stored_fact_is_listed_and_a_noticed_one_takes_one_yes(hub):
     assert 'data-qa="board-noticed"' in page and 'aria-label="Yes: Blue Kite · partner: Dana."' in page  # fmt: skip
     said = await press(c, "fact", **form(page, "fact", "change", attribute="partner"))
     assert 'data-qa="board-noticed"' not in said and "Blue Kite · partner: Dana." in said
+
+
+async def test_with_nothing_saved_the_hubs_own_names_are_offered_one_tap_each(hub):  # noqa: F811
+    await put(hub, "board_mode", "on")
+    c = await login(hub)
+    at = "2026-01-01T00:00:00.000Z"
+    async with hub.db.write() as w:
+        await w.execute("INSERT INTO domains(id, name, created_at, updated_at) VALUES ('d1', 'Blue <Kite>', ?, ?)", (at, at))  # fmt: skip
+    assert await hub.db.fetchone("SELECT 1 FROM facts") is None
+    page = (await c.get("/dashboard/board/about")).text
+    assert 'data-qa="board-offers"' in page and "Blue &lt;Kite&gt;" in page
+    assert (
+        await hub.db.fetchone("SELECT 1 FROM fact_subjects WHERE kind='venture'") is None
+    )  # nothing without the tap
+    r = await c.post(
+        "/dashboard/board-do/subject", data={"name": "Blue <Kite>", "kind": "venture"}, headers=HX
+    )
+    assert r.status_code == 200 and 'aria-label="Keep Blue' not in r.text
+    assert await hub.db.fetchone("SELECT 1 FROM fact_subjects WHERE kind='venture'") is not None

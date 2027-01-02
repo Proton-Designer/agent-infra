@@ -235,13 +235,24 @@ def _question(r: dict[str, Any]) -> str:
     return r["title"]
 
 
+def _asked_below(r: dict[str, Any], unowned: set[str]) -> bool:
+    """A "nobody can take it" card of a project that has its own "Who should take it?" row."""
+    words = f"{r.get('title', '')} {r.get('message', '')}"
+    return (r["key"].split(":") + [""])[1] in unowned and (
+        "nobody can take it" in words or "waiting for a holder of" in words
+    )
+
+
 async def needs(v: Ctx) -> list[dict[str, Any]]:
     card = v.h["needs"]["card"]
     asked = await _ask_rows(v)
     goals = await _task_goals(v, [r["task_id"] for r in card["rows"] if r["task_id"]])
     by_id = {p.id: p for p in v.open}
     out: list[dict[str, Any]] = []
+    unowned = {p.id for p in v.open if not p.owners and p.state == "open"}
     for r in card["rows"]:
+        if r["type"] == "directive" and _asked_below(r, unowned):
+            continue  # a project nobody owns is asked about once, as "Who should take it?" (Routing)
         kind = {"review": "Review", "answer": "Answer", "do": "Do"}[r["kind"]]
         project = None
         deadline = None
