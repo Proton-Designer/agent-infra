@@ -322,6 +322,22 @@ def test_extra_units_and_the_librarian_mcp_config_are_repointed(rig):
     assert str(rig.deploy) in (rig.tmp / "librarian" / ".mcp.json").read_text()
 
 
+def test_a_deploy_brings_the_librarians_instructions_along(rig):
+    folder = rig.tmp / "librarian"
+    folder.mkdir()
+    (folder / "CLAUDE.md").write_text("old words\n")
+    (folder / ".conversation-started").write_text("1790000000\n")
+    assert rig.run("deploy", rig.a).returncode == 0
+    ours = (rig.deploy / "integrations" / "librarian" / "CLAUDE.md").read_text()
+    assert (folder / "CLAUDE.md").read_text() == ours
+    assert (
+        folder / ".conversation-started"
+    ).read_text() == "0\n"  # the watchdog starts a fresh one
+    (folder / ".conversation-started").write_text("1790000000\n")
+    assert rig.run("deploy", rig.a).returncode == 0
+    assert (folder / ".conversation-started").read_text() == "1790000000\n"  # nothing new
+
+
 def test_a_failed_first_deploy_leaves_nothing_deployed_and_a_second_failure_still_rolls_back_to_the_dev_tree(
     rig,
 ):
