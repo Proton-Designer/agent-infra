@@ -21,6 +21,7 @@ from hub.auth.denials import Denials
 from hub.auth.limiter import make_limiter
 from hub.auth.rotation import rotation_loop
 from hub.auth.router import router as auth_router
+from hub.brain import decisions as brain_decisions
 from hub.brain import gaps
 from hub.bridges.start import start_email_bridge
 from hub.config import Settings, get_settings
@@ -576,6 +577,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         settings.mcp_skills
     )  # likewise: the skills extension is part of a tool set
     board_tools.configure(facts=settings.facts != "off", items=settings.owners != "off")
+    brain_decisions.configure(settings.brain_decisions)
     app.state.mcp = McpHub(settings.mcp_allowed_hosts)
     app.state.mcp.mount(app)  # /mcp (Streamable HTTP); session managers start in the lifespan
     if settings.public_enabled:  # TASK-022: separate loopback port, reduced tools only
