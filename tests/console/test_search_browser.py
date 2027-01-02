@@ -55,7 +55,9 @@ def test_search_by_keyboard() -> None:
             key(page, "Enter")
             qa.until(page, "location.pathname === '/dashboard/rules'", "gone there")
             page.click("[data-act=palette]")
-            page.type_text("#palette input", "sleap")  # what stands inside Settings and Agents, a letter wrong
+            page.type_text(
+                "#palette input", "sleap"
+            )  # what stands inside Settings and Agents, a letter wrong
             qa.until(page, f"{SEL} === 'Agents: Sleep when idle'", "the section")
             key(page, "Enter")
             qa.until(page, "location.pathname === '/dashboard/agents'", "gone to it")
