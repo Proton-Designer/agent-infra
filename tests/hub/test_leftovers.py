@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from hub.messages import system_posts
-from hub.teams import ask_owner, leftovers
+from hub.teams import ask_owner, leftovers, service
 from tests.auth.conftest import hub  # noqa: F401
 
 NOW = datetime(2027, 1, 10, 12, 0, tzinfo=UTC)
@@ -199,3 +199,39 @@ async def test_a_member_gone_for_days_says_so_in_the_list(on):
     got = {m["agent_id"]: m for m in await service._members(on.db, "agent-hub")}  # noqa: SLF001
     assert got["gone-one"]["working_on"] == "gone since 31 Dec"
     assert got["gone-one"]["gone_since"] == "31 Dec"
+
+
+async def test_a_member_silent_on_purpose_is_never_asked_about(on):
+    st = on.app.state
+    await _team(on)
+
+    async def set_(sql: str, *args) -> None:
+        async with on.db.write() as c:
+            await c.execute(sql, args)
+
+    async def asked() -> int:
+        return await leftovers.sweep(on.db, st, NOW)
+
+    await set_("INSERT INTO asleep(agent_id, host, since) VALUES ('gone-one', 'mini', '')")
+    assert await asked() == 0  # put to sleep
+    await set_("DELETE FROM asleep")
+    await set_(
+        "INSERT INTO audit_log(id, at, agent_id, action, target, detail) VALUES ('a1', ?, 'host', 'sleep.awake', 'gone-one', '{}')",
+        _iso(NOW - timedelta(hours=2)),
+    )
+    assert await asked() == 0  # woken a moment ago, not heard yet
+    await set_("DELETE FROM audit_log WHERE id='a1'")
+    for status in ("paused", "stopped"):
+        await set_("UPDATE teams SET status=? WHERE id='agent-hub'", status)
+        assert await asked() == 0
+        [row] = [
+            m for m in await service._members(on.db, "agent-hub") if m["agent_id"] == "gone-one"
+        ]
+        assert not row.get("gone_since")
+    await set_(
+        "UPDATE teams SET status='running', updated_at=? WHERE id='agent-hub'",
+        _iso(NOW - timedelta(hours=2)),
+    )
+    assert await asked() == 0  # started again a moment ago
+    await set_("UPDATE teams SET updated_at='' WHERE id='agent-hub'")
+    assert await asked() == 1

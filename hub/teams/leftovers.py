@@ -55,7 +55,9 @@ async def _finished(db: Database, now: datetime) -> dict[str, dict[str, Any]]:
 
 
 async def _gone(db: Database, now: datetime) -> dict[str, dict[str, Any]]:
-    """{"team:agent": {days, heard}}: a local member of a running team, not its lead, silent for two days and holding nothing."""
+    """{"team:agent": {days, heard}}: a local member of a running team, not its lead, with no session for two days, holding
+    nothing and not asleep. A silence that began on purpose does not count: the member was woken, or its team started again
+    (or was edited), less than two days ago."""
     if now - vitals.back_since() < timedelta(hours=1):
         return {}  # the hub has just come back: everybody looks gone
     rows = await db.fetchall(
@@ -64,10 +66,12 @@ async def _gone(db: Database, now: datetime) -> dict[str, dict[str, Any]]:
         " JOIN agents a ON a.id=m.agent_id AND a.revoked_at IS NULL AND a.kind='claude_code'"
         " JOIN presence p ON p.agent_id=m.agent_id"
         " WHERE m.removed_at IS NULL AND m.agent_id != COALESCE(t.lead_agent_id,'') AND p.connected=0 AND p.heartbeat_at < ?"
+        " AND t.updated_at < ? AND NOT EXISTS (SELECT 1 FROM asleep z WHERE z.agent_id=m.agent_id)"
+        " AND NOT EXISTS (SELECT 1 FROM audit_log l WHERE l.action='sleep.awake' AND l.target=m.agent_id AND l.at >= ?)"
         f" AND NOT EXISTS (SELECT 1 FROM tasks k WHERE k.assignee_id=m.agent_id AND k.state IN {OPEN_WORK})"
         " AND NOT EXISTS (SELECT 1 FROM both_card_reviews r JOIN tasks k ON k.message_id=r.task_id AND k.state='review'"
         " WHERE r.reviewer_id=m.agent_id AND r.verdict IS NULL)",
-        (_iso(now - GONE_FOR),),
+        (_iso(now - GONE_FOR),) * 3,
     )
     out = {}
     for r in rows:

@@ -202,6 +202,7 @@ async def _members(
         "  ORDER BY t.updated_at DESC LIMIT 1) AS p_title,"
         " (SELECT u.since FROM pipeline_untracked u WHERE u.team_id=m.team_id AND u.agent_id=m.agent_id) AS untracked_since,"
         " (SELECT z.since FROM asleep z WHERE z.agent_id=m.agent_id) AS asleep_since,"
+        " (SELECT x.status FROM teams x WHERE x.id=m.team_id) AS team_status,"
         " (SELECT p.heartbeat_at FROM presence p JOIN agents a ON a.id=p.agent_id AND a.kind='claude_code'"
         "  WHERE p.agent_id=m.agent_id AND p.connected=0) AS heard"
         " FROM team_members m LEFT JOIN team_member_state s ON s.team_id=m.team_id AND s.agent_id=m.agent_id"
@@ -227,7 +228,9 @@ async def _members(
                 status = "down"
         if r["asleep_since"]:
             status = "asleep"  # RM-6: its window is closed on purpose: not down, not offline
-        gone = _gone_since(r["heard"], ts) if not r["asleep_since"] else None
+        # asleep, or a team paused or stopped on purpose: silent, not gone
+        meant = r["asleep_since"] or r["team_status"] != "running"
+        gone = None if meant else _gone_since(r["heard"], ts)
         out.append({
             "team_id": r["team_id"], "agent_id": r["agent_id"], "role_title": r["role_title"], "role_key": r["role_key"],
             "parent_agent_id": r["parent_agent_id"], "model": r["model"], "effort": r["effort"], "position": r["position"],
