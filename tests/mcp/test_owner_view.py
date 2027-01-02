@@ -27,6 +27,7 @@ NEW = {
     "scratchpad_add",
     "project_progress",
     "start_next",
+    "now_done",
 }
 
 
@@ -337,6 +338,7 @@ async def test_no_account_name_or_address_leaves_in_a_text(tmp_path, monkeypatch
             await c.execute(
                 "UPDATE tasks SET title=? WHERE title='Sand the walls'", (f"Sand {secret}",)
             )
+            await c.execute("UPDATE tasks SET title=? WHERE title='Buy paint'", (secret,))
         async with (
             db.write() as c
         ):  # seed_project read everything for him: what follows is unread again
@@ -354,7 +356,13 @@ async def test_no_account_name_or_address_leaves_in_a_text(tmp_path, monkeypatch
             assert not (await call(s, "send", to_agent="ayman", text=long))[0]
         async with env.session(DOOR) as s:
             assert not (await call(s, "scratchpad_add", text=f"call {secret}"))[0]
-            for tool in ("owner_needs", "scratchpad_list", "project_progress", "start_next"):
+            for tool in (
+                "owner_needs",
+                "scratchpad_list",
+                "project_progress",
+                "start_next",
+                "now_done",
+            ):
                 bad, out = await call(s, tool)
                 assert not bad, out
                 said = str(out).lower()
@@ -365,6 +373,74 @@ async def test_no_account_name_or_address_leaves_in_a_text(tmp_path, monkeypatch
                     # both sign-in warnings are listed from their start (they hold no question mark)
                     assert said.count("signed out: the claude account") >= 2, out
                     assert "can you ring a claude account" in said, out
+
+
+async def test_now_and_done_are_plain_words_and_counted_as_the_morning_message_does(tmp_path):
+    async with open_env(tmp_path) as env:
+        await set_up(env)
+        db, at = env.app.state.db, datetime.now(UTC)
+        await env.agent("selftest-a")
+        goal = await seed_project(env)
+        async with db.write() as c:
+            await c.execute("DELETE FROM tasks")
+            await c.execute(
+                "INSERT INTO teams(id, name, host, status, created_at, updated_at) VALUES ('t2','Resting crew','mini','paused',?,?)",
+                (now(), now()),
+            )
+
+        async def card(title, state, hours, team="t1", who=LOCAL, project=None, blocked=False):
+            async with env.session(LOCAL) as s:
+                bad, out = await call(s, "send", to_agent="ayman", text=f"secret words of {title}")
+                assert not bad, out
+            when = (at - timedelta(hours=hours)).isoformat(timespec="milliseconds").replace("+00:00", "Z")  # fmt: skip
+            async with db.write() as c:
+                await c.execute(
+                    "INSERT INTO tasks(message_id, title, state, team_id, goal_id, assignee_id, claimed_at, updated_at)"
+                    " VALUES (?,?,?,?,?,?,?,?)",
+                    (out["id"], title, state, team, project, who, when, when),
+                )
+                if blocked:
+                    await c.execute(
+                        "INSERT INTO task_blockers(id, task_id, on_kind, on_id, reason, created_at) VALUES (?,?,'agent',?,'x',?)",
+                        (new_id(), out["id"], LOCAL, when),
+                    )
+
+        await card("Paint the north wall", "working", 1)
+        await card("B5: Plant the long row of apple trees beside the old wooden fence", "working", 2)  # fmt: skip
+        await card("Merge the branch of the API", "working", 3, project=goal)  # says nothing to him
+        await card("Merge the other branch", "working", 4)  # ... and no project to name
+        await card(None, "working", 4.5)  # no title: what its message says stays there
+        await card("Oil the gate", "working", 5)
+        await card("Wash the pots", "working", 6)
+        await card("A paused thing", "working", 1, team="t2")
+        await card("A blocked thing", "working", 1, blocked=True)
+        await card("A test thing", "working", 1, who="selftest-a")
+        await card("Sweep the path", "completed", 1)
+        await card("Sweep the path", "completed", 2)  # the same words once, counted twice
+        await card("Rake the leaves", "completed", 23)
+        await card("Older than a day", "completed", 25)
+        await card("Given up", "canceled", 1)
+        async with env.session(DOOR) as s:
+            bad, out = await call(s, "now_done")
+        assert not bad, out
+        assert set(out) == {"generated_at", "working_count", "now", "done_24h", "done"}
+        assert (out["working_count"], out["done_24h"]) == (7, 3)
+        lines = [x["line"] for x in out["now"]]
+        assert lines[0] == "Paint the north wall" and lines[2:] == ["Paint the shed", "Oil the gate"]  # fmt: skip
+        assert lines[1].startswith("Plant the long row") and lines[1].endswith("…")
+        assert [x["line"] for x in out["done"]] == ["Sweep the path", "Rake the leaves"]
+        assert all(len(x["line"]) <= 40 and x["team"] == "Garden crew" for x in out["now"] + out["done"])  # fmt: skip
+        assert datetime.fromisoformat(out["now"][0]["since"]).utcoffset() is not None
+        assert datetime.fromisoformat(out["done"][0]["at"]) <= at
+        assert "secret words" not in str(out)
+
+
+async def test_nothing_going_on_is_two_zeros(tmp_path):
+    async with open_env(tmp_path) as env:
+        await set_up(env)
+        async with env.session(DOOR) as s:
+            bad, out = await call(s, "now_done")
+        assert not bad and (out["working_count"], out["now"], out["done_24h"], out["done"]) == (0, [], 0, [])  # fmt: skip
 
 
 async def test_a_long_message_gives_the_sentence_that_asks(tmp_path):

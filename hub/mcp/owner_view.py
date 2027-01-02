@@ -21,6 +21,7 @@ GATED = {
     "scratchpad_add": False,
     "project_progress": False,
     "start_next": False,
+    "now_done": False,
 }
 
 
@@ -101,3 +102,18 @@ async def start_next(ctx: Context) -> dict[str, Any]:
     from hub.console import owner_view
 
     return await owner_view.start_next(state.db, state)
+
+
+@tool(
+    "What Ayman's teams are working on now and what they finished in the last 24 hours, in plain words: two counts of tasks and up "
+    "to four of each, newest first: line (at most 40 characters), team, since or at. A task whose title says nothing to a person is "
+    "in the count and not in the list.",
+    read_only=True,
+    public=False,
+)
+async def now_done(ctx: Context) -> dict[str, Any]:
+    who, state = hub_ctx(ctx)
+    await need_view(state.db, who)
+    from hub.console import owner_view
+
+    return await owner_view.now_done(state.db, state)
