@@ -9,8 +9,13 @@ NOTE = {"drive_id": "d1", "title": "Pricing for the launch", "type": "decision",
         "tags": ["company", "pricing"], "summary": "Three tiers, decided in December.", "modified_time": "2026-12-20T10:00:00Z"}  # fmt: skip
 
 
-def test_a_marked_business_note_is_offered_as_a_pointer_only():
-    assert company.pointers([NOTE]) == [
+def yes(note):
+    """What he answered, had he been shown this note as it is and said offer."""
+    return {str(note["drive_id"]): {"answer": "offer", "stamp": company.stamp(note)}}
+
+
+def test_a_marked_business_note_he_said_yes_to_is_offered_as_a_pointer_only():
+    assert company.pointers([NOTE], yes(NOTE)) == [
         {
             "drive_id": "d1",
             "title": "Pricing for the launch",
@@ -35,8 +40,8 @@ def test_a_marked_business_note_is_offered_as_a_pointer_only():
         {"drive_id": ""},
     ],
 )
-def test_any_doubt_keeps_a_note_out(change):
-    assert company.pointers([NOTE | change]) == []
+def test_even_a_yes_does_not_offer_what_is_unmarked_private_or_outside_business(change):
+    assert company.pointers([NOTE | change], yes(NOTE | change)) == []
 
 
 def test_the_command_is_off_unless_switched_on(monkeypatch):
@@ -64,10 +69,15 @@ def test_the_command_is_off_unless_switched_on(monkeypatch):
         {"summary": "Write to sam.made-up@example.com about it."},
     ],
 )
-def test_a_marked_note_about_a_private_matter_is_kept_back_and_says_why(change):
+def test_a_note_about_a_private_matter_is_not_offered_unasked_and_is_shown_first(change):
     note = NOTE | change
-    assert company.pointers([note]) == []
-    assert company.kept_back([note]) == [("d1", company.PRIVATE_MATTER)]
+    assert company.pointers([note], {}) == []
+    assert company.kept_back([note], {}) == [("d1", company.NOT_ASKED)]
+    plain = NOTE | {"drive_id": "a0"}  # sorts before d1 by id: doubtful still comes first
+    assert [(n["drive_id"], d) for n, d in company.to_ask([plain, note], {})] == [
+        ("d1", True),
+        ("a0", False),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -80,11 +90,29 @@ def test_a_marked_note_about_a_private_matter_is_kept_back_and_says_why(change):
     ],
 )
 def test_an_archived_note_is_kept_back(change):
-    assert company.pointers([NOTE | change]) == []
-    assert company.kept_back([NOTE | change]) == [("d1", company.ARCHIVED)]
+    assert company.pointers([NOTE | change], yes(NOTE | change)) == []
+    assert company.kept_back([NOTE | change], {}) == [("d1", company.ARCHIVED)]
 
 
-def test_ordinary_business_words_and_dates_still_go_and_unmarked_notes_are_never_named():
+def test_nothing_goes_without_his_yes_a_no_stays_no_and_a_changed_note_is_asked_again(tmp_path):
+    path = str(tmp_path / "answers.json")
     plain = NOTE | {"summary": "Decided on 2026-12-20: three tiers, reviewed again in 2027."}
-    assert len(company.pointers([plain])) == 1 and company.kept_back([plain]) == []
-    assert company.kept_back([NOTE | {"tags": [], "title": "Bank details"}]) == []
+    assert company.pointers([plain], company.load_answers(path)) == []  # no file: nothing goes
+    assert company.to_ask([plain], {}) == [(plain, False)]
+    company.decide(path, plain, "keep")
+    assert company.kept_back([plain], company.load_answers(path)) == [("d1", company.SAID_NO)]
+    company.decide(path, plain, "offer")
+    assert len(company.pointers([plain], company.load_answers(path))) == 1
+    changed = plain | {"summary": "Now with the client's burnout in it."}  # no word list knows it
+    assert company.pointers([changed], company.load_answers(path)) == []
+    assert company.to_ask([changed], company.load_answers(path))[0][0] == changed
+
+
+def test_a_private_note_cannot_be_said_yes_to_and_unmarked_ones_are_never_named(tmp_path):
+    path = str(tmp_path / "answers.json")
+    for bad in (NOTE | {"title": "Confidential numbers"}, NOTE | {"tags": []}):
+        with pytest.raises(ValueError):
+            company.decide(path, bad, "offer")
+    assert company.kept_back([NOTE | {"tags": [], "title": "Bank details"}], {}) == []
+    (tmp_path / "answers.json").write_text("not json")
+    assert company.load_answers(path) == {}

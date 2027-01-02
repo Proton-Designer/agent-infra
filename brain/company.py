@@ -3,9 +3,12 @@
 Other people's agents read the company brain, so nothing is offered unless all of these hold, and the answer to any doubt is no:
   - it is under Business;
   - Ayman marked that note: the tag `company`;
-  - nothing in its title, summary or tags reads as private or restricted (brain/visibility's words);
-  - and none of them names a private matter (money, health, law, dismissal, family, a phone number or address, "do not share",
-    a draft), and the note is not archived or superseded. The words below keep back far more than they must: that is meant.
+  - nothing in its title, summary or tags reads as private or restricted (brain/visibility's words), and it is not archived
+    or superseded;
+  - and Ayman was shown it by title and said "offer" (`brain company-review`, `brain company-decide`). A list of words will
+    always miss one, so nothing goes on the words' say-so: they only put the doubtful ones (money, health, law, dismissal,
+    family, contact details, "do not share", a draft) at the top of what he is asked. A yes holds for the title, summary and
+    tags he saw: when they change, he is asked again.
 A marked note that is kept back is named by its id with the reason, never by its title.
 What is offered is a pointer (Drive id, title, type, when it changed). No summary, no body, no path, no links.
 
@@ -14,8 +17,12 @@ BRAIN_COMPANY_LINK is on."""
 
 from __future__ import annotations
 
+import hashlib
+import json
+import os
 import re
 from collections.abc import Iterable, Mapping
+from pathlib import Path
 from typing import Any
 
 from brain.visibility import sensitive
@@ -23,9 +30,12 @@ from brain.visibility import sensitive
 MARK = "company"
 TOP = "business"
 OFF = "the company link is off (BRAIN_COMPANY_LINK)"
-PRIVATE_MATTER = "kept back: private matter"
+PRIVATE = "kept back: private or restricted"
 ARCHIVED = "kept back: archived or replaced"
-# Only for this offer: other people's agents read the other side. A word too many keeps a note back; one too few gives it away.
+NOT_ASKED = "kept back: you have not been asked"
+SAID_NO = "kept back: you said so"
+OFFER, KEEP = "offer", "keep"
+# Words that make a note one to look at twice. They decide nothing: they sort what he is asked.
 _MATTER = re.compile(
     r"\b(?:"
     # money
@@ -69,16 +79,23 @@ def _marked(note: Mapping[str, Any]) -> bool:
     ]
 
 
-def why_kept(note: Mapping[str, Any]) -> str:
-    """Why a marked Business note is not offered; "" when it is."""
+def _said(note: Mapping[str, Any]) -> str:
+    """Title, summary and the other tags, as one text."""
+    tags = sorted(str(t).casefold() for t in note.get("tags") or [])
+    return ". ".join(
+        [str(note.get("title") or ""), str(note.get("summary") or ""), *(t for t in tags if t != MARK)]
+    )  # fmt: skip
+
+
+def stamp(note: Mapping[str, Any]) -> str:
+    return hashlib.sha256(_said(note).encode()).hexdigest()[:16]
+
+
+def _never(note: Mapping[str, Any]) -> str:
+    """Why it is not even asked about; "" when it may be."""
+    if sensitive(_said(note).replace("_", " ").replace("-", " ")):
+        return PRIVATE
     tags = [str(t).casefold() for t in note.get("tags") or []]
-    words = [
-        str(note.get("title") or ""),
-        str(note.get("summary") or ""),
-        *(t for t in tags if t != MARK),
-    ]
-    if _private_matter(". ".join(words)):
-        return PRIVATE_MATTER
     folders = str(note.get("path") or "").casefold().split("/")[:-1]
     if str(note.get("status") or "").casefold() in ("archived", "superseded") or any(
         "archive" in x for x in [*folders, *tags]
@@ -87,16 +104,62 @@ def why_kept(note: Mapping[str, Any]) -> str:
     return ""
 
 
-def offered(note: Mapping[str, Any]) -> bool:
-    return _marked(note) and not why_kept(note)
+def why_kept(note: Mapping[str, Any], answers: Mapping[str, Any]) -> str:
+    """Why a marked Business note is not offered; "" when it is."""
+    if why := _never(note):
+        return why
+    got = answers.get(str(note.get("drive_id")))
+    if not isinstance(got, Mapping) or got.get("stamp") != stamp(note):
+        return NOT_ASKED
+    return "" if got.get("answer") == OFFER else SAID_NO
 
 
-def kept_back(notes: Iterable[Mapping[str, Any]]) -> list[tuple[str, str]]:
+def to_ask(
+    notes: Iterable[Mapping[str, Any]], answers: Mapping[str, Any]
+) -> list[tuple[Mapping[str, Any], bool]]:
+    """(note, doubtful) still to be shown to him, the doubtful ones first."""
+    waiting = [
+        (n, _private_matter(_said(n))) for n in notes if _marked(n) and why_kept(n, answers) == NOT_ASKED
+    ]  # fmt: skip
+    return sorted(waiting, key=lambda x: (not x[1], str(x[0]["drive_id"])))
+
+
+def kept_back(
+    notes: Iterable[Mapping[str, Any]], answers: Mapping[str, Any]
+) -> list[tuple[str, str]]:
     """(drive_id, why) of every marked Business note that is not offered."""
-    return sorted((str(n["drive_id"]), why) for n in notes if _marked(n) and (why := why_kept(n)))
+    return sorted(
+        (str(n["drive_id"]), why) for n in notes if _marked(n) and (why := why_kept(n, answers))
+    )
 
 
-def pointers(notes: Iterable[Mapping[str, Any]]) -> list[dict[str, str]]:
+def load_answers(path: str) -> dict[str, Any]:
+    """His answers so far. A file that cannot be read offers nothing."""
+    try:
+        got = json.loads(Path(path).expanduser().read_text())
+    except (OSError, ValueError):
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+def decide(path: str, note: Mapping[str, Any], answer: str) -> None:
+    if answer not in (OFFER, KEEP):
+        raise ValueError(f"answer: {OFFER} or {KEEP}")
+    if not _marked(note):
+        raise ValueError("not a Business note marked for the company")
+    if why := _never(note):
+        raise ValueError(why)
+    target = Path(path).expanduser()
+    answers = load_answers(path) | {str(note["drive_id"]): {"answer": answer, "stamp": stamp(note)}}
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(".tmp")
+    tmp.write_text(json.dumps(answers, indent=1) + "\n")
+    os.replace(tmp, target)
+
+
+def pointers(
+    notes: Iterable[Mapping[str, Any]], answers: Mapping[str, Any]
+) -> list[dict[str, str]]:
     return sorted(
         (
             {
@@ -104,7 +167,7 @@ def pointers(notes: Iterable[Mapping[str, Any]]) -> list[dict[str, str]]:
                 "modified_time": str(n.get("modified_time") or ""),
             }
             for n in notes
-            if offered(n)
+            if _marked(n) and not why_kept(n, answers)
         ),
         key=lambda p: p["drive_id"],
     )  # fmt: skip

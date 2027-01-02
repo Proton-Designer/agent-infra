@@ -59,6 +59,7 @@ class BrainSettings(BaseSettings):
     detectors: bool = False
     # BRAIN_ABSTRACT (needs BRAIN_INDEXER_V2): index the librarian's abstract/topics header fields; switching rebuilds
     company_link: bool = False  # item 30: `brain company-pointers` (BRAIN_COMPANY_LINK)
+    company_answers: str = "data/company-answers.json"  # his "offer / keep back" per note (brain company-decide)
     abstract: bool = False
     usage_db: str = (
         "data/brain-usage.db"  # brain-mcp's usage log: a note that goes away is forgotten there too
