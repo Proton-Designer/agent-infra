@@ -7,7 +7,7 @@ from __future__ import annotations
 from typing import Any
 
 from hub.console import home_next_view as view
-from hub.console.stream_view import tidy
+from hub.console.stream_view import likely, tidy
 from hub.console.text import clean
 
 NEWS_LINES = 10
@@ -58,13 +58,17 @@ async def _decision(v: view.Ctx, r: dict[str, Any]) -> dict[str, Any]:
 async def _assign(v: view.Ctx, r: dict[str, Any]) -> dict[str, Any]:
     x = await view.ask_panel(v, r["key"])
     p = r["project"]
-    top = next(iter(x.get("choices") or []), None)
+    # the same people as the phone offers, from the same function
+    who = likely(x | {"menu": r["menu"]}, {t["name"] for t in view.team_cards(v) if t["word"] == "Idle"})  # fmt: skip
+    top = who[0] if who and who[0]["sure"] else None
     return {
         "kind": "project", "id": r["id"], "key": r["key"], "project": p.id, "title": tidy(r["title"]), "sent": r["sent"],
         "source": ("No project yet · " if r["project_name"] == "No project yet" else "")
         + ("from the sorter" if p.found_by == "sorter" else "a new project"),
         "why": clean(p.why, 200) if p.why else "Nobody owns it, so nobody starts on it.",
-        "to": top["name"] if top else "", "owner": top["key"] if top else "", "menu": r["menu"] | {"label": "Change", "none": False},
+        "to": top["name"] if top else "", "owner": top["key"] if top else "",
+        "offers": [] if top else who,
+        "menu": r["menu"] | {"label": "Change" if top else "Someone else" if who else "Choose", "none": False},
     }  # fmt: skip
 
 
