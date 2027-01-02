@@ -1153,6 +1153,8 @@ class TeamSupervisor:
             return
         for key in ("restart_at_idle", "restart_asked"):
             mem[key] = [a for a in mem.get(key, []) if a != m.agent_id]
+        if asked:  # `hub-card restart`, asked again, reads it
+            mem.setdefault("restarted", {})[m.agent_id] = time.time()
         self.launcher.settle_member(spec, m)
         self.log("asked_restart" if asked else "model_restart", team=spec.slug, member=m.agent_id)
 
