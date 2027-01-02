@@ -125,7 +125,8 @@ async def needs(db: Database, state: Any, now: datetime | None = None) -> dict[s
 
 
 async def _plan(db: Database, account: str, label: str, now: datetime) -> dict[str, Any]:
-    rows = await db.fetchall(plan._READINGS, (account,))  # noqa: SLF001
+    async with db.read() as c:
+        rows = await plan._readings(c, account)  # noqa: SLF001  # under any of its names
     newest = max(r["captured_at"] for r in rows)
     # use only rises inside a window, so an older figure of a window still open is worth showing, marked as not current
     five, five_at = plan.window(rows, "five_hour_pct", "five_hour_resets_at", now)
@@ -148,8 +149,9 @@ async def plans(db: Database, now: datetime | None = None) -> dict[str, Any]:
     heard = await db.fetchall(
         "SELECT account, MAX(captured_at) AS at FROM agent_usage GROUP BY account ORDER BY at DESC"
     )
-    other = next((r["account"] for r in heard if r["account"] != plan.DEFAULT_ACCOUNT), None)
-    main = any(r["account"] == plan.DEFAULT_ACCOUNT for r in heard)
+    names = [plan.canonical(r["account"]) for r in heard]  # an alias of an account is that account
+    other = next((a for a in names if a != plan.DEFAULT_ACCOUNT), None)
+    main = plan.DEFAULT_ACCOUNT in names
     out = [
         await _plan(db, plan.DEFAULT_ACCOUNT, "Main plan", now)
         if main
