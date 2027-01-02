@@ -38,6 +38,8 @@
   .ph-choices:not(.pick) > :first-child button, .ph-choices:not(.pick) > button:first-child, .ph-choices > button.primary, .ph-choices > a.primary, .ph-choices:not(.pick) > form:first-child button, .ph-choices.pick > form > button.primary { background:var(--accent); color:var(--accent-fg); }
   .ph-choices strong, .ph-choices small { display:block; } .ph-choices small { font-size:.85rem; opacity:.85; color:inherit; }
   /* the lanes take what the card leaves */
+  #ph-waits-n { flex:none; font-size:12px; color:var(--muted); } #ph-waits-n:not(:empty) { margin-bottom:4px; }
+  #ph-waits { flex:none; position:relative; overflow-y:auto; } #ph-waits p { margin:0 0 8px; font-size:12.5px; color:var(--muted); }  /* a closed chat's message: to read, asks nothing */
   #ph-lanes { flex:1 1 0; min-height:0; max-height:124px; overflow-y:auto; scrollbar-width:none; }
   .ph-lane { display:grid; grid-template-columns:132px minmax(0,1fr); gap:8px; align-items:center; width:100%; height:30px; font-size:.85rem; }
   .ph-lane span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
@@ -76,4 +78,4 @@
 }
 @media (max-width:360px) { .hx.phone .ph-hd { gap:4px; padding-left:12px; padding-right:8px; } .hx.phone .ph-hd h2 { font-size:1.3rem; } }
 @media (max-width:760px) { .ph-mid.more { -webkit-mask:linear-gradient(#000 calc(100% - 24px),transparent); mask:linear-gradient(#000 calc(100% - 24px),transparent); } }
-@media (max-width:760px) and (max-height:640px) { .ph-mid h3 { font-size:1.2rem; } .ph-hd { padding-top:4px; padding-bottom:4px; } #ph-lanes { display:none; } #ph-deck { min-height:200px; } }
+@media (max-width:760px) and (max-height:640px) { .ph-mid h3 { font-size:1.2rem; } .ph-hd { padding-top:4px; padding-bottom:4px; } #ph-lanes { display:none; } #ph-deck { min-height:200px; } #ph-deck:has(.clear) { min-height:0; flex:none; } }  /* "All clear" gives its room to what waits */
