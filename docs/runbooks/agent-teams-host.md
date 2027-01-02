@@ -57,6 +57,9 @@ talks to is `docs/80-agent-teams-api.md` (§7 runs, §11 agents and room). Nothi
   the plan says "No 5-hour figure" and the 95 % pause cannot happen. What stops a team then is Claude's own limit answer: a member
   whose last reply is that error is told to its lead (to Ayman for the lead) after 2 minutes, and nothing is typed. Not yet seen on
   a real limit: the host reads the transcript's `error: "rate_limit"`.
+* **Restart of one member** (new launch settings, hooks, status line reach it only at a start): its lead or Ayman calls
+  `POST /v1/teams/{id}/members/{agent}/restart`. It is queued and done when nothing would be lost (see the API doc); the host logs
+  `member_restart_queued`, then `asked_restart`. One that dies meanwhile is brought back by the crash restart, with new settings too.
 * **Reports**: `PUT /v1/teams/{id}/member-state` every 30 s: `idle | busy | compacting | paused | down` + ctx %.
 * **Edits** (a run with action `edit`): charter regenerated, identities created for new members, affected members notified by DM, removed members' windows closed, a model change restarts that member at its next idle moment.
 * `max_busy` is advisory in v1 (written into TEAM.md); the supervisor does not suspend members.

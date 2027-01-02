@@ -943,6 +943,47 @@ async def member_sleep(
     return {"run": await provision.get_run_internal(db, run["id"])}
 
 
+async def member_restart(
+    db: Database, state: Any, ctx: AuthContext, ref: str, agent_id: str
+) -> dict[str, Any]:
+    """MEMBER-RESTART: start ONE member again, in the same session, so that new launch settings reach it. Only Ayman or that
+    team's own lead, never the lead itself. Its host does it at the first moment nothing is lost by it."""
+    from hub.teams import sleep  # late: that module reaches this one through the delivery code
+
+    team = await cm.visible_team(db, ctx, ref)
+    if not (cm.is_owner(ctx) or await cm.is_lead(db, ctx, team)):
+        raise HubError(403, "only Ayman or this team's own lead can restart a member")
+    if team["mode"] == "adopted":
+        raise HubError(409, "an adopted team's members are not restarted from the hub")
+    if team["status"] != "running":
+        raise HubError(409, f"not restarted: the team is {team['status']}")
+    member = next((m for m in await _active(db, team["id"]) if m["agent_id"] == agent_id), None)
+    if member is None:
+        raise HubError(404, "no such member in this team")
+    if agent_id == team["lead_agent_id"]:
+        raise HubError(409, "the lead is not restarted this way")
+    host = await machines.host_state(db, team["host"])
+    if host["known"] and not host["up"]:
+        raise HubError(409, f"{host['label']} is asleep: restart when it is open")
+    if agent_id in await stopped_members(db, team["id"]):
+        raise HubError(409, "it is stopped: resume it instead")
+    if await sleep.asleep(db, agent_id):
+        raise HubError(409, "it is asleep: it starts with new settings when it wakes")
+    async with db.write() as c:
+        waiting = await provision.open_run(c, team["id"])
+        if waiting is not None:
+            raise RunPending(
+                409,
+                f"this team's {waiting['action']} is still in progress: wait for it to finish",
+            )
+        run = await provision.create_run(
+            c, team["id"], "member_restart", ctx.agent_id, {"member": agent_id}
+        )
+        await audit(c, ctx.agent_id, "team.member_restart", team["id"], {"member": agent_id})
+    await provision.announce_run(state, db, run, team["host"])
+    return {"run": await provision.get_run_internal(db, run["id"])}
+
+
 async def host_removal(db: Database, team_id: str, mode: str) -> bool:
     """Would archiving this team be carried out by its host (stop, revoke, Keychain), rather than by the hub's records alone?"""
     if mode == "adopted":  # only the members it was given from the console

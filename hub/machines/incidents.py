@@ -23,9 +23,10 @@ from typing import Any
 from hub import alive, clockguard
 from hub.auth import scopes as sc
 from hub.auth.deps import AuthContext
-from hub.console import timefmt
+from hub.console import speed, timefmt
 from hub.console.dod import _ITEM, _SELFTEST, _data_dir
 from hub.db.conn import Database
+from hub.machines.worse import worse
 from hub.rooms.errors import HubError
 
 log = logging.getLogger("hub.incidents")
@@ -87,6 +88,8 @@ def title_of(key: str) -> str:
     head, _, fault = key.partition(":")
     if head == "selftest":
         return f"{PREFIX}the self-test line {_name(fault)} is red"[:60]
+    if key == "probe:message":
+        return f"{PREFIX}a test message does not arrive"
     if head == "job":
         name, _, late = fault.partition(":")
         end = "has not run to its end" if late else "keeps failing"
@@ -97,6 +100,8 @@ def title_of(key: str) -> str:
 
 def _said(line: dict) -> str:
     by = line.get("by")
+    if by == "probe":
+        return "a test message did not come back (signing in and ringing are not part of it)"
     if by == "job":
         return line["what"] if line.get("what") in JOB_SAID else "a run failed"
     if by == "supervise":
@@ -134,6 +139,7 @@ def wanted(
     now: datetime,
     posts: Iterable[tuple[str, str]] = (),
     parked: frozenset[str] = frozenset(),
+    measures: Iterable[dict] = (),
 ) -> list[Want]:
     """What deserves a card now. `after`: per key, when its last card was closed; only what happened since counts."""
     by_key: dict[str, list[tuple[datetime, dict]]] = {}
@@ -171,6 +177,14 @@ def wanted(
         listed = ", ".join(timefmt.md12(d.isoformat()) for d in nights)
         body = f"Red in the daily self-test 3 nights running: {listed}. Its line is in #ops.\n\n{WHERE}"
         out.append(Want(key, title_of(key), body))
+    for got in worse(measures, date.fromisoformat(timefmt.ymd(now.isoformat()))):
+        key = f"worse:{got.key}"
+        if (
+            key in after and now - after[key] < WEEK
+        ):  # closed: the numbers need a week to show the repair
+            continue
+        body = f"{got.said[:1].upper()}{got.said[1:]}, 3 days running.\n\nThe numbers are in measures.jsonl in the data folder and in System, Speed and size."
+        out.append(Want(key, f"Got worse: {got.words}"[:60], body))
     return out
 
 
@@ -302,6 +316,13 @@ async def look(db: Database, state: Any, at: datetime | None = None) -> None:
     at = at or datetime.now(UTC)
     stamp = at.isoformat(timespec="milliseconds").replace("+00:00", "Z")
     on = state.settings.incident_cards == "on"
+    worse_on = on and state.settings.worse_cards == "on"
+
+    def live(key: str) -> bool:  # a card is made; else only "would open"
+        if key.startswith("probe:"):  # the test message has its own word for a card
+            return on and state.settings.message_probe == "cards"
+        return worse_on if key.startswith("worse:") else on
+
     run = _data_dir(state.settings) / "run"
     lines, jobs = await asyncio.to_thread(lambda: (read_lines(run), read_jobs(run)))
     rows = await _rows(db)
@@ -311,16 +332,21 @@ async def look(db: Database, state: Any, at: datetime | None = None) -> None:
             if closed := _at(row["closed_at"]):
                 after[key] = closed
         elif row["task_id"] is None:
-            if not on:  # switched on, what it would have opened is opened
+            if not live(key):  # switched on, what it would have opened is opened
                 open_.add(key)
         elif await _closed(db, row["task_id"]):
             await _close(db, key, stamp)
             after[key] = at
         else:
             open_.add(key)
-    want = wanted(lines, jobs, after, at, await _posts(db, at), await parked(db, at))
+    measures = await asyncio.to_thread(speed.read_rows, run.parent / "measures.jsonl")
+    want = wanted(lines, jobs, after, at, await _posts(db, at), await parked(db, at), measures)
     practice = {k for k, r in rows.items() if r["closed_at"] is None and r["task_id"] is None}
     new = [w for w in want if w.key not in open_]
+    # switched on, what only would open is written down beside the day's three: it takes no card's place and never makes the
+    # card that lists what did not fit
+    only_would = [w for w in new if on and not live(w.key)]
+    new = [w for w in new if w not in only_would]
     # switched on, only real cards count against the day; in practice what it would have opened does, as it would then
     used = sum(
         1 for k, r in rows.items()
@@ -338,9 +364,10 @@ async def look(db: Database, state: Any, at: datetime | None = None) -> None:
         listed = "\n".join(f"- {w.title}" for w in rest[:40])
         body = f"More came back today than get a card of their own:\n{listed}\n\n{WHERE}"
         opened = [*opened, Want(MANY, f"{PREFIX}more than a day's cards", body)]
+    opened = [*opened, *only_would]
     for w in opened:
         before = rows[w.key]["task_id"] if w.key in rows else None
-        if not on:
+        if not live(w.key):
             await _keep(db, w, None, stamp)
             log.info("would open: %s", w.title)
         elif task_id := await _open(db, state, w, before, at):
