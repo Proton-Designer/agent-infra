@@ -2,7 +2,8 @@
 <header class="dr-head"><div><div class="eyebrow">{{ team.name }}</div><h3>Add a cloud chat</h3></div><button type="button" class="t-x" data-close aria-label="Close">×</button></header>
 {% if not chats %}<div class="dr-body"><p class="muted" data-qa="cloud-none">There is no cloud chat to add. One needs its own name on the hub first.</p></div>
 {% else %}<form class="dr-body" data-member action="/dashboard/agents/teams/{{ team.id }}/cloud/add" data-qa="cloud-form">
-<label>Cloud chat<select name="chat">{% for c in chats %}<option value="{{ c }}">{{ c }}</option>{% endfor %}</select></label>
+<label>Cloud chat<select name="chat" required><option value="" selected disabled>Choose a chat</option>{% for c in chats %}<option value="{{ c.id }}">{{ c.id }}{% if c.whole %}: every chat of this connection without a name{% endif %}{% if c.tasks == "gets" %} · gets the right to take tasks{% elif c.tasks == "none" %} · its connection has no right to tasks{% endif %}</option>{% endfor %}</select></label>
+<p class="muted small" data-qa="cloud-rights">Adding a chat that cannot take tasks yet gives that one chat the right, as far as its connection has it. No other chat gets anything.</p>
 <label>Name in the team<input type="text" name="name" required maxlength="80" value="Cloud engineer"></label>
 <label>Model<select name="model">{% for m in models %}<option value="{{ m }}"{% if m == "opus" %} selected{% endif %}>{{ m|capitalize }}</option>{% endfor %}</select></label>
 <label>Reports to<select name="parent">{% for p in team.members if not p.cloud %}<option value="{{ p.agent_id }}"{% if p.agent_id == team.lead_agent_id %} selected{% endif %}>{{ p.name }}</option>{% endfor %}</select></label>

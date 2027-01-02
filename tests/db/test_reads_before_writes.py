@@ -41,7 +41,8 @@ READS_BEFORE_WRITES = {
         teams/forgotten.py:_tell_backlog teams/ledger.py:add teams/pipeline.py:add_task,set_parent,_send_voice,notify_blocker
         teams/pipeline.py:block_task,unblock_task,set_priority teams/sleep.py:tell_loud teams/provision.py:expire_stale,sweep_silent teams/reports.py:remind_overdue
         messages/breaks.py:ring_due teams/service.py:create_team teams/truth.py:_follow_rebases
-        domains/service.py:ensure_seeded teams/leftovers.py:_drill,_settle""",
+        domains/service.py:ensure_seeded teams/leftovers.py:_drill,_settle
+        teams/refusals.py:_block""",
     LOOP: """
         machines/vitals.py:sweep
         board.py:clean,replies bridges/email_bridge.py:flush,poll_once,_handle collectors/calendar.py:run_once
@@ -52,7 +53,7 @@ READS_BEFORE_WRITES = {
     FIXED: """
         agents/muse.py:setup agents/passport.py:register_self agents/service.py:set_wake_for
         console/retention.py:purge_redteam_dms messages/attachments.py:copy_over gates/service.py:set_mode oauth/service.py:revoke_connection
-        teams/service.py:delete_link teams/files.py:delete_file teams/directives.py:archive_directive""",
+        teams/service.py:delete_link teams/files.py:delete_file teams/directives.py:archive_directive teams/refusals.py:_hang""",
     LATEST: """
         scratch/service.py:_not_running
         agents/personas_fields.py:note auth/deps.py:authenticate_token auth/router.py:introspect console/home.py:done console/home_page.py:command

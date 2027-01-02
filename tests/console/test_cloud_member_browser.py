@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sqlite3
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -19,6 +22,8 @@ pytestmark = pytest.mark.serial  # a real browser
 CHAT = "cloud-builder-" + "x" * 40
 NAME = "Cloudengineer" + "y" * 60  # one word: nothing to wrap at
 ADD = "[data-qa=cloud-add]"
+NAMED = "named-builder"  # a chat with its own name behind that connection, named while it had no right to tasks
+PICK = "[data-qa=cloud-form] [name=chat]"
 # whatever of a member's box sticks out of it, and a first line (dot, name, model) that broke into two
 OUT = """[...document.querySelectorAll('.t-node, .t-map .tt-node')].filter(n => n.offsetWidth).flatMap(n => {
   const box = n.getBoundingClientRect(), row = [...n.querySelector('.row').children].map(e => e.getBoundingClientRect());
@@ -43,6 +48,12 @@ def test_a_cloud_chat_is_added_on_the_team_page(monkeypatch, on: str) -> None:
         owner = qa.hub_cli(tmp, db, "init")
         qa.hub_cli(tmp, db, "agent", "create", "ad-lead", "--kind", "claude_code")
         qa.hub_cli(tmp, db, "agent", "create", CHAT, "--kind", "claude_app", "--tier", "public")
+        subprocess.run(  # noqa: S603
+            [sys.executable, "-m", "hub", "persona", "add", NAMED, "--door", CHAT, "--db", str(db)],
+            cwd=qa.REPO, env=plain({"PYTHONPATH": str(qa.REPO)}), check=True, capture_output=True, timeout=60,
+        )  # fmt: skip
+        with sqlite3.connect(db) as c:
+            c.execute("UPDATE agents SET scopes=? WHERE id=?", ('["hub:read","hub:send"]', NAMED))
         hub, port = qa.start_hub_free(tmp, db)
         base = f"http://127.0.0.1:{port}"
         team = {
@@ -64,18 +75,33 @@ def test_a_cloud_chat_is_added_on_the_team_page(monkeypatch, on: str) -> None:
             return
         page.click(ADD)
         qa.until(page, "!!document.querySelector('[data-qa=cloud-form]')", "the form")
-        page.js(f"document.querySelector('[data-qa=cloud-form] [name=name]').value = '{NAME}'; 1")
+        # nothing is chosen for him, and a press with nothing chosen adds nobody
+        assert page.js(f"document.querySelector('{PICK}').value") == ""
         page.click("[data-qa=cloud-save]")
-        qa.until(page, f"!!document.querySelector('[data-agent={CHAT}]')", "the member")
-        con = sqlite3.connect(db)
-        row = con.execute("SELECT cloud_ok, parent_agent_id FROM team_members WHERE agent_id=?", (CHAT,)).fetchone()  # fmt: skip
-        runs = con.execute("SELECT COUNT(*) FROM provision_runs WHERE action='edit'").fetchone()[0]
-        con.close()
-        assert tuple(row) == (1, "ad-lead") and runs == 0
+        offers = page.js(
+            f"[...document.querySelector('{PICK}').options].slice(1).map(o => o.textContent)"
+        )
+        assert offers[0] == f"{NAMED} · gets the right to take tasks", offers
+        assert offers[-1] == f"{CHAT}: every chat of this connection without a name", offers
+        assert "No other chat gets anything" in page.js("document.querySelector('[data-qa=cloud-rights]').textContent")  # fmt: skip
+        with sqlite3.connect(db) as c:
+            assert (
+                c.execute("SELECT COUNT(*) FROM team_members WHERE team_id='ad'").fetchone()[0] == 1
+            )
+        page.js(f"document.querySelector('{PICK}').value = '{NAMED}'; document.querySelector('[data-qa=cloud-form] [name=name]').value = '{NAME}'; 1")  # fmt: skip
+        page.click("[data-qa=cloud-save]")
+        qa.until(page, f"!!document.querySelector('[data-agent={NAMED}]')", "the member")
+        with sqlite3.connect(db) as c:
+            row = c.execute("SELECT cloud_ok, parent_agent_id FROM team_members WHERE agent_id=?", (NAMED,)).fetchone()  # fmt: skip
+            runs = c.execute("SELECT COUNT(*) FROM provision_runs WHERE action='edit'").fetchone()[
+                0
+            ]
+            scopes = json.loads(c.execute("SELECT scopes FROM agents WHERE id=?", (NAMED,)).fetchone()[0])  # fmt: skip
+        assert tuple(row) == (1, "ad-lead") and runs == 0 and "hub:tasks" in scopes
         for width, height, mobile in ((1280, 900, False), (390, 844, True)):
             page.size(width, height, mobile)
             page.goto(f"{base}/dashboard/agents/teams/ad", 1.5)
-            qa.until(page, f"!!document.querySelector('[data-agent={CHAT}]')", "the member")
+            qa.until(page, f"!!document.querySelector('[data-agent={NAMED}]')", "the member")
             if shots:
                 page.shot(Path(shots) / f"cloud-{width}.png")
             assert page.js(OUT) == [], (width, page.js(OUT))

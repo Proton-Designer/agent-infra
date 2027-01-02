@@ -10,8 +10,9 @@ from pathlib import Path
 
 import pytest
 
+from hub_teams import jobs
 from scripts.breakit import __main__ as drill
-from scripts.breakit import table, weekly
+from scripts.breakit import rows_days, table, weekly
 
 ROWS = ["alpha", "beta", "planted-gamma"]
 
@@ -223,6 +224,27 @@ def test_a_row_under_way_is_interrupted_when_the_mini_gets_tight(data, tmp_path,
     t0 = time.monotonic()
     assert weekly.one("alpha", tmp_path / "out", data, False, argv) == weekly.STOPPED
     assert mark.exists() and time.monotonic() - t0 < 30  # its own `finally` had its turn
+
+
+def test_a_long_row_opens_the_round_and_has_its_own_limit(data, tmp_path, monkeypatch):
+    monkeypatch.setattr(weekly, "LONG_ROWS", {"beta": 30.0})
+    _on(data)
+    lane = Lane()
+    _go(data, lane)
+    assert lane.ran == ["beta", "alpha", "planted-gamma"]
+    monkeypatch.setattr(weekly, "LOOK_S", 0.1)
+    monkeypatch.setattr(weekly, "ROW_LIMIT_S", 0.3)
+    argv = [sys.executable, "-c", "import time; time.sleep(1.5)"]
+    assert weekly.one("beta", tmp_path / "out", data, False, argv) == 0
+    assert weekly.one("alpha", tmp_path / "out", data, False, argv) == weekly.STOPPED
+
+
+def test_the_row_with_google_away_fits_in_its_limit_and_in_the_drill_lane():
+    longest = rows_days.AWAY_S + 2 * rows_days.SETTLE_S + rows_days.FROZEN_LIMIT_S
+    limit = weekly.LONG_ROWS["day-google-away"]
+    assert longest + 600 < limit  # the copy coming up and being whole
+    assert limit + weekly.END_S < jobs.LIMIT_S["drill"]
+    assert set(weekly.LONG_ROWS) <= set(weekly.all_rows())
 
 
 def test_one_looks_again_before_it_starts(data, tmp_path, monkeypatch):

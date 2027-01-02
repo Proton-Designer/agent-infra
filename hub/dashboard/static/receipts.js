@@ -70,11 +70,13 @@
   function apply(ul, data) {
     var stick = stuck(ul), mine = Array.prototype.slice.call(ul.querySelectorAll(":scope > li.msg.me[data-id]")).slice(-30);
     var openIds = {}; Array.prototype.forEach.call(ul.querySelectorAll(".rcpt .rhead[aria-expanded='true']"), function (h) { var li = h.closest("li.msg"); if (li) openIds[li.getAttribute("data-id")] = 1; });
+    ul.setAttribute("data-rcpts", "");  // chat.js holds no more room from here on
     Array.prototype.forEach.call(ul.querySelectorAll(".rcpt"), function (r) { r.remove(); });
     mine.forEach(function (li, i) {
       var id = li.getAttribute("data-id"), e = data.messages && data.messages[id];
       if (!e) { if (i !== mine.length - 1) return; e = { total: 1, recipients: [], read: 0, delivered: 0 }; }  // just sent, not on the server's list yet
       var box = line(e, i === mine.length - 1), body = li.querySelector(".mbody"); if (!body) return;
+      var held = body.querySelector(".rcpt-room"); if (held) held.remove();  // a message that gets no line keeps its room: nothing moves
       body.appendChild(box);
       if (openIds[id]) { var h = box.querySelector("button.rhead"); if (h) h.click(); }
     });

@@ -93,10 +93,14 @@ kept still for it. `ship-between.json` in the git folder says what is live unche
 - **Who is told of a red one:** the team's room, with the lead named; whoever shipped, as the answer of the ship; and each small card goes
   back to work. A card that going live completed cannot go back: the lead gets a repair card for it. Ayman is not told. A release that
   was red and never went live is told only to whoever shipped it, as before.
-- **How long a bad one can be live:** usually the 10 minutes' wait, the line and one full check. At most 75 minutes from the first
-  unchecked one, then it is taken back also without an answer, plus the time of that one deploy. **This holds only while the ship's
-  process lives.** When its session ends or the machine restarts, nothing is taken back by itself; the team supervisor sees the open
-  note after 95 minutes and tells the lead of whoever shipped, once (`hub_teams/small_ones.py`).
+- **How long a bad one can be live:** usually the 10 minutes' wait, the line and one full check. Only the time their check RUNS
+  counts against it: 45 minutes without an answer and they are taken back, plus the time of that one deploy. The wait in the line of
+  jobs does not count. A check that never got to run within the ship's 75 minutes, started too late to end or was stopped takes nothing back:
+  the team's room and the lead are told that they are live unchecked, and what to do. **This holds only while the ship's process
+  lives.** When its session ends or the machine restarts, nothing is taken back by itself; the team supervisor sees the note and
+  tells the lead of whoever shipped, once (`hub_teams/small_ones.py`): an open one 95 minutes after the newest went live, a red one
+  30 minutes after the red when nobody was told how the taking back ended.
+- **`ship-between.json` is damaged:** every ship stops until it is gone, and the answer of the ship says what to do first.
 - **Database migrations:** a small one that brings one is refused before the merge (`hub/db/`, and any path with "migration" in it).
   So going back never leaves the database ahead of the code by a small one's doing. A release's own migration stays with its code:
   going back stops at that release, never before it.
