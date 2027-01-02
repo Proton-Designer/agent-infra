@@ -128,6 +128,10 @@ def test_what_asks_something_and_what_is_only_news():
 def test_please_asks_only_when_something_is_asked_with_it():
     for text in (
         "Please check the shelf.",
+        "Paint the door, please.",
+        "Your turn, please!",
+        "The till is waiting for its one-time code.",
+        "Paper labels only, please check.",
         "The shelf is up. Could the door wait, please?",
         "One thing left, please, the key under the mat",
         "Sign here please: https://example.test/form",

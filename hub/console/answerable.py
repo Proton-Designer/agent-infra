@@ -21,13 +21,13 @@ _NOTHING = re.compile(
     r"no need to (?:reply|answer|do anything))\b",
     re.I,
 )
-# "please" asks when something is asked with it, not as the last word of a sentence ("... data only, please."; with a "?"
-# it is a question anyway). "waiting" does not ask in the shapes that real messages used about a thing and not about him.
+# "please" asks, also as the last word ("Restart it, please."); not in the one shape seen to ask nothing, "... only, please."
+# with nothing after it. "waiting" does not ask in the shapes that real messages used about a thing and not about him.
 _ASKS = re.compile(
-    r"\?|\b(?:please\b(?![\s)\]\"'*_`]*(?:[.!;…]|$))|"
+    r"\?|\b(?:(?<!only )(?<!only, )please\b|please\b(?![\s)\]\"'*_`]*(?:[.!;…]|$))|"
     r"can you|could you|would you|will you|do you|should (?:i|we)|shall (?:i|we)|let me know|tell me|"
     r"your (?:ok|okay|yes|approval|call|decision|answer|go[- ]ahead)|needs? (?:you|your)|from you|until you|blocked|stuck|"
-    r"(?<!cards )waiting(?!\s+(?:for (?:its|their)\b|to run\b))|"
+    r"(?<!cards )waiting(?!\s+(?:for (?:its|their) (?:final )?tests\b|to run\b))|"
     r"(?:i|we) (?:cannot|can't)|needed|approve|confirm|decide|choose|pick one|reply|answer|sign in|say)\b",
     re.I,
 )
