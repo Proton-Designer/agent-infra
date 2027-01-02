@@ -62,6 +62,7 @@ from hub.delivery import (
     digest,
     hook_presence,
     ladder,
+    notices,
     plan,
     quota,
     ring_retry,
@@ -593,6 +594,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )  # before the tool sets are built: they carry persona or not
     personas_requests.configure(settings.chat_names)
     cloud_members.configure(settings.cloud_members)  # likewise
+    notices.configure(settings.verdict_once)
     chat_ties.configure(settings.chat_ties)
     mcp_skills.configure(
         settings.mcp_skills

@@ -106,6 +106,91 @@ async def test_the_holder_reads_a_verdict_once_and_everybody_else_as_before(hub,
     assert text.strip() in kept["body"]
 
 
+E2 = "kg2-engineer-2"
+
+
+async def counted(team, who: str) -> int:
+    return (await team.call(who, "GET", "/v1/inbox/peek")).json()["for_me"]
+
+
+async def handed_in(hub, repo, reviewer: str, who: str = "e1"):
+    """A card of `who` in review; everybody has then read everything."""
+    team = await setup(hub, repo)
+    note = "h2 branch @" + branch_with(repo, "engineer-1-w", "w")[:10]
+    body = {"title": "Build W", "assignee": LEAD if who == "lead" else E1}
+    task = (await team.call("lead", "POST", "/v1/teams/kg2/tasks", json=body)).json()["id"]
+    assert (await stage(team, task, "in_progress", who)).status_code == 200
+    assert (await stage(team, task, "review", who, note=note, reviewer=reviewer)).status_code == 200
+    async with hub.db.write() as c:
+        await c.execute("UPDATE members SET last_read_seq=(SELECT MAX(seq) FROM messages)")
+    return team, task
+
+
+async def card_line(hub, task: str) -> int:
+    sql = "SELECT MAX(seq) AS s FROM messages WHERE kind='task_update' AND json_extract(data,'$.task')=?"
+    return (await hub.db.fetchone(sql, (task,)))["s"]
+
+
+async def test_a_verdict_that_came_twice_counts_and_rings_once(hub, repo, monkeypatch):
+    """Item 40: the card's line and the direct message both counted for their reader, and both were pushed."""
+    team, task = await handed_in(hub, repo, LEAD)
+    pushed: list[tuple[int, list[str]]] = []
+    notifier = hub.app.state.notifier
+    publish = notifier.publish
+
+    async def spy(room, seq, ids):
+        pushed.append((seq, list(ids)))
+        await publish(room, seq, ids)
+
+    monkeypatch.setattr(notifier, "publish", spy)
+    assert (await say(team, task, "lead", "CHANGES", "the test fails")).status_code == 200
+    line = await card_line(hub, task)
+    assert all(E1 not in ids for seq, ids in pushed if seq == line)  # not pushed a second time
+    assert any(E1 in ids for seq, ids in pushed if seq > line)  # the direct message is
+    assert await counted(team, "e1") == 1
+    r = await team.call("e1", "GET", "/v1/inbox?wait=0&mentions_only=true&mark_read=false")
+    assert [m["data"]["kind"] for m in r.json()["messages"]] == ["task_verdict"]
+    r = await team.call("e1", "GET", "/v1/inbox?wait=0&mark_read=false")  # nothing is lost
+    assert line in [m["seq"] for m in r.json()["messages"]]
+
+
+@pytest.mark.parametrize("why", ["the switch is off", "no direct message went"])
+async def test_the_card_line_still_counts_when(hub, repo, monkeypatch, why):
+    from hub.delivery import notices
+    from hub.teams import pipeline
+
+    team, task = await handed_in(hub, repo, LEAD)
+    if why == "the switch is off":
+        monkeypatch.setattr(notices, "VERDICT_ONCE", False)
+    else:
+
+        async def refused(*a, **k):
+            return False
+
+        monkeypatch.setattr(pipeline, "_dm", refused)
+    assert (await say(team, task, "lead", "CHANGES", "the test fails")).status_code == 200
+    assert await counted(team, "e1") == (2 if why == "the switch is off" else 1)
+    assert await notices.rings(hub.db, await card_line(hub, task), E1)
+
+
+async def test_a_lead_who_got_no_copy_is_still_told_by_the_card_line(hub, repo):
+    """Another member's verdict: only the holder gets the DM, and the line is all the lead has to merge on."""
+    from hub.delivery import notices
+
+    team, task = await handed_in(hub, repo, E2)
+    assert (await say(team, task, "e2", "APPROVE")).status_code == 200
+    line = await card_line(hub, task)
+    assert await notices.rings(hub.db, line, LEAD)
+    assert not await notices.rings(hub.db, line, E1)
+    assert await counted(team, "e1") == 1
+
+
+async def test_a_lead_who_holds_the_card_reads_its_verdict_once(hub, repo):
+    team, task = await handed_in(hub, repo, E1, who="lead")
+    assert (await say(team, task, "e1", "APPROVE")).status_code == 200
+    assert await counted(team, "lead") == 1
+
+
 async def test_changes_reopens_even_merged_work_and_a_new_hand_in_needs_a_new_verdict(
     hub, repo, tmp_path, monkeypatch
 ):

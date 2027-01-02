@@ -520,16 +520,17 @@ async def verdict(
         elif to:
             told = (to, "", 0)
         return await _late(state, task_id, value, before, judged, stale, tip, told, warning)
-    await dtasks._announce(db, state.notifier, ctx.agent_id, posted)  # noqa: SLF001
-    notifier = getattr(state, "notifier", None)
-    if boss and notifier is not None and boss[2] is not None:
-        await notifier.publish(boss[1], boss[2], [boss[0]])
+    # the DM goes first: the card's line is then already known to be a second copy when it is pushed (notices._verdict_by_dm)
     if told_to:
         await pipeline._dm(  # noqa: SLF001
             db, state, ctx, told_to, f"{said}\n(task {task_id})",
             {"kind": "task_verdict", "task_id": task_id, "verdict": value, "team_id": team["id"]},
             wrote=True,
         )  # fmt: skip
+    await dtasks._announce(db, state.notifier, ctx.agent_id, posted)  # noqa: SLF001
+    notifier = getattr(state, "notifier", None)
+    if boss and notifier is not None and boss[2] is not None:
+        await notifier.publish(boss[1], boss[2], [boss[0]])
     if value == "CHANGES":
         await cm.emit(
             state, db, "task.stage",

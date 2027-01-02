@@ -14,6 +14,14 @@ from typing import Any
 from hub.db.conn import Database
 from hub.delivery import reminders
 
+VERDICT_ONCE = True  # HUB_VERDICT_ONCE: a verdict the hub also sent to me as a DM counts and rings once (the DM)
+
+
+def configure(verdict_once: bool) -> None:
+    global VERDICT_ONCE
+    VERDICT_ONCE = verdict_once
+
+
 _ROUTINE = (
     "(m.sender_id='system' AND (COALESCE(json_extract(m.data,'$.state'),'')='completed'"
     " OR COALESCE(json_extract(m.data,'$.note'),'') LIKE 'merged %'))"
@@ -56,6 +64,17 @@ def _told_by_dm(me: str) -> str:
     )
 
 
+def _verdict_by_dm(me: str) -> str:
+    """A verdict is one event: whoever the card's line names as `told` AND was really sent the verdict by DM is not also counted or
+    rung for the line. It stays in the inbox, in the normal read. Without the DM (pause, budget) the line is what tells them."""
+    return (
+        f"(COALESCE(json_extract(m.data,'$.told'),'')={me}"
+        " AND EXISTS (SELECT 1 FROM members vm JOIN rooms vr ON vr.id=vm.room_id AND vr.kind='dm'"
+        f" JOIN messages vd ON vd.room_id=vr.id WHERE vm.agent_id={me} AND vd.seq > m.seq AND vd.sender_id=m.sender_id"
+        " AND json_extract(vd.data,'$.kind')='task_verdict' AND json_extract(vd.data,'$.task_id')=json_extract(m.data,'$.task')))"
+    )
+
+
 _FOR_LEAD = "COALESCE(json_extract(m.data,'$.state'),'') IN ('review','input_required','failed')"
 
 
@@ -64,8 +83,11 @@ def rings_sql(me: str, now: bool = True) -> str:
     team card and a reminder whose card needs nothing any more (hub.delivery.reminders) are filtered; anything else may.
     `now=False` leaves the last one out: for what was so when the message was handed over, whatever became of the card since."""
     current = f" AND NOT {reminders.OUT_OF_DATE}" if now else ""
+    told = f" AND NOT {_told_by_dm(me)}" + (
+        f" AND NOT {_verdict_by_dm(me)}" if VERDICT_ONCE else ""
+    )
     return (  # one parenthesised condition: callers append it with AND
-        f"(NOT {_OWN_CARD}{current} AND (m.kind != 'task_update' OR (NOT {_ROUTINE} AND (NOT {_PROGRESS} OR {_said_to(me)}) AND NOT {_told_by_dm(me)} AND (EXISTS (SELECT 1 FROM tasks nt JOIN messages nr"
+        f"(NOT {_OWN_CARD}{current} AND (m.kind != 'task_update' OR (NOT {_ROUTINE} AND (NOT {_PROGRESS} OR {_said_to(me)}) {told} AND (EXISTS (SELECT 1 FROM tasks nt JOIN messages nr"
         f" ON nr.id=nt.message_id WHERE nt.message_id=json_extract(m.data,'$.task')"
         f" AND (nt.assignee_id={me} OR nr.sender_id={me}))"
         f" OR ({_FOR_LEAD} AND EXISTS (SELECT 1 FROM tasks lt JOIN teams tm ON tm.id=lt.team_id"

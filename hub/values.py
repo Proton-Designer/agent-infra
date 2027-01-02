@@ -398,6 +398,11 @@ VALUES: tuple[Value, ...] = (
         "HUB_HISTORY_ONCE in prod.env",
     ),
     Value(
+        "whether a verdict that came twice counts once",
+        "setting",
+        "HUB_VERDICT_ONCE in prod.env",
+    ),
+    Value(
         "the switches and choices",
         "setting",
         "Ayman, on the console",

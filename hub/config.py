@@ -252,6 +252,8 @@ class Settings(BaseSettings):
     refusal_route: bool = False
     # item 40: get_history leaves out, once, the text a connection was just given (hub/mcp/handed.py); off = every message whole
     history_once: bool = True
+    # item 40: a verdict the hub also DMs to the card's holder (CHANGES: or the lead) counts and rings once; off = the card's line too
+    verdict_once: bool = True
     # item 42: a change in review is also read by another model than its writer's (hub/teams/scope.py); by rule it always is
     scope_reader: Literal["off", "on"] = "off"
     scope_spec_folders: Annotated[
