@@ -110,7 +110,7 @@ from hub.rules import tick as rules_tick
 from hub.rules.api import router as rules_router
 from hub.scratch import service as scratch
 from hub.scratch.router import ClaudeRouter
-from hub.teams import ask_owner, blocked_clock, derive, truth
+from hub.teams import ask_owner, blocked_clock, card_folders, derive, truth
 from hub.teams.api import router as teams_router
 from hub.teams.binding_api import router as binding_router
 from hub.teams.cards import router as cards_router
@@ -327,6 +327,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         derive.ON = settings.pipeline_truth and settings.pipeline_derive
         blocked_clock.MODE = settings.blocked_clock
+        card_folders.configure(settings.card_folders)
         truth_task = (
             alive.start("board against git", 2700, truth.loop(db, app.state))
             if settings.pipeline_truth

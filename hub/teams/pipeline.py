@@ -158,6 +158,11 @@ async def get_task(
         out["handoff"] = await handoffs.stored(db, task_id)  # TASK-233
     from hub.teams import ledger  # lazy, as above
 
+    if not lite:
+        from hub.teams import card_folders  # lazy: it messages through this module
+
+        if folder := await card_folders.of(db, task_id):
+            out["folder"] = folder  # item 44: the branch and what changed in it
     if pointer := await ledger.for_task(db, task_id):
         out["ledger"] = pointer  # TASK-243: read this, not the thread
     if not lite and r["state"] == "review":

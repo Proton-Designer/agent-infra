@@ -30,6 +30,7 @@ from hub_teams import (
     accounts,
     blocked,
     budget,
+    card_folders,
     charter,
     dialogs,
     guard,
@@ -273,6 +274,7 @@ class TeamSupervisor:
         self._ring_results: dict[
             str, dict[str, str]
         ] = {}  # DELIVERY-LOOP C: team -> {member: rung | skipped:<why> | no_pane}, reported next
+        self._folder_orders: dict[str, tuple[Path, dict[str, Any]]] = {}  # item 44
         self._doorbells: dict[str, set[str]] = {}  # TASK-234: team -> members the hub asks to ring
         self._asked_sleepers = 0.0  # RM-6: when the hub was last asked about sleepers
         self._compact_at: dict[
@@ -933,6 +935,10 @@ class TeamSupervisor:
             self.log("tick_error", error=f"{type(e).__name__}: {str(e)[:120]}")
         self.handle_doorbells()
         try:
+            self.handle_card_folders()
+        except Exception as e:  # noqa: BLE001  the supervisor itself never dies
+            self.log("card_folder_error", error=f"{type(e).__name__}: {str(e)[:120]}")
+        try:
             self.wake_sleepers()
         except Exception as e:  # noqa: BLE001
             self.log("wake_error", error=f"{type(e).__name__}: {str(e)[:120]}")
@@ -942,6 +948,15 @@ class TeamSupervisor:
                 self.signin_watch.step(self)
             except Exception as e:  # noqa: BLE001  the supervisor itself never dies
                 self.log("signin_watch_failed", error=type(e).__name__)
+
+    def handle_card_folders(self) -> None:
+        """Item 44: the hub's folder orders, carried out with git and reported card by card."""
+        while self._folder_orders:
+            slug, (home, orders) = self._folder_orders.popitem()
+            for card, seen in card_folders.carry_out(home, orders):
+                if error := seen.get("error"):
+                    self.log("card_folder_failed", team=slug, card=card, error=error[:120])
+                self.api.card_folder(slug, card, self.host, seen)
 
     def handle_doorbells(self) -> None:
         """WAKE-IDLE-FAST: the hub's doorbell requests are fetched every second like the runs, not with the 30 s state report, so a
@@ -2905,6 +2920,8 @@ class TeamSupervisor:
             self.launcher.compact_at.update(limits)
             if isinstance(out.get("no_wake"), list) and status == "running":
                 self.heal_wakes(spec, out["no_wake"], now)
+        if isinstance(orders := out.get("card_folders") if isinstance(out, dict) else None, dict):
+            self._folder_orders[spec.slug] = (Path(spec.home_dir), orders)  # done between ticks
         ring = out.get("doorbells") if isinstance(out, dict) else None
         if isinstance(
             ring, list

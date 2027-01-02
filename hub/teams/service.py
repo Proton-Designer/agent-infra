@@ -22,8 +22,8 @@ from hub.machines import service as machines
 from hub.rooms.errors import HubError
 from hub.rules import guard as rule_locks
 from hub.rules import service as rules
+from hub.teams import card_folders, directives, identities, provision
 from hub.teams import common as cm
-from hub.teams import directives, identities, provision
 from hub.teams import status as team_status
 
 MAX_MEMBERS = 40
@@ -1442,6 +1442,8 @@ async def report_member_state(
     out["account_names"] = {a.strip(): n.strip() for a, _, n in pairs if n.strip()}
     # COMPACT-ENFORCE: each member's `compact_at_pct` as the rules resolve it, for the host to compact an adopted team by
     out["compact_at"] = await _compact_at(db, sorted(active))
+    if host and (folders := await card_folders.orders(db, team["id"], str(host))):
+        out["card_folders"] = folders
     return out
 
 

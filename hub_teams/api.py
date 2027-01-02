@@ -175,6 +175,14 @@ class HttpHubApi:
             body["doorbell_results"] = rings
         return self._req("PUT", f"/v1/teams/{quote(team_id, safe='')}/member-state", body)
 
+    def card_folder(self, team_id: str, card: str, host: str, seen: dict[str, Any]) -> None:
+        """Item 44: what this host made, saw or removed for a card."""
+        self._req(
+            "PUT",
+            f"/v1/teams/{quote(team_id, safe='')}/card-folders/{quote(card, safe='')}",
+            {"host": host, "seen": seen},
+        )
+
     def sleepers(self, host: str) -> list[dict[str, Any]]:
         """RM-6: the members this host closed to sleep, most urgent first, each with why to open it now (or None)."""
         got = self._req("GET", "/v1/sleepers", params={"host": host}).get("sleepers", [])

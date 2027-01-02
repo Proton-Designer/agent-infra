@@ -226,6 +226,8 @@ class Settings(BaseSettings):
     sorter: Literal["off", "shadow", "on"] = "off"
     sorter_accounts: Annotated[list[str], NoDecode] = []  # config folders of Claude accounts
     sorter_claude: str = "claude"  # the CLI, best as an absolute path
+    # item 44: teams, or single cards to try it with, whose started cards get a work folder and branch; empty = off
+    card_folders: str = ""
     drive_own_accounts: Annotated[list[str], NoDecode] = []  # the hub's own service account(s)
     # the folder of the Messages reader, the one program with Full Disk Access (docs/board/MINI-SETUP.md E)
     messages_reader: str = "/Library/agent-infra-messages"
